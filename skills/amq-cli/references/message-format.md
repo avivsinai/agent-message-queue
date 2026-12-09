@@ -132,14 +132,17 @@ with no white space, control characters or bidi formatting characters.
 `sha` is a full 40- or 64-character lowercase hex commit id. `size` is `S`
 (fewer than 50 changed lines), `M` (fewer than 300) or `L` (300 or more).
 `verdict` is `pass`, `fix` or `takeover`; `round` is an integer of at least 1.
-`false_done` and `agrees_with_lead` are booleans. Every finding has exactly
+`false_done` is a boolean. `agrees_with_lead` is a boolean or `null` when the
+comparison is unavailable, such as a missing diff. Every finding requires
 `sev` (`high`, `med` or `low`), `miss` (`X1` through `X8`) and boolean
-`in_brief`. An empty findings list is valid.
+`in_brief`. An empty findings list is valid. A `pass` verdict may retain
+findings, and a `takeover` may occur on round 1.
 
-`amq send` rejects a known event with a missing, mistyped or unknown member,
-an invalid enum or a label/context id mismatch as a usage error before
-delivery. It applies no context checks to other event names: unknown events
-and contexts on messages without a task label remain free-form. A separate
+`amq send` and `amq reply` reject a known event with a missing or mistyped
+required member, an invalid enum or a label/context id mismatch as a usage
+error before delivery. Extra members pass so an older AMQ accepts a newer
+event version. They apply no context checks to other event names: unknown
+events and contexts on messages without a task label remain free-form. A separate
 `fix-of:<id>` label marks an escaped fix for the named earlier task; its id
 must have the same valid shape and intentionally need not equal the current
 task id.

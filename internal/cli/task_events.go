@@ -78,8 +78,10 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 		}
 		return validateTaskEventFindings(context)
 	case "audited":
-		if _, ok := context["agrees_with_lead"].(bool); !ok {
-			return fmt.Errorf("context.agrees_with_lead: want true or false")
+		if agrees := context["agrees_with_lead"]; agrees != nil {
+			if _, ok := agrees.(bool); !ok {
+				return fmt.Errorf("context.agrees_with_lead: want true, false, or null")
+			}
 		}
 		return validateTaskEventFindings(context)
 	}
@@ -92,16 +94,9 @@ func validTaskEventID(id string) bool {
 }
 
 func checkTaskEventFields(path string, object map[string]any, fields ...string) error {
-	allowed := make(map[string]bool, len(fields))
 	for _, field := range fields {
-		allowed[field] = true
 		if _, ok := object[field]; !ok {
 			return fmt.Errorf("%s.%s: required", path, field)
-		}
-	}
-	for field := range object {
-		if !allowed[field] {
-			return fmt.Errorf("%s.%s: field is not allowed", path, field)
 		}
 	}
 	return nil

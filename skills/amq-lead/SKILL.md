@@ -40,8 +40,8 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 Use the typed events in [message-format.md](../amq-cli/references/message-format.md#task-quality-events), one task per message. Numbers measure models and workflow, not seat worth. Never skip a review event.
 
 - A worker reports done with label `task:<id>` and context `{"event":"delivered","task":"<id>","sha":"<full-commit>","size":"S|M|L"}`. S means under 50 changed lines, M under 300, L 300 or more.
-- After each review of that delivery, send label `task:<id>` and context `{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":1,"findings":[],"false_done":false}`. `pass` accepts the delivery, `fix` sends it back, and `takeover` means you finished it. Increase `round` on each later review. `false_done` is true when the claimed commit is missing, CI is red, or the work does not run.
-- An independent audit uses `{"event":"audited","task":"<id>","findings":[...],"agrees_with_lead":true|false}` with the same task label.
+- After each review of that delivery, send label `task:<id>` and context `{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":1,"findings":[],"false_done":false}`. `pass` accepts the delivery, `fix` sends it back, and `takeover` means you finished it. Increase `round` on each later review. A pass may retain findings, and a takeover may occur on round 1. `false_done` is true when the claimed commit is missing, CI is red, or the work does not run.
+- An independent audit uses `{"event":"audited","task":"<id>","findings":[...],"agrees_with_lead":true|false|null}` with the same task label. Use null when no diff is available for comparison.
 - Each finding is `{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}`. Use `in_brief: true` when the original brief asked for the missed work.
 - A later fix for a defect that escaped a passed task carries `fix-of:<earlier-task-id>`.
 

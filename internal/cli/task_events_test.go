@@ -34,13 +34,16 @@ func TestValidateTaskEvent(t *testing.T) {
 		{name: "delivered", context: validDelivered},
 		{name: "reviewed", context: validReviewed},
 		{name: "audited", context: validAudited},
+		{name: "audit agreement can be unknown", context: strings.Replace(validAudited, `"agrees_with_lead":true`, `"agrees_with_lead":null`, 1)},
+		{name: "pass can retain a high finding", context: strings.Replace(validReviewed, `"fix"`, `"pass"`, 1)},
+		{name: "takeover can be the first review", context: strings.Replace(validReviewed, `"fix"`, `"takeover"`, 1)},
 		{name: "unknown event is untouched", context: `{"event":"future","task":17,"other":null}`},
 		{name: "no task label is untouched", labels: []string{"status"}, context: `{"event":"delivered","task":17}`},
 		{name: "label and context task differ", context: validDelivered, labels: []string{"task:demo-2"}, want: "context.task"},
 		{name: "task label needs an id", labels: []string{"task:"}, context: validDelivered, want: "--labels"},
 		{name: "escape label needs an id", labels: []string{"task:demo-1", "fix-of:"}, context: validDelivered, want: "--labels"},
 		{name: "one task label only", labels: []string{"task:demo-1", "task:demo-2"}, context: validDelivered, want: "--labels"},
-		{name: "known event rejects an extra field", context: strings.Replace(validDelivered, `,"size"`, `,"extra":true,"size"`, 1), want: "context.extra"},
+		{name: "a later event version can add fields", context: strings.Replace(validDelivered, `,"size"`, `,"extra":true,"size"`, 1)},
 		{name: "delivered needs a full commit", context: strings.Replace(validDelivered, taskEventSHA, "0123456", 1), want: "context.sha"},
 		{name: "delivered size", context: strings.Replace(validDelivered, `"S"`, `"XS"`, 1), want: "context.size"},
 		{name: "task id syntax", context: strings.Replace(validDelivered, `"demo-1"`, `"not a task"`, 1), want: "context.task"},
@@ -52,8 +55,8 @@ func TestValidateTaskEvent(t *testing.T) {
 		{name: "finding severity", context: strings.Replace(validReviewed, `"high"`, `"critical"`, 1), want: "context.findings[0].sev"},
 		{name: "finding miss", context: strings.Replace(validReviewed, `"X1"`, `"X9"`, 1), want: "context.findings[0].miss"},
 		{name: "finding in brief is boolean", context: strings.Replace(validReviewed, `"in_brief":true`, `"in_brief":"yes"`, 1), want: "context.findings[0].in_brief"},
-		{name: "audited agreement is boolean", context: strings.Replace(validAudited, `"agrees_with_lead":true`, `"agrees_with_lead":"yes"`, 1), want: "context.agrees_with_lead"},
-		{name: "audited uses the same findings", context: strings.Replace(validAudited, `"findings":[]`, `"findings":[{"sev":"med","miss":"X2","in_brief":false,"extra":1}]`, 1), want: "context.findings[0].extra"},
+		{name: "audited agreement is boolean or null", context: strings.Replace(validAudited, `"agrees_with_lead":true`, `"agrees_with_lead":"yes"`, 1), want: "context.agrees_with_lead"},
+		{name: "a later finding version can add fields", context: strings.Replace(validAudited, `"findings":[]`, `"findings":[{"sev":"med","miss":"X2","in_brief":false,"extra":1}]`, 1)},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -98,5 +101,44 @@ func TestSendDeliversTypedTaskEvent(t *testing.T) {
 	}
 	if len(message.Header.Labels) != 2 || message.Header.Labels[0] != "task:demo-1" || message.Header.Labels[1] != "fix-of:demo-0" {
 		t.Fatalf("delivered labels = %v", message.Header.Labels)
+	}
+}
+
+func TestReplyDeliversTypedTaskEventWithNullableAudit(t *testing.T) {
+	root := t.TempDir()
+	for _, agent := range []string{"alice", "bob"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configureSendTestRoot(t, root, "alice", "bob")
+	opener := runSendJSONForTest(t, "--root", root, "--me", "alice", "--to", "bob", "--kind", "todo", "--body", "Review the change.", "--json")["id"].(string)
+
+	err := runReply([]string{"--root", root, "--me", "bob", "--id", opener,
+		"--labels", "task:demo-1", "--context", `{"event":"delivered","task":"demo-1","sha":"short","size":"S"}`,
+		"--body", "Invalid result.", "--json"})
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "context.sha") {
+		t.Fatalf("invalid reply error = %v (exit %d)", err, GetExitCode(err))
+	}
+
+	stdout, stderr, err := captureEnvOutput(t, func() error {
+		return runReply([]string{"--root", root, "--me", "bob", "--id", opener,
+			"--labels", "task:demo-1",
+			"--context", `{"event":"audited","task":"demo-1","findings":[],"agrees_with_lead":null,"future":"kept"}`,
+			"--body", "The diff is unavailable.", "--json"})
+	})
+	if err != nil {
+		t.Fatalf("valid reply: %v (stderr %s)", err, stderr)
+	}
+	var result struct{ ID string }
+	if err := json.Unmarshal([]byte(stdout), &result); err != nil {
+		t.Fatalf("reply output: %v (%s)", err, stdout)
+	}
+	message, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "alice"), result.ID+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Header.Context["agrees_with_lead"] != nil || message.Header.Context["future"] != "kept" {
+		t.Fatalf("reply context = %+v", message.Header.Context)
 	}
 }
