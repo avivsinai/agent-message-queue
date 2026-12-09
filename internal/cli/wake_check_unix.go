@@ -47,9 +47,10 @@ type wakeCheckResult struct {
 	OperatorTerminalRequired bool   `json:"operator_terminal_required"`
 	NextAction               string `json:"next_action"`
 	// StartupHold describes a Startup marker that currently holds wake input.
-	StartupHold     *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
-	HookUncertainty string                 `json:"hook_delivery_uncertain,omitempty"`
-	DeliveryHold    *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
+	StartupHold      *wakeStartupHoldStatus `json:"startup_hold,omitempty"`
+	HookUncertainty  string                 `json:"hook_delivery_uncertain,omitempty"`
+	DeliveryHold     *wakeDeliveryHold      `json:"delivery_hold,omitempty"`
+	DoorbellDelivery *wakeDoorbellDelivery  `json:"doorbell_delivery,omitempty"`
 
 	SeatLocation *wakeSeatLocation `json:"seat_location,omitempty"`
 
@@ -145,6 +146,9 @@ func runWakeCheck(args []string) error {
 
 	decision := inspectWakeCheckDecision(root, me)
 	holds := inspectWakeHolds(root, me, time.Now(), recipientHoldView)
+	if holds.doorbell != nil && *sessionFlag != "" {
+		holds.doorbell.Inspect = "amq wake check --me " + me + " --session " + *sessionFlag
+	}
 	uncertainty := heldHookUncertainty(root, me)
 	var location *wakeSeatLocation
 	if *locateSeat {
@@ -161,11 +165,13 @@ func runWakeCheck(args []string) error {
 	if common.JSON && *jsonSchema == wakeCheckSchemaV2 {
 		result := renderWakeCheckV2(decision)
 		result.StartupHold, result.DeliveryHold, result.HookUncertainty = holds.startup, holds.delivery, uncertainty
+		result.DoorbellDelivery = holds.doorbell
 		result.SeatLocation = location
 		return writeJSON(os.Stdout, result)
 	}
 	result := renderWakeCheckV1(decision)
 	result.StartupHold, result.DeliveryHold, result.HookUncertainty = holds.startup, holds.delivery, uncertainty
+	result.DoorbellDelivery = holds.doorbell
 	result.SeatLocation = location
 	if common.JSON {
 		return writeJSON(os.Stdout, result)
@@ -1207,6 +1213,12 @@ func writeWakeCheckText(result wakeCheckResult) error {
 		lines = append(lines, fmt.Sprintf("  %s startup hold in %s, open %ds; %s", hold.Harness, hold.Dir, hold.AgeSeconds, hold.Release))
 		if hold.Remedy != "" {
 			lines = append(lines, "  "+hold.Remedy)
+		}
+	}
+	if delivery := result.DoorbellDelivery; delivery != nil {
+		lines = append(lines, "  Doorbell: "+delivery.description())
+		if delivery.Inspect != "" {
+			lines = append(lines, "  Inspect: "+delivery.Inspect)
 		}
 	}
 	lines = append(lines, fmt.Sprintf("  Next action: %s", result.NextAction))

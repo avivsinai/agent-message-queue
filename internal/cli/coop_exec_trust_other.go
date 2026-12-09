@@ -10,3 +10,7 @@ func codexStartupHoldHint(string, string) (opsHint, bool) { return opsHint{}, fa
 func inspectWakeHolds(string, string, time.Time, wakeHoldView) wakeHoldInspection {
 	return wakeHoldInspection{}
 }
+
+func inspectOpsPiBridgeDelivery(string, string, time.Time) *wakeDoorbellDelivery {
+	return nil
+}

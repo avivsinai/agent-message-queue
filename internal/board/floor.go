@@ -116,9 +116,10 @@ type Station struct {
 	// status: self-reports, quoted, never facts. The published station
 	// keeps the seat's own text whatever its age; what the plate shows and
 	// when it hides it are page decisions (summarizeStation).
-	Says         string                 `json:"says,omitempty"`
-	Status       string                 `json:"status,omitempty"`
-	HookActivity *presence.HookActivity `json:"hook_activity,omitempty"`
+	Says             string                 `json:"says,omitempty"`
+	Status           string                 `json:"status,omitempty"`
+	HookActivity     *presence.HookActivity `json:"hook_activity,omitempty"`
+	DoorbellDelivery *DoorbellDelivery      `json:"doorbell_delivery,omitempty"`
 	// StatusAgeSeconds is how long ago the status was set, dated from
 	// when AMQ was read; absent when the record carries no age.
 	StatusAgeSeconds float64 `json:"status_age_seconds,omitempty"`
@@ -416,6 +417,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		}
 	}
 	st.HookActivity = a.HookActivity
+	st.DoorbellDelivery = projectDoorbellDelivery(a.DoorbellDelivery, now)
 	st.olderStatus = olderStatus(a.PresenceStatus)
 	st.olderSays = olderNote(a.Note, a.NoteAt, now, FreshnessWindow(cfg))
 	if st.olderSays != "" {
@@ -961,7 +963,7 @@ func floorCounts(m Model) (states []string, dormant string) {
 // stationSummary is what a station shows on every face. Every value is
 // cleaned for display.
 type stationSummary struct {
-	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, HookLine, Older, Limit, Spend string
+	Harness, Now, NowStage, NowMore, Shared, Inbox, Activity, Wake, Says, Status, HookLine, DoorbellLine, Older, Limit, Spend string
 	// May is the seat's may-wait note from an unconfirmed prompt marker
 	// that another state rule outranked: the plate shows it in its notes.
 	May string
@@ -993,6 +995,70 @@ func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFo
 	return line, ""
 }
 
+func (st Station) hasProvenDoorbellWork() bool {
+	return st.DoorbellDelivery != nil &&
+		(st.DoorbellDelivery.State == "queued" || st.DoorbellDelivery.State == "turn_running")
+}
+
+func projectDoorbellDelivery(d *DoorbellDelivery, now time.Time) *DoorbellDelivery {
+	if d == nil {
+		return nil
+	}
+	switch d.State {
+	case "queued", "claimed", "turn_running":
+	default:
+		return nil
+	}
+	out := &DoorbellDelivery{
+		State:      d.State,
+		AttemptID:  clean(d.AttemptID),
+		Generation: clean(d.Generation),
+		Inspect:    clean(d.Inspect),
+	}
+	switch d.AgeSource {
+	case "enqueued", "oldest_unread", "started":
+		if observed, err := time.Parse(time.RFC3339Nano, d.ObservedAt); err == nil && !observed.After(now.Add(time.Minute)) {
+			elapsed := max(int64(now.Sub(observed).Seconds()), 0)
+			out.ObservedAt = observed.UTC().Format(time.RFC3339Nano)
+			out.AgeSource = d.AgeSource
+			out.AgeSeconds = &elapsed
+		}
+	}
+	return out
+}
+
+func doorbellDeliverySummary(d *DoorbellDelivery, now time.Time) string {
+	projected := projectDoorbellDelivery(d, now)
+	if projected == nil {
+		return ""
+	}
+	var label string
+	switch projected.State {
+	case "queued":
+		label = "queued behind current turn"
+	case "claimed":
+		label = "claimed, start unobserved"
+	case "turn_running":
+		label = "doorbell turn running"
+	default:
+		return ""
+	}
+	if projected.ObservedAt != "" && projected.AgeSource != "" {
+		if observed, err := time.Parse(time.RFC3339Nano, projected.ObservedAt); err == nil {
+			elapsed := max(time.Duration(0), now.Sub(observed))
+			switch projected.AgeSource {
+			case "enqueued":
+				label += " (enqueued " + age(elapsed) + " ago)"
+			case "oldest_unread":
+				label += " (oldest unread " + age(elapsed) + " ago)"
+			case "started":
+				label += " (started " + age(elapsed) + " ago)"
+			}
+		}
+	}
+	return label
+}
+
 func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Time) stationSummary {
 	s := stationSummary{Harness: clean(harnessName(st.Harness)), Now: "no owned work", Says: cleanTitle(st.Says), Limit: clean(st.LimitNote)}
 	// A status is never shown as current: the presence record has no set
@@ -1001,6 +1067,7 @@ func summarizeStation(st Station, cards map[string]Card, cfg Config, now time.Ti
 	// once, on every face.
 	var olderActivity string
 	s.HookLine, olderActivity = hookActivitySummary(st.HookActivity, now, FreshnessWindow(cfg))
+	s.DoorbellLine = doorbellDeliverySummary(st.DoorbellDelivery, now)
 	// What the plate hides joins the side sheet under Older notes: a note
 	// past the freshness window, and every status (the presence record has
 	// no set time for its text, so a status is never shown as current).
