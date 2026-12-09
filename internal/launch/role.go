@@ -23,7 +23,7 @@ const (
 
 // roleSeatFields are the seat fields a role supplies. A seat that names a
 // role sets none of them; it holds only handle, role, cwd and named.
-var roleSeatFields = []string{"command", "adapter", "env", "resume_policy", "initial_input", "wrapper"}
+var roleSeatFields = []string{"command", "adapter", "env", "resume_policy", "initial_input", "resume_input", "wrapper"}
 
 // roleFile is the decoded form of a role. Its fields are spelled as in a seat
 // entry; handle, cwd, named and role belong to the seat, so the strict decode
@@ -35,6 +35,7 @@ type roleFile struct {
 	Env          map[string]string    `json:"env,omitempty"`
 	ResumePolicy ResumePolicy         `json:"resume_policy"`
 	InitialInput *InitialInputRequest `json:"initial_input,omitempty"`
+	ResumeInput  *InitialInputRequest `json:"resume_input,omitempty"`
 	Wrapper      *Wrapper             `json:"wrapper,omitempty"`
 }
 
@@ -104,6 +105,7 @@ func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields m
 	agent.Env = role.Env
 	agent.ResumePolicy = role.ResumePolicy
 	agent.InitialInput = role.InitialInput
+	agent.ResumeInput = role.ResumeInput
 	agent.Wrapper = role.Wrapper
 	applySeatDefaults(agent, roleFields)
 	return nil

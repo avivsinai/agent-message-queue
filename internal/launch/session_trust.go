@@ -30,8 +30,11 @@ func (r ReconcileRequest) planTrust(plan Plan) (planTrust, error) {
 		if agent.ApprovalReviewer != "" {
 			reviewers[agent.Handle] = agent.ApprovalReviewer
 		}
-		input := declared[agent.Handle].InitialInput
-		if agent.InitialInput != nil && (input == nil || input.Kind != agent.InitialInput.Kind || input.SHA256 != agent.InitialInput.SHA256) {
+		matches := func(input *InitialInputRequest) bool {
+			return input != nil && agent.InitialInput != nil && input.Kind == agent.InitialInput.Kind && input.SHA256 == agent.InitialInput.SHA256
+		}
+		seat := declared[agent.Handle]
+		if agent.InitialInput != nil && !matches(seat.InitialInput) && !matches(seat.ResumeInput) {
 			return planTrust{}, fmt.Errorf("initial input differs from the declaration for %q", agent.Handle)
 		}
 	}
@@ -68,9 +71,9 @@ func (a *staticAgentPlan) normalizeSessionCarrier(config ProjectAgentConfig, ses
 		a.Execution = canonicalPlanExecution(a.Execution)
 	}
 	argv := a.Argv
-	if a.InitialInput != nil && config.InitialInput != nil && a.InitialInput.ArgvIndex == len(argv)-1 {
-		// The expanded declaration binds the initial input, which a resumed
-		// conversation can omit. Its runtime validation precedes this projection.
+	if a.InitialInput != nil && (config.InitialInput != nil || config.ResumeInput != nil) && a.InitialInput.ArgvIndex == len(argv)-1 {
+		// The declaration binds either carrier by exact digest. A fresh plan
+		// omits resume input; a resume usually omits initial input.
 		argv = argv[:len(argv)-1]
 		a.InitialInput = nil
 	}
