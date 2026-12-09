@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/execidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/pi"
 	"github.com/avivsinai/agent-message-queue/internal/wakelock"
@@ -16,46 +17,67 @@ import (
 func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRuntimeState) (string, error) {
 	exited := state == launch.SeatExited || state == launch.SeatWaiting
 	replacement := state == launch.SeatExited || state == launch.SeatReplacement
-	if replacement && !launch.ResumeProven(ticket.Provider) {
+	defaultTmux := ticket.Backend == launch.LauncherTMux && !ticket.RecoverExitedSeat
+	if replacement && !defaultTmux && !launch.ResumeProven(ticket.Provider) {
 		return "", fmt.Errorf("runtime conversation evidence unavailable for %s", ticket.Provider)
 	}
 	root, handle := ticket.SessionRoot, ticket.Handle
 	holder := ticket.SeatExecHolder()
 	if holder == nil {
-		return "", fmt.Errorf("seat has no recorded exec holder")
+		if !defaultTmux {
+			return "", fmt.Errorf("seat has no recorded exec holder")
+		}
+		if exited {
+			return checkDefaultTmuxExitedRuntime(ticket)
+		}
+		resolved, err := defaultTmuxLiveExecHolder(ticket)
+		if err != nil {
+			return "", err
+		}
+		holder = &resolved
 	}
 	exec := *holder
 	observation := inspectWakeLock(root, handle)
 	if exited && !observation.Exists && observation.Status == wakeLockMissing {
 		return "", nil
 	}
-	lock := observation.Lock
-	owner := lock.Owner
-	if owner == nil && lock.ResumeSchema == wakelock.ResumeSchemaV2 {
-		owner = lock.ResumeOwner
-	}
-	if owner == nil || wakelock.ValidateAuthoritativeOwner(*owner) != nil || owner.PID != exec.PID || owner.ProcessStart != exec.ProcessStart || launch.CompareBootID(owner.BootID, exec.BootID) != launch.BootIDMatch || lock.Agent != handle || lock.Generation == "" {
-		return "", fmt.Errorf("wake owner does not match the recorded exec; inspect amq wake check --me %s", handle)
-	}
-	// Linux wake locks lack a PID namespace. A live process tree can prove
-	// ownership there, but that evidence disappears when the exec exits.
-	// Darwin has one PID space, so a positively stale matching lock suffices.
-	if exited {
-		if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
-			return "", nil
+	wake := ""
+	wakeDisabled := !exited && defaultTmux && ticket.Execution != nil && ticket.Execution.WakeMode == "disabled"
+	if wakeDisabled {
+		if observation.Exists || observation.Status != wakeLockMissing {
+			return "", fmt.Errorf("unexpected wake lock while wake is disabled; inspect amq wake check --me %s", handle)
 		}
-		return "", fmt.Errorf("previous wake is %s; inspect amq wake check --me %s", observation.Status, handle)
+		wake = "disabled"
+	} else {
+		lock := observation.Lock
+		owner := lock.Owner
+		if owner == nil && lock.ResumeSchema == wakelock.ResumeSchemaV2 {
+			owner = lock.ResumeOwner
+		}
+		if owner == nil || wakelock.ValidateAuthoritativeOwner(*owner) != nil || owner.PID != exec.PID || owner.ProcessStart != exec.ProcessStart || launch.CompareBootID(owner.BootID, exec.BootID) != launch.BootIDMatch || lock.Agent != handle || lock.Generation == "" {
+			return "", fmt.Errorf("wake owner does not match the recorded exec; inspect amq wake check --me %s", handle)
+		}
+		// Linux wake locks lack a PID namespace. A live process tree can prove
+		// ownership there, but that evidence disappears when the exec exits.
+		// Darwin has one PID space, so a positively stale matching lock suffices.
+		if exited {
+			if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
+				return "", nil
+			}
+			return "", fmt.Errorf("previous wake is %s; inspect amq wake check --me %s", observation.Status, handle)
+		}
+		if observation.Status != wakeLockValid || !observation.IdentityConfirmed || !observation.Process.Running {
+			return "", fmt.Errorf("matching wake is not live")
+		}
+		if runtime.GOOS == "linux" && !launch.ProcessRunsUnder(lock.PID, exec) {
+			return "", fmt.Errorf("wake process cannot be tied to the exec in this PID namespace")
+		}
+		wake = fmt.Sprintf("%s/%d/%s", lock.Generation, lock.PID, lock.ProcessStart)
 	}
-	if observation.Status != wakeLockValid || !observation.IdentityConfirmed || !observation.Process.Running {
-		return "", fmt.Errorf("matching wake is not live")
-	}
-	if runtime.GOOS == "linux" && !launch.ProcessRunsUnder(lock.PID, exec) {
-		return "", fmt.Errorf("wake process cannot be tied to the exec in this PID namespace")
-	}
-	// A neighbor supplies its original process, record and wake. Only the
-	// replaced process must establish that it resumed the requested ID.
-	wake := fmt.Sprintf("%s/%d/%s", lock.Generation, lock.PID, lock.ProcessStart)
-	if !replacement {
+	// A neighbor supplies its original process, record and wake. Only a
+	// resumed replacement must establish that it resumed the requested ID;
+	// Path B fresh replacements have no prior conversation ID to resume.
+	if !replacement || (defaultTmux && (ticket.ConversationID == "" || !launch.ResumeProven(ticket.Provider))) {
 		return wake, nil
 	}
 	var id string
@@ -78,4 +100,69 @@ func checkManagedSeatRuntime(ticket launch.ExecutionTicket, state launch.SeatRun
 		return "", fmt.Errorf("running provider has not confirmed saved conversation %s", ticket.ConversationID)
 	}
 	return wake, nil
+}
+
+func ticketRootIdentity(ticket launch.ExecutionTicket) (string, error) {
+	if ticket.SessionIdentity != "" {
+		return ticket.SessionIdentity, nil
+	}
+	return fsq.StableTreeIdentity(ticket.SessionRoot)
+}
+
+func checkDefaultTmuxExitedRuntime(ticket launch.ExecutionTicket) (string, error) {
+	rootID, err := ticketRootIdentity(ticket)
+	if err != nil || rootID == "" {
+		return "", fmt.Errorf("session identity unavailable for %s", ticket.Handle)
+	}
+	entries, err := execidentity.List()
+	if err != nil {
+		return "", err
+	}
+	for _, entry := range entries {
+		rec := entry.Record
+		if rec.Me != ticket.Handle || !fsq.SamePersistedTreeIdentity(rootID, rec.RootID) {
+			continue
+		}
+		if state, why := launch.InspectHolder(rec.Holder); state != launch.LeaseStale {
+			return "", fmt.Errorf("seat process for %s is not proven exited (%s)", ticket.Handle, why)
+		}
+	}
+	observation := inspectWakeLock(ticket.SessionRoot, ticket.Handle)
+	if !observation.Exists && observation.Status == wakeLockMissing {
+		return "", nil
+	}
+	if runtime.GOOS == "darwin" && wakeLockStaleFromProcessExamination(observation) {
+		return "", nil
+	}
+	return "", fmt.Errorf("previous wake is %s; inspect amq wake check --me %s", observation.Status, ticket.Handle)
+}
+
+func defaultTmuxLiveExecHolder(ticket launch.ExecutionTicket) (launch.HolderIdentity, error) {
+	if ticket.ProviderProcess != nil {
+		if state, _ := launch.InspectHolder(*ticket.ProviderProcess); state == launch.LeaseValid {
+			return *ticket.ProviderProcess, nil
+		}
+		return launch.HolderIdentity{}, fmt.Errorf("recorded provider process for %s is not live", ticket.Handle)
+	}
+	rootID, err := ticketRootIdentity(ticket)
+	if err != nil || rootID == "" {
+		return launch.HolderIdentity{}, fmt.Errorf("session identity unavailable for %s", ticket.Handle)
+	}
+	entries, err := execidentity.List()
+	if err != nil {
+		return launch.HolderIdentity{}, err
+	}
+	for _, entry := range entries {
+		if !entry.Current {
+			continue
+		}
+		rec := entry.Record
+		if rec.Me != ticket.Handle || !fsq.SamePersistedTreeIdentity(rootID, rec.RootID) {
+			continue
+		}
+		if state, _ := launch.InspectHolder(rec.Holder); state == launch.LeaseValid {
+			return rec.Holder, nil
+		}
+	}
+	return launch.HolderIdentity{}, fmt.Errorf("seat %s has no verified live exec identity", ticket.Handle)
 }
