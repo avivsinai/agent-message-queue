@@ -41,6 +41,7 @@ type ownerActionSpec struct {
 	expiredText       string
 	plan              func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string)
 	preReserve        func(ctx context.Context, store board.Store, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string
+	execute           func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome
 	interpret         func(q board.AnswerRequest, plan ownerActionPlan, raw []byte, cmdErr error) ownerActionOutcome
 }
 
@@ -86,7 +87,9 @@ func allowlistedOwnerArgv(argv []string) bool {
 }
 
 func runOwnerAction(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, spec ownerActionSpec, versionMatches func(context.Context) bool) board.AnswerResult {
-	return runOwnerActionWithExec(ctx, store, env, state, q, spec, execPinnedOwnerAMQ, versionMatches)
+	// A nil executor selects the production CLI command. An explicit executor
+	// keeps the command-interpreter seam used by the other owner-action kinds.
+	return runOwnerActionWithExec(ctx, store, env, state, q, spec, nil, versionMatches)
 }
 
 func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, spec ownerActionSpec, execCmd ownerCommandFunc, versionMatches func(context.Context) bool) board.AnswerResult {
@@ -214,8 +217,16 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if plan.stdin != "" {
 		stdin = strings.NewReader(plan.stdin)
 	}
-	raw, cmdErr := execCmd(sendCtx, pinned, env.Dir, plan.argv, stdin)
-	outcome := spec.interpret(q, plan, raw, cmdErr)
+	var outcome ownerActionOutcome
+	if spec.execute != nil {
+		outcome = spec.execute(sendCtx, pinned, q, plan, execCmd)
+	} else {
+		if execCmd == nil {
+			execCmd = execPinnedOwnerAMQ
+		}
+		raw, cmdErr := execCmd(sendCtx, pinned, env.Dir, plan.argv, stdin)
+		outcome = spec.interpret(q, plan, raw, cmdErr)
+	}
 	if outcome.commit {
 		if err := store.CommitOwnerAction(q, board.OwnerActionPending, outcome.state, outcome.result, nil, outcome.terminal); err != nil {
 			return uncertainAt(plan.root, plan.thread, "action completed but its result could not be saved")

@@ -50,6 +50,19 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	return runOwnerAction(ctx, store, env, state, q, ownerSendSpec(), versionMatches)
 }
 
+func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
+	var outcome ownerActionOutcome
+	if execCmd == nil {
+		sent := deliverOwnerMessage(ctx, pinned, plan.root, plan.session, q.Handle, q.Kind, q.Text)
+		outcome = ownerActionOutcome{result: sent, state: board.OwnerSendSent, commit: sent.ID != ""}
+	} else {
+		raw, sendErr := execCmd(ctx, pinned, pinned.Dir, plan.argv, strings.NewReader(plan.stdin))
+		outcome = ownerSendSpec().interpret(q, plan, raw, sendErr)
+	}
+	outcome.result.ActionID = q.ActionID
+	return outcome
+}
+
 // deliverOwnerMessage only dispatches a message through the existing pinned
 // AMQ CLI. The caller resolves env to the authenticated, server-selected
 // childRoot before checking its real roster. A caller-owned action journal can
@@ -93,6 +106,7 @@ func ownerSendSpec() ownerActionSpec {
 			}
 			return ""
 		},
+		execute: executeOwnerMessage,
 		interpret: func(q board.AnswerRequest, plan ownerActionPlan, raw []byte, sendErr error) ownerActionOutcome {
 			var report struct {
 				ID, Thread string
