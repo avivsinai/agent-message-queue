@@ -339,6 +339,7 @@ func canonicalWorktreePath(projectRoot, declared string) (string, string, error)
 
 type gitWorktreeRecord struct {
 	Path, Commit, Branch string
+	Bare                 bool
 	Prunable             bool
 	Locked               bool
 	LockReason           string
@@ -373,6 +374,8 @@ func worktreeRegistry(ctx context.Context, projectRoot string) ([]gitWorktreeRec
 			if !utf8.ValidString(current.Branch) {
 				return nil, worktreeError("worktree_identity_unreadable", "worktree branch is not UTF-8")
 			}
+		case line == "bare":
+			current.Bare = true
 		case line == "locked":
 			current.Locked = true
 		case strings.HasPrefix(line, "locked "):

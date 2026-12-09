@@ -151,6 +151,9 @@ type Model struct {
 	// mailbox is counted in Dormant.
 	Stations []Station          `json:"stations"`
 	Dormant  []DormantMailboxes `json:"dormant_mailboxes"`
+	// RemovableWorktrees lists linked worktrees whose HEAD is reachable from
+	// origin's default branch and that have no modified or untracked files.
+	RemovableWorktrees []RemovableWorktree `json:"removable_worktrees,omitempty"`
 	// Conversations are the harness sessions AMQ records tie to agents; they
 	// attribute usage to workers.
 	Conversations []Conversation `json:"-"`

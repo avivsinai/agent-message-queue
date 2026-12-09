@@ -722,6 +722,16 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		}
 		fmt.Fprintf(b, "  %s: %s\n", dormant, strings.Join(by, ", "))
 	}
+	if len(m.RemovableWorktrees) > 0 {
+		b.WriteString("  removable worktrees (merged, clean):\n")
+		for _, wt := range m.RemovableWorktrees {
+			seat := "seat unknown"
+			if s := clean(wt.Seat); s != "" {
+				seat = "added by " + s
+			}
+			fmt.Fprintf(b, "    %s · %s · %s\n", clean(wt.Path), seat, clean(wt.RemoveCommand))
+		}
+	}
 }
 
 func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]string) {

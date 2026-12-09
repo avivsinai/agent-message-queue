@@ -176,9 +176,10 @@ type pageFloor struct {
 	Coverage  pageGaps
 	// Unreachable is one sentence per requester project the board cannot
 	// answer, above the state rules like the other coverage notes.
-	Unreachable []string
-	DormantBy   []string
-	Sessions    []pageFloorSession
+	Unreachable        []string
+	DormantBy          []string
+	Sessions           []pageFloorSession
+	RemovableWorktrees []pageRemovableWorktree
 	// Agents folds the old Agents view in: the sessions with wake and
 	// presence observations, then the quiet ones under one disclosure.
 	Roster      []pageSession
@@ -195,6 +196,10 @@ type pageCount struct {
 
 type pageProblem struct {
 	Kind, KindLabel, Text, SeatID, Detail string
+}
+
+type pageRemovableWorktree struct {
+	Path, Seat, Command string
 }
 
 type pageFloorSession struct {
@@ -416,6 +421,13 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 		last.Stations = append(last.Stations, ps)
 	}
 	f.SetupNote = notMeasuredSetupNote(setupKeys)
+	for _, wt := range m.RemovableWorktrees {
+		f.RemovableWorktrees = append(f.RemovableWorktrees, pageRemovableWorktree{
+			Path:    clean(wt.Path),
+			Seat:    clean(wt.Seat),
+			Command: clean(wt.RemoveCommand),
+		})
+	}
 	for i := range f.Sessions {
 		f.Sessions[i].Count = pluralize(len(f.Sessions[i].Stations), "seat")
 	}

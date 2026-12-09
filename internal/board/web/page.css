@@ -539,6 +539,14 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .floor-problems-note { margin-bottom: 1.5rem; color: var(--muted); }
 .floor-no-problems { margin-bottom: 1.5rem; color: var(--muted); }
 .floor-setup-note { margin-bottom: 1.25rem; max-width: 66ch; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
+.floor-worktrees { margin-top: 1.5rem; max-width: 78rem; }
+.removable-worktrees { list-style: none; padding: .25rem 1.25rem; margin: 0; display: grid; gap: 0; border: 1px solid var(--line); background: var(--surface); border-radius: .875rem; }
+.removable-worktrees > li { padding-block: .625rem; font-size: .875rem; line-height: 1.5; overflow-wrap: anywhere; }
+.removable-worktrees > li + li { border-top: 1px solid var(--divider); }
+.removable-worktrees .worktree-path { font-family: var(--font-code); font-weight: 500; }
+.removable-worktrees .worktree-seat { color: var(--muted); }
+.removable-worktrees .worktree-cmd { font-family: var(--font-code); }
+.removable-worktrees .copy { margin-inline-start: .5rem; }
 .floor-sessions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2rem; }
 .floor-session { flex: 1 1 26rem; min-width: 0; max-width: 100%; }
 .floor-session:has(.station:nth-child(2)) { flex-grow: 3; flex-basis: 48rem; }

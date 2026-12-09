@@ -230,6 +230,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	default:
 		// The snapshot writer may precede this reader's build. This is
 		// text-only, so the JSON selection and other views do not add it.
+		state.AttachRemovableWorktrees(readCtx, &model)
 		notice := OlderPublisherNoticeWithCapability(publisher, version, state.Input.SelfRefresh)
 		err = board.WriteTextWithNotice(os.Stdout, model, notice)
 	}
