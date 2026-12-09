@@ -125,6 +125,13 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 		case slices.Contains(argv, "list"):
 			return []byte(`[{"id":"work-123","status":"` + status + `","assignee":"seat","external_ref":"gh-7"}]`), nil
 		case argv[1] == "close":
+			// A tracker enforces its own actor/assignee check on third-party finishes.
+			if !slices.Contains(argv, "--force") {
+				return nil, fmt.Errorf("cannot close work-123: assignee is seat; reclaim or use --force")
+			}
+			if len(argv) != 6 || argv[4] != "--reason" || !strings.Contains(argv[5], "finished by reviewer") || !strings.Contains(argv[5], "example/project#7") || !strings.Contains(argv[5], oid) {
+				return nil, fmt.Errorf("close missing verified finisher or evidence: %q", argv)
+			}
 			closes++
 			status = "closed"
 			return nil, nil
@@ -136,8 +143,23 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 	finish := func(actor string) dispatch.Result {
 		return dispatchResult(t, root, run, "finish", "work-123", "--me", actor, "--tracker", "beads")
 	}
+	// A failed tracker write leaves the bus leg committed. Retrying must
+	// reuse the first completion notice and finish only the outstanding leg.
+	failedRun := func(argv []string) ([]byte, error) {
+		if argv[0] == "bd" && argv[1] == "close" {
+			return nil, fmt.Errorf("tracker unavailable")
+		}
+		return run(argv)
+	}
+	out, _, firstErr := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"finish", "work-123", "--me", "reviewer", "--tracker", "beads", "--root", root, "--json"}, failedRun, syncSharedPR)
+	})
+	var first dispatch.Result
+	if firstErr == nil || json.Unmarshal([]byte(out), &first) != nil || !first.BusCommitted || first.Notice == "" || first.FailedLeg != "tracker" {
+		t.Fatalf("first finish = %s, %v", out, firstErr)
+	}
 	reviewer, retry := finish("reviewer"), finish("reviewer")
-	if reviewer.BusClosed || reviewer.Notice == "" || retry.Notice != reviewer.Notice {
+	if reviewer.BusClosed || reviewer.Notice != first.Notice || retry.Notice != reviewer.Notice || reviewer.FailedLeg != "" {
 		t.Fatalf("reviewer %+v, retry %+v", reviewer, retry)
 	}
 	n, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "lead"), reviewer.Notice+".md"))
