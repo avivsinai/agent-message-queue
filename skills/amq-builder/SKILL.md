@@ -34,5 +34,6 @@ Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails 
 
 ## Completion check
 
+- Update the README, COOP.md, CLAUDE.md, docs or skills that describe a changed user-visible behavior in the same PR.
 - Report deviations with `amq reply --id <request-id> --kind status --labels deviation --subject "<reason>" --body "<progress>"`.
 - Close the initiator's request (`--kind status --labels done`) on its thread once the requested work (including review when named) is complete, with the result and verification evidence. Send no "started" or ETA messages unless asked.
