@@ -88,6 +88,13 @@ func runLaunchResumeAll(args []string) error {
 		if err != nil {
 			state = launch.RebootState{Status: "action_required", Reason: "resume_failed", Remedy: err.Error()}
 		}
+		if targeted && state.Status == "skipped" {
+			state.Status = "action_required"
+			state.Remedy = "Targeted resume did not start " + *session + ": " + state.Reason + ". Inspect amq session list --json and the launch binding before retrying."
+			if state.Reason == "outside_session_pin" || state.Reason == "outside_selected_root" {
+				state.Remedy = "Run from that session's own context, or unset AM_SESSION or AM_ROOT and retry from its project."
+			}
+		}
 		row.RebootState = state
 		rows = append(rows, row)
 		failed = failed || row.Status == "action_required"

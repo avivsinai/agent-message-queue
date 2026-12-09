@@ -19,14 +19,19 @@ type rebootFixtureBackend struct {
 	launch.Commands
 	created         int
 	conversationIDs []string
+	inspect         launch.InspectStatus
 }
 
 func (*rebootFixtureBackend) Detect() launch.DetectResult {
 	profile := launch.TmuxProfile()
 	return launch.DetectResult{Available: true, Profile: profile, Effective: profile.Capabilities, HostIdentity: "host:test", InstanceIdentity: "socket:test"}
 }
-func (*rebootFixtureBackend) Inspect(launch.InspectRequest) (launch.InspectResult, error) {
-	return launch.InspectResult{Status: launch.InspectAbsent}, nil
+func (b *rebootFixtureBackend) Inspect(launch.InspectRequest) (launch.InspectResult, error) {
+	status := b.inspect
+	if status == "" {
+		status = launch.InspectAbsent
+	}
+	return launch.InspectResult{Status: status}, nil
 }
 func (*rebootFixtureBackend) VerifyTerminalsAbsent(context.Context, launch.BindingRecord) error {
 	return nil
@@ -168,6 +173,48 @@ func TestLaunchResumeSessionRequiresExactGeneration(t *testing.T) {
 			}
 			if got := backend.conversationIDs[len(backend.conversationIDs)-1]; got != conversationID {
 				t.Fatalf("resumed conversation = %q, want saved %q", got, conversationID)
+			}
+		})
+	}
+}
+
+// Review of PR #2022: a targeted skip must not report success.
+func TestLaunchResumeSessionRefusesSkippedStates(t *testing.T) {
+	for _, test := range []struct {
+		name, reason string
+		prepare      bool
+	}{
+		{name: "layout already present", reason: "layout_present", prepare: true},
+		{name: "closed session", reason: "no_binding"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab")
+			bin := t.TempDir()
+			if err := os.WriteFile(filepath.Join(bin, "claude"), []byte("#!/bin/sh\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			launchAdapters = func(launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				return map[string]launch.HarnessAdapter{"claude": rebootClaudeAdapter{launch.NewClaudeAdapter("claude")}}, nil
+			}
+			backend := &rebootFixtureBackend{}
+			launchBackends = func() map[string]launch.Backend { return map[string]launch.Backend{launch.LauncherTMux: backend} }
+			generation := "generation"
+			if test.prepare {
+				generation, _ = prepareRebootSession(t, project, "collab", "f1421125-ef57-4914-b4e9-4bf2d1d08950")
+				backend.inspect = launch.InspectPresent
+			}
+			created := backend.created
+			out, _, err := captureEnvOutput(t, func() error {
+				return runLaunch([]string{"resume", "--session", "collab", "--if-generation", generation, "--json"})
+			})
+			var report struct{ Sessions []resumeRow }
+			if json.Unmarshal([]byte(out), &report) != nil || len(report.Sessions) != 1 {
+				t.Fatalf("output = %q, error = %v", out, err)
+			}
+			row := report.Sessions[0]
+			if GetExitCode(err) != ExitActionRequired || row.Status != "action_required" || row.Reason != test.reason || row.Remedy == "" || backend.created != created {
+				t.Fatalf("targeted skip = %+v, creates = %d, error = %v", row, backend.created, err)
 			}
 		})
 	}
