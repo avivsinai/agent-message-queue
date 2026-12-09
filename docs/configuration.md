@@ -141,6 +141,88 @@ read and write:
 - A missing `~/.amq/wake.settings` always means no machine layer, even when
   `~/.amq` fails the checks.
 
+## Usage state
+
+`~/.amq/usage` contains local plan facts, collection coordination, and the
+derived transcript history cache. They never enter a project queue root or a
+remote snapshot. Transcript history lives under `history-v1/`:
+
+- `collector.lock` and `journal.json` belong only to history collection.
+  They are separate from the plan-facts lock and journal. Completed attempts
+  are pruned on the same rules as the plan-facts journal.
+- `index.json` holds per-transcript cursors and is capped at 32 MiB. Named
+  per-transcript records hold compact response keys, attribution, and counts,
+  not message text. Each record is capped at 128 MiB. Both read and write
+  enforce these caps. A write that would exceed one is refused before replacing
+  the last readable file. Normally loaded invalid files move aside under one
+  `.unreadable` name. Index rebuilding skips an invalid retained record rather
+  than including it as usable history.
+- A history pass has its own deadline and byte budget (512 MiB by default).
+  It checks the deadline between line chunks and recovery records. Record and
+  recovery reads count against its byte budget. A tiny pass can advance one
+  bounded source row or recovered record past its remaining budget, which
+  prevents a stalled cursor. One transcript line is capped at 16 MiB; a
+  larger line is skipped through its next newline, without advancing further
+  after the deadline. Unverified row and file format versions stay in the
+  records with an explicit count.
+- Setting aside a corrupt index preserves the source beside it, then
+  atomically publishes an empty pending checkpoint before reading any
+  recovered record. Index recovery processes sorted records in bounded
+  batches. A committed batch stores its file metadata and last processed
+  record filename, so the next pass resumes after that checkpoint. A
+  non-corruption read error is counted, advances past that file, and requests
+  one retry after the remaining records are recovered. A second identical
+  failure records its size, modification time, and mode in a separate
+  metadata marker. The rebuilt usable index clears `Pending` and keeps `More`
+  set; the deferred record is not read again until that metadata changes.
+  Unchanged deferred records use marker-only checks, without another full
+  recovery or revision bump. A changed marker retries only its named record.
+  A repaired valid record takes precedence over its stale marker. Ordinary
+  record writes use the same pending protocol.
+- An oversized record keeps its last valid cursor and reports a write failure;
+  other files can continue while the global index and budgets fit. Past 90%
+  of the index limit, the collector commits a readable, capacity-limited
+  subset with `full=true`, `unindexed_files` set, and `pending` cleared. It
+  drops new paths first, then the oldest known paths by transcript
+  modification time, until the index is under 75%. A save does not fail just
+  because the index is too large. Omitted entries and transcripts are counted;
+  their retained record bodies are never deleted. Known indexed paths can
+  still append within their record limits, but new paths are not admitted
+  while the index is full. The collector computes candidate entry sizes once,
+  fits the index once, and writes it atomically. Capacity checks count omitted
+  records and discovered transcripts from filenames and metadata without
+  re-reading their bodies. Limits never silently delete valid history or
+  bypass the configured budgets.
+- This is a machine-local, full-history archive: valid records, including
+  those for transcripts no longer present, are retained indefinitely. There
+  is no total on-disk cap or automatic eviction. Per-file and per-index limits
+  are not retention limits. Disabling usage collection stops new work; the
+  explicit reset below is how an operator discards this retained history.
+- A one-shot sync does not collect history. After facts publish, the watch
+  event scheduler checks that usage collection is enabled, then makes one
+  history pass with the caller's deadline before waiting. Partial work is
+  retained for the next pass.
+- Watch validates and atomically publishes `view.json` from the deduplicated
+  history and current effective list prices. Serving retains the pinned
+  history store after its first successful open, then reads this bounded,
+  machine-local document after publication and retains its last valid copy
+  when a changed document cannot be read. A failed open returns its error and
+  can be retried by a later HTTP probe. The view uses its size and nanosecond
+  modification time to avoid unchanged reads and repeated directory opens. It never reads
+  transcripts, history indexes, prices, or provider processes for this view.
+  The derived document is not a plan-facts result, project snapshot, or
+  sync/remote payload.
+- The independent history journal records `history_publish.at` for each
+  publication attempt, including a healthy refresh that leaves `view.json`
+  unchanged. Its `error_code` is `history_write` after a failed document
+  write and empty after a successful attempt. A failed document write retains
+  the last good document and last-pass summary. Journal validation admits only
+  those outcomes; an unreadable or unwritable journal is not replaced.
+- To clear derived history, stop usage collectors and remove `history-v1/`.
+  The next watch pass rebuilds it from surviving source transcripts, capped as
+  above. This reset permanently discards retained history for deleted
+  transcripts. There is no automatic deletion of those records.
+
 ## Machine agent credential
 
 The AMQ Remote machine agent that runs inside `amq-remote serve` (see

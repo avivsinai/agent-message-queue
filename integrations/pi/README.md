@@ -118,6 +118,11 @@ when the session starts after the trust answer, when pi stops waiting on a
 prompt, and at every session shutdown. The guard runs only when this
 extension is loaded.
 
+The bridge advertises its wake doorbell only after pi has an active model.
+Before that, the wake holds without typing and the bridge does not claim a
+doorbell. Model selection opens the exchange; a restored session uses the
+model already present at session start.
+
 ## Declare the target
 
 Add a kind `pi` entry to the `amq-remote` manifest

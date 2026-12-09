@@ -3,6 +3,8 @@
 // sanitized fact snapshot. Files are mode 0600 in a 0700 directory, every
 // write is atomic and synced with its directory before it returns, and only
 // facts and attempts are stored: no response body, transcript or credential.
+// Transcript history is derived, compact response keys under history-v1; its
+// cursor index and per-transcript records follow the same durability rules.
 package usagecache
 
 import (

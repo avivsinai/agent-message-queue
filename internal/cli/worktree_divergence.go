@@ -1,20 +1,16 @@
 package cli
 
 import (
-	"bytes"
-	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
-
-const gitDiagnosticTimeout = 2 * time.Second
 
 func checkLinkedWorktreeLocalHint(root, rootSource string) []opsHint {
 	if !worktreeLocalRootSource(rootSource) {
@@ -144,59 +140,19 @@ func presenceLastSeen(root, agent string) (time.Time, bool) {
 }
 
 func gitTopLevel(cwd string) (string, error) {
-	output, err := runGitDiagnostic(cwd, "rev-parse", "--show-toplevel")
+	top, err := workspace.TopLevel(cwd)
 	if err != nil {
 		return "", err
-	}
-	top := strings.TrimSpace(string(output))
-	if top == "" {
-		return "", fmt.Errorf("git returned an empty worktree root")
 	}
 	return canonicalDiagnosticPath(top), nil
 }
 
 func listGitWorktrees(cwd string) ([]string, error) {
-	output, err := runGitDiagnostic(cwd, "worktree", "list", "--porcelain", "-z")
-	if err != nil {
-		return nil, err
+	paths, err := workspace.List(cwd)
+	for i, path := range paths {
+		paths[i] = canonicalDiagnosticPath(path)
 	}
-	var worktrees []string
-	for _, field := range bytes.Split(output, []byte{0}) {
-		const prefix = "worktree "
-		if !bytes.HasPrefix(field, []byte(prefix)) {
-			continue
-		}
-		path := strings.TrimSpace(string(field[len(prefix):]))
-		if path != "" {
-			worktrees = append(worktrees, canonicalDiagnosticPath(path))
-		}
-	}
-	return worktrees, nil
-}
-
-func runGitDiagnostic(cwd string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitDiagnosticTimeout)
-	defer cancel()
-	cmdArgs := append([]string{"-C", cwd}, args...)
-	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	cmd.Env = gitDiagnosticEnv()
-	return cmd.Output()
-}
-
-func gitDiagnosticEnv() []string {
-	blocked := map[string]struct{}{
-		"GIT_COMMON_DIR": {},
-		"GIT_DIR":        {},
-		"GIT_WORK_TREE":  {},
-	}
-	env := make([]string, 0, len(os.Environ()))
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		if _, skip := blocked[key]; !skip {
-			env = append(env, entry)
-		}
-	}
-	return env
+	return paths, err
 }
 
 func pathWithin(parent, child string) bool {

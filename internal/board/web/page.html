@@ -112,7 +112,8 @@
     <h3 class="title" id="{{.ID}}">{{template "title" .}}</h3>
     {{if .Summary}}<p class="item-summary">{{.Summary}}</p>{{end}}
     <ul class="request-facts" aria-label="Observations">{{range .Facts}}<li class="observed-{{.State}}"><span class="observed-glyph" aria-hidden="true"><span class="mark mark-{{.State}}"></span></span>{{.Text}}</li>{{end}}</ul>
-    {{if .Progress}}<ul class="request-progress" aria-label="Latest progress">{{range .Progress}}<li><strong>{{.Seat}}</strong> · {{if .TimeAt}}<time datetime="{{.TimeAt}}">{{.Time}}</time>{{else}}{{.Time}}{{end}}{{if .Summary}}: {{.Summary}}{{else}}{{if .Read}} · <code>{{.Read.Command}}</code>{{else}} · summary and local read unavailable{{end}}{{end}}</li>{{end}}</ul>{{end}}
+    {{with .ReplacedBy}}<p>replaced by {{.ID}} · {{.Subject}}{{with .Read}} · <code>{{.Command}}</code>{{end}}</p>{{end}}
+    {{if .Progress}}<ul class="request-progress" aria-label="Latest progress">{{range .Progress}}<li><strong>{{.Seat}}</strong> · {{if .TimeAt}}<time datetime="{{.TimeAt}}">{{.Time}}</time>{{else}}{{.Time}}{{end}}{{if .Deviation}} · deviated: {{.Summary}}{{else if .Summary}}: {{.Summary}}{{else}}{{if .Read}} · <code>{{.Read.Command}}</code>{{else}} · summary and local read unavailable{{end}}{{end}}</li>{{end}}</ul>{{end}}
     {{if .Tasks}}<ul class="request-tasks" aria-label="Bound tasks">{{range .Tasks}}<li>{{.}}</li>{{end}}</ul>{{end}}
     <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .Obligation}}<span class="item-state">{{.Obligation}}</span>{{end}}<span class="c-owner">from {{.From}} to {{.To}}</span><span>Sent {{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time>{{if .ReplyIn}} ({{.ReplyIn}}){{end}}</span>{{end}}</div>
     <span class="c-ref sr-only">{{.MessageID}}</span>

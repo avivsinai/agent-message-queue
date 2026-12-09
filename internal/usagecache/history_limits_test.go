@@ -1,0 +1,70 @@
+package usagecache
+
+import (
+	"context"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/usage/edge"
+)
+
+func TestHistoryWriteLimitPreservesReadableIndex(t *testing.T) {
+	store, err := newHistoryStore(filepath.Join(t.TempDir(), "history"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/work/one.jsonl"
+	file := HistoryFile{Harness: "pi", Cwd: "/work/demo", Fingerprint: "test", Cursor: HistoryCursor{Size: 1, Offset: 1}}
+	if err := store.SaveIndex(HistoryIndex{Revision: 7, Files: map[string]HistoryFile{path: file}}); err != nil {
+		t.Fatal(err)
+	}
+	large := file
+	large.Cwd = strings.Repeat("x", maxHistoryIndex)
+	err = store.SaveIndex(HistoryIndex{Revision: 8, Files: map[string]HistoryFile{path: large}})
+	if !errors.Is(err, edge.ErrHistoryLimit) {
+		t.Fatalf("oversized index write = %v", err)
+	}
+	index, err := store.LoadIndex()
+	if err != nil || index.Revision != 7 || index.Files[path].Cwd != file.Cwd {
+		t.Fatalf("last readable index was replaced: revision=%d cwd=%q err=%v", index.Revision, index.Files[path].Cwd, err)
+	}
+}
+
+func TestHistoryRecoveryResumesWithinByteBudget(t *testing.T) {
+	store, err := newHistoryStore(filepath.Join(t.TempDir(), "history"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/work/a.jsonl", "/work/b.jsonl", "/work/c.jsonl"} {
+		if err := store.SaveRecord(historyFixtureRecord(path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	after := ""
+	seen := map[string]bool{}
+	for pass := 1; pass <= 3; pass++ {
+		budget := int64(1)
+		records, next, _, _, _, err := store.RecoverRecords(context.Background(), after, &budget, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(records) != 1 || budget >= 0 {
+			t.Fatalf("pass %d: records=%d remaining=%d", pass, len(records), budget)
+		}
+		if pass < 3 && (next == "" || next <= after) {
+			t.Fatalf("pass %d did not advance a resumable cursor: after=%q next=%q", pass, after, next)
+		}
+		if pass == 3 && next != "" {
+			t.Fatalf("completed recovery returned a further cursor: %q", next)
+		}
+		after = next
+		for path := range records {
+			seen[path] = true
+		}
+	}
+	if len(seen) != 3 {
+		t.Fatalf("resumed recovery saw %d records, want 3", len(seen))
+	}
+}

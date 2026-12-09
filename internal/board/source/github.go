@@ -18,7 +18,7 @@ import (
 
 // GitHubQuerySchema versions the query and its cache entries: a cache entry
 // written for another schema is a miss.
-const GitHubQuerySchema = "amq/board-github/v5"
+const GitHubQuerySchema = "amq/board-github/v6"
 
 // maxGitHubRepos bounds the aliases in the one query.
 const maxGitHubRepos = 10
@@ -326,7 +326,8 @@ const githubPRFields = `number title body url headRefName isDraft mergeable revi
         reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId author { login } commit { oid } } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup {
           state
-          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion } ... on StatusContext { context targetUrl state } } }
+          contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion startedAt databaseId checkSuite { app { slug } workflowRun { workflow { id } } } }
+            ... on StatusContext { context targetUrl state createdAt } } }
         } } } }`
 
 // GitHubQueryArgv builds the one query: one alias per repo plus the search
@@ -847,20 +848,66 @@ func httpsGitHubURL(u string) string {
 type ghFailedCheck struct{ name, url string }
 
 type ghStatusContext struct {
+	IsRequired                   *bool
 	Name, DetailsURL, Conclusion string
 	Context, TargetURL, State    string
+	StartedAt, CreatedAt         time.Time
+	DatabaseID                   int64
+	CheckSuite                   struct {
+		App         struct{ Slug string }
+		WorkflowRun struct{ Workflow struct{ ID string } }
+	}
 }
 
-func failedStatusCheck(nodes []ghStatusContext) ghFailedCheck {
+// A workflow and an external publisher can use the same check name on the same commit.
+func (c ghStatusContext) supersedes(old ghStatusContext) bool {
+	if c.Context != "" {
+		return c.Context == old.Context && c.CreatedAt.After(old.CreatedAt)
+	}
+	if c.Name == "" || c.Name != old.Name || c.CheckSuite != old.CheckSuite {
+		return false
+	}
+	if !c.StartedAt.IsZero() && !old.StartedAt.IsZero() && !c.StartedAt.Equal(old.StartedAt) {
+		return c.StartedAt.After(old.StartedAt)
+	}
+	return c.DatabaseID > 0 && old.DatabaseID > 0 && c.DatabaseID > old.DatabaseID
+}
+
+func projectHeadChecks(state string, nodes []ghStatusContext, truncated bool) (string, ghFailedCheck) {
+	// GitHub's aggregate may count a cancelled or superseded run as a failure.
+	// Only a complete set of contexts can establish a replacement aggregate.
+	reassess, pending := false, false
 	for _, c := range nodes {
-		if c.Name != "" && slices.Contains([]string{"FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}, c.Conclusion) {
-			return ghFailedCheck{name: c.Name, url: c.DetailsURL}
+		if slices.ContainsFunc(nodes, func(other ghStatusContext) bool { return other.supersedes(c) }) {
+			reassess = true
+			continue
 		}
-		if c.Context != "" && (c.State == "FAILURE" || c.State == "ERROR") {
-			return ghFailedCheck{name: c.Context, url: c.TargetURL}
+		result, name, url := c.Conclusion, c.Name, c.DetailsURL
+		if c.Context != "" {
+			result, name, url = c.State, c.Context, c.TargetURL
+		}
+		switch result {
+		case "FAILURE", "ERROR", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE":
+			if state != "ERROR" {
+				state = "FAILURE"
+			}
+			return state, ghFailedCheck{name: name, url: url}
+		case "SUCCESS", "NEUTRAL", "SKIPPED":
+		case "CANCELLED":
+			reassess, pending = true, true
+		default:
+			pending = true
 		}
 	}
-	return ghFailedCheck{}
+	if reassess && !truncated {
+		if pending {
+			return "PENDING", ghFailedCheck{}
+		}
+		if state == "FAILURE" || state == "ERROR" {
+			return "SUCCESS", ghFailedCheck{}
+		}
+	}
+	return state, ghFailedCheck{}
 }
 
 func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
@@ -891,7 +938,8 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	if n := pr.Commits.Nodes; len(n) > 0 {
 		headSHA = n[len(n)-1].Commit.OID
 		if rollup := n[len(n)-1].Commit.StatusCheckRollup; rollup != nil {
-			checks, failedCheck, checksTruncated = rollup.State, failedStatusCheck(rollup.Contexts.Nodes), rollup.Contexts.PageInfo.HasNextPage
+			checksTruncated = rollup.Contexts.PageInfo.HasNextPage
+			checks, failedCheck = projectHeadChecks(rollup.State, rollup.Contexts.Nodes, checksTruncated)
 		}
 	}
 	it := board.Item{

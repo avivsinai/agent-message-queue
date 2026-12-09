@@ -41,6 +41,7 @@ type TmuxSeatAttempt struct {
 	NeighborSeats      map[string]tmuxNeighborState `json:"neighbor_seats,omitzero"`
 	Authority          string                       `json:"authority"`
 	FreshReplace       bool                         `json:"fresh_replace,omitempty"`
+	KeepConversation   bool                         `json:"keep_conversation,omitempty"`
 	BaselineBinding    *BindingRecord               `json:"baseline_binding,omitempty"`
 	TargetRevision     string                       `json:"target_revision,omitempty"`
 	PriorTicket        *ExecutionTicket             `json:"prior_ticket,omitempty"`

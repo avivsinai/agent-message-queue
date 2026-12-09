@@ -64,7 +64,7 @@ structured identity controls how source records are grouped.
 - Flow shows every current card in one lifecycle stage:
   Backlog, Ready, In progress, In review, Blocked, or recently Shipped. Open
   GitHub pull requests and issues are Flow cards too; one joins a task card
-  only when the task records it as the same work. Needs you is a flag on
+  when the tracker links the PR or the PR carries a matching Bead trailer. Needs you is a flag on
   cards, not a stage. Each card says what it is (its record's "In plain
   words:" line), who owns it ("you" for the native human label, the agent's
   handle for an assignee, "no owner yet" for neither), and whether it can be

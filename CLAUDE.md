@@ -10,7 +10,9 @@ Agent Message Queue (AMQ) is a daemon-free, file-based message bus for local
 coding agents. Maildir-style `tmp -> new -> cur` delivery gives crash-safe
 messages without a database or server. AMQ owns messaging, threads, routing,
 receipts, handoff state, and operational diagnosis. Orchestrators own
-worktrees, dependency scheduling, task decomposition, and PR landing.
+dependency scheduling, task decomposition, and PR landing. The optional factory
+layer covers seat worktrees, one-way action policy, and the fleet board. It
+builds on the bus.
 
 - **Unix-like tools.** Small commands compose through files, exit codes, and
   JSON. There is no daemon or broker, and AMQ never owns another tool's
@@ -72,21 +74,18 @@ Formatting and lint require the Go toolchain pinned in `go.mod` and the
 
 ## Architecture
 
-One line per package group (`internal/archtest` enforces layering on the import
-graph: only `cmd/amq` links `internal/cli`, and `internal/remote` does not link
-`internal/acp`):
+Dependencies point inward. The [factory layer ADR](docs/adr-factory-layer.md)
+defines the boundaries. `internal/archtest` lists every module package and
+checks production imports across build targets.
 
-```text
-cmd/                    amq (CLI), amq-board (fleet snapshot), amq-team (team companion), amq-remote & amq-owner-sign (remote sessions), amq-bridge (cross-host courier), amq-acp (preview ACP v2), amq-keepalive (macOS wake supervisor)
-core queue              internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode}
-CLI & routing           internal/{cli,route,sessionguard,agentidentity,agyidentity,claudeidentity,codexidentity,execidentity,writerlock}
-wake & terminal         internal/{harness,dialogguard,desktopnotice,notificationattempt,wakecmd,wakelock,terminalrelay,hookfile,selfupgrade,update,semver}
-launch & supervision    internal/{launch,codexlaunch,keepalive,loginservice}
-fleet board & usage     internal/{board,dirwatch,usagecache,usageformat,usagehold,usagenormalize,usagetransport}
-companions & bridges    internal/{remote,relay,claudepeer,bridge,acp,swarm}
-team companion layer    internal/team (launch-backed team records and lifecycle)
-layering & test         internal/{archtest,testenv}
-```
+| Layer | Responsibility and packages |
+| --- | --- |
+| Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity}`. Imports stay within the bus. |
+| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, and usage reporting. Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
+| Factory | Fleet projection in `internal/board/...` and orchestration in `internal/swarm`. The factory may use the runtime and bus. |
+| Team companion | Launch-backed team records and lifecycle in `internal/team`. |
+| Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
+| Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 
 Mailbox layout:
 
@@ -101,6 +100,11 @@ Mailbox layout:
   issue tracker this repository uses; a bead is one work item with an id like
   `agent-message-queue-abcd`, and the board links a pull request to its bead via
   the bead's `external_ref: gh-N` or the PR's `Bead: <id>` trailer.
+- **Dispatch** records each work item on a local `work/<key>` thread before it
+  updates the linked tracker card. A seat other than the assignee can finish
+  against a verified merged PR. Only the original requester or `user` can
+  finish by disposition. `land` requires an AMQ review GO for the exact head
+  and green required checks. See [Work items](COOP.md#work-items).
 - **Atomic delivery & format**: writers create and sync in `tmp`, then rename
   into `new`; readers scan `new` and `cur`. Messages are JSON frontmatter,
   `---`, and Markdown body; P2P threads use `p2p/<lower>__<higher>`.
@@ -180,6 +184,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
 | Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor` |
+| Work items | `dispatch assign\|move\|finish\|land` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |
 | Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook\|parent-start`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages) |
@@ -239,6 +244,18 @@ regression test fails on pre-fix code before shipping.
   message-derived payloads are sanitized.
 - Preserve uncertain ownership or filesystem state; never add a force path that
   guesses at process, target, generation, or owner identity.
+
+## Merge and Release Authority
+
+The reviewer of a fleet or contributor PR squash-merges it after GO on its
+unchanged head with required checks green, then reports the user-visible result
+to the builder. A changed head requires review again; disagreement or
+owner-visible risk returns to the lead. This applies to locally assigned seats
+and outside contributions alike. An AMQ verdict and a GitHub review retain
+their own provenance. Release handling is separate: the release owner verifies
+a release PR's release-only file list, version metadata, and green CI before
+landing, publication, and Homebrew verification; extra files use ordinary
+review. See docs/release.md.
 
 ## Commit, Doc, and Skill Conventions
 

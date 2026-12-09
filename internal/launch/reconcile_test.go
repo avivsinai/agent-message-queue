@@ -268,6 +268,7 @@ type reconcileBackend struct {
 	planNonce                 string
 	planHandles               []string
 	persistCandidate          bool
+	createCheck               func(CreateRequest) error
 }
 
 func (b *reconcileBackend) Detect() DetectResult {
@@ -293,6 +294,12 @@ func (b *reconcileBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, &DefinitePreCreateError{Err: createErr}
 		}
 		return CreateResult{}, createErr
+	}
+	if b.createCheck != nil {
+		if err := b.createCheck(req); err != nil {
+			b.mu.Unlock()
+			return CreateResult{}, err
+		}
 	}
 	b.resourceUp = true
 	b.joined = req.JoinBinding != nil
@@ -1479,14 +1486,19 @@ func TestReconcileCreateFailureClassificationControlsJournalClear(t *testing.T) 
 // seedJoinJournal leaves the state a journaled tmux join reaches once its
 // intent is durable: claude is a kept seat on a published tmux binding and
 // codex is the seat the join adds.
-func seedJoinJournal(t *testing.T) (ReconcileRequest, *reconcileBackend, ConversationRecord) {
+func seedJoinJournal(t *testing.T, nativeID string) (ReconcileRequest, *reconcileBackend, ConversationRecord) {
 	t.Helper()
 	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectPresent}
 	req := reconcileFixture(t, backend)
 	req.Config.Agents[0].ResumePolicy = ResumeFresh
 	req.Config.Agents = append(req.Config.Agents, ProjectAgentConfig{
 		Handle: "codex", Adapter: "claude", Command: []string{"claude"}, ResumePolicy: ResumeFresh,
+		AdoptConversation: nativeID,
 	})
+	if nativeID != "" {
+		req.Config.Agents[1].ResumePolicy = ResumeEnabled
+		req.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: &recordingNativeInspector{}}
+	}
 	crash := errors.New("injected crash")
 	req.CrashHook = func(stage string) error {
 		if stage == "journal_written" {
@@ -1574,7 +1586,7 @@ func TestReconcileJournalCommitRetainsRecordedDispositions(t *testing.T) {
 }
 
 func TestReconcileJoinReplayLeavesKeptSeatUntouched(t *testing.T) {
-	req, backend, kept := seedJoinJournal(t)
+	req, backend, kept := seedJoinJournal(t, "")
 	result, err := Reconcile(req)
 	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
 		t.Fatalf("replay result=%#v err=%v", result, err)
@@ -1594,7 +1606,7 @@ func TestReconcileJoinReplayLeavesKeptSeatUntouched(t *testing.T) {
 // A crash after the join's binding is written must not wedge the next launch
 // with launch_journal_binding_conflict (audit 2026-11-10).
 func TestReconcileJoinCrashAfterBindingWrittenRecovers(t *testing.T) {
-	req, backend, kept := seedJoinJournal(t)
+	req, backend, kept := seedJoinJournal(t, "")
 	crash := errors.New("injected crash")
 	req.CrashHook = func(stage string) error {
 		if stage == "binding_written" {

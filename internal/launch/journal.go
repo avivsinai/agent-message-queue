@@ -101,6 +101,7 @@ type SeatOpIntent struct {
 	CandidateBinding  *BindingRecord      `json:"candidate_binding,omitempty"`
 	Settlement        *SeatOpSettlement   `json:"settlement,omitempty"`
 	TrustDigest       string              `json:"trust_digest,omitempty"`
+	KeepConversation  bool                `json:"keep_conversation,omitempty"`
 	Dispatched        bool                `json:"dispatched,omitempty"`
 	OldStillOpen      bool                `json:"old_still_open,omitempty"`
 }
@@ -158,6 +159,9 @@ func (s *SeatOpIntent) validate(j LaunchJournal) error {
 		return fmt.Errorf("old_still_open is only valid on mutated Rex seat replace journals")
 	}
 	if s.Operation == SeatOpRemove {
+		if s.KeepConversation {
+			return fmt.Errorf("seat remove journal must not keep a conversation")
+		}
 		return s.validateRemove(j)
 	}
 	if !validUUID(s.SeatNonce) || s.SeatNonce != j.LaunchNonce {

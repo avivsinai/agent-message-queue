@@ -308,6 +308,26 @@ type piFileCount struct {
 	identity sessionIdentity
 }
 
+func parsePiUsage(raw []byte, since time.Time, provider string) (string, piCount, bool) {
+	var l piLine
+	if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "assistant" || l.Message.Usage == nil || l.Timestamp.Before(since) {
+		return "", piCount{}, false
+	}
+	if l.Message.Provider != "" {
+		provider = l.Message.Provider
+	}
+	u := l.Message.Usage
+	c := Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheWrite1h, u.CacheWrite), Out: u.Out}
+	if u.Cost != nil && (u.Cost.Total != 0 || u.Cost.TotalFromProvider) {
+		total := u.Cost.Total
+		c.Cost, c.CostKind = &total, "catalog estimate"
+		if u.Cost.TotalFromProvider {
+			c.CostKind = "provider-billed"
+		}
+	}
+	return l.ID, piCount{identity: sessionIdentity{provider: piProvider(provider)}, ev: event{at: l.Timestamp, model: l.Message.Model, Counts: c}}, true
+}
+
 func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, previous *transcript[piFileRead], caching bool) transcript[piFileRead] {
 	data := transcript[piFileRead]{window: readWindow{since: since}}
 	r := b.header(f)
@@ -380,26 +400,12 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			}
 			return true
 		}
-		var l piLine
-		if json.Unmarshal(raw, &l) != nil || l.Type != "message" || l.Message.Role != "assistant" || l.Message.Usage == nil || l.Timestamp.Before(since) {
+		id, c, ok := parsePiUsage(raw, since, read.provider)
+		if !ok {
 			return true
 		}
-		provider := l.Message.Provider
-		if provider == "" {
-			provider = read.provider
-		}
-		u := l.Message.Usage
-		c := Counts{In: u.In, CacheRead: u.CacheRead, CacheWrite: u.CacheWrite, CacheWrite1h: min(u.CacheWrite1h, u.CacheWrite), Out: u.Out}
-		if u.Cost != nil && (u.Cost.Total != 0 || u.Cost.TotalFromProvider) {
-			total := u.Cost.Total
-			c.Cost, c.CostKind = &total, "catalog estimate"
-			if u.Cost.TotalFromProvider {
-				c.CostKind = "provider-billed"
-			}
-		}
-		identity := sessionIdentity{provider: piProvider(provider)}
-		read.counts = append(read.counts, piFileCount{id: l.ID, identity: identity, ev: event{at: l.Timestamp, model: l.Message.Model, Counts: c}})
-		data.window.include(l.Timestamp)
+		read.counts = append(read.counts, piFileCount{id: id, identity: c.identity, ev: c.ev})
+		data.window.include(c.ev.at)
 		return true
 	})
 	if off+before-b.bytes != info.Size() {

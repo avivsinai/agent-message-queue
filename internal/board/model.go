@@ -92,7 +92,8 @@ type Model struct {
 	Asks []Ask `json:"asks"`
 	// openWork records every non-human open todo and review_request obligation
 	// (timed or untimed) so idle-seat and silence checks see active work.
-	openWork []openWorkAsk
+	openWork     []openWorkAsk
+	requestedPRs map[string]bool // Linked PR refs with an open AMQ request held by a live seat.
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an
@@ -116,16 +117,19 @@ type Model struct {
 	TeamPage TeamViewPage `json:"-"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
-	Orders      []StandingOrder `json:"orders"`
-	Requests    RequestView     `json:"requests"`
-	GeneratedAt time.Time       `json:"generated_at"`
-	Version     string          `json:"version"`
-	Dir         string          `json:"dir"`
-	Project     string          `json:"project,omitempty"`
-	Sessions    []string        `json:"sessions"`
-	Sources     []SourceView    `json:"sources"`
-	Columns     []ColumnView    `json:"columns"`
-	Next        []NextAction    `json:"next"`
+	Orders   []StandingOrder `json:"orders"`
+	Requests RequestView     `json:"requests"`
+	// Projects is optional companion data attached by a bound store after
+	// the pure snapshot projection. It is never inferred from queue messages.
+	Projects    *ProjectSet  `json:"projects,omitempty"`
+	GeneratedAt time.Time    `json:"generated_at"`
+	Version     string       `json:"version"`
+	Dir         string       `json:"dir"`
+	Project     string       `json:"project,omitempty"`
+	Sessions    []string     `json:"sessions"`
+	Sources     []SourceView `json:"sources"`
+	Columns     []ColumnView `json:"columns"`
+	Next        []NextAction `json:"next"`
 	// Unreleased is one summary per repository, shared by Next and Flow.
 	Unreleased []UnreleasedSummary `json:"unreleased,omitempty"`
 	Gates      []Gate              `json:"operator_gates"`
@@ -150,6 +154,9 @@ type Model struct {
 	// mailbox is counted in Dormant.
 	Stations []Station          `json:"stations"`
 	Dormant  []DormantMailboxes `json:"dormant_mailboxes"`
+	// RemovableWorktrees lists linked worktrees whose HEAD is reachable from
+	// origin's default branch and that have no modified or untracked files.
+	RemovableWorktrees []RemovableWorktree `json:"removable_worktrees,omitempty"`
 	// Conversations are the harness sessions AMQ records tie to agents; they
 	// attribute usage to workers.
 	Conversations []Conversation `json:"-"`

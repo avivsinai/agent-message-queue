@@ -206,6 +206,67 @@ func unreleasedSummaries(m Model) []UnreleasedSummary {
 	return out
 }
 
+// attachOpenReviews records who still owes a review, independently of forge approval.
+// A handoff names its PR directly. A task attachment alone identifies a PR
+// only when the card has exactly one open pull request.
+func (s Snapshot) attachOpenReviews(m *Model) {
+	live := map[Participant]bool{}
+	for _, seat := range m.Stations {
+		if seat.Wake.Live {
+			live[Participant{Session: seat.Session, Handle: seat.Handle}] = true
+		}
+	}
+	byPR := map[string]bool{}
+	byMessage := map[string]bool{}
+	for _, ask := range m.openWork {
+		if ask.Kind != "review_request" || !live[ask.Owner] || s.ActionCancelled[ask.Key] {
+			continue
+		}
+		msg := s.messageEnvelope(ask.Key)
+		if msg.ContextError != "" {
+			continue
+		}
+		if ref, explicit := parseHandoffPullRequestRef(msg.Context); explicit {
+			if ref != "" {
+				byPR[ref] = true
+			}
+		} else {
+			byMessage[ask.Key] = true
+		}
+	}
+	if len(byPR)+len(byMessage) == 0 {
+		return
+	}
+	m.requestedPRs = map[string]bool{}
+	attach := func(cards []Card) {
+		for i := range cards {
+			c := &cards[i]
+			if !c.current || len(c.Items) == 0 {
+				continue
+			}
+			var refs []string
+			for _, it := range c.Items {
+				if it.Source == "github" && it.State != StateDone && ForgeType(it) == ForgePullRequest {
+					refs = append(refs, it.Ref.ID)
+				}
+			}
+			attached := len(refs) == 1 && slices.ContainsFunc(c.Attachments, func(a Attachment) bool {
+				return !a.Cancelled && byMessage[a.Message.Key]
+			})
+			for _, ref := range refs {
+				if byPR[ref] || attached {
+					m.requestedPRs[ref] = true
+					c.Facts = append(c.Facts, "Review requested (AMQ) for "+strings.TrimPrefix(ref, "github.com/"))
+				}
+			}
+		}
+	}
+	for i := range m.Columns {
+		attach(m.Columns[i].Cards)
+	}
+	attach(m.Historical)
+}
+
 func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 	var out []Problem
 	for _, pr := range radarPRs(m) {
@@ -216,7 +277,8 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		key := id + "@" + pr.head
 		route := cfg.ReviewRoutes[pr.repo]
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
-		initial := old && pr.submittedReviews == 0 && pr.reviewRequests == 0
+		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
+		initial := old && pr.submittedReviews == 0 && pr.reviewRequests == 0 && !fleetReview
 		switch {
 		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
 			pr.headReview != "reviewed" && (old || pr.previousReview != ""):
@@ -253,10 +315,10 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		case pr.checks == "SUCCESS" && !pr.checksTruncated && pr.mergeable == "MERGEABLE":
 			if pr.decision == "APPROVED" {
 				out = append(out, Problem{Kind: ProblemPRReadyToMerge, CardID: key,
-					Text: fmt.Sprintf("PR #%d on %s is green and GitHub-approved on %.10s. Lead: merge it: %s", pr.number, pr.repo, pr.head, pr.url)})
+					Text: fmt.Sprintf("PR #%d on %s is green and GitHub-approved on %.10s. Exact-head reviewer: follow the project's merge authority: %s", pr.number, pr.repo, pr.head, pr.url)})
 			} else {
 				out = append(out, Problem{Kind: ProblemPRGreenNeedsApproval, CardID: key,
-					Text: fmt.Sprintf("PR #%d on %s is green but %s on %.10s. Lead: decide whether it can merge: %s", pr.number, pr.repo, approvalWords(pr.decision), pr.head, pr.url)})
+					Text: fmt.Sprintf("PR #%d on %s is green but %s on %.10s. Exact-head reviewer: assess approval before the authorized merger acts: %s", pr.number, pr.repo, approvalWords(pr.decision), pr.head, pr.url)})
 			}
 		}
 	}

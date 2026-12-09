@@ -23,6 +23,7 @@ options not repeated here.
 - [amq drain](#amq-drain)
 - [amq monitor](#amq-monitor)
 - [amq reply](#amq-reply)
+- [amq dispatch](#amq-dispatch)
 - [amq handoff](#amq-handoff)
 - [amq dlq](#amq-dlq)
 - [amq wake](#amq-wake)
@@ -46,6 +47,10 @@ options not repeated here.
 - [amq thread settle](#amq-thread-settle)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
+- [amq dispatch assign](#amq-dispatch-assign)
+- [amq dispatch move](#amq-dispatch-move)
+- [amq dispatch land](#amq-dispatch-land)
+- [amq dispatch finish](#amq-dispatch-finish)
 - [amq dlq list](#amq-dlq-list)
 - [amq dlq read](#amq-dlq-read)
 - [amq dlq retry](#amq-dlq-retry)
@@ -111,6 +116,7 @@ Commands:
   drain        Drain new messages (read, move to cur, emit receipts)
   monitor      Combined watch+drain for co-op mode
   reply        Reply to a message (auto thread/refs)
+  dispatch     Assign, move, land, or finish a local work item
   handoff      Hand a candidate commit to a reviewer and tell the requester
   dlq          Dead letter queue management
   wake         Background waker (TIOCSTI injection)
@@ -622,7 +628,7 @@ passive or not, gets its drained receipt.
 
 Options:
   -for-turn
-        Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, and the remaining counts
+        Receive for an agent turn: urgent, then other wake-eligible, then passive mail, ordered before --limit; full bodies, a compact digest for passive mail, the remaining counts, and clocks for up to five requests owed
   -ignore-session-pin
         With explicit --root, ignore a conflicting AM_SESSION pin
   -include-body
@@ -739,6 +745,21 @@ Options:
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration
         Timeout for --wait-for (default 2m0s)
+```
+
+## amq dispatch
+
+```text
+$ amq dispatch --help
+amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.
+
+Subcommands:
+  assign  Send a brief and assign its optional tracker card
+  move    Replace an assignment and notify the former seat
+  land    Squash-merge the reviewed head, sync the shared checkout, and finish
+  finish  Close a work item on verified merge or explicit disposition
+
+Use "amq dispatch <subcommand> --help" for details.
 ```
 
 ## amq handoff
@@ -1470,9 +1491,14 @@ Options:
 ```text
 $ amq thread settle --help
 Usage:
-  amq thread settle --older-than <dur> [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me <h>] [--root <path>]
+  amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>]
 
-Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). Only the requester of those obligations can settle them. Owners in another session are not settled. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
+Send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
+Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
+Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
+This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.
+Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.
+Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.
 
 Options:
   -dry-run
@@ -1487,10 +1513,16 @@ Options:
 
   -owed-by string
         Restrict to these owner handles
+  -reason string
+        Reason for a withdrawal or replacement
+  -requester string
+        Withdraw this requester's asks; requires --me user
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+  -superseded-by string
+        Newer request replacing the selected request
   -thread string
         Restrict to one thread id
 ```
@@ -1539,6 +1571,128 @@ Options:
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+```
+
+## amq dispatch assign
+
+```text
+$ amq dispatch assign --help
+Usage:
+  amq dispatch assign <work-item> [options]
+
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -body string
+        Brief text, @file, or - for stdin
+  -follow-up duration
+        Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -news-within duration
+        One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -subject string
+        Assignment subject
+  -to string
+        Local assignee
+  -tracker string
+        auto, beads, or none (default "auto")
+```
+
+## amq dispatch move
+
+```text
+$ amq dispatch move --help
+Usage:
+  amq dispatch move <work-item> [options]
+
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -body string
+        Brief text, @file, or - for stdin
+  -follow-up duration
+        Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -news-within duration
+        One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
+  -reason string
+        Reason for reassignment or disposition
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -to string
+        Local assignee
+  -tracker string
+        auto, beads, or none (default "auto")
+```
+
+## amq dispatch land
+
+```text
+$ amq dispatch land --help
+Usage:
+  amq dispatch land <work-item> [options]
+
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -head string
+        Full reviewed commit ID
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -pr int
+        Associated pull request number
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -tracker string
+        auto, beads, or none (default "auto")
+```
+
+## amq dispatch finish
+
+```text
+$ amq dispatch finish --help
+Usage:
+  amq dispatch finish <work-item> [options]
+
+Assign, move, land, or finish an item using its retained local queue thread. Retry after partial delivery to continue.
+Finish requires a verified merged PR or a requester/owner disposition and reason. The assignee cannot finish its own item.
+
+Options:
+  -disposition string
+        done, wontfix, or withdrawn
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -pr int
+        Associated pull request number
+  -reason string
+        Reason for reassignment or disposition
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -tracker string
+        auto, beads, or none (default "auto")
 ```
 
 ## amq dlq list
@@ -2221,10 +2375,9 @@ identity amq coop join bound to the session, and never read .amqrc. They exit
 used is a context mismatch (exit 5), as for every command.
 
 session-start prints the co-op preamble as SessionStart additionalContext:
-the agent's handle, session and peers, its unread count, the command that
-lists requests still owed an answer (amq thread open --owed-by <handle>),
-and whether a wake
-rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
+the agent's handle, session and peers, unread count, up to five owed request
+clocks, the command for all open requests, and whether a wake rings this
+terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.
 
@@ -2744,9 +2897,9 @@ Options:
 ```text
 $ amq launch seat replace --help
 Usage:
-  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
+  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--keep-conversation] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
+Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation, or its saved conversation after a model-only change, without touching surviving sibling seats. Run from outside the target session.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
@@ -2761,6 +2914,8 @@ Options:
         Require this exact binding generation
   -json
         Emit amq/launch-seat/v1
+  -keep-conversation
+        Resume the saved conversation after a model-only declaration change
   -root string
         Existing named session root under the current project
   -session string

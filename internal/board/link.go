@@ -129,6 +129,9 @@ func Link(items []Item) []group {
 					groupContested[c] = map[Ref]bool{}
 				}
 				groupContested[c][ref] = true
+				if len(targets) != 1 {
+					continue
+				}
 				owner := find(targets[0])
 				if groupContested[owner] == nil {
 					groupContested[owner] = map[Ref]bool{}

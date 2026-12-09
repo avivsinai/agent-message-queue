@@ -151,7 +151,8 @@ func newSeatReplaceFixture(t *testing.T, handles []string, deadHandle string) *s
 			ConversationID: convID, Backend: LauncherTMux, Profile: binding.Profile,
 			ProjectRoot: baseReq.ProjectRoot, SessionRoot: baseReq.Root.Base(), Cwd: baseReq.ProjectRoot,
 			ProviderExecutable: providerBin, AMQExecutable: amqPath,
-			TargetArgv: []string{providerBin, "--session-id", convID},
+			TargetArgv: []string{providerBin, "--session-id", convID}, DynamicArgv: []DynamicArg{{Index: 2, Kind: DynamicArgConversationID}},
+			DeclaredInputs: declaredConversationInputs(nil, nil),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -432,6 +433,111 @@ func TestReplaceSeatRetainedTmuxPaneAndRotatesRevision(t *testing.T) {
 	}
 	if _, ok, err := siblingTrust.LoadForDigest(siblingDigest); err != nil || !ok {
 		t.Fatalf("sibling session trust was altered: ok=%t err=%v", ok, err)
+	}
+}
+
+type keepConversationTestClaude struct{ *ClaudeAdapter }
+
+func (keepConversationTestClaude) Capabilities(context.Context) AdapterCapabilities {
+	return AdapterCapabilities{Provider: ClaudeProvider, Mode: AdapterModeMint, Available: true, ProviderVersion: "test", Fresh: true, Resume: true}
+}
+
+// Match a legacy synthetic seat ticket to the current production carrier. Its
+// saved conversation identity, holder, execution and evidence are unchanged.
+func keepConversationTestMintTicket(t *testing.T, root *fsq.DeliveryRoot, handle string) HarnessAdapter {
+	t.Helper()
+	ticket, err := LoadExecutionTicket(root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), ClaudeProvider)
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ticket.TargetArgv = []string{path, "--session-id", ticket.ConversationID}
+	ticket.DynamicArgv = []DynamicArg{{Index: 1 + 1, Kind: DynamicArgConversationID}}
+	canonical, identity, err := canonicalFile(ticket.TargetArgv[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ProviderExecutable = canonical
+	ticket.ProviderExecutableIdentity = identity
+	lease, err := AcquireLease(root, ticket.LaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Release() }()
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	return keepConversationTestClaude{ClaudeAdapter: NewClaudeAdapter(path)}
+}
+
+func adoptSeatFixture(t *testing.T, fixture *seatReplaceFixture, handle, nativeID string) ConversationRecord {
+	t.Helper()
+	record, err := LoadConversation(fixture.req.Root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record.Identity.ID = nativeID
+	record.ExecutionEvidence.ConversationID = nativeID
+	ticket, err := LoadExecutionTicket(fixture.req.Root, handle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket.ConversationID = nativeID
+	for _, dynamic := range ticket.DynamicArgv {
+		if dynamic.Kind == DynamicArgConversationID {
+			ticket.TargetArgv[dynamic.Index] = nativeID
+		}
+	}
+	lease, err := AcquireLease(fixture.req.Root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lease.Release() }()
+	if err := lease.LockHandles(handle); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteConversation(fixture.req.Root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeExecutionTicket(fixture.req.Root, lease, ticket, false); err != nil {
+		t.Fatal(err)
+	}
+	return record
+}
+
+func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
+	for _, adopted := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ordinary", true: "adopted"}[adopted], func(t *testing.T) {
+			fixture := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+			before, err := LoadConversation(fixture.req.Root, "coder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if adopted {
+				fixture.req.Config.Agents[1].AdoptConversation = testConversationID
+				before = adoptSeatFixture(t, fixture, "coder", testConversationID)
+			}
+			fixture.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model"}
+			fixture.req.KeepConversation = true
+			result := ReplaceSeat(fixture.req)
+			if result.ExitCode != 0 || result.Outcome != "replaced" || result.Target.ConversationDisposition != string(DispositionResumed) {
+				t.Fatalf("keep result = %+v remedy=%s", result, seatRemedy(result))
+			}
+			after, err := LoadConversation(fixture.req.Root, "coder")
+			if err != nil || !reflect.DeepEqual(after, before) {
+				t.Fatalf("saved conversation changed: before=%+v after=%+v err=%v", before, after, err)
+			}
+			ticket, err := LoadExecutionTicket(fixture.req.Root, "coder")
+			if err != nil || ticket.ConversationID != before.Identity.ID || ticket.State != ExecutionAcknowledged || !slices.Contains(ticket.TargetArgv, "new-model") {
+				t.Fatalf("new execution ticket = %+v, err=%v", ticket, err)
+			}
+		})
 	}
 }
 
@@ -777,5 +883,56 @@ func TestReplaceSeatPublishedRetryAllowsActiveReplacementWake(t *testing.T) {
 	retryApply.CheckTargetVacant = retryDry.CheckTargetVacant
 	if res := ReplaceSeat(retryApply); res.ExitCode != 0 || res.Outcome != "replaced" {
 		t.Fatalf("post-publish apply with active replacement wake = %+v, want replaced", res)
+	}
+}
+
+func seatRemedy(result SeatReplaceResult) string {
+	if result.Remedy == nil {
+		return ""
+	}
+	return *result.Remedy
+}
+
+func TestReplaceSeatKeepConversationRefusesNonModelEditsWithNoMutation(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	before, err := LoadConversation(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldTicket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "new-model", "--verbose"}
+	f.req.KeepConversation = true
+	confirmations, stopCalls := 0, 0
+	f.req.ConfirmTrust = func(Plan, string) (bool, error) {
+		confirmations++
+		return true, nil
+	}
+	f.req.PlanStopSeats = func(StopSeatsRequest) (StopSeatPlan, string, string, error) {
+		stopCalls++
+		return nil, "", "", nil
+	}
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "keep_conversation_requires_model_only" {
+		t.Fatalf("non-model result = %+v remedy=%s", result, seatRemedy(result))
+	}
+	after, err := LoadConversation(f.req.Root, "coder")
+	if err != nil || !reflect.DeepEqual(after, before) {
+		t.Fatalf("conversation written on refusal: before=%+v after=%+v err=%v", before, after, err)
+	}
+	ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+	if err != nil || !reflect.DeepEqual(ticket, oldTicket) {
+		t.Fatalf("ticket written on refusal: before=%+v after=%+v err=%v", oldTicket, ticket, err)
+	}
+	if _, exists, err := loadOptionalJournal(f.req.Root); err != nil || exists {
+		t.Fatalf("journal written on refusal: exists=%t err=%v", exists, err)
+	}
+	if binding, present, err := loadOptionalBinding(f.req.Root); err != nil || !present || !reflect.DeepEqual(binding, f.binding) {
+		t.Fatalf("binding written on refusal: present=%t err=%v changed=%t", present, err, !reflect.DeepEqual(binding, f.binding))
+	}
+	if confirmations != 0 || stopCalls != 0 || len(f.closedPanes) != 0 || len(f.respawned) != 0 {
+		t.Fatalf("refusal side effects: confirms=%d stops=%d closed=%v respawned=%v", confirmations, stopCalls, f.closedPanes, f.respawned)
 	}
 }

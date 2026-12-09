@@ -1,0 +1,569 @@
+package launch
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+type recordingNativeInspector struct {
+	calls      int
+	inspection NativeConversationInspection
+	err        error
+}
+
+func (i *recordingNativeInspector) InspectNativeConversation(_ context.Context, inspection NativeConversationInspection) error {
+	i.calls++
+	i.inspection = inspection
+	return i.err
+}
+
+func TestNativeConversationAdoptionBindsExecutionAndRecord(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	request.Config.Agents[0].AdoptConversation = nativeID
+	inspector := &recordingNativeInspector{}
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: inspector}
+
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 || result.Outcome != OutcomeCreated {
+		t.Fatalf("adoption reconcile = %#v, %v", result, err)
+	}
+	expectedCwd, err := filepath.EvalSymlinks(request.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if inspector.calls != 2 || inspector.inspection.Cwd != expectedCwd ||
+		inspector.inspection.CwdIdentity == "" || inspector.inspection.Conversation.ID != nativeID {
+		t.Fatalf("adoption inspection = %#v", inspector.inspection)
+	}
+	if result.Agents[0].ConversationDisposition != DispositionResumed ||
+		result.Plan.Agents[0].ConversationID != nativeID {
+		t.Fatalf("adoption plan = %#v, plan agent = %#v", result.Agents[0], result.Plan.Agents[0])
+	}
+	ticket, err := LoadExecutionTicket(request.Root, "claude")
+	if err != nil || ticket.ConversationID != nativeID || ticket.State != ExecutionPending {
+		t.Fatalf("adoption execution ticket = %#v, %v", ticket, err)
+	}
+	record, err := LoadConversation(request.Root, "claude")
+	if err != nil || record.State != CapturePending || record.Identity != (ConversationIdentity{}) {
+		t.Fatalf("conversation was made resumable before execution acknowledgement: %#v, %v", record, err)
+	}
+	ticket, err = PrepareExecution(request.Root, "claude", ticket.LaunchNonce, ExecutionEnvelope{
+		Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable,
+		TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
+	})
+	if err != nil || ticket.ConversationID != nativeID || ticket.State != ExecutionAcknowledged {
+		t.Fatalf("execution acknowledgement = %#v, %v", ticket, err)
+	}
+	record, err = LoadConversation(request.Root, "claude")
+	if err != nil || record.State != CaptureReady || record.Identity != (ConversationIdentity{Provider: ClaudeProvider, ID: nativeID}) ||
+		record.ExecutionEvidence == nil || record.ExecutionEvidence.ConversationID != nativeID {
+		t.Fatalf("adopted conversation record = %#v, %v", record, err)
+	}
+	if inspector.calls != 2 {
+		t.Fatalf("execution acknowledgement inspected the source again: %d calls", inspector.calls)
+	}
+}
+
+func TestNativeConversationRefusalDoesNotWriteOrCreate(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-refusal-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	request.Config.Agents[0].AdoptConversation = nativeID
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{
+		ClaudeProvider: &recordingNativeInspector{err: NewNativeConversationRefusal(NativeAdoptionSourceIncomplete, errors.New("last turn is unfinished"))},
+	}
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Outcome != OutcomeActionRequired ||
+		len(result.Agents) != 1 || result.Agents[0].Reason != NativeAdoptionSourceIncomplete {
+		t.Fatalf("adoption refusal = %#v, %v", result, err)
+	}
+	if backend.creates != 0 {
+		t.Fatalf("refusal created %d backends", backend.creates)
+	}
+	if _, err := LoadExecutionTicket(request.Root, "claude"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refusal left an execution ticket: %v", err)
+	}
+	if _, err := LoadConversation(request.Root, "claude"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refusal left a conversation record: %v", err)
+	}
+}
+
+func TestNativeConversationWithoutInspectorDoesNotWriteOrCreate(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-no-inspector-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	request.Config.Agents[0].AdoptConversation = "11111111-1111-4111-8111-111111111111"
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Agents[0].Reason != NativeAdoptionSourceUnverified || backend.creates != 0 {
+		t.Fatalf("missing inspector result = %#v, creates = %d, err = %v", result, backend.creates, err)
+	}
+	if _, err := LoadExecutionTicket(request.Root, "claude"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing inspector left an execution ticket: %v", err)
+	}
+	if _, err := LoadConversation(request.Root, "claude"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing inspector left a conversation record: %v", err)
+	}
+}
+
+func TestNativeConversationResumeCapabilityRefusalIsPreserved(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-no-resume-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	request.Config.Agents[0].AdoptConversation = "11111111-1111-4111-8111-111111111111"
+	request.Adapters["claude"] = reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true, resumeUnsupported: true}
+	inspector := &recordingNativeInspector{}
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: inspector}
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Agents[0].Reason != "resume_capability_unsupported" ||
+		backend.creates != 0 || inspector.calls != 0 {
+		t.Fatalf("resume-capability refusal = %#v, creates = %d, inspections = %d, err = %v", result, backend.creates, inspector.calls, err)
+	}
+}
+
+func TestNativeConversationDryRunDoesNotWriteSessionState(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-dry-run-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	request.Config.Agents[0].AdoptConversation = "11111111-1111-4111-8111-111111111111"
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: &recordingNativeInspector{}}
+	trustRoot := t.TempDir()
+	var err error
+	request.TrustStore, err = OpenTrustStore(trustRoot, request.ProjectRoot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rootBefore := snapshotDryRunTree(t, request.Root.Base())
+	trustBefore := snapshotDryRunTree(t, trustRoot)
+	request.ConfirmTrust = func(Plan, string) (bool, error) {
+		t.Fatal("dry-run requested a persisted trust confirmation")
+		return false, nil
+	}
+	request.DryRun = true
+
+	result, err := Reconcile(request)
+	if err != nil || result.Plan == nil || result.Plan.Agents[0].ConversationID != request.Config.Agents[0].AdoptConversation {
+		t.Fatalf("dry-run plan = %#v, %v", result, err)
+	}
+	if backend.creates != 0 {
+		t.Fatalf("dry-run created %d backends", backend.creates)
+	}
+	if got := snapshotDryRunTree(t, request.Root.Base()); !reflect.DeepEqual(got, rootBefore) {
+		t.Fatalf("dry-run changed session state: before=%v after=%v", rootBefore, got)
+	}
+	if got := snapshotDryRunTree(t, trustRoot); !reflect.DeepEqual(got, trustBefore) {
+		t.Fatalf("dry-run changed trust state: before=%v after=%v", trustBefore, got)
+	}
+}
+
+func TestNativeConversationStaleDeclarationExplainsRemoval(t *testing.T) {
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	const otherID = "33333333-3333-4333-8333-333333333333"
+	for _, test := range []struct {
+		name, reason string
+		fresh        bool
+	}{
+		{name: "later_conversation", reason: NativeAdoptionTargetOccupied},
+		{name: "fresh_was_explicit", reason: "adoption_fresh_conflict", fresh: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &reconcileBackend{name: "adoption-stale-test", inspect: InspectAbsent}
+			request := reconcileFixture(t, backend)
+			request.Config.Agents[0].AdoptConversation = nativeID
+			request.Fresh = test.fresh
+			inspector := &recordingNativeInspector{}
+			request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: inspector}
+			evidence := reconcileExecutionEvidence(backend, testLaunchNonce)
+			evidence.ConversationID = otherID
+			writeReconcileConversation(t, request, ConversationRecord{
+				Version: ConversationVersion, Handle: "claude", State: CaptureReady,
+				Identity: ConversationIdentity{Provider: ClaudeProvider, ID: otherID}, LaunchNonce: testLaunchNonce,
+				ExecutionEvidence: evidence,
+			})
+			result, err := Reconcile(request)
+			if strings.HasPrefix(result.Remedy, "adoption_target_occupied:") {
+				t.Fatalf("human remedy begins with a machine reason: %q", result.Remedy)
+			}
+			if err != nil || result.AggregateCode != 6 || result.Agents[0].Reason != test.reason ||
+				!strings.Contains(result.Remedy, "seat claude already has its own conversation; remove adopt_conversation for claude from .amq/launch.json") ||
+				backend.creates != 0 || inspector.calls != 0 {
+				t.Fatalf("stale declaration refusal = %#v, creates = %d, inspections = %d, err = %v", result, backend.creates, inspector.calls, err)
+			}
+		})
+	}
+}
+
+func TestNativeConversationPendingClaimKeepsDeclaration(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-pending-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	writeReconcileConversation(t, request, ConversationRecord{
+		Version: ConversationVersion, Handle: "claude", State: CapturePending, LaunchNonce: testLaunchNonce,
+	})
+	inspector := &recordingNativeInspector{}
+	err := verifyAdoptedNativeConversation(context.Background(), request.Root,
+		reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint},
+		PlanRequest{Handle: "claude", ProjectRoot: request.ProjectRoot, Cwd: request.ProjectRoot, LaunchNonce: testLaunchNonce},
+		"11111111-1111-4111-8111-111111111111",
+		map[string]NativeConversationInspector{ClaudeProvider: inspector})
+	if nativeAdoptionReason(err) != NativeAdoptionTargetOccupied ||
+		!strings.Contains(err.Error(), "original launch journal") ||
+		!strings.Contains(err.Error(), "Keep adopt_conversation for claude and its exact native ID") ||
+		!strings.Contains(err.Error(), "Inspect the original launch journal and provider execution") ||
+		strings.Contains(err.Error(), "amq session resume") || inspector.calls != 0 {
+		t.Fatalf("pending claim guidance = %v, inspections = %d", err, inspector.calls)
+	}
+}
+
+func TestNativeConversationRechecksOwnershipUnderLease(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-race-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	request.Config.Agents[0].AdoptConversation = nativeID
+	inspector := &recordingNativeInspector{}
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: inspector}
+	evidence := reconcileExecutionEvidence(backend, testLaunchNonce)
+	evidence.ConversationID = nativeID
+	owner, err := json.Marshal(ConversationRecord{
+		Version: ConversationVersion, Handle: "sibling", State: CaptureReady,
+		Identity:    ConversationIdentity{Provider: ClaudeProvider, ID: nativeID},
+		LaunchNonce: testLaunchNonce, ExecutionEvidence: evidence,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.CrashHook = func(point string) error {
+		if point != "lease_acquired" {
+			return nil
+		}
+		// Model another completion arriving between unlocked planning and the lease.
+		_, err := request.Root.WriteFileAtomic(conversationDir, "sibling.json", append(owner, '\n'), 0o600)
+		return err
+	}
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Agents[0].Reason != NativeAdoptionOtherOwner {
+		t.Fatalf("concurrent claim result = %#v, %v", result, err)
+	}
+	if backend.creates != 0 {
+		t.Fatalf("concurrent claim created %d backends", backend.creates)
+	}
+	if inspector.calls != 1 {
+		t.Fatalf("concurrent claim re-read the source instead of refusing the new owner: %d calls", inspector.calls)
+	}
+	if _, err := LoadExecutionTicket(request.Root, "claude"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("concurrent claim left a ticket: %v", err)
+	}
+	preserved, err := os.ReadFile(filepath.Join(request.Root.Base(), conversationDir, "sibling.json"))
+	if err != nil || string(preserved) != string(append(owner, '\n')) {
+		t.Fatalf("concurrent owner record changed: %v", err)
+	}
+}
+
+func TestNativeConversationJournalRetryRechecksBeforeCreatingBackend(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-journal-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	request.Config.Agents[0].AdoptConversation = nativeID
+	inspector := &recordingNativeInspector{}
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: inspector}
+	request.CrashHook = func(stage string) error {
+		if stage == "journal_written" {
+			return errors.New("injected journal crash")
+		}
+		return nil
+	}
+	if _, err := Reconcile(request); err == nil {
+		t.Fatal("journal crash was not reported")
+	}
+	journal, hasJournal, err := loadOptionalJournal(request.Root)
+	if err != nil || !hasJournal || len(journal.Conversations) != 1 || journal.Conversations[0].State != CapturePending {
+		t.Fatalf("adoption journal = %#v, %t, %v", journal, hasJournal, err)
+	}
+	if len(journal.Plan.Agents) != 1 || journal.Plan.Agents[0].ConversationID != nativeID {
+		t.Fatalf("journal lost native ID: %#v", journal.Plan.Agents)
+	}
+	if inspector.calls != 2 {
+		t.Fatalf("initial proof calls = %d", inspector.calls)
+	}
+	// A source resumed outside AMQ during retry must not get a second backend.
+	inspector.err = NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("selected native conversation has a live holder"))
+	request.CrashHook = nil
+	rootBefore := snapshotDryRunTree(t, request.Root.Base())
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Agents[0].Reason != NativeAdoptionSourceUnverified ||
+		!strings.Contains(result.Remedy, "unchanged declaration") || backend.creates != 0 || inspector.calls != 3 {
+		t.Fatalf("journal retry source refusal = %#v, creates = %d, inspections = %d, err = %v", result, backend.creates, inspector.calls, err)
+	}
+	if after := snapshotDryRunTree(t, request.Root.Base()); !reflect.DeepEqual(after, rootBefore) {
+		t.Fatalf("journal retry changed state: before=%v after=%v", rootBefore, after)
+	}
+	inspector.err = nil
+	result, err = Reconcile(request)
+	if err != nil || result.AggregateCode != 0 || result.Plan == nil || result.Plan.Agents[0].ConversationID != nativeID {
+		t.Fatalf("safe journal recovery = %#v, %v", result, err)
+	}
+	if inspector.calls != 4 || backend.creates != 1 {
+		t.Fatalf("safe journal recovery calls = %d, creates = %d", inspector.calls, backend.creates)
+	}
+	ticket, err := LoadExecutionTicket(request.Root, "claude")
+	if err != nil || ticket.ConversationID != nativeID {
+		t.Fatalf("recovered execution ticket = %#v, %v", ticket, err)
+	}
+	record, err := LoadConversation(request.Root, "claude")
+	if err != nil || record.State != CapturePending {
+		t.Fatalf("recovered conversation = %#v, %v", record, err)
+	}
+}
+
+func TestNativeConversationRecoveryRecognizesClaimAndBackend(t *testing.T) {
+	for _, stage := range []string{"backend_created", "evidence_written", "conversations_written"} {
+		t.Run(stage, func(t *testing.T) {
+			backend := &reconcileBackend{name: "adoption-recovery-test", inspect: InspectAbsent}
+			request := reconcileFixture(t, backend)
+			const nativeID = "11111111-1111-4111-8111-111111111111"
+			request.Config.Agents[0].AdoptConversation = nativeID
+			inspector := &recordingNativeInspector{}
+			request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: inspector}
+			request.CrashHook = func(point string) error {
+				if point == stage {
+					return errors.New("injected crash")
+				}
+				return nil
+			}
+			if _, err := Reconcile(request); err == nil {
+				t.Fatal("injected crash was not reported")
+			}
+			journal, present, err := loadOptionalJournal(request.Root)
+			if err != nil || !present {
+				t.Fatalf("saved recovery journal: present=%t, err=%v", present, err)
+			}
+			ticket, err := LoadExecutionTicket(request.Root, "claude")
+			if err != nil || ticket.LaunchNonce != journal.LaunchNonce || ticket.ConversationID != nativeID {
+				t.Fatalf("claim nonce %q/native ID %s, expected %q/%s (err=%v)", ticket.LaunchNonce, ticket.ConversationID, journal.LaunchNonce, nativeID, err)
+			}
+			record, recordErr := LoadConversation(request.Root, "claude")
+			if recordErr == nil && (record.State != CapturePending || record.LaunchNonce != journal.LaunchNonce) {
+				t.Fatalf("pending conversation state=%s nonce=%q", record.State, record.LaunchNonce)
+			} else if recordErr != nil && !errors.Is(recordErr, os.ErrNotExist) {
+				t.Fatal(recordErr)
+			}
+			// Reclaim of the process this same journal created must not be
+			// mistaken for a second external owner of the native conversation.
+			inspector.err = NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("source is live"))
+			request.CrashHook = nil
+			result, err := Reconcile(request)
+			if err != nil || result.AggregateCode != 0 || result.Plan == nil || result.Plan.Agents[0].ConversationID != nativeID {
+				t.Fatalf("recovery code=%d reason=%q err=%v detail=%q journal nonce=%q plan nonce=%q", result.AggregateCode, result.Reason, err, result.Agents[0].DebugDetail, journal.LaunchNonce, journal.Plan.Agents[0].LaunchNonce)
+			}
+			if backend.creates != 1 || backend.reclaims == 0 || inspector.calls != 2 {
+				t.Fatalf("recovery created or inspected again: creates=%d reclaims=%d inspections=%d", backend.creates, backend.reclaims, inspector.calls)
+			}
+			recovered, err := LoadExecutionTicket(request.Root, "claude")
+			if err != nil || recovered.LaunchNonce != journal.LaunchNonce || recovered.ConversationID != nativeID {
+				t.Fatalf("recovered claim nonce=%q native ID=%q err=%v", recovered.LaunchNonce, recovered.ConversationID, err)
+			}
+			if _, present, err := loadOptionalJournal(request.Root); err != nil || present {
+				t.Fatalf("recovery left journal: present=%t, err=%v", present, err)
+			}
+		})
+	}
+}
+
+func TestNativeConversationRecoveryAfterHarnessAcknowledgement(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-recovery-ack-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	request.Config.Agents[0].AdoptConversation = nativeID
+	inspector := &recordingNativeInspector{}
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: inspector}
+	request.CrashHook = func(point string) error {
+		if point == "conversations_written" {
+			return errors.New("injected crash")
+		}
+		return nil
+	}
+	if _, err := Reconcile(request); err == nil {
+		t.Fatal("injected crash was not reported")
+	}
+	ticket, err := LoadExecutionTicket(request.Root, "claude")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket, err = PrepareExecution(request.Root, "claude", ticket.LaunchNonce, ExecutionEnvelope{
+		Cwd: ticket.Cwd, AMQExecutable: ticket.AMQExecutable, ProviderExecutable: ticket.ProviderExecutable,
+		TargetArgv: ticket.TargetArgv, Execution: ticket.Execution,
+	})
+	if err != nil || ticket.State != ExecutionAcknowledged {
+		t.Fatalf("late execution acknowledgement = state %q, err=%v", ticket.State, err)
+	}
+	record, err := LoadConversation(request.Root, "claude")
+	if err != nil || record.State != CaptureReady ||
+		record.Identity != (ConversationIdentity{Provider: ClaudeProvider, ID: nativeID}) || record.LaunchNonce != ticket.LaunchNonce {
+		t.Fatalf("acknowledged native record: state=%s identity=%v nonce=%q err=%v", record.State, record.Identity, record.LaunchNonce, err)
+	}
+	inspector.err = NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("source is live"))
+	request.CrashHook = nil
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 0 || result.Plan == nil || result.Plan.Agents[0].ConversationID != nativeID {
+		t.Fatalf("recovery after acknowledgement: code=%d reason=%q err=%v", result.AggregateCode, result.Reason, err)
+	}
+	if backend.creates != 1 || backend.reclaims == 0 || inspector.calls != 2 {
+		t.Fatalf("acknowledgement recovery did duplicate work: creates=%d reclaims=%d inspections=%d", backend.creates, backend.reclaims, inspector.calls)
+	}
+	if _, present, err := loadOptionalJournal(request.Root); err != nil || present {
+		t.Fatalf("acknowledgement recovery left journal: present=%t err=%v", present, err)
+	}
+}
+
+func TestJoinAdoptionNeedsRecheck(t *testing.T) {
+	journal := LaunchJournal{JoinKept: []string{"kept"}, JoinDeltas: []JoinDelta{{Handle: "joined"}}}
+	for _, test := range []struct {
+		handle  string
+		adopted bool
+		want    bool
+	}{
+		{handle: "added", adopted: true, want: true},
+		{handle: "joined", adopted: true},
+		{handle: "kept", adopted: true},
+		{handle: "added"},
+	} {
+		agent := plannedAgent{adopted: test.adopted, plan: AgentPlan{Handle: test.handle}}
+		if got := joinAdoptionNeedsRecheck(agent, journal); got != test.want {
+			t.Fatalf("join adoption progress for %q = %t, want %t", test.handle, got, test.want)
+		}
+	}
+}
+
+// An uncovered adopted join seat must not acquire another process after its
+// source becomes live again. Kept seats and completed deltas are not claimants.
+func TestJoinReplayRechecksAdoptedSourceBeforeAddingSeat(t *testing.T) {
+	req, backend, _ := seedJoinJournal(t, testConversationID)
+	inspector := req.NativeConversationInspectors[ClaudeProvider].(*recordingNativeInspector)
+	beforeProofCalls := inspector.calls
+	if beforeProofCalls == 0 {
+		t.Fatal("initial adoption did not inspect source proof")
+	}
+	inspector.err = NewNativeConversationRefusal(NativeAdoptionSourceUnverified, errors.New("source is live elsewhere"))
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 6 || result.Reason != NativeAdoptionSourceUnverified {
+		t.Fatalf("join replay result = %#v, err = %v", result, err)
+	}
+	if backend.creates != 0 || inspector.calls != beforeProofCalls+1 {
+		t.Fatalf("join replay created a second process: creates=%d proof calls=%d", backend.creates, inspector.calls)
+	}
+	if _, err := LoadJournal(req.Root); err != nil {
+		t.Fatalf("refused join replay lost its journal: %v", err)
+	}
+}
+
+func TestAdoptedConversationRefusesFreshModes(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		fresh  bool
+		policy ResumePolicy
+	}{
+		{name: "fresh flag", fresh: true, policy: ResumeEnabled},
+		{name: "policy fresh", policy: ResumeFresh},
+		{name: "policy disabled", policy: ResumeDisabled},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &reconcileBackend{name: "fresh-native-test", inspect: InspectAbsent}
+			req := reconcileFixture(t, backend)
+			req.Fresh = test.fresh
+			req.Config.Agents[0].ResumePolicy = test.policy
+			req.Config.Agents[0].AdoptConversation = testConversationID
+			before := ConversationRecord{
+				Version: ConversationVersion, Handle: "claude", State: CaptureReady, LaunchNonce: testLaunchNonce,
+				Identity:          ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID},
+				ExecutionEvidence: reconcileExecutionEvidence(backend, testLaunchNonce),
+			}
+			writeReconcileConversation(t, req, before)
+			result, err := Reconcile(req)
+			if err != nil || result.AggregateCode != 6 || result.Reason != "adoption_fresh_conflict" || backend.creates != 0 {
+				t.Fatalf("fresh result = %#v, creates = %d, err = %v", result, backend.creates, err)
+			}
+			if !strings.Contains(result.Remedy, "adopt_conversation") {
+				t.Fatalf("fresh conflict remedy = %q", result.Remedy)
+			}
+			after, err := LoadConversation(req.Root, "claude")
+			if err != nil || !reflect.DeepEqual(after, before) {
+				t.Fatalf("fresh start changed the adopted conversation: before=%#v after=%#v err=%v", before, after, err)
+			}
+		})
+	}
+}
+
+type capabilityCountingAdapter struct {
+	reconcileAdapter
+	calls int
+}
+
+func (a *capabilityCountingAdapter) Capabilities(ctx context.Context) AdapterCapabilities {
+	a.calls++
+	return a.reconcileAdapter.Capabilities(ctx)
+}
+
+func TestNativeConversationRejectsDuplicateAcrossAdapterAliases(t *testing.T) {
+	backend := &reconcileBackend{name: "adoption-alias-test", inspect: InspectAbsent}
+	request := reconcileFixture(t, backend)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	second := &capabilityCountingAdapter{reconcileAdapter: reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true}}
+	_, firstExecutable := testExecutable(t, "first")
+	_, secondExecutable := testExecutable(t, "second")
+	request.Config.Agents[0].Adapter = firstExecutable
+	request.Config.Agents[0].Command = []string{firstExecutable}
+	request.Config.Agents[0].AdoptConversation = nativeID
+	request.Config.Agents = append(request.Config.Agents, ProjectAgentConfig{
+		Handle: "second", Adapter: secondExecutable, Command: []string{secondExecutable},
+		ResumePolicy: ResumeEnabled, AdoptConversation: nativeID,
+	})
+	request.Adapters = map[string]HarnessAdapter{
+		firstExecutable:  reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true},
+		secondExecutable: second,
+	}
+	inspector := &recordingNativeInspector{}
+	request.NativeConversationInspectors = map[string]NativeConversationInspector{ClaudeProvider: inspector}
+	result, err := Reconcile(request)
+	if err != nil || result.AggregateCode != 6 || result.Agents[1].Reason != NativeAdoptionOtherOwner ||
+		backend.creates != 1 || second.calls != 0 || inspector.calls != 2 {
+		t.Fatalf("duplicate alias refusal = %#v, creates = %d, second probes = %d, inspections = %d, err = %v",
+			result, backend.creates, second.calls, inspector.calls, err)
+	}
+}
+
+func TestNativeConversationRejectsAnotherSeatPendingTicket(t *testing.T) {
+	fixture := newExecutionFixture(t)
+	const nativeID = "11111111-1111-4111-8111-111111111111"
+	ticket := mustExecutionTicket(t, fixture, testLaunchNonce)
+	ticket.Handle = "sibling"
+	ticket.ConversationID = nativeID
+	lease, err := AcquireLease(fixture.root, testLaunchNonce)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.LockHandles("sibling"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteExecutionTicket(fixture.root, lease, ticket); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(filepath.Join(fixture.root.Base(), executionDirectory, "sibling.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = checkNativeConversationOwners(fixture.root, "claude", ConversationIdentity{Provider: ClaudeProvider, ID: nativeID})
+	var refusal *NativeConversationRefusalError
+	if !errors.As(err, &refusal) || refusal.Code != NativeAdoptionOtherOwner {
+		t.Fatalf("pending owner check = %v", err)
+	}
+	after, err := os.ReadFile(filepath.Join(fixture.root.Base(), executionDirectory, "sibling.json"))
+	if err != nil || string(after) != string(before) {
+		t.Fatalf("pending owner ticket changed: %v", err)
+	}
+}

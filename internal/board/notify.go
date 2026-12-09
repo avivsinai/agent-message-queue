@@ -27,6 +27,8 @@ type InputRunner interface {
 // Published may hold a just-committed snapshot; Notify uses it only while the
 // committed snapshot and journal still match.
 type NotifyPlan struct {
+	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
+	AfterServiceGap bool
 	Sender, Session string
 	Recipients      []string
 	Roster          []RosterEntry
@@ -148,6 +150,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		if plan.Now != nil {
 			now = plan.Now()
 		}
+		canPrune := !stale
 		active := map[string]bool{}
 		var failures []error
 		deliver := func(problem Problem, recipient string, seatTargeted bool) error {
@@ -162,11 +165,26 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return plan.Store.writeDelivered(delivered)
 		}
 		for _, problem := range problems {
+			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
+				// This lead has no idle seat to load. The global floor check
+				// still reports other sessions' idle seats.
+				continue
+			}
+			if problem.Kind == ProblemSourceFailed {
+				// A failed source can hide an ongoing incident for this pass.
+				canPrune = false
+			}
 			incident := problem.Incident()
 			if incident == "" {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
 			active[incident] = true
+			if plan.AfterServiceGap {
+				switch problem.Kind {
+				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed:
+					continue
+				}
+			}
 			if problem.Kind == ProblemPRUnreviewed {
 				// Incomplete review evidence can withhold dispatch while the same
 				// head still needs its earlier reservation reconciled.
@@ -200,10 +218,6 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
-			case ProblemReadyQueueLow:
-				if !hasNonRecipientIdleHandle(problem.idleHandles, plan.Recipients) {
-					continue
-				}
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -238,7 +252,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 		}
-		if !stale {
+		if canPrune {
 			changed := false
 
 			for entry := range delivered {
@@ -273,12 +287,9 @@ func (plan NotifyPlan) readySeatRecipients(problem Problem) ([]string, bool) {
 	return plan.Recipients, false
 }
 
-func hasNonRecipientIdleHandle(handles, recipients []string) bool {
-	if len(handles) == 0 {
-		return true
-	}
-	for _, h := range handles {
-		if !slices.Contains(recipients, h) {
+func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
+	for _, seat := range problem.idleSeats {
+		if (seat.Session == "" || seat.Session == plan.Session) && !slices.Contains(plan.Recipients, seat.Handle) {
 			return true
 		}
 	}
@@ -291,6 +302,9 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 		return errors.New("floor notice runner does not support stdin")
 	}
 	text := problem.Text
+	if problem.noticeText != "" {
+		text = problem.noticeText
+	}
 	if seatTargeted {
 		switch problem.Kind {
 		case ProblemPRCIFailed:

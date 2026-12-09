@@ -614,6 +614,9 @@ func setupSeatFields(agent launch.ProjectAgentConfig) []string {
 	}
 	fields = append(fields, "adapter "+agent.Adapter, fmt.Sprintf("command %q", agent.Command),
 		fmt.Sprintf("resume_policy %s", agent.ResumePolicy))
+	if agent.AdoptConversation != "" {
+		fields = append(fields, "adopt_conversation "+agent.AdoptConversation)
+	}
 	if agent.Cwd != "" {
 		fields = append(fields, fmt.Sprintf("cwd %q", agent.Cwd))
 	}

@@ -726,6 +726,9 @@ func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {
 		if strings.Contains(p.Text, "other-seat") {
 			t.Fatalf("included another session's assignment: %s", p.Text)
 		}
+		if !strings.Contains(p.noticeText, "Open requests: 2; inspect: amq thread open --root /base/s1 --owed-by worker") {
+			t.Fatalf("model-error notice body = %q", p.noticeText)
+		}
 		return
 	}
 	t.Fatalf("missing model-error problem: %+v", problems)

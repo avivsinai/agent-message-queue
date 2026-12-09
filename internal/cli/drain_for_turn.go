@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -31,6 +32,7 @@ type forTurnRemaining struct {
 // DLQ; Passive holds one digest per passive message. Count is every message
 // the command claimed: len(Drained) + len(Passive).
 type drainForTurnResult struct {
+	Owed      []owedRequest    `json:"owed"`
 	Drained   []drainItem      `json:"drained"`
 	Passive   []passiveDigest  `json:"passive"`
 	Count     int              `json:"count"`
@@ -181,7 +183,7 @@ func readUnreadForTurn(deliveryRoot *fsq.DeliveryRoot, me string, filenames []st
 
 // outputForTurn prints wake-eligible mail in full, then one digest per
 // passive message, then the counts still unread.
-func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem, rest forTurnRemaining) error {
+func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem, rest forTurnRemaining, owed []owedRequest, now time.Time) error {
 	full := make([]drainItem, 0, len(items))
 	digests := make([]passiveDigest, 0)
 	for _, item := range items {
@@ -192,7 +194,13 @@ func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem
 		}
 	}
 	if jsonOutput {
-		return writeJSON(os.Stdout, drainForTurnResult{Drained: full, Passive: digests, Count: len(items), Remaining: rest})
+		if owed == nil {
+			owed = []owedRequest{}
+		}
+		return writeJSON(os.Stdout, drainForTurnResult{Owed: owed, Drained: full, Passive: digests, Count: len(items), Remaining: rest})
+	}
+	if len(items) == 0 {
+		return writeStdout("%s", owedRequestLines(owed, now))
 	}
 	if err := writeStdout("[AMQ] %d new message(s) for %s:\n\n", len(items), me); err != nil {
 		return err
@@ -219,7 +227,7 @@ func outputForTurn(jsonOutput bool, me string, route []string, items []inboxItem
 	case rest.Passive > 0:
 		next = " Passive mail needs no turn of its own."
 	}
-	return writeStdout("[AMQ] Unread: %d urgent, %d other wake-eligible, %d passive.%s\n", rest.Urgent, rest.Eligible, rest.Passive, next)
+	return writeStdout("[AMQ] Unread: %d urgent, %d other wake-eligible, %d passive.%s\n%s", rest.Urgent, rest.Eligible, rest.Passive, next, owedRequestLines(owed, now))
 }
 
 func writePassiveDigestText(d passiveDigest) error {

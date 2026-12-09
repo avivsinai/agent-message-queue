@@ -16,7 +16,13 @@ create release branches, tags, or GitHub releases manually.
    publication events only reconcile release labels.
 3. The current release must be published before a newer version can be
    requested.
-4. Review and merge the release PR through normal CI checks.
+4. The release owner checks that the PR changes only the release metadata
+   named above, runs `./scripts/check-release-version.sh X.Y.Z`, and waits for
+   green required CI before landing it. An extra file takes the ordinary
+   exact-head review path. Release timing is an owner decision. After
+   publication, verify `brew update && brew upgrade amq` reports the release
+   and that `amq --version` prints that version; report the result. A Homebrew
+   publication failure is a release failure.
 
 A push to `main` updates this repository's entry in the AvivSinai marketplace.
 

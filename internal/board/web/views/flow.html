@@ -18,7 +18,7 @@
       <li><strong>Ready</strong>: assigned and not started, and nothing blocks it.</li>
       <li><strong>Backlog</strong>: everything else that is current: open with no assignee, paused, or admitted by you.</li>
     </ol>
-    <p>A pull request joins a task card only when the task records it as the same work. A pull request that only names a bead stays its own card. Needs you is a flag, not a stage: it says who acts next. {{if $.HasView "history"}}Older finished work is in <a href="#view-history">History</a>.{{end}}</p>
+    <p>A task and pull request share a card when the tracker links the PR or the PR carries a matching Bead trailer. A plain mention leaves the cards separate. Needs you is a flag, not a stage: it says who acts next. {{if $.HasView "history"}}Older finished work is in <a href="#view-history">History</a>.{{end}}</p>
   </div></details>
   <label class="search search-inline"><span>Search Flow</span><input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Title, person, or reference"></label>
   </div>

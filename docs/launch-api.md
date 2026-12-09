@@ -265,6 +265,28 @@ Intent example:
 }
 ```
 
+### Worktrees
+
+A committed agent can declare `worktree` instead of `cwd`:
+
+```json
+{"handle":"coder","adapter":"claude","command":["claude","--model","model-id"],"resume_policy":"fresh","worktree":{"path":".worktrees/coder","base":"refs/heads/main"}}
+```
+
+`path` is a clean local path below the canonical project worktree. Absolute paths, escapes, symlink escapes, duplicate paths and foreign or unregistered directories are refused. The seat path itself must not be a symlink. `base` accepts a Git ref or commit and applies only to first creation. Omitting it selects the repository's local `origin/HEAD`, falling back to `HEAD` when that symbolic ref is absent. AMQ does not fetch to choose it. A public intent accepts the same `worktree` object and must omit `cwd`. A seat may combine a named role with `worktree`; role files themselves do not carry worktree fields, and a separate `cwd` remains incompatible.
+
+Prepare is read-only. For a missing path it resolves the base to an immutable commit and reports `action: create`, that commit and its date. Apply rechecks the path, repository registration and base commit, then runs `git worktree add --detach` before creating a seat. The provider adapter accepts that exact planned create with its future cwd; otherwise an absent working directory is not converted into a planned mutation. No seat starts when preparation or creation fails.
+
+Worktree Git commands use a native executable outside the project. They drop every inherited `GIT_*` variable and SSH askpass setting, then supply only the null global config, disabled system config and attributes, disabled lazy fetch, disabled terminal prompts, and disabled optional locks. Local hooks, fsmonitor, the untracked cache and commit-signature checks are disabled. Status does not enter submodules, and locally configured checkout filters become byte-preserving conversions; filter discovery accepts at most 64 drivers. A missing promised object is never fetched during creation: AMQ returns `worktree_fetch_required` and leaves any partial checkout for inspection. Materialize the objects outside AMQ and prepare again.
+
+Session trust binds the declared path and optional declared base. The move from create to reuse, a moving resolved base, and later seat commits do not invalidate it. The prepared subject still binds the exact commit required for that creation, and Apply rechecks it before creating Git state. A tree that appears between Prepare and Apply must match that commit or remain untouched with a typed refusal.
+
+An existing, Git-registered worktree of the same repository at the exact declared path reports `action: reuse`. Its branch, current commit and dirty state are observations. Branches, agent commits, dirty files and untracked files are preserved: AMQ never resets, pulls, prunes, force-deletes, creates a branch, or switches the seat back to the main checkout. A branch also checked out in another worktree is refused. The initial base is not imposed on reuse.
+
+Preview reports `git_ignored`. When it is false, `ignore_warning` recommends adding the path to `.git/info/exclude`. AMQ does not write ignore rules itself. These repository observations, including dirty and ignore state, do not change launch trust digests.
+
+If creation fails part way through, the path and its evidence are preserved; clean up or repair the worktree manually rather than requiring a destructive automatic retry. A locked registered worktree is never reused. AMQ reports its lock reason and requires inspection plus an explicit unlock or removal before retrying. A symlink at the seat path likewise requires an explicit path correction; AMQ does not turn the alias into authorization for its target. A worktree changes only the seat's working directory. It does not change the declared hub base or session routing.
+
 ### Project root
 
 `amq setup --project-root <dir>` overrides discovery:
@@ -369,6 +391,65 @@ Each provider owns its conversation identity:
   probe before starting that exact `--conversation` interactively; see
   [agy launch identity](#agy-launch-identity).
 
+### Native conversation adoption core
+
+A Claude or pi seat may add an optional exact native UUID,
+`adopt_conversation: "11111111-1111-4111-8111-111111111111"`, in committed
+`.amq/launch.json`. It is part of the participant's ordinary trust subject. A directly declared
+seat or a role-based seat can carry it. A shared role file
+cannot.
+
+Reuse requires a registered `NativeConversationInspector` for that provider.
+Its read-only proof must establish source ownership, source exit, working
+directory, and a completed final turn. It must not launch, signal, stop, or
+write to a source harness, and it must not emit transcript text. Live,
+ambiguous, unreadable, mismatched, or incomplete sources refuse with exit 6.
+The CLI does not register a provider inspector automatically. An unverified
+provider also refuses before tickets, launch state, or backends are created.
+Provider-specific proof types are supplied through this interface.
+
+A successful proof uses the adapter's ordinary `PlanResume`, then the existing
+ticket, journal, lease, and acknowledgement lifecycle. The exact native UUID is
+preserved and never exchanged for a fresh conversation. Records are pending,
+not resumable, until execution acknowledges the native ID. A later launch of
+the same ready conversation does not repeat adoption proof.
+
+Source proof is rechecked under the launch lease and before creating a new
+backend, so a source resumed elsewhere cannot receive a second process. Replay
+accepts absent early claim files only at the journal's nonce. Any present
+record or ticket must match the journal's handle, provider, native ID and
+nonce. Other seats remain checked. A live backend proved by that same
+journal's reclaim supplies process proof, so replay does not mistake AMQ's own
+process for a second external source owner. A record acknowledged after a
+crash is accepted only with that same nonce and exact native identity.
+
+Join replay rechecks an adopted seat only when it is not listed in `join_kept`
+and has no durable `join_deltas` entry. A source that became live elsewhere
+refuses before backend creation and retains the journal. Completed join
+progress is not treated as a new external source owner.
+
+Owner and pending-ticket checks are scoped to the selected session root. A
+foreign matching UUID is not treated as an owner. If a claim has no matching
+original journal, inspect that journal and provider execution before
+deliberately abandoning it. There is no automatic orphan recovery.
+
+An unacknowledged pending adoption without its original journal cannot be
+recovered automatically. The declaration and exact native ID must be retained;
+an orphan pending claim is not silently replaced by another conversation.
+
+If a seat already owns a different ready conversation, the declaration is stale.
+The refusal names the repair: remove `adopt_conversation` for that seat from
+`.amq/launch.json` when intentionally starting another conversation. A fresh
+conflict with a pending claim says explicitly that removal abandons that claim.
+AMQ never rewrites the declaration itself. `--fresh`, `resume_policy: fresh`
+or `disabled`, and a normal fresh seat replacement refuse while this declaration
+is present, even after adoption has been consumed. They do not replace the
+saved conversation. A model-only `seat replace --keep-conversation` computes
+the fresh trust carrier without creating tickets, then uses the ordinary
+exact-ID resume plan for a matching consumed adoption.
+
+Use `--dry-run` to inspect the resume plan without persisting trust or launch state.
+
 In committed `.amq/launch.json`, `agents[].named` overrides the top-level
 `named` setting, and naming is on by default. A managed Claude fresh plan
 carries `--name <session>/<handle>` in the ticket and trust digest. A resume
@@ -397,7 +478,8 @@ reusable part of a seat, kept in one JSON file:
   defaulted as in a seat entry. The decode is strict: any other field,
   including `handle`, `cwd`, `named`, and `role`, is refused, so a role cannot
   name a role.
-- A seat that names a role holds only `handle`, `role`, `cwd`, and `named`.
+- A seat that names a role holds only `handle`, `role`, `cwd`, `named`, and
+  the per-seat `adopt_conversation`.
   A seat that also sets a role field is refused; the reason names the seat and
   the field.
 - AMQ resolves roles when it loads the declaration, before it builds the plan.
@@ -703,6 +785,29 @@ identity strings and empty roster arrays: no prepared identity exists to copy.
 The requested subject is not itself a prepared identity. Prepared refusals and
 all applied, command and uncertain results keep complete valid digests and a
 nonempty backend; partially empty identity is invalid.
+
+## Seat replacement conversation retention
+
+`amq launch seat replace --keep-conversation` resumes an exited seat's
+validated saved conversation after an adapter-owned model-only declaration
+change. It never mints a fallback ID and never rewrites the saved conversation
+record. The replacement has fresh execution authority, nonces, ticket, and
+terminal holder; the saved conversation is evidence, not execution authority.
+
+The command and provider remain identical. Only the provider's normal model
+argument and agy reasoning effort may differ. Codex also permits its normal
+`-c model_reasoning_effort=...` argument. Config, permission, wrapper,
+executable, cwd, environment, prompt, initial input, and all other arguments
+must remain identical. `--keep-conversation` is incompatible with
+`--abandon-failed`. Any missing, pending, invalid, or provider-mismatched saved
+identity, unclassifiable old argv, or non-model change requires action and does
+not write trust, wake state, terminal state, tickets, journals, or
+conversations. Legacy execution tickets written before `declared_inputs` was
+recorded remain readable for ordinary operations, but `--keep-conversation`
+refuses them when the provider supports both `initial_input` and `resume_input`
+(or for resumed Grok tickets) because equality of the unrecorded prompt cannot
+be established. Without this opt-in flag, replacement retains the fresh mint,
+`CapturePending`, and evidence-promotion behavior.
 
 ## CLI
 

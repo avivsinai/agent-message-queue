@@ -37,6 +37,32 @@ const UnsettledParent = "parent lineage not settled at created time"
 // requester-closer table.
 const SettledThrough = "settled-through"
 
+const SettledForContextKey = "settled_for"
+
+// OwnerWithdrawal identifies the passive decision by which the project
+// owner withdraws a request on the named requester's behalf. Reason is a
+// human-readable explanation, not an inferred health or retirement state.
+type OwnerWithdrawal struct {
+	Requester string
+	Reason    string
+}
+
+// OwnerWithdrawalFrom validates one owner settlement. A different agent,
+// even a lead written under an agent handle, gains no other's authority.
+func OwnerWithdrawalFrom(msg *Entry) (OwnerWithdrawal, bool) {
+	if sender := senderOf(msg); sender.Project != "" || sender.Handle != HumanHandle ||
+		msg.Kind != "decision" || !hasClosingLabel(msg.Labels, SettledThrough) {
+		return OwnerWithdrawal{}, false
+	}
+	requester, _ := msg.Context[SettledForContextKey].(string)
+	if requester == "" {
+		return OwnerWithdrawal{}, false
+	}
+	withdrawal := OwnerWithdrawal{Requester: requester}
+	withdrawal.Reason, _ = msg.Context["settlement_reason"].(string)
+	return withdrawal, true
+}
+
 // DefaultObligationMaxAge is the default window for reporting open obligations.
 const DefaultObligationMaxAge = 14 * 24 * time.Hour
 
@@ -158,6 +184,9 @@ type record struct {
 // nonzero cutoff is Expired. A direct target that is missing and for which
 // settled reports true is a settled root outside entries: the message's
 // lineage reaches it and holds no obligation; settled may be nil.
+//
+// The same owner-withdrawal authority applies wherever the settled-through
+// anchor's lineage is processed, including deferred lineage after clock skew.
 //
 // A message with refs ending at a settled-through requester marker closes the
 // anchor obligation of that requester/owner pair and every open obligation of
@@ -336,22 +365,28 @@ func (red *Reduction) actOnParent(rec *record) {
 	var acted []*Obligation
 	for _, ob := range rec.parent.lineage {
 		owner, requester := red.roleOf(ob, rec.sender, true)
-		if !owner && !requester {
+		_, isOwnerWithdrawal := OwnerWithdrawalFrom(msg)
+		_, ownerWithdrawal := ownerWithdraws(ob, rec, msg)
+		if isOwnerWithdrawal && !ownerWithdrawal {
+			// A third-party withdrawal for one exact pair neither closes nor
+			// acknowledges a sibling obligation of a multi-recipient opener.
 			continue
 		}
-		if !slices.Contains(msg.To, otherParty(ob, owner).Handle) {
+		if !owner && !requester && !ownerWithdrawal {
+			continue
+		}
+		if !ownerWithdrawal && !slices.Contains(msg.To, otherParty(ob, owner).Handle) {
 			if owner {
 				acknowledge(ob, msg)
 			}
 			continue
 		}
-		act(ob, owner, msg)
+		act(ob, owner, rec)
 		acted = append(acted, ob)
-		// A settled-through from this obligation's requester to its owner
-		// closes the anchor and every open obligation of the same pair in the
-		// same thread whose opener sorts at or before the anchor's opener.
-		// Other obligants of the thread are untouched.
-		if requester && slices.Contains(msg.Labels, SettledThrough) {
+		// A third-party withdrawal follows the requester's own anchored
+		// settlement across earlier asks in the same exact pair. It never
+		// changes a human's ordinary requester authority.
+		if (requester && slices.Contains(msg.Labels, SettledThrough)) || (ownerWithdrawal && !requester) {
 			red.settleThrough(ob, msg)
 		}
 	}
@@ -514,7 +549,7 @@ func (red *Reduction) actWithoutRefs(rec *record) []*Obligation {
 		return nil
 	}
 	owner, _ := red.roleOf(candidates[0], rec.sender, false)
-	act(candidates[0], owner, msg)
+	act(candidates[0], owner, rec)
 	return candidates
 }
 
@@ -601,6 +636,28 @@ func (red *Reduction) supersedeReviews(rec *record, opened []*Obligation) {
 	}
 }
 
+// ownerWithdraws reports that the owner withdrew this request for its
+// original requester. It is not a status. In particular, no generic decision
+// that merely references this thread can close a request on its own.
+func ownerWithdraws(ob *Obligation, rec *record, msg *Entry) (OwnerWithdrawal, bool) {
+	withdrawal, ok := OwnerWithdrawalFrom(msg)
+	if !ok || ob.Requester.Project != "" || ob.Requester.Handle != withdrawal.Requester ||
+		ob.Owner.Project != "" || !slices.Contains(msg.To, ob.Owner.Handle) {
+		return OwnerWithdrawal{}, false
+	}
+	// The marker identifies the exact requester/owner pair of its direct
+	// parent. Earlier asks must have that identical pair, not another
+	// addressee of the same opener or a same-named participant elsewhere.
+	if rec.parent == nil || rec.parent.entry == nil || rec.parent.entry.ID != ob.Opener.ID {
+		return OwnerWithdrawal{}, false
+	}
+	requester := senderOf(rec.parent.entry)
+	parentOwner, parentAddressed := recipientOf(rec.parent, ob.Owner.Handle)
+	withdrawalOwner, withdrawalAddressed := recipientOf(rec, ob.Owner.Handle)
+	return withdrawal, parentAddressed && withdrawalAddressed &&
+		parentOwner == ob.Owner && withdrawalOwner == ob.Owner && ob.Requester == requester
+}
+
 // roleOf reports whether sender is the owner or the requester of ob. Through
 // an exact reference, the reserved human of the project under scan acts as
 // the owner from any of its sessions.
@@ -626,12 +683,14 @@ func otherParty(ob *Obligation, owner bool) Participant {
 	return ob.Owner
 }
 
-func act(ob *Obligation, fromOwner bool, msg *Entry) {
+func act(ob *Obligation, fromOwner bool, rec *record) {
+	msg := rec.entry
 	touch(ob, msg)
 	if ob.Closed {
 		return
 	}
-	if closesObligation(ob.Opener.Kind, fromOwner, msg) {
+	_, ownerWithdrawal := ownerWithdraws(ob, rec, msg)
+	if closesObligation(ob.Opener.Kind, fromOwner, msg) || ownerWithdrawal {
 		ob.Closed = true
 		ob.ClosedBy = msg
 		return

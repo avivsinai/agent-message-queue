@@ -1,0 +1,111 @@
+package source
+
+import (
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
+
+// DispatchPR is fresh evidence for a single pull request, including its merge commit.
+type DispatchPR struct {
+	Number              int
+	Repo, State, Commit string
+	Origin, Head, Base  string
+}
+
+type dispatchPRRow struct {
+	Number                               int
+	Body, State, HeadRefOid, BaseRefName string
+	MergeCommit                          *struct{ OID string }
+}
+
+// ReadDispatchPR resolves the project origin and checks the exact linked pull request.
+// Search results are candidates; only an exact Bead trailer establishes a link.
+func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, requested int) (DispatchPR, error) {
+	var result DispatchPR
+	linked := 0
+	if value, ok := strings.CutPrefix(external, "gh-"); ok {
+		n, err := strconv.Atoi(value)
+		if err != nil || n <= 0 {
+			return result, fmt.Errorf("invalid GitHub reference %q", external)
+		}
+		linked = n
+	}
+	if requested > 0 && linked > 0 && linked != requested {
+		return result, fmt.Errorf("PR #%d conflicts with the linked PR #%d", requested, linked)
+	}
+	_, bead := board.Bead(item)
+	if requested == 0 && linked == 0 && !bead {
+		return result, nil
+	}
+	raw, err := run([]string{"git", "remote", "get-url", "origin"})
+	if err != nil {
+		return result, err
+	}
+	origin := strings.TrimSpace(string(raw))
+	repo, ok := GitHubRemoteRepo(origin)
+	if !ok {
+		return result, fmt.Errorf("origin does not identify a GitHub repository")
+	}
+	if bead && linked == 0 {
+		raw, err = run([]string{"gh", "pr", "list", "--repo", repo, "--state", "all", "--search", fmt.Sprintf("in:body \"%s\"", item), "--limit", "101", "--json", "number,body"})
+		if err != nil {
+			return result, err
+		}
+		var candidates []dispatchPRRow
+		if err = json.Unmarshal(raw, &candidates); err != nil {
+			return result, err
+		}
+		if candidates == nil {
+			return result, fmt.Errorf("unreadable GitHub search response")
+		}
+		if len(candidates) > 100 {
+			return result, fmt.Errorf("PR search is incomplete; resolve the card's external reference")
+		}
+		for _, row := range candidates {
+			a, b := beadTrailer(row.Body)
+			if a != item && b != item {
+				continue
+			}
+			if b != "" || (linked != 0 && linked != row.Number) {
+				return result, fmt.Errorf("ambiguous PR association for %s", item)
+			}
+			linked = row.Number
+		}
+	}
+	if requested != 0 {
+		if linked != 0 && linked != requested {
+			return result, fmt.Errorf("requested PR conflicts with linked PR #%d", linked)
+		}
+		linked = requested
+	}
+	if linked == 0 {
+		return result, nil
+	}
+	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName"})
+	if err != nil {
+		return result, err
+	}
+	var row dispatchPRRow
+	if err = json.Unmarshal(raw, &row); err != nil {
+		return result, err
+	}
+	if row.Number != linked || (row.State != "OPEN" && row.State != "CLOSED" && row.State != "MERGED") {
+		return result, fmt.Errorf("unexpected evidence for %s#%d", repo, linked)
+	}
+	if a, b := beadTrailer(row.Body); a != "" && (a != item || b != "") {
+		return result, fmt.Errorf("PR #%d names a different or ambiguous item", linked)
+	}
+	result = DispatchPR{Number: linked, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName}
+	if row.State == "MERGED" {
+		if row.MergeCommit == nil || !format.IsValidCommitOID(row.MergeCommit.OID) {
+			return result, fmt.Errorf("missing merge commit for %s#%d", repo, linked)
+		}
+		result.Commit = row.MergeCommit.OID
+	}
+	return result, nil
+}

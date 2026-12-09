@@ -46,7 +46,9 @@ silently refreshed.
 
 `retro` refuses old input and exits 1; `check` exits 6 on floor problems.
 A `source_failed` problem means the applicable source's `read_failed` fact
-is true for this pass; the source's name is the incident identity.
+is true for this pass; the source's name is the incident identity. The
+notifier retains prior delivery records through a failed source read, so
+recovery does not resend notices for ongoing incidents.
 
 ## Selectors
 
@@ -523,6 +525,42 @@ ID. The live board sends these messages to the owner's base mailbox with
 passive delivery in the `standing-orders` thread. Agents can read the view
 and decide how to act on the orders.
 
+## Projects
+
+Open **More → Projects** for read-only project cards with areas, piece chips,
+lead lanes, tasks, and exact team joins. Piece chips link to a published PR URL
+when one exists. Team tags link only when the Team view exists.
+
+Use `amq-board --view projects` for source-shaped text, or add `--json`
+for the typed record set. The command does not mutate project records.
+
+The companion stores records beside the board's **base root** in
+`extensions/projects`. The board does not infer these projects from tasks,
+mail, routing, or session names. Records include title, status, lead lane,
+optional order, recorded state, areas, pieces, PRs, waits, tasks, and
+`updated_at` normalized to UTC. Projects sort by order, then key. Piece array
+order is retained. Separate team records join through `repo_key == repo`.
+
+The machine view supplies `schema_version`, `state`, `state_labels`,
+`projects`, `teams`, `teams_recorded`, and `error_codes` under its `projects`
+field. Healthy reads allocate their record arrays, including empty ones. An
+absent optional directory is `empty`; a complete directory with no records is
+`ready`. Record-local failures retain their key and a stable error code beside
+healthy records. Readiness errors never expose raw filesystem errors or paths,
+and do not remove facts from other views. See [Layer extension surfaces](../../docs/adr-layer-extensions.md#projects-companion-data)
+for the v1 storage and validation contract.
+
+## Roadmap
+
+Open **More → Roadmap** for a separate read-only table. Each project area is
+one row. Its columns are `Done`, `PR open`, `Being built`, `Waiting on you`,
+`Not started`, then `Failed` and any other in-use piece state. Piece order is
+preserved within a cell, with waits or the newest PR ref below the title.
+
+Use `amq-board --view roadmap` for text or add `--json` for the same typed
+record set. The table scrolls horizontally when a small viewport needs it.
+It has no editing controls and no live, staging or release batch.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
@@ -555,7 +593,10 @@ and decide how to act on the orders.
   Claude Code reads percent-left windows from the owner-wired terminal status line;
   when that relay is off, its account explicitly says so.
 - `ready_not_started`: a seat with nothing in progress is idle or off
-  and has ready work assigned, past `ready_grace` (default 15 m).
+  and has ready work assigned, past `ready_grace` (default 15 m). A linked
+  open PR places the work in review, or in progress for a draft. For an
+  assignment naming only a handle, recent activity in any of its sessions
+  counts toward the grace period.
 - `idle_seat_ready_work`: a live seat is idle (`Quiet` or `Not measured`,
   no unread wake-eligible mail, no in-progress or ready card, and no open
   `todo` or `review_request`) while an unassigned ready bead waits to be claimed.
@@ -563,8 +604,9 @@ and decide how to act on the orders.
   `beads` source) while at least one live seat sits idle with no active card
   or open `todo` or `review_request`.
 - `in_progress_not_worked`: a card has been in progress longer than
-  `liveness_window` and its owner's last observed work is older. Sent
-  and read mail are not work.
+  `liveness_window`. The owner has measured usage and shows no activity
+  during that window. Sent mail and read receipts count as activity. For
+  a handle-only assignment, the check includes all sessions of that handle.
 - `seat_waits_on_dialog`: a seat's terminal holds a prompt marker a
   person must answer. The prompt markers are the Claude Code and
   agy permission and question dialogs, the Codex permission requests,
@@ -622,7 +664,10 @@ the builder, not the forge login. The builder gets the first notice, with
 lead escalation after the usual grace. An unmapped author or unlinked PR
 stays with the configured lead. `pr_unreviewed` flags every open non-draft
 PR whose created time is over an hour old and whose review-request and
-submitted-review counts are both zero, regardless of author.
+submitted-review counts are both zero, unless a live AMQ seat holds an open
+review request for the linked PR. The handoff can name the PR directly, or
+the request can be attached to a task with a single open PR. The card shows
+the AMQ request separately from the GitHub approval decision.
 
 To request reviews for unassigned contributor PRs, set a route in the user's
 `~/.amq/board.json` (one lowercase repository name per entry):

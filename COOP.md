@@ -376,6 +376,32 @@ seats, declare the three handles there and follow [Running co-op mode](#running-
 In each seat, run `amq env --json` and check `me` and `session_name`, then
 run `amq drain --for-turn` once.
 
+### Work items
+
+The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
+The assignment opens a local `work/<key>` thread. The tracker card follows the
+thread when a tracker is configured. The builder works in its own worktree
+and hands the head commit to an independent reviewer.
+
+To reassign the item, the original requester runs
+`amq dispatch move <item> --to <new-builder> --reason "<reason>"`. To replace
+a request already on the bus, use `amq thread settle --thread <old-thread>
+--superseded-by <new-request-id> --reason "<reason>"` after the same requester
+has sent the newer request in this queue. Add `--dry-run` to preview the change.
+
+A reviewer with merge authority records GO on the exact head, then runs
+`amq dispatch land <item> --pr <number> --head <full-commit>`. The command
+checks the review and required checks, merges, syncs the shared checkout and
+runs finish. For an already merged PR, a seat other than the assignee can run
+`amq dispatch finish <item> --pr <number>`. If the result says
+`bus_closed: false`, the requester or `user` runs finish to close the request.
+The seat that created the worktree removes it when it is clean.
+
+At SessionStart and on `amq drain --for-turn`, the seat sees up to five owed
+requests from the default 14-day window, even when no new mail arrives. Each
+line gives the request age and, if a deadline applies, how long until news or
+a reply is due, or how long it is overdue.
+
 ### Brief the builder and check the floor
 
 **Lead.** Write the outcome, permitted files and worktree, expected completion

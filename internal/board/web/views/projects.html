@@ -1,0 +1,88 @@
+<section class="view view-projects" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
+  {{$set := .Data}}
+  <header class="view-heading">
+    <h1 id="heading-{{.ID}}">{{.Title}}</h1>
+    <p class="subline">Projects are the work, repos are the code, areas join them. Each piece is usually one PR.</p>
+  </header>
+  {{if or (eq $set.State "refused") (eq $set.State "unavailable")}}
+  <p class="read-error" data-state="{{$set.State}}">{{projectSetWhy $set}}</p>
+  <p class="piece-note">See <a data-view-link="sources" href="#view-sources">Sources</a> for board readiness.</p>
+  {{else if eq $set.State "empty"}}
+  <p class="empty" data-availability="not_recorded">No projects are configured.</p>
+  {{else if not $set.Projects}}
+  <p class="empty">No projects are configured.</p>
+  {{else}}
+  <div class="projects-list">
+    {{range $project := $set.Projects}}
+    <section class="projects-card" data-project-id="{{.Key}}" aria-labelledby="project-{{.Key}}-title"{{if .ErrorCode}} data-error-code="{{.ErrorCode}}"{{end}}>
+      <div class="projects-head">
+        <h2 id="project-{{.Key}}-title">{{projectTitle .ProjectRecord}}</h2>
+        <span class="projects-summary">{{if .ErrorCode}}Unavailable{{else}}{{projectPieceSummary .ProjectRecord}}{{end}}</span>
+      </div>
+      {{with .Lead}}<p class="projects-line">Lead lane: {{.}}</p>{{end}}
+      {{if .ErrorCode}}
+      <p class="read-error">{{if .Why}}{{.Why}}{{else}}The project record is unavailable ({{.ErrorCode}}).{{end}}</p>
+      {{else}}
+        {{if .Why}}
+        <p class="read-error">{{.Why}}</p>
+        {{else if not .Recorded}}
+        <p class="piece-note" data-availability="not_recorded">No project record yet. The lead adds them.</p>
+        {{else if not .Pieces}}
+        <p class="piece-note">No pieces recorded. The lead adds them.</p>
+        {{end}}
+        <div class="projects-areas">
+          {{range $area := .Areas}}
+          <div class="projects-area">
+            <div>
+              <div class="projects-area-name">{{if .Title}}{{.Title}}{{else}}{{.Key}}{{end}}</div>
+              <div class="projects-area-meta">{{projectAreaMeta .}}</div>
+            </div>
+            <div class="projects-work">
+              <div class="projects-chips">
+                {{range $project.Pieces}}
+                {{if eq .Area $area.Key}}
+                  {{if projectPieceLink .}}
+                <a class="projects-chip projects-s-{{.State}}" href="{{projectPieceLink .}}" title="{{projectPieceLinkTitle .}}" target="_blank" rel="noopener noreferrer">#{{.N}} {{.Title}} · {{projectPieceNote .}}</a>
+                  {{else}}
+                <span class="projects-chip projects-s-{{.State}}">#{{.N}} {{.Title}} · {{projectPieceNote .}}</span>
+                  {{end}}
+                {{end}}
+                {{end}}
+              </div>
+              <div class="projects-teams">
+                {{$teams := projectTeamsIn $set ""}}
+                {{with .Repo}}{{$teams = projectTeamsIn $set .}}{{end}}
+                {{if $teams}}
+                <span>{{if eq (len $teams) 1}}Team{{else}}Teams{{end}}</span>
+                  {{range $teams}}
+                    {{if projectTeamLink .Team}}<a class="tag" href="{{projectTeamLink .Team}}">{{.Team}}</a>{{else}}<span class="tag">{{.Team}}</span>{{end}}
+                  {{end}}
+                {{else if $set.TeamsRecorded}}
+                <span>No team works in this repo.</span>
+                {{else}}
+                <span data-availability="not_recorded">Teams: not recorded</span>
+                {{end}}
+              </div>
+            </div>
+          </div>
+          {{end}}
+        </div>
+        <div class="projects-foot">Your tasks: {{if not .Tasks}}none{{end}}{{range $i, $task := .Tasks}}{{if $i}}; {{end}}{{$task.ID}} {{$task.Label}}{{if eq $task.Status "started"}} (started){{end}}{{end}}</div>
+      {{end}}
+    </section>
+    {{end}}
+  </div>
+  {{with projectOtherTeams $set}}
+  <section class="projects-other-teams" aria-labelledby="projects-other-teams-title">
+    <p class="list-heading" id="projects-other-teams-title">Teams outside every project area</p>
+    <div class="projects-teams">
+      {{range .}}
+        {{if projectTeamLink .Team}}<a class="tag" href="{{projectTeamLink .Team}}">{{.Team}}</a>{{else}}<span class="tag">{{.Team}}</span>{{end}}
+      {{end}}
+    </div>
+  </section>
+  {{else}}{{if projectOtherTeamsUnknown $set}}
+  <p class="piece-note" data-availability="unavailable">Teams outside every project area: unknown while a project cannot be read.</p>
+  {{end}}{{end}}
+  {{end}}
+</section>

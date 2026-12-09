@@ -36,13 +36,15 @@ func limitsEffects() (edge.Effects, error) {
 	if err != nil {
 		return edge.Effects{}, err
 	}
-	return edge.Effects{Clock: time.Now, Command: command.Run, Store: store}, nil
+	return edge.Effects{Clock: time.Now, Command: command.Run, Store: store, History: boardusage.NewHistoryDecoder()}, nil
 }
 
 // limitsRequest reads the given harness homes through their installed CLIs;
 // with none on PATH it collects nothing.
-func limitsRequest(homes map[string][]string, deadline time.Duration) collect.Request {
-	req := collect.Request{Interval: limitsInterval, Deadline: deadline, ClientName: "amq-board", ClientVersion: version}
+func limitsRequest(cfg boardusage.Config, deadline time.Duration) collect.Request {
+	homes := cfg.Homes
+	req := collect.Request{Interval: limitsInterval, Deadline: deadline, ClientName: "amq-board", ClientVersion: version,
+		History: collect.History{Homes: homes, Deadline: deadline}}
 	if bin, err := exec.LookPath("codex"); err == nil {
 		req.Codex = collect.Codex{Bin: bin, Homes: homes["codex"]}
 	}
@@ -55,13 +57,13 @@ func limitsRequest(homes map[string][]string, deadline time.Duration) collect.Re
 // oneShotLimits reads the fact snapshot, and starts a harness command only
 // when a home's reading or identity is due.
 func oneShotLimits(ctx context.Context, cfg boardusage.Config) usagefacts.Result {
-	homes := cfg.Homes
 	fx, err := limitsEffects()
 	if err != nil {
 		return storeFailure(err)
 	}
 	r := collect.Read(ctx, fx.Store)
-	req := limitsRequest(homes, oneShotLimitsDeadline)
+	req := limitsRequest(cfg, oneShotLimitsDeadline)
+	req.History = collect.History{}
 	if !collect.Due(r, req, fx.Clock()) {
 		return r
 	}
@@ -71,18 +73,44 @@ func oneShotLimits(ctx context.Context, cfg boardusage.Config) usagefacts.Result
 // serveLimits runs one collection pass per sync --watch acquisition; the
 // mutex serializes passes.
 type serveLimits struct {
-	mu sync.Mutex
+	mu        sync.Mutex
+	historyMu sync.Mutex
+	history   *historyPublisher
 }
 
 func (s *serveLimits) run(ctx context.Context, cfg boardusage.Config) usagefacts.Result {
-	homes := cfg.Homes
 	fx, err := limitsEffects()
 	if err != nil {
 		return storeFailure(err)
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return collect.Run(ctx, limitsRequest(homes, serveLimitsDeadline), fx)
+	req := limitsRequest(cfg, serveLimitsDeadline)
+	req.History = collect.History{}
+	return collect.Run(ctx, req, fx)
+}
+
+// collectHistory is called by the event scheduler after its enabled check
+// and facts publication, in one sequential turn before the wait. A history
+// failure never blocks facts.
+func (s *serveLimits) collectHistory(ctx context.Context, cfg boardusage.Config) error {
+	if len(cfg.Homes) == 0 {
+		return nil
+	}
+	fx, err := limitsEffects()
+	if err != nil {
+		return err
+	}
+	store, err := historyViewStore(fx)
+	if err != nil {
+		return err
+	}
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	if s.history == nil {
+		s.history = &historyPublisher{}
+	}
+	return s.history.publishHistoryView(ctx, cfg, fx, store)
 }
 
 func storeFailure(err error) usagefacts.Result {
