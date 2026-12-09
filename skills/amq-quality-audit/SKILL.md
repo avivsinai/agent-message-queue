@@ -11,7 +11,7 @@ metadata:
 
 Check a deterministic sample of delivered work against the lead's first verdict. This skill runs a model only when the host invokes it. Do not install a timer, run on every board read, or add another metrics collector.
 
-The auditor model must differ from the worker model in every selected row. If any row names the auditor's model, stop and ask the host for a different auditor. A model must not audit its own work.
+The auditor model must differ from the worker model. Skip any row whose worker model matches the auditor, post no event for it, and continue with the other selected rows. A model must not audit its own work. Report the skipped count to the host.
 
 ## 1. Check the gate
 
@@ -23,6 +23,7 @@ amq-board models --gate audit
 
 - Exit `0`: continue.
 - Exit `3`: the audit is not due. Stop without sampling or invoking a model. The gate requires at least 20 delivered tasks in its fixed weekly window and returns 3 after that window's sample is audited.
+- Exit `2` with `unexpected arguments: models`: the installed `amq-board` predates `models --gate`. Stop.
 - Any other exit: report the command error and stop.
 
 ## 2. Select or resume the sample
