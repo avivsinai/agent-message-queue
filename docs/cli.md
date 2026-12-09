@@ -1579,9 +1579,15 @@ Options:
 ```text
 $ amq gate status --help
 Usage:
-  amq gate status [--json]
+  amq gate status [--json] [--harness <name>]
 
-Claude has a PreToolUse adapter. The pi adapter is separate; Codex and agy currently have no pre-tool gate hook.
+Report which harnesses have a one-way-action adapter. Codex and agy are ungated because they lack a pre-tool hook.
+
+Options:
+  -harness string
+        Report one harness: claude, pi, codex, or agy
+  -json
+        Emit JSON output
 ```
 
 ## amq presence set
