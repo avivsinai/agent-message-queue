@@ -8,6 +8,26 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.241.0](https://github.com/avivsinai/agent-message-queue/compare/v0.240.0...v0.241.0) (2026-12-09)
+
+
+### Features
+
+* **board:** complete the configured sidebar ([#2046](https://github.com/avivsinai/agent-message-queue/issues/2046)) ([e8485a0](https://github.com/avivsinai/agent-message-queue/commit/e8485a0c4b5bef9e672f132700a2a17802090309))
+* **board:** read source-shaped project records ([#2051](https://github.com/avivsinai/agent-message-queue/issues/2051)) ([f5590b9](https://github.com/avivsinai/agent-message-queue/commit/f5590b95b41165c5bc772221ebf4267a406422cb))
+* **thread:** let project owner withdraw stalled requests ([#2043](https://github.com/avivsinai/agent-message-queue/issues/2043)) ([27e4fc3](https://github.com/avivsinai/agent-message-queue/commit/27e4fc3bb75e58da29b12ce0fa24e5d7cbb88acd))
+* **wake:** show queued pi doorbell evidence ([#2042](https://github.com/avivsinai/agent-message-queue/issues/2042)) ([a471d0c](https://github.com/avivsinai/agent-message-queue/commit/a471d0c71afa1a91a8479c2a404a37209f09e6cc))
+
+
+### Bug Fixes
+
+* **board:** prevent duplicate notices after a source read fails ([#2053](https://github.com/avivsinai/agent-message-queue/issues/2053)) ([2eb0bdb](https://github.com/avivsinai/agent-message-queue/commit/2eb0bdba54308df646011d265ece358d07b54597))
+* **board:** recognize linked reviews and shared seat activity ([#2049](https://github.com/avivsinai/agent-message-queue/issues/2049)) ([481fa5d](https://github.com/avivsinai/agent-message-queue/commit/481fa5dba317d648708640af9d995cbdc5e17aac))
+* **board:** show one rule above the narrow sidebar heading ([#2050](https://github.com/avivsinai/agent-message-queue/issues/2050)) ([fbe29d9](https://github.com/avivsinai/agent-message-queue/commit/fbe29d9fc4c40db3beb69f76b4fa6425f2dfe259))
+* **board:** show unreleased merges without prompting for a release ([#2045](https://github.com/avivsinai/agent-message-queue/issues/2045)) ([d8bf942](https://github.com/avivsinai/agent-message-queue/commit/d8bf9425abb860b3767a8af6136be992290ff99b))
+* **launch:** tolerate detached prompt helpers on idle Ghostty panes ([#2047](https://github.com/avivsinai/agent-message-queue/issues/2047)) ([30c123f](https://github.com/avivsinai/agent-message-queue/commit/30c123f3fab0293d5cb5b347dc8dea6f8db78d2b))
+* **wake:** hold pi doorbell until model ready ([#2035](https://github.com/avivsinai/agent-message-queue/issues/2035)) ([cfd2ec7](https://github.com/avivsinai/agent-message-queue/commit/cfd2ec786ca530eb71ca84f73882a03bb584dc22))
+
 ## [0.240.0](https://github.com/avivsinai/agent-message-queue/compare/v0.239.0...v0.240.0) (2026-12-09)
 
 
