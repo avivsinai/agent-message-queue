@@ -42,8 +42,10 @@ A local seat other than the builder can run
 `amq dispatch land <item> --pr <number> --head <full-commit> --json`.
 A seat other than the requester or `user` needs a PR linked to the item
 through the tracker card or a `Bead: <item>` trailer. The same rule applies
-to `dispatch finish --pr`. The independent review for landing belongs to the
-item thread or answers a builder handoff for that item. Use a structured verdict,
+to `dispatch finish --pr`. For finish, the original requester keeps requester
+authority across an owner move. An explicit reopen starts a new assignment.
+The independent review for landing belongs to the item thread or answers a
+builder handoff for that item. Use a structured verdict,
 a first line of `GO <full-commit>`, or a `go` label on a handoff for that
 exact commit.
 A later hold or changes request on the head requires the reviewer to clear it.

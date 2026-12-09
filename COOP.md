@@ -399,8 +399,11 @@ and still runs finish. For an already merged PR, a seat other than the assignee 
 `amq dispatch finish <item> --pr <number>`. For a seat other than the requester
 or `user`, both commands require the card's `external_ref` to name the PR
 (`gh-<number>`) or the PR body to contain a `Bead: <item>` trailer. The requester
-or `user` can supply the PR number when neither link exists. If the result says
-`bus_closed: false`, the requester or `user` runs finish to close the request.
+or `user` can supply the PR number when neither link exists.
+After an owner move, the original requester keeps finish authority for the
+moved assignment. When that requester finishes it, the owner receives a
+notice on the item thread. If the result says `bus_closed: false`, the
+requester or `user` runs finish to close the request.
 Use `--expect <opener-id>` on scripted move and finish commands. The board
 includes the ID automatically. A stale command that cannot replay its own
 result exits with code 6 and identifies the current opener.
