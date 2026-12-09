@@ -13,6 +13,7 @@ const Schema = "amq/board/v3"
 
 // Config holds the board's display settings.
 type Config struct {
+	ReviewRoutes map[string]string `json:",omitempty"` // GitHub repository to session/handle.
 	// ObligationMaxAge is the validated thread-open duration. Empty selects the default.
 	ObligationMaxAge string
 	LivenessWindow   time.Duration

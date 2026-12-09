@@ -119,6 +119,7 @@ type Problem struct {
 	claimCommand     string
 	seatNudge        string
 	idleHandles      []string
+	review           *radarPR
 	ambiguousSession bool
 }
 
@@ -418,7 +419,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		problems = append(problems, problem)
 	}
-	problems = append(problems, radarProblems(m, now)...)
+	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
 	})

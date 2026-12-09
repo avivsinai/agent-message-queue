@@ -506,6 +506,29 @@ stays with the configured lead. `pr_unreviewed` flags every open non-draft
 PR whose created time is over an hour old and whose review-request and
 submitted-review counts are both zero, regardless of author.
 
+To request reviews for unassigned contributor PRs, set a route in the user's
+`~/.amq/board.json` (one lowercase repository name per entry):
+
+```json
+{"forges":{"github":{"review_routes":{"example/project":"team/reviewer"}}}}
+```
+
+Run the normal notifying check or watch in session `team`. A plain check is
+read-only. A fresh, non-draft contributor PR with no review requests or
+submitted reviews by someone other than the author becomes eligible after one hour. A push following an older
+submitted review is eligible as soon as the new head is observed. Each
+`review_request` names the full commit, the PR and any previous candidate.
+An existing review of the current head suppresses dispatch. The source reads
+the latest 20 reviews; a cut result without a matching head leaves the
+decision with the lead. A missing, unavailable or ambiguous reviewer also
+leaves a floor notice for the lead. Project files cannot redirect reviews.
+
+The notifier serializes requests and records a reservation before sending.
+After an interrupted send it reconciles the reviewer's inbox, including
+drained messages. If delivery cannot be established, inspect the named
+review thread before assigning the work manually. This route only sends
+AMQ mail. It requires neither a forge review assignment nor a forge write.
+
 `unreleased_commits` counts bounded, known default-branch merges newer than
 GitHub's published `latestRelease`, excluding release-branch-only work. It
 shows the repository's existing `scripts/release.sh` entry point in Next
