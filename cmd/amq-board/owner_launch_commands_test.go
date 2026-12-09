@@ -44,7 +44,7 @@ exec /bin/sleep 60
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.useAMQRead = true })
 	project := f.model.Dir
 	configDir := filepath.Join(project, ".amq")
 	if err := os.MkdirAll(filepath.Join(configDir, "roles"), 0o700); err != nil {

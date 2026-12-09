@@ -101,17 +101,8 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	if err != nil || delivery.root != filepath.Join(store.BaseRoot, delivery.session) {
 		return refuse("owner mailbox route changed")
 	}
-	if q.Session != "" {
-		leads, leadMatch := 0, false
-		for _, station := range model.Stations {
-			if station.Session == q.Session && station.Role == "lead" {
-				leads++
-				leadMatch = leadMatch || station.Handle == q.Handle
-			}
-		}
-		if leads != 1 || !leadMatch {
-			return refuse("recipient is not the unique published lead of this session")
-		}
+	if q.Session != "" && board.PublishedLeadHandle(model, q.Session) != q.Handle {
+		return refuse("recipient is not the unique published lead of this session")
 	}
 	selection := boardSelection{session: delivery.session, me: thread.HumanHandle}
 	if selection.session == "" {

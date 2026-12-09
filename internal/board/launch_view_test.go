@@ -13,6 +13,7 @@ func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 			{Name: "vacant", Close: &LaunchCloseState{Outcome: "would_close", Generation: "g-vacant"}},
 			{Name: "live", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-live", Reason: "seat_live_or_unverified"}},
 			{Name: "closed", Agents: []string{"lead"}, Close: &LaunchCloseState{Outcome: "already_closed"}},
+			{Name: "reboot", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-reboot"}, Reboot: &LaunchRebootState{Status: "eligible", Generation: "g-reboot"}},
 		},
 		Conversations: []Conversation{{Session: "closed", Handle: "lead", ID: "saved-conversation", Source: "launch", State: "ready"}},
 	}
@@ -22,13 +23,18 @@ func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	if err := writePage(&page, model, data, boardViews, loadPageTemplate()); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close<", "Ask the lead to close", "waiting for the team to exit", ">Reopen<"} {
+	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close<", "Ask the lead to close", "waiting for the team to exit", ">Reopen<", "The team is still running", "Ready to close", "Closed", "Ready to reopen after a restart"} {
 		if !strings.Contains(page.String(), want) {
 			t.Errorf("Floor does not contain %q", want)
 		}
 	}
 	if strings.Contains(page.String(), "ZgotmplZ") {
 		t.Fatal("launch action payload was rejected by html/template")
+	}
+	for _, raw := range []string{"Action_required", "Would_close", "Already_closed", "Close Preview Unavailable"} {
+		if strings.Contains(page.String(), raw) {
+			t.Errorf("Floor exposes raw state wording %q", raw)
+		}
 	}
 	data.WriteToken = ""
 	page.Reset()
@@ -38,6 +44,26 @@ func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	markup, _, _ := strings.Cut(page.String(), "<script")
 	if strings.Contains(markup, "Ask the lead to close") || strings.Contains(markup, "data-launch-start") {
 		t.Fatal("read-only Floor rendered owner action controls")
+	}
+}
+
+func TestFloorAskRequiresOnePublishedLead(t *testing.T) {
+	for _, test := range []struct {
+		name, secondRole, want string
+	}{
+		{name: "one lead", secondRole: "coder", want: "leader"},
+		{name: "two leads", secondRole: "lead"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := Model{
+				Stations:       []Station{{Session: "live", Handle: "leader", Role: "lead"}, {Session: "live", Handle: "coder", Role: test.secondRole}},
+				LaunchSessions: []SessionInfo{{Name: "live", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-live", Reason: "seat_live_or_unverified"}}},
+			}
+			floor := buildFloorPage(model, time.Now())
+			if len(floor.Sessions) != 1 || floor.Sessions[0].LeadHandle != test.want || floor.Sessions[0].CloseAction.LeadHandle != test.want {
+				t.Fatalf("Floor lead handoff = %+v", floor.Sessions)
+			}
+		})
 	}
 }
 
@@ -71,8 +97,11 @@ func TestFloorLaunchActionsFollowPublishedEligibility(t *testing.T) {
 	if closed := byName["closed"]; closed.ResumeAction == nil || !closed.ResumeAction.Enabled || closed.ResumeAction.Generation != "" || closed.CloseAction != nil {
 		t.Fatalf("closed action = %+v", closed)
 	}
-	if reboot := byName["reboot"]; reboot.ResumeAction == nil || !reboot.ResumeAction.Enabled || reboot.ResumeAction.Generation != "g-reboot" {
+	if reboot := byName["reboot"]; reboot.ResumeAction == nil || !reboot.ResumeAction.Enabled || reboot.ResumeAction.Generation != "g-reboot" || reboot.LaunchState != "Ready to reopen after a restart" || reboot.CloseAction != nil {
 		t.Fatalf("reboot action = %+v", reboot)
+	}
+	if closed := byName["closed"]; closed.LaunchState != "Closed" {
+		t.Fatalf("closed state text = %q", closed.LaunchState)
 	}
 	if missing := byName["missing"]; missing.ResumeAction == nil || missing.ResumeAction.Enabled || missing.ResumeAction.Reason == "" {
 		t.Fatalf("missing conversation action = %+v", missing)

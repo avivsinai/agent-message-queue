@@ -1,0 +1,90 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+func publishFixtureLaunchRole(t *testing.T, f *answerFixture, handle, role string) {
+	t.Helper()
+	record := agentidentity.New(handle, "pi", "", time.Now())
+	record.Launch = &agentidentity.LaunchFacts{Role: role}
+	identity, err := fsq.SnapshotDeliveryRoot(f.rootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(f.rootDir, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := agentidentity.Publish(root, record); err != nil {
+		t.Fatal(err)
+	}
+	result := (source.AMQ{}).Read(t.Context(), f.env)
+	if result.Status != board.StatusOK {
+		t.Fatalf("role publication did not read: %+v", result)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := state.Input
+	for i := range input.Results {
+		if input.Results[i].Name == "amq" {
+			input.Results[i].Result = result
+		}
+	}
+	history, messages, blobs, receipts := source.ReadHistory(t.Context(), f.env, f.store.BaseRoot, nil, nil)
+	if history.Status != board.StatusOK {
+		t.Fatalf("history: %s", history.Detail)
+	}
+	acquisition := board.Acquisition{ProjectID: state.ProjectID, Input: input, Messages: messages, AnswerReceipts: receipts, Evidence: blobs}
+	if err := f.store.Commit(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.model = updated.Project(board.DefaultConfig(), time.Now(), "test")
+}
+
+func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	publishFixtureLaunchRole(t, f, "worker", "lead")
+	rolePublished := false
+	for _, session := range f.model.Roster {
+		for _, agent := range append(session.Agents, session.Quiet...) {
+			rolePublished = rolePublished || agent.Session == "source" && agent.Handle == "worker" && agent.Role == "lead"
+		}
+	}
+	if !rolePublished {
+		t.Fatalf("named-session role was not published: %+v", f.model.Roster)
+	}
+	request := strings.Replace(ownerSendBody("A-000000000051", "Close after every seat exits"), `"kind"`, `"session":"source","kind"`, 1)
+	response := f.serve(f.request(request))
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != 200 || result.ID == "" || result.Recipient != "worker" {
+		t.Fatalf("one-lead send = HTTP %d, result %+v, error %v", response.Code, result, err)
+	}
+
+	publishFixtureLaunchRole(t, f, "asker", "lead")
+	response = f.serve(f.request(strings.Replace(ownerSendBody("A-000000000052", "Do not choose between leads"), `"kind"`, `"session":"source","kind"`, 1)))
+	if response.Code != 409 || !strings.Contains(response.Body.String(), "unique published lead") {
+		t.Fatalf("two-lead send = HTTP %d: %s", response.Code, response.Body.String())
+	}
+	raw := f.run("thread", "--root", f.rootDir, "--id", "p2p/user__worker", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 1 || entries[0].Body == "Do not choose between leads" {
+		t.Fatalf("lead delivery = %+v, %v", entries, err)
+	}
+}

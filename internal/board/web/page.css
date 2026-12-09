@@ -272,7 +272,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .owner-send-result:empty { display: none; }
 .session-launch { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem .625rem; margin: .125rem 0 .875rem; }
 .session-launch-state, .session-launch-reason { color: var(--muted); font-size: .875rem; }
-.session-launch-state { flex-basis: 100%; text-transform: capitalize; }
+.session-launch-state { flex-basis: 100%; }
 .session-launch-result { font-size: .875rem; overflow-wrap: anywhere; }
 .session-launch-result.is-error { color: var(--error); }
 .answer-result:empty, .answer-note:empty { display: none; }

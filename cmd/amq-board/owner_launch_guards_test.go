@@ -11,7 +11,7 @@ import (
 )
 
 func TestSubmitOwnerLaunchChecksOwnerPrivilegesAndPinnedSession(t *testing.T) {
-	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.useAMQRead = true })
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
 		t.Fatal(err)

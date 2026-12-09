@@ -37,6 +37,7 @@ type answerFixture struct {
 	env        board.Env
 	store      board.Store
 	actor      string
+	useAMQRead bool
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -157,12 +158,15 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	store.ProjectID = state.ProjectID
 	f.store.ProjectID = state.ProjectID
 	history, messages, blobs, answerReceipts := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
-	amqResult := (source.AMQ{}).Read(ctx, pinned)
-	if amqResult.Status != board.StatusOK || amqResult.AMQ == nil {
-		t.Fatalf("fixture AMQ acquisition: %+v", amqResult)
-	}
-	if scenario == "peer_project" && !slices.Contains(amqResult.AMQ.Peers, "peer-probe") {
-		t.Fatalf("peer fixture AMQ acquisition: %+v", amqResult)
+	amqResult := board.Result{Status: board.StatusOK}
+	if f.useAMQRead || scenario == "peer_project" {
+		amqResult = (source.AMQ{}).Read(ctx, pinned)
+		if amqResult.Status != board.StatusOK || amqResult.AMQ == nil {
+			t.Fatalf("fixture AMQ acquisition: %+v", amqResult)
+		}
+		if scenario == "peer_project" && !slices.Contains(amqResult.AMQ.Peers, "peer-probe") {
+			t.Fatalf("peer fixture AMQ acquisition: %+v", amqResult)
+		}
 	}
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
