@@ -30,6 +30,7 @@ const (
 type importGraph struct {
 	deps  map[string][]string
 	tests map[string][]string
+	files []string // production Go source paths relative to the module root
 }
 
 // TestOnlyAMQCommandLinksCLI keeps internal/cli a leaf of the amq binary:
@@ -106,6 +107,8 @@ func loadImportGraph(t *testing.T) importGraph {
 		target := graph.deps
 		if strings.HasSuffix(name, "_test.go") {
 			target = graph.tests
+		} else {
+			graph.files = append(graph.files, filepath.Join(rel, name))
 		}
 		if _, seen := target[pkg]; !seen {
 			target[pkg] = nil
