@@ -365,7 +365,13 @@ func (red *Reduction) actOnParent(rec *record) {
 	var acted []*Obligation
 	for _, ob := range rec.parent.lineage {
 		owner, requester := red.roleOf(ob, rec.sender, true)
+		_, isOwnerWithdrawal := OwnerWithdrawalFrom(msg)
 		_, ownerWithdrawal := ownerWithdraws(ob, rec, msg)
+		if isOwnerWithdrawal && !ownerWithdrawal {
+			// A third-party withdrawal for one exact pair neither closes nor
+			// acknowledges a sibling obligation of a multi-recipient opener.
+			continue
+		}
 		if !owner && !requester && !ownerWithdrawal {
 			continue
 		}
@@ -646,8 +652,10 @@ func ownerWithdraws(ob *Obligation, rec *record, msg *Entry) (OwnerWithdrawal, b
 		return OwnerWithdrawal{}, false
 	}
 	requester := senderOf(rec.parent.entry)
-	_, addressed := recipientOf(rec.parent, ob.Owner.Handle)
-	return withdrawal, addressed && ob.Requester == requester
+	parentOwner, parentAddressed := recipientOf(rec.parent, ob.Owner.Handle)
+	withdrawalOwner, withdrawalAddressed := recipientOf(rec, ob.Owner.Handle)
+	return withdrawal, parentAddressed && withdrawalAddressed &&
+		parentOwner == ob.Owner && withdrawalOwner == ob.Owner && ob.Requester == requester
 }
 
 // roleOf reports whether sender is the owner or the requester of ob. Through

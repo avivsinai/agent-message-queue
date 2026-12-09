@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestCheck(t *testing.T) {
@@ -826,6 +827,41 @@ func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
 			t.Fatalf("owner withdrawal left a silent row: %+v", problems)
 		}
 	}
+	// agy review of o7s6: a human sibling on this same opener is neither
+	// closed nor acknowledged by beta's withdrawal, and a same-named owner
+	// in another session does not constitute the addressed participant.
+	humanAsk := ask
+	humanAsk.ID = "orphan-human"
+	humanAsk.Key = "/base#" + humanAsk.ID
+	humanAsk.To = []string{"beta", "user"}
+	humanAsk.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "beta", "user"}}}
+
+	// An ordinary human cross-session delivery cannot close its own human
+	// sibling, and cannot claim owner authority over alpha's beta ask.
+	foreign := withdraw
+	foreign.ID = "foreign-withdrawal"
+	foreign.Key = "/base#" + foreign.ID
+	foreign.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"alpha", "user"}}, {Root: "/work/.agent-mail/s2", Session: "s2", Agents: []string{"beta", "user"}}}
+	rows := thread.ReduceObligations(nil, []thread.Entry{obligationEntry(humanAsk, ""), obligationEntry(foreign, "")}, time.Time{}, nil).Obligations
+	if len(rows) != 2 || rows[0].Closed || rows[0].State != thread.StatePending || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
+		t.Fatalf("cross-session withdrawal changed another scope: %+v", rows)
+	}
+
+	// A human sibling on the shared opener stays pending with unchanged Last
+	// when user sends a beta-only withdrawal. Exact scope blocks an s1 marker
+	// from withdrawing a same-named s2 recipient, separately.
+	localWithdraw := withdraw
+	localWithdraw.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"beta", "user"}}}
+	rows = thread.ReduceObligations(nil, []thread.Entry{obligationEntry(humanAsk, ""), obligationEntry(localWithdraw, "")}, time.Time{}, nil).Obligations
+	if len(rows) != 2 || rows[0].Closed || rows[0].State != thread.StatePending || rows[1].Closed || rows[1].State != thread.StatePending || rows[1].Last != nil {
+		t.Fatalf("human sibling changed on beta withdrawal: %+v", rows)
+	}
+	localWithdraw.Copies = []MessageCopy{{Root: "/work/.agent-mail/s2", Session: "s2", Agents: []string{"beta", "user"}}}
+	rows = thread.ReduceObligations(nil, []thread.Entry{obligationEntry(ask, ""), obligationEntry(localWithdraw, "")}, time.Time{}, nil).Obligations
+	if len(rows) != 1 || rows[0].Closed || rows[0].State != thread.StatePending || rows[0].Last != nil {
+		t.Fatalf("unaddressed withdrawal settled namesake: %+v", rows)
+	}
+
 }
 
 func TestCheckSeatSilentOnWork(t *testing.T) {
