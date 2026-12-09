@@ -150,7 +150,7 @@ Cursor and agy advertise no carrier.
   controls, DEL, CR, or LF, and does not begin with `-`.
 - Invalid text returns the validation code `initial_input_control` or
   `initial_input_leading_dash` before Prepare inspects the target.
-- The content changes the plan and subject digests, not the trust digest.
+- The content changes the plan and subject digests, not the legacy exact-plan trust digest. Session-scoped declaration trust includes it in the resolved project config.
 - It is a one-time bootstrap carrier: a resume plan never appends it again,
   except when a Claude identity was confirmed never to have received its first
   turn and restarts by `--session-id` under the same recorded ID.
@@ -404,12 +404,12 @@ reusable part of a seat, kept in one JSON file:
   The resolved seat passes the checks of a seat written in full and gives the
   same plan, so the plan and trust digests cover the resolved fields, and an
   edited role file changes the plan exactly as the same edit in the seat entry
-  would. An edit of only the `initial_input` or `resume_input` text follows the
-  same rule: the plan changes, and the saved trust stays. The trust digest does
-  not cover input text. Once a seat's `initial_input` is trusted, adding
-  `resume_input` still asks once on the next resume because it adds an argv
-  slot to the digest. After that, changing only the text asks no new trust
-  question; each resume still passes the same argument-form, exact-argv, plan,
+  would. An edit of only the `initial_input` or `resume_input` text changes the
+  plan and session-scoped declaration digests, so a standard project launch
+  asks once after the edit on its next fresh or resumed launch. Legacy
+  exact-plan trust excludes the input text. Adding either carrier also asks
+  once there because it adds an argv slot; later text-only edits keep that
+  grant. Each resume still passes the same argument-form, exact-argv, plan,
   ticket, and wrapper checks.
 - A role that is not found, a name that fails the handle rule, and a file that
   fails the decode or whose `schema` is not `1` are refused. The reason names
