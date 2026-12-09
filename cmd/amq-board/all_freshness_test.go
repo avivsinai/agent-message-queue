@@ -110,7 +110,7 @@ func TestCurrentPublicationStampMakesEveryFaceFresh(t *testing.T) {
 			if code := writeCheck(false, now, model, problems, err); code != 0 {
 				t.Fatalf("check refused or found a quiet fixture floor problem: %d, %v, %+v", code, err, problems)
 			}
-			if code := retroPublishedAt(state, board.DefaultFileConfig(), "14d", false, f.store.Freshness(), now); code != 0 {
+			if code := retroPublishedAt(state, board.DefaultFileConfig(), "14d", false, false, f.store.Freshness(), now); code != 0 {
 				t.Fatalf("retro refused fresh publication: exit %d", code)
 			}
 			body := `{"action":"answer","item":"$ITEM","option":"Later"}`

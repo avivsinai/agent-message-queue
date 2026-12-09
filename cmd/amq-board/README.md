@@ -662,6 +662,47 @@ Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
 
+### Compare two periods
+
+```sh
+amq-board retro --compare
+amq-board retro --since 7d --compare --json
+```
+
+`--compare` shows the current cohort `[now-period, now)` and the adjacent
+previous cohort `[now-2*period, now-period)`. A request belongs to exactly
+one cohort according to its opening time. Both views otherwise use the same
+published snapshot. Later replies and closures remain attached to the
+request's opening cohort. Each owner-wait period stops at its cohort's
+`until`; `waiting_now` appears only in the current cohort and is measured
+against the common current clock. Text prints both exact bounds and
+current-minus-previous changes. A duration whose doubled length cannot fit
+`time.Duration` is refused before the command reads a publication.
+
+Default text and `amq/board-retro/v1` JSON do not change. Comparison JSON uses
+`amq/board-retro-comparison/v1`; it includes both `RetroView` measurements,
+their exact bounds and coverage, and the first complete-history baseline
+when known.
+The `deltas` object has these numeric fields, using `_seconds` for durations:
+
+- `requests`, `open`, `follow_ups`, `rework_rounds`, `rework_rounds_max`;
+- `first_reply_median_seconds`, `first_reply_max_seconds`;
+- `done_median_seconds`, `done_max_seconds`.
+
+A zero count means no recorded activity in complete history. Medians and
+maxima have `null` deltas if either cohort has no samples. A seat present in
+only one cohort has `presence: new` or `presence: gone`, and all its delta
+fields are `null`; comparison never fabricates a zero for its absent cohort.
+Seats in both cohorts have `presence: both`.
+
+If complete history cannot cover the whole cohort, its `retro` field is
+absent, `covered` is false, and `unknown_code` gives the reason:
+`history_unavailable`, `history_incomplete`, `history_pruned`,
+`history_baseline_unknown`, or `history_before_baseline`. No window is treated as zero merely because its
+older history is unavailable. If either cohort is unknown, `seats` is `null`
+and text reports unknown changes. An invalid internal interval uses
+`invalid_window`; normal CLI input is validated before the comparison.
+
 ## Tasks
 
 A supported native task and an explicitly admitted AMQ outcome have a

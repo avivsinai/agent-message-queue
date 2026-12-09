@@ -449,6 +449,10 @@ func ParseDuration(raw string) (time.Duration, error) {
 		if err != nil || n < 0 {
 			return 0, fmt.Errorf("invalid duration %q", raw)
 		}
+		// Check before converting days to nanoseconds so accepted values do not wrap.
+		if time.Duration(n) > time.Duration(1<<63-1)/(24*time.Hour) {
+			return 0, fmt.Errorf("invalid duration %q", raw)
+		}
 		return time.Duration(n) * 24 * time.Hour, nil
 	}
 	if raw == "0" {
