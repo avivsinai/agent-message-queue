@@ -102,6 +102,18 @@ func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
 	if !strings.Contains(stale.Reason, "open retro-fix") || len(retroFixSends(t, f)) != 1 {
 		t.Fatalf("stale caller sent another fix: %+v", stale)
 	}
+	f.run("reply", "--root", f.store.BaseRoot, "--me", "worker", "--id", sent[0].ID, "--kind", "status", "--labels", "done", "--body", "Closed normally")
+	if code := runSync(nil); code != 0 {
+		t.Fatalf("refresh after close = %d", code)
+	}
+	state, err = f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	reports := state.RetroFixReports(fix.Started, time.Now(), board.DefaultConfig(), time.Now())
+	if len(reports) != 1 || reports[0].Status != "unknown" || reports[0].Code != "missing_result" {
+		t.Fatalf("ordinary close without typed proof = %+v", reports)
+	}
 }
 
 func TestRetroAssignRejectsBadArgumentsBeforeRefresh(t *testing.T) {
