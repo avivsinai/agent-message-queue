@@ -340,9 +340,6 @@ func (o *operation) move() error {
 	if o.card != nil && next == nil && o.card.Assignee != "" && o.card.Assignee != o.To && o.card.Assignee != old.Owner.Handle {
 		return exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, old.Owner.Handle, o.To)
 	}
-	if o.card != nil && next == nil && o.card.Assignee != "" && o.card.Assignee != o.To && o.card.Assignee != old.Owner.Handle {
-		return exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, old.Owner.Handle, o.To)
-	}
 	if next == nil && !old.Open() {
 		return exitcode.UsageError("move requires an existing assignment to a different seat")
 	}
