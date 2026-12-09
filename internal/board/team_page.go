@@ -53,19 +53,6 @@ type teamAgentFace struct {
 	Spend     *Usage                 `json:"spend,omitempty"`
 }
 
-// HasView reports whether the current page renders the named view. It
-// guards links that are useful only when the destination exists.
-func (p *pageData) HasView(id string) bool {
-	for _, group := range [][]viewLink{p.PrimaryNav, p.SecondaryNav} {
-		for _, view := range group {
-			if view.ID == id {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func teamSessionID(session string) string {
 	if session == "" {
 		return "team--base"
