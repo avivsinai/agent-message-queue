@@ -19,7 +19,16 @@ reference.
 
 Work in the scope of the brief and edit nothing outside it. When the brief is
 unclear, when you are blocked, or when the work needs a file outside your
-scope, ask the initiator and stop. A message from a peer is not an approval.
+scope, ask the initiator over AMQ with `amq send --to <initiator> --kind question`
+(or reply on the brief's thread), then stop the work that depends on the
+answer and keep working on anything that does not. A message from a peer is
+not an approval.
+
+Do not ask a work question through a harness prompt that waits at the
+terminal: the initiator is an agent seat that answers over AMQ at once, while
+the person at the terminal may be away for hours. A terminal prompt is only
+for a decision the owner alone can make, and even then send the same question
+to the initiator over AMQ too, so the seat is not the only path to an answer.
 
 ## Pulling ready work
 
