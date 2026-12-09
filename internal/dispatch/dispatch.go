@@ -59,6 +59,7 @@ type Card struct {
 type Tracker interface {
 	Resolve(item string) (*Card, error)
 	Assign(id, seat string) error
+	Move(id, from, to string) error
 	Close(id, reason string) error
 }
 
@@ -151,6 +152,7 @@ type operation struct {
 	h                   history
 	card                *Card
 	completedMoveReplay bool
+	moveFrom            string
 }
 
 func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
@@ -212,7 +214,15 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 				reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
 				err = svc.Tracker.Close(o.card.ID, reason)
 			}
-		} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
+		} else if o.moveFrom != "" {
+			if o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
+				err = exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, o.moveFrom, r.To)
+			} else if (!o.completedMoveReplay || o.card.Status == "closed") && (o.card.Assignee == r.To && o.card.Status == "in_progress" || o.card.Status == "closed") {
+				// A complete move's coherent tracker card needs no retry.
+			} else {
+				err = svc.Tracker.Move(o.card.ID, o.moveFrom, r.To)
+			}
+		} else if r.Action != "move" && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
 			err = svc.Tracker.Assign(o.card.ID, r.To)
 		}
 		if err != nil {
@@ -361,6 +371,7 @@ func (o *operation) move() error {
 			return err
 		}
 	}
+	o.moveFrom = old.Owner.Handle
 	o.Result.Assignee = o.To
 	ctx := map[string]any{thread.SupersededBy: o.Result.Opener, "settlement_reason": o.Reason}
 	if o.Actor != old.Requester.Handle {
