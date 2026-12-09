@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"path/filepath"
-	"slices"
 	"sort"
 	"strings"
 
@@ -197,9 +196,11 @@ func (s Snapshot) worktreeSeatsFromLaunch(m *Model) map[string]map[string]struct
 	return matches
 }
 
-// worktreeSeatsFromDispatch binds each worktree mention chronologically to the
-// seat active when that message was sent, never retroactively applying a later
-// reassignment to earlier messages.
+// worktreeSeatsFromDispatch requires affirmative creation evidence from the
+// creating seat (msg.From) for an exact canonical worktree path: either a
+// typed context["worktree_created"] value or a standalone "worktree=<path>"
+// creation output line from scripts/worktree.sh add. Arbitrary path mentions
+// (such as briefs, prohibitions, or reuse notes) leave the seat unknown.
 func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAuditEntry, m *Model) map[string]map[string]struct{} {
 	matches := map[string]map[string]struct{}{}
 	if len(s.Messages) == 0 || len(candidates) == 0 {
@@ -208,7 +209,7 @@ func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAudit
 	multiSession := m != nil && len(m.Sessions) > 1
 	var workMsgs []Message
 	for _, msg := range s.Messages {
-		if strings.HasPrefix(msg.Thread, "work/") {
+		if strings.HasPrefix(msg.Thread, "work/") && msg.Kind != "todo" && msg.From != "" {
 			workMsgs = append(workMsgs, msg)
 		}
 	}
@@ -221,15 +222,8 @@ func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAudit
 		}
 		return workMsgs[i].Key < workMsgs[j].Key
 	})
-	activeAssignee := map[string]string{}
 	for _, msg := range workMsgs {
-		if msg.Kind == "todo" && len(msg.To) == 1 && msg.To[0] != "" {
-			activeAssignee[msg.Thread] = formatWorktreeSeat(msg.Session, msg.To[0], multiSession)
-		}
-		seat := activeAssignee[msg.Thread]
-		if seat == "" && msg.Kind != "todo" {
-			seat = formatWorktreeSeat(msg.Session, msg.From, multiSession)
-		}
+		seat := formatWorktreeSeat(msg.Session, msg.From, multiSession)
 		if seat == "" {
 			continue
 		}
@@ -238,7 +232,7 @@ func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAudit
 			body = s.verifiedMessage(msg.Key).Body
 		}
 		for _, entry := range candidates {
-			if dispatchMessageMentionsWorktree(msg, body, entry.Path) {
+			if dispatchMessageProvesWorktreeCreator(msg, body, entry.Path) {
 				addSeatMatch(matches, entry.Path, seat)
 			}
 		}
@@ -246,64 +240,23 @@ func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAudit
 	return matches
 }
 
-func dispatchMessageMentionsWorktree(msg Message, body, wtPath string) bool {
+func dispatchMessageProvesWorktreeCreator(msg Message, body, wtPath string) bool {
 	if wtPath == "" {
 		return false
 	}
-	base := filepath.Base(wtPath)
-	parent := filepath.Base(filepath.Dir(wtPath))
-	for _, key := range []string{"worktree", "worktree_path"} {
-		raw, ok := msg.Context[key].(string)
-		if !ok || strings.TrimSpace(raw) == "" {
-			continue
-		}
-		if canonicalWorktreePath(raw) == wtPath || (base != "" && strings.TrimSpace(raw) == base) {
-			return true
-		}
+	if raw, ok := msg.Context["worktree_created"].(string); ok && canonicalWorktreePath(raw) == wtPath {
+		return true
 	}
 	if body == "" {
 		return false
 	}
-	if containsBoundedToken(body, wtPath) {
-		return true
-	}
-	if base != "" && parent != "" && parent != "." && parent != string(filepath.Separator) {
-		if containsBoundedToken(body, parent+"/"+base) {
-			return true
-		}
-	}
-	if base != "" {
-		for _, prefix := range []string{"worktree.sh add ", "worktree add --detach ", "worktree add "} {
-			if containsBoundedToken(body, prefix+base) {
+	for line := range strings.SplitSeq(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if val, ok := strings.CutPrefix(trimmed, "worktree="); ok {
+			if canonicalWorktreePath(val) == wtPath {
 				return true
 			}
 		}
 	}
 	return false
-}
-
-func containsBoundedToken(text, token string) bool {
-	if token == "" {
-		return false
-	}
-	for offset := 0; offset < len(text); {
-		idx := strings.Index(text[offset:], token)
-		if idx < 0 {
-			return false
-		}
-		start := offset + idx
-		end := start + len(token)
-		leftOK := start == 0 || !isPathTokenByte(text[start-1])
-		rightOK := end == len(text) || !isPathTokenByte(text[end])
-		if leftOK && rightOK {
-			return true
-		}
-		offset = start + 1
-	}
-	return false
-}
-
-func isPathTokenByte(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') ||
-		slices.Contains([]byte{'_', '-', '.', '/'}, b)
 }

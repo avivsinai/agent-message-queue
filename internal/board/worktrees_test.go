@@ -177,11 +177,35 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("reuse attribution = %+v, want unknown seat", reuseModel.RemovableWorktrees)
 	}
 
-	// Without launch creation evidence, seat attribution falls back to a matching
-	// dispatch thread and does not retroactively apply a later reassignment (PR #2070 review).
+	// Review finding (PR #2070 round 2): a path mention in a dispatch brief
+	// (including a prohibition) does not prove who created the worktree.
 	if err := os.Remove(journalPath); err != nil {
 		t.Fatal(err)
 	}
+	mentionOnlyState := Snapshot{
+		BaseRoot: baseRoot,
+		Messages: map[string]Message{
+			"open": {
+				Key:     "open",
+				Thread:  "work/dmay",
+				Kind:    "todo",
+				From:    "claude",
+				To:      []string{"codex"},
+				Body:    "Another seat created this worktree. Do not touch " + wtMergedClean + ".",
+				Created: "2026-12-09T17:50:00Z",
+			},
+		},
+	}
+	mentionOnlyModel := Model{Dir: repo, GeneratedAt: now, Stations: []Station{}, Dormant: []DormantMailboxes{}}
+	if _, err := SelectView(ctx, "floor", mentionOnlyState, &mentionOnlyModel, false); err != nil {
+		t.Fatalf("SelectView(floor, mention only): %v", err)
+	}
+	if len(mentionOnlyModel.RemovableWorktrees) != 1 || mentionOnlyModel.RemovableWorktrees[0].Seat != "" {
+		t.Fatalf("mention-only dispatch attribution = %+v, want unknown seat", mentionOnlyModel.RemovableWorktrees)
+	}
+
+	// Affirmative creation evidence from the creating seat on the dispatch thread
+	// attributes the worktree, and a later reassignment does not relabel it.
 	dispatchState := Snapshot{
 		BaseRoot: baseRoot,
 		Messages: map[string]Message{
@@ -191,8 +215,18 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 				Kind:    "todo",
 				From:    "claude",
 				To:      []string{"codex"},
-				Body:    "Build in " + wtMergedClean,
+				Body:    "Build dmay",
 				Created: "2026-12-09T17:50:00Z",
+			},
+			"created": {
+				Key:     "created",
+				Thread:  "work/dmay",
+				Kind:    "status",
+				From:    "codex",
+				To:      []string{"claude"},
+				Context: map[string]any{"worktree_created": wtMergedClean},
+				Body:    "worktree=" + wtMergedClean + "\n",
+				Created: "2026-12-09T17:52:00Z",
 			},
 			"move": {
 				Key:     "move",
@@ -200,7 +234,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 				Kind:    "todo",
 				From:    "claude",
 				To:      []string{"beta"},
-				Body:    "Build in " + filepath.Join(tmp, "wt-other"),
+				Body:    "Continue in " + filepath.Join(tmp, "wt-other"),
 				Created: "2026-12-09T17:55:00Z",
 			},
 		},
