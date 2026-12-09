@@ -117,6 +117,7 @@ type Request struct {
 	StaleResolved  bool          `json:"stale_resolved,omitempty"`
 	SettleBy       []Participant `json:"settle_by,omitempty"`
 	SettleCommand  string        `json:"settle_command,omitempty"`
+	Settlement     *Settlement   `json:"settlement,omitempty"`
 	Ruling         bool          `json:"ruling,omitempty"`
 	Tasks          []RequestTask `json:"tasks,omitempty"`
 	EvidenceDigest string        `json:"evidence_digest"`
@@ -513,13 +514,21 @@ func (x requestIndex) digest(r Request) string {
 // RequestView projects every request the owner has not dismissed or
 // cancelled. Recent requests are grouped by the renderers; here they are
 // ordered no-direct-reply first, then newest first.
-func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread.Obligation) (bool, []Participant, string) {
+func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread.Obligation) (bool, []Participant, string, *Settlement) {
 	if !r.Open {
-		return false, nil, ""
+		return false, nil, "", nil
 	}
 	rows := obligations[r.Message.Key]
 	resolved := false
+	reason := ""
 	for _, task := range r.Tasks {
+		if task.State == StateDone && reason == "" {
+			title := task.Title
+			if title == "" {
+				title = task.TaskID
+			}
+			reason = title + " done"
+		}
 		resolved = resolved || task.State == StateDone
 	}
 	for _, binding := range r.Tasks {
@@ -531,13 +540,20 @@ func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread
 		for _, alias := range append([]string{task.Authority}, task.Aliases...) {
 			if fact, ok := x.s.Facts[alias]; ok && fact.Fact.State == StateDone {
 				resolved = true
+				if reason == "" {
+					reason = alias + " done or merged"
+				}
 			}
 		}
 	}
 	if !resolved {
-		return false, nil, ""
+		return false, nil, "", nil
 	}
-	return true, settledParticipants(rows), settleCommand(rows, x.s.Messages[r.Message.Key])
+	command, settlement := settleCommand(rows, x.s.Messages[r.Message.Key])
+	if settlement != nil {
+		settlement.Reason = reason
+	}
+	return true, settledParticipants(rows), command, settlement
 }
 
 func settledParticipants(rows []*thread.Obligation) []Participant {
@@ -550,12 +566,28 @@ func settledParticipants(rows []*thread.Obligation) []Participant {
 	return result
 }
 
+// Settlement is the precise reply that closes only this resolved request.
+// The board selects it; the AMQ CLI executes the same reply reducer as the
+// printed command, rather than settling unrelated requests on its thread.
+type Settlement struct {
+	RequestID string `json:"request_id"`
+	Root      string `json:"root"`
+	Session   string `json:"session,omitempty"`
+	OwedBy    string `json:"owed_by"`
+	Reason    string `json:"reason"`
+}
+
+const settledRequestBody = "This request needs nothing more; this done marker closes only its own request."
+
+// SettledReplyBody is the body carried by the board's exact settlement reply.
+func SettledReplyBody() string { return settledRequestBody }
+
 // settleCommand emits one exact passive reply, never thread settle: the
 // latter would close every unrelated still-active todo on the same thread.
 // Every open recipient is identified; the command exists only for one.
-func settleCommand(obligations []*thread.Obligation, m Message) string {
+func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settlement) {
 	if len(settledParticipants(obligations)) != 1 || len(m.Copies) != 1 || m.Copies[0].Root == "" {
-		return ""
+		return "", nil
 	}
 	copy := m.Copies[0]
 	for _, ob := range obligations {
@@ -567,15 +599,15 @@ func settleCommand(obligations []*thread.Obligation, m Message) string {
 			!slices.Contains(copy.Agents, ob.Owner.Handle) {
 			continue
 		}
-		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'This request needs nothing more; this done marker closes only its own request.'"}
+		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'" + settledRequestBody + "'"}
 		for i, word := range words {
 			if i > 0 && (words[i-1] == "--root" || words[i-1] == "--me" || words[i-1] == "--id") {
 				words[i] = "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
 			}
 		}
-		return strings.Join(words, " ")
+		return strings.Join(words, " "), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
 	}
-	return ""
+	return "", nil
 }
 
 func (s Snapshot) RequestView(now time.Time) RequestView {
@@ -601,7 +633,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
-		r.StaleResolved, r.SettleBy, r.SettleCommand = resolvedRequest(x, r, obligations)
+		r.StaleResolved, r.SettleBy, r.SettleCommand, r.Settlement = resolvedRequest(x, r, obligations)
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {
 		case RequestRecent:
