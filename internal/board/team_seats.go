@@ -11,7 +11,11 @@ import (
 
 // TeamView groups declared seats in the published session order.
 type TeamView struct {
-	Sessions []TeamSession `json:"sessions"`
+	// Sessions contains only sessions with at least one declared non-
+	// coordinator role. A lead is not required. Other observed seats are
+	// explicit rather than being mistaken for teams or coders.
+	Sessions  []TeamSession `json:"sessions"`
+	NotOnTeam []TeamSeat    `json:"not_on_team"`
 }
 
 // TeamSession contains only the declared members of one session. Agents is
@@ -59,14 +63,30 @@ func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageVi
 			}
 		}
 	}
-	out := TeamView{Sessions: make([]TeamSession, 0, len(roster))}
+	seen := map[usagefacts.RosterKey]bool{}
+	setUsage := func(seat *TeamSeat, key usagefacts.RosterKey, legacy []Usage) {
+		rows, ok := perSeatUsage[key]
+		if !ok {
+			// Legacy inputs can already carry the exact per-seat aggregation.
+			rows = legacy
+		}
+		for _, usage := range sumUsage(nil, rows) {
+			if usage.Window == usagefacts.Window7d {
+				spend := usage
+				seat.Spend = &spend
+				break
+			}
+		}
+	}
+	out := TeamView{Sessions: make([]TeamSession, 0, len(roster)), NotOnTeam: []TeamSeat{}}
 	for _, group := range roster {
 		session := TeamSession{Session: group.Session, Agents: make([]TeamSeat, 0, len(group.Agents)+len(group.Quiet))}
 		for _, agent := range append(append([]RosterAgent(nil), group.Agents...), group.Quiet...) {
+			key := usagefacts.RosterKey{Session: agent.Session, Handle: agent.Handle}
+			seen[key] = true
 			if agent.Human {
 				continue
 			}
-			key := usagefacts.RosterKey{Session: agent.Session, Handle: agent.Handle}
 			station, measured := stationIndex[key]
 			if agent.Role == "" && !measured && len(perSeatUsage[key])+len(agent.Usage) == 0 {
 				continue
@@ -84,26 +104,43 @@ func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageVi
 					seat.Activity = &activity
 				}
 			}
-			rows, ok := perSeatUsage[key]
-			if !ok {
-				// Legacy inputs can already carry the exact per-seat aggregation.
-				rows = agent.Usage
-			}
-			if len(rows) > 0 {
-				for _, usage := range sumUsage(nil, rows) {
-					if usage.Window == usagefacts.Window7d {
-						spend := usage
-						seat.Spend = &spend
-						break
-					}
-				}
-			}
+			setUsage(&seat, key, agent.Usage)
 			session.Agents = append(session.Agents, seat)
 		}
 		sort.SliceStable(session.Agents, func(i, j int) bool {
 			return session.Agents[i].Role == "lead" && session.Agents[j].Role != "lead"
 		})
+		hasTeamRole := false
+		for _, seat := range session.Agents {
+			if seat.Role != "" && seat.Role != "coordinator" {
+				hasTeamRole = true
+			}
+		}
+		if !hasTeamRole {
+			for _, seat := range session.Agents {
+				if seat.Role != "coordinator" {
+					out.NotOnTeam = append(out.NotOnTeam, seat)
+				}
+			}
+			continue
+		}
 		out.Sessions = append(out.Sessions, session)
+	}
+	for _, station := range stations {
+		key := usagefacts.RosterKey{Session: station.Session, Handle: station.Handle}
+		if seen[key] {
+			continue
+		}
+		seat := TeamSeat{Session: station.Session, Handle: station.Handle, Harness: station.Harness, State: station.State, StateWhy: station.StateWhy}
+		if seat.State == "" {
+			seat.State = StationUnknown
+		}
+		if station.HookActivity != nil {
+			activity := *station.HookActivity
+			seat.Activity = &activity
+		}
+		setUsage(&seat, key, nil)
+		out.NotOnTeam = append(out.NotOnTeam, seat)
 	}
 	return out
 }

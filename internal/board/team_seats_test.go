@@ -56,7 +56,7 @@ func TestReadTeamPreservesExactSeatFactsAndSessionIsolation(t *testing.T) {
 	if view.Sessions[0].Agents[0].State != StationOff || view.Sessions[0].Agents[0].Activity != nil {
 		t.Fatalf("missing station produced activity: %+v", view.Sessions[0].Agents[0])
 	}
-	if encoded, err := json.Marshal(readTeam(nil, nil, nil)); err != nil || string(encoded) != `{"sessions":[]}` {
+	if encoded, err := json.Marshal(readTeam(nil, nil, nil)); err != nil || string(encoded) != `{"sessions":[],"not_on_team":[]}` {
 		t.Fatalf("empty view = %s, err = %v", encoded, err)
 	}
 }
@@ -73,10 +73,13 @@ func TestReadTeamDistinguishesAbsentStationsFromUnknownState(t *testing.T) {
 		{Session: "beta", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "beta", Handle: "builder", Role: "builder"}}}},
 	}
 	view := readTeam(roster, []Station{{Session: "alpha", Handle: "reading"}}, nil)
-	if len(view.Sessions[0].Agents) != 0 || len(view.Sessions[1].Agents) != 3 || len(view.Sessions[2].Agents) != 1 {
+	if len(view.Sessions) != 2 || len(view.Sessions[0].Agents) != 3 || len(view.Sessions[1].Agents) != 1 {
 		t.Fatalf("station/role filtering = %+v", view.Sessions)
 	}
-	alpha := view.Sessions[1].Agents
+	for _, seat := range view.NotOnTeam {
+		t.Errorf("a missing-station mailbox was paired as recent evidence: %+v", seat)
+	}
+	alpha := view.Sessions[0].Agents
 	byHandle := map[string]TeamSeat{}
 	for _, seat := range alpha {
 		byHandle[seat.Handle] = seat
@@ -90,8 +93,35 @@ func TestReadTeamDistinguishesAbsentStationsFromUnknownState(t *testing.T) {
 	if _, found := byHandle["idle"]; found {
 		t.Fatalf("roleless idle mailbox is presented as a seat: %+v", alpha)
 	}
-	if view.Sessions[2].Agents[0].State != StationOff {
-		t.Fatalf("other-session absence = %+v", view.Sessions[2].Agents[0])
+	if view.Sessions[1].Agents[0].State != StationOff {
+		t.Fatalf("other-session absence = %+v", view.Sessions[1].Agents[0])
+	}
+}
+
+func TestReadTeamSeparatesNonTeamsAndUnpairedStations(t *testing.T) {
+	roster := []RosterSession{
+		{Session: "", Agents: []RosterAgent{
+			{RosterEntry: RosterEntry{Handle: "coordinator", Role: "coordinator"}},
+			{RosterEntry: RosterEntry{Handle: "observer"}},
+		}},
+		{Session: "building", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "building", Handle: "builder", Role: "builder"}}}},
+	}
+	stations := []Station{
+		{Handle: "observer", State: StationWorking},
+		{Session: "building", Handle: "builder", State: StationQuiet},
+		{Session: "extra", Handle: "unpaired", State: StationQuiet},
+	}
+	view := readTeam(roster, stations, nil)
+	if len(view.Sessions) != 1 || view.Sessions[0].Session != "building" || len(view.Sessions[0].Agents) != 1 {
+		t.Fatalf("coordinator-only root became a team or builder-only team was lost: %+v", view.Sessions)
+	}
+	if len(view.NotOnTeam) != 2 || view.NotOnTeam[0].Handle != "observer" || view.NotOnTeam[1].Handle != "unpaired" {
+		t.Fatalf("not-on-a-team projection = %+v", view.NotOnTeam)
+	}
+	for _, seat := range view.NotOnTeam {
+		if seat.Handle == "coordinator" {
+			t.Fatalf("coordinator became an ordinary seat: %+v", view.NotOnTeam)
+		}
 	}
 }
 
@@ -116,7 +146,7 @@ func TestReadTeamAggregatesOnlyTheSevenDayWindow(t *testing.T) {
 	firstCost, secondCost, otherWindowCost := 1.50, 2.00, 99.00
 	asOf := time.Date(2026, 12, 8, 19, 0, 0, 0, time.UTC)
 	oneDayCost := otherWindowCost
-	alpha := RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: "shared"}}
+	alpha := RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: "shared", Role: "coder"}}
 	alpha.Usage = []Usage{{Window: "7d", CostUSD: &oneDayCost}}
 	roster := []RosterSession{
 		{Session: "alpha", Agents: []RosterAgent{alpha}},
@@ -144,13 +174,13 @@ func TestReadTeamAggregatesOnlyTheSevenDayWindow(t *testing.T) {
 	if !spend.AsOf.Equal(asOf.Add(time.Hour)) {
 		t.Fatalf("spend date = %v, want latest source date", spend.AsOf)
 	}
-	if view.Sessions[1].Agents[0].Spend != nil {
-		t.Fatalf("another session's one-day spend leaked into seven days: %+v", view.Sessions[1].Agents[0].Spend)
+	if len(view.NotOnTeam) != 1 || view.NotOnTeam[0].Spend != nil {
+		t.Fatalf("another session's one-day spend leaked into seven days: %+v", view.NotOnTeam)
 	}
 	legacyAgent := RosterAgent{RosterEntry: RosterEntry{Session: "alpha", Handle: "shared"}}
 	legacyAgent.Usage = []Usage{{Window: "7d", Unpriced: 64}}
 	legacy := readTeam([]RosterSession{{Session: "alpha", Agents: []RosterAgent{legacyAgent}}}, nil, nil)
-	spend = legacy.Sessions[0].Agents[0].Spend
+	spend = legacy.NotOnTeam[0].Spend
 	if spend == nil || spend.CostUSD != nil || spend.Unpriced != 64 {
 		t.Fatalf("legacy unpriced spend was replaced with a zero amount: %+v", spend)
 	}
