@@ -92,6 +92,7 @@ type ParticipantV1 struct {
 	Wrapper      *WrapperV1          `json:"wrapper,omitempty"`
 	InitialInput *InitialInputV1     `json:"initial_input,omitempty"`
 	Cwd          *WorkingDirectoryV1 `json:"cwd,omitempty"`
+	Worktree     *WorktreeV1         `json:"worktree,omitempty"`
 	EnvOverlay   map[string]string   `json:"env_overlay,omitempty"`
 	ResumePolicy ResumePolicy        `json:"resume_policy,omitempty"`
 	Execution    *ExecutionOptionsV1 `json:"execution,omitempty"`
@@ -101,6 +102,37 @@ type ParticipantV1 struct {
 type WrapperV1 struct {
 	Executable string   `json:"executable"`
 	Args       []string `json:"args,omitempty"`
+}
+
+// WorktreeV1 selects a worktree instead of a caller-supplied cwd. Base is
+// optional; when omitted, creation uses local origin/HEAD, else HEAD.
+type WorktreeV1 struct {
+	Path string `json:"path"`
+	Base string `json:"base,omitempty"`
+}
+
+type WorktreeActionV1 string
+
+const (
+	WorktreeCreateV1 WorktreeActionV1 = "create"
+	WorktreeReuseV1  WorktreeActionV1 = "reuse"
+)
+
+type WorktreeFactsV1 struct {
+	Branch string `json:"branch,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	Dirty  bool   `json:"dirty"`
+}
+
+type WorktreePreviewV1 struct {
+	Path          string           `json:"path"`
+	Action        WorktreeActionV1 `json:"action"`
+	BaseRef       string           `json:"base_ref,omitempty"`
+	BaseCommit    string           `json:"base_commit,omitempty"`
+	BaseCommitUTC time.Time        `json:"base_commit_time,omitzero"`
+	GitIgnored    bool             `json:"git_ignored"`
+	IgnoreWarning string           `json:"ignore_warning,omitempty"`
+	Facts         *WorktreeFactsV1 `json:"facts,omitempty"`
 }
 
 type WorkingDirectoryV1 struct {
@@ -235,6 +267,7 @@ type ParticipantPreviewV1 struct {
 	Command        *CommandV1          `json:"command,omitempty"`
 	ResumePolicy   ResumePolicy        `json:"resume_policy,omitempty"`
 	Execution      *ExecutionOptionsV1 `json:"execution,omitempty"`
+	Worktree       *WorktreePreviewV1  `json:"worktree,omitempty"`
 	PlannedOutcome string              `json:"planned_outcome"`
 }
 

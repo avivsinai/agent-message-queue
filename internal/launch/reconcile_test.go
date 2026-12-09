@@ -266,6 +266,7 @@ type reconcileBackend struct {
 	planNonce                 string
 	planHandles               []string
 	persistCandidate          bool
+	createCheck               func(CreateRequest) error
 }
 
 func (b *reconcileBackend) Detect() DetectResult {
@@ -291,6 +292,12 @@ func (b *reconcileBackend) Create(req CreateRequest) (CreateResult, error) {
 			return CreateResult{}, &DefinitePreCreateError{Err: createErr}
 		}
 		return CreateResult{}, createErr
+	}
+	if b.createCheck != nil {
+		if err := b.createCheck(req); err != nil {
+			b.mu.Unlock()
+			return CreateResult{}, err
+		}
 	}
 	b.resourceUp = true
 	b.joined = req.JoinBinding != nil

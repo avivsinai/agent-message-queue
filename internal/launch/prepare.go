@@ -279,6 +279,7 @@ type PrepareParticipant struct {
 	Args         []string
 	BypassArgs   []string
 	Cwd          string
+	Worktree     *WorktreeDeclaration
 	EnvOverlay   map[string]string
 	ResumePolicy ResumePolicy
 	Execution    PrepareExecutionOptions
@@ -341,6 +342,7 @@ type PreparedParticipant struct {
 	Command         *PrepareCommand         `json:"command,omitempty"`
 	ResumePolicy    ResumePolicy            `json:"resume_policy,omitempty"`
 	Execution       PrepareExecutionOptions `json:"execution,omitempty"`
+	Worktree        *WorktreePlan           `json:"worktree,omitempty"`
 	PlannedOutcome  string                  `json:"planned_outcome"`
 	CwdIdentity     string                  `json:"cwd_identity,omitempty"`
 	OnLive          string                  `json:"on_live,omitempty"`
@@ -1203,13 +1205,21 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		return prepared, observation, nil, nil, fmt.Errorf("prepare adapter factory is missing")
 	}
 
-	cwd, err := resolvePrepareCwd(state.target.ProjectRoot, participant.Cwd)
+	cwd, worktree, err := resolveSeatWorkdir(ctx, state.target.ProjectRoot, participant.Cwd, participant.Worktree)
 	if err != nil {
+		if code := worktreeCode(err); code != "" {
+			prepared.PlannedOutcome = "unsupported"
+			observation.ReasonCode = code
+			return prepared, observation, nil, nil, nil
+		}
 		return prepared, observation, nil, nil, err
 	}
-	prepared.CwdIdentity, err = fsq.StableTreeIdentity(cwd)
-	if err != nil {
-		return prepared, observation, nil, nil, fmt.Errorf("identify cwd for %s: %w", participant.Handle, err)
+	prepared.Worktree = cloneWorktreePlan(worktree)
+	if worktree == nil || worktree.Action == WorktreeReuse {
+		prepared.CwdIdentity, err = fsq.StableTreeIdentity(cwd)
+		if err != nil {
+			return prepared, observation, nil, nil, fmt.Errorf("identify cwd for %s: %w", participant.Handle, err)
+		}
 	}
 	adapter := dependencies.AdapterFor(participant.Provider, participant.Executable)
 	if adapter == nil {
@@ -1298,6 +1308,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 		return prepared, observation, nil, actions, fmt.Errorf("wrapper for %s: %w", participant.Handle, err)
 	}
 	plan.Execution = clonePrepareExecutionOptions(&execution)
+	plan.Worktree = cloneWorktreePlan(worktree)
 	prepared.Command = previewStaticCommand(plan)
 	prepared.preSpawnAcquire = plan.PreSpawnAcquire
 	return prepared, observation, &plan, actions, nil
@@ -1370,6 +1381,21 @@ func clonePrepareExecutionOptions(options *PrepareExecutionOptions) *PrepareExec
 	cloned.InjectorArgs = slices.Clone(options.InjectorArgs)
 	cloned.SymphonyEvents = slices.Clone(options.SymphonyEvents)
 	return &cloned
+}
+
+func resolveSeatWorkdir(ctx context.Context, projectRoot, cwd string, declaration *WorktreeDeclaration) (string, *WorktreePlan, error) {
+	if declaration != nil {
+		if strings.TrimSpace(cwd) != "" {
+			return "", nil, worktreeError("worktree_conflicts_with_cwd", "worktree must select cwd without a separate cwd declaration")
+		}
+		plan, err := inspectWorktree(ctx, projectRoot, declaration)
+		if err != nil {
+			return "", nil, err
+		}
+		return plan.Path, &plan, nil
+	}
+	resolved, err := resolvePrepareCwd(projectRoot, cwd)
+	return resolved, nil, err
 }
 
 func resolvePrepareCwd(projectRoot, cwd string) (string, error) {

@@ -649,7 +649,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		named := participant.Execution.Named
 		config.Agents = append(config.Agents, ProjectAgentConfig{
 			Handle: participant.Handle, Adapter: key, Command: command, Env: cloneEnv(participant.EnvOverlay),
-			Named: &named, Cwd: participant.Cwd, ResumePolicy: participant.ResumePolicy, InitialInput: initial, Wrapper: cloneWrapper(participant.Wrapper),
+			Named: &named, Cwd: participant.Cwd, Worktree: cloneWorktreeDeclaration(participant.Worktree), ResumePolicy: participant.ResumePolicy, InitialInput: initial, Wrapper: cloneWrapper(participant.Wrapper),
 		})
 		adapters[key] = adapter
 		executionOptions[participant.Handle] = *clonePrepareExecutionOptions(&participant.Execution)

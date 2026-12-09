@@ -22,12 +22,13 @@ const (
 )
 
 // roleSeatFields are the seat fields a role supplies. A seat that names a
-// role sets none of them; it holds only handle, role, cwd and named.
+// role sets none of them; it holds handle, role, and placement fields
+// (cwd, worktree, and named). Worktree is not role-file data.
 var roleSeatFields = []string{"command", "adapter", "env", "resume_policy", "initial_input", "resume_input", "wrapper"}
 
 // roleFile is the decoded form of a role. Its fields are spelled as in a seat
-// entry; handle, cwd, named and role belong to the seat, so the strict decode
-// refuses them.
+// entry; handle, cwd, worktree, named and role belong to the seat, so the
+// strict decode refuses them.
 type roleFile struct {
 	Schema       int                  `json:"schema"`
 	Command      []string             `json:"command"`
@@ -61,7 +62,7 @@ func userRolesDir() (string, error) {
 func resolveSeatRole(declarationPath string, agent *ProjectAgentConfig, fields map[string]json.RawMessage) error {
 	for _, field := range roleSeatFields {
 		if _, ok := fields[field]; ok {
-			return fmt.Errorf("agent %q names role %q and also sets %q; a seat that names a role sets only handle, role, cwd and named", agent.Handle, agent.Role, field)
+			return fmt.Errorf("agent %q names role %q and also sets %q; a seat that names a role sets only handle, role, cwd, worktree and named", agent.Handle, agent.Role, field)
 		}
 	}
 	if err := fsq.ValidateHandle(agent.Role); err != nil {
