@@ -89,6 +89,9 @@ func (adapter *ClaudeAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) 
 }
 
 func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
+	if err := validateResumeInput(request.PlanRequest, ClaudeProvider); err != nil {
+		return AgentPlan{}, err
+	}
 	if request.ResumePolicy != ResumeEnabled {
 		return AgentPlan{}, fmt.Errorf("resume plan requires resume policy %q", ResumeEnabled)
 	}
@@ -114,10 +117,12 @@ func (adapter *ClaudeAdapter) PlanResume(request ResumeRequest) (AgentPlan, erro
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
 	}
+	input := request.ResumeInput
 	if selector == "--session-id" {
-		if err := appendInitialInput(&plan, request.InitialInput); err != nil {
-			return AgentPlan{}, err
-		}
+		input = request.InitialInput
+	}
+	if err := appendInitialInput(&plan, input); err != nil {
+		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
 		return AgentPlan{}, err

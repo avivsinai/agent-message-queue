@@ -168,6 +168,61 @@ func TestNotifyReadyEscalationWaitsOneGraceAfterSeatNotice(t *testing.T) {
 	}
 }
 
+func TestNotifyRedCIUsesBeadBuilderAndLeadFallback(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "assigned-builder", ValidHandle: true})
+	owned := radarCard("1234567890123456789012345678901234567890", "", "FAILURE")
+	owned.Owners = []Owner{{Kind: OwnerAgent, Handle: "assigned-builder", Session: "s1"}}
+	owned.Items[0].Owner = Owner{Kind: OwnerHuman, Handle: "repo-owner"}
+	for i := range owned.Items[0].Evidence {
+		if owned.Items[0].Evidence[i].Field == "submittedReviews" {
+			owned.Items[0].Evidence[i].Value = "1"
+		}
+	}
+	external := radarCard("abcdefabcdefabcdefabcdefabcdefabcdefabcd", "", "FAILURE")
+	external.Items = external.Items[:1]
+	external.Related, external.Authority = nil, ""
+	external.Items[0].Ref.ID = "github.com/demo/external#2000"
+	external.Items[0].Owner = Owner{Kind: OwnerContributor, Display: "external contributor"}
+	for i := range external.Items[0].Evidence {
+		if external.Items[0].Evidence[i].Field == "type" {
+			external.Items[0].Evidence[i].URL = "https://github.com/demo/external/pull/2000"
+		}
+		if external.Items[0].Evidence[i].Field == "submittedReviews" {
+			external.Items[0].Evidence[i].Value = "1"
+		}
+	}
+	model := Model{Generation: 1, Schema: Schema, Columns: []ColumnView{{Cards: []Card{owned}}}, Forge: []Card{external}}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("radar notify: %v %v", report.Err, report.NoticeErr)
+	}
+	if len(r.calls) != 2 {
+		t.Fatalf("red recipients = %+v", r.calls)
+	}
+	for _, call := range r.calls {
+		switch {
+		case strings.Contains(call.body, "PR #1965 on demo/project"):
+			if call.argv[5] != "assigned-builder" {
+				t.Fatalf("joined bead's red CI = %+v", call)
+			}
+		case strings.Contains(call.body, "PR #2000 on demo/external"):
+			if call.argv[5] != "lead" || !strings.Contains(call.body, "demo/external/pull/2000") {
+				t.Fatalf("external red CI = %+v", call)
+			}
+		default:
+			t.Fatalf("unexpected call = %+v", call)
+		}
+	}
+}
+
 func TestNotifyReadsUnderItsLock(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := noticeStore(t)
