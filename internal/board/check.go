@@ -290,7 +290,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 					}
 				}
 			}
-			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) {
+			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) && !st.hasProvenDoorbellWork() {
 				idleSeats = append(idleSeats, st)
 				if !seenIdleLabel[seat] {
 					seenIdleLabel[seat] = true

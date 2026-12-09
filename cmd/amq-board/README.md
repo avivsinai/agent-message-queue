@@ -259,7 +259,14 @@ note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
 The Floor wake line shows `bridge not loaded` when doctor reports an
-unloaded pi bridge for new mail.
+unloaded pi bridge for new mail. When doctor reports positive,
+generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
+`queued behind current turn`, `claimed, start unobserved`, or
+`doorbell turn running` with the measured age source (`enqueued`,
+`oldest unread`, or `started`) and a read-only `amq wake check` inspection
+action for named sessions; an otherwise quiet seat with a proven `queued` or
+`turn_running` doorbell is not offered for idle work, while dialog,
+model-error, and limit states retain their precedence.
 
 ## Cost
 
