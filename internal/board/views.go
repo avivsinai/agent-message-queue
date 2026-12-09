@@ -21,7 +21,8 @@ const (
 type ViewSpec struct {
 	ID, Title       string
 	nav             navPlacement
-	badge           func(*pageData) int
+	navHook         string
+	badge           func(Model) int
 	page            func(*pageData, Model) any
 	text            func(*strings.Builder, Model)
 	fields          func(Model) map[string]any
@@ -35,7 +36,7 @@ var boardViews = viewRegistry{
 	{
 		ID: "inbox", Title: "Inbox", nav: primaryNav,
 		prepare: func(s Snapshot, m *Model, bounded bool) error { return s.FillInbox(&m.Inbox, bounded) },
-		badge:   func(p *pageData) int { return p.Inbox.Count },
+		badge:   func(m Model) int { return len(m.Inbox.Items) },
 		page:    func(p *pageData, _ Model) any { return p.Inbox },
 		text:    func(b *strings.Builder, m Model) { writeInbox(b, m.Inbox, m.GeneratedAt, true) },
 		fields:  func(m Model) map[string]any { return map[string]any{"inbox": m.Inbox} },
@@ -48,6 +49,7 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "decisions", Title: "Decisions", nav: secondaryNav,
+		badge:   func(m Model) int { return m.Decisions.Total },
 		prepare: func(s Snapshot, m *Model, _ bool) error { return s.FillDecisions(m) },
 		page:    func(_ *pageData, m Model) any { return buildDecisionsPage(m) },
 		text:    writeDecisions,
@@ -78,12 +80,14 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
+		badge:  openRequestCount,
 		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
 		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
 		fields: func(m Model) map[string]any { return map[string]any{"requests": requestSummary(m.Requests)} },
 	},
 	{
 		ID: "orders", Title: "Standing orders", nav: secondaryNav,
+		badge:   func(m Model) int { return len(m.Orders) },
 		page:    func(_ *pageData, m Model) any { return m.Orders },
 		text:    writeOrders,
 		fields:  func(m Model) map[string]any { return map[string]any{"orders": m.Orders} },
@@ -104,12 +108,44 @@ var boardViews = viewRegistry{
 }
 
 // ViewNames returns the selections accepted by the board CLI.
-func ViewNames() []string {
-	names := make([]string, 0, len(boardViews))
-	for _, v := range boardViews {
+func ViewNames(config ...Config) []string {
+	views := boardViews
+	if len(config) > 0 {
+		views = viewsForConfig(config[0])
+	}
+	names := make([]string, 0, len(views))
+	for _, v := range views {
 		names = append(names, v.ID)
 	}
 	return names
+}
+
+func viewsForConfig(cfg Config) viewRegistry {
+	if len(cfg.Pages) == 0 {
+		return boardViews
+	}
+	views := make(viewRegistry, 0, len(cfg.Pages))
+	for _, id := range cfg.Pages {
+		v, err := boardViews.lookup(id)
+		if err != nil {
+			continue
+		}
+		v.nav = primaryNav
+		views = append(views, v)
+	}
+	return views
+}
+
+func openRequestCount(m Model) int {
+	n := 0
+	for _, requests := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
+		for _, r := range requests {
+			if r.Open {
+				n++
+			}
+		}
+	}
+	return n
 }
 
 func (views viewRegistry) lookup(id string) (ViewSpec, error) {
@@ -123,7 +159,7 @@ func (views viewRegistry) lookup(id string) (ViewSpec, error) {
 
 // SelectView resolves a CLI selection and loads any evidence that view needs.
 func SelectView(id string, s Snapshot, m *Model, bounded bool) (ViewSpec, error) {
-	v, err := boardViews.lookup(id)
+	v, err := viewsForConfig(m.Config).lookup(id)
 	if err == nil && v.prepare != nil {
 		err = v.prepare(s, m, bounded)
 	}
@@ -140,6 +176,7 @@ func (v ViewSpec) JSONFields(m Model) map[string]any {
 type viewLink struct {
 	ID, Title string
 	Count     int
+	Waiting   bool
 }
 
 type viewSection struct {
@@ -151,13 +188,25 @@ type viewSection struct {
 // Render each partial at an HTML text boundary. html/template owns escaping
 // from the original model through to the writer, including live write tokens.
 func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template.Template) error {
+	p.Navigation = m.Config.NavLayout
+	if p.Navigation == "" {
+		p.Navigation = "top"
+	}
+	p.views = map[string]bool{}
 	for _, v := range views {
 		if v.nav == cliOnly {
 			continue
 		}
-		link := viewLink{ID: v.ID, Title: v.Title}
+		p.views[v.ID] = true
+		switch v.navHook {
+		case "new-team":
+			p.NewTeamHook = true
+		case "teams":
+			p.TeamsHook = true
+		}
+		link := viewLink{ID: v.ID, Title: v.Title, Waiting: v.ID == "inbox"}
 		if v.badge != nil {
-			link.Count = v.badge(&p)
+			link.Count = v.badge(m)
 		}
 		if v.nav == primaryNav {
 			if len(p.PrimaryNav) == 0 {
@@ -167,6 +216,13 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		} else {
 			p.SecondaryNav = append(p.SecondaryNav, link)
 		}
+	}
+	if p.views[m.Config.LandingView] {
+		p.DefaultView = m.Config.LandingView
+	}
+	p.BrandView = "flow"
+	if !p.views[p.BrandView] {
+		p.BrandView = p.DefaultView
 	}
 	if err := t.ExecuteTemplate(w, "page-start", p); err != nil {
 		return err

@@ -4,9 +4,9 @@
     <p class="flow-counts">{{$hasWork := false}}{{range .Stages}}{{if .Count}}{{$hasWork = true}}<span>{{.Count}} <span class="stage-name">{{.Title}}</span></span> {{end}}{{end}}{{if not $hasWork}}<span>No work recorded.</span>{{end}}</p>
   </div></div>
   <section class="attention" aria-labelledby="needs-you">
-    <h2 class="attention-head" id="needs-you">{{if .Attention.Count}}<a class="attention-line" href="#{{.Attention.InboxLink}}" data-view-link="{{.Attention.View}}"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}item waits{{else}}items wait{{end}} on you in the Inbox</span></a>{{if .Attention.Oldest}} <span class="attention-age">oldest {{.Attention.Oldest}}</span>{{end}} <span class="attention-go" aria-hidden="true">→</span>{{else}}<span class="attention-none">Nothing waits on you.</span>{{end}}</h2>
+    <h2 class="attention-head" id="needs-you">{{if .Attention.Count}}{{if $.HasView "inbox"}}<a class="attention-line" href="#{{.Attention.InboxLink}}" data-view-link="{{.Attention.View}}"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}item waits{{else}}items wait{{end}} on you in the Inbox</span></a>{{else}}<span class="attention-line"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}item waits{{else}}items wait{{end}} on you</span></span>{{end}}{{if .Attention.Oldest}} <span class="attention-age">oldest {{.Attention.Oldest}}</span>{{end}} <span class="attention-go" aria-hidden="true">→</span>{{else}}<span class="attention-none">Nothing waits on you.</span>{{end}}</h2>
   </section>
-  {{template "coverage" .Coverage}}
+  {{template "coverage" (coverageArgs .Coverage ($.HasView "sources"))}}
   <div class="flow-tools">
   <details class="stage-rules"><summary><span class="flow-legend">{{.Legend}}</span> <span class="rules-link">How stages are decided</span></summary><div class="detail-content">
     <p>Each card is in one stage. The first rule that matches decides it.</p>
@@ -18,7 +18,7 @@
       <li><strong>Ready</strong>: assigned and not started, and nothing blocks it.</li>
       <li><strong>Backlog</strong>: everything else that is current: open with no assignee, paused, or admitted by you.</li>
     </ol>
-    <p>A pull request joins a task card only when the task records it as the same work. A pull request that only names a bead stays its own card. Needs you is a flag, not a stage: it says who acts next. Older finished work is in <a href="#view-history">History</a>.</p>
+    <p>A pull request joins a task card only when the task records it as the same work. A pull request that only names a bead stays its own card. Needs you is a flag, not a stage: it says who acts next. {{if $.HasView "history"}}Older finished work is in <a href="#view-history">History</a>.{{end}}</p>
   </div></details>
   <label class="search search-inline"><span>Search Flow</span><input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Title, person, or reference"></label>
   </div>
@@ -26,7 +26,7 @@
     <section class="stage stage-{{.ID}}{{if eq .Count 0}} is-empty{{end}}" aria-labelledby="stage-{{.ID}}">
       <h2 class="stage-head" id="stage-{{.ID}}"><span class="stage-mark" aria-hidden="true"></span><span class="stage-word">{{.Title}}</span> <span class="stage-count">{{.Count}}</span></h2>
       {{if .Cards}}<ul class="stage-cards">{{range .Cards}}{{template "card" (stripArgs "flow" .)}}{{end}}</ul>{{else}}<p class="stage-empty">{{.Empty}}</p>{{end}}
-      {{if .More}}<a class="stage-more" href="#view-history">{{.More}}</a>{{end}}
+      {{if and .More ($.HasView "history")}}<a class="stage-more" href="#view-history">{{.More}}</a>{{end}}
     </section>{{end}}
   </div>
   <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>

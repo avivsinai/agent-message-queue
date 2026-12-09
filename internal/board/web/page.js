@@ -238,7 +238,7 @@
   });
 
   var navigation = document.getElementById("navigation");
-  var placement = "top";
+  var placement = document.body.dataset.navigation || "top";
   try { placement = window.localStorage.getItem("amq-board-navigation") || placement; } catch (e) { /* use the top bar */ }
   function applyNavigation(value, fromControl) {
     if (value !== "sidebar") { value = "top"; }

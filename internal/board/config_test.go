@@ -51,6 +51,20 @@ func TestLoadConfigRefusals(t *testing.T) {
 				}
 			}
 		}},
+		{"unknown page is refused", `{"liveness_window":"5m","pages":["home","mystery"]}`, oneBadKeyChecks("pages")},
+		{"duplicate page is refused", `{"liveness_window":"5m","pages":["home","home"]}`, oneBadKeyChecks("pages")},
+		{"empty page set is refused", `{"liveness_window":"5m","pages":[]}`, oneBadKeyChecks("pages")},
+		{"CLI-only page is refused", `{"liveness_window":"5m","pages":["next"]}`, oneBadKeyChecks("pages")},
+		{"landing must be listed", `{"liveness_window":"5m","pages":["home"],"landing_view":"inbox"}`, oneBadKeyChecks("landing_view")},
+		{"navigation layout is validated", `{"liveness_window":"5m","nav_layout":"rail"}`, oneBadKeyChecks("nav_layout")},
+		{"valid page selection", `{"pages":["home","decisions","inbox"],"landing_view":"home","nav_layout":"sidebar"}`, func(t *testing.T, cfg FileConfig, warnings []string) {
+			if len(warnings) != 0 {
+				t.Fatalf("valid page settings warned: %v", warnings)
+			}
+			if strings.Join(cfg.Board.Pages, ",") != "home,decisions,inbox" || cfg.Board.LandingView != "home" || cfg.Board.NavLayout != "sidebar" {
+				t.Fatalf("page settings = %+v", cfg.Board)
+			}
+		}},
 		{"valid provider shape", func() string {
 			b, _ := json.Marshal(map[string]any{"providers": []map[string]any{{"name": "demo", "exec": "/bin/true", "args": []string{"--one"}}}})
 			return string(b)

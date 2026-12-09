@@ -76,3 +76,95 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 		t.Fatal("Decisions missing from main sections")
 	}
 }
+
+func TestConfiguredPageSetControlsEveryFace(t *testing.T) {
+	m := Model{Config: Config{
+		Pages:       []string{"home", "decisions", "inbox", "requests", "orders"},
+		LandingView: "home",
+		NavLayout:   "sidebar",
+	}}
+	m.Inbox.Items = make([]OwnerItem, 2)
+	m.Decisions.Total = 3
+	m.Orders = make([]StandingOrder, 2)
+	m.Requests.Recent = []Request{{Open: true}, {Open: false}}
+	m.Requests.Older = []Request{{Open: true}}
+	m.Requests.Undated = []Request{{Open: false}}
+
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	for _, want := range []string{
+		`data-default-view="home" data-navigation="sidebar"`,
+		`class="brand" href="#view-home"`,
+		`aria-label="Inbox, 2 waiting"`,
+		`aria-label="Decisions, 3"`,
+		`aria-label="Requests, 2"`,
+		`aria-label="Standing orders, 2"`,
+	} {
+		if !strings.Contains(html, want) {
+			t.Errorf("configured page lacks %q", want)
+		}
+	}
+	_, nav, _ := strings.Cut(html, `aria-label="Board views">`)
+	nav, _, _ = strings.Cut(nav, "</nav>")
+	at := -1
+	for _, id := range []string{"home", "decisions", "inbox", "requests", "orders"} {
+		next := strings.Index(nav, `data-view-link="`+id+`"`)
+		if next <= at {
+			t.Fatalf("%s missing or out of flat list order in navigation", id)
+		}
+		at = next
+	}
+	for _, id := range []string{"flow", "floor", "cost", "history", "sources", "next"} {
+		if strings.Contains(html, `data-view="`+id+`"`) || strings.Contains(html, `data-view-link="`+id+`"`) || strings.Contains(html, `href="#view-`+id+`"`) {
+			t.Errorf("hidden %s remains rendered or linked", id)
+		}
+		if _, err := SelectView(id, Snapshot{}, &m, true); err == nil {
+			t.Errorf("hidden %s selects for text or JSON", id)
+		}
+	}
+	if got := strings.Join(ViewNames(m.Config), ","); got != "home,decisions,inbox,requests,orders" {
+		t.Errorf("ViewNames = %s", got)
+	}
+	spec, err := SelectView("home", Snapshot{}, &m, true)
+	if err != nil || spec.JSONFields(m)["view"] != "home" {
+		t.Fatalf("selected JSON does not use configured registry: %+v, %v", spec.JSONFields(m), err)
+	}
+	var text strings.Builder
+	if err := WriteViewText(&text, m, "home"); err != nil || text.Len() == 0 {
+		t.Fatalf("configured text view: %v", err)
+	}
+	if err := WriteViewText(&text, m, "flow"); err == nil {
+		t.Fatal("hidden text view was accepted")
+	}
+}
+
+func TestNamedNavigationHooksRenderOnlyWithProviderViews(t *testing.T) {
+	views := viewRegistry{
+		{ID: "new-team", Title: "New team", nav: primaryNav, navHook: "new-team", page: func(*pageData, Model) any { return nil }},
+		{ID: "teams", Title: "Teams", nav: primaryNav, navHook: "teams", page: func(*pageData, Model) any { return nil }},
+	}
+	tmpl, err := loadPageTemplate().Parse(`{{define "new-team.html"}}<section data-view="new-team"></section>{{end}}{{define "teams.html"}}<section data-view="teams"></section>{{end}}{{define "nav-new-team"}}<div data-nav-hook="new-team">New team</div>{{end}}{{define "nav-teams"}}<div data-nav-hook="teams">Teams</div>{{end}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := Model{}
+	var out strings.Builder
+	if err := writePage(&out, m, buildPage(m, ""), views, tmpl); err != nil {
+		t.Fatal(err)
+	}
+	for _, hook := range []string{`data-nav-hook="new-team"`, `data-nav-hook="teams"`} {
+		if !strings.Contains(out.String(), hook) {
+			t.Errorf("provider does not populate %s", hook)
+		}
+	}
+	out.Reset()
+	if err := WriteHTML(&out, Model{}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "data-nav-hook") {
+		t.Fatal("navigation hooks render without provider views")
+	}
+}

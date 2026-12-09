@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -70,6 +71,9 @@ func DefaultFileConfig() FileConfig {
 }
 
 type rawConfig struct {
+	Pages       *[]string `json:"pages"`
+	LandingView *string   `json:"landing_view"`
+	NavLayout   *string   `json:"nav_layout"`
 	// Suggestions is retired: only key presence is observed, never the
 	// value shape, so an unparseable retired section cannot refuse the rest.
 	HasSuggestions bool
@@ -284,6 +288,30 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 
 // applyShared applies the keys both files may set.
 func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	if raw.Pages != nil {
+		if err := validatePages(*raw.Pages); err != nil {
+			warn("%s: key %q: %v; this key ignored", path, "pages", err)
+		} else {
+			cfg.Board.Pages = append([]string(nil), (*raw.Pages)...)
+		}
+	}
+	if raw.LandingView != nil {
+		cfg.Board.LandingView = *raw.LandingView
+	}
+	if cfg.Board.LandingView != "" {
+		if err := validateLandingView(cfg.Board.Pages, cfg.Board.LandingView); err != nil {
+			warn("%s: key %q: %v; this key ignored", path, "landing_view", err)
+			cfg.Board.LandingView = ""
+		}
+	}
+	if raw.NavLayout != nil {
+		switch *raw.NavLayout {
+		case "top", "sidebar":
+			cfg.Board.NavLayout = *raw.NavLayout
+		default:
+			warn("%s: key %q: %q is not \"top\" or \"sidebar\"; this key ignored", path, "nav_layout", *raw.NavLayout)
+		}
+	}
 	setDuration := func(name string, v *string, dst *time.Duration) {
 		if v == nil {
 			return
@@ -337,6 +365,41 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 			cfg.ReadyToMergeWaitsH = *g.ReadyToMergeWaitsOnHuman
 		}
 	}
+}
+
+func validatePages(pages []string) error {
+	if len(pages) == 0 {
+		return errors.New("must name at least one view")
+	}
+	seen := map[string]bool{}
+	for i, id := range pages {
+		if seen[id] {
+			return fmt.Errorf("entry %d repeats view %q", i, id)
+		}
+		seen[id] = true
+		v, err := boardViews.lookup(id)
+		if err != nil {
+			return fmt.Errorf("entry %d: %w", i, err)
+		}
+		if v.nav == cliOnly {
+			return fmt.Errorf("entry %d: view %q has no HTML page", i, id)
+		}
+	}
+	return nil
+}
+
+func validateLandingView(pages []string, id string) error {
+	v, err := boardViews.lookup(id)
+	if err != nil {
+		return err
+	}
+	if v.nav == cliOnly {
+		return fmt.Errorf("view %q has no HTML page", id)
+	}
+	if len(pages) > 0 && !slices.Contains(pages, id) {
+		return fmt.Errorf("view %q is not listed in pages", id)
+	}
+	return nil
 }
 
 func githubOf(raw rawConfig) *rawGitHub {
