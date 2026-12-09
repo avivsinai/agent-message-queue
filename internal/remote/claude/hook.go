@@ -135,7 +135,7 @@ var (
 	stopHookBinRe       = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude stop-hook$`)
 	permissionHookBinRe = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude permission-hook(?: --wait [0-9]+)?$`)
 	promptHookBinRe     = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude prompt-hook$`)
-	gateHookBinRe       = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude gate-hook$`)
+	gateHookBinRe       = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude gate-hook; fi$`)
 )
 
 // StopHookForm reports the form of the one installed Stop hook in the
@@ -186,7 +186,7 @@ func hookForm(path string, spec hookfile.Spec, render func(cmd string) []byte) (
 		return "", err
 	}
 	switch {
-	case !strings.Contains(cmds[0], " || exec "):
+	case render(cmds[0]) == nil:
 		return HookFormUngated, nil
 	case hookfile.SameJSON(groups[0], render(cmds[0])):
 		return HookFormCurrent, nil
