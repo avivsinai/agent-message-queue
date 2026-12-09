@@ -45,14 +45,14 @@
               <div class="team-msg-body"><div class="team-msg-head"><span class="team-who">{{.From}}</span> to {{range $i, $handle := .To}}{{if $i}}, {{end}}{{$handle}}{{else}}no one{{end}}{{if .KindLabel}} · {{.KindLabel}}{{end}} · <time datetime="{{.Created}}">{{.When}}</time></div>
                 {{if .Subject}}<div class="team-subject">{{.Subject}}</div>{{end}}
                 {{if .BodyReadError}}<p class="team-note">Message body unavailable.</p>{{end}}
-                {{if and .Body .Long}}<details class="team-more"><summary><span class="team-closed-label">Show all</span><span class="team-open-label">Show less</span></summary><div class="team-text">{{.Body}}</div></details>
+                {{if and .Body .Long}}<div class="team-text clamped">{{.Body}}</div><details class="team-more"><summary><span class="team-closed-label">Show all</span><span class="team-open-label">Show less</span></summary></details>
                 {{else if .Body}}<div class="team-text">{{.Body}}</div>{{end}}
                 {{if .BodyCut}}<p class="team-note">The message is longer. This shows its first 4,096 characters.</p>{{end}}
               </div>
             </article>{{else}}{{with .Question}}<article class="team-question{{if .Waiting}} waits{{end}}">
               <div class="team-q-head">{{.ID}} · {{.By}} asked in the Inbox · <time datetime="{{.Created}}">{{.When}}</time></div>
               <div class="team-q-title">{{.Title}}</div>
-              <div class="team-q-state">{{.StateLabel}}{{if and .Waiting ($.HasView "inbox")}} · <a href="#view-inbox">Answer in Inbox</a>{{end}}</div>
+              <div class="team-q-state">{{.StateLabel}}{{if and .Waiting ($.HasView "inbox")}} · <a href="#view-inbox">Answer in the Inbox</a>{{end}}</div>
             </article>{{end}}{{end}}{{end}}
           </div>
         </div>

@@ -298,11 +298,7 @@ func readTeamConversation(s Snapshot, session string, roster []teamMemberRef, as
 		for _, message := range out.missionMessages {
 			if (message.From == coordinator || message.From == reservedHuman) && len(message.To) == 1 && message.To[0] == lead {
 				out.Mission = &TeamQuote{Message: message, Text: teamQuoteText(message)}
-				if message.From == reservedHuman {
-					out.MissionCut = out.missionOwnerCut
-				} else {
-					out.MissionCut = out.threadCut(lead, coordinator)
-				}
+				out.MissionCut = out.missionOwnerCut || out.threadCut(lead, coordinator)
 				break
 			}
 		}

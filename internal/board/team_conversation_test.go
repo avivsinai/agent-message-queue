@@ -109,6 +109,60 @@ func TestTeamConversationChoosesEarliestOwnerOrCoordinatorMission(t *testing.T) 
 	}
 }
 
+func TestTeamConversationIgnoresCoderInstructionsForMission(t *testing.T) {
+	coder := teamTestEntry("coder-start", "coder-3", "captain", 0, "Coding notes are not the Mission.")
+	coordinator := teamTestEntry("coordinator-start", "hub", "captain", 1, "Coordinate the work.")
+	state := teamEvidenceFixture(t, "alpha", coder, coordinator)
+	members := []teamMemberRef{{Session: "alpha", Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}, {Session: "alpha", Handle: "coder-3", Role: "coder"}}
+	got := readTeamConversation(state, "alpha", members, nil)
+	if got.Mission == nil || got.Mission.Message.ID != coordinator.ID || len(got.Messages) != 2 {
+		t.Fatalf("a coder instruction became the Mission: %+v", got.Mission)
+	}
+}
+
+func TestTeamConversationDoesNotGuessTheLeadFromItsHandle(t *testing.T) {
+	entry := teamTestEntry("wrong-lead", "hub", "captain", 0, "For a handle that looks like a team lead.")
+	state := teamEvidenceFixture(t, "alpha", entry)
+	members := []teamMemberRef{{Session: "alpha", Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "coder"}, {Session: "alpha", Handle: "helper", Role: "lead"}}
+	got := readTeamConversation(state, "alpha", members, nil)
+	if got.Lead != "helper" || got.Mission != nil {
+		t.Fatalf("team lead identity = %q, mission = %+v", got.Lead, got.Mission)
+	}
+}
+
+func TestTeamOwnerQuestionsExcludeAnotherSessionBeforeTheWindow(t *testing.T) {
+	state := Snapshot{Messages: map[string]Message{
+		"alpha-question": {Key: "alpha-question", ID: "alpha-question", From: "captain", To: []string{reservedHuman}, Session: "alpha", Kind: "question"},
+		"beta-question":  {Key: "beta-question", ID: "beta-question", From: "captain", To: []string{reservedHuman}, Session: "beta", Kind: "question"},
+	}}
+	opened := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+	tasks := []Ask{
+		{Key: "alpha-question", Human: true, Kind: "question", Subject: "This team", From: Participant{Session: "alpha", Handle: "captain"}, Opened: opened},
+		{Key: "beta-question", Human: true, Kind: "question", Subject: "Another session", From: Participant{Session: "beta", Handle: "captain"}, Opened: opened.Add(time.Second)},
+	}
+	members := []teamMemberRef{{Session: "alpha", Handle: "captain", Role: "lead"}}
+	got := readTeamConversation(state, "alpha", members, tasks)
+	if len(got.Questions) != 1 || got.Questions[0].ID != "alpha-question" || len(got.events) != 1 {
+		t.Fatalf("another session supplied a Team question: %+v", got.Questions)
+	}
+}
+
+func TestTeamMissionNamesAnOwnerThreadCutForACoordinatorMission(t *testing.T) {
+	entries := make([]thread.Entry, 0, teamThreadMessages+1)
+	coordinator := teamTestEntry("coordinator-start", "hub", "captain", 1, "Coordinate the work.")
+	coordinator.Subject = "Coordinator mission"
+	entries = append(entries, coordinator)
+	for i := 0; i <= teamThreadMessages; i++ {
+		entries = append(entries, teamTestEntry(fmt.Sprintf("owner-%02d", i), "user", "captain", i, fmt.Sprintf("owner-%02d", i)))
+	}
+	state := teamEvidenceFixture(t, "alpha", entries...)
+	members := []teamMemberRef{{Session: "alpha", Handle: "hub", Role: "coordinator"}, {Session: "alpha", Handle: "captain", Role: "lead"}}
+	got := readTeamConversation(state, "alpha", members, nil)
+	if got.Mission == nil || got.Mission.Message.From != "hub" || !got.MissionCut || got.MissionLabel() != "The first message from the lead among the newest read," {
+		t.Fatalf("mission = %+v, label = %q", got.Mission, got.MissionLabel())
+	}
+}
+
 func TestTeamConversationLabelsAnOwnerMissionInsideItsWindow(t *testing.T) {
 	entries := make([]thread.Entry, teamThreadMessages+1)
 	for i := range entries {

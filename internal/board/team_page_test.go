@@ -96,19 +96,24 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 			t.Errorf("read-only Team rendered %q", forbidden)
 		}
 	}
+	bodyAt := strings.Index(out, "Long body &lt;script&gt;")
+	moreAt := strings.Index(out, `<details class="team-more">`)
+	if bodyAt < 0 || moreAt < 0 || bodyAt > moreAt || !strings.Contains(out, `class="team-text clamped"`) {
+		t.Error("a closed long-message disclosure still contains the whole preview")
+	}
 	for _, raw := range []string{"question-waiting", "Is this run ready?", "question-answered", "Select a publish path", "Waits for you", "Answered"} {
 		if !strings.Contains(out, raw) {
 			t.Errorf("rendered owner question lacks %q", raw)
 		}
 	}
-	if strings.Count(out, "<a href=\"#view-inbox\">Answer in Inbox</a>") != 1 {
+	if strings.Count(out, "<a href=\"#view-inbox\">Answer in the Inbox</a>") != 1 {
 		t.Fatal("only the waiting question should link to Inbox")
 	}
 	var withoutInbox bytes.Buffer
 	if err := writePage(&withoutInbox, Model{}, data, viewRegistry{spec}, pageTemplate); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(withoutInbox.String(), ">Answer in Inbox</a>") {
+	if strings.Contains(withoutInbox.String(), ">Answer in the Inbox</a>") {
 		t.Fatal("question links to a view that is not shown")
 	}
 }

@@ -12,7 +12,14 @@
       atBottom: pane.scrollHeight - pane.scrollTop - pane.clientHeight < 24
     };
   }
+  function syncDisclosures(view) {
+    Array.prototype.forEach.call(view.querySelectorAll(".team-more"), function (more) {
+      var text = more.parentElement.querySelector(".team-text");
+      if (text) { text.classList.toggle("clamped", !more.open); }
+    });
+  }
   function restore(view) {
+    syncDisclosures(view);
     panes(view).forEach(function (pane) {
       var saved = positions[pane.dataset.teamChat];
       pane.scrollTop = !saved || saved.atBottom ? pane.scrollHeight : Math.min(saved.top, pane.scrollHeight);
@@ -34,6 +41,8 @@
       event.preventDefault();
       positions[pane.dataset.teamChat] = {top: pane.scrollTop, atBottom: false};
       summary.parentElement.open = !summary.parentElement.open;
+      var text = summary.parentElement.parentElement.querySelector(".team-text");
+      if (text) { text.classList.toggle("clamped", !summary.parentElement.open); }
     }, true);
     var selected = document.querySelector('[data-view="team"]');
     if (selected) { restore(selected); }

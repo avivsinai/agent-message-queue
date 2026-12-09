@@ -32,7 +32,7 @@
 .team-more[open] > summary { margin-bottom: .5rem; }
 .team-more:not([open]) .team-open-label { display: none; }
 .team-more[open] .team-closed-label { display: none; }
-.team-more:not([open]) .team-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; overflow: hidden; }
+.team-text.clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; line-clamp: 8; overflow: hidden; }
 .team-note { margin: .25rem 0 0; color: var(--muted); font-size: .8125rem; }
 .team-card { grid-area: card; display: flex; flex-direction: column; gap: 1.375rem; padding: .25rem 0 0 1.5rem; border-left: 1px solid var(--row-line); font-size: .875rem; }
 .team-section h3 { margin: 0 0 .375rem; color: var(--muted); font-size: .75rem; font-weight: 600; }
