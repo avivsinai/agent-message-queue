@@ -33,7 +33,8 @@ func TestWhoAndSessionListShowEveryMailbox(t *testing.T) {
 	if err := fsq.EnsureAgentDirs(scratch, "claude"); err != nil {
 		t.Fatal(err)
 	}
-	writeTestIdentity(t, scratch, "reviewer", validTestIdentity("reviewer"))
+	identityJSON := strings.Replace(validTestIdentity("reviewer"), `"observed_at"`, `"launch":{"role":"coder","cwd":"/work/team","model":"provider/model:high"},"observed_at"`, 1)
+	writeTestIdentity(t, scratch, "reviewer", identityJSON)
 	if err := os.MkdirAll(filepath.Join(scratch, "agents", "partial"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +73,10 @@ func TestWhoAndSessionListShowEveryMailbox(t *testing.T) {
 		t.Fatalf("_scratch agents = %+v", sessions[1].Agents)
 	}
 	for _, got := range sessions[1].Agents {
+		if got.Handle == "reviewer" && (got.Identity == nil || got.Identity.Launch == nil || got.Identity.Launch.Role != "coder" ||
+			got.Identity.Launch.Cwd != "/work/team" || got.Identity.Launch.Model != "provider/model:high") {
+			t.Errorf("who omitted launch facts: %+v", got.Identity)
+		}
 		identity := got.Identity
 		got.Identity = nil
 		if got != want[got.Handle] || (got.Handle == "reviewer") != (identity != nil && identity.Harness == "claude") {

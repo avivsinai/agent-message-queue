@@ -200,17 +200,24 @@ func TestManagedLaunchRecordsTheHarnessOfASymlinkedInstall(t *testing.T) {
 	}{
 		{launch.ExecutionTicket{
 			Provider:           launch.ClaudeProvider,
+			Cwd:                "/work/team",
 			ProviderExecutable: "/home/u/.local/share/claude/versions/2.1.310",
 			TargetArgv:         []string{"/home/u/.local/bin/claude"},
-		}, harness.Invocation{Harness: harness.Claude}},
+		}, harness.Invocation{Harness: harness.Claude, Launch: &agentidentity.LaunchFacts{Cwd: "/work/team"}}},
 		{launch.ExecutionTicket{
 			Provider:           launch.ACPProvider,
+			Cwd:                "/work/team",
 			ProviderExecutable: "/home/u/.npm/lib/node_modules/pi/dist/cli.js",
 			Wrapper:            &launch.Wrapper{Executable: "/opt/amq/amq-acp", Args: []string{"host", "--"}},
 			TargetArgv:         []string{"/opt/amq/amq-acp", "host", "--", "/home/u/.npm/bin/pi", "--acp"},
-		}, harness.Invocation{Harness: harness.Pi, Wrapper: "amq-acp"}},
+		}, harness.Invocation{Harness: harness.Pi, Wrapper: "amq-acp", Launch: &agentidentity.LaunchFacts{Cwd: "/work/team"}}},
 	} {
-		if got := managedInvocation(tc.ticket); got != tc.want {
+		got := managedInvocation(tc.ticket)
+		if got.Launch == nil || *got.Launch != *tc.want.Launch {
+			t.Fatalf("provider %s: launch %+v, want %+v", tc.ticket.Provider, got.Launch, tc.want.Launch)
+		}
+		got.Launch, tc.want.Launch = nil, nil
+		if got != tc.want {
 			t.Fatalf("provider %s: invocation %+v, want %+v", tc.ticket.Provider, got, tc.want)
 		}
 	}
