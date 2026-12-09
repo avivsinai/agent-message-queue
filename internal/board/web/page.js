@@ -187,7 +187,7 @@
   function placeSecondary(fromNavigationControl) {
     if (!secondary) { return; }
     var inside = fromNavigationControl === true || secondary.contains(document.activeElement);
-    secondary.open = sidebarActive();
+    secondary.open = secondary.classList.contains("settings-nav") ? secondary.open : sidebarActive();
     if (!secondary.open && inside) { secondary.querySelector("summary").focus({preventScroll:true}); }
   }
   wide.addEventListener("change", placeSecondary);

@@ -118,6 +118,9 @@ select { min-width: 0; max-width: 100%; color: var(--ink); background: var(--sur
   body[data-navigation="sidebar"] .sidebar .secondary-nav .appearance { margin-inline: 0; }
   body[data-navigation="sidebar"] .sidebar .secondary-nav .appearance + .appearance { margin-top: 0; }
   body[data-navigation="sidebar"] .sidebar .secondary-nav select { width: 100%; }
+  body[data-navigation="sidebar"] .sidebar .settings-nav { margin-top: .75rem; padding-top: .25rem; border-top: 1px solid var(--line); }
+  body[data-navigation="sidebar"] .sidebar .settings-nav > summary { display: flex; min-height: 2rem; align-items: center; padding-block: .25rem; border-radius: .5rem; }
+  body[data-navigation="sidebar"] .sidebar .settings-nav[open] > summary { color: var(--ink); }
   body[data-navigation="sidebar"] footer { grid-column: 2; }
   body[data-navigation="sidebar"] .floor-session:not(:has(.station:nth-child(2))) { flex-grow: 0; }
 }

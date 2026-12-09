@@ -126,7 +126,9 @@ type pageData struct {
 	DefaultView              string
 	BrandView                string
 	Navigation               string
+	PageSet                  bool
 	NewTeamHook, TeamsHook   bool
+	OwnerHook                bool
 	PrimaryNav, SecondaryNav []viewLink
 	views                    map[string]bool
 	Inbox                    pageInbox

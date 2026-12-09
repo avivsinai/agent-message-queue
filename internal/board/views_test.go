@@ -112,6 +112,15 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 	}
 	_, nav, _ := strings.Cut(html, `aria-label="Board views">`)
 	nav, _, _ = strings.Cut(nav, "</nav>")
+	if got := strings.Count(nav, `class="nav-icon"`); got != len(m.Config.Pages) {
+		t.Errorf("configured navigation has %d icons, want %d", got, len(m.Config.Pages))
+	}
+	if !strings.Contains(nav, `<summary>Settings</summary>`) || strings.Contains(nav, `<summary>More</summary>`) {
+		t.Error("configured controls are not a collapsed Settings item")
+	}
+	if strings.Contains(nav, `settings-nav" open>`) {
+		t.Error("Settings starts open")
+	}
 	at := -1
 	for _, id := range []string{"decisions", "home", "flow", "inbox", "requests", "orders"} {
 		next := strings.Index(nav, `data-view-link="`+id+`"`)
@@ -213,12 +222,42 @@ func TestPageSetHasNoDanglingFragmentLinks(t *testing.T) {
 	assertNoDanglingFragments(t, out.String())
 }
 
+func TestHomeOmitsHiddenFloorText(t *testing.T) {
+	m := Model{Config: Config{Pages: []string{"home"}}, Stale: true}
+	var out strings.Builder
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out.String(), "Last-known seat evidence is on Floor") {
+		t.Error("Home names Floor outside the configured page set")
+	}
+}
+
+func TestNavigationIconTemplatesCoverEveryConfiguredView(t *testing.T) {
+	for _, v := range boardViews {
+		if v.nav == cliOnly {
+			continue
+		}
+		var out strings.Builder
+		if err := pageTemplate.ExecuteTemplate(&out, "nav-icon", v.ID); err != nil || !strings.Contains(out.String(), "<svg") {
+			t.Errorf("registered HTML view %s has no icon: %v", v.ID, err)
+		}
+	}
+	for _, id := range []string{"org", "status", "roadmap", "projects", "usage", "coders"} {
+		var out strings.Builder
+		if err := pageTemplate.ExecuteTemplate(&out, "nav-icon", id); err != nil || !strings.Contains(out.String(), "<svg") {
+			t.Errorf("upcoming view %s has no icon: %v", id, err)
+		}
+	}
+}
+
 func TestNamedNavigationHooksRenderOnlyWithProviderViews(t *testing.T) {
 	views := viewRegistry{
 		{ID: "new-team", Title: "New team", nav: primaryNav, navHook: "new-team", page: func(*pageData, Model) any { return nil }},
 		{ID: "teams", Title: "Teams", nav: primaryNav, navHook: "teams", page: func(*pageData, Model) any { return nil }},
+		{ID: "owner", Title: "Owner", nav: primaryNav, navHook: "owner", page: func(*pageData, Model) any { return nil }},
 	}
-	tmpl, err := loadPageTemplate().Parse(`{{define "new-team.html"}}<section data-view="new-team"></section>{{end}}{{define "teams.html"}}<section data-view="teams"></section>{{end}}{{define "nav-new-team"}}<div data-nav-hook="new-team">New team</div>{{end}}{{define "nav-teams"}}<div data-nav-hook="teams">Teams</div>{{end}}`)
+	tmpl, err := loadPageTemplate().Parse(`{{define "new-team.html"}}<section data-view="new-team"></section>{{end}}{{define "teams.html"}}<section data-view="teams"></section>{{end}}{{define "owner.html"}}<section data-view="owner"></section>{{end}}{{define "nav-new-team"}}<div data-nav-hook="new-team">New team</div>{{end}}{{define "nav-teams"}}<div data-nav-hook="teams">Teams</div>{{end}}{{define "nav-owner"}}<div data-nav-hook="owner">Owner</div>{{end}}`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +266,7 @@ func TestNamedNavigationHooksRenderOnlyWithProviderViews(t *testing.T) {
 	if err := writePage(&out, m, buildPage(m, ""), views, tmpl); err != nil {
 		t.Fatal(err)
 	}
-	for _, hook := range []string{`data-nav-hook="new-team"`, `data-nav-hook="teams"`} {
+	for _, hook := range []string{`data-nav-hook="new-team"`, `data-nav-hook="teams"`, `data-nav-hook="owner"`} {
 		if !strings.Contains(out.String(), hook) {
 			t.Errorf("provider does not populate %s", hook)
 		}

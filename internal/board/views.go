@@ -177,6 +177,7 @@ func (v ViewSpec) JSONFields(m Model) map[string]any {
 
 type viewLink struct {
 	ID, Title string
+	Icon      bool
 	Count     int
 	Waiting   bool
 }
@@ -190,6 +191,7 @@ type viewSection struct {
 // Render each partial at an HTML text boundary. html/template owns escaping
 // from the original model through to the writer, including live write tokens.
 func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template.Template) error {
+	p.PageSet = len(m.Config.Pages) > 0
 	p.Navigation = m.Config.NavLayout
 	if p.Navigation == "" {
 		p.Navigation = "top"
@@ -205,8 +207,18 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 			p.NewTeamHook = true
 		case "teams":
 			p.TeamsHook = true
+		case "owner":
+			p.OwnerHook = true
 		}
 		link := viewLink{ID: v.ID, Title: v.Title, Waiting: v.ID == "inbox"}
+		if len(m.Config.Pages) > 0 {
+			link.Icon = true
+		} else {
+			switch v.ID {
+			case "inbox", "flow", "floor", "cost":
+				link.Icon = true
+			}
+		}
 		if v.badge != nil {
 			link.Count = v.badge(m)
 		}
