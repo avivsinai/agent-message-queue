@@ -88,6 +88,11 @@ exec /bin/sleep 60
 		command := exec.Command("tmux", "kill-server")
 		command.Env = []string{"PATH=" + os.Getenv("PATH"), "TMUX_TMPDIR=" + socketDir}
 		if out, err := command.CombinedOutput(); err != nil {
+			// A stale private socket can outlive its server. Only tmux's
+			// exact already-stopped reply is an expected cleanup outcome.
+			if strings.TrimSpace(string(out)) == "no server running on "+socket {
+				return
+			}
 			t.Errorf("stop private tmux server: %v, %s", err, out)
 		}
 	}
@@ -155,18 +160,21 @@ exec /bin/sleep 60
 		t.Fatalf("source has no ready launch conversation after ack wait: %+v", listed)
 	}
 	stopServer()
-	preview := f.run("launch", "close", "--session", "source", "--dry-run", "--json")
-	var closePreview struct {
-		Outcome, Generation string
+	// Review of PR #2056 CI: this preflight must use the named-session
+	// pin, not the base-root runner with an empty session pin.
+	_, launchEnv, err := resolveBoardSelection(t.Context(), f.env, boardSelection{session: "source", me: "user"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := json.Unmarshal(preview, &closePreview); err != nil || closePreview.Outcome != "would_close" || closePreview.Generation == "" {
-		t.Fatalf("close preview = %s, %v", preview, err)
+	closePreview, err := ownerLaunchClosePreview(t.Context(), launchEnv.Run, launchEnv.Dir, "source")
+	if err != nil || closePreview.Outcome != "would_close" || closePreview.Generation == nil || *closePreview.Generation == "" {
+		t.Fatalf("close preview = %+v, %v", closePreview, err)
 	}
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	q := board.AnswerRequest{Action: board.ActionCloseSession, ActionID: ownerSendTestID("A-000000000031"), Session: "source", Generation: closePreview.Generation}
+	q := board.AnswerRequest{Action: board.ActionCloseSession, ActionID: ownerSendTestID("A-000000000031"), Session: "source", Generation: *closePreview.Generation}
 	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "closed" {
 		t.Fatalf("board close = %+v", result)
 	}
