@@ -603,8 +603,9 @@ table. A null rate or unavailable cost displays **unavailable**, never zero;
 a partial cost is marked as a lower bound.
 
 Use `amq-board --view models` for the same data as text or add `--json` for
-the typed report. The HTML view uses the report attached by the model-quality
-collector and states when a snapshot has no report.
+the typed report nested under `models`, with the report schema preserved.
+Empty lists remain `[]`. The HTML view uses the report attached by the
+model-quality collector and states when a snapshot has no report.
 
 ## Check the floor
 

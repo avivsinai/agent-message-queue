@@ -2,7 +2,7 @@
   {{$page := .Data}}
   <header class="view-heading">
     <h1 id="heading-{{.ID}}">{{.Title}}</h1>
-    <p class="subline">Delivery outcomes and cost by model, team and task size. Rates use delivered tasks; unavailable is never zero.</p>
+    <p class="view-description">Delivery outcomes and cost by model, team and task size. Rates use delivered tasks; unavailable is never zero.</p>
   </header>
   {{if not $page.Available}}
   <p class="empty models-empty" data-availability="not_recorded">Model metrics are not recorded in this snapshot.</p>

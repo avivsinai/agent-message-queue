@@ -104,22 +104,56 @@ func TestModelsTextAndJSONShareFixtureData(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := spec.JSONFields(model)
-	for _, key := range []string{"schema", "generated", "window", "unmatched_rate", "models"} {
-		if _, ok := fields[key]; !ok {
-			t.Errorf("selected Models JSON lacks %q", key)
-		}
+	if len(fields) != 2 || fields["view"] != "models" || fields["models"] != model.Models {
+		t.Errorf("selected Models JSON must nest the report: %#v", fields)
 	}
 	data, err := json.Marshal(fields)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, wanted := range []string{
-		`"first_pass":null`, `"usd":null`, `"repo":"/path/to/example-repo"`,
+		`"first_pass":null`, `"usd":null`, `"repo":"example-repo"`,
 		`"lead_verdict":"fix"`, `"sev":"med"`, `"in_brief":true`,
 	} {
 		if !strings.Contains(string(data), wanted) {
 			t.Errorf("selected Models JSON lacks %s", wanted)
 		}
+	}
+	if strings.Contains(string(data), "/path/to/example-repo") {
+		t.Fatal("selected Models JSON exposes a machine-local repository path")
+	}
+	modelData, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(modelData), `"repo":"example-repo"`) || strings.Contains(string(modelData), "/path/to/example-repo") {
+		t.Fatal("model.json does not use the repository label")
+	}
+}
+
+func TestModelsJSONNeverEmitsNullLists(t *testing.T) {
+	report := ModelsReport{Models: []ModelQuality{{Tagged: []ModelMiss{{}}}, {Tagged: nil}}}
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{`"models":null`, `"tagged":null`, `"examples":null`} {
+		if strings.Contains(string(data), unwanted) {
+			t.Errorf("Models JSON contains %s: %s", unwanted, data)
+		}
+	}
+	for _, wanted := range []string{`"models":[`, `"tagged":[`, `"examples":[]`} {
+		if !strings.Contains(string(data), wanted) {
+			t.Errorf("Models JSON lacks %s: %s", wanted, data)
+		}
+	}
+	report.Models = nil
+	data, err = json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"models":[]`) {
+		t.Fatalf("nil model list did not become an empty array: %s", data)
 	}
 }
 

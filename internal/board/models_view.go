@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"strconv"
@@ -116,16 +117,43 @@ type modelExampleView struct {
 }
 
 func modelsViewFields(m Model) map[string]any {
-	if m.Models == nil {
-		return map[string]any{"models": nil}
+	return map[string]any{"models": m.Models}
+}
+
+// MarshalJSON keeps every board face's arrays stable, including model.json.
+func (report ModelsReport) MarshalJSON() ([]byte, error) {
+	type wire ModelsReport
+	if report.Models == nil {
+		report.Models = []ModelQuality{}
 	}
-	return map[string]any{
-		"schema":         m.Models.Schema,
-		"generated":      m.Models.Generated,
-		"window":         m.Models.Window,
-		"unmatched_rate": m.Models.UnmatchedRate,
-		"models":         m.Models.Models,
+	return json.Marshal(wire(report))
+}
+
+func (model ModelQuality) MarshalJSON() ([]byte, error) {
+	type wire ModelQuality
+	if model.Tagged == nil {
+		model.Tagged = []ModelMiss{}
 	}
+	return json.Marshal(wire(model))
+}
+
+func (miss ModelMiss) MarshalJSON() ([]byte, error) {
+	type wire ModelMiss
+	if miss.Examples == nil {
+		miss.Examples = []ModelExample{}
+	}
+	return json.Marshal(wire(miss))
+}
+
+// MarshalJSON exposes a worktree label on board faces. Only the task-detail
+// command exposes the machine-local path used for local audit work.
+func (example ModelExample) MarshalJSON() ([]byte, error) {
+	type wire ModelExample
+	if example.Repo != nil {
+		label := modelRepoName(example.Repo)
+		example.Repo = &label
+	}
+	return json.Marshal(wire(example))
 }
 
 func modelsViewPage(m Model) modelsPage {
@@ -260,11 +288,15 @@ func modelRepoLabel(repo *string) string {
 	if repo == nil {
 		return "repo unavailable"
 	}
+	return "repo " + modelRepoName(repo)
+}
+
+func modelRepoName(repo *string) string {
 	label := filepath.Base(filepath.Clean(*repo))
-	if label == "" || label == "." || label == string(filepath.Separator) {
-		return "repo unavailable"
+	if label == "" || label == "." || label == ".." || label == string(filepath.Separator) {
+		return "unavailable"
 	}
-	return "repo " + label
+	return label
 }
 
 func writeModelsText(b *strings.Builder, m Model) {

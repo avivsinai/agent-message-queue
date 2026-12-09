@@ -244,7 +244,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .request-summary { margin-bottom: 2rem; max-width: 66ch; }
 .request-headline, .view-headline { font-size: 1.125rem; font-weight: 600; line-height: 1.4445; }
 .view-headline, .flow-counts > :first-child, .cost-headline { margin-top: .625rem; max-width: 34ch; color: var(--ink); font-family: var(--font-display); font-size: clamp(2rem, 3.2vw, 3rem); line-height: 1.15; font-weight: 500; letter-spacing: 0; }
-:is(.view-inbox, .view-decisions, .view-flow, .view-floor, .view-cost) .view-heading h1 { color: var(--ink); font: 500 2rem/1.15 var(--font-display); letter-spacing: 0; }
+:is(.view-inbox, .view-decisions, .view-flow, .view-floor, .view-cost, .view-models) .view-heading h1 { color: var(--ink); font: 500 2rem/1.15 var(--font-display); letter-spacing: 0; }
 .inbox-layout { display: grid; gap: clamp(1.5rem, 3vw, 3rem); }
 .inbox-decisions, .inbox-mail { min-width: 0; }
 @media (min-width: 1200px) {
@@ -689,11 +689,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
   .enhanced .flow-card > details[open] > .sheet, .enhanced .station > details[open] > .sheet { animation: sheet-in 150ms ease-out; }
   @keyframes sheet-in { from { transform: translateX(1.5rem); opacity: 0; } }
 }
-/* Roadmap: source areas by piece state, with contained horizontal scrolling. */
 /* Models: one comparable table, with finding examples in inline disclosures. */
-.view-models .view-heading { display: block; margin-bottom: 0; }
-.view-models .view-heading h1 { font: 500 2rem var(--font-display); }
-.view-models .view-heading .subline { margin: .25rem 0 1rem; color: var(--muted); max-width: 72ch; }
 .models-window { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem 1.5rem; margin-bottom: 1.5rem; color: var(--muted); font-size: .875rem; }
 .models-window p { color: var(--muted); }
 .models-empty { border: 1px solid var(--line); border-radius: .875rem; background: var(--surface); }
@@ -753,6 +749,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
   .models-table th, .models-table td { padding: .5rem; }
 }
 
+/* Roadmap: source areas by piece state, with contained horizontal scrolling. */
 .view-roadmap .view-heading { display: block; margin-bottom: 0; }
 .view-roadmap .view-heading h1 { font: 500 2rem var(--font-display); }
 .view-roadmap .view-heading .subline { margin: .25rem 0 1rem; color: var(--muted); max-width: 72ch; }
