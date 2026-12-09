@@ -51,6 +51,9 @@ type Journal struct {
 	// History is the last completed transcript-history pass. Facts journals
 	// leave it unset; the independent history journal persists it.
 	History *HistoryPass `json:"history,omitempty"`
+	// HistoryPublish records the latest derived-document publish attempt.
+	// HistoryWrite indicates that its document could not be saved.
+	HistoryPublish *HistoryPublishAttempt `json:"history_publish,omitempty"`
 	// Dropped names each stored attempt the reader rejected and left out.
 	// It describes one load and is never written back.
 	Dropped []string `json:"-"`

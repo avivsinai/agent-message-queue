@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -46,6 +47,27 @@ func TestHistoryViewPersistsSeparatelyFromTranscriptRecords(t *testing.T) {
 	files, next, retry, _, _, err := store.RecoverRecords(context.Background(), "", &budget, nil)
 	if err != nil || next != "" || retry || len(files) != 1 || !files[record.Path].Missing {
 		t.Fatalf("records did not recover independently of the view: files=%+v next=%q retry=%t err=%v", files, next, retry, err)
+	}
+}
+
+func TestHistoryPublishMetadataRoundTrip(t *testing.T) {
+	store, err := newHistoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	journal := edge.Journal{HistoryPublish: &edge.HistoryPublishAttempt{At: at, ErrorCode: "history_write"}}
+	if err := store.SaveJournal(journal); err != nil {
+		t.Fatal(err)
+	}
+	got, err := store.LoadJournal()
+	if err != nil || got.HistoryPublish == nil || !got.HistoryPublish.At.Equal(at) || got.HistoryPublish.ErrorCode != "history_write" {
+		t.Fatalf("publication metadata = %+v, %v", got.HistoryPublish, err)
+	}
+	for _, attempt := range []edge.HistoryPublishAttempt{{}, {At: time.Now(), ErrorCode: "raw filesystem error"}} {
+		if err := store.SaveJournal(edge.Journal{HistoryPublish: &attempt}); err == nil {
+			t.Fatalf("invalid publication metadata was accepted: %+v", attempt)
+		}
 	}
 }
 

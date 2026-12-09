@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"time"
 
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/usage/collect"
@@ -132,18 +133,40 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		merge.Stats.CacheHit = previous.Merge.Buckets != nil
 		merge.Stats.Rows = previous.Merge.Stats.Rows
 	}
+	at := fx.Clock().UTC()
 	next := boardusage.HistoryViewSnapshot{Schema: boardusage.HistoryViewSchema, Merge: merge, Pass: pass,
-		SourceTime: fx.Clock().UTC(), ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr)}
+		SourceTime: at, ErrorCodes: historyPublicationCodes(pass, mergeErr, journalErr, previousErr)}
 	if historyViewUnchanged(previous, next) {
-		return nil
+		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
+		return errors.Join(previousErr, attemptErr)
 	}
-	data, err := boardusage.EncodeHistoryView(next)
-	if err != nil {
-		return err
+	data, writeErr := boardusage.EncodeHistoryView(next)
+	if writeErr == nil {
+		writeErr = store.SaveHistoryView(data)
 	}
-	if err := store.SaveHistoryView(data); err != nil {
-		return fmt.Errorf("history view write: %w", err)
+	if writeErr != nil {
+		writeErr = fmt.Errorf("history view write: %w", writeErr)
 	}
-	p.last = &next
-	return previousErr
+	// Preserve the verified journal contents, including its last pass. A
+	// write failure records only a normalized code and never replaces data.
+	attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, writeErr)
+	if writeErr == nil {
+		p.last = &next
+	}
+	return errors.Join(writeErr, attemptErr, previousErr)
+}
+
+func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge.Journal, journalErr error, at time.Time, writeErr error) error {
+	if journalErr != nil {
+		return journalErr
+	}
+	code := ""
+	if writeErr != nil {
+		code = "history_write"
+	}
+	journal.HistoryPublish = &edge.HistoryPublishAttempt{At: at.UTC(), ErrorCode: code}
+	if err := store.SaveJournal(journal); err != nil {
+		return fmt.Errorf("history publication journal: %w", err)
+	}
+	return nil
 }

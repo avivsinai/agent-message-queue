@@ -76,7 +76,13 @@ func (s *HistoryStore) LoadJournal() (edge.Journal, error) {
 			return edge.Journal{}, fmt.Errorf("history journal: %w: %v", edge.ErrCorrupt, err)
 		}
 	}
+	if file.HistoryPublish != nil {
+		if err := file.HistoryPublish.Validate(); err != nil {
+			return edge.Journal{}, fmt.Errorf("history journal: %w: %v", edge.ErrCorrupt, err)
+		}
+	}
 	journal.History = file.History
+	journal.HistoryPublish = file.HistoryPublish
 	return journal, nil
 }
 
@@ -84,6 +90,11 @@ func (s *HistoryStore) SaveJournal(journal edge.Journal) error {
 	journal.Dropped = nil
 	if journal.History != nil {
 		if err := journal.History.Validate(); err != nil {
+			return err
+		}
+	}
+	if journal.HistoryPublish != nil {
+		if err := journal.HistoryPublish.Validate(); err != nil {
 			return err
 		}
 	}

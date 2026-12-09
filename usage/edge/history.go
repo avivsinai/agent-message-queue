@@ -129,6 +129,25 @@ type HistoryPersistence interface {
 	RecoverUnreadableRecords(ctx context.Context, budget *int64, indexed map[string]HistoryFile) (files map[string]HistoryFile, remaining bool, readErrs, deferred int, err error)
 }
 
+// HistoryPublishAttempt is the latest watch attempt to publish the derived
+// history document. Its timestamp records progress even when the derived
+// buckets are unchanged. Only the write result is stored here; collection
+// failures remain in the pass and view error codes.
+type HistoryPublishAttempt struct {
+	At        time.Time `json:"at"`
+	ErrorCode string    `json:"error_code,omitempty"`
+}
+
+func (p HistoryPublishAttempt) Validate() error {
+	if p.At.IsZero() {
+		return errors.New("history publish attempt: missing time")
+	}
+	if p.ErrorCode != "" && p.ErrorCode != "history_write" {
+		return errors.New("history publish attempt: invalid error code")
+	}
+	return nil
+}
+
 // HistoryPass is the last completed local history pass. Counts cover only
 // that pass; FileMissing and other valid retained history stays in the store.
 // ErrorCodes are normalized machine codes, not raw operating-system errors.
