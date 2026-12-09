@@ -35,6 +35,7 @@ Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails 
 ## Completion check
 
 A builder may add the optional `task:<id>` label and delivered context to its existing completion reply, never a separate metadata message. See the [task-tag schemas](../amq-lead/references/task-tags.md) for the size bounds.
+A closing `done` reply is passive by default; keep `--notify wake` when the delivered head needs review.
 
 ```sh
 amq reply --id <request-id> --kind status --labels done,task:<id> --context '{"event":"delivered","task":"<id>","sha":"<commit>","size":"S|M|L"}' --notify wake --body "..."
