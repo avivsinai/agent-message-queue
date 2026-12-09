@@ -43,6 +43,12 @@ func init() {
 		},
 		{Name: "trace", Summary: "Join current evidence for a message", Handler: runTrace},
 		{
+			Name:     "gate",
+			Summary:  "Classify one-way tool calls",
+			Handler:  runGate,
+			Children: gateChildren(),
+		},
+		{
 			Name:        "presence",
 			Summary:     "Set or list presence",
 			Description: "Agent presence metadata",

@@ -270,6 +270,8 @@ type CommandHook struct {
 	Event, Matcher, Marker, Command string
 	StatusMessage                   string
 	Timeout                         int
+	// OnFailure is the harness action for a hook failure, when supported.
+	OnFailure string
 	// Async runs the hook without holding the event (Claude Code's
 	// "async"); false writes no field.
 	Async bool
@@ -397,6 +399,7 @@ func CommandEntry(h CommandHook) []byte {
 		Type          string `json:"type"`
 		Command       string `json:"command"`
 		Timeout       int    `json:"timeout"`
+		OnFailure     string `json:"onFailure,omitempty"`
 		Async         bool   `json:"async,omitempty"`
 		Rewake        bool   `json:"asyncRewake,omitempty"`
 		StatusMessage string `json:"statusMessage,omitempty"`
@@ -408,7 +411,7 @@ func CommandEntry(h CommandHook) []byte {
 	_ = enc.Encode(struct {
 		Matcher string `json:"matcher,omitempty"`
 		Hooks   []hook `json:"hooks"`
-	}{Matcher: h.Matcher, Hooks: []hook{{Type: "command", Command: h.Command, Timeout: h.Timeout, Async: h.Async, Rewake: h.AsyncRewake, StatusMessage: h.StatusMessage}}})
+	}{Matcher: h.Matcher, Hooks: []hook{{Type: "command", Command: h.Command, Timeout: h.Timeout, OnFailure: h.OnFailure, Async: h.Async, Rewake: h.AsyncRewake, StatusMessage: h.StatusMessage}}})
 	return bytes.TrimSuffix(b.Bytes(), []byte("\n"))
 }
 

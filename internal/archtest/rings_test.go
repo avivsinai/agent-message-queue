@@ -22,6 +22,7 @@ var layerMembers = map[string]string{
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/claudeidentity
 		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
 		internal/desktopnotice internal/dialogguard internal/dirwatch internal/execidentity
+		internal/gate internal/gateconfig internal/gatefacts
 		internal/harness internal/hookfile internal/keepalive/adapter internal/keepalive/amq
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
 		internal/keepalive/registry internal/keepalive/supervisor internal/launch
