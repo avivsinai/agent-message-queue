@@ -65,6 +65,31 @@ func dispatchViewFixture() Model {
 	}
 }
 
+// Regression from the dispatch retry review: an old board form could mutate a
+// newer assignment, and Assign could silently reopen a finished item.
+func TestDispatchFormsPreserveViewedAssignment(t *testing.T) {
+	m := dispatchViewFixture()
+	m.Requests.Recent[0].Message.ID = "seen-opener"
+	closed := localAssignmentRequest("proj-r1", "", "user", "agy")
+	closed.Open = false
+	closed.ObligationState = ObligationClosed
+	m.Requests.Older = []Request{closed}
+	var out strings.Builder
+	if err := writeLiveHTML(&out, m, "write-token", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`data-dispatch-form="dispatch.move" data-item="proj-a1" data-session="" data-expect="seen-opener"`,
+		`data-dispatch-form="dispatch.finish" data-item="proj-a1" data-session="" data-expect="seen-opener"`,
+		`data-dispatch-form="dispatch.reopen" data-item="proj-r1"`,
+		`<summary>Reopen</summary>`,
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("missing %s", want)
+		}
+	}
+}
+
 func TestRoadmapAndProjectsDispatchControls(t *testing.T) {
 	model := dispatchViewFixture()
 
@@ -178,20 +203,26 @@ func TestLiveHandlerDispatchActions(t *testing.T) {
 			wantText: `"ok":true`,
 		},
 		{
+			name:     "reopen",
+			body:     `{"action":"dispatch.reopen","action_id":"` + actionID + `","item":"proj-r1","handle":"agy"}`,
+			wantCode: http.StatusOK,
+			wantText: `"ok":true`,
+		},
+		{
 			name:     "move",
-			body:     `{"action":"dispatch.move","action_id":"` + actionID + `","item":"proj-a1","handle":"codex-lead","reason":"rebalancing"}`,
+			body:     `{"action":"dispatch.move","action_id":"` + actionID + `","item":"proj-a1","expect":"seen-opener","handle":"codex-lead","reason":"rebalancing"}`,
 			wantCode: http.StatusOK,
 			wantText: `"assignee":"codex-lead"`,
 		},
 		{
 			name:     "finish with pr",
-			body:     `{"action":"dispatch.finish","action_id":"` + actionID + `","item":"proj-a1","pr":"2070"}`,
+			body:     `{"action":"dispatch.finish","action_id":"` + actionID + `","item":"proj-a1","expect":"seen-opener","pr":"2070"}`,
 			wantCode: http.StatusOK,
 			wantText: `"bus_closed":true`,
 		},
 		{
 			name:     "finish with disposition",
-			body:     `{"action":"dispatch.finish","action_id":"` + actionID + `","item":"proj-a1","disposition":"wontfix","reason":"superseded"}`,
+			body:     `{"action":"dispatch.finish","action_id":"` + actionID + `","item":"proj-a1","expect":"seen-opener","disposition":"wontfix","reason":"superseded"}`,
 			wantCode: http.StatusOK,
 			wantText: `"ok":true`,
 		},
@@ -208,12 +239,12 @@ func TestLiveHandlerDispatchActions(t *testing.T) {
 		},
 		{
 			name:     "finish pr and disposition mutually exclusive",
-			body:     `{"action":"dispatch.finish","action_id":"` + actionID + `","item":"proj-a1","pr":"2070","disposition":"done","reason":"both"}`,
+			body:     `{"action":"dispatch.finish","action_id":"` + actionID + `","item":"proj-a1","expect":"seen-opener","pr":"2070","disposition":"done","reason":"both"}`,
 			wantCode: http.StatusBadRequest,
 		},
 		{
 			name:     "finish disposition requires reason",
-			body:     `{"action":"dispatch.finish","action_id":"` + actionID + `","item":"proj-a1","disposition":"wontfix"}`,
+			body:     `{"action":"dispatch.finish","action_id":"` + actionID + `","item":"proj-a1","expect":"seen-opener","disposition":"wontfix"}`,
 			wantCode: http.StatusBadRequest,
 		},
 	} {
@@ -227,8 +258,8 @@ func TestLiveHandlerDispatchActions(t *testing.T) {
 			}
 		})
 	}
-	if len(got) != 5 {
-		t.Fatalf("submitted %d requests, want 5", len(got))
+	if len(got) != 6 {
+		t.Fatalf("submitted %d requests, want 6", len(got))
 	}
 	var decoded AnswerResult
 	if err := json.Unmarshal(post(`{"action":"dispatch.finish","action_id":"`+actionID+`","item":"proj-a1"}`).Body.Bytes(), &decoded); err != nil {
@@ -400,6 +431,7 @@ func TestDispatchCrossSessionWorkThreadWithholdsControls(t *testing.T) {
 					Open: true,
 					Message: Message{
 						Thread:  DispatchThreadID("proj-x1"),
+						ID:      "cross-session-opener",
 						Kind:    "todo",
 						Session: "alpha",
 						From:    "lead",
@@ -419,6 +451,7 @@ func TestDispatchCrossSessionWorkThreadWithholdsControls(t *testing.T) {
 					},
 					Message: Message{
 						Thread:  DispatchThreadID("proj-x2"),
+						ID:      "cross-session-opener",
 						Kind:    "todo",
 						Session: "alpha",
 						From:    "lead",
@@ -473,6 +506,7 @@ func TestDispatchIncompleteMoveWithholdsFinishAndThirdSeat(t *testing.T) {
 		next := localAssignmentRequest("proj-a1", "", "user", "codex-lead")
 		next.Message.ID = "req-next"
 		next.Message.Created = "2026-12-09T19:05:00Z"
+		next.Message.Context["move_reason"] = "resume handoff"
 		m.Requests.Recent = []Request{orig, next}
 		m.Roster[0].Agents = append(m.Roster[0].Agents, RosterAgent{RosterEntry: RosterEntry{Handle: "third"}})
 		var out strings.Builder
@@ -487,8 +521,15 @@ func TestDispatchIncompleteMoveWithholdsFinishAndThirdSeat(t *testing.T) {
 		if strings.Contains(card, `data-dispatch-form="dispatch.finish"`) {
 			t.Fatalf("incomplete move offered Finish: %s", card)
 		}
-		if !strings.Contains(card, `data-dispatch-form="dispatch.move"`) || !strings.Contains(card, `value="codex-lead"`) {
+		if !strings.Contains(card, `data-expect="req-orig"`) || !strings.Contains(card, `data-dispatch-form="dispatch.move"`) || !strings.Contains(card, `value="codex-lead"`) {
 			t.Fatalf("incomplete move missing resume Move to codex-lead: %s", card)
+		}
+		if !strings.Contains(card, `value="resume handoff"`) {
+			t.Error("resume Move omitted the recorded reason")
+		}
+		next.Message.Context["predecessor"] = "unrelated"
+		if resolveCardDispatch(m, "proj-a1").known {
+			t.Error("resume Move accepted a different recorded predecessor")
 		}
 		if strings.Contains(card, `value="third"`) || strings.Contains(card, `value="agy"`) {
 			t.Fatalf("incomplete move offered non-resume seat: %s", card)
@@ -505,6 +546,7 @@ func localAssignmentRequest(beadID, session, sender, assignee string) Request {
 		Sender:     &Participant{Session: session, Handle: sender},
 		Recipients: []RequestRecipient{{Handle: assignee, Session: session, Scoped: true}},
 		Message: Message{
+			ID:      "opener-" + beadID + "-" + assignee,
 			Kind:    "todo",
 			Session: session,
 			Thread:  DispatchThreadID(beadID),

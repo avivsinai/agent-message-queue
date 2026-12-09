@@ -199,12 +199,13 @@
         {{if $.WriteToken}}
         <div class="dispatch-controls">
           <details class="dispatch-action item-details">
-            <summary>Assign</summary>
-            <form class="dispatch-form" data-dispatch-form="dispatch.assign" data-item="{{$item.ID}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
-              {{if $.Seats}}
-              <label>Seat<select name="seat" data-dispatch-seat required>{{range $.Seats}}<option value="{{.Handle}}" data-session="{{.Session}}"{{if eq .Handle $item.Assignee}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
+            {{$label := "Assign"}}{{if $item.Reopen}}{{$label = "Reopen"}}{{end}}
+            <summary>{{$label}}</summary>
+            <form class="dispatch-form" data-dispatch-form="{{if $item.Reopen}}dispatch.reopen{{else}}dispatch.assign{{end}}" data-item="{{$item.ID}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
+              {{if $item.AssignSeats}}
+              <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.AssignSeats}}<option value="{{.Handle}}" data-session="{{.Session}}"{{if eq .Handle $item.Assignee}} selected{{end}}>{{.Label}}</option>{{end}}</select></label>
               <label>Brief (optional)<textarea name="brief" rows="3" data-dispatch-brief placeholder="Leave empty to use the bead description"></textarea></label>
-              <div class="dispatch-buttons"><button type="submit">Assign</button></div>
+              <div class="dispatch-buttons"><button type="submit">{{$label}}</button></div>
               <p class="dispatch-result" role="status" aria-live="polite"></p>
               {{else}}
               <p class="dispatch-result is-error" role="status" aria-live="polite">No seats in the published roster.</p>
@@ -238,9 +239,9 @@
           {{if $item.MoveSeats}}
           <details class="dispatch-action item-details">
             <summary>Move</summary>
-            <form class="dispatch-form" data-dispatch-form="dispatch.move" data-item="{{$item.ID}}" data-session="{{$item.Session}}">
+            <form class="dispatch-form" data-dispatch-form="dispatch.move" data-item="{{$item.ID}}" data-session="{{$item.Session}}" data-expect="{{$item.Expect}}">
               <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.MoveSeats}}<option value="{{.Handle}}">{{.Label}}</option>{{end}}</select></label>
-              <label>Reason<input type="text" name="reason" required maxlength="1024" data-dispatch-reason placeholder="Why this item is moving"></label>
+              <label>Reason<input type="text" name="reason" required maxlength="1024" data-dispatch-reason{{if $item.MoveReason}} value="{{$item.MoveReason}}" readonly{{end}} placeholder="Why this item is moving"></label>
               <div class="dispatch-buttons"><button type="submit">Move</button></div>
               <p class="dispatch-result" role="status" aria-live="polite"></p>
               <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
@@ -252,7 +253,7 @@
           {{if $item.AllowFinish}}
           <details class="dispatch-action item-details">
             <summary>Finish</summary>
-            <form class="dispatch-form" data-dispatch-form="dispatch.finish" data-item="{{$item.ID}}" data-session="{{$item.Session}}">
+            <form class="dispatch-form" data-dispatch-form="dispatch.finish" data-item="{{$item.ID}}" data-session="{{$item.Session}}" data-expect="{{$item.Expect}}">
               <label>PR number (leave blank for disposition)<input type="text" name="pr" inputmode="numeric" value="{{$item.PR}}" data-dispatch-pr placeholder="e.g. 2070"></label>
               <label>Disposition (instead of PR)<select name="disposition" data-dispatch-disposition><option value="">Merged PR</option><option value="done">done (no PR)</option><option value="wontfix">wontfix</option><option value="withdrawn">withdrawn</option></select></label>
               <label>Reason (required for disposition)<input type="text" name="reason" maxlength="1024" data-dispatch-reason placeholder="Why this item is finished without a PR"></label>

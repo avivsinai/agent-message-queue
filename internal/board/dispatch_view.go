@@ -12,7 +12,6 @@ type projectDispatchPage struct {
 	Set        *ProjectSet
 	Ready      []dispatchItemView
 	InProgress []dispatchItemView
-	Seats      []dispatchSeatOption
 }
 
 type dispatchSeatOption struct {
@@ -28,9 +27,13 @@ type dispatchItemView struct {
 	Stage             string
 	Assignee          string
 	Session           string
+	Expect            string
+	Reopen            bool
+	AssignSeats       []dispatchSeatOption
 	SessionKnown      bool
 	AllowFinish       bool
 	MoveNotice        string
+	MoveReason        string
 	UnavailableReason string
 	MoveSeats         []dispatchSeatOption
 	PR                string
@@ -44,7 +47,6 @@ type dispatchWorkCall struct {
 	AnswerLimit       string
 	Ready             []dispatchItemView
 	InProgress        []dispatchItemView
-	Seats             []dispatchSeatOption
 }
 
 func dispatchWorkArgs(viewID string, page projectDispatchPage, token string, maxBytes int, limit string) dispatchWorkCall {
@@ -55,15 +57,12 @@ func dispatchWorkArgs(viewID string, page projectDispatchPage, token string, max
 		AnswerLimit:       limit,
 		Ready:             page.Ready,
 		InProgress:        page.InProgress,
-		Seats:             page.Seats,
 	}
 }
 
 func buildProjectDispatchPage(m Model) projectDispatchPage {
-	page := projectDispatchPage{
-		Set:   projectPageFields(m.Projects),
-		Seats: collectDispatchSeats(m),
-	}
+	page := projectDispatchPage{Set: projectPageFields(m.Projects)}
+	seats := collectDispatchSeats(m)
 	cards := m.FlowCards()
 	stageOrder := map[Stage][]string{}
 	for _, st := range m.Flow {
@@ -95,10 +94,20 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 			if state.assignee != "" {
 				assignee = state.assignee
 			}
+			assignSeats := seats
+			if len(state.closedSessions) > 0 {
+				// Reopen where the board saw the closed assignment.
+				assignSeats = nil
+				for _, seat := range seats {
+					if slices.Contains(state.closedSessions, seat.Session) {
+						assignSeats = append(assignSeats, seat)
+					}
+				}
+			}
 			var moveSeats []dispatchSeatOption
 			if state.known {
 				if state.resumeTarget != "" {
-					moveSeats = seatOptionForHandle(page.Seats, state.session, state.resumeTarget)
+					moveSeats = seatOptionForHandle(seats, state.session, state.resumeTarget)
 					if len(moveSeats) == 0 {
 						state.known = false
 						state.allowFinish = false
@@ -106,7 +115,7 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 						state.reason = "Incomplete move: destination seat " + state.resumeTarget + " is not in this session's roster; complete amq dispatch move from the item's session."
 					}
 				} else {
-					moveSeats = moveSeatsForSession(page.Seats, state.session, assignee)
+					moveSeats = moveSeatsForSession(seats, state.session, assignee)
 				}
 			}
 			*dst = append(*dst, dispatchItemView{
@@ -116,9 +125,13 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 				Stage:             c.Stage.Title(),
 				Assignee:          assignee,
 				Session:           state.session,
+				Expect:            state.expect,
+				Reopen:            len(state.closedSessions) > 0,
+				AssignSeats:       assignSeats,
 				SessionKnown:      state.known,
 				AllowFinish:       state.allowFinish,
 				MoveNotice:        state.moveNotice,
+				MoveReason:        state.moveReason,
 				UnavailableReason: state.reason,
 				MoveSeats:         moveSeats,
 				PR:                prNum,
@@ -234,13 +247,16 @@ func cardPRNumber(c Card) string {
 }
 
 type cardDispatchState struct {
-	session      string
-	assignee     string
-	resumeTarget string
-	moveNotice   string
-	reason       string
-	allowFinish  bool
-	known        bool
+	session        string
+	expect         string
+	closedSessions []string
+	assignee       string
+	resumeTarget   string
+	moveNotice     string
+	moveReason     string
+	reason         string
+	allowFinish    bool
+	known          bool
 }
 
 type openDispatchAssignment struct {
@@ -260,15 +276,21 @@ type openDispatchAssignment struct {
 func resolveCardDispatch(m Model, beadID string) cardDispatchState {
 	workThread := DispatchThreadID(beadID)
 	var open []openDispatchAssignment
-	var reqSessions []string
+	var reqSessions, closedSessions []string
 	for _, group := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 		for _, req := range group {
-			if !req.Open || req.Message.Kind != format.KindTodo || req.Message.Thread != workThread {
+			if req.Message.Kind != format.KindTodo || req.Message.Thread != workThread {
 				continue
 			}
 			sess, to, valid := localDispatchAssignment(req, beadID)
-			if !valid {
-				return cardDispatchState{reason: "Assignment is not a single-session local dispatch; run amq dispatch from the item's session."}
+			if !req.Open {
+				if valid && req.ObligationState == ObligationClosed && !slices.Contains(closedSessions, sess) {
+					closedSessions = append(closedSessions, sess)
+				}
+				continue
+			}
+			if !valid || !validMessageID(req.Message.ID) {
+				return cardDispatchState{reason: "Cannot verify the local assignment and its opener. Run amq dispatch from the item's session."}
 			}
 			open = append(open, openDispatchAssignment{req: req, session: sess, assignee: to})
 			if !slices.Contains(reqSessions, sess) {
@@ -277,40 +299,47 @@ func resolveCardDispatch(m Model, beadID string) cardDispatchState {
 		}
 	}
 	if len(open) == 0 {
-		return cardDispatchState{reason: "No open local dispatch assignment in the snapshot; run amq dispatch from the item's session."}
+		return cardDispatchState{closedSessions: closedSessions, reason: "No open local dispatch assignment in the snapshot; run amq dispatch from the item's session."}
 	}
 	if len(reqSessions) > 1 {
 		return cardDispatchState{reason: "Assignment spans multiple sessions; run amq dispatch from the item's session."}
 	}
 	sess := reqSessions[0]
 	if len(open) == 1 {
-		return cardDispatchState{session: sess, assignee: open[0].assignee, allowFinish: true, known: true}
+		return cardDispatchState{session: sess, assignee: open[0].assignee, expect: open[0].req.Message.ID, allowFinish: true, known: true}
 	}
 	if len(open) == 2 && open[0].assignee != open[1].assignee {
-		if target := provableIncompleteMoveTarget(open[0], open[1]); target != "" {
-			return cardDispatchState{
-				session:      sess,
-				resumeTarget: target,
-				moveNotice:   "Incomplete move: complete the move to " + target + " before finishing or moving elsewhere.",
-				known:        true,
-			}
+		if state := incompleteMoveState(open[0], open[1]); state.known {
+			return state
 		}
 	}
 	return cardDispatchState{reason: "Incomplete move: multiple open assignments exist in this session; complete amq dispatch move from the item's session."}
 }
 
-func provableIncompleteMoveTarget(a, b openDispatchAssignment) string {
-	ea := obligationEntry(a.req.Message, "")
-	eb := obligationEntry(b.req.Message, "")
-	aToB := thread.ValidSuccessor(&ea, &eb)
-	bToA := thread.ValidSuccessor(&eb, &ea)
-	switch {
-	case aToB && !bToA:
-		return b.assignee
-	case bToA && !aToB:
-		return a.assignee
-	default:
-		return ""
+func incompleteMoveState(old, next openDispatchAssignment) cardDispatchState {
+	a := obligationEntry(old.req.Message, "")
+	b := obligationEntry(next.req.Message, "")
+	if !thread.ValidSuccessor(&a, &b) {
+		if !thread.ValidSuccessor(&b, &a) {
+			return cardDispatchState{}
+		}
+		old, next = next, old
+	}
+	ctx := next.req.Message.Context
+	if predecessor, present := ctx[format.DispatchPredecessor]; present && predecessor != old.req.Message.ID {
+		return cardDispatchState{}
+	}
+	reason, _ := ctx[format.DispatchMoveReason].(string)
+	if !validDispatchReason(reason) {
+		reason = ""
+	}
+	return cardDispatchState{
+		session:      old.session,
+		expect:       old.req.Message.ID,
+		resumeTarget: next.assignee,
+		moveNotice:   "Incomplete move: complete the move to " + next.assignee + " before finishing or moving elsewhere.",
+		moveReason:   reason,
+		known:        true,
 	}
 }
 

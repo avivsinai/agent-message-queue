@@ -243,7 +243,7 @@ func ownerDispatchSpec() ownerActionSpec {
 			if !board.ValidateDispatchRequest(q) {
 				return "invalid owner dispatch request"
 			}
-			if (q.Action == board.ActionDispatchAssign || q.Action == board.ActionDispatchMove) && q.Handle == thread.HumanHandle {
+			if q.Handle == thread.HumanHandle {
 				return "the reserved user handle cannot be a dispatch assignee"
 			}
 			return ""
@@ -274,23 +274,30 @@ func ownerDispatchSpec() ownerActionSpec {
 		indeterminateText: "dispatch state is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before retrying",
 		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
+			// Legacy requests can replay a saved result. A new mutation must name its opener.
+			if (q.Action == board.ActionDispatchMove || q.Action == board.ActionDispatchFinish) && q.Expect == "" {
+				return ownerActionPlan{}, "refresh the board to select the current assignment"
+			}
 			plan := ownerActionPlan{
 				session: q.Session,
 				root:    filepath.Join(store.BaseRoot, q.Session),
 				thread:  board.DispatchThreadID(q.Item),
 			}
 			switch q.Action {
-			case board.ActionDispatchAssign:
+			case board.ActionDispatchAssign, board.ActionDispatchReopen:
 				plan.argv = []string{"amq", "dispatch", "assign", q.Item, "--me", thread.HumanHandle, "--to", q.Handle}
+				if q.Action == board.ActionDispatchReopen {
+					plan.argv = append(plan.argv, "--reopen")
+				}
 				if q.Text != "" {
 					plan.argv = append(plan.argv, "--body", "-")
 					plan.stdin = q.Text
 				}
 				plan.argv = append(plan.argv, "--json")
 			case board.ActionDispatchMove:
-				plan.argv = []string{"amq", "dispatch", "move", q.Item, "--me", thread.HumanHandle, "--to", q.Handle, "--reason", q.Reason, "--json"}
+				plan.argv = []string{"amq", "dispatch", "move", q.Item, "--me", thread.HumanHandle, "--to", q.Handle, "--reason", q.Reason, "--expect", q.Expect, "--json"}
 			case board.ActionDispatchFinish:
-				plan.argv = []string{"amq", "dispatch", "finish", q.Item, "--me", thread.HumanHandle}
+				plan.argv = []string{"amq", "dispatch", "finish", q.Item, "--me", thread.HumanHandle, "--expect", q.Expect}
 				if q.PR != "" {
 					plan.argv = append(plan.argv, "--pr", q.PR)
 				} else if q.Disposition != "" {
@@ -369,7 +376,7 @@ func interpretDispatchOutcome(q board.AnswerRequest, plan ownerActionPlan, raw [
 
 func dispatchSuccessMatches(q board.AnswerRequest, report dispatchCommandResult) bool {
 	switch q.Action {
-	case board.ActionDispatchAssign:
+	case board.ActionDispatchAssign, board.ActionDispatchReopen:
 		return report.Assignee == q.Handle && report.Opener != ""
 	case board.ActionDispatchMove:
 		return report.Assignee == q.Handle && report.Opener != "" && report.Settlement != ""

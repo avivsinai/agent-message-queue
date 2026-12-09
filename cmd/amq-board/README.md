@@ -488,7 +488,10 @@ It shows no live, staging or release batch.
 On a live served page (`amq-board serve`), both **Roadmap** and **Projects**
 also show ready and in-progress beads with owner dispatch controls: **Assign**
 (roster seat picker and optional brief), **Move** (seat and reason), and
-**Finish** (PR number or disposition and reason). Each runs the allowlisted
+**Finish** (PR number or disposition and reason). A ready bead with a closed
+assignment offers **Reopen** in the session that holds its history. Move and
+Finish pass the opener ID shown by the board as `--expect`. A partial move
+resumes against its predecessor. Each control runs the allowlisted
 `amq dispatch assign|move|finish` command as `--me user` with no shell through
 the shared owner-action runner and displays any typed refusal verbatim. AMQ's
 `dispatch` authority rules remain the sole authority; static exports stay
@@ -875,7 +878,7 @@ Named-session plates keep
 their copy-only send commands; no session field can turn
 the form into a cross-session or fanout send.
 
-Each owner-action attempt (`send.handle` on Floor, and `dispatch.assign`,
+Each owner-action attempt (`send.handle` on Floor, and `dispatch.assign`, `dispatch.reopen`,
 `dispatch.move`, `dispatch.finish` on Roadmap and Projects) carries an
 `A-<8 hex UTC creation minute>-<12 hex random
 digits>` action id and runs through one typed allowlisted runner as `--me user`

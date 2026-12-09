@@ -29,8 +29,14 @@ Dispatch is the factory’s first write into an external tracker. It updates an 
 Beads card on assignment, reassignment, and completion. Use `--tracker none`
 for a brief without a card. The board reads tracker and pull request state.
 Dispatch uses the same GitHub source to verify a merged pull request. The
-retained item thread supplies assignment history. After mailbox cleanup removes
-the evidence, dispatch sees the item as unassigned.
+opener message ID identifies each assignment generation. Move and finish retries
+name that opener with `--expect`. The board supplies it from the displayed
+assignment. Cleanup keeps work-item threads so dispatch history survives mailbox
+retention. A completed assignment requires `assign --reopen` to start again.
+
+A tracker card already in progress with a different assignee prevents a new
+assignment in a queue with no open request unless the caller chooses `--reopen`.
+Two queues can still race if both read the card before either updates it.
 
 A local seat other than the builder can run
 `amq dispatch land <item> --pr <number> --head <full-commit> --json`.

@@ -472,7 +472,7 @@
     function dispatchPayload(form) {
       var action = form.dataset.dispatchForm, item = form.dataset.item;
       var payload = {action: action, item: item};
-      if (action === "dispatch.assign") {
+      if (action === "dispatch.assign" || action === "dispatch.reopen") {
         var assignSeat = form.querySelector("[data-dispatch-seat]");
         var assignOpt = assignSeat && assignSeat.options[assignSeat.selectedIndex];
         if (!assignOpt || !assignOpt.value) { return {error: "Select a seat."}; }
@@ -487,6 +487,8 @@
         }
         return {payload: payload};
       }
+      payload.expect = form.dataset.expect;
+      if (!payload.expect) { return {error: "Refresh the board to select the current assignment."}; }
       if (action === "dispatch.move") {
         var moveSeat = form.querySelector("[data-dispatch-seat]");
         var moveOpt = moveSeat && moveSeat.options[moveSeat.selectedIndex];
@@ -522,7 +524,7 @@
       return {error: "Unsupported dispatch action."};
     }
     function dispatchSignature(payload) {
-      return JSON.stringify([payload.action, payload.item, payload.session || "", payload.handle || "", payload.text || "", payload.reason || "", payload.disposition || "", payload.pr || ""]);
+      return JSON.stringify([payload.action, payload.item, payload.session || "", payload.handle || "", payload.text || "", payload.reason || "", payload.disposition || "", payload.pr || "", payload.expect || ""]);
     }
     function newOwnerActionId() {
       return "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
@@ -566,6 +568,7 @@
         if (response.ok && reply && reply.ok) {
           var summary = "Done: " + (reply.item || built.payload.item);
           if (built.payload.action === "dispatch.assign") { summary = (reply.replayed ? "Already assigned " : "Assigned ") + reply.item + " to " + reply.assignee + (reply.id ? " (" + reply.id + ")" : "") + "."; }
+          else if (built.payload.action === "dispatch.reopen") { summary = (reply.replayed ? "Already reopened " : "Reopened ") + reply.item + " for " + reply.assignee + "."; }
           else if (built.payload.action === "dispatch.move") { summary = (reply.replayed ? "Already moved " : "Moved ") + reply.item + " to " + reply.assignee + "."; }
           else if (built.payload.action === "dispatch.finish") { summary = (reply.replayed ? "Already finished " : "Finished ") + reply.item + "."; }
           report(summary, false);

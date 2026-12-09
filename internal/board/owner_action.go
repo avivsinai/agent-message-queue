@@ -45,7 +45,7 @@ type OwnerActionRecord struct {
 
 // IsDispatchAction reports whether action is an allowlisted board dispatch mutation.
 func IsDispatchAction(action string) bool {
-	return action == ActionDispatchAssign || action == ActionDispatchMove || action == ActionDispatchFinish
+	return action == ActionDispatchAssign || action == ActionDispatchReopen || action == ActionDispatchMove || action == ActionDispatchFinish
 }
 
 // DispatchThreadID returns the deterministic AMQ thread ID that `amq dispatch`
@@ -59,7 +59,7 @@ func validOwnerSendShape(q AnswerRequest) bool {
 	return q.Action == ActionSendHandle && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
 		(q.Kind == "todo" || q.Kind == "question") && validHandle(q.Handle) &&
 		(q.Session == "" || validHandle(q.Session)) && strings.TrimSpace(q.Text) != "" &&
-		q.Reason == "" && q.Disposition == "" && q.PR == ""
+		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 }
 
 func ValidateOwnerSend(q AnswerRequest) bool {
@@ -97,12 +97,12 @@ func validDispatchPR(pr string) bool {
 
 func validDispatchShape(q AnswerRequest) bool {
 	if !validOwnerActionID(q.ActionID) || !validDispatchItem(q.Item) || q.Option != "" || q.Kind != "" ||
-		(q.Session != "" && !validHandle(q.Session)) {
+		(q.Session != "" && !validHandle(q.Session)) || (q.Expect != "" && !validMessageID(q.Expect)) {
 		return false
 	}
 	switch q.Action {
-	case ActionDispatchAssign:
-		return validHandle(q.Handle) && q.Reason == "" && q.Disposition == "" && q.PR == ""
+	case ActionDispatchAssign, ActionDispatchReopen:
+		return validHandle(q.Handle) && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	case ActionDispatchMove:
 		return validHandle(q.Handle) && q.Text == "" && validDispatchReason(q.Reason) && q.Disposition == "" && q.PR == ""
 	case ActionDispatchFinish:
@@ -169,7 +169,8 @@ func dispatchFingerprint(q AnswerRequest) string {
 		Version                       int
 		Action, Session, Item, Handle string
 		Text, Reason, Disposition, PR string
-	}{ownerActionRecordVersion, q.Action, q.Session, q.Item, q.Handle, q.Text, q.Reason, q.Disposition, q.PR})
+		Expect                        string `json:",omitempty"` // Preserve fingerprints for actions saved before generation checks.
+	}{ownerActionRecordVersion, q.Action, q.Session, q.Item, q.Handle, q.Text, q.Reason, q.Disposition, q.PR, q.Expect})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
 }
@@ -182,7 +183,7 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	switch q.Action {
 	case ActionSendHandle:
 		return ownerSendFingerprint(q), nil
-	case ActionDispatchAssign, ActionDispatchMove, ActionDispatchFinish:
+	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return dispatchFingerprint(q), nil
 	default:
 		return "", fmt.Errorf("owner action %q has no fingerprint schema", q.Action)
