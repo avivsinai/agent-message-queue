@@ -62,7 +62,8 @@ func runCleanup(args []string) error {
 		"first by the creation stamp in the message id, else the modification time. A size",
 		"(B, KB, MB or GB) bounds each mailbox's history by file size.",
 		"Unread mail, dead letters and their receipts, a message whose header does not parse,",
-		"messages labeled 'pinned' and their receipts, extension data,",
+		"messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',",
+		"their receipts and referrers, extension data,",
 		"every copy of a message that 'amq thread open --max-age 0'",
 		"lists as open, with the replies that ref it, the messages that closed an",
 		"obligation whose opener keeps a copy, and a remote file that",
@@ -220,8 +221,26 @@ func runCleanup(args []string) error {
 		if err != nil {
 			return err
 		}
+		kept := map[string]bool{}
 		for _, entry := range scan.Entries {
-			if !slices.Contains(entry.Labels, "pinned") {
+			if slices.ContainsFunc(entry.Labels, func(label string) bool {
+				return label == "pinned" || label == "standing-order" || label == "standing-order-withdrawn"
+			}) {
+				kept[entry.ID] = true
+			}
+		}
+		// Keep add/withdrawal chains even when a withdrawal has no label of its own.
+		for changed := true; changed; {
+			changed = false
+			for _, entry := range scan.Entries {
+				if kept[entry.ID] || !slices.ContainsFunc(entry.Refs, func(ref string) bool { return kept[ref] }) {
+					continue
+				}
+				kept[entry.ID], changed = true, true
+			}
+		}
+		for _, entry := range scan.Entries {
+			if !kept[entry.ID] {
 				continue
 			}
 			open[entry.ID] = true

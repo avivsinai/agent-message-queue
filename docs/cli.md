@@ -504,7 +504,8 @@ receipts, and fetched remote files such as images (remote-files), oldest
 first by the creation stamp in the message id, else the modification time. A size
 (B, KB, MB or GB) bounds each mailbox's history by file size.
 Unread mail, dead letters and their receipts, a message whose header does not parse,
-messages labeled 'pinned' and their receipts, extension data,
+messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',
+their receipts and referrers, extension data,
 every copy of a message that 'amq thread open --max-age 0'
 lists as open, with the replies that ref it, the messages that closed an
 obligation whose opener keeps a copy, and a remote file that

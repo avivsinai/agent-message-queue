@@ -17,6 +17,7 @@ import (
 // validHistoryMessage is a message whose header parses.
 const validHistoryMessage = "---json\n{\"schema\":1}\n---\nx\n"
 
+// Review of #1984 found standing orders and their unlabeled withdrawals deleted by history cleanup.
 func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 	for _, mode := range []string{"age", "size"} {
 		t.Run(mode, func(t *testing.T) {
@@ -29,16 +30,13 @@ func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 			messages := []struct {
 				id, labels, refs, body string
 			}{
-				{"2026-01-01T00-00-00.000Z_pid1_add", "pinned", "", "[image: note.png]\n"},
-				{"2026-02-01T00-00-00.000Z_pid1_withdraw", "pinned", "2026-01-01T00-00-00.000Z_pid1_add", "withdrawn\n"},
+				{"2026-01-01T00-00-00.000Z_pid1_add", "pinned standing-order", "", "[image: note.png]\n"},
+				{"2026-02-01T00-00-00.000Z_pid1_withdraw", "", "2026-01-01T00-00-00.000Z_pid1_add", "withdrawn\n"},
 				{"2026-03-01T00-00-00.000Z_pid1_ordinary", "pinned-old", "", "ordinary\n"},
 				{freshID, "decision", "", "fresh\n"},
 			}
 			for _, message := range messages {
-				labels := []string{}
-				if message.labels != "" {
-					labels = []string{message.labels}
-				}
+				labels := strings.Fields(message.labels)
 				refs := []string{}
 				if message.refs != "" {
 					refs = []string{message.refs}
@@ -52,6 +50,13 @@ func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+			}
+			receiptPath := filepath.Join(fsq.AgentReceipts(root, "claude"), receipt.Filename(messages[0].id, "claude", receipt.StageDrained))
+			if err := os.MkdirAll(filepath.Dir(receiptPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(receiptPath, []byte("receipt"), 0o600); err != nil {
+				t.Fatal(err)
 			}
 			image := filepath.Join(base, "remote-files", "note.png")
 			if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
@@ -81,6 +86,11 @@ func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 					t.Fatal(err)
 				}
 				capBytes += imageInfo.Size()
+				receiptInfo, err := os.Stat(receiptPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				capBytes += receiptInfo.Size()
 				args = []string{"--history-max-size", fmt.Sprintf("%dB", capBytes), "--yes"}
 			}
 			if _, _, err := captureEnvOutput(t, func() error { return runCleanup(append(args, "--root", root)) }); err != nil {
@@ -98,6 +108,9 @@ func TestCleanupHistoryKeepsPinnedMessages(t *testing.T) {
 			}
 			if _, err := os.Stat(image); err != nil {
 				t.Errorf("pinned image: %v", err)
+			}
+			if _, err := os.Stat(receiptPath); err != nil {
+				t.Errorf("pinned receipt: %v", err)
 			}
 		})
 	}
