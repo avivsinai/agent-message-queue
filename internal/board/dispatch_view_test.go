@@ -51,6 +51,12 @@ func dispatchViewFixture() Model {
 				},
 			},
 		},
+		Requests: RequestView{
+			Recent: []Request{{
+				Open:    true,
+				Message: Message{Kind: "todo", Session: "", Thread: DispatchThreadID("proj-a1")},
+			}},
+		},
 		Columns: []ColumnView{
 			{ID: ColumnUnclaimed, Cards: []Card{readyCard}},
 			{ID: ColumnInFlight, Cards: []Card{activeCard}},
@@ -236,10 +242,10 @@ func TestLiveHandlerDispatchActions(t *testing.T) {
 	}
 }
 
-// Regression test for PR #2081 review finding 1: Move must scope seats to the
-// item's proven assignment session, and unknown/ambiguous assignment routes
-// (such as a shared handle across two sessions with no unique work thread) must
-// not be treated as a proven base-root assignment.
+// Regression test for PR #2081 review findings: Move/Finish require an open
+// deterministic work/<hash> assignment in an unambiguous local queue; unrelated
+// attached todos on other threads and roster-only assignees must not authorize
+// or hide an assignment route.
 func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 	now := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
 	sessACard := Card{
@@ -247,8 +253,13 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 		Owners: []Owner{{Kind: OwnerAgent, Handle: "agy"}},
 		Refs:   []Ref{{Kind: RefBead, ID: "proj-s1"}},
 	}
-	ambigCard := Card{
-		ID: "bead:proj-ambig", Title: "Shared handle work", Authority: "beads", Stage: StageInProgress,
+	rosterOnlyCard := Card{
+		ID: "bead:proj-roster-only", Title: "Roster-only assignee", Authority: "beads", Stage: StageInProgress,
+		Owners: []Owner{{Kind: OwnerAgent, Handle: "solo"}},
+		Refs:   []Ref{{Kind: RefBead, ID: "proj-roster-only"}},
+	}
+	ambigWorkCard := Card{
+		ID: "bead:proj-ambig", Title: "Duplicate work threads", Authority: "beads", Stage: StageInProgress,
 		Owners: []Owner{{Kind: OwnerAgent, Handle: "worker"}},
 		Refs:   []Ref{{Kind: RefBead, ID: "proj-ambig"}},
 	}
@@ -266,13 +277,35 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 			{Session: "sess-b", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "codex-lead"}}, {RosterEntry: RosterEntry{Handle: "worker"}}}},
 		},
 		Requests: RequestView{
-			Recent: []Request{{
-				Open:    true,
-				Message: Message{Kind: "todo", Session: "sess-a", Thread: DispatchThreadID("proj-s1")},
-			}},
+			Recent: []Request{
+				{
+					Open:    true,
+					Message: Message{Kind: "todo", Session: "sess-a", Thread: DispatchThreadID("proj-s1")},
+				},
+				// Unrelated open todo in sess-b attached to proj-s1 must not hide sess-a.
+				{
+					Open:    true,
+					Message: Message{Kind: "todo", Session: "sess-b", Thread: "p2p/codex-lead__user"},
+					Tasks:   []RequestTask{{TaskID: "bead:proj-s1", Title: "Session A work"}},
+				},
+				// Two open deterministic work threads in different sessions -> ambiguous.
+				{
+					Open:    true,
+					Message: Message{Kind: "todo", Session: "sess-a", Thread: DispatchThreadID("proj-ambig")},
+				},
+				{
+					Open:    true,
+					Message: Message{Kind: "todo", Session: "sess-b", Thread: DispatchThreadID("proj-ambig")},
+				},
+				// Proven base-root deterministic work thread.
+				{
+					Open:    true,
+					Message: Message{Kind: "todo", Session: "", Thread: DispatchThreadID("proj-base")},
+				},
+			},
 		},
-		Columns: []ColumnView{{ID: ColumnInFlight, Cards: []Card{sessACard, ambigCard, baseCard}}},
-		Flow:    []StageView{{ID: StageInProgress, Title: "In progress", CardIDs: []string{sessACard.ID, ambigCard.ID, baseCard.ID}}},
+		Columns: []ColumnView{{ID: ColumnInFlight, Cards: []Card{sessACard, rosterOnlyCard, ambigWorkCard, baseCard}}},
+		Flow:    []StageView{{ID: StageInProgress, Title: "In progress", CardIDs: []string{sessACard.ID, rosterOnlyCard.ID, ambigWorkCard.ID, baseCard.ID}}},
 	}
 
 	var out strings.Builder
@@ -299,13 +332,18 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 
 	s1 := itemSlice("proj-s1")
 	if !strings.Contains(s1, `data-dispatch-form="dispatch.move" data-item="proj-s1" data-session="sess-a"`) {
-		t.Errorf("proj-s1 move form missing sess-a session: %s", s1)
+		t.Errorf("proj-s1 move form missing sess-a session (unrelated attached todo hid assignment?): %s", s1)
 	}
 	if strings.Contains(s1, `value="codex-lead"`) || strings.Contains(s1, `value="solo"`) {
 		t.Errorf("proj-s1 move form offered seats outside sess-a: %s", s1)
 	}
 	if !strings.Contains(s1, `value="worker"`) {
 		t.Errorf("proj-s1 move form missing sess-a peer worker: %s", s1)
+	}
+
+	rosterOnly := itemSlice("proj-roster-only")
+	if strings.Contains(rosterOnly, `data-dispatch-form="dispatch.move"`) || strings.Contains(rosterOnly, `data-dispatch-form="dispatch.finish"`) {
+		t.Errorf("roster-only assignee without open work thread must not offer Move or Finish forms: %s", rosterOnly)
 	}
 
 	ambig := itemSlice("proj-ambig")

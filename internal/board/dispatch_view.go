@@ -84,7 +84,7 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 			if prNum != "" {
 				prLabel = "PR #" + prNum
 			}
-			sess, known := resolveCardDispatchSession(m, c, beadID)
+			sess, known := resolveCardDispatchSession(m, beadID)
 			var moveSeats []dispatchSeatOption
 			if known {
 				moveSeats = seatsInSession(page.Seats, sess)
@@ -202,88 +202,28 @@ func cardPRNumber(c Card) string {
 }
 
 // resolveCardDispatchSession proves which local AMQ queue ("" for base root or
-// a named session) owns an active assignment. Unknown or ambiguous routes
-// return ok=false so the board never routes Move or Finish to the wrong queue.
-func resolveCardDispatchSession(m Model, c Card, beadID string) (string, bool) {
+// a named session) holds the open deterministic work/<hash> assignment for
+// beadID. Unrelated attached todos, owner handles, and roster membership do not
+// prove an open dispatch assignment; unknown or ambiguous routes return false.
+func resolveCardDispatchSession(m Model, beadID string) (string, bool) {
 	workThread := DispatchThreadID(beadID)
 	var reqSessions []string
-	recordSession := func(dst *[]string, s string) bool {
-		if s != "" && !validHandle(s) {
-			return false
-		}
-		if !slices.Contains(*dst, s) {
-			*dst = append(*dst, s)
-		}
-		return true
-	}
 	for _, group := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 		for _, req := range group {
-			if !req.Open || req.Message.Kind != "todo" {
+			if !req.Open || req.Message.Kind != "todo" || req.Message.Thread != workThread {
 				continue
 			}
-			matched := req.Message.Thread == workThread
-			if !matched {
-				for _, task := range req.Tasks {
-					if task.TaskID == beadID || task.TaskID == RefBead+":"+beadID {
-						matched = true
-						break
-					}
-				}
+			s := req.Message.Session
+			if s != "" && !validHandle(s) {
+				return "", false
 			}
-			if matched {
-				if !recordSession(&reqSessions, req.Message.Session) {
-					return "", false
-				}
+			if !slices.Contains(reqSessions, s) {
+				reqSessions = append(reqSessions, s)
 			}
 		}
 	}
 	if len(reqSessions) == 1 {
 		return reqSessions[0], true
-	}
-	if len(reqSessions) > 1 {
-		return "", false
-	}
-
-	var ownerSessions []string
-	for _, o := range c.Owners {
-		if o.Kind == OwnerAgent && o.Session != "" {
-			if !recordSession(&ownerSessions, o.Session) {
-				return "", false
-			}
-		}
-	}
-	if len(ownerSessions) == 1 {
-		return ownerSessions[0], true
-	}
-	if len(ownerSessions) > 1 {
-		return "", false
-	}
-
-	assignee := cardAgentOwner(c)
-	if assignee == "" {
-		return "", false
-	}
-	var matches []string
-	for _, rs := range m.Roster {
-		for _, a := range append(slices.Clone(rs.Agents), rs.Quiet...) {
-			if !a.Human && a.Handle == assignee {
-				if !recordSession(&matches, rs.Session) {
-					return "", false
-				}
-			}
-		}
-	}
-	if len(m.Roster) == 0 {
-		for _, st := range m.Stations {
-			if st.Handle == assignee && st.Handle != reservedHuman {
-				if !recordSession(&matches, st.Session) {
-					return "", false
-				}
-			}
-		}
-	}
-	if len(matches) == 1 {
-		return matches[0], true
 	}
 	return "", false
 }
