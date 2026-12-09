@@ -579,7 +579,7 @@ age of the work does not decide escalation. No seat receives a second notice,
 the same delivered pair suppresses it. For `ready_not_started` and `seat_silent_on_work`, an owing seat that is absent from the
 live roster, is the observer, or is already a listed recipient goes directly to
 the existing recipients; for `idle_seat_ready_work` and `ready_queue_low`, listed recipients are never treated as idle builders. If a seat send fails, the lead gets the incident in
-that pass. Other problem kinds go directly to the listed recipients.
+that pass. Seat notices stay scoped to the notifier's routed session (and base-root seats) while the read-only floor check still reports all sessions. `news_overdue` omits any recipient who is the request's local sender, because AMQ's own `--news-within` follow-up already notifies them for the same deadline. Other problem kinds go directly to the listed recipients.
 Each recipient sees the observer's original problem read, with the seat
 addressed directly about its ready card. The observer receives no notice copy.
 

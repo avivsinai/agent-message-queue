@@ -177,6 +177,16 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 }
 
 func TestDispatchLandMergesReviewedHeadAndFinishesAfterSync(t *testing.T) {
+	checkDispatchLandFinish(t, nil)
+}
+
+// PR #2081 merged, but a dirty shared checkout prevented the item from finishing.
+func TestDispatchLandFinishesWhenCheckoutIsDirty(t *testing.T) {
+	checkDispatchLandFinish(t, fmt.Errorf("shared checkout is dirty"))
+}
+
+func checkDispatchLandFinish(t *testing.T, syncErr error) {
+	t.Helper()
 	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer")
 	const head = "1111111111111111111111111111111111111111"
 	const merged = "2222222222222222222222222222222222222222"
@@ -205,7 +215,7 @@ func TestDispatchLandMergesReviewedHeadAndFinishesAfterSync(t *testing.T) {
 			t.Fatalf("sync %+v", pr)
 		}
 		steps = append(steps, "sync")
-		return nil
+		return syncErr
 	}
 	out, _, err := captureEnvOutput(t, func() error {
 		return dispatchWithTools([]string{"land", "item", "--me", "lead", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, run, sync)
@@ -218,7 +228,10 @@ func TestDispatchLandMergesReviewedHeadAndFinishesAfterSync(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := result.Landing
-	if got == nil || got.Review != review || !got.Evidence || !got.Merged || !got.Synced || !got.Finished || !result.BusClosed || result.Settlement == "" || !slices.Equal(steps, []string{"merge", "sync"}) {
+	if got == nil || got.Review != review || !got.Evidence || !got.Merged || got.Synced != (syncErr == nil) || !got.Finished || !result.BusClosed || result.Settlement == "" || !slices.Equal(steps, []string{"merge", "sync"}) {
 		t.Fatalf("steps %v, result %+v, landing %+v", steps, result, got)
+	}
+	if syncErr != nil && got.SyncError != syncErr.Error() {
+		t.Errorf("sync error = %q, want %q", got.SyncError, syncErr)
 	}
 }

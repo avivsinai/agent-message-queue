@@ -12,13 +12,14 @@ import (
 )
 
 type LandingResult struct {
-	Head     string `json:"head"`
-	Review   string `json:"review_id,omitempty"`
-	Evidence bool   `json:"evidence_verified"`
-	Merged   bool   `json:"merged"`
-	Commit   string `json:"merge_commit,omitempty"`
-	Synced   bool   `json:"synced"`
-	Finished bool   `json:"finished"`
+	Head      string `json:"head"`
+	Review    string `json:"review_id,omitempty"`
+	Evidence  bool   `json:"evidence_verified"`
+	Merged    bool   `json:"merged"`
+	Commit    string `json:"merge_commit,omitempty"`
+	Synced    bool   `json:"synced"`
+	SyncError string `json:"sync_error,omitempty"`
+	Finished  bool   `json:"finished"`
 }
 
 func (o *operation) land() error {
@@ -90,11 +91,11 @@ func (o *operation) land() error {
 		return fmt.Errorf("cannot verify exact landed merge")
 	}
 	steps.Commit = pr.Commit
-	o.Result.FailedLeg = "sync"
 	if err := o.Sync(pr); err != nil {
-		return err
+		steps.SyncError = err.Error()
+	} else {
+		steps.Synced = true
 	}
-	steps.Synced = true
 	o.Result.FailedLeg = "finish"
 	if err := o.finish(); err != nil {
 		return err

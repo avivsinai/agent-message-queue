@@ -71,7 +71,7 @@ func init() {
 			Children: []CommandInfo{
 				{Name: "assign", Summary: "Send a brief and assign its optional tracker card"},
 				{Name: "move", Summary: "Replace an assignment and notify the former seat"},
-				{Name: "land", Summary: "Squash-merge the reviewed head, sync the shared checkout, and finish"},
+				{Name: "land", Summary: "Squash-merge the reviewed head and finish even if checkout sync fails"},
 				{Name: "finish", Summary: "Close a work item on verified merge or explicit disposition"},
 			},
 		},

@@ -243,6 +243,7 @@ func TestNotifyCardTransitionsDeliverOnce(t *testing.T) {
 	}
 	builder := Owner{Kind: OwnerAgent, Handle: "builder", Session: "s1"}
 	model := Model{Generation: 1, PublishedAt: radarNow.Add(-time.Minute),
+		Sources: []SourceView{{Name: "github", Status: StatusOK}, {Name: "beads", Status: StatusOK}, {Name: "usage", Partial: true}},
 		Forge: []Card{{ID: "stacked-pulls", current: true, Owners: []Owner{builder}, Items: []Item{
 			pr(11, Evidence{Field: "headRefName", Value: "fix/base"}, Evidence{Field: "mergedAt", Value: radarNow.Add(-time.Minute).Format(time.RFC3339)}, Evidence{Field: "merge_sha", Value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
 			pr(12, Evidence{Field: "headRefName", Value: "fix/stacked"}, Evidence{Field: "baseRefName", Value: "fix/base"}),
@@ -257,6 +258,9 @@ func TestNotifyCardTransitionsDeliverOnce(t *testing.T) {
 	plan.Recipients = []string{"lead"}
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	plan.Projected = func(Snapshot, time.Time) Model { return model }
+	now := radarNow
+	plan.Now = func() time.Time { return now }
+	now = now.Add(plan.Config.ReadyGrace + time.Minute)
 	for pass := 0; pass < 2; pass++ {
 		report := Notify(ctx, plan)
 		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
@@ -271,6 +275,13 @@ func TestNotifyCardTransitionsDeliverOnce(t *testing.T) {
 	}
 	if runner.calls[0].argv[5] != "builder" {
 		t.Fatalf("stack recipient = %q", runner.calls[0].argv[5])
+	}
+	model.Forge[0].Owners = nil
+	model.Forge[0].Items[0].Evidence[len(model.Forge[0].Items[0].Evidence)-1].Value = "cccccccccccccccccccccccccccccccccccccccc"
+	model.Forge[0].Items[1].Owner = Owner{Kind: OwnerContributor}
+	contributorReport := Notify(ctx, plan)
+	if contributorReport.Err != nil || contributorReport.NoticeErr != nil || len(runner.calls) != 2 || runner.calls[1].argv[5] != "lead" {
+		t.Fatalf("contributor stacked PR was not lead-routed: %+v %+v", contributorReport, runner.calls)
 	}
 	runner.calls = nil
 	model.Forge = nil

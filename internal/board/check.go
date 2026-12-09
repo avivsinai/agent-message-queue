@@ -122,6 +122,8 @@ type Problem struct {
 	claimCommand     string
 	seatNudge        string
 	idleSeats        []Participant
+	requester        Participant
+	ownerSession     string
 	review           *radarPR
 	ambiguousSession bool
 }
@@ -308,7 +310,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			}
 		}
 		if silent, ok := checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now); ok {
-			silent.Text += ownerWithdrawalAction(silent.Request, m.openWork)
+			silent.Text += ownerWithdrawalAction(silent.Request, st, m.openWork)
 			if silent.CardID != "" && silent.Request == "" {
 				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
 					added.seatNudge = silent.seatNudge
@@ -415,10 +417,12 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		if requesterUnreachable(ask, m.UnreachableRequesters) {
 			continue
 		}
-		owner, subject, wait := participantLabel(ask.Owner), cleanTitle(ask.Subject), age(now.Sub(ask.NewsBy))
+		owner, subject, wait := participantLabel(ask.Owner), cleanTitle(ask.Subject), overdueAge(now.Sub(ask.NewsBy))
 		problem := Problem{Kind: ProblemNewsOverdue, Request: ask.Key,
-			Text:    fmt.Sprintf("no reply seen from %s about %s: %s", owner, subject, wait),
-			summary: fmt.Sprintf("%s · %s · %s", owner, wait, subject)}
+			Text:         fmt.Sprintf("no reply seen from %s about %s: %s", owner, subject, wait),
+			summary:      fmt.Sprintf("%s · %s · %s", owner, wait, subject),
+			requester:    ask.From,
+			ownerSession: ask.Owner.Session}
 		if !ask.Human {
 			problem.Handle, problem.Session = ask.Owner.Handle, ask.Owner.Session
 		}
@@ -620,13 +624,25 @@ func handleActiveElsewhere(stations []Station, st Station, window time.Duration,
 	return false
 }
 
+func overdueAge(d time.Duration) string {
+	mins := int(d / time.Minute)
+	if mins < 1 {
+		mins = 1
+	}
+	return fmt.Sprintf("overdue %d min", mins)
+}
+
 // ownerWithdrawalAction copies the command for the permitted project owner.
 // Silence selects the advice only; the withdrawal itself is named for the
-// original requester. The board does not infer that the seat is dead or run
-// any obligation action on its own.
-func ownerWithdrawalAction(key string, asks []openWorkAsk) string {
+// original requester and bound to the silent seat on multi-recipient requests.
+// The board does not infer that the seat is dead or run any obligation action
+// on its own.
+func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) string {
+	if key == "" {
+		return ""
+	}
 	for _, ask := range asks {
-		if ask.Key == key && ask.Thread != "" && ask.Requester != "" {
+		if ask.Key == key && participantMatchesSeat(ask.Owner, st) && ask.Thread != "" && ask.Requester != "" {
 			return "; withdraw (owner): " + Quote([]string{"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread, "--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>"})
 		}
 	}

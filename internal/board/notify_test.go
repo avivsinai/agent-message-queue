@@ -795,12 +795,17 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 
 // agent-message-queue-xkwc: floor seat_model_error notice must not dump every
 // open request into the message body, and its inspect command must stay scoped
-// to the stopped seat's session even when the lead is in another session.
+// to the stopped seat's session root.
 func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
+	plan.Session = "s2"
 	plan.Recipients = []string{"lead"}
-	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "worker", ValidHandle: true})
+	plan.Roster = []RosterEntry{
+		{Session: "s2", Handle: "floor", ValidHandle: true},
+		{Session: "s2", Handle: "lead", ValidHandle: true},
+		{Session: "s2", Handle: "worker", ValidHandle: true},
+	}
 	now := time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC)
 
 	asks := make([]openWorkAsk, 18)
@@ -866,6 +871,285 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 	for i := 1; i <= 18; i++ {
 		if key := fmt.Sprintf("/base#req-%02d", i); !strings.Contains(jsonText, key) {
 			t.Fatalf("check JSON missing %s", key)
+		}
+	}
+}
+
+// agent-message-queue-noly (defect 1): a degraded AMQ read from another
+// session must not mark a counted, active designated reviewer unavailable and
+// alert the lead while the reviewer is active.
+func TestNotifyReviewRouteKeepsActiveReviewerWhenOtherSessionDegradesAMQ(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "reviewer", ValidHandle: true})
+	plan.Config.ReviewRoutes = map[string]string{"demo/project": "s1/reviewer"}
+
+	head := strings.Repeat("f", 40)
+	card := radarCard(head, "", "SUCCESS")
+	card.Items = card.Items[:1]
+	card.Related, card.Authority = nil, ""
+	card.Items[0].Owner = Owner{Kind: OwnerContributor, Display: "external contributor"}
+	card.Items[0].Evidence = append(card.Items[0].Evidence,
+		Evidence{Field: "headReview", Value: "unreviewed"},
+		Evidence{Field: "author", Text: "contributor"},
+	)
+
+	model := Model{
+		Generation: 1,
+		Schema:     Schema,
+		Forge:      []Card{card},
+		openWork: []openWorkAsk{{
+			Key:     "/base#rev-1965",
+			Kind:    "review_request",
+			Subject: "Review demo/project#1965",
+			Owner:   Participant{Session: "s1", Handle: "reviewer"},
+			Opened:  radarNow.Add(-4 * time.Minute),
+		}},
+		Sources: []SourceView{
+			{Name: "github", Status: StatusOK},
+			{Name: "beads", Status: StatusOK},
+			{Name: "amq", Status: StatusDegraded, Detail: "doctor failed for session other: timeout"},
+		},
+		Stations: []Station{{
+			Session: "s1",
+			Handle:  "reviewer",
+			State:   StationNotMeasured,
+			Counted: true,
+			Wake:    StationWake{Live: true},
+		}},
+	}
+	if got := plan.reviewRecipient(model, "demo/project"); got != "reviewer" {
+		t.Fatalf("reviewRecipient with counted active reviewer and other-session AMQ degradation = %q, want %q", got, "reviewer")
+	}
+
+	// Simulate an already-delivered review request reconciled in the ledger,
+	// then run Notify while AMQ is degraded on another session.
+	problem := Problem{Kind: ProblemPRUnreviewed, CardID: "demo/project#1965@" + head}
+	pair := plan.deliveredPair("review_request/"+problem.Incident(), "reviewer")
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: radarNow.Add(-4 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 0 {
+		t.Fatalf("degraded unrelated session triggered false unavailable notice: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+
+	// If the reviewer's own session was not counted during a degraded AMQ read,
+	// reviewRecipient must still fail closed.
+	uncounted := model
+	uncounted.Stations = []Station{{
+		Session: "s1",
+		Handle:  "reviewer",
+		State:   StationNotMeasured,
+		Counted: false,
+		Wake:    StationWake{Live: true},
+	}}
+	if got := plan.reviewRecipient(uncounted, "demo/project"); got != "" {
+		t.Fatalf("reviewRecipient with uncounted reviewer during degraded AMQ = %q, want empty", got)
+	}
+}
+
+// agent-message-queue-noly (defect 2): the floor must not send a second
+// news_overdue notice to the sender who already gets the bus --news-within
+// follow-up notice, and when it does send, the overdue age must read
+// "overdue N min" rather than "<1 min".
+func TestNotifyNewsOverdueSkipsSenderAndFormatsOverdueMinutes(t *testing.T) {
+	now := time.Date(2026, time.December, 9, 19, 6, 40, 0, time.UTC)
+
+	t.Run("sender skipped and alternate gets overdue N min", func(t *testing.T) {
+		store := noticeStore(t)
+		plan, r := noticeTestPlan(t, store)
+		plan.Recipients = []string{"lead", "alt"}
+		model := Model{
+			Generation: 1,
+			Schema:     Schema,
+			Asks: []Ask{{
+				Key:     "/base#req-self",
+				Kind:    "todo",
+				Subject: "Swap seat model",
+				From:    Participant{Session: "s1", Handle: "lead"},
+				Owner:   Participant{Session: "s1", Handle: "amit3"},
+				Opened:  now.Add(-60*time.Minute - 30*time.Second),
+				NewsBy:  now.Add(-30 * time.Second),
+			}},
+		}
+		plan.Projected = func(_ Snapshot, at time.Time) Model {
+			model.PublishedAt, model.GeneratedAt = at, at
+			return model
+		}
+		plan.Now = func() time.Time { return now }
+
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify failed: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+		}
+		if len(report.Problems) != 1 || !strings.Contains(report.Problems[0].Text, "overdue 1 min") || strings.Contains(report.Problems[0].Text, "<1 min") {
+			t.Fatalf("check problem text = %+v, want overdue 1 min without <1 min", report.Problems)
+		}
+		if len(r.calls) != 1 || r.calls[0].argv[5] != "alt" {
+			t.Fatalf("calls = %+v, want only non-sender alt (sender lead already gets bus follow-up)", r.calls)
+		}
+		if !strings.Contains(r.calls[0].body, "overdue 1 min") || strings.Contains(r.calls[0].body, "<1 min") {
+			t.Fatalf("notice body = %q, want overdue 1 min without <1 min", r.calls[0].body)
+		}
+	})
+
+	t.Run("lead-only notifier sends zero when lead is sender and sends for peer request", func(t *testing.T) {
+		store := noticeStore(t)
+		plan, r := noticeTestPlan(t, store)
+		plan.Recipients = []string{"lead"}
+		model := Model{
+			Generation: 1,
+			Schema:     Schema,
+			Asks: []Ask{
+				{
+					Key:     "/base#req-lead",
+					Kind:    "todo",
+					Subject: "Own request",
+					From:    Participant{Session: "s1", Handle: "lead"},
+					Owner:   Participant{Session: "s1", Handle: "amit3"},
+					Opened:  now.Add(-60*time.Minute - 30*time.Second),
+					NewsBy:  now.Add(-30 * time.Second),
+				},
+				{
+					Key:     "/base#req-peer",
+					Kind:    "todo",
+					Subject: "Peer request",
+					From:    Participant{Session: "s1", Handle: "peer"},
+					Owner:   Participant{Session: "s1", Handle: "amit4"},
+					Opened:  now.Add(-67 * time.Minute),
+					NewsBy:  now.Add(-7 * time.Minute),
+				},
+			},
+		}
+		plan.Projected = func(_ Snapshot, at time.Time) Model {
+			model.PublishedAt, model.GeneratedAt = at, at
+			return model
+		}
+		plan.Now = func() time.Time { return now }
+
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify failed: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+		}
+		if len(r.calls) != 1 || r.calls[0].argv[5] != "lead" || !strings.Contains(r.calls[0].body, "Peer request") || !strings.Contains(r.calls[0].body, "overdue 7 min") {
+			t.Fatalf("calls = %+v, want only peer request with overdue 7 min", r.calls)
+		}
+	})
+
+	// Review finding on PR #2086: preserve owner session for human news_overdue
+	// routing (s2 requester + s2 user stays out of s1) and format overdue
+	// durations >= 60m directly in minutes ("overdue 61 min").
+	t.Run("foreign human session skipped and hour-plus overdue stays in minutes", func(t *testing.T) {
+		store := noticeStore(t)
+		plan, r := noticeTestPlan(t, store)
+		plan.Recipients = []string{"lead"}
+		model := Model{
+			Generation: 1,
+			Schema:     Schema,
+			Asks: []Ask{
+				{
+					Key:     "/base#foreign-human",
+					Kind:    "question",
+					Subject: "Foreign owner question",
+					From:    Participant{Session: "s2", Handle: "requester"},
+					Owner:   Participant{Session: "s2", Handle: reservedHuman},
+					Human:   true,
+					Opened:  now.Add(-2 * time.Hour),
+					NewsBy:  now.Add(-61 * time.Minute),
+				},
+				{
+					Key:     "/base#local-61m",
+					Kind:    "todo",
+					Subject: "Hour-plus local deadline",
+					From:    Participant{Session: "s1", Handle: "peer"},
+					Owner:   Participant{Session: "s1", Handle: "worker"},
+					Opened:  now.Add(-2 * time.Hour),
+					NewsBy:  now.Add(-61 * time.Minute),
+				},
+			},
+		}
+		plan.Projected = func(_ Snapshot, at time.Time) Model {
+			model.PublishedAt, model.GeneratedAt = at, at
+			return model
+		}
+		plan.Now = func() time.Time { return now }
+
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify failed: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+		}
+		if len(r.calls) != 1 || r.calls[0].argv[5] != "lead" || !strings.Contains(r.calls[0].body, "Hour-plus local deadline") || !strings.Contains(r.calls[0].body, "overdue 61 min") {
+			t.Fatalf("calls = %+v, want only local request with overdue 61 min (no s2 human notice)", r.calls)
+		}
+	})
+}
+
+// agent-message-queue-noly (defect 4): seat notices for another session must
+// stay scoped to that session's lead rather than reaching a different
+// session's notifier, while the global read-only check still reports them.
+func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
+	now := time.Date(2026, time.December, 9, 20, 0, 0, 0, time.UTC)
+	model := Model{
+		Generation: 1,
+		Schema:     Schema,
+		openWork: []openWorkAsk{
+			{Key: "/base#s1-req", Kind: "todo", Subject: "Session 1 work", Owner: Participant{Session: "s1", Handle: "amit3"}, Requester: "lead", Thread: "p2p/amit3__lead", Opened: now.Add(-50 * time.Minute)},
+			{Key: "/base#s2-req", Kind: "todo", Subject: "Session 2 work", Owner: Participant{Session: "s2", Handle: "amit"}, Requester: "lead", Thread: "p2p/amit__lead", Opened: now.Add(-50 * time.Minute)},
+		},
+		Stations: []Station{
+			{Session: "s1", Handle: "amit3", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
+			{Session: "s2", Handle: "amit", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
+			{Session: "s2", Handle: "stalled", State: StationStalled, StateWhy: "1 unread", Counted: true, Wake: StationWake{Live: true}},
+		},
+	}
+
+	model.PublishedAt, model.GeneratedAt = now, now
+	global, err := Check(model, DefaultConfig(), now)
+	if err != nil || len(global) != 3 {
+		t.Fatalf("global check = %+v, %v; want all 3 seat problems", global, err)
+	}
+
+	store := noticeStore(t)
+	s1Plan, s1Calls := noticeTestPlan(t, store)
+	s1Plan.Session = "s1"
+	s1Plan.Recipients = []string{"lead"}
+	s1Plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	s1Plan.Now = func() time.Time { return now }
+	if report := Notify(context.Background(), s1Plan); report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("s1 notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	if len(s1Calls.calls) != 1 || s1Calls.calls[0].argv[5] != "lead" || !strings.Contains(s1Calls.calls[0].body, "s1/amit3") {
+		t.Fatalf("s1 calls = %+v, want only s1/amit3 (no s2 seat notices)", s1Calls.calls)
+	}
+
+	s2Plan, s2Calls := noticeTestPlan(t, store)
+	s2Plan.Session = "s2"
+	s2Plan.Recipients = []string{"lead"}
+	s2Plan.Roster = []RosterEntry{
+		{Session: "s2", Handle: "floor", ValidHandle: true},
+		{Session: "s2", Handle: "lead", ValidHandle: true},
+	}
+	s2Plan.Projected = s1Plan.Projected
+	s2Plan.Now = s1Plan.Now
+	if report := Notify(context.Background(), s2Plan); report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("s2 notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	if len(s2Calls.calls) != 2 {
+		t.Fatalf("s2 calls = %+v, want both s2 seat notices and no s1 notices", s2Calls.calls)
+	}
+	for _, call := range s2Calls.calls {
+		if strings.Contains(call.body, "s1/amit3") {
+			t.Fatalf("s2 notifier received s1 seat notice: %+v", call)
 		}
 	}
 }

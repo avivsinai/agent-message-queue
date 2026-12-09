@@ -1193,3 +1193,46 @@ func TestCheckSeatSilentOnWork(t *testing.T) {
 		t.Fatalf("s2 attributed request = %+v, want seat_silent_on_work for s2/%s", problems, s2MsgKey)
 	}
 }
+
+// agent-message-queue-noly (defect 3): a multi-recipient request opens one
+// obligation per addressee under the same message key; seat_silent_on_work
+// must print the withdrawal command for the silent seat, not an earlier
+// alphabetical sibling on the same request.
+func TestSeatSilentWithdrawalMatchesAddressedSeatOnSharedRequest(t *testing.T) {
+	now := time.Date(2026, time.December, 9, 19, 53, 0, 0, time.UTC)
+	root := "/work/.agent-mail/s1"
+	ask := requestMessage("shared-review", "review_request", "perf/phase2", "codex", []string{"amit3", "agy"}, "s1", now.Add(-24*time.Hour))
+	ask.Subject = "7h5b board sync ready for exact-head review at f4b0d23e"
+	ask.Root = root
+	ask.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"codex", "amit3", "agy"}}}
+	snap := Snapshot{
+		Schema: SnapshotSchema, Generation: 1, PublishedAt: now,
+		Messages: map[string]Message{ask.Key: ask},
+		Tasks:    map[string]Task{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{}, Withdrawals: map[string]string{}, Facts: map[string]AliasFact{},
+		Input: Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{
+			{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
+			{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: root}}}, Roster: []RosterEntry{
+				{Session: "s1", Handle: "agy", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now.Add(-2 * time.Minute)},
+				{Session: "s1", Handle: "amit3", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", UnreadCount: 2, EligibleCount: 2, OldestUnreadAt: now.Add(-47 * time.Minute), OldestEligibleUnreadAt: now.Add(-47 * time.Minute), LastSentAt: now.Add(-5 * time.Minute), LastReadAt: now.Add(-2 * time.Hour)},
+			}}},
+		}},
+	}
+	problems, err := Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var silent *Problem
+	for i := range problems {
+		if problems[i].Kind == ProblemSeatSilentOnWork && problems[i].Handle == "amit3" {
+			silent = &problems[i]
+			break
+		}
+	}
+	if silent == nil {
+		t.Fatalf("missing seat_silent_on_work for amit3: %+v", problems)
+	}
+	want := "withdraw (owner): amq thread settle --me user --requester codex --thread perf/phase2 --owed-by amit3 --older-than 0 --reason '<reason>'"
+	if !strings.HasSuffix(silent.Text, want) {
+		t.Fatalf("withdrawal command mismatched silent seat:\ngot:  %s\nwant suffix: %s", silent.Text, want)
+	}
+}

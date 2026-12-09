@@ -18,10 +18,22 @@ func (plan NotifyPlan) reviewRecipient(m Model, repo string) string {
 	if !ok || session != plan.Session || reviewer == plan.Sender {
 		return ""
 	}
+	amqDegraded := false
 	for _, name := range []string{"github", "amq", "beads"} {
-		if !slices.ContainsFunc(m.Sources, func(s SourceView) bool {
-			return s.Name == name && !s.ReadFailed && (s.Status == StatusOK || name == "beads" && s.Status == StatusDisabled)
-		}) {
+		idx := slices.IndexFunc(m.Sources, func(s SourceView) bool { return s.Name == name })
+		if idx < 0 {
+			return ""
+		}
+		s := m.Sources[idx]
+		if s.ReadFailed {
+			return ""
+		}
+		switch {
+		case s.Status == StatusOK:
+		case name == "beads" && s.Status == StatusDisabled:
+		case name == "amq" && s.Status == StatusDegraded:
+			amqDegraded = true
+		default:
 			return ""
 		}
 	}
@@ -37,6 +49,9 @@ func (plan NotifyPlan) reviewRecipient(m Model, repo string) string {
 	for _, st := range m.Stations {
 		if st.Session != session || st.Handle != reviewer {
 			continue
+		}
+		if amqDegraded && !st.Counted {
+			return ""
 		}
 		if st.State == StationQuiet || st.State == StationWorking || st.State == StationNotMeasured && st.Wake.Live {
 			return reviewer

@@ -689,7 +689,7 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 		}
 		for _, pr := range rr.repo.Merged.Nodes {
 			if it, ok := m.pr(rr.slug, pr); ok {
-				if release := rr.repo.LatestRelease; release != nil && release.PublishedAt != "" {
+				if release := rr.repo.LatestRelease; release != nil && release.PublishedAt != "" && rr.repo.DefaultBranchRef != nil && pr.BaseRefName == rr.repo.DefaultBranchRef.Name {
 					it.Evidence = append(it.Evidence, board.Evidence{Field: "latest_release", Value: release.TagName + "@" + release.PublishedAt, At: it.UpdatedAt})
 				}
 				res.Items = append(res.Items, it)
