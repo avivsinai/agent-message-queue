@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // ConfigFile is the board configuration's name, under ~/.amq for the user
@@ -98,10 +99,11 @@ type rawConfig struct {
 }
 
 type rawGitHub struct {
-	Repos                    []string `json:"repos"`
-	TTL                      *string  `json:"ttl"`
-	TokenOnce                *bool    `json:"token_once"`
-	ReadyToMergeWaitsOnHuman *bool    `json:"ready_to_merge_waits_on_human"`
+	ReviewRoutes             map[string]string `json:"review_routes"`
+	Repos                    []string          `json:"repos"`
+	TTL                      *string           `json:"ttl"`
+	TokenOnce                *bool             `json:"token_once"`
+	ReadyToMergeWaitsOnHuman *bool             `json:"ready_to_merge_waits_on_human"`
 }
 
 type rawProvider struct {
@@ -208,6 +210,17 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		}
 	}
 	applyShared(cfg, raw, path, warn)
+	if g := githubOf(raw); g != nil && g.ReviewRoutes != nil {
+		cfg.Board.ReviewRoutes = make(map[string]string)
+		for repo, route := range g.ReviewRoutes {
+			session, handle, ok := strings.Cut(route, "/")
+			if !repoSlugRe.MatchString(repo) || repo != strings.ToLower(repo) || !ok || fsq.ValidateHandle(session) != nil || fsq.ValidateHandle(handle) != nil || handle == "user" {
+				warn("%s: invalid forges.github.review_routes entry %q: expected lowercase owner/repo and session/reviewer", path, repo)
+				continue
+			}
+			cfg.Board.ReviewRoutes[repo] = route
+		}
+	}
 	if g := githubOf(raw); g != nil && g.TokenOnce != nil {
 		cfg.TokenOnce = *g.TokenOnce
 	}
@@ -258,6 +271,9 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 		warn("%s: identities may be set only in the user file; ignored", path)
 	}
 	if g := githubOf(raw); g != nil {
+		if g.ReviewRoutes != nil {
+			warn("%s: forges.github.review_routes may be set only in the user file; ignored", path)
+		}
 		if g.TokenOnce != nil {
 			warn("%s: forges.github.token_once may be set only in the user file; ignored", path)
 		}

@@ -1393,3 +1393,24 @@ func TestCloseVacantLayout(t *testing.T) {
 		t.Fatalf("binding after retry: %v", err)
 	}
 }
+
+func TestLocateSecondRexSeatFromItsSessionBinding(t *testing.T) {
+	backend, server := newFakeRexBackend(t)
+	req := rexCreateRequest(t)
+	created, err := backend.Create(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writePrepareBinding(t, req.Root.Base(), created.Binding)
+	backends := map[string]Backend{LauncherRex: backend}
+	tab := server.launched()
+	server.calls = nil
+	location := LocateSeat(req.Root, "codex", backends)
+	if location.Status != "known" || location.Backend != LauncherRex || location.Tab != tab.ID || location.Pane != tab.Panes[1].ID || !slices.Equal(server.calls, []string{"inventory"}) {
+		t.Fatalf("second seat location = %+v, Rex calls = %v", location, server.calls)
+	}
+	server.restart("019c5a10-75d8-7eef-8db7-ffffffffffff", "")
+	if stale := LocateSeat(req.Root, "codex", backends); stale.Status != "unknown" || stale.Pane != "" || stale.Reason == "" {
+		t.Fatalf("replaced server location = %+v", stale)
+	}
+}

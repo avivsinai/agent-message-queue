@@ -555,7 +555,7 @@ func TestInboxShowsASeatWaitingOnAPrompt(t *testing.T) {
 	if len(it.Answer) != 0 || it.NoAnswer != "" {
 		t.Fatalf("answers = %+v, no_answer %q; a prompt has no answer command", it.Answer, it.NoAnswer)
 	}
-	if it.Read == nil || it.Read.Command != "amq wake check --me worker --session s1 --json" {
+	if it.Read == nil || it.Read.Command != "amq wake check --me worker --session s1 --json --locate-seat" {
 		t.Fatalf("read = %+v, want the wake check command", it.Read)
 	}
 

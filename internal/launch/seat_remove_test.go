@@ -352,7 +352,7 @@ func TestRemoveSeatPreflightRefusals(t *testing.T) {
 			t.Fatal(err)
 		}
 		b := f.binding
-		b.Backend = LauncherCMux
+		b.Backend = LauncherCommands
 		if err := WriteBinding(f.req.Root, lease, b); err != nil {
 			t.Fatal(err)
 		}

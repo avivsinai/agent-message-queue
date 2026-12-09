@@ -40,17 +40,30 @@ type Participant struct {
 	Handle  string `json:"handle"`
 }
 
+// RequestProgress is the latest nonclosing status reply from one scoped
+// recipient referencing the request opener directly. It is a progress handback
+// only: it never closes the request or changes tracker state.
+type RequestProgress struct {
+	MessageID string      `json:"message_id"`
+	Seat      Participant `json:"seat"`
+	Created   time.Time   `json:"created,omitzero"`
+	Summary   string      `json:"summary,omitempty"`
+	Read      *Action     `json:"read,omitempty"`
+}
+
 // RequestRecipient is one addressee and what was observed from it. Session
 // is meaningful only when Scoped. LaterAssessed is false when the thread,
 // the request time, or the recipient scope is missing: later messages were
 // not looked for, so their absence says nothing.
 type RequestRecipient struct {
-	Handle            string   `json:"handle"`
-	Session           string   `json:"session,omitempty"`
-	Scoped            bool     `json:"scoped"`
-	LaterAssessed     bool     `json:"later_assessed"`
-	DirectReplies     []string `json:"direct_replies"`
-	LaterMessageCount int      `json:"later_message_count"`
+	Handle            string           `json:"handle"`
+	Session           string           `json:"session,omitempty"`
+	Scoped            bool             `json:"scoped"`
+	LaterAssessed     bool             `json:"later_assessed"`
+	DirectReplies     []string         `json:"direct_replies"`
+	LaterMessageCount int              `json:"later_message_count"`
+	Verdict           *ReviewVerdict   `json:"verdict,omitempty"`
+	LatestProgress    *RequestProgress `json:"latest_progress,omitempty"`
 }
 
 func (r RequestRecipient) participant() Participant {
@@ -70,6 +83,13 @@ type RequestTask struct {
 	Binding   string `json:"binding"`
 }
 
+const (
+	ObligationOpen    = "open"
+	ObligationClosed  = "closed"
+	ObligationExpired = "expired"
+	ObligationUnknown = "unknown"
+)
+
 // Request is one request message and its observed replies.
 type Request struct {
 	Message    Message            `json:"message"`
@@ -79,9 +99,10 @@ type Request struct {
 	Recipients []RequestRecipient `json:"recipients"`
 	// NoDirectReply is set when some scoped recipient sent no direct reply.
 	// It does not mean the request is unfinished.
-	NoDirectReply bool      `json:"no_direct_reply"`
-	ReplyBy       time.Time `json:"reply_by,omitzero"`
-	Open          bool      `json:"open"`
+	NoDirectReply   bool      `json:"no_direct_reply"`
+	ReplyBy         time.Time `json:"reply_by,omitzero"`
+	Open            bool      `json:"open"`
+	ObligationState string    `json:"obligation_state,omitempty"`
 	// StaleResolved is an exact tracker-observed fact, not prose inference.
 	// SettleBy identifies every recipient whose obligation remains open.
 	StaleResolved  bool          `json:"stale_resolved,omitempty"`
@@ -317,11 +338,9 @@ func (x requestIndex) request(key string, now time.Time) Request {
 		rec := RequestRecipient{Handle: handle, Scoped: scoped, DirectReplies: []string{}}
 		if scoped {
 			rec.Session = session
-			for _, reply := range x.lastRef[m.Namespace+"#"+m.ID] {
-				if p, ok := x.senderOfKey(reply); ok && p == rec.participant() {
-					rec.DirectReplies = append(rec.DirectReplies, reply)
-				}
-			}
+			rec.DirectReplies = x.directReplies(m, rec.participant())
+			rec.Verdict = x.resolveRecipientVerdict(m, r.Sender, rec)
+			rec.LatestProgress = x.resolveRecipientProgress(m, rec)
 		}
 		rec.LaterAssessed = scoped && dated && m.Thread != ""
 		if rec.LaterAssessed {
@@ -568,6 +587,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
 		}
 		r.Open = open[key]
+		r.ObligationState = requestObligationState(r, obligations[key])
 		r.StaleResolved, r.SettleBy, r.SettleCommand = resolvedRequest(x, r, obligations)
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {
@@ -775,6 +795,9 @@ func requestFacts(r Request) []requestFact {
 		}
 		f := requestFact{State: "unreplied", Text: "no direct reply observed"}
 		switch n := len(rec.DirectReplies); {
+		case n > 0 && r.Message.Kind == format.KindReviewRequest:
+			f.State = "replied"
+			f.Text = formatRequestVerdictFact(rec.Verdict)
 		case n == 1:
 			f.State, f.Text = "replied", "1 direct reply"
 		case n > 1:
@@ -797,4 +820,138 @@ func requestFacts(r Request) []requestFact {
 		out = append(out, requestFact{"unknown", "no recipient recorded"})
 	}
 	return out
+}
+
+func (x requestIndex) directReplies(opener Message, sender Participant) []string {
+	keys := []string{}
+	for _, key := range x.lastRef[opener.Namespace+"#"+opener.ID] {
+		if p, ok := x.senderOfKey(key); ok && p == sender {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
+// resolveRecipientProgress selects the latest nonclosing status reply from rec
+// directly referencing opener. Older updates, closing statuses, non-status
+// replies, and other seats' messages are ignored.
+func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipient) *RequestProgress {
+	if !rec.Scoped || len(rec.DirectReplies) == 0 {
+		return nil
+	}
+	var best *RequestProgress
+	var bestDated bool
+	for _, replyKey := range rec.DirectReplies {
+		rm := x.s.messageEnvelope(replyKey)
+		if rm.Kind != format.KindStatus {
+			continue
+		}
+		if thread.OwnerCloses(opener.Kind, rm.Kind, rm.Labels) {
+			continue
+		}
+		rt, dated := messageTime(rm)
+		cand := RequestProgress{
+			MessageID: rm.ID,
+			Seat:      rec.participant(),
+			Summary:   x.s.messageSummary(replyKey),
+			Read:      progressReadAction(rm),
+		}
+		if dated {
+			cand.Created = rt
+		}
+		if best == nil || progressNewer(cand, dated, *best, bestDated) {
+			cp := cand
+			best = &cp
+			bestDated = dated
+		}
+	}
+	return best
+}
+
+func progressNewer(a RequestProgress, aDated bool, b RequestProgress, bDated bool) bool {
+	if aDated != bDated {
+		return aDated
+	}
+	if aDated && !a.Created.Equal(b.Created) {
+		return a.Created.After(b.Created)
+	}
+	return a.MessageID > b.MessageID
+}
+
+func progressReadAction(rm Message) *Action {
+	if rm.Root == "" && len(rm.Copies) == 1 {
+		rm.Root = rm.Copies[0].Root
+	}
+	if rm.Root == "" || hasControl(rm.Root) {
+		return nil
+	}
+	if actions := messageActions(rm); len(actions) > 0 {
+		act := actions[0]
+		return &act
+	}
+	return nil
+}
+
+func requestObligationState(r Request, reduced []*thread.Obligation) string {
+	if r.Open {
+		return ObligationOpen
+	}
+	if len(reduced) == 0 {
+		return ObligationUnknown
+	}
+	hasExpired := false
+	allClosed := true
+	for _, ob := range reduced {
+		if ob.Open() {
+			return ObligationOpen
+		}
+		if !ob.Closed {
+			allClosed = false
+			if ob.Expired {
+				hasExpired = true
+			}
+		}
+	}
+	if hasExpired {
+		return ObligationExpired
+	}
+	if allClosed {
+		if len(r.Recipients) == 0 {
+			return ObligationUnknown
+		}
+		for _, rec := range r.Recipients {
+			if !rec.Scoped {
+				return ObligationUnknown
+			}
+		}
+		return ObligationClosed
+	}
+	return ObligationUnknown
+}
+
+func formatObligationState(r Request) string {
+	state := r.ObligationState
+	if state == "" && r.Open {
+		state = ObligationOpen
+	}
+	switch state {
+	case ObligationOpen:
+		return "obligation open"
+	case ObligationClosed:
+		return "obligation closed"
+	case ObligationExpired:
+		return "obligation out of window"
+	default:
+		return "obligation unknown"
+	}
+}
+
+func formatRequestTaskState(t RequestTask) string {
+	if t.Cancelled {
+		return "owner-cancelled"
+	}
+	if t.State == "" {
+		return "recorded unknown"
+	}
+	return "recorded " + string(t.State)
 }

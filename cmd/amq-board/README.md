@@ -430,6 +430,18 @@ A direct reply is a message whose last ref is the request, sent by a
 recipient. Later thread activity is secondary context. Neither means
 answered or finished.
 
+When a scoped recipient sends a nonclosing `status` directly referencing the
+request, Requests shows that recipient's latest partial handback
+(`latest_progress` in JSON: source seat, time, and the safe summary or a
+non-consuming local read command when available) beside the bound task's
+recorded tracker state and the obligation state (`open`, `closed`,
+`out of window`, or `unknown`). A partial status leaves an open request open,
+and an older update, another seat's same-thread chatter, a closing status, or
+an unbound bead never overwrites it. Expired requests outside
+`obligation_max_age` never claim closure, a closed bead beside an open request
+shows both facts, and incomplete history or tracker reads preserve unknown
+source state.
+
 A recipient's scope comes from the AMQ record (`reply_to`,
 `reply_project`, and `amq thread list` per copy root). The board never
 guesses a session from a bare handle.
@@ -465,7 +477,12 @@ and decide how to act on the orders.
 - `seat_model_error`: the last event in the ready Pi seat's session file is an
   assistant model error. The floor and check show the first line (up to 120
   characters) and the remedy `retry or pick another model in the seat`. A new
-  turn clears the stop, and an open prompt takes precedence.
+  turn clears the stop, and an open prompt takes precedence. The notice lists
+  known open requests for that session and handle, the seat's last direct
+  status on each, and its assigned cards. Inspection commands read the request
+  or card. Partial source coverage leaves additional assignments unknown.
+  A provider error alone does not identify which request failed or prove that
+  the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
@@ -552,6 +569,29 @@ lead escalation after the usual grace. An unmapped author or unlinked PR
 stays with the configured lead. `pr_unreviewed` flags every open non-draft
 PR whose created time is over an hour old and whose review-request and
 submitted-review counts are both zero, regardless of author.
+
+To request reviews for unassigned contributor PRs, set a route in the user's
+`~/.amq/board.json` (one lowercase repository name per entry):
+
+```json
+{"forges":{"github":{"review_routes":{"example/project":"team/reviewer"}}}}
+```
+
+Run the normal notifying check or watch in session `team`. A plain check is
+read-only. A fresh, non-draft contributor PR with no review requests or
+submitted reviews by someone other than the author becomes eligible after one hour. A push following an older
+submitted review is eligible as soon as the new head is observed. Each
+`review_request` names the full commit, the PR and any previous candidate.
+An existing review of the current head suppresses dispatch. The source reads
+the latest 20 reviews; a cut result without a matching head leaves the
+decision with the lead. A missing, unavailable or ambiguous reviewer also
+leaves a floor notice for the lead. Project files cannot redirect reviews.
+
+The notifier serializes requests and records a reservation before sending.
+After an interrupted send it reconciles the reviewer's inbox, including
+drained messages. If delivery cannot be established, inspect the named
+review thread before assigning the work manually. This route only sends
+AMQ mail. It requires neither a forge review assignment nor a forge write.
 
 `unreleased_commits` counts bounded, known default-branch merges newer than
 GitHub's published `latestRelease`, excluding release-branch-only work. It
