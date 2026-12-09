@@ -115,6 +115,7 @@ func TestSessionTrustReadsTheLegacyGrantUntilItsFirstConfirmation(t *testing.T) 
 	}
 }
 
+// Review of #1979 found that a fresh session grant refused the resume carrying resume_input.
 func TestSessionTrustCoversResumeInputAfterFreshLaunch(t *testing.T) {
 	for _, withInitial := range []bool{false, true} {
 		t.Run(map[bool]string{false: "resume only", true: "initial and resume"}[withInitial], func(t *testing.T) {
