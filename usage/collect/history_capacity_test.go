@@ -3,6 +3,7 @@ package collect
 import (
 	"context"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -432,4 +433,78 @@ func TestHistoryReadErrorsAreClassifiedOnce(t *testing.T) {
 			t.Fatalf("record limit was counted twice: stats=%+v err=%v", stats, err)
 		}
 	})
+}
+
+func TestHistoryOversizedCorruptIndexRecovery(t *testing.T) {
+	dir, base := historyReviewFixture(t)
+	historyPath := "/work/deleted.jsonl"
+	if err := base.SaveRecord(historyReviewRecord(historyPath)); err != nil {
+		t.Fatal(err)
+	}
+	// Four times the index cap exercises the old 128 MiB backup read cap
+	// without allocating a full fixture on disk.
+	const sparseSize int64 = 4*edge.HistoryIndexLimit + 1
+	directory := filepath.Join(dir, "usage", "history-v1")
+	indexPath := filepath.Join(directory, "index.json")
+	prefix := "not-json\n"
+	if err := os.WriteFile(indexPath, []byte(prefix), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(indexPath, sparseSize); err != nil {
+		t.Fatal(err)
+	}
+	store := &historyReviewStore{HistoryPersistence: base}
+	backupVisible := false
+	store.beforeSaveIndex = func(next edge.HistoryIndex) {
+		if !next.Pending {
+			return
+		}
+		backupVisible = true
+		for _, path := range []string{indexPath, indexPath + ".unreadable"} {
+			info, err := os.Stat(path)
+			if err != nil {
+				t.Errorf("preserved index %s: %v", filepath.Base(path), err)
+				continue
+			}
+			if info.Size() != sparseSize {
+				t.Errorf("preserved index %s: size=%d", filepath.Base(path), info.Size())
+			}
+		}
+		backup, err := os.Open(indexPath + ".unreadable")
+		if err != nil {
+			t.Errorf("preserved backup was not readable: %v", err)
+			return
+		}
+		data := make([]byte, len(prefix))
+		if _, err := io.ReadFull(backup, data); err != nil || string(data) != prefix {
+			t.Errorf("preserved backup has a different prefix: %q, %v", data, err)
+		}
+		if err := backup.Close(); err != nil {
+			t.Errorf("close preserved backup: %v", err)
+		}
+		if _, err := store.LoadIndex(); !errors.Is(err, edge.ErrCorrupt) {
+			t.Errorf("original index disappeared before its pending checkpoint: %v", err)
+		}
+	}
+	now := time.Now()
+	if _, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now); err != nil {
+		t.Fatalf("oversized corrupt index was not set aside: %v", err)
+	}
+	if !backupVisible {
+		t.Fatal("the oversized backup was not visible before recovery")
+	}
+	index, err := store.LoadIndex()
+	if err != nil || index.Pending || index.Recovery != nil || len(index.Files) != 1 || !index.Files[historyPath].Missing {
+		t.Fatalf("oversized recovery did not restore retained history: index=%+v err=%v", index, err)
+	}
+	record, found, err := store.LoadRecord(historyPath)
+	if err != nil || !found || len(record.Rows) != 1 || !record.File.Missing {
+		t.Fatalf("deleted-transcript record was not retained: found=%t record=%+v err=%v", found, record, err)
+	}
+	writes, revision := store.saveIndexNs, index.Revision
+	stats, err := historyReviewPass(t, History{}, store, boardusage.NewHistoryDecoder(), now)
+	next, nextErr := store.LoadIndex()
+	if err != nil || nextErr != nil || stats.bytesRead != 0 || store.recoverNs != 1 || store.saveIndexNs != writes || next.Revision != revision {
+		t.Fatalf("idle pass repeated index recovery: stats=%+v recoveries=%d writes=%d revisions=%d/%d err=%v/%v", stats, store.recoverNs, store.saveIndexNs, revision, next.Revision, err, nextErr)
+	}
 }

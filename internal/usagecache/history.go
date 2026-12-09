@@ -100,9 +100,10 @@ func (s *HistoryStore) SaveIndex(index HistoryIndex) error {
 }
 
 func (s *HistoryStore) SetAsideIndex() error {
-	// Preserve the corrupt source, then let SaveIndex atomically replace the
-	// original with the durable pending checkpoint. There is no interval in
-	// which readers can observe a missing index.
+	// Preserve the corrupt source through a link, so even an oversized index
+	// needs no size-dependent full read. SaveIndex then atomically replaces
+	// the original with the durable pending checkpoint. There is no interval
+	// in which readers can observe a missing index.
 	file, err := os.Open(filepath.Join(s.dir, historyIndexFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -118,19 +119,29 @@ func (s *HistoryStore) SetAsideIndex() error {
 		_ = file.Close()
 		return err
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxHistoryRecord+1))
-	closeErr := file.Close()
+	if err := file.Close(); err != nil {
+		return err
+	}
+	staged, err := os.CreateTemp(s.dir, "."+historyIndexFile+".unreadable.tmp-*")
 	if err != nil {
 		return err
 	}
-	if closeErr != nil {
-		return closeErr
+	stagedPath := staged.Name()
+	if err := staged.Close(); err != nil {
+		_ = os.Remove(stagedPath)
+		return err
 	}
-	if len(data) > maxHistoryRecord {
-		return edge.ErrHistoryLimit
+	defer func() { _ = os.Remove(stagedPath) }()
+	if err := os.Remove(stagedPath); err != nil {
+		return err
 	}
-	_, err = fsq.WriteStateFile(s.dir, historyIndexFile+".unreadable", data, 0600)
-	return err
+	if err := os.Link(filepath.Join(s.dir, historyIndexFile), stagedPath); err != nil {
+		return fmt.Errorf("preserve corrupt history index: %w", err)
+	}
+	if err := os.Rename(stagedPath, filepath.Join(s.dir, historyIndexFile+".unreadable")); err != nil {
+		return fmt.Errorf("preserve corrupt history index backup: %w", err)
+	}
+	return fsq.SyncDir(s.dir)
 }
 
 type historyUnreadable struct {
