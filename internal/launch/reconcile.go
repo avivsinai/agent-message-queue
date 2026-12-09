@@ -495,7 +495,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			copied := *journal.JoinBinding
 			joinBinding = &copied
 		} else {
-			backendName, backend, detect, create, recoveredCreate, err = recoverJournal(request, journal, binding, hasBinding, &result)
+			backendName, backend, detect, create, recoveredCreate, err = classifyJournalRecovery(request, journal, binding, hasBinding, &result)
 			outcomeReported = recoveredCreate
 			if err != nil {
 				return result, err
@@ -881,10 +881,6 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 		}
 	}
 	return planned, nil
-}
-
-func recoverJournal(request ReconcileRequest, journal LaunchJournal, binding BindingRecord, hasBinding bool, result *ReconcileResult) (string, Backend, DetectResult, CreateResult, bool, error) {
-	return classifyJournalRecovery(request, journal, binding, hasBinding, result)
 }
 
 // classifyJournalRecovery performs the read-only admission for whole-layout
