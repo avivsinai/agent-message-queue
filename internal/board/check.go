@@ -275,15 +275,16 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 				title := card.Title
 				switch card.Stage {
 				case StageReady:
-					if st.WorkMeasured && !hasStarted && st.readyNeglected(*card, readyGrace, now) {
-						added := add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work unstarted for %s with no activity in that time: %s", seat, st.State.Title(), age(now.Sub(st.readySince(*card))), title))
+					if !hasStarted && st.readyNeglected(*card, m.Stations, readyGrace, now) {
+						added := add(st, ProblemReadyNotBegun, id, fmt.Sprintf("%s is %s and has ready work unstarted for %s with no activity in the past %s: %s", seat, st.State.Title(), age(now.Sub(st.readySince(*card))), age(readyGrace), title))
 						if added != nil {
 							added.readyTitle, added.readyWait = title, now.Sub(st.readySince(*card))
 						}
 					}
 				case StageInProgress:
-					if st.workObserved() && !card.StageSince.IsZero() && now.Sub(card.StageSince) > cfg.LivenessWindow {
-						add(st, ProblemNotWorked, id, fmt.Sprintf("%s is in progress for %s, and its owner %s shows no work for %s (%s)", title, age(now.Sub(card.StageSince)), seat, age(now.Sub(st.WorkActivity)), st.StateWhy))
+					if st.workObserved() && !card.StageSince.IsZero() && now.Sub(card.StageSince) > cfg.LivenessWindow &&
+						!st.cardOwnerActive(*card, m.Stations, cfg.LivenessWindow, now) {
+						add(st, ProblemNotWorked, id, fmt.Sprintf("%s is in progress for %s, and its owner %s shows no activity in the past %s (%s)", title, age(now.Sub(card.StageSince)), seat, age(cfg.LivenessWindow), st.StateWhy))
 					}
 				}
 			}
@@ -595,7 +596,7 @@ func expiredBeadLease(st Station, cards map[string]*Card, now time.Time) (*Card,
 	return best, bestExp
 }
 
-func handleActiveElsewhere(stations []Station, st Station, cfg Config, now time.Time) bool {
+func handleActiveElsewhere(stations []Station, st Station, window time.Duration, now time.Time) bool {
 	for _, other := range stations {
 		if other.Handle != st.Handle || other.Session == st.Session {
 			continue
@@ -603,7 +604,7 @@ func handleActiveElsewhere(stations []Station, st Station, cfg Config, now time.
 		if other.State == StationWorking {
 			return true
 		}
-		if latest := seatLatestEvidence(other); !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
+		if latest := seatLatestEvidence(other); !latest.IsZero() && now.Sub(latest) <= window {
 			return true
 		}
 	}
@@ -621,7 +622,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 	}
 	workAsks := openWorkForSeat(m, st)
 	expiredCard, leaseExp := expiredBeadLease(st, cards, now)
-	if expiredCard != nil && st.HandleSessions > 0 && handleActiveElsewhere(m.Stations, st, cfg, now) {
+	if expiredCard != nil && st.HandleSessions > 0 && handleActiveElsewhere(m.Stations, st, cfg.LivenessWindow, now) {
 		expiredCard, leaseExp = nil, time.Time{}
 	}
 	if len(workAsks) == 0 && expiredCard == nil {

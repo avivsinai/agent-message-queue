@@ -26,7 +26,7 @@ func TestCheck(t *testing.T) {
 		// m0ef, 2026-11-28: the board reported a worker idle with ready work
 		// three minutes after its task was sent. Ready work alarms only
 		// after ready_grace with no activity of any kind.
-		{name: "quiet seat neglects ready work past the grace", state: StationQuiet, stage: StageReady, want: ProblemReadyNotBegun, card: "one", full: "s1/amit is Quiet and has ready work unstarted for 45 min with no activity in that time: First card"},
+		{name: "quiet seat neglects ready work past the grace", state: StationQuiet, stage: StageReady, want: ProblemReadyNotBegun, card: "one", full: "s1/amit is Quiet and has ready work unstarted for 45 min with no activity in the past 15 min: First card"},
 		{name: "quiet seat within the grace does not alarm", state: StationQuiet, stage: StageReady, card: "one"},
 		// Observed 11:42 UTC: the reviewer seat had handed the card for
 		// review and still read idle with ready work. Its last activity is
@@ -471,6 +471,54 @@ func TestFloorKeepsNotifierHandleThatOwnsWork(t *testing.T) {
 	if len(problems) != 1 || problems[0].Kind != ProblemReadyNotBegun {
 		t.Fatalf("problems = %+v, want one %s", problems, ProblemReadyNotBegun)
 	}
+}
+
+// 02mv: a sessionless task with a trailer-linked PR was called unstarted by
+// the quiet namesake of the seat that had just sent mail.
+func TestAssignedWorkUsesPublishedPRAndSharedSeatActivity(t *testing.T) {
+	now := time.Date(2026, 12, 9, 13, 30, 0, 0, time.UTC)
+	old := now.Add(-time.Hour)
+	fact := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-task"}, State: StateQueued,
+		Owner: Owner{Kind: OwnerAgent, Handle: "worker"}, UpdatedAt: old, Reason: Reason{Since: old}}
+	s := Snapshot{Generation: 1, PublishedAt: now, Tasks: map[string]Task{
+		"task": {ID: "task", Title: "Assigned task", Authority: "beads", Fact: fact},
+	}}
+	roster := []RosterEntry{
+		{Session: "active", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastSentAt: now.Add(-10 * time.Minute)},
+		{Session: "quiet", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"},
+	}
+	s.Input.Results = []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, Roster: roster,
+		AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "active"}, {Name: "quiet"}}}}}}
+	workers := []WorkerUsage{}
+	for _, r := range roster {
+		workers = append(workers, WorkerUsage{Session: r.Session, Handle: r.Handle, Usage: []Usage{{Window: usage.Window5h, AsOf: old}}})
+	}
+	s.Usage = &UsageView{Accounts: []AccountUsage{{Key: "pi:test", Harness: "pi", Workers: workers}}}
+	check := func(want Stage) {
+		t.Helper()
+		m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
+		if stage := m.FlowCards()["task"].Stage; stage != want {
+			t.Errorf("task stage = %s, want %s", stage, want)
+		}
+		problems, err := Check(m, m.Config, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, problem := range problems {
+			if problem.Kind == ProblemReadyNotBegun || problem.Kind == ProblemNotWorked {
+				t.Errorf("false inactivity notice: %+v", problem)
+			}
+		}
+	}
+	check(StageReady)
+	task := s.Tasks["task"]
+	task.Fact.State = StateActive
+	s.Tasks["task"] = task
+	check(StageInProgress)
+	pr := radarCard("", "", "").Items[0]
+	pr.Relations = []Relation{{Kind: RelationSameWork, To: fact.Ref, Basis: "pr_trailer"}}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+	check(StageInReview)
 }
 
 // The terminal board showed every overdue owner question as permission to take a default.
