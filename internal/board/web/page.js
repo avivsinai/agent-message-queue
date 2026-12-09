@@ -128,6 +128,7 @@
     window.setTimeout(function () {
       if (target) { target.scrollIntoView({block:"start"}); } else { window.scrollTo(0, 0); }
     }, 0);
+    if (current === "team" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     save();
   }
   views.forEach(function (view) {

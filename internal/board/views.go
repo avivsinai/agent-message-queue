@@ -67,6 +67,13 @@ var boardViews = viewRegistry{
 		},
 	},
 	{
+		ID: "team", Title: "Team", nav: secondaryNav,
+		prepare: func(s Snapshot, m *Model, _ bool) error { s.fillTeam(m); return nil },
+		page:    func(_ *pageData, m Model) any { return m.TeamPage },
+		text:    func(b *strings.Builder, m Model) { writeTeam(b, m.TeamPage) },
+		fields:  teamViewFields,
+	},
+	{
 		ID: "cost", Title: "Cost", nav: primaryNav, page: costViewPage, text: writeUsage,
 		fields: func(m Model) map[string]any {
 			out := map[string]any{}

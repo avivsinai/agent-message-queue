@@ -104,6 +104,9 @@ type Model struct {
 	// Decisions are retained decision records, including older and one-way
 	// records that never appear among the Inbox's overrule actions.
 	Decisions DecisionView `json:"decisions"`
+	// TeamPage is prepared only for the Team view. Selected machine facts
+	// come through its ViewSpec rather than serializing presentation labels.
+	TeamPage TeamViewPage `json:"-"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
 	Orders      []StandingOrder `json:"orders"`

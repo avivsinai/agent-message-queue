@@ -198,6 +198,26 @@ func (l *Live) beforeRead() {
 		l.Wait()
 	}
 }
+
+// teamRecordsReady checks records outside the immutable publication. A
+// mission writer can atomically rename a record after a queue commit without
+// changing its generation, so the publication check alone is insufficient.
+func (l *Live) teamRecordsReady() bool {
+	l.mu.Lock()
+	baseRoot, sessions := l.model.BaseRoot, l.model.TeamPage.Sessions
+	l.mu.Unlock()
+	if baseRoot == "" {
+		return len(sessions) == 0
+	}
+	for _, session := range sessions {
+		current, err := readTeamMission(baseRoot, session.Session)
+		if err != nil || current != session.Mission {
+			return false
+		}
+	}
+	return true
+}
+
 func (l *Live) run(ctx context.Context, force bool) {
 	defer func() {
 		l.mu.Lock()
@@ -211,7 +231,7 @@ func (l *Live) run(ctx context.Context, force bool) {
 		l.mu.Lock()
 		key := l.key
 		l.mu.Unlock()
-		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) {
+		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) && l.teamRecordsReady() {
 			return
 		}
 	}
@@ -326,6 +346,12 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.Error(w, "forbidden host", http.StatusForbidden)
 			return
 		}
+		// A fragment is not sent in HTTP requests. The redirect has no
+		// fragment, so the browser retains #team--session on this alias.
+		if token != "" && r.Method == http.MethodGet && r.URL.EscapedPath() == "/team" && r.URL.RawQuery == "" && !r.URL.ForceQuery {
+			http.Redirect(w, r, "/"+token+"/team", http.StatusTemporaryRedirect)
+			return
+		}
 		seg, rest, slash := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 		if subtle.ConstantTimeCompare([]byte(seg), []byte(token)) != 1 {
 			http.NotFound(w, r)
@@ -351,7 +377,7 @@ func (l *Live) Handler(token, host string) http.Handler {
 			return
 		}
 		switch rest {
-		case "":
+		case "", "team":
 			l.mu.Lock()
 			page := l.page
 			l.mu.Unlock()

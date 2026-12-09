@@ -63,6 +63,7 @@ is true for this pass; the source's name is the incident identity.
 | `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
+| `--view team` | Declared session teams, optional Mission records, shared seat facts and a bounded direct conversation. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
@@ -86,7 +87,9 @@ commands.
 The HTML starts with one navigation bar and a closed More menu. The
 `Navigation` control beside Appearance opts into a desktop sidebar at 960 px
 and above, retaining the same navigation DOM and a browser-local choice. Every
-face keeps the Floor and Cost names. Print removes navigation and gives every
+face keeps the Floor and Cost names. Team is under More. The live Team address
+`/<token>/team#team--<session>` selects one declared session; `/team` redirects
+without discarding that fragment. Print removes navigation and gives every
 view a full-width column.
 
 ## The card
@@ -260,6 +263,50 @@ note and notifier mode, doorbell-parked and roster JSON keys from
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
 The Floor wake line shows `bridge not loaded` when doctor reports an
 unloaded pi bridge for new mail.
+
+## Team
+
+Team groups declared lead and coder members by session and reuses the same seat
+projection as Coders. The coordinator is routing evidence, not an extra member
+card. Each page reuses
+launch role, model and folder, Floor state, opt-in hook activity, and seven-day
+seat usage. Home prefixes are replaced with `~`; an absolute path outside the
+known home contributes only its folder name. Harness and handle never supply a
+missing model or role. Cost stays unpriced when the usage record cannot price
+it, and hook activity does not change the Floor state.
+
+The session's unique declared `lead` is its team lead. Exactly one declared
+`coordinator` across the published roster is its general lead. Missing roles
+say `not recorded`; more than one says `ambiguous`. Human mailboxes are not
+agent seats. These rules never infer identity from a handle or presence claim.
+
+Mission comes only from the optional owner record
+`<base-root>/extensions/teams/<session>.json`, read as an owned regular file
+of at most 16 KiB. It carries `schema_version: 1`, the matching `session`, an
+optional `mission`, a valid RFC 3339 `updated_at`, plus optional `repo_key`
+and `created`. The repository key is a plain name, at most 200 Unicode code
+points, never a path; when present, `created` is RFC 3339. These fields render
+as `Repo` and `open since`, with missing or unreadable values distinguished.
+Invalid, unreadable or
+non-regular records are unavailable, never treated as empty. A missing or
+empty Mission says `Not in the team record`; neither chat text nor file
+timestamps replace it. The unnamed base roster does not have a Mission record.
+
+Conversation contains only canonical p2p messages with one recipient, between
+the declared team members and the general lead, with evidence observed in the
+current session. Seat facts and usage match both session and handle.
+Custom threads, broadcasts, unrelated sessions and inferred roles are excluded.
+At most six connections and the newest 50 messages per connection are read.
+Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
+text is masked and full hexadecimal commit hashes keep nine characters. Native
+`Show all` / `Show less` expands the bounded text, not another source read.
+Unreadable evidence leaves metadata visible but withholds its text explicitly.
+`teams[]` in Team JSON carries these records and raw facts without display
+labels or record paths.
+
+The view orders header facts, Mission, latest direct team-lead report to the
+general lead, Agents, and conversation like the reference Team page. It has no
+forms or write handlers. Its own script only retains chat reading positions.
 
 ## Cost
 

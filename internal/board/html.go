@@ -21,15 +21,24 @@ var (
 	//go:embed web/views/*.html
 	viewTemplates embed.FS
 	//go:embed web/page.css
-	pageCSS string
+	basePageCSS string
 	//go:embed web/page.js
-	pageJS string
+	basePageJS string
+)
+
+var (
+	pageCSS = basePageCSS + "\n" + teamCSS
+	pageJS  = basePageJS + "\n" + teamJS
 )
 
 var pageTemplate = loadPageTemplate()
 
 func loadPageTemplate() *template.Template {
-	t := template.Must(template.New("page").Funcs(template.FuncMap{"stripArgs": stripArgs}).Parse(pageHTML))
+	funcs := template.FuncMap{"stripArgs": stripArgs}
+	for name, fn := range teamPageFuncs {
+		funcs[name] = fn
+	}
+	t := template.Must(template.New("page").Funcs(funcs).Parse(pageHTML))
 	return template.Must(t.ParseFS(viewTemplates, "web/views/*.html"))
 }
 

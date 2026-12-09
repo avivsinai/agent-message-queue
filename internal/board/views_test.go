@@ -72,6 +72,26 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 			t.Fatalf("%s missing or out of order in main sections", name)
 		}
 	}
+	teamSpec, err := views.lookup("team")
+	if err != nil || teamSpec.nav != secondaryNav {
+		t.Fatalf("Team must be under More: %+v, %v", teamSpec, err)
+	}
+	floorAt := strings.Index(html, `data-view="floor"`)
+	teamAt := strings.Index(html, `data-view="team"`)
+	costAt := strings.Index(html, `data-view="cost"`)
+	if floorAt < 0 || teamAt <= floorAt || costAt <= teamAt {
+		t.Fatal("Team content must follow Floor and precede Cost")
+	}
+	if !strings.Contains(html, `data-view-link="team"`) {
+		t.Fatal("Team missing from the More navigation")
+	}
+	var teamText strings.Builder
+	if err := teamSpec.WriteText(&teamText, m); err != nil || teamText.Len() == 0 {
+		t.Fatalf("Team text: %v", err)
+	}
+	if fields := teamSpec.JSONFields(m); fields["view"] != "team" {
+		t.Fatalf("Team fields: %+v", fields)
+	}
 	if !strings.Contains(html, `data-view="decisions"`) {
 		t.Fatal("Decisions missing from main sections")
 	}

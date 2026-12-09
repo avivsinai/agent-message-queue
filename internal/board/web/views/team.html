@@ -1,0 +1,58 @@
+{{with .Data}}
+<section class="view view-team" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
+  <div class="view-heading"><h1 id="heading-{{$.ID}}">{{$.Title}}</h1></div>
+  {{if not .Sessions}}<p class="team-nothing">No team with a declared lead or coder was found.</p>{{end}}
+  {{range $team := .Sessions}}
+  <article class="team-session" id="{{$team.ID}}">
+    <header class="team-head">
+      <div class="team-head-main">
+        <div class="team-title"><h2 id="{{$team.ID}}-title">{{$team.Name}}</h2>
+          {{with $team.LeadSession}}<span class="station-word station-{{.State}}"><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}
+        </div>
+        <p class="team-facts">{{teamFacts $team}}</p>
+      </div>
+    </header>
+    <div class="team-body">
+      <aside class="team-card" aria-labelledby="{{$team.ID}}-title">
+        <section class="team-section"><h3>Mission</h3>
+          {{if $team.Mission.ReadError}}<p class="team-small team-error">The team Mission record could not be read.</p><p>Not in the team record.</p>
+          {{else if $team.Mission.Text}}<p class="team-small">Updated <time datetime="{{$team.Mission.UpdatedAt}}">{{teamTime $team.Mission.UpdatedAt}}</time></p><p class="team-quote">{{$team.Mission.Text}}</p>
+          {{else}}<p>Not in the team record.</p>{{end}}
+        </section>
+        <section class="team-section"><h3>Last report to the lead</h3>
+          {{with $team.Conversation.LastReport}}<p class="team-small">From {{.Message.From}}, <time datetime="{{.Message.Created}}">{{.Message.When}}</time></p><p class="team-quote">{{.Text}}</p>
+          {{else}}{{if $team.Conversation.ReportIncomplete}}<p class="team-small">No report among the displayed messages.</p>{{else}}<p class="team-small">No report yet.</p>{{end}}{{end}}
+        </section>
+        <section class="team-section"><h3>Agents</h3>
+          {{range $team.Agents}}<div class="team-agent"><div class="team-agent-line">
+            <div class="team-agent-who"><span class="team-agent-name">{{.Handle}}</span><span class="team-model">{{.RoleLabel}}</span>{{if .Model}}<span class="team-model">Model {{.Model}}</span>{{end}}{{if .Directory}}<span class="team-model">{{.Directory}}</span>{{end}}{{if .Activity}}<span class="team-model">Activity {{.Activity.State}}{{if .Activity.BackgroundActive}} · background{{end}}{{if .Activity.ObservedAt}} · <time datetime="{{.Activity.ObservedAt}}">{{teamTime .Activity.ObservedAt}}</time>{{end}}</span>{{end}}{{if and (eq .State "unknown") .Why}}<span class="team-model">{{.Why}}</span>{{end}}</div>
+            <div class="team-agent-side"><span class="station-word station-{{.State}}"><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span></div>
+          </div></div>
+          {{else}}<p class="team-small">No declared seats.</p>{{end}}
+          {{if eq (teamCoderCount $team.Agents) 0}}<p class="team-small team-no-coders">No coders yet.</p>{{end}}
+        </section>
+      </aside>
+      <section class="team-thread" aria-label="Conversation">
+        {{if $team.Conversation.BodyReadError}}<p class="team-note team-error">Some message bodies could not be verified. Metadata is shown without their text.</p>{{end}}
+        <div class="team-chat" aria-label="Messages" tabindex="0" data-team-chat="{{$team.ID}}">
+          <div class="team-stream">
+            <p class="team-intro">{{if $team.Conversation.Messages}}{{teamMessages (len $team.Conversation.Messages)}} from {{teamThreads (len $team.Conversation.Threads)}}, oldest first.{{else}}No direct messages recorded for these declared team connections.{{end}}</p>
+            {{range $team.Conversation.Threads}}{{if .Cut}}<p class="team-intro">Only the newest {{.Read}} messages between {{range $i, $handle := .Between}}{{if $i}} and {{end}}{{$handle}}{{end}} are shown.</p>{{end}}{{end}}
+            {{range $team.Conversation.Messages}}<article class="team-msg">
+              <span class="team-badge r-{{.BadgeClass}}" aria-hidden="true">{{.Badge}}</span>
+              <div class="team-msg-body"><div class="team-msg-head"><span class="team-who">{{.From}}</span> to {{range $i, $handle := .To}}{{if $i}}, {{end}}{{$handle}}{{else}}no one{{end}}{{if .KindLabel}} · {{.KindLabel}}{{end}} · <time datetime="{{.Created}}">{{.When}}</time></div>
+                {{if .Subject}}<div class="team-subject">{{.Subject}}</div>{{end}}
+                {{if .BodyReadError}}<p class="team-note">Message body unavailable.</p>{{end}}
+                {{if and .Body .Long}}<details class="team-more"><summary><span class="team-closed-label">Show all</span><span class="team-open-label">Show less</span></summary><div class="team-text">{{.Body}}</div></details>
+                {{else if .Body}}<div class="team-text">{{.Body}}</div>{{end}}
+                {{if .BodyCut}}<p class="team-note">The message is longer. This shows its first 4,096 characters.</p>{{end}}
+              </div>
+            </article>{{end}}
+          </div>
+        </div>
+      </section>
+    </div>
+  </article>
+  {{end}}
+</section>
+{{end}}

@@ -12,7 +12,8 @@ A static HTML page that `amq-board --html --out <file>` renders from Go
 `html/template`. The files are under `internal/board/web/`: one template, one
 hand-written stylesheet, and one script, plus one server-rendered template
 per `ViewSpec` model projection under `views/`. The page embeds only its publication
-identity and the attachable tasks; message bodies and complete evidence stay in
+identity and the attachable tasks, plus bounded Team message excerpts; complete bodies and
+complete evidence stay in
 `--json`. Every task, pull request, issue, and request carries a one-sentence
 summary cut from its own prose; the page never embeds a full body. Growing groups show their count and newest entries. No external
 fonts, scripts, or CDNs.
@@ -93,6 +94,7 @@ structured identity controls how source records are grouped.
   older than 14 days, folds the old Older-requests view into Requests as one
   disclosure of the newest 200. Every reply-by time reads in the viewer's
   local time and turns to an overdue warning once past.
+- Team shows each declared session's lead/coder members, optional Mission and repository metadata, latest direct report to the general lead, shared seat facts and a bounded direct-message conversation. Only one declared session team lead and one declared roster-wide coordinator establish report routing. Missing or ambiguous identities are explicit. Conversation evidence must be a canonical p2p message with one recipient and an observation in the current session; custom threads, broadcasts and unrelated sessions are excluded. At most six connections and the newest 50 messages per connection are read, and each displayed message exposes at most 4,096 Unicode code points. Mission data changes invalidate the live cache independently of queue publication. This view never writes tasks, messages or launch state.
 - Cost leads with current allowances and reset times. When the snapshot
   identifies billing kinds, the fleet figures show subscription estimates,
   metered charges, internal tokens and unknown usage separately. Provider
@@ -116,7 +118,7 @@ structured identity controls how source records are grouped.
 - Inbox, Home, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Home links to the full views. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Decisions, Requests, Standing orders, History, and Sources sit under More; Agents and
+  limits. Decisions, Team, Requests, Standing orders, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.
