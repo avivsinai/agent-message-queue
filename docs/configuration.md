@@ -150,20 +150,41 @@ remote snapshot. Transcript history lives under `history-v1/`:
 - `collector.lock` and `journal.json` belong only to history collection.
   They are separate from the plan-facts lock and journal. Completed attempts
   are pruned on the same rules as the plan-facts journal.
-- `index.json` holds per-transcript cursors and is capped at 32 MiB.
-- Named per-transcript records hold compact response keys, attribution, and
-  counts, not message text. Each record is capped at 128 MiB. Invalid files
-  move aside under one `.unreadable` name.
+- `index.json` holds per-transcript cursors and is capped at 32 MiB. Named
+  per-transcript records hold compact response keys, attribution, and counts,
+  not message text. Each record is capped at 128 MiB. Both read and write
+  enforce these caps. A write that would exceed one is refused before replacing
+  the last readable file. Invalid files read from disk move aside under one
+  `.unreadable` name.
 - A history pass has its own deadline and byte budget (512 MiB by default).
-  Record reads count against it. If required record/header reads exhaust it,
-  one complete source row can still advance the cursor; this avoids a stalled
-  tiny append budget. One transcript line is capped at 16 MiB; a larger line
-  is skipped through its next newline so later rows remain readable.
-  Unverified row and file format versions stay in the records with an explicit count.
+  It checks the deadline between line chunks and recovery records. Record and
+  recovery reads count against its byte budget. A tiny pass can advance one
+  bounded source row or recovered record past its remaining budget, which
+  prevents a stalled cursor. One transcript line is capped at 16 MiB; a
+  larger line is skipped through its next newline, without advancing further
+  after the deadline. Unverified row and file format versions stay in the
+  records with an explicit count.
+- Index recovery processes sorted records in bounded batches. A committed
+  batch stores its file metadata and last processed record filename, so the
+  next pass resumes after that checkpoint. `Pending` remains set until the
+  rebuilt index is complete, and reading that incomplete state returns a
+  typed pending error. Ordinary record writes use the same pending protocol.
+- An oversized record keeps its last valid cursor and reports a write failure;
+  other files can continue while the global index and budgets fit. If the
+  global index cannot fit, its last readable checkpoint and `Pending` state
+  remain intact and the failure continues to be reported. Limits never cause
+  silent deletion of valid history or bypass the configured budgets.
+- This is a machine-local, full-history archive: valid records, including
+  those for transcripts no longer present, are retained indefinitely. There
+  is no total on-disk cap or automatic eviction. Per-file and per-index limits
+  are not retention limits. Disabling usage collection stops new work; the
+  explicit reset below is how an operator discards this retained history.
 - A one-shot sync does not collect history. Watch passes use the caller's
   history deadline and retain partially completed work before the next pass.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
-  The next watch pass rebuilds it, capped as above.
+  The next watch pass rebuilds it from surviving source transcripts, capped as
+  above. This reset permanently discards retained history for deleted
+  transcripts. There is no automatic deletion of those records.
 
 ## Machine agent credential
 

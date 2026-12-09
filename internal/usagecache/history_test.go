@@ -1,6 +1,7 @@
 package usagecache
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -129,9 +130,16 @@ func TestHistoryRecoveryRetainsValidRecords(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(store.dir, historyIndexFile+".unreadable")); err != nil {
 		t.Fatalf("recovery copy is missing: %v", err)
 	}
-	records, err := store.RecoverRecords()
+	budget := int64(maxHistoryIndex)
+	records, after, err := store.RecoverRecords(context.Background(), "", &budget)
 	file, kept := records[record.Path]
-	if err != nil || len(records) != 1 || !kept || !file.Missing || file.RecordSize == 0 {
+	if err != nil || len(records) != 1 || !kept || !file.Missing || file.RecordSize == 0 || after != "" {
 		t.Fatalf("recovered records = %+v, %v", records, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	records, after, err = store.RecoverRecords(ctx, "", &budget)
+	if !errors.Is(err, context.Canceled) || len(records) != 0 || after != "" {
+		t.Fatalf("canceled recovery decoded records: records=%d after=%q err=%v", len(records), after, err)
 	}
 }

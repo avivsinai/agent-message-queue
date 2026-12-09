@@ -54,6 +54,7 @@ type historyStats struct {
 	bytesRead                        int64
 	more                             bool
 	errors, unknown, skipped         int
+	tooLarge                         int
 }
 
 func historyDue(req Request, attempts []usage.Attempt, store edge.HistoryPersistence, now time.Time) bool {
@@ -128,8 +129,13 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	}
 	stats, err := collectHistoryPass(ctx, req.History, store, fx.History, fx.Clock, deadline(now, ctx))
 	var got usage.Result
-	if err != nil {
+	if errors.Is(err, edge.ErrHistoryLimit) {
+		got = infraFailure(usage.FailCacheWrite, err)
+	} else if err != nil {
 		got = infraFailure(usage.FailCacheRead, errors.New("history pass could not finish"))
+	}
+	if stats.tooLarge > 0 {
+		got = usage.Merge(got, infraFailure(usage.FailCacheWrite, fmt.Errorf("%d transcript records exceed the encoded-size limit", stats.tooLarge)))
 	}
 	if stats.errors > 0 {
 		got = usage.Merge(got, infraFailure(usage.FailCacheRead, fmt.Errorf("%d transcript reads could not finish", stats.errors)))
@@ -173,11 +179,12 @@ type historyPass struct {
 	afterScan func() error
 }
 
+func (p *historyPass) expired() bool {
+	return p.ctx.Err() != nil || !p.deadline.IsZero() && !p.clock().Before(p.deadline)
+}
+
 func (p *historyPass) spent() bool {
-	if p.ctx.Err() != nil || p.bytes <= 0 {
-		return true
-	}
-	return !p.deadline.IsZero() && !p.clock().Before(p.deadline)
+	return p.expired() || p.bytes <= 0
 }
 
 type historyFold struct {
@@ -286,36 +293,54 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		byteBudget = 512 << 20
 	}
 	pass := &historyPass{ctx: ctx, bytes: byteBudget, clock: clock, deadline: wallDeadline}
+	stats := historyStats{}
 	index, err := store.LoadIndex()
+	if errors.Is(err, edge.ErrHistoryPending) {
+		err = nil
+	}
 	if err != nil {
+		if !errors.Is(err, edge.ErrCorrupt) {
+			return stats, err
+		}
 		if err := store.SetAsideIndex(); err != nil {
 			return historyStats{}, err
 		}
 		index = edge.HistoryIndex{Files: map[string]edge.HistoryFile{}}
-		records, recoveryErr := store.RecoverRecords()
-		if recoveryErr != nil {
-			return historyStats{}, recoveryErr
-		}
-		for path, file := range records {
-			index.Files[path] = file
-		}
+		index.Recovery = &edge.HistoryRecovery{}
 	}
 	if index.Files == nil {
 		index.Files = map[string]edge.HistoryFile{}
 	}
-	if index.Pending {
-		records, recoveryErr := store.RecoverRecords()
-		if recoveryErr != nil {
-			return historyStats{}, recoveryErr
-		}
+	if index.Pending && index.Recovery == nil {
+		index.Recovery = &edge.HistoryRecovery{}
+	}
+	if index.Recovery != nil {
+		before := pass.bytes
+		records, after, recoveryErr := store.RecoverRecords(ctx, index.Recovery.After, &pass.bytes)
+		stats.bytesRead += before - pass.bytes
 		for path, file := range records {
 			index.Files[path] = file
 		}
-		index.Revision++
+		if recoveryErr == nil && after == "" {
+			index.Recovery, index.Pending = nil, false
+			index.Revision++
+			if err := store.SaveIndex(index); err != nil {
+				return stats, err
+			}
+		} else {
+			if len(records) > 0 || after != index.Recovery.After {
+				index.Recovery.After = after
+				index.Pending, index.More = true, true
+				if err := store.SaveIndex(index); err != nil {
+					return stats, err
+				}
+			}
+			return stats, recoveryErr
+		}
 	}
 	priorMore := index.More
 	files, listingErrors := historyPaths(config, pass, decoder)
-	stats := historyStats{files: len(files), errors: listingErrors}
+	stats.files, stats.errors = len(files), listingErrors
 	seen := map[string]bool{}
 	for _, file := range files {
 		seen[file.path] = true
@@ -391,6 +416,9 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		mode, updated, err := collectHistoryFile(file, index.Files[file.path], store, pass, decoder)
 		stats.bytesRead += before - pass.bytes
 		if err != nil {
+			if errors.Is(err, edge.ErrHistoryLimit) {
+				stats.tooLarge++
+			}
 			stats.errors++
 			continue
 		}
@@ -734,6 +762,12 @@ func historyScan(pass *historyPass, f *os.File, offset int64, key []byte, fn fun
 func historyReadLine(r *bufio.Reader, pass *historyPass) (line []byte, n int64, complete, tooLong bool, err error) {
 	var out []byte
 	for {
+		if pass.expired() {
+			if err := pass.ctx.Err(); err != nil {
+				return nil, n, false, tooLong, err
+			}
+			return nil, n, false, tooLong, context.DeadlineExceeded
+		}
 		chunk, readErr := r.ReadSlice('\n')
 		pass.bytes -= int64(len(chunk))
 		n += int64(len(chunk))

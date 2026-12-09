@@ -85,6 +85,7 @@ options not repeated here.
 - [amq route explain](#amq-route-explain)
 - [amq route peers](#amq-route-peers)
 - [amq launch seat replace](#amq-launch-seat-replace)
+- [amq launch seat remove](#amq-launch-seat-remove)
 
 ## amq
 
@@ -257,7 +258,7 @@ Options:
 Subcommands:
   close  Close a vacant managed layout and release its binding.
   resume  Reopen eligible layouts after a reboot.
-  seat  Replace one exited tmux seat of a managed launch.
+  seat  Replace or remove one exited tmux seat of a managed launch.
 ```
 
 ## amq send
@@ -502,14 +503,18 @@ Usage:
 mailbox under the root: read messages (inbox/cur), sent copies (outbox/sent),
 receipts, and fetched remote files such as images (remote-files), oldest
 first by the creation stamp in the message id, else the modification time. A size
-(B, KB, MB or GB) bounds each mailbox's history by file size. Unread mail,
-dead letters and their receipts, a message whose header does not parse,
-extension data, every copy of a message that 'amq thread open --max-age 0'
+(B, KB, MB or GB) bounds each mailbox's history by file size.
+Unread mail, dead letters and their receipts, a message whose header does not parse,
+messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',
+their receipts and referrers, extension data,
+every copy of a message that 'amq thread open --max-age 0'
 lists as open, with the replies that ref it, the messages that closed an
 obligation whose opener keeps a copy, and a remote file that
 unread mail or such a message names as
 [image: <path>] are never removed, and nothing is removed unless you run
-this command. A size bound can remove an image an agent has not opened
+this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,
+and their direct referrers stay until removed by hand.
+A size bound can remove an image an agent has not opened
 yet when no unread or open message names it. --history-older-than also
 removes unparsable follow-up timers set aside as follow-ups/*.bad; an
 armed follow-up timer is never removed.
@@ -1378,7 +1383,8 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 
 
 Subcommands:
-  replace  Replace one exited tmux seat with a fresh conversation.
+  replace  Replace one exited seat (tmux or rex) with a fresh conversation.
+  remove   Remove one exited, undeclared seat (tmux or rex) from the running layout.
 ```
 
 ## amq thread open
@@ -2714,7 +2720,7 @@ $ amq launch seat replace --help
 Usage:
   amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited tmux seat (retained pane or vanished pane in a session-owned layout) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
+Replace one exited seat (tmux or rex) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
@@ -2735,6 +2741,36 @@ Options:
         Existing session under the current project
   -stop
         Retire or recover a leftover wake on an already-exited seat before replacing
+  -wait duration
+        Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
+```
+
+## amq launch seat remove
+
+```text
+$ amq launch seat remove --help
+Usage:
+  amq launch seat remove (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--dry-run] [--if-generation TOKEN] [--json]
+
+Remove one exited seat (tmux or rex) from a running managed launch without touching surviving sibling seats, conversations, or mailboxes. Run from outside the target session.
+Remove the handle from .amq/launch.json first; seat remove refuses while it is still declared.
+Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
+
+Options:
+  -dry-run
+        Inspect without locking, retiring wakes, or mutating terminals
+  -handle string
+        Bound agent handle to remove
+  -if-generation string
+        Require this exact binding generation
+  -json
+        Emit amq/launch-seat/v1
+  -root string
+        Existing named session root under the current project
+  -session string
+        Existing session under the current project
+  -stop
+        Retire or recover a leftover wake on an already-exited seat before removing
   -wait duration
         Wait deadline for --stop wake retirement and recovery (1s..120s) (default 15s)
 ```
