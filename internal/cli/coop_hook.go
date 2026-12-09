@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -26,9 +27,13 @@ import (
 // active in the preamble.
 const coopHookPeerActive = 10 * time.Minute
 
+// coopHookBeadTimeout bounds the optional read-only bd query at SessionStart so
+// a slow or broken tracker never stalls session startup.
+const coopHookBeadTimeout = 2 * time.Second
+
 func runCoopHook(args []string) error {
 	fs := flag.NewFlagSet("coop hook", flag.ContinueOnError)
-	usage := usageWithFlags(fs, "amq coop hook session-start|stop|prompt|wait|codex-wait|codex-prompt|codex-stop",
+	usage := usageWithFlags(fs, "amq coop hook session-start|pre-compact|stop|prompt|wait|codex-wait|codex-prompt|codex-stop",
 		"Hook receivers for the co-op hooks; amq coop install-hooks installs them.",
 		"They read AM_ME, AM_ROOT and the session pin from the environment, or the",
 		"identity amq coop join bound to the session, and never read .amqrc. They exit",
@@ -42,6 +47,10 @@ func runCoopHook(args []string) error {
 		"rings this terminal. Without AM_ME or an absolute AM_ROOT, with a session pin",
 		"that does not match AM_ROOT, or when the mailbox does not exist, it prints",
 		"nothing.",
+		"",
+		"pre-compact records the harness's compaction, for a bounded wake grace.",
+		"A SessionStart from compact records the harness's completion. A missing or",
+		"stale record leaves the wake's behavior as it is with an older hook set.",
 		"",
 		"stop blocks the stop once for unread mail it has not reported yet. Under a",
 		"live wake it counts only mail created at or before the wake's startup",
@@ -81,11 +90,13 @@ func runCoopHook(args []string) error {
 		return nil
 	}
 	if fs.NArg() != 1 {
-		return UsageError("coop hook needs exactly one of: session-start, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
+		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
 	}
 	switch fs.Arg(0) {
 	case "session-start":
-		return writeCoopSessionStart(os.Stdout, time.Now())
+		return writeCoopSessionStart(os.Stdout, os.Stdin, time.Now())
+	case "pre-compact":
+		return writeCoopCompaction(os.Stdin)
 	case "stop":
 		return writeCoopStop(os.Stdin, os.Stdout)
 	case "prompt":
@@ -99,7 +110,7 @@ func runCoopHook(args []string) error {
 	case "codex-stop":
 		return runCoopStopCodex(os.Stdin, os.Stdout)
 	default:
-		return UsageError("coop hook needs exactly one of: session-start, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
+		return UsageError("coop hook needs exactly one of: session-start, pre-compact, stop, prompt, wait, codex-wait, codex-prompt, codex-stop")
 	}
 }
 
@@ -134,11 +145,12 @@ func coopHookContext() (root, me, session string, err error) {
 	return root, me, pin.Session, nil
 }
 
-func writeCoopSessionStart(w io.Writer, now time.Time) error {
+func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 	root, me, session, err := coopHookContext()
 	if err != nil || root == "" || me == "" {
 		return nil
 	}
+	completeCoopCompaction(stdin, root, me)
 	if info, err := os.Stat(fsq.AgentBase(root, me)); err != nil || !info.IsDir() {
 		return nil
 	}
@@ -161,6 +173,13 @@ func writeCoopSessionStart(w io.Writer, now time.Time) error {
 		fmt.Fprintf(&b, "\nInbox: %d unread. Run amq drain --for-turn.", unread)
 	}
 	b.WriteString("\nRequests still owed an answer: amq thread open --owed-by " + me + ".")
+	if claimed := coopHookClaimedBeads(me); len(claimed) > 0 {
+		if len(claimed) == 1 {
+			fmt.Fprintf(&b, "\nActive claimed bead: %s (bd show %s; renew lease with bd --actor %s heartbeat %s).", claimed[0], claimed[0], me, claimed[0])
+		} else {
+			fmt.Fprintf(&b, "\nActive claimed beads: %s (renew lease with bd --actor %s heartbeat <id>).", strings.Join(claimed, ", "), me)
+		}
+	}
 	seat := readSeatDoorbell(root, me)
 	switch {
 	case seat.ringer == doorbellNone:
@@ -239,4 +258,46 @@ func coopWaitRings(optIn bool) bool {
 func coopHookUnread(root, me string) (int, error) {
 	pending, err := coopStopPending(root, me)
 	return len(pending), err
+}
+
+// coopHookClaimedBeads queries the local Beads tracker read-only for
+// in-progress beads assigned to me. Any error or missing binary fails open
+// with nil so SessionStart stays fast and tracker-optional.
+func coopHookClaimedBeads(me string) []string {
+	bdPath, err := exec.LookPath("bd")
+	if err != nil {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), coopHookBeadTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bdPath, "--readonly", "--sandbox", "list", "--status", "in_progress", "--assignee", me, "--json", "--brief", "--limit", "20")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil
+	}
+	return parseClaimedBeadIDs(out)
+}
+
+func parseClaimedBeadIDs(raw []byte) []string {
+	type row struct {
+		ID string `json:"id"`
+	}
+	var rows []row
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		var env struct {
+			Data []row `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return nil
+		}
+		rows = env.Data
+	}
+	var ids []string
+	for _, r := range rows {
+		id := strings.TrimSpace(r.ID)
+		if id != "" && !strings.ContainsAny(id, " \t\r\n") && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }

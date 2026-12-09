@@ -1,4 +1,4 @@
-<!doctype html>
+{{define "page-start"}}<!doctype html>
 <html lang="en"{{if .Live}} data-live{{end}}{{if .Stale}} class="is-stale-snapshot"{{end}}>
 <head>
 <meta charset="utf-8">
@@ -10,12 +10,12 @@
 <link rel="icon" type="image/svg+xml" href="{{template "queue-mark"}}">
 <style>{{.CSS}}</style>
 </head>
-<body>
+<body data-default-view="{{.DefaultView}}">
 <p class="snapshot-stale is-stale" role="alert"{{if not .Stale}} hidden{{end}}>{{.StaleText}}</p>
 <script type="application/json" id="freshness-window">{{.FreshnessWindow}}</script>
 <a class="skip-link" href="#content">Skip to work</a>
 <header class="mast-band"><div class="mast">
-  <div class="mast-id"><a class="brand" href="#view-flow"><svg width="30" height="30" aria-hidden="true" focusable="false"><image width="30" height="30" href="{{template "queue-mark"}}"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
+  <div class="mast-id"><a class="brand" href="#view-flow"><svg width="30" height="30" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect width="16" height="16" rx="3"/><path d="M3 3h10v2H3zm0 4h8v2H3zm0 4h6v2H3z"/></svg>AMQ</a><span class="project">{{.Project}}</span></div>
   <div class="snapshot">
     <p class="mast-gen">Snapshot <time datetime="{{.Generated}}"{{if .Confirmed}} data-confirmed="{{.Confirmed}}"{{end}}>{{.Clock}}</time><span id="page-age" class="current-only"></span>{{if .Live}}<span id="live-state" class="live-state" aria-live="polite"></span>{{end}}</p>
     {{if .Live}}<button type="button" id="refresh">Refresh</button>{{end}}
@@ -25,319 +25,16 @@
 <div class="shell">
 <div class="workspace">
 <nav class="navigation" aria-label="Board views">
-  <a href="#view-inbox" data-view-link="inbox"{{if .Inbox.Count}} aria-label="Inbox, {{.Inbox.Count}} waiting"{{end}}>Inbox{{if .Inbox.Count}} <span class="nav-count">{{.Inbox.Count}}</span>{{end}}</a>
-  <a href="#view-flow" data-view-link="flow">Flow</a>
-  <a href="#view-floor" data-view-link="floor">Floor</a>
-  <a href="#view-cost" data-view-link="cost">Cost</a>
+  {{range .PrimaryNav}}{{template "nav-link" .}}{{end}}
   <details class="secondary-nav"><summary>More</summary><div>
-    <a href="#view-requests" data-view-link="requests">Requests</a>
-    <a href="#view-history" data-view-link="history">History</a>
-    <a href="#view-sources" data-view-link="sources">Sources</a>
+    {{range .SecondaryNav}}{{template "nav-link" .}}{{end}}
     <label class="appearance">Appearance <select id="appearance"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
   </div></details>
 </nav>
 <main id="content">
-{{with .Inbox}}
-<section class="view view-inbox" id="view-inbox"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} data-view="inbox" aria-labelledby="heading-inbox">
-  <div class="view-heading"><div><h1 id="heading-inbox">Inbox</h1><p class="view-headline">{{.Headline}}</p></div></div>
-  <div class="inbox-layout"><div class="inbox-decisions">
-  <div class="work-list">{{range .Items}}
-  <article class="strip owner-item"{{if and $.WriteToken .QuestionKey}} data-question="{{.QuestionKey}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
-    <div class="item-main">
-      <div class="owner-head"><h2 class="title" id="{{.ID}}-title">{{template "title" .}}</h2>{{if .Door}}<span class="flag"><span class="mark mark-door" aria-hidden="true"></span>One-way door</span>{{end}}{{if .Blocking}}<span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>Blocks work</span>{{end}}</div>
-      <div class="item-meta"><span class="item-state">{{.Kind}}</span>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{if .Unconfirmed}}<span>not confirmed</span>{{end}}{{if .ReplyBy}}<span{{if .Overdue}} class="is-overdue"{{end}}>{{.DeadlineLabel}} <time datetime="{{.ReplyByAt}}">{{.ReplyBy}}</time> ({{.ReplyIn}})</span>{{end}}</div>
-      {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
-      {{if .Link}}<p class="owner-link"><a href="{{.Link}}" target="_blank" rel="noopener noreferrer">Open pull request</a></p>{{end}}
-      {{$actionable := and $.WriteToken .QuestionKey}}{{if .Options}}<dl class="options">{{range .Options}}<dt>{{.Label}}{{if .Recommended}} <span class="recommended">Recommended</span>{{end}}</dt><dd>{{if .Summary}}<p>{{.Summary}}</p>{{end}}{{if .Why}}<p class="why-recommended">Why recommended: {{.Why}}</p>{{end}}{{if .Pros}}<div class="tradeoff"><p class="tradeoff-head">For:</p><ul>{{range .Pros}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if .Cons}}<div class="tradeoff"><p class="tradeoff-head">Against:</p><ul>{{range .Cons}}<li>{{.}}</li>{{end}}</ul></div>{{end}}{{if $actionable}}<button type="button" data-option="{{.Label}}"{{if .Recommended}} class="recommended-choice"{{end}} hidden>Choose {{.Label}}</button>{{end}}</dd>{{end}}</dl>{{end}}
-      {{if .IfLater}}<p class="if-later">If you answer later: {{.IfLater}}</p>{{end}}
-    </div>
-    {{if $actionable}}<div class="answer-controls" hidden>
-      <details class="own-words"><summary>Answer in your own words</summary><label>Your answer<textarea rows="3"></textarea></label><button type="button" data-answer>Send answer</button></details>
-      <p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div>
-    </div>{{end}}
-    {{if or .Buttons .NoAnswer .Link}}<div class="owner-actions">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if .NoAnswer}}<p class="command-unavailable">{{.NoAnswer}}</p>{{end}}{{if .Notes}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{range .Notes}}<p>{{.Command}}</p>{{end}}</div></details>{{end}}</div>{{end}}
-    {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
-  </article>{{else}}
-  <div class="empty"><h2>Nothing waits on you.</h2><p>Agents ask here when a decision is yours.</p></div>{{end}}
-  </div>
-  {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
-  {{if .Answered}}<details class="inbox-answered item-details">
-    <summary>Answered (last 12h) <span class="stage-count">{{len .Answered}}</span></summary>
-    <div class="detail-content work-list">{{range .Answered}}
-    <article class="strip answered-row" id="{{.ID}}" aria-labelledby="{{.ID}}-title">
-      <div class="item-main">
-        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .From}}<span class="c-owner">from {{.From}}</span>{{end}}</div>
-        <p class="decided-line">You answered <time datetime="{{.AnsweredAt}}">{{.AnsweredAge}}</time>: {{.Answer}}</p>
-        <p class="answer-read">{{.ReadStatus}}{{if .ReadAt}} <time datetime="{{.ReadAt}}">{{.ReadAge}}</time>{{end}}.</p>
-      </div>
-      {{with .Read}}<details class="item-details"><summary>Details</summary><div class="detail-content">{{template "cmd" .}}</div></details>{{end}}
-    </article>{{end}}
-    </div>
-  </details>{{end}}
-  {{if .Decided}}<section class="inbox-decided" aria-labelledby="inbox-decided">
-    <h2 class="request-group-head" id="inbox-decided">Decided without you</h2>
-    <p class="request-note">Agents recorded these in the last {{.DecidedWindow}}. Keeping one needs no action; the row leaves the list when the window closes and stays in History.</p>
-    <div class="work-list">{{range .Decided}}
-    <article class="strip decided-row"{{if and $.WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}" data-check-thread="{{.CheckThread}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
-      <div class="item-main">
-        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
-        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
-        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
-        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
-        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
-      </div>
-      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
-      {{else if .Buttons}}<details class="item-details overrule-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if and $.WriteToken .OverruleKey}}{{range .Options}}<button type="button" data-overrule-option="{{.}}" hidden>Overrule: choose {{.}}</button>{{end}}{{end}}</div></details>{{if and $.WriteToken .OverruleKey}}<div class="answer-controls overrule-controls" hidden><p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div></div>{{end}}{{end}}
-      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
-      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
-    </article>{{end}}
-    </div>
-    {{if .DecidedMore}}<details class="item-details decided-more"><summary>Show {{len .DecidedMore}} more</summary><div class="detail-content work-list">{{range .DecidedMore}}
-    <article class="strip decided-row"{{if and $.WriteToken .OverruleKey}} data-overrule="{{.OverruleKey}}" data-check-thread="{{.CheckThread}}"{{end}} id="{{.ID}}" aria-labelledby="{{.ID}}-title">
-      <div class="item-main">
-        <div class="owner-head"><h3 class="title" id="{{.ID}}-title">{{.Title}}</h3>{{if .Age}}<span>{{if .AgeAt}}<time datetime="{{.AgeAt}}">{{.Age}}</time>{{else}}{{.Age}}{{end}}</span>{{end}}</div>
-        {{if .Summary}}<p class="owner-summary">{{.Summary}}</p>{{end}}
-        <p class="decided-line">{{if .From}}{{.From}} chose{{end}}{{if not .From}}Chose{{end}} "{{.Chose}}".{{if .NotChosen}} Not chosen: {{.NotChosen}}.{{end}}</p>
-        {{if .Undo}}<p class="if-later">To undo: {{.Undo}}</p>{{end}}
-        {{if .TaskRef}}<p class="decided-task">Task: {{.TaskRef}}</p>{{end}}
-      </div>
-      {{if .Replied}}<div class="owner-actions"><p class="command-unavailable">You replied{{if .RepliedAge}} <time>{{.RepliedAge}} ago</time>{{end}}: {{.Replied}}</p></div>
-      {{else if .Buttons}}<details class="item-details overrule-details" id="{{.ID}}-overrule"><summary>Overrule</summary><div class="detail-content">{{range .Buttons}}<button type="button" class="copy" data-command="{{.Command}}">{{.Label}}</button>{{end}}{{if and $.WriteToken .OverruleKey}}{{range .Options}}<button type="button" data-overrule-option="{{.}}" hidden>Overrule: choose {{.}}</button>{{end}}{{end}}</div></details>{{if and $.WriteToken .OverruleKey}}<div class="answer-controls overrule-controls" hidden><p class="answer-result"></p><p class="answer-note"></p><div class="check-thread" hidden><label>Thread command<input readonly value="{{.CheckThread}}"></label> <button type="button" class="copy" data-command="{{.CheckThread}}">Copy thread command</button></div></div>{{end}}{{end}}
-      {{if not .Replied}}{{if and (not .Buttons) .NoOverrule}}<div class="owner-actions"><p class="command-unavailable">No overrule command: {{.NoOverrule}}.</p></div>{{end}}{{end}}
-      {{if .Commands}}<details class="item-details" id="{{.ID}}-details"><summary>Details</summary><div class="detail-content">{{range .Commands}}{{template "cmd" .}}{{end}}</div></details>{{end}}
-    </article>{{end}}
-    </div></details>{{end}}
-  </section>{{end}}
-  </div>
-  {{if or .Mail .OldMail}}<section class="inbox-mail" aria-labelledby="inbox-mail">
-    <h2 class="request-group-head" id="inbox-mail">Mail for you</h2>
-    <p class="request-note">Unread mail is not counted as a decision. Mail older than the obligation age{{if .MaxAge}} ({{.MaxAge}}){{end}} folds into one line.</p>
-    <div class="work-list">{{range .Mail}}
-    <article class="strip mail-row" aria-labelledby="{{.ID}}">
-      <div class="item-main"><h3 class="title" id="{{.ID}}">{{.Session}}</h3><div class="item-meta"><span>{{.Counts}}</span></div></div>
-      {{with .Read}}<div class="item-action"><button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy read command</button></div>
-      <details class="item-details"><summary>Details</summary><div class="detail-content">{{template "cmd" .}}</div></details>{{end}}
-    </article>{{end}}
-    {{if .OldMail}}<details class="item-details old-mail"><summary>{{.OldMail.Unread}} older unread {{if eq .OldMail.Unread 1}}message{{else}}messages{{end}} in {{.OldMail.Sessions}} {{if eq .OldMail.Sessions 1}}session{{else}}sessions{{end}}, oldest {{.OldMail.Oldest}}</summary><div class="detail-content">{{range .OldMail.Rows}}
-      <article class="strip mail-row"><div class="item-main"><h3 class="title">{{.Session}}</h3><div class="item-meta"><span>{{.Unread}} unread, oldest {{.Oldest}}</span></div></div>{{with .Read}}<div class="item-action"><button type="button" class="copy primary-copy" data-command="{{.Command}}">Copy read command</button></div>{{end}}</article>{{end}}
-      </div></details>{{end}}
-    </div>
-  </section>{{end}}
-  </div>
-</section>
+{{if .AnswerNotice}}<p class="answer-note" data-answer-notice>{{.AnswerNotice}}</p>{{end}}
 {{end}}
-{{with .Flow}}
-<section class="view view-flow" id="view-flow" data-view="flow" aria-labelledby="heading-flow">
-  <div class="view-heading"><div><h1 id="heading-flow">Flow</h1>
-    <p class="flow-counts">{{$hasWork := false}}{{range .Stages}}{{if .Count}}{{$hasWork = true}}<span>{{.Count}} <span class="stage-name">{{.Title}}</span></span> {{end}}{{end}}{{if not $hasWork}}<span>No work recorded.</span>{{end}}</p>
-  </div></div>
-  <section class="attention" aria-labelledby="needs-you">
-    <h2 class="attention-head" id="needs-you">{{if .Attention.Count}}<a class="attention-line" href="#{{.Attention.InboxLink}}" data-view-link="{{.Attention.View}}"><span class="flag flag-you"><span class="mark mark-flag" aria-hidden="true"></span>{{.Attention.Count}} {{if eq .Attention.Count 1}}item waits{{else}}items wait{{end}} on you in the Inbox</span></a>{{if .Attention.Oldest}} <span class="attention-age">oldest {{.Attention.Oldest}}</span>{{end}} <span class="attention-go" aria-hidden="true">→</span>{{else}}<span class="attention-none">Nothing waits on you.</span>{{end}}</h2>
-  </section>
-  {{template "coverage" .Coverage}}
-  <div class="flow-tools">
-  <details class="stage-rules"><summary><span class="flow-legend">{{.Legend}}</span> <span class="rules-link">How stages are decided</span></summary><div class="detail-content">
-    <p>Each card is in one stage. The first rule that matches decides it.</p>
-    <ol>
-      <li><strong>In review</strong>: a linked pull request is open and is not a draft.</li>
-      <li><strong>Blocked</strong>: the tracker records a blocker.</li>
-      <li><strong>In progress</strong>: the tracker says started, or the only open pull request is a draft.</li>
-      <li><strong>Shipped</strong>: done or merged recently, with a recorded close time.</li>
-      <li><strong>Ready</strong>: assigned and not started, and nothing blocks it.</li>
-      <li><strong>Backlog</strong>: everything else that is current: open with no assignee, paused, or admitted by you.</li>
-    </ol>
-    <p>A pull request joins a task card only when the task records it as the same work. A pull request that only names a bead stays its own card. Needs you is a flag, not a stage: it says who acts next. Older finished work is in <a href="#view-history">History</a>.</p>
-  </div></details>
-  <label class="search search-inline"><span>Search Flow</span><input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Title, person, or reference"></label>
-  </div>
-  <div class="flow-board">{{range .Stages}}
-    <section class="stage stage-{{.ID}}{{if eq .Count 0}} is-empty{{end}}" aria-labelledby="stage-{{.ID}}">
-      <h2 class="stage-head" id="stage-{{.ID}}"><span class="stage-mark" aria-hidden="true"></span><span class="stage-word">{{.Title}}</span> <span class="stage-count">{{.Count}}</span></h2>
-      {{if .Cards}}<ul class="stage-cards">{{range .Cards}}{{template "card" (stripArgs "flow" .)}}{{end}}</ul>{{else}}<p class="stage-empty">{{.Empty}}</p>{{end}}
-      {{if .More}}<a class="stage-more" href="#view-history">{{.More}}</a>{{end}}
-    </section>{{end}}
-  </div>
-  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
-</section>
-{{end}}
-{{with .Floor}}
-<section class="view view-floor" id="view-floor" data-view="floor" aria-labelledby="heading-floor">
-  <div class="view-heading"><div><h1 id="heading-floor">Floor</h1>{{if and (not $.Stale) .Counts}}<p class="floor-counts current-only">{{range .Counts}}<span class="station-word station-{{.State}}"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Text}}</span>{{end}}</p>{{end}}<p class="view-description current-facts">{{.Summary}}</p><p class="view-description stale-facts">{{.StaleSummary}}</p></div>
-  <label class="search">Search Floor<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Handle, session, or work"></label></div>
-  {{if .Problems}}<ul class="floor-problems current-only">{{range .Problems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}{{if .Detail}}<details class="problem-detail"><summary>Details</summary><p>{{.Detail}}</p></details>{{end}}</li>{{end}}</ul>{{if .MoreProblems}}<details class="floor-problems-more current-only"><summary>{{len .MoreProblems}} more {{if eq (len .MoreProblems) 1}}problem{{else}}problems{{end}}</summary><ul class="floor-problems">{{range .MoreProblems}}<li class="problem problem-{{.Kind}}"><span class="problem-kind">{{.KindLabel}}</span> {{.Text}}{{if .SeatID}} — <a href="#{{.SeatID}}">its plate</a>{{end}}{{if .Detail}}<details class="problem-detail"><summary>Details</summary><p>{{.Detail}}</p></details>{{end}}</li>{{end}}</ul></details>{{end}}
-  {{else if .ProblemsNote}}<p class="floor-problems-note">{{.ProblemsNote}}</p>
-  {{else}}<p class="floor-no-problems current-only">No problems.</p>
-  {{end}}
-  {{if not $.Stale}}<p class="floor-problems-note stale-only">Problems are not known. See the staleness notice above.</p>{{end}}
-  {{if .SetupNote}}<p class="floor-setup-note" id="floor-not-measured-note">{{.SetupNote}}</p>{{end}}
-  {{if .Sessions}}<div class="floor-sessions">{{end}}{{range .Sessions}}
-  <section class="floor-session" aria-labelledby="floor-{{.Anchor}}">
-    <h2 class="floor-session-head" id="floor-{{.Anchor}}">{{.Name}} <span class="stage-count">{{.Count}}</span></h2>
-    <ul class="stations">{{range .Stations}}
-    <li class="station station-{{.State}}" data-item-id="{{.Key}}">
-    <details class="card-sheet" id="{{.ID}}">
-      <summary>
-        <span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span><span class="station-stale-age stale-only">{{.StaleAsOf}}</span>
-        <span class="station-name"><span class="title">{{.Handle}}</span>{{if and .Harness (ne .Harness .Handle)}} <span class="station-harness">{{.Harness}}</span>{{end}}</span>
-        <span class="station-why">{{if .SetupNoteID}}<a href="#{{.SetupNoteID}}">Setup note</a>{{else if .Why}}{{.Why}}{{end}}</span>
-        <span class="station-facts">
-          <span class="fact"><span class="fact-label">Now</span><span class="fact-value"><span class="clamp c-owner">{{.Now}}</span>{{if or .NowStage .Shared}}<span class="now-meta">{{.NowStage}}{{if .NowMore}} · {{.NowMore}}{{end}}{{if .Shared}}{{if .NowStage}} · {{end}}{{.Shared}}{{end}}</span>{{end}}</span></span>
-          {{if .Says}}<span class="fact"><span class="fact-label">Says</span><q class="fact-value clamp">{{.Says}}</q></span>{{else if .Status}}<span class="fact"><span class="fact-label">Status</span><q class="fact-value clamp">{{.Status}}</q></span>{{end}}
-          {{if .LimitNote}}<span class="fact fact-limit"><span class="fact-label">Limit</span><span class="fact-value">{{.LimitNote}}</span></span>{{end}}
-          {{if .May}}<span class="fact"><span class="fact-label">Prompt</span><span class="fact-value">{{.May}}</span></span>{{end}}
-          <span class="fact"><span class="fact-label">Inbox</span><span class="fact-value">{{.Inbox}}</span></span>
-        </span>
-        <span class="station-foot">{{.Foot}}</span>
-        <span class="c-ref sr-only">{{.Session}} {{.Handle}}</span>
-      </summary>
-      <div class="sheet" role="group" aria-labelledby="{{.ID}}-title">
-        <div class="sheet-head"><h2 id="{{.ID}}-title">{{.Handle}} <span class="muted">in {{.Session}}</span></h2><button type="button" class="sheet-close">Close</button></div>
-        <p class="sheet-stage"><span class="station-word"><span class="station-glyph" aria-hidden="true">{{.Glyph}}</span> {{.Word}}</span><span class="station-stale-age stale-only">{{.StaleAsOf}}</span>{{if .Why}} <span>{{.Why}}</span>{{end}}</p>
-        <div class="detail-content">
-          <dl>{{if .Harness}}<dt>Harness</dt><dd>{{.Harness}}</dd>{{end}}<dt>Wake</dt><dd>{{.Wake}}</dd><dt>Inbox</dt><dd>{{.Inbox}}</dd><dt>Last activity</dt><dd>{{.Activity}}{{if .WakePresence}}; the wake keeps presence fresh, so presence is not counted{{end}}</dd>{{if .Limit}}<dt>Account limit</dt><dd>{{.Limit}}{{if .LimitNote}}; {{.LimitNote}}{{end}}</dd>{{end}}{{if .Spend}}<dt>Spend</dt><dd>{{.Spend}}</dd>{{end}}</dl>
-          {{if or .Says .Status .OlderNotes}}<div class="self-report">{{if .Says}}<p>Says <q>{{.Says}}</q></p>{{end}}{{if .Status}}<p>Status <q>{{.Status}}</q></p>{{end}}{{if .OlderNotes}}<h3>Older notes</h3><p>{{.OlderNotes}}</p>{{end}}<p class="muted">The agent's own words; the board does not check them.</p></div>{{end}}
-          <div><h3>Owned work</h3>{{if .Work}}<ul>{{range .Work}}<li>{{.}}</li>{{end}}</ul>{{else}}<p class="muted">No current card names this seat.</p>{{end}}{{if .Shared}}<p class="muted">The cards name the handle only; it has a mailbox in {{.SharedN}} sessions. The board does not guess which seat works on them.</p>{{end}}</div>
-          {{with .Action}}{{template "cmd" .}}{{end}}
-        </div>
-      </div>
-    </details>
-    </li>{{end}}
-    </ul>
-  </section>
-  {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant.{{if .Dormant}} {{.Dormant}}.{{end}} The wake and presence observations of each session sit under Wake and presence observations, below.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
-  <div class="flow-notes">
-  {{range .Unreachable}}<p class="coverage-note">{{.}}</p>{{end}}
-  <details class="stage-rules"><summary>Coverage, rules and quiet mailboxes</summary><div class="detail-content">
-    <h3>Coverage gaps</h3>
-    {{template "coverage-body" .Coverage}}
-    <h3>How states are decided</h3>
-    <p>The board reads mail, presence, wake, and usage. It cannot see processes, so it never says a worker runs or has stopped. The first rule that matches decides a seat's state.</p>
-    <ol class="state-rules">
-      <li class="station-waits_on_dialog"><span class="station-word"><span class="station-glyph" aria-hidden="true">◆</span> Waits on a prompt</span>: the seat's terminal shows a permission prompt a person must answer there; any open prompt reads this way at once. dialog_wait is not a Floor threshold: it is when the prompt becomes a blocking Inbox item and a check problem.</li>
-      <li class="station-limit_reached"><span class="station-word"><span class="station-glyph" aria-hidden="true">■</span> Limit reached</span>: the account reports a reached limit whose reset is ahead, and neither this seat nor any session of the account was active after the limit was read.</li>
-      <li class="station-stalled"><span class="station-word"><span class="station-glyph" aria-hidden="true">▲</span> Stalled</span>: mail has waited longer than the liveness window, and the last activity is older than that mail.</li>
-      <li class="station-working"><span class="station-word"><span class="station-glyph" aria-hidden="true">●</span> Working</span>: a usage record shows work inside the liveness window. Presence, sent mail, and read mail show attendance, never work; a live wake refreshes presence itself.</li>
-      <li class="station-off"><span class="station-word"><span class="station-glyph" aria-hidden="true">–</span> Off</span>: no wake is live, and no fact of any kind — usage, sent mail, read mail — is inside the liveness window.</li>
-      <li class="station-not_measured"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Not measured</span>: the board has no usage record for the seat, and names why; sent or read mail still shows what the seat has done.</li>
-      <li class="station-quiet"><span class="station-word"><span class="station-glyph" aria-hidden="true">○</span> Quiet</span>: the seat is measured, and its newest usage record is older than the liveness window.</li>
-      <li class="station-unknown"><span class="station-word"><span class="station-glyph" aria-hidden="true">?</span> Unknown</span>: the inbox was not counted, or mail waits and no activity was observed.</li>
-      <li class="station-may_wait_on_prompt"><span class="station-word"><span class="station-glyph" aria-hidden="true">◇</span> May wait on a prompt</span>: an older prompt marker was never proven closed. A may, not a fact: it does not block, and it replaces the states that say the seat reads nothing — Off, Not measured, Quiet, Unknown.</li>
-    </ol>
-    <p>A seat whose harness writes no prompt marker, and a Claude Code or Codex seat with the dialog guard off, is never reported as clear: the board does not claim what it did not measure.</p>
-    <p>A mailbox with no live wake, no owned work, no recent activity, and no unread mail newer than the stale window is dormant. Says and Status quote the agent's own words; they are not checked.</p>
-    <h3>Dormant mailboxes</h3>
-    {{if .Dormant}}<p><span class="dormant-summary">{{.Dormant}}</span> — dormant mailboxes have no recent evidence. The wake and presence observations of every session sit under Wake and presence observations.</p><ul>{{range .DormantBy}}<li>{{.}}</li>{{end}}</ul>{{else}}<p>None.</p>{{end}}
-    <h3>Wake and presence observations</h3>
-    {{if .RosterNote}}<p class="coverage">{{.RosterNote}}</p>{{end}}
-    {{if .Roster}}{{range .Roster}}{{template "crew" .}}{{end}}{{else}}<p>No session has a seat with a live wake or recent presence.</p>{{end}}
-    <h3>Quiet mailboxes</h3>
-    {{if .QuietRoster}}<p>{{.QuietTitle}}: no live wake and no recent presence was observed for these sessions.</p>{{range .QuietRoster}}{{template "crew" .}}{{end}}{{else}}<p>None.</p>{{end}}
-  </div></details>
-  </div>
-  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
-</section>
-{{end}}
-{{with .Cost}}
-<section class="view view-cost" id="view-cost" data-view="cost" aria-labelledby="heading-cost">
-  <div class="view-heading"><div>
-    <h1 id="heading-cost">Cost</h1>
-    <div class="cost-summary">
-      {{with .Quotas}}<ul class="quota-items" aria-label="Remaining allowances">
-        {{range .}}<li{{with .Remaining}} data-quota-state="{{.State}}"{{end}}>
-          <div class="quota-value"><strong>{{.Figure}}</strong>{{with .Remaining}}{{with .State}}<span>{{.}}</span>{{end}}{{end}}</div>
-          <p>{{.Caption}}{{with .Reset}} · resets {{.}}{{end}}</p>
-          <small>{{.Account}}</small>
-          {{with .Remaining}}{{template "quota-meter" .}}{{end}}
-        </li>{{end}}
-      </ul>{{end}}
-      {{with .Headline}}<p class="cost-headline">{{.}}</p>{{end}}
-      {{with .FleetTokens}}<p class="fleet-tokens">Fleet · {{.}}</p>{{end}}
-      {{if .Kinds}}<table class="cost-kinds" aria-label="Fleet usage by billing kind">
-        <thead><tr><th scope="col">Billing kind</th><th scope="col">5 h</th><th scope="col">7 d</th></tr></thead>
-        {{range .Kinds}}<tbody><tr><th scope="row">{{.Label}}</th>
-          {{range .Windows}}<td>{{.Figure}}{{with .Tokens}}<span>{{.}}</span>{{end}}</td>{{end}}
-        </tr>{{with .Note}}<tr><td colspan="3" class="kind-note">{{.}}</td></tr>{{end}}</tbody>{{end}}
-      </table>{{end}}
-      {{range .Notes}}<p class="cost-note">{{.}}</p>{{end}}
-      {{if .Fleet}}<details><summary>Fleet usage</summary><div class="detail-content"><p>{{.Fleet}}</p>{{range .OtherSessions}}<p>{{.}}</p>{{end}}</div></details>{{end}}
-    </div>
-  </div></div>
-  {{if .HasUsage}}
-  {{if .Kinds}}{{template "cost-limits" .}}{{end}}
-  <div class="cost-table">{{if .Seats}}<table role="table">
-    <caption>By seat, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Seat</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">5 h cost</th><th role="columnheader" scope="col" class="num">Context of latest response</th><th role="columnheader" scope="col" class="num">Cache-read share, 5 h</th></tr></thead>
-    <tbody role="rowgroup">{{range .Seats}}<tr role="row"{{if .Other}} class="is-other"{{end}}><th role="rowheader" scope="row" data-label="Seat"><span class="cell-name">{{.Name}}</span><span class="cell-meta">{{.Meta}}</span></th><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Cost.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="5 h cost">{{or .Cost5h "none"}}{{if .OrMore5h}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="Context of latest response">{{or .Context "none"}}</td><td role="cell" class="num" data-label="Cache-read share, 5 h">{{or .CacheShare "none"}}</td></tr>{{end}}</tbody>
-  </table>{{else}}<h2 class="cost-caption">By seat, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.SeatsEmpty}}</h2></div></div>{{end}}</div>
-  {{if not .Kinds}}{{template "cost-turns" .}}{{template "cost-limits" .}}{{end}}
-  <div class="cost-table">{{if .Models}}<table role="table">
-    <caption>{{if .Kinds}}By trailing model{{else}}By model{{end}}, {{.Window}}</caption>
-    <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Model</th><th role="columnheader" scope="col">Harness</th><th role="columnheader" scope="col" class="num">Cost</th><th role="columnheader" scope="col" class="num">{{if .Kinds}}Share within kind{{else}}Share{{end}}</th><th role="columnheader" scope="col" class="num">Fresh</th><th role="columnheader" scope="col" class="num">Cached</th><th role="columnheader" scope="col" class="num">Output</th></tr></thead>
-    <tbody role="rowgroup">{{range .Models}}<tr role="row"><th role="rowheader" scope="row" data-label="Model"><span class="cell-name">{{.Name}}</span></th><td role="cell" data-label="Harness">{{.Harness}}</td><td role="cell" class="num" data-label="Cost"><span class="cell-cost">{{.Cost}}</span>{{if .OrMore}}<span class="cell-more">or more</span>{{end}}</td><td role="cell" class="num" data-label="{{if $.Cost.Kinds}}Share within kind{{else}}Share{{end}}">{{template "share" .Share}}</td><td role="cell" class="num" data-label="Fresh">{{.Fresh}}</td><td role="cell" class="num" data-label="Cached">{{.Cached}}</td><td role="cell" class="num" data-label="Output">{{.Output}}</td></tr>{{end}}</tbody>
-  </table>{{else}}<h2 class="cost-caption">By model, {{.Window}}</h2><div class="work-list"><div class="empty"><h2>{{.ModelsEmpty}}</h2></div></div>{{end}}</div>
-  {{if .Kinds}}{{template "cost-turns" .}}{{end}}
-  {{else}}<div class="work-list"><div class="empty"><h2>No spend to show.</h2><p>Spend comes from the harness session files a sync reads. <a href="#view-sources">Sources</a> says what this snapshot read.</p></div></div>{{end}}
-</section>
-{{end}}
-{{range .Views}}
-<section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
-  <div class="view-heading"><div><h1 id="heading-{{.ID}}">{{.Title}}</h1><p class="view-description">{{.Description}}</p></div>
-  <label class="search">Search {{.Title}}<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Title, person, or reference"></label></div>
-  {{template "coverage" .Coverage}}
-  <div class="work-list">
-    {{$view := .ID}}{{range $i, $s := .Strips}}{{template "strip" (stripArgs $view $s)}}{{else}}
-    <div class="empty"><h2>{{.Empty}}</h2></div>
-    {{end}}
-  </div>
-  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
-</section>
-{{end}}
-{{with .Requests}}
-<section class="view view-requests" id="view-requests" data-view="requests" aria-labelledby="heading-requests">
-  <div class="view-heading"><div><h1 id="heading-requests">Requests</h1><p class="view-description">Questions, review requests, and todos from AMQ history, outside task and work counts. Observations come from the recorded messages.</p></div>
-  <label class="search">Search Requests<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Subject, person, or message"></label></div>
-  {{template "coverage" .Coverage}}
-  <div class="request-summary">
-    <label class="older-toggle"><input type="checkbox" id="include-older"{{if .IncludeOlder}} checked{{end}}> Include older than 14 days</label>
-    <details class="request-counting"><summary>How this is counted</summary><div class="detail-content">
-      <p class="request-note">This is not a count of unfinished work: a request can be done without a direct reply, and a reply does not finish it.</p>
-      {{range .Notes}}<p class="request-note">{{.}}</p>{{end}}
-      <p class="request-note">{{.Partition}}</p>
-    </div></details>
-  </div>
-  {{range .Groups}}
-  <section class="request-group" aria-labelledby="{{.ID}}">
-    <h2 class="request-group-head" id="{{.ID}}">{{.Addressee}} <span class="stage-count">{{.Count}}</span></h2>
-    <div class="work-list">{{range .Rows}}{{template "request" .}}{{end}}</div>
-    {{if .MoreRows}}<details class="request-more" id="{{.ID}}-more"><summary>Show {{len .MoreRows}} more</summary><div class="detail-content"><div class="work-list">{{range .MoreRows}}{{template "request" .}}{{end}}</div></div></details>{{end}}
-    {{if .More}}<p class="request-note muted-more">{{.More}}</p>{{end}}
-  </section>
-  {{else}}<div class="work-list"><div class="empty"><h2>No requests recorded in the last 14 days.</h2>{{if .OlderCount}}<p>Older requests are behind Include older than 14 days, above.</p>{{end}}</div></div>{{end}}
-  {{if .Undated}}<section class="request-group" aria-labelledby="requests-undated">
-    <h2 class="request-group-head" id="requests-undated">Undated <span class="stage-count">{{len .Undated}}</span></h2>
-    <p class="request-note">The recorded time is missing, unreadable, or in the future, so these are neither recent nor older.</p>
-    <div class="work-list">{{range .Undated}}{{template "request" .}}{{end}}</div>
-    {{if .UndatedMore}}<p class="request-note">{{.UndatedMore}}</p>{{end}}
-  </section>{{end}}
-  {{if .Older}}<section class="request-group request-older-group" aria-labelledby="requests-older" hidden>
-    <h2 class="request-group-head" id="requests-older">Older than 14 days <span class="stage-count">{{.OlderCount}}</span></h2>
-    <p class="request-note">Age does not finish a request; the board closed none of these. Message bodies and thread commands are in <code>amq-board --json</code>.</p>
-    <div class="work-list">{{range .Older}}{{template "older" .}}{{end}}</div>
-    {{if .OlderMore}}<p class="request-note">{{.OlderMore}}</p>{{end}}
-  </section>{{end}}
-  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
-</section>
-{{end}}
-<section class="view" id="view-sources" data-view="sources" aria-labelledby="heading-sources">
-  <div class="view-heading"><div><h1 id="heading-sources">Sources</h1><p class="view-description">What this snapshot covers, and what it could not assess.</p></div></div>
-  <div class="source-list">{{range .Sources}}
-  <section class="source"><h2>{{.Name}}</h2><p class="source-status">{{if .Partial}}Incomplete coverage{{else}}{{.Status}}{{end}}{{if .Age}} <span>Checked {{.Age}} ago</span>{{end}}</p>
-  {{if .Scope}}<p>Reads {{.Scope}}</p>{{end}}{{if .Gap}}<p>{{.Gap}}</p>{{end}}{{if .Detail}}<details><summary>Read details</summary><p>{{.Detail}}</p></details>{{end}}</section>
-  {{end}}</div>
-  {{if .Waiting.Gates}}<details class="context-block"><summary>Unread messages addressed to the owner</summary><p>Unread counts are mailbox facts, not task counts.</p><ul>{{range .Waiting.Gates}}<li>{{.}}</li>{{end}}</ul></details>{{end}}
-  <details class="context-block"><summary>Snapshot details</summary><dl><dt>Generated</dt><dd><time datetime="{{.Generated}}">{{.Generated}}</time></dd><dt>Scope</dt><dd>{{.Dir}}</dd><dt>Sessions</dt><dd>{{.Sessions}}</dd><dt>Version</dt><dd>{{.Version}}</dd></dl>{{if .Regenerate}}<p>Regenerate in the terminal:</p><code>{{.Regenerate}}</code>{{end}}</details>
-</section>
-</main>
+{{define "page-end"}}</main>
 </div>
 <footer>AMQ {{.Version}}<span>{{if .Live}}Answers you choose here are sent as you. Nothing else is run by this page.{{else}}Commands are copied, never run by this page.{{end}}</span></footer>
 </div>
@@ -347,6 +44,14 @@
 <script>{{.JS}}</script>
 </body>
 </html>
+{{end}}
+{{define "nav-link"}}<a href="#view-{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}} waiting"{{end}}>{{template "nav-icon" .ID}}{{.Title}}{{if .Count}} <span class="nav-count">{{.Count}}</span>{{end}}</a>{{end}}
+{{define "nav-icon"}}
+{{if eq . "inbox"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 9h3.5l1 2h3l1-2H14M3.5 3h9L14 9v4H2V9z"/></svg>
+{{else if eq . "flow"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 4h7M2 8h12M2 12h9"/></svg>
+{{else if eq . "floor"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><path d="M2 13V9M6 13V5M10 13V7M14 13V3"/></svg>
+{{else if eq . "cost"}}<svg class="nav-icon" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" aria-hidden="true"><path d="M8 2a6 6 0 1 0 6 6H8z"/></svg>{{end}}
+{{end}}
 {{define "strip"}}
 <article class="strip" data-item-id="{{.S.Key}}" aria-labelledby="{{.ID}}">
   <div class="item-main">

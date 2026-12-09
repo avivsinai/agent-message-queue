@@ -103,16 +103,6 @@ func tmuxOwnedPaneIDs(binding BindingRecord) []string {
 	return ids
 }
 
-func tmuxAgentCount(resources []ResourceIdentity) int {
-	count := 0
-	for _, resource := range resources {
-		if resource.Agent != "" {
-			count++
-		}
-	}
-	return count
-}
-
 func parseTmuxPaneInventory(out, name string) ([]ResourceIdentity, error) {
 	lines := strings.Split(out, "\n")
 	if len(lines) == 0 || strings.TrimSpace(lines[0]) == "" {
@@ -148,32 +138,6 @@ func tmuxPersistedPaneHandles(binding BindingRecord) map[string]string {
 		handles[id] = resource.Agent
 	}
 	return handles
-}
-
-func tmuxBindingAgents(binding BindingRecord) map[string]bool {
-	agents := make(map[string]bool)
-	for _, resource := range binding.Resources.Resources {
-		if resource.Agent != "" {
-			agents[resource.Agent] = true
-		}
-	}
-	return agents
-}
-
-func tmuxBoundWindowIDs(binding BindingRecord) []string {
-	ids := make([]string, 0)
-	seen := make(map[string]bool)
-	for _, resource := range binding.Resources.Resources {
-		if !strings.HasPrefix(resource.OpaqueID, "tmux:v1:window:") {
-			continue
-		}
-		id := strings.TrimPrefix(resource.OpaqueID, "tmux:v1:window:")
-		if id != "" && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	return ids
 }
 
 func tmuxPaneIDSet(out string) map[string]bool {

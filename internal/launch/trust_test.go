@@ -91,6 +91,90 @@ func TestTrustStoreScopesExplicitBaseRoots(t *testing.T) {
 	}
 }
 
+func TestSessionTrustReadsTheLegacyGrantUntilItsFirstConfirmation(t *testing.T) {
+	legacy, project := trustFixture(t)
+	old, current := testDigest('a'), testDigest('b')
+	if err := legacy.Replace(TrustRecord{SemanticDigest: old}); err != nil {
+		t.Fatal(err)
+	}
+	session, err := OpenSessionTrustStore(legacy.stateDir, project, "", filepath.Join(project, "group"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := session.LoadForDigest(old); err != nil || !ok {
+		t.Fatalf("legacy grant unavailable: found=%v, err=%v", ok, err)
+	}
+	if err := session.Replace(TrustRecord{SemanticDigest: current}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := session.LoadForDigest(old); err != nil || ok {
+		t.Fatalf("superseded grant: found=%v, err=%v", ok, err)
+	}
+	if _, ok, err := legacy.LoadForDigest(old); err != nil || !ok {
+		t.Fatalf("legacy grant changed: found=%v, err=%v", ok, err)
+	}
+}
+
+// Review of #1979 found that a fresh session grant refused the resume carrying resume_input.
+func TestSessionTrustCoversResumeInputAfterFreshLaunch(t *testing.T) {
+	for _, withInitial := range []bool{false, true} {
+		t.Run(map[bool]string{false: "resume only", true: "initial and resume"}[withInitial], func(t *testing.T) {
+			project, provider := testExecutable(t, ClaudeProvider)
+			_, root := harnessRoot(t)
+			store, err := OpenTrustStore(t.TempDir(), project)
+			if err != nil {
+				t.Fatal(err)
+			}
+			sessionStore, err := OpenSessionTrustStore(store.stateDir, project, "", root.Base())
+			if err != nil {
+				t.Fatal(err)
+			}
+			seat := ProjectAgentConfig{Handle: "claude", Adapter: ClaudeProvider, Command: []string{provider}, ResumePolicy: ResumeEnabled,
+				ResumeInput: &InitialInputRequest{Kind: InitialInputArgument, Value: "resume prompt", SHA256: initialInputDigest("resume prompt")}}
+			if withInitial {
+				seat.InitialInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "initial prompt", SHA256: initialInputDigest("initial prompt")}
+			}
+			amqPath, amqIdentity, err := canonicalFile(provider)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := ReconcileRequest{ProjectRoot: project, Session: "collab", Root: root, AMQPath: provider,
+				Config: ProjectConfig{Agents: []ProjectAgentConfig{seat}}, TrustDeclaration: true,
+				AuthorizedAMQ: &PreparedExecutable{Path: amqPath, Identity: amqIdentity}}
+			adapter := NewClaudeAdapter(provider)
+			planRequest := planRequest(project, "claude")
+			planRequest.AMQExecutable = provider
+			planRequest.InitialInput, planRequest.ResumeInput = seat.InitialInput, seat.ResumeInput
+			fresh, err := adapter.PlanFresh(planRequest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			freshTrust, err := request.planTrust(Plan{Version: PlanVersion, Agents: []AgentPlan{fresh}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := sessionStore.Replace(TrustRecord{SemanticDigest: freshTrust.current}); err != nil {
+				t.Fatal(err)
+			}
+			resumed, err := adapter.PlanResume(ResumeRequest{PlanRequest: planRequest, Conversation: ConversationIdentity{Provider: ClaudeProvider, ID: testConversationID}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			resumeTrust, err := request.planTrust(Plan{Version: PlanVersion, Agents: []AgentPlan{resumed}})
+			if err != nil {
+				t.Fatalf("fresh session trust does not cover resume: %v", err)
+			}
+			if _, ok, err := sessionStore.loadForDigests(resumeTrust.current, resumeTrust.exact); err != nil || !ok {
+				t.Fatalf("resumed plan not trusted after fresh launch: ok=%t current=%s fresh=%s exact=%s", ok, resumeTrust.current, freshTrust.current, resumeTrust.exact)
+			}
+			resumed.InitialInput = &PlannedInitialInput{Kind: InitialInputArgument, SHA256: initialInputDigest("undeclared"), ArgvIndex: len(resumed.Argv) - 1}
+			if _, err := request.planTrust(Plan{Version: PlanVersion, Agents: []AgentPlan{resumed}}); err == nil {
+				t.Fatal("undeclared resume input passed session trust validation")
+			}
+		})
+	}
+}
+
 func TestTrustLoadFailsClosed(t *testing.T) {
 	store, _ := trustFixture(t)
 	if err := os.MkdirAll(filepath.Dir(store.Path()), 0o700); err != nil {

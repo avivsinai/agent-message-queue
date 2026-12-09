@@ -51,6 +51,67 @@ func TestPiUncostedHourlyCacheWriteUsesHourlyPrice(t *testing.T) {
 	}
 }
 
+func TestModelAliasesNormalizeBeforeGroupingAndPricing(t *testing.T) {
+	t.Run("claude bare family and suffix", func(t *testing.T) {
+		home := t.TempDir()
+		first, second := "aaaaaaaa-0000-4000-8000-000000000001", "bbbbbbbb-0000-4000-8000-000000000002"
+		row := func(session, id, model string) string {
+			return `{"type":"assistant","timestamp":"2026-10-22T11:00:00.000Z","sessionId":"` + session + `","cwd":"/work/demo","version":"2.1.300","message":{"id":"` + id + `","model":"` + model + `","usage":{"input_tokens":2,"cache_creation_input_tokens":0,"cache_read_input_tokens":0,"output_tokens":0}}}`
+		}
+		project := filepath.Join(home, "projects", "-work-demo")
+		writeFile(t, filepath.Join(project, first+".jsonl"), row(first, "full", "claude-sonnet-5-4[1m]"))
+		writeFile(t, filepath.Join(project, first, "subagents", "agent-one.jsonl"), row(first, "bare", "sonnet"))
+		writeFile(t, filepath.Join(project, second+".jsonl"), row(second, "fallback", "sonnet"))
+		prices := Prices{Families: map[string]string{"sonnet": "claude-sonnet-5-5"}, Models: []Price{{Match: "claude-sonnet", Rates: Rates{Input: 2}}}}
+		a := Read(Config{Homes: map[string][]string{Claude: {home}}, Prices: prices}, testNow, demoRoots, nil).Accounts[0]
+		sessions := map[string]Session{}
+		for _, s := range a.Sessions {
+			sessions[s.ID] = s
+		}
+		for _, tc := range []struct {
+			session, model string
+			fresh          int64
+		}{
+			{first, "claude-sonnet-5-4", 4}, {second, "claude-sonnet-5-5", 2},
+		} {
+			models := sessions[tc.session].ByModel(testNow.Add(-span), testNow)
+			counts, ok := models[tc.model]
+			if len(models) != 1 || !ok || counts.Fresh() != tc.fresh || counts.Cost == nil || counts.Unpriced != 0 {
+				t.Errorf("session %s models = %+v; want only priced %s", tc.session, models, tc.model)
+			}
+		}
+	})
+
+	t.Run("pi hosted public model", func(t *testing.T) {
+		home := t.TempDir()
+		writeFile(t, filepath.Join(home, "agent", "sessions", "--work-demo--", "2026-10-22T10-00-00-000Z_eeeeeeee-0000-4000-8000-000000000005.jsonl"),
+			`{"type":"session","version":3,"id":"eeeeeeee-0000-4000-8000-000000000005","timestamp":"2026-10-22T10:00:00Z","cwd":"/work/demo"}`,
+			`{"type":"message","id":"m1","timestamp":"2026-10-22T10:00:05Z","message":{"role":"assistant","model":"acme-host/orgname-glm-5.3-flash[1m]","usage":{"input":1000,"output":0,"cacheRead":0,"cacheWrite":0}}}`)
+		a := Read(Config{Homes: map[string][]string{Pi: {home}}, Prices: shipped}, testNow, demoRoots, nil).Accounts[0]
+		models := a.Sessions[0].ByModel(testNow.Add(-span), testNow)
+		counts := models["orgname-glm-5.3-flash"]
+		if len(models) != 1 || counts.Cost == nil || math.Abs(*counts.Cost-0.00015) > 1e-12 || counts.Unpriced != 0 {
+			t.Fatalf("models = %+v; want hosted id priced as public glm-5.3-flash", models)
+		}
+	})
+}
+
+func TestBareFamilyResolutionSpansAccountSplitSessions(t *testing.T) {
+	const root = "aaaaaaaa-0000-4000-8000-000000000001"
+	sessions := []Session{
+		{Harness: Claude, ID: root, RemoteKey: "first", events: []event{{model: "claude-sonnet-5-4[1m]"}}},
+		{Harness: Claude, ID: root, RemoteKey: "second", events: []event{{model: "sonnet"}}, turnEvents: []event{{model: "sonnet"}}},
+	}
+	prices := Prices{Families: map[string]string{"sonnet": "claude-sonnet-5-5"}}
+	prices.normalizeSessions(sessions)
+	if got := sessions[1].events[0].model; got != "claude-sonnet-5-4" {
+		t.Errorf("split-session bare model = %q; want the root session's full id", got)
+	}
+	if got := sessions[1].turnEvents[0].model; got != "claude-sonnet-5-4" {
+		t.Errorf("split-session turn model = %q; want the root session's full id", got)
+	}
+}
+
 // Each way a read can miss data leaves the totals incomplete, so the
 // account must say "at least", never show a complete figure. Regression for
 // Codex review of PR #1203 (P2: unreadable files, unsearchable directories
@@ -613,7 +674,7 @@ func TestUserPricesOverrideTheShippedTable(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "board.json")
-			writeFile(t, path, `{"usage":{"prices":{"models":[`+tc.entry+`]}}}`)
+			writeFile(t, path, `{"usage":{"prices":{"families":{"sonnet":"claude-sonnet-5"},"models":[`+tc.entry+`]}}}`)
 			st, err := LoadSettings(path, t.TempDir())
 			if err != nil || !st.Enabled {
 				t.Fatalf("LoadSettings = enabled %v, err %v; want usage on", st.Enabled, err)
@@ -622,6 +683,9 @@ func TestUserPricesOverrideTheShippedTable(t *testing.T) {
 			if !ok || got.Input != tc.wantInput {
 				t.Errorf("input price = %v (found %v), want %v", got.Input, ok, tc.wantInput)
 			}
+			if family := st.Config.Prices.Families["sonnet"]; family != "claude-sonnet-5" {
+				t.Errorf("sonnet fallback = %q, want user override", family)
+			}
 			switch {
 			case tc.warning == "" && len(st.Warnings) > 0:
 				t.Errorf("warnings = %q, want none", st.Warnings)
@@ -629,6 +693,18 @@ func TestUserPricesOverrideTheShippedTable(t *testing.T) {
 				t.Errorf("warnings = %q, want one naming %q", st.Warnings, tc.warning)
 			}
 		})
+	}
+}
+
+func TestUserPriceOverrideCarriesDeploymentSuffixes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "board.json")
+	writeFile(t, path, `{"usage":{"prices":{"models":[{"match":"public-model","input":1,"cache_read":1,"cache_write":1,"output":1,"kind":"public API equivalent","suffixes":["-x1"]}]}}}`)
+	st, err := LoadSettings(path, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := st.Config.Prices.lookup("acme-host/org-public-model-x1"); !ok {
+		t.Fatal("user suffix override did not match its hosted deployment")
 	}
 }
 

@@ -16,7 +16,8 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 	m := board.Model{
 		Schema: "amq/board/v3", Version: "test", Project: "demo", Sessions: []string{"work"},
 		GeneratedAt: now, PublishedAt: now.Add(-time.Hour), PublishedAgeSeconds: 3600, Stale: true, Generation: 3,
-		Forge: []board.Card{card}, Flow: []board.StageView{{Title: "Building", CardIDs: []string{card.ID}}},
+		Historical: []board.Card{{ID: "closed", Title: "Completed task"}},
+		Forge:      []board.Card{card}, Flow: []board.StageView{{Title: "Building", CardIDs: []string{card.ID}}},
 		Sources:  []board.SourceView{{Name: "git", Status: board.StatusDegraded}},
 		Stations: []board.Station{},
 	}
@@ -39,6 +40,7 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 		{"floor", "\n== Floor ==", "\n== Work (", "stations dormant_mailboxes"},
 		{"cost", "usage: fleet ", "\n== Inbox ==", "usage"},
 		{"requests", "\n== Requests (", "\n== Roster ==", "requests"},
+		{"history", "\n== History ==", "\n== Flow ==", "historical"},
 		{"sources", "sources: ", "usage: fleet ", "sources"},
 		{"next", "\n== Next ==", "\n== Flow ==", "next cards"},
 	} {
@@ -71,7 +73,7 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 				delete(got, key)
 				switch key {
 				case "cards":
-					var named []cardSummary
+					var named []struct{ ID, Title string }
 					if err := json.Unmarshal(val, &named); err != nil || len(named) != 1 || named[0].ID != card.ID || named[0].Title != card.Title {
 						t.Errorf("named cards = %s", val)
 					}

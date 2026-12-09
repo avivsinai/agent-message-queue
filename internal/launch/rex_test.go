@@ -219,6 +219,10 @@ func (f *fakeRex) run(_ context.Context, stdin string, args ...string) (string, 
 		return f.processes(stdin)
 	case rexReplaceScript:
 		return f.replace(stdin)
+	case rexReplaceAbsentScript:
+		return f.replaceAbsent(stdin)
+	case rexRemoveScript:
+		return f.removeVacant(stdin)
 	}
 	f.t.Fatalf("unknown rex script: %q", args[2])
 	return "", nil
@@ -487,6 +491,153 @@ func (f *fakeRex) replace(stdin string) (string, error) {
 		return "", errors.New("rex do: signal: killed")
 	}
 	return f.emit(map[string]any{"instance_id": f.instance, "result": split})
+}
+
+func (f *fakeRex) replaceAbsent(stdin string) (string, error) {
+	f.t.Helper()
+	f.calls = append(f.calls, "replace_absent")
+	if f.replaceErr != nil {
+		return "", f.replaceErr
+	}
+	if f.onReplace != nil {
+		f.onReplace()
+	}
+	var args struct {
+		Instance string   `json:"instance"`
+		Session  string   `json:"session"`
+		Window   string   `json:"window"`
+		Siblings []string `json:"siblings"`
+		Creator  string   `json:"creator"`
+		Old      string   `json:"old"`
+		Split    struct {
+			SessionID string            `json:"session_id"`
+			AnchorID  string            `json:"anchor_id"`
+			Direction string            `json:"direction"`
+			Side      string            `json:"side"`
+			Ratio     float64           `json:"ratio"`
+			Focus     *bool             `json:"focus"`
+			Layout    fakeRexLayoutNode `json:"layout"`
+		} `json:"split"`
+	}
+	if err := json.Unmarshal([]byte(stdin), &args); err != nil {
+		f.t.Fatalf("replace_absent args %q: %v", stdin, err)
+	}
+	if args.Split.SessionID != args.Session || args.Split.Focus == nil || *args.Split.Focus || args.Creator != rexTerminalCreator {
+		f.t.Fatalf("replace_absent split = %s", stdin)
+	}
+	if args.Instance != f.instance {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "generation"})
+	}
+	for _, s := range f.sessions {
+		if f.pane(s, args.Old) != nil {
+			return f.emit(map[string]any{"instance_id": f.instance, "refused": "old_present"})
+		}
+	}
+	session := f.session(args.Session)
+	if session == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "error": "session.attach: session not found (status=404 code=not_found)"})
+	}
+	var tab *fakeRexWindow
+	for _, w := range session.Windows {
+		if w.ID == args.Window {
+			tab = w
+		}
+	}
+	if tab == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+	}
+	var ids []string
+	for _, p := range tab.Panes {
+		if p.Creator != rexTerminalCreator {
+			return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+		}
+		ids = append(ids, p.ID)
+	}
+	if !sameStringSet(ids, args.Siblings) {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+	}
+	staged := &fakeRexWindow{}
+	f.addLayout(staged, args.Split.Layout)
+	if len(staged.Panes) != 1 {
+		f.t.Fatalf("replace_absent layout = %#v", args.Split.Layout)
+	}
+	fresh := staged.Panes[0]
+	tab.Panes = append(tab.Panes, fresh)
+	split := map[string]any{"anchor_id": args.Split.AnchorID, "block_ids": []string{fresh.ID}, "split_ids": []string{f.nextID("split")}, "revision": 3}
+	if f.lostReply == "replace_absent" {
+		return "", errors.New("rex do: signal: killed")
+	}
+	return f.emit(map[string]any{"instance_id": f.instance, "result": split})
+}
+
+func (f *fakeRex) removeVacant(stdin string) (string, error) {
+	f.t.Helper()
+	f.calls = append(f.calls, "remove_vacant")
+	if f.replaceErr != nil {
+		return "", f.replaceErr
+	}
+	var args struct {
+		Instance string   `json:"instance"`
+		Session  string   `json:"session"`
+		Window   string   `json:"window"`
+		Blocks   []string `json:"blocks"`
+		Creator  string   `json:"creator"`
+		Old      string   `json:"old"`
+		Restored bool     `json:"restored"`
+	}
+	if err := json.Unmarshal([]byte(stdin), &args); err != nil {
+		f.t.Fatalf("remove_vacant args %q: %v", stdin, err)
+	}
+	if args.Instance != f.instance {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "generation"})
+	}
+	session := f.session(args.Session)
+	if session == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "error": "session.attach: session not found (status=404 code=not_found)"})
+	}
+	var tab *fakeRexWindow
+	for _, w := range session.Windows {
+		if w.ID == args.Window {
+			tab = w
+		}
+	}
+	if tab == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+	}
+	var ids []string
+	for _, p := range tab.Panes {
+		if p.Creator != rexTerminalCreator {
+			return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+		}
+		ids = append(ids, p.ID)
+	}
+	if !sameStringSet(ids, args.Blocks) {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "inventory"})
+	}
+	oldIdx := slices.IndexFunc(tab.Panes, func(p fakeRexPane) bool { return p.ID == args.Old })
+	if oldIdx < 0 {
+		return f.emit(map[string]any{"instance_id": f.instance, "error": "com.superlogical.terminal.process: block not found (status=404 code=not_found)"})
+	}
+	if args.Restored && !tab.Panes[oldIdx].idle() && tab.Panes[oldIdx].Exit == nil || !args.Restored && tab.Panes[oldIdx].Exit == nil {
+		return f.emit(map[string]any{"instance_id": f.instance, "refused": "running"})
+	}
+	if f.closeRefused {
+		return f.emit(map[string]any{"instance_id": f.instance,
+			"error": `block.close: stream response "control-7" failed: block is busy (status=409 code=conflict)`})
+	}
+	tab.Panes = slices.Delete(tab.Panes, oldIdx, oldIdx+1)
+	if len(tab.Panes) == 0 {
+		for wi, w := range session.Windows {
+			if w.ID == tab.ID {
+				session.Windows = slices.Delete(session.Windows, wi, wi+1)
+				break
+			}
+		}
+	}
+	if f.lostReply == "remove_vacant" {
+		return "", errors.New("rex do: signal: killed")
+	}
+	return f.emit(map[string]any{"instance_id": f.instance, "result": map[string]any{}})
 }
 
 func (f *fakeRex) addLayout(window *fakeRexWindow, node fakeRexLayoutNode) {
@@ -858,9 +1009,8 @@ func TestRexReclaimByRecordedIdentity(t *testing.T) {
 	}
 }
 
-// PR #1664 review: a tab can gain a user's own pane, so Close must close only
-// the exact owned panes and never the tab.
-func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
+// PR #1664 review: a tab can gain a user's own pane, so the changed inventory must refuse close.
+func TestRexCloseRefusesChangedTab(t *testing.T) {
 	b, f := newFakeRexBackend(t)
 	req := rexCreateRequest(t)
 	created, err := b.Create(req)
@@ -870,11 +1020,12 @@ func TestRexCloseLeavesUserPaneInOwnedTab(t *testing.T) {
 	tab := f.launched()
 	user := fakeRexPane{ID: f.nextID("block"), Label: "mine", Creator: rexTerminalCreator}
 	tab.Panes = append(tab.Panes, user)
+	before := slices.Clone(tab.Panes)
 	closed, err := b.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
-	if err != nil || closed.Outcome != OutcomeClosed {
+	if err != nil || closed.Outcome != OutcomeActionRequired {
 		t.Fatalf("Close = %#v, %v", closed, err)
 	}
-	if !reflect.DeepEqual(tab.Panes, []fakeRexPane{user}) || f.launched() != tab {
+	if !reflect.DeepEqual(tab.Panes, before) || f.launched() != tab {
 		t.Fatalf("tab after close = %#v", tab)
 	}
 }
@@ -1193,5 +1344,52 @@ func TestReconcileAutoSelectsRexWhenInsideRex(t *testing.T) {
 	}
 	if result.Backend != LauncherRex || rex.creates != 1 || tmux.creates != 0 {
 		t.Fatalf("result=%#v rex creates=%d tmux creates=%d", result, rex.creates, tmux.creates)
+	}
+}
+
+func TestCloseVacantLayout(t *testing.T) {
+	b, f := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := b.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	req := LayoutCloseRequest{Root: create.Root, Session: create.Session, Backends: map[string]Backend{LauncherRex: b}, CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil }}
+	req.Generation = "previous"
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Reason != "generation_mismatch" {
+		t.Fatalf("generation mismatch: %+v", got)
+	}
+	req.Generation = created.Binding.LaunchNonce
+	tab := f.launched()
+	if got := CloseLayout(req); got.ExitCode != 6 || len(tab.Panes) != 2 {
+		t.Fatalf("live seats: %+v", got)
+	}
+	for i := range tab.Panes {
+		f.exitShell(&tab.Panes[i])
+	}
+	req.DryRun = true
+	if got := CloseLayout(req); got.Outcome != "would_close" || got.Targets[0].Outcome != "planned" || len(tab.Panes) != 2 {
+		t.Fatalf("preview: %+v", got)
+	}
+	req.DryRun = false
+	// A lost reply after the first native close leaves the binding available
+	// for a retry against the same generation.
+	f.lostReply = "block.close"
+	if got := CloseLayout(req); got.ExitCode != 6 || got.Binding != "retained" || got.Targets[0].Outcome != "unknown" || len(tab.Panes) != 1 {
+		t.Fatalf("interrupted: %+v", got)
+	}
+	f.lostReply = ""
+	if got := CloseLayout(req); got.Outcome != "closed" || got.Binding != "removed" || got.Targets[0].Outcome != "absent" || got.Targets[1].Outcome != "closed" {
+		t.Fatalf("retry: %+v", got)
+	}
+	if _, err := LoadBinding(create.Root); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("binding after retry: %v", err)
 	}
 }

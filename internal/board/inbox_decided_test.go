@@ -71,6 +71,34 @@ func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 	}
 }
 
+// An owner overrule references only its direct decision parent. Earlier refs
+// in a reply chain must not close the unrelated decision's overrule control.
+func TestInboxOverruleMatchesOnlyDirectParent(t *testing.T) {
+	decision := func(id string, refs ...string) Message {
+		m := recordEnvelope(requestMessage(id, format.KindDecision, "work", "lead", []string{reservedHuman}, "s1", requestNow.Add(-2*time.Hour), refs...))
+		if err := json.Unmarshal([]byte(`{"decision":{"options":[{"label":"A"},{"label":"B"}],"decided":"A","door":"two-way"}}`), &m.Context); err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+	first := decision("first")
+	second := decision("second", "first")
+	overrule := requestMessage("overrule", format.KindTodo, "work", reservedHuman, []string{"lead"}, "s1", requestNow.Add(-time.Hour), "first", "second")
+	overrule.Body = "Overrule: choose B"
+	model := requestSnapshot(first, second, overrule).Project(DefaultConfig(), requestNow, "test")
+	byID := map[string]DecidedRecord{}
+	for _, row := range model.Inbox.Decided {
+		byID[row.ID] = row
+	}
+	firstRow := byID[first.Key]
+	if firstRow.Replied != "" || len(firstRow.Overrule) == 0 {
+		t.Fatalf("overrule for a descendant closed the first decision: %+v", firstRow)
+	}
+	if secondRow := byID[second.Key]; secondRow.Replied != "Overrule: choose B" {
+		t.Fatalf("direct owner overrule was not observed: %+v", secondRow)
+	}
+}
+
 // A decided window that the configuration does not name (or names as zero)
 // falls back to the default 24 h with a warning; the fallback is what the
 // code does, and the test pins it.

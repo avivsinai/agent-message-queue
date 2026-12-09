@@ -1,0 +1,36 @@
+{{with .Data}}
+<section class="view view-requests" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}">
+  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-description">Questions, review requests, and todos from AMQ history, outside task and work counts. Observations come from the recorded messages.</p></div>
+  <label class="search">Search Requests<input type="search" class="view-search" autocomplete="off" spellcheck="false" placeholder="Subject, person, or message"></label></div>
+  {{template "coverage" .Coverage}}
+  <div class="request-summary">
+    <label class="older-toggle"><input type="checkbox" id="include-older"{{if .IncludeOlder}} checked{{end}}> Include older than 14 days</label>
+    <details class="request-counting"><summary>How this is counted</summary><div class="detail-content">
+      <p class="request-note">This is not a count of unfinished work: a request can be done without a direct reply, and a reply does not finish it.</p>
+      {{range .Notes}}<p class="request-note">{{.}}</p>{{end}}
+      <p class="request-note">{{.Partition}}</p>
+    </div></details>
+  </div>
+  {{range .Groups}}
+  <section class="request-group" aria-labelledby="{{.ID}}">
+    <h2 class="request-group-head" id="{{.ID}}">{{.Addressee}} <span class="stage-count">{{.Count}}</span></h2>
+    <div class="work-list">{{range .Rows}}{{template "request" .}}{{end}}</div>
+    {{if .MoreRows}}<details class="request-more" id="{{.ID}}-more"><summary>Show {{len .MoreRows}} more</summary><div class="detail-content"><div class="work-list">{{range .MoreRows}}{{template "request" .}}{{end}}</div></div></details>{{end}}
+    {{if .More}}<p class="request-note muted-more">{{.More}}</p>{{end}}
+  </section>
+  {{else}}<div class="work-list"><div class="empty"><h2>No requests recorded in the last 14 days.</h2>{{if .OlderCount}}<p>Older requests are behind Include older than 14 days, above.</p>{{end}}</div></div>{{end}}
+  {{if .Undated}}<section class="request-group" aria-labelledby="requests-undated">
+    <h2 class="request-group-head" id="requests-undated">Undated <span class="stage-count">{{len .Undated}}</span></h2>
+    <p class="request-note">The recorded time is missing, unreadable, or in the future, so these are neither recent nor older.</p>
+    <div class="work-list">{{range .Undated}}{{template "request" .}}{{end}}</div>
+    {{if .UndatedMore}}<p class="request-note">{{.UndatedMore}}</p>{{end}}
+  </section>{{end}}
+  {{if .Older}}<section class="request-group request-older-group" aria-labelledby="requests-older" hidden>
+    <h2 class="request-group-head" id="requests-older">Older than 14 days <span class="stage-count">{{.OlderCount}}</span></h2>
+    <p class="request-note">Age does not finish a request; the board closed none of these. Message bodies and thread commands are in <code>amq-board --json</code>.</p>
+    <div class="work-list">{{range .Older}}{{template "older" .}}{{end}}</div>
+    {{if .OlderMore}}<p class="request-note">{{.OlderMore}}</p>{{end}}
+  </section>{{end}}
+  <p class="filter-result" hidden>No matches in this view. <button type="button" class="clear-search">Clear search</button></p>
+</section>
+{{end}}

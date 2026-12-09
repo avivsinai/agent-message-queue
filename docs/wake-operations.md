@@ -355,6 +355,16 @@ wake can type during that turn. A wake from an older release
 refuses a settings file that holds `hook_doorbell` and keeps its last
 settings until it upgrades; it keeps typing.
 
+A `PreCompact` hook from a current `amq coop install-hooks` records the
+compacting session. The wake holds typed delivery of its unannounced mail
+from that record for what remains of the same 2-minute grace. The
+`SessionStart` hook at source `compact` ends the matching session's
+pending grace without extending it; its waiter takes delivery.
+A missing, corrupt or expired record, a different session, or hooks not yet
+upgraded keeps the existing typed behavior. The bounded grace observes
+Claude's compaction only; AMQ cannot detect whether the editor accepted or
+retained typed text.
+
 In `amq wake check --json`, `doorbell` (`wake.doorbell` in schema 2) shows the
 channel the live wake published (`typed`, `hook` or `none`) and `waiter_live`
 (`wake.waiter_live` in schema 2) reports the lock. With no live wake, `doorbell`

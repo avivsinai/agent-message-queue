@@ -80,6 +80,9 @@ type Model struct {
 	freshness           Freshness
 	// Asks are the open human obligations and timed agent obligations.
 	Asks []Ask `json:"asks"`
+	// openWork records every non-human open todo and review_request obligation
+	// (timed or untimed) so idle-seat and silence checks see active work.
+	openWork []openWorkAsk
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an
@@ -97,6 +100,7 @@ type Model struct {
 	Inbox Inbox `json:"inbox"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
+	Orders      []StandingOrder `json:"orders"`
 	Requests    RequestView     `json:"requests"`
 	GeneratedAt time.Time       `json:"generated_at"`
 	Version     string          `json:"version"`
@@ -106,10 +110,12 @@ type Model struct {
 	Sources     []SourceView    `json:"sources"`
 	Columns     []ColumnView    `json:"columns"`
 	Next        []NextAction    `json:"next"`
-	Gates       []Gate          `json:"operator_gates"`
-	Roster      []RosterSession `json:"roster"`
-	RosterNote  string          `json:"roster_note,omitempty"`
-	Usage       *UsageView      `json:"usage,omitempty"`
+	// Unreleased is one summary per repository, shared by Next and Flow.
+	Unreleased []UnreleasedSummary `json:"unreleased,omitempty"`
+	Gates      []Gate              `json:"operator_gates"`
+	Roster     []RosterSession     `json:"roster"`
+	RosterNote string              `json:"roster_note,omitempty"`
+	Usage      *UsageView          `json:"usage,omitempty"`
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; see Snapshot.UsageState. Any other value, including the
 	// empty string an older snapshot wrote, means nothing: the reasons
@@ -564,8 +570,8 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 			continue
 		}
 		add(ShowBead(it.Ref.ID, known))
-		if col == ColumnUnclaimed && it.State == StateOpenUnowned {
-			add(ClaimBead(it.Ref.ID, known))
+		if col == ColumnUnclaimed && it.State == StateOpenUnowned && (it.Owner.Kind == OwnerNone || it.Owner.Kind == "") {
+			add(ClaimBeadDB(it.Ref.ID, it.Namespace, known))
 		}
 	}
 	return out
