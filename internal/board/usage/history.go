@@ -39,13 +39,13 @@ type HistoryMerge struct {
 }
 
 // HistoryMerger caches the merged result by durable index revision and the
-// model-family inputs used to resolve account-split bare aliases.
+// complete effective price configuration.
 type HistoryMerger struct {
-	store    edge.HistoryPersistence
-	revision uint64
-	families string
-	buckets  []HistoryBucket
-	rows     int
+	store     edge.HistoryPersistence
+	revision  uint64
+	priceHash string
+	buckets   []HistoryBucket
+	rows      int
 }
 
 func NewHistoryMerger(store edge.HistoryPersistence) *HistoryMerger {
@@ -65,11 +65,11 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 	if err != nil {
 		return HistoryMerge{}, err
 	}
-	families, err := historyClassifiers(prices)
+	priceHash, err := historyPriceHash(prices)
 	if err != nil {
 		return HistoryMerge{}, err
 	}
-	if m.buckets != nil && m.revision == index.Revision && m.families == families {
+	if m.buckets != nil && m.revision == index.Revision && m.priceHash == priceHash {
 		return HistoryMerge{Buckets: m.buckets, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows}}, nil
 	}
 	start := time.Now()
@@ -114,7 +114,10 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 		if resolution, ok := family[historyFamilyKey(session, historyFamilyName(baseModelID(resolveString(row.strings, row.row.Refs[2]), harness == "pi"), prices))]; ok && (fullySpecific || !known) {
 			harness, model = resolution.harness, resolution.model
 		}
-		counts, _ := prices.price(event{model: model, prompt: row.row.Prompt, Counts: countsFromHistoryRow(row.row)})
+		counts := countsFromHistoryRow(row.row)
+		if !row.row.UnknownVersion {
+			counts, _ = prices.price(event{model: model, prompt: row.row.Prompt, Counts: counts})
+		}
 		at := time.Unix(0, row.row.At).UTC().Truncate(time.Hour)
 		key := strings.Join([]string{at.Format(time.RFC3339Nano), model, cwd, session, harness, boolString(row.row.Subagent), counts.CostKind}, "\x00")
 		bucket := groups[key]
@@ -148,7 +151,7 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 		}
 		return fmt.Sprint(a.Model, a.Cwd, a.Session, a.Harness, a.Subagent, a.CostKind) < fmt.Sprint(b.Model, b.Cwd, b.Session, b.Harness, b.Subagent, b.CostKind)
 	})
-	m.revision, m.families, m.buckets, m.rows = index.Revision, families, buckets, len(selected)
+	m.revision, m.priceHash, m.buckets, m.rows = index.Revision, priceHash, buckets, len(selected)
 	return HistoryMerge{Buckets: buckets, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: len(selected)}}, nil
 }
 
@@ -160,17 +163,7 @@ func resolveString(values []string, ref uint32) string {
 }
 
 func countsFromHistoryRow(row edge.HistoryRow) Counts {
-	return Counts{In: row.Counts[0], Out: row.Counts[1], CacheRead: row.Counts[2], CacheWrite: row.Counts[3] + row.Counts[4], CacheWrite1h: row.Counts[4], Cost: row.Cost, CostKind: historyCostKind(row.CostKind)}
-}
-
-func historyCostKind(kind uint8) string {
-	if kind == 1 {
-		return "catalog estimate"
-	}
-	if kind == 2 {
-		return "provider-billed"
-	}
-	return ""
+	return Counts{In: row.Counts[0], Out: row.Counts[1], CacheRead: row.Counts[2], CacheWrite: row.Counts[3] + row.Counts[4], CacheWrite1h: row.Counts[4]}
 }
 
 func boolString(value bool) string {
@@ -184,7 +177,7 @@ type historyModelFamily struct {
 	harness, model string
 }
 
-func historyClassifiers(prices Prices) (string, error) {
+func historyPriceHash(prices Prices) (string, error) {
 	data, err := json.Marshal(prices)
 	if err != nil {
 		return "", err

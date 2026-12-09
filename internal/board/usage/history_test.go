@@ -105,7 +105,7 @@ func TestHistoryMergePricesEachResponse(t *testing.T) {
 	}
 }
 
-func TestHistoryMergePrefersRecordedCostAndInvalidatesPriceEdits(t *testing.T) {
+func TestHistoryMergeTablePriceOverridesRecordedAndPriceEditsInvalidate(t *testing.T) {
 	store := historyTestStore(t)
 	record := mergeRecord("/work/recorded.jsonl", "pi", "session", "claude-sonnet-5-5", 1, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano(), 1_000_000)
 	recorded := 0.01
@@ -119,8 +119,8 @@ func TestHistoryMergePrefersRecordedCostAndInvalidatesPriceEdits(t *testing.T) {
 	}
 	merger := NewHistoryMerger(store)
 	merged, err := merger.Merge(shipped)
-	if err != nil || len(merged.Buckets) != 1 || merged.Buckets[0].Counts.Cost == nil || *merged.Buckets[0].Counts.Cost != recorded {
-		t.Fatalf("recorded cost = %+v, %v", merged.Buckets, err)
+	if err != nil || len(merged.Buckets) != 1 || merged.Buckets[0].Counts.Cost == nil || *merged.Buckets[0].Counts.Cost != 2 {
+		t.Fatalf("history table price = %+v, %v", merged.Buckets, err)
 	}
 	record.Rows[0].Cost, record.Rows[0].CostKind = nil, 0
 	if err := store.SaveRecord(record); err != nil {
@@ -146,6 +146,29 @@ func TestHistoryMergePrefersRecordedCostAndInvalidatesPriceEdits(t *testing.T) {
 	}
 	if second.Buckets[0].Counts.Cost == nil || *second.Buckets[0].Counts.Cost != 4 || second.Buckets[0].Counts.Out != 0 {
 		t.Fatalf("effective price edit did not change the next merge: %+v", second.Buckets)
+	}
+}
+
+func TestHistoryMergeNeverPricesUnknownVersionRows(t *testing.T) {
+	store := historyTestStore(t)
+	record := mergeRecord("/work/unverified.jsonl", "claude", "session", "claude-sonnet-5-5", 1, time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano(), 1_000_000)
+	recorded := 99.0
+	record.Rows[0].Cost = &recorded
+	record.Rows[0].CostKind = 2
+	record.Rows[0].UnknownVersion = true
+	if err := store.SaveRecord(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: map[string]usagecache.HistoryFile{record.Path: record.File}}); err != nil {
+		t.Fatal(err)
+	}
+	merged, err := NewHistoryMerger(store).Merge(shipped)
+	if err != nil || len(merged.Buckets) != 1 {
+		t.Fatalf("unknown-version merge = %+v, %v", merged.Buckets, err)
+	}
+	bucket := merged.Buckets[0]
+	if bucket.Counts.In != 1_000_000 || bucket.Counts.Cost != nil || bucket.CostKind != "" {
+		t.Fatalf("unknown-version row was priced: %+v", bucket)
 	}
 }
 
