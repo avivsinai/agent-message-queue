@@ -75,9 +75,12 @@ type ReconcileRequest struct {
 	AllowFreshFallback   bool
 	RebootGeneration     string // Revalidate this prior-boot layout under the session lease before creating.
 	ResumeOnly           bool
-	Rebind               bool
-	HostIdentity         string
-	CrashHook            func(string) error
+	// DryRun performs planning and read-only validation without leases,
+	// trust writes, journals, tickets, or backend creation.
+	DryRun       bool
+	Rebind       bool
+	HostIdentity string
+	CrashHook    func(string) error
 	// TrustDeclaration covers the generated fresh and resume carriers of a project launch.
 	TrustDeclaration bool
 	// HeldLease lets Apply retain session authority across its lease-held
@@ -264,6 +267,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			return result, nil
 		}
 		if intent := journal.seatIntent(); intent != nil {
+			if request.DryRun {
+				result.Reason, result.Remedy = intent.unfinished(journal, request.Root)
+				result.AggregateCode, result.Outcome = 6, OutcomeActionRequired
+				return result, nil
+			}
 			return intent.settle(request, journal, result), nil
 		}
 		if err := journal.ValidateRequest(request); err != nil {
@@ -335,6 +343,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, err
 	}
 	result.Plan, result.SemanticDigest = &plan, trust.current
+	if request.DryRun {
+		request.ConfirmTrust = nil
+		request.ConfirmRebind = nil
+	}
 	trusted, reason, err := ensurePlanTrust(request, plan, trust)
 	if err != nil {
 		markPlannedAgents(&result, planned, 6, reason)
@@ -353,6 +365,13 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, nil
 	}
 
+	if request.DryRun {
+		result.AggregateCode = aggregateReconcileCode(result.Agents)
+		if err := reconcileDryRunAdmission(request, journal, hasJournal, nonce, planned, &result); err != nil {
+			return result, err
+		}
+		return result, nil
+	}
 	if preview {
 		state := InspectReboot(request.Root, request.HostIdentity, request.Backends)
 		if state.Status != "eligible" || state.Generation != request.RebootGeneration {
@@ -454,7 +473,17 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		journal = current
 		if journal.JoinBinding != nil {
-			if hasBinding && journal.Phase == JournalCreated && journal.Binding != nil && reflect.DeepEqual(*journal.Binding, binding) {
+			var classification ReconcileResult
+			backendName, backend, detect, _, _, err = classifyJournalRecovery(request, journal, binding, hasBinding, &classification)
+			if err != nil {
+				return result, err
+			}
+			if classification.Outcome == OutcomeActionRequired {
+				result.Outcome, result.Reason = classification.Outcome, classification.Reason
+				result.AggregateCode = 6
+				return result, nil
+			}
+			if classification.Outcome == OutcomeCreated {
 				// The join's binding is already published; only the journal
 				// is left to retire.
 				outcomeReported = true
@@ -465,28 +494,10 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				result.AggregateCode = aggregateReconcileCode(result.Agents)
 				return result, nil
 			}
-			if !hasBinding || !reflect.DeepEqual(*journal.JoinBinding, binding) {
-				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_binding_conflict"
-				return result, nil
-			}
 			copied := *journal.JoinBinding
 			joinBinding = &copied
-			backendName = journal.Backend
-			backend = request.Backends[backendName]
-			if backend == nil {
-				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "journaled_launcher_not_available"
-				return result, nil
-			}
-			detect = backend.Detect()
-			if err := detect.Validate(); err != nil {
-				return result, err
-			}
-			if !detect.Available || detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity {
-				result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_context_mismatch"
-				return result, nil
-			}
 		} else {
-			backendName, backend, detect, create, recoveredCreate, err = recoverJournal(request, journal, binding, hasBinding, &result)
+			backendName, backend, detect, create, recoveredCreate, err = classifyJournalRecovery(request, journal, binding, hasBinding, &result)
 			outcomeReported = recoveredCreate
 			if err != nil {
 				return result, err
@@ -497,10 +508,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 				return result, nil
 			}
 			if hasBinding && journalMatchesBinding(journal, binding) {
-				if journal.Phase != JournalCreated {
-					result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_incomplete"
-					return result, nil
-				}
 				outcomeReported = true
 				if err := commitRecoveredJournal(request, lease, journal); err != nil {
 					return result, err
@@ -878,7 +885,34 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 	return planned, nil
 }
 
-func recoverJournal(request ReconcileRequest, journal LaunchJournal, binding BindingRecord, hasBinding bool, result *ReconcileResult) (string, Backend, DetectResult, CreateResult, bool, error) {
+// classifyJournalRecovery performs the read-only admission for whole-layout
+// and join journals. It writes only this invocation's result. The apply path
+// owns the subsequent commit, clear or create; a preview stops here.
+func classifyJournalRecovery(request ReconcileRequest, journal LaunchJournal, binding BindingRecord, hasBinding bool, result *ReconcileResult) (string, Backend, DetectResult, CreateResult, bool, error) {
+	if journal.JoinBinding != nil {
+		if hasBinding && journal.Phase == JournalCreated && journal.Binding != nil && reflect.DeepEqual(*journal.Binding, binding) {
+			result.Outcome = OutcomeCreated
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		if !hasBinding || !reflect.DeepEqual(*journal.JoinBinding, binding) {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_binding_conflict"
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		backend := request.Backends[journal.Backend]
+		if backend == nil {
+			result.Outcome, result.Reason = OutcomeActionRequired, "journaled_launcher_not_available"
+			return journal.Backend, nil, DetectResult{}, CreateResult{}, false, nil
+		}
+		detect := backend.Detect()
+		if err := detect.Validate(); err != nil {
+			return journal.Backend, backend, detect, CreateResult{}, false, err
+		}
+		if !detect.Available || detect.Profile.Identity() != journal.Profile || detect.HostIdentity != journal.HostIdentity || detect.InstanceIdentity != journal.InstanceIdentity {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_context_mismatch"
+			return journal.Backend, backend, detect, CreateResult{}, false, nil
+		}
+		return journal.Backend, backend, detect, CreateResult{}, false, nil
+	}
 	requested := strings.TrimSpace(request.Launcher)
 	if requested != "" && requested != LauncherAuto && requested != journal.Backend {
 		result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_backend_conflict"
@@ -904,6 +938,8 @@ func recoverJournal(request ReconcileRequest, journal LaunchJournal, binding Bin
 	if hasBinding {
 		if !journalMatchesBinding(journal, binding) {
 			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_binding_conflict"
+		} else if journal.Phase != JournalCreated {
+			result.Outcome, result.Reason = OutcomeActionRequired, "launch_journal_incomplete"
 		}
 		return journal.Backend, backend, detect, CreateResult{}, false, nil
 	}
