@@ -1,17 +1,27 @@
-<section class="view view-roadmap" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
-  {{$set := .Data}}
+<section class="view view-roadmap" id="view-{{.ID}}" data-view="{{.ID}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} aria-labelledby="heading-{{.ID}}">
+  {{$page := .Data}}
+  {{$set := $page.Set}}
   {{$columns := roadmapColumns $set}}
   <header class="view-heading">
     <h1 id="heading-{{.ID}}">{{.Title}}</h1>
-    <p class="subline">Pieces by state, one row per area. To move a piece, tell the lead; nothing here is edited by hand.</p>
+    <p class="subline">Pieces by state, one row per area. Assign ready work or move and finish active items below as the owner.</p>
   </header>
+  {{template "dispatch-work" (dispatchWorkArgs .ID $page $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
   {{if or (eq $set.State "refused") (eq $set.State "unavailable")}}
   <p class="read-error" data-state="{{$set.State}}">{{projectSetWhy $set}}</p>
   <p class="roadmap-sub">See <a data-view-link="sources" href="#view-sources">Sources</a> for board readiness.</p>
   {{else if eq $set.State "empty"}}
+    {{if not (or $page.Ready $page.InProgress)}}
   <p class="empty" data-availability="not_recorded">No projects are configured.</p>
+    {{else}}
+  <p class="roadmap-foot" data-availability="not_recorded">No companion project records are configured.</p>
+    {{end}}
   {{else if not $set.Projects}}
+    {{if not (or $page.Ready $page.InProgress)}}
   <p class="empty">No projects are configured.</p>
+    {{else}}
+  <p class="roadmap-foot">No companion project records are configured.</p>
+    {{end}}
   {{else}}
     {{if and (not (roadmapHasPieces $set)) (not (roadmapHasUnreachableRecord $set))}}
     <p class="empty roadmap-empty">Nothing on the roadmap yet: no pieces are recorded.</p>

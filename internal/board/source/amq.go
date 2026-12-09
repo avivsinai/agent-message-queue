@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/route"
@@ -63,9 +64,7 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 	if c.SessionErr == nil {
 		c.Who, c.WhoErr = env.Run.Run(ctx, env.Dir, []string{"amq", "who", "--json"})
 		if sessions, err := parseSessionList(c.SessionList); err == nil {
-			for _, s := range sessions {
-				c.Doctor[s.Name], c.DoctorErr[s.Name] = env.Run.Run(ctx, env.Dir, []string{"amq", "doctor", "--ops", "--json", "--root", s.Path})
-			}
+			readDoctorFacts(ctx, env, sessions, &c)
 		}
 		argv := []string{"amq", "thread", "open", "--all-sessions", "--json"}
 		if a.MaxAge != "" {
@@ -75,6 +74,33 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 	}
 	c.ObservedAt = env.Now()
 	return BuildAMQ(c)
+}
+
+func readDoctorFacts(ctx context.Context, env board.Env, sessions []sessionRow, c *AMQCapture) {
+	if len(sessions) == 0 {
+		return
+	}
+	data, err := env.Run.Run(ctx, env.Dir, []string{"amq", "doctor", "--facts", "--all-sessions", "--json"})
+	if exitcode.GetExitCode(err) == exitcode.ExitUsage && strings.HasSuffix(err.Error(), "flag provided but not defined: -facts") {
+		for _, s := range sessions {
+			c.Doctor[s.Name], c.DoctorErr[s.Name] = env.Run.Run(ctx, env.Dir, []string{"amq", "doctor", "--ops", "--json", "--root", s.Path})
+		}
+		return
+	}
+	var rows map[string]json.RawMessage
+	if err == nil {
+		err = json.Unmarshal(data, &rows)
+	}
+	for _, s := range sessions {
+		switch {
+		case err != nil:
+			c.DoctorErr[s.Name] = err
+		case rows[s.Path] == nil:
+			c.DoctorErr[s.Name] = errors.New("queue missing from doctor facts")
+		default:
+			c.Doctor[s.Name] = rows[s.Path]
+		}
+	}
 }
 
 // amqFeeds are the columns AMQ obligations can fill.
@@ -373,7 +399,8 @@ func parseWho(data []byte) (map[[2]string]whoAgent, error) {
 // dated from observed, when AMQ was read; without it no time is derived.
 func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.RosterEntry, *board.Gate, error) {
 	var out struct {
-		Ops *struct {
+		Error string `json:"error"`
+		Ops   *struct {
 			Agents []struct {
 				Handle                 string  `json:"handle"`
 				UnreadCount            int     `json:"unread_count"`
@@ -420,6 +447,9 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, nil, err
+	}
+	if out.Error != "" {
+		return nil, nil, errors.New(out.Error)
 	}
 	if out.Ops == nil {
 		return nil, nil, fmt.Errorf("no ops section")

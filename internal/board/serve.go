@@ -206,7 +206,7 @@ func (l *Live) beforeRead() {
 // closed, replaced or unreadable record invalidates the matching page.
 func (l *Live) teamRecordsReady() bool {
 	l.mu.Lock()
-	baseRoot, project, page := l.model.BaseRoot, l.model.Project, l.model.TeamPage
+	baseRoot, project, roster, page := l.model.BaseRoot, l.model.Project, l.model.Roster, l.model.TeamPage
 	l.mu.Unlock()
 	if baseRoot == "" {
 		return !page.RecordReadError && len(page.Sessions) == 0
@@ -215,7 +215,22 @@ func (l *Live) teamRecordsReady() bool {
 	if err != nil || page.RecordReadError {
 		return false
 	}
+	// Group eligibility depends only on declared roles, so station and usage
+	// readings cannot change which session names this record check expects.
+	expected := make(map[string]bool)
+	for _, group := range readTeam(roster, nil, nil).Sessions {
+		if record := records[group.Session]; record.closed {
+			continue
+		}
+		expected[group.Session] = true
+	}
+	if len(expected) != len(page.Sessions) {
+		return false
+	}
 	for _, session := range page.Sessions {
+		if !expected[session.Session] {
+			return false
+		}
 		repo, created := teamRepoLabel(project, baseRoot), ""
 		if record, ok := records[session.Session]; ok {
 			if record.closed {

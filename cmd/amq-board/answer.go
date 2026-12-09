@@ -54,6 +54,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
+	if board.IsDispatchAction(q.Action) {
+		return submitOwnerDispatch(ctx, store, env, state, q, versionMatches)
+	}
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
@@ -149,26 +152,6 @@ type ownerMessage struct {
 }
 
 func planOwnerMessage(base string, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
-	if q.Action == board.ActionSendHandle {
-		threadID := ownerSendRequestThread(q)
-		argv := []string{"amq", "send"}
-		if q.Session != "" {
-			known := slices.ContainsFunc(model.Roster, func(group board.RosterSession) bool {
-				return group.Session == q.Session
-			})
-			if !known {
-				return ownerMessage{}, errors.New("recipient session is not in the current published roster")
-			}
-			argv = append(argv, "--session", q.Session)
-		}
-		argv = append(argv, "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json")
-		if q.Session != "" {
-			// The canonical direct thread is also the Team conversation key.
-			// --session alone would make the CLI add session qualifiers.
-			argv = append(argv, "--thread", threadID)
-		}
-		return ownerMessage{root: filepath.Join(base, q.Session), session: q.Session, thread: threadID, recipient: q.Handle, body: q.Text, argv: argv}, nil
-	}
 	if q.Action == "add-order" || q.Action == "withdraw-order" {
 		m := ownerMessage{root: base, thread: board.OrdersThread, recipient: thread.HumanHandle, body: q.Text}
 		label := board.StandingOrderLabel

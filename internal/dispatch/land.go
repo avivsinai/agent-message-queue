@@ -12,13 +12,14 @@ import (
 )
 
 type LandingResult struct {
-	Head     string `json:"head"`
-	Review   string `json:"review_id,omitempty"`
-	Evidence bool   `json:"evidence_verified"`
-	Merged   bool   `json:"merged"`
-	Commit   string `json:"merge_commit,omitempty"`
-	Synced   bool   `json:"synced"`
-	Finished bool   `json:"finished"`
+	Head      string `json:"head"`
+	Review    string `json:"review_id,omitempty"`
+	Evidence  bool   `json:"evidence_verified"`
+	Merged    bool   `json:"merged"`
+	Commit    string `json:"merge_commit,omitempty"`
+	Synced    bool   `json:"synced"`
+	SyncError string `json:"sync_error,omitempty"`
+	Finished  bool   `json:"finished"`
 }
 
 func (o *operation) land() error {
@@ -32,15 +33,11 @@ func (o *operation) land() error {
 
 	o.Result.Opener = assignment.Opener.ID
 	o.Result.Assignee = assignment.Owner.Handle
-	external := ""
-	if o.card != nil {
-		external = o.card.ExternalRef
-	}
 	var reviewed source.DispatchPR
 	verify := func() error {
 		steps.Evidence = false
 		o.Result.FailedLeg = "evidence"
-		pr, err := o.PullRequest(o.Item, external, o.PR)
+		pr, err := o.assignmentPR(assignment.Requester.Handle)
 		if err != nil {
 			return err
 		}
@@ -82,7 +79,7 @@ func (o *operation) land() error {
 	}
 	steps.Merged = true
 	o.Result.FailedLeg = "verify_merge"
-	pr, err := o.PullRequest(o.Item, external, o.PR)
+	pr, err := o.assignmentPR(assignment.Requester.Handle)
 	if err != nil {
 		return err
 	}
@@ -90,11 +87,11 @@ func (o *operation) land() error {
 		return fmt.Errorf("cannot verify exact landed merge")
 	}
 	steps.Commit = pr.Commit
-	o.Result.FailedLeg = "sync"
 	if err := o.Sync(pr); err != nil {
-		return err
+		steps.SyncError = err.Error()
+	} else {
+		steps.Synced = true
 	}
-	steps.Synced = true
 	o.Result.FailedLeg = "finish"
 	if err := o.finish(); err != nil {
 		return err

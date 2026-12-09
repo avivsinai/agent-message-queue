@@ -514,7 +514,8 @@ first by the creation stamp in the message id, else the modification time. A siz
 (B, KB, MB or GB) bounds each mailbox's history by file size.
 Unread mail, dead letters and their receipts, a message whose header does not parse,
 messages labeled 'pinned', 'standing-order' or 'standing-order-withdrawn',
-their receipts and referrers, extension data,
+their receipts and referrers, all messages on work/* threads and their receipts,
+extension data,
 every copy of a message that 'amq thread open --max-age 0'
 lists as open, with the replies that ref it, the messages that closed an
 obligation whose opener keeps a copy, and a remote file that
@@ -756,7 +757,7 @@ amq dispatch - Manage assignments in one local queue. The current project suppli
 Subcommands:
   assign  Send a brief and assign its optional tracker card
   move    Replace an assignment and notify the former seat
-  land    Squash-merge the reviewed head, sync the shared checkout, and finish
+  land    Squash-merge the reviewed head and finish even if checkout sync fails
   finish  Close a work item on verified merge or explicit disposition
 
 Use "amq dispatch <subcommand> --help" for details.
@@ -1270,10 +1271,14 @@ pass. A rerun finishes an interrupted move.
 --json requires --dry-run or --yes.
 
 Options:
+  -all-sessions
+        Include canonical sessions and the base queue in the facts view
   -base-root string
         Config-authority root for an explicit session --root
   -dry-run
         With --migrate-home, show the move without changing anything
+  -facts
+        With --all-sessions --json, report mailbox, activity, wake and operator gate facts by queue path
   -fix-mailboxes
         Create missing required directories for configured mailboxes
   -fix-wake-locks
@@ -1594,6 +1599,8 @@ Options:
         Agent handle (or AM_ME)
   -news-within duration
         One notice if the recipient sends you nothing about this message within this time (e.g. 20m)
+  -reopen
+        Explicitly start a new assignment after completion or a conflicting tracker assignment
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
@@ -1619,6 +1626,8 @@ Finish requires a verified merged PR or a requester/owner disposition and reason
 Options:
   -body string
         Brief text, @file, or - for stdin
+  -expect string
+        Opener message ID of the assignment to change
   -follow-up duration
         Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time
   -json
@@ -1679,6 +1688,8 @@ Finish requires a verified merged PR or a requester/owner disposition and reason
 Options:
   -disposition string
         done, wontfix, or withdrawn
+  -expect string
+        Opener message ID of the assignment to change
   -json
         Emit JSON output
   -me string

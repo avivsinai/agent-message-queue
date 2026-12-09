@@ -22,6 +22,8 @@ type Request struct {
 	Action, Item, Actor, To   string
 	Subject, Body             string
 	Reason, Disposition, Head string
+	Expect                    string
+	Reopen                    bool
 	PR                        int
 	Root                      thread.ScanRoot
 }
@@ -145,9 +147,10 @@ func originalBody(e *thread.Entry) (string, error) {
 type operation struct {
 	Request
 	Services
-	Result *Result
-	h      history
-	card   *Card
+	Result              *Result
+	h                   history
+	card                *Card
+	completedMoveReplay bool
 }
 
 func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
@@ -174,6 +177,12 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 			}
 			if o.card != nil {
 				result.Tracker = "beads"
+			}
+		}
+		if r.Expect != "" {
+			replayed, err := o.checkExpected()
+			if replayed || err != nil {
+				return err
 			}
 		}
 		switch r.Action {
@@ -203,7 +212,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 				reason = fmt.Sprintf("%s (finished by %s; AMQ request %s)", reason, o.Actor, result.Opener)
 				err = svc.Tracker.Close(o.card.ID, reason)
 			}
-		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
+		} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
 			err = svc.Tracker.Assign(o.card.ID, r.To)
 		}
 		if err != nil {
@@ -233,17 +242,22 @@ func (o *operation) send(leg string, m Message, target *string) error {
 	return err
 }
 
-func (o *operation) todo() error {
+func (o *operation) todo(predecessor string) error {
 	if strings.TrimSpace(o.Body) == "" {
 		return exitcode.UsageError("dispatch requires a non-empty brief; supply --body")
 	}
 	if o.Subject == "" {
 		o.Subject = o.Item
 	}
+	ctx := map[string]any{format.TaskRefKey: o.Item}
+	if predecessor != "" {
+		ctx[format.DispatchPredecessor] = predecessor
+		ctx[format.DispatchMoveReason] = o.Reason
+	}
 	o.Result.Assignee = o.To
 	return o.send("todo", Message{
 		Kind: format.KindTodo, To: o.To, Subject: o.Subject, Body: o.Body,
-		Context: map[string]any{format.TaskRefKey: o.Item},
+		Context: ctx,
 	}, &o.Result.Opener)
 }
 
@@ -267,7 +281,14 @@ func (o *operation) assign() error {
 		o.Result.BusCommitted = true
 		return nil
 	}
+	if !o.Reopen && len(o.h.requests) != 0 {
+		last := o.h.requests[len(o.h.requests)-1]
+		return exitcode.ActionRequiredError("item %s has a finished assignment %s; pass --reopen to start a new one", o.Item, last.Opener.ID)
+	}
 	if o.card != nil {
+		if !o.Reopen && o.card.Status == "in_progress" && o.card.Assignee != "" && o.card.Assignee != o.To {
+			return exitcode.ActionRequiredError("card %s is assigned to %s outside this queue; move it from there or pass --reopen", o.Item, o.card.Assignee)
+		}
 		if o.Body == "" {
 			o.Body = o.card.Description
 		}
@@ -275,55 +296,54 @@ func (o *operation) assign() error {
 			o.Subject = o.card.Title
 		}
 	}
-	return o.todo()
+	return o.todo("")
 }
 
 func (o *operation) move() error {
-	var old, next *thread.Obligation
-	for _, ob := range o.h.requests {
-		if !ob.Open() {
-			continue
-		}
-		if ob.Requester.Handle != o.Actor {
-			return exitcode.UsageError("only the original requester %s may move this item", ob.Requester.Handle)
-		}
-		if ob.Owner.Handle == o.To {
-			if next != nil {
-				return exitcode.ActionRequiredError("multiple destination requests")
-			}
-			next = ob
-		} else {
-			if old != nil {
-				return exitcode.ActionRequiredError("multiple open originals")
-			}
-			old = ob
-		}
+	requests := o.h.requests
+	if len(requests) == 0 {
+		return exitcode.UsageError("move requires an existing assignment to a different seat")
 	}
-	// The new assignee can finish before the requester retries the move.
-	if next == nil && old != nil && len(o.h.requests) > 0 {
-		last := o.h.requests[len(o.h.requests)-1]
-		if last.Closed && last.Owner.Handle == o.To && thread.ValidSuccessor(old.Opener, last.Opener) {
-			next = last
+	old := requests[len(requests)-1]
+	var next *thread.Obligation
+	if old.Owner.Handle == o.To {
+		if len(requests) < 2 {
+			return exitcode.UsageError("move requires an existing assignment to a different seat")
 		}
-	}
-	if next != nil {
-		o.Result.Opener = next.Opener.ID
-		o.Result.BusCommitted = true
-		if old == nil {
-			for _, ob := range o.h.requests {
-				if id, reason := thread.ReplacementID(ob.Opener, ob.ClosedBy); id == next.Opener.ID && thread.ValidSuccessor(ob.Opener, next.Opener) {
-					old = ob
-					o.Result.Settlement = ob.ClosedBy.ID
-					o.Reason = reason
-					break
-				}
-			}
-		} else if !thread.ValidSuccessor(old.Opener, next.Opener) {
+		next, old = old, requests[len(requests)-2]
+		if old.Owner.Handle == o.To || !moveSuccessor(old, next) {
 			return exitcode.ActionRequiredError("destination request does not follow the original")
 		}
+		if id, _ := thread.ReplacementID(next.Opener, next.ClosedBy); id != "" {
+			return exitcode.ActionRequiredError("destination assignment was replaced by %s", id)
+		}
 	}
-	if old == nil {
+	if o.Expect != "" && o.Expect != old.Opener.ID {
+		return o.staleAssignment()
+	}
+	if o.Actor != thread.HumanHandle && (old.Requester.Handle != o.Actor || (next != nil && next.Requester.Handle != o.Actor)) {
+		return exitcode.UsageError("only the original requester %s or %s may move this item", old.Requester.Handle, thread.HumanHandle)
+	}
+	for _, ob := range requests {
+		if ob != old && ob != next && ob.Open() {
+			return exitcode.ActionRequiredError("multiple open assignments; inspect %s", o.Result.Thread)
+		}
+	}
+	if next == nil && !old.Open() {
 		return exitcode.UsageError("move requires an existing assignment to a different seat")
+	}
+	if next != nil {
+		o.Result.Opener, o.Result.BusCommitted = next.Opener.ID, true
+		if reason, ok := next.Opener.Context[format.DispatchMoveReason].(string); ok && reason != "" {
+			o.Reason = reason
+		}
+		if old.Closed {
+			o.Result.Settlement = old.ClosedBy.ID
+			if _, reason := thread.ReplacementID(old.Opener, old.ClosedBy); reason != "" {
+				o.Reason = reason
+			}
+			o.completedMoveReplay = next.Closed
+		}
 	}
 	if next == nil {
 		if o.Body == "" {
@@ -337,15 +357,19 @@ func (o *operation) move() error {
 		if !time.Now().After(old.Opener.RawTime) {
 			return exitcode.ActionRequiredError("original request is ahead of the local clock")
 		}
-		if err := o.todo(); err != nil {
+		if err := o.todo(old.Opener.ID); err != nil {
 			return err
 		}
 	}
 	o.Result.Assignee = o.To
+	ctx := map[string]any{thread.SupersededBy: o.Result.Opener, "settlement_reason": o.Reason}
+	if o.Actor != old.Requester.Handle {
+		ctx[thread.SettledForContextKey] = old.Requester.Handle
+	}
 	m := Message{
 		To: old.Owner.Handle, Ref: old.Opener.ID, Kind: format.KindDecision,
 		Label: thread.SettledThrough, Notify: format.NotifyPassive, Subject: "Reassigned to " + o.To, Body: o.Reason,
-		Context: map[string]any{thread.SupersededBy: o.Result.Opener, "settlement_reason": o.Reason},
+		Context: ctx,
 	}
 	if o.Result.Settlement == "" {
 		if err := o.send("settle", m, &o.Result.Settlement); err != nil {
@@ -382,6 +406,19 @@ func (o *operation) finishAssignment() (*thread.Obligation, error) {
 	return current, nil
 }
 
+// Resolve the PR and establish the actor's authority before a merge or completion.
+func (o *operation) assignmentPR(requester string) (source.DispatchPR, error) {
+	external := ""
+	if o.card != nil {
+		external = o.card.ExternalRef
+	}
+	pr, err := o.PullRequest(o.Item, external, o.PR)
+	if err == nil && pr.Number != 0 && !pr.Linked && o.Actor != requester && o.Actor != thread.HumanHandle {
+		return pr, exitcode.ActionRequiredError("PR #%d has no link to %s; link it on the card, add a Bead: %s trailer, or ask the requester to finish", pr.Number, o.Item, o.Item)
+	}
+	return pr, err
+}
+
 func (o *operation) finish() error {
 	current, err := o.finishAssignment()
 	if err != nil {
@@ -392,14 +429,10 @@ func (o *operation) finish() error {
 	if o.Disposition != "" && !authorized {
 		return exitcode.UsageError("a disposition requires the original requester or user")
 	}
-	external := ""
-	if o.card != nil {
-		external = o.card.ExternalRef
-	}
 	var pr source.DispatchPR
 	if o.Disposition == "" || o.Disposition == "done" {
 		var err error
-		pr, err = o.PullRequest(o.Item, external, o.PR)
+		pr, err = o.assignmentPR(requester)
 		if err != nil {
 			return err
 		}
@@ -423,7 +456,12 @@ func (o *operation) finish() error {
 		o.Result.BusCommitted = true
 		return nil
 	}
-	m := Message{To: seat, Kind: format.KindDecision, Subject: o.Reason, Body: o.Reason, Ref: current.Opener.ID, Label: "done", Notify: format.NotifyPassive}
+	outcome := o.Disposition
+	if outcome == "" {
+		outcome = fmt.Sprintf("gh-%d", pr.Number)
+	}
+	m := Message{To: seat, Kind: format.KindDecision, Subject: o.Reason, Body: o.Reason, Ref: current.Opener.ID, Label: "done", Notify: format.NotifyPassive,
+		Context: map[string]any{"dispatch_finish": outcome}}
 	if !authorized {
 		m.Kind = format.KindStatus
 		m.To = requester
@@ -440,7 +478,8 @@ func (o *operation) finish() error {
 	}
 	if o.Actor != requester {
 		m.Label = thread.SettledThrough
-		m.Context = map[string]any{thread.SettledForContextKey: requester, "settlement_reason": o.Reason}
+		m.Context[thread.SettledForContextKey] = requester
+		m.Context["settlement_reason"] = o.Reason
 	}
 	err = o.send("settle", m, &o.Result.Settlement)
 	o.Result.BusClosed = o.Result.Settlement != ""

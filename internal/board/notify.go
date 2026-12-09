@@ -170,6 +170,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				// still reports other sessions' idle seats.
 				continue
 			}
+			if isSeatNotice(problem.Kind) && !plan.seatInRoutedSession(problem) {
+				// Another lead's session owns this seat. The global floor check
+				// still reports it, but this notifier does not alert another
+				// session's lead.
+				continue
+			}
+			if problem.Kind == ProblemNewsOverdue && len(plan.newsOverdueRecipients(problem)) == 0 {
+				continue
+			}
 			if problem.Kind == ProblemSourceFailed {
 				// A failed source can hide an ongoing incident for this pass.
 				canPrune = false
@@ -218,6 +227,29 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
+			case ProblemStackBaseMerged:
+				if !sourceComplete(report.Model, "github") {
+					canPrune = false
+					continue
+				}
+				recipients = plan.stackRecipients(problem)
+				if len(recipients) == 0 {
+					continue
+				}
+			case ProblemCardUnblocked:
+				if !plan.seatInRoutedSession(problem) {
+					continue
+				}
+				if !sourceComplete(report.Model, "beads") {
+					canPrune = false
+					continue
+				}
+				recipients = plan.stackRecipients(problem)
+				if len(recipients) == 0 {
+					continue
+				}
+			case ProblemNewsOverdue:
+				recipients = plan.newsOverdueRecipients(problem)
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -294,6 +326,65 @@ func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 		}
 	}
 	return false
+}
+
+func isSeatNotice(kind ProblemKind) bool {
+	switch kind {
+	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
+		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork:
+		return true
+	}
+	return false
+}
+
+func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
+	return problem.Session == "" || problem.Session == plan.Session
+}
+
+// newsOverdueRecipients drops any recipient who is the request's local sender
+// (already notified by AMQ's --news-within follow-up timer) and keeps
+// named-session news notices (including human-owed deadlines) scoped to the
+// routed session.
+func (plan NotifyPlan) newsOverdueRecipients(problem Problem) []string {
+	ownerSession := problem.ownerSession
+	if ownerSession == "" {
+		ownerSession = problem.Session
+	}
+	if ownerSession != "" && ownerSession != plan.Session && (problem.requester.Project != "" || problem.requester.Session != plan.Session) {
+		return nil
+	}
+	var out []string
+	for _, recipient := range plan.Recipients {
+		if problem.requester.Project == "" && problem.requester.Session == plan.Session && problem.requester.Handle == recipient {
+			continue
+		}
+		out = append(out, recipient)
+	}
+	return out
+}
+
+func sourceComplete(m Model, name string) bool {
+	for _, source := range m.Sources {
+		if source.Name == name {
+			return !source.ReadFailed && !source.Partial
+		}
+	}
+	return false
+}
+
+func (plan NotifyPlan) stackRecipients(problem Problem) []string {
+	if problem.Session != "" && problem.Session != plan.Session || problem.Handle == plan.Sender {
+		return nil
+	}
+	if problem.Handle == "" {
+		return plan.Recipients
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == plan.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}
+		}
+	}
+	return plan.Recipients
 }
 
 func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem Problem, seatTargeted bool) error {

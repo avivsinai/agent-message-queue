@@ -381,9 +381,11 @@ run `amq drain --for-turn` once.
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the
 thread when a tracker is configured. The builder works in its own worktree
-and hands the head commit to an independent reviewer.
+and hands the head commit to an independent reviewer. A repeat assignment while
+the task is open returns its opener ID. After completion, use `assign --reopen`
+to start a new assignment.
 
-To reassign the item, the original requester runs
+To reassign the item, the original requester or `user` runs
 `amq dispatch move <item> --to <new-builder> --reason "<reason>"`. To replace
 a request already on the bus, use `amq thread settle --thread <old-thread>
 --superseded-by <new-request-id> --reason "<reason>"` after the same requester
@@ -391,10 +393,17 @@ has sent the newer request in this queue. Add `--dry-run` to preview the change.
 
 A reviewer with merge authority records GO on the exact head, then runs
 `amq dispatch land <item> --pr <number> --head <full-commit>`. The command
-checks the review and required checks, merges, syncs the shared checkout and
-runs finish. For an already merged PR, a seat other than the assignee can run
-`amq dispatch finish <item> --pr <number>`. If the result says
+checks the PR association, review and required checks, merges, and attempts to sync the shared
+checkout. If sync fails, the command reports the reason in `landing.sync_error`
+and still runs finish. For an already merged PR, a seat other than the assignee can run
+`amq dispatch finish <item> --pr <number>`. For a seat other than the requester
+or `user`, both commands require the card's `external_ref` to name the PR
+(`gh-<number>`) or the PR body to contain a `Bead: <item>` trailer. The requester
+or `user` can supply the PR number when neither link exists. If the result says
 `bus_closed: false`, the requester or `user` runs finish to close the request.
+Use `--expect <opener-id>` on scripted move and finish commands. The board
+includes the ID automatically. A stale command that cannot replay its own
+result exits with code 6 and identifies the current opener.
 The seat that created the worktree removes it when it is clean.
 
 At SessionStart and on `amq drain --for-turn`, the seat sees up to five owed

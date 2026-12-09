@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	rootconfig "github.com/avivsinai/agent-message-queue/internal/config"
@@ -37,7 +38,8 @@ func writeTeamRecordAt(t *testing.T, root, session, repo, created string) {
 	}
 	record := teamlayer.Record{
 		Schema: teamlayer.SchemaVersion, Name: session, Repo: repo, Session: session,
-		State: "open", Lead: teamlayer.Seat{Handle: session + "-lead", Program: "pi", Worktree: filepath.Join(repo, "lead")},
+		State: "open", SubjectDigest: "sha256:" + strings.Repeat("a", 64),
+		Lead: teamlayer.Seat{Handle: session + "-lead", Program: "pi", Worktree: filepath.Join(repo, "lead")},
 		Coders: []teamlayer.Seat{
 			{Handle: session + "-1", Program: "pi", Worktree: filepath.Join(repo, "builder"), Model: "provider/shared-model"},
 			{Handle: session + "-2", Program: "codex", Worktree: filepath.Join(repo, "reviewer"), Model: "provider/shared-model"},
@@ -85,7 +87,7 @@ func setTeamRecordState(t *testing.T, root, session, state string) {
 func TestTeamUsesSharedRecordsAndHidesClosedTeams(t *testing.T) {
 	root := t.TempDir()
 	repo := filepath.Join(root, "checkout")
-	const created = "2026-12-01T09:00:00+02:00"
+	const created = "2026-12-01T09:00:00Z"
 	writeTeamRecordAt(t, root, "alpha", repo, created)
 	facts, err := readTeamRecords(root)
 	if err != nil || facts["alpha"].repo != "checkout" || facts["alpha"].created != created {
@@ -112,6 +114,7 @@ func TestLiveRefreshesEveryTeamRecordChange(t *testing.T) {
 	l.Build = func(ctx context.Context, cfg FileConfig, force bool) Model {
 		model := build(ctx, cfg, force)
 		model.BaseRoot, model.Project = root, "test"
+		model.Roster = []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Role: "coder"}}}}}
 		facts, _ := readTeamRecords(root)
 		record, ok := facts["s1"]
 		if !ok || record.closed {

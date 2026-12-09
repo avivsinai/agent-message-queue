@@ -1,16 +1,26 @@
-<section class="view view-projects" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
-  {{$set := .Data}}
+<section class="view view-projects" id="view-{{.ID}}" data-view="{{.ID}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}} aria-labelledby="heading-{{.ID}}">
+  {{$page := .Data}}
+  {{$set := $page.Set}}
   <header class="view-heading">
     <h1 id="heading-{{.ID}}">{{.Title}}</h1>
     <p class="subline">Projects are the work, repos are the code, areas join them. Each piece is usually one PR.</p>
   </header>
+  {{template "dispatch-work" (dispatchWorkArgs .ID $page $.WriteToken $.OwnerSendMaxBytes $.AnswerLimit)}}
   {{if or (eq $set.State "refused") (eq $set.State "unavailable")}}
   <p class="read-error" data-state="{{$set.State}}">{{projectSetWhy $set}}</p>
   <p class="piece-note">See <a data-view-link="sources" href="#view-sources">Sources</a> for board readiness.</p>
   {{else if eq $set.State "empty"}}
+    {{if not (or $page.Ready $page.InProgress)}}
   <p class="empty" data-availability="not_recorded">No projects are configured.</p>
+    {{else}}
+  <p class="piece-note" data-availability="not_recorded">No companion project records are configured.</p>
+    {{end}}
   {{else if not $set.Projects}}
+    {{if not (or $page.Ready $page.InProgress)}}
   <p class="empty">No projects are configured.</p>
+    {{else}}
+  <p class="piece-note">No companion project records are configured.</p>
+    {{end}}
   {{else}}
   <div class="projects-list">
     {{range $project := $set.Projects}}

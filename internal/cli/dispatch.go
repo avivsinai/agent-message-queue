@@ -64,8 +64,10 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 	}
 	if action == "assign" {
 		fs.StringVar(&r.Subject, "subject", "", "Assignment subject")
+		fs.BoolVar(&r.Reopen, "reopen", false, "Explicitly start a new assignment after completion or a conflicting tracker assignment")
 	}
 	if action == "move" || action == "finish" {
+		fs.StringVar(&r.Expect, "expect", "", "Opener message ID of the assignment to change")
 		fs.StringVar(&r.Reason, "reason", "", "Reason for reassignment or disposition")
 	}
 	if action == "land" {
@@ -95,6 +97,9 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 	}
 	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: r.Item}); err != nil {
 		return UsageError("%v", err)
+	}
+	if flagWasVisited(fs, "expect") && (r.Expect == "" || strings.ContainsFunc(r.Expect, format.IsControl) || fsq.ValidateMessageFilename(r.Expect+".md") != nil) {
+		return UsageError("--expect requires an opener message ID")
 	}
 	if action == "land" && (r.PR <= 0 || !format.IsValidCommitOID(r.Head)) {
 		return UsageError("land requires --pr <number> and --head <full commit id>")
@@ -192,6 +197,11 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		if common.JSON {
 			return errors.Join(err, writeJSON(os.Stdout, res))
 		}
+		if res.Landing != nil && res.Landing.SyncError != "" {
+			if warnErr := writeStderr("warning: shared checkout sync failed: %s\n", sanitizeForTTY(res.Landing.SyncError)); warnErr != nil {
+				return errors.Join(err, warnErr)
+			}
+		}
 		if err != nil {
 			if res.Landing != nil && res.Landing.Merged {
 				return fmt.Errorf("PR #%d merged; %s failed: %w", r.PR, res.FailedLeg, err)
@@ -199,7 +209,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 			return err
 		}
 		if action == "land" {
-			return writeStdout("%s: merged #%d at %s, synced shared checkout and recorded finish (request closed=%t).\n", sanitizeForTTY(r.Item), r.PR, res.Landing.Commit, res.BusClosed)
+			return writeStdout("%s: merged #%d at %s and recorded finish (shared checkout synced=%t, request closed=%t).\n", sanitizeForTTY(r.Item), r.PR, res.Landing.Commit, res.Landing.Synced, res.BusClosed)
 		}
 		if action == "finish" {
 			return writeStdout("%s: finish recorded; request closed=%t. Worktree cleanup belongs to %s.\n", sanitizeForTTY(r.Item), res.BusClosed, res.Assignee)

@@ -48,6 +48,7 @@ func loadPageTemplate() *template.Template {
 		"roadmapColumns": roadmapColumns,
 		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
 		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
+		"dispatchWorkArgs": dispatchWorkArgs,
 	}
 	for name, fn := range teamPageFuncs {
 		funcs[name] = fn

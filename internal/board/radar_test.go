@@ -2,7 +2,9 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -228,5 +230,110 @@ func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 		if strings.Contains(face, "scripts/release.sh") {
 			t.Errorf("%s prompted for a release", name)
 		}
+	}
+}
+
+func TestNotifyCardTransitionsDeliverOnce(t *testing.T) {
+	const repo = "github.com/demo/project"
+	pr := func(number int, evidence ...Evidence) Item {
+		return Item{Source: "github", Ref: Ref{Kind: RefForge, ID: fmt.Sprintf("%s#%d", repo, number)},
+			Evidence: append([]Evidence{{Field: "type", Value: ForgePullRequest, URL: fmt.Sprintf("https://%s/pull/%d", repo, number)},
+				{Field: "headRefOid", Value: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}, {Field: "mergeable", Value: "CONFLICTING"},
+				{Field: "mergeStateStatus", Value: "DIRTY"}, {Field: "createdAt", Value: radarNow.Add(-time.Hour).Format(time.RFC3339)}}, evidence...)}
+	}
+	builder := Owner{Kind: OwnerAgent, Handle: "builder", Session: "s1"}
+	model := Model{Generation: 1, PublishedAt: radarNow.Add(-time.Minute),
+		Sources: []SourceView{{Name: "github", Status: StatusOK}, {Name: "beads", Status: StatusOK}, {Name: "usage", Partial: true}},
+		Forge: []Card{{ID: "stacked-pulls", current: true, Owners: []Owner{builder}, Items: []Item{
+			pr(11, Evidence{Field: "headRefName", Value: "fix/base"}, Evidence{Field: "baseRefName", Value: "main"}, Evidence{Field: "defaultBranch", Value: "main"}, Evidence{Field: "mergedAt", Value: radarNow.Add(-time.Minute).Format(time.RFC3339)}, Evidence{Field: "merge_sha", Value: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}),
+			pr(12, Evidence{Field: "headRefName", Value: "fix/stacked"}, Evidence{Field: "baseRefName", Value: "fix/base"}, Evidence{Field: "defaultBranch", Value: "main"}),
+		}}}}
+	originalBase := model.Forge[0].Items[0]
+	model.Forge[0].Items[0].Evidence = append(model.Forge[0].Items[0].Evidence, Evidence{Field: "fork_head", Value: "true"})
+	for _, problem := range radarProblems(model, DefaultConfig(), radarNow) {
+		if problem.Kind == ProblemStackBaseMerged {
+			t.Fatal("fork head was treated as a stacked base")
+		}
+	}
+	model.Forge[0].Items[0] = originalBase
+	stackedMerge := model.Forge[0].Items[0]
+	stackedMerge.State = StateDone
+	stackedMerge.Evidence = append(stackedMerge.Evidence, Evidence{Field: "default_base_merge", Value: "false"})
+	if _, _, acceptable := flowStage(stackedMerge, nil, radarNow.Add(-time.Hour)); acceptable {
+		t.Fatal("stack base merge became a shipped card")
+	}
+	base := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-dep"}, State: StateDone, Reason: Reason{Since: radarNow.Add(-time.Minute)}}
+	blocked := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-card"}, State: StateBlocked, Owner: builder,
+		Relations: []Relation{{Basis: "blocks", To: Ref{Kind: RefBead, ID: "demo-dep"}}}}
+	card := Card{ID: "bead:demo-card", current: true, Stage: StageReady, Title: "Next card", Items: []Item{blocked}}
+	card.Owners = []Owner{builder}
+	store, ctx := noticeStore(t), context.Background()
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	plan.Projected = func(Snapshot, time.Time) Model { return model }
+	now := radarNow
+	plan.Now = func() time.Time { return now }
+	now = now.Add(plan.Config.ReadyGrace + time.Minute)
+	for pass := 0; pass < 2; pass++ {
+		report := Notify(ctx, plan)
+		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
+			t.Fatalf("stack pass=%d: report=%+v notice=%v calls=%+v", pass, report.Err, report.NoticeErr, runner.calls)
+		}
+	}
+	body := runner.calls[0].body
+	for _, want := range []string{"PR #12", "base PR #11", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "CONFLICTING", "DIRTY", "merge main", "re-request review"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("stack notice %q lacks %q", body, want)
+		}
+	}
+	if runner.calls[0].argv[5] != "builder" {
+		t.Fatalf("stack recipient = %q", runner.calls[0].argv[5])
+	}
+	model.Forge[0].Owners = nil
+	model.Forge[0].Items[0].Evidence[len(model.Forge[0].Items[0].Evidence)-1].Value = "cccccccccccccccccccccccccccccccccccccccc"
+	model.Forge[0].Items[1].Owner = Owner{Kind: OwnerContributor}
+	contributorReport := Notify(ctx, plan)
+	if contributorReport.Err != nil || contributorReport.NoticeErr != nil || len(runner.calls) != 2 || runner.calls[1].argv[5] != "lead" {
+		t.Fatalf("contributor stacked PR was not lead-routed: %+v %+v", contributorReport, runner.calls)
+	}
+	runner.calls = nil
+	model.Forge = nil
+	base.State = StateOpenUnowned
+	model.Historical = []Card{{Items: []Item{base}}}
+	model.Columns = []ColumnView{{Cards: []Card{card}}}
+	plan.Projected = func(Snapshot, time.Time) Model { return model }
+	report := Notify(ctx, plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
+		t.Fatalf("open dependency delivered: %+v %+v", report, runner.calls)
+	}
+	plan.Session = "s2"
+	plan.Roster = []RosterEntry{{Session: "s2", Handle: "floor", ValidHandle: true},
+		{Session: "s2", Handle: "lead", ValidHandle: true}, {Session: "s2", Handle: "builder", ValidHandle: true}}
+	report = Notify(ctx, plan)
+	plan.Session = "s1"
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "floor", ValidHandle: true},
+		RosterEntry{Session: "s1", Handle: "lead", ValidHandle: true}, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
+		t.Fatalf("foreign-session dependency delivered: %+v %+v", report, runner.calls)
+	}
+	base.State, blocked.State = StateDone, StateQueued
+	model.Historical[0].Items[0] = base
+	card.Items[0] = blocked
+	if problems := radarUnblockedCards(model); len(problems) != 1 {
+		t.Fatalf("closed dependency problems = %+v", problems)
+	}
+	for pass := 0; pass < 2; pass++ {
+		report := Notify(ctx, plan)
+		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
+			t.Fatalf("dependency pass=%d: report=%+v notice=%v calls=%+v", pass, report.Err, report.NoticeErr, runner.calls)
+		}
+	}
+	if runner.calls[0].argv[5] != "builder" || !strings.Contains(runner.calls[0].body, "unblocked: demo-dep closed") {
+		t.Fatalf("dependency notice = %+v", runner.calls[0])
+	}
+	delivered, err := store.readDelivered()
+	if err != nil || delivered[plan.deliveredPair(`["card_unblocked","unblocked:bead:demo-card:demo-dep"]`, "builder")].IsZero() {
+		t.Fatalf("dependency delivery was not retained: %+v, %v", delivered, err)
 	}
 }
