@@ -1,11 +1,12 @@
 package launch
 
 import (
-	"bytes"
 	"context"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 func TestPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
@@ -19,22 +20,22 @@ func TestPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
 			declared := &WorktreeDeclaration{Path: ".worktrees/coder"}
-			path := filepath.Join(repo.dir, ".worktrees", "coder")
+			path := filepath.Join(repo.Dir, ".worktrees", "coder")
 			if test.reuse {
-				prepared, err := inspectWorktree(context.Background(), repo.dir, declared)
+				prepared, err := workspace.Prepare(context.Background(), repo.Dir, declared)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := applyPreparedWorktree(context.Background(), repo.dir, declared, prepared); err != nil {
+				if _, err := workspace.Verify(context.Background(), repo.Dir, declared, prepared); err != nil {
 					t.Fatal(err)
 				}
 			}
 			fixture := newInternalPrepareFixture(t)
-			fixture.request.Target.ProjectRoot = repo.dir
+			fixture.request.Target.ProjectRoot = repo.Dir
 			fixture.request.Participants[0].Cwd = ""
 			fixture.request.Participants[0].Worktree = declared
 			backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
-			store, err := OpenSessionTrustStore(t.TempDir(), repo.dir, "", fixture.request.Target.SessionRoot)
+			store, err := OpenSessionTrustStore(t.TempDir(), repo.Dir, "", fixture.request.Target.SessionRoot)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -83,7 +84,7 @@ func TestPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
 func TestWorktreeTrustCoversDeclarationNotCreationObservation(t *testing.T) {
 	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
 	declared := &WorktreeDeclaration{Path: ".worktrees/coder"}
-	created, err := inspectWorktree(context.Background(), repo.dir, declared)
+	created, err := workspace.Prepare(context.Background(), repo.Dir, declared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -91,11 +92,11 @@ func TestWorktreeTrustCoversDeclarationNotCreationObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = applyPreparedWorktree(context.Background(), repo.dir, declared, created)
+	_, err = workspace.Verify(context.Background(), repo.Dir, declared, created)
 	if err != nil {
 		t.Fatal(err)
 	}
-	reused, err := inspectWorktree(context.Background(), repo.dir, declared)
+	reused, err := workspace.Prepare(context.Background(), repo.Dir, declared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,12 +108,12 @@ func TestWorktreeTrustCoversDeclarationNotCreationObservation(t *testing.T) {
 		t.Fatalf("creation then reuse changed declaration trust: %s -> %s", createdPlan, reusedPlan)
 	}
 
-	if err := os.WriteFile(filepath.Join(repo.dir, "next.txt"), []byte("next\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(repo.Dir, "next.txt"), []byte("next\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	repo.run(t, "add", "next.txt")
-	repo.run(t, "commit", "--quiet", "-m", "advance default base")
-	moved, err := inspectWorktree(context.Background(), repo.dir, declared)
+	repo.Run(t, "add", "next.txt")
+	repo.Run(t, "commit", "--quiet", "-m", "advance default base")
+	moved, err := workspace.Prepare(context.Background(), repo.Dir, declared)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -154,11 +155,11 @@ func TestWorktreeApplyRefusesBaseMovedBetweenAuthorizationAndCreation(t *testing
 	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
 	declaration := &WorktreeDeclaration{Path: ".worktrees/coder", Base: "HEAD"}
 	fixture := newInternalPrepareFixture(t)
-	fixture.request.Target.ProjectRoot = repo.dir
+	fixture.request.Target.ProjectRoot = repo.Dir
 	fixture.request.Participants[0].Cwd = ""
 	fixture.request.Participants[0].Worktree = declaration
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
-	store, err := OpenSessionTrustStore(t.TempDir(), repo.dir, "", fixture.request.Target.SessionRoot)
+	store, err := OpenSessionTrustStore(t.TempDir(), repo.Dir, "", fixture.request.Target.SessionRoot)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,64 +177,46 @@ func TestWorktreeApplyRefusesBaseMovedBetweenAuthorizationAndCreation(t *testing
 		request.Decisions = append(request.Decisions, ApplyDecision{ActionID: action.ActionID, Choice: "trust_exact_subject"})
 	}
 	beforeApplyReconcileForTest = func() {
-		if err := os.WriteFile(filepath.Join(repo.dir, "unseen.txt"), []byte("not approved\n"), 0o600); err != nil {
+		if err := os.WriteFile(filepath.Join(repo.Dir, "unseen.txt"), []byte("not approved\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		repo.run(t, "add", "unseen.txt")
-		repo.run(t, "commit", "--quiet", "-m", "advance after authorization")
+		repo.Run(t, "add", "unseen.txt")
+		repo.Run(t, "commit", "--quiet", "-m", "advance after authorization")
 	}
 	t.Cleanup(func() { beforeApplyReconcileForTest = nil })
 	result, err := Apply(context.Background(), request, ApplyDependencies{PrepareDependencies: deps})
 	if err != nil || result.Outcome == ApplyOutcomeApplied || backend.creates != 0 {
 		t.Fatalf("Apply accepted an unreviewed creation commit: result = %+v, creates = %d, err = %v", result, backend.creates, err)
 	}
-	if _, err := os.Stat(filepath.Join(repo.dir, ".worktrees", "coder")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(repo.Dir, ".worktrees", "coder")); !os.IsNotExist(err) {
 		t.Fatalf("refusal created a worktree: %v", err)
 	}
 }
 
-func TestWorktreeCreationRechecksMovedBase(t *testing.T) {
-	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
-	declared := &WorktreeDeclaration{Path: ".worktrees/coder", Base: "HEAD"}
-	prepared, err := inspectWorktree(context.Background(), repo.dir, declared)
+// A refused worktree used to leave the overall Prepare ready and let Apply provision the session.
+func TestPrepareAndApplyRefuseUnregisteredWorktree(t *testing.T) {
+	f := newInternalPrepareFixture(t)
+	repo := newWorktreeTestRepo(t, f.projectRoot)
+	bin := t.TempDir()
+	provider := filepath.Join(bin, "claude")
+	if err := os.WriteFile(provider, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	p := &f.request.Participants[0]
+	p.Executable, p.Cwd, p.Worktree = provider, "", &WorktreeDeclaration{Path: "existing"}
+	if err := os.Mkdir(filepath.Join(repo.Dir, "existing"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	deps := f.dependencies(&prepareTestBackend{})
+	got, err := Prepare(context.Background(), f.request, deps)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(repo.dir, "next.txt"), []byte("next\n"), 0o600); err != nil {
-		t.Fatal(err)
+	if got.Outcome != PrepareOutcomeUnsupported || got.Reason != "worktree_foreign_path" {
+		t.Errorf("Prepare outcome = %s (%s)", got.Outcome, got.Reason)
 	}
-	repo.run(t, "add", "next.txt")
-	repo.run(t, "commit", "--quiet", "-m", "advance base")
-	path := filepath.Join(repo.dir, ".worktrees", "coder")
-	_, err = applyPreparedWorktree(context.Background(), repo.dir, declared, prepared)
-	if worktreeCode(err) != "worktree_base_changed" {
-		t.Fatalf("moved base was accepted: %v", err)
-	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("refusal created a worktree: %v", err)
-	}
-}
-
-func TestWorktreeCreatedTreeMatchesPreparedCommit(t *testing.T) {
-	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
-	declared := &WorktreeDeclaration{Path: ".worktrees/coder"}
-	prepared, err := inspectWorktree(context.Background(), repo.dir, declared)
-	if err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(repo.dir, ".worktrees", "coder")
-	repo.run(t, "switch", "--quiet", "-c", "other-progress")
-	if err := os.WriteFile(filepath.Join(repo.dir, "progress.txt"), []byte("keep\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	repo.run(t, "add", "progress.txt")
-	repo.run(t, "commit", "--quiet", "-m", "owner progress")
-	repo.run(t, "worktree", "add", path, "HEAD")
-	_, err = applyPreparedWorktree(context.Background(), repo.dir, declared, prepared)
-	if err == nil || worktreeCode(err) != "worktree_base_changed" {
-		t.Fatalf("created tree at another commit was accepted: %v", err)
-	}
-	if data, err := os.ReadFile(filepath.Join(path, "progress.txt")); err != nil || !bytes.Equal(data, []byte("keep\n")) {
-		t.Fatalf("refusal changed owner work: %q, %v", data, err)
+	applied, err := Apply(context.Background(), ApplyRequest{Prepare: f.request, SubjectDigest: got.SubjectDigest}, ApplyDependencies{PrepareDependencies: deps})
+	if err != nil || applied.ReasonCode != "worktree_foreign_path" || applied.Outcome == ApplyOutcomeApplied {
+		t.Errorf("Apply outcome = %s (%s), err = %v", applied.Outcome, applied.ReasonCode, err)
 	}
 }

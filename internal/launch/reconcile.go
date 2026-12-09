@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 const LauncherAuto = "auto"
@@ -854,6 +855,9 @@ func plannedFromJournal(request ReconcileRequest, journal LaunchJournal, result 
 			return nil, fmt.Errorf("launch journal handle %q has no result", plan.Handle)
 		}
 		if err := verifyAuthorizedParticipantIdentity(request, cfg); err != nil {
+			if cfg.Worktree != nil {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, err)
+			}
 			result.Agents[resultIndex].Code = 6
 			result.Agents[resultIndex].ConversationDisposition = DispositionActionRequired
 			result.Agents[resultIndex].Reason = "authorized_identity_changed"
@@ -1284,13 +1288,12 @@ func verifyAuthorizedParticipantIdentity(request ReconcileRequest, cfg ProjectAg
 		cwd = filepath.Join(request.ProjectRoot, cwd)
 	}
 	if expected.WorktreePath != "" {
-		declared, err := validateWorktreeDeclaration(cfg.Worktree)
+		candidate, err := cfg.Worktree.PathIn(request.ProjectRoot)
 		if err != nil {
-			return fmt.Errorf("worktree declaration changed: %w", err)
+			return err
 		}
-		_, candidate, err := canonicalWorktreePath(request.ProjectRoot, declared)
-		if err != nil || candidate != expected.WorktreePath {
-			return fmt.Errorf("worktree declaration changed")
+		if candidate != expected.WorktreePath {
+			return worktreeError("worktree_state_changed", "worktree declaration changed")
 		}
 		cwd = expected.WorktreePath
 		if expected.CwdIdentity == "" {
@@ -1318,6 +1321,9 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 	for _, cfg := range request.Config.Agents {
 		item := AgentReconcileResult{Handle: cfg.Handle}
 		if err := verifyAuthorizedParticipantIdentity(request, cfg); err != nil {
+			if cfg.Worktree != nil {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, err)
+			}
 			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, "authorized_identity_changed"
 			result.Agents = append(result.Agents, item)
 			continue
@@ -1356,11 +1362,10 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		}
 		cwd, plannedWorktree, resolveErr := resolveSeatWorkdir(request.Context, request.ProjectRoot, cfg.Cwd, cfg.Worktree)
 		if resolveErr != nil {
-			if worktreeCode(resolveErr) != "" {
-				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionActionRequired, resolveErr.Error()
-			} else {
-				item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, "working_directory_unavailable"
+			if workspace.ErrorCode(resolveErr) != "" {
+				return nil, fmt.Errorf("agent %q: %w", cfg.Handle, resolveErr)
 			}
+			item.Code, item.ConversationDisposition, item.Reason = 6, DispositionDegraded, "working_directory_unavailable"
 			result.Agents = append(result.Agents, item)
 			continue
 		}

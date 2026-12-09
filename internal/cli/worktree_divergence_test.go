@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 func TestDoctorOpsWarnsWhenPeerPresenceIsFresherInSameSessionOtherWorktree(t *testing.T) {
@@ -83,7 +84,7 @@ func createGitWorktreeFixture(t *testing.T) (primary, linked string) {
 // gitEnvForTest uses the same boundary as repository diagnostics. Explicit
 // fixture authors and commit dates are appended by the fixture that needs them.
 func gitEnvForTest() []string {
-	return fsq.StableGitEnvironment(os.Environ())
+	return workspace.StableGitEnvironment(os.Environ())
 }
 
 func runGitForTest(t *testing.T, dir string, args ...string) {

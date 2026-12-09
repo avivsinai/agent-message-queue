@@ -188,8 +188,8 @@ func (cfg ProjectConfig) Validate() error {
 		}
 		seen[agent.Handle] = struct{}{}
 		if agent.Worktree != nil {
-			path, err := validateWorktreeDeclaration(agent.Worktree)
-			if err != nil {
+			path := agent.Worktree.Path
+			if err := agent.Worktree.Validate(); err != nil {
 				return fmt.Errorf("agent %q: %w", agent.Handle, err)
 			}
 			if _, exists := worktreePaths[path]; exists {

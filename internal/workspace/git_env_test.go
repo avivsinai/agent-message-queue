@@ -1,4 +1,4 @@
-package fsq
+package workspace
 
 import (
 	"os"

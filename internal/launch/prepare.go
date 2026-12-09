@@ -16,6 +16,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 // DefaultLaunchStateDir returns the launch trust-state root without creating
@@ -749,12 +750,12 @@ func prepareAtTarget(ctx context.Context, request PrepareRequest, dependencies P
 		}
 	}
 
-	inputUnsupported := firstInitialInputUnsupported(result.Observations)
+	participantUnsupported := firstUnsupportedParticipantReason(result.Observations)
 	switch {
 	case placementUnsupported:
 		result.Outcome, result.Reason = PrepareOutcomeUnsupported, PlacementUnsupportedReason
-	case inputUnsupported != "":
-		result.Outcome, result.Reason = PrepareOutcomeUnsupported, inputUnsupported
+	case participantUnsupported != "":
+		result.Outcome, result.Reason = PrepareOutcomeUnsupported, participantUnsupported
 	case len(result.RequiredActions) > 0:
 		result.Outcome, result.Reason = PrepareOutcomeActionRequired, result.RequiredActions[0].ReasonCode
 	case !detect.Available:
@@ -1207,7 +1208,7 @@ func prepareOneParticipant(ctx context.Context, participant PrepareParticipant, 
 
 	cwd, worktree, err := resolveSeatWorkdir(ctx, state.target.ProjectRoot, participant.Cwd, participant.Worktree)
 	if err != nil {
-		if code := worktreeCode(err); code != "" {
+		if code := workspace.ErrorCode(err); code != "" {
 			prepared.PlannedOutcome = "unsupported"
 			observation.ReasonCode = code
 			return prepared, observation, nil, nil, nil
@@ -1364,9 +1365,9 @@ func prepareFreshCaptureRefusal(ctx context.Context, adapter HarnessAdapter, par
 	return "capture_capability_unsupported", nil
 }
 
-func firstInitialInputUnsupported(observations []PrepareObservation) string {
+func firstUnsupportedParticipantReason(observations []PrepareObservation) string {
 	for _, observation := range observations {
-		if observation.ReasonCode == "initial_input_too_large" || observation.ReasonCode == "initial_input_unsupported" {
+		if strings.HasPrefix(observation.ReasonCode, "worktree_") || observation.ReasonCode == "initial_input_too_large" || observation.ReasonCode == "initial_input_unsupported" {
 			return observation.ReasonCode
 		}
 	}
@@ -1388,7 +1389,7 @@ func resolveSeatWorkdir(ctx context.Context, projectRoot, cwd string, declaratio
 		if strings.TrimSpace(cwd) != "" {
 			return "", nil, worktreeError("worktree_conflicts_with_cwd", "worktree must select cwd without a separate cwd declaration")
 		}
-		plan, err := inspectWorktree(ctx, projectRoot, declaration)
+		plan, err := workspace.Prepare(ctx, projectRoot, declaration)
 		if err != nil {
 			return "", nil, err
 		}

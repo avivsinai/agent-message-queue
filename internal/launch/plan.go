@@ -7,11 +7,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -129,34 +127,6 @@ func (p Plan) Validate() error {
 	return nil
 }
 
-func validateWorktreePlan(worktree *WorktreePlan, cwd string) error {
-	if worktree == nil {
-		return nil
-	}
-	if !filepath.IsAbs(worktree.Path) || filepath.Clean(worktree.Path) != worktree.Path || worktree.Path != cwd {
-		return fmt.Errorf("worktree path must be its clean absolute cwd")
-	}
-	if err := validateWorktreeBase(worktree.DeclaredBase); err != nil {
-		return err
-	}
-	if worktree.Facts != nil && !validWorktreeCommit(worktree.Facts.Commit) {
-		return fmt.Errorf("worktree HEAD is not a full commit")
-	}
-	switch worktree.Action {
-	case WorktreeCreate:
-		if worktree.BaseRef == "" || !validWorktreeCommit(worktree.BaseCommit) || worktree.BaseCommitUTC.IsZero() {
-			return fmt.Errorf("worktree creation lacks a base ref, commit or date")
-		}
-	case WorktreeReuse:
-		if worktree.BaseRef != "" || worktree.BaseCommit != "" || !worktree.BaseCommitUTC.IsZero() {
-			return fmt.Errorf("worktree reuse must not apply a creation base")
-		}
-	default:
-		return fmt.Errorf("invalid worktree action %q", worktree.Action)
-	}
-	return nil
-}
-
 func (a AgentPlan) validate() error {
 	if err := fsq.ValidateHandle(a.Handle); err != nil {
 		return fmt.Errorf("invalid handle: %w", err)
@@ -167,7 +137,7 @@ func (a AgentPlan) validate() error {
 	if strings.TrimSpace(a.Cwd) == "" {
 		return fmt.Errorf("cwd is required")
 	}
-	if err := validateWorktreePlan(a.Worktree, a.Cwd); err != nil {
+	if err := a.Worktree.Validate(a.Cwd); err != nil {
 		return err
 	}
 	switch a.AdapterMode {
@@ -295,11 +265,8 @@ type staticAgentPlan struct {
 }
 
 type staticWorktreePlan struct {
-	Path          string         `json:"path"`
-	Action        WorktreeAction `json:"action"`
-	BaseRef       string         `json:"base_ref,omitempty"`
-	BaseCommit    string         `json:"base_commit,omitempty"`
-	BaseCommitUTC time.Time      `json:"base_commit_time,omitzero"`
+	Path    string `json:"path"`
+	BaseRef string `json:"base_ref,omitempty"`
 }
 
 func canonicalWorktreePlan(worktree *WorktreePlan) *staticWorktreePlan {

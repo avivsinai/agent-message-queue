@@ -52,22 +52,6 @@ func runGitDiagnostic(cwd string, args ...string) ([]byte, error) {
 	defer cancel()
 	cmdArgs := append([]string{"-C", cwd}, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	cmd.Env = gitDiagnosticEnv()
+	cmd.Env = StableGitEnvironment(os.Environ())
 	return cmd.Output()
-}
-
-func gitDiagnosticEnv() []string {
-	blocked := map[string]struct{}{
-		"GIT_COMMON_DIR": {},
-		"GIT_DIR":        {},
-		"GIT_WORK_TREE":  {},
-	}
-	env := make([]string, 0, len(os.Environ()))
-	for _, entry := range os.Environ() {
-		key, _, _ := strings.Cut(entry, "=")
-		if _, skip := blocked[key]; !skip {
-			env = append(env, entry)
-		}
-	}
-	return env
 }

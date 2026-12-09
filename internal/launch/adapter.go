@@ -596,7 +596,7 @@ func validatePlanRequest(request PlanRequest, executable, provider string, envRu
 
 func validatePlanWorkingDirectory(request PlanRequest) error {
 	if request.Worktree != nil && request.Worktree.Action == WorktreeCreate {
-		if err := validateWorktreePlan(request.Worktree, request.Cwd); err != nil {
+		if err := request.Worktree.Validate(request.Cwd); err != nil {
 			return err
 		}
 		if request.AllowExternalCwd {

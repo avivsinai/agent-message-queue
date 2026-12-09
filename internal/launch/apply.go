@@ -781,6 +781,7 @@ func changedApplyPlanError(snapshot PrepareResult, plan Plan) error {
 }
 
 func identitiesAfterPreparedWorktrees(prepared PrepareResult) (PrepareResult, error) {
+	prepared.Participants = slices.Clone(prepared.Participants)
 	for i := range prepared.Participants {
 		participant := &prepared.Participants[i]
 		if participant.Worktree == nil || participant.Worktree.Action != WorktreeCreate || participant.CwdIdentity != "" {

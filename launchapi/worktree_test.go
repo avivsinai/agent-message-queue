@@ -10,7 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 func TestPublicPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
@@ -24,32 +25,15 @@ func TestPublicPrepareApplyWorktreeCreateAndReuse(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newPublicPrepareFixture(t, false)
 			project := fixture.request.Target.ProjectRoot
-			runGit := func(dir string, args ...string) {
-				t.Helper()
-				cmd := exec.Command("git", args...)
-				cmd.Dir = dir
-				cmd.Env = fsq.StableGitEnvironment(os.Environ())
-				cmd.Env = append(cmd.Env, "GIT_AUTHOR_DATE=2024-01-02T03:04:05Z", "GIT_COMMITTER_DATE=2024-01-02T03:04:05Z")
-				if output, err := cmd.CombinedOutput(); err != nil {
-					t.Fatalf("git %v: %v\n%s", args, err, output)
-				}
-			}
-			runGit(project, "init", "--quiet", "--initial-branch=main")
-			runGit(project, "config", "user.name", "Fixture")
-			runGit(project, "config", "user.email", "fixture@example.invalid")
-			if err := os.WriteFile(filepath.Join(project, "task.txt"), []byte("initial\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			runGit(project, "add", "task.txt")
-			runGit(project, "commit", "--quiet", "-m", "initial")
+			repo := newWorktreeTestRepo(t, project)
 			canonicalProject, err := filepath.EvalSymlinks(project)
 			if err != nil {
 				t.Fatal(err)
 			}
 			path := filepath.Join(canonicalProject, ".worktrees", "coder")
 			if test.reuse {
-				runGit(project, "worktree", "add", "--detach", path, "HEAD")
-				runGit(path, "switch", "--quiet", "-c", "seat/progress")
+				repo.Run(t, "worktree", "add", "--detach", path, "HEAD")
+				repo.At(path).Run(t, "switch", "--quiet", "-c", "seat/progress")
 				if err := os.WriteFile(filepath.Join(path, "unfinished.txt"), []byte("preserve\n"), 0o600); err != nil {
 					t.Fatal(err)
 				}
@@ -129,4 +113,11 @@ func TestLaunchIntentWorktreeSelectsTheWorkingDirectory(t *testing.T) {
 	if strings.Contains(string(fields["participants"]), `"cwd"`) {
 		t.Fatalf("serialized participant contains a second working directory: %s", fields["participants"])
 	}
+}
+
+func newWorktreeTestRepo(t *testing.T, dir string) testenv.GitRepo {
+	t.Helper()
+	return testenv.NewGitRepo(t, dir, workspace.StableGitEnvironment(os.Environ()), func(args ...string) *exec.Cmd {
+		return exec.Command("git", args...)
+	})
 }
