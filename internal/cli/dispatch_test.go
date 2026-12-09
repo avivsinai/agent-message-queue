@@ -109,6 +109,105 @@ func TestDispatchMoveResumesDeliveredAssignment(t *testing.T) {
 	}
 }
 
+// agent-message-queue-iaof: the owner (user) must be able to move a
+// lead-assigned work item, keep successor lineage for idempotent retry, and
+// still refuse non-owner, non-requester actors.
+func TestDispatchOwnerMovesLeadAssignedItemAndRetriesIdempotently(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "user", "first", "second", "other")
+	assignee := ""
+	status := "open"
+	var assignCalls [][]string
+	run := func(argv []string) ([]byte, error) {
+		switch {
+		case slices.Contains(argv, "where"):
+			return []byte(`{"path":"/project/.beads"}`), nil
+		case slices.Contains(argv, "list"):
+			return []byte(fmt.Sprintf(`[{"id":"work-iaof","title":"Owner move","description":"Ship owner move.","status":%q,"assignee":%q}]`, status, assignee)), nil
+		case argv[1] == "update":
+			assignCalls = append(assignCalls, slices.Clone(argv))
+			for i := 0; i < len(argv)-1; i++ {
+				if argv[i] == "--assignee" {
+					assignee = argv[i+1]
+				}
+				if argv[i] == "--status" {
+					status = argv[i+1]
+				}
+			}
+			return nil, nil
+		default:
+			return nil, fmt.Errorf("unexpected command %v", argv)
+		}
+	}
+
+	assigned := dispatchResult(t, root, run, "assign", "work-iaof", "--me", "lead", "--to", "first", "--tracker", "beads")
+	if assignee != "first" || len(assignCalls) != 1 {
+		t.Fatalf("initial assign: assignee=%q calls=%v", assignee, assignCalls)
+	}
+
+	// Non-owner, non-requester actor must still be refused.
+	if _, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"move", "work-iaof", "--me", "other", "--to", "second", "--reason", "unauthorized", "--tracker", "beads", "--root", root, "--json"}, run, syncSharedPR)
+	}); err == nil {
+		t.Fatal("non-owner, non-requester move succeeded, want refusal")
+	}
+	if secondFiles, err := os.ReadDir(fsq.AgentInboxNew(root, "second")); err != nil || len(secondFiles) != 0 {
+		t.Fatalf("refused move delivered mail to second: %v, %v", secondFiles, err)
+	}
+	if assignee != "first" {
+		t.Fatalf("refused move mutated card assignee to %q", assignee)
+	}
+
+	// Owner (user) moves the lead-assigned item to second.
+	moveArgs := []string{"move", "work-iaof", "--me", "user", "--to", "second", "--reason", "rebalance queue", "--tracker", "beads"}
+	moved := dispatchResult(t, root, run, moveArgs...)
+	if moved.Opener == "" || moved.Settlement == "" || moved.Notice == "" || moved.Assignee != "second" {
+		t.Fatalf("owner move = %+v", moved)
+	}
+	if assignee != "second" || len(assignCalls) != 2 {
+		t.Fatalf("card assignee after move = %q, calls=%v", assignee, assignCalls)
+	}
+	settle, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "first"), moved.Settlement+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if settle.Header.Context["settled_for"] != "lead" || settle.Header.Context["superseded_by"] != moved.Opener || settle.Header.Context["settlement_reason"] != "rebalance queue" || !slices.Contains(settle.Header.Labels, "settled-through") {
+		t.Fatalf("owner settlement = %+v", settle.Header)
+	}
+	todoB, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "second"), moved.Opener+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if todoB.Header.From != "user" || todoB.Header.Kind != format.KindTodo || todoB.Header.Context[format.TaskRefKey] != "work-iaof" {
+		t.Fatalf("destination todo = %+v", todoB.Header)
+	}
+
+	// Retrying the same move is a no-op with identical IDs and zero extra writes.
+	retry := dispatchResult(t, root, run, moveArgs...)
+	if retry.Opener != moved.Opener || retry.Settlement != moved.Settlement || retry.Notice != moved.Notice || retry.Assignee != "second" {
+		t.Fatalf("retry = %+v, want same IDs as %+v", retry, moved)
+	}
+	if len(assignCalls) != 2 {
+		t.Fatalf("retry mutated tracker again: calls=%v", assignCalls)
+	}
+	if firstFiles, err := os.ReadDir(fsq.AgentInboxNew(root, "first")); err != nil || len(firstFiles) != 3 {
+		t.Fatalf("first inbox after retry = %v, %v (want original + settle + stop)", firstFiles, err)
+	}
+	if secondFiles, err := os.ReadDir(fsq.AgentInboxNew(root, "second")); err != nil || len(secondFiles) != 1 {
+		t.Fatalf("second inbox after retry = %v, %v (want single todo)", secondFiles, err)
+	}
+
+	// Crash-resume: lead assigns a second item to first, user delivers the
+	// successor todo to second and stops before settling first; retrying move
+	// as user resumes lineage, settles first via settled_for, and stops first.
+	a2 := dispatchResult(t, root, dispatchTool, "assign", "work-iaof-resume", "--body", "Resume owner move.", "--me", "lead", "--to", "first", "--tracker", "none")
+	b2 := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "second", "--thread", a2.Thread, "--kind", "todo", "--subject", "work-iaof-resume", "--body", "Resume owner move.", "--context", `{"task_ref":"work-iaof-resume"}`, "--json")["id"].(string)
+	resumed := dispatchResult(t, root, dispatchTool, "move", "work-iaof-resume", "--me", "user", "--to", "second", "--reason", "resumed by owner", "--tracker", "none")
+	if resumed.Opener != b2 || resumed.Settlement == "" || resumed.Notice == "" {
+		t.Fatalf("resumed owner move = %+v, want opener %s", resumed, b2)
+	}
+	_ = assigned
+}
+
 func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead", "seat", "reviewer")
 	const oid = "1111111111111111111111111111111111111111"

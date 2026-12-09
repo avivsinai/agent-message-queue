@@ -21,16 +21,17 @@ type dispatchSeatOption struct {
 }
 
 type dispatchItemView struct {
-	ID           string
-	Title        string
-	Summary      string
-	Stage        string
-	Assignee     string
-	Session      string
-	SessionKnown bool
-	MoveSeats    []dispatchSeatOption
-	PR           string
-	PRLabel      string
+	ID                string
+	Title             string
+	Summary           string
+	Stage             string
+	Assignee          string
+	Session           string
+	SessionKnown      bool
+	UnavailableReason string
+	MoveSeats         []dispatchSeatOption
+	PR                string
+	PRLabel           string
 }
 
 type dispatchWorkCall struct {
@@ -86,22 +87,27 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 			if prNum != "" {
 				prLabel = "PR #" + prNum
 			}
-			sess, known := resolveCardDispatchSession(m, beadID)
+			sess, activeAssignee, unavailableReason, known := resolveCardDispatchSession(m, beadID)
+			assignee := cardAgentOwner(c)
+			if activeAssignee != "" {
+				assignee = activeAssignee
+			}
 			var moveSeats []dispatchSeatOption
 			if known {
-				moveSeats = seatsInSession(page.Seats, sess)
+				moveSeats = moveSeatsForSession(page.Seats, sess, assignee)
 			}
 			*dst = append(*dst, dispatchItemView{
-				ID:           beadID,
-				Title:        title,
-				Summary:      clean(c.Summary),
-				Stage:        c.Stage.Title(),
-				Assignee:     cardAgentOwner(c),
-				Session:      sess,
-				SessionKnown: known,
-				MoveSeats:    moveSeats,
-				PR:           prNum,
-				PRLabel:      prLabel,
+				ID:                beadID,
+				Title:             title,
+				Summary:           clean(c.Summary),
+				Stage:             c.Stage.Title(),
+				Assignee:          assignee,
+				Session:           sess,
+				SessionKnown:      known,
+				UnavailableReason: unavailableReason,
+				MoveSeats:         moveSeats,
+				PR:                prNum,
+				PRLabel:           prLabel,
 			})
 		}
 	}
@@ -110,10 +116,10 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 	return page
 }
 
-func seatsInSession(seats []dispatchSeatOption, session string) []dispatchSeatOption {
+func moveSeatsForSession(seats []dispatchSeatOption, session, currentAssignee string) []dispatchSeatOption {
 	var out []dispatchSeatOption
 	for _, s := range seats {
-		if s.Session == session {
+		if s.Session == session && s.Handle != currentAssignee {
 			out = append(out, dispatchSeatOption{
 				Session: s.Session,
 				Handle:  s.Handle,
@@ -208,59 +214,71 @@ func cardPRNumber(c Card) string {
 // beadID. Matching internal/dispatch's authority rules, it requires an exact
 // context.task_ref match, a single scoped local recipient, and a local sender
 // in that same session with no cross-project or cross-session copies.
-func resolveCardDispatchSession(m Model, beadID string) (string, bool) {
+func resolveCardDispatchSession(m Model, beadID string) (session, assignee, reason string, ok bool) {
 	workThread := DispatchThreadID(beadID)
 	var reqSessions []string
+	var assignees []string
 	for _, group := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 		for _, req := range group {
 			if !req.Open || req.Message.Kind != format.KindTodo || req.Message.Thread != workThread {
 				continue
 			}
-			session, ok := localDispatchAssignmentSession(req, beadID)
-			if !ok {
-				return "", false
+			sess, to, valid := localDispatchAssignment(req, beadID)
+			if !valid {
+				return "", "", "Assignment is not a single-session local dispatch; run amq dispatch from the item's session.", false
 			}
-			if !slices.Contains(reqSessions, session) {
-				reqSessions = append(reqSessions, session)
+			if !slices.Contains(reqSessions, sess) {
+				reqSessions = append(reqSessions, sess)
+			}
+			if !slices.Contains(assignees, to) {
+				assignees = append(assignees, to)
 			}
 		}
 	}
-	if len(reqSessions) == 1 {
-		return reqSessions[0], true
+	switch len(reqSessions) {
+	case 0:
+		return "", "", "No open local dispatch assignment in the snapshot; run amq dispatch from the item's session.", false
+	case 1:
+		active := ""
+		if len(assignees) == 1 {
+			active = assignees[0]
+		}
+		return reqSessions[0], active, "", true
+	default:
+		return "", "", "Assignment spans multiple sessions; run amq dispatch from the item's session.", false
 	}
-	return "", false
 }
 
-func localDispatchAssignmentSession(req Request, beadID string) (string, bool) {
+func localDispatchAssignment(req Request, beadID string) (string, string, bool) {
 	msg := req.Message
 	if msg.ContextError != "" || msg.FromProject != "" || msg.ReplyProject != "" || msg.ReplyTo != "" {
-		return "", false
+		return "", "", false
 	}
 	ref, ok, err := format.ParseTaskRef(msg.Context)
 	if err != nil || !ok || ref != beadID {
-		return "", false
+		return "", "", false
 	}
 	if len(msg.To) != 1 || len(req.Recipients) != 1 {
-		return "", false
+		return "", "", false
 	}
 	recipient := req.Recipients[0]
 	if !recipient.Scoped || recipient.Handle != msg.To[0] {
-		return "", false
+		return "", "", false
 	}
 	if req.Sender == nil || req.Sender.Project != "" {
-		return "", false
+		return "", "", false
 	}
 	session := req.Sender.Session
 	if session != "" && !validHandle(session) {
-		return "", false
+		return "", "", false
 	}
 	if recipient.Session != session || msg.Session != session {
-		return "", false
+		return "", "", false
 	}
 	for _, cp := range msg.Copies {
 		if cp.Session != session {
-			return "", false
+			return "", "", false
 		}
 	}
-	return session, true
+	return session, recipient.Handle, true
 }

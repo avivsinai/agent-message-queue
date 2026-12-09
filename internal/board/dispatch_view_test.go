@@ -339,11 +339,20 @@ func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
 	}
 
 	base := itemSlice("proj-base")
-	if !strings.Contains(base, `data-dispatch-form="dispatch.move" data-item="proj-base" data-session=""`) {
-		t.Errorf("proven base-root item missing base Move form: %s", base)
+	if strings.Contains(base, `data-dispatch-form="dispatch.move"`) {
+		t.Errorf("single-seat base-root item offered Move to current assignee: %s", base)
+	}
+	if !strings.Contains(base, "Move unavailable: no other seats in this assignment session.") {
+		t.Errorf("single-seat base-root item missing unavailable reason: %s", base)
+	}
+	if !strings.Contains(base, `data-dispatch-form="dispatch.finish" data-item="proj-base" data-session=""`) {
+		t.Errorf("proven base-root item missing base Finish form: %s", base)
 	}
 	if strings.Contains(base, `value="agy"`) || strings.Contains(base, `value="codex-lead"`) {
-		t.Errorf("base-root Move form offered named-session seats: %s", base)
+		t.Errorf("base-root controls leaked named-session seats: %s", base)
+	}
+	if strings.Contains(s1, `value="agy"`) {
+		t.Errorf("proj-s1 move form offered current assignee agy: %s", s1)
 	}
 }
 
@@ -421,7 +430,7 @@ func TestDispatchCrossSessionWorkThreadWithholdsControls(t *testing.T) {
 		},
 	}
 	for _, id := range []string{"proj-x1", "proj-x2"} {
-		if s, ok := resolveCardDispatchSession(m, id); ok {
+		if s, _, _, ok := resolveCardDispatchSession(m, id); ok {
 			t.Fatalf("cross-session request for %s offered local Move/Finish in %q", id, s)
 		}
 	}

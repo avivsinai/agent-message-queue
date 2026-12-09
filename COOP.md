@@ -383,7 +383,7 @@ The assignment opens a local `work/<key>` thread. The tracker card follows the
 thread when a tracker is configured. The builder works in its own worktree
 and hands the head commit to an independent reviewer.
 
-To reassign the item, the original requester runs
+To reassign the item, the original requester or `user` runs
 `amq dispatch move <item> --to <new-builder> --reason "<reason>"`. To replace
 a request already on the bus, use `amq thread settle --thread <old-thread>
 --superseded-by <new-request-id> --reason "<reason>"` after the same requester

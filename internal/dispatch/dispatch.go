@@ -284,8 +284,8 @@ func (o *operation) move() error {
 		if !ob.Open() {
 			continue
 		}
-		if ob.Requester.Handle != o.Actor {
-			return exitcode.UsageError("only the original requester %s may move this item", ob.Requester.Handle)
+		if ob.Requester.Handle != o.Actor && o.Actor != thread.HumanHandle {
+			return exitcode.UsageError("only the original requester %s or %s may move this item", ob.Requester.Handle, thread.HumanHandle)
 		}
 		if ob.Owner.Handle == o.To {
 			if next != nil {
@@ -342,10 +342,14 @@ func (o *operation) move() error {
 		}
 	}
 	o.Result.Assignee = o.To
+	ctx := map[string]any{thread.SupersededBy: o.Result.Opener, "settlement_reason": o.Reason}
+	if o.Actor != old.Requester.Handle {
+		ctx[thread.SettledForContextKey] = old.Requester.Handle
+	}
 	m := Message{
 		To: old.Owner.Handle, Ref: old.Opener.ID, Kind: format.KindDecision,
 		Label: thread.SettledThrough, Notify: format.NotifyPassive, Subject: "Reassigned to " + o.To, Body: o.Reason,
-		Context: map[string]any{thread.SupersededBy: o.Result.Opener, "settlement_reason": o.Reason},
+		Context: ctx,
 	}
 	if o.Result.Settlement == "" {
 		if err := o.send("settle", m, &o.Result.Settlement); err != nil {
