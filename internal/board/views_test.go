@@ -20,6 +20,9 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 		t.Fatal(err)
 	}
 	views := append(viewRegistry{example}, boardViews...)
+	if spec, err := views.lookup("decisions"); err != nil || spec.nav != secondaryNav {
+		t.Fatalf("Decisions must be under More, got %+v, %v", spec, err)
+	}
 	m := Model{Project: "registry example"}
 	var page strings.Builder
 	if err := writePage(&page, m, buildPage(m, ""), views, tmpl); err != nil {
@@ -68,5 +71,8 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 		if !ok {
 			t.Fatalf("%s missing or out of order in main sections", name)
 		}
+	}
+	if !strings.Contains(html, `data-view="decisions"`) {
+		t.Fatal("Decisions missing from main sections")
 	}
 }

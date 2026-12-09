@@ -41,7 +41,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board sync [--init] [--watch] [--session NAME]
        amq-board serve
        amq-board check [--json]
-       amq-board service install [--session NAME] [--notify HANDLES --as OBSERVER] [--json]
+       amq-board service install [--session NAME] [--notify HANDLES --as OBSERVER] [--serve[=<bool>]] [--json]
        amq-board service status [--json]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--json]

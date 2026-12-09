@@ -60,6 +60,7 @@ is true for this pass; the source's name is the incident identity.
 | `--json` | Every field: History, full Roster, request bodies. |
 | `--view inbox` | Items that wait on the owner. |
 | `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
+| `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
@@ -173,6 +174,23 @@ window passes.
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
 
+## Decisions
+
+Open **More → Decisions** for the read-only history, or run
+`amq-board --view decisions`.
+
+Decisions lists retained `kind: decision` records, including two-way
+and one-way records that are not eligible for the Inbox window. It excludes
+standing orders and their withdrawals, which belong to Orders, and replies
+that inherit `kind: decision` without decision context. Current
+one-way choices wait in the Inbox as questions. An `Overrule: choose` todo
+from the owner marks its direct-parent record `overruled`; another owner
+reply marks it `answered_by_owner`; an owner-authored record is
+`decided_by_owner`, and other records are `decided_without_owner`.
+The view is read-only and links to the existing Inbox answer and overrule
+cards. Web and text bound chosen text to 280 characters; JSON retains the
+full chosen text and bounded 50 newest records alongside the integer total.
+
 ## Floor
 
 The Floor is one plate per agent seat of the AMQ roster. A seat shows
@@ -188,9 +206,10 @@ one group labelled "base root" and follow the same Floor rules as named
 sessions. In a project that also has named sessions, base-root mailboxes
 appear as a group in the Quiet part of the Floor; remove a stale one with
 `amq cleanup --mailbox <handle> --root <base root>`. Reply,
-Drain, Wake-check and Message actions are not offered on these plates:
-they route through `--session`, which cannot name the base root, so the
-action builder fails closed.
+Drain and Wake-check actions are not offered on these plates: they route
+through `--session`, which cannot name the base root. Message is the sole
+exception for one base-roster handle: the owner form sends a `todo` or
+`question` with literal stdin text and an explicitly pinned `--root`.
 
 The state is the first that matches:
 
@@ -626,8 +645,8 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Requests,
-History and Sources under More. Home summarizes the first owner items,
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions,
+Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
 the published usage view. The page shows publication freshness and
@@ -656,6 +675,31 @@ duplicate. Two concurrent legacy publications that interrupt one sync
 commit leave the failing command printing
 `another writer published during this commit; run the command again`;
 no publication is lost.
+
+A base-roster seat's Floor plate also has a Message form. Message sends
+`todo`; Request sends `question`, with text limited to 64 KiB. The server
+revalidates the recipient in the current roster and always dispatches
+`amq send` as `user` from the authenticated base root. It requires an
+owner-unpinned serve process, under the same guard as browser answers.
+Named-session plates keep
+their copy-only send commands; no session field can turn
+the form into a cross-session or fanout send.
+
+Each form attempt carries an `A-<8 hex UTC creation minute>-<12 hex random
+digits>` action id. Before dispatch, the
+board atomically reserves `<board>/owner-actions/<id>.json` (mode `0600`)
+under the owner action lock with a request fingerprint. An identical retry
+replays the saved message id and recipients without sending; a different
+request with the same id is refused. A reservation whose delivery is
+uncertain is indeterminate and refuses another send, including after a
+crash between reservation and dispatch. Unknown delivery never becomes
+an automatic retry. The file holds no message text. Completed attempt
+records expire with the history prune; pending and unreadable records
+remain so retention cannot hide an uncertain delivery. An action id carries
+its creation minute. Once retention could have removed its record, a missing
+record is refused with a thread-check command instead of allowing a second
+send; a still-present saved result can always replay. An id from a future
+minute is refused before dispatch.
 
 Text and HTML withhold request bodies; `--json` and the served
 `model.json` carry the full published model, including request bodies.
@@ -718,6 +762,7 @@ from the project directory to react to directory events and send floor notices.
 
 ```sh
 amq-board service install --session review --notify lead,alt --as floor
+amq-board service install --session review --serve  # also start the page
 amq-board service status --json
 amq-board service uninstall
 ```
@@ -732,22 +777,38 @@ session and project, and checks every notice handle against that session's
 roster. Select a named session with `--session NAME`. An invalid name exits 2
 and a missing session exits 3. Install looks up `amq` on the service PATH.
 
-- On macOS the agent is `~/Library/LaunchAgents/io.github.avivsinai.amq-board.HASH.plist`.
-  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
-  and watch output, with one rotated copy. Each file holds at most 1 MiB.
-- On Linux the unit is `$XDG_CONFIG_HOME/systemd/user/amq-board-HASH.service`.
-  The default configuration directory is `~/.config`. Read the log with
-  `journalctl --user -u amq-board-HASH.service`.
+`--serve` installs a second unit running `amq-board serve` with the same
+working directory and session. A plain reinstall refreshes an existing
+second unit without enabling a missing one; only `--serve=false` removes it.
+Uninstall removes both units. Each process
+start chooses a new loopback port and token. Run `amq-board service status`
+for the current URL. Install JSON carries `store_digest`; direct serve prints
+the token URL only on a terminal. Service and piped output name the mode-0600
+serve discovery record instead. Self-upgrade keeps the existing URL through
+its listener handover.
 
-Status reports whether the installed unit is current, stale or missing,
+- On macOS the agents end in `amq-board.HASH.plist` and
+  `amq-board.HASH.serve.plist` under `~/Library/LaunchAgents/`.
+  The installed `BASE_ROOT/extensions/board/watch.log` receives startup errors
+  and watch output; the page uses `serve.log` beside it. Each has one rotated
+  copy and holds at most 1 MiB.
+- On Linux the units end in `amq-board-HASH.service` and
+  `amq-board-HASH-serve.service` under `$XDG_CONFIG_HOME/systemd/user/`.
+  The default configuration directory is `~/.config`. Read the logs with
+  `journalctl --user -u amq-board-HASH.service -u amq-board-HASH-serve.service`.
+
+Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Status and uninstall work after the board store is removed.
+and observer. Text status names the discovery record; JSON never prints the
+token and carries `store_digest`. Status and uninstall work after the board
+store is removed.
 After pointing a project at another store, run `amq-board service install` again.
 Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.
+Serve log files are removed the same way.
 
 After upgrading the binary, rerun the install command with the desired notice
-flags to restart the service on the new version. The first text look names an
+flags and `--serve` choice to restart the service on the new version. The first text look names an
 older publisher and tells you to restart the watch or reinstall the service.
 
 ## Publication and recovery
