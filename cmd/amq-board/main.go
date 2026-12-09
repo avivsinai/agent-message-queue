@@ -203,10 +203,9 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			fmt.Fprintln(os.Stderr, "amq-board: requesting a source pass:", err)
 		}
 	}
-
 	switch {
 	case view != "" || task != "":
-		if err := writeSelection(os.Stdout, state, model, view, task, *asJSON); err != nil {
+		if err := writeSelection(readCtx, os.Stdout, state, model, view, task, *asJSON); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitcode.GetExitCode(err)
 		}
@@ -217,7 +216,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			_, err = os.Stdout.Write(data)
 		}
 	case *asJSON:
-		if err := state.FillModel(&model, true); err != nil {
+		if err := state.FillModel(readCtx, &model, true); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitGeneral
 		}
@@ -225,7 +224,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		enc.SetIndent("", "  ")
 		err = enc.Encode(model)
 	case *asHTML:
-		if err = state.FillModel(&model, false); err == nil {
+		if err = state.FillModel(readCtx, &model, false); err == nil {
 			err = writePage(model, *out)
 		}
 	default:

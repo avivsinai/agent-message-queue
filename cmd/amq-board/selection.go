@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"maps"
@@ -15,9 +16,9 @@ var viewNames = board.ViewNames()
 var viewList = strings.Join(viewNames, ", ")
 
 // writeSelection renders a question against the same projected publication as the full board.
-func writeSelection(w io.Writer, state board.Snapshot, m board.Model, view, task string, asJSON bool) error {
+func writeSelection(ctx context.Context, w io.Writer, state board.Snapshot, m board.Model, view, task string, asJSON bool) error {
 	if task == "" {
-		spec, err := board.SelectView(view, state, &m, !asJSON)
+		spec, err := board.SelectView(ctx, view, state, &m, !asJSON)
 		if err != nil {
 			return err
 		}

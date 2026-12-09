@@ -125,11 +125,11 @@ func TestConfiguredPageSetControlsHTMLAndKeepsMachineFaces(t *testing.T) {
 		if strings.Contains(html, `data-view="`+id+`"`) || strings.Contains(html, `data-view-link="`+id+`"`) || strings.Contains(html, `href="#view-`+id+`"`) {
 			t.Errorf("unlisted %s remains rendered or linked", id)
 		}
-		if _, err := SelectView(id, Snapshot{}, &m, true); err != nil {
+		if _, err := SelectView(t.Context(), id, Snapshot{}, &m, true); err != nil {
 			t.Errorf("page set hid machine face %s: %v", id, err)
 		}
 	}
-	spec, err := SelectView("home", Snapshot{}, &m, true)
+	spec, err := SelectView(t.Context(), "home", Snapshot{}, &m, true)
 	if err != nil || spec.JSONFields(m)["view"] != "home" {
 		t.Fatalf("selected JSON does not use full registry: %+v, %v", spec.JSONFields(m), err)
 	}

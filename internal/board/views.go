@@ -1,6 +1,7 @@
 package board
 
 import (
+	"context"
 	"html/template"
 	"io"
 	"strings"
@@ -27,7 +28,7 @@ type ViewSpec struct {
 	text            func(*strings.Builder, Model)
 	fields          func(Model) map[string]any
 	includesSources bool
-	prepare         func(Snapshot, *Model, bool) error
+	prepare         func(context.Context, Snapshot, *Model, bool) error
 }
 
 type viewRegistry []ViewSpec
@@ -35,11 +36,13 @@ type viewRegistry []ViewSpec
 var boardViews = viewRegistry{
 	{
 		ID: "inbox", Title: "Inbox", nav: primaryNav,
-		prepare: func(s Snapshot, m *Model, bounded bool) error { return s.FillInbox(&m.Inbox, bounded) },
-		badge:   func(m Model) int { return len(m.Inbox.Items) },
-		page:    func(p *pageData, _ Model) any { return p.Inbox },
-		text:    func(b *strings.Builder, m Model) { writeInbox(b, m.Inbox, m.GeneratedAt, true) },
-		fields:  func(m Model) map[string]any { return map[string]any{"inbox": m.Inbox} },
+		prepare: func(_ context.Context, s Snapshot, m *Model, bounded bool) error {
+			return s.FillInbox(&m.Inbox, bounded)
+		},
+		badge:  func(m Model) int { return len(m.Inbox.Items) },
+		page:   func(p *pageData, _ Model) any { return p.Inbox },
+		text:   func(b *strings.Builder, m Model) { writeInbox(b, m.Inbox, m.GeneratedAt, true) },
+		fields: func(m Model) map[string]any { return map[string]any{"inbox": m.Inbox} },
 	},
 	{
 		ID: "home", Title: "Home", nav: primaryNav,
@@ -49,7 +52,7 @@ var boardViews = viewRegistry{
 	},
 	{
 		ID: "decisions", Title: "Decisions", nav: secondaryNav,
-		prepare: func(s Snapshot, m *Model, _ bool) error { return s.FillDecisions(m) },
+		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { return s.FillDecisions(m) },
 		page:    func(_ *pageData, m Model) any { return buildDecisionsPage(m) },
 		text:    writeDecisions,
 		fields:  decisionFields,
@@ -88,7 +91,19 @@ var boardViews = viewRegistry{
 		page:    func(_ *pageData, m Model) any { return m.Orders },
 		text:    writeOrders,
 		fields:  func(m Model) map[string]any { return map[string]any{"orders": m.Orders} },
-		prepare: func(s Snapshot, m *Model, _ bool) error { return s.fillOrders(m) },
+		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { return s.fillOrders(m) },
+	},
+	{
+		ID: "projects", Title: "Projects", nav: cliOnly,
+		page: func(_ *pageData, m Model) any { return projectPageFields(m.Projects) },
+		fields: func(m Model) map[string]any {
+			return map[string]any{"projects": projectMachineFields(m.Projects)}
+		},
+		text: writeProjectText,
+		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
+			s.AttachProjects(ctx, m)
+			return nil
+		},
 	},
 	{
 		ID: "history", Title: "History", nav: secondaryNav, page: historyPage, text: writeHistory,
@@ -160,10 +175,11 @@ func (views viewRegistry) lookup(id string) (ViewSpec, error) {
 }
 
 // SelectView resolves a CLI selection and loads any evidence that view needs.
-func SelectView(id string, s Snapshot, m *Model, bounded bool) (ViewSpec, error) {
+// Project reads use the snapshot's validated canonical root.
+func SelectView(ctx context.Context, id string, s Snapshot, m *Model, bounded bool) (ViewSpec, error) {
 	v, err := boardViews.lookup(id)
 	if err == nil && v.prepare != nil {
-		err = v.prepare(s, m, bounded)
+		err = v.prepare(ctx, s, m, bounded)
 	}
 	return v, err
 }

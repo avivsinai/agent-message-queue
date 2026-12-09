@@ -446,6 +446,27 @@ ID. The live board sends these messages to the owner's base mailbox with
 passive delivery in the `standing-orders` thread. Agents can read the view
 and decide how to act on the orders.
 
+## Projects
+
+Use `amq-board --view projects` for source-shaped text, or add `--json`
+for the typed record set. The command does not mutate project records.
+
+The companion stores records beside the board's **base root** in
+`extensions/projects`. The board does not infer these projects from tasks,
+mail, routing, or session names. Records include title, status, lead lane,
+optional order, recorded state, areas, pieces, PRs, waits, tasks, and
+`updated_at` normalized to UTC. Projects sort by order, then key. Piece array
+order is retained. Separate team records join through `repo_key == repo`.
+
+The machine view supplies `schema_version`, `state`, `state_labels`,
+`projects`, `teams`, `teams_recorded`, and `error_codes` under its `projects`
+field. Healthy reads allocate their record arrays, including empty ones. An
+absent optional directory is `empty`; a complete directory with no records is
+`ready`. Record-local failures retain their key and a stable error code beside
+healthy records. Readiness errors never expose raw filesystem errors or paths,
+and do not remove facts from other views. See [Layer extension surfaces](../../docs/adr-layer-extensions.md#projects-companion-data)
+for the v1 storage and validation contract.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
