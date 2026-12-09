@@ -165,7 +165,7 @@ func TestDefaultNavigationDoesNotGainPageSetCounts(t *testing.T) {
 	if !strings.Contains(html, `aria-label="Inbox, 2 waiting"`) {
 		t.Error("existing Inbox count changed")
 	}
-	const wantSHA256 = "37e86095877218804eacd47a93b24b9e1bf7a502b90f7cc8c2dac9850b05e2f9"
+	const wantSHA256 = "b396d53f3cd1e83b1dd6c2e80f9c3a1cb7be3ce0fa0d1877f7a3feb4ffbd70fa"
 	page := strings.Replace(html, pageCSS, "PAGE_CSS", 1)
 	page = strings.Replace(page, pageJS, "PAGE_JS", 1)
 	page = regexp.MustCompile(`<meta http-equiv="Content-Security-Policy" content="[^"]+">`).ReplaceAllString(page, `<meta http-equiv="Content-Security-Policy" content="PAGE_CSP">`)

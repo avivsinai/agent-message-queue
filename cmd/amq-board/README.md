@@ -415,6 +415,10 @@ and decide how to act on the orders.
 `amq-board check` reads the published snapshot, not sources. After
 `amq-board sync`:
 
+- `seat_model_error`: the last event in the ready Pi seat's session file is an
+  assistant model error. The floor and check show the first line (up to 120
+  characters) and the remedy `retry or pick another model in the seat`. A new
+  turn clears the stop, and an open prompt takes precedence.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
@@ -501,6 +505,29 @@ lead escalation after the usual grace. An unmapped author or unlinked PR
 stays with the configured lead. `pr_unreviewed` flags every open non-draft
 PR whose created time is over an hour old and whose review-request and
 submitted-review counts are both zero, regardless of author.
+
+To request reviews for unassigned contributor PRs, set a route in the user's
+`~/.amq/board.json` (one lowercase repository name per entry):
+
+```json
+{"forges":{"github":{"review_routes":{"example/project":"team/reviewer"}}}}
+```
+
+Run the normal notifying check or watch in session `team`. A plain check is
+read-only. A fresh, non-draft contributor PR with no review requests or
+submitted reviews by someone other than the author becomes eligible after one hour. A push following an older
+submitted review is eligible as soon as the new head is observed. Each
+`review_request` names the full commit, the PR and any previous candidate.
+An existing review of the current head suppresses dispatch. The source reads
+the latest 20 reviews; a cut result without a matching head leaves the
+decision with the lead. A missing, unavailable or ambiguous reviewer also
+leaves a floor notice for the lead. Project files cannot redirect reviews.
+
+The notifier serializes requests and records a reservation before sending.
+After an interrupted send it reconciles the reviewer's inbox, including
+drained messages. If delivery cannot be established, inspect the named
+review thread before assigning the work manually. This route only sends
+AMQ mail. It requires neither a forge review assignment nor a forge write.
 
 `unreleased_commits` counts bounded, known default-branch merges newer than
 GitHub's published `latestRelease`, excluding release-branch-only work. It
@@ -816,9 +843,14 @@ its listener handover.
 
 Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Text status names the discovery record; JSON never prints the
-token and carries `store_digest`. Status and uninstall work after the board
-store is removed.
+and observer. Text status prints the token URL only after resolving the
+project store, matching its digest to the record and manager-owned PID, and
+verifying process-start identity. The address must be exactly
+`http://127.0.0.1:<port>`, with a numeric port from 1 to 65535 and no user info,
+path, query or fragment. An unresolved store withholds the URL. Otherwise,
+status names the expanded discovery path. JSON never prints that token and
+carries `store_digest`. Status and uninstall work after the board store is
+removed.
 After pointing a project at another store, run `amq-board service install` again.
 Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.

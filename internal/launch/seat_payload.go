@@ -45,6 +45,9 @@ func (t ExecutionTicket) seatExecutions() []seatExecution {
 	if t.RexSeat != nil {
 		seats = append(seats, t.RexSeat)
 	}
+	if t.CmuxSeat != nil {
+		seats = append(seats, t.CmuxSeat)
+	}
 	return seats
 }
 
@@ -61,5 +64,7 @@ func seedSeatExecution(ticket *ExecutionTicket) {
 		ticket.GhosttySeat = &ghosttyExecution{Layout: ticket.LaunchNonce}
 	case LauncherRex:
 		ticket.RexSeat = &rexExecution{Layout: ticket.LaunchNonce}
+	case LauncherCMux:
+		ticket.CmuxSeat = &cmuxExecution{Layout: ticket.LaunchNonce}
 	}
 }

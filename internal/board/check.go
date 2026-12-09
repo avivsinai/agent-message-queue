@@ -50,6 +50,7 @@ const (
 	// for over an hour, regardless of the PR's GitHub author.
 	ProblemPRUnreviewed      ProblemKind = "pr_unreviewed"
 	ProblemUnreleasedCommits ProblemKind = "unreleased_commits"
+	ProblemSeatModelError    ProblemKind = "seat_model_error"
 	// ProblemSeatSilentOnWork: a seat holds an open todo/review_request or an
 	// in-progress bead with an expired lease and shows no activity past
 	// liveness_window, or keeps wake-eligible unread mail past liveness_window
@@ -62,7 +63,7 @@ const (
 func (p Problem) Incident() string {
 	parts := []string{string(p.Kind)}
 	switch p.Kind {
-	case ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
+	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemAccountNearCap:
 		// A provider's reset timestamp can move by a second inside one
@@ -118,6 +119,7 @@ type Problem struct {
 	claimCommand     string
 	seatNudge        string
 	idleHandles      []string
+	review           *radarPR
 	ambiguousSession bool
 }
 
@@ -239,6 +241,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 			}
 		}
 		switch st.State {
+		case StationModelError:
+			problems = append(problems, Problem{Kind: ProblemSeatModelError, Session: st.Session, Handle: st.Handle, Text: dialogSeat + " stopped: model error: " + st.StateWhy})
 		case StationStalled:
 			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))
 		case StationLimit:
@@ -415,7 +419,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		}
 		problems = append(problems, problem)
 	}
-	problems = append(problems, radarProblems(m, now)...)
+	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
 	})
@@ -435,7 +439,7 @@ func problemSeverity(k ProblemKind) int {
 		return 3
 	case ProblemSeatWaitsOnDialog:
 		return 4
-	case ProblemSeatAtLimit:
+	case ProblemSeatAtLimit, ProblemSeatModelError:
 		return 5
 	case ProblemAccountNearCap:
 		return 6
@@ -613,7 +617,7 @@ func handleActiveElsewhere(stations []Station, st Station, cfg Config, now time.
 
 func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) (Problem, bool) {
 	switch st.State {
-	case StationDialog, StationLimit, StationStalled:
+	case StationDialog, StationModelError, StationLimit, StationStalled:
 		return Problem{}, false
 	case StationUnknown:
 		if !st.Counted {

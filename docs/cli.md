@@ -731,6 +731,8 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -subject string
         Override subject (default: Re: <original>)
+  -verdict string
+        Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold
   -wait-for string
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration
@@ -1383,8 +1385,8 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 
 
 Subcommands:
-  replace  Replace one exited seat (tmux, rex, or ghostty) with a fresh conversation.
-  remove   Remove one exited, undeclared seat (tmux, rex, or ghostty) from the running layout.
+  replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
+  remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
 ```
 
 ## amq thread open
@@ -2734,7 +2736,7 @@ $ amq launch seat replace --help
 Usage:
   amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited seat (tmux, rex, or ghostty) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
+Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation without touching surviving sibling seats. Run from outside the target session.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
@@ -2766,7 +2768,7 @@ $ amq launch seat remove --help
 Usage:
   amq launch seat remove (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--dry-run] [--if-generation TOKEN] [--json]
 
-Remove one exited seat (tmux, rex, or ghostty) from a running managed launch without touching surviving sibling seats, conversations, or mailboxes. Run from outside the target session.
+Remove one exited seat (tmux, rex, ghostty, or cmux) from a running managed launch without touching surviving sibling seats, conversations, or mailboxes. Run from outside the target session.
 Remove the handle from .amq/launch.json first; seat remove refuses while it is still declared.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 

@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 func piProvider(provider string) string {
@@ -118,9 +120,34 @@ func piPromptClass(content json.RawMessage) (promptClass, bool) {
 	return class, true
 }
 
+// PiModelStop identifies the session whose final event reports a model error.
+type PiModelStop struct {
+	SessionID string `json:"session_id"`
+	Detail    string `json:"detail"`
+}
+
+func modelErrorDetail(message string) string {
+	var detail strings.Builder
+	n := 0
+	for _, r := range message {
+		if n == 120 || strings.ContainsRune("\r\n\u0085\u2028\u2029", r) {
+			break
+		}
+		if format.IsControl(r) || format.IsBidiControl(r) {
+			r = '?'
+		}
+		detail.WriteRune(r)
+		n++
+	}
+	if line := strings.TrimSpace(detail.String()); line != "" {
+		return line
+	}
+	return "provider supplied no detail"
+}
+
 const piNoLimits = "limit unknown (pi records no plan limits)"
 
-func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[piFileRead]) {
+func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[piFileRead], stops map[string]PiModelStop) {
 	since := now.Add(-span)
 	sessions := map[string]*Session{}
 	entries := &piEntries{files: map[string]*piFile{}, index: map[piEntry]int{}, attrs: sessionAttributions{}}
@@ -138,6 +165,11 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		switch read.outcome {
 		case readDone:
 			acct.Read++
+			if read.modelError != "" {
+				for _, path := range fl.recordedPaths {
+					stops[path] = PiModelStop{SessionID: read.id, Detail: read.modelError}
+				}
+			}
 		case readUnverified:
 			acct.Unverified++
 			s := sessions[read.id]
@@ -261,6 +293,7 @@ func (e *piEntries) owner(c *piCount) string {
 
 type piFileRead struct {
 	id, unknown string
+	modelError  string
 	file        *piFile
 	outcome     readOutcome
 	skipped     int
@@ -314,8 +347,22 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		read.counts, read.prompts = slices.Clip(read.counts), slices.Clip(read.prompts)
 	}
 	read.file = file
+	if off < info.Size() {
+		read.modelError = ""
+	}
 	before := b.bytes
 	end := scan(f, off, piScanKeys, b, &read.skipped, func(raw []byte) bool {
+		// Only the final event describes the seat now. Use the scanner's existing
+		// byte count so a later user, tool or custom row clears the stop.
+		if off+before-b.bytes == info.Size() && bytes.Contains(raw, []byte(`"error"`)) {
+			var row struct {
+				Type    string
+				Message struct{ Role, StopReason, ErrorMessage string }
+			}
+			if json.Unmarshal(raw, &row) == nil && row.Type == "message" && row.Message.Role == "assistant" && row.Message.StopReason == "error" {
+				read.modelError = modelErrorDetail(row.Message.ErrorMessage)
+			}
+		}
 		if bytes.Contains(raw, []byte(`"model_change"`)) {
 			var change struct {
 				Type     string
@@ -355,6 +402,9 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		data.window.include(l.Timestamp)
 		return true
 	})
+	if off+before-b.bytes != info.Size() {
+		read.modelError = ""
+	}
 	file.complete = end.done
 	read.outcome = readIncomplete
 	if end.done {

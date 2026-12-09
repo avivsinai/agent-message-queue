@@ -28,6 +28,8 @@ func mergePublishedUsage(prev, next *UsageView, confirmedAt, now time.Time) *Usa
 		return next
 	}
 	out := *prev
+	// A spend hold never carries an old transcript stop onto a new turn.
+	out.ModelStops = next.ModelStops
 	out.HeldSince = since
 	// Limits and the account identity carriers travel with next wherever
 	// the keys match; nothing else changes hands.

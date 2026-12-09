@@ -18,7 +18,8 @@ type Config struct {
 	// LandingView is the initial HTML view. Empty selects the first primary view.
 	LandingView string
 	// NavLayout is "top" or "sidebar". Empty selects "top".
-	NavLayout string
+	NavLayout    string
+	ReviewRoutes map[string]string `json:",omitempty"` // GitHub repository to session/handle.
 	// ObligationMaxAge is the validated thread-open duration. Empty selects the default.
 	ObligationMaxAge string
 	LivenessWindow   time.Duration
@@ -224,7 +225,8 @@ type Card struct {
 	// Link order: "PR #1664 ● CI
 	// green", "Issue #1660". The tracker item IS the card and speaks in
 	// its own title; only its forge members speak here.
-	Facts []string `json:"facts,omitempty"`
+	Facts          []string        `json:"facts,omitempty"`
+	ReviewVerdicts []ReviewVerdict `json:"review_verdicts,omitempty"`
 	// Epic is the card's parent epic when its bead carries one (bead
 	// an epic is not a card; the child
 	// says "Part of: <title> (<d> of <t> done)".
@@ -282,6 +284,7 @@ type RosterSession struct {
 
 // RosterAgent is one chip.
 type RosterAgent struct {
+	modelError string
 	RosterEntry
 	Liveness    string  `json:"liveness,omitempty"`
 	Obligations int     `json:"obligations"`
@@ -424,6 +427,7 @@ func Build(in Input) Model {
 	// The publish path strips forge items before Build and stages again in
 	// Project, which replaces this one.
 	buildFlow(&m, nil, in, observed)
+	attachCardReviewVerdicts(&m)
 	return m
 }
 
