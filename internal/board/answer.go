@@ -21,6 +21,7 @@ import (
 const (
 	ActionSendHandle     = "send.handle"
 	ActionDispatchAssign = "dispatch.assign"
+	ActionDispatchReopen = "dispatch.reopen"
 	ActionDispatchMove   = "dispatch.move"
 	ActionDispatchFinish = "dispatch.finish"
 )
@@ -28,7 +29,7 @@ const (
 type AnswerRequest struct {
 	Action, Item, Option, Text      string
 	ActionID, Session, Handle, Kind string
-	Reason, Disposition, PR         string
+	Reason, Disposition, PR, Expect string
 }
 
 type AnswerResult struct {
@@ -168,7 +169,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		switch request.Action {
 		case ActionSendHandle:
 			what = "the message"
-		case ActionDispatchAssign:
+		case ActionDispatchAssign, ActionDispatchReopen:
 			what = "the brief"
 		}
 		write(http.StatusBadRequest, AnswerResult{Reason: fmt.Sprintf("%s is %d bytes; the limit is %s", what, len(request.Text), answerTextLimit())})
@@ -213,7 +214,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 			return AnswerRequest{}, false
 		}
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "reason", "disposition", "pr":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "reason", "disposition", "pr", "expect":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -235,8 +236,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"],
-		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"]}
-	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Reason == "" && q.Disposition == "" && q.PR == ""
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"]}
+	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
 	}
@@ -249,7 +250,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, q.Item != "" && standardFieldsEmpty && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
-	case ActionDispatchAssign, ActionDispatchMove, ActionDispatchFinish:
+	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return q, validDispatchShape(q)
 	default:
 		return AnswerRequest{}, false

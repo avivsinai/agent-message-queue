@@ -62,6 +62,12 @@ func TestOwnerDispatchActionsWithFakeRunner(t *testing.T) {
 		if !replay.OK || !replay.Replayed || replay.ID != "msg-open-1" || calls != 1 {
 			t.Fatalf("replay = %+v calls=%d", replay, calls)
 		}
+		q.Action = board.ActionDispatchReopen
+		q.ActionID = ownerSendTestID("A-aaaaaaaaaaaa")
+		reopened := runOwnerActionWithExec(t.Context(), f.store, f.env, state, q, spec, fakeExec, versionOK)
+		if !reopened.OK || !slices.Contains(gotArgv, "--reopen") {
+			t.Fatalf("reopen = %+v, argv=%q", reopened, gotArgv)
+		}
 	})
 
 	t.Run("move happy path", func(t *testing.T) {
@@ -81,6 +87,7 @@ func TestOwnerDispatchActionsWithFakeRunner(t *testing.T) {
 		}
 		q := board.AnswerRequest{
 			Action:   board.ActionDispatchMove,
+			Expect:   "prior-opener",
 			ActionID: ownerSendTestID("A-222222222222"),
 			Item:     "proj-2",
 			Handle:   "asker",
@@ -90,7 +97,7 @@ func TestOwnerDispatchActionsWithFakeRunner(t *testing.T) {
 		if !res.OK || res.Assignee != "asker" || res.ID != "msg-open-2" {
 			t.Fatalf("move result = %+v", res)
 		}
-		wantArgv := []string{"amq", "dispatch", "move", "proj-2", "--me", "user", "--to", "asker", "--reason", "rebalancing queue", "--json"}
+		wantArgv := []string{"amq", "dispatch", "move", "proj-2", "--me", "user", "--to", "asker", "--reason", "rebalancing queue", "--expect", "prior-opener", "--json"}
 		if !slices.Equal(gotArgv, wantArgv) {
 			t.Fatalf("argv=%q want=%q", gotArgv, wantArgv)
 		}
@@ -113,6 +120,7 @@ func TestOwnerDispatchActionsWithFakeRunner(t *testing.T) {
 		}
 		q := board.AnswerRequest{
 			Action:   board.ActionDispatchFinish,
+			Expect:   "current-opener",
 			ActionID: ownerSendTestID("A-333333333333"),
 			Item:     "proj-3",
 			PR:       "2070",
@@ -121,7 +129,7 @@ func TestOwnerDispatchActionsWithFakeRunner(t *testing.T) {
 		if !res.OK || !res.BusClosed || res.ID != "msg-settle-3" {
 			t.Fatalf("finish result = %+v", res)
 		}
-		wantArgv := []string{"amq", "dispatch", "finish", "proj-3", "--me", "user", "--pr", "2070", "--json"}
+		wantArgv := []string{"amq", "dispatch", "finish", "proj-3", "--me", "user", "--expect", "current-opener", "--pr", "2070", "--json"}
 		if !slices.Equal(gotArgv, wantArgv) {
 			t.Fatalf("argv=%q want=%q", gotArgv, wantArgv)
 		}
@@ -139,6 +147,7 @@ func TestOwnerDispatchActionsWithFakeRunner(t *testing.T) {
 		}
 		q := board.AnswerRequest{
 			Action:   board.ActionDispatchFinish,
+			Expect:   "current-opener",
 			ActionID: ownerSendTestID("A-444444444444"),
 			Item:     "proj-4",
 		}
@@ -199,7 +208,7 @@ func TestOwnerDispatchLiveAssignAndRefusedFinish(t *testing.T) {
 	}
 
 	// Refused finish on an unassigned item returns HTTP 409 with verbatim dispatch refusal.
-	unassignedFinish := `{"action":"dispatch.finish","action_id":"` + ownerSendTestID("A-888888888888") + `","item":"proj-missing"}`
+	unassignedFinish := `{"action":"dispatch.finish","action_id":"` + ownerSendTestID("A-888888888888") + `","item":"proj-missing","expect":"` + assigned.ID + `"}`
 	w = f.serve(f.request(unassignedFinish))
 	var refused board.AnswerResult
 	if err := json.Unmarshal(w.Body.Bytes(), &refused); err != nil || w.Code != http.StatusConflict || refused.OK || !strings.Contains(refused.Reason, "no retained assignment for proj-missing") {
@@ -208,7 +217,7 @@ func TestOwnerDispatchLiveAssignAndRefusedFinish(t *testing.T) {
 
 	// Finish the live assignment with a disposition + reason and verify bus settlement.
 	finishID := ownerSendTestID("A-777777777777")
-	finishBody := `{"action":"dispatch.finish","action_id":"` + finishID + `","item":"proj-live-1","disposition":"wontfix","reason":"superseded by another bead"}`
+	finishBody := `{"action":"dispatch.finish","action_id":"` + finishID + `","item":"proj-live-1","expect":"` + assigned.ID + `","disposition":"wontfix","reason":"superseded by another bead"}`
 	w = f.serve(f.request(finishBody))
 	var finished board.AnswerResult
 	if err := json.Unmarshal(w.Body.Bytes(), &finished); err != nil || w.Code != http.StatusOK || !finished.OK || !finished.BusClosed {

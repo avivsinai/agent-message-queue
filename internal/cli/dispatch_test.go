@@ -238,7 +238,7 @@ func TestDispatchOwnerMovesLeadAssignedItemAndRetriesIdempotently(t *testing.T) 
 		t.Fatalf("completed move replay reopened closed card: calls=%d status=%q", len(assignCalls), status)
 	}
 	status, assignee = "closed", "first"
-	_ = dispatchResult(t, root, run, "assign", "work-iaof", "--me", "lead", "--to", "second", "--body", "Reassign closed card.", "--tracker", "beads")
+	_ = dispatchResult(t, root, run, "assign", "work-iaof", "--reopen", "--me", "lead", "--to", "second", "--body", "Reassign closed card.", "--tracker", "beads")
 	if status != "in_progress" || assignee != "second" {
 		t.Fatalf("fresh assign on closed card skipped tracker update: status=%q assignee=%q", status, assignee)
 	}

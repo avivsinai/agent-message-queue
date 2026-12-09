@@ -64,8 +64,10 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 	}
 	if action == "assign" {
 		fs.StringVar(&r.Subject, "subject", "", "Assignment subject")
+		fs.BoolVar(&r.Reopen, "reopen", false, "Explicitly start a new assignment after completion or a conflicting tracker assignment")
 	}
 	if action == "move" || action == "finish" {
+		fs.StringVar(&r.Expect, "expect", "", "Opener message ID of the assignment to change")
 		fs.StringVar(&r.Reason, "reason", "", "Reason for reassignment or disposition")
 	}
 	if action == "land" {
@@ -95,6 +97,9 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 	}
 	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: r.Item}); err != nil {
 		return UsageError("%v", err)
+	}
+	if flagWasVisited(fs, "expect") && (r.Expect == "" || strings.ContainsFunc(r.Expect, format.IsControl) || fsq.ValidateMessageFilename(r.Expect+".md") != nil) {
+		return UsageError("--expect requires an opener message ID")
 	}
 	if action == "land" && (r.PR <= 0 || !format.IsValidCommitOID(r.Head)) {
 		return UsageError("land requires --pr <number> and --head <full commit id>")
