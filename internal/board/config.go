@@ -304,9 +304,13 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 
 // applyShared applies the keys both files may set.
 func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	landingFitsPages := false
+	if raw.Pages != nil && raw.LandingView != nil {
+		landingFitsPages = validateLandingView(*raw.Pages, *raw.LandingView) == nil
+	}
 	if raw.Pages != nil {
 		err := validatePages(*raw.Pages)
-		if err == nil && raw.LandingView == nil && cfg.Board.LandingView != "" && !slices.Contains(*raw.Pages, cfg.Board.LandingView) {
+		if err == nil && (raw.LandingView == nil || !landingFitsPages) && cfg.Board.LandingView != "" && !slices.Contains(*raw.Pages, cfg.Board.LandingView) {
 			err = fmt.Errorf("does not include landing_view %q", cfg.Board.LandingView)
 		}
 		if err != nil {
@@ -316,10 +320,10 @@ func applyShared(cfg *FileConfig, raw rawConfig, path string, warn func(string, 
 		}
 	}
 	if raw.LandingView != nil {
-		cfg.Board.LandingView = *raw.LandingView
-		if err := validateLandingView(cfg.Board.Pages, cfg.Board.LandingView); err != nil {
+		if err := validateLandingView(cfg.Board.Pages, *raw.LandingView); err != nil {
 			warn("%s: key %q: %v; this key ignored", path, "landing_view", err)
-			cfg.Board.LandingView = ""
+		} else {
+			cfg.Board.LandingView = *raw.LandingView
 		}
 	}
 	if raw.NavLayout != nil {

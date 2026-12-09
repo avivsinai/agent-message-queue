@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
 	stdhtml "html"
 	"regexp"
@@ -160,6 +161,19 @@ func TestPageSetOmitsFlowHistoryLinks(t *testing.T) {
 		t.Error("Flow links to unlisted History, including its older-shipped link")
 	}
 	assertNoDanglingFragments(t, out.String())
+}
+
+// Review of PR #2034: the decorative Inbox arrow has no meaning when its
+// target page is not rendered.
+func TestPageSetOmitsInboxAttentionArrow(t *testing.T) {
+	m := Model{Config: Config{Pages: []string{"flow"}}, Inbox: Inbox{Items: make([]OwnerItem, 1)}}
+	var out bytes.Buffer
+	if err := WriteHTML(&out, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "1 item waits on you") || strings.Contains(out.String(), `class="attention-go"`) {
+		t.Error("Flow attention text must stay readable without an orphaned arrow")
+	}
 }
 
 // Page-selection review: health remains readable without linking to a
