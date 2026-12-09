@@ -11,15 +11,20 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 )
 
+// afterServingGenerationCheck is a test-only handoff seam between authority
+// validation and the presence write. It is nil outside tests.
+var afterServingGenerationCheck func()
+
 type presenceListItem struct {
-	Schema             int    `json:"schema,omitempty"`
-	Handle             string `json:"handle"`
-	Status             string `json:"status"`
-	LastSeen           string `json:"last_seen,omitempty"`
-	Note               string `json:"note,omitempty"`
-	NoteAt             string `json:"note_at,omitempty"`
-	Kind               string `json:"kind"`
-	PresenceApplicable bool   `json:"presence_applicable"`
+	Schema             int                    `json:"schema,omitempty"`
+	Handle             string                 `json:"handle"`
+	Status             string                 `json:"status"`
+	LastSeen           string                 `json:"last_seen,omitempty"`
+	Note               string                 `json:"note,omitempty"`
+	NoteAt             string                 `json:"note_at,omitempty"`
+	HookActivity       *presence.HookActivity `json:"hook_activity,omitempty"`
+	Kind               string                 `json:"kind"`
+	PresenceApplicable bool                   `json:"presence_applicable"`
 	// PresenceError is set when presence.json exists but cannot be read;
 	// Status is then "unknown".
 	PresenceError string `json:"presence_error,omitempty"`
@@ -45,6 +50,8 @@ func runPresenceSet(args []string) error {
 	common := addCommonFlags(fs)
 	statusFlag := fs.String("status", "", "Status string")
 	noteFlag := fs.String("note", "", "Optional note")
+	fromHook := fs.Bool("from-hook", false, "Report harness activity separately from status and note")
+	servingGeneration := fs.String("serving-generation", "", "Require this live pi bridge generation with --from-hook")
 	usage := usageWithFlags(fs, "amq presence set --me <agent> --status <status> [options]")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -70,7 +77,33 @@ func runPresenceSet(args []string) error {
 	if status == "" {
 		return UsageError("--status is required")
 	}
-	p, err := presence.SetStatus(root, common.Me, status, strings.TrimSpace(*noteFlag))
+	note := strings.TrimSpace(*noteFlag)
+	if *fromHook && note != "" {
+		return UsageError("--note cannot be used with --from-hook")
+	}
+	if *fromHook && status != "running" && status != "idle" {
+		return UsageError("--from-hook requires --status running or idle")
+	}
+	if *servingGeneration != "" && !*fromHook {
+		return UsageError("--serving-generation requires --from-hook")
+	}
+	var p presence.Presence
+	if *servingGeneration != "" {
+		p, err = presence.SetHookActivityWithCheck(root, common.Me, status, "", new(bool), true, *servingGeneration, func() error {
+			live := inspectWakePiBridgeLiveness(root, common.Me, time.Now())
+			if live.State != piBridgeLivenessLive || live.Generation != *servingGeneration {
+				return ContextMismatchError("reported pi bridge no longer serves this mailbox")
+			}
+			if afterServingGenerationCheck != nil {
+				afterServingGenerationCheck()
+			}
+			return nil
+		})
+	} else if *fromHook {
+		p, err = presence.SetHookActivity(root, common.Me, status, "", new(bool), true)
+	} else {
+		p, err = presence.SetStatus(root, common.Me, status, note)
+	}
 	if err != nil {
 		return err
 	}
@@ -123,7 +156,7 @@ func runPresenceList(args []string) error {
 			PresenceApplicable: !human,
 		}
 		if row.Presence != nil {
-			item = presenceListItemFromPresence(*row.Presence, row.Registration.Kind, !human)
+			item = presenceListItemFromPresence(root, *row.Presence, row.Registration.Kind, !human)
 		} else if human {
 			item.Status = "human"
 		}
@@ -177,14 +210,44 @@ func runPresenceList(args []string) error {
 				return err
 			}
 		}
+		if item.HookActivity != nil {
+			activity := item.HookActivity
+			line := "  hook " + activity.State
+			if observed, err := time.Parse(time.RFC3339Nano, activity.ObservedAt); err == nil {
+				line += fmt.Sprintf(" (observed %s ago)", time.Since(observed).Round(time.Minute))
+			}
+			if activity.BackgroundActive {
+				line += "; background active"
+			}
+			if err := writeStdout("%s\n", line); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
-func presenceListItemFromPresence(p presence.Presence, kind string, presenceApplicable bool) presenceListItem {
+// currentHookActivity hides activity from a displaced generation. Records
+// without a source generation have no owner authority to compare and remain
+// compatible with Claude and existing presence records.
+func currentHookActivity(root, handle string, activity *presence.HookActivity) *presence.HookActivity {
+	if activity == nil || activity.SourceGeneration == "" {
+		return activity
+	}
+	live := inspectWakePiBridgeLiveness(root, handle, time.Now())
+	if (live.State != piBridgeLivenessLive && live.State != piBridgeLivenessStale) || live.Generation != activity.SourceGeneration {
+		return nil
+	}
+	return activity
+}
+
+func presenceListItemFromPresence(root string, p presence.Presence, kind string, presenceApplicable bool) presenceListItem {
 	status := p.Status
-	if status == "" && kind == "human" {
-		status = "human"
+	if status == "" {
+		status = "unknown"
+		if kind == "human" {
+			status = "human"
+		}
 	}
 	return presenceListItem{
 		Schema:             p.Schema,
@@ -193,6 +256,7 @@ func presenceListItemFromPresence(p presence.Presence, kind string, presenceAppl
 		LastSeen:           p.LastSeen,
 		Note:               p.Note,
 		NoteAt:             p.NoteAt,
+		HookActivity:       currentHookActivity(root, p.Handle, p.HookActivity),
 		Kind:               kind,
 		PresenceApplicable: presenceApplicable,
 	}

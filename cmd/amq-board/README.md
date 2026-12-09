@@ -254,7 +254,7 @@ measured fact; the board sets no threshold.
 
 A limit read before later activity shows as "limit reported N ago;
 active since" (or "the account was active since"); a limit with no
-reset time shows only when it was read. The board records harness,
+reset time shows only when it was read. The board records managed launch `role`, `cwd` and `model`, harness,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
@@ -799,11 +799,14 @@ its listener handover.
 
 Status reports whether each installed unit is current, stale or missing,
 whether it is running, its executable and version, and its notice recipients
-and observer. Text status prints the board's current token URL when a
-discovery record matches the installed store's digest and its PID is alive;
-otherwise it names the expanded discovery path. JSON never prints that token
-and carries `store_digest`. Status and uninstall work after the board store
-is removed.
+and observer. Text status prints the token URL only after resolving the
+project store, matching its digest to the record and manager-owned PID, and
+verifying process-start identity. The address must be exactly
+`http://127.0.0.1:<port>`, with a numeric port from 1 to 65535 and no user info,
+path, query or fragment. An unresolved store withholds the URL. Otherwise,
+status names the expanded discovery path. JSON never prints that token and
+carries `store_digest`. Status and uninstall work after the board store is
+removed.
 After pointing a project at another store, run `amq-board service install` again.
 Uninstall before moving a project. On macOS uninstall also removes the watch
 log, rotated copy and lock. A refused stop leaves the unit in place for a retry.

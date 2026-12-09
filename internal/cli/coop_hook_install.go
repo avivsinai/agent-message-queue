@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -231,7 +232,8 @@ func runCoopInstallHooks(args []string) error {
 	fs := flag.NewFlagSet("coop install-hooks", flag.ContinueOnError)
 	dryRun := fs.Bool("dry-run", false, "Print the hooks without changing the settings file")
 	harnessName := fs.String("harness", "claude", "claude, or codex for the hooks of a joined Codex chat")
-	usage := usageWithFlags(fs, "amq coop install-hooks [--dry-run] [--harness claude|codex]",
+	seatStatus := fs.Bool("seat-status", false, "Also report Claude seat status through AMQ presence")
+	usage := usageWithFlags(fs, "amq coop install-hooks [--dry-run] [--harness claude|codex] [--seat-status]",
 		"Install the co-op hooks in $CLAUDE_CONFIG_DIR/settings.json (default",
 		"~/.claude/settings.json), or with --harness codex the wait, attended-stop",
 		"notice and prompt hooks in $CODEX_HOME/hooks.json.",
@@ -253,6 +255,9 @@ func runCoopInstallHooks(args []string) error {
 		"The hooks run only in sessions that take part: sessions with AM_ME set, which",
 		"amq coop exec and amq launch set, and sessions bound with amq coop join.",
 		"Other Claude Code sessions start no amq.",
+		"With --seat-status, separate Claude hooks record running and idle in presence",
+		"hook_activity. They do not change the manual status, note or last_seen heartbeat.",
+		"Without --seat-status the installed entries are unchanged.",
 		"",
 		"With --harness codex, the wait hook runs on SessionStart and Stop as an async",
 		"Codex hook and is the doorbell of a chat bound with amq coop join: it queues",
@@ -278,6 +283,9 @@ func runCoopInstallHooks(args []string) error {
 	if err != nil {
 		return err
 	}
+	if *seatStatus && codex {
+		return UsageError("--seat-status is supported only with --harness claude")
+	}
 	bin, err := os.Executable()
 	if err != nil {
 		return fmt.Errorf("resolve the amq binary for the co-op hooks: %w", err)
@@ -290,6 +298,16 @@ func runCoopInstallHooks(args []string) error {
 		return installCodexCoopHooks(codexCoopHooks(bin, codexidentity.ThreadsDir(home)), *dryRun)
 	}
 	hooks := coopHooks(bin, claudeidentity.SessionsDir(home))
+	seatStatusInstalled, err := seatStatusHooksInstalled(home)
+	if err != nil {
+		return err
+	}
+	var statusHooks []hookfile.CommandHook
+	if *seatStatus || seatStatusInstalled {
+		version, versionKnown := dialogguard.InstalledClaudeVersion()
+		statusHooks = coopSeatStatusHooks(bin, claudeidentity.SessionsDir(home), version, versionKnown)
+		hooks = append(hooks, statusHooks...)
+	}
 	if *dryRun {
 		for _, hook := range hooks {
 			matcher := hook.Matcher
@@ -302,6 +320,11 @@ func runCoopInstallHooks(args []string) error {
 		}
 		return writeLegacyCoopHookEntries()
 	}
+	if *seatStatus || seatStatusInstalled {
+		if err := removeUnsupportedSeatStatusHooks(home, statusHooks); err != nil {
+			return err
+		}
+	}
 	if err := claude.InstallCommandHooks(home, hooks); err != nil {
 		return err
 	}
@@ -309,6 +332,36 @@ func runCoopInstallHooks(args []string) error {
 		return err
 	}
 	return writeLegacyCoopHookEntries()
+}
+
+// seatStatusHooksInstalled reports whether an earlier opt-in left status
+// entries whose binary a plain reinstall must refresh.
+func seatStatusHooksInstalled(home string) (bool, error) {
+	for _, event := range coopSeatStatusHookEvents {
+		commands, err := claude.MarkedHookCommands(home, event, coopSeatStatusHookMarker)
+		if err != nil {
+			return false, err
+		}
+		if len(commands) > 0 {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func removeUnsupportedSeatStatusHooks(home string, hooks []hookfile.CommandHook) error {
+	enabled := map[string]bool{}
+	for _, hook := range hooks {
+		enabled[hook.Event] = true
+	}
+	for _, event := range []string{"Notification", "StopFailure"} {
+		if !enabled[event] {
+			if err := claude.UninstallCommandHooks(home, coopSeatStatusHookMarker, []string{event}); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // installCodexCoopHooks writes the Codex co-op entries after the
@@ -339,11 +392,13 @@ func installCodexCoopHooks(hooks []hookfile.CommandHook, dryRun bool) error {
 func runCoopUninstallHooks(args []string) error {
 	fs := flag.NewFlagSet("coop uninstall-hooks", flag.ContinueOnError)
 	harnessName := fs.String("harness", "claude", "claude, or codex")
-	usage := usageWithFlags(fs, "amq coop uninstall-hooks [--harness claude|codex]",
-		"Remove the co-op hooks (AMQ_COOP_HOOK and AMQ_COOP_STOP_HOOK entries) from",
+	seatStatus := fs.Bool("seat-status", false, "Remove only Claude seat-status hooks")
+	usage := usageWithFlags(fs, "amq coop uninstall-hooks [--harness claude|codex] [--seat-status]",
+		"Remove the co-op hooks (AMQ_COOP_HOOK, AMQ_COOP_STOP_HOOK and AMQ_SEAT_STATUS_HOOK entries) from",
 		"$CLAUDE_CONFIG_DIR/settings.json (default ~/.claude/settings.json), or with",
 		"--harness codex from $CODEX_HOME/hooks.json.",
-		"Other settings and hooks are not changed.")
+		"Other settings and hooks are not changed. With --seat-status only the activity chain",
+		"is removed. Existing hook chains and empty arrays are preserved.")
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -352,6 +407,9 @@ func runCoopUninstallHooks(args []string) error {
 	codex, err := coopHookHarness(*harnessName)
 	if err != nil {
 		return err
+	}
+	if *seatStatus && codex {
+		return UsageError("--seat-status is supported only with --harness claude")
 	}
 	if codex {
 		path, err := codexCoopHooksPath()
@@ -370,7 +428,16 @@ func runCoopUninstallHooks(args []string) error {
 	if err != nil {
 		return fmt.Errorf("resolve home for the co-op hooks: %w", err)
 	}
+	if *seatStatus {
+		if err := claude.UninstallCommandHooks(home, coopSeatStatusHookMarker, coopSeatStatusHookEvents); err != nil {
+			return err
+		}
+		return writeStdout("co-op seat-status hooks removed from %s\n", claude.SettingsPath(home))
+	}
 	if err := claude.UninstallCommandHooks(home, coopHookMarker, coopHookEvents); err != nil {
+		return err
+	}
+	if err := claude.UninstallCommandHooks(home, coopSeatStatusHookMarker, coopSeatStatusHookEvents); err != nil {
 		return err
 	}
 	return writeStdout("co-op hooks removed from %s\n", claude.SettingsPath(home))

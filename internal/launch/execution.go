@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -81,17 +82,18 @@ type ExecutionTicket struct {
 	SeatResource    string `json:"seat_resource,omitempty"`
 	Version         int    `json:"version"`
 
-	Handle             string      `json:"handle"`
-	LaunchNonce        string      `json:"launch_nonce"`
-	Mode               AdapterMode `json:"mode"`
-	Provider           string      `json:"provider"`
-	ProviderVersion    string      `json:"provider_version,omitempty"`
-	ConversationID     string      `json:"conversation_id,omitempty"`
-	PreSpawnAcquire    bool        `json:"pre_spawn_acquire,omitempty"`
-	TerminalOnlyReason string      `json:"terminal_only_reason,omitempty"`
-	EvidenceRefs       []string    `json:"evidence_refs,omitempty"`
-	Backend            string      `json:"backend,omitempty"`
-	Profile            string      `json:"profile,omitempty"`
+	Handle             string                     `json:"handle"`
+	LaunchNonce        string                     `json:"launch_nonce"`
+	Mode               AdapterMode                `json:"mode"`
+	Provider           string                     `json:"provider"`
+	ProviderVersion    string                     `json:"provider_version,omitempty"`
+	ConversationID     string                     `json:"conversation_id,omitempty"`
+	PreSpawnAcquire    bool                       `json:"pre_spawn_acquire,omitempty"`
+	TerminalOnlyReason string                     `json:"terminal_only_reason,omitempty"`
+	EvidenceRefs       []string                   `json:"evidence_refs,omitempty"`
+	Launch             *agentidentity.LaunchFacts `json:"launch,omitempty"`
+	Backend            string                     `json:"backend,omitempty"`
+	Profile            string                     `json:"profile,omitempty"`
 
 	ProjectRoot     string `json:"project_root"`
 	ProjectIdentity string `json:"project_identity"`
@@ -136,6 +138,7 @@ type ExecutionTicketRequest struct {
 	PreSpawnAcquire                   bool
 	TerminalOnlyReason                string
 	EvidenceRefs                      []string
+	Launch                            *agentidentity.LaunchFacts
 	Backend, Profile                  string
 	ProjectRoot, SessionRoot, Cwd     string
 	ProviderExecutable, AMQExecutable string
@@ -233,11 +236,23 @@ func NewExecutionTicket(request ExecutionTicketRequest) (ExecutionTicket, error)
 	if err != nil {
 		return ExecutionTicket{}, err
 	}
+	var launchFacts *agentidentity.LaunchFacts
+	if request.Launch != nil {
+		launchFacts = &agentidentity.LaunchFacts{Role: request.Launch.Role, Model: request.Launch.Model}
+		// Display metadata must not make the bounded identity record unreadable.
+		if err := (&agentidentity.LaunchFacts{Model: launchFacts.Model}).Validate(); err != nil {
+			launchFacts.Model = ""
+		}
+		// Empty facts stay absent for older strict ticket decoders.
+		if launchFacts.Role == "" && launchFacts.Model == "" {
+			launchFacts = nil
+		}
+	}
 	ticket := ExecutionTicket{
 		Version: ExecutionTicketVersion, Handle: request.Handle, LaunchNonce: request.LaunchNonce, Mode: request.Mode,
 		Provider: request.Provider, ProviderVersion: request.ProviderVersion, ConversationID: request.ConversationID,
 		PreSpawnAcquire: request.PreSpawnAcquire, TerminalOnlyReason: request.TerminalOnlyReason, EvidenceRefs: append([]string(nil), request.EvidenceRefs...),
-		Backend: request.Backend, Profile: request.Profile,
+		Backend: request.Backend, Profile: request.Profile, Launch: launchFacts,
 		ProjectRoot: project, ProjectIdentity: projectID, SessionRoot: session, SessionIdentity: sessionID,
 		Cwd: cwd, CwdIdentity: cwdID, ProviderExecutable: provider, ProviderExecutableIdentity: providerID,
 		AMQExecutable: amq, AMQExecutableIdentity: amqID, TargetArgv: append([]string(nil), request.TargetArgv...),

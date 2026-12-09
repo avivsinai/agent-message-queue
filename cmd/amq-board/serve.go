@@ -327,7 +327,7 @@ func serveRecordPath() string {
 //
 // ProcessStart and WriteToken are present ONLY in serve.<pid>.json — they
 // are the adoption secrets for self-refresh (R6). writeServeFile omits
-// them from serve.json. StoreDigest scopes a status URL to one board store;
+// them from serve.json. StoreDigest scopes a status URL to one resolved store;
 // older records without it remain readable but never supply a status URL.
 type serveRecord struct {
 	URL          string    `json:"url"`

@@ -10,6 +10,8 @@ package board
 import (
 	"context"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
 // State is the closed set every source maps into (design 3.2).
@@ -237,21 +239,22 @@ type RosterEntry struct {
 	// is above zero, parseDoctorOps sets EligibleCount = UnreadCount and
 	// OldestEligibleUnreadAgeSeconds = OldestUnreadAgeSeconds: the board
 	// then behaves as it always has.
-	EligibleCount                  int       `json:"eligible_count"`
-	PassiveCount                   int       `json:"passive_count"`
-	OldestEligibleUnreadAgeSeconds float64   `json:"oldest_eligible_unread_age_seconds,omitzero"`
-	DLQCount                       int       `json:"dlq_count"`
-	PresenceStatus                 string    `json:"presence_status,omitempty"`
-	PresenceAgeSeconds             float64   `json:"presence_age_seconds"`
-	PresenceSource                 string    `json:"presence_source,omitempty"`
-	NotifierStatus                 string    `json:"notifier_status,omitempty"`
-	NotifierMode                   string    `json:"notifier_mode,omitempty"`
-	NotifierReason                 string    `json:"notifier_reason,omitempty"`
-	DoorbellParked                 bool      `json:"doorbell_parked,omitempty"`
-	PiBridge                       string    `json:"pi_bridge,omitempty"`
-	OldestUnreadAt                 time.Time `json:"oldest_unread_at,omitzero"`
-	OldestEligibleUnreadAt         time.Time `json:"oldest_eligible_unread_at,omitzero"`
-	PresenceAt                     time.Time `json:"presence_at,omitzero"`
+	EligibleCount                  int                    `json:"eligible_count"`
+	PassiveCount                   int                    `json:"passive_count"`
+	OldestEligibleUnreadAgeSeconds float64                `json:"oldest_eligible_unread_age_seconds,omitzero"`
+	DLQCount                       int                    `json:"dlq_count"`
+	PresenceStatus                 string                 `json:"presence_status,omitempty"`
+	HookActivity                   *presence.HookActivity `json:"hook_activity,omitempty"`
+	PresenceAgeSeconds             float64                `json:"presence_age_seconds"`
+	PresenceSource                 string                 `json:"presence_source,omitempty"`
+	NotifierStatus                 string                 `json:"notifier_status,omitempty"`
+	NotifierMode                   string                 `json:"notifier_mode,omitempty"`
+	NotifierReason                 string                 `json:"notifier_reason,omitempty"`
+	DoorbellParked                 bool                   `json:"doorbell_parked,omitempty"`
+	PiBridge                       string                 `json:"pi_bridge,omitempty"`
+	OldestUnreadAt                 time.Time              `json:"oldest_unread_at,omitzero"`
+	OldestEligibleUnreadAt         time.Time              `json:"oldest_eligible_unread_at,omitzero"`
+	PresenceAt                     time.Time              `json:"presence_at,omitzero"`
 	// LastSentAt is when the seat last sent a message, and LastReadAt when
 	// it last read mail, as doctor --ops dated them at the AMQ read; zero
 	// when doctor reports none.
@@ -260,6 +263,12 @@ type RosterEntry struct {
 	// Harness is the harness AMQ recorded for the mailbox's identity; empty
 	// when none is recorded.
 	Harness string `json:"harness,omitempty"`
+	// Role, Cwd and Model are the managed launch declaration facts joined
+	// from the identity record for this exact (session, handle). Empty
+	// means no managed launch supplied them, not a default role or model.
+	Role  string `json:"role,omitempty"`
+	Cwd   string `json:"cwd,omitempty"`
+	Model string `json:"model,omitempty"`
 	// Dialog is the seat's prompt-dialog state as doctor --ops reported it
 	// (internal/cli's agentDialogState): state open, unconfirmed, none or
 	// not_assessed; OpenedAt dates the earliest waiting prompt marker and
