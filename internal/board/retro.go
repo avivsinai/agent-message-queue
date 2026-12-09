@@ -61,6 +61,13 @@ type retroSamples struct {
 // Retro measures the requests opened at or after since. It is pure; now is
 // the caller's clock and cfg carries the resolved board settings.
 func (s Snapshot) Retro(since, now time.Time, cfg Config) RetroView {
+	return s.retroRange(since, now, time.Time{}, cfg)
+}
+
+// retroRange optionally closes the opening-time cohort at until. Owner wait
+// still uses now as its own end. Closing times after a cohort's end remain
+// attached to that opening-time cohort.
+func (s Snapshot) retroRange(since, now, until time.Time, cfg Config) RetroView {
 	view := RetroView{Since: since, Seats: []RetroSeat{}}
 	type seatKey struct{ session, handle string }
 	seats := map[seatKey]*retroSamples{}
@@ -80,6 +87,9 @@ func (s Snapshot) Retro(since, now time.Time, cfg Config) RetroView {
 			if ob.Opener.RawTime.IsZero() || ob.Opener.RawTime.Before(since) {
 				continue
 			}
+			if !until.IsZero() && !ob.Opener.RawTime.Before(until) {
+				continue
+			}
 			key := seatKey{ob.Owner.Session, ob.Owner.Handle}
 			seat := seats[key]
 			if seat == nil {
@@ -95,7 +105,11 @@ func (s Snapshot) Retro(since, now time.Time, cfg Config) RetroView {
 		seat.DoneMedian, seat.DoneMax = medianMax(seat.completions)
 		view.Seats = append(view.Seats, seat.RetroSeat)
 	}
-	view.OwnerWait = s.ownerWait(since, now, cfg)
+	ownerWaitUntil := now
+	if !until.IsZero() {
+		ownerWaitUntil = until
+	}
+	view.OwnerWait = s.ownerWait(since, ownerWaitUntil, now, cfg)
 	slices.SortFunc(view.Seats, func(a, b RetroSeat) int {
 		if a.Human != b.Human {
 			if a.Human {
@@ -152,19 +166,13 @@ func medianMax(samples []float64) (float64, float64) {
 	return (samples[(n-1)/2] + samples[n/2]) / 2, samples[n-1]
 }
 
-// ownerWait sums, over every obligation owed by the human handle in the same
-// namespaces Retro reads, the waiting time the period [since, now] covers:
-// from the opener's time to the first of the closing message, the obligation
-// expiry (the Inbox's own cutoff, so a zero age disables expiry), or now,
-// clipped to the period. An opener still waiting counts to now; an opener
-// older than the period counts from since. An obligation closed without a
-// readable closing time has no known interval: it adds nothing, waits for
-// nothing, and marks the counts a lower bound. An obligation with no
-// readable opener time never counts. Blocking reads the opener's recorded decision;
-// WaitingNow names the intervals that reach now, and OldestNowSeconds the
-// oldest of their unclipped openers. A partial history makes every count a
-// lower bound; no history source in the snapshot measures nothing.
-func (s Snapshot) ownerWait(since, now time.Time, cfg Config) *RetroOwnerWait {
+// ownerWait measures each human-owned obligation over [since, until). End
+// times stop at until, including closes and expiries after that boundary.
+// The current clock decides expiry and now-waiting metrics. WaitingNow and
+// OldestNowSeconds apply only when until equals the current clock.
+// A closed obligation with no known closing interval, an unreadable opener,
+// or malformed blocking context remains an explicit measurement gap.
+func (s Snapshot) ownerWait(since, until, now time.Time, cfg Config) *RetroOwnerWait {
 	absent := true
 	for _, nr := range s.Input.Results {
 		if nr.Name == "amq-history" {
@@ -195,12 +203,15 @@ func (s Snapshot) ownerWait(since, now time.Time, cfg Config) *RetroOwnerWait {
 				}
 				end = ob.ClosedBy.RawTime
 				closed = true
-			} else if maxAge != 0 && start.Add(maxAge).Before(end) {
+			} else if maxAge != 0 && start.Add(maxAge).Before(now) {
 				end = start.Add(maxAge)
 				closed = true
 			}
 			if end.After(now) {
 				end = now
+			}
+			if end.After(until) {
+				end = until
 			}
 			from := start
 			if from.Before(since) {
@@ -219,7 +230,7 @@ func (s Snapshot) ownerWait(since, now time.Time, cfg Config) *RetroOwnerWait {
 				w.BlockingItems++
 				w.BlockingSeconds += end.Sub(from).Seconds()
 			}
-			if !closed && end.Equal(now) {
+			if !closed && until.Equal(now) && end.Equal(now) {
 				w.WaitingNow++
 				if oldest := now.Sub(start).Seconds(); oldest > w.OldestNowSeconds {
 					w.OldestNowSeconds = oldest
@@ -250,10 +261,7 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 		return err
 	}
 	for _, seat := range view.Seats {
-		name := clean(seat.Session + "/" + seat.Handle)
-		if seat.Human {
-			name = "you"
-		}
+		name := retroSeatLabel(seat.Session, seat.Handle, seat.Human)
 		_, err := fmt.Fprintf(table, "%s\t%d\t%d\t%s\t%s\t%d\t%d / %d\n", name, seat.Requests, seat.Open,
 			durationPair(seat.Replied, seat.FirstReplyMedian, seat.FirstReplyMax),
 			durationPair(seat.Closed, seat.DoneMedian, seat.DoneMax), seat.FollowUps, seat.Rounds, seat.RoundsMax)
@@ -304,6 +312,13 @@ func writeOwnerWait(w io.Writer, s Snapshot, wait *RetroOwnerWait) error {
 	}
 	_, err := fmt.Fprintln(w, line)
 	return err
+}
+
+func retroSeatLabel(session, handle string, human bool) string {
+	if human {
+		return "you"
+	}
+	return clean(session + "/" + handle)
 }
 
 func durationPair(count int, median, longest float64) string {

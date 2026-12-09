@@ -43,7 +43,7 @@ func TestWatchCommandReadsACompletedQuietPass(t *testing.T) {
 	}
 	code := 0
 	out := captureTestStdout(t, func() {
-		code = retroPublishedAt(state, board.DefaultFileConfig(), "14d", true, run.store.Freshness(), later)
+		code = retroPublishedAt(state, board.DefaultFileConfig(), "14d", true, false, run.store.Freshness(), later)
 	})
 	var report struct {
 		PublishedAt time.Time `json:"published_at"`
