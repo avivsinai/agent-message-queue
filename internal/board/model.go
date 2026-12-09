@@ -146,6 +146,8 @@ type Model struct {
 	Roster     []RosterSession     `json:"roster"`
 	RosterNote string              `json:"roster_note,omitempty"`
 	Usage      *UsageView          `json:"usage,omitempty"`
+	// Models is optional model-quality data attached by its collector.
+	Models *ModelsReport `json:"models,omitempty"`
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; see Snapshot.UsageState. Any other value, including the
 	// empty string an older snapshot wrote, means nothing: the reasons

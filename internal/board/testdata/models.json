@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "generated": "2026-12-09T21:00:00Z",
+  "window": {"since": "2026-12-02T21:00:00Z", "until": "2026-12-09T21:00:00Z", "covered": true},
+  "unmatched_rate": 0.04,
+  "models": [
+    {
+      "model": "example/large",
+      "team": "alpha",
+      "size": "all",
+      "tasks": {"delivered": 24, "pass_first": 14, "fix": 9, "takeover": 1, "escapes": 2, "false_done": 1},
+      "rates": {"first_pass": 0.583, "rework_rounds_mean": 1.6, "takeover": 0.042, "escape": 0.083, "false_done": 0.042},
+      "cost_per_accepted": {"status": "partial", "usd": 1.85},
+      "tagged": [
+        {"miss": "X1", "count": 7, "examples": [
+          {"task": "t-example-3", "msg_id": "2026-12-09T10-00-00.000Z_pid3_cccccccc", "sha": "fedcba9876543210fedcba9876543210fedcba98", "repo": "/path/to/example-repo", "team": "alpha", "lead_verdict": "fix", "sev": "med", "in_brief": true},
+          {"task": "t-example-1", "msg_id": "2026-12-08T10-00-00.000Z_pid1_aaaaaaaa", "sha": "0123456789abcdef0123456789abcdef01234567", "repo": "/path/to/example-repo", "team": "alpha", "lead_verdict": "fix", "sev": "high", "in_brief": false}
+        ]},
+        {"miss": "X6", "count": 3, "examples": [
+          {"task": "t-example-2", "msg_id": "2026-12-08T11-00-00.000Z_pid2_bbbbbbbb", "sha": "89abcdef0123456789abcdef0123456789abcdef", "repo": null, "team": "alpha", "lead_verdict": "fix", "sev": "high", "in_brief": false}
+        ]}
+      ]
+    },
+    {
+      "model": "example/small",
+      "team": "alpha",
+      "size": "all",
+      "tasks": {"delivered": 3, "pass_first": 3, "fix": 0, "takeover": 0, "escapes": 0, "false_done": 0},
+      "rates": {"first_pass": 1.0, "rework_rounds_mean": 1.0, "takeover": 0.0, "escape": 0.0, "false_done": 0.0},
+      "cost_per_accepted": {"status": "ok", "usd": 0.42},
+      "tagged": []
+    },
+    {
+      "model": "example/idle",
+      "team": "beta",
+      "size": "all",
+      "tasks": {"delivered": 0, "pass_first": 0, "fix": 0, "takeover": 0, "escapes": 0, "false_done": 0},
+      "rates": {"first_pass": null, "rework_rounds_mean": null, "takeover": null, "escape": null, "false_done": null},
+      "cost_per_accepted": {"status": "unavailable", "usd": null},
+      "tagged": []
+    }
+  ],
+  "notes": [
+    "window.covered and window.unknown_code use the same values as retro (covered=false carries unknown_code).",
+    "repo is the machine-local path from the sender seat's declared worktree (null when none); JSON only. HTML and text show a label (the directory name), never the path.",
+    "examples: at most 3 per miss, newest first, each with the finding's sev and in_brief.",
+    "rates are null when tasks.delivered is 0; every face shows n (tasks.delivered) next to each rate.",
+    "cost_per_accepted.status: ok | partial (lower bound, some turns unpriced) | unavailable (no exact task link); usd is null only when unavailable."
+  ]
+}

@@ -590,6 +590,22 @@ the shared owner-action runner and displays any typed refusal verbatim. AMQ's
 `dispatch` authority rules remain the sole authority; static exports stay
 read-only.
 
+## Models
+
+Open **More → Models** to compare delivered-task quality and cost by model,
+team and task size for the report's window. The table shows first-pass rate,
+mean rework rounds, takeover rate, escapes, false done, and cost per accepted
+task. Every rate carries its delivered-task count. Each model's top miss types
+open inline with task, commit, verdict, severity, and brief-coverage examples.
+Repository examples show only the directory label, never a machine-local path.
+The window's coverage and the unmatched-message rate stay visible above the
+table. A null rate or unavailable cost displays **unavailable**, never zero;
+a partial cost is marked as a lower bound.
+
+Use `amq-board --view models` for the same data as text or add `--json` for
+the typed report. The HTML view uses the report attached by the model-quality
+collector and states when a snapshot has no report.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
@@ -1013,7 +1029,7 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions,
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions, Models,
 Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
