@@ -700,7 +700,11 @@ func TestAttachUsagePreservesPiCompletionForRetryState(t *testing.T) {
 	}}, Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker"}}}}}}
 	attachUsage(&m)
 	if stop := m.Roster[0].Agents[0].modelStop; !stop.Completed || stop.Detail != "" {
-		t.Fatalf("completion did not reach station's model stop: %+v", stop)
+		t.Fatalf("completion did not reach roster's model stop: %+v", stop)
+	}
+	st := newStation(&m, m.Roster[0].Agents[0], false, time.Now(), DefaultConfig(), time.Now())
+	if !st.ModelStop.Completed || st.ModelStop.Detail != "" {
+		t.Fatalf("completion did not reach floor's model stop: %+v", st.ModelStop)
 	}
 }
 

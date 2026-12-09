@@ -874,7 +874,7 @@ func TestNotifyModelRetryInFlightKeepsBackoff(t *testing.T) {
 	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: problem.modelStop}}}
 	for _, delay := range []time.Duration{0, 4 * time.Minute} {
 		now = now.Add(delay)
-		problem.modelStop.At = now
+		problem.modelStop.At = now.Add(-2 * time.Minute)
 		model.Stations[0].ModelStop = problem.modelStop
 		retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
 	}
@@ -889,6 +889,7 @@ func TestNotifyModelRetryInFlightKeepsBackoff(t *testing.T) {
 	}
 	// The next error at the preserved third interval gets the next attempt.
 	now = now.Add(6 * time.Minute)
+	problem.modelStop.At = now.Add(-time.Minute)
 	model.Stations[0].ModelStop = problem.modelStop
 	retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
 	saved, err = store.readModelRetries()
@@ -918,7 +919,7 @@ func TestNotifyModelRetryFailedSendUsesPersistedReservation(t *testing.T) {
 	if err != nil || saved[key].Attempts != 1 || saved[key].PendingAt.IsZero() || saved[key].Checks != 1 || saved[key].CheckAt != now.Add(6*time.Minute) {
 		t.Fatalf("failed send reservation = %+v, %v", saved[key], err)
 	}
-	// Reloading the reservation must not replay at a newer failure's +2m.
+	// Reloading the reservation must not replay at its reconciler +2m.
 	now = now.Add(2 * time.Minute)
 	problem.modelStop.At = now
 	model.Stations[0].ModelStop = problem.modelStop
@@ -941,6 +942,30 @@ func TestNotifyModelRetryFailedSendUsesPersistedReservation(t *testing.T) {
 	saved, err = store.readModelRetries()
 	if err != nil || len(saved) != 0 {
 		t.Fatalf("affirmative completion did not clear reservation: %+v, %v", saved, err)
+	}
+}
+
+// An older durable reservation had no reconciliation deadline. Restarting
+// with that shape must not send the identical wake again immediately.
+func TestNotifyModelRetryUpgradeHoldsExistingReservation(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	now := time.Date(2026, time.December, 9, 15, 37, 0, 0, time.UTC)
+	plan.Now = func() time.Time { return now }
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	at := now.Add(-2 * time.Minute)
+	if err := store.writeModelRetries(map[modelRetryKey]modelRetry{key: {modelRetryKey: key, Attempts: 1, SentAt: now, PendingAt: now, ErrorAt: at, Retry: true}}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	stop := ModelStop{SessionID: "seat", At: at, Detail: "HTTP 502 Bad Gateway", Retry: true}
+	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: stop}}}
+	retryModelErrors(context.Background(), plan, model, []Problem{{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: stop}}, nil)
+	saved, err := store.readModelRetries()
+	if err != nil || len(r.calls) != 0 || saved[key].Attempts != 1 || saved[key].CheckAt.IsZero() {
+		t.Fatalf("upgrade replayed reservation: %+v calls=%+v error=%v", saved[key], r.calls, err)
 	}
 }
 

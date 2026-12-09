@@ -147,7 +147,7 @@ type ModelRetryClass struct {
 var (
 	modelHTTPStatus       = regexp.MustCompile(`(?im)(?:^\s*(?:error(?::|\s+))?(?:HTTP\s+)?([1-5][0-9]{2})(?:\s|$)|\bHTTP\s+([1-5][0-9]{2})(?:\s|$))`)
 	modelConnectionError  = regexp.MustCompile(`(?i)\b(?:connection|connect|socket)\b[^\n]*\b(?:refused|reset|closed|failed|unreachable|aborted|error|broken)\b|\b(?:timeout|timed out|dns|tls|eof|circuit breaker|service unavailable|bad gateway|gateway timeout)\b`)
-	modelNoAutomaticRetry = regexp.MustCompile(`(?i)\b(?:401|402|403|429|authentication|unauthorized|forbidden|invalid credentials?|api key|quota|credit balance|billing|rate limit|content filter|content_filter|safety)\b`)
+	modelNoAutomaticRetry = regexp.MustCompile(`(?i)\b(?:authentication|unauthorized|forbidden|invalid credentials?|api key|quota|credit balance|billing|rate limit|content filter|content_filter|safety)\b`)
 )
 
 // classifyPiModelError examines full provider input before display truncation.
@@ -162,25 +162,27 @@ func classifyPiModelError(detail, transport string) ModelRetryClass {
 		facts.Class = "undetermined"
 		return facts
 	}
+	// Status syntax is recognized before textual negative matches. In
+	// particular, "req-429-abc" is not a status restricting an HTTP 503.
+	matches := modelHTTPStatus.FindAllStringSubmatch(combined, -1)
+	code := 0
+	for _, match := range matches {
+		value := match[1]
+		if value == "" {
+			value = match[2]
+		}
+		code, _ = strconv.Atoi(value)
+	}
 	switch {
+	case (code >= 100 && code < 500 && code != 408) || code >= 600:
+		facts.Class, facts.Reason = "client_or_terminal", "provider status requires a changed request or account attention"
 	case modelNoAutomaticRetry.MatchString(combined):
 		facts.Class, facts.Reason = "authentication_or_limit", "authentication, permission or quota requires account attention"
 	case regexp.MustCompile(`(?i)prompt too long|context length|context window|maximum.*tokens`).MatchString(combined):
 		facts.Class, facts.Reason = "content", "content length requires a changed request"
 	default:
-		// Request IDs are arbitrary strings. An HTTP code must be at the
-		// start of a provider error line or introduced by an HTTP prefix.
-		matches := modelHTTPStatus.FindAllStringSubmatch(combined, -1)
-		code := 0
-		for _, match := range matches {
-			value := match[1]
-			if value == "" {
-				value = match[2]
-			}
-			code, _ = strconv.Atoi(value)
-		}
 		switch {
-		case code != 0 && code != 408 && code != 502 && code != 503 && code != 504:
+		case (code >= 100 && code < 500 && code != 408) || code >= 600:
 			facts.Class, facts.Reason = "client_or_terminal", "provider status is not an upstream connection failure"
 		case code != 0 || modelConnectionError.MatchString(combined):
 			facts.Class, facts.Reason = "connection", "connection or upstream service may recover"

@@ -405,7 +405,8 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Now: []string{},
 		Says: modelPresenceNote(a, now, cfg), Counted: a.Counted, CountError: a.CountError,
 		Unread: a.UnreadCount, Eligible: eligibleCount, Passive: passiveCount,
-		Wake: StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked, PiBridge: a.PiBridge},
+		Wake:      StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked, PiBridge: a.PiBridge},
+		ModelStop: a.modelStop,
 	}
 	// The published station keeps the seat's own status and note whatever
 	// their age (P1-A). What the plate hides past the freshness window,
@@ -517,7 +518,6 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	}
 
 	if a.modelError != "" {
-		st.ModelStop = a.modelStop
 		st.State, st.StateWhy = StationModelError, a.modelError+"; retry or pick another model in the seat"
 		return st
 	}

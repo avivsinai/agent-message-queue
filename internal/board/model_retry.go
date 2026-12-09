@@ -50,6 +50,15 @@ func modelRetryObservationDelay(checks int) time.Duration {
 	return modelRetryObservationBase * (1 << min(checks, 3))
 }
 
+// A reservation from before deadline persistence still has its send time.
+// Treat its first observation window conservatively across upgrade/restart.
+func modelRetryCheckAt(record modelRetry) time.Time {
+	if !record.CheckAt.IsZero() {
+		return record.CheckAt
+	}
+	return record.SentAt.Add(modelRetryObservationDelay(record.Checks + 1))
+}
+
 type modelRetrySet struct {
 	Sent []modelRetry `json:"sent"`
 }
@@ -104,7 +113,7 @@ func (s Store) writeModelRetries(set map[modelRetryKey]modelRetry) error {
 }
 
 func nextModelRetry(record modelRetry, found bool, stopAt, now time.Time) bool {
-	if found && now.Before(record.SentAt) {
+	if found && (now.Before(record.SentAt) || !record.PendingAt.IsZero() && (record.Checks >= modelRetryUncertainLimit || now.Before(modelRetryCheckAt(record)))) {
 		return false
 	}
 	attempts, since := 0, stopAt
@@ -156,7 +165,7 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 		}
 		stop := model.Stations[idx].ModelStop
 		switch {
-		case stop.Completed, stop.SessionID != "" && !stop.Retry, stop.SessionID != "" && stop.SessionID != key.Conversation:
+		case stop.Completed, stop.SessionID != "" && stop.Detail != "" && !stop.Retry, stop.SessionID != "" && stop.SessionID != key.Conversation:
 			continue
 		default:
 			active[key] = true
@@ -188,6 +197,7 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 		}
 		uncertain := exists && !previous.PendingAt.IsZero()
 		if uncertain {
+			previous.CheckAt = modelRetryCheckAt(previous)
 			// A later drain is affirmative evidence for the possible old CLI
 			// commit. Resolve the uncertainty without injecting again.
 			if model.Stations[idx].lastReadAt.After(previous.SentAt) {
@@ -196,8 +206,14 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 				previous.Submitted = true
 				uncertain = false
 			} else if previous.Checks >= modelRetryUncertainLimit || now.Before(previous.CheckAt) {
-				retries[key] = previous
-				continue
+				if !nextModelRetry(previous, exists, problem.modelStop.At, now) || !problem.modelStop.At.After(previous.ErrorAt) {
+					retries[key] = previous
+					continue
+				}
+				// Newer evidence is not clearer about the previous ambiguous send.
+				// Only a due newer failure schedules another bounded attempt.
+				uncertain = false
+				previous.PendingAt = time.Time{}
 			}
 		}
 		if previous.Submitted {
@@ -218,6 +234,8 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 		reservation.Attempts++
 		reservation.SentAt = now
 		reservation.PendingAt = now
+		reservation.Checks++
+		reservation.CheckAt = now.Add(modelRetryObservationDelay(reservation.Checks))
 		reservation.Submitted = false
 		retries[key] = reservation
 		if err := plan.Store.writeModelRetries(retries); err != nil {
@@ -226,8 +244,6 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 			continue
 		}
 		if err := notifyModelRetry(ctx, plan, recipients[0]); err != nil {
-			reservation.Checks++
-			reservation.CheckAt = now.Add(modelRetryObservationDelay(reservation.Checks))
 			retries[key] = reservation
 			failures = append(failures, err)
 			continue
