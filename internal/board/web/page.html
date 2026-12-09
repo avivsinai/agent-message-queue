@@ -232,17 +232,18 @@
         </div>
         {{if $item.Summary}}<p class="dispatch-summary">{{$item.Summary}}</p>{{end}}
         {{if $.WriteToken}}
+        {{if $item.SessionKnown}}
         <div class="dispatch-controls">
           <details class="dispatch-action item-details">
             <summary>Move</summary>
             <form class="dispatch-form" data-dispatch-form="dispatch.move" data-item="{{$item.ID}}" data-session="{{$item.Session}}">
-              {{if $.Seats}}
-              <label>Seat<select name="seat" data-dispatch-seat required>{{range $.Seats}}<option value="{{.Handle}}" data-session="{{.Session}}">{{.Label}}</option>{{end}}</select></label>
+              {{if $item.MoveSeats}}
+              <label>Seat<select name="seat" data-dispatch-seat required>{{range $item.MoveSeats}}<option value="{{.Handle}}">{{.Label}}</option>{{end}}</select></label>
               <label>Reason<input type="text" name="reason" required maxlength="1024" data-dispatch-reason placeholder="Why this item is moving"></label>
               <div class="dispatch-buttons"><button type="submit">Move</button></div>
               <p class="dispatch-result" role="status" aria-live="polite"></p>
               {{else}}
-              <p class="dispatch-result is-error" role="status" aria-live="polite">No seats in the published roster.</p>
+              <p class="dispatch-result is-error" role="status" aria-live="polite">No seats in this assignment session.</p>
               {{end}}
               <div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
             </form>
@@ -259,6 +260,9 @@
             </form>
           </details>
         </div>
+        {{else}}
+        <p class="dispatch-meta">Assignment queue is unknown or spans multiple sessions; run amq dispatch from the item's session.</p>
+        {{end}}
         {{end}}
       </li>
       {{end}}

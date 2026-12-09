@@ -472,16 +472,12 @@
     function dispatchPayload(form) {
       var action = form.dataset.dispatchForm, item = form.dataset.item;
       var payload = {action: action, item: item};
-      var seat = form.querySelector("[data-dispatch-seat]");
-      if (seat) {
-        var opt = seat.options[seat.selectedIndex];
-        if (!opt || !opt.value) { return {error: "Select a seat."}; }
-        payload.handle = opt.value;
-        if (opt.dataset.session) { payload.session = opt.dataset.session; }
-      } else if (form.dataset.session) {
-        payload.session = form.dataset.session;
-      }
       if (action === "dispatch.assign") {
+        var assignSeat = form.querySelector("[data-dispatch-seat]");
+        var assignOpt = assignSeat && assignSeat.options[assignSeat.selectedIndex];
+        if (!assignOpt || !assignOpt.value) { return {error: "Select a seat."}; }
+        payload.handle = assignOpt.value;
+        if (assignOpt.dataset.session) { payload.session = assignOpt.dataset.session; }
         var brief = form.querySelector("[data-dispatch-brief]");
         if (brief && brief.value.trim()) {
           if (new TextEncoder().encode(brief.value).length > Number(form.dataset.ownerSendMaxBytes)) {
@@ -492,6 +488,11 @@
         return {payload: payload};
       }
       if (action === "dispatch.move") {
+        var moveSeat = form.querySelector("[data-dispatch-seat]");
+        var moveOpt = moveSeat && moveSeat.options[moveSeat.selectedIndex];
+        if (!moveOpt || !moveOpt.value) { return {error: "Select a seat."}; }
+        payload.handle = moveOpt.value;
+        if (form.dataset.session) { payload.session = form.dataset.session; }
         var moveReason = form.querySelector("[data-dispatch-reason]").value.trim();
         if (!moveReason) { return {error: "Enter a reason."}; }
         if (new TextEncoder().encode(moveReason).length > 1024) { return {error: "Reason exceeds 1024 bytes."}; }
@@ -499,6 +500,7 @@
         return {payload: payload};
       }
       if (action === "dispatch.finish") {
+        if (form.dataset.session) { payload.session = form.dataset.session; }
         var pr = form.querySelector("[data-dispatch-pr]").value.trim();
         var disp = form.querySelector("[data-dispatch-disposition]").value;
         var finReason = form.querySelector("[data-dispatch-reason]").value.trim();

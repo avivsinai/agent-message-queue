@@ -17,7 +17,7 @@ func dispatchViewFixture() Model {
 		Title:     "Wire dispatch controls",
 		Summary:   "Owner picks a seat from the board.",
 		Authority: "beads",
-		Stage:     StageBacklog,
+		Stage:     StageReady,
 		Refs:      []Ref{{Kind: RefBead, ID: "proj-r1"}},
 	}
 	activeCard := Card{
@@ -56,7 +56,7 @@ func dispatchViewFixture() Model {
 			{ID: ColumnInFlight, Cards: []Card{activeCard}},
 		},
 		Flow: []StageView{
-			{ID: StageBacklog, Title: "Backlog", CardIDs: []string{readyCard.ID}},
+			{ID: StageReady, Title: "Ready", CardIDs: []string{readyCard.ID}},
 			{ID: StageInProgress, Title: "In progress", CardIDs: []string{activeCard.ID}},
 		},
 	}
@@ -233,5 +233,123 @@ func TestLiveHandlerDispatchActions(t *testing.T) {
 	}
 	if decoded.Reason != "finish requires a verified merged PR and merge commit" {
 		t.Fatalf("refusal reason = %q", decoded.Reason)
+	}
+}
+
+// Regression test for PR #2081 review finding 1: Move must scope seats to the
+// item's proven assignment session, and unknown/ambiguous assignment routes
+// (such as a shared handle across two sessions with no unique work thread) must
+// not be treated as a proven base-root assignment.
+func TestDispatchMoveScopesSeatsAndRefusesAmbiguousSession(t *testing.T) {
+	now := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
+	sessACard := Card{
+		ID: "bead:proj-s1", Title: "Session A work", Authority: "beads", Stage: StageInProgress,
+		Owners: []Owner{{Kind: OwnerAgent, Handle: "agy"}},
+		Refs:   []Ref{{Kind: RefBead, ID: "proj-s1"}},
+	}
+	ambigCard := Card{
+		ID: "bead:proj-ambig", Title: "Shared handle work", Authority: "beads", Stage: StageInProgress,
+		Owners: []Owner{{Kind: OwnerAgent, Handle: "worker"}},
+		Refs:   []Ref{{Kind: RefBead, ID: "proj-ambig"}},
+	}
+	baseCard := Card{
+		ID: "bead:proj-base", Title: "Base root work", Authority: "beads", Stage: StageInProgress,
+		Owners: []Owner{{Kind: OwnerAgent, Handle: "solo"}},
+		Refs:   []Ref{{Kind: RefBead, ID: "proj-base"}},
+	}
+	model := Model{
+		Schema: Schema, Version: "test", GeneratedAt: now, PublishedAt: now, ConfirmedAt: now,
+		Config: DefaultConfig(), Projects: emptyProjectSet("empty"),
+		Roster: []RosterSession{
+			{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "solo"}}}},
+			{Session: "sess-a", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "agy"}}, {RosterEntry: RosterEntry{Handle: "worker"}}}},
+			{Session: "sess-b", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "codex-lead"}}, {RosterEntry: RosterEntry{Handle: "worker"}}}},
+		},
+		Requests: RequestView{
+			Recent: []Request{{
+				Open:    true,
+				Message: Message{Kind: "todo", Session: "sess-a", Thread: DispatchThreadID("proj-s1")},
+			}},
+		},
+		Columns: []ColumnView{{ID: ColumnInFlight, Cards: []Card{sessACard, ambigCard, baseCard}}},
+		Flow:    []StageView{{ID: StageInProgress, Title: "In progress", CardIDs: []string{sessACard.ID, ambigCard.ID, baseCard.ID}}},
+	}
+
+	var out strings.Builder
+	if err := writeLiveHTML(&out, model, "write-token-1", ""); err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	start := strings.Index(html, `id="view-roadmap"`)
+	end := strings.Index(html[start:], `id="view-history"`)
+	section := html[start : start+end]
+
+	itemSlice := func(id string) string {
+		marker := `data-dispatch-item="` + id + `"`
+		i := strings.Index(section, marker)
+		if i < 0 {
+			t.Fatalf("missing item %s", id)
+		}
+		rest := section[i:]
+		if j := strings.Index(rest, "</li>"); j > 0 {
+			return rest[:j]
+		}
+		return rest
+	}
+
+	s1 := itemSlice("proj-s1")
+	if !strings.Contains(s1, `data-dispatch-form="dispatch.move" data-item="proj-s1" data-session="sess-a"`) {
+		t.Errorf("proj-s1 move form missing sess-a session: %s", s1)
+	}
+	if strings.Contains(s1, `value="codex-lead"`) || strings.Contains(s1, `value="solo"`) {
+		t.Errorf("proj-s1 move form offered seats outside sess-a: %s", s1)
+	}
+	if !strings.Contains(s1, `value="worker"`) {
+		t.Errorf("proj-s1 move form missing sess-a peer worker: %s", s1)
+	}
+
+	ambig := itemSlice("proj-ambig")
+	if strings.Contains(ambig, `data-dispatch-form="dispatch.move"`) || strings.Contains(ambig, `data-dispatch-form="dispatch.finish"`) {
+		t.Errorf("ambiguous-session item must not offer Move or Finish forms: %s", ambig)
+	}
+
+	base := itemSlice("proj-base")
+	if !strings.Contains(base, `data-dispatch-form="dispatch.move" data-item="proj-base" data-session=""`) {
+		t.Errorf("proven base-root item missing base Move form: %s", base)
+	}
+	if strings.Contains(base, `value="agy"`) || strings.Contains(base, `value="codex-lead"`) {
+		t.Errorf("base-root Move form offered named-session seats: %s", base)
+	}
+}
+
+// Regression test for PR #2081 review finding 2: dispatch controls belong only
+// to Ready (Assign) and In progress (Move/Finish), not Backlog or In review.
+func TestDispatchPageLimitsControlsToReadyAndInProgressStages(t *testing.T) {
+	now := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
+	readyCard := Card{ID: "bead:proj-ready", Title: "Ready", Authority: "beads", Stage: StageReady, Refs: []Ref{{Kind: RefBead, ID: "proj-ready"}}}
+	backlogCard := Card{ID: "bead:proj-backlog", Title: "Backlog", Authority: "beads", Stage: StageBacklog, Refs: []Ref{{Kind: RefBead, ID: "proj-backlog"}}}
+	activeCard := Card{ID: "bead:proj-active", Title: "Active", Authority: "beads", Stage: StageInProgress, Owners: []Owner{{Kind: OwnerAgent, Handle: "agy"}}, Refs: []Ref{{Kind: RefBead, ID: "proj-active"}}}
+	reviewCard := Card{ID: "bead:proj-review", Title: "Review", Authority: "beads", Stage: StageInReview, Owners: []Owner{{Kind: OwnerAgent, Handle: "agy"}}, Refs: []Ref{{Kind: RefBead, ID: "proj-review"}}}
+	model := Model{
+		Schema: Schema, Version: "test", GeneratedAt: now, PublishedAt: now, ConfirmedAt: now,
+		Config: DefaultConfig(), Projects: emptyProjectSet("empty"),
+		Roster: []RosterSession{{Session: "", Agents: []RosterAgent{{RosterEntry: RosterEntry{Handle: "agy"}}}}},
+		Columns: []ColumnView{
+			{ID: ColumnUnclaimed, Cards: []Card{readyCard, backlogCard}},
+			{ID: ColumnInFlight, Cards: []Card{activeCard, reviewCard}},
+		},
+		Flow: []StageView{
+			{ID: StageBacklog, Title: "Backlog", CardIDs: []string{backlogCard.ID}},
+			{ID: StageReady, Title: "Ready", CardIDs: []string{readyCard.ID}},
+			{ID: StageInProgress, Title: "In progress", CardIDs: []string{activeCard.ID}},
+			{ID: StageInReview, Title: "In review", CardIDs: []string{reviewCard.ID}},
+		},
+	}
+	page := buildProjectDispatchPage(model)
+	if len(page.Ready) != 1 || page.Ready[0].ID != "proj-ready" {
+		t.Fatalf("Ready = %+v, want only proj-ready", page.Ready)
+	}
+	if len(page.InProgress) != 1 || page.InProgress[0].ID != "proj-active" {
+		t.Fatalf("InProgress = %+v, want only proj-active", page.InProgress)
 	}
 }

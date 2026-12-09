@@ -19,14 +19,16 @@ type dispatchSeatOption struct {
 }
 
 type dispatchItemView struct {
-	ID       string
-	Title    string
-	Summary  string
-	Stage    string
-	Assignee string
-	Session  string
-	PR       string
-	PRLabel  string
+	ID           string
+	Title        string
+	Summary      string
+	Stage        string
+	Assignee     string
+	Session      string
+	SessionKnown bool
+	MoveSeats    []dispatchSeatOption
+	PR           string
+	PRLabel      string
 }
 
 type dispatchWorkCall struct {
@@ -82,23 +84,42 @@ func buildProjectDispatchPage(m Model) projectDispatchPage {
 			if prNum != "" {
 				prLabel = "PR #" + prNum
 			}
+			sess, known := resolveCardDispatchSession(m, c, beadID)
+			var moveSeats []dispatchSeatOption
+			if known {
+				moveSeats = seatsInSession(page.Seats, sess)
+			}
 			*dst = append(*dst, dispatchItemView{
-				ID:       beadID,
-				Title:    title,
-				Summary:  clean(c.Summary),
-				Stage:    c.Stage.Title(),
-				Assignee: cardAgentOwner(c),
-				Session:  resolveCardDispatchSession(m, c, beadID),
-				PR:       prNum,
-				PRLabel:  prLabel,
+				ID:           beadID,
+				Title:        title,
+				Summary:      clean(c.Summary),
+				Stage:        c.Stage.Title(),
+				Assignee:     cardAgentOwner(c),
+				Session:      sess,
+				SessionKnown: known,
+				MoveSeats:    moveSeats,
+				PR:           prNum,
+				PRLabel:      prLabel,
 			})
 		}
 	}
 	appendCards(&page.Ready, StageReady)
-	appendCards(&page.Ready, StageBacklog)
 	appendCards(&page.InProgress, StageInProgress)
-	appendCards(&page.InProgress, StageInReview)
 	return page
+}
+
+func seatsInSession(seats []dispatchSeatOption, session string) []dispatchSeatOption {
+	var out []dispatchSeatOption
+	for _, s := range seats {
+		if s.Session == session {
+			out = append(out, dispatchSeatOption{
+				Session: s.Session,
+				Handle:  s.Handle,
+				Label:   s.Handle,
+			})
+		}
+	}
+	return out
 }
 
 func collectDispatchSeats(m Model) []dispatchSeatOption {
@@ -180,48 +201,89 @@ func cardPRNumber(c Card) string {
 	return ""
 }
 
-func resolveCardDispatchSession(m Model, c Card, beadID string) string {
+// resolveCardDispatchSession proves which local AMQ queue ("" for base root or
+// a named session) owns an active assignment. Unknown or ambiguous routes
+// return ok=false so the board never routes Move or Finish to the wrong queue.
+func resolveCardDispatchSession(m Model, c Card, beadID string) (string, bool) {
 	workThread := DispatchThreadID(beadID)
+	var reqSessions []string
+	recordSession := func(dst *[]string, s string) bool {
+		if s != "" && !validHandle(s) {
+			return false
+		}
+		if !slices.Contains(*dst, s) {
+			*dst = append(*dst, s)
+		}
+		return true
+	}
 	for _, group := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
 		for _, req := range group {
 			if !req.Open || req.Message.Kind != "todo" {
 				continue
 			}
-			if req.Message.Thread == workThread {
-				if req.Message.Session == "" || validHandle(req.Message.Session) {
-					return req.Message.Session
-				}
-			}
-			for _, task := range req.Tasks {
-				if task.TaskID == beadID || task.TaskID == RefBead+":"+beadID {
-					if req.Message.Session == "" || validHandle(req.Message.Session) {
-						return req.Message.Session
+			matched := req.Message.Thread == workThread
+			if !matched {
+				for _, task := range req.Tasks {
+					if task.TaskID == beadID || task.TaskID == RefBead+":"+beadID {
+						matched = true
+						break
 					}
 				}
 			}
-		}
-	}
-	for _, o := range c.Owners {
-		if o.Kind == OwnerAgent && o.Session != "" && validHandle(o.Session) {
-			return o.Session
-		}
-	}
-	assignee := cardAgentOwner(c)
-	if assignee != "" {
-		var matches []string
-		for _, rs := range m.Roster {
-			for _, a := range append(slices.Clone(rs.Agents), rs.Quiet...) {
-				if !a.Human && a.Handle == assignee && !slices.Contains(matches, rs.Session) {
-					matches = append(matches, rs.Session)
+			if matched {
+				if !recordSession(&reqSessions, req.Message.Session) {
+					return "", false
 				}
 			}
 		}
-		if len(matches) == 1 && (matches[0] == "" || validHandle(matches[0])) {
-			return matches[0]
+	}
+	if len(reqSessions) == 1 {
+		return reqSessions[0], true
+	}
+	if len(reqSessions) > 1 {
+		return "", false
+	}
+
+	var ownerSessions []string
+	for _, o := range c.Owners {
+		if o.Kind == OwnerAgent && o.Session != "" {
+			if !recordSession(&ownerSessions, o.Session) {
+				return "", false
+			}
 		}
 	}
-	if len(m.Roster) == 1 && (m.Roster[0].Session == "" || validHandle(m.Roster[0].Session)) {
-		return m.Roster[0].Session
+	if len(ownerSessions) == 1 {
+		return ownerSessions[0], true
 	}
-	return ""
+	if len(ownerSessions) > 1 {
+		return "", false
+	}
+
+	assignee := cardAgentOwner(c)
+	if assignee == "" {
+		return "", false
+	}
+	var matches []string
+	for _, rs := range m.Roster {
+		for _, a := range append(slices.Clone(rs.Agents), rs.Quiet...) {
+			if !a.Human && a.Handle == assignee {
+				if !recordSession(&matches, rs.Session) {
+					return "", false
+				}
+			}
+		}
+	}
+	if len(m.Roster) == 0 {
+		for _, st := range m.Stations {
+			if st.Handle == assignee && st.Handle != reservedHuman {
+				if !recordSession(&matches, st.Session) {
+					return "", false
+				}
+			}
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], true
+	}
+	return "", false
 }
