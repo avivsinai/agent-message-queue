@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -115,6 +116,76 @@ func TestResolveGhosttyLiveGitstatus(t *testing.T) {
 	}
 }
 
+// Regression test for PR #2083 review finding: cleanup must close only the
+// exact window IDs recorded as test-owned and never touch windows a user opens
+// concurrently during the proof.
+func TestGhosttyLiveCleanupClosesOnlyOwnedWindows(t *testing.T) {
+	open := []string{"user-before", "test-owned-1", "user-opened-during-test"}
+	var closed []string
+	list := func(context.Context) ([]string, error) { return append([]string(nil), open...), nil }
+	closeWin := func(_ context.Context, id string) error {
+		closed = append(closed, id)
+		open = slices.DeleteFunc(open, func(w string) bool { return w == id })
+		return nil
+	}
+	if err := closeOwnedGhosttyWindows(context.Background(), []string{"test-owned-1"}, list, closeWin, 2*time.Second); err != nil {
+		t.Fatalf("closeOwnedGhosttyWindows: %v", err)
+	}
+	if !slices.Equal(closed, []string{"test-owned-1"}) {
+		t.Fatalf("closed = %v, want only [test-owned-1]", closed)
+	}
+	if !slices.Equal(open, []string{"user-before", "user-opened-during-test"}) {
+		t.Fatalf("remaining windows = %v, want user windows untouched", open)
+	}
+}
+
+func closeOwnedGhosttyWindows(ctx context.Context, owned []string, list func(context.Context) ([]string, error), closeWin func(context.Context, string) error, timeout time.Duration) error {
+	if len(owned) == 0 {
+		return nil
+	}
+	listed, err := list(ctx)
+	if err != nil {
+		return fmt.Errorf("cleanup list windows: %w", err)
+	}
+	var errs []error
+	for _, id := range owned {
+		if !slices.Contains(listed, id) {
+			continue
+		}
+		if closeErr := closeWin(ctx, id); closeErr != nil {
+			errs = append(errs, fmt.Errorf("cleanup close owned window %s: %w", id, closeErr))
+		}
+	}
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		after, listErr := list(ctx)
+		if listErr == nil {
+			remaining := false
+			for _, id := range owned {
+				if slices.Contains(after, id) {
+					remaining = true
+					break
+				}
+			}
+			if !remaining {
+				return errors.Join(errs...)
+			}
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	after, listErr := list(ctx)
+	if listErr != nil {
+		errs = append(errs, fmt.Errorf("cleanup verify owned windows closed: %w", listErr))
+		return errors.Join(errs...)
+	}
+	for _, id := range owned {
+		if slices.Contains(after, id) {
+			errs = append(errs, fmt.Errorf("test-owned Ghostty window %s remained open after cleanup", id))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // TestGhosttyLiveInteractiveShellRecovery proves Ghostty seat replace and seat
 // remove against a real interactive login zsh with a test-owned ZDOTDIR and an
 // explicitly supplied real gitstatus installation. It opens one disposable
@@ -142,14 +213,42 @@ func TestGhosttyLiveInteractiveShellRecovery(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	beforeWindows, err := probeBackend.listWindowIDs(ctx)
-	if err != nil {
+	if _, err := probeBackend.listWindowIDs(ctx); err != nil {
 		t.Skipf("Ghostty AppleScript list-windows unavailable: %v (no live-proof claim)", err)
 	}
-	beforeCount, err := ghosttyLiveAllTerminalCount(ctx)
-	if err != nil {
-		t.Fatalf("count Ghostty terminals before test: %v", err)
+
+	var (
+		ownedMu      sync.Mutex
+		ownedWindows []string
+	)
+	recordOwnedWindow := func(windowID string) {
+		if windowID == "" {
+			return
+		}
+		ownedMu.Lock()
+		defer ownedMu.Unlock()
+		if !slices.Contains(ownedWindows, windowID) {
+			ownedWindows = append(ownedWindows, windowID)
+		}
 	}
+	t.Cleanup(func() {
+		ownedMu.Lock()
+		toClose := append([]string(nil), ownedWindows...)
+		ownedMu.Unlock()
+		err := closeOwnedGhosttyWindows(
+			context.Background(),
+			toClose,
+			probeBackend.listWindowIDs,
+			func(c context.Context, id string) error {
+				_, runErr := probeBackend.run(c, "close-window", id)
+				return runErr
+			},
+			5*time.Second,
+		)
+		if err != nil {
+			t.Error(err)
+		}
+	})
 
 	zdotdir := t.TempDir()
 	readyDir := filepath.Join(zdotdir, "ready")
@@ -234,8 +333,14 @@ exit 0
 			if err != nil {
 				return "", err
 			}
-			_, _, termID, parseErr := parseGhosttyCreatedWindow(created)
+			if rawID, _, _ := strings.Cut(strings.TrimSpace(created), "|"); rawID != "" {
+				if id, idErr := parseGhosttyOpaqueID(rawID); idErr == nil {
+					recordOwnedWindow(id)
+				}
+			}
+			windowID, _, termID, parseErr := parseGhosttyCreatedWindow(created)
 			if parseErr == nil {
+				recordOwnedWindow(windowID)
 				waitGhosttyLiveGitstatusReady(t, realRun, termID, readyDir, gitstatus)
 			}
 			return created, nil
@@ -254,35 +359,6 @@ exit 0
 		}
 		return realRun(callCtx, args...)
 	}
-
-	t.Cleanup(func() {
-		listed, listErr := probeBackend.listWindowIDs(context.Background())
-		if listErr != nil {
-			t.Errorf("cleanup list windows: %v", listErr)
-			return
-		}
-		for _, id := range listed {
-			if slices.Contains(beforeWindows, id) {
-				continue
-			}
-			if _, closeErr := probeBackend.run(context.Background(), "close-window", id); closeErr != nil {
-				t.Errorf("cleanup close window %s: %v", id, closeErr)
-			}
-		}
-		deadline := time.Now().Add(5 * time.Second)
-		for time.Now().Before(deadline) {
-			after, countErr := ghosttyLiveAllTerminalCount(context.Background())
-			if countErr == nil && after == beforeCount {
-				return
-			}
-			time.Sleep(150 * time.Millisecond)
-		}
-		if after, countErr := ghosttyLiveAllTerminalCount(context.Background()); countErr != nil {
-			t.Errorf("cleanup terminal count: %v", countErr)
-		} else if after != beforeCount {
-			t.Errorf("live Ghostty terminal count not restored: before=%d after=%d", beforeCount, after)
-		}
-	})
 
 	cfg := ProjectConfig{
 		Schema:         ProjectConfigSchema,
@@ -479,16 +555,6 @@ exit 0
 
 func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
-}
-
-func ghosttyLiveAllTerminalCount(ctx context.Context) (int, error) {
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "osascript", "-e", `tell application "Ghostty" to count terminals`).CombinedOutput()
-	if err != nil {
-		return 0, fmt.Errorf("count terminals: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	return strconv.Atoi(strings.TrimSpace(string(out)))
 }
 
 func ghosttyLiveCreateIsolatedWindow(ctx context.Context, cwd, zdotdir string) (string, error) {
