@@ -338,6 +338,19 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitActionRequired
 	}
+	installedServe, err := locateBoardServe(dir)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitActionRequired
+	}
+	serveManaged := withServe || serveChoice == nil && installedServe.file.Owned
+	if runtime.GOOS == "darwin" && serveManaged {
+		// A failed page-log preflight must leave both units untouched.
+		if err := ensureBoardServeLog(filepath.Join(store.Dir, "serve.log")); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board:", err)
+			return exitActionRequired
+		}
+	}
 	// The service manager owns its unit directory, which may be a link.
 	if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(path), filepath.Base(path), content, 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
@@ -356,12 +369,6 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 	}
 	serveStarted := false
 	servePath := ""
-	installedServe, err := locateBoardServe(dir)
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "amq-board:", err)
-		return exitActionRequired
-	}
-	serveManaged := withServe || serveChoice == nil && installedServe.file.Owned
 	if serveManaged {
 		serveUnit := boardServeUnit(storeDigest(store.Dir))
 		previousServe, err := readBoardInstallation(serveUnit)
@@ -380,12 +387,6 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)
 			return exitActionRequired
-		}
-		if runtime.GOOS == "darwin" {
-			if err := ensureBoardServeLog(filepath.Join(store.Dir, "serve.log")); err != nil {
-				fmt.Fprintln(os.Stderr, "amq-board:", err)
-				return exitActionRequired
-			}
 		}
 		if _, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(servePath), filepath.Base(servePath), content, 0o644); err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board:", err)

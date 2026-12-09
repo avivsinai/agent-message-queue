@@ -65,6 +65,9 @@ type Input struct {
 
 // Model is the board: what every face renders.
 type Model struct {
+	// BaseRoot pins a copy command to the authenticated queue, never the
+	// shell where its reader happens to run.
+	BaseRoot    string               `json:"-"`
 	Catalogue   []TaskCatalogueEntry `json:"catalogue"`
 	Redirects   map[string]string    `json:"redirects"`
 	Historical  []Card               `json:"historical"`
@@ -98,6 +101,9 @@ type Model struct {
 	AnsweredDoors map[string]bool `json:"-"`
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
+	// Decisions are retained decision records, including older and one-way
+	// records that never appear among the Inbox's overrule actions.
+	Decisions DecisionView `json:"decisions"`
 	// Requests are the recorded request messages with their observations
 	// and attributed opinions, outside task and work counts.
 	Orders      []StandingOrder `json:"orders"`
@@ -557,7 +563,7 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 		}
 		add(ShowThread(sessionPaths[o.OwnerSession], o.Thread))
 		if it.Owner.Kind == OwnerAgent && it.Owner.Session != "" {
-			add(MessageAgent(it.Owner.Session, it.Owner.Handle))
+			add(MessageAgent(sessionPaths[it.Owner.Session], it.Owner.Session, it.Owner.Handle))
 		}
 	}
 	for _, it := range items {
@@ -694,7 +700,7 @@ func buildRoster(ctx *AMQContext, roster []RosterEntry, items []Item, cfg Config
 					a.Liveness = "recent"
 				}
 				if e.ValidHandle {
-					if act, ok := MessageAgent(e.Session, e.Handle); ok {
+					if act, ok := MessageAgent(ctx.BaseRoot, e.Session, e.Handle); ok {
 						a.Action = &act
 					}
 				}

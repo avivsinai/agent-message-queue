@@ -227,10 +227,17 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 			t.Fatalf("install --serve=%v exited %d", serve, code)
 		}
 	}
-	// Review: a log-path failure must precede page publication or retirement.
+	// Review: a log-path failure must precede watch and page publication or retirement.
 	if runtime.GOOS == "darwin" {
 		for _, prior := range []bool{false, true} {
 			t.Run(fmt.Sprintf("log_directory_prior_%t", prior), func(t *testing.T) {
+				watchPath, err := boardServiceUnit(storeDigest(run.store.Dir)).Path()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Remove(watchPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
 				logPath := filepath.Join(run.store.Dir, "serve.log")
 				if err := os.RemoveAll(logPath); err != nil {
 					t.Fatal(err)
@@ -238,8 +245,8 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 				if err := os.Mkdir(logPath, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				var previousPath string
-				var previousRaw []byte
+				var previousPath, previousWatchPath string
+				var previousRaw, previousWatchRaw []byte
 				if prior {
 					oldStore := filepath.Join(project, "previous-store", "extensions", "board")
 					oldUnit := boardServeUnit(storeDigest(oldStore))
@@ -258,6 +265,19 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 					if err := os.WriteFile(previousPath, previousRaw, 0o644); err != nil {
 						t.Fatal(err)
 					}
+					oldWatch := boardServiceUnit(storeDigest(oldStore))
+					configureWatch(&oldWatch, project, exe, "sample", "", "floor", filepath.Join(oldStore, "watch.log"))
+					previousWatchPath, err = oldWatch.Path()
+					if err != nil {
+						t.Fatal(err)
+					}
+					previousWatchRaw, err = oldWatch.Content()
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(previousWatchPath, previousWatchRaw, 0o644); err != nil {
+						t.Fatal(err)
+					}
 					loaded, allowStop = true, true
 				}
 				serviceChoice := true
@@ -271,10 +291,17 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 				if installed.Owned {
 					t.Error("a page unit was installed despite the log-path refusal")
 				}
+				if _, err := os.Stat(watchPath); !errors.Is(err, os.ErrNotExist) {
+					t.Errorf("watch unit changed before log refusal: %v", err)
+				}
 				if prior {
 					after, err := os.ReadFile(previousPath)
 					if err != nil || !slices.Equal(previousRaw, after) {
-						t.Errorf("previous unit was retired: %v", err)
+						t.Errorf("previous page unit was retired: %v", err)
+					}
+					after, err = os.ReadFile(previousWatchPath)
+					if err != nil || !slices.Equal(previousWatchRaw, after) {
+						t.Errorf("previous watch unit was retired: %v", err)
 					}
 				}
 				if err := os.Remove(logPath); err != nil {
