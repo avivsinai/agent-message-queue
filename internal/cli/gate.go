@@ -59,7 +59,7 @@ type gateStatus struct {
 
 func runGateStatus(args []string, output io.Writer) error {
 	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
-		writeUsageTo(output, flag.NewFlagSet("gate status", flag.ContinueOnError), "amq gate status [--json]", "Claude has a PreToolUse adapter. The pi adapter is separate; Codex and agy currently have no pre-tool gate hook.")
+		writeUsageTo(output, flag.NewFlagSet("gate status", flag.ContinueOnError), "amq gate status [--json]", "Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.")
 		return nil
 	}
 	jsonOutput := false
@@ -75,7 +75,7 @@ func runGateStatus(args []string, output io.Writer) error {
 	}
 	rows := []gateStatus{
 		{Harness: "claude", Seam: "PreToolUse", Adapter: true},
-		{Harness: "pi", Seam: "tool_call", Reason: "no bridge adapter"},
+		{Harness: "pi", Seam: "tool_call", Adapter: true},
 		{Harness: "codex", Reason: "no pre-tool hook; ungated"},
 		{Harness: "agy", Reason: "no pre-tool hook; ungated"},
 	}

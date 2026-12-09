@@ -1581,7 +1581,7 @@ $ amq gate status --help
 Usage:
   amq gate status [--json]
 
-Claude has a PreToolUse adapter. The pi adapter is separate; Codex and agy currently have no pre-tool gate hook.
+Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.
 ```
 
 ## amq presence set
