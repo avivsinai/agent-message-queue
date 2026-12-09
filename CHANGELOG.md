@@ -8,6 +8,24 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.243.0](https://github.com/avivsinai/agent-message-queue/compare/v0.242.0...v0.243.0) (2026-12-09)
+
+
+### Features
+
+* **board:** list merged clean worktrees on Floor ([#2070](https://github.com/avivsinai/agent-message-queue/issues/2070)) ([de05560](https://github.com/avivsinai/agent-message-queue/commit/de055604987e2b44008fd34af1d69fbfd2eb36bd))
+* **cli:** show owed request clocks at turn boundaries ([#2077](https://github.com/avivsinai/agent-message-queue/issues/2077)) ([9b3d7e4](https://github.com/avivsinai/agent-message-queue/commit/9b3d7e436232364c2cc842071e32e91ccd8e0d51))
+* **dispatch:** land a reviewed pull request and finish its item ([#2069](https://github.com/avivsinai/agent-message-queue/issues/2069)) ([6ce67e0](https://github.com/avivsinai/agent-message-queue/commit/6ce67e0a9ac221c36141d42d31e5d7651311a901))
+* **launch:** retain a conversation on model-only seat replacement ([#2044](https://github.com/avivsinai/agent-message-queue/issues/2044)) ([e774d6c](https://github.com/avivsinai/agent-message-queue/commit/e774d6cf970fa4b7c5c32258c53b5cfa5a59a80d))
+* **usage:** merge retained response history ([#2054](https://github.com/avivsinai/agent-message-queue/issues/2054)) ([480bfea](https://github.com/avivsinai/agent-message-queue/commit/480bfea87d3c04fe4a2e1113e7b3a512a4d5eab5))
+
+
+### Bug Fixes
+
+* **board:** scope ready-queue notices to routed seats ([#2068](https://github.com/avivsinai/agent-message-queue/issues/2068)) ([0d9b7fb](https://github.com/avivsinai/agent-message-queue/commit/0d9b7fb7b1cc34652b112b11671c9d59bd18f86e))
+* **board:** summarize open requests in floor seat_model_error notices ([#2064](https://github.com/avivsinai/agent-message-queue/issues/2064)) ([bf0ca56](https://github.com/avivsinai/agent-message-queue/commit/bf0ca561ad5109ae184d35ed4c573f0ebb6600c2))
+* **dispatch:** close the tracker card after an authorized finish ([#2074](https://github.com/avivsinai/agent-message-queue/issues/2074)) ([f6625a3](https://github.com/avivsinai/agent-message-queue/commit/f6625a3a98a5d1f1e7e206f3b4b3581d6c5d3d55))
+
 ## [0.242.0](https://github.com/avivsinai/agent-message-queue/compare/v0.241.0...v0.242.0) (2026-12-09)
 
 
