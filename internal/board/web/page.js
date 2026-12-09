@@ -10,6 +10,7 @@
   var views = Array.prototype.slice.call(document.querySelectorAll(".view"));
   var links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
   var secondary = document.querySelector(".secondary-nav");
+  var wide = window.matchMedia("(min-width: 960px)");
   var snapshot = {};
   try { snapshot = JSON.parse(document.getElementById("model").textContent); } catch (e) { /* the server still renders every record */ }
   var storageKey = "amq-board-ui:" + (snapshot.dir || "");
@@ -179,10 +180,18 @@
       save();
     });
   }
-  // More is one closed menu under the bar on every view and width.
-  function placeSecondary() { if (secondary) { secondary.open = false; } }
+  // More is persistent content only for the selected desktop sidebar. The
+  // default and every narrower viewport keep a dismissible top-bar menu.
+  function sidebarActive() { return wide.matches && document.body.dataset.navigation === "sidebar"; }
+  function placeSecondary(fromNavigationControl) {
+    if (!secondary) { return; }
+    var inside = fromNavigationControl === true || secondary.contains(document.activeElement);
+    secondary.open = sidebarActive();
+    if (!secondary.open && inside) { secondary.querySelector("summary").focus({preventScroll:true}); }
+  }
+  wide.addEventListener("change", placeSecondary);
   function closeMenu(focus) {
-    if (!secondary || !secondary.open) { return false; }
+    if (sidebarActive() || !secondary || !secondary.open) { return false; }
     secondary.open = false;
     if (focus) { secondary.querySelector("summary").focus({preventScroll:true}); }
     return true;
@@ -226,6 +235,21 @@
   appearance.addEventListener("change", function () {
     applyTheme(appearance.value);
     try { window.localStorage.setItem("amq-board-appearance", appearance.value); } catch (e) { /* theme still applies to this view */ }
+  });
+
+  var navigation = document.getElementById("navigation");
+  var placement = "top";
+  try { placement = window.localStorage.getItem("amq-board-navigation") || placement; } catch (e) { /* use the top bar */ }
+  function applyNavigation(value, fromControl) {
+    if (value !== "sidebar") { value = "top"; }
+    document.body.dataset.navigation = value;
+    navigation.value = value;
+    placeSecondary(fromControl);
+  }
+  applyNavigation(placement, false);
+  navigation.addEventListener("change", function () {
+    applyNavigation(navigation.value, true);
+    try { window.localStorage.setItem("amq-board-navigation", navigation.value); } catch (e) { /* the choice still applies to this view */ }
   });
 
   function manualCopy(button, command) {

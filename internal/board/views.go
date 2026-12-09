@@ -41,6 +41,12 @@ var boardViews = viewRegistry{
 		fields:  func(m Model) map[string]any { return map[string]any{"inbox": m.Inbox} },
 	},
 	{
+		ID: "home", Title: "Home", nav: primaryNav,
+		page:   homeViewPage,
+		text:   writeHome,
+		fields: homeViewFields,
+	},
+	{
 		ID: "decisions", Title: "Decisions", nav: primaryNav,
 		prepare: func(s Snapshot, m *Model, _ bool) error { return s.FillDecisions(m) },
 		page:    func(_ *pageData, m Model) any { return buildDecisionsPage(m) },
@@ -203,7 +209,11 @@ func flowViewFields(m Model) map[string]any {
 	for _, stage := range m.Flow {
 		ids = append(ids, stage.CardIDs...)
 	}
-	return map[string]any{"flow": m.Flow, "cards": namedCards(m, ids)}
+	fields := map[string]any{"flow": m.Flow, "cards": namedCards(m, ids)}
+	if len(m.Unreleased) > 0 {
+		fields["unreleased"] = m.Unreleased
+	}
+	return fields
 }
 
 func nextViewFields(m Model) map[string]any {
@@ -211,5 +221,9 @@ func nextViewFields(m Model) map[string]any {
 	for _, next := range m.Next {
 		ids = append(ids, next.CardID)
 	}
-	return map[string]any{"next": m.Next, "cards": namedCards(m, ids)}
+	fields := map[string]any{"next": m.Next, "cards": namedCards(m, ids)}
+	if len(m.Unreleased) > 0 {
+		fields["unreleased"] = m.Unreleased
+	}
+	return fields
 }
