@@ -65,7 +65,9 @@ const (
 func (p Problem) Incident() string {
 	parts := []string{string(p.Kind)}
 	switch p.Kind {
-	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
+	case ProblemSeatModelError:
+		parts = append(parts, p.Session, p.Handle, p.modelStop.SessionID, p.modelStop.Detail)
+	case ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemAccountNearCap:
 		// A provider's reset timestamp can move by a second inside one
@@ -126,6 +128,7 @@ type Problem struct {
 	ownerSession     string
 	review           *radarPR
 	ambiguousSession bool
+	modelStop        ModelStop
 }
 
 // decisionOwnerItem says a decision task is the owner's to make: a human
@@ -246,12 +249,16 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 		switch st.State {
 		case StationModelError:
 			stopLine := dialogSeat + " stopped: model error: " + st.StateWhy
+			if st.ModelStop.Retry {
+				stopLine += " · Automatic connection retries are on."
+			}
 			problems = append(problems, Problem{
 				Kind:       ProblemSeatModelError,
 				Session:    st.Session,
 				Handle:     st.Handle,
 				Text:       stopLine + modelErrorAssignments(m, st, cards),
 				noticeText: modelErrorNoticeBody(stopLine, m, st),
+				modelStop:  st.ModelStop,
 			})
 		case StationStalled:
 			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))

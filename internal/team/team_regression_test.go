@@ -157,6 +157,12 @@ func TestReadAllChecksFilenameAndBound(t *testing.T) {
 			if !strings.Contains(listing.Skipped[0].Reason, tc.want) {
 				t.Fatalf("skipped = %#v, want %q", listing.Skipped, tc.want)
 			}
+			if len(tc.data) > maxRecordBytes {
+				err := EnsureRecord(root, testRecord(root, "alpha"))
+				if !errors.Is(err, ErrRecordUnreadable) {
+					t.Fatalf("oversized existing record error = %v, want ErrRecordUnreadable", err)
+				}
+			}
 		})
 	}
 }
@@ -196,6 +202,18 @@ func TestReadAllOnNewRootCreatesNothing(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(root, "extensions")); !os.IsNotExist(err) {
 		t.Fatalf("read created extension directory: %v", err)
+	}
+}
+
+func TestEnsureRecordRefusesSessionRoot(t *testing.T) {
+	root := initializedRoot(t)
+	session := filepath.Join(root, "alpha")
+	if err := os.Mkdir(session, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := EnsureRecord(session, testRecord(root, "alpha"))
+	if err == nil || !strings.Contains(err.Error(), session+" must be a base root, not a session root under "+root) {
+		t.Fatalf("session-root error = %v", err)
 	}
 }
 

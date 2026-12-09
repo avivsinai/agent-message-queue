@@ -173,7 +173,7 @@ func TestNotifyReadyWorkIncidents(t *testing.T) {
 }
 
 func TestNotifyReadyEscalationWaitsOneGraceAfterSeatNotice(t *testing.T) {
-	// x36b.26: 2026-11-30 field cases rang amit8, amit4 and amit3 plus the
+	// x36b.26: 2026-11-30 field cases rang builder, builder4 and builder2 plus the
 	// lead in one pass because already-old work bypassed the seat's head start.
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
@@ -793,6 +793,222 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	}
 }
 
+// agent-message-queue-p9dr: both seats stopped for a gateway outage and
+// waited until the lead mailed them. The floor retries an eligible connection
+// error, then stops when the seat's next turn clears it.
+func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	state := requestSnapshot()
+	state.Generation, state.PublishedAt = 1, time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC)
+	seat := RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live"}}
+	var now time.Time
+	stop := ModelStop{SessionID: "seat", At: time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC), Detail: "502 no connection", Retry: true}
+	plan.Published = &state
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		m := Model{
+			Generation: 1, PublishedAt: at, GeneratedAt: at,
+			Roster: []RosterSession{{Session: "s1", Agents: []RosterAgent{seat}}},
+		}
+		attachUsage(&m)
+		for i := range m.Roster[0].Agents {
+			m.Roster[0].Agents[i].modelStop = stop
+			m.Roster[0].Agents[i].modelError = stop.Detail
+		}
+		buildFloor(&m, at, DefaultConfig(), at, "")
+		return m
+	}
+	plan.Now = func() time.Time { return now }
+	now = stop.At
+	for i, delay := range []time.Duration{2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 16 * time.Minute, 30 * time.Minute, 30 * time.Minute} {
+		now = now.Add(delay)
+		report := Notify(context.Background(), plan)
+		if report.NoticeErr != nil || len(r.calls) != i+2 {
+			t.Fatalf("retry %d: calls=%d lead=%d noticeErr=%v err=%v problems=%#v", i+1, len(r.calls)-1, 1, report.NoticeErr, report.Err, report.Problems)
+		}
+		// The next transcript reaches a later failed assistant event. Its new
+		// timestamp must not reset this same conversation's growing backoff.
+		stop.At = now
+		retry := r.calls[len(r.calls)-1]
+		if retry.argv[5] != "worker" || retry.argv[1] != "send" || !strings.Contains(retry.body, "Continue your current work") || slices.Contains(retry.argv, "--notify") {
+			t.Fatalf("retry argv/body = %#v %q", retry.argv, retry.body)
+		}
+		before := len(r.calls)
+		Notify(context.Background(), plan)
+		if len(r.calls) != before {
+			t.Fatal("an early pass retried before the next backoff due time")
+		}
+	}
+
+	plan.Recipients = []string{"alt"}
+	Notify(context.Background(), plan) // prune the one-time lead notice.
+	stop = ModelStop{SessionID: "seat", Completed: true}
+	now = now.Add(30 * time.Minute)
+	before := len(r.calls)
+	Notify(context.Background(), plan)
+	if len(r.calls) != before {
+		t.Fatal("a completed next turn did not stop the retries")
+	}
+	// A conversation replacement starts a new retry lifecycle.
+	stop = ModelStop{SessionID: "replacement", At: now.Add(-time.Minute), Detail: "503 service unavailable", Retry: true}
+	now = now.Add(time.Minute)
+	Notify(context.Background(), plan)
+	if len(r.calls) != before+2 || r.calls[len(r.calls)-2].argv[5] != "alt" || r.calls[len(r.calls)-1].argv[5] != "worker" {
+		t.Fatalf("replacement conversation did not start the lead notice and its own retry lifecycle: %#v", r.calls[before:])
+	}
+}
+
+// p9dr review: intermediate rows and unavailable/in-flight evidence must
+// not restart the same conversation's retry schedule at two minutes.
+func TestNotifyModelRetryInFlightKeepsBackoff(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	now := time.Date(2026, time.December, 9, 15, 37, 0, 0, time.UTC)
+	plan.Now = func() time.Time { return now }
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	problem := Problem{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: ModelStop{SessionID: "seat", At: now.Add(-2 * time.Minute), Detail: "HTTP 502 Bad Gateway", Retry: true}}
+	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: problem.modelStop}}}
+	for _, delay := range []time.Duration{0, 4 * time.Minute} {
+		now = now.Add(delay)
+		problem.modelStop.At = now.Add(-2 * time.Minute)
+		model.Stations[0].ModelStop = problem.modelStop
+		retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
+	}
+	// A later intermediate row can clear the final error before the turn is
+	// complete. The saved attempt count must survive this absent projection.
+	now = now.Add(2 * time.Minute)
+	model.Stations[0].ModelStop = ModelStop{SessionID: "seat"}
+	retryModelErrors(context.Background(), plan, model, nil, nil)
+	saved, err := store.readModelRetries()
+	if err != nil || len(r.calls) != 2 || saved[key].Attempts != 2 {
+		t.Fatalf("in-flight pass changed schedule: %+v calls=%+v error=%v", saved[key], r.calls, err)
+	}
+	// The next error at the preserved third interval gets the next attempt.
+	now = now.Add(6 * time.Minute)
+	problem.modelStop.At = now.Add(-time.Minute)
+	model.Stations[0].ModelStop = problem.modelStop
+	retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
+	saved, err = store.readModelRetries()
+	if err != nil || len(r.calls) != 3 || saved[key].Attempts != 3 {
+		t.Fatalf("in-flight evidence restarted or lost the retry: %+v calls=%+v error=%v", saved[key], r.calls, err)
+	}
+}
+
+// p9dr review: a CLI error can follow a committed message. Keep its
+// pre-send reservation and a bounded reconciliation delay instead of a +2m replay.
+func TestNotifyModelRetryFailedSendUsesPersistedReservation(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	now := time.Date(2026, time.December, 9, 15, 37, 0, 0, time.UTC)
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	problem := Problem{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: ModelStop{SessionID: "seat", At: now.Add(-2 * time.Minute), Detail: "HTTP 502 Bad Gateway", Retry: true}}
+	station := Station{Session: "s1", Handle: "worker", State: StationModelError, ModelStop: problem.modelStop}
+	model := Model{Stations: []Station{station}}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	plan.Now = func() time.Time { return now }
+	r.failTo = "worker"
+	if errs := retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil); len(errs) != 1 || len(r.calls) != 1 {
+		t.Fatalf("first reservation sends once: %v, calls=%+v", errs, r.calls)
+	}
+	saved, err := store.readModelRetries()
+	if err != nil || saved[key].Attempts != 1 || saved[key].PendingAt.IsZero() || saved[key].Checks != 1 || saved[key].CheckAt != now.Add(6*time.Minute) {
+		t.Fatalf("failed send reservation = %+v, %v", saved[key], err)
+	}
+	// Reloading the reservation must not replay at its reconciler +2m.
+	now = now.Add(2 * time.Minute)
+	problem.modelStop.At = now
+	model.Stations[0].ModelStop = problem.modelStop
+	retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
+	if len(r.calls) != 1 {
+		t.Fatal("newer error replayed the uncertain submission before its hold")
+	}
+	now = now.Add(4 * time.Minute)
+	retryModelErrors(context.Background(), plan, model, []Problem{problem}, nil)
+	if len(r.calls) != 2 {
+		t.Fatal("bounded reconciliation did not happen at the +6m slot")
+	}
+	saved, err = store.readModelRetries()
+	if err != nil || saved[key].Checks != 2 || saved[key].SentAt != now {
+		t.Fatalf("uncertain retry lost its durable base: %+v, %v", saved[key], err)
+	}
+	model.Stations[0].ModelStop.Completed = true
+	model.Stations[0].ModelStop.Retry = false
+	retryModelErrors(context.Background(), plan, model, nil, nil)
+	saved, err = store.readModelRetries()
+	if err != nil || len(saved) != 0 {
+		t.Fatalf("affirmative completion did not clear reservation: %+v, %v", saved, err)
+	}
+}
+
+// An older durable reservation had no reconciliation deadline. Restarting
+// with that shape must not send the identical wake again immediately.
+func TestNotifyModelRetryUpgradeHoldsExistingReservation(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	now := time.Date(2026, time.December, 9, 15, 37, 0, 0, time.UTC)
+	plan.Now = func() time.Time { return now }
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	at := now.Add(-2 * time.Minute)
+	if err := store.writeModelRetries(map[modelRetryKey]modelRetry{key: {modelRetryKey: key, Attempts: 1, SentAt: now, PendingAt: now, ErrorAt: at, Retry: true}}); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Second)
+	stop := ModelStop{SessionID: "seat", At: at, Detail: "HTTP 502 Bad Gateway", Retry: true}
+	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: stop}}}
+	retryModelErrors(context.Background(), plan, model, []Problem{{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: stop}}, nil)
+	saved, err := store.readModelRetries()
+	if err != nil || len(r.calls) != 0 || saved[key].Attempts != 1 || saved[key].CheckAt.IsZero() {
+		t.Fatalf("upgrade replayed reservation: %+v calls=%+v error=%v", saved[key], r.calls, err)
+	}
+}
+
+func TestNotifyModelRetryMissingStationOnDegradedSource(t *testing.T) {
+	store := noticeStore(t)
+	plan, _ := noticeTestPlan(t, store)
+	now := time.Now().UTC()
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	saved := modelRetry{modelRetryKey: key, Attempts: 4, SentAt: now.Add(-time.Minute), Retry: true}
+	if err := store.writeModelRetries(map[modelRetryKey]modelRetry{key: saved}); err != nil {
+		t.Fatal(err)
+	}
+	model := Model{Sources: []SourceView{{Name: "amq", Status: StatusDegraded, Detail: "source read temporarily unavailable"}}}
+	if errs := retryModelErrors(context.Background(), plan, model, []Problem{{Kind: ProblemSourceFailed}}, nil); len(errs) != 0 {
+		t.Fatal(errs)
+	}
+	got, err := store.readModelRetries()
+	if err != nil || got[key].Attempts != 4 {
+		t.Fatalf("degraded source cleared retry schedule: %+v, %v", got[key], err)
+	}
+}
+
+func TestNotifyDoesNotRetryAuthenticationOrQuotaModelErrors(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	now := time.Date(2026, time.December, 9, 15, 35, 0, 0, time.UTC)
+	plan.Now = func() time.Time { return now }
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		return Model{PublishedAt: at, GeneratedAt: at, Stations: []Station{{
+			Session: "s1", Handle: "worker", Counted: true, State: StationModelError,
+			StateWhy:  "403: API key quota exceeded; check plan and billing details",
+			ModelStop: ModelStop{SessionID: "seat", At: now.Add(-2 * time.Minute), Detail: "403: API key quota exceeded", Retry: false},
+		}}}
+	}
+	now = now.Add(32 * time.Minute)
+	Notify(context.Background(), plan)
+	if len(r.calls) != 1 || r.calls[0].argv[5] != "lead" {
+		t.Fatalf("non-retryable error sent a wake: %#v", r.calls)
+	}
+}
+
 // agent-message-queue-xkwc: floor seat_model_error notice must not dump every
 // open request into the message body, and its inspect command must stay scoped
 // to the stopped seat's session root.
@@ -974,7 +1190,7 @@ func TestNotifyNewsOverdueSkipsSenderAndFormatsOverdueMinutes(t *testing.T) {
 				Kind:    "todo",
 				Subject: "Swap seat model",
 				From:    Participant{Session: "s1", Handle: "lead"},
-				Owner:   Participant{Session: "s1", Handle: "amit3"},
+				Owner:   Participant{Session: "s1", Handle: "builder2"},
 				Opened:  now.Add(-60*time.Minute - 30*time.Second),
 				NewsBy:  now.Add(-30 * time.Second),
 			}},
@@ -1013,7 +1229,7 @@ func TestNotifyNewsOverdueSkipsSenderAndFormatsOverdueMinutes(t *testing.T) {
 					Kind:    "todo",
 					Subject: "Own request",
 					From:    Participant{Session: "s1", Handle: "lead"},
-					Owner:   Participant{Session: "s1", Handle: "amit3"},
+					Owner:   Participant{Session: "s1", Handle: "builder2"},
 					Opened:  now.Add(-60*time.Minute - 30*time.Second),
 					NewsBy:  now.Add(-30 * time.Second),
 				},
@@ -1022,7 +1238,7 @@ func TestNotifyNewsOverdueSkipsSenderAndFormatsOverdueMinutes(t *testing.T) {
 					Kind:    "todo",
 					Subject: "Peer request",
 					From:    Participant{Session: "s1", Handle: "peer"},
-					Owner:   Participant{Session: "s1", Handle: "amit4"},
+					Owner:   Participant{Session: "s1", Handle: "builder4"},
 					Opened:  now.Add(-67 * time.Minute),
 					NewsBy:  now.Add(-7 * time.Minute),
 				},
@@ -1100,12 +1316,12 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 		Generation: 1,
 		Schema:     Schema,
 		openWork: []openWorkAsk{
-			{Key: "/base#s1-req", Kind: "todo", Subject: "Session 1 work", Owner: Participant{Session: "s1", Handle: "amit3"}, Requester: "lead", Thread: "p2p/amit3__lead", Opened: now.Add(-50 * time.Minute)},
-			{Key: "/base#s2-req", Kind: "todo", Subject: "Session 2 work", Owner: Participant{Session: "s2", Handle: "amit"}, Requester: "lead", Thread: "p2p/amit__lead", Opened: now.Add(-50 * time.Minute)},
+			{Key: "/base#s1-req", Kind: "todo", Subject: "Session 1 work", Owner: Participant{Session: "s1", Handle: "builder2"}, Requester: "lead", Thread: "p2p/builder2__lead", Opened: now.Add(-50 * time.Minute)},
+			{Key: "/base#s2-req", Kind: "todo", Subject: "Session 2 work", Owner: Participant{Session: "s2", Handle: "builder"}, Requester: "lead", Thread: "p2p/builder__lead", Opened: now.Add(-50 * time.Minute)},
 		},
 		Stations: []Station{
-			{Session: "s1", Handle: "amit3", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
-			{Session: "s2", Handle: "amit", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "builder2", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
+			{Session: "s2", Handle: "builder", State: StationQuiet, Counted: true, EvidenceAt: now.Add(-50 * time.Minute), lastReadAt: now.Add(-50 * time.Minute), Wake: StationWake{Live: true}},
 			{Session: "s2", Handle: "stalled", State: StationStalled, StateWhy: "1 unread", Counted: true, Wake: StationWake{Live: true}},
 		},
 	}
@@ -1128,8 +1344,8 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 	if report := Notify(context.Background(), s1Plan); report.Err != nil || report.NoticeErr != nil {
 		t.Fatalf("s1 notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
 	}
-	if len(s1Calls.calls) != 1 || s1Calls.calls[0].argv[5] != "lead" || !strings.Contains(s1Calls.calls[0].body, "s1/amit3") {
-		t.Fatalf("s1 calls = %+v, want only s1/amit3 (no s2 seat notices)", s1Calls.calls)
+	if len(s1Calls.calls) != 1 || s1Calls.calls[0].argv[5] != "lead" || !strings.Contains(s1Calls.calls[0].body, "s1/builder2") {
+		t.Fatalf("s1 calls = %+v, want only s1/builder2 (no s2 seat notices)", s1Calls.calls)
 	}
 
 	s2Plan, s2Calls := noticeTestPlan(t, store)
@@ -1148,7 +1364,7 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 		t.Fatalf("s2 calls = %+v, want both s2 seat notices and no s1 notices", s2Calls.calls)
 	}
 	for _, call := range s2Calls.calls {
-		if strings.Contains(call.body, "s1/amit3") {
+		if strings.Contains(call.body, "s1/builder2") {
 			t.Fatalf("s2 notifier received s1 seat notice: %+v", call)
 		}
 	}

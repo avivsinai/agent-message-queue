@@ -16,7 +16,7 @@ import (
 // carries its own root.
 func TestPiSeatsOfTwoProjectsShareThroughOneRoot(t *testing.T) {
 	link := "/machine-root"
-	cand := registry.Candidate{Kind: "pi", Target: "pi:amit", Config: pi.Config("amit", ""), NativeSession: "sess-1"}
+	cand := registry.Candidate{Kind: "pi", Target: "pi:builder", Config: pi.Config("builder", ""), NativeSession: "sess-1"}
 	seatRoot1 := filepath.Join(canonicalTempDir(t), "alpha", ".agent-mail", "s1")
 	seatRoot2 := filepath.Join(canonicalTempDir(t), "beta", ".agent-mail", "s1")
 
@@ -28,17 +28,17 @@ func TestPiSeatsOfTwoProjectsShareThroughOneRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seat1.Root != seatRoot1 || seat1.Handle != "amit" ||
-		seat2.Root != seatRoot2 || seat2.Handle != "amit" {
+	if seat1.Root != seatRoot1 || seat1.Handle != "builder" ||
+		seat2.Root != seatRoot2 || seat2.Handle != "builder" {
 		t.Fatalf("seats wrong: %+v %+v", seat1, seat2)
 	}
 	if out1.Target == out2.Target {
 		t.Fatalf("two projects must give different targets, got %s", out1.Target)
 	}
-	if !strings.HasPrefix(out1.Target, "pi:amit-") || !strings.HasPrefix(out2.Target, "pi:amit-") {
+	if !strings.HasPrefix(out1.Target, "pi:builder-") || !strings.HasPrefix(out2.Target, "pi:builder-") {
 		t.Fatalf("targets are not place-named: %s %s", out1.Target, out2.Target)
 	}
-	if out1.Display != "amit · alpha/s1" || out2.Display != "amit · beta/s1" {
+	if out1.Display != "builder · alpha/s1" || out2.Display != "builder · beta/s1" {
 		t.Fatalf("display names are not the project/session pair: %q / %q", out1.Display, out2.Display)
 	}
 	var cfg map[string]string
@@ -48,8 +48,8 @@ func TestPiSeatsOfTwoProjectsShareThroughOneRoot(t *testing.T) {
 	if got := cfg["root"]; got != seatRoot1 {
 		t.Fatalf("adapter's session root = %q; want %s", got, seatRoot1)
 	}
-	if cfg["handle"] != "amit" {
-		t.Fatalf("cfg handle = %q; want amit", cfg["handle"])
+	if cfg["handle"] != "builder" {
+		t.Fatalf("cfg handle = %q; want builder", cfg["handle"])
 	}
 	// A root spelled with a trailing slash is the same session root:
 	// the target does not change, and the adapter config is clean.
@@ -76,11 +76,11 @@ func TestPiBoundElsewhereFindsAnotherDriverOfTheSameSeat(t *testing.T) {
 	t.Setenv(binding.EnvPath, filepath.Join(dir, "bindings.json"))
 	sessionRoot := filepath.Join(dir, "session")
 	linkRoot := filepath.Join(dir, "link")
-	if err := binding.WriteNamed(binding.Binding{Root: linkRoot, Seat: binding.Seat{Root: sessionRoot, Handle: "amit"},
-		Target: "pi:amit-agent-message-queue-session1-s1", NativeSession: "sess-1", Name: "amit"}); err != nil {
+	if err := binding.WriteNamed(binding.Binding{Root: linkRoot, Seat: binding.Seat{Root: sessionRoot, Handle: "builder"},
+		Target: "pi:builder-agent-message-queue-session1-s1", NativeSession: "sess-1", Name: "builder"}); err != nil {
 		t.Fatal(err)
 	}
-	got, err := boundElsewhere(sessionRoot, sessionRoot, "pi:amit", "sess-1")
+	got, err := boundElsewhere(sessionRoot, sessionRoot, "pi:builder", "sess-1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,12 +99,12 @@ func TestSelfNativeMatchUsesSeatToDetach(t *testing.T) {
 	t.Setenv(binding.EnvPath, filepath.Join(dir, "bindings.json"))
 	driver := filepath.Join(dir, "machine")
 	seatRoot := filepath.Join(dir, "session")
-	name := "amit-foo-s1"
-	if err := binding.WriteNamed(binding.Binding{Root: driver, Target: "pi:amit-foo-s1", NativeSession: "sess-1",
-		Seat: binding.Seat{Root: seatRoot, Handle: "amit"}, Name: name}); err != nil {
+	name := "builder-foo-s1"
+	if err := binding.WriteNamed(binding.Binding{Root: driver, Target: "pi:builder-foo-s1", NativeSession: "sess-1",
+		Seat: binding.Seat{Root: seatRoot, Handle: "builder"}, Name: name}); err != nil {
 		t.Fatal(err)
 	}
-	match, err := selfNativeMatch(seatRoot, false, "pi:amit", "sess-1")
+	match, err := selfNativeMatch(seatRoot, false, "pi:builder", "sess-1")
 	if err != nil {
 		t.Fatal(err)
 	}
