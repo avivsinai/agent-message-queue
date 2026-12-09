@@ -25,11 +25,18 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // optional session_file path in bridge.liveness (omitted when unavailable).
 // Revision 9 allows a busy serving pi to claim and queue a wake doorbell via
 // pi's followUp delivery (at most one queued doorbell per generation) when the
-// wake request asks with bridge_revision >= 9.
-export const BRIDGE_REVISION = 9;
+// wake request asks with bridge_revision >= 9. Revision 10 adds the wake's
+// urgent-steer request (docs/pi-bridge-protocol.md, bridge revision 10): a
+// separate one-slot urgent-steer record under urgent-steer/ sends the fixed
+// steer line through pi.sendUserMessage(..., {deliverAs: "steer"}) while pi
+// is busy, without touching the ordinary request path or b.inflight.
+export const BRIDGE_REVISION = 10;
 // DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
 // asks the bridge to claim and queue a doorbell while pi is busy.
 const DOORBELL_BUSY_REVISION = 9;
+// URGENT_STEER_REVISION is the lowest urgent-steer record bridge_revision
+// the bridge serves. A host deliver path has no steer capability and never serves urgent steer.
+const URGENT_STEER_REVISION = 10;
 // GRANT_REVISION is the lowest request bridge_revision that may carry
 // granted: true.
 const GRANT_REVISION = 6;
@@ -37,6 +44,11 @@ const GRANT_REVISION = 6;
 // harness doorbell constant (internal/harness), so a reader of the
 // transcript sees the same text a typed doorbell leaves.
 export const DOORBELL_LINE = ": AMQ doorbell run amq drain --for-turn then act on actionable mail";
+// URGENT_STEER_LINE is the fixed text the urgent-steer exchange sends as one
+// steered user message (docs/pi-bridge-protocol.md, bridge revision 10).
+// Its exact match on message_start is the only completion evidence.
+export const URGENT_STEER_LINE =
+  "AMQ urgent mail arrived during this turn. Run `amq drain --for-turn` now and act on the urgent mail. Do not abandon or repeat the current task.";
 // DOORBELL_ATTEMPT bounds the attempt id the wake mints: one durable id per
 // pending cohort, lowercase alphanumerics and dashes.
 const DOORBELL_ATTEMPT = /^[a-z0-9][a-z0-9-]{0,63}$/;
@@ -189,6 +201,13 @@ type Bridge = {
 	orphanRetry: Set<string>;
 	// revisionNoticeShown limits the old-adapter notice to once per runtime.
 	revisionNoticeShown: boolean;
+	// urgentSteer is the state of the wake's urgent-steer exchange: active
+	// names the one record currently being steered, and neverResend holds
+	// the cohort hashes that must not be sent again this runtime (a stale
+	// generation's record, a session change, or an uncertain outcome; a
+	// record with a result on disk never redelivers either).
+	urgentSteer: { active: { cohort: string; generation: string; submitted: boolean } | null; neverResend: Set<string> };
+
 	// doorbell is the state of the wake doorbell exchange: claimed holds each
 	// claimed attempt awaiting its matching message_start, queued names the
 	// single queued-not-yet-started doorbell of this generation (at most one),
@@ -786,6 +805,20 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				return;
 			}
 		}
+		// Urgent-steer completion (revision 10): only the exact steer text's
+		// own user message_start completes the active record. Any other user
+		// message — including a person's steering typed during the run — is
+		// not evidence, and the record stays submitted.
+		const steer = b?.urgentSteer.active;
+		if (b && steer && steer.submitted) {
+			const sm = event.message as { role?: unknown; content?: unknown };
+			if (steer.generation === b.generation && sm.role === "user" && textOf(sm.content) === URGENT_STEER_LINE) {
+				writeUrgentSteerObservation(path.join(b.dir, "urgent-steer"), b.generation, steer.cohort);
+				b.urgentSteer.neverResend.add(`${b.generation}/${steer.cohort}`);
+				b.urgentSteer.active = null;
+				return;
+			}
+		}
 		const f = b?.inflight;
 		if (!b || !f || f.terminal) return;
 		const msg = event.message as { role?: string; content?: unknown };
@@ -981,7 +1014,7 @@ function bridgeDir(identity: AmqIdentity): string {
 function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOptions, identity: AmqIdentity, ownerNotice: { shown: boolean }, displaced: (b: Bridge) => void): Bridge | null {
 	const dir = bridgeDir(identity);
 	try {
-		for (const sub of ["requests", "receipts", "events", "doorbell"]) {
+		for (const sub of ["requests", "receipts", "events", "doorbell", "urgent-steer"]) {
 			fs.mkdirSync(path.join(dir, sub), { recursive: true, mode: 0o700 });
 		}
 	} catch (err) {
@@ -1023,6 +1056,8 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		displaced,
 		orphanRetry: new Set(),
 		revisionNoticeShown: false,
+		urgentSteer: { active: null, neverResend: new Set() },
+
 		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
 		sessionId: sessionIdOf(ctx),
 		turn: "",
@@ -1140,6 +1175,7 @@ function scanSafely(pi: ExtensionAPI, b: Bridge): void {
 		if (owns(b)) {
 			scan(pi, b);
 			scanDoorbell(pi, b);
+			scanUrgentSteer(pi, b);
 		}
 	} catch {
 		// Retried on the next poll.
@@ -1317,6 +1353,106 @@ function publishDoorbellResult(dir: string, attempt: string, fields: { accepted:
 		syncDir(out);
 	} catch {
 		// Best effort: the wake's deadline governs when evidence is unreadable.
+	}
+}
+
+// scanUrgentSteer is the wake-only urgent delivery exchange. It never
+// touches ordinary request state. A durable result is created before pi is
+// called; crash, timeout, or a session change never permits a blind retry.
+function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
+	if (!b.ready || b.deliver) return;
+	const root = path.join(b.dir, "urgent-steer");
+	let entries: fs.Dirent[];
+	try {
+		entries = fs.readdirSync(root, { withFileTypes: true });
+	} catch {
+		return;
+	}
+	const active = b.urgentSteer.active;
+	if (active && active.generation !== b.generation) {
+		b.urgentSteer.neverResend.add(`${active.generation}/${active.cohort}`);
+		b.urgentSteer.active = null;
+	}
+	for (const entry of entries) {
+		if (!entry.isDirectory() || !URGENT_STEER_GENERATION.test(entry.name)) continue;
+		const generation = entry.name;
+		const dir = path.join(root, generation);
+		let names: string[];
+		try {
+			names = fs.readdirSync(dir);
+		} catch {
+			continue;
+		}
+		for (const name of names.sort()) {
+			if (!name.endsWith(".json") || name.endsWith(".result.json") || name.endsWith(".observed.json")) continue;
+			const cohort = name.slice(0, -5);
+			const key = `${generation}/${cohort}`;
+			if (!URGENT_STEER_COHORT.test(cohort) || b.urgentSteer.neverResend.has(key) || urgentSteerSubmitted(dir, cohort)) continue;
+			let rec: Record<string, unknown>;
+			try {
+				rec = JSON.parse(fs.readFileSync(path.join(dir, name), "utf8"));
+			} catch {
+				continue;
+			}
+			if (rec.protocol !== PROTOCOL || rec.op !== "urgent_steer" || rec.generation !== generation || typeof rec.doorbell_attempt !== "string" || !DOORBELL_ATTEMPT.test(rec.doorbell_attempt) || rec.bridge_revision !== URGENT_STEER_REVISION) continue;
+			if (!Array.isArray(rec.message_ids) || !rec.message_ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 255)) continue;
+			if (generation !== b.generation) {
+				b.urgentSteer.neverResend.add(key);
+				continue;
+			}
+			// A second cohort waits behind the current call. Once submitted,
+			// its immutable result ends delivery even without an observation.
+			if (b.urgentSteer.active) continue;
+			b.urgentSteer.active = { cohort, generation, submitted: false };
+			if (!publishUrgentSteerSubmitted(dir, cohort, generation)) {
+				b.urgentSteer.neverResend.add(key);
+				b.urgentSteer.active = null;
+				continue;
+			}
+
+			try {
+				pi.sendUserMessage(URGENT_STEER_LINE, { deliverAs: "steer" });
+			} catch {
+				// A synchronous throw is not evidence of durable admission.
+				b.urgentSteer.neverResend.add(key);
+				b.urgentSteer.active = null;
+				continue;
+			}
+			b.urgentSteer.active.submitted = true;
+		}
+	}
+}
+
+const URGENT_STEER_COHORT = /^[a-f0-9]{16}$/;
+const URGENT_STEER_GENERATION = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+function urgentSteerSubmitted(dir: string, cohort: string): boolean {
+	try {
+		const result = JSON.parse(fs.readFileSync(path.join(dir, `${cohort}.result.json`), "utf8"));
+		return result.protocol === PROTOCOL && result.op === "urgent_steer" && result.cohort === cohort && typeof result.submitted_at === "string";
+	} catch {
+		return false;
+	}
+}
+
+function publishUrgentSteerSubmitted(dir: string, cohort: string, generation: string): boolean {
+	try {
+		linkNew(dir, path.join(dir, `${cohort}.result.json`), JSON.stringify({ protocol: PROTOCOL, op: "urgent_steer", generation, cohort, submitted_at: new Date().toISOString() }));
+		syncDir(dir);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+function writeUrgentSteerObservation(root: string, generation: string, cohort: string): boolean {
+	const dir = path.join(root, generation);
+	try {
+		linkNew(dir, path.join(dir, `${cohort}.observed.json`), JSON.stringify({ protocol: PROTOCOL, op: "urgent_steer", generation, cohort, observed_at: new Date().toISOString() }));
+		syncDir(dir);
+		return true;
+	} catch {
+		return false;
 	}
 }
 
@@ -1762,6 +1898,7 @@ function writeLiveness(b: Bridge, live: boolean): void {
 		bridge_revision: BRIDGE_REVISION,
 		// A live process is not ready for a doorbell before pi has a model.
 		// The wake holds in that state and retries after this becomes true.
+		urgent_steer: b.deliver ? undefined : URGENT_STEER_REVISION,
 		doorbell: b.ready,
 		queued_doorbell:
 			live && b.doorbell.queued?.enqueued

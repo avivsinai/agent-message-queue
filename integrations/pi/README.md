@@ -123,6 +123,23 @@ Before that, the wake holds without typing and the bridge does not claim a
 doorbell. Model selection opens the exchange; a restored session uses the
 model already present at session start.
 
+## Urgent wake steering
+
+A bridge at revision 10 advertises `urgent_steer: 10` when it can use pi's
+native user-message delivery. When the pinned wake has unread urgent headers
+and its own claimed doorbell is queued behind a busy pi, it requests one fixed
+steer through `sendUserMessage(text, { deliverAs: "steer" })`. The request has
+no message bodies and never aborts work or changes ordinary remote-request
+`busy` refusals. Host-owned `deliver` embeddings do not advertise the
+capability or receive an implicit fallback.
+
+Pi observes steering only after the current assistant message's tool batch
+finishes; a running tool is not interrupted. The bridge records `submitted_at`
+before the call and `observed_at` only after the exact fixed line's own
+`message_start`. Call return alone is uncertain. Crash, timeout, a session
+change, or an unreadable result never triggers a blind retry. Manual drain
+and the normal follow-up doorbell remain available.
+
 ## Declare the target
 
 Add a kind `pi` entry to the `amq-remote` manifest
@@ -140,8 +157,8 @@ serve`, so the bridge directory exists when the adapter attaches.
 }
 ```
 
-Submits deliver as follow-ups only. Steering is not available through this
-bridge. Cancel is exact (bridge revision 5): the bridge aborts the request in
+Ordinary remote submits deliver as follow-ups only. Steering is available only
+to the pinned wake for urgent mail, not through remote submission. Cancel is exact (bridge revision 5): the bridge aborts the request in
 flight when a `cancels/<ref>.json` names it, and refuses a request that has
 not run yet as `cancelled`.
 

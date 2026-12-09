@@ -6,7 +6,7 @@ import { registerHooks, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { mock, test } from "node:test";
-import amqPiBridge, { type AmqBridgeOptions, type AmqOutcome, type AmqRequest, DOORBELL_LINE, registerAmqBridge } from "./amq-bridge.ts";
+import amqPiBridge, { type AmqBridgeOptions, type AmqOutcome, type AmqRequest, DOORBELL_LINE, URGENT_STEER_LINE, registerAmqBridge } from "./amq-bridge.ts";
 
 mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
 	assert.equal(command, "amq");
@@ -1104,7 +1104,8 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 9);
+		assert.equal(live.bridge_revision, 10);
+		assert.equal("urgent_steer" in live, false);
 		assert.equal("session_file" in live, false);
 
 		h.publish(REF, "remote task", h.generation(), { bridge_revision: 3, origin: { carrier: "link", name: "example" } });
@@ -2228,6 +2229,59 @@ test("a busy seat refuses an older wake's doorbell (no revision 9) before dispat
 	}
 });
 
+function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, generation: string): string {
+	const dir = path.join(h.dir, "urgent-steer", generation);
+	fs.mkdirSync(dir, { recursive: true });
+	const file = path.join(dir, `${cohort}.json`);
+	fs.writeFileSync(file, JSON.stringify({ protocol: "amq:pi-bridge:v1", op: "urgent_steer", generation, doorbell_attempt: "doorbell-1", message_ids: ["urgent-1"], bridge_revision: 10, held_reason: "manual amq drain remains available" }), { flag: "wx" });
+	return dir;
+}
+
+test("jxiy: urgent steering is one-shot and matches its own message_start", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		h.ctx.isIdle = () => false;
+		h.state.idle = false;
+		const dir = publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
+		await h.waitFor(() => h.sent.length > 0);
+		assert.deepEqual(h.sent, [{ content: URGENT_STEER_LINE, options: { deliverAs: "steer" } }]);
+		assert.equal(h.customSent.length, 0);
+		assert.equal(h.state.aborts, 0);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "a24a7f55f278dd49.result.json"), "utf8")).submitted_at.length > 0, true);
+		await h.emit("message_start", userMessage("a person steering a different run"));
+		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.observed.json")), false);
+		await h.emit("message_start", userMessage(URGENT_STEER_LINE));
+		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.observed.json")), true);
+		await h.emit("agent_start");
+		await h.waitFor(() => h.sent.length > 1);
+		assert.equal(h.sent.length, 1);
+	} finally {
+		await h.done();
+	}
+});
+
+test("jxiy: a session change cannot redeliver an uncertain urgent steer", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		h.ctx.isIdle = () => false;
+		publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
+		await h.waitFor(() => h.sent.length === 1);
+		assert.equal(h.sent.length, 1);
+		await h.emit("session_start", { reason: "new" });
+		publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
+		await h.waitFor(() => h.sent.length === 2);
+		assert.equal(h.sent.length, 2);
+		assert.equal(h.state.aborts, 0);
+		h.publish(REF, "remote task", h.generation());
+		await h.waitFor(() => h.events(REF).length > 0);
+		assert.deepEqual(h.events(REF).map((e) => [e.event, e.reason]), [["refused", "busy"]]);
+	} finally {
+		await h.done();
+	}
+});
+
 // hgwz (R1, revision 9): a busy pi claims a revision-9 doorbell and queues it
 // with pi's own followUp API without typing; at most one queued doorbell per
 // generation until its message_start fires or the queued turn aborts/drops.
@@ -2404,7 +2458,7 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	await h.start();
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
-		assert.equal(live.bridge_revision, 9);
+		assert.equal(live.bridge_revision, 10);
 		assert.equal(live.session_file, sessionFile);
 
 		sessionFile = "relative/path.jsonl";
