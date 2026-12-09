@@ -473,6 +473,17 @@ healthy records. Readiness errors never expose raw filesystem errors or paths,
 and do not remove facts from other views. See [Layer extension surfaces](../../docs/adr-layer-extensions.md#projects-companion-data)
 for the v1 storage and validation contract.
 
+## Roadmap
+
+Open **More → Roadmap** for a separate read-only table. Each project area is
+one row. Its columns are `Done`, `PR open`, `Being built`, `Waiting on you`,
+`Not started`, then `Failed` and any other in-use piece state. Piece order is
+preserved within a cell, with waits or the newest PR ref below the title.
+
+Use `amq-board --view roadmap` for text or add `--json` for the same typed
+record set. The table scrolls horizontally when a small viewport needs it.
+It has no editing controls and no live, staging or release batch.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
