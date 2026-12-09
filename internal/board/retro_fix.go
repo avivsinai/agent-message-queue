@@ -38,15 +38,12 @@ func parseRetroMetric(name string) (RetroMetric, error) {
 // The task message and its ordinary to/from fields supply ownership. Do not use
 // a missing field as a zero measurement.
 type RetroFixBaseline struct {
-	Event         string
-	Metric        RetroMetric
-	Seat          string
-	Target        float64
-	Baseline      float64
-	BaselineSince time.Time
-	BaselineUntil time.Time
-	Started       time.Time
-	Period        time.Duration
+	Event    string
+	Metric   RetroMetric
+	Seat     string
+	Target   float64
+	Baseline float64
+	BaselineWindow
 }
 
 type retroFixContext struct {
@@ -72,6 +69,58 @@ func newRetroFixContext(fix RetroFixBaseline) map[string]any {
 	}
 }
 
+// BaselineWindow is the shared, typed evidence interval for a fix todo.
+// Baseline covers [BaselineSince, BaselineUntil). Verification begins one
+// complete period after Started; the baseline is useful evidence, not proof.
+type BaselineWindow struct {
+	BaselineSince time.Time
+	BaselineUntil time.Time
+	Started       time.Time
+	Period        time.Duration
+}
+
+func newBaselineWindow(context map[string]any) BaselineWindow {
+	since, _ := time.Parse(time.RFC3339Nano, stringValue(context["baseline_since"]))
+	until, _ := time.Parse(time.RFC3339Nano, stringValue(context["baseline_until"]))
+	started, _ := time.Parse(time.RFC3339Nano, stringValue(context["started"]))
+	return BaselineWindow{BaselineSince: since, BaselineUntil: until, Started: started,
+		Period: windowSeconds(context["window_seconds"])}
+}
+
+// ParseBaselineWindow parses common task-context fields without borrowing
+// metric-specific validation. The caller validates its own remaining fields.
+func ParseBaselineWindow(context map[string]any) (BaselineWindow, error) {
+	for _, name := range []string{"baseline_since", "baseline_until", "started"} {
+		if _, err := time.Parse(time.RFC3339Nano, stringValue(context[name])); err != nil {
+			return BaselineWindow{}, fmt.Errorf("invalid %s: %w", name, err)
+		}
+	}
+	w := newBaselineWindow(context)
+	if w.Period <= 0 || w.Period > RetroComparisonMaxPeriod || !w.BaselineSince.Before(w.BaselineUntil) ||
+		w.BaselineUntil.Sub(w.BaselineSince) != w.Period || !w.Started.Equal(w.BaselineUntil) {
+		return BaselineWindow{}, fmt.Errorf("invalid baseline bounds or verification window")
+	}
+	return w, nil
+}
+
+func stringValue(value any) string {
+	s, _ := value.(string)
+	return s
+}
+
+func windowSeconds(value any) time.Duration {
+	n, _ := value.(float64)
+	if n <= 0 || n > float64(RetroComparisonMaxPeriod)/float64(time.Second) || n != math.Trunc(n) {
+		return 0
+	}
+	return time.Duration(n) * time.Second
+}
+
+func (w BaselineWindow) following() (time.Time, time.Time) {
+	since := w.Started.Add(w.Period)
+	return since, since.Add(w.Period)
+}
+
 func parseRetroFixContext(context map[string]any) (RetroFixBaseline, error) {
 	if context["event"] != RetroFixEvent {
 		return RetroFixBaseline{}, fmt.Errorf("not a retro-fix task")
@@ -90,27 +139,22 @@ func parseRetroFixContext(context map[string]any) (RetroFixBaseline, error) {
 	if err != nil {
 		return RetroFixBaseline{}, err
 	}
-	since, err := time.Parse(time.RFC3339Nano, typed.BaselineSince)
+	window, err := ParseBaselineWindow(context)
 	if err != nil {
-		return RetroFixBaseline{}, fmt.Errorf("invalid baseline_since: %w", err)
+		return RetroFixBaseline{}, err
 	}
-	until, err := time.Parse(time.RFC3339Nano, typed.BaselineUntil)
-	if err != nil {
-		return RetroFixBaseline{}, fmt.Errorf("invalid baseline_until: %w", err)
-	}
-	started, err := time.Parse(time.RFC3339Nano, typed.Started)
-	if err != nil {
-		return RetroFixBaseline{}, fmt.Errorf("invalid started: %w", err)
-	}
-	seconds := typed.PeriodSeconds
 	fix := RetroFixBaseline{Event: typed.Event, Metric: metric, Seat: typed.Seat,
-		Target: typed.Target, Baseline: typed.Baseline, BaselineSince: since,
-		BaselineUntil: until, Started: started, Period: time.Duration(seconds * float64(time.Second))}
+		Target: typed.Target, Baseline: typed.Baseline, BaselineWindow: window}
 	if math.IsNaN(fix.Target) || math.IsInf(fix.Target, 0) || fix.Target < 0 ||
-		math.IsNaN(fix.Baseline) || math.IsInf(fix.Baseline, 0) || fix.Baseline < 0 ||
-		!fix.BaselineSince.Before(fix.BaselineUntil) || fix.BaselineUntil.Sub(fix.BaselineSince) != fix.Period ||
-		fix.Period <= 0 || fix.Period > RetroComparisonMaxPeriod || !fix.Started.Equal(fix.BaselineUntil) {
-		return RetroFixBaseline{}, fmt.Errorf("invalid retro-fix baseline bounds, targets, or window")
+		math.IsNaN(fix.Baseline) || math.IsInf(fix.Baseline, 0) || fix.Baseline < 0 {
+		return RetroFixBaseline{}, fmt.Errorf("invalid retro-fix baseline or target")
+	}
+	if fix.Metric == RetroMetricClosed && fix.Target != math.Trunc(fix.Target) {
+		return RetroFixBaseline{}, fmt.Errorf("closed target must be a non-negative integer")
+	}
+	if (fix.Metric == RetroMetricSeatDoneMedian || fix.Metric == RetroMetricSeatDoneMax) && fix.Seat == "" ||
+		(fix.Metric == RetroMetricOwnerWaitTotal || fix.Metric == RetroMetricOwnerWaitMax) && fix.Seat != "" {
+		return RetroFixBaseline{}, fmt.Errorf("metric and seat selection are inconsistent")
 	}
 	return fix, nil
 }
@@ -132,7 +176,7 @@ func (s Snapshot) NewRetroFixBaseline(name, seat string, target float64, period 
 	}
 	view := s.retroRange(since, now, now, cfg)
 	fix := RetroFixBaseline{Event: RetroFixEvent, Metric: metric, Seat: seat, Target: target,
-		BaselineSince: since, BaselineUntil: now, Started: now, Period: period}
+		BaselineWindow: BaselineWindow{BaselineSince: since, BaselineUntil: now, Started: now, Period: period}}
 	switch metric {
 	case RetroMetricClosed:
 		if seat != "" {
@@ -183,8 +227,7 @@ type RetroFixObservation struct {
 // history can never close a fix. A successful complete window carries the same
 // interval as its numeric result.
 func (s Snapshot) VerifyRetroFix(f RetroFixBaseline, cfg Config, now time.Time) (RetroFixObservation, error) {
-	since := f.Started.Add(f.Period)
-	until := since.Add(f.Period)
+	since, until := f.following()
 	if now.Before(until) {
 		return RetroFixObservation{UnknownCode: "incomplete_window"}, nil
 	}
