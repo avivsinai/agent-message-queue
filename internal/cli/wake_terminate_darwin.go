@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 )
 
@@ -23,9 +24,29 @@ func terminateAndRemoveOrphanedWakeLockInDirWithRawConsent(
 	allowRawOrphan bool,
 	requestedTarget *wakeTarget,
 ) (removed bool, retErr error) {
+	return terminateAndRemoveOrphanedWakeLockInDirWithRawConsentContext(
+		context.Background(),
+		agentDir,
+		inspection,
+		allowRawOrphan,
+		requestedTarget,
+	)
+}
+
+func terminateAndRemoveOrphanedWakeLockInDirWithRawConsentContext(
+	ctx context.Context,
+	agentDir *wakeAgentDir,
+	inspection wakeLockInspection,
+	allowRawOrphan bool,
+	requestedTarget *wakeTarget,
+) (removed bool, retErr error) {
 	defer func() { retErr = withWakeDiagnostic(retErr, inspection.Root, inspection.Agent) }()
+	guardOpts, err := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+	if err != nil {
+		return false, err
+	}
 	var recheck wakeLockInspection
-	if err := withWakeLifecycleGuardInDir(agentDir, wakeGuardExistingNoWait, func(dirfd int) error {
+	if err := withWakeLifecycleGuardInDir(agentDir, guardOpts, func(dirfd int) error {
 		recheck = inspectWakeLockAt(
 			dirfd,
 			agentDir,
@@ -67,7 +88,7 @@ func terminateAndRemoveOrphanedWakeLockInDirWithRawConsent(
 		if recheck.Lock.ControlSocket == "" || recheck.Lock.Generation == "" {
 			return false, fmt.Errorf("live inject-via wake orphan has no cooperative control endpoint; stop the owning supervisor")
 		}
-		return cooperativeStopInjectViaInDir(agentDir, recheck, requestedTarget)
+		return cooperativeStopInjectViaInDirContext(ctx, agentDir, recheck, requestedTarget)
 	}
 	if recheck.Process.Running {
 		// Darwin raw signaling is operator_only, so terminate* always errors here.
@@ -80,9 +101,13 @@ func terminateAndRemoveOrphanedWakeLockInDirWithRawConsent(
 		return false, err
 	}
 	removed = false
-	err := withWakeMutationScopeInDir(
+	staleGuardOpts, err := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+	if err != nil {
+		return false, err
+	}
+	err = withWakeMutationScopeInDir(
 		agentDir,
-		wakeGuardExistingNoWait,
+		staleGuardOpts,
 		func(scope *wakeMutationScope) error {
 			dirfd, _, err := scope.location()
 			if err != nil {

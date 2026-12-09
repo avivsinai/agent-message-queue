@@ -457,7 +457,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .station-off { --tone: var(--control); --tone-ink: var(--muted); --plate: var(--subtle); }
 .station-not_measured { --tone: var(--muted); --tone-ink: var(--muted); --plate: var(--subtle); }
 .station-unknown { --tone: var(--muted); --tone-ink: var(--muted); --plate: var(--surface); }
-.station-word { display: inline-flex; align-items: center; align-self: flex-start; min-height: 1.875rem; padding: .125rem .625rem; border: 1px solid var(--line); border-radius: 999px; color: var(--tone-ink); background: var(--surface); font-family: var(--font-ui); font-weight: 600; white-space: nowrap; }
+.station-word { display: inline-flex; gap: .25rem; align-items: center; align-self: flex-start; min-height: 1.875rem; padding: .125rem .625rem; border: 1px solid var(--line); border-radius: 999px; color: var(--tone-ink); background: var(--surface); font-family: var(--font-ui); font-weight: 600; white-space: nowrap; }
 .station-glyph { display: inline-block; min-width: 1.125em; text-align: center; }
 .state-rules { padding-left: 1.25rem; max-width: 66ch; }
 .state-rules li + li { margin-top: .375rem; }
@@ -618,3 +618,5 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 /* One top stale notice, padded with the page's same outer gutter. */
 .snapshot-stale { background: var(--warning-bg); padding: .5rem max(1rem, calc((100% - 120rem)/2 + 2rem)); font-size: .875rem; }
 @media (max-width: 959px) { .snapshot-stale { padding-inline: 1rem; } }
+
+.order-body { white-space: pre-wrap; overflow-wrap: anywhere; }

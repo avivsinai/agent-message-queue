@@ -82,18 +82,21 @@ func WriteHTML(w io.Writer, m Model, regenerate string) error {
 // The live page follows pane.json's stale flag and local publication age on
 // polls; its local clock keeps applying liveness_window between those polls.
 func WriteLiveHTML(w io.Writer, m Model) error {
-	return writeLiveHTML(w, m, "")
+	return writeLiveHTML(w, m, "", "")
 }
 
-func writeLiveHTML(w io.Writer, m Model, token string) error {
+func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
 	p := buildPage(m, "")
 	p.WriteToken = token
+	p.AnswerNotice = answerNotice
 	p.Live, p.CSP = true, liveCSP
 	return writePage(w, m, p, boardViews, pageTemplate)
 }
 
 type pageData struct {
 	WriteToken               string
+	AnswerLimit              string
+	AnswerNotice             string
 	Model                    pageModel
 	Stale                    bool
 	StaleText                string
@@ -357,8 +360,9 @@ func buildPage(m Model, regenerate string) pageData {
 		project = m.Dir
 	}
 	p := pageData{
-		Model: buildPageModel(m),
-		Stale: m.Stale,
+		AnswerLimit: answerTextLimit(),
+		Model:       buildPageModel(m),
+		Stale:       m.Stale,
 		// The one header prints the model's verdict or the same age verdict
 		// the page timer derives.
 		StaleText:       staleText(m),

@@ -455,11 +455,15 @@ const stderrTail = 4 << 10
 // runs in the C locale, so its error text is English whatever the user's
 // language.
 type execRunner struct {
-	amqExe      string // absolute amq selected on the login service PATH during preflight
-	ghToken     string
-	amqEnv      []string
-	amqValidate func(context.Context) error
-	stdin       io.Reader
+	amqExe  string // absolute amq selected on the login service PATH during preflight
+	ghToken string
+	amqEnv  []string
+	// initialActor stays at the first resolved identity when answer dispatch
+	// pins the same runner to user.
+	initialActor  string
+	actorCaptured bool
+	amqValidate   func(context.Context) error
+	stdin         io.Reader
 }
 
 // WithInput retains the pinned command identity and bounds while supplying

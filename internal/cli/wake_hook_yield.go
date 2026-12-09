@@ -93,6 +93,12 @@ func (cfg *wakeConfig) hookYield(now time.Time, ids []string) (time.Duration, bo
 		}
 		return 0
 	}
+	var compact coopCompactionState
+	compactedAt, compacted := readCoopHookRecord(filepath.Join(fsq.AgentBase(cfg.root, cfg.me), coopCompactionStateFile), &compact)
+	compactGrace := time.Duration(0)
+	if compacted && compact.Schema == 1 && compact.Session != "" && compact.Source == "pre-compact" {
+		compactGrace = grace(compactedAt)
+	}
 	wait, reason := wakeDoorbellRetryBase, "a waiter holds the doorbell"
 	switch {
 	case cfg.cohortUnreadable:
@@ -119,6 +125,9 @@ func (cfg *wakeConfig) hookYield(now time.Time, ids []string) (time.Duration, bo
 		case grace(seen.rangAt) > 0:
 			wait = min(wait, grace(seen.rangAt))
 			reason = "a turn that a ring started runs; its end starts the waiter"
+		case compactGrace > 0:
+			wait = min(wait, compactGrace)
+			reason = "the harness compacts its context; its compact hook announces the mail"
 		default:
 			wait, reason = 0, "no waiter for mail that no hook announced; typing"
 		}
