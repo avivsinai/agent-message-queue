@@ -261,6 +261,12 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .recommended-choice:not(:disabled) { border-color: var(--ink); background: var(--ink); color: var(--page); }
 .answer-controls textarea, .check-thread input { display: block; width: 100%; margin: .5rem 0; }
 .answer-result, .answer-note { overflow-wrap: anywhere; }
+.owner-send form { display: grid; gap: .75rem; max-width: 42rem; }
+.owner-send label { display: grid; gap: .375rem; }
+.owner-send textarea { width: 100%; resize: vertical; border: 1px solid var(--control); border-radius: .5rem; background: var(--surface); color: var(--ink); padding: .625rem; font-family: var(--font-ui); }
+.owner-send button { justify-self: start; }
+.owner-send-result.is-error { color: var(--error); }
+.owner-send-result:empty { display: none; }
 .answer-result:empty, .answer-note:empty { display: none; }
 .answer-error { color: var(--error); }
 .answer-note { color: var(--muted); }

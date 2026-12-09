@@ -1,0 +1,317 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+func ownerSendTestID(id string) string {
+	if len(id) == 14 && strings.HasPrefix(id, "A-") {
+		return fmt.Sprintf("A-%08x-%s", time.Now().UTC().Unix()/60, id[2:])
+	}
+	return id
+}
+
+func ownerSendBody(id, text string) string {
+	id = ownerSendTestID(id)
+	return fmt.Sprintf(`{"action":"send.handle","action_id":%q,"handle":"worker","kind":"todo","text":%q}`, id, text)
+}
+
+func ownerSends(t *testing.T, f *answerFixture) []thread.Entry {
+	t.Helper()
+	raw := f.run("thread", "--root", filepath.Dir(f.rootDir), "--id", "p2p/user__worker", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+func postOwnerSend(f *answerFixture, body string) board.AnswerResult {
+	w := f.serve(f.request(body))
+	var result board.AnswerResult
+	_ = json.Unmarshal(w.Body.Bytes(), &result)
+	return result
+}
+
+func TestOwnerSendDeliversAndReplaysItsSavedResult(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	id := ownerSendTestID("A-0123456789ab")
+	w := f.serve(f.request(ownerSendBody(id, "Please inspect this")))
+	var first board.AnswerResult
+	if err := json.Unmarshal(w.Body.Bytes(), &first); err != nil || w.Code != 200 || first.ID == "" || first.Recipient != "worker" || first.ActionID != id || first.Replayed {
+		t.Fatalf("send: HTTP %d result %+v error %v", w.Code, first, err)
+	}
+	sent := ownerSends(t, f)
+	if len(sent) != 1 || sent[0].From != thread.HumanHandle || strings.TrimSpace(sent[0].Body) != "Please inspect this" || sent[0].Kind != "todo" {
+		t.Fatalf("unexpected delivered mail: %+v", sent)
+	}
+	w = f.serve(f.request(ownerSendBody(id, "Please inspect this")))
+	var replay board.AnswerResult
+	if err := json.Unmarshal(w.Body.Bytes(), &replay); err != nil || w.Code != 200 || !replay.Replayed || replay.ID != first.ID || replay.Thread != first.Thread {
+		t.Fatalf("replay: HTTP %d result %+v error %v", w.Code, replay, err)
+	}
+	if got := len(ownerSends(t, f)); got != 1 {
+		t.Fatalf("replay delivered a duplicate: %d sends", got)
+	}
+	w = f.serve(f.request(ownerSendBody(id, "Changed text")))
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "another request") || len(ownerSends(t, f)) != 1 {
+		t.Fatalf("conflicting id delivered or returned HTTP %d: %s", w.Code, w.Body.String())
+	}
+
+	// Lost-response reproduction: the view goes stale after the committed
+	// send. The identical retry must still replay, not take a freshness refusal.
+	dir := f.model.Dir + "/.amq"
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dir+"/"+board.ConfigFile, []byte(`{"liveness_window":"1ns"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w = f.serve(f.request(ownerSendBody(id, "Please inspect this")))
+	if w.Code != 200 || len(ownerSends(t, f)) != 1 || !strings.Contains(w.Body.String(), `"replayed":true`) {
+		t.Fatalf("stale retry did not replay: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOwnerSendConcurrentRetryReplays(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	responses := make(chan int, 2)
+	for range 2 {
+		go func() { responses <- f.serve(f.request(ownerSendBody("A-fedcba987654", "Concurrent"))).Code }()
+	}
+	codes := []int{<-responses, <-responses}
+	slices.Sort(codes)
+	if !slices.Equal(codes, []int{200, 200}) || len(ownerSends(t, f)) != 1 {
+		t.Fatalf("concurrent retry results %v, sends %d", codes, len(ownerSends(t, f)))
+	}
+}
+
+func TestOwnerSendQuestionKind(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	request := strings.Replace(ownerSendBody("A-555555555555", "Question"), `"kind":"todo"`, `"kind":"question"`, 1)
+	if w := f.serve(f.request(request)); w.Code != 200 || ownerSends(t, f)[0].Kind != "question" {
+		t.Fatalf("question request: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOwnerSendPendingReservationRefusesRetry(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-0123456789ab"), Handle: "worker", Kind: "todo", Text: "Never dispatched"}
+	if _, replay, err := f.store.ReserveOwnerSend(q); err != nil || replay {
+		t.Fatalf("reserve: replay %v error %v", replay, err)
+	}
+	w := f.serve(f.request(ownerSendBody(q.ActionID, q.Text)))
+	if w.Code != 502 || !strings.Contains(w.Body.String(), `"indeterminate":true`) || !strings.Contains(w.Body.String(), "check_thread") || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("pending retry: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	logs := f.log.String()
+	if !strings.Contains(logs, q.ActionID) || !strings.Contains(logs, "recipient=worker reason=indeterminate-delivery") || strings.Contains(logs, q.Text) {
+		t.Fatalf("indeterminate diagnostic lacks non-sensitive context: %s", logs)
+	}
+	raw, err := os.ReadFile(f.store.Dir + "/owner-actions/" + q.ActionID + ".json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), q.Text) || !strings.Contains(string(raw), `"state": "pending"`) {
+		t.Fatalf("reservation leaked text or lost its state: %s", raw)
+	}
+	if err := os.WriteFile(f.store.Dir+"/owner-actions/"+q.ActionID+".json", []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w = f.serve(f.request(ownerSendBody(q.ActionID, q.Text))); w.Code != 502 || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("corrupt reservation did not fail closed: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOwnerSendExpiredIDRequiresInspectionWithoutAnotherSend(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	id := fmt.Sprintf("A-%08x-0123456789ab", time.Now().Add(-31*24*time.Hour).UTC().Unix()/60)
+	w := f.serve(f.request(ownerSendBody(id, "Do not retry an expired reservation")))
+	if w.Code != http.StatusBadGateway || !strings.Contains(w.Body.String(), "older than the retention window") || !strings.Contains(w.Body.String(), "amq thread") || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("expired id: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Lstat(f.store.Dir + "/owner-actions/" + id + ".json"); !os.IsNotExist(err) {
+		t.Fatalf("expired id created a new reservation: %v", err)
+	}
+	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: id, Handle: "worker", Kind: "todo", Text: "A retained old result"}
+	if _, replay, err := f.store.ReserveOwnerSend(q); err != nil || replay {
+		t.Fatalf("reserve retained old result: replay %v error %v", replay, err)
+	}
+	if err := f.store.CompleteOwnerSend(q, board.AnswerResult{ID: "old-message", Recipient: "worker", Thread: ownerSendRequestThread(q), ActionID: id}); err != nil {
+		t.Fatal(err)
+	}
+	result := postOwnerSend(f, ownerSendBody(id, q.Text))
+	if !result.Replayed || result.ID != "old-message" || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("retained old result did not replay: %+v", result)
+	}
+}
+
+func TestOwnerSendFutureIDRefusesBeforeDelivery(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	id := fmt.Sprintf("A-%08x-0123456789ab", time.Now().Add(time.Minute).UTC().Unix()/60)
+	w := f.serve(f.request(ownerSendBody(id, "A future attempt is not sent")))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "newer than the board clock") || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("future id: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Lstat(f.store.Dir + "/owner-actions/" + id + ".json"); !os.IsNotExist(err) {
+		t.Fatalf("future id created a reservation: %v", err)
+	}
+}
+
+func TestOwnerSendRefusesSeatPinBeforeDelivery(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "worker" })
+	w := f.serve(f.request(ownerSendBody("A-0123456789ab", "From the owner")))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "pinned to seat worker") {
+		t.Fatalf("seat-pinned send: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	if entries := ownerSends(t, f); len(entries) != 0 {
+		t.Fatalf("seat-pinned send delivered: %+v", entries)
+	}
+}
+
+func TestOwnerSendGuardRefusals(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-0123456789ab"), Handle: "worker", Kind: "todo", Text: "Not sent"}
+	for _, tc := range []struct {
+		name, want string
+		change     func(*board.Snapshot, *board.Store)
+		matches    func(context.Context) bool
+	}{
+		{name: "installed AMQ changed", want: "identity changed", matches: func(context.Context) bool { return false }},
+		{name: "degraded AMQ source", want: "unavailable or degraded", change: func(s *board.Snapshot, _ *board.Store) {
+			s.Input.Results[0].Result.Status = board.StatusDegraded
+		}},
+		{name: "stale publication", want: "published view is stale", change: func(s *board.Snapshot, _ *board.Store) {
+			s.PublishedAt = time.Now().Add(-31 * time.Minute)
+		}},
+		{name: "owner root changed", want: "owner mailbox", change: func(_ *board.Snapshot, s *board.Store) {
+			s.BaseRoot += "/other"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := state
+			state.Input.Results = slices.Clone(state.Input.Results)
+			store := f.store
+			if tc.change != nil {
+				tc.change(&state, &store)
+			}
+			matches := tc.matches
+			if matches == nil {
+				matches = func(context.Context) bool { return true }
+			}
+			result := submitOwnerSend(t.Context(), store, f.env, state, q, matches)
+			if !strings.Contains(result.Reason, tc.want) || len(ownerSends(t, f)) != 0 {
+				t.Fatalf("guard did not refuse: %+v", result)
+			}
+		})
+	}
+	t.Run("unreadable board config", func(t *testing.T) {
+		dir := f.model.Dir + "/.amq"
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dir+"/"+board.ConfigFile, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result := submitOwnerSend(t.Context(), f.store, f.env, state, q, func(context.Context) bool { return true })
+		if result.Reason != "board configuration could not be read" || len(ownerSends(t, f)) != 0 {
+			t.Fatalf("bad config did not refuse: %+v", result)
+		}
+	})
+}
+
+func TestOwnerSendReservedHumanDoesNotReserve(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	id := ownerSendTestID("A-0123456789ab")
+	request := strings.Replace(ownerSendBody(id, "Not sent"), `"handle":"worker"`, `"handle":"user"`, 1)
+	if w := f.serve(f.request(request)); w.Code != 409 || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("human recipient: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Lstat(f.store.Dir + "/owner-actions/" + id + ".json"); !os.IsNotExist(err) {
+		t.Fatalf("human recipient reserved an id: %v", err)
+	}
+}
+
+func TestOwnerSendPredispatchRefusalDoesNotReserve(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-0123456789ab"), Handle: "worker", Kind: "todo", Text: "Not sent"}
+	result := submitOwnerSend(t.Context(), f.store, f.env, state, q, func(context.Context) bool { return false })
+	if result.Reason == "" || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("version refusal delivered: %+v", result)
+	}
+	if _, err := os.Lstat(f.store.Dir + "/owner-actions/A-0123456789ab.json"); !os.IsNotExist(err) {
+		t.Fatalf("pre-dispatch refusal reserved an id: %v", err)
+	}
+}
+
+func TestOwnerSendUnreadableRosterRefuses(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	config := filepath.Dir(f.rootDir) + "/meta/config.json"
+	if err := os.WriteFile(config, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if w := f.serve(f.request(ownerSendBody("A-0123456789ab", "Not sent"))); w.Code != 409 || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("unreadable roster: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOwnerSendRequestRefusals(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	id := ownerSendTestID("A-0123456789ab")
+	for _, tc := range []struct{ name, body string }{
+		{"missing id", strings.Replace(ownerSendBody(id, "text"), `"action_id":"`+id+`",`, "", 1)},
+		{"bad id", ownerSendBody("A-0123456789AB", "text")},
+		{"unknown kind", strings.Replace(ownerSendBody(id, "text"), `"todo"`, `"request"`, 1)},
+		{"missing handle", strings.Replace(ownerSendBody(id, "text"), `"handle":"worker",`, "", 1)},
+		{"invalid handle", strings.Replace(ownerSendBody(id, "text"), `"worker"`, `"Worker"`, 1)},
+		{"invalid session", strings.Replace(ownerSendBody(id, "text"), `"kind"`, `"session":"../source","kind"`, 1)},
+		{"unknown session", strings.Replace(ownerSendBody(id, "text"), `"kind"`, `"session":"missing","kind"`, 1)},
+		{"outside roster", strings.Replace(ownerSendBody(id, "text"), `"worker"`, `"stranger"`, 1)},
+		{"blank text", strings.Replace(ownerSendBody(id, "text"), `"text"`, `" "`, 1)},
+		{"client command", strings.TrimSuffix(ownerSendBody(id, "text"), "}") + `,"argv":["amq","send"]}`},
+		{"fanout is not this PR", `{"action":"send.session","action_id":"` + ownerSendTestID("A-0123456789ab") + `","session":"source","kind":"todo","text":"text"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if w := f.serve(f.request(tc.body)); w.Code < 400 || w.Code >= 500 {
+				t.Fatalf("HTTP %d: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	t.Run("text bytes", func(t *testing.T) {
+		if w := f.serve(f.request(ownerSendBody("A-fedcba987650", strings.Repeat("é", 32<<10)))); w.Code != 200 {
+			t.Fatalf("64 KiB text refused: HTTP %d: %s", w.Code, w.Body.String())
+		}
+		before := len(ownerSends(t, f))
+		result := postOwnerSend(f, ownerSendBody("A-fedcba987654", strings.Repeat("a", 64<<10+1)))
+		if !strings.Contains(result.Reason, "the message is 65537 bytes; the limit is 64 KiB") || len(ownerSends(t, f)) != before {
+			t.Fatalf("overlong text did not get the specific refusal: %+v", result)
+		}
+	})
+	for _, decline := range []string{"stranger", "missing"} {
+		raw := f.run("thread", "--root", filepath.Dir(f.rootDir), "--id", "p2p/user__"+decline, "--json")
+		var entries []thread.Entry
+		if json.Unmarshal(raw, &entries) == nil && len(entries) != 0 {
+			t.Fatalf("refusal delivered to %s", decline)
+		}
+	}
+}
