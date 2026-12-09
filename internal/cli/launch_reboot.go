@@ -88,6 +88,10 @@ func runLaunchResumeAll(args []string) error {
 		if err != nil {
 			state = launch.RebootState{Status: "action_required", Reason: "resume_failed", Remedy: err.Error()}
 		}
+		if targeted && state.Status == "skipped" {
+			state.Status = "action_required"
+			state.Remedy = "Targeted resume did not start " + *session + ": " + state.Reason + ". Inspect amq session list --json and the launch binding before retrying."
+		}
 		row.RebootState = state
 		rows = append(rows, row)
 		failed = failed || row.Status == "action_required"
