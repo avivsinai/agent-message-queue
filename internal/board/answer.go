@@ -51,7 +51,7 @@ func validOwnerActionID(id string) bool {
 }
 
 // Select resolves only projected, owner-addressed questions. A separate
-// send.handle action accepts a base-roster handle, todo or question, and
+// send.handle action accepts a base or published child-session roster handle, todo or question, and
 // literal stdin text. Other card actions and client argv authorize no delivery.
 func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 	if q.Action == "overrule" {

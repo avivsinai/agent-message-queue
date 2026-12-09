@@ -39,9 +39,9 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 		return refuse("the reserved user handle cannot be a message recipient")
 	}
 	threadID := ownerSendRequestThread(q)
-	uncertain := func() board.AnswerResult {
+	uncertain := func(root string) board.AnswerResult {
 		result.Indeterminate = true
-		result.CheckThread = ownerSendThreadCommand(store.BaseRoot, threadID)
+		result.CheckThread = ownerSendThreadCommand(root, threadID)
 		return result
 	}
 	// Resolve every saved action before transient guards. A stale view must
@@ -56,7 +56,7 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 			return saved.Result
 		default:
 			result.Reason = "delivery is indeterminate; inspect the thread before retrying"
-			return uncertain()
+			return uncertain(store.BaseRoot)
 		}
 	}
 	if board.OwnerSendActionInFuture(q.ActionID, env.Now()) {
@@ -64,7 +64,7 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	}
 	if board.OwnerSendActionExpired(q.ActionID, env.Now()) {
 		result.Reason = "action id is older than the retention window; inspect the thread before a new send"
-		return uncertain()
+		return uncertain(store.BaseRoot)
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
@@ -109,10 +109,7 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	if err := runner.amqValidate(ctx); err != nil || !versionMatches(ctx) || ctx.Err() != nil {
 		return refuse("owner mailbox identity changed or request ended before dispatch")
 	}
-	if q.Session != "" {
-		return refuse("send.handle currently supports base-root recipients only; use the session copy command")
-	}
-	declarations := roster.For(store.BaseRoot, store.BaseRoot)
+	declarations := roster.For(delivery.root, store.BaseRoot)
 	if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
 		return refuse("recipient is not in the current session roster")
 	}
@@ -122,7 +119,7 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	}
 	if errors.Is(err, board.ErrOwnerSendIndeterminate) {
 		result.Reason = "delivery is indeterminate; inspect the saved action before retrying"
-		return uncertain()
+		return uncertain(delivery.root)
 	}
 	if err != nil {
 		return refuse("could not reserve the owner action")
@@ -147,7 +144,7 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 		if err := store.CompleteOwnerSend(q, result); err != nil {
 			result.ID = ""
 			result.Reason = "message committed but its action result could not be saved"
-			return uncertain()
+			return uncertain(delivery.root)
 		}
 		return result
 	}
@@ -158,5 +155,5 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 	if sendErr != nil {
 		result.Reason += ": " + sendErr.Error() // No command error is proof that no inbox committed.
 	}
-	return uncertain()
+	return uncertain(delivery.root)
 }

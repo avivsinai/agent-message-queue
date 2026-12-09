@@ -895,7 +895,11 @@ no publication is lost.
 A base-roster seat's Floor plate also has a Message form. Message sends
 `todo`; Request sends `question`, with text limited to 64 KiB. The server
 revalidates the recipient in the current roster and always dispatches
-`amq send` as `user` from the authenticated base root. It requires an
+`amq send` as `user`. A Floor message keeps the authenticated base root; a
+Team message resolves its selected child session by name through the
+authenticated pinned-root selection, validates that session in the published
+roster, and validates the recipient in the child roster. The command supplies
+the canonical direct thread and reads literal text on stdin. It requires an
 owner-unpinned serve process, under the same guard as browser answers.
 Named-session plates keep
 their copy-only send commands; no session field can turn

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -272,6 +273,103 @@ func TestOwnerSendUnreadableRosterRefuses(t *testing.T) {
 	}
 	if w := f.serve(f.request(ownerSendBody("A-0123456789ab", "Not sent"))); w.Code != 409 || len(ownerSends(t, f)) != 0 {
 		t.Fatalf("unreadable roster: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func ownerSessionSendBody(id, session, handle, text string) string {
+	return fmt.Sprintf(`{"action":"send.handle","action_id":%q,"session":%q,"handle":%q,"kind":"todo","text":%q}`, ownerSendTestID(id), session, handle, text)
+}
+
+func publishOwnerSendRoster(t *testing.T, f *answerFixture) {
+	t.Helper()
+	result := (source.AMQ{}).Read(t.Context(), f.env)
+	if result.Status != board.StatusOK {
+		t.Fatalf("published roster read failed: %s", result.Detail)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := state.Input
+	input.Results = append([]board.NamedResult(nil), input.Results...)
+	for i := range input.Results {
+		if input.Results[i].Name == "amq" {
+			input.Results[i].Result = result
+		}
+	}
+	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.store.ProjectID, Input: input}); err != nil {
+		t.Fatal(err)
+	}
+	state, err = f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
+}
+
+func TestOwnerSendDeliversToAPublishedChildSession(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	otherRoot := filepath.Join(filepath.Dir(f.rootDir), "other")
+	f.run("init", "--root", otherRoot, "--agents", "other-only,user")
+	f.run("init", "--root", f.rootDir, "--agents", "worker,user")
+	publishOwnerSendRoster(t, f)
+	sourceRoot := f.rootDir
+
+	readChildThread := func(root, handle string) []thread.Entry {
+		t.Helper()
+		id := ownerSendRequestThread(board.AnswerRequest{Handle: handle})
+		raw := f.run("thread", "--root", root, "--id", id, "--include-body", "--json")
+		var entries []thread.Entry
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			t.Fatal(err)
+		}
+		return entries
+	}
+
+	foreign := ownerSessionSendBody("A-abc123456789", "source", "other-only", "Must not cross sessions")
+	w := f.serve(f.request(foreign))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "recipient is not in the current session roster") || len(readChildThread(sourceRoot, "other-only")) != 0 {
+		t.Fatalf("a handle declared only in another session was accepted: HTTP %d: %s", w.Code, w.Body.String())
+	}
+
+	w = f.serve(f.request(ownerSessionSendBody("A-bcd123456789", "source", "worker", "Please inspect the child session")))
+	delivered := readChildThread(sourceRoot, "worker")
+	var result board.AnswerResult
+	decodeErr := json.Unmarshal(w.Body.Bytes(), &result)
+	if decodeErr != nil || w.Code != http.StatusOK || len(delivered) != 1 || delivered[0].ID != result.ID || delivered[0].Thread != result.Thread || delivered[0].From != thread.HumanHandle || !slices.Equal(delivered[0].To, []string{"worker"}) || delivered[0].Kind != "todo" || strings.TrimSpace(delivered[0].Body) != "Please inspect the child session" {
+		t.Fatalf("child did not receive the actual CLI delivery: HTTP %d: %s; entries = %+v", w.Code, w.Body.String(), delivered)
+	}
+
+	// A real child is still outside the owner action's published session set.
+	laterRoot := filepath.Join(filepath.Dir(f.rootDir), "later")
+	f.run("init", "--root", laterRoot, "--agents", "later-user,user")
+	unpublished := ownerSessionSendBody("A-def123456789", "later", "later-user", "Must stay outside the published roster")
+	w = f.serve(f.request(unpublished))
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "owner mailbox route changed") || len(readChildThread(laterRoot, "later-user")) != 0 {
+		t.Fatalf("an unpublished child session was accepted: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOwnerSendRefusesUnknownAndPathLikeSessions(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	publishOwnerSendRoster(t, f)
+	for _, test := range []struct {
+		id, session, reason string
+	}{
+		{id: "A-cde123456789", session: "missing", reason: "owner mailbox route changed"},
+		{id: "A-def123456789", session: "..", reason: "invalid answer request"},
+		{id: "A-ef0123456789", session: "../source", reason: "invalid answer request"},
+		{id: "A-f0123456789a", session: "other/path", reason: "invalid answer request"},
+	} {
+		t.Run(test.session, func(t *testing.T) {
+			w := f.serve(f.request(ownerSessionSendBody(test.id, test.session, "worker", "Must not leave the selected session")))
+			if w.Code < 400 || w.Code >= 500 || !strings.Contains(w.Body.String(), test.reason) {
+				t.Fatalf("unsafe session: HTTP %d: %s", w.Code, w.Body.String())
+			}
+		})
+	}
+	if _, err := os.Lstat(filepath.Join(filepath.Dir(f.rootDir), "missing")); !os.IsNotExist(err) {
+		t.Fatalf("an unknown session created a queue directory: %v", err)
 	}
 }
 

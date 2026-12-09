@@ -345,7 +345,7 @@ func set(xs []string) map[string]bool {
 // path without the exact token is 404, a Host other than host (the address
 // the view listens on) is refused against DNS rebinding. An authenticated
 // action rechecks its published authority. The one direct-recipient exception
-// is send.handle: only a base-roster handle, todo or question, with literal
+// is send.handle: only a base or published child-session roster handle, todo or question, with literal
 // text on stdin from the verified owner. With
 // ReadRequests each of the three read routes rebuilds first.
 func (l *Live) Handler(token, host string) http.Handler {
