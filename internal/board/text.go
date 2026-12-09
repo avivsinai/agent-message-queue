@@ -388,6 +388,9 @@ func writeNext(b *strings.Builder, m Model) {
 	if len(m.Next) > 0 {
 		b.WriteString("\n== Next ==\n")
 		byID := map[string]Card{}
+		for _, card := range m.Forge {
+			byID[card.ID] = card
+		}
 		for _, column := range m.Columns {
 			for _, card := range column.Cards {
 				byID[card.ID] = card
@@ -397,7 +400,11 @@ func writeNext(b *strings.Builder, m Model) {
 			if i == 5 {
 				break
 			}
-			fmt.Fprintf(b, "  %s: %s\n", clean(next.Reason), cleanTitle(byID[next.CardID].Title))
+			title := byID[next.CardID].Title
+			if next.Command != "" {
+				title = next.Command
+			}
+			fmt.Fprintf(b, "  %s: %s\n", clean(next.Reason), cleanTitle(title))
 			if cmd := nextCopyCommand(byID[next.CardID]); cmd != "" {
 				fmt.Fprintf(b, "    copy command: %s\n", cmd)
 			}

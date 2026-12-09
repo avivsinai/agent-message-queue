@@ -83,7 +83,7 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 		baseUsage := usage
 		usage = func() {
 			baseUsage()
-			_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n  resume  Reopen eligible layouts after a reboot.\n  seat  Replace one exited retained tmux seat of a managed launch.\n")
+			_ = writeStdout("\nSubcommands:\n  close  Close a vacant managed layout and release its binding.\n  resume  Reopen eligible layouts after a reboot.\n  seat  Replace or remove one exited tmux seat of a managed launch.\n")
 		}
 	}
 	if handled, err := parseFlags(fs, args, usage); err != nil {

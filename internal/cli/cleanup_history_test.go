@@ -17,6 +17,113 @@ import (
 // validHistoryMessage is a message whose header parses.
 const validHistoryMessage = "---json\n{\"schema\":1}\n---\nx\n"
 
+// Review of #1984 found standing orders and unlabeled withdrawals deleted.
+// Each real label is independent; one direct-ref pass covers reply ancestors.
+func TestCleanupHistoryKeepsPinnedAndStandingOrders(t *testing.T) {
+	for _, mode := range []string{"age", "size"} {
+		t.Run(mode, func(t *testing.T) {
+			root := newCleanupMailboxRoot(t, "claude")
+			base := fsq.AgentBase(root, "claude")
+			freshID, err := format.NewMessageID(time.Now().UTC())
+			if err != nil {
+				t.Fatal(err)
+			}
+			messages := []struct {
+				id, labels, refs, body string
+			}{
+				{"2026-01-01T00-00-00.000Z_pid1_pin", "pinned", "", "keep\n"},
+				{"2026-02-01T00-00-00.000Z_pid1_add", "standing-order", "2026-01-01T00-00-00.000Z_pid1_pin", "[image: note.png]\n"},
+				{"2026-03-01T00-00-00.000Z_pid1_withdraw", "", "2026-02-01T00-00-00.000Z_pid1_add", "withdrawn without a label\n"},
+				{"2026-04-01T00-00-00.000Z_pid1_withdraw_labeled", "standing-order-withdrawn", "", "withdrawn\n"},
+				{"2026-05-01T00-00-00.000Z_pid1_ordinary", "pinned-old", "", "ordinary\n"},
+				{"2026-06-01T00-00-00.000Z_pid1_manual_descendant", "", "2026-03-01T00-00-00.000Z_pid1_withdraw", "send --refs, not a reply chain\n"},
+				{freshID, "decision", "", "fresh\n"},
+			}
+			keptIDs := []string{messages[0].id, messages[1].id, messages[2].id, messages[3].id, freshID}
+			removedIDs := []string{messages[4].id, messages[5].id}
+			for _, message := range messages {
+				labels := strings.Fields(message.labels)
+				refs := []string{}
+				if message.refs != "" {
+					refs = []string{message.refs}
+				}
+				data, err := (format.Message{Header: format.Header{Schema: 1, ID: message.id, From: "owner", To: []string{"claude"}, Created: "2026-03-01T00:00:00Z", Kind: format.KindDecision, Labels: labels, Refs: refs}, Body: message.body}).Marshal()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, dir := range []string{fsq.AgentInboxCur(root, "claude"), fsq.AgentOutboxSent(root, "claude")} {
+					if err := os.WriteFile(filepath.Join(dir, message.id+".md"), data, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			receiptPath := filepath.Join(fsq.AgentReceipts(root, "claude"), receipt.Filename(messages[1].id, "claude", receipt.StageDrained))
+			if err := os.MkdirAll(filepath.Dir(receiptPath), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(receiptPath, []byte("receipt"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			image := filepath.Join(base, "remote-files", "note.png")
+			if err := os.MkdirAll(filepath.Dir(image), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(image, []byte("image"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			old := time.Now().Add(-2 * time.Hour)
+			if err := os.Chtimes(image, old, old); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--history-older-than", "1h", "--yes"}
+			if mode == "size" {
+				var capBytes int64
+				for _, dir := range []string{fsq.AgentInboxCur(root, "claude"), fsq.AgentOutboxSent(root, "claude")} {
+					for _, id := range keptIDs {
+						info, err := os.Stat(filepath.Join(dir, id+".md"))
+						if err != nil {
+							t.Fatal(err)
+						}
+						capBytes += info.Size()
+					}
+				}
+				imageInfo, err := os.Stat(image)
+				if err != nil {
+					t.Fatal(err)
+				}
+				capBytes += imageInfo.Size()
+				receiptInfo, err := os.Stat(receiptPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				capBytes += receiptInfo.Size()
+				args = []string{"--history-max-size", fmt.Sprintf("%dB", capBytes), "--yes"}
+			}
+			if _, _, err := captureEnvOutput(t, func() error { return runCleanup(append(args, "--root", root)) }); err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{fsq.AgentInboxCur(root, "claude"), fsq.AgentOutboxSent(root, "claude")} {
+				for _, id := range keptIDs {
+					if _, err := os.Stat(filepath.Join(dir, id+".md")); err != nil {
+						t.Errorf("kept %s: %v", id, err)
+					}
+				}
+				for _, id := range removedIDs {
+					if _, err := os.Stat(filepath.Join(dir, id+".md")); !os.IsNotExist(err) {
+						t.Errorf("ordinary or manual descendant %s remains in %s", id, dir)
+					}
+				}
+			}
+			if _, err := os.Stat(image); err != nil {
+				t.Errorf("pinned image: %v", err)
+			}
+			if _, err := os.Stat(receiptPath); err != nil {
+				t.Errorf("pinned receipt: %v", err)
+			}
+		})
+	}
+}
+
 // cleanup with a size policy brings each mailbox's history under the size it
 // is given, oldest first, and leaves unread mail (unbounded mailboxes: 13.4k
 // read, 14.7k sent and 13.5k receipt files in one mailbox, bead

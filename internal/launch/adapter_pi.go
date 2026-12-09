@@ -108,6 +108,9 @@ func (adapter *PiAdapter) PlanFresh(request PlanRequest) (AgentPlan, error) {
 // --session-id never matches a prefix; a seat that took no turn has no
 // session file yet, and pi creates it under the same ID.
 func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
+	if err := validateResumeInput(request.PlanRequest, PiProvider); err != nil {
+		return AgentPlan{}, err
+	}
 	if request.ResumePolicy != ResumeEnabled {
 		return AgentPlan{}, fmt.Errorf("resume plan requires resume policy %q", ResumeEnabled)
 	}
@@ -125,6 +128,9 @@ func (adapter *PiAdapter) PlanResume(request ResumeRequest) (AgentPlan, error) {
 		AdapterMode: AdapterModeMint, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
 		DynamicArgv: []DynamicArg{{Index: len(argv) - 1, Kind: DynamicArgConversationID}},
+	}
+	if err := appendInitialInput(&plan, request.ResumeInput); err != nil {
+		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
 		return AgentPlan{}, err

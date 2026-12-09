@@ -77,12 +77,16 @@ type LaunchJournal struct {
 
 const (
 	SeatOpReplace              = "replace"
+	SeatOpRemove               = "remove"
+	SeatOpPhaseIntent          = "intent"
+	SeatOpPhaseMutated         = "mutated"
 	SeatOpPhaseSettlingAbsent  = "settling_absent"
 	SeatSettlementAbandon      = "abandon_failed"
 	SeatSettlementSettleAbsent = "settle_absent"
 )
 
-// SeatOpIntent records a crash-safe seat operation settlement journal.
+// SeatOpIntent records a crash-safe single-seat operation journal (Path B
+// vanished-pane replacement and Phase: "settling_absent" settlement).
 type SeatOpIntent struct {
 	Operation         string              `json:"operation"`
 	Handle            string              `json:"handle"`
@@ -94,7 +98,11 @@ type SeatOpIntent struct {
 	SeatNonce         string              `json:"seat_nonce,omitempty"`
 	OldResource       string              `json:"old_resource"`
 	NewResource       string              `json:"new_resource,omitempty"`
+	CandidateBinding  *BindingRecord      `json:"candidate_binding,omitempty"`
 	Settlement        *SeatOpSettlement   `json:"settlement,omitempty"`
+	TrustDigest       string              `json:"trust_digest,omitempty"`
+	Dispatched        bool                `json:"dispatched,omitempty"`
+	OldStillOpen      bool                `json:"old_still_open,omitempty"`
 }
 
 // SeatOpSettlement records the exact chosen outcome before the first mutation
@@ -106,13 +114,15 @@ type SeatOpSettlement struct {
 }
 
 func (s *SeatOpIntent) validate(j LaunchJournal) error {
-	if s.Operation != SeatOpReplace {
+	if s.Operation != SeatOpReplace && s.Operation != SeatOpRemove {
 		return fmt.Errorf("unsupported seat operation %q", s.Operation)
 	}
 	if err := fsq.ValidateHandle(s.Handle); err != nil {
 		return fmt.Errorf("seat operation handle: %w", err)
 	}
-	if s.Phase != SeatOpPhaseSettlingAbsent {
+	switch s.Phase {
+	case SeatOpPhaseIntent, SeatOpPhaseMutated, SeatOpPhaseSettlingAbsent:
+	default:
 		return fmt.Errorf("unsupported seat operation phase %q", s.Phase)
 	}
 	if err := s.Baseline.Validate(); err != nil {
@@ -124,9 +134,6 @@ func (s *SeatOpIntent) validate(j LaunchJournal) error {
 	}
 	if !validUUID(s.TargetRevision) || s.TargetRevision == s.Baseline.EffectiveGeneration() {
 		return fmt.Errorf("seat operation requires a distinct target revision")
-	}
-	if !validUUID(s.SeatNonce) || s.SeatNonce != j.LaunchNonce {
-		return fmt.Errorf("seat operation nonce must match journal launch nonce")
 	}
 	if strings.TrimSpace(s.OldResource) == "" {
 		return fmt.Errorf("seat operation old resource is required")
@@ -147,26 +154,105 @@ func (s *SeatOpIntent) validate(j LaunchJournal) error {
 			return fmt.Errorf("seat operation prior conversation: %w", err)
 		}
 	}
-	if s.Settlement == nil {
-		return fmt.Errorf("settling_absent seat operation requires settlement")
+	if s.OldStillOpen && (s.Operation != SeatOpReplace || s.Phase != SeatOpPhaseMutated || j.Backend != LauncherRex) {
+		return fmt.Errorf("old_still_open is only valid on mutated Rex seat replace journals")
 	}
-	if s.Settlement.Disposition != SeatSettlementAbandon && s.Settlement.Disposition != SeatSettlementSettleAbsent {
-		return fmt.Errorf("invalid seat operation settlement disposition %q", s.Settlement.Disposition)
+	if s.Operation == SeatOpRemove {
+		return s.validateRemove(j)
 	}
-	if s.Settlement.BindingAbsent {
-		if s.Settlement.SettledBinding != nil {
-			return fmt.Errorf("sole-seat binding_absent settlement must not include settled_binding")
+	if !validUUID(s.SeatNonce) || s.SeatNonce != j.LaunchNonce {
+		return fmt.Errorf("seat operation nonce must match journal launch nonce")
+	}
+	switch s.Phase {
+	case SeatOpPhaseIntent:
+		if !validDigest(s.TrustDigest) {
+			return fmt.Errorf("intent seat operation requires a valid trust digest")
 		}
-	} else {
-		if s.Settlement.SettledBinding == nil {
-			return fmt.Errorf("sibling settlement requires settled_binding")
+		if s.NewResource != "" || s.CandidateBinding != nil || s.Settlement != nil {
+			return fmt.Errorf("intent seat operation must not carry mutated or settlement state")
 		}
-		if err := s.Settlement.SettledBinding.Validate(); err != nil {
-			return fmt.Errorf("seat operation settled binding: %w", err)
+	case SeatOpPhaseMutated:
+		if !validDigest(s.TrustDigest) {
+			return fmt.Errorf("mutated seat operation requires a valid trust digest")
 		}
-		if s.Settlement.SettledBinding.LaunchNonce != s.Baseline.LaunchNonce || s.Settlement.SettledBinding.Revision != s.TargetRevision {
-			return fmt.Errorf("seat operation settled binding generation mismatch")
+		if strings.TrimSpace(s.NewResource) == "" || s.NewResource == s.OldResource {
+			return fmt.Errorf("mutated seat operation requires a distinct new resource")
 		}
+		if s.CandidateBinding == nil {
+			return fmt.Errorf("mutated seat operation requires candidate_binding")
+		}
+		if err := s.CandidateBinding.Validate(); err != nil {
+			return fmt.Errorf("seat operation candidate binding: %w", err)
+		}
+		if s.CandidateBinding.LaunchNonce != s.Baseline.LaunchNonce || s.CandidateBinding.Revision != s.TargetRevision {
+			return fmt.Errorf("seat operation candidate binding generation mismatch")
+		}
+		if res, count := findBoundResource(*s.CandidateBinding, s.Handle); count != 1 || res.OpaqueID != s.NewResource {
+			return fmt.Errorf("seat operation candidate binding does not bind new resource for %s", s.Handle)
+		}
+		if s.Settlement != nil {
+			return fmt.Errorf("mutated seat operation must not carry settlement")
+		}
+	case SeatOpPhaseSettlingAbsent:
+		if s.CandidateBinding != nil {
+			return fmt.Errorf("settling_absent seat operation must not carry candidate_binding")
+		}
+		if s.Settlement == nil {
+			return fmt.Errorf("settling_absent seat operation requires settlement")
+		}
+		if s.Settlement.Disposition != SeatSettlementAbandon && s.Settlement.Disposition != SeatSettlementSettleAbsent {
+			return fmt.Errorf("invalid seat operation settlement disposition %q", s.Settlement.Disposition)
+		}
+		if s.Settlement.BindingAbsent {
+			if s.Settlement.SettledBinding != nil {
+				return fmt.Errorf("sole-seat binding_absent settlement must not include settled_binding")
+			}
+		} else {
+			if s.Settlement.SettledBinding == nil {
+				return fmt.Errorf("sibling settlement requires settled_binding")
+			}
+			if err := s.Settlement.SettledBinding.Validate(); err != nil {
+				return fmt.Errorf("seat operation settled binding: %w", err)
+			}
+			if s.Settlement.SettledBinding.LaunchNonce != s.Baseline.LaunchNonce || s.Settlement.SettledBinding.Revision != s.TargetRevision {
+				return fmt.Errorf("seat operation settled binding generation mismatch")
+			}
+		}
+	}
+	return nil
+}
+
+func (s *SeatOpIntent) validateRemove(j LaunchJournal) error {
+	if s.SeatNonce != "" || s.TrustDigest != "" || s.NewResource != "" || s.PriorConversation != nil || s.Settlement != nil {
+		return fmt.Errorf("seat remove journal must not carry replace-only fields")
+	}
+	if s.TargetRevision != j.LaunchNonce {
+		return fmt.Errorf("seat remove target revision must match journal launch nonce")
+	}
+	if res, count := findBoundResource(s.Baseline, s.Handle); count != 1 || res.OpaqueID != s.OldResource {
+		return fmt.Errorf("seat remove baseline does not bind old resource for %s", s.Handle)
+	}
+	if len(siblingHandlesSorted(s.Baseline, s.Handle)) == 0 {
+		return fmt.Errorf("seat remove baseline must retain at least one surviving sibling")
+	}
+	switch s.Phase {
+	case SeatOpPhaseIntent:
+		if s.CandidateBinding != nil {
+			return fmt.Errorf("intent seat remove must not carry candidate_binding")
+		}
+	case SeatOpPhaseMutated:
+		if s.CandidateBinding == nil {
+			return fmt.Errorf("mutated seat remove requires candidate_binding")
+		}
+		if err := s.CandidateBinding.Validate(); err != nil {
+			return fmt.Errorf("seat remove candidate binding: %w", err)
+		}
+		expected := buildSeatRemoveCandidateBinding(s.Baseline, s.Handle, s.TargetRevision)
+		if !reflect.DeepEqual(*s.CandidateBinding, expected) {
+			return fmt.Errorf("seat remove candidate binding does not match baseline minus %s", s.Handle)
+		}
+	default:
+		return fmt.Errorf("unsupported seat remove phase %q", s.Phase)
 	}
 	return nil
 }

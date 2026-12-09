@@ -75,7 +75,7 @@ type DecidedRecord struct {
 	// task the decision is about, matched by exact equality.
 	TaskRef string `json:"task_ref,omitempty"`
 	// Replied marks a record the owner already answered: an owner reply whose
-	// refs name the record. It shows the reply in place of the overrule
+	// last ref names the record. It shows the reply in place of the overrule
 	// control, because the decision is no longer open.
 	replyKey   string
 	Replied    string `json:"replied,omitempty"`
@@ -399,6 +399,7 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 	cutoff := now.Add(-window)
 	var out []DecidedRecord
 	messages := s.Messages
+	replies := ownerReplyIndex(messages)
 	for key, m := range messages {
 		if m.Kind != format.KindDecision {
 			continue
@@ -433,7 +434,7 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 				rec.NotTaken = append(rec.NotTaken, o.Label)
 			}
 		}
-		if reply, ok := ownerReply(messages, m.ID, now); ok {
+		if reply, ok := latestOwnerReply(replies[m.ID]); ok {
 			rec.replyKey = reply.Key
 			rec.Replied, rec.RepliedAge = firstLine(reply.Body), age(now.Sub(mustTime(reply.Created, now)))
 		} else {
@@ -453,16 +454,27 @@ func (s Snapshot) decidedRecords(now time.Time, window time.Duration, peers map[
 	return out
 }
 
-// ownerReply finds the owner's answer to a record: a message from the owner
-// handle whose refs name the record. The evidence is that message, nothing
-// else; a later agent message never hides it.
-func ownerReply(messages map[string]Message, recordID string, now time.Time) (Message, bool) {
-	var best Message
-	found := false
+// ownerReplyIndex indexes responses by direct parent only. reply copies
+// earlier refs and appends the answered ID, so every earlier ref names context
+// rather than the message the owner answered.
+func ownerReplyIndex(messages map[string]Message) map[string][]Message {
+	out := map[string][]Message{}
 	for _, m := range messages {
-		if m.From != reservedHuman || !slices.Contains(m.Refs, recordID) {
+		if m.From != reservedHuman || len(m.Refs) == 0 {
 			continue
 		}
+		parent := m.Refs[len(m.Refs)-1]
+		out[parent] = append(out[parent], m)
+	}
+	return out
+}
+
+// latestOwnerReply chooses the newest answer to a record's direct message ID.
+// A later agent message never hides the owner's evidence.
+func latestOwnerReply(replies []Message) (Message, bool) {
+	var best Message
+	found := false
+	for _, m := range replies {
 		if !found || m.Created > best.Created {
 			best, found = m, true
 		}
