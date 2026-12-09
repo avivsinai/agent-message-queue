@@ -55,6 +55,12 @@ func runInstruction(args []string) error {
 	switch args[0] {
 	case "show":
 		return runInstructionShow(args[1:])
+	case "promote":
+		return runInstructionPromote(args[1:])
+	case "resolve":
+		return runInstructionResolve(args[1:])
+	case "supersede":
+		return runInstructionSupersede(args[1:])
 	default:
 		return formatUnknownSubcommand("instruction", args[0])
 	}
@@ -147,18 +153,20 @@ func runInstructionShow(args []string) error {
 	if err != nil {
 		return UsageError("instruction ID: %v", err)
 	}
-	record, err := instruction.Lookup(deliveryRoot, namespace, id)
+	record, lifecycle, err := instruction.Project(deliveryRoot, namespace, id)
 	if errors.Is(err, instruction.ErrNotFound) {
 		return NotFoundError("%v", err)
 	}
 	if err != nil {
 		return err
 	}
+	record.Type = lifecycle.Type
 	result := struct {
 		Record       instruction.Record       `json:"record"`
+		Lifecycle    instruction.Lifecycle    `json:"lifecycle"`
 		Verification instruction.Verification `json:"verification"`
 		Permission   string                   `json:"permission_to_execute"`
-	}{Record: record, Permission: "not_granted"}
+	}{Record: record, Lifecycle: lifecycle, Permission: "not_granted"}
 	if *verify {
 		result.Verification = record.Verify()
 	} else {

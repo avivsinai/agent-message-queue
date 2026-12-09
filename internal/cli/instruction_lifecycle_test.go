@@ -1,0 +1,129 @@
+package cli
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+type instructionCLIInput struct {
+	EventID    string
+	Words      string
+	ObservedAt time.Time
+}
+
+func writeInstructionCLICapture(t *testing.T, root, id, words string, observed time.Time) instructionCLIInput {
+	t.Helper()
+	created := observed.UTC().Format(time.RFC3339Nano)
+	proof := instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_prompt", CapturedAt: created,
+		BodySHA256: instruction.Digest(words), Source: instruction.Source{Channel: instruction.ChannelTerminal,
+			Harness: "pi", NativeSession: "session-1", Seat: "lead", RootNamespace: root,
+			TargetID: "pi:lead", Instance: "instance-1", EventID: id, Method: "input.interactive"}}
+	message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
+		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: instruction.CaptureThread,
+		Created: created, Kind: format.KindEvent, Context: map[string]any{instruction.CaptureContext: proof}}, Body: words}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(root, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return instructionCLIInput{EventID: id, Words: words, ObservedAt: observed}
+}
+
+type instructionCLIResult struct {
+	ActionID     string                   `json:"action_id"`
+	Record       instruction.Record       `json:"record"`
+	Lifecycle    instruction.Lifecycle    `json:"lifecycle"`
+	Verification instruction.Verification `json:"verification"`
+	Permission   string                   `json:"permission_to_execute"`
+}
+
+func TestInstructionLifecycleCLI(t *testing.T) {
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ME", "")
+	input := writeInstructionCLICapture(t, root, "captured-owner-words", "complete this instruction\nkeep exact words\n",
+		time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+
+	call := func(args ...string) (instructionCLIResult, error) {
+		t.Helper()
+		var result instructionCLIResult
+		stdout, stderr := captureOutput(t, func() error { return runInstruction(args) })
+		if stderr != "" {
+			t.Fatalf("command %v stderr = %q", args, stderr)
+		}
+		err := json.Unmarshal([]byte(stdout), &result)
+		if err != nil && stdout != "" {
+			t.Fatalf("command %v output = %q: %v", args, stdout, err)
+		}
+		return result, err
+	}
+
+	shown, err := call("show", input.EventID, "--root", root, "--json", "--verify-owner")
+	if err != nil || shown.Lifecycle.State != instruction.StateUnpromoted || !shown.Verification.OwnerVerified ||
+		shown.Record.BodySHA256 != instruction.Digest(input.Words) || shown.Permission != "not_granted" {
+		t.Fatalf("raw show = %#v, %v", shown, err)
+	}
+
+	t.Setenv("AM_ME", "lead")
+	promoted, err := call("promote", input.EventID, "--root", root, "--assignee", "coder", "--json")
+	if err != nil || promoted.Lifecycle.State != instruction.StateOpen || promoted.Lifecycle.Assignee != "coder" ||
+		promoted.Record.Type != instruction.TypeInstruction || promoted.Record.Words != input.Words {
+		t.Fatalf("promotion = %#v, %v", promoted, err)
+	}
+	if promoted.ActionID == "" || promoted.Lifecycle.CurrentID != promoted.ActionID {
+		t.Fatalf("promotion link = %#v", promoted)
+	}
+
+	t.Setenv("AM_ME", "other")
+	if _, err := call("resolve", input.EventID, "--root", root, "--state", "done", "--expected", promoted.Lifecycle.CurrentID, "--json"); err == nil {
+		t.Fatal("another agent resolved the instruction")
+	}
+	t.Setenv("AM_ME", "coder")
+	deviated, err := call("resolve", input.EventID, "--root", root, "--state", "deviated", "--expected", promoted.Lifecycle.CurrentID,
+		"--reason", "implemented the verified subset", "--json")
+	if err != nil || deviated.Lifecycle.State != instruction.StateDeviated || deviated.Lifecycle.Reason != "implemented the verified subset\n" {
+		t.Fatalf("deviation = %#v, %v", deviated, err)
+	}
+
+	successor := writeInstructionCLICapture(t, root, "captured-successor", "replacement instruction\n", input.ObservedAt.Add(time.Second))
+	t.Setenv("AM_ME", "lead")
+	successorPromotion, err := call("promote", successor.EventID, "--root", root, "--json")
+	if err != nil || successorPromotion.Lifecycle.Assignee != "lead" {
+		t.Fatalf("default assignee = %#v, %v", successorPromotion, err)
+	}
+
+	t.Setenv("AM_ME", "")
+	superseded, err := call("supersede", input.EventID, "--root", root, "--expected", deviated.Lifecycle.CurrentID,
+		"--body-sha256", shown.Record.BodySHA256, "--successor", successor.EventID, "--json")
+	if err != nil || superseded.Lifecycle.State != instruction.StateSuperseded || superseded.Lifecycle.SuccessorID != successor.EventID ||
+		superseded.Permission != "not_granted" {
+		t.Fatalf("supersession = %#v, %v", superseded, err)
+	}
+	final, err := call("show", input.EventID, "--root", root, "--json")
+	if err != nil || final.Lifecycle != superseded.Lifecycle || final.Record.Words != input.Words {
+		t.Fatalf("final show = %#v, %v", final, err)
+	}
+}
+
+func TestInstructionResolveRejectsMissingDeviationReason(t *testing.T) {
+	t.Setenv("AM_ME", "coder")
+	args := []string{"resolve", "instruction-id", "--root", t.TempDir(), "--state", "deviated", "--expected", "current-id", "--json"}
+	if err := runInstruction(args); err == nil {
+		t.Fatal("deviated resolution accepted no reason")
+	}
+}

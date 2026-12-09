@@ -1,0 +1,339 @@
+package instruction
+
+import (
+	"errors"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+type lifecycleInput struct {
+	EventID    string
+	Words      string
+	ObservedAt time.Time
+}
+
+func newLifecycleRecord(t *testing.T, words string) (ownerFixture, lifecycleInput) {
+	t.Helper()
+	fixture := newOwnerFixture(t, format.KindEvent, words)
+	fixture.capture(t)
+	observed, err := time.Parse(time.RFC3339Nano, fixture.msg.Header.Created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return fixture, lifecycleInput{EventID: testMessageID, Words: words, ObservedAt: observed}
+}
+
+func addLifecycleRecord(t *testing.T, fixture ownerFixture, id, words string, observed time.Time) lifecycleInput {
+	t.Helper()
+	base, err := Lookup(fixture.root, "", fixture.msg.Header.ID)
+	if err != nil || base.Capture == nil {
+		t.Fatalf("base fixture has no capture proof: %v", err)
+	}
+	proof := *base.Capture
+	proof.CapturedAt = observed.UTC().Format(time.RFC3339Nano)
+	proof.BodySHA256 = Digest(words)
+	proof.Source.EventID = id
+	message := format.Message{Header: fixture.msg.Header, Body: words}
+	message.Header.ID = id
+	message.Header.Created = proof.CapturedAt
+	message.Header.Context = map[string]any{CaptureContext: proof}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fixture.root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), id+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	record, err := Lookup(fixture.root, "", id)
+	if err != nil || !record.Verify().OwnerVerified {
+		t.Fatalf("added capture proof = %#v, %v", record, err)
+	}
+	return lifecycleInput{EventID: id, Words: words, ObservedAt: observed}
+}
+
+func promotedFixture(t *testing.T, actor, assignee string) (*fsq.DeliveryRoot, lifecycleInput, Action, Lifecycle) {
+	t.Helper()
+	fixture, input := newLifecycleRecord(t, "complete the exact owner instruction\nsecond line\n")
+	root := fixture.root
+	action := newTestAction(ActionPromote, actor, input.EventID)
+	action.Kind = TypeInstruction
+	action.Assignee = assignee
+	_, lifecycle, err := Apply(root, action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lifecycle.State != StateOpen || lifecycle.CurrentID != action.MessageID || lifecycle.PromotedBy != actor {
+		t.Fatalf("promotion = %#v", lifecycle)
+	}
+	wantAssignee := assignee
+	if wantAssignee == "" {
+		wantAssignee = actor
+	}
+	if lifecycle.Assignee != wantAssignee {
+		t.Fatalf("assignee = %q, want %q", lifecycle.Assignee, wantAssignee)
+	}
+	record, projected, err := Project(root, "", input.EventID)
+	if err != nil || record.Words != input.Words || projected != lifecycle {
+		t.Fatalf("projected = %#v, %#v, %v", record, projected, err)
+	}
+	return root, input, action, lifecycle
+}
+
+func newTestAction(operation, actor, instructionID string) Action {
+	channel := ChannelAgentSession
+	if actor == thread.HumanHandle {
+		channel = ChannelOwnerTerminal
+	}
+	created := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
+	switch operation {
+	case ActionResolve:
+		created = created.Add(time.Minute)
+	case ActionSupersede:
+		created = created.Add(2 * time.Minute)
+	}
+	return Action{Schema: LifecycleSchema, Operation: operation, Actor: actor, Channel: channel,
+		InstructionID: instructionID, MessageID: operation + "-" + instructionID,
+		Created: created}
+}
+
+func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
+	t.Run("explicit assignee", func(t *testing.T) {
+		root, input, _, current := promotedFixture(t, "lead", "coder")
+		action := newTestAction(ActionResolve, "coder", input.EventID)
+		action.ExpectedID, action.State = current.CurrentID, StateDone
+		_, got, err := Apply(root, action)
+		if err != nil || got.State != StateDone || got.ResolutionID != action.MessageID {
+			t.Fatalf("done = %#v, %v", got, err)
+		}
+	})
+	t.Run("omitted assignee is promoter", func(t *testing.T) {
+		root, input, _, current := promotedFixture(t, "lead", "")
+		action := newTestAction(ActionResolve, "lead", input.EventID)
+		action.ExpectedID, action.State = current.CurrentID, StateDone
+		if _, got, err := Apply(root, action); err != nil || got.State != StateDone {
+			t.Fatalf("promoter resolution = %#v, %v", got, err)
+		}
+	})
+	t.Run("owner can resolve", func(t *testing.T) {
+		root, input, _, current := promotedFixture(t, "lead", "coder")
+		action := newTestAction(ActionResolve, thread.HumanHandle, input.EventID)
+		action.ExpectedID, action.State = current.CurrentID, StateDone
+		if _, got, err := Apply(root, action); err != nil || got.State != StateDone {
+			t.Fatalf("owner resolution = %#v, %v", got, err)
+		}
+	})
+	t.Run("another agent cannot resolve", func(t *testing.T) {
+		root, input, _, current := promotedFixture(t, "lead", "coder")
+		action := newTestAction(ActionResolve, "other", input.EventID)
+		action.ExpectedID, action.State = current.CurrentID, StateDone
+		if _, _, err := Apply(root, action); !errors.Is(err, ErrUnauthorized) {
+			t.Fatalf("other agent error = %v", err)
+		}
+		_, got, err := Project(root, "", input.EventID)
+		if err != nil || got.State != StateOpen {
+			t.Fatalf("refusal changed lifecycle = %#v, %v", got, err)
+		}
+	})
+}
+
+func TestLifecycleDeviationRequiresReason(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	action := newTestAction(ActionResolve, "coder", input.EventID)
+	action.ExpectedID, action.State = current.CurrentID, StateDeviated
+	if _, _, err := Apply(root, action); !errors.Is(err, ErrInvalidAction) {
+		t.Fatalf("missing reason error = %v", err)
+	}
+	action.Reason = "implemented a narrower verified path\n"
+	_, got, err := Apply(root, action)
+	if err != nil || got.State != StateDeviated || got.Reason != action.Reason {
+		t.Fatalf("deviation = %#v, %v", got, err)
+	}
+}
+
+func TestLifecycleReplayAndDivergentResolutionFailClosed(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	action := newTestAction(ActionResolve, "coder", input.EventID)
+	action.ExpectedID, action.State = current.CurrentID, StateDone
+	_, first, err := Apply(root, action)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, replay, err := Apply(root, action)
+	if err != nil || replay != first {
+		t.Fatalf("replay = %#v, %v", replay, err)
+	}
+	messages, err := readOwnerMessages(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, stored := range messages {
+		if stored.message.Header.ID == action.MessageID {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("replay wrote %d actions", count)
+	}
+	conflict := newTestAction(ActionResolve, "coder", input.EventID)
+	conflict.MessageID = "divergent-" + action.MessageID
+	conflict.ExpectedID, conflict.State = current.CurrentID, StateDeviated
+	conflict.Reason = "another outcome\n"
+	if _, _, err := Apply(root, conflict); !errors.Is(err, ErrConflict) {
+		t.Fatalf("divergent writer error = %v", err)
+	}
+	message, err := actionMessage(conflict)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLifecycleMessage(t, root, message)
+	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("divergent stored history error = %v", err)
+	}
+}
+
+func TestLifecycleActionIDCannotChangeContent(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	action := newTestAction(ActionResolve, "coder", input.EventID)
+	action.ExpectedID, action.State = current.CurrentID, StateDone
+	if _, _, err := Apply(root, action); err != nil {
+		t.Fatal(err)
+	}
+	action.State, action.Reason = StateDeviated, "changed outcome\n"
+	if _, _, err := Apply(root, action); !errors.Is(err, ErrConflict) {
+		t.Fatalf("changed action error = %v", err)
+	}
+}
+
+func TestLifecycleConcurrentResolutionsHaveOneWinner(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	actions := []Action{newTestAction(ActionResolve, "coder", input.EventID), newTestAction(ActionResolve, "coder", input.EventID)}
+	actions[0].MessageID, actions[0].State, actions[0].ExpectedID = "done-concurrent", StateDone, current.CurrentID
+	actions[1].MessageID, actions[1].State, actions[1].ExpectedID = "deviated-concurrent", StateDeviated, current.CurrentID
+	actions[1].Reason = "race outcome\n"
+	start := make(chan struct{})
+	errs := make([]error, len(actions))
+	var wg sync.WaitGroup
+	for i := range actions {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _, errs[i] = Apply(root, actions[i])
+		}()
+	}
+	close(start)
+	wg.Wait()
+	if (errs[0] == nil) == (errs[1] == nil) {
+		t.Fatalf("concurrent errors = %v, %v; want one winner", errs[0], errs[1])
+	}
+	_, got, err := Project(root, "", input.EventID)
+	if err != nil || got.State != StateDone && got.State != StateDeviated {
+		t.Fatalf("concurrent projection = %#v, %v", got, err)
+	}
+}
+
+func TestLifecycleOwnerSupersessionRevalidatesCurrentInstruction(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "old owner words\n")
+	root := fixture.root
+	promote := newTestAction(ActionPromote, "lead", input.EventID)
+	promote.Kind = TypeInstruction
+	_, current, err := Apply(root, promote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	successorInput := addLifecycleRecord(t, fixture, "successor-capture", "replacement owner words\n", input.ObservedAt.Add(time.Second))
+	successorPromote := newTestAction(ActionPromote, "lead", successorInput.EventID)
+	successorPromote.Kind = TypeInstruction
+	if _, _, err := Apply(root, successorPromote); err != nil {
+		t.Fatal(err)
+	}
+	supersede := newTestAction(ActionSupersede, thread.HumanHandle, input.EventID)
+	supersede.ExpectedID, supersede.SuccessorID = current.CurrentID, successorInput.EventID
+	supersede.InstructionSHA256 = Digest("different words\n")
+	if _, _, err := Apply(root, supersede); !errors.Is(err, ErrConflict) {
+		t.Fatalf("wrong digest error = %v", err)
+	}
+	supersede.InstructionSHA256 = Digest(input.Words)
+	agentAttempt := supersede
+	agentAttempt.MessageID = "agent-supersede"
+	agentAttempt.Actor, agentAttempt.Channel = "lead", ChannelAgentSession
+	if _, _, err := Apply(root, agentAttempt); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("agent supersession error = %v", err)
+	}
+	_, got, err := Apply(root, supersede)
+	if err != nil || got.State != StateSuperseded || got.SuccessorID != successorInput.EventID {
+		t.Fatalf("supersession = %#v, %v", got, err)
+	}
+
+	// Retention sees both immutable evidence refs when part (b) consumes them.
+	messages, err := readOwnerMessages(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var refs []string
+	for _, stored := range messages {
+		if stored.message.Header.ID == supersede.MessageID {
+			refs = stored.message.Header.Refs
+		}
+	}
+	if !slices.Contains(refs, input.EventID) || !slices.Contains(refs, successorInput.EventID) {
+		t.Fatalf("supersession did not protect both evidence IDs: %v", refs)
+	}
+	for _, id := range []string{input.EventID, successorInput.EventID} {
+		if _, err := Lookup(root, "", id); err != nil {
+			t.Fatalf("linked evidence %s was pruned: %v", id, err)
+		}
+	}
+}
+
+func TestLifecycleStatusAndReceiptAreNotResolution(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "ordinary-status",
+		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: CaptureThread,
+		Created: time.Date(2026, 12, 9, 20, 1, 0, 0, time.UTC).Format(time.RFC3339Nano),
+		Kind:    format.KindStatus, Refs: []string{input.EventID, current.CurrentID}}, Body: "done\n"}
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), message.Header.ID+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := Project(root, "", input.EventID)
+	if err != nil || got.State != StateOpen {
+		t.Fatalf("status became resolution = %#v, %v", got, err)
+	}
+}
+
+func TestLifecycleWithdrawalDoesNotBecomeCompletion(t *testing.T) {
+	root, input, _, _ := promotedFixture(t, "lead", "coder")
+	withdrawal := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "withdrawal",
+		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "standing-orders",
+		Created: time.Date(2026, 12, 9, 20, 1, 0, 0, time.UTC).Format(time.RFC3339Nano), Kind: format.KindDecision,
+		Labels: []string{"standing-order", "standing-order-withdrawn"}, Refs: []string{input.EventID}}, Body: "withdrawn\n"}
+	writeLifecycleMessage(t, root, withdrawal)
+	_, got, err := Project(root, "", input.EventID)
+	if err == nil || !errors.Is(err, ErrConflict) || !strings.Contains(err.Error(), "withdrawal") {
+		t.Fatalf("ordinary instruction withdrawal error = %#v, %v", got, err)
+	}
+}
+
+func writeLifecycleMessage(t *testing.T, root *fsq.DeliveryRoot, message format.Message) {
+	t.Helper()
+	data, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), message.Header.ID+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
