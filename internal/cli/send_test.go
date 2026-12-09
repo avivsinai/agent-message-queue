@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -23,6 +24,59 @@ func TestSendRootOnlyJSONUsesRootBasenameAsSession(t *testing.T) {
 	}
 	if got := output["root"]; got != root {
 		t.Fatalf("root = %v, want %s", got, root)
+	}
+}
+
+func assertNoOwnerOutboxMessages(t *testing.T, root string) {
+	t.Helper()
+	entries, err := os.ReadDir(fsq.AgentOutboxSent(root, reservedHumanHandle))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("owner outbox entries = %d, err=%v; want none", len(entries), err)
+	}
+}
+
+func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name, actor, wantText string
+		ignorePin             bool
+		wantRefusal           bool
+	}{
+		{name: "plain terminal"},
+		// Whitespace-only AM_ME is unset everywhere, not malformed.
+		{name: "blank terminal pin", actor: "   "},
+		{name: "owner terminal", actor: reservedHumanHandle},
+		{name: "seat terminal", actor: "alpha", wantRefusal: true},
+		{name: "malformed seat pin fails closed", actor: "Alpha", wantRefusal: true, wantText: "malformed AM_ME"},
+		{name: "session pin override does not bypass", actor: "alpha", ignorePin: true, wantRefusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := t.TempDir()
+			if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(envRoot, root)
+			t.Setenv(envMe, tc.actor)
+			args := []string{"--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner update"}
+			if tc.ignorePin {
+				args = append(args, "--ignore-session-pin")
+			}
+			err := runSend(args)
+			if tc.wantRefusal {
+				wantText := tc.wantText
+				if wantText == "" {
+					wantText = "unpinned owner terminal"
+				}
+				if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), wantText) {
+					t.Fatalf("send error = %v (exit %d), want owner-seat context mismatch containing %q", err, GetExitCode(err), wantText)
+				}
+				assertNoOwnerOutboxMessages(t, root)
+				return
+			}
+			if err != nil {
+				t.Fatalf("owner send failed: %v", err)
+			}
+		})
 	}
 }
 

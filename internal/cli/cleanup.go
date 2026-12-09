@@ -404,6 +404,15 @@ func cleanupLaunchJournal(root string, jsonOutput, dryRun, yes bool) error {
 	if record.Binding != nil {
 		report.KnownResources = append(report.KnownResources, record.Binding.Resources.Resources...)
 	}
+	if record.SeatOp != nil {
+		if record.SeatOp.OldResource != "" {
+			report.KnownResources = append(report.KnownResources, launch.ResourceIdentity{OpaqueID: record.SeatOp.OldResource, Agent: record.SeatOp.Handle})
+		}
+		if record.SeatOp.NewResource != "" && record.SeatOp.NewResource != record.SeatOp.OldResource {
+			report.KnownResources = append(report.KnownResources, launch.ResourceIdentity{OpaqueID: record.SeatOp.NewResource, Agent: record.SeatOp.Handle})
+		}
+		report.ResourceEvidence = "seat operation journal is non-authoritative; removing it does not close backend resources or restore prior ticket/conversation snapshots"
+	}
 	if dryRun {
 		if jsonOutput {
 			return writeJSON(os.Stdout, map[string]any{"removed": false, "launch_journal": report})

@@ -62,6 +62,50 @@ func TestReplyStrictCompletesMailboxRequest(t *testing.T) {
 	}
 }
 
+func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
+	for _, tc := range []struct {
+		name, actor, wantText string
+		ignorePin             bool
+		wantRefusal           bool
+	}{
+		{name: "plain terminal"},
+		{name: "owner terminal", actor: reservedHumanHandle},
+		{name: "seat terminal", actor: "alpha", wantRefusal: true},
+		{name: "malformed seat pin fails closed", actor: "Alpha", wantRefusal: true, wantText: "malformed AM_ME"},
+		{name: "session pin override does not bypass", actor: "alpha", ignorePin: true, wantRefusal: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := t.TempDir()
+			if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+				t.Fatal(err)
+			}
+			sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle, "--kind", "question", "--body", "Choose", "--json")
+			t.Setenv(envRoot, root)
+			t.Setenv(envMe, tc.actor)
+			args := []string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--kind", "answer", "--body", "Yes"}
+			if tc.ignorePin {
+				args = append(args, "--ignore-session-pin")
+			}
+			err := runReply(args)
+			if tc.wantRefusal {
+				wantText := tc.wantText
+				if wantText == "" {
+					wantText = "unpinned owner terminal"
+				}
+				if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), wantText) {
+					t.Fatalf("reply error = %v (exit %d), want owner-seat context mismatch containing %q", err, GetExitCode(err), wantText)
+				}
+				assertNoOwnerOutboxMessages(t, root)
+				return
+			}
+			if err != nil {
+				t.Fatalf("owner reply failed: %v", err)
+			}
+		})
+	}
+}
+
 func TestReply_Basic(t *testing.T) {
 	root := t.TempDir()
 	alice := "alice"
@@ -220,9 +264,13 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 		name     string
 		args     []string
 		wantLine bool
+		wantWake bool
 	}{
 		{name: "progress reply", args: []string{"--kind", "status", "--body", "working on it"}, wantLine: true},
 		{name: "closing reply", args: []string{"--kind", "status", "--labels", "done", "--body", "done"}, wantLine: false},
+		// Peer's 9x8o recut finding: an urgent completion must remain wake,
+		// not become the illegal urgent-plus-passive envelope.
+		{name: "urgent closing reply", args: []string{"--kind", "status", "--labels", "done", "--priority", "urgent", "--body", "done"}, wantWake: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -249,6 +297,7 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 				args := append([]string{"--me", "alice", "--root", root, "--id", originalID, "--json"}, tc.args...)
 				return runReply(args)
 			})
+
 			if err != nil {
 				t.Fatalf("runReply: %v", err)
 			}
@@ -258,6 +307,23 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 			}
 			if !tc.wantLine && stderr != "" {
 				t.Fatalf("stderr = %q, want none", stderr)
+			}
+			entries, err := os.ReadDir(fsq.AgentInboxNew(root, "bob"))
+			if err != nil || len(entries) != 1 {
+				t.Fatalf("actual delivered reply: %d, %v", len(entries), err)
+			}
+			reply, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "bob"), entries[0].Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// An omitted notify means wake; urgent is normal urgent wake, not
+			// an explicit passive header. Ordinary completed work is passive.
+			passive := reply.Header.Notify == format.NotifyPassive
+			if passive != (!tc.wantLine && !tc.wantWake) {
+				t.Fatalf("ordinary done reply passive; urgent done reply wake and progress wake: notify=%q args=%v", reply.Header.Notify, tc.args)
+			}
+			if tc.wantWake && reply.Header.Priority != format.PriorityUrgent {
+				t.Fatalf("urgent done reply priority = %q", reply.Header.Priority)
 			}
 		})
 	}

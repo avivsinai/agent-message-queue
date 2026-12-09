@@ -63,6 +63,27 @@ if not st then return {error = "server.status: " .. tostring(err)} end
 if st.instance_id ~= a.instance then return {instance_id = st.instance_id, refused = "generation"} end
 local attached, err = rex.call("session.attach", {session_id = a.session})
 if not attached then return {instance_id = st.instance_id, error = "session.attach: " .. tostring(err)} end
+if a.method == "block.close" and a.params.window_id then
+  local here = false
+  for _, w in ipairs(attached.view.windows) do
+    if w.window_id == a.params.window_id then
+      for _, layer in ipairs(w.layers) do
+        for _, block in ipairs(layer.blocks) do
+          if block.block_id == a.params.block_id then here = true end
+        end
+      end
+    end
+  end
+  if not here then return {instance_id = st.instance_id, refused = "window"} end
+  if a.params.require_vacant then
+    local p = rex.call("com.superlogical.terminal.process", {session_id = a.session, block_id = a.params.block_id})
+    if type(p) ~= "table" or type(p.last_exit) ~= "table" or p.child ~= nil or p.foreground ~= nil then
+      return {instance_id = st.instance_id, refused = "occupied"}
+    end
+  end
+  a.params.require_vacant = nil
+  a.params.window_id = nil
+end
 local result, err = rex.call(a.method, a.params)
 if not result then return {instance_id = st.instance_id, error = a.method .. ": " .. tostring(err)} end
 return {instance_id = st.instance_id, result = result}
@@ -423,6 +444,9 @@ func (b *RexBackend) inspect(ctx context.Context, binding BindingRecord) (Inspec
 // inspectInventory classifies a binding against one inventory and returns that
 // inventory. The generation compared is the one the same inventory read.
 func (b *RexBackend) inspectInventory(ctx context.Context, binding BindingRecord) (InspectResult, rexInventory, error) {
+	return b.inspectInventoryForClose(ctx, binding, nil)
+}
+func (b *RexBackend) inspectInventoryForClose(ctx context.Context, binding BindingRecord, vacant *vacantClose) (InspectResult, rexInventory, error) {
 	if err := binding.Validate(); err != nil {
 		return InspectResult{}, rexInventory{}, err
 	}
@@ -447,6 +471,18 @@ func (b *RexBackend) inspectInventory(ctx context.Context, binding BindingRecord
 	if nonce != binding.LaunchNonce {
 		return InspectResult{Status: InspectUnknown, ActionRequired: true, Evidence: "rex window nonce differs from binding"}, inv, nil
 	}
+	if vacant != nil {
+		want = slices.DeleteFunc(want, func(id string) bool {
+			if _, live := inv.sessionOf(id); live {
+				return false
+			}
+			vacant.absent = append(vacant.absent, id)
+			return true
+		})
+		if len(want) == 0 {
+			return InspectResult{Status: InspectAbsent}, inv, nil
+		}
+	}
 	if window, ok := inv.window(windowID); ok {
 		if window.holdsExactly(want) {
 			return InspectResult{Status: InspectPresent, Evidence: "rex window and pane inventory match"}, inv, nil
@@ -464,64 +500,49 @@ func (b *RexBackend) inspectInventory(ctx context.Context, binding BindingRecord
 // keeps that pane. A close that stops part way names the panes it closed.
 func (b *RexBackend) Close(req CloseRequest) (CloseResult, error) {
 	owned, _ := rexBoundBlocks(req.Binding)
-	// A tab identity that carries another launch's nonce names no launch.
-	if _, nonce, err := parseRexWindowResource(req.Binding); err == nil && nonce != req.Binding.LaunchNonce {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: "rex window nonce differs from binding; no pane was closed"}, nil
-	}
 	instance := strings.TrimPrefix(req.Binding.InstanceIdentity, rexInstancePrefix)
-	var inv rexInventory
-	var closed []string
-	result, err := ownedTerminalClose{backend: "rex", container: "window", terminal: "pane",
-		inspect: func(ctx context.Context) (InspectResult, error) {
-			result, listed, err := b.inspectInventory(ctx, req.Binding)
-			inv = listed
-			return result, err
+	windowID, _, _ := parseRexWindowResource(req.Binding)
+	var window rexListedWindow
+	result := ownedTerminalClose{
+		vacant: req.vacant, backend: "rex", terminal: "pane", owned: owned,
+		checkVacant: func(ctx context.Context, id string) error {
+			rows, err := b.paneProcesses(ctx, instance, window.Session, []string{id})
+			if err != nil {
+				return err
+			}
+			if !rows[id].exited {
+				return fmt.Errorf("rex pane %s still has a process", id)
+			}
+			return nil
 		},
-		owned: owned,
-		containerID: func() (string, error) {
-			id, _, err := parseRexWindowResource(req.Binding)
-			return id, err
+		inspect: func(ctx context.Context) (InspectResult, error) {
+			inspected, inv, err := b.inspectInventoryForClose(ctx, req.Binding, req.vacant)
+			window, _ = inv.window(windowID)
+			return inspected, err
 		},
 		closeTerminal: func(ctx context.Context, id string) error {
-			session, ok := inv.sessionOf(id)
-			if !ok {
-				return errRexPaneMissing
-			}
-			_, _, err := b.guarded(ctx, instance, session, "block.close", map[string]any{"session_id": "session:" + session, "block_id": "block:" + id})
-			if err == nil {
-				closed = append(closed, id)
-			}
+			_, _, err := b.guarded(ctx, instance, window.Session, "block.close", map[string]any{"session_id": "session:" + window.Session, "window_id": "window:" + window.ID, "block_id": "block:" + id, "require_vacant": req.vacant != nil})
 			return err
 		},
 		targetMissing: rexPaneMissing,
-		stillLive: func(ctx context.Context, _ string, owned []string) (int, error) {
+		verifyAbsent: func(ctx context.Context, owned []string) error {
 			listed, err := b.inventory(ctx)
 			if err != nil {
-				return 0, err
+				return err
 			}
-			// A restarted server restores the closed panes under the same IDs.
 			if listed.Instance != instance {
-				return 0, fmt.Errorf("rex server generation changed to %s after the close; %s", listed.Instance, rexClosedPanes(closed))
+				return fmt.Errorf("rex server generation changed to %s after the close", listed.Instance)
 			}
-			return listed.live(owned), nil
+			if listed.live(owned) > 0 {
+				return errors.New("bound rex panes are still live")
+			}
+			return nil
 		},
 	}.run()
-	if err == nil {
-		return result, nil
+	if result.Outcome == OutcomeActionRequired && len(result.Closed) == 0 {
+		result.Reason += "; no pane was closed before it"
 	}
-	var refused *rexRefusedError
-	if errors.As(err, &refused) {
-		return CloseResult{Outcome: OutcomeActionRequired, Reason: fmt.Sprintf("%v; %s", err, rexClosedPanes(closed))}, nil
-	}
-	return CloseResult{}, fmt.Errorf("%w; %s", err, rexClosedPanes(closed))
-}
-
-// rexClosedPanes names the panes an interrupted close had already closed.
-func rexClosedPanes(closed []string) string {
-	if len(closed) == 0 {
-		return "no pane was closed before it"
-	}
-	return "panes closed before it: " + strings.Join(closed, ", ")
+	return result, nil
 }
 
 func (b *RexBackend) Focus(req FocusRequest) (FocusResult, error) {
@@ -853,6 +874,8 @@ func parseRexBlock(block rexViewBlock) (id string, terminal bool, err error) {
 // so the one guarded call that returned it changed nothing.
 type rexRefusedError struct{ instance string }
 
+func (e *rexRefusedError) Unwrap() error { return errCloseRefused }
+
 func (e *rexRefusedError) Error() string {
 	return fmt.Sprintf("rex server generation changed to %s, so this call changed nothing", e.instance)
 }
@@ -868,12 +891,7 @@ func (e *rexScriptError) beforeMethod() bool {
 	return strings.HasPrefix(e.message, "server.status:") || strings.HasPrefix(e.message, "session.attach:")
 }
 
-var errRexPaneMissing = errors.New("rex pane is absent")
-
 func rexPaneMissing(err error) bool {
-	if errors.Is(err, errRexPaneMissing) {
-		return true
-	}
 	var scriptErr *rexScriptError
 	return errors.As(err, &scriptErr) && !scriptErr.beforeMethod() && strings.Contains(scriptErr.message, "code=not_found")
 }
@@ -902,6 +920,12 @@ func (b *RexBackend) guarded(ctx context.Context, instance, session, method stri
 	}
 	live := strings.ToLower(*parsed.InstanceID)
 	if parsed.Refused != nil {
+		if *parsed.Refused == "occupied" {
+			return live, nil, fmt.Errorf("%w: rex pane is occupied", errCloseRefused)
+		}
+		if *parsed.Refused == "window" {
+			return live, nil, fmt.Errorf("%w: rex pane left the bound tab", errCloseRefused)
+		}
 		return live, nil, &rexRefusedError{instance: live}
 	}
 	if live != instance {

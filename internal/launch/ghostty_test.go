@@ -18,15 +18,16 @@ import (
 )
 
 type fakeGhostty struct {
-	mu        sync.Mutex
-	log       [][]string
-	version   string
-	windows   []fakeGhosttyWindow
-	seq       int
-	fail      string
-	unhealthy bool
-	processes string
-	reuseNext string
+	mu         sync.Mutex
+	log        [][]string
+	generation string
+	version    string
+	windows    []fakeGhosttyWindow
+	seq        int
+	fail       string
+	unhealthy  bool
+	processes  string
+	reuseNext  string
 }
 
 type fakeGhosttyWindow struct {
@@ -47,6 +48,8 @@ func (f *fakeGhostty) run(_ context.Context, args ...string) (string, error) {
 		return "", errors.New("injected failure")
 	}
 	switch op {
+	case "app-generation":
+		return f.generation, nil
 	case "version":
 		return f.version, nil
 	case "new-window":
@@ -161,7 +164,7 @@ func (f *fakeGhostty) ops() [][]string {
 
 func newFakeGhosttyBackend(t *testing.T) (*GhosttyBackend, *fakeGhostty) {
 	t.Helper()
-	fake := &fakeGhostty{version: "1.3.1"}
+	fake := &fakeGhostty{version: "1.3.1", generation: "731:1700000000.125"}
 	backend := NewGhosttyBackend()
 	backend.hostname = func() (string, error) { return "host.test", nil }
 	backend.run = fake.run
@@ -378,42 +381,54 @@ func TestGhosttyCreateSendsExactLineAfterHealthGate(t *testing.T) {
 	_ = created
 }
 
-func TestGhosttyCloseRefusesWindowIDReuseWithOtherTerminals(t *testing.T) {
-	backend, fake := newFakeGhosttyBackend(t)
-	project := t.TempDir()
-	root := tmuxTestRoot(t, "claude")
-	plan := ghosttyTestPlan(project, "019c5a10-75d8-7eef-8db7-5ee77f70eaa5")
-	plan.Agents = plan.Agents[:1]
-	created, err := backend.Create(CreateRequest{ProjectRoot: project, Session: "collab", Plan: plan, AMQPath: writeGhosttySleepAMQ(t), Root: root})
-	if err != nil {
-		t.Fatal(err)
+// agent-message-queue-z99p: close must account for every bound terminal,
+// including a terminal still present outside its original window.
+func TestGhosttyCloseRefusesUncertainLayout(t *testing.T) {
+	for _, scenario := range []string{"changed inventory", "moved terminals", "restarted app"} {
+		t.Run(scenario, func(t *testing.T) {
+			backend, fake := newFakeGhosttyBackend(t)
+			project := t.TempDir()
+			req := CreateRequest{ProjectRoot: project, Session: "collab", Plan: ghosttyTestPlan(project, testLaunchNonce), AMQPath: writeGhosttySleepAMQ(t), Root: tmuxTestRoot(t, "claude", "codex")}
+			created, err := backend.Create(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch scenario {
+			case "changed inventory":
+				fake.windows[0].terminals = append(fake.windows[0].terminals, fake.nextUUID())
+			case "moved terminals":
+				fake.windows[0].id = "other-window"
+			case "restarted app":
+				fake.generation = "732:1700000012.25"
+			}
+			before := len(fake.ops())
+			closed, err := backend.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
+			if err != nil || closed.Outcome != OutcomeActionRequired || closed.Reason == "" || indexOfGhosttyOp(fake.ops()[before:], "close-terminal") >= 0 {
+				t.Fatalf("Close = %#v, %v; calls %v", closed, err, fake.ops()[before:])
+			}
+		})
 	}
-	fake.mu.Lock()
-	if len(fake.windows) != 1 {
-		fake.mu.Unlock()
-		t.Fatalf("windows = %#v", fake.windows)
-	}
-	fake.windows[0].terminals = []string{"019C5A10-75D8-7EEF-8DB7-FFFFFFFFFFFF"}
-	fake.mu.Unlock()
+}
 
-	inspection, err := backend.Inspect(InspectRequest{Binding: created.Binding, Root: root})
-	if err != nil || inspection.Status != InspectUnknown || !inspection.ActionRequired {
-		t.Fatalf("Inspect = %#v, %v, want unknown", inspection, err)
-	}
-	closed, err := backend.Close(CloseRequest{Binding: created.Binding, Root: root})
+// agent-message-queue-z99p: a failure after the first close used to discard its effect.
+func TestGhosttyCloseReportsInterruptedBatch(t *testing.T) {
+	b, fake := newFakeGhosttyBackend(t)
+	project := t.TempDir()
+	req := CreateRequest{ProjectRoot: project, Session: "collab", Plan: ghosttyTestPlan(project, testLaunchNonce), AMQPath: writeGhosttySleepAMQ(t), Root: tmuxTestRoot(t, "claude", "codex")}
+	created, err := b.Create(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if closed.Outcome != OutcomeClosed {
-		t.Fatalf("Close = %#v, want closed because bound terminals are already gone", closed)
+	ids := ghosttyBoundTerminals(created.Binding)
+	b.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "close-terminal" && args[1] == ids[1] {
+			return "", errors.New("close acknowledgement lost")
+		}
+		return fake.run(ctx, args...)
 	}
-	if indexOfGhosttyOp(fake.ops(), "close-window") >= 0 {
-		t.Fatalf("close-window invoked for reused window id: %v", fake.ops())
-	}
-	fake.mu.Lock()
-	defer fake.mu.Unlock()
-	if len(fake.windows) != 1 || len(fake.windows[0].terminals) != 1 || fake.windows[0].terminals[0] != "019C5A10-75D8-7EEF-8DB7-FFFFFFFFFFFF" {
-		t.Fatalf("reused window terminals mutated: %#v", fake.windows)
+	closed, err := b.Close(CloseRequest{Binding: created.Binding, Root: req.Root})
+	if err != nil || closed.Outcome != OutcomeActionRequired || !reflect.DeepEqual(closed.Closed, ids[:1]) || !reflect.DeepEqual(closed.Uncertain, ids[1:]) {
+		t.Fatalf("Close = %#v, %v", closed, err)
 	}
 }
 

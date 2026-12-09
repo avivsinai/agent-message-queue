@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 )
 
@@ -152,59 +153,6 @@ func (b *TmuxBackend) paneIDsInWindow(ctx context.Context, windowID string) (map
 	return tmuxPaneIDSet(out), nil
 }
 
-func (b *TmuxBackend) authorizedOwnedPanes(ctx context.Context, binding BindingRecord) ([]string, error) {
-	launcher := binding.Placement.Effective.LauncherPane
-	expected := tmuxPersistedPaneHandles(binding)
-	agents := tmuxBindingAgents(binding)
-	candidates := make(map[string]string)
-	for id, handle := range expected {
-		if id != "" && id != launcher {
-			candidates[id] = handle
-		}
-	}
-	for _, windowID := range tmuxBoundWindowIDs(binding) {
-		live, err := b.paneIDsInWindow(ctx, windowID)
-		if err != nil {
-			if tmuxTargetMissing(err) {
-				continue
-			}
-			return nil, err
-		}
-		for id := range live {
-			if id == "" || id == launcher {
-				continue
-			}
-			if _, ok := candidates[id]; !ok {
-				candidates[id] = ""
-			}
-		}
-	}
-	owned := make([]string, 0, len(candidates))
-	for id, expectedHandle := range candidates {
-		handle, nonce, err := b.paneMarkers(ctx, id)
-		if err != nil {
-			if tmuxTargetMissing(err) {
-				continue
-			}
-			return nil, err
-		}
-		if handle == "" || nonce != binding.LaunchNonce {
-			continue
-		}
-		if expectedHandle != "" && handle != expectedHandle {
-			continue
-		}
-		if expectedHandle == "" && !agents[handle] {
-			continue
-		}
-		owned = append(owned, id)
-	}
-	if len(owned) == 0 && len(expected) == 0 {
-		return nil, errOwnedPaneIdentityUnavailable
-	}
-	return owned, nil
-}
-
 func (b *TmuxBackend) paneMarkers(ctx context.Context, paneID string) (string, string, error) {
 	out, err := b.run(ctx, b.args("display-message", "-p", "-t", paneID, tmuxFormat("@amq_pane_agent", "@amq_launch_nonce"))...)
 	if err != nil {
@@ -234,21 +182,40 @@ func (b *TmuxBackend) paneAuthenticated(ctx context.Context, paneID, expectedHan
 	return true, nil
 }
 
-func (b *TmuxBackend) killAuthorizedPanes(ctx context.Context, binding BindingRecord, panes []string) error {
-	expected := tmuxPersistedPaneHandles(binding)
-	for _, pane := range panes {
-		ok, err := b.paneAuthenticated(ctx, pane, expected[pane], binding.LaunchNonce)
-		if err != nil {
-			return err
-		}
-		if !ok {
-			return errOwnedPaneIdentityUnavailable
-		}
-		if _, err := b.run(ctx, b.args("kill-pane", "-t", pane)...); err != nil && !tmuxTargetMissing(err) {
-			return fmt.Errorf("close tmux pane %s: %w", pane, err)
-		}
+// The tmux server evaluates the generation and pane markers in the command
+// queue that performs the kill, even if the socket was rebound since Inspect.
+func (b *TmuxBackend) closeBoundPane(ctx context.Context, pane, handle, nonce, epoch, started string, placement tmuxClosePlacement) error {
+	guard := "#{==:#{pane_id}," + pane + "}"
+	for _, marker := range [][2]string{{"pid", epoch}, {"start_time", started}, {"@amq_pane_agent", handle}, {tmuxPaneNonceOption, nonce}} {
+		guard = "#{&&:" + guard + ",#{==:#{" + marker[0] + "}," + marker[1] + "}}"
+	}
+	if placement.field != "" {
+		guard = "#{&&:" + guard + ",#{pane_dead}}"
+		guard = "#{&&:" + guard + ",#{==:#{" + placement.field + "}," + placement.id + "}}"
+	}
+	out, err := b.run(ctx, b.args("if-shell", "-F", "-t", pane, guard, "kill-pane -t "+pane+" ; display-message -p closed", "display-message -p refused")...)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(out) != "closed" {
+		return fmt.Errorf("%w: %s", errCloseRefused, ownedPaneIdentityUnavailable)
 	}
 	return nil
+}
+
+const tmuxStartPrefix = "tmux:v1:server-start:"
+
+func tmuxServerStart(binding BindingRecord) string {
+	for _, r := range binding.Resources.Resources {
+		if v, ok := strings.CutPrefix(r.OpaqueID, tmuxStartPrefix); ok && r.Agent == "" {
+			return v
+		}
+	}
+	return ""
+}
+func positiveTmuxNumber(raw string) bool {
+	v, err := strconv.ParseUint(raw, 10, 64)
+	return err == nil && v > 0
 }
 
 func (b *TmuxBackend) checkBindingEpoch(ctx context.Context, binding BindingRecord) error {
@@ -291,11 +258,15 @@ func (b *TmuxBackend) withServerEpoch(ctx context.Context, resources []ResourceI
 	if parseTmuxEpoch(BindingRecord{Resources: ResourceIdentitySet{Resources: resources}}) != "" {
 		return resources, nil
 	}
-	epoch, err := b.serverEpoch(ctx)
+	out, err := b.run(ctx, b.args("display-message", "-p", tmuxFormat("pid", "start_time"))...)
 	if err != nil {
 		return nil, fmt.Errorf("persist tmux server epoch: %w", err)
 	}
-	return append(append([]ResourceIdentity(nil), resources...), ResourceIdentity{OpaqueID: tmuxEpochPrefix + epoch}), nil
+	fields := strings.Split(strings.TrimSpace(out), tmuxFieldSeparator)
+	if len(fields) != 2 || !positiveTmuxNumber(fields[0]) || !positiveTmuxNumber(fields[1]) {
+		return nil, fmt.Errorf("tmux server generation unavailable")
+	}
+	return append(append([]ResourceIdentity(nil), resources...), ResourceIdentity{OpaqueID: tmuxEpochPrefix + fields[0]}, ResourceIdentity{OpaqueID: tmuxStartPrefix + fields[1]}), nil
 }
 
 func parseTmuxEpoch(binding BindingRecord) string {
@@ -313,10 +284,67 @@ func parseTmuxEpoch(binding BindingRecord) string {
 func withoutTmuxEpoch(resources []ResourceIdentity) []ResourceIdentity {
 	out := make([]ResourceIdentity, 0, len(resources))
 	for _, resource := range resources {
-		if resource.Agent == "" && strings.HasPrefix(resource.OpaqueID, tmuxEpochPrefix) {
+		if resource.Agent == "" && (strings.HasPrefix(resource.OpaqueID, tmuxEpochPrefix) || strings.HasPrefix(resource.OpaqueID, tmuxStartPrefix)) {
 			continue
 		}
 		out = append(out, resource)
 	}
 	return out
+}
+
+type tmuxClosePlacement struct{ field, id string }
+
+// vacantPaneInventory removes only panes proven absent across this server
+// generation. Inspect authenticates the remaining layout. The placement ID
+// also fences the native kill if a pane moves after inspection.
+func (b *TmuxBackend) vacantPaneInventory(ctx context.Context, binding BindingRecord, vacant *vacantClose) (BindingRecord, tmuxClosePlacement, error) {
+	var placement tmuxClosePlacement
+	out, err := b.run(ctx, b.args("list-panes", "-a", "-F", tmuxFormat("pid", "start_time", "pane_id", "window_id", "session_id"))...)
+	if err != nil {
+		if !tmuxNoServer(out, b.socketPath(), err) || binding.Placement.Effective.LauncherPane != "" {
+			return binding, placement, err
+		}
+		vacant.absent = tmuxOwnedPaneIDs(binding)
+		return binding, placement, nil
+	}
+	type location struct{ window, session string }
+	locations := map[string]location{}
+	epoch, started := parseTmuxEpoch(binding), tmuxServerStart(binding)
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := strings.Split(line, tmuxFieldSeparator)
+		if len(f) != 5 || f[0] != epoch || f[1] != started || !tmuxPaneID(f[2]) || !tmuxObjectID(f[3], '@') || !tmuxObjectID(f[4], '$') {
+			return binding, placement, errTmuxServerEpochMismatch
+		}
+		if _, seen := locations[f[2]]; seen {
+			return binding, placement, errOwnedPaneIdentityUnavailable
+		}
+		locations[f[2]] = location{f[3], f[4]}
+	}
+	if window, ok := parseTmuxWindowOwned(binding); ok && tmuxObjectID(window, '@') {
+		placement = tmuxClosePlacement{"window_id", window}
+	} else if session, _, err := parseTmuxSessionResource(binding); err == nil && tmuxObjectID(session, '$') {
+		placement = tmuxClosePlacement{"session_id", session}
+	} else if launcher := binding.Placement.Effective.LauncherPane; tmuxPaneID(launcher) && locations[launcher].window != "" {
+		placement = tmuxClosePlacement{"window_id", locations[launcher].window}
+	}
+	var remaining []ResourceIdentity
+	for _, r := range binding.Resources.Resources {
+		if r.Agent != "" {
+			pane, ok := parseTmuxPaneResource(r.OpaqueID)
+			if !ok {
+				return binding, placement, errOwnedPaneIdentityUnavailable
+			}
+			where, live := locations[pane]
+			if !live {
+				vacant.absent = append(vacant.absent, pane)
+				continue
+			}
+			if placement.field == "" || placement.field == "window_id" && where.window != placement.id || placement.field == "session_id" && where.session != placement.id {
+				return binding, placement, errOwnedPaneIdentityUnavailable
+			}
+		}
+		remaining = append(remaining, r)
+	}
+	binding.Resources.Resources = remaining
+	return binding, placement, nil
 }

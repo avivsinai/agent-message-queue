@@ -27,9 +27,6 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// ExitPlanMode carries the whole plan in its hook input.
-const maxWakeDialogHookInputBytes = 8 << 20
-
 // wakeDialogHookInput is the part of Claude Code's hook input the receiver
 // reads.
 type wakeDialogHookInput struct {

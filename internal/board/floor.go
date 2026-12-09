@@ -177,6 +177,10 @@ type Station struct {
 	// only when another state rule won; the may_wait_on_prompt state reads
 	// it when nothing else applies.
 	DialogMay string `json:"dialog_may,omitempty"`
+	// lastReadAt and eligibleArrived keep the seat's drain and oldest
+	// wake-eligible unread timestamps for silence checks without changing JSON.
+	lastReadAt      time.Time
+	eligibleArrived time.Time
 }
 
 // SeatDialog is one seat's waiting prompt, as doctor --ops dated it.
@@ -265,6 +269,17 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 			}
 		}
 	}
+	openObligation := map[[2]string]bool{}
+	for _, ask := range m.openWork {
+		if ask.Owner.Project == "" && ask.Owner.Handle != "" {
+			openObligation[[2]string{ask.Owner.Session, ask.Owner.Handle}] = true
+		}
+	}
+	for _, ask := range m.Asks {
+		if !ask.Human && (ask.Kind == "todo" || ask.Kind == "review_request") && ask.Owner.Project == "" && ask.Owner.Handle != "" {
+			openObligation[[2]string{ask.Owner.Session, ask.Owner.Handle}] = true
+		}
+	}
 	handleSessions := map[string]int{}
 	for _, rs := range m.Roster {
 		for _, a := range append(append([]RosterAgent{}, rs.Agents...), rs.Quiet...) {
@@ -280,7 +295,7 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 			}
 			key := [2]string{a.Session, a.Handle}
 			work := append([]owned{}, bySeat[key]...)
-			ownsWork := len(work) > 0
+			ownsWork := len(work) > 0 || openObligation[key]
 			if shared := byHandle[a.Handle]; len(shared) > 0 {
 				work = append(work, shared...)
 				// A card that names only the handle is this seat's work
@@ -405,6 +420,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	st.WorkMeasured, st.WorkWhyMissing = workWhy == "", workWhy
 	st.EvidenceAt = newestEvidence(a)
 	st.StartedAt = a.StartedAt
+	st.lastReadAt = a.LastReadAt
 	for i := range a.Usage {
 		if a.Usage[i].Window == usage.Window5h {
 			u := a.Usage[i]
@@ -480,6 +496,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	oldestEligible := max(0, now.Sub(eligibleArrived))
 	if eligibleCount > 0 {
 		st.OldestEligibleUnreadAgeSeconds = oldestEligible.Seconds()
+		st.eligibleArrived = eligibleArrived
 	}
 	freshMail := a.Counted && eligibleCount > 0 && oldestEligible < cfg.StaleAfter && !staleActivity
 	if !a.ValidHandle || !st.Wake.Live && !ownsWork && !recent && !freshMail && !dialogHoldsSeat(a.Dialog) {

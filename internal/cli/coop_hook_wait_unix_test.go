@@ -771,7 +771,7 @@ func TestTerminalWaitHookRequiresOptIn(t *testing.T) {
 	// installed, nothing rings, so the preamble must not tell the agent a
 	// hook wakes it.
 	var preamble bytes.Buffer
-	if err := writeCoopSessionStart(&preamble, time.Now()); err != nil {
+	if err := writeCoopSessionStart(&preamble, strings.NewReader("{}"), time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(preamble.String(), "No wake: run amq drain --for-turn between tasks.") {

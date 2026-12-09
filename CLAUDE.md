@@ -184,7 +184,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Provisioning & extras | `init`, `coop init\|exec\|join\|leave\|install-hooks\|uninstall-hooks\|hook\|parent-start`, `swarm ...` (bridge to Claude Code Agent Teams; a teammate still needs the team leader to relay AMQ messages) |
 
 - Exit codes: `0` success, `1` general error, `2` usage, `3` not found, `4`
-  timeout, `5` context mismatch, `6` action required (`--json` preserves exit
+  timeout, `5` pinned context mismatch (root or `AM_ME`), `6` action required (`--json` preserves exit
   codes). `amq handoff` with the sender as the reviewer is a usage error (exit
   `2`).
 - `--json-schema` requires `--json` and is supported by `amq doctor` and

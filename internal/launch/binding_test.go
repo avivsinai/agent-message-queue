@@ -134,3 +134,29 @@ func TestLoadBindingRejectsPermissiveOrSymlinkState(t *testing.T) {
 		t.Fatal("LoadBinding followed a symlink")
 	}
 }
+
+func TestBindingRevisionEffectiveGeneration(t *testing.T) {
+	_, root := openTestRoot(t)
+	record := validBinding()
+	if got := record.EffectiveGeneration(); got != record.LaunchNonce {
+		t.Fatalf("empty revision EffectiveGeneration = %q, want %q", got, record.LaunchNonce)
+	}
+	bad := record
+	bad.Revision = "not-a-uuid"
+	if err := bad.Validate(); err == nil || !strings.Contains(err.Error(), "revision") {
+		t.Fatalf("invalid revision Validate = %v, want revision error", err)
+	}
+	rev := "019c5a20-4411-7a01-9c22-112233445566"
+	record.Revision = rev
+	lease := mustAcquireLease(t, root)
+	if err := WriteBinding(root, lease, record); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadBinding(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.LaunchNonce != record.LaunchNonce || got.Revision != rev || got.EffectiveGeneration() != rev {
+		t.Fatalf("loaded revision = %#v, effective=%q, want %q", got, got.EffectiveGeneration(), rev)
+	}
+}

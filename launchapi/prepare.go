@@ -41,7 +41,7 @@ func prepareInputs(request PrepareRequestV1) (internallaunch.PrepareRequest, int
 	if err != nil {
 		return internallaunch.PrepareRequest{}, internallaunch.PrepareDependencies{}, err
 	}
-	trustStore, err := internallaunch.OpenTrustStoreForBase(stateDir, request.Target.ProjectRoot, request.Target.BaseRoot)
+	trustStore, err := internallaunch.OpenSessionTrustStore(stateDir, request.Target.ProjectRoot, request.Target.BaseRoot, request.Target.SessionRoot)
 	if err != nil {
 		return internallaunch.PrepareRequest{}, internallaunch.PrepareDependencies{}, fmt.Errorf("open launch trust store: %w", err)
 	}
