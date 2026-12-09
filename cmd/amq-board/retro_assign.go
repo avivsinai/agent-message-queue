@@ -101,7 +101,7 @@ func openRetroFix(state board.Snapshot, now time.Time, metric, seat string) (str
 }
 
 func newRetroFixRequest(owner string, fix board.RetroFixBaseline, now time.Time) (board.AnswerRequest, error) {
-	random := make([]byte, 8)
+	random := make([]byte, 6)
 	if _, err := rand.Read(random); err != nil {
 		return board.AnswerRequest{}, fmt.Errorf("mint owner action id: %w", err)
 	}
@@ -169,7 +169,10 @@ func runRetroAssign(ctx context.Context, metric, target, owner, seat, window str
 	}
 	fix, result := assignRetroFix(ctx, store, env, state, metric, value, owner, seat, period, cfg.Board,
 		func(ctx context.Context) bool { return installedOwnerVersion(ctx, env) == started })
-	if result.Reason != "" || !result.OK {
+	if result.Reason != "" || result.Indeterminate || result.ID == "" {
+		if result.Reason == "" {
+			result.Reason = fmt.Sprintf("owner send did not report delivery: %+v", result)
+		}
 		fmt.Fprintln(os.Stderr, "amq-board:", result.Reason)
 		if result.CheckThread != "" {
 			fmt.Fprintln(os.Stderr, result.CheckThread)

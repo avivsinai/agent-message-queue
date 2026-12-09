@@ -1,0 +1,114 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+func retroFixSends(t *testing.T, f *answerFixture) []thread.Entry {
+	t.Helper()
+	raw := f.run("thread", "--root", f.store.BaseRoot, "--id", "p2p/user__worker", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	f := newAnswerFixtureMode(t, exe, "", false, true, "")
+	testenv.ClearSessionRouting()
+	t.Setenv("AM_ME", thread.HumanHandle)
+	t.Setenv("AMQ_NO_UPDATE_CHECK", "1")
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Chdir(f.projectDir)
+
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	state.HistoryBaseline = time.Now().UTC().Add(-2 * time.Hour)
+	raw, _ := json.Marshal(state)
+	if err := os.WriteFile(filepath.Join(f.store.Dir, "snapshot.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code := 0
+	out, trace := captureTestOutput(t, func() {
+		code = run([]string{"retro", "--assign", "closed", "--target", "2", "--owner", "worker", "--window", "1h"})
+	})
+	if code != 0 {
+		t.Fatalf("first assignment = %d, stderr=%s", code, trace)
+	}
+	sent := retroFixSends(t, f)
+	if len(sent) != 1 || sent[0].Kind != "todo" || !slices.Contains(sent[0].Labels, board.RetroFixEvent) {
+		t.Fatalf("assigned request = %+v", sent)
+	}
+	fix, err := board.ParseRetroFix(sent[0].Context)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request, err := newRetroFixRequest("worker", fix, time.Now())
+	if err != nil || !board.ValidateOwnerSend(request) {
+		t.Fatalf("new assignment request is invalid: %v", err)
+	}
+	if err != nil || fix.Period != time.Hour || fix.Target != 2 || fix.BaselineSince.IsZero() || fix.Started.IsZero() {
+		t.Fatalf("typed fix = %+v, %v", fix, err)
+	}
+	if !strings.Contains(out, "baseline") || !strings.Contains(out, sent[0].ID) {
+		t.Fatalf("assignment output = %q", out)
+	}
+
+	code = 0
+	_, duplicateText := captureTestOutput(t, func() {
+		code = run([]string{"retro", "--assign", "closed", "--target", "2", "--owner", "worker", "--window", "1h"})
+	})
+	if code == 0 || len(retroFixSends(t, f)) != 1 || !strings.Contains(duplicateText, sent[0].ID) {
+		t.Fatalf("duplicate: code %d, stderr %s", code, duplicateText)
+	}
+	state, err = f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := openRetroFix(state, time.Now(), "closed", "")
+	if err != nil || id != sent[0].ID {
+		t.Fatalf("duplicate identity = %q, %v", id, err)
+	}
+	raw, _ = json.Marshal(sent[0].Context)
+	var saved map[string]any
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved["event"] != "retro-fix" || saved["window_seconds"] != float64(3600) {
+		t.Fatalf("published context = %#v", saved)
+	}
+}
+
+func TestRetroAssignRejectsBadArgumentsBeforeRefresh(t *testing.T) {
+	if _, err := parseRetroAssign("median_wait", "3", "worker", "", "14d", false); err == nil {
+		t.Fatal("ambiguous metric accepted")
+	}
+	if _, err := parseRetroAssign("seat_done_median", "3", "worker", "", "14d", false); err == nil {
+		t.Fatal("seat metric without seat accepted")
+	}
+	if _, err := parseRetroAssign("owner_wait_total", "3", "worker", "you", "14d", false); err == nil {
+		t.Fatal("fleet owner wait with a seat accepted")
+	}
+	if _, err := parseRetroAssign("closed", "1.5", "worker", "", "14d", false); err == nil {
+		t.Fatal("fractional closure target accepted")
+	}
+}

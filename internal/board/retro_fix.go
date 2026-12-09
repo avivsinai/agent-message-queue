@@ -186,7 +186,7 @@ func (s Snapshot) NewRetroFixBaseline(name, seat string, target float64, period 
 	metric := RetroMetric(name)
 	since := now.Add(-period)
 	if code := s.retroWindowCoverage(since); code != "" {
-		return RetroFixBaseline{}, fmt.Errorf("retro baseline unavailable (%s): choose a window covered by complete retained history", code)
+		return RetroFixBaseline{}, fmt.Errorf("retro baseline unavailable (%s): [%s, %s) is not covered by retained history beginning %s", code, since.Format(time.RFC3339), now.Format(time.RFC3339), s.HistoryBaseline.Format(time.RFC3339))
 	}
 	view := s.retroRange(since, now, now, cfg)
 	fix := RetroFixBaseline{Event: RetroFixEvent, Metric: metric, Seat: seat, Target: target,
