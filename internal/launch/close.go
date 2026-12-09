@@ -352,6 +352,9 @@ func (req LayoutCloseRequest) checkSeat(b BindingRecord, t LayoutCloseTarget) (s
 	if ticket.TmuxPane != nil {
 		layout = ticket.TmuxPane.LayoutNonce
 		resource = tmuxPaneResource(ticket.TmuxPane.Pane)
+	} else if ticket.SeatLayoutNonce != "" {
+		layout = ticket.SeatLayoutNonce
+		resource = ticket.SeatResource
 	}
 	if ticket.GhosttySeat != nil {
 		layout = ticket.GhosttySeat.Layout

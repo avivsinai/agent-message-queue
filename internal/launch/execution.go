@@ -74,7 +74,12 @@ type ExecutionTicket struct {
 	RecoveryAttempt   *TmuxSeatAttempt   `json:"recovery_attempt,omitempty"`
 	RecoverExitedSeat bool               `json:"recover_exited_seat,omitempty"`
 	TmuxPane          *TmuxSeatProcess   `json:"tmux_pane,omitempty"`
-	Version           int                `json:"version"`
+	// SeatLayoutNonce and SeatResource associate a single-seat replacement
+	// ticket with its immutable layout LaunchNonce and bound resource when
+	// no retained TmuxPane anchor was bound.
+	SeatLayoutNonce string `json:"seat_layout_nonce,omitempty"`
+	SeatResource    string `json:"seat_resource,omitempty"`
+	Version         int    `json:"version"`
 
 	Handle             string      `json:"handle"`
 	LaunchNonce        string      `json:"launch_nonce"`
@@ -322,11 +327,22 @@ func (ticket ExecutionTicket) Validate() error {
 		}
 	}
 	if ticket.TmuxPane != nil {
-		if !ticket.RecoverExitedSeat {
+		if !ticket.RecoverExitedSeat && ticket.Backend != LauncherTMux {
 			return fmt.Errorf("unexpected tmux seat identity")
 		}
 		if err := ticket.TmuxPane.validate(); err != nil {
 			return err
+		}
+	}
+	if ticket.SeatLayoutNonce != "" || ticket.SeatResource != "" {
+		if ticket.Backend != LauncherTMux || !validUUID(ticket.SeatLayoutNonce) {
+			return fmt.Errorf("invalid seat layout association")
+		}
+		if _, ok := parseTmuxPaneResource(ticket.SeatResource); !ok {
+			return fmt.Errorf("invalid seat resource association")
+		}
+		if ticket.TmuxPane != nil && (ticket.TmuxPane.LayoutNonce != ticket.SeatLayoutNonce || tmuxPaneResource(ticket.TmuxPane.Pane) != ticket.SeatResource) {
+			return fmt.Errorf("seat layout association conflicts with tmux pane anchor")
 		}
 	}
 	if ticket.Mode != AdapterModeMint && ticket.Mode != AdapterModeCapture && ticket.Mode != AdapterModeUnsupported {
@@ -897,7 +913,7 @@ func prepareExecution(root *fsq.DeliveryRoot, handle, nonce string, envelope Exe
 			return ticket, err
 		}
 	}
-	if ticket.RecoverExitedSeat {
+	if ticket.RecoverExitedSeat || (ticket.Backend == LauncherTMux && activeSeatOpReplaceMatches(root, ticket.Handle, ticket.LaunchNonce)) {
 		if err := bindTmuxSeatProcess(root, lease, &ticket); err != nil {
 			return ticket, err
 		}
