@@ -490,7 +490,8 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		}
 
 		// A later review_response with only a progress note (no verdict) does
-		// not clear the same reviewer's hold on the same head.
+		// not clear the same reviewer's hold on the same head, and alone does
+		// not suppress pr_unreviewed.
 		note := resp
 		note.ID, note.Key = "resp-2088-note", "s1#resp-2088-note"
 		note.Body = "I will check again on " + headA
@@ -498,6 +499,22 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		mNote := buildSnapshot(headA, req, resp, note).ProjectCheck(DefaultConfig(), now, Freshness{})
 		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mNote); len(got) != 0 {
 			t.Fatalf("later non-verdict note cleared hold: got=%+v", got)
+		}
+		mNoteOnly := buildSnapshot(headA, req, note).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mNoteOnly); len(got) != 1 {
+			t.Fatalf("standalone progress note suppressed pr_unreviewed: got=%+v", got)
+		}
+
+		// Explicit leading GO takes precedence over explanatory prose like "no blocking findings".
+		goProse := resp
+		goProse.ID, goProse.Key = "resp-2088-go-prose", "s1#resp-2088-go-prose"
+		goProse.Body = "GO on " + headA + " - no blocking findings."
+		mGoProse := buildSnapshot(headA, req, goProse).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mGoProse); len(got) != 1 {
+			t.Fatalf("explicit GO with prose blocked approval notice: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mGoProse); len(got) != 0 {
+			t.Fatalf("explicit GO with prose fired pr_unreviewed: got=%+v", got)
 		}
 	})
 

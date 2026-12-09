@@ -33,10 +33,10 @@ type amqPRReview struct {
 }
 
 func (r *amqPRReview) recordHeadVerdict(seat Participant, v amqSeatVerdict) {
-	r.reviewedHead = true
-	if v.verdict == "" {
+	if !format.IsValidReviewVerdict(v.verdict) {
 		return
 	}
+	r.reviewedHead = true
 	if r.bySeat == nil {
 		r.bySeat = map[Participant]amqSeatVerdict{}
 	}
@@ -330,8 +330,10 @@ func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message
 	}
 	for _, label := range msg.Labels {
 		switch strings.ToLower(strings.TrimSpace(label)) {
-		case format.ReviewVerdictChangesRequested, "changes-requested", format.ReviewVerdictHold:
+		case format.ReviewVerdictChangesRequested, "changes-requested":
 			return format.ReviewVerdictChangesRequested, commit
+		case format.ReviewVerdictHold:
+			return format.ReviewVerdictHold, commit
 		case format.ReviewVerdictGo:
 			verdict = format.ReviewVerdictGo
 		}
@@ -345,15 +347,15 @@ func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message
 	}
 	lower := strings.ToLower(probe)
 	switch {
-	case strings.Contains(lower, "changes requested"),
-		strings.Contains(lower, "changes_requested"),
-		strings.Contains(lower, "blocking finding"),
-		hasWordPrefix(lower, "hold"),
+	case hasWordPrefix(lower, format.ReviewVerdictGo):
+		return format.ReviewVerdictGo, commit
+	case hasWordPrefix(lower, format.ReviewVerdictHold):
+		return format.ReviewVerdictHold, commit
+	case hasWordPrefix(lower, "changes requested"),
+		hasWordPrefix(lower, format.ReviewVerdictChangesRequested),
 		hasWordPrefix(lower, "no-go"),
 		hasWordPrefix(lower, "nogo"):
 		return format.ReviewVerdictChangesRequested, commit
-	case hasWordPrefix(lower, "go"):
-		return format.ReviewVerdictGo, commit
 	default:
 		return "", commit
 	}
