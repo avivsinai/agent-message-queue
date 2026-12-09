@@ -34,6 +34,10 @@ func TestFreshSeatReplacementRefusesAdoptedConversation(t *testing.T) {
 	if err == nil || reason != "adoption_fresh_conflict" {
 		t.Fatalf("fresh adopted seat replacement reason = %q, err = %v", reason, err)
 	}
+	result := ReplaceSeat(fixture.req)
+	if result.ExitCode != 6 || result.Reason != "adoption_fresh_conflict" {
+		t.Fatalf("full fresh replacement result = %+v", result)
+	}
 	if len(fixture.respawned) != 0 {
 		t.Fatalf("refused replacement started provider processes: %v", fixture.respawned)
 	}
