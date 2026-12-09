@@ -1117,17 +1117,24 @@ func (cfg *wakeConfig) endPiBridgeHoldNotice() {
 
 // Uncertain or legacy-busy holds use the shared attention ladder, which
 // is paced independently of log transitions.
-func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time) error {
+func (cfg *wakeConfig) holdPiBridgeUncertain(output wakePayload, files map[string]os.FileInfo, now time.Time, holdCause string) error {
 	cfg.piBridgeHoldActive = true
 	cfg.doorbell.recordDialogHold(now, wakeDialogRecheck)
 	persistWakeDoorbellStatusBestEffort(cfg)
 	cause := wakeDialogHoldCause{
 		marker: true,
 		noticeReason: func() string {
-			return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + cfg.me + " --for-turn."
+			return piBridgeUncertainHoldNotice(cfg.me, holdCause)
 		},
 	}
 	return presentWakeDialogHold(cfg, output, len(files), cause, false)
+}
+
+func piBridgeUncertainHoldNotice(me, holdCause string) string {
+	if holdCause == "bridge_not_ready" {
+		return "pi has no active model yet"
+	}
+	return wakePiBridgeUncertainCause + ". Run in that seat: amq drain --me " + me + " --for-turn."
 }
 
 // piBridgeAttemptAccounting advances the cohort's cadence and budget for

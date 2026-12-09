@@ -431,6 +431,9 @@ func TestWakePiBridgeStartupReadinessTransition(t *testing.T) {
 	if got := decidePiBridge(facts); got.branch != "bridge_not_ready" {
 		t.Fatalf("startup decision branch = %q, want bridge_not_ready (action=%v)", got.branch, got.action)
 	}
+	if notice := piBridgeUncertainHoldNotice(h.cfg.me, "bridge_not_ready"); notice != "pi has no active model yet" {
+		t.Fatalf("startup hold notice = %q, want active-model guidance", notice)
+	}
 	h.deliverPending()
 	h.deliver()
 	if names := h.publishedRequests(); len(names) != 0 {
