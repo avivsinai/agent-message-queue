@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -113,19 +114,45 @@ exec /bin/sleep 60
 	freshPlan.Execution = &launch.PrepareExecutionOptions{Named: true}
 	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{freshPlan}})
 	f.run("launch", "--session", "source", "--launcher", "tmux", "--json")
+	type conversationRow struct {
+		Handle string `json:"handle"`
+		ID     string `json:"id"`
+		State  string `json:"state"`
+		Source string `json:"source"`
+	}
 	var listed struct {
 		Sessions []struct {
-			Conversations []struct {
-				Handle, ID, State, Source string
-			} `json:"conversations"`
+			Name          string            `json:"name"`
+			Conversations []conversationRow `json:"conversations"`
 		} `json:"sessions"`
 	}
-	if err := json.Unmarshal(f.run("session", "list", "--json"), &listed); err != nil || len(listed.Sessions) != 1 || len(listed.Sessions[0].Conversations) != 1 {
-		t.Fatalf("saved conversations = %+v, %v", listed, err)
+	// Review of PR #2056: the backend can return before the execution
+	// wrapper saves the minted ID. Wait for that durable acknowledgement.
+	var conversation conversationRow
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		listed.Sessions = nil
+		raw := f.run("session", "list", "--json")
+		if err := json.Unmarshal(raw, &listed); err != nil {
+			t.Fatalf("decode saved conversations: %v: %s", err, raw)
+		}
+		for _, session := range listed.Sessions {
+			if session.Name != "source" || len(session.Conversations) != 1 {
+				continue
+			}
+			row := session.Conversations[0]
+			if row.Handle == "worker" && row.ID != "" && row.State == "ready" && row.Source == "launch" {
+				conversation = row
+				break
+			}
+		}
+		if conversation.ID != "" || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	conversation := listed.Sessions[0].Conversations[0]
-	if conversation.Handle != "worker" || conversation.ID == "" || conversation.State != "ready" || conversation.Source != "launch" {
-		t.Fatalf("saved conversation = %+v", conversation)
+	if conversation.ID == "" {
+		t.Fatalf("source has no ready launch conversation after ack wait: %+v", listed)
 	}
 	stopServer()
 	preview := f.run("launch", "close", "--session", "source", "--dry-run", "--json")
