@@ -52,6 +52,14 @@ func (b Beads) Assign(item, seat string) error {
 	_, err := b.Run([]string{"bd", "update", item, "--assignee", seat, "--status", "in_progress"})
 	return err
 }
+
+// Move transfers a card the authorized predecessor already holds. bd's
+// holder guard requires --force; the caller compares the current holder
+// while holding the item lock rather than using --if-assignee with --force.
+func (b Beads) Move(item, _, seat string) error {
+	_, err := b.Run([]string{"bd", "update", item, "--assignee", seat, "--status", "in_progress", "--force"})
+	return err
+}
 func (b Beads) Close(item, reason string) error {
 	_, err := b.Run([]string{"bd", "close", item, "--force", "--reason", reason})
 	return err

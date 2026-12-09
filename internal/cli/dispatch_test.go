@@ -74,6 +74,64 @@ func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
 	}
 }
 
+func TestDispatchMoveTransfersHeldCard(t *testing.T) {
+	for _, holder := range []string{"predecessor", "third seat", "unheld"} {
+		t.Run(holder, func(t *testing.T) {
+			root := initializedSendMailboxRoot(t, "lead", "first", "second", "third")
+			assignee, status := "", "open"
+			var updates [][]string
+			run := func(argv []string) ([]byte, error) {
+				switch {
+				case slices.Contains(argv, "where"):
+					return []byte(`{"path":"/project/.beads"}`), nil
+				case slices.Contains(argv, "list"):
+					return []byte(fmt.Sprintf(`[{"id":"work-6enc","status":%q,"assignee":%q}]`, status, assignee)), nil
+				case argv[1] == "update":
+					updates = append(updates, argv)
+					// bd does not allow a holder overwrite without --force.
+					if holder == "predecessor" && assignee == "first" && !slices.Contains(argv, "--force") {
+						return nil, fmt.Errorf("cannot reassign work-6enc: held by first (in_progress)")
+					}
+					for i, arg := range argv {
+						if arg == "--assignee" {
+							assignee, status = argv[i+1], "in_progress"
+						}
+					}
+					return nil, nil
+				default:
+					return nil, fmt.Errorf("unexpected command %v", argv)
+				}
+			}
+			dispatchResult(t, root, run, "assign", "work-6enc", "--me", "lead", "--to", "first", "--body", "Ship.", "--tracker", "beads")
+			if holder == "unheld" {
+				assignee = ""
+			}
+			if holder == "third seat" {
+				// The report names a foreign holder, not the predecessor. The
+				// read-compare must refuse before committing bus transfer legs.
+				assignee = "third"
+			}
+			args := []string{"move", "work-6enc", "--me", "lead", "--to", "second", "--reason", "rebalance", "--tracker", "beads", "--root", root, "--json"}
+			out, _, err := captureEnvOutput(t, func() error { return dispatchWithTools(args, run, syncSharedPR) })
+			if holder == "third seat" {
+				var result dispatch.Result
+				entries, _ := os.ReadDir(fsq.AgentInboxNew(root, "second"))
+				if GetExitCode(err) != ExitActionRequired || !strings.Contains(out, "held by third") || len(updates) != 1 || json.Unmarshal([]byte(out), &result) != nil || result.BusCommitted || len(entries) != 0 {
+					t.Fatalf("third holder: output=%q err=%v updates=%v destination=%d", out, err, updates, len(entries))
+				}
+				return
+			}
+			if err != nil || len(updates) != 2 || !slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" {
+				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
+			}
+			dispatchResult(t, root, run, args...)
+			if len(updates) != 2 {
+				t.Fatalf("%s replay: calls=%v", holder, updates)
+			}
+		})
+	}
+}
+
 func TestDispatchMoveResumesDeliveredAssignment(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead", "first", "second")
 	a := dispatchResult(t, root, dispatchTool, "assign", "item", "--body", "Ship the parser.", "--me", "lead", "--to", "first", "--tracker", "none")
