@@ -177,6 +177,9 @@ func (adapter *CodexAdapter) ValidateResumeRequest(request ResumeRequest) error 
 }
 
 func (adapter *CodexAdapter) admitResume(request ResumeRequest) (string, error) {
+	if err := validateResumeInput(request.PlanRequest, CodexProvider); err != nil {
+		return "", err
+	}
 	if request.ResumePolicy != ResumeEnabled {
 		return "", fmt.Errorf("resume plan requires resume policy %q", ResumeEnabled)
 	}
@@ -205,6 +208,9 @@ func (adapter *CodexAdapter) PlanResume(request ResumeRequest) (AgentPlan, error
 		AdapterMode: AdapterModeCapture, ResumePolicy: request.ResumePolicy,
 		LaunchNonce: request.LaunchNonce, ConversationID: request.Conversation.ID,
 		DynamicArgv: append(identity, DynamicArg{Index: len(argv) - 1, Kind: DynamicArgConversationID}),
+	}
+	if err := appendInitialInput(&plan, request.ResumeInput); err != nil {
+		return AgentPlan{}, err
 	}
 	if err := ValidateAdapterPlan(adapter, plan); err != nil {
 		return AgentPlan{}, err

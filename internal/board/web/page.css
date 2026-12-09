@@ -91,7 +91,7 @@ main, .mast-gen, footer { font-variant-numeric: tabular-nums; }
 .brand svg { flex: none; border-radius: .5rem; }
 .brand rect { fill: var(--accent); }
 .brand path { fill: var(--page); }
-.project { color: var(--muted); font-size: 1rem; overflow-wrap: anywhere; }
+.project { padding-inline-start: 1rem; border-inline-start: 1px solid var(--line); color: var(--muted); font-size: 1rem; overflow-wrap: anywhere; }
 .snapshot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .5rem 1rem; }
 .mast-gen { color: var(--muted); font-size: .875rem; text-align: right; }
 .mast :focus-visible { outline-color: var(--accent); }
@@ -471,7 +471,7 @@ footer { display: flex; justify-content: space-between; flex-wrap: wrap; gap: .5
 .station-off { --tone: var(--control); --tone-ink: var(--muted); --plate: var(--subtle); }
 .station-not_measured { --tone: var(--muted); --tone-ink: var(--muted); --plate: var(--subtle); }
 .station-unknown { --tone: var(--muted); --tone-ink: var(--muted); --plate: var(--surface); }
-.station-word { display: inline-flex; align-items: center; align-self: flex-start; min-height: 1.875rem; padding: .125rem .625rem; border: 1px solid var(--line); border-radius: 999px; color: var(--tone-ink); background: var(--surface); font-family: var(--font-ui); font-weight: 600; white-space: nowrap; }
+.station-word { display: inline-flex; gap: .25rem; align-items: center; align-self: flex-start; min-height: 1.875rem; padding: .125rem .625rem; border: 1px solid var(--line); border-radius: 999px; color: var(--tone-ink); background: var(--surface); font-family: var(--font-ui); font-weight: 600; white-space: nowrap; }
 .station-glyph { display: inline-block; min-width: 1.125em; text-align: center; }
 .state-rules { padding-left: 1.25rem; max-width: 66ch; }
 .state-rules li + li { margin-top: .375rem; }
