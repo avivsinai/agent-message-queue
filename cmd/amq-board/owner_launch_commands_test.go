@@ -58,7 +58,7 @@ exec /bin/sleep 60
 	if err := os.WriteFile(filepath.Join(configDir, "launch.json"), config, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	local, _ := json.Marshal(launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherTMux}})
+	local, _ := json.Marshal(launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherTMux, launch.LauncherCommands}})
 	if err := os.WriteFile(filepath.Join(configDir, "launch.local.json"), local, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -79,9 +79,9 @@ exec /bin/sleep 60
 		}
 		return raw
 	}
-	serverRunning := false
 	stopServer := func() {
-		if !serverRunning {
+		socket := filepath.Join(socketDir, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
+		if _, err := os.Stat(socket); os.IsNotExist(err) {
 			return
 		}
 		command := exec.Command("tmux", "kill-server")
@@ -89,7 +89,6 @@ exec /bin/sleep 60
 		if out, err := command.CombinedOutput(); err != nil {
 			t.Errorf("stop private tmux server: %v, %s", err, out)
 		}
-		serverRunning = false
 	}
 	t.Cleanup(stopServer)
 
@@ -113,7 +112,6 @@ exec /bin/sleep 60
 	}
 	freshPlan.Execution = &launch.PrepareExecutionOptions{Named: true}
 	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{freshPlan}})
-	serverRunning = true
 	f.run("launch", "--session", "source", "--launcher", "tmux", "--json")
 	var listed struct {
 		Sessions []struct {
@@ -151,7 +149,6 @@ exec /bin/sleep 60
 	}
 	replaceBoardLaunchTrust(t, store, root, launch.Plan{Version: launch.PlanVersion, Agents: []launch.AgentPlan{resumePlan}})
 	q = board.AnswerRequest{Action: board.ActionResumeSession, ActionID: ownerSendTestID("A-000000000032"), Session: "source"}
-	serverRunning = true
 	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "started" {
 		t.Fatalf("board resume = %+v", result)
 	}
