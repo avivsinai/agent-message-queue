@@ -477,7 +477,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 // addressed opener open. It follows successful delivery only, derives closure
 // from the actual kind/label combination, and ignores diagnostic write errors.
 func warnProgressReplyDoesNotClose(originalMsg *format.Message, me, kind string, labels []string) {
-	if !thread.OpensObligation(originalMsg.Header.Kind, nil) || !slices.Contains(originalMsg.Header.To, me) || thread.OwnerCloses(originalMsg.Header.Kind, kind, labels) {
+	if !thread.OpensObligation(originalMsg.Header.Kind, originalMsg.Header.Labels) || !slices.Contains(originalMsg.Header.To, me) || thread.OwnerCloses(originalMsg.Header.Kind, kind, labels) {
 		return
 	}
 	if originalMsg.Header.Kind == format.KindTodo && kind == format.KindStatus && len(labels) == 0 {
@@ -485,5 +485,5 @@ func warnProgressReplyDoesNotClose(originalMsg *format.Message, me, kind string,
 		_ = writeStderr("Progress reply sent. When the requested work is complete, reply to %s with --kind status --labels %s.\n", originalMsg.Header.ID, strings.Join(closeLabels, ","))
 		return
 	}
-	_ = writeStderr("this reply does not close %s; closing labels: %s\n", originalMsg.Header.ID, strings.Join(thread.ClosingLabels(), ", "))
+	_ = writeStderr("this reply does not close %s; closing labels: %s\n", originalMsg.Header.ID, strings.Join(thread.OwnerClosingLabels(originalMsg.Header.Kind), ", "))
 }
