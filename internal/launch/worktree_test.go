@@ -95,9 +95,13 @@ func TestReconcileCreatesWorktreeBeforeBackendCreate(t *testing.T) {
 	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "repo"))
 	backend := &reconcileBackend{name: "worktree-test"}
 	req := reconcileFixture(t, backend)
-	req.ProjectRoot = repo.Dir
+	projectRoot, err := filepath.EvalSymlinks(repo.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ProjectRoot = projectRoot
 	req.Config.Agents[0].Worktree = &WorktreeDeclaration{Path: ".worktrees/coder"}
-	path := filepath.Join(repo.Dir, ".worktrees", "coder")
+	path := filepath.Join(projectRoot, ".worktrees", "coder")
 	backend.createCheck = func(create CreateRequest) error {
 		if len(create.Plan.Agents) != 1 || create.Plan.Agents[0].Cwd != path || create.Plan.Agents[0].Worktree == nil {
 			return fmt.Errorf("backend plan has the wrong worktree: %+v", create.Plan.Agents)
