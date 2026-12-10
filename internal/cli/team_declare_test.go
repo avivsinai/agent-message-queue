@@ -199,7 +199,7 @@ func TestTeamDeclareRefusesIdentityConflicts(t *testing.T) {
 	t.Run("worktree", func(t *testing.T) {
 		fixture := newTeamDeclareFixture(t)
 		_, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "--worktree", "director=" + t.TempDir(), "alpha"})
-		if err == nil || !strings.Contains(err.Error(), "worktree") {
+		if err == nil || !strings.Contains(err.Error(), "worktree for handle director conflicts with its live identity") {
 			t.Fatalf("worktree conflict error = %v", err)
 		}
 		fixture.requireNoRecord(t)
@@ -275,7 +275,8 @@ func TestTeamDeclareRejectsInvalidFileMetadata(t *testing.T) {
 	}{
 		{name: "caller timestamp", data: `{"created_utc":"2020-01-01T00:00:00Z"}`, want: "timestamps"},
 		{name: "caller close timestamp", data: `{"closed_utc":"2020-01-01T00:00:00Z"}`, want: "timestamps"},
-		{name: "caller subject digest", data: `{"subject_digest":"sha256:abc"}`, want: "subject digest"},
+		{name: "caller subject digest", data: `{"subject_digest":"sha256:abc"}`, want: "declaration timestamps"},
+		{name: "caller model history", data: `{"lead":{"handle":"director","model":"opus","models":[{"model":"opus","since":"2020-01-01T00:00:00Z"}]}}`, want: "declaration model history is owned by internal/team"},
 		{name: "duplicate key", data: `{"lead":{"handle":"director","model":"opus","model":"sonnet"}}`, want: "duplicate_json_key"},
 		{name: "case variant duplicate key", data: `{"lead":{"handle":"director","model":"opus","Model":"sonnet"}}`, want: "duplicate_json_key"},
 		{name: "invalid UTF-8", data: "{\xff}", want: "UTF-8"},
@@ -341,7 +342,17 @@ func TestTeamDeclareRejectsUnknownAndDuplicateFactFlags(t *testing.T) {
 
 func TestTeamDeclareReplayAndModelChangePreserveHistory(t *testing.T) {
 	fixture := newTeamDeclareFixture(t)
-	if _, err := runDeclaredTeam(t, fixture.args()); err != nil {
+	const declaredAt = "2020-01-01T00:00:00Z"
+	existing, err := team.NewRecord(team.Record{
+		Schema: team.SchemaVersion, Name: "alpha", Session: "alpha", Repo: fixture.repo, State: "open", Origin: team.OriginDeclared,
+		CreatedUTC: declaredAt,
+		Lead:       team.Seat{Handle: "director", Program: "claude", Model: "opus", Worktree: fixture.repo},
+		Coders:     []team.Seat{{Handle: "writer", Program: "codex", Model: "gpt-astra", Worktree: fixture.repo}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := team.EnsureRecord(fixture.base, existing); err != nil {
 		t.Fatal(err)
 	}
 	before, err := os.ReadFile(fixture.recordPath())
@@ -574,6 +585,27 @@ func TestTeamDeclareResolvesSymlinkedWorktree(t *testing.T) {
 }
 
 func TestTeamDeclareRefusesUnsafeOrSharedWorktrees(t *testing.T) {
+	t.Run("relative path", func(t *testing.T) {
+		fixture := newTeamDeclareFixture(t)
+		_, err := runDeclaredTeam(t, []string{"--lead", "other=opus", "--program", "other=claude", "--worktree", "other=rel/x", "alpha"})
+		if err == nil || !strings.Contains(err.Error(), "worktree for handle other must be an absolute path") {
+			t.Fatalf("relative worktree error = %v", err)
+		}
+		fixture.requireNoRecord(t)
+	})
+	t.Run("regular file", func(t *testing.T) {
+		fixture := newTeamDeclareFixture(t)
+		path := filepath.Join(t.TempDir(), "file")
+		if err := os.WriteFile(path, []byte("not a directory"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		fixture.publish(t, "director", "claude", "lead", "opus", path)
+		_, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "alpha"})
+		if err == nil || !strings.Contains(err.Error(), "not a directory") {
+			t.Fatalf("file worktree error = %v", err)
+		}
+		fixture.requireNoRecord(t)
+	})
 	for _, test := range []struct {
 		name string
 		path func(*testing.T) string
