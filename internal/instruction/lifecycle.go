@@ -1,0 +1,728 @@
+package instruction
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+const (
+	LifecycleSchema  = 1
+	LifecycleContext = "instruction_lifecycle"
+
+	ActionPromote   = "promote"
+	ActionResolve   = "resolve"
+	ActionSupersede = "supersede"
+
+	ChannelOwnerTerminal = "owner_terminal"
+	ChannelAgentSession  = "agent_session"
+
+	StateUnpromoted = "unpromoted"
+	StateOpen       = "open"
+	StateDone       = "done"
+	StateDeviated   = "deviated"
+	StateSuperseded = "superseded"
+	StateWithdrawn  = "withdrawn"
+
+	TypeInstruction     = "instruction"
+	TypeDecision        = "decision"
+	TypeStandingOrder   = "standing_order"
+	TypeTerminalCapture = "terminal_capture"
+
+	maxDeviationReasonBytes = 64 << 10
+)
+
+var (
+	ErrConflict      = errors.New("owner instruction lifecycle conflict")
+	ErrUnauthorized  = errors.New("actor cannot change this owner instruction")
+	ErrInvalidAction = errors.New("invalid owner instruction lifecycle action")
+)
+
+// Action is one immutable lifecycle message. MessageID, Created and Reason
+// live in the AMQ envelope or body; the remaining fields are its context.
+// Channel records which admitted actor path wrote the action. The owner
+// channel is an unpinned-terminal convention, not a cryptographic signature.
+type Action struct {
+	Schema            int    `json:"schema"`
+	Operation         string `json:"operation"`
+	Actor             string `json:"actor"`
+	Channel           string `json:"channel"`
+	InstructionID     string `json:"instruction_id"`
+	ExpectedID        string `json:"expected_id,omitempty"`
+	InstructionSHA256 string `json:"instruction_sha256,omitempty"`
+	Assignee          string `json:"assignee,omitempty"`
+	Kind              string `json:"kind,omitempty"`
+	State             string `json:"state,omitempty"`
+	SuccessorID       string `json:"successor_id,omitempty"`
+
+	MessageID string    `json:"-"`
+	Created   time.Time `json:"-"`
+	Reason    string    `json:"-"`
+}
+
+// Lifecycle is a projection, not a second record. CurrentID is the promotion,
+// origin, or latest terminal action that the next mutation must name.
+type Lifecycle struct {
+	State        string `json:"state"`
+	Type         string `json:"type"`
+	CurrentID    string `json:"current_id,omitempty"`
+	PromotionID  string `json:"promotion_id,omitempty"`
+	PromotedBy   string `json:"promoted_by,omitempty"`
+	Assignee     string `json:"assignee,omitempty"`
+	Actor        string `json:"actor,omitempty"`
+	ResolutionID string `json:"resolution_id,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	SuccessorID  string `json:"successor_id,omitempty"`
+}
+
+// Projection is one original record and its derived lifecycle.
+type Projection struct {
+	Record    Record    `json:"record"`
+	Lifecycle Lifecycle `json:"lifecycle"`
+	Err       error     `json:"-"`
+	ErrorCode string    `json:"error_code,omitempty"`
+}
+
+type ownerMessage struct {
+	message      format.Message
+	senderOutbox bool
+}
+
+// Project reads the original and every linked owner action. Duplicate copies
+// must agree; malformed or divergent history is an error, never an open state.
+func Project(root *fsq.DeliveryRoot, namespace, id string) (Record, Lifecycle, error) {
+	record, err := Lookup(root, namespace, id)
+	if err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	history, err := scanInstructionHistory(root)
+	if err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	if err := history.recordErrors[id]; err != nil {
+		return record, Lifecycle{}, err
+	}
+	lifecycle, err := projectMessages(root, record, history.messages)
+	return record, lifecycle, err
+}
+
+// ProjectAll reads one header-filtered history snapshot, then projects every
+// original owner instruction or capture. Per-record failures set Projection.Err;
+// only a whole-history scan failure returns an error.
+func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
+	history, err := scanInstructionHistory(root)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(history.recordIDs))
+	for id := range history.recordIDs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	out := make([]Projection, 0, len(ids))
+	for _, id := range ids {
+		record, err := Lookup(root, root.Base(), id)
+		if errors.Is(err, ErrNotRecord) && !history.requiredIDs[id] {
+			continue
+		}
+		projection := Projection{Record: Record{MessageID: id, Namespace: root.Base(), ID: QualifiedID(root.Base(), id)}}
+		projection.ErrorCode = projectionErrorCode(err)
+		if err != nil {
+			projection.Err = fmt.Errorf("lookup %s: %w", id, err)
+			out = append(out, projection)
+			continue
+		}
+		projection.Record = record
+		if recordErr := history.recordErrors[id]; recordErr != nil {
+			projection.Err = recordErr
+		} else {
+			projection.Lifecycle, projection.Err = projectMessages(root, record, history.messages)
+		}
+		projection.ErrorCode = projectionErrorCode(projection.Err)
+		out = append(out, projection)
+	}
+	return out, nil
+}
+
+func projectionErrorCode(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, ErrNotFound):
+		return "not_found"
+	case errors.Is(err, ErrUnauthorized):
+		return "unauthorized"
+	case errors.Is(err, ErrInvalidAction):
+		return "invalid_action"
+	case errors.Is(err, ErrNotRecord):
+		return "not_record"
+	default:
+		return "conflict"
+	}
+}
+
+// Apply scans before taking the evidence lock. Under the lock it processes
+// only new filenames, validates the new message, and commits its references.
+// Replaying identical bytes is a no-op; reusing an ID for another action fails.
+func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
+	if err := validateActionIdentity(action); err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	newMessage, err := actionMessage(action)
+	if err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	data, err := newMessage.MarshalPreserveBody()
+	if err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	roundTrip, err := format.ParseMessage(data)
+	if err != nil || !reflect.DeepEqual(roundTrip, newMessage) {
+		return Record{}, Lifecycle{}, fmt.Errorf("%w: action does not round-trip exactly", ErrInvalidAction)
+	}
+	history, err := scanInstructionHistory(root)
+	if err != nil {
+		return Record{}, Lifecycle{}, err
+	}
+	var record Record
+	var lifecycle Lifecycle
+	err = WithOwnerEvidenceLock(root, func() error {
+		if err := refreshInstructionHistory(root, &history); err != nil {
+			return err
+		}
+		revalidateLifecycleSenders(root, &history)
+		if err := history.recordErrors[action.InstructionID]; err != nil {
+			return err
+		}
+		for _, stored := range history.messages {
+			if stored.message.Header.ID != action.MessageID {
+				continue
+			}
+			if !reflect.DeepEqual(stored.message, newMessage) {
+				return fmt.Errorf("%w: action ID %s has different content", ErrConflict, action.MessageID)
+			}
+			if !stored.senderOutbox {
+				return fmt.Errorf("%w: action %s has no committed sender outbox copy", ErrConflict, action.MessageID)
+			}
+			var lookupErr error
+			record, lookupErr = Lookup(root, root.Base(), action.InstructionID)
+			if lookupErr != nil {
+				return lookupErr
+			}
+			lifecycle, lookupErr = projectMessages(root, record, history.messages)
+			return lookupErr
+		}
+		record, err = Lookup(root, root.Base(), action.InstructionID)
+		if err != nil {
+			return err
+		}
+		candidateMessages := append(append([]ownerMessage(nil), history.messages...), ownerMessage{message: newMessage, senderOutbox: true})
+		lifecycle, err = projectMessages(root, record, candidateMessages)
+		if err != nil {
+			return err
+		}
+		outbox := filepath.Join("agents", action.Actor, "outbox", "sent")
+		if action.Actor != thread.HumanHandle {
+			if err := root.EnsureAgentDirsSynced(action.Actor); err != nil {
+				return err
+			}
+			// The sender copy is the committed action. Deliver only after it exists,
+			// so a reader can never cache delivery with no sender proof.
+			if _, err := root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600); err != nil {
+				return err
+			}
+			_, err = fsq.DeliverToInbox(root, thread.HumanHandle, action.MessageID+".md", data)
+			return err
+		}
+		_, err = root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600)
+		return err
+	})
+	return record, lifecycle, err
+}
+
+func validateActionIdentity(action Action) error {
+	if action.MessageID == "" || fsq.ValidateMessageFilename(action.MessageID+".md") != nil || action.Created.IsZero() {
+		return fmt.Errorf("%w: action ID and creation time are required", ErrInvalidAction)
+	}
+	if err := fsq.ValidateMessageFilename(action.InstructionID + ".md"); err != nil {
+		return fmt.Errorf("%w: instruction ID: %v", ErrInvalidAction, err)
+	}
+	if err := fsq.ValidateHandle(action.Actor); err != nil {
+		return fmt.Errorf("%w: actor: %v", ErrInvalidAction, err)
+	}
+	switch action.Channel {
+	case ChannelOwnerTerminal:
+		if action.Actor != thread.HumanHandle {
+			return fmt.Errorf("%w: owner terminal actor must be %q", ErrUnauthorized, thread.HumanHandle)
+		}
+	case ChannelAgentSession:
+		if action.Actor == thread.HumanHandle {
+			return fmt.Errorf("%w: agent session cannot use the reserved owner actor", ErrUnauthorized)
+		}
+	default:
+		return fmt.Errorf("%w: unknown actor channel", ErrInvalidAction)
+	}
+	return nil
+}
+
+func actionMessage(action Action) (format.Message, error) {
+	var raw map[string]any
+	data, err := json.Marshal(action)
+	if err != nil {
+		return format.Message{}, err
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return format.Message{}, err
+	}
+	refs := actionRefs(action)
+	return format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: action.MessageID,
+		From: action.Actor, To: []string{thread.HumanHandle}, Thread: CaptureThread,
+		Created: action.Created.UTC().Format(time.RFC3339Nano), Refs: refs,
+		Kind: format.KindEvent, Priority: format.PriorityLow, Notify: format.NotifyPassive,
+		Context: map[string]any{LifecycleContext: raw}}, Body: action.Reason}, nil
+}
+
+func actionRefs(action Action) []string {
+	values := []string{action.InstructionID}
+	if action.Operation == ActionResolve || action.Operation == ActionSupersede {
+		values = append(values, action.ExpectedID)
+	}
+	if action.Operation == ActionSupersede {
+		values = append(values, action.SuccessorID)
+	}
+	refs := make([]string, 0, len(values))
+	for _, value := range values {
+		if !slices.Contains(refs, value) {
+			refs = append(refs, value)
+		}
+	}
+	return refs
+}
+
+type instructionHistory struct {
+	messages      []ownerMessage
+	recordIDs     map[string]bool
+	requiredIDs   map[string]bool
+	recordErrors  map[string]error
+	messageErrors map[string]error
+	byID          map[string]ownerMessage
+	files         map[string]bool
+	dirtyMessages bool
+}
+
+func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
+	history, err := scanInstructionHistory(root)
+	return history.messages, err
+}
+
+func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) {
+	history := instructionHistory{recordIDs: map[string]bool{}, requiredIDs: map[string]bool{},
+		recordErrors: map[string]error{}, messageErrors: map[string]error{}, byID: map[string]ownerMessage{}, files: map[string]bool{}}
+	if err := refreshInstructionHistory(root, &history); err != nil {
+		return instructionHistory{}, err
+	}
+	return history, nil
+}
+
+func refreshInstructionHistory(root *fsq.DeliveryRoot, history *instructionHistory) error {
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
+		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
+		entries, err := root.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
+				continue
+			}
+			path := filepath.Join(dir, name)
+			if history.files[path] {
+				continue
+			}
+			history.files[path] = true
+			if err := history.readUserFile(root, leaf, name); err != nil {
+				return err
+			}
+		}
+	}
+	rebuildInstructionMessages(history)
+	rebuildInstructionErrors(history)
+	return nil
+}
+
+func rebuildInstructionMessages(history *instructionHistory) {
+	if !history.dirtyMessages {
+		return
+	}
+	history.messages = history.messages[:0]
+	for _, message := range history.byID {
+		history.messages = append(history.messages, message)
+	}
+	slices.SortFunc(history.messages, func(a, b ownerMessage) int {
+		at, _ := time.Parse(time.RFC3339Nano, a.message.Header.Created)
+		bt, _ := time.Parse(time.RFC3339Nano, b.message.Header.Created)
+		if n := at.Compare(bt); n != 0 {
+			return n
+		}
+		return strings.Compare(a.message.Header.ID, b.message.Header.ID)
+	})
+	history.dirtyMessages = false
+}
+
+func rebuildInstructionErrors(history *instructionHistory) {
+	history.recordErrors = map[string]error{}
+	ids := make([]string, 0, len(history.messageErrors))
+	for id := range history.messageErrors {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		refs := history.byID[id].message.Header.Refs
+		if len(refs) == 0 {
+			continue
+		}
+		target := refs[0]
+		history.recordErrors[target] = errors.Join(history.recordErrors[target], history.messageErrors[id])
+	}
+}
+
+func revalidateLifecycleSenders(root *fsq.DeliveryRoot, history *instructionHistory) {
+	for id, stored := range history.byID {
+		h := stored.message.Header
+		if stored.senderOutbox || fsq.ValidateHandle(h.From) != nil {
+			continue
+		}
+		if _, lifecycle := h.Context[LifecycleContext]; !lifecycle {
+			continue
+		}
+		senderMessage, found, err := readLifecycleSenderOutbox(root, h.From, id+".md")
+		if err == nil && found {
+			if !reflect.DeepEqual(senderMessage, stored.message) {
+				err = fmt.Errorf("%w: sender outbox differs for %s", ErrConflict, id)
+			} else {
+				stored.senderOutbox = true
+				history.byID[id] = stored
+				history.dirtyMessages = true
+			}
+		}
+		if err != nil {
+			history.messageErrors[id] = err
+		} else if stored.senderOutbox {
+			delete(history.messageErrors, id)
+		}
+	}
+	rebuildInstructionMessages(history)
+	rebuildInstructionErrors(history)
+}
+
+func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq.MailboxLeaf, name string) error {
+	path := filepath.Join(fsq.MailboxRootRelativePath(thread.HumanHandle, leaf), name)
+	header, err := format.ReadHeaderFileRoot(root, path)
+	if err != nil {
+		return fmt.Errorf("read owner instruction history %s: %w", name, err)
+	}
+	_, lifecycle := header.Context[LifecycleContext]
+	_, capture := header.Context[CaptureContext]
+	if leaf == fsq.MailboxOutboxSent && header.From == thread.HumanHandle && header.FromProject == "" &&
+		(header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent) {
+		history.recordIDs[header.ID] = true
+	}
+	if lifecycle && len(header.Refs) > 0 {
+		history.recordIDs[header.Refs[0]] = true
+		history.requiredIDs[header.Refs[0]] = true
+	}
+	if !lifecycle && !slices.Contains(header.Labels, "standing-order-withdrawn") {
+		return nil
+	}
+	history.dirtyMessages = true
+	message, err := format.ReadMessageFileRoot(root, path)
+	if err != nil {
+		return fmt.Errorf("read owner instruction history %s: %w", name, err)
+	}
+	if id := strings.TrimSuffix(name, ".md"); message.Header.ID != id {
+		return fmt.Errorf("%w: filename and message ID differ for %s", ErrConflict, name)
+	}
+	current, found := history.byID[message.Header.ID]
+	if found && !reflect.DeepEqual(current.message, message) {
+		return fmt.Errorf("%w: conflicting delivery copies for %s", ErrConflict, message.Header.ID)
+	}
+	current.message = message
+	if lifecycle && fsq.ValidateHandle(message.Header.From) == nil {
+		senderMessage, found, err := readLifecycleSenderOutbox(root, message.Header.From, name)
+		if err == nil && found {
+			if !reflect.DeepEqual(senderMessage, message) {
+				err = fmt.Errorf("%w: sender outbox differs for %s", ErrConflict, message.Header.ID)
+			} else {
+				current.senderOutbox = true
+			}
+		}
+		if err != nil {
+			history.messageErrors[message.Header.ID] = err
+		}
+	}
+	history.byID[message.Header.ID] = current
+	return nil
+}
+
+func readLifecycleSenderOutbox(root *fsq.DeliveryRoot, handle, name string) (format.Message, bool, error) {
+	agents, err := root.OpenDirectChild("agents")
+	if err != nil {
+		return format.Message{}, false, err
+	}
+	defer func() { _ = agents.Close() }()
+	mailbox, err := agents.OpenDirectChild(handle)
+	if errors.Is(err, os.ErrNotExist) {
+		return format.Message{}, false, nil
+	}
+	if err != nil {
+		return format.Message{}, false, err
+	}
+	defer func() { _ = mailbox.Close() }()
+	outbox, err := mailbox.OpenDirectChild("outbox")
+	if errors.Is(err, os.ErrNotExist) {
+		return format.Message{}, false, nil
+	}
+	if err != nil {
+		return format.Message{}, false, err
+	}
+	defer func() { _ = outbox.Close() }()
+	sent, err := outbox.OpenDirectChild("sent")
+	if err != nil {
+		return format.Message{}, false, err
+	}
+	defer func() { _ = sent.Close() }()
+	message, err := format.ReadMessageFileRoot(sent, name)
+	if errors.Is(err, os.ErrNotExist) {
+		return format.Message{}, false, nil
+	}
+	if err != nil {
+		return format.Message{}, false, err
+	}
+	return message, true, nil
+}
+
+func projectMessages(root *fsq.DeliveryRoot, record Record, messages []ownerMessage) (Lifecycle, error) {
+	return projectMessagesVisited(root, record, messages, map[string]bool{})
+}
+
+func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ownerMessage, visited map[string]bool) (Lifecycle, error) {
+	if visited[record.MessageID] {
+		return Lifecycle{}, fmt.Errorf("%w: successor cycle at %s", ErrConflict, record.MessageID)
+	}
+	visited[record.MessageID] = true
+	defer delete(visited, record.MessageID)
+	lifecycle := Lifecycle{Type: record.Type}
+	if record.Type == TypeTerminalCapture {
+		lifecycle.State = StateUnpromoted
+	} else {
+		lifecycle.State = StateOpen
+		lifecycle.CurrentID = record.MessageID
+	}
+	withdrawn := false
+	var withdrawalID string
+	promotions := 0
+	for _, stored := range messages {
+		message := stored.message
+		if isWithdrawal(message, record.MessageID) {
+			if withdrawn && withdrawalID != message.Header.ID {
+				return Lifecycle{}, fmt.Errorf("%w: divergent withdrawals", ErrConflict)
+			}
+			withdrawn, withdrawalID = true, message.Header.ID
+		}
+		raw, present := message.Header.Context[LifecycleContext]
+		if !present || !stored.senderOutbox || !slices.Contains(message.Header.Refs, record.MessageID) {
+			continue
+		}
+		action, err := decodeAction(message, raw)
+		if err != nil {
+			return Lifecycle{}, err
+		}
+		if action.InstructionID != record.MessageID {
+			continue
+		}
+		switch action.Operation {
+		case ActionPromote:
+			promotions++
+			if promotions > 1 || lifecycle.State != StateUnpromoted || record.Capture == nil || !record.Verify().OwnerVerified {
+				return Lifecycle{}, fmt.Errorf("%w: invalid or divergent promotion", ErrConflict)
+			}
+			if action.Channel == ChannelAgentSession && action.Actor != record.Capture.Source.Seat {
+				return Lifecycle{}, fmt.Errorf("%w: only the captured lead seat can promote", ErrUnauthorized)
+			}
+			lifecycle.State = StateOpen
+			lifecycle.Type = action.Kind
+			lifecycle.CurrentID = action.MessageID
+			lifecycle.PromotionID = action.MessageID
+			lifecycle.PromotedBy = action.Actor
+			lifecycle.Assignee = action.Assignee
+			if lifecycle.Assignee == "" {
+				lifecycle.Assignee = action.Actor
+			}
+		case ActionResolve:
+			if lifecycle.State != StateOpen || action.ExpectedID != lifecycle.CurrentID || lifecycle.ResolutionID != "" {
+				return Lifecycle{}, fmt.Errorf("%w: stale or divergent resolution", ErrConflict)
+			}
+			if action.Channel != ChannelOwnerTerminal && (action.Channel != ChannelAgentSession || action.Actor != lifecycle.Assignee) {
+				return Lifecycle{}, fmt.Errorf("%w: only the assignee or owner can resolve", ErrUnauthorized)
+			}
+			lifecycle.State = action.State
+			lifecycle.CurrentID = action.MessageID
+			lifecycle.ResolutionID = action.MessageID
+			lifecycle.Actor = action.Actor
+			lifecycle.Reason = action.Reason
+		case ActionSupersede:
+			if action.Channel != ChannelOwnerTerminal {
+				return Lifecycle{}, fmt.Errorf("%w: only the owner can supersede", ErrUnauthorized)
+			}
+			if lifecycle.State != StateOpen && lifecycle.State != StateDone && lifecycle.State != StateDeviated {
+				return Lifecycle{}, fmt.Errorf("%w: supersession is not linked to a current instruction", ErrConflict)
+			}
+			if action.ExpectedID != lifecycle.CurrentID || action.InstructionSHA256 != Digest(record.Words) || lifecycle.SuccessorID != "" {
+				return Lifecycle{}, fmt.Errorf("%w: stale instruction or conflicting successor", ErrConflict)
+			}
+			if err := checkSuccessor(root, record.Namespace, action.SuccessorID, record.MessageID, messages, visited); err != nil {
+				return Lifecycle{}, err
+			}
+			lifecycle.State = StateSuperseded
+			lifecycle.CurrentID = action.MessageID
+			lifecycle.ResolutionID = action.MessageID
+			lifecycle.Actor = action.Actor
+			lifecycle.SuccessorID = action.SuccessorID
+		default:
+			return Lifecycle{}, fmt.Errorf("%w: unknown operation %q", ErrConflict, action.Operation)
+		}
+	}
+	if withdrawn {
+		if lifecycle.Type != TypeStandingOrder || lifecycle.ResolutionID != "" {
+			return Lifecycle{}, fmt.Errorf("%w: withdrawal conflicts with instruction history", ErrConflict)
+		}
+		lifecycle.State = StateWithdrawn
+		lifecycle.CurrentID = withdrawalID
+	}
+	return lifecycle, nil
+}
+
+func isWithdrawal(message format.Message, id string) bool {
+	return message.Header.From == thread.HumanHandle && message.Header.FromProject == "" &&
+		message.Header.Kind == format.KindDecision && slices.Contains(message.Header.Labels, "standing-order-withdrawn") &&
+		slices.Contains(message.Header.Refs, id)
+}
+
+func checkSuccessor(root *fsq.DeliveryRoot, namespace, successorID, instructionID string, messages []ownerMessage, visited map[string]bool) error {
+	if successorID == "" || successorID == instructionID {
+		return fmt.Errorf("%w: successor must name another instruction", ErrConflict)
+	}
+	successor, err := Lookup(root, namespace, successorID)
+	if err != nil {
+		return fmt.Errorf("%w: successor: %v", ErrConflict, err)
+	}
+	lifecycle, err := projectMessagesVisited(root, successor, messages, visited)
+	if err != nil {
+		return fmt.Errorf("%w: successor history: %v", ErrConflict, err)
+	}
+	if lifecycle.State != StateOpen {
+		return fmt.Errorf("%w: successor is %s, not open", ErrConflict, lifecycle.State)
+	}
+	return nil
+}
+
+func decodeAction(message format.Message, raw any) (Action, error) {
+	h := message.Header
+	if h.Thread != CaptureThread || h.FromProject != "" ||
+		h.Kind != format.KindEvent || h.Priority != format.PriorityLow || h.Notify != format.NotifyPassive ||
+		len(h.To) != 1 || h.To[0] != thread.HumanHandle || h.ContextError != "" {
+		return Action{}, fmt.Errorf("%w: lifecycle message envelope is invalid", ErrInvalidAction)
+	}
+	object, ok := raw.(map[string]any)
+	if !ok {
+		return Action{}, fmt.Errorf("%w: context is not an object", ErrInvalidAction)
+	}
+	allowed := map[string]bool{"schema": true, "operation": true, "actor": true, "channel": true,
+		"instruction_id": true, "expected_id": true, "instruction_sha256": true,
+		"assignee": true, "kind": true, "state": true, "successor_id": true}
+	for key, value := range object {
+		if !allowed[key] || value == nil {
+			return Action{}, fmt.Errorf("%w: unknown or null context field %q", ErrInvalidAction, key)
+		}
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return Action{}, err
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var action Action
+	if err := decoder.Decode(&action); err != nil {
+		return Action{}, fmt.Errorf("%w: %v", ErrInvalidAction, err)
+	}
+	action.MessageID = h.ID
+	action.Reason = message.Body
+	if h.From != action.Actor {
+		return Action{}, fmt.Errorf("%w: lifecycle sender does not match its actor", ErrInvalidAction)
+	}
+	created, err := time.Parse(time.RFC3339Nano, h.Created)
+	if err != nil {
+		return Action{}, fmt.Errorf("%w: creation time", ErrInvalidAction)
+	}
+	action.Created = created
+	if err := validateActionIdentity(action); err != nil {
+		return Action{}, err
+	}
+	if action.Schema != LifecycleSchema {
+		return Action{}, fmt.Errorf("%w: unsupported schema", ErrInvalidAction)
+	}
+	switch action.Operation {
+	case ActionPromote:
+		if action.Kind != TypeInstruction && action.Kind != TypeDecision && action.Kind != TypeStandingOrder ||
+			action.ExpectedID != "" || action.InstructionSHA256 != "" || action.State != "" || action.SuccessorID != "" || action.Reason != "" {
+			return Action{}, fmt.Errorf("%w: promotion fields", ErrInvalidAction)
+		}
+		if action.Assignee != "" && fsq.ValidateHandle(action.Assignee) != nil {
+			return Action{}, fmt.Errorf("%w: assignee", ErrInvalidAction)
+		}
+	case ActionResolve:
+		if action.State != StateDone && action.State != StateDeviated || action.Kind != "" || action.Assignee != "" ||
+			action.SuccessorID != "" || action.InstructionSHA256 != "" || action.ExpectedID == "" {
+			return Action{}, fmt.Errorf("%w: resolution fields", ErrInvalidAction)
+		}
+		if action.State == StateDeviated && strings.TrimSpace(action.Reason) == "" ||
+			action.State == StateDone && action.Reason != "" || len(action.Reason) > maxDeviationReasonBytes {
+			return Action{}, fmt.Errorf("%w: deviation reason is required and done has no reason", ErrInvalidAction)
+		}
+	case ActionSupersede:
+		if action.ExpectedID == "" || action.SuccessorID == "" || action.InstructionSHA256 == "" ||
+			action.Kind != "" || action.Assignee != "" || action.State != "" || action.Reason != "" {
+			return Action{}, fmt.Errorf("%w: supersession fields", ErrInvalidAction)
+		}
+		if len(action.InstructionSHA256) != 64 {
+			return Action{}, fmt.Errorf("%w: instruction body digest", ErrInvalidAction)
+		}
+	default:
+		return Action{}, fmt.Errorf("%w: unknown operation %q", ErrInvalidAction, action.Operation)
+	}
+	wantRefs := actionRefs(action)
+	for _, id := range wantRefs {
+		if fsq.ValidateMessageFilename(id+".md") != nil {
+			return Action{}, fmt.Errorf("%w: invalid linked message ID", ErrInvalidAction)
+		}
+	}
+	if !reflect.DeepEqual(h.Refs, wantRefs) {
+		return Action{}, fmt.Errorf("%w: lifecycle refs do not match its action", ErrInvalidAction)
+	}
+	return action, nil
+}

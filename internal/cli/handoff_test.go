@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -148,6 +149,24 @@ func TestHandoffSendsReviewAndTellsRequester(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("alice's request is not open after the hand-off: %s", stdout)
+	}
+}
+
+// A review waited in a retired seat's mailbox while a replacement was active.
+func TestHandoffNamesActiveAlternativeForInactiveReviewer(t *testing.T) {
+	root, request := handoffFixture(t)
+	if err := presence.Touch(root, "dave"); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--root", root, "--id", request, "--me", "bob", "--to", "carol", "--commit", handoffTestCommit, "--body", "review"}
+	const diagnostic = "reviewer carol has no live notifier, wait hook or recent activity. Active reviewers: dave"
+	_, _, err := captureEnvOutput(t, func() error { return runHandoff(append(args, "--strict")) })
+	if err == nil || !strings.Contains(err.Error(), diagnostic) || len(inboxMessages(t, root, "carol")) != 0 || len(inboxMessages(t, root, "alice")) != 0 {
+		t.Fatalf("strict handoff should refuse both deliveries and name an active reviewer: %v", err)
+	}
+	_, stderr, err := captureEnvOutput(t, func() error { return runHandoff(args) })
+	if err != nil || strings.TrimSpace(stderr) != "warning: "+diagnostic || len(inboxMessages(t, root, "carol")) != 1 || len(inboxMessages(t, root, "alice")) != 1 {
+		t.Fatalf("default handoff should deliver and warn: stderr=%q err=%v", stderr, err)
 	}
 }
 

@@ -55,31 +55,18 @@ func runInstruction(args []string) error {
 	switch args[0] {
 	case "show":
 		return runInstructionShow(args[1:])
+	case "promote":
+		return runInstructionPromote(args[1:])
+	case "resolve":
+		return runInstructionResolve(args[1:])
+	case "supersede":
+		return runInstructionSupersede(args[1:])
 	default:
 		return formatUnknownSubcommand("instruction", args[0])
 	}
 }
 
-func runInstructionShow(args []string) error {
-	fs := flag.NewFlagSet("instruction show", flag.ContinueOnError)
-	common := addCommonFlags(fs)
-	idFlag := fs.String("id", "", "Owner message ID (also accepted as the single positional argument)")
-	verify := fs.Bool("verify-owner", false, "Check the exact words against recorded native terminal provenance")
-	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
-	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
-	usage := usageWithFlags(fs, "amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]",
-		"Read the exact immutable words and origin evidence of one owner instruction or terminal capture.",
-		"",
-		"A message ID is read only inside the explicitly routed owner root. A qualified namespace must match that root.",
-		"No inbox message is claimed or moved and no receipt is changed.",
-		"",
-		"Legacy owner messages may be valid records with missing provenance. Verification never upgrades",
-		"an agent quote, reserved sender name, receipt or status reply into owner authorship.",
-		"The result concerns origin only: it is never approval or permission to execute anything.",
-		"",
-		"Example:",
-		"  amq instruction show 2026-01-02T03-04-05.006Z_pid123_abcd1234 --json --verify-owner",
-	)
+func parseInstructionIDArgs(fs *flag.FlagSet, args []string, usage func(), idFlag *string) (string, bool, error) {
 	// Go's flag parser stops at the first positional. Collect the single ID
 	// while retaining every registered flag and its value for the shared parser.
 	var flagArgs, positionals []string
@@ -111,21 +98,48 @@ func runInstructionShow(args []string) error {
 		}
 	}
 	if handled, err := parseFlagsAllowPositionals(fs, flagArgs, usage); err != nil {
+		return "", false, err
+	} else if handled {
+		return "", true, nil
+	}
+	if len(positionals) > 1 {
+		return "", false, UsageError("%s accepts only one positional ID", fs.Name())
+	}
+	if len(positionals) == 1 && *idFlag != "" {
+		return "", false, UsageError("%s accepts --id or a positional ID, not both", fs.Name())
+	}
+	if len(positionals) == 1 {
+		return positionals[0], false, nil
+	}
+	return *idFlag, false, nil
+}
+
+func runInstructionShow(args []string) error {
+	fs := flag.NewFlagSet("instruction show", flag.ContinueOnError)
+	common := addCommonFlags(fs)
+	idFlag := fs.String("id", "", "Owner message ID (also accepted as the single positional argument)")
+	verify := fs.Bool("verify-owner", false, "Check the exact words against recorded native terminal provenance")
+	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
+	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
+	usage := usageWithFlags(fs, "amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]",
+		"Read the exact immutable words and origin evidence of one owner instruction or terminal capture.",
+		"",
+		"A message ID is read only inside the explicitly routed owner root. A qualified namespace must match that root.",
+		"No inbox message is claimed or moved and no receipt is changed.",
+		"",
+		"Legacy owner messages may be valid records with missing provenance. Verification never upgrades",
+		"an agent quote, reserved sender name, receipt or status reply into owner authorship.",
+		"The result concerns origin only: it is never approval or permission to execute anything.",
+		"",
+		"Example:",
+		"  amq instruction show 2026-01-02T03-04-05.006Z_pid123_abcd1234 --json --verify-owner",
+	)
+	idValue, handled, err := parseInstructionIDArgs(fs, args, usage, idFlag)
+	if err != nil {
 		return err
 	} else if handled {
 		return nil
 	}
-	if len(positionals) > 1 {
-		return UsageError("instruction show accepts only one positional message ID")
-	}
-	if len(positionals) == 1 && *idFlag != "" {
-		return UsageError("instruction show accepts --id or a positional message ID, not both")
-	}
-	idValue := *idFlag
-	if len(positionals) == 1 {
-		idValue = positionals[0]
-	}
-
 	if idValue == "" {
 		return UsageError("instruction show requires one message ID")
 	}
@@ -147,18 +161,20 @@ func runInstructionShow(args []string) error {
 	if err != nil {
 		return UsageError("instruction ID: %v", err)
 	}
-	record, err := instruction.Lookup(deliveryRoot, namespace, id)
+	record, lifecycle, err := instruction.Project(deliveryRoot, namespace, id)
 	if errors.Is(err, instruction.ErrNotFound) {
 		return NotFoundError("%v", err)
 	}
 	if err != nil {
 		return err
 	}
+	record.Type = lifecycle.Type
 	result := struct {
 		Record       instruction.Record       `json:"record"`
+		Lifecycle    instruction.Lifecycle    `json:"lifecycle"`
 		Verification instruction.Verification `json:"verification"`
 		Permission   string                   `json:"permission_to_execute"`
-	}{Record: record, Permission: "not_granted"}
+	}{Record: record, Lifecycle: lifecycle, Permission: "not_granted"}
 	if *verify {
 		result.Verification = record.Verify()
 	} else {

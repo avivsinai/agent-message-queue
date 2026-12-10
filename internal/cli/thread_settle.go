@@ -167,7 +167,7 @@ func runThreadSettle(args []string) error {
 	mine := thread.Participant{Session: scanRoots[0].Session, Handle: requesterHandle}
 	now := time.Now().UTC()
 	// Settle within the default window used by thread open.
-	_, red, err := reduceObligations(scanRoots, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
+	_, red, err := thread.ScanObligations(scanRoots, now.Add(-thread.DefaultObligationMaxAge), func(path string, _ error) error { return nil })
 	if err != nil {
 		return err
 	}

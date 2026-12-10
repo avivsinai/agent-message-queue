@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,4 +110,47 @@ func pullTestQueue(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return root
+}
+
+// The installed command refused a pull because of months-old todos that
+// thread open and thread settle could no longer see.
+func TestDispatchNextBlocksOnlyCurrentWorkAndReviews(t *testing.T) {
+	root := pullTestQueue(t)
+	now := time.Now()
+	messages := []threadOpenMessage{
+		{name: "archived", thread: "old", kind: format.KindTodo, from: "lead", to: "seat", age: thread.DefaultObligationMaxAge + time.Hour},
+		{name: "question", thread: "question", kind: format.KindQuestion, from: "lead", to: "seat", age: 3 * time.Hour},
+		{name: "work", thread: "build", kind: format.KindTodo, from: "lead", to: "seat", age: 2 * time.Hour},
+		{name: "review", thread: "review", kind: format.KindReviewRequest, from: "lead", to: "seat", age: time.Hour},
+	}
+	ids, _ := writeThreadOpenMessages(t, root, messages, func(_ int, m threadOpenMessage) time.Time { return now.Add(-m.age) })
+	cards := pullTestCards{{ID: "work-123", Title: "Parser", Status: "open", Labels: []string{"fleet"}}}
+	_, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"next", "--root", root, "--me", "seat"}, cards.run, syncSharedPR)
+	})
+	if GetExitCode(err) != ExitActionRequired {
+		t.Fatalf("expected busy seat, got %v", err)
+	}
+	for _, name := range []string{"work", "review"} {
+		if !strings.Contains(err.Error(), ids[name]) {
+			t.Fatalf("missing %s in %v", name, err)
+		}
+	}
+	if strings.Contains(err.Error(), ids["archived"]) || strings.Contains(err.Error(), ids["question"]) || cards[0].Assignee != "" {
+		t.Fatalf("refusal %v, card %+v", err, cards[0])
+	}
+	for _, topic := range []string{"build", "review"} {
+		cmd := "amq thread settle --me lead --thread " + topic + " --owed-by seat --older-than 0"
+		if !strings.Contains(err.Error(), cmd) {
+			t.Fatalf("missing %q in %v", cmd, err)
+		}
+		_, _, settleErr := captureEnvOutput(t, func() error { return runThread(append(strings.Fields(cmd)[2:], "--root", root)) })
+		if settleErr != nil {
+			t.Fatal(settleErr)
+		}
+	}
+	result := dispatchResult(t, root, cards.run, "next", "--me", "seat")
+	if result.Item != cards[0].ID || cards[0].Assignee != "seat" {
+		t.Fatalf("pull %+v, card %+v", result, cards[0])
+	}
 }

@@ -64,14 +64,15 @@ type Capture struct {
 // Capture is evidence until an explicit later promoter changes its instruction
 // classification; it is not an instruction merely because it was captured.
 type Record struct {
-	ID        string   `json:"id"`
-	MessageID string   `json:"message_id"`
-	Namespace string   `json:"namespace"`
-	Type      string   `json:"type"`
-	Words     string   `json:"words"`
-	Created   string   `json:"created"`
-	Kind      string   `json:"kind"`
-	Capture   *Capture `json:"capture,omitempty"`
+	ID         string   `json:"id"`
+	MessageID  string   `json:"message_id"`
+	Namespace  string   `json:"namespace"`
+	Type       string   `json:"type"`
+	Words      string   `json:"words"`
+	Created    string   `json:"created"`
+	Kind       string   `json:"kind"`
+	BodySHA256 string   `json:"body_sha256"`
+	Capture    *Capture `json:"capture,omitempty"`
 }
 
 // Verification is separate from classification. A legacy typed owner message
@@ -129,7 +130,7 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 		return Record{}, err
 	}
 	out := Record{ID: base + "#" + id, MessageID: id, Namespace: base,
-		Type: kind, Words: message.Body, Created: message.Created, Kind: message.Kind}
+		Type: kind, Words: message.Body, Created: message.Created, Kind: message.Kind, BodySHA256: Digest(message.Body)}
 	if message.Kind == format.KindEvent {
 		var c Capture
 		if err := decodeCapture(message.Context, &c); err != nil {

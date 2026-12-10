@@ -116,6 +116,7 @@ Mailbox layout:
 - **Owner instruction evidence**: see [Owner instruction evidence](docs/owner-instructions.md).
   It projects immutable owner messages without moving mail or creating receipts.
   A raw capture is an `event`, not an instruction or permission to execute.
+  Explicit promotion and linked lifecycle actions remain immutable owner messages.
   Writers use `WithOwnerEvidenceLock` to serialize references protecting raw
   evidence. The lock itself grants no capture, promotion, or execution authority.
 - **Message kinds & handoffs**: see
@@ -196,7 +197,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Area | Commands |
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
-| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction show` |
+| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [show\|promote\|resolve\|supersede]` |
 | Work items | `dispatch assign\|move\|finish\|land` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |

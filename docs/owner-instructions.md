@@ -51,8 +51,19 @@ Useful JSON fields are:
 | --- | --- |
 | `record.id` | The root-qualified immutable message ID. |
 | `record.words` | The parsed stored message body. |
-| `record.kind` | The actual AMQ kind; raw native capture is `event`. |
+| `record.kind` | The actual original AMQ kind; raw native capture is `event`. |
+| `record.body_sha256` | SHA-256 of the exact stored body. |
 | `record.capture` | Optional native capture facts and source locator. |
+| `lifecycle.state` | `unpromoted`, `open`, `done`, `deviated`, `superseded`, or `withdrawn`. |
+| `lifecycle.type` | The promoted instruction type. |
+| `lifecycle.current_id` | The immutable promotion, origin, or terminal action ID a mutation must name. |
+| `lifecycle.promotion_id` | The explicit promotion action, when present. |
+| `lifecycle.promoted_by` | The actual promoting actor. |
+| `lifecycle.assignee` | The agent that may record its own done/deviated result. |
+| `lifecycle.resolution_id` | The current done/deviated/supersede action. |
+| `lifecycle.actor` | The actual actor of that current resolution. |
+| `lifecycle.reason` | The exact deviation reason. |
+| `lifecycle.successor_id` | The linked replacement after owner supersession. |
 | `verification.state` | `verified_terminal`, `missing_provenance`, `invalid_provenance`, or `not_checked`. |
 | `verification.owner_verified` | Whether the selected verification passed. |
 | `permission_to_execute` | Always `not_granted`. |
@@ -66,6 +77,67 @@ tool call.
 
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
+
+## Promote and resolve
+
+Mutations require an explicit actor through `--me` or `AM_ME`. Owner changes use
+`--me user` outside a Claude or Codex session. The captured lead seat or an unpinned owner terminal explicitly promotes
+verified raw evidence. `--assignee` is optional; its default is the promoting
+seat:
+
+```sh
+amq instruction promote <event-id> --root <root> --kind instruction --assignee coder --json
+```
+
+`--kind` accepts `instruction`, `decision`, or `standing-order`. A lead can
+promote only evidence captured at its own bound terminal. Quoted owner text,
+an agent-authored event, and an already-typed owner message cannot be promoted.
+
+Read the resulting `lifecycle.current_id`, then let that exact assignee record
+its own result. `deviated` requires a reason:
+
+```sh
+amq instruction resolve <event-id> --root <root> --expected <current-id> --state done --json
+amq instruction resolve <event-id> --root <root> --expected <current-id> --state deviated --reason "reason" --json
+```
+
+An unpinned owner terminal can resolve any current instruction. There is no
+reassignment command. Receipts and ordinary status replies do not resolve an
+instruction.
+
+Only the unpinned owner terminal can supersede. Promote the successor first,
+then bind the exact current ID and words and link both records in one immutable
+owner action:
+
+```sh
+amq instruction supersede <old-event-id> --me user --root <root> \
+  --expected <current-id> --body-sha256 <record.body_sha256> \
+  --successor <new-event-id> --json
+```
+
+A stale expected ID, changed body digest, missing or unpromoted successor,
+divergent resolution, or conflicting successor fails without choosing a latest
+writer. Replaying identical action IDs is idempotent; reusing an ID for
+different content is a conflict. Existing standing-order withdrawal remains a
+separate terminal fact. Lifecycle projection fails closed on unknown,
+unreadable, or divergent history.
+
+Promotion, resolution, and supersession are `event` messages with low priority,
+passive notification, structured `context.instruction_lifecycle`, and immutable
+`refs` links. Owner-inbox delivery is the commit point and protects referenced
+evidence. An outbox-only copy after a crash has no lifecycle effect until an
+identical re-apply, which then counts it once. Projection uses only the acting
+sender's matching outbox copy, so agent work is not credited to `user`. The channel field is an unpinned-terminal convention, not a signature.
+No lifecycle record grants approval or execution permission.
+
+For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
+header-filtered history scan. Each `Projection` holds one `Record` and
+`Lifecycle`. Per-record lookup/projection failures set that projection's `Err`
+and a typed `error_code` (`not_found`, `not_record`, `unauthorized`,
+`invalid_action`, or `conflict`), without a path or raw error text. Only a
+whole-history scan failure returns the function error. `ProjectAll` uses
+original instruction IDs, not lifecycle action IDs. Ordinary owner messages with these reserved context keys can only be
+written through the instruction command.
 
 ## Shared evidence commits
 

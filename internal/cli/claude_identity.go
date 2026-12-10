@@ -8,16 +8,17 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // envClaudeSession is the variable in which Claude Code gives hooks and
 // its Bash tool the id of the session they run in.
-const envClaudeSession = "CLAUDE_CODE_SESSION_ID"
+const envClaudeSession = sessionguard.ClaudeSessionEnv
 
 // envClaudeHostSession is the variable in which an application that hosts
 // Claude Code, such as the desktop app, gives it the id of the chat. AMQ
 // reads it only in the hook gate; see claudeSessionKey.
-const envClaudeHostSession = "CLAUDE_CODE_HOST_SESSION_ID"
+const envClaudeHostSession = sessionguard.ClaudeHostSessionEnv
 
 // adoptedClaudeBinding is the binding adoptClaudeSessionIdentity adopted
 // for this process, or nil.
