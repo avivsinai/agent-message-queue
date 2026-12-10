@@ -479,12 +479,39 @@ func TestModelTaskCostRejectsUnknownIntervalBounds(t *testing.T) {
 func TestModelTaskCostInvalidRecordFailsClosed(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	f.event("invalid-assignment", "alpha", "alpha-1", "status", 6, map[string]any{"event": "assigned", "task": 17}, "alpha-lead")
+	f.task("t-after-invalid", "alpha", "alpha-2", "alpha-lead", 20, 25, 27)
+	f.conversation("alpha", "alpha-2", "native-after-invalid-private")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	f.row("native-after-invalid-private", 21, modelTaskCostPrice(4))
+	f.row("native-lead-private", 21, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	tasks := modelHistoryTasksByID(history.Tasks)
+	cost := tasks["t-cost"].Cost
+	if cost.USD != nil || cost.Status != taskcost.StatusUnavailable || cost.Reason != taskcost.ReasonNotExclusive || cost.AcceptedRows != 0 {
+		t.Fatalf("invalid lifecycle record did not fail closed: %#v", cost)
+	}
+	later := tasks["t-after-invalid"].Cost
+	requireModelTaskCostUSD(t, later, 4)
+	if later.Reason != taskcost.ReasonWorkerOnly {
+		t.Fatalf("invalid record recipient retained lead cost: %#v", later)
+	}
+}
+
+func TestModelTaskCostOrdersEventsByTimestamp(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("z-open", "alpha", "alpha-lead", "status", 5, map[string]any{"event": "assigned", "task": "t-cost"}, "alpha-1")
+	f.event("m-delivery", "alpha", "alpha-1", "handoff", 10, modelHistoryDelivery("t-cost", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("a-review", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-cost", "pass", 1, false), "alpha-1")
+	f.conversation("alpha", "alpha-1", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
 	f.row("native-worker-private", 6, modelTaskCostPrice(2))
 	f.row("native-lead-private", 6, modelTaskCostPrice(1))
 	history, _ := f.history(t, false)
 	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
-	if cost.USD != nil || cost.Status != taskcost.StatusUnavailable || cost.Reason != taskcost.ReasonNotExclusive || cost.AcceptedRows != 0 {
-		t.Fatalf("invalid lifecycle record did not fail closed: %#v", cost)
+	requireModelTaskCostUSD(t, cost, 3)
+	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" {
+		t.Fatalf("timestamp-ordered cost = %#v", cost)
 	}
 }
 
