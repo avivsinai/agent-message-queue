@@ -53,6 +53,11 @@ missing, a selected queue root or a present native policy file produces an
 native fallback tests file presence, not the policy's `enabled` value. Repair
 the installation rather than treating that fallback as gate state.
 
+Hook-form inspection keeps a recognizable older ungated command ungated.
+Stop, PermissionRequest, and prompt hooks use the `|| exec` guard. The gate
+hook uses its own `if`/`else` guard. An unidentifiable or malformed command
+is stale, not ungated.
+
 ## Policy fields
 
 - `enabled`: enable the installed adapter.

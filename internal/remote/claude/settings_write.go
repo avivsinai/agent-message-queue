@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -52,27 +53,34 @@ type HookOptIn struct {
 // its entry, the binary its command names, the entry it writes now, and
 // its two fields of the opt-in record.
 type hookKind struct {
-	spec    hookfile.Spec
-	binRe   *regexp.Regexp
-	entry   func(home, bin string) []byte
-	shape   func(*HookOptIn) **HookShape
-	removed func(*HookOptIn) *bool
+	spec        hookfile.Spec
+	binRe       *regexp.Regexp
+	conditional func(string) bool
+	entry       func(home, bin string) []byte
+	shape       func(*HookOptIn) **HookShape
+	removed     func(*HookOptIn) *bool
 	// ownerOnly makes every repair require this kind's opt-in in the file:
 	// only the owner's install puts the hook into a settings file, never
 	// another hook's opt-in or a file that lacks it.
 	ownerOnly bool
 }
 
+func hasExecGuard(command string) bool {
+	return strings.Contains(command, " || exec ")
+}
+
 // hookKinds holds one row per hook kind.
 var hookKinds = map[string]hookKind{
-	HookApproval: {spec: permissionSpec, binRe: permissionHookBinRe, entry: permissionHookEntry,
+	HookApproval: {spec: permissionSpec, binRe: permissionHookBinRe, conditional: hasExecGuard, entry: permissionHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Approval }, removed: func(in *HookOptIn) *bool { return &in.ApprovalRemoved }},
-	HookStop: {spec: stopHook, binRe: stopHookBinRe, entry: stopHookEntry,
+	HookStop: {spec: stopHook, binRe: stopHookBinRe, conditional: hasExecGuard, entry: stopHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Stop }, removed: func(in *HookOptIn) *bool { return &in.StopRemoved }},
-	HookPrompt: {spec: promptHook, binRe: promptHookBinRe, entry: promptHookEntry,
+	HookPrompt: {spec: promptHook, binRe: promptHookBinRe, conditional: hasExecGuard, entry: promptHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Prompt }, removed: func(in *HookOptIn) *bool { return &in.PromptRemoved },
 		ownerOnly: true},
-	HookGate: {spec: gateHook, binRe: gateHookBinRe, entry: gateHookEntry,
+	HookGate: {spec: gateHook, binRe: gateHookBinRe, conditional: func(cmd string) bool {
+		return strings.Contains(cmd, " else "+gateHookMarker+"exec ")
+	}, entry: gateHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Gate }, removed: func(in *HookOptIn) *bool { return &in.GateRemoved },
 		ownerOnly: true},
 }

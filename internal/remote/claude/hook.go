@@ -159,7 +159,7 @@ func PromptHookForm(home, settings string) (string, error) {
 // entry its row renders for the binary the command names.
 func kindForm(home, settings, kind string) (string, error) {
 	row := hookKinds[kind]
-	return hookForm(settings, row.spec, func(cmd string) []byte {
+	return hookForm(settings, row.spec, row.conditional, func(cmd string) []byte {
 		m := row.binRe.FindStringSubmatch(cmd)
 		if m == nil {
 			return nil
@@ -176,7 +176,7 @@ func FormFlagged(form string) bool {
 
 // hookForm compares the one marked group of spec's chain with the group
 // render builds from its command, nil when the command does not parse.
-func hookForm(path string, spec hookfile.Spec, render func(cmd string) []byte) (string, error) {
+func hookForm(path string, spec hookfile.Spec, conditional func(string) bool, render func(cmd string) []byte) (string, error) {
 	groups, err := hookfile.MarkedGroups(path, spec)
 	if err != nil || len(groups) != 1 {
 		return "", err
@@ -187,6 +187,8 @@ func hookForm(path string, spec hookfile.Spec, render func(cmd string) []byte) (
 	}
 	switch {
 	case render(cmds[0]) == nil:
+		return HookFormStale, nil
+	case !conditional(cmds[0]):
 		return HookFormUngated, nil
 	case hookfile.SameJSON(groups[0], render(cmds[0])):
 		return HookFormCurrent, nil
