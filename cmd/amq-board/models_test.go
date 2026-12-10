@@ -93,6 +93,7 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 
 func TestModelsGateSuppressesTunerButNotAudit(t *testing.T) {
 	report := modelsCommandReport(t)
+	report.Models[0].ConfirmedN = &report.Models[0].Tasks.Delivered
 	report.Models[0].Tagged[0].Count = 30
 	cfg := board.DefaultFileConfig()
 	openChange := modelsCommandSnapshot(modelsCommandChange(report))

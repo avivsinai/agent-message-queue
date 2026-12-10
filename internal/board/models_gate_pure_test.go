@@ -18,6 +18,9 @@ var pureGateWindow = ModelsWindow{
 func TestGateTunerPureHoldsAndSelection(t *testing.T) {
 	history := ModelHistory{Report: *modelsFixture(t).Models}
 	history.Report.Window = pureGateWindow
+	for i := range history.Report.Models {
+		history.Report.Models[i].ConfirmedN = intPointerForQuality(history.Report.Models[i].Tasks.Delivered)
+	}
 	history.Report.Models[0].Tagged[0].Count = 30
 	history.Report.Models[0].Tagged[1].Count = 30
 	got := GateTuner(history, false, nil)
@@ -51,13 +54,23 @@ func TestGateTunerPureHoldsAndSelection(t *testing.T) {
 
 func TestGateTunerSumsModelAcrossTeams(t *testing.T) {
 	history := ModelHistory{Report: ModelsReport{Window: pureGateWindow, Models: []ModelQuality{
-		{Model: "example/large", Team: "alpha", Size: "all", Tagged: []ModelMiss{{Miss: "X1", Count: 20}}},
-		{Model: "example/large", Team: "beta", Size: "all", Tagged: []ModelMiss{{Miss: "X1", Count: 15}}},
-		{Model: "example/large", Team: "alpha", Size: "M", Tagged: []ModelMiss{{Miss: "X1", Count: 50}}},
+		{Model: "example/large", Team: "alpha", Size: "all", ConfirmedN: intPointerForQuality(30), Tagged: []ModelMiss{{Miss: "X1", Count: 20}}},
+		{Model: "example/large", Team: "beta", Size: "all", ConfirmedN: intPointerForQuality(30), Tagged: []ModelMiss{{Miss: "X1", Count: 15}}},
+		{Model: "example/large", Team: "alpha", Size: "M", ConfirmedN: intPointerForQuality(30), Tagged: []ModelMiss{{Miss: "X1", Count: 50}}},
 	}}}
 	got := GateTuner(history, false, nil)
 	if !got.Due || got.Count != 35 || got.Team != "" {
 		t.Fatalf("cross-team tuner = %+v", got)
+	}
+}
+
+func TestGateTunerExcludesUnattributedModelFindings(t *testing.T) {
+	history := ModelHistory{Report: ModelsReport{Window: pureGateWindow, Models: []ModelQuality{
+		{Model: "example/unknown", Size: "all", Tagged: []ModelMiss{{Miss: "X1", Count: 60}}},
+		{Model: "example/declared", Size: "all", DeclaredUnconfirmedN: intPointerForQuality(30), Tagged: []ModelMiss{{Miss: "X1", Count: 30}}},
+	}}}
+	if got := GateTuner(history, false, nil); !got.Due || got.Model != "example/declared" || got.Count != 30 {
+		t.Fatalf("unattributed findings entered tuner: %+v", got)
 	}
 }
 
@@ -201,7 +214,7 @@ func TestSampleTasksSkipsUnknownEvidence(t *testing.T) {
 		ModelTask{Task: "nil-time", FirstVerdict: stringPointerForQuality("pass")},
 		tasks[0],
 	)
-	got, err := SampleTasks(tasks, 20, pureGateWindow, "")
+	got, err := SampleTasks(tasks, 30, pureGateWindow, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,6 +289,66 @@ func TestSampleTasksCapsToValidRowsAndExcludesAuditor(t *testing.T) {
 	}
 }
 
+func TestQualityGatesSkipUnknownModels(t *testing.T) {
+	history := ModelHistory{Report: ModelsReport{Window: pureGateWindow, Models: []ModelQuality{
+		{Model: "", Size: "all", Tagged: []ModelMiss{{Miss: "X1", Count: 40}}},
+		{Model: "example/large", Size: "all", ConfirmedN: intPointerForQuality(30), Tagged: []ModelMiss{{Miss: "X1", Count: 30}}},
+	}}}
+	if got := GateTuner(history, false, nil); !got.Due || got.Model != "example/large" || got.Count != 30 {
+		t.Fatalf("unknown model entered the tuner: %+v", got)
+	}
+	tasks := pureAuditTasks(20)
+	unknown := tasks[0]
+	unknown.Task = "unknown-model"
+	unknown.Model = ""
+	got, err := SampleTasks(append(slices.Clone(tasks), unknown), 30, pureGateWindow, "")
+	if err != nil || len(got) != 20 {
+		t.Fatalf("unknown-model sample = %d rows, %v", len(got), err)
+	}
+	for _, task := range got {
+		if task.Model == "" {
+			t.Fatal("unknown model entered the audit sample")
+		}
+	}
+	if got := GateAudit(ModelHistory{Tasks: append(slices.Clone(tasks[:19]), unknown)}, pureGateWindow, ""); got.Due || got.Reason != "insufficient_tasks" {
+		t.Fatalf("unknown model filled the audit gate: %+v", got)
+	}
+}
+
+func TestSampleTasksNormalizesAttributionAndAuditor(t *testing.T) {
+	tasks := pureAuditTasks(20)
+	declared := tasks[0]
+	declared.Task, declared.Model, declared.ModelStatus = "declared", " Example/Declared ", ModelDeclaredUnconfirmed
+	all := append(slices.Clone(tasks), declared)
+	got, err := SampleTasks(all, 20, pureGateWindow, " example/declared ")
+	if err != nil || len(got) != 20 {
+		t.Fatalf("normalized auditor = %d rows, %v", len(got), err)
+	}
+	for _, task := range got {
+		if NormalizeModelID(task.Model) == "example/declared" || task.ModelStatus != ModelConfirmed {
+			t.Fatalf("normalized task/auditor comparison failed: %+v", task)
+		}
+	}
+	for _, status := range []string{"", ModelUnknown, "model_mismatch"} {
+		bad := tasks[0]
+		bad.Task, bad.ModelStatus = "bad-"+status, status
+		if _, err := SampleTasks(append(slices.Clone(tasks[:19]), bad), 20, pureGateWindow, ""); !errors.Is(err, ErrModelSampleInsufficient) {
+			t.Fatalf("status %q entered sample: %v", status, err)
+		}
+	}
+	empty := tasks[0]
+	empty.Task, empty.Model = "empty-model", " "
+	if _, err := SampleTasks(append(slices.Clone(tasks[:19]), empty), 20, pureGateWindow, ""); !errors.Is(err, ErrModelSampleInsufficient) {
+		t.Fatalf("empty model entered sample: %v", err)
+	}
+	for i := range tasks {
+		tasks[i].Model, tasks[i].ModelStatus = " EXAMPLE/LARGE ", ModelDeclaredUnconfirmed
+	}
+	if _, err := SampleTasks(tasks, 20, pureGateWindow, " example/large "); !errors.Is(err, ErrModelSampleInsufficient) {
+		t.Fatalf("normalized worker model could audit itself: %v", err)
+	}
+}
+
 func TestSampleTasksRefusesSmallSamples(t *testing.T) {
 	tasks := pureAuditTasks(19)
 	if _, err := SampleTasks(tasks, 20, pureGateWindow, ""); !errors.Is(err, ErrModelSampleInsufficient) {
@@ -296,7 +369,7 @@ func pureAuditTasks(n int) []ModelTask {
 		size := []string{"L", "M", "S"}[i%3]
 		at := pureGateWindow.Since.Add(time.Duration(i) * time.Minute)
 		tasks = append(tasks, ModelTask{
-			Task: fmt.Sprintf("task-%03d", i), Model: "example/large",
+			Task: fmt.Sprintf("task-%03d", i), Model: "example/large", ModelStatus: ModelConfirmed,
 			Size: &size, FirstVerdict: &verdict, DeliveredAt: &at,
 		})
 	}
@@ -321,4 +394,5 @@ func mustTaskJSON(t *testing.T, task ModelTask) []byte {
 }
 
 func stringPointerForQuality(value string) *string     { return &value }
+func intPointerForQuality(value int) *int              { return &value }
 func timePointerForQuality(value time.Time) *time.Time { return &value }

@@ -35,7 +35,7 @@ func GateTuner(history ModelHistory, openQualityChange bool, openProposal Qualit
 	totals := map[key]total{}
 	keys := []key{}
 	for _, model := range history.Report.Models {
-		if model.Size != "" && model.Size != "all" {
+		if model.Model == "" || model.Size != "" && model.Size != "all" || !hasAttributedTasks(model) {
 			continue
 		}
 		for _, miss := range model.Tagged {
@@ -73,6 +73,10 @@ func GateTuner(history ModelHistory, openQualityChange bool, openProposal Qualit
 	return result
 }
 
+func hasAttributedTasks(model ModelQuality) bool {
+	return model.ConfirmedN != nil && *model.ConfirmedN > 0 || model.DeclaredUnconfirmedN != nil && *model.DeclaredUnconfirmedN > 0
+}
+
 // GateAudit decides whether a fixed window's deterministic audit sample still
 // has unaudited rows. The worker model named auditor never audits itself.
 func GateAudit(history ModelHistory, window ModelsWindow, auditor string) ModelGateResult {
@@ -102,7 +106,8 @@ var ErrModelSampleInsufficient = errors.New("insufficient valid audit tasks")
 // every run, with audited flags intact. It caps at the valid row count and
 // targets 80% first-pass pass and 20% fix or takeover, spread over size groups
 // as supply allows. Unknown size is its own group. Unknown time/verdict and
-// first-pass rows outside the window are excluded before ranking.
+// first-pass rows outside the window are excluded before ranking. Unknown or
+// mismatched model attribution is ineligible, including a blank model ID.
 func SampleTasks(tasks []ModelTask, n int, window ModelsWindow, auditor string) ([]ModelTask, error) {
 	if n < ModelsAuditTaskThreshold {
 		return nil, fmt.Errorf("audit sample size %d is below %d", n, ModelsAuditTaskThreshold)
@@ -122,8 +127,11 @@ type auditCandidate struct {
 
 func selectAuditTasks(tasks []ModelTask, n int, window ModelsWindow, auditor string) []ModelTask {
 	byID := map[string]auditCandidate{}
+	auditor = NormalizeModelID(auditor)
 	for _, task := range tasks {
-		if auditor != "" && task.Model == auditor || strings.TrimSpace(task.Task) == "" || task.DeliveredAt == nil || task.FirstVerdict == nil {
+		model := NormalizeModelID(task.Model)
+		status := task.ModelStatus
+		if model == "" || model == auditor || status != ModelConfirmed && status != ModelDeclaredUnconfirmed || strings.TrimSpace(task.Task) == "" || task.DeliveredAt == nil || task.FirstVerdict == nil {
 			continue
 		}
 		verdict := *task.FirstVerdict

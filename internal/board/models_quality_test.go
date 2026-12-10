@@ -48,6 +48,7 @@ func qualityProposal(now time.Time) Message {
 
 func TestModelGateSelectionAndHoldReasons(t *testing.T) {
 	report := *modelsFixture(t).Models
+	report.Models[0].ConfirmedN = &report.Models[0].Tasks.Delivered
 	report.Models[0].Tagged[0].Count = 30
 	report.Models[0].Tagged[1].Count = 30
 	now := report.Window.Until
@@ -79,6 +80,7 @@ func TestModelGateSelectionAndHoldReasons(t *testing.T) {
 
 func TestModelGateHonorsRecentLeaveUnchanged(t *testing.T) {
 	report := *modelsFixture(t).Models
+	report.Models[0].ConfirmedN = &report.Models[0].Tasks.Delivered
 	report.Models[0].Tagged[0].Count = 30
 	now := report.Window.Until
 	proposal := qualityProposal(now)
