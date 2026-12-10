@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -311,6 +312,11 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
 	if !slices.Contains(model.Sessions, q.Session) {
 		return refuse("session is not in the published project")
+	}
+	if q.Action != board.ActionCloseSession {
+		if err := team.CheckLaunchAllowed(store.BaseRoot, q.Session); err != nil {
+			return refuse(err.Error())
+		}
 	}
 	if !slices.ContainsFunc(model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == q.Session }) {
 		return refuse("session is not a published managed launch")

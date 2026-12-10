@@ -73,6 +73,13 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 			return UsageError("%v", err)
 		}
 		request.Prepare.ApprovePi = request.Prepare.ApprovePi || approvePi
+		base := request.Prepare.Target.BaseRoot
+		if base == "" {
+			base = filepath.Dir(request.Prepare.Target.SessionRoot)
+		}
+		if err := guardDeclaredTeamLaunch(base, request.Prepare.Target.Session); err != nil {
+			return err
+		}
 		result, err := launchapi.Apply(ctx, request)
 		if err != nil {
 			return launchCLIError(err)
@@ -135,6 +142,13 @@ func outputPublicLaunchResult(result any) error {
 // outcome handling, action-required mapping, and Apply construction live in
 // one place. With prepareOnly, the result is emitted with no mutation.
 func runPublicPrepareThenApply(ctx context.Context, request launchapi.PrepareRequestV1, prepareOnly bool) error {
+	base := request.Target.BaseRoot
+	if base == "" {
+		base = filepath.Dir(request.Target.SessionRoot)
+	}
+	if err := guardDeclaredTeamLaunch(base, request.Target.Session); err != nil {
+		return err
+	}
 	prepared, err := launchapi.Prepare(ctx, request)
 	if err != nil {
 		return launchCLIError(err)

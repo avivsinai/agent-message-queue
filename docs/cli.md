@@ -12,6 +12,7 @@ options not repeated here.
 - [amq init](#amq-init)
 - [amq setup](#amq-setup)
 - [amq launch](#amq-launch)
+- [amq team](#amq-team)
 - [amq send](#amq-send)
 - [amq list](#amq-list)
 - [amq read](#amq-read)
@@ -45,6 +46,7 @@ options not repeated here.
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
+- [amq team close](#amq-team-close)
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
@@ -116,6 +118,7 @@ Commands:
   init         Initialize the queue root and agent mailboxes
   setup        Configure project launch and session defaults
   launch       Launch or resume a configured AMQ session
+  team         Record existing and managed teams
   send         Send a message
   list         List inbox messages
   read         Read a message by id
@@ -287,6 +290,18 @@ Subcommands:
   close  Close a vacant managed layout and release its binding.
   resume  Reopen eligible layouts after a reboot.
   seat  Replace or remove one exited tmux seat of a managed launch.
+```
+
+## amq team
+
+```text
+$ amq team --help
+amq team - Record existing and managed teams
+
+Subcommands:
+  close  Close a declared team record without touching agents
+
+Use "amq team <subcommand> --help" for details.
 ```
 
 ## amq send
@@ -1505,6 +1520,28 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 Subcommands:
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
+```
+
+## amq team close
+
+```text
+$ amq team close --help
+Usage:
+  amq team close [options] <session>
+
+Close a declared team record without touching harnesses or launch state.
+Only an unpinned owner shell or the reserved user handle may change records. Model history stays unchanged.
+A launched record must use amq launch close --session <session>.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
 ```
 
 ## amq instruction show

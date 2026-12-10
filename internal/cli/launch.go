@@ -182,6 +182,9 @@ func runLaunchEngine(args []string, options launchCLIOptions) error {
 	}
 	defer func() { _ = deliveryRoot.Close() }()
 
+	if err := guardDeclaredTeamLaunch(filepath.Dir(root), session); err != nil {
+		return err
+	}
 	request, err := sessionLaunchRequest(projectRoot, session, deliveryRoot, cfg)
 	if err != nil {
 		return err

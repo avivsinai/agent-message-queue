@@ -1,0 +1,159 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+)
+
+func declaredLaunchRecord(t *testing.T, project, session string, closed bool) string {
+	t.Helper()
+	base := filepath.Join(project, defaultCoopRoot)
+	t.Setenv(envBaseRoot, base)
+	for _, path := range []string{base, filepath.Join(base, session)} {
+		configPath := filepath.Join(path, "meta", "config.json")
+		if _, err := os.ReadFile(configPath); errors.Is(err, fs.ErrNotExist) {
+			if err := config.WriteConfig(configPath, config.Config{Version: 1, Agents: []string{"claude"}}, false); err != nil {
+				t.Fatal(err)
+			}
+		} else if err != nil {
+			t.Fatal(err)
+		}
+	}
+	repo := filepath.Join(project, "repository")
+	if err := os.MkdirAll(repo, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	record, err := team.NewRecord(team.Record{
+		Schema: team.SchemaVersion, Name: session, Session: session, Repo: repo, State: "open", Origin: team.OriginDeclared,
+		CreatedUTC: "2026-12-09T20:00:00Z",
+		Lead:       team.Seat{Handle: "director", Program: "claude", Model: "lead-model", Worktree: repo},
+		Coders:     []team.Seat{{Handle: "writer", Program: "claude", Model: "coder-model", Worktree: repo}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := team.EnsureRecord(base, record); err != nil {
+		t.Fatal(err)
+	}
+	if closed {
+		if _, err := team.CloseDeclaredRecord(base, session); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return base
+}
+
+func declaredRequest(project string) launchapi.PrepareRequestV1 {
+	return launchapi.PrepareRequestV1{
+		RequestVersion: launchapi.RequestVersionV1,
+		Target: launchapi.TargetV1{
+			ProjectRoot: project, SessionRoot: filepath.Join(project, defaultCoopRoot, "collab"), Session: "collab",
+		},
+		Launcher: "commands",
+		Intent: launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: []launchapi.ParticipantV1{{
+			Handle: "operator", Runnable: false,
+		}}},
+	}
+}
+
+func TestDeclaredRecordStopsLegacyLaunchBeforePlanning(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		closed bool
+		adopt  bool
+	}{
+		{name: "open declaration"},
+		{name: "closed declaration", closed: true},
+		{name: "conversation adoption", adopt: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			project, _ := launchCLIFixture(t, "collab")
+			if test.adopt {
+				data, err := os.ReadFile(setupConfigPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				configuration, err := launch.ParseProjectConfig(setupConfigPath, data)
+				if err != nil {
+					t.Fatal(err)
+				}
+				configuration.Agents[0].AdoptConversation = "123e4567-e89b-42d3-a456-426614174000"
+				data, err = launch.MarshalProjectConfig(configuration)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(setupConfigPath, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			declaredLaunchRecord(t, project, "collab", test.closed)
+			previousAdapters := launchAdapters
+			calls := 0
+			launchAdapters = func(configuration launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+				calls++
+				return previousAdapters(configuration)
+			}
+			before := strings.Join(snapshotTree(t, project), "\n")
+			root := filepath.Join(project, defaultCoopRoot, "collab")
+			stdout, _, err := captureEnvOutput(t, func() error {
+				return runLaunchEngine([]string{"--root", root, "--json"}, launchCLIOptions{})
+			})
+			want := "session collab has a declared team record; close it with amq team close collab or launch into a new session"
+			if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
+				t.Fatalf("declared launch error = %v, code=%d, stdout=%s\nwant %q", err, GetExitCode(err), stdout, want)
+			}
+			if calls != 0 {
+				t.Fatalf("declared launch reached adapter setup %d times", calls)
+			}
+			if after := strings.Join(snapshotTree(t, project), "\n"); after != before {
+				t.Fatalf("declared launch changed the project tree\nbefore:\n%s\nafter:\n%s", before, after)
+			}
+		})
+	}
+}
+
+func TestDeclaredRecordStopsPublicPrepareAndApply(t *testing.T) {
+	project, _ := launchCLIFixture(t, "collab")
+	request := declaredRequest(project)
+	prepared, err := launchapi.Prepare(context.Background(), request)
+	if err != nil || prepared.Outcome != launchapi.PrepareOutcomeReady || len(prepared.RequiredActions) != 0 {
+		t.Fatalf("initial public prepare = %+v, error=%v", prepared, err)
+	}
+	declaredLaunchRecord(t, project, "collab", false)
+	before := strings.Join(snapshotTree(t, project), "\n")
+	stdout, _, err := captureEnvOutput(t, func() error { return runPublicPrepareThenApply(t.Context(), request, true) })
+	want := "session collab has a declared team record; close it with amq team close collab or launch into a new session"
+	if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
+		t.Fatalf("public prepare error = %v, code=%d, stdout=%s", err, GetExitCode(err), stdout)
+	}
+	apply := launchapi.ApplyRequestV1{
+		RequestVersion: launchapi.RequestVersionV1, Prepare: request,
+		SubjectSchema: prepared.SubjectSchema, SubjectDigest: prepared.SubjectDigest, Decisions: []launchapi.DecisionV1{},
+	}
+	data, err := json.Marshal(apply)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "apply.json")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err = captureEnvOutput(t, func() error { return runLaunch([]string{"--apply", path, "--json"}) })
+	if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
+		t.Fatalf("public apply error = %v, code=%d, stdout=%s", err, GetExitCode(err), stdout)
+	}
+	if after := strings.Join(snapshotTree(t, project), "\n"); after != before {
+		t.Fatalf("declared public launch changed the project tree\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}

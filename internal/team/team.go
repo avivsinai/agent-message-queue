@@ -22,6 +22,8 @@ import (
 
 const (
 	SchemaVersion  = 1
+	OriginLaunched = "launched"
+	OriginDeclared = "declared"
 	maxNameBytes   = 40
 	maxRecordBytes = 256 << 10
 	layerDir       = "extensions/amq-team"
@@ -45,13 +47,15 @@ type Seat struct {
 }
 
 // Record identifies a team's committed queue session and declared seats.
-// An open record binds to the launch subject. Closed records keep their seats.
+// Launched open records bind to the launch subject. Declared open records
+// have no launch subject and admit the handles of existing, unmanaged fleets.
 type Record struct {
 	Schema        int    `json:"schema"`
 	Name          string `json:"name"`
 	Repo          string `json:"repo"`
 	Session       string `json:"session"`
 	State         string `json:"state"`
+	Origin        string `json:"origin,omitempty"`
 	SubjectDigest string `json:"subject_digest,omitempty"`
 	Lead          Seat   `json:"lead"`
 	Coders        []Seat `json:"coders"`
@@ -175,6 +179,7 @@ func decodeRecord(data []byte) (Record, error) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return record, errors.New("trailing JSON")
 	}
+	record.Origin = record.origin()
 	record.initModelHistory()
 	if err := record.validate(); err != nil {
 		return record, err
@@ -182,7 +187,19 @@ func decodeRecord(data []byte) (Record, error) {
 	return record, record.validateCurrentModels()
 }
 
+// origin defaults only in-process legacy records. A read never repairs a file.
+func (record Record) origin() string {
+	if record.Origin == "" {
+		return OriginLaunched
+	}
+	return record.Origin
+}
+
 func (record Record) validate() error {
+	origin := record.origin()
+	if origin != OriginLaunched && origin != OriginDeclared {
+		return fmt.Errorf("invalid team origin %q", record.Origin)
+	}
 	if record.Schema != SchemaVersion {
 		return fmt.Errorf("unsupported schema %d", record.Schema)
 	}
@@ -201,8 +218,11 @@ func (record Record) validate() error {
 	if err != nil {
 		return fmt.Errorf("invalid team creation time: %w", err)
 	}
-	if record.State == "open" && record.SubjectDigest == "" {
-		return errors.New("open team lacks its launch subject")
+	if record.State == "open" && origin == OriginLaunched && record.SubjectDigest == "" {
+		return errors.New("open launched team lacks its launch subject")
+	}
+	if record.State == "open" && origin == OriginDeclared && record.SubjectDigest != "" {
+		return errors.New("open declared team must not have a launch subject")
 	}
 	if record.SubjectDigest != "" {
 		if err := launchapi.ValidateDigest(record.SubjectDigest); err != nil {
@@ -228,11 +248,17 @@ func (record Record) validate() error {
 		return errors.New("repo must be a clean absolute path")
 	}
 	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
-		want := fmt.Sprintf("%s-%d", record.Name, i)
-		if i == 0 {
-			want = record.Name + "-lead"
+		var validHandle bool
+		if origin == OriginDeclared {
+			validHandle = fsq.ValidateHandle(seat.Handle) == nil
+		} else {
+			want := fmt.Sprintf("%s-%d", record.Name, i)
+			if i == 0 {
+				want = record.Name + "-lead"
+			}
+			validHandle = seat.Handle == want
 		}
-		if seat.Handle != want || !plainText(seat.Program, true) || !plainText(seat.Model, i > 0) ||
+		if !validHandle || !plainText(seat.Program, true) || !plainText(seat.Model, i > 0) ||
 			!cleanAbsolute(seat.Worktree) {
 			return fmt.Errorf("invalid seat %d", i)
 		}
@@ -418,6 +444,26 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 		}
 		stored, err := readRecord(teams, record.Name+".json")
 		if err == nil {
+			if stored.Origin != record.Origin {
+				// SHORTCUT: launch never adopts a declared team. Add an explicit
+				// adopt transition (handle map + history carry-over) only when a
+				// real fleet needs it.
+				return fmt.Errorf("%w: team record origin is immutable", ErrRecordExists)
+			}
+			if stored.Origin == OriginDeclared && record.State == "closed" {
+				if recordsEqual(stored, record) {
+					return nil
+				}
+				if stored.State != "open" {
+					return fmt.Errorf("%w: closed declaration is preserved", ErrRecordExists)
+				}
+				reopened := record
+				reopened.State, reopened.ClosedUTC = "open", ""
+				if !recordsEqual(stored, reopened) {
+					return fmt.Errorf("%w: close changes only declaration lifecycle", ErrRecordExists)
+				}
+				return write(record, false)
+			}
 			updated, err := mergeModelChanges(stored, record, modelHistoryClock())
 			if err != nil {
 				return err

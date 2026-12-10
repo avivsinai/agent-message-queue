@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// Internal writers advance model history at this clock. Tests replace it with
-// a fixed value so canonical timestamps and idempotent writes are reproducible.
+// Model changes and declared-record closure use this clock. Tests replace it
+// with a fixed value so canonical timestamps and writes are reproducible.
 var modelHistoryClock = time.Now
 
 // SeatModel records one model declaration and when it took effect.
