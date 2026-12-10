@@ -167,9 +167,9 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	t.Run("model swap does not inherit the target session", func(t *testing.T) {
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		body := modelErrorNoticeBody("worker stopped", Model{BaseRoot: p.base}, Station{Session: "s1", Handle: "worker"})
-		_, rest, ok := strings.Cut(body, "Model swap: ")
+		_, rest, found := strings.Cut(body, "Model swap: ")
 		command, _, ok := strings.Cut(rest, "\n")
-		if !ok || command == "" {
+		if !found || !ok || command == "" {
 			t.Fatalf("model-swap command is missing: %q", body)
 		}
 		out, err := p.runPrinted(t, command, "s2", "")
