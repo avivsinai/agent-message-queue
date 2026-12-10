@@ -42,6 +42,7 @@ func (r *deadlineReader) Read(buf []byte) (int, error) {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			ready = 0
+			err = nil
 			break
 		}
 		wait := unix.NsecToTimeval(remaining.Nanoseconds())
