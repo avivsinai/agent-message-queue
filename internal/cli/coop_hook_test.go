@@ -120,9 +120,12 @@ func TestCoopSessionStartAttendedPreamble(t *testing.T) {
 	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
 		t.Fatalf("output %q: %v", stdout, err)
 	}
-	want := "This seat is attended: no doorbell is typed and no hook wakes it."
+	want := "Attended seat: no automatic wake."
 	if !strings.Contains(got.HookSpecificOutput.AdditionalContext, want) {
 		t.Fatalf("attended preamble = %q, want it to contain %q", got.HookSpecificOutput.AdditionalContext, want)
+	}
+	if strings.Contains(got.HookSpecificOutput.AdditionalContext, "At a prompt") || !strings.Contains(got.HookSpecificOutput.AdditionalContext, "When mail shows at a prompt or turn end, run amq drain --for-turn. Do not run a watcher or polling loop.") {
+		t.Fatalf("attended preamble lost its drain or polling instructions: %q", got.HookSpecificOutput.AdditionalContext)
 	}
 	if strings.Contains(got.HookSpecificOutput.AdditionalContext, "A wake rings this terminal") {
 		t.Fatalf("attended preamble = %q, want no typed-doorbell case", got.HookSpecificOutput.AdditionalContext)

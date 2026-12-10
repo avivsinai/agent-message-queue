@@ -386,6 +386,10 @@ run `amq drain --for-turn` once.
 
 ### Work items
 
+For a queue configured in a Git repository, run dispatch commands from any
+worktree of that repository. Dispatch refuses a different repository before
+it changes the assignment, tracker card, or pull request.
+
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the
 thread when a tracker is configured. The builder works in its own worktree
