@@ -40,6 +40,7 @@ func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
 	}{
 		{name: "live seat", presenceSource: "notifier_live", presenceStatus: "active"},
 		{name: "inactive closed team", presenceStatus: "unknown", wantReopen: true},
+		{name: "finished closed team", presenceStatus: "finished", wantReopen: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			now := time.Now()

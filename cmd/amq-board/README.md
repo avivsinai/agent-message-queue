@@ -950,8 +950,9 @@ for that session.
 A close preview with `binding: absent` does not alone make a session a
 closed managed launch. The Floor withholds launch controls when such a
 session has a live seat, or has neither reboot eligibility nor a saved
-launch conversation. The action route requires the same published managed
-launch classification before permitting Close or Reopen.
+launch conversation. A `finished` status alone is not a live seat; a live
+notifier still blocks Reopen. The action route requires the same published
+managed launch classification before permitting Close or Reopen.
 
 For a managed launch, the Floor offers Close only for a vacant or exited
 team, then runs `amq launch close --session NAME --if-generation GENERATION

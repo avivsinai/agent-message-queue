@@ -204,7 +204,12 @@ exec /bin/sleep 60
 		t.Fatalf("post-close publication = %+v", published)
 	}
 	if !slices.ContainsFunc(f.model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == "source" }) {
-		t.Fatalf("closed team with saved launch conversations is not a managed launch: %+v", f.model.LaunchSessions)
+		for _, result := range state.Input.Results {
+			if result.Name == "amq" && result.Result.AMQ != nil {
+				t.Fatalf("closed team is not a managed launch: model sessions=%+v, launches=%+v, source sessions=%+v, conversations=%+v, roster=%+v", f.model.Sessions, f.model.LaunchSessions, result.Result.AMQ.Sessions, result.Result.AMQ.Conversations, result.Result.Roster)
+			}
+		}
+		t.Fatalf("closed team is not a managed launch: model sessions=%+v, launches=%+v", f.model.Sessions, f.model.LaunchSessions)
 	}
 	resumePlan, err := adapter.PlanResume(launch.ResumeRequest{PlanRequest: launch.PlanRequest{Handle: "worker", ProjectRoot: project, Session: "source", Cwd: project, LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a2", ResumePolicy: launch.ResumeEnabled}, Conversation: launch.ConversationIdentity{Provider: launch.ClaudeProvider, ID: conversation.ID}})
 	if err != nil {

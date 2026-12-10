@@ -328,7 +328,12 @@ func hasLiveSessionSeat(roster []RosterEntry, cfg Config, session string) bool {
 		if seat.Session != session || seat.Human {
 			continue
 		}
-		if seat.PresenceSource == "notifier_live" || seat.PresenceStatus != "" && seat.PresenceStatus != "unknown" && seat.PresenceAgeSeconds < cfg.LivenessWindow.Seconds() {
+		if seat.PresenceSource == "notifier_live" {
+			return true
+		}
+		// A finished seat is not an active launch, unless its live notifier
+		// independently proves that it is still running.
+		if seat.PresenceStatus != "" && seat.PresenceStatus != "unknown" && seat.PresenceStatus != "finished" && seat.PresenceAgeSeconds < cfg.LivenessWindow.Seconds() {
 			return true
 		}
 	}
