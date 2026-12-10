@@ -124,6 +124,79 @@ func TestEnsureRecordRefusesCallerHistoryAndPreservesOldRecord(t *testing.T) {
 	}
 }
 
+// PR #2121 review: a coder-only change must survive the no-op comparison and reload.
+func TestEnsureRecordPersistsCoderOnlyModelChange(t *testing.T) {
+	root := initializedRoot(t)
+	record := testRecord(root, "alpha")
+	record.Coders = []Seat{{Handle: "alpha-1", Program: "claude", Model: "coder-old", Worktree: record.Repo}}
+	created, _ := time.Parse(time.RFC3339, record.CreatedUTC)
+	oldClock := modelHistoryClock
+	modelHistoryClock = func() time.Time { return created.Add(time.Hour) }
+	t.Cleanup(func() { modelHistoryClock = oldClock })
+	if err := EnsureRecord(root, record); err != nil {
+		t.Fatal(err)
+	}
+	changed := record
+	changed.Coders = slices.Clone(record.Coders)
+	changed.Coders[0].Model = "coder-new"
+	if err := EnsureRecord(root, changed); err != nil {
+		t.Fatal(err)
+	}
+	records, err := List(root)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("List() = %#v, %v", records, err)
+	}
+	models := records[0].Coders[0].Models
+	if len(models) != 2 || models[0].Model != "coder-old" || models[1].Model != "coder-new" || models[1].Since != created.Add(time.Hour).Format(time.RFC3339) {
+		t.Fatalf("persisted coder history = %#v", models)
+	}
+	if len(records[0].Lead.Models) != 1 {
+		t.Fatalf("coder-only change also changed lead history: %#v", records[0].Lead.Models)
+	}
+}
+
+func TestCurrentModelMustMatchHistoryAndLeadCannotClear(t *testing.T) {
+	root := initializedRoot(t)
+	record := testRecord(root, "alpha")
+	if err := EnsureRecord(root, record); err != nil {
+		t.Fatal(err)
+	}
+	cleared := record
+	cleared.Lead.Model = ""
+	if err := EnsureRecord(root, cleared); err == nil {
+		t.Fatal("cleared the required lead model")
+	}
+	record.Lead.Models = []SeatModel{{Model: "not-the-current-model", Since: record.CreatedUTC}}
+	data, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeRecord(data); err == nil {
+		t.Fatal("accepted a model-history tail that differs from Seat.Model")
+	}
+}
+
+func TestModelAtRejectsNonMonotonicAndEmptyModels(t *testing.T) {
+	created := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
+	seat := Seat{Models: []SeatModel{
+		{Model: "model-b", Since: created.Add(time.Hour).Format(time.RFC3339)},
+		{Model: "model-a", Since: created.Format(time.RFC3339)},
+	}}
+	if model, ok := ModelAt(seat, created.Add(2*time.Hour)); model != "" || ok {
+		t.Fatalf("non-monotonic history = %q, %v; want unknown", model, ok)
+	}
+	seat = Seat{Models: []SeatModel{
+		{Model: "model-a", Since: created.Format(time.RFC3339)},
+		{Model: "", Since: created.Add(time.Hour).Format(time.RFC3339)},
+	}}
+	if model, ok := ModelAt(seat, created.Add(30*time.Minute)); model != "model-a" || !ok {
+		t.Fatalf("model before unset = %q, %v", model, ok)
+	}
+	if model, ok := ModelAt(seat, created.Add(time.Hour)); model != "" || ok {
+		t.Fatalf("unset model = %q, %v; want unknown", model, ok)
+	}
+}
+
 func TestOldRecordModelHistoryIsBackfilledOnlyInMemory(t *testing.T) {
 	root := initializedRoot(t)
 	record := testRecord(root, "alpha")

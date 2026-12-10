@@ -147,7 +147,10 @@ func decodeRecord(data []byte) (Record, error) {
 		return record, errors.New("trailing JSON")
 	}
 	record.initModelHistory()
-	return record, record.validate()
+	if err := record.validate(); err != nil {
+		return record, err
+	}
+	return record, record.validateCurrentModels()
 }
 
 func (record Record) validate() error {
@@ -211,6 +214,17 @@ func (record Record) validate() error {
 				return fmt.Errorf("invalid model history for seat %d", i)
 			}
 			previous = since
+		}
+	}
+	return nil
+}
+
+// validateCurrentModels applies to immutable stored records and final writes,
+// not to an incoming record whose model change still needs its history append.
+func (record Record) validateCurrentModels() error {
+	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
+		if len(seat.Models) > 0 && seat.Models[len(seat.Models)-1].Model != seat.Model {
+			return fmt.Errorf("model history for seat %d does not end at the current model", i)
 		}
 	}
 	return nil
@@ -353,6 +367,9 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 	return withRecordsLock(teams, func() error {
 		write := func(value Record, manifest bool) error {
 			if err := value.validate(); err != nil {
+				return fmt.Errorf("invalid team record: %w", err)
+			}
+			if err := value.validateCurrentModels(); err != nil {
 				return fmt.Errorf("invalid team record: %w", err)
 			}
 			data, err := json.MarshalIndent(value, "", "  ")

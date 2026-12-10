@@ -24,6 +24,8 @@ so the reader can safely synthesize a legacy record's initial declaration from
 `Seat.Model` outside internal/team. `ModelAt(seat, t)` returns the last
 declaration in force at `t`, or `ok=false` before the first entry and for a
 seat with no history. If entries have the same `since`, the later entry wins.
+Stored history ends at the current model. Empty, corrupt, or non-monotonic
+history returns unknown. An existing model cannot be cleared.
 
 Records live under `<base>/extensions/amq-team/teams/<name>.json`. The writer
 uses the existing delivery-root primitives to walk every directory without

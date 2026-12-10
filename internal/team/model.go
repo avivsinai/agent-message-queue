@@ -20,17 +20,20 @@ type SeatModel struct {
 // ModelAt returns the model in force at t. History is oldest first; a time
 // before its first entry predates every declaration and returns ok=false.
 func ModelAt(seat Seat, t time.Time) (model string, ok bool) {
+	previous := time.Time{}
 	for _, entry := range seat.Models {
-		if _, err := strictUTCTime(entry.Since); err != nil {
+		since, err := strictUTCTime(entry.Since)
+		if err != nil || (!previous.IsZero() && since.Before(previous)) {
 			return "", false
 		}
+		previous = since
 	}
 	for _, entry := range seat.Models {
 		since, _ := strictUTCTime(entry.Since)
 		if t.Before(since) {
 			break
 		}
-		model, ok = entry.Model, true
+		model, ok = entry.Model, entry.Model != ""
 	}
 	return model, ok
 }
@@ -38,6 +41,7 @@ func ModelAt(seat Seat, t time.Time) (model string, ok bool) {
 // initModelHistory backfills only a missing initial declaration. Existing
 // history is immutable input and is never reordered or rewritten.
 func (record *Record) initModelHistory() {
+	record.Coders = slices.Clone(record.Coders)
 	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
 		if len(seat.Models) != 0 || seat.Model == "" {
 			continue
@@ -68,6 +72,7 @@ func mergeModelChanges(stored, incoming Record, now time.Time) (Record, error) {
 		return Record{}, fmt.Errorf("%w: %s is preserved", ErrRecordExists, stored.Name)
 	}
 	updated := stored
+	updated.Coders = slices.Clone(stored.Coders)
 	for i, seat := range append([]Seat{stored.Lead}, stored.Coders...) {
 		var incomingSeat Seat
 		if i == 0 {
@@ -80,6 +85,9 @@ func mergeModelChanges(stored, incoming Record, now time.Time) (Record, error) {
 		}
 		if incomingSeat.Model == seat.Model {
 			continue
+		}
+		if seat.Model != "" && incomingSeat.Model == "" {
+			return Record{}, errors.New("seat model cannot be cleared")
 		}
 		since := now.UTC().Format(time.RFC3339)
 		if len(seat.Models) > 0 && since < seat.Models[len(seat.Models)-1].Since {
@@ -95,5 +103,3 @@ func mergeModelChanges(stored, incoming Record, now time.Time) (Record, error) {
 	}
 	return updated, nil
 }
-
-// initModelHistory backfills only a missing initial declaration. Existing
