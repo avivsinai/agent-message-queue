@@ -55,14 +55,16 @@ type escapeReviewRecord struct {
 }
 
 type escapeFixRecord struct {
-	task      escapeTaskKey
-	display   string
-	origins   map[string]bool
-	ids       map[string]bool
-	first     time.Time
-	hasTime   bool
-	delivered bool
-	reason    string
+	task          escapeTaskKey
+	display       string
+	origins       map[string]bool
+	ids           map[string]bool
+	first         time.Time
+	hasTime       bool
+	fallbackFirst time.Time
+	hasFallback   bool
+	delivered     bool
+	reason        string
 }
 
 // RetroEscapes resolves fix-of labels only inside their native message
@@ -110,7 +112,9 @@ func (s Snapshot) RetroEscapes(since, until time.Time) RetroEscapeSummary {
 		}
 		event.ReviewEventIDs = []string{final.id}
 		switch {
-		case fix.hasTime && !fix.first.After(final.at):
+		case !fix.hasTime:
+			event.Reason = "fix_time_unknown"
+		case !fix.first.After(final.at):
 			event.Reason = "fix_before_review"
 		case final.leadKey.handle == "":
 			event.Reason = "lead_unknown"
@@ -152,7 +156,11 @@ func (summary *RetroEscapeSummary) appendUnresolved(event RetroEscapeEvent, fix 
 	if !fix.hasTime && event.Reason != "fix_not_delivered" {
 		event.Reason = "fix_time_unknown"
 	}
-	if escapeInWindow(fix.first, fix.hasTime, since, until) {
+	at, known := fix.first, fix.hasTime
+	if !known {
+		at, known = fix.fallbackFirst, fix.hasFallback
+	}
+	if escapeInWindow(at, known, since, until) {
 		summary.Unresolved = append(summary.Unresolved, event)
 	}
 }
@@ -220,6 +228,11 @@ func finalEscapeReview(records []escapeReviewRecord) ([]escapeReviewRecord, *esc
 			finalists = append(finalists, record)
 		}
 	}
+	for i, record := range finalists {
+		if i > 0 && (record.leadKey != finalists[0].leadKey || record.verdict != finalists[0].verdict) {
+			return finalists, nil
+		}
+	}
 	var latest time.Time
 	haveLatest := false
 	for _, record := range finalists {
@@ -231,11 +244,6 @@ func finalEscapeReview(records []escapeReviewRecord) ([]escapeReviewRecord, *esc
 	for _, record := range finalists {
 		if haveLatest && record.hasTimestamp && record.at.Equal(latest) || !haveLatest {
 			latestRecords = append(latestRecords, record)
-		}
-	}
-	for i, record := range latestRecords {
-		if i > 0 && (record.leadKey != latestRecords[0].leadKey || record.verdict != latestRecords[0].verdict) {
-			return latestRecords, nil
 		}
 	}
 	if len(latestRecords) == 0 {
@@ -260,13 +268,17 @@ func (s Snapshot) escapeFixRecords() map[escapeTaskKey]escapeFixRecord {
 			fix.task, fix.display, fix.origins, fix.ids = key, display, map[string]bool{}, map[string]bool{}
 		}
 		fix.ids[message.ID] = true
+		at, timeErr := time.Parse(time.RFC3339Nano, message.Created)
+		if timeErr == nil && (!fix.hasFallback || at.Before(fix.fallbackFirst)) {
+			fix.fallbackFirst, fix.hasFallback = at, true
+		}
 		task, _ := message.Context["task"].(string)
 		if message.ContextError == "" && message.Context["event"] == "delivered" && task == display {
 			fix.delivered = true
 			for origin := range escapeOriginLabels(message.Labels) {
 				fix.origins[origin] = true
 			}
-			if at, err := time.Parse(time.RFC3339Nano, message.Created); err == nil && (!fix.hasTime || at.Before(fix.first)) {
+			if timeErr == nil && (!fix.hasTime || at.Before(fix.first)) {
 				fix.first, fix.hasTime = at, true
 			}
 		}

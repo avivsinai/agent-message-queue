@@ -49,8 +49,8 @@ func TestRetroEscapesUniqueLeadsAndDuplicateFixMessages(t *testing.T) {
 }
 
 func TestRetroEscapeFinalVerdictAndResentPass(t *testing.T) {
-	finalFix := escapeReviewRound("review-fix", 2, "/work", "alice", "s1", "task-1", "fix", requestNow.Add(time.Hour))
-	earlierPass := escapeReviewRound("review-pass", 1, "/work", "alice", "s1", "task-1", "pass", requestNow)
+	finalFix := escapeReviewRound("review-fix", 2, "/work", "alice", "s1", "task-1", "fix", requestNow)
+	earlierPass := escapeReviewRound("review-pass", 1, "/work", "alice", "s1", "task-1", "pass", requestNow.Add(time.Hour))
 	got := requestSnapshot(earlierPass, finalFix, escapeFix("fix", "/work", "fix-1", "task-1", requestNow.Add(2*time.Hour))).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(3*time.Hour))
 	if got.Matched != 0 || got.Unknown != 1 || got.Unresolved[0].Reason != "non_pass" || len(got.Unresolved[0].ReviewEventIDs) != 1 || got.Unresolved[0].ReviewEventIDs[0] != "review-fix" {
 		t.Fatalf("final verdict = %+v", got)
@@ -60,6 +60,12 @@ func TestRetroEscapeFinalVerdictAndResentPass(t *testing.T) {
 	got = requestSnapshot(firstPass, resentPass, escapeFix("fix-2", "/work", "fix-2", "task-2", requestNow.Add(2*time.Hour))).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(3*time.Hour))
 	if got.Matched != 1 || got.Unknown != 0 || len(got.Leads[0].Events[0].ReviewEventIDs) != 1 || got.Leads[0].Events[0].ReviewEventIDs[0] != "review-resent" {
 		t.Fatalf("resent pass = %+v", got)
+	}
+	alice := escapeReviewRound("review-alice", 2, "/work", "alice", "s1", "task-3", "pass", requestNow)
+	bob := escapeReviewRound("review-bob", 2, "/work", "bob", "s1", "task-3", "pass", requestNow.Add(time.Minute))
+	got = requestSnapshot(alice, bob, escapeFix("fix-3", "/work", "fix-3", "task-3", requestNow.Add(2*time.Hour))).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(3*time.Hour))
+	if got.Matched != 0 || got.Unknown != 1 || got.Unresolved[0].Reason != "ambiguous_origin" {
+		t.Fatalf("different final leads = %+v", got)
 	}
 }
 
@@ -85,6 +91,22 @@ func TestRetroEscapeCountsOnlyDeliveredFixTasks(t *testing.T) {
 	got = requestSnapshot(originReview, note).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(4*time.Hour))
 	if got.Matched != 0 || got.Total != 1 || got.Unknown != 1 || got.Unresolved[0].Reason != "fix_not_delivered" || len(got.Leads) != 0 {
 		t.Fatalf("plain note became a fix: %+v", got)
+	}
+	oldNote := note
+	oldNote.Created = requestNow.Add(-90 * 24 * time.Hour).Format(time.RFC3339Nano)
+	got = requestSnapshot(originReview, oldNote).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(4*time.Hour))
+	if got.Total != 0 {
+		t.Fatalf("old plain note entered the current window: %+v", got)
+	}
+}
+
+func TestRetroEscapeRejectsTimelessDeliveredFix(t *testing.T) {
+	review := escapeReview("review", "/work", "alice", "s1", "task-1", "pass", requestNow)
+	fix := escapeFix("fix", "/work", "fix-1", "task-1", time.Time{})
+	fix.Created = ""
+	got := requestSnapshot(review, fix).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(time.Hour))
+	if got.Matched != 0 || got.Unknown != 1 || got.Unresolved[0].Reason != "fix_time_unknown" {
+		t.Fatalf("timeless delivered fix = %+v", got)
 	}
 }
 
