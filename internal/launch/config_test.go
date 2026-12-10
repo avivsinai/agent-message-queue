@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,47 @@ func TestProjectConfigRoundTripAndStrictAuthority(t *testing.T) {
 		if _, err := ParseProjectConfig(".amq/launch.json", []byte(hostile)); err == nil {
 			t.Fatalf("hostile config accepted: %s", hostile)
 		}
+	}
+}
+
+func TestProjectConfigRejectsDuplicateJSONKeys(t *testing.T) {
+	for _, test := range []struct{ name, document, path string }{
+		{name: "top level", document: `{"schema":1,"agents":[],"agents":[{"handle":"claude","command":["claude"]}]}`, path: "$.agents"},
+		{name: "inside seat", document: `{"schema":1,"agents":[{"handle":"claude","command":["claude"],"model":"one","model":"two"}]}`, path: "$.agents[0].model"},
+		{name: "case variant", document: `{"schema":1,"agents":[{"handle":"claude","command":["claude"],"model":"one","Model":"two"}]}`, path: "$.agents[0].Model"},
+		{name: "nested map", document: `{"schema":1,"agents":[{"handle":"claude","command":["claude"],"env":{"MODEL":"one","model":"two"}}]}`, path: "$.agents[0].env.model"},
+		{name: "unicode fold", document: `{"schema":1,"ſchema":2,"agents":[{"handle":"claude","command":["claude"]}]}`, path: "$.ſchema"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := ParseProjectConfig(".amq/launch.json", []byte(test.document))
+			if err == nil || !strings.Contains(err.Error(), "duplicate key "+strconv.Quote(test.path)) {
+				t.Fatalf("duplicate config error = %v; want path %q", err, test.path)
+			}
+		})
+	}
+
+	data := []byte(`{"schema":1,"agents":[{"handle":"claude","command":["claude"],"env":{"MODEL":"one","OTHER":"two"}}]}`)
+	first, err := ParseProjectConfig(".amq/launch.json", data)
+	if err != nil {
+		t.Fatalf("valid config: %v", err)
+	}
+	second, err := ParseProjectConfig(".amq/launch.json", data)
+	if err != nil {
+		t.Fatalf("valid config replay: %v", err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("valid config changed on replay:\nfirst = %#v\nsecond = %#v", first, second)
+	}
+	firstDigest, err := projectConfigDigest(first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondDigest, err := projectConfigDigest(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstDigest != secondDigest {
+		t.Fatalf("valid config digest changed: %q != %q", firstDigest, secondDigest)
 	}
 }
 
