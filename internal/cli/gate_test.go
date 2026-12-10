@@ -94,7 +94,7 @@ func TestGateCheckDisabledPolicyLeavesOrdinaryPermissionsAlone(t *testing.T) {
 	}
 }
 
-func TestGateStatusNamesUnsupportedHarnesses(t *testing.T) {
+func TestGateStatusReportsHarnessAdapters(t *testing.T) {
 	var output bytes.Buffer
 	if err := runGateStatus([]string{"--json"}, &output); err != nil {
 		t.Fatal(err)
@@ -106,9 +106,12 @@ func TestGateStatusNamesUnsupportedHarnesses(t *testing.T) {
 	if len(statuses) != 4 || statuses[0].Harness != "claude" || !statuses[0].Adapter {
 		t.Fatalf("statuses = %+v", statuses)
 	}
-	for i, harness := range []string{"pi", "codex", "agy"} {
-		if statuses[i+1].Harness != harness || statuses[i+1].Adapter {
-			t.Fatalf("unsupported harness = %+v", statuses[i+1])
+	if statuses[1].Harness != "pi" || !statuses[1].Adapter || statuses[1].Seam != "tool_call" {
+		t.Fatalf("pi adapter = %+v, want the tool_call adapter", statuses[1])
+	}
+	for i, harness := range []string{"codex", "agy"} {
+		if statuses[i+2].Harness != harness || statuses[i+2].Adapter {
+			t.Fatalf("unsupported harness = %+v", statuses[i+2])
 		}
 	}
 }

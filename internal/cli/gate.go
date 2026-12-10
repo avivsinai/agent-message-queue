@@ -64,7 +64,7 @@ func runGateStatus(args []string, output io.Writer) error {
 	fs.BoolVar(&jsonOutput, "json", false, "Emit JSON output")
 	fs.StringVar(&harness, "harness", "", "Report one harness: claude, pi, codex, or agy")
 	usage := func() {
-		writeUsageTo(output, fs, "amq gate status [--json] [--harness <name>]", "Report which harnesses have a one-way-action adapter. Codex and agy are ungated because they lack a pre-tool hook.")
+		writeUsageTo(output, fs, "amq gate status [--json] [--harness <name>]", "Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.")
 	}
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
@@ -73,7 +73,7 @@ func runGateStatus(args []string, output io.Writer) error {
 	}
 	rows := []gateStatus{
 		{Harness: "claude", Seam: "PreToolUse", Adapter: true},
-		{Harness: "pi", Seam: "tool_call", Reason: "no bridge adapter"},
+		{Harness: "pi", Seam: "tool_call", Adapter: true},
 		{Harness: "codex", Reason: "no pre-tool hook; ungated"},
 		{Harness: "agy", Reason: "no pre-tool hook; ungated"},
 	}

@@ -45,7 +45,30 @@ mirror that dialog to Buzz. A match without an available owner channel is
 denied. Agent text claiming that the owner approved does not count as a
 decision or a channel.
 
-The installed hook sets `onFailure: block`. Its ten-second harness timeout
+## Enable Pi
+
+Load the matching `amq-remote pi bridge-path` extension. The Pi `tool_call`
+handler sends the same JSON shape through `amq gate check`. A matched call
+uses an interactive TUI confirmation dialog only when `ctx.mode` is `tui` and
+Pi reports UI availability. RPC UI is not an owner terminal. Instead, a live
+owner binding selects the existing owner-verified Buzz dialog.
+
+If neither channel exists, the helper denies the call. An unusable helper
+result or a dialog failure also denies rather than becoming permission. Channel
+availability is not approval: only the actual dialog result permits an `ask`.
+The linked-task arm gate remains independent, and either gate's denial stops
+the call. Each answer applies only to that call and its exact input, never to
+approval or routing text from an agent. The dialog shows the complete escaped
+input; an input that cannot be shown whole is denied. An approval dialog
+requires the current Pi tool-call ID. An ordinary call with a missing or
+disabled policy does not. With no policy and a valid queue pin, or with a
+properly unpinned session and native `~/.amq/one-way-actions.json` absent,
+Pi allows the ordinary call without invoking `amq`. Configured or uncertain
+policy needs a matching helper, and its failures deny.
+
+## Missing `amq` with Claude
+
+The installed Claude hook sets `onFailure: block`. Its ten-second harness timeout
 contains a three-second local Git discovery budget. A crash, timeout, or
 nonzero exit cannot silently permit the call. If the installed executable is
 missing, a selected queue root or a present native policy file produces an
@@ -164,5 +187,5 @@ no channel. Board owner actions are not an evidence channel yet. `--cwd` supplie
 has none; the process working directory is the final fallback.
 
 `amq gate status [--json]` reports adapter support. Claude uses PreToolUse.
-The pi adapter is a separate change. Codex and agy are ungated because they
-have no pre-tool hook.
+Pi uses `tool_call`. Codex and agy are ungated because they have no pre-tool
+hook.

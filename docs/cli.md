@@ -1639,7 +1639,7 @@ $ amq gate status --help
 Usage:
   amq gate status [--json] [--harness <name>]
 
-Report which harnesses have a one-way-action adapter. Codex and agy are ungated because they lack a pre-tool hook.
+Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.
 
 Options:
   -harness string

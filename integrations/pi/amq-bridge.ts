@@ -427,7 +427,7 @@ function callText(input: unknown): string | undefined {
 	return text === undefined ? undefined : text.split("\n").map(visible).join("\n");
 }
 
-type ToolCall = { toolName?: unknown; input?: unknown };
+type ToolCall = { toolCallId?: unknown; toolName?: unknown; input?: unknown };
 type GateResult = { block: true; reason: string } | undefined;
 
 // gate decides one tool call while an arm is open. A call runs only when it
@@ -455,22 +455,202 @@ async function gate(pi: ExtensionAPI, event: ToolCall, ctx: ExtensionContext): P
 			? `A task that a linked server sent wants to run \`${shown}\`:`
 			: `A task that a linked server sent may still run in this session. \`${shown}\` wants to run:`;
 		const title = [head, text, ...(builtin ? [] : [gateExtensionLine])].join("\n") + `\n\nType yes to run ${shown}. Any other answer does not run it.`;
-		// The dialog title has one cell of padding on either side. Pi's
-		// wrapper counts glyph cells and uses the same word breaks as its Text.
-		const tui = await import("@earendil-works/pi-tui").catch(() => undefined);
-		if (typeof tui?.wrapTextWithAnsi !== "function") return deny(gateCannotMeasure);
-		const terminalColumns = process.stdout.columns || 80;
-		if (terminalColumns < 40) return deny(gateTooLong);
-		const columns = terminalColumns - 2;
-		const rows = process.stdout.rows || Infinity;
-		const availableTitleRows = rows - inputDialogRows - dockRows;
-		if (tui.wrapTextWithAnsi(text, columns).length > gateRowLimit || tui.wrapTextWithAnsi(title, columns).length > availableTitleRows) {
-			return deny(gateTooLong);
-		}
+		const failure = await approvalDialogLayout(text, title);
+		if (failure === "unavailable") return deny(gateCannotMeasure);
+		if (failure === "too_long") return deny(gateTooLong);
 		const answer = await ctx.ui.input(title, "", { signal: ctx.signal });
 		return typeof answer === "string" && answer.trim().toLowerCase() === "yes" ? undefined : deny(gateDenied);
 	} catch {
 		return deny(gateDenied);
+	}
+}
+
+// approvalDialogLayout uses Pi's glyph widths and wrapping. Character
+// counts alone cannot show that an approval fits the terminal.
+async function approvalDialogLayout(text: string, title: string): Promise<"too_long" | "unavailable" | undefined> {
+	// The dialog title has one cell of padding on either side. Pi's wrapper
+	// counts glyph cells and uses the same word breaks as its Text.
+	const tui = await import("@earendil-works/pi-tui").catch(() => undefined);
+	if (typeof tui?.wrapTextWithAnsi !== "function") return "unavailable";
+	const terminalColumns = process.stdout.columns || 80;
+	if (terminalColumns < 40) return "too_long";
+	const columns = terminalColumns - 2;
+	const rows = process.stdout.rows || Infinity;
+	const availableTitleRows = rows - inputDialogRows - dockRows;
+	if (tui.wrapTextWithAnsi(text, columns).length > gateRowLimit || tui.wrapTextWithAnsi(title, columns).length > availableTitleRows) {
+		return "too_long";
+	}
+	return undefined;
+}
+
+type ActionGateDecision = { decision?: unknown; reason?: unknown };
+const actionGateUnavailable = "AMQ could not classify this call for one-way-action approval. The call was denied.";
+const actionGateDenied = "The owner did not approve this one-way action.";
+const actionGateHelperFailed = "AMQ gate check failed, timed out, or was cancelled. The call was denied.";
+const actionGateCannotMeasure = "Pi cannot measure the owner-approval dialog. The one-way action was denied.";
+const actionGateTooLong = "This one-way action is too long to show whole for owner approval. The call was denied.";
+const actionGateMaxInput = 1 << 20;
+const actionGateMaxOutput = 64 * 1024;
+const actionGatePolicyMaxBytes = 1 << 20;
+
+// readGateConfig applies the shared reader's bound and no-follow rule.
+function readGateConfig(file: string): string {
+	const before = fs.lstatSync(file);
+	if (!before.isFile() || before.mode & 0o022 || before.size > actionGatePolicyMaxBytes) throw new Error("invalid gate policy file");
+	const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK | (fs.constants.O_NOFOLLOW || 0));
+	try {
+		const opened = fs.fstatSync(fd);
+		if (!opened.isFile() || opened.mode & 0o022 || opened.size > actionGatePolicyMaxBytes || opened.dev !== before.dev || opened.ino !== before.ino) {
+			throw new Error("invalid gate policy file");
+		}
+		const data = Buffer.alloc(actionGatePolicyMaxBytes + 1);
+		let size = 0;
+		while (size < data.length) {
+			const n = fs.readSync(fd, data, size, data.length - size, size);
+			if (n === 0) break;
+			size += n;
+		}
+		if (size > actionGatePolicyMaxBytes) throw new Error("gate policy is too large");
+		return data.subarray(0, size).toString("utf8");
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+// treeIdentity is the same POSIX token fsq.StableTreeIdentity exposes to AMQ.
+// Windows has no useful portable dev/inode identity, so it always goes through
+// the helper rather than treating a missing policy as proof of a pin match.
+function treeIdentity(directory: string): string | undefined {
+	if (process.platform === "win32") return undefined;
+	const stat = fs.statSync(directory, { bigint: true });
+	return `v1:${process.platform}:${stat.dev.toString(16)}:${stat.ino.toString(16)}`;
+}
+
+// An absent policy is off and needs no helper at all. Every uncertain read,
+// incomplete pin, identity disagreement, or non-directory meta goes to the
+// matching binary, which enforces the same boundary and fails closed.
+function actionGatePolicyAbsent(identity: AmqIdentity | undefined): boolean {
+	const envRoot = process.env.AM_ROOT;
+	const root = identity?.root || envRoot;
+	const pinsPresent = ["AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"].some((name) => process.env[name] !== undefined);
+	if (identity && envRoot && path.resolve(identity.root) !== path.resolve(envRoot)) return false;
+	if (pinsPresent) {
+		const base = process.env.AM_BASE_ROOT?.trim();
+		const session = process.env.AM_SESSION?.trim() || "";
+		if (!envRoot || !base || !path.isAbsolute(base) || (session !== "" && !/^[a-z0-9_-]+$/.test(session))) return false;
+		try {
+			if (path.resolve(envRoot) !== path.resolve(base, session)) return false;
+			const rootID = process.env.AM_ROOT_ID?.trim();
+			const baseID = process.env.AM_BASE_ROOT_ID?.trim();
+			if (process.env.AM_ROOT_ID !== undefined || process.env.AM_BASE_ROOT_ID !== undefined) {
+				if (!rootID || !baseID || treeIdentity(envRoot) !== rootID || treeIdentity(base) !== baseID) return false;
+			}
+		} catch {
+			return false;
+		}
+	}
+	if (root) {
+		if (!path.isAbsolute(root)) return false;
+		const directory = realPath(root);
+		if (!directory) return false;
+		const meta = path.join(directory, "meta");
+		try {
+			// A dangling link must not turn into ENOENT below.
+			if (!fs.lstatSync(meta).isDirectory()) return false;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+		}
+		try {
+			const record = JSON.parse(readGateConfig(path.join(meta, "config.json"))) as unknown;
+			return record !== null && typeof record === "object" && !Array.isArray(record) && !Object.hasOwn(record, "one_way_actions");
+		} catch (error) {
+			return (error as NodeJS.ErrnoException).code === "ENOENT";
+		}
+	}
+	const home = process.env.HOME;
+	if (!home || !path.isAbsolute(home)) return false;
+	try {
+		fs.lstatSync(path.join(home, ".amq", "one-way-actions.json"));
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code === "ENOENT";
+	}
+	return false;
+}
+
+// actionGate composes the shared one-way-action policy with this call. Owner
+// channel presence is not approval: an ask needs a result from Pi's own
+// dialog or the owner-verified Buzz answer for this same call and input.
+async function actionGate(event: ToolCall, ctx: ExtensionContext, identity: AmqIdentity | undefined, openDialog: AmqBridge["openDialog"]): Promise<GateResult> {
+	const deny = (reason: string): GateResult => ({ block: true, reason });
+	if (actionGatePolicyAbsent(identity)) return undefined;
+	const toolCallId = typeof event.toolCallId === "string" && event.toolCallId !== "" ? event.toolCallId : "";
+	// RPC can program its UI. Only an interactive TUI is an owner terminal.
+	const terminal = ctx.mode === "tui" && ctx.hasUI;
+	const channel = terminal ? "terminal" : remoteBinding(remoteStore(), identity) ? "buzz" : "";
+	let request: string;
+	let cwd: string;
+	try {
+		cwd = ctx.cwd || process.cwd();
+		request = JSON.stringify({
+			session_id: ctx.sessionManager.getSessionId(), harness: "pi", cwd,
+			tool_call_id: toolCallId, tool_name: event.toolName, tool_input: event.input,
+		});
+		if (Buffer.byteLength(request, "utf8") > actionGateMaxInput) return deny("This one-way-action tool call exceeds the shared gate's 1 MiB input limit.");
+	} catch {
+		return deny(actionGateUnavailable);
+	}
+	try {
+		const args = ["--no-update-check", "gate", "check", "--json"];
+		if (identity) args.push("--root", identity.root);
+		if (channel) args.push("--owner-channel", channel);
+		const decision = await new Promise<ActionGateDecision>((resolve) => {
+			const child = childProcess.execFile(
+				"amq", args,
+				{ cwd, encoding: "utf8", timeout: 6000, maxBuffer: actionGateMaxOutput, signal: ctx.signal },
+				(error, stdout) => {
+					if (error) return resolve({ decision: "deny", reason: actionGateHelperFailed });
+					try {
+						resolve(JSON.parse(stdout) as ActionGateDecision);
+					} catch {
+						resolve({ decision: "deny", reason: actionGateUnavailable });
+					}
+				},
+			);
+			// A helper refusal can close stdin early. The result callback still
+			// carries the classification; never turn the pipe error into an allow.
+			child.stdin?.on("error", () => {});
+			child.stdin?.end(request);
+		});
+		if ((decision.reason !== undefined && typeof decision.reason !== "string") || decision.reason === null) {
+			return deny(actionGateUnavailable);
+		}
+		if (decision.decision === "allow") return undefined;
+		if (decision.decision === "deny") {
+			return deny(typeof decision.reason === "string" && decision.reason.trim() ? visible(decision.reason) : actionGateUnavailable);
+		}
+		if (decision.decision !== "ask") return deny(actionGateUnavailable);
+		// A policy-off call needs no id; an owner approval always does.
+		if (toolCallId === "") return deny("AMQ requires a tool_call_id for one-way-action gate evidence.");
+		const title = "AMQ one-way action";
+		const reason = typeof decision.reason === "string" && decision.reason.trim() ? visible(decision.reason) : "This one-way action requires owner approval.";
+		// Show the immutable input snapshot sent to the helper.
+		const text = callText(JSON.parse(request).tool_input);
+		if (text === undefined || text.length > gateTextLimit) return deny(actionGateTooLong);
+		const body = `${reason}\n\n${text}\n\nTool call ${visible(toolCallId)}. This answer applies only to that call and the exact input sent to AMQ.`;
+		if (terminal) {
+			const failure = await approvalDialogLayout(text, body);
+			if (failure === "unavailable") return deny(actionGateCannotMeasure);
+			if (failure === "too_long") return deny(actionGateTooLong);
+			return await ctx.ui.confirm(title, body, { signal: ctx.signal }) ? undefined : deny(actionGateDenied);
+		}
+		// Never let the Buzz record truncate the approved input or call id.
+		if (Buffer.byteLength(title, "utf8") + 1 + Buffer.byteLength(body, "utf8") > MAX_DIALOG_TEXT) return deny(actionGateTooLong);
+		const answer = await openDialog({
+			title, body, options: [{ label: "Allow" }, { label: "Deny", deny: true }], signal: ctx.signal,
+		});
+		return answer?.by === "buzz" && answer.index === 0 ? undefined : deny(actionGateDenied);
+	} catch {
+		return deny(actionGateUnavailable);
 	}
 }
 
@@ -486,8 +666,11 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// so a pi that lost or never took its mailbox stays guarded. pi emits
 	// session_start, which restores the guard file, before any run.
 	pi.on("tool_call", async (event, ctx) => {
-		if (arms.size === 0) return undefined;
-		return gate(pi, event, ctx);
+		if (arms.size > 0) {
+			const verdict = await gate(pi, event, ctx);
+			if (verdict) return verdict;
+		}
+		return actionGate(event, ctx, who(), openDialog);
 	});
 	pi.on("agent_settled", (_event, ctx) => settleArms(pi, ctx));
 	// pi emits input before the run that the input starts.
