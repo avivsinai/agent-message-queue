@@ -178,12 +178,12 @@ func readConsultantClose(root *fsq.DeliveryRoot) (*closeRecord, error) {
 	if err != nil {
 		return nil, err
 	}
-	record, err := lastCloseOrLegacy(dir)
+	record, err := readLastClose(dir)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
-	}
-	if record.Generation == "" {
-		return nil, nil
 	}
 	return &record, nil
 }

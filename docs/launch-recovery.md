@@ -59,7 +59,9 @@ identities to the mode-0600 last-close record before removing the binding.
 Retained consultant mailboxes are also allocation evidence; deleting the close
 record cannot lower the mark. Mailboxes do not make a dropped number active.
 They supply resume identities only when the binding, journal, and close record
-are all absent, and AMQ logs that total-loss recovery. An interrupted commit takes the maximum of the
+are all absent, and AMQ logs that total-loss recovery when they add earlier
+consultants. A seat-operation unlink writes a mark-only close record with no
+timestamp or resumable identities; it never deletes the last allocation mark. An interrupted commit takes the maximum of the
 binding and journal, so a crash cannot lower the mark or issue the same number
 twice. The journal can also
 retain the validated candidate binding and final conversation records needed to

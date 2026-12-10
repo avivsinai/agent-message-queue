@@ -31,11 +31,17 @@ func (r closeRecord) validate() error {
 	if r.Version != lastCloseVersion {
 		return fmt.Errorf("unsupported close record version %d", r.Version)
 	}
-	if strings.TrimSpace(r.Generation) == "" {
-		return fmt.Errorf("close record generation is required")
-	}
-	if r.ClosedAt.IsZero() || r.ClosedAt.Location() != time.UTC {
-		return fmt.Errorf("close record requires a UTC closed_at")
+	if r.Generation == "" {
+		if !r.ClosedAt.IsZero() || r.ConsultantLegacy || len(r.ConsultantNs) > 0 {
+			return fmt.Errorf("mark-only close record cannot contain close evidence")
+		}
+	} else {
+		if strings.TrimSpace(r.Generation) == "" {
+			return fmt.Errorf("close record generation is required")
+		}
+		if r.ClosedAt.IsZero() || r.ClosedAt.Location() != time.UTC {
+			return fmt.Errorf("close record requires a UTC closed_at")
+		}
 	}
 	if r.ConsultantHighWater < 0 {
 		return fmt.Errorf("close record consultant high-water cannot be negative")
@@ -81,6 +87,14 @@ func writeLastClose(dir *fsq.DeliveryRoot, generation string, bindings ...Bindin
 		record.ConsultantLegacy = placement.ConsultantCount() > len(placement.ConsultantNs)
 		record.ConsultantNs = append([]int(nil), placement.ConsultantNs...)
 	}
+	return writeCloseRecord(dir, record)
+}
+
+func writeMarkOnlyClose(dir *fsq.DeliveryRoot, highWater int) (closeRecord, error) {
+	return writeCloseRecord(dir, closeRecord{Version: lastCloseVersion, ConsultantHighWater: highWater})
+}
+
+func writeCloseRecord(dir *fsq.DeliveryRoot, record closeRecord) (closeRecord, error) {
 	if err := record.validate(); err != nil {
 		return closeRecord{}, err
 	}

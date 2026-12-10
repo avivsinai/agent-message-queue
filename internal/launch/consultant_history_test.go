@@ -3,6 +3,7 @@ package launch
 import (
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -453,6 +454,87 @@ func TestDeclaredConsultantMailboxDoesNotBlockAddition(t *testing.T) {
 				t.Fatalf("added consultant binding = %#v, %v", binding, err)
 			}
 		})
+	}
+}
+
+func TestUnlinkBindingKeepsMarkOnlyCloseRecord(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-consultant-3")
+	req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+	config := func(ns ...int) ProjectConfig {
+		declarations := make([]string, 0, len(ns))
+		for _, n := range ns {
+			declarations = append(declarations, fmt.Sprintf(`{"n":%d,"program":"codex","model":"gpt-astra"}`, n))
+		}
+		raw := fmt.Sprintf(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[%s]}`, strings.Join(declarations, ","))
+		cfg, err := ParseProjectConfig(".amq/launch.json", []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	run := func(cfg ProjectConfig) {
+		t.Helper()
+		req.Config = cfg
+		req.Fresh = true
+		backend.resourceUp = false
+		result, err := Reconcile(req)
+		if err != nil || result.AggregateCode != 0 {
+			t.Fatalf("reconcile = %#v, %v", result, err)
+		}
+	}
+	run(config(1, 2, 3))
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeConsultantBindingForTest(t, req, backend, binding, config(1, 2, 3))
+	run(config())
+	lease := mustAcquireLease(t, req.Root)
+	if err := unlinkBindingUnderLease(req.Root, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	closed, err := readConsultantClose(req.Root)
+	if err != nil || closed == nil || closed.ConsultantHighWater != 3 || closed.Generation != "" || !closed.ClosedAt.IsZero() || len(closed.ConsultantNs) != 0 {
+		t.Fatalf("mark-only close record = %#v, %v", closed, err)
+	}
+	req.Config = config(1, 2, 3)
+	req.Fresh = true
+	backend.resourceUp = false
+	creates := backend.creates
+	result, err := Reconcile(req)
+	if err == nil || !strings.Contains(err.Error(), "already issued") {
+		t.Fatalf("launch after unlink = %#v, %v", result, err)
+	}
+	if backend.creates != creates {
+		t.Fatalf("mark loss created a pane: %d -> %d", creates, backend.creates)
+	}
+}
+
+func TestConsultantMailboxRecoveryLogsOnlyUndeclared(t *testing.T) {
+	var output strings.Builder
+	previous := log.Writer()
+	log.SetOutput(&output)
+	defer log.SetOutput(previous)
+	cfg := ProjectConfig{DefaultSession: "collab", Consultants: []ProjectConsultantConfig{{N: 1}, {N: 2}}}
+	declared := closeRecord{ConsultantHighWater: 2, ConsultantNs: []int{1, 2}}
+	if _, err := reconcileConsultantHighWater(cfg, nil, nil, nil, declared); err != nil {
+		t.Fatal(err)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("declared first-launch mailboxes logged %q", output.String())
+	}
+	output.Reset()
+	earlier := closeRecord{ConsultantHighWater: 3, ConsultantNs: []int{1, 2, 3}}
+	if _, err := reconcileConsultantHighWater(cfg, nil, nil, nil, earlier); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(output.String(), "no consultant launch history; treating retained consultant mailboxes as earlier consultants"); got != 1 {
+		t.Fatalf("total-loss recovery log count = %d, output %q", got, output.String())
 	}
 }
 
