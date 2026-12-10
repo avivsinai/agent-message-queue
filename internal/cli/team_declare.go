@@ -14,9 +14,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/team"
-	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 const maxTeamDeclarationFileBytes = 256 << 10
@@ -70,7 +70,7 @@ func runTeamDeclare(args []string) error {
 	if flags.NArg() != 1 || strings.TrimSpace(flags.Arg(0)) == "" {
 		return UsageError("amq team declare requires exactly one session name")
 	}
-	if err := guardTeamRecordOwner(common.Root, common.Me); err != nil {
+	if err := guardTeamRecordOwner(common.Root, common.Me, "amq team declare"); err != nil {
 		return err
 	}
 	session := flags.Arg(0)
@@ -136,7 +136,7 @@ func teamDeclarationInput(session, file, repo string, lead, coders, programs, wo
 		if !utf8.Valid(data) {
 			return record, UsageError("invalid team declaration file: input is not valid UTF-8")
 		}
-		if err := launchapi.RejectDuplicateJSONKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
+		if err := format.RejectDuplicateJSONKeysFold(data, "$"); err != nil {
 			return record, UsageError("invalid team declaration file: %v", err)
 		}
 		decoder := json.NewDecoder(bytes.NewReader(data))

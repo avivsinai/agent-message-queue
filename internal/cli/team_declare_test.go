@@ -277,8 +277,9 @@ func TestTeamDeclareRejectsInvalidFileMetadata(t *testing.T) {
 		{name: "caller close timestamp", data: `{"closed_utc":"2020-01-01T00:00:00Z"}`, want: "timestamps"},
 		{name: "caller subject digest", data: `{"subject_digest":"sha256:abc"}`, want: "declaration timestamps"},
 		{name: "caller model history", data: `{"lead":{"handle":"director","model":"opus","models":[{"model":"opus","since":"2020-01-01T00:00:00Z"}]}}`, want: "declaration model history is owned by internal/team"},
-		{name: "duplicate key", data: `{"lead":{"handle":"director","model":"opus","model":"sonnet"}}`, want: "duplicate_json_key"},
-		{name: "case variant duplicate key", data: `{"lead":{"handle":"director","model":"opus","Model":"sonnet"}}`, want: "duplicate_json_key"},
+		{name: "duplicate key", data: `{"lead":{"handle":"director","model":"opus","model":"sonnet"}}`, want: "duplicate key"},
+		{name: "case variant duplicate key", data: `{"lead":{"handle":"director","model":"opus","Model":"sonnet"}}`, want: "duplicate key"},
+		{name: "Unicode fold duplicate key", data: `{"lead":{"handle":"director","model":"opus"},"coders":[{"handle":"writer","model":"gpt-astra"}],"coderſ":[]}`, want: "duplicate key"},
 		{name: "invalid UTF-8", data: "{\xff}", want: "UTF-8"},
 		{name: "launched origin", data: `{"origin":"launched"}`, want: "origin"},
 		{name: "unknown field", data: `{"unknown":true}`, want: "unknown field"},
@@ -483,7 +484,7 @@ func TestTeamDeclareRefusesLiveBindingAndAgentOwnerOverride(t *testing.T) {
 			fixture := newTeamDeclareFixture(t)
 			t.Setenv(envMe, "worker")
 			_, err := runDeclaredTeam(t, append([]string{"--me", test.actor}, fixture.args()...))
-			if GetExitCode(err) != ExitContextMismatch {
+			if GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "amq team declare") {
 				t.Fatalf("owner override error = %v, code=%d", err, GetExitCode(err))
 			}
 			fixture.requireNoRecord(t)
@@ -564,6 +565,44 @@ func TestTeamDeclareUsesMainRepositoryForLinkedWorktree(t *testing.T) {
 	}
 }
 
+func TestDeclaredMainWorktreeResolvesReportedSymlink(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	if err := os.Mkdir(real, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(root, "alias")
+	if err := os.Symlink(real, alias); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(root, "bin")
+	if err := os.Mkdir(bin, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+case "$*" in
+  *"config --includes"*) exit 0 ;;
+  *"rev-parse --show-toplevel"*) printf '%s\n' "$TEST_MAIN_ROOT" ;;
+  *"worktree list --porcelain -z"*) printf 'worktree %s\000' "$TEST_ALIAS_ROOT" ;;
+  *) printf 'unexpected git args: %s\n' "$*" >&2; exit 2 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_MAIN_ROOT", real)
+	t.Setenv("TEST_ALIAS_ROOT", alias)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	got, err := declaredMainWorktree(real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := filepath.EvalSymlinks(real)
+	if err != nil || got != want {
+		t.Fatalf("main worktree = %q, want resolved %q, error=%v", got, want, err)
+	}
+}
+
 func TestTeamDeclareResolvesSymlinkedWorktree(t *testing.T) {
 	fixture := newTeamDeclareFixture(t)
 	alias := filepath.Join(t.TempDir(), "alias")
@@ -581,6 +620,18 @@ func TestTeamDeclareResolvesSymlinkedWorktree(t *testing.T) {
 	fixture.publish(t, "director", "claude", "lead", "opus", fixture.repo)
 	if _, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "--worktree", "director=" + alias, "alpha"}); err != nil {
 		t.Fatalf("equivalent symlink and resolved worktrees conflicted: %v", err)
+	}
+}
+
+func TestTeamDeclareAcceptsTrailingSlashWorktree(t *testing.T) {
+	fixture := newTeamDeclareFixture(t)
+	path := fixture.repo + string(filepath.Separator)
+	if _, err := runDeclaredTeam(t, []string{"--lead", "other=opus", "--program", "other=claude", "--worktree", "other=" + path, "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := team.ReadRecord(fixture.base, "alpha")
+	if err != nil || record.Lead.Worktree != fixture.repo {
+		t.Fatalf("trailing-slash worktree = %+v, error=%v", record.Lead, err)
 	}
 }
 

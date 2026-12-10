@@ -162,7 +162,8 @@ func cleanTeamDirectory(handle, field, path string) (string, error) {
 	if path == "" {
 		return "", UsageError("%s for handle %s is required; no live identity value is available", field, handle)
 	}
-	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
+	path = filepath.Clean(path)
+	if !filepath.IsAbs(path) {
 		return "", UsageError("%s for handle %s must be an absolute path", field, handle)
 	}
 	info, err := os.Stat(path)

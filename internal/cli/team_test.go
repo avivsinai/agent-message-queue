@@ -130,7 +130,7 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 				args = []string{"--me", "", "alpha"}
 			}
 			err := runTeamClose(args)
-			if exitCode := GetExitCode(err); exitCode != ExitContextMismatch {
+			if exitCode := GetExitCode(err); exitCode != ExitContextMismatch || !strings.Contains(err.Error(), "amq team close") {
 				t.Fatalf("guard error = %v, exit=%d", err, exitCode)
 			}
 			after, err := os.ReadFile(path)

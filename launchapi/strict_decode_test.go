@@ -8,23 +8,24 @@ import (
 )
 
 func TestStrictJSONDuplicateKeyReturnsTypedCode(t *testing.T) {
-	for _, test := range []struct {
-		name, input, wantKey string
-	}{
-		{name: "exact", input: `{"outer":{"Key":1,"Key":2}}`, wantKey: "Key"},
-		{name: "case variant", input: `{"outer":{"Key":1,"key":2}}`, wantKey: "key"},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			var decoded map[string]int
-			err := decodeStrictJSON([]byte(test.input), &decoded)
-			var strictErr *StrictJSONError
-			if !errors.As(err, &strictErr) || strictErr.Code != StrictJSONDuplicateKey {
-				t.Fatalf("duplicate error = %v, typed=%#v; want code %q", err, strictErr, StrictJSONDuplicateKey)
-			}
-			if strictErr.Path != "$.outer" || strictErr.Key != test.wantKey {
-				t.Fatalf("duplicate location = %#v; want $.outer/%s", strictErr, test.wantKey)
-			}
-		})
+	var decoded map[string]int
+	err := decodeStrictJSON([]byte(`{"outer":{"Key":1,"Key":2}}`), &decoded)
+	var strictErr *StrictJSONError
+	if !errors.As(err, &strictErr) || strictErr.Code != StrictJSONDuplicateKey {
+		t.Fatalf("duplicate error = %v, typed=%#v; want code %q", err, strictErr, StrictJSONDuplicateKey)
+	}
+	if strictErr.Path != "$.outer" || strictErr.Key != "Key" {
+		t.Fatalf("duplicate location = %#v; want $.outer/Key", strictErr)
+	}
+}
+
+func TestStrictJSONAllowsCaseDistinctKeys(t *testing.T) {
+	var decoded map[string]map[string]int
+	if err := decodeStrictJSON([]byte(`{"outer":{"Key":1,"key":2}}`), &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if len(decoded["outer"]) != 2 || decoded["outer"]["Key"] != 1 || decoded["outer"]["key"] != 2 {
+		t.Fatalf("case-distinct keys were not preserved: %#v", decoded)
 	}
 }
 

@@ -31,12 +31,12 @@ func guardDeclaredTeamLaunch(base, session string) error {
 	return nil
 }
 
-func guardTeamRecordOwner(root, me string) error {
+func guardTeamRecordOwner(root, me, command string) error {
 	if err := guardOwnerProofWrite(root, me); err != nil {
-		return err
+		return ContextMismatchError("%s: %v", command, err)
 	}
 	if me != "" && me != reservedHumanHandle {
-		return ContextMismatchError("team records must be changed by %q or an unpinned owner shell", reservedHumanHandle)
+		return ContextMismatchError("%s: team records must be changed by %q or an unpinned owner shell", command, reservedHumanHandle)
 	}
 	return nil
 }
@@ -75,7 +75,7 @@ func runTeamClose(args []string) error {
 		return UsageError("amq team close requires exactly one session name")
 	}
 	session := fs.Arg(0)
-	if err := guardTeamRecordOwner(common.Root, common.Me); err != nil {
+	if err := guardTeamRecordOwner(common.Root, common.Me, "amq team close"); err != nil {
 		return err
 	}
 	_, base, err := resolveTeamSession(common, session)
