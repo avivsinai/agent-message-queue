@@ -126,7 +126,7 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	}
 	if reason, refused := boardOwnerWriteRefusal(store); refused {
 		result := refuse(reason)
-		result.Forbidden = true
+		result.MarkOwnerIdentityRefusal()
 		return result
 	}
 	if why := spec.validate(q); why != "" {

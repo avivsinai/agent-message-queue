@@ -135,7 +135,7 @@ func TestBoardOwnerActionSeamsEnforceOwnerProofIdentity(t *testing.T) {
 					q.Session = "source"
 					result = submitOwnerLaunch(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
 				}
-				if result.Reason != boardOwnerIdentityRefusal || !result.Forbidden || strings.Contains(result.Reason, fixture.store.BaseRoot) {
+				if result.Reason != boardOwnerIdentityRefusal || strings.Contains(result.Reason, fixture.store.BaseRoot) {
 					t.Fatalf("refusal is not the public owner-proof guard: %+v", result)
 				}
 				if seam != "answer" {

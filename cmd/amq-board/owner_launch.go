@@ -269,7 +269,7 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	}
 	if reason, refused := boardOwnerWriteRefusal(store); refused {
 		result := refuse(reason)
-		result.Forbidden = true
+		result.MarkOwnerIdentityRefusal()
 		return result
 	}
 	saved, found, lookupErr := store.LookupOwnerAction(q)

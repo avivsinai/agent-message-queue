@@ -42,7 +42,9 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
 		if reason, refused := boardOwnerWriteRefusal(store); refused {
-			return board.AnswerResult{Reason: reason, Forbidden: true}
+			result := board.AnswerResult{Reason: reason}
+			result.MarkOwnerIdentityRefusal()
+			return result
 		}
 		ctx, cancel := context.WithTimeout(ctx, answerTimeout)
 		defer cancel()
@@ -75,7 +77,9 @@ func boardOwnerWriteRefusal(store board.Store) (string, bool) {
 
 func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	if reason, refused := boardOwnerWriteRefusal(store); refused {
-		return board.AnswerResult{Reason: reason, Forbidden: true}
+		result := board.AnswerResult{Reason: reason}
+		result.MarkOwnerIdentityRefusal()
+		return result
 	}
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
