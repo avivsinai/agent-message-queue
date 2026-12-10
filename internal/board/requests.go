@@ -191,6 +191,17 @@ func (x requestIndex) timeOfKey(key string) (time.Time, bool) {
 	return t, ok
 }
 
+func bindingOrder(binding string) int {
+	switch binding {
+	case "owner attachment":
+		return 0
+	case "owner-adopted suggestion":
+		return 1
+	default:
+		return 2
+	}
+}
+
 func newRequestIndex(s Snapshot) requestIndex {
 	x := requestIndex{s: s, byID: map[string][]string{}, byThread: map[string][]string{}, lastRef: map[string][]string{}, referrer: map[string][]string{}, tasks: map[string][]RequestTask{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
 	bind := func(id, key, binding string) {
@@ -249,13 +260,11 @@ func newRequestIndex(s Snapshot) requestIndex {
 		}
 	}
 	sort.Strings(ids)
+	contextRefs := make(map[string][]string)
 	for key, m := range s.Messages {
 		ref, ok, _ := format.ParseTaskRef(m.Context)
-		if !ok {
-			continue
-		}
-		for _, id := range tasksByRef[ref] {
-			bind(id, key, "context.task_ref")
+		if ok {
+			contextRefs[key] = tasksByRef[ref]
 		}
 	}
 	for _, id := range ids {
@@ -266,6 +275,20 @@ func newRequestIndex(s Snapshot) requestIndex {
 		for _, b := range task.ModelAttachments {
 			bind(id, b.Unit.MessageKey, "owner-adopted suggestion")
 		}
+	}
+	for key, taskIDs := range contextRefs {
+		for _, id := range taskIDs {
+			bind(id, key, "context.task_ref")
+		}
+	}
+	for key := range x.tasks {
+		sort.SliceStable(x.tasks[key], func(i, j int) bool {
+			a, b := x.tasks[key][i], x.tasks[key][j]
+			if a.TaskID != b.TaskID {
+				return a.TaskID < b.TaskID
+			}
+			return bindingOrder(a.Binding) < bindingOrder(b.Binding)
+		})
 	}
 	return x
 }

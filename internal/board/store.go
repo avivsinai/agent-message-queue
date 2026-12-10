@@ -2055,15 +2055,21 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot, verified map
 // holds hydrated messages and never installs a view accessor on its snapshot.
 const evidenceReadWorkers = 32
 
+type messageRead struct {
+	value Message
+	err   error
+}
+
 type messageSource struct {
 	ctx    context.Context
 	store  Store
 	values map[string]Message
+	reads  map[string]messageRead
 	err    error
 }
 
 func newMessageSource(ctx context.Context, store Store) *messageSource {
-	return &messageSource{ctx: ctx, store: store, values: make(map[string]Message)}
+	return &messageSource{ctx: ctx, store: store, values: make(map[string]Message), reads: make(map[string]messageRead)}
 }
 
 func (s Snapshot) verifiedMessage(key string) Message {
@@ -2071,14 +2077,10 @@ func (s Snapshot) verifiedMessage(key string) Message {
 	return value
 }
 
-// preload verifies distinct messages concurrently. Workers own their result
-// slots; the caller publishes every value to this view before returning.
+// preload reads distinct messages concurrently. It only populates a cache;
+// the existing render traversal consumes each result and chooses the first
+// visible error, preserving the same order as serial verification.
 func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
-	type result struct {
-		key   string
-		value Message
-		err   error
-	}
 	pending := make([]string, 0, len(keys))
 	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
@@ -2087,10 +2089,12 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 		}
 		seen[key] = true
 		if _, ok := s.values[key]; !ok {
-			pending = append(pending, key)
+			if _, read := s.reads[key]; !read {
+				pending = append(pending, key)
+			}
 		}
 	}
-	results := make([]result, len(pending))
+	results := make([]messageRead, len(pending))
 	jobs := make(chan int)
 	var wg sync.WaitGroup
 	for range evidenceReadWorkers {
@@ -2099,7 +2103,6 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 			defer wg.Done()
 			for i := range jobs {
 				key := pending[i]
-				results[i].key = key
 				results[i].value, results[i].err = s.store.verifyMessage(s.ctx, snapshot.Messages, key, nil)
 			}
 		}()
@@ -2115,16 +2118,12 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 	}
 	close(jobs)
 	wg.Wait()
-	for _, result := range results {
-		if result.err != nil && s.err == nil {
-			s.err = result.err
-		}
+	for i, result := range results {
 		if result.err == nil {
-			s.values[result.key] = result.value
+			s.values[pending[i]] = result.value
+		} else {
+			s.reads[pending[i]] = result
 		}
-	}
-	if s.err != nil {
-		return s.err
 	}
 	return readContextError(s.ctx, "projecting the published board")
 }
@@ -2139,6 +2138,10 @@ func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 	}
 	if value, ok := source.values[key]; ok {
 		return value, true
+	}
+	if result, ok := source.reads[key]; ok {
+		source.err = result.err
+		return Message{}, false
 	}
 	if source.err != nil {
 		return Message{}, false
