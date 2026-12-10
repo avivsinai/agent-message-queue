@@ -441,7 +441,7 @@
       var check = form.querySelector(".check-thread");
       function report(message, error) { output.textContent = message; output.classList.toggle("is-error", error); say(message); }
       function uncertain(command) {
-        report("Delivery unconfirmed. Check the thread:", true);
+        report("Result unknown. Check the thread:", true);
         if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; check.hidden = false; }
       }
       if (form.dataset.draft !== undefined && signature(form) !== form.dataset.draft) { delete form.dataset.actionId; }

@@ -102,11 +102,11 @@ const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-t
 const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha"}, closest(s){return s === ".view" ? view : null;}};
 const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta"}, closest:s => alpha.closest(s)};
 const title = {textContent:"alpha"};
-function node(href) {return {href, attrs:{}, getAttribute(){return this.href;}, setAttribute(k,v){this.attrs[k]=v;}, removeAttribute(k){delete this.attrs[k];}};}
-const links = [node("#team%2falpha"), node("#team/beta")];
+function node(href) {return {href, attrs:{}, getAttribute(){return this.href;}, setAttribute(k,v){this.attrs[k]=v;if(k === "href")this.href=v;}, removeAttribute(k){delete this.attrs[k];}};}
+const links = [node("#team%2falpha"), node("#team/beta"), node("#view-team")];
 const byID = {"team/alpha":alpha, "team/beta":beta};
 const context = {
-  document:{readyState:"complete", addEventListener(){}, getElementById(id){return byID[id] || null;}, querySelector(s){return s === 'section[data-view="team"]' ? view : null;}, querySelectorAll(s){return s === '[data-view-link="team"]' ? links : [];}},
+  document:{readyState:"complete", addEventListener(){}, getElementById(id){return byID[id] || null;}, querySelector(s){if(s === '[data-primary-team]')return links[2];return s === 'section[data-view="team"]' ? view : null;}, querySelectorAll(s){return s === '[data-view-link="team"]' ? links : [];}},
   window:{location:{hash:"#team/beta"}}
 };
 vm.createContext(context);
@@ -117,11 +117,14 @@ assert.strictEqual(alpha.hidden, true, "alpha hidden");
 assert.strictEqual(beta.hidden, false, "beta hidden");
 assert.strictEqual(links[1].attrs["aria-current"], "page", "beta aria-current");
 assert.strictEqual(links[0].attrs["aria-current"], undefined, "alpha aria-current");
+assert.strictEqual(links[2].href, "#team/beta", "top-level Teams link");
+assert.strictEqual(links[2].attrs["aria-current"], "page", "Teams aria-current");
 context.window.location.hash = "#team%2falpha";
 context.window.amqRestoreTeamChat(view);
 if (title.textContent !== "alpha" || alpha.hidden || !beta.hidden || links[0].attrs["aria-current"] !== "page" || links[1].attrs["aria-current"]) {
   throw new Error("the encoded session fragment did not select alpha");
 }
+assert.strictEqual(links[2].href, "#team/alpha", "encoded top-level Teams link");
 `
 	runPageScript(t, harness, string(data))
 }

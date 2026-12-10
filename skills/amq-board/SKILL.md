@@ -21,7 +21,7 @@ amq-board --html --out board.html  # static page
 ```
 
 Ask for one view with `--view inbox|home|team|decisions|flow|floor|cost|requests|orders|history|sources|next`.
-Team shows declared seat facts, the bounded direct conversation, and owner messages to the declared team lead. Choose a team from the Teams list under More. With live owner authority and one declared lead, Message <team> uses the existing `send.handle` flow; static pages and seat-pinned boards do not show that form. Decisions is read-only history under More.
+Team shows declared seat facts, the bounded direct conversation, and owner messages to the declared team lead. Teams is a main navigation entry; choose a particular session from its list under More. With live owner authority and one declared lead, an always-open Message card below the conversation uses the existing `send.handle` flow; static pages and seat-pinned boards do not show that form. Decisions is read-only history under More.
 Add `--json` to read its fields. With `--task`, use an exact task ID or alias. Plain `amq-board` gives the first look at the Inbox, Floor, Flow and cost. Full `amq-board --json` is for tools that need every record, including request bodies.
 
 - On first use, run `amq-board sync --init`.

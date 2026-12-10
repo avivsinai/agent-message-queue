@@ -79,7 +79,7 @@ var boardViews = viewRegistry{
 		},
 	},
 	{
-		ID: "team", Title: "Team", nav: secondaryNav, navHook: "teams",
+		ID: "team", Title: "Teams", nav: primaryNav,
 		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.fillTeam(m); return nil },
 		page:    func(_ *pageData, m Model) any { return m.TeamPage },
 		text:    func(b *strings.Builder, m Model) { writeTeam(b, m.TeamPage) },
@@ -263,7 +263,7 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 			link.Icon = true
 		} else {
 			switch v.ID {
-			case "inbox", "flow", "floor", "cost":
+			case "inbox", "flow", "floor", "cost", "team":
 				link.Icon = true
 			}
 		}

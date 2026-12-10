@@ -107,7 +107,7 @@ func teamSessionFacts(session TeamSessionPage) string {
 	created := ""
 	if session.Created != "" {
 		if at, err := time.Parse(time.RFC3339Nano, session.Created); err == nil {
-			created = at.Local().Format("2 Jan 2006")
+			created = at.Local().Format("Mon, 01/02/2006")
 		}
 	}
 	facts := make([]string, 0, 4)

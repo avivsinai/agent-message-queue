@@ -54,7 +54,7 @@
 {{define "nav-new-team"}}{{end}}
 {{define "nav-teams"}}{{end}}
 {{define "nav-owner"}}<div class="sidebar-owner"><span class="owner-avatar" aria-hidden="true">O</span><span class="owner-name">Owner</span></div>{{end}}
-{{define "nav-link"}}<a href="#view-{{.ID}}" data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{end}}"{{end}}>{{if .PageSet}}<span class="nav-label">{{if .Icon}}{{template "nav-icon" .ID}}{{end}}{{.Title}}</span>{{else}}{{if .Icon}}{{template "nav-icon" .ID}}{{end}}{{.Title}}{{end}}{{if .Count}} <span class="nav-count">{{.Count}}</span>{{end}}</a>{{end}}
+{{define "nav-link"}}<a href="#view-{{.ID}}"{{if eq .ID "team"}} data-primary-team{{end}} data-view-link="{{.ID}}"{{if .Count}} aria-label="{{.Title}}, {{.Count}}{{if .Waiting}} waiting{{end}}"{{end}}>{{if .PageSet}}<span class="nav-label">{{if .Icon}}{{template "nav-icon" .ID}}{{end}}{{.Title}}</span>{{else}}{{if .Icon}}{{template "nav-icon" .ID}}{{end}}{{.Title}}{{end}}{{if .Count}} <span class="nav-count">{{.Count}}</span>{{end}}</a>{{end}}
 
 {{define "strip"}}
 <article class="strip" data-item-id="{{.S.Key}}" aria-labelledby="{{.ID}}">

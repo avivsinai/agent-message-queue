@@ -74,7 +74,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		Session: "beta", ID: "team/beta", Name: "beta",
 		Conversation: TeamConversation{Messages: []TeamChatMessage{}, Threads: []TeamThread{}, Questions: []TeamOwnerQuestion{}},
 	}}}
-	spec := ViewSpec{ID: "team", Title: "Team", nav: secondaryNav, navHook: "teams", page: func(_ *pageData, _ Model) any { return view }}
+	spec := ViewSpec{ID: "team", Title: "Teams", nav: primaryNav, page: func(_ *pageData, _ Model) any { return view }}
 	inbox := ViewSpec{ID: "inbox", Title: "Inbox", nav: primaryNav, page: func(_ *pageData, model Model) any { return buildInboxPage(model.Inbox, model.GeneratedAt) }}
 	data := buildPage(Model{}, "")
 	var page bytes.Buffer
@@ -82,13 +82,13 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 		t.Fatal(err)
 	}
 	out := page.String()
-	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team%2falpha" data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `id="team/beta" data-team-name="beta" hidden`} {
+	for _, expected := range []string{`<h1 id="heading-team" data-team-title>alpha</h1>`, `href="#team%2falpha" data-view-link="team"`, `<a href="#view-team" data-primary-team data-view-link="team"`, `href="#team%2fbeta" data-view-link="team"`, `id="team/beta" data-team-name="beta" hidden`} {
 		if !strings.Contains(out, expected) {
 			t.Errorf("selected Team page lacks %q", expected)
 		}
 	}
 	position := -1
-	for _, fragment := range []string{"id=\"team/alpha\"", "Repo demo-repo", "team lead captain", "open since 1 Dec 2026", "<h2>Mission</h2>", "Not in the team record.", "The first message from the lead,", "Mission from the lead", "<h2>Last report to the lead</h2>", "<h2>Agents</h2>", "aria-label=\"Conversation\""} {
+	for _, fragment := range []string{"id=\"team/alpha\"", "Repo demo-repo", "team lead captain", "open since Tue, 12/01/2026", "<h2>Mission</h2>", "Not in the team record.", "The first message from the lead,", "Mission from the lead", "<h2>Last report to the lead</h2>", "<h2>Agents</h2>", "aria-label=\"Conversation\""} {
 		at := strings.Index(out, fragment)
 		if at < position {
 			t.Fatalf("%q is missing or out of order", fragment)
@@ -129,12 +129,12 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	if err := writeLiveHTML(&authorized, Model{TeamPage: view}, "fixture-write-authority", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, wanted := range []string{`<summary>Message alpha</summary>`, `data-owner-send-form data-session="alpha" data-handle="captain"`, `To: lead`, `>Send</button>`} {
+	for _, wanted := range []string{`<h2 id="team-message-alpha">Message</h2>`, `<span class="team-pill">To: lead captain</span>`, `data-owner-send-form data-session="alpha" data-handle="captain"`, `placeholder="Ask the lead something, assign work, or check on progress…"`, `class="composer-send" type="submit">Send</button>`} {
 		if !strings.Contains(authorized.String(), wanted) {
 			t.Errorf("authorized Team composer lacks %q", wanted)
 		}
 	}
-	if strings.Count(authorized.String(), "<form data-owner-send-form") != 1 || strings.Contains(authorized.String(), "Add a coder") || strings.Contains(authorized.String(), "Close team") {
+	if strings.Count(authorized.String(), `<form class="composer" data-owner-send-form`) != 1 || strings.Contains(authorized.String(), "<summary>Message") || strings.Contains(authorized.String(), "Add a coder") || strings.Contains(authorized.String(), "Close team") {
 		t.Error("Team rendered an owner action outside its assigned scope")
 	}
 }

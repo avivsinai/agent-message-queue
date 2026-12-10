@@ -55,14 +55,14 @@
             </article>{{end}}{{end}}{{end}}
           </div>
         </div>
-        {{if and $.WriteToken $team.OwnerSendSession $team.OwnerSendHandle}}<details class="team-compose owner-send"><summary>Message {{$team.Name}}</summary>
-          <form data-owner-send-form data-session="{{$team.OwnerSendSession}}" data-handle="{{$team.OwnerSendHandle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
-            <label>Message to the team<textarea rows="4" required data-owner-send-text placeholder="Message {{$team.Name}}"></textarea></label>
-            <select data-owner-send-kind aria-label="Message kind" hidden><option value="todo" selected>Message</option><option value="question">Request</option></select>
-            <div class="team-compose-actions"><span class="team-recipient">To: lead</span><button type="submit">Send</button></div>
+        {{if and $.WriteToken $team.OwnerSendSession $team.OwnerSendHandle}}<section class="team-compose owner-send" aria-labelledby="team-message-{{$team.OwnerSendSession}}">
+          <div class="team-compose-heading"><h2 id="team-message-{{$team.OwnerSendSession}}">Message</h2><span class="team-pill">To: lead {{$team.OwnerSendHandle}}</span></div>
+          <form class="composer" data-owner-send-form data-session="{{$team.OwnerSendSession}}" data-handle="{{$team.OwnerSendHandle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
+            <label class="sr-only" for="team-message-text-{{$team.OwnerSendSession}}">Message to the team lead</label><textarea id="team-message-text-{{$team.OwnerSendSession}}" class="composer-text" rows="4" required data-owner-send-text placeholder="Ask the lead something, assign work, or check on progress…"></textarea>
+            <div class="composer-row"><select data-owner-send-kind aria-label="Message kind"><option value="todo" selected>Task</option><option value="question">Question</option></select><button class="composer-send" type="submit">Send</button></div>
             <p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
           </form>
-        </details>{{end}}
+        </section>{{end}}
       </section>
     </div>
   </article>
