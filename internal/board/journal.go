@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 )
 
 // journalRecord is one publication after the base snapshot: the leaf changes
@@ -233,19 +235,43 @@ func (n *jnode) encode(b *bytes.Buffer) error {
 // generation one by one; any gap, repeat or op that does not fit the document
 // means the store needs recovery.
 func replayJournal(base json.RawMessage, baseGeneration uint64, records []journalRecord) (json.RawMessage, error) {
+	return replayJournalState(base, baseGeneration, records, nil)
+}
+
+// replayJournalState applies the same journal to raw bytes and, when supplied,
+// the already-decoded base state. Readers therefore do not decode the encoded
+// final document a second time; writers retain the raw bytes for the next diff.
+func replayJournalState(base json.RawMessage, baseGeneration uint64, records []journalRecord, state *Snapshot) (json.RawMessage, error) {
 	if len(records) == 0 {
 		return base, nil
 	}
-	root := &jnode{raw: base}
+	var root *jnode
+	if state == nil {
+		root = &jnode{raw: base}
+	}
+	var stateRoot journalValue
+	if state != nil {
+		stateRoot = reflectedJournalValue{reflect.ValueOf(state)}
+	}
 	for i, r := range records {
 		if r.Generation != baseGeneration+uint64(i)+1 {
 			return nil, fmt.Errorf("board journal generation %d does not follow %d", r.Generation, baseGeneration+uint64(i))
 		}
 		for _, op := range r.Ops {
-			if err := root.apply(op); err != nil {
-				return nil, err
+			if root != nil {
+				if err := root.apply(op); err != nil {
+					return nil, err
+				}
+			}
+			if state != nil {
+				if err := stateRoot.apply(op); err != nil {
+					return nil, err
+				}
 			}
 		}
+	}
+	if state != nil {
+		return nil, nil
 	}
 	var b bytes.Buffer
 	b.Grow(len(base))
@@ -262,4 +288,179 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+type journalValue interface {
+	apply(journalOp) error
+	child(string) (journalValue, error)
+	set(string, json.RawMessage, bool) error
+	setValue(json.RawMessage, bool) error
+}
+
+type reflectedJournalValue struct {
+	value reflect.Value
+}
+
+func (v reflectedJournalValue) indirect() reflect.Value {
+	for v.value.Kind() == reflect.Pointer {
+		if v.value.IsNil() {
+			v.value.Set(reflect.New(v.value.Type().Elem()))
+		}
+		v.value = v.value.Elem()
+	}
+	return v.value
+}
+
+func (v reflectedJournalValue) child(key string) (journalValue, error) {
+	value := v.indirect()
+	switch value.Kind() {
+	case reflect.Struct:
+		typeOf := value.Type()
+		for i := range value.NumField() {
+			field := typeOf.Field(i)
+			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "" {
+				name = field.Name
+			}
+			if name == key {
+				return reflectedJournalValue{value.Field(i)}, nil
+			}
+		}
+		return nil, fmt.Errorf("journal path names missing key %q", key)
+	case reflect.Map:
+		if value.IsNil() {
+			return nil, fmt.Errorf("journal path crosses null map")
+		}
+		if value.Type().Key().Kind() != reflect.String {
+			return nil, fmt.Errorf("journal path crosses non-string map")
+		}
+		entry := value.MapIndex(reflect.ValueOf(key).Convert(value.Type().Key()))
+		if !entry.IsValid() {
+			return nil, fmt.Errorf("journal path names missing key %q", key)
+		}
+		copy := reflect.New(entry.Type()).Elem()
+		copy.Set(entry)
+		return reflectedMapValue{parent: value, key: reflect.ValueOf(key).Convert(value.Type().Key()), value: copy}, nil
+	case reflect.Slice:
+		i, err := strconv.Atoi(key)
+		if err != nil || i < 0 || i >= value.Len() {
+			return nil, fmt.Errorf("journal path names missing index %q", key)
+		}
+		return reflectedJournalValue{value.Index(i)}, nil
+	default:
+		return nil, errors.New("journal path crosses a scalar")
+	}
+}
+
+func (v reflectedJournalValue) apply(op journalOp) error {
+	if len(op.Path) == 0 {
+		return errors.New("journal op has an empty path")
+	}
+	var parent journalValue = v
+	for _, key := range op.Path[:len(op.Path)-1] {
+		child, err := parent.child(key)
+		if err != nil {
+			return err
+		}
+		parent = child
+	}
+	return parent.set(op.Path[len(op.Path)-1], op.Value, op.Delete)
+}
+
+func (v reflectedJournalValue) set(key string, raw json.RawMessage, delete bool) error {
+	value := v.indirect()
+	switch value.Kind() {
+	case reflect.Struct:
+		child, err := v.child(key)
+		if err != nil {
+			return err
+		}
+		return child.setValue(raw, delete)
+	case reflect.Map:
+		mapKey := reflect.ValueOf(key).Convert(value.Type().Key())
+		if delete {
+			if !value.MapIndex(mapKey).IsValid() {
+				return fmt.Errorf("journal deletes missing key %q", key)
+			}
+			value.SetMapIndex(mapKey, reflect.Value{})
+			return nil
+		}
+		entry := reflect.New(value.Type().Elem()).Elem()
+		if err := json.Unmarshal(raw, entry.Addr().Interface()); err != nil {
+			return err
+		}
+		value.SetMapIndex(mapKey, entry)
+		return nil
+	case reflect.Slice:
+		i, err := strconv.Atoi(key)
+		if err != nil || i < 0 || i >= value.Len() || delete {
+			return fmt.Errorf("journal op on array index %q is invalid", key)
+		}
+		target := value.Index(i)
+		target.SetZero()
+		return json.Unmarshal(raw, target.Addr().Interface())
+	default:
+		return errors.New("journal path crosses a scalar")
+	}
+}
+
+func (v reflectedJournalValue) setValue(raw json.RawMessage, delete bool) error {
+	if delete {
+		v.value.SetZero()
+		return nil
+	}
+	if v.value.Kind() == reflect.Pointer {
+		v.value.SetZero()
+		return json.Unmarshal(raw, v.value.Addr().Interface())
+	}
+	value := v.indirect()
+	value.SetZero()
+	if !value.CanAddr() {
+		copy := reflect.New(value.Type()).Elem()
+		copy.Set(value)
+		if err := json.Unmarshal(raw, copy.Addr().Interface()); err != nil {
+			return err
+		}
+		value.Set(copy)
+		return nil
+	}
+	return json.Unmarshal(raw, value.Addr().Interface())
+}
+
+type reflectedMapValue struct {
+	parent reflect.Value
+	key    reflect.Value
+	value  reflect.Value
+}
+
+func (v reflectedMapValue) child(key string) (journalValue, error) {
+	return reflectedJournalValue{v.value}.child(key)
+}
+
+func (v reflectedMapValue) apply(op journalOp) error {
+	return reflectedJournalValue{v.value}.apply(op)
+}
+
+func (v reflectedMapValue) set(key string, raw json.RawMessage, delete bool) error {
+	if err := (reflectedJournalValue{v.value}).set(key, raw, delete); err != nil {
+		return err
+	}
+	v.parent.SetMapIndex(v.key, v.value)
+	return nil
+}
+
+func (v reflectedMapValue) setValue(raw json.RawMessage, delete bool) error {
+	if delete {
+		if !v.parent.MapIndex(v.key).IsValid() {
+			return fmt.Errorf("journal deletes missing key")
+		}
+		v.parent.SetMapIndex(v.key, reflect.Value{})
+		return nil
+	}
+	v.value.SetZero()
+	if err := json.Unmarshal(raw, v.value.Addr().Interface()); err != nil {
+		return err
+	}
+	v.parent.SetMapIndex(v.key, v.value)
+	return nil
 }

@@ -3,6 +3,7 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -184,5 +185,72 @@ func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 				t.Fatalf("fact reads as checked at %v, want %v", got, row.checked)
 			}
 		})
+	}
+}
+
+// Snapshot replay overhead: typed read views must match raw replay with and
+// without journal records, including field deletion and pointer replacement.
+func TestReadViewMatchesRawReplay(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, withJournal := range []bool{false, true} {
+		t.Run(fmt.Sprintf("journal=%v", withJournal), func(t *testing.T) {
+			if withJournal {
+				input := Input{Now: time.Now().UTC(), Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, Roster: []RosterEntry{{Handle: "worker", DoorbellDelivery: &DoorbellDelivery{State: "parked"}}}}}}}
+				if err = store.Commit(ctx, Acquisition{ProjectID: initial.ProjectID, Input: input}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			raw, err := store.readPendingDocument()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var expected Snapshot
+			if err = json.Unmarshal(raw.data, &expected); err != nil {
+				t.Fatal(err)
+			}
+			viewRaw, err := store.readPendingPublication()
+			if err != nil {
+				t.Fatal(err)
+			}
+			doc, err := viewRaw.viewDocument(viewRaw.content())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(doc.state, expected) {
+				t.Fatal("typed replay differs from raw replay")
+			}
+			got, err := store.readPublication(ctx, Snapshot{}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Generation != expected.Generation || got.PublishedAt != expected.PublishedAt {
+				t.Fatalf("read generation/time = %d/%v, want %d/%v", got.Generation, got.PublishedAt, expected.Generation, expected.PublishedAt)
+			}
+		})
+	}
+
+	state := Snapshot{Usage: &UsageView{}}
+	if _, err = replayJournalState(nil, 0, []journalRecord{{Generation: 1, Ops: []journalOp{{Path: []string{"usage"}, Value: json.RawMessage("null")}}}}, &state); err != nil || state.Usage != nil {
+		t.Fatalf("null pointer replacement = %+v, %v", state.Usage, err)
+	}
+	state = Snapshot{}
+	if _, err = replayJournalState(nil, 0, []journalRecord{{Generation: 1, Ops: []journalOp{{Path: []string{"usage", "accounts", "x"}, Value: json.RawMessage("1")}}}}, &state); err == nil {
+		t.Fatal("nil map traversal succeeded")
 	}
 }
