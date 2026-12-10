@@ -395,10 +395,6 @@ func boardOwnerDirectStoreWrite(call *ast.CallExpr) bool {
 	if !ok {
 		return false
 	}
-	receiver, ok := selector.X.(*ast.Ident)
-	if !ok || receiver.Name != "store" {
-		return false
-	}
 	switch selector.Sel.Name {
 	case "Apply", "BindClaudeList", "UnbindClaudeListKey", "ReserveOwnerAction", "CommitOwnerAction", "WithAnswerSnapshot":
 		return true
