@@ -99,7 +99,9 @@ func TestWatchHistoryReportsDerivedViewRecovery(t *testing.T) {
 	scheduler := startEventScheduler(run, nil, func(format string, args ...any) {
 		_, _ = fmt.Fprintf(&messages, format, args...)
 	}, time.Now)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// The history call returns as soon as its work completes. This is only a
+	// hang guard, not a performance assertion under a loaded CI worker.
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	scheduler.history(ctx)
 	if !strings.Contains(messages.String(), "history view is invalid") {
