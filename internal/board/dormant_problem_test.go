@@ -90,7 +90,13 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 		"held usage":         func(m *Model) { m.Usage.HeldSince = now.Add(-time.Hour) },
 		"missing usage":      func(m *Model) { m.Usage = nil },
 		"unlisted usage":     func(m *Model) { m.Usage.Accounts[0].Listed = false },
-		"recent assignment":  func(m *Model) { m.openWork[0].Opened = now.Add(-time.Hour) },
+		"second partial account": func(m *Model) {
+			partial := m.Usage.Accounts[0]
+			partial.Key = "second"
+			partial.Partial = true
+			m.Usage.Accounts = append(m.Usage.Accounts, partial)
+		},
+		"recent assignment": func(m *Model) { m.openWork[0].Opened = now.Add(-time.Hour) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := m

@@ -94,12 +94,17 @@ func dormantActivitySourcesComplete(m Model, st Station) bool {
 	}
 	measured := false
 	for _, account := range m.Usage.Accounts {
-		if account.Harness != st.Harness || account.Partial || account.Unlisted || !account.Listed {
+		if account.Harness != st.Harness {
 			continue
 		}
 		for _, worker := range account.Workers {
 			if worker.Handle != st.Handle || (st.Session != "" && worker.Session != st.Session) {
 				continue
+			}
+			// One complete account cannot prove coverage for the same seat on
+			// another matching partial or unlisted account.
+			if account.Partial || account.Unlisted || !account.Listed {
+				return false
 			}
 			for _, row := range worker.Usage {
 				if row.Partial || row.AsOf.After(m.usageMeasuredAt) {
