@@ -33,6 +33,48 @@ func TestLiveSessionWithoutLaunchBindingIsNotClosedLaunch(t *testing.T) {
 	}
 }
 
+func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
+	for _, test := range []struct {
+		name, presenceSource, presenceStatus string
+		wantReopen                           bool
+	}{
+		{name: "live seat", presenceSource: "notifier_live", presenceStatus: "active"},
+		{name: "inactive closed team", presenceStatus: "unknown", wantReopen: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now()
+			model := Build(Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{{Name: "amq", Result: Result{
+				Status: StatusOK,
+				AMQ: &AMQContext{
+					Sessions:      []SessionInfo{{Name: "ordinary", Agents: []string{"worker", "user"}, Close: &LaunchCloseState{Outcome: "already_closed", Binding: "absent"}}},
+					Conversations: []Conversation{{Session: "ordinary", Handle: "worker", ID: "saved-worker", Source: "launch", State: "ready"}},
+				},
+				Roster: []RosterEntry{{Session: "ordinary", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: test.presenceSource, PresenceStatus: test.presenceStatus}},
+			}}}})
+			var managed *SessionInfo
+			for i := range model.LaunchSessions {
+				if model.LaunchSessions[i].Name == "ordinary" {
+					managed = &model.LaunchSessions[i]
+				}
+			}
+			if test.wantReopen != (managed != nil) {
+				t.Fatalf("managed-launch publication = %+v, want Reopen %t", managed, test.wantReopen)
+			}
+			for _, session := range buildFloorPage(model, now).Sessions {
+				if session.Session != "ordinary" {
+					continue
+				}
+				if !test.wantReopen && (session.LaunchState == "Closed" || session.ResumeAction != nil) {
+					t.Fatalf("live unbound session advertised Reopen: %+v", session)
+				}
+				if test.wantReopen && (session.ResumeAction == nil || !session.ResumeAction.Enabled) {
+					t.Fatalf("closed team lost saved launch conversations: %+v", session)
+				}
+			}
+		})
+	}
+}
+
 func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	model := Model{
 		Stations: []Station{{Session: "live", Handle: "leader", Role: "lead"}},
