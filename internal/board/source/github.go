@@ -655,6 +655,7 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 			m.defaultBranch = rr.repo.DefaultBranchRef.Name
 		}
 		for _, pr := range rr.repo.PullRequests.Nodes {
+			res.CommitChecks = append(res.CommitChecks, githubCommitChecks(rr.slug, pr))
 			if it, ok := m.pr(rr.slug, pr); ok {
 				seen[it.Ref] = true
 				res.Items = append(res.Items, it)
@@ -693,6 +694,7 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 			}
 		}
 		for _, pr := range rr.repo.Merged.Nodes {
+			res.CommitChecks = append(res.CommitChecks, githubCommitChecks(rr.slug, pr))
 			if it, ok := m.pr(rr.slug, pr); ok {
 				if rr.repo.DefaultBranchRef != nil {
 					it.Evidence = append(it.Evidence, board.Evidence{Field: "default_base_merge", Value: strconv.FormatBool(pr.BaseRefName == rr.repo.DefaultBranchRef.Name), At: it.UpdatedAt})
@@ -867,6 +869,35 @@ type ghStatusContext struct {
 		App         struct{ Slug string }
 		WorkflowRun struct{ Workflow struct{ ID string } }
 	}
+}
+
+func githubCommitChecks(slug string, pr ghPR) board.CommitChecks {
+	result := board.CommitChecks{Repository: slug, Runs: []board.CheckRun{}}
+	if len(pr.Commits.Nodes) == 0 {
+		return result
+	}
+	commit := pr.Commits.Nodes[len(pr.Commits.Nodes)-1].Commit
+	result.SHA = commit.OID
+	if commit.StatusCheckRollup == nil {
+		return result
+	}
+	rollup := commit.StatusCheckRollup
+	result.Verdict, _ = projectHeadChecks(rollup.State, rollup.Contexts.Nodes, rollup.Contexts.PageInfo.HasNextPage)
+	result.Truncated = rollup.Contexts.PageInfo.HasNextPage
+	for _, check := range rollup.Contexts.Nodes {
+		run := board.CheckRun{
+			ID: check.DatabaseID, Name: check.Name, Context: check.Context,
+			StartedAt: check.StartedAt, CreatedAt: check.CreatedAt,
+			Workflow: check.CheckSuite.WorkflowRun.Workflow.ID, App: check.CheckSuite.App.Slug,
+		}
+		if check.Context != "" {
+			run.Conclusion = check.State
+		} else {
+			run.Conclusion = check.Conclusion
+		}
+		result.Runs = append(result.Runs, run)
+	}
+	return result
 }
 
 // A workflow and an external publisher can use the same check name on the same commit.
