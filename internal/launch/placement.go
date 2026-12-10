@@ -30,6 +30,7 @@ type Placement struct {
 	Layout       string `json:"layout"`
 	StaggerMS    int    `json:"stagger_ms,omitempty"`
 	LauncherPane string `json:"launcher_pane,omitempty"`
+	Consultant   bool   `json:"consultant,omitempty"`
 }
 
 // PlacementPreview reports what the caller requested and what the backend will
@@ -62,6 +63,9 @@ func (p Placement) Validate() error {
 	case PlacementLayoutColumns, PlacementLayoutRows, PlacementLayoutTiled, PlacementLayoutMain:
 	default:
 		return fmt.Errorf("invalid placement layout %q", p.Layout)
+	}
+	if p.Consultant && p.Layout != PlacementLayoutMain {
+		return fmt.Errorf("consultant layout requires the lead-row main layout")
 	}
 	if p.StaggerMS < 0 || p.StaggerMS > maxPlacementStaggerMS {
 		return fmt.Errorf("stagger_ms must be between 0 and %d", maxPlacementStaggerMS)
@@ -131,6 +135,9 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 	}
 	if err := requested.Validate(); err != nil {
 		return PlacementPreview{}, err
+	}
+	if requested.Consultant && backend != LauncherTMux {
+		return PlacementPreview{}, fmt.Errorf("backend %q does not support the consultant 70/30 lead-row ratio split", backend)
 	}
 	preview := PlacementPreview{Requested: clonePlacement(requested), Effective: *requested}
 	if requested.Layout == PlacementLayoutMain {

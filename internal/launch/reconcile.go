@@ -221,6 +221,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if strings.TrimSpace(request.ProjectRoot) == "" || strings.TrimSpace(request.Session) == "" {
 		return result, fmt.Errorf("project root and session are required")
 	}
+	request.Config = request.Config.withConsultantAgent()
 	if err := request.Config.Validate(); err != nil {
 		return result, err
 	}

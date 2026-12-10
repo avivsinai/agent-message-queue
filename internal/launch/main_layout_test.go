@@ -15,13 +15,13 @@ func TestMainSplitPlanTable(t *testing.T) {
 		want  []MainSplit
 	}{
 		{1, nil},
-		{2, []MainSplit{{0, "down"}}},
-		{3, []MainSplit{{0, "down"}, {1, "down"}}},
-		{6, []MainSplit{{0, "down"}, {1, "right"}, {2, "right"}, {1, "down"}, {2, "down"}}},
-		{10, []MainSplit{{0, "down"}, {1, "right"}, {2, "right"}, {3, "right"}, {4, "right"}, {1, "down"}, {2, "down"}, {3, "down"}, {4, "down"}}},
+		{2, []MainSplit{{Parent: 0, Direction: "down"}}},
+		{3, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "down"}}},
+		{6, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "right"}, {Parent: 2, Direction: "right"}, {Parent: 1, Direction: "down"}, {Parent: 2, Direction: "down"}}},
+		{10, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "right"}, {Parent: 2, Direction: "right"}, {Parent: 3, Direction: "right"}, {Parent: 4, Direction: "right"}, {Parent: 1, Direction: "down"}, {Parent: 2, Direction: "down"}, {Parent: 3, Direction: "down"}, {Parent: 4, Direction: "down"}}},
 	}
 	for _, tt := range tests {
-		got := mainSplitPlan(tt.seats)
+		got := mainSplitPlan(tt.seats, false)
 		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("mainSplitPlan(%d) = %#v, want %#v", tt.seats, got, tt.want)
 		}
