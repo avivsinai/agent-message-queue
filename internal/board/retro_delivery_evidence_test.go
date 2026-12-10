@@ -222,6 +222,62 @@ func TestRetroDeliveryIncompleteSHAKeepsSessionScope(t *testing.T) {
 	}
 }
 
+func TestRetroDeliveryOutOfCohortScopeOwnsReview(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-before-alpha", "alpha", "alpha-1", "handoff", 20, modelHistoryDelivery("t-before", strings.Repeat("a", 40), "S"), "task:t-before")
+	modelHistoryEvent(t, &state, created, "d-inside-beta", "beta", "beta-1", "handoff", 40, modelHistoryDelivery("t-before", strings.Repeat("b", 40), "M"), "task:t-before")
+	modelHistoryEvent(t, &state, created, "r-before", "gamma", "alpha-lead", "review_response", 50, modelHistoryReview("t-before", "pass", 1, false), "task:t-before")
+	review := state.Messages[state.BaseRoot+"#r-before"]
+	review.Copies = []MessageCopy{{Root: state.BaseRoot, Session: "beta"}, {Root: state.BaseRoot, Session: "alpha"}}
+	state.Messages[review.Key] = review
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(30*time.Minute), until, until)
+	if len(report.Rows) != 1 || retroDeliveryRow(t, report, "d-inside-beta").Review != nil {
+		t.Fatalf("out-of-cohort alpha did not retain review ownership: %+v", report.Rows)
+	}
+}
+
+func TestRetroDeliveryUnjoinableScopeOwnsReview(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-unlinked-alpha", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-unlinked", strings.Repeat("a", 40), "S"))
+	modelHistoryEvent(t, &state, created, "d-linked-beta", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-unlinked", strings.Repeat("b", 40), "M"), "task:t-unlinked")
+	modelHistoryEvent(t, &state, created, "r-unlinked", "gamma", "alpha-lead", "review_response", 32, modelHistoryReview("t-unlinked", "pass", 1, false), "task:t-unlinked")
+	review := state.Messages[state.BaseRoot+"#r-unlinked"]
+	review.Copies = []MessageCopy{{Root: state.BaseRoot, Session: "beta"}, {Root: state.BaseRoot, Session: "alpha"}}
+	state.Messages[review.Key] = review
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	alpha, beta := retroDeliveryRow(t, report, "d-unlinked-alpha"), retroDeliveryRow(t, report, "d-linked-beta")
+	if alpha.Review != nil || beta.Review != nil || !slices.Contains(alpha.Reasons, "task_link_unavailable") {
+		t.Fatalf("unjoinable alpha did not retain review ownership: alpha=%+v beta=%+v", alpha, beta)
+	}
+}
+
+func TestRetroDeliveryExcludesDeliveryAtUntil(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	until := created.Add(90 * time.Minute)
+	modelHistoryEvent(t, &state, created, "d-before-until", "alpha", "alpha-1", "handoff", 89, modelHistoryDelivery("t-before-until", strings.Repeat("a", 40), "S"), "task:t-before-until")
+	modelHistoryEvent(t, &state, created, "d-at-until", "alpha", "alpha-1", "handoff", 90, modelHistoryDelivery("t-at-until", strings.Repeat("b", 40), "S"), "task:t-at-until")
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until.Add(time.Hour))
+	if len(report.Rows) != 1 || report.Rows[0].DeliveryEventID != "d-before-until" {
+		t.Fatalf("delivery at until entered the closed cohort: %+v", report.Rows)
+	}
+}
+
+func TestRetroDeliverySameInstantNewDeliveryBlocksPriorReview(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-old", "alpha", "alpha-1", "handoff", 20, modelHistoryDelivery("t-same-instant", strings.Repeat("a", 40), "S"), "task:t-same-instant")
+	modelHistoryEvent(t, &state, created, "d-new", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-same-instant", strings.Repeat("b", 40), "M"), "task:t-same-instant")
+	modelHistoryEvent(t, &state, created, "r-same-instant", "alpha", "alpha-lead", "review_response", 30, modelHistoryReview("t-same-instant", "pass", 1, false), "task:t-same-instant")
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	for _, row := range report.Rows {
+		if row.Review != nil {
+			t.Fatalf("same-instant review joined a delivery: %+v", report.Rows)
+		}
+	}
+}
+
 func TestRetroDeliverySameMessageIDAcrossNamespaces(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	modelHistoryEvent(t, &state, created, "shared-delivery", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("task-shared-a", strings.Repeat("a", 40), "S"), "task:task-shared-a")

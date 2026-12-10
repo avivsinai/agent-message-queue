@@ -238,10 +238,12 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			for _, scope := range scopes {
 				scopeKey := retroDeliveryTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
 				index, ok := current[scopeKey]
-				if !ok || index < 0 {
+				if !ok {
 					continue
 				}
-				reviews[index].add(event)
+				if index >= 0 {
+					reviews[index].add(event)
+				}
 				break
 			}
 		}
