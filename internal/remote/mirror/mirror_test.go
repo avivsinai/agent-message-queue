@@ -3,8 +3,10 @@ package mirror
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -241,6 +243,22 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 		events: []string{Ended},
 		posts:  []string{"▶ @\u2060sam check user@host\n✓ 1s\nAsked @\u2060sam."},
 	}, {
+		name: "an inline code span with an at name",
+		lines: []string{
+			prompt("o1", "p1", 0, "show @sam"),
+			assistant("m1", "end_turn", 1, nil, text("Run `buzz @scope/pkg` and ask @alice.")),
+		},
+		events: []string{Ended},
+		posts:  []string{"▶ show @\u2060sam\n✓ 1s\nRun `buzz @\u2060scope/pkg` and ask @\u2060alice."},
+	}, {
+		name: "a fenced code block with an at name",
+		lines: []string{
+			prompt("o1", "p1", 0, "show @sam"),
+			assistant("m1", "end_turn", 1, nil, text("```sh\nbuzz messages send --content @alice\n```\nAsk @sam.")),
+		},
+		events: []string{Ended},
+		posts:  []string{"▶ show @\u2060sam\n✓ 1s\n```sh\nbuzz messages send --content @\u2060alice\n```\nAsk @\u2060sam."},
+	}, {
 		name: "sidechain lines of a subagent",
 		lines: []string{
 			prompt("o1", "p1", 0, "find the bug"),
@@ -361,5 +379,28 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 				t.Fatalf("posts =\n%q\nwant\n%q", got, row.posts)
 			}
 		})
+	}
+}
+
+// A cut inside a fence must not render the cut note as code.
+func TestCutClosesOpenCodeFence(t *testing.T) {
+	input := "```go\n" + strings.Repeat("🙂\n", TextMax) + "```\n"
+	got := cut(input)
+	if !strings.HasSuffix(got, "\n```\n"+cutNote) {
+		t.Fatalf("cut does not close the fence before its note: %q", got[len(got)-100:])
+	}
+	if !utf8.ValidString(got) {
+		t.Fatal("cut returned invalid UTF-8")
+	}
+	if max := TextMax + len("\n```\n"+cutNote); len(got) > max {
+		t.Fatalf("cut length = %d, want at most %d", len(got), max)
+	}
+}
+
+func TestCutDoesNotTreatInlineBackticksAsAFence(t *testing.T) {
+	input := "`inline`\n" + strings.Repeat("x\n", TextMax)
+	got := cut(input)
+	if !strings.HasSuffix(got, "\n"+cutNote) || strings.HasSuffix(got, "\n```\n"+cutNote) {
+		t.Fatalf("cut added a fence for inline code: %q", got[len(got)-100:])
 	}
 }

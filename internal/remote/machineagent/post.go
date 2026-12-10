@@ -2,13 +2,16 @@ package machineagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/relay"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 )
 
 // A machine agent's chat reply exists only if the agent publishes it, so the
@@ -55,6 +58,35 @@ func (s *Agent) publishFinal(eventID, channel, text string) string {
 	return s.recordFinal(eventID, result, err)
 }
 
+// frameBudget bounds a post's JSON-encoded text, so its signed event fits
+// the relay client's frame limit; 1 KiB is kept for the event's other fields.
+const frameBudget = relay.DefaultMaxOutbound - 1024
+
+// buzzText is text as Buzz takes it: no textual mentions, and short enough
+// for the relay frame, cut by mirror.CutAt where it is not. Unmention runs
+// first because its word joiners count toward the bound.
+func buzzText(text string) string {
+	text = mirror.Unmention(text)
+	fits := func(text string) bool {
+		encoded, _ := json.Marshal(text)
+		return len(encoded) <= frameBudget
+	}
+	if fits(text) {
+		return text
+	}
+	// The longest cut that fits. CutAt(text, 0), the cut note alone, fits.
+	lo, hi := 0, len(text)
+	for lo < hi {
+		mid := (lo + hi + 1) / 2
+		if fits(mirror.CutAt(text, mid)) {
+			lo = mid
+		} else {
+			hi = mid - 1
+		}
+	}
+	return mirror.CutAt(text, lo)
+}
+
 // recordFinal records what a final post proves and returns its result.
 func (s *Agent) recordFinal(eventID, result string, err error) string {
 	state := finalPostAccepted
@@ -77,6 +109,7 @@ func (s *Agent) post(key buzzop.Key, channel, text string) (string, error) {
 	if channel == "" || strings.TrimSpace(text) == "" {
 		return "", nil
 	}
+	text = buzzText(text)
 	var err error
 	if s.posts == nil {
 		err = resultError(buzzop.Result{Outcome: buzzop.NotSent, Reason: "this server has no Buzz transport"})
