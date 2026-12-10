@@ -22,39 +22,42 @@ const (
 type upDialSchedulerConfig struct {
 	root     string
 	peers    []string
-	records  map[string]bridge.DialConfig
 	debounce time.Duration
 	now      func() time.Time
 	load     func(string, string) (bridge.DialConfig, error)
 	dial     func(context.Context, string, string, bridge.DialConfig) error
 	logf     func(string, ...any)
+	// onPeersChanged runs while the scheduler holds its mutex whenever the
+	// scheduled set gains its first peer or loses its last one. The up loop
+	// uses it to run the dial ticker only while a dial record exists.
+	onPeersChanged func(hasPeers bool)
 }
 
 type upDialPeer struct {
-	transport  bridge.DialConfig
-	timing     bridge.DialConfig
-	configBad  bool
-	lastErr    string
-	changeWarn string
-	pullAt     time.Time
-	retryAt    time.Time
-	txAt       time.Time
-	backoff    time.Duration
-	running    bool
-	cancel     context.CancelFunc
+	lastErr     string
+	lastRefusal string
+	pullAt      time.Time
+	retryAt     time.Time
+	txAt        time.Time
+	backoff     time.Duration
+	running     bool
+	cancel      context.CancelFunc
 }
 
 type upDialScheduler struct {
-	root     string
-	peers    map[string]*upDialPeer
-	debounce time.Duration
-	now      func() time.Time
-	load     func(string, string) (bridge.DialConfig, error)
-	dial     func(context.Context, string, string, bridge.DialConfig) error
-	logf     func(string, ...any)
-	mu       sync.Mutex
-	closed   bool
-	wg       sync.WaitGroup
+	root           string
+	peers          map[string]*upDialPeer
+	debounce       time.Duration
+	now            func() time.Time
+	load           func(string, string) (bridge.DialConfig, error)
+	dial           func(context.Context, string, string, bridge.DialConfig) error
+	logf           func(string, ...any)
+	onPeersChanged func(bool)
+	mu             sync.Mutex
+	closed         bool
+	wg             sync.WaitGroup
+	lastRefusals   map[string]string
+	lastPeerErr    string
 }
 
 func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
@@ -70,19 +73,19 @@ func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
 	if cfg.logf == nil {
 		cfg.logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, "amq-bridge: "+format+"\n", args...) }
 	}
-	s := &upDialScheduler{root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf}
+	s := &upDialScheduler{root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf, onPeersChanged: cfg.onPeersChanged, lastRefusals: map[string]string{}}
 	for _, peer := range cfg.peers {
-		transport, ok := cfg.records[peer]
-		if !ok {
-			var err error
-			transport, err = cfg.load(cfg.root, peer)
-			if err != nil {
-				continue
-			}
-		}
-		s.peers[peer] = &upDialPeer{transport: transport, timing: transport}
+		s.peers[peer] = &upDialPeer{}
 	}
 	return s
+}
+
+// notifyPeersChanged runs the ticker hook after the scheduled set changes.
+// Callers hold s.mu; the hook must not call back into the scheduler.
+func (s *upDialScheduler) notifyPeersChanged() {
+	if s.onPeersChanged != nil {
+		s.onPeersChanged(len(s.peers) > 0)
+	}
 }
 
 func (s *upDialScheduler) txChanged(name string) {
@@ -100,6 +103,7 @@ func (s *upDialScheduler) tick(now time.Time) {
 	if s.closed {
 		return
 	}
+	setChanged := false
 	for name, peer := range s.peers {
 		if peer.running || now.Before(peer.retryAt) {
 			continue
@@ -110,32 +114,27 @@ func (s *upDialScheduler) tick(now time.Time) {
 		if !txDue && !retryDue && !pullDue {
 			continue
 		}
-		latest, err := s.load(s.root, name)
+		// The dial record is fully hot: every attempt reloads the whole
+		// record and execs what it says now. A new or changed record dials
+		// on the next attempt; a cleared record stops dialing.
+		cfg, err := s.load(s.root, name)
 		if errors.Is(err, bridge.ErrDialNotConfigured) {
-			// A cleared record means the operator no longer wants this
-			// peer dialed; the pinned argv must not outlive it.
 			s.logf("dial peer=%s record cleared; not dialing", name)
 			delete(s.peers, name)
+			setChanged = true
 			continue
 		}
-		configBad := err != nil
-		cfg := peer.transport
-		if err == nil {
-			peer.timing.Timeout, peer.timing.Interval = latest.Timeout, latest.Interval
-			if changed := transportChange(peer.transport, latest); changed != "" && peer.changeWarn != changed {
-				s.logf("dial peer=%s config changed; restart amq-bridge up to apply: %s", name, changed)
-				peer.changeWarn = changed
+		if err != nil {
+			if text := err.Error(); text != peer.lastRefusal {
+				s.logf("dial peer=%s config refused; not dialing: %v", name, err)
+				peer.lastRefusal = text
 			}
-		} else if !peer.configBad {
-			s.logf("dial peer=%s config refused; keeping last good timing: %v", name, err)
+			continue
 		}
-		if configBad != peer.configBad {
-			if !configBad {
-				s.logf("dial peer=%s config recovered", name)
-			}
-			peer.configBad = configBad
+		if peer.lastRefusal != "" {
+			s.logf("dial peer=%s config recovered", name)
+			peer.lastRefusal = ""
 		}
-		cfg.Timeout, cfg.Interval = peer.timing.Timeout, peer.timing.Interval
 		peer.txAt = time.Time{}
 		peer.pullAt = now.Add(cfg.Interval)
 		peer.running = true
@@ -144,19 +143,9 @@ func (s *upDialScheduler) tick(now time.Time) {
 		s.wg.Add(1)
 		go s.run(ctx, name, peer, cfg)
 	}
-}
-
-// transportChange names the fields an up restart would have to apply. Timing
-// reloads live, so only argv and PATH are transport changes.
-func transportChange(pinned, latest bridge.DialConfig) string {
-	var changed []string
-	if strings.Join(pinned.Argv, " ") != strings.Join(latest.Argv, " ") {
-		changed = append(changed, "argv")
+	if setChanged {
+		s.notifyPeersChanged()
 	}
-	if pinned.Path != latest.Path {
-		changed = append(changed, "PATH")
-	}
-	return strings.Join(changed, ", ")
 }
 
 func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig) {
@@ -231,54 +220,69 @@ func (s *upDialScheduler) hasPeers() bool {
 
 var newUpDialer = func(root string) (*upDialScheduler, error) {
 	logf := func(format string, args ...any) { fmt.Fprintf(os.Stderr, "amq-bridge: "+format+"\n", args...) }
-	peers, records := configuredUpDialPeers(root, logf)
-	return newUpDialScheduler(upDialSchedulerConfig{root: root, peers: peers, records: records, dial: runScheduledDialExchange, logf: logf}), nil
+	s := newUpDialScheduler(upDialSchedulerConfig{root: root, dial: runScheduledDialExchange, logf: logf})
+	s.mu.Lock()
+	for _, name := range s.configuredPeers() {
+		s.peers[name] = &upDialPeer{}
+	}
+	s.mu.Unlock()
+	return s, nil
 }
 
 // rescan picks up dial records the operator added or re-set while up runs,
-// on the owed-mail interval. argv and PATH stay pinned for existing peers.
+// on the owed-mail interval. The dial record is fully hot: a record found
+// here dials on the next tick, with the transport the record holds then.
+// A peer already scheduled is left alone here; its own next attempt reloads
+// its record, so rescan never repeats a refusal for it.
 func (s *upDialScheduler) rescan() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return
 	}
-	names, records := configuredUpDialPeers(s.root, s.logf)
-	for _, name := range names {
+	setChanged := false
+	for _, name := range s.configuredPeers() {
 		if _, ok := s.peers[name]; ok {
 			continue
 		}
 		s.logf("dial peer=%s record added; dialing on the next tick", name)
-		s.peers[name] = &upDialPeer{transport: records[name], timing: records[name]}
+		s.peers[name] = &upDialPeer{}
+		setChanged = true
+	}
+	if setChanged {
+		s.notifyPeersChanged()
 	}
 }
 
-// configuredUpDialPeers reads the pinned peers and their dial records. A
-// fault in the dial layer must not stop up: a refused record skips that one
-// peer with a log line, and a peer-list failure dials nothing. Both keep up
-// serving tx cleanup and status ticks.
-func configuredUpDialPeers(root string, logf func(string, ...any)) ([]string, map[string]bridge.DialConfig) {
-	peers, err := xferv3.ListPeers(root)
+// configuredPeers lists the pinned peers that hold a readable dial record.
+// It never creates the user home: no ~/.amq, no records, no log.
+func (s *upDialScheduler) configuredPeers() []string {
+	peers, err := xferv3.ListPeers(s.root)
 	if err != nil {
-		logf("dial peers not listed; not dialing: %v", err)
-		return nil, nil
+		if text := "dial peers not listed; not dialing: " + err.Error(); text != s.lastPeerErr {
+			s.logf("%s", text)
+			s.lastPeerErr = text
+		}
+		return nil
 	}
+	s.lastPeerErr = ""
 	names := make([]string, 0, len(peers))
-	records := map[string]bridge.DialConfig{}
 	for _, peer := range peers {
 		name := peer.Host().String()
-		cfg, err := bridge.LoadDialConfig(root, name)
-		if errors.Is(err, bridge.ErrDialNotConfigured) {
+		if _, err := bridge.LoadDialConfig(s.root, name); err != nil {
+			if errors.Is(err, bridge.ErrDialNotConfigured) {
+				continue
+			}
+			if text := fmt.Sprintf("dial peer=%s config refused; not dialing: %v", name, err); text != s.lastRefusals[name] {
+				s.logf("%s", text)
+				s.lastRefusals[name] = text
+			}
 			continue
 		}
-		if err != nil {
-			logf("dial peer=%s config refused; not dialing: %v", name, err)
-			continue
-		}
+		delete(s.lastRefusals, name)
 		names = append(names, name)
-		records[name] = cfg
 	}
-	return names, records
+	return names
 }
 
 func upDialPeerName(eventPath, root string) string {

@@ -65,23 +65,6 @@ func runDialExchangeContext(parent context.Context, root, peer string, cfg bridg
 		return fmt.Errorf("start dial transport: %w", err)
 	}
 	_ = stderrWriter.Close()
-	// On unix exec.CommandContext already runs cmd.Cancel (the group
-	// SIGKILL) when ctx ends after Start. This goroutine exists for the
-	// platforms without process groups (dial_process_other.go): closing the
-	// pipes may be the only thing that unblocks the stdio copy, because
-	// cmd.Cancel is a no-op there. The ctx-cancellation test fails without
-	// it on those platforms and cannot observe the difference on unix.
-	cancelDone := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			_ = killDialProcessGroup(cmd)
-			_ = stdin.Close()
-			_ = stdout.Close()
-		case <-cancelDone:
-		}
-	}()
-	defer close(cancelDone)
 	rw := struct {
 		io.Reader
 		io.Writer

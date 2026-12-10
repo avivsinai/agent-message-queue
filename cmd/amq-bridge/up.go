@@ -202,14 +202,24 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 		return false, err
 	}
 	defer dialer.close()
-	// The 100 ms dial tick exists only for peers with a dial record: an up
-	// with none must cost nothing.
+	// The 100 ms dial tick exists only while at least one dial record is
+	// scheduled: an up with none must cost nothing. The scheduler reports
+	// the transitions; the tick starts on the first record and stops after
+	// the last one is cleared.
 	var dialC <-chan time.Time
 	var dialTicker *time.Ticker
+	dialer.onPeersChanged = func(hasPeers bool) {
+		if hasPeers && dialTicker == nil {
+			dialTicker = time.NewTicker(100 * time.Millisecond)
+			dialC = dialTicker.C
+		}
+		if !hasPeers && dialTicker != nil {
+			dialTicker.Stop()
+			dialTicker, dialC = nil, nil
+		}
+	}
 	if dialer.hasPeers() {
-		dialTicker = time.NewTicker(100 * time.Millisecond)
-		defer dialTicker.Stop()
-		dialC = dialTicker.C
+		dialer.onPeersChanged(true)
 	}
 	cleanTick()
 	timer := time.NewTimer(jitter(interval))

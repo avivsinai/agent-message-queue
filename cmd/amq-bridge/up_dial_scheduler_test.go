@@ -257,11 +257,11 @@ func TestUpDialerTxAfterPullIsIndependentOfQuietPeer(t *testing.T) {
 	}
 }
 
-func TestUpDialerPinsTransportAndReloadsOnlyTiming(t *testing.T) {
+func TestUpDialerDialsTheRecordItReads(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	cfg := bridge.DialConfig{Argv: []string{"original"}, Path: "original-path", Interval: time.Hour, Timeout: time.Second}
 	loadErr := error(nil)
-	dialed := make(chan bridge.DialConfig, 2)
+	dialed := make(chan bridge.DialConfig, 3)
 	scheduler := newUpDialScheduler(upDialSchedulerConfig{
 		peers: []string{"linux"}, now: func() time.Time { return now },
 		load: func(string, string) (bridge.DialConfig, error) { return cfg, loadErr },
@@ -273,26 +273,28 @@ func TestUpDialerPinsTransportAndReloadsOnlyTiming(t *testing.T) {
 	})
 	defer scheduler.close()
 	scheduler.tick(now)
-	first := <-dialed
+	<-dialed
 	waitUpDialIdle(t, scheduler, "linux")
+	// The dial record is fully hot: the next attempt execs the record as it
+	// reads it now — argv, path, and timing, with no restart line.
 	cfg.Argv, cfg.Path = []string{"replacement"}, "replacement-path"
 	cfg.Timeout, cfg.Interval = 2*time.Second, 2*time.Hour
 	scheduler.txChanged("linux")
 	scheduler.tick(now.Add(time.Second))
 	second := <-dialed
-	if first.Argv[0] != "original" || second.Argv[0] != "original" || second.Path != "original-path" {
-		t.Fatalf("transport identity changed: first=%+v second=%+v", first, second)
-	}
-	if second.Timeout != 2*time.Second || second.Interval != 2*time.Hour {
-		t.Fatalf("timing was not reloaded: %+v", second)
+	if second.Argv[0] != "replacement" || second.Path != "replacement-path" ||
+		second.Timeout != 2*time.Second || second.Interval != 2*time.Hour {
+		t.Fatalf("dial did not follow the changed record: %+v", second)
 	}
 	waitUpDialIdle(t, scheduler, "linux")
+	// A refused read dials nothing and keeps no last-good transport.
 	loadErr = errors.New("refused")
 	scheduler.txChanged("linux")
 	scheduler.tick(now.Add(2 * time.Second))
-	third := <-dialed
-	if third.Timeout != 2*time.Second || third.Interval != 2*time.Hour || third.Argv[0] != "original" {
-		t.Fatalf("refused edit did not retain last good config: %+v", third)
+	select {
+	case got := <-dialed:
+		t.Fatalf("refused record dialed: %+v", got)
+	default:
 	}
 }
 
@@ -335,7 +337,7 @@ func TestUpDialerConfigDiagnosticsFollowStateChanges(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	bad := false
 	var logs []string
-	dialed := make(chan struct{}, 3)
+	dialed := make(chan struct{}, 2)
 	scheduler := newUpDialScheduler(upDialSchedulerConfig{
 		peers: []string{"linux"}, now: func() time.Time { return now },
 		load: func(string, string) (bridge.DialConfig, error) {
@@ -352,17 +354,29 @@ func TestUpDialerConfigDiagnosticsFollowStateChanges(t *testing.T) {
 	})
 	defer scheduler.close()
 	bad = true
-	for i := range 3 {
-		if i == 2 {
-			bad = false
-		}
-		scheduler.txChanged("linux")
-		scheduler.tick(now.Add(time.Duration(i+1) * time.Second))
-		<-dialed
-		waitUpDialIdle(t, scheduler, "linux")
+	// A refused record dials nothing; the refusal logs once, and a second
+	// refused attempt is quiet.
+	scheduler.txChanged("linux")
+	scheduler.tick(now.Add(time.Second))
+	scheduler.txChanged("linux")
+	scheduler.tick(now.Add(2 * time.Second))
+	select {
+	case <-dialed:
+		t.Fatal("refused record dialed")
+	default:
 	}
+	// Recovery dials again and logs one recovery line.
+	bad = false
+	scheduler.txChanged("linux")
+	scheduler.tick(now.Add(3 * time.Second))
+	select {
+	case <-dialed:
+	case <-time.After(time.Second):
+		t.Fatal("recovered record did not dial")
+	}
+	waitUpDialIdle(t, scheduler, "linux")
 	if len(logs) != 2 || !strings.Contains(logs[0], "refused") || !strings.Contains(logs[1], "recovered") {
-		t.Fatalf("config logs = %v, want refusal then recovery only", logs)
+		t.Fatalf("config logs = %v, want one refusal then one recovery", logs)
 	}
 }
 
@@ -393,20 +407,24 @@ func TestUpDialerRefusedRecordSkipsPeerAndUpStarts(t *testing.T) {
 	}
 	var logs []string
 	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
-	names, records := configuredUpDialPeers(root, logf)
-	if len(names) != 0 || len(records) != 0 {
-		t.Fatalf("refused record was not skipped: names=%v records=%v", names, records)
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{root: root, logf: logf})
+	defer scheduler.close()
+	if got := scheduler.configuredPeers(); len(got) != 0 {
+		t.Fatalf("refused record was not skipped: names=%v", got)
 	}
 	if len(logs) != 1 || !strings.Contains(logs[0], "not dialing") {
 		t.Fatalf("refused record logs = %v, want one skip line", logs)
 	}
-	scheduler, err := newUpDialer(root)
+	if scheduler.hasPeers() {
+		t.Fatal("refused record produced a dial peer")
+	}
+	started, err := newUpDialer(root)
 	if err != nil {
 		t.Fatalf("a refused dial record stopped up start: %v", err)
 	}
-	defer scheduler.close()
-	if scheduler.hasPeers() {
-		t.Fatal("refused record produced a dial peer")
+	defer started.close()
+	if started.hasPeers() {
+		t.Fatal("refused record produced a dial peer at up start")
 	}
 	// A peer-list failure dials nothing and never returns an error: bridge/
 	// peers as a plain file makes os.ReadDir fail with ENOTDIR.
@@ -418,11 +436,13 @@ func TestUpDialerRefusedRecordSkipsPeerAndUpStarts(t *testing.T) {
 	if err := os.WriteFile(peersFile, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	names, records = configuredUpDialPeers(blocked, logf)
-	if names != nil || records != nil {
-		t.Fatalf("peer-list failure was not swallowed: names=%v records=%v", names, records)
+	logs = nil
+	blockedScheduler := newUpDialScheduler(upDialSchedulerConfig{root: blocked, logf: logf})
+	defer blockedScheduler.close()
+	if got := blockedScheduler.configuredPeers(); got != nil {
+		t.Fatalf("peer-list failure was not swallowed: names=%v", got)
 	}
-	if !strings.Contains(logs[len(logs)-1], "not dialing") {
+	if len(logs) != 1 || !strings.Contains(logs[0], "not dialing") {
 		t.Fatalf("peer-list failure logs = %v", logs)
 	}
 }
@@ -575,6 +595,225 @@ func TestUpDialerRescanAddsNewRecord(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("added peer never dialed")
+	}
+}
+
+func TestUpPassDialsRecordAddedAfterStart(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newBridgeRoot(t, "mac")
+	host, err := xferv3.ParseHost("linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	// Start up with no dial record: the dial tick never runs.
+	previousDialer, previousWatcher := newUpDialer, newUpWatcher
+	t.Cleanup(func() { newUpDialer, newUpWatcher = previousDialer, previousWatcher })
+	var dialerMu sync.Mutex
+	var dialer *upDialScheduler
+	dialed := make(chan string, 1)
+	newUpDialer = func(string) (*upDialScheduler, error) {
+		dialerMu.Lock()
+		defer dialerMu.Unlock()
+		dialer = newUpDialScheduler(upDialSchedulerConfig{root: root,
+			dial: func(_ context.Context, _ string, peerName string, _ bridge.DialConfig) error {
+				dialed <- peerName
+				return nil
+			}})
+		return dialer, nil
+	}
+	waitDialer := func() *upDialScheduler {
+		for {
+			dialerMu.Lock()
+			got := dialer
+			dialerMu.Unlock()
+			if got != nil {
+				return got
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	events := make(chan fsnotify.Event, 1)
+	watcherErrs := make(chan error, 1)
+	newUpWatcher = func() (*upWatcher, error) {
+		return &upWatcher{events: events, errors: watcherErrs, add: func(string) error { return nil }, close: func() error { return nil }}, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		// A short owed-mail interval keeps the rescan cadence fast; jitter
+		// adds up to 17 s, so the dial wait below bounds the test.
+		_, _ = watchUpPass(ctx, root, 10*time.Millisecond, nil, time.Hour)
+	}()
+	waitDialer()
+	// The rescan cadence is jitter(interval) = interval + pid%17 s. The
+	// scheduler-level TestUpDialerRescanAddsNewRecord covers the hot add
+	// itself; this pass-level test proves the dial tick starts for it, so
+	// skip when this pid's jitter would blow the fast-test budget.
+	if lag := time.Duration(os.Getpid()%17) * time.Second; lag > 3*time.Second {
+		t.Skipf("rescan cadence for pid %d is %s; ticker start is covered at scheduler level", os.Getpid(), lag)
+	}
+	// The record arrives while up runs: the next rescan must hot-add the
+	// peer and start the dial tick.
+	cfg := bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/opt/amq/amq-bridge",
+		Argv: []string{"/bin/true"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Minute}
+	if _, err := bridge.SaveDialConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case peerName := <-dialed:
+		if peerName != "linux" {
+			t.Fatalf("hot-added record dialed %s", peerName)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("record added after up start was never dialed")
+	}
+	cancel()
+	<-done
+}
+
+func TestUpSendingExchangeDoesNotArmSecondDial(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newBridgeRoot(t, "mac")
+	host, err := xferv3.ParseHost("linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.SaveDialConfig(bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/opt/amq/amq-bridge",
+		Argv: []string{"/bin/true"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Minute}); err != nil {
+		t.Fatal(err)
+	}
+	previousDialer, previousWatcher := newUpDialer, newUpWatcher
+	t.Cleanup(func() { newUpDialer, newUpWatcher = previousDialer, previousWatcher })
+	var dialerMu sync.Mutex
+	var dialer *upDialScheduler
+	newUpDialer = func(string) (*upDialScheduler, error) {
+		dialerMu.Lock()
+		defer dialerMu.Unlock()
+		dialer = newUpDialScheduler(upDialSchedulerConfig{root: root, peers: []string{"linux"},
+			load: func(string, string) (bridge.DialConfig, error) {
+				return bridge.DialConfig{Interval: time.Minute, Timeout: time.Second}, nil
+			},
+			dial: func(context.Context, string, string, bridge.DialConfig) error { return nil }})
+		return dialer, nil
+	}
+	waitDialer := func() *upDialScheduler {
+		for {
+			dialerMu.Lock()
+			got := dialer
+			dialerMu.Unlock()
+			if got != nil {
+				return got
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+	events := make(chan fsnotify.Event, 4)
+	newUpWatcher = func() (*upWatcher, error) {
+		return &upWatcher{events: events, errors: make(chan error, 1), add: func(string) error { return nil }, close: func() error { return nil }}, nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = watchUpPass(ctx, root, time.Hour, nil, time.Hour)
+	}()
+	// A transfer ID file's Create (the remote's delivery or our tx write)
+	// arms the tx dial; wait for the pass to observe it.
+	id := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sha256.New().Sum(nil)))
+	idPath := filepath.Join(root, "bridge", "tx", "linux", id)
+	events <- fsnotify.Event{Name: idPath, Op: fsnotify.Create}
+	scheduler := waitDialer()
+	deadline := time.Now().Add(time.Second)
+	for {
+		scheduler.mu.Lock()
+		armed := !scheduler.peers["linux"].txAt.IsZero()
+		scheduler.mu.Unlock()
+		if armed {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("transfer file did not arm the tx dial")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	// The armed dial runs and settles; the record stays, so the interval
+	// pull would dial again only after a minute.
+	waitUpDialIdle(t, scheduler, "linux")
+	// A sending exchange writes its transfer file through a tmp rename.
+	// That is this host's own exchange output: it must not arm a second
+	// dial. Without the Create|Write filter the rename re-arms and the
+	// next tick dials a second time.
+	events <- fsnotify.Event{Name: idPath, Op: fsnotify.Rename}
+	time.Sleep(100 * time.Millisecond)
+	scheduler.mu.Lock()
+	rearmed := !scheduler.peers["linux"].txAt.IsZero() || scheduler.peers["linux"].running
+	scheduler.mu.Unlock()
+	if rearmed {
+		t.Fatal("own exchange output armed a second dial")
+	}
+	cancel()
+	<-done
+}
+
+func TestUpDialTickerHookFollowsRecordExistence(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newBridgeRoot(t, "mac")
+	host, err := xferv3.ParseHost("linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var changes []bool
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{root: root,
+		now:            func() time.Time { return now },
+		onPeersChanged: func(hasPeers bool) { changes = append(changes, hasPeers) },
+		logf:           func(string, ...any) {}})
+	defer scheduler.close()
+	if scheduler.hasPeers() {
+		t.Fatal("no dial record produced peers")
+	}
+	// The record arrives while up runs; the rescan hot-adds it and reports
+	// the transition so the dial tick starts.
+	cfg := bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/opt/amq/amq-bridge",
+		Argv: []string{"/bin/true"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Minute}
+	if _, err := bridge.SaveDialConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	scheduler.rescan()
+	if len(changes) != 1 || !changes[0] {
+		t.Fatalf("hot add did not report the first record: %v", changes)
+	}
+	// Clearing the record stops the tick again.
+	if err := bridge.ClearDialConfig(root, "linux"); err != nil {
+		t.Fatal(err)
+	}
+	scheduler.tick(now.Add(time.Minute))
+	if len(changes) != 2 || changes[1] {
+		t.Fatalf("clear transitions = %v, want one false", changes)
 	}
 }
 
