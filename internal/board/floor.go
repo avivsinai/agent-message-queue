@@ -285,7 +285,7 @@ func buildFloor(m *Model, observed time.Time, cfg Config, now time.Time, notifie
 		}
 	}
 	for _, ask := range m.Asks {
-		if !ask.Human && (ask.Kind == "todo" || ask.Kind == "review_request") && ask.Owner.Project == "" && ask.Owner.Handle != "" {
+		if ask.isOpenAgentWork() && ask.Owner.Project == "" && ask.Owner.Handle != "" {
 			openObligation[[2]string{ask.Owner.Session, ask.Owner.Handle}] = true
 		}
 	}

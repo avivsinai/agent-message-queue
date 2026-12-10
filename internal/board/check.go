@@ -519,7 +519,7 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 		out = append(out, ask)
 	}
 	for _, ask := range m.Asks {
-		if ask.Human || (ask.Kind != "todo" && ask.Kind != "review_request") || !participantMatchesSeat(ask.Owner, st) {
+		if !ask.isOpenAgentWork() || !participantMatchesSeat(ask.Owner, st) {
 			continue
 		}
 		if ask.Key != "" {

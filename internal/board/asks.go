@@ -23,7 +23,7 @@ type Ask struct {
 	Opened       time.Time   `json:"opened,omitzero"`
 	ReplyBy      time.Time   `json:"reply_by,omitzero"`
 	NewsBy       time.Time   `json:"news_by,omitzero"`
-	// closedBead suppresses first-news notices while the bus request awaits settlement.
+	// closedBead keeps resolved tracker work out of silence notices until bus settlement.
 	closedBead bool
 
 	// answer is the route of an ask owed by the owner handle.
@@ -32,6 +32,10 @@ type Ask struct {
 	// question is the message of an open question to the owner handle; the
 	// record of which decisions the asks carry reads it.
 	question *Message
+}
+
+func (a Ask) isOpenAgentWork() bool {
+	return !a.Human && !a.closedBead && (a.Kind == "todo" || a.Kind == "review_request")
 }
 
 // UnreachableRequester is one requester project the board cannot answer:
@@ -138,7 +142,8 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 		open[key] = true
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
-		if !human && (m.Kind == "todo" || m.Kind == "review_request") {
+		closedBead := s.closedRequestBead(m) != ""
+		if !human && !closedBead && (m.Kind == "todo" || m.Kind == "review_request") {
 			openWork = append(openWork, openWorkAsk{
 				Key:       key,
 				Kind:      m.Kind,
@@ -157,7 +162,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 			Key: key, Kind: m.Kind, Ruling: slices.Contains(m.Labels, "ruling"), Subject: m.Subject,
 			From: Participant(ob.Requester), Owner: Participant(ob.Owner), Human: human,
 			Opened: ob.Opener.RawTime.UTC(), ReplyBy: due, NewsBy: news, OwnerReplied: ob.OwnerReplied,
-			closedBead: !news.IsZero() && s.closedRequestBead(m) != "",
+			closedBead: closedBead,
 		})
 		if human {
 			asks[len(asks)-1].answer = obligationAnswer(ob)

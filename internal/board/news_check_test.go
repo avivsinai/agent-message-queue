@@ -74,6 +74,13 @@ func TestClosedDispatchCardStopsNewsNotice(t *testing.T) {
 	}
 	done, live := ask("work-done"), ask("work-live")
 	s := requestSnapshot(done, live)
+	amq := &s.Input.Results[0].Result
+	amq.AMQ.Sessions = []SessionInfo{{Name: "s1", Path: done.Root}}
+	amq.ObservedAt = now
+	amq.Roster = []RosterEntry{{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		PresenceSource: "notifier_live", LastReadAt: now.Add(-45 * time.Minute),
+	}}
 	s.Input.Results = append(s.Input.Results, NamedResult{Name: "beads", Result: Result{
 		Status: StatusOK, BeadIDs: map[string]string{"work-done": "closed", "work-live": "in_progress"},
 	}})
@@ -82,14 +89,16 @@ func TestClosedDispatchCardStopsNewsNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var overdue []string
-	for _, p := range problems {
-		if p.Kind == ProblemNewsOverdue {
-			overdue = append(overdue, p.Request)
+	for _, kind := range []ProblemKind{ProblemNewsOverdue, ProblemSeatSilentOnWork} {
+		var requests []string
+		for _, p := range problems {
+			if p.Kind == kind {
+				requests = append(requests, p.Request)
+			}
 		}
-	}
-	if len(overdue) != 1 || overdue[0] != live.Key {
-		t.Errorf("overdue requests = %v, want only %s", overdue, live.Key)
+		if len(requests) != 1 || requests[0] != live.Key {
+			t.Errorf("%s requests = %v, want only %s", kind, requests, live.Key)
+		}
 	}
 	candidates := SettledRequests(s.RequestView(now), "worker", "s1", done.Root, nil)
 	if len(candidates) != 1 || candidates[0].Settlement == nil || candidates[0].Settlement.RequestID != done.ID {
