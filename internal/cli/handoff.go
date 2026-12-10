@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -60,11 +61,10 @@ type handoff struct {
 	me       string
 	request  string
 	bead     string
-	reviewer string // handle
+	reviewer thread.Participant
 	commit   string
 	body     string
 
-	reviewerLabel  string
 	requesterLabel string
 
 	report    handoffReport
@@ -106,6 +106,8 @@ func runHandoff(args []string) error {
 		"--id must be an open request that you owe. --bead records the task in",
 		"context.task_ref without requiring a root requester. Every leg is routed",
 		"and authorized before any writes; without a root todo there is no notice.",
+		"If the reviewer has no live notifier, wait hook or recent activity, handoff warns",
+		"and still delivers. Use --strict to refuse that delivery.",
 		"A message already in your",
 		"outbox is not sent again: rerunning completes a partial hand-off.",
 		"",
@@ -213,13 +215,12 @@ func runHandoff(args []string) error {
 		request = ob.Opener.ID
 	}
 	h := &handoff{
-		me:            me,
-		request:       request,
-		bead:          bead,
-		reviewer:      reviewer.Handle,
-		commit:        commit,
-		body:          body,
-		reviewerLabel: participantLabel(reviewer),
+		me:       me,
+		request:  request,
+		bead:     bead,
+		reviewer: reviewer,
+		commit:   commit,
+		body:     body,
 	}
 	if ob != nil {
 		h.requesterLabel = participantLabel(ob.Requester)
@@ -229,7 +230,7 @@ func runHandoff(args []string) error {
 		Request: request,
 		Bead:    bead,
 		Commit:  commit,
-		Review:  handoffLeg{To: h.reviewerLabel, State: handoffNotSent},
+		Review:  handoffLeg{To: participantLabel(h.reviewer), State: handoffNotSent},
 		Notice:  handoffLeg{To: h.requesterLabel, State: handoffNotSent},
 	}
 
@@ -245,7 +246,7 @@ func runHandoff(args []string) error {
 		subject = "Review: " + original
 	}
 	handoffData := map[string]any{
-		"reviewer": h.reviewerLabel,
+		"reviewer": participantLabel(h.reviewer),
 		"commit":   commit,
 	}
 	if request != "" {
@@ -402,6 +403,13 @@ func (h *handoff) handOff(m1, m2 outgoingMessage) {
 			review.Note = handoffTextStands
 		}
 	default:
+		if warning := h.reviewerPresenceWarning(m1); warning != "" {
+			if m1.strict {
+				h.fail(review, errors.New(warning))
+				return
+			}
+			fmt.Fprintln(os.Stderr, "warning:", warning)
+		}
 		o, delivered := h.send(review, m1)
 		if !delivered {
 			return
@@ -416,7 +424,7 @@ func (h *handoff) handOff(m1, m2 outgoingMessage) {
 	m2.body = fmt.Sprintf("%s\n\n%s", h.noticeLine(), h.body)
 	m2.context = map[string]any{"handoff": map[string]any{
 		"review":   review.ID,
-		"reviewer": h.reviewerLabel,
+		"reviewer": participantLabel(h.reviewer),
 		"commit":   h.commit,
 	}}
 	notice := &h.report.Notice
@@ -432,9 +440,46 @@ func (h *handoff) handOff(m1, m2 outgoingMessage) {
 	}
 }
 
+// reviewerPresenceWarning uses the destination queue, including for routed handoffs.
+func (h *handoff) reviewerPresenceWarning(m outgoingMessage) string {
+	active := func(handle string) bool {
+		var p presence.Presence
+		data, err := m.deliveryFS.ReadRegularNoFollow(filepath.Join("agents", handle, "presence.json"))
+		recent := err == nil && presence.Decode(data, &p) == nil && recentPresence(p.LastSeen)
+		return resolvePresenceSource(m.deliveryRoot, handle, recent) != ""
+	}
+	if h.reviewer.Handle == reservedHumanHandle || active(h.reviewer.Handle) {
+		return ""
+	}
+	fact := fmt.Sprintf("reviewer %s has no live notifier, wait hook or recent activity", participantLabel(h.reviewer))
+	entries, err := m.deliveryFS.ReadDir("agents")
+	if err != nil {
+		return fact + ". Active reviewers could not be listed"
+	}
+	var alternatives []string
+	for _, entry := range entries {
+		candidate := h.reviewer
+		candidate.Handle = entry.Name()
+		if !entry.IsDir() || fsq.ValidateHandle(candidate.Handle) != nil || candidate.Handle == reservedHumanHandle || candidate == h.reviewer {
+			continue
+		}
+		if candidate == (thread.Participant{Handle: h.me, Session: m.sourceSession}) || participantLabel(candidate) == h.requesterLabel {
+			continue
+		}
+		if active(candidate.Handle) {
+			alternatives = append(alternatives, candidate.Handle)
+		}
+	}
+	if len(alternatives) == 0 {
+		return fact + ". No other eligible reviewer shows activity"
+	}
+	slices.Sort(alternatives)
+	return fact + ". Active reviewers: " + strings.Join(alternatives, ", ")
+}
+
 // noticeLine is the generated first line of the notice to the requester.
 func (h *handoff) noticeLine() string {
-	return fmt.Sprintf("Handed to %s for review: %s. Review request %s.", h.reviewerLabel, h.commit, h.report.Review.ID)
+	return fmt.Sprintf("Handed to %s for review: %s. Review request %s.", participantLabel(h.reviewer), h.commit, h.report.Review.ID)
 }
 
 // send writes one leg and records what happened to it. delivered reports
@@ -486,7 +531,7 @@ func (h *handoff) fail(leg *handoffLeg, err error) {
 // isReview matches the review request of this hand-off.
 func (h *handoff) isReview(hdr format.Header) bool {
 	ctx := handoffContext(hdr)
-	if hdr.Kind != format.KindReviewRequest || !slices.Equal(hdr.To, []string{h.reviewer}) || ctx["reviewer"] != h.reviewerLabel || ctx["commit"] != h.commit {
+	if hdr.Kind != format.KindReviewRequest || !slices.Equal(hdr.To, []string{h.reviewer.Handle}) || ctx["reviewer"] != participantLabel(h.reviewer) || ctx["commit"] != h.commit {
 		return false
 	}
 	if h.bead != "" {

@@ -1,10 +1,17 @@
 package cli
 
+import "time"
+
 const (
 	presenceSourceNotifierLive   = "notifier_live"
 	presenceSourceHookLive       = "hook_live"
 	presenceSourceRecentActivity = "recent_activity"
 )
+
+func recentPresence(lastSeen string) bool {
+	t, err := time.Parse(time.RFC3339Nano, lastSeen)
+	return err == nil && time.Since(t) < 10*time.Minute
+}
 
 // resolvePresenceSource says why an agent counts as active, or "" when
 // nothing shows that it is: a live wake rings it, a wait hook of its Claude
