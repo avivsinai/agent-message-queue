@@ -32,7 +32,7 @@ func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Quality change: example/large X1 · 75% (n=40) -> 29.2% (n=24)", "verified true", "Keep or roll back after 30 tasks or 14 days"} {
+	for _, want := range []string{"Quality change: example/large X1 · 75% (30 findings / 40 settled tasks) -> 29.2% (7 findings / 24 settled tasks)", "verified true", "Keep or roll back after 30 tasks or 14 days"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("Models text lacks %q:\n%s", want, text.String())
 		}
@@ -43,6 +43,21 @@ func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
 	}
 	if got := report.QualityChange; got == nil || got.Current.N != 20 || got.Current.Rate == nil || *got.Current.Rate != 7.0/20.0 {
 		t.Fatalf("quality change included awaiting-review tasks: %+v", got)
+	}
+}
+
+func TestModelsTextShowsMissRateAboveOneHundredPercent(t *testing.T) {
+	rate := 31.0 / 30.0
+	report := ModelsReport{QualityChange: &QualityChangeEvaluation{
+		Change:  QualityChange{Model: "example/large", Miss: "X1", BaselineRate: rate, BaselineN: 30},
+		Current: QualityMeasurement{Rate: &rate, N: 30},
+	}}
+	var text strings.Builder
+	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(text.String(), "103.3% (31 findings / 30 settled tasks)"); got != 2 {
+		t.Fatalf("miss-rate counts = %d, want baseline and current:\n%s", got, text.String())
 	}
 }
 

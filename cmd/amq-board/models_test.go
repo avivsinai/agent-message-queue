@@ -128,7 +128,7 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 			t.Fatalf("models text exit = %d", code)
 		}
 	})
-	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · 75% (n=40) -> 29.2% (n=24)", "verified true"} {
+	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · 75% (30 findings / 40 settled tasks) -> 29.2% (7 findings / 24 settled tasks)", "verified true"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("models text lacks %q:\n%s", want, text)
 		}

@@ -601,6 +601,9 @@ its tasks whose last verdict is absent or fix. Text shows these counts as
 `n=<delivered> (<k> awaiting review)`. Only settled tasks, whose last verdict
 is pass or takeover, enter rates and miss counts. All findings from all their
 review rounds count, including reviews recorded after the report window.
+A miss rate is findings divided by settled tasks, not the percentage of tasks
+with findings. It can exceed 100%: 31 findings over 30 settled tasks is 103.3%.
+Text shows the finding and settled-task counts beside each quality-change rate.
 Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.
 Repository examples show only the directory label, never a machine-local path.

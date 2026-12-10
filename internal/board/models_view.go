@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -301,6 +302,12 @@ func modelsPercent(rate *float64) string {
 	return strings.TrimSuffix(value, ".0") + "%"
 }
 
+func modelsMissRate(rate *float64, settled int) string {
+	findings := int(math.Round(*rate * float64(settled)))
+	return fmt.Sprintf("%s (%d %s / %d %s)", modelsPercent(rate), findings,
+		modelHistoryPlural(findings, "finding"), settled, modelHistoryPlural(settled, "settled task"))
+}
+
 func modelsCost(cost ModelCost) modelMetric {
 	if cost.USD == nil || cost.Status == "unavailable" {
 		return modelMetric{Value: "unavailable"}
@@ -402,10 +409,10 @@ func writeModelsText(b *strings.Builder, m Model) {
 	if change := m.Models.QualityChange; change != nil {
 		current := "unknown"
 		if change.Current.Rate != nil {
-			current = modelsPercent(change.Current.Rate)
+			current = modelsMissRate(change.Current.Rate, change.Current.N)
 		}
-		fmt.Fprintf(b, "Quality change: %s %s · %s (n=%d) -> %s (n=%d)\n", change.Change.Model, change.Change.Miss,
-			modelsPercent(&change.Change.BaselineRate), change.Change.BaselineN, current, change.Current.N)
+		fmt.Fprintf(b, "Quality change: %s %s · %s -> %s\n", change.Change.Model, change.Change.Miss,
+			modelsMissRate(&change.Change.BaselineRate, change.Change.BaselineN), current)
 		fmt.Fprintf(b, "  Verification window: %s – %s · verified %t\n", modelsTime(change.Current.Since), modelsTime(change.Current.Until), change.Current.Verified)
 		fmt.Fprintf(b, "  Template %s · %s\n", change.Change.Template, change.Change.Edit)
 		if change.ReviewDue {
