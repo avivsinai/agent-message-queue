@@ -4,14 +4,16 @@ import (
 	"cmp"
 	"fmt"
 	"io"
+	"math"
 	"slices"
 	"strings"
 	"time"
 )
 
-// RetroEscapeSummary counts unique fix tasks. Unknown origins stay outside
-// lead totals; their source events and reason codes remain visible.
+// RetroEscapeSummary counts unique fix tasks in the accepted-review cohort.
 type RetroEscapeSummary struct {
+	Since      time.Time          `json:"since"`
+	Until      time.Time          `json:"until"`
 	Matched    int                `json:"matched"`
 	Total      int                `json:"total"`
 	Unknown    int                `json:"unknown"`
@@ -30,7 +32,7 @@ type RetroLeadEscapes struct {
 	Events  []RetroEscapeEvent `json:"events"`
 }
 
-// RetroEscapeEvent is one unique fix task and all of its source event IDs.
+// RetroEscapeEvent is one unique fix task and its exact source event IDs.
 type RetroEscapeEvent struct {
 	Task           string   `json:"task"`
 	FixEventIDs    []string `json:"fix_event_ids"`
@@ -46,35 +48,33 @@ type escapeReviewRecord struct {
 	task         escapeTaskKey
 	leadKey      escapeLeadKey
 	verdict      string
+	round        float64
 	created      string
 	at           time.Time
 	hasTimestamp bool
 }
 
 type escapeFixRecord struct {
-	task       escapeTaskKey
-	display    string
-	origins    map[string]bool
-	ids        map[string]bool
-	first      time.Time
-	hasTime    bool
-	resolution *RetroEscapeEvent
+	task      escapeTaskKey
+	display   string
+	origins   map[string]bool
+	ids       map[string]bool
+	first     time.Time
+	hasTime   bool
+	delivered bool
+	reason    string
 }
 
 // RetroEscapes resolves fix-of labels only inside their native message
-// namespace. One accepted pass determines both the lead and the cohort.
+// namespace. The final review determines the lead and cohort.
 func (s Snapshot) RetroEscapes(since, until time.Time) RetroEscapeSummary {
+	summary := RetroEscapeSummary{Since: since, Until: until, Leads: []RetroLeadEscapes{}, Unresolved: []RetroEscapeEvent{}}
 	reviews, conflicts := s.escapeReviewRecords()
-	fixes := s.escapeFixRecords()
 	leads := map[escapeLeadKey][]RetroEscapeEvent{}
-	unresolved := []RetroEscapeEvent{}
-	for _, fix := range fixes {
-		if fix.resolution != nil {
-			event := *fix.resolution
-			event.Task = fix.display
-			if escapeInWindow(fix.first, fix.hasTime, since, until) {
-				unresolved = append(unresolved, event)
-			}
+	for _, fix := range s.escapeFixRecords() {
+		if fix.reason != "" {
+			event := RetroEscapeEvent{Task: fix.display, FixEventIDs: sortedEscapeIDs(fix.ids), ReviewEventIDs: []string{}, Reason: fix.reason}
+			summary.appendUnresolved(event, fix, since, until)
 			continue
 		}
 		originTask := escapeTaskKey{namespace: fix.task.namespace, task: singleEscapeOrigin(fix.origins)}
@@ -82,51 +82,47 @@ func (s Snapshot) RetroEscapes(since, until time.Time) RetroEscapeSummary {
 		event := RetroEscapeEvent{Task: fix.display, FixEventIDs: sortedEscapeIDs(fix.ids), ReviewEventIDs: escapeReviewIDs(candidates)}
 		if conflicts[originTask] {
 			event.Reason = "conflicting_origin"
-			if !fix.hasTime {
-				event.Reason = "fix_time_unknown"
-			}
-			if escapeInWindow(fix.first, fix.hasTime, since, until) {
-				unresolved = append(unresolved, event)
-			}
+			summary.appendUnresolved(event, fix, since, until)
 			continue
 		}
-		accepted := []escapeReviewRecord{}
-		for _, review := range candidates {
-			if review.verdict == "pass" {
-				accepted = append(accepted, review)
+		finalCandidates, final := finalEscapeReview(candidates)
+		event.ReviewEventIDs = escapeReviewIDs(finalCandidates)
+		if final == nil {
+			event.Reason = "review_missing"
+			if len(candidates) > 0 {
+				event.Reason = "ambiguous_origin"
 			}
+			summary.appendUnresolved(event, fix, since, until)
+			continue
 		}
-		if len(accepted) == 1 {
-			review := accepted[0]
-			if review.hasTimestamp && !escapeInWindow(review.at, true, since, until) {
-				continue
-			}
-			if review.hasTimestamp && review.leadKey.handle != "" {
-				leads[review.leadKey] = append(leads[review.leadKey], event)
-				continue
-			}
+		if final.verdict != "pass" {
+			event.Reason = "non_pass"
+			summary.appendUnresolved(event, fix, since, until)
+			continue
 		}
-		reason := "review_missing"
+		if !final.hasTimestamp {
+			event.Reason = "review_time_unknown"
+			summary.appendUnresolved(event, fix, since, until)
+			continue
+		}
+		if !escapeInWindow(final.at, true, since, until) {
+			continue
+		}
+		event.ReviewEventIDs = []string{final.id}
 		switch {
-		case len(candidates) > 0 && len(accepted) == 0:
-			reason = "non_pass"
-		case len(accepted) > 1:
-			reason = "ambiguous_origin"
-		case len(accepted) == 1 && !accepted[0].hasTimestamp:
-			reason = "review_time_unknown"
-		case len(accepted) == 1 && accepted[0].leadKey.handle == "":
-			reason = "lead_unknown"
+		case fix.hasTime && !fix.first.After(final.at):
+			event.Reason = "fix_before_review"
+		case final.leadKey.handle == "":
+			event.Reason = "lead_unknown"
+		default:
+			leads[final.leadKey] = append(leads[final.leadKey], event)
+			continue
 		}
-		event.Reason = reason
-		if !fix.hasTime {
-			event.Reason = "fix_time_unknown"
-		}
-		if escapeInWindow(fix.first, fix.hasTime, since, until) {
-			unresolved = append(unresolved, event)
-		}
+		// This accepted review owns the rejected lineage too, so a fix before
+		// the window cannot hide the chronology failure.
+		summary.Unresolved = append(summary.Unresolved, event)
 	}
 
-	summary := RetroEscapeSummary{Leads: []RetroLeadEscapes{}, Unresolved: unresolved}
 	keys := make([]escapeLeadKey, 0, len(leads))
 	for key := range leads {
 		keys = append(keys, key)
@@ -144,13 +140,21 @@ func (s Snapshot) RetroEscapes(since, until time.Time) RetroEscapeSummary {
 		})
 		summary.Matched += count
 	}
-	slices.SortFunc(unresolved, func(a, b RetroEscapeEvent) int {
+	slices.SortFunc(summary.Unresolved, func(a, b RetroEscapeEvent) int {
 		return cmp.Or(cmp.Compare(a.Task, b.Task), cmp.Compare(a.Reason, b.Reason))
 	})
-	summary.Unresolved = unresolved
-	summary.Unknown = len(unresolved)
+	summary.Unknown = len(summary.Unresolved)
 	summary.Total = summary.Matched + summary.Unknown
 	return summary
+}
+
+func (summary *RetroEscapeSummary) appendUnresolved(event RetroEscapeEvent, fix escapeFixRecord, since, until time.Time) {
+	if !fix.hasTime && event.Reason != "fix_not_delivered" {
+		event.Reason = "fix_time_unknown"
+	}
+	if escapeInWindow(fix.first, fix.hasTime, since, until) {
+		summary.Unresolved = append(summary.Unresolved, event)
+	}
 }
 
 func (s Snapshot) escapeReviewRecords() (map[escapeTaskKey][]escapeReviewRecord, map[escapeTaskKey]bool) {
@@ -190,62 +194,109 @@ func escapeReviewFromMessage(message Message) (escapeReviewRecord, bool) {
 	if verdict != "pass" && verdict != "fix" && verdict != "takeover" {
 		return escapeReviewRecord{}, false
 	}
+	round, ok := message.Context["round"].(float64)
+	if !ok || round < 1 || math.Trunc(round) != round {
+		return escapeReviewRecord{}, false
+	}
 	at, err := time.Parse(time.RFC3339Nano, message.Created)
 	return escapeReviewRecord{
 		id: message.ID, task: escapeTaskKey{namespace: message.Namespace, task: task},
-		leadKey: escapeLeadKey{session: message.Session, handle: message.From}, verdict: verdict,
+		leadKey: escapeLeadKey{session: message.Session, handle: message.From}, verdict: verdict, round: round,
 		created: message.Created, at: at, hasTimestamp: err == nil,
 	}, true
+}
+
+// finalEscapeReview takes the highest round, then the newest timestamp. A
+// same-lead, same-verdict resend is one verdict; a different tied record is
+// ambiguous. The selected slice supplies only final event IDs.
+func finalEscapeReview(records []escapeReviewRecord) ([]escapeReviewRecord, *escapeReviewRecord) {
+	highest := 0.0
+	for _, record := range records {
+		highest = max(highest, record.round)
+	}
+	finalists := []escapeReviewRecord{}
+	for _, record := range records {
+		if record.round == highest {
+			finalists = append(finalists, record)
+		}
+	}
+	var latest time.Time
+	haveLatest := false
+	for _, record := range finalists {
+		if record.hasTimestamp && (!haveLatest || record.at.After(latest)) {
+			latest, haveLatest = record.at, true
+		}
+	}
+	latestRecords := []escapeReviewRecord{}
+	for _, record := range finalists {
+		if haveLatest && record.hasTimestamp && record.at.Equal(latest) || !haveLatest {
+			latestRecords = append(latestRecords, record)
+		}
+	}
+	for i, record := range latestRecords {
+		if i > 0 && (record.leadKey != latestRecords[0].leadKey || record.verdict != latestRecords[0].verdict) {
+			return latestRecords, nil
+		}
+	}
+	if len(latestRecords) == 0 {
+		return finalists, nil
+	}
+	return latestRecords, &latestRecords[0]
 }
 
 func (s Snapshot) escapeFixRecords() map[escapeTaskKey]escapeFixRecord {
 	fixes := map[escapeTaskKey]escapeFixRecord{}
 	for _, message := range s.Messages {
-		origins := escapeOriginLabels(message.Labels)
-		if len(origins) == 0 {
+		if len(escapeOriginLabels(message.Labels)) == 0 {
 			continue
 		}
-		task, _ := message.Context["task"].(string)
-		display := task
-		if message.ContextError != "" || message.Context["event"] != "delivered" || task == "" || !slices.Contains(message.Labels, "task:"+task) {
-			for _, label := range message.Labels {
-				if nativeTask, found := strings.CutPrefix(label, "task:"); found {
-					display = nativeTask
-					break
-				}
-			}
-			task = "\x00" + message.ID
+		display, ok := escapeTaskLabel(message.Labels)
+		if !ok {
+			continue
 		}
-		key := escapeTaskKey{namespace: message.Namespace, task: task}
+		key := escapeTaskKey{namespace: message.Namespace, task: display}
 		fix := fixes[key]
 		if fix.ids == nil {
 			fix.task, fix.display, fix.origins, fix.ids = key, display, map[string]bool{}, map[string]bool{}
 		}
-		for origin := range origins {
-			fix.origins[origin] = true
-		}
 		fix.ids[message.ID] = true
-		if at, err := time.Parse(time.RFC3339Nano, message.Created); err == nil && (!fix.hasTime || at.Before(fix.first)) {
-			fix.first, fix.hasTime = at, true
-		}
-		fix.resolution = nil
-		if len(fix.origins) > 1 {
-			fix.resolution = &RetroEscapeEvent{Task: display, Reason: "conflicting_fix_of"}
+		task, _ := message.Context["task"].(string)
+		if message.ContextError == "" && message.Context["event"] == "delivered" && task == display {
+			fix.delivered = true
+			for origin := range escapeOriginLabels(message.Labels) {
+				fix.origins[origin] = true
+			}
+			if at, err := time.Parse(time.RFC3339Nano, message.Created); err == nil && (!fix.hasTime || at.Before(fix.first)) {
+				fix.first, fix.hasTime = at, true
+			}
 		}
 		fixes[key] = fix
 	}
 	for key, fix := range fixes {
-		if fix.resolution == nil {
-			continue
-		}
-		fix.resolution.FixEventIDs = sortedEscapeIDs(fix.ids)
-		fix.resolution.ReviewEventIDs = []string{}
-		if !fix.hasTime {
-			fix.resolution.Reason = "fix_time_unknown"
+		switch {
+		case !fix.delivered || len(fix.origins) == 0:
+			fix.reason = "fix_not_delivered"
+		case len(fix.origins) > 1:
+			fix.reason = "conflicting_fix_of"
 		}
 		fixes[key] = fix
 	}
 	return fixes
+}
+
+func escapeTaskLabel(labels []string) (string, bool) {
+	task := ""
+	for _, label := range labels {
+		candidate, found := strings.CutPrefix(label, "task:")
+		if !found || candidate == "" {
+			continue
+		}
+		if task != "" && task != candidate {
+			return "", false
+		}
+		task = candidate
+	}
+	return task, task != ""
 }
 
 func escapeOriginLabels(labels []string) map[string]bool {
@@ -287,12 +338,19 @@ func escapeInWindow(at time.Time, known bool, since, until time.Time) bool {
 	return !known || !at.Before(since) && at.Before(until)
 }
 
-// WriteRetroEscapes writes one matched line per lead and a bounded summary of
-// unresolved origins. It never prints message bodies.
+// WriteRetroEscapes prints fleet coverage once, then one line per lead and
+// the unresolved reasons. It emits nothing when there are no fix tasks.
 func WriteRetroEscapes(w io.Writer, summary RetroEscapeSummary) error {
+	if summary.Total == 0 {
+		return nil
+	}
+	if _, err := fmt.Fprintf(w, "escapes by accepted review [%s, %s): %d of %d fix-of tasks matched, %d unknown\n",
+		summary.Since.Format(time.RFC3339), summary.Until.Format(time.RFC3339), summary.Matched, summary.Total, summary.Unknown); err != nil {
+		return err
+	}
 	for _, lead := range summary.Leads {
 		name := retroSeatLabel(lead.Session, lead.Handle, false)
-		if _, err := fmt.Fprintf(w, "%s: %d escape%s (%d of %d fix-of task%s matched)\n", name, lead.Escapes, plural(lead.Escapes), lead.Matched, lead.Total, plural(lead.Total)); err != nil {
+		if _, err := fmt.Fprintf(w, "%s: %d escape%s\n", name, lead.Escapes, plural(lead.Escapes)); err != nil {
 			return err
 		}
 	}
@@ -301,8 +359,7 @@ func WriteRetroEscapes(w io.Writer, summary RetroEscapeSummary) error {
 		for _, event := range summary.Unresolved {
 			reasons[event.Reason] = true
 		}
-		ordered := sortedEscapeIDs(reasons)
-		if _, err := fmt.Fprintf(w, "unknown origins: %d fix-of task%s · %s\n", summary.Unknown, plural(summary.Unknown), strings.Join(ordered, ", ")); err != nil {
+		if _, err := fmt.Fprintf(w, "unknown origin reasons: %s\n", strings.Join(sortedEscapeIDs(reasons), ", ")); err != nil {
 			return err
 		}
 	}

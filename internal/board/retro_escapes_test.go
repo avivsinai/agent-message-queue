@@ -38,10 +38,64 @@ func TestRetroEscapesUniqueLeadsAndDuplicateFixMessages(t *testing.T) {
 	if err := snapshot.WriteRetroText(&text, view, "25h"); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"s1/alice: 1 escape (1 of 1 fix-of task matched)", "s1/bob: 1 escape (1 of 1 fix-of task matched)"} {
+	for _, want := range []string{
+		"escapes by accepted review [" + since.Format(time.RFC3339) + ", " + until.Format(time.RFC3339) + "): 2 of 2 fix-of tasks matched, 0 unknown",
+		"s1/alice: 1 escape", "s1/bob: 1 escape",
+	} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("retro text lacks %q:\n%s", want, text.String())
 		}
+	}
+}
+
+func TestRetroEscapeFinalVerdictAndResentPass(t *testing.T) {
+	finalFix := escapeReviewRound("review-fix", 2, "/work", "alice", "s1", "task-1", "fix", requestNow.Add(time.Hour))
+	earlierPass := escapeReviewRound("review-pass", 1, "/work", "alice", "s1", "task-1", "pass", requestNow)
+	got := requestSnapshot(earlierPass, finalFix, escapeFix("fix", "/work", "fix-1", "task-1", requestNow.Add(2*time.Hour))).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(3*time.Hour))
+	if got.Matched != 0 || got.Unknown != 1 || got.Unresolved[0].Reason != "non_pass" || len(got.Unresolved[0].ReviewEventIDs) != 1 || got.Unresolved[0].ReviewEventIDs[0] != "review-fix" {
+		t.Fatalf("final verdict = %+v", got)
+	}
+	firstPass := escapeReviewRound("review-first", 1, "/work", "alice", "s1", "task-2", "pass", requestNow)
+	resentPass := escapeReviewRound("review-resent", 1, "/work", "alice", "s1", "task-2", "pass", requestNow.Add(time.Hour))
+	got = requestSnapshot(firstPass, resentPass, escapeFix("fix-2", "/work", "fix-2", "task-2", requestNow.Add(2*time.Hour))).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(3*time.Hour))
+	if got.Matched != 1 || got.Unknown != 0 || len(got.Leads[0].Events[0].ReviewEventIDs) != 1 || got.Leads[0].Events[0].ReviewEventIDs[0] != "review-resent" {
+		t.Fatalf("resent pass = %+v", got)
+	}
+}
+
+func TestRetroEscapeRejectsFixBeforeReview(t *testing.T) {
+	review := escapeReview("review", "/work", "alice", "s1", "task-1", "pass", requestNow.Add(time.Hour))
+	fix := escapeFix("fix", "/work", "fix-1", "task-1", requestNow.Add(30*time.Minute))
+	got := requestSnapshot(review, fix).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(2*time.Hour))
+	if got.Matched != 0 || got.Unknown != 1 || got.Unresolved[0].Reason != "fix_before_review" {
+		t.Fatalf("early fix = %+v", got)
+	}
+}
+
+func TestRetroEscapeCountsOnlyDeliveredFixTasks(t *testing.T) {
+	originReview := escapeReview("origin-review", "/work", "alice", "s1", "origin-1", "pass", requestNow)
+	delivery := escapeFix("delivery", "/work", "fix-1", "origin-1", requestNow.Add(time.Hour))
+	reviewCopy := escapeReview("review-copy", "/work", "alice", "s1", "fix-1", "pass", requestNow.Add(2*time.Hour))
+	note := requestMessage("note", "status", "quality", "alice", []string{"worker"}, "s1", requestNow.Add(3*time.Hour))
+	note.Namespace, note.Key, note.Labels = "/work", "/work#note", []string{"task:fix-1", "fix-of:origin-1"}
+	got := requestSnapshot(originReview, delivery, reviewCopy, note).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(time.Hour))
+	if got.Matched != 1 || got.Total != 1 || got.Unknown != 0 || len(got.Leads) != 1 {
+		t.Fatalf("non-delivery copies inflated escapes: %+v", got)
+	}
+	got = requestSnapshot(originReview, note).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(4*time.Hour))
+	if got.Matched != 0 || got.Total != 1 || got.Unknown != 1 || got.Unresolved[0].Reason != "fix_not_delivered" || len(got.Leads) != 0 {
+		t.Fatalf("plain note became a fix: %+v", got)
+	}
+}
+
+func TestRetroEscapeChainAttributesEachRepair(t *testing.T) {
+	reviewA := escapeReview("review-a", "/work", "alice", "s1", "task-a", "pass", requestNow)
+	fixB := escapeFix("fix-b", "/work", "fix-b", "task-a", requestNow.Add(time.Hour))
+	reviewB := escapeReview("review-b", "/work", "bob", "s1", "fix-b", "pass", requestNow.Add(2*time.Hour))
+	fixC := escapeFix("fix-c", "/work", "fix-c", "fix-b", requestNow.Add(3*time.Hour))
+	got := requestSnapshot(reviewA, fixB, reviewB, fixC).RetroEscapes(requestNow.Add(-time.Hour), requestNow.Add(4*time.Hour))
+	if got.Matched != 2 || got.Total != 2 || got.Leads[0].Handle != "alice" || got.Leads[1].Handle != "bob" {
+		t.Fatalf("fix-of chain = %+v", got)
 	}
 }
 
@@ -73,7 +127,7 @@ func TestRetroEscapeUnknownOrigins(t *testing.T) {
 		}},
 		{name: "unknown lead", reason: "lead_unknown", messages: []Message{
 			escapeReview("review", "/work", "", "s1", "task-1", "pass", requestNow),
-			escapeFix("fix", "/work", "fix-1", "task-1", requestNow),
+			escapeFix("fix", "/work", "fix-1", "task-1", requestNow.Add(30*time.Minute)),
 		}},
 		{name: "conflicting fix lineage", reason: "conflicting_fix_of", messages: []Message{
 			escapeReview("review-a", "/work", "alice", "s1", "task-a", "pass", requestNow),
@@ -128,7 +182,7 @@ func TestRetroEscapeCohortAndTextUnknown(t *testing.T) {
 	if err := requestSnapshot(timeless).WriteRetroText(&text, view, "25h"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text.String(), "unknown origins: 1 fix-of task · fix_time_unknown") {
+	if !strings.Contains(text.String(), "0 of 1 fix-of tasks matched, 1 unknown") || !strings.Contains(text.String(), "unknown origin reasons: fix_time_unknown") {
 		t.Fatalf("unknown-origin text missing:\n%s", text.String())
 	}
 }
@@ -140,6 +194,12 @@ func TestRetroEscapeMalformedFixKeepsDisplayTask(t *testing.T) {
 	if got.Total != 1 || got.Unknown != 1 || got.Unresolved[0].Task != "fix-1" {
 		t.Fatalf("malformed fix = %+v", got)
 	}
+}
+
+func escapeReviewRound(id string, round int, namespace, lead, session, task, verdict string, at time.Time) Message {
+	message := escapeReview(id, namespace, lead, session, task, verdict, at)
+	message.Context["round"] = float64(round)
+	return message
 }
 
 func escapeReview(id, namespace, lead, session, task, verdict string, at time.Time) Message {
