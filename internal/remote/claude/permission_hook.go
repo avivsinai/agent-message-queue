@@ -275,7 +275,12 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	approval, err := openGateApproval(home, in, name, req, opened)
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gate permission: %v\n", err)
-		_ = writeDecision(stdout, valueDeny, nil, nil, "one-way approval could not be verified")
+		reason := "one-way approval could not be verified"
+		if approval != nil {
+			_, _, reason = approval.deny(reason, h.now())
+			approval.Close()
+		}
+		_ = writeDecision(stdout, valueDeny, nil, nil, reason)
 		return 0
 	}
 	if approval != nil {

@@ -26,30 +26,33 @@ type gateApproval struct {
 func openGateApproval(home string, in permissionInput, name string, req dialog.Request, now time.Time) (*gateApproval, error) {
 	// A PermissionRequest runs for many reasons unrelated to this gate. Do not
 	// make its legacy behavior depend on actiongate roots or queue pins.
-	policy, err := gateconfig.ForHook(home)
-	if err != nil || !policy.Enabled {
+	policy, policyErr := gateconfig.ForHook(home)
+	if policyErr == nil && !policy.Enabled {
 		return nil, nil
 	}
 	facts := gate.Facts{Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	repository, err := gatefacts.Discover(ctx, in.Cwd)
-	if err != nil {
-		return nil, err
-	}
-	facts.Repository = repository
-	match, _ := gate.Decide(policy, facts)
-	if match.Decision == gate.Allow {
-		return nil, nil
+	// Even when policy reading fails, find the exact reservation so the
+	// receiver can deny it instead of falling through to an ordinary allow.
+	if policyErr == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		repository, err := gatefacts.Discover(ctx, in.Cwd)
+		if err != nil {
+			return nil, err
+		}
+		facts.Repository = repository
+		match, _ := gate.Decide(policy, facts)
+		if match.Decision == gate.Allow {
+			return nil, nil
+		}
 	}
 	scope, err := openGateScope(home, in.SessionID)
 	if err != nil {
+		if policyErr != nil {
+			return nil, nil
+		}
 		return nil, err
-	}
-	if scope.readErr != nil {
-		scope.Close()
-		return nil, scope.readErr
 	}
 	g := &gateApproval{
 		scope: scope, binding: name, facts: facts,
@@ -61,27 +64,38 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return nil, nil
 	}
 	request, pending, err := scope.Store().PendingDialog(g.identity, now)
-	if err != nil {
+	if err != nil || !pending {
 		scope.Close()
-		return nil, err
-	}
-	if !pending {
-		scope.Close()
+		// A policy read error alone is not evidence that an ordinary
+		// permission dialog belongs to a gated call.
+		if policyErr != nil {
+			return nil, nil
+		}
+		if scope.readErr != nil {
+			return nil, scope.readErr
+		}
+		if err != nil {
+			return nil, err
+		}
 		return nil, fmt.Errorf("one-way call has no pending approval reservation")
 	}
 	g.identity.ToolCallID = request.ToolCallID
 	g.request = request
 	if name != "" && request.Status != actiongate.Expired {
 		if err := scope.verifyBinding(name, in.SessionID); err != nil {
-			scope.Close()
-			return nil, err
+			return g, err
 		}
 		request, err = scope.Store().BindTool(g.identity, name, req, now)
 		if err != nil {
-			scope.Close()
-			return nil, err
+			return g, err
 		}
 		g.request = request
+	}
+	if scope.readErr != nil {
+		return g, scope.readErr
+	}
+	if policyErr != nil {
+		return g, policyErr
 	}
 	return g, nil
 }

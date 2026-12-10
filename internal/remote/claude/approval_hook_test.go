@@ -232,6 +232,30 @@ func TestGatePermissionDeniesAmbiguousPendingCalls(t *testing.T) {
 	}
 }
 
+func TestGatePermissionRefusesUnreadablePolicyBeforeOwnerChoice(t *testing.T) {
+	// Observed in a race run: a policy rewrite can make the receiver read
+	// partial JSON. The pending gated call must not become an ordinary allow.
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("unreadable policy decision = %v", decision)
+	}
+	records := pendingGateRequests(t, home)
+	if len(records) != 1 || records[0].Status != actiongate.Denied || records[0].EvidenceChannel != "" {
+		t.Fatalf("unreadable policy record = %+v", records)
+	}
+}
+
 func TestGatePermissionRefusesPolicyChangedWhileOwnerWaits(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
