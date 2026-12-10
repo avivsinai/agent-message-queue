@@ -340,7 +340,7 @@ func TestNotifyIncidentDeliverySet(t *testing.T) {
 		t.Fatalf("second stale run resent stale: %+v %v", r.calls, report.Err)
 	}
 	delivered, err := store.readDelivered()
-	newsProblem := Problem{Kind: ProblemNewsOverdue, Request: base + "#news"}
+	newsProblem := Problem{Kind: ProblemNewsOverdue, Request: publicMessageKey(base + "#news")}
 	_, leadDelivered := delivered[plan.deliveredPair(newsProblem.Incident(), "lead")]
 	_, altDelivered := delivered[plan.deliveredPair(newsProblem.Incident(), "alt")]
 	if err != nil || !leadDelivered || !altDelivered {

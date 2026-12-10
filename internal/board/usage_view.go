@@ -56,6 +56,9 @@ type Usage struct {
 // harness account, its limits, its mapped workers and its other sessions in
 // this project.
 type UsageView struct {
+	// modelObservations stays out of the public model. The acquisition moves
+	// it to the internal Snapshot before this view is serialized.
+	modelObservations []usage.ModelObservation
 	// ModelStops are current Pi transcript facts for ready conversations.
 	// A final error or affirmative final completion is concrete evidence.
 	ModelStops map[string]usage.PiModelStop `json:"model_stops,omitempty"`
@@ -320,6 +323,15 @@ func publicUsageView(view *UsageView) *UsageView {
 	return out
 }
 
+// ModelObservations exposes private acquisition facts without making them
+// part of the public model or any rendered usage face.
+func (v *UsageView) ModelObservations() []usage.ModelObservation {
+	if v == nil {
+		return nil
+	}
+	return slices.Clone(v.modelObservations)
+}
+
 // UsageMapping maps each harness session an AMQ record ties to a worker.
 // Spend is history, so ready and revoked records attribute it; uncertain
 // ones do not. A harness session two records tie to different workers
@@ -372,7 +384,8 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 // the fleet sums every session over the trailing windows instead: a sum
 // never mixes window definitions. It is pure; r.Now dates the windows.
 func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
-	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf}
+	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf,
+		modelObservations: r.ModelObservations(mapping)}
 	for _, c := range m.Conversations {
 		stop, ok := r.PiModelStops[c.SessionFile]
 		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {

@@ -31,6 +31,7 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 // FillCard checks every adopted quote against its recorded byte span. A JSON
 // card additionally exposes complete attached messages.
 func (s Snapshot) FillCard(card *Card, bodies bool) error {
+	defer publicMessageCard(card)
 	if s.evidence == nil {
 		return nil
 	}
@@ -51,6 +52,7 @@ func (s Snapshot) FillCard(card *Card, bodies bool) error {
 // The context bounds companion reads. Only JSON includes the full request and
 // attachment bodies.
 func (s Snapshot) FillModel(ctx context.Context, m *Model, bodies bool) error {
+	defer publicMessageReferences(m)
 	// Each registered view prepares its publication once. The Inbox keeps
 	// its existing evidence verification; Decisions needs this same read.
 	for _, view := range boardViews {

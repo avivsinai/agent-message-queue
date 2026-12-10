@@ -143,7 +143,7 @@ func TestAnsweredOwnerLeavesOnlyWorkersObligation(t *testing.T) {
 	q.ReplyBy = requestNow.Format(time.RFC3339)
 	answer := requestMessage("answer", "answer", "work", reservedHuman, []string{"lead"}, "s1", requestNow, q.ID)
 	m := requestSnapshot(q, answer).Project(DefaultConfig(), requestNow, "test")
-	if len(m.Asks) != 1 || m.Asks[0].Key != q.Key || m.Asks[0].Owner != (Participant{Session: "s1", Handle: "worker"}) || !m.Requests.Recent[0].Open {
+	if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(q.Key) || m.Asks[0].Owner != (Participant{Session: "s1", Handle: "worker"}) || !m.Requests.Recent[0].Open {
 		t.Fatalf("asks = %+v, request open = %v", m.Asks, m.Requests.Recent[0].Open)
 	}
 	for _, panel := range renderedOwnerPanels(t, m) {

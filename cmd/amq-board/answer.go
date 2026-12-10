@@ -54,6 +54,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
+	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
+		return submitOwnerLaunch(ctx, store, env, state, q, versionMatches)
+	}
 	if board.IsDispatchAction(q.Action) {
 		return submitOwnerDispatch(ctx, store, env, state, q, versionMatches)
 	}
@@ -111,7 +114,8 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 			return refuse(err.Error())
 		}
 	case "overrule":
-		if err := source.CheckDecisionNotAnswered(ctx, env, delivery.question, state.Messages[q.Item]); err != nil {
+		message, _ := state.MessageForPublicKey(q.Item)
+		if err := source.CheckDecisionNotAnswered(ctx, env, delivery.question, message); err != nil {
 			return refuse(err.Error())
 		}
 	}
@@ -167,7 +171,8 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		m.argv = append(m.argv, "--labels", label, "--json")
 		return m, nil
 	}
-	if why := board.CheckDecisionUsable(state.Messages[q.Item]); why != "" {
+	message, _ := state.MessageForPublicKey(q.Item)
+	if why := board.CheckDecisionUsable(message); why != "" {
 		return ownerMessage{}, fmt.Errorf("its decision block is not valid: %s", why)
 	}
 	plan, body, err := q.Select(model.Inbox)

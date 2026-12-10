@@ -24,7 +24,7 @@ func TestInboxKeepsOwnerAnswersAndTheirReadReceipt(t *testing.T) {
 		t.Fatalf("answered rows = %+v, want only the last 12 hours", m.Inbox.Answered)
 	}
 	got := m.Inbox.Answered[0]
-	if got.ID != "/base#answer" || got.Answer != "Take the second option" || got.ReadBy != "lead" || !got.ReadAt.Equal(requestNow.Add(-time.Hour)) {
+	if got.ID != publicMessageKey("/base#answer") || got.Answer != "Take the second option" || got.ReadBy != "lead" || !got.ReadAt.Equal(requestNow.Add(-time.Hour)) {
 		t.Fatalf("answered = %+v", got)
 	}
 	var page strings.Builder

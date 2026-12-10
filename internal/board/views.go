@@ -96,6 +96,12 @@ var boardViews = viewRegistry{
 		},
 	},
 	{
+		ID: "models", Title: "Models", nav: secondaryNav,
+		page:   func(_ *pageData, m Model) any { return modelsViewPage(m) },
+		text:   writeModelsText,
+		fields: modelsViewFields,
+	},
+	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
 		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
 		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
@@ -207,6 +213,11 @@ func SelectView(ctx context.Context, id string, s Snapshot, m *Model, bounded bo
 	v, err := boardViews.lookup(id)
 	if err == nil && v.prepare != nil {
 		err = v.prepare(ctx, s, m, bounded)
+	}
+	if err == nil {
+		// View preparation can rebuild message-bearing projections. Reapply
+		// the idempotent public projection after those exact private joins.
+		publicMessageReferences(m)
 	}
 	return v, err
 }

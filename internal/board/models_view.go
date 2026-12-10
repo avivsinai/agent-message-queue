@@ -1,0 +1,412 @@
+package board
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// ModelsReport is the model-quality command's JSON contract. Pointers preserve
+// unavailable rates and costs instead of turning them into zeroes.
+type ModelsReport struct {
+	Schema        int                      `json:"schema"`
+	Generated     time.Time                `json:"generated"`
+	Window        ModelsWindow             `json:"window"`
+	UnmatchedRate float64                  `json:"unmatched_rate"`
+	Models        []ModelQuality           `json:"models"`
+	QualityChange *QualityChangeEvaluation `json:"quality_change,omitempty"`
+	Unattributed  *ModelUnattributed       `json:"unattributed,omitempty"`
+	Notes         []string                 `json:"notes,omitempty"`
+}
+
+// ModelUnattributed counts parsed delivered tasks without usable worker
+// attribution in the report window. A nil value means there are none in the
+// parsed evidence; window coverage separately describes missing history.
+type ModelUnattributed struct {
+	DeliveredTasks int            `json:"delivered_tasks"`
+	Reasons        map[string]int `json:"reasons"`
+}
+
+type ModelsWindow struct {
+	Since       time.Time `json:"since"`
+	Until       time.Time `json:"until"`
+	Covered     bool      `json:"covered"`
+	UnknownCode string    `json:"unknown_code,omitempty"`
+}
+
+type ModelQuality struct {
+	Model string `json:"model"`
+	Team  string `json:"team"`
+	// Seat is omitted for the aggregate model/team/size report rows.
+	Seat                 string          `json:"seat,omitempty"`
+	Size                 string          `json:"size"`
+	ConfirmedN           *int            `json:"confirmed_n"`
+	DeclaredUnconfirmedN *int            `json:"declared_unconfirmed_n"`
+	Tasks                ModelTaskCounts `json:"tasks"`
+	Rates                ModelRates      `json:"rates"`
+	CostPerAccepted      ModelCost       `json:"cost_per_accepted"`
+	Tagged               []ModelMiss     `json:"tagged"`
+}
+
+type ModelTaskCounts struct {
+	Delivered int `json:"delivered"`
+	PassFirst int `json:"pass_first"`
+	Fix       int `json:"fix"`
+	Takeover  int `json:"takeover"`
+	Escapes   int `json:"escapes"`
+	FalseDone int `json:"false_done"`
+}
+
+type ModelRates struct {
+	FirstPass        *float64 `json:"first_pass"`
+	ReworkRoundsMean *float64 `json:"rework_rounds_mean"`
+	Takeover         *float64 `json:"takeover"`
+	Escape           *float64 `json:"escape"`
+	FalseDone        *float64 `json:"false_done"`
+}
+
+type ModelCost struct {
+	Status string   `json:"status"`
+	USD    *float64 `json:"usd"`
+}
+
+type ModelMiss struct {
+	Miss     string         `json:"miss"`
+	Count    int            `json:"count"`
+	Examples []ModelExample `json:"examples"`
+}
+
+type ModelExample struct {
+	Task        string  `json:"task"`
+	MsgID       string  `json:"msg_id"`
+	SHA         string  `json:"sha"`
+	Repo        *string `json:"repo"`
+	Team        string  `json:"team"`
+	LeadVerdict string  `json:"lead_verdict"`
+	Severity    string  `json:"sev"`
+	InBrief     bool    `json:"in_brief"`
+}
+
+type modelsPage struct {
+	Available   bool
+	Empty       bool
+	Generated   string
+	GeneratedAt string
+	Since       string
+	SinceAt     string
+	Until       string
+	UntilAt     string
+	Coverage    string
+	Unmatched   string
+	Models      []modelQualityRow
+	Notes       []string
+	EmptyText   string
+}
+
+type modelQualityRow struct {
+	Name, Team, Size string
+	Delivered        int
+	Attribution      modelMetric
+	FirstPass        modelMetric
+	Rework           modelMetric
+	Takeover         modelMetric
+	Escapes          modelMetric
+	FalseDone        modelMetric
+	Cost             modelMetric
+	Misses           []modelMissView
+}
+
+type modelMetric struct {
+	Value, Detail string
+}
+
+type modelMissView struct {
+	Code, Label, Count string
+	Examples           []modelExampleView
+}
+
+type modelExampleView struct {
+	Task, SHA, FullSHA string
+	Verdict, Severity  string
+	Brief, Team, Repo  string
+}
+
+func modelsViewFields(m Model) map[string]any {
+	return map[string]any{"models": m.Models}
+}
+
+// MarshalJSON keeps every board face's arrays stable, including model.json.
+func (report ModelsReport) MarshalJSON() ([]byte, error) {
+	type wire ModelsReport
+	if report.Models == nil {
+		report.Models = []ModelQuality{}
+	}
+	return json.Marshal(wire(report))
+}
+
+func (model ModelQuality) MarshalJSON() ([]byte, error) {
+	type wire ModelQuality
+	if model.Tagged == nil {
+		model.Tagged = []ModelMiss{}
+	}
+	return json.Marshal(wire(model))
+}
+
+func (miss ModelMiss) MarshalJSON() ([]byte, error) {
+	type wire ModelMiss
+	if miss.Examples == nil {
+		miss.Examples = []ModelExample{}
+	}
+	return json.Marshal(wire(miss))
+}
+
+// MarshalJSON exposes a worktree label on board faces. Only the task-detail
+// command exposes the machine-local path used for local audit work.
+func (example ModelExample) MarshalJSON() ([]byte, error) {
+	type wire ModelExample
+	if example.Repo != nil {
+		label := modelRepoName(example.Repo)
+		example.Repo = &label
+	}
+	return json.Marshal(wire(example))
+}
+
+func modelsViewPage(m Model) modelsPage {
+	if m.Models == nil {
+		return modelsPage{}
+	}
+	report := m.Models
+	page := modelsPage{
+		Available:   true,
+		Empty:       len(report.Models) == 0,
+		Generated:   modelsTime(report.Generated),
+		GeneratedAt: report.Generated.Format(time.RFC3339),
+		Since:       modelsTime(report.Window.Since),
+		SinceAt:     report.Window.Since.Format(time.RFC3339),
+		Until:       modelsTime(report.Window.Until),
+		UntilAt:     report.Window.Until.Format(time.RFC3339),
+		Coverage:    "complete",
+		Unmatched:   modelsPercent(&report.UnmatchedRate),
+		Models:      make([]modelQualityRow, 0, len(report.Models)),
+		Notes:       append([]string(nil), report.Notes...),
+		EmptyText:   "No model activity in this window.",
+	}
+	if page.Empty && report.Unattributed != nil && report.Unattributed.DeliveredTasks > 0 {
+		page.EmptyText = "No attributed model rows in this window."
+	}
+	if !report.Window.Covered {
+		page.Coverage = "incomplete"
+		if report.Window.UnknownCode != "" {
+			page.Coverage += " (" + report.Window.UnknownCode + ")"
+		}
+	}
+	for _, model := range report.Models {
+		n := model.Tasks.Delivered
+		row := modelQualityRow{
+			Name: model.Model, Team: model.Team, Size: model.Size, Delivered: n,
+			Attribution: modelsAttribution(model),
+			FirstPass:   modelsRate(model.Rates.FirstPass, n, fmt.Sprintf("%d passed first", model.Tasks.PassFirst)),
+			Rework:      modelsRework(model.Rates.ReworkRoundsMean, n),
+			Takeover:    modelsRate(model.Rates.Takeover, n, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
+			Escapes:     modelsRate(model.Rates.Escape, n, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
+			FalseDone:   modelsRate(model.Rates.FalseDone, n, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
+			Cost:        modelsCost(model.CostPerAccepted),
+			Misses:      make([]modelMissView, 0, len(model.Tagged)),
+		}
+		for _, miss := range model.Tagged {
+			view := modelMissView{
+				Code: miss.Miss, Label: modelMissLabel(miss.Miss),
+				Count:    fmt.Sprintf("%d findings", miss.Count),
+				Examples: make([]modelExampleView, 0, len(miss.Examples)),
+			}
+			if miss.Count == 1 {
+				view.Count = "1 finding"
+			}
+			for _, example := range miss.Examples {
+				sha := example.SHA
+				if len(sha) > 12 {
+					sha = sha[:12]
+				}
+				brief := "not in brief"
+				if example.InBrief {
+					brief = "in brief"
+				}
+				view.Examples = append(view.Examples, modelExampleView{
+					Task: example.Task, SHA: sha, FullSHA: example.SHA,
+					Verdict: example.LeadVerdict, Severity: example.Severity,
+					Brief: brief, Team: example.Team, Repo: modelRepoLabel(example.Repo),
+				})
+			}
+			row.Misses = append(row.Misses, view)
+		}
+		page.Models = append(page.Models, row)
+	}
+	return page
+}
+
+func modelsTime(t time.Time) string {
+	return t.UTC().Format("2 Jan 2006 15:04 UTC")
+}
+
+func modelsAttribution(model ModelQuality) modelMetric {
+	n := model.Tasks.Delivered
+	if model.ConfirmedN == nil || model.DeclaredUnconfirmedN == nil {
+		return modelMetric{Value: "attribution not recorded"}
+	}
+	confirmed, declared := *model.ConfirmedN, *model.DeclaredUnconfirmedN
+	if n < 0 || confirmed < 0 || declared < 0 || confirmed > n-declared {
+		return modelMetric{Value: "attribution unknown", Detail: "inconsistent counts"}
+	}
+	return modelMetric{
+		Value:  fmt.Sprintf("%d of %d confirmed", confirmed, n),
+		Detail: fmt.Sprintf("%d declared unconfirmed", declared),
+	}
+}
+
+func modelsRate(rate *float64, n int, detail string) modelMetric {
+	metric := modelMetric{Value: modelsPercent(rate), Detail: fmt.Sprintf("n=%d", n)}
+	if rate != nil {
+		metric.Detail += " · " + detail
+	}
+	return metric
+}
+
+func modelsRework(rounds *float64, n int) modelMetric {
+	metric := modelMetric{Value: "unavailable", Detail: fmt.Sprintf("n=%d", n)}
+	if rounds == nil {
+		return metric
+	}
+	unit := "rounds"
+	if *rounds == 1 {
+		unit = "round"
+	}
+	metric.Value = strconv.FormatFloat(*rounds, 'f', -1, 64) + " " + unit
+	return metric
+}
+
+func modelsPercent(rate *float64) string {
+	if rate == nil {
+		return "unavailable"
+	}
+	value := strconv.FormatFloat(*rate*100, 'f', 1, 64)
+	return strings.TrimSuffix(value, ".0") + "%"
+}
+
+func modelsCost(cost ModelCost) modelMetric {
+	if cost.USD == nil || cost.Status == "unavailable" {
+		return modelMetric{Value: "unavailable"}
+	}
+	metric := modelMetric{Value: "$" + strconv.FormatFloat(*cost.USD, 'f', 2, 64)}
+	if cost.Status == "partial" {
+		metric.Detail = "lower bound · some turns unpriced"
+	}
+	return metric
+}
+
+func modelMissLabel(code string) string {
+	labels := map[string]string{
+		"X1": "Tests missing or weak",
+		"X2": "Edge or error path",
+		"X3": "Ignored a brief requirement",
+		"X4": "Changed what was not asked",
+		"X5": "False claim",
+		"X6": "Security or guard gap",
+		"X7": "Quality-bar miss",
+		"X8": "Docs not updated",
+	}
+	if label := labels[code]; label != "" {
+		return label
+	}
+	return "Unclassified miss"
+}
+
+func modelRepoLabel(repo *string) string {
+	if repo == nil {
+		return "repo unavailable"
+	}
+	return "repo " + modelRepoName(repo)
+}
+
+func modelRepoName(repo *string) string {
+	label := filepath.Base(filepath.Clean(*repo))
+	if label == "" || label == "." || label == ".." || label == string(filepath.Separator) {
+		return "unavailable"
+	}
+	return label
+}
+
+// WriteModelsText renders the same report as the board's Models view.
+func WriteModelsText(w io.Writer, m Model) error {
+	var text strings.Builder
+	writeModelsText(&text, m)
+	_, err := io.WriteString(w, text.String())
+	return err
+}
+
+func writeModelsText(b *strings.Builder, m Model) {
+	page := modelsViewPage(m)
+	if !page.Available {
+		b.WriteString("Model metrics are not recorded in this snapshot.\n")
+		return
+	}
+	fmt.Fprintf(b, "Window: %s – %s · coverage %s · unmatched %s\n", page.Since, page.Until, page.Coverage, page.Unmatched)
+	for _, note := range page.Notes {
+		b.WriteString(note + "\n")
+	}
+	if page.Empty {
+		b.WriteString(page.EmptyText + "\n")
+	}
+	for _, model := range page.Models {
+		fmt.Fprintf(b, "%s (team %s, size %s)\n", model.Name, model.Team, model.Size)
+		fmt.Fprintf(b, "  Attribution: %s", model.Attribution.Value)
+		if model.Attribution.Detail != "" {
+			fmt.Fprintf(b, " (%s)", model.Attribution.Detail)
+		}
+		b.WriteString("\n")
+		for _, metric := range []struct {
+			name  string
+			value modelMetric
+		}{
+			{"First pass", model.FirstPass}, {"Rework", model.Rework},
+			{"Takeover", model.Takeover}, {"Escapes", model.Escapes},
+			{"False done", model.FalseDone}, {"Cost per accepted task", model.Cost},
+		} {
+			fmt.Fprintf(b, "  %s: %s", metric.name, metric.value.Value)
+			if metric.value.Detail != "" {
+				fmt.Fprintf(b, " (%s)", metric.value.Detail)
+			}
+			b.WriteString("\n")
+		}
+		if len(model.Misses) == 0 {
+			b.WriteString("  Top misses: none\n")
+			continue
+		}
+		b.WriteString("  Top misses:\n")
+		for _, miss := range model.Misses {
+			fmt.Fprintf(b, "    %s %s: %s\n", miss.Code, miss.Label, miss.Count)
+			for _, example := range miss.Examples {
+				fmt.Fprintf(b, "      %s · %s · %s · %s severity · %s · team %s · %s\n",
+					example.Task, example.SHA, example.Verdict, example.Severity, example.Brief, example.Team, example.Repo)
+			}
+		}
+	}
+	if change := m.Models.QualityChange; change != nil {
+		current := "unknown"
+		if change.Current.Rate != nil {
+			current = modelsPercent(change.Current.Rate)
+		}
+		fmt.Fprintf(b, "Quality change: %s %s · %s (n=%d) -> %s (n=%d)\n", change.Change.Model, change.Change.Miss,
+			modelsPercent(&change.Change.BaselineRate), change.Change.BaselineN, current, change.Current.N)
+		fmt.Fprintf(b, "  Verification window: %s – %s · verified %t\n", modelsTime(change.Current.Since), modelsTime(change.Current.Until), change.Current.Verified)
+		fmt.Fprintf(b, "  Template %s · %s\n", change.Change.Template, change.Change.Edit)
+		if change.ReviewDue {
+			b.WriteString("  Keep or roll back now.\n")
+		} else {
+			b.WriteString("  Keep or roll back after 30 tasks or 14 days.\n")
+		}
+	}
+}

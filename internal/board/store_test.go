@@ -27,6 +27,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("HOME", base)
 	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +81,8 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	if requestCount(model) != 1 {
 		t.Fatalf("request count = %d", requestCount(model))
 	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: nativeID, MessageKey: ask.Key}); err != nil {
+	// A path-free public message key resolves to its exact private source key.
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "attach", TaskID: nativeID, MessageKey: publicMessageKey(ask.Key)}); err != nil {
 		t.Fatal(err)
 	}
 	// Wave1 review: one message may support independent outcomes. Record the
@@ -119,7 +121,7 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 			t.Fatal("attachment removed another task binding")
 		}
 	}
-	if _, err = store.Apply(ctx, OwnerAction{Kind: "detach", TaskID: firstOutcome, MessageKey: ask.Key}); err != nil {
+	if _, err = store.Apply(ctx, OwnerAction{Kind: "detach", TaskID: firstOutcome, MessageKey: publicMessageKey(ask.Key)}); err != nil {
 		t.Fatal(err)
 	}
 	// Review of owner writer retirement: Apply itself must reject move; the
@@ -447,7 +449,7 @@ func TestOldSnapshotWithoutReplyByReadsDeadlineFromEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, problem := range problems {
-		if problem.Kind == ProblemReplyOverdue && problem.Request == message.Key {
+		if problem.Kind == ProblemReplyOverdue && problem.Request == publicMessageKey(message.Key) {
 			return
 		}
 	}

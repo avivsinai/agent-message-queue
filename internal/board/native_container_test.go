@@ -13,7 +13,9 @@ import (
 )
 
 const (
-	fixtureClaudeHome = "/fixture/claude/home"
+	fixtureConfigHome = "/fixture/private-config-home"
+	fixtureClaudeHome = fixtureConfigHome + "/.claude"
+	fixtureCodexHome  = fixtureConfigHome + "/.codex"
 	fixtureClaudeList = "7d8a830d-73af-48ed-9ff0-27ee71ea9826"
 )
 
@@ -21,8 +23,9 @@ const (
 // an opaque task ID, a raw source alias, and the source-shaped namespace.
 func addNativeTaskContainers(t *testing.T, snapshot *Snapshot) map[string]string {
 	t.Helper()
+	t.Setenv("HOME", fixtureConfigHome)
 	items := []Item{
-		{Namespace: "/fixture/codex", Source: "codex-goals", Ref: Ref{Kind: "codex-goal", ID: "119f0000-0000-4000-8000-000000000001"}, Container: "019f0000-0000-7000-8000-000000000001", Title: "fixture Codex goal", State: StateActive, Structural: true},
+		{Namespace: fixtureCodexHome, Source: "codex-goals", Ref: Ref{Kind: "codex-goal", ID: "119f0000-0000-4000-8000-000000000001"}, Container: "019f0000-0000-7000-8000-000000000001", Title: "fixture Codex goal", State: StateActive, Structural: true},
 		{Namespace: ClaudeListKey(fixtureClaudeHome, fixtureClaudeList), Source: claudeTasksSource, Ref: Ref{Kind: "claude-task", ID: "1"}, Container: fixtureClaudeList, Title: "fixture Claude task", State: StateActive, Structural: true},
 	}
 	byID := map[string]string{}
@@ -217,8 +220,8 @@ func TestPublicClaudeListReferencesUseValidSourceShape(t *testing.T) {
 				}
 			}
 			wantID := expectedContainerID(claudeTasksSource, fixtureClaudeList)
-			wantNamespace := ClaudeListKey(fixtureClaudeHome, wantID)
-			wantAlias := claudeTasksSource + ":" + wantNamespace + ":1"
+			wantNamespace := claudeTasksSource + ":" + expectedContainerID(claudeTasksSource, ClaudeListKey(fixtureClaudeHome, fixtureClaudeList))
+			wantAlias := wantNamespace + ":1"
 			if card == nil || card.Authority != wantAlias {
 				t.Fatalf("Claude card did not project the opaque alias: %+v", card)
 			}
@@ -226,6 +229,7 @@ func TestPublicClaudeListReferencesUseValidSourceShape(t *testing.T) {
 				t.Fatalf("Claude aliases = %q, want %q", got, wantAlias)
 			}
 			if len(card.Items) != 1 || len(card.SourceFacts) != 1 ||
+				card.Items[0].Container != wantID || card.SourceFacts[0].Fact.Container != wantID ||
 				card.Items[0].Namespace != wantNamespace || card.SourceFacts[0].Fact.Namespace != wantNamespace ||
 				card.SourceFacts[0].Alias != wantAlias {
 				t.Fatalf("Claude namespace or fact still uses its private list: %+v", card)
@@ -258,8 +262,47 @@ func TestPublicClaudeListReferencesUseValidSourceShape(t *testing.T) {
 				if bytes.Contains(data, []byte(fixtureClaudeList)) {
 					t.Errorf("%s published a native Claude list UUID", name)
 				}
+				if bytes.Contains(data, []byte(fixtureConfigHome)) {
+					t.Errorf("%s published a native config home", name)
+				}
 			}
 		})
+	}
+}
+
+func TestNativeConfigHomeStaysOutOfEveryPublicFace(t *testing.T) {
+	snapshot := fixtureNativeSnapshot()
+	addNativeTaskContainers(t, &snapshot)
+	for name, render := range nativeFaceRenderers(snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture"), snapshot) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		if bytes.Contains(data, []byte(fixtureConfigHome)) {
+			t.Errorf("%s published the planted native config home", name)
+		}
+	}
+}
+
+// Regression: list-only namespace hashes merged equal list IDs from distinct
+// config homes. Public aliases must retain their source-instance identity.
+func TestClaudeNamespacesBindConfigHome(t *testing.T) {
+	firstRaw := ClaudeListKey(fixtureClaudeHome, fixtureClaudeList)
+	secondRaw := ClaudeListKey(fixtureConfigHome+"/other/.claude", fixtureClaudeList)
+	first, firstOK := opaqueNativeNamespace(claudeTasksSource, firstRaw)
+	second, secondOK := opaqueNativeNamespace(claudeTasksSource, secondRaw)
+	if !firstOK || !secondOK || first == second {
+		t.Fatalf("same-named lists from different homes collided: %q %q", first, second)
+	}
+	firstAlias := opaqueContainerAlias(claudeTasksSource + ":" + firstRaw + ":1")
+	secondAlias := opaqueContainerAlias(claudeTasksSource + ":" + secondRaw + ":1")
+	if firstAlias == secondAlias {
+		t.Fatalf("public aliases lost the config-home identity: %q", firstAlias)
+	}
+	for _, public := range []string{first, second, firstAlias, secondAlias} {
+		if strings.Contains(public, fixtureConfigHome) || strings.Contains(public, fixtureClaudeList) {
+			t.Fatalf("public native namespace disclosed its source identity: %q", public)
+		}
 	}
 }
 

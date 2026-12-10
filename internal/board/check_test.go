@@ -93,7 +93,7 @@ func TestCheck(t *testing.T) {
 				todo := requestMessage("owner-todo", "todo", "other", "reviewer", []string{reservedHuman}, "s1", now.Add(-2*time.Hour))
 				todo.ReplyBy = ask.ReplyBy
 				m = requestSnapshot(ask, todo).Project(DefaultConfig(), now, "test")
-				if len(m.Asks) != 1 || m.Asks[0].Key != todo.Key || m.Requests.Older[0].Open {
+				if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(todo.Key) || m.Requests.Older[0].Open {
 					t.Fatalf("asks = %+v, older = %+v", m.Asks, m.Requests.Older)
 				}
 				m.PublishedAt = now
@@ -637,7 +637,7 @@ func TestCheckSkipsDismissedOverdueRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(problems) != 1 || problems[0].Kind != ProblemReplyOverdue || problems[0].Request != active.Key {
+	if len(problems) != 1 || problems[0].Kind != ProblemReplyOverdue || problems[0].Request != publicMessageKey(active.Key) {
 		t.Fatalf("problems = %+v, want only the active request overdue", problems)
 	}
 }
@@ -1001,7 +1001,8 @@ func TestCheckSeatSilentOnWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != msgKey || problems[0].Incident() != `["seat_silent_on_work","request","s1","`+msgKey+`","builder"]` {
+		publicRequest := publicMessageKey(msgKey)
+		if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != publicRequest || problems[0].Incident() != `["seat_silent_on_work","request","s1","`+publicRequest+`","builder"]` {
 			t.Fatalf("%s drained silent seat = %+v", kind, problems)
 		}
 	}
@@ -1103,7 +1104,7 @@ func TestCheckSeatSilentOnWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != msgKey || !strings.Contains(problems[0].Text, "undrained") {
+	if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != publicMessageKey(msgKey) || !strings.Contains(problems[0].Text, "undrained") {
 		t.Fatalf("stuck-turn working seat = %+v, want seat_silent_on_work", problems)
 	}
 
@@ -1122,7 +1123,7 @@ func TestCheckSeatSilentOnWork(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(noWakeModel.Stations) != 1 || len(noWakeModel.Dormant) != 0 || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != msgKey {
+	if len(noWakeModel.Stations) != 1 || len(noWakeModel.Dormant) != 0 || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != publicMessageKey(msgKey) {
 		t.Fatalf("no-wake silent seat: stations=%+v dormant=%+v problems=%+v", noWakeModel.Stations, noWakeModel.Dormant, problems)
 	}
 
@@ -1200,7 +1201,7 @@ func TestCheckSeatSilentOnWork(t *testing.T) {
 	}
 	if problems, err := Check(sharedSnap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now); err != nil {
 		t.Fatal(err)
-	} else if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Session != "s2" || problems[0].Request != s2MsgKey {
+	} else if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Session != "s2" || problems[0].Request != publicMessageKey(s2MsgKey) {
 		t.Fatalf("s2 attributed request = %+v, want seat_silent_on_work for s2/%s", problems, s2MsgKey)
 	}
 }

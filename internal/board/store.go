@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -97,6 +98,9 @@ type Snapshot struct {
 	PublishedAt       time.Time                    `json:"published_at"`
 	Input             Input                        `json:"input"`
 	Usage             *UsageView                   `json:"usage,omitempty"`
+	// ModelObservations are internal native evidence. The public Model copies
+	// UsageView, not this snapshot; these observations must not ride that view.
+	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; it is the only stored word. The not-measured reasons read
 	// the usage view itself, per provider.
@@ -208,6 +212,8 @@ type Message struct {
 // generation so an owner correction made during acquisition is retained.
 type Acquisition struct {
 	ProjectID string
+	// ModelObservations persists native evidence in the private Snapshot only.
+	ModelObservations []usage.ModelObservation `json:"-"`
 	// NotifierHandle is the observer handle a watch sends floor notices
 	// from; empty when this run sends none. It is stored so projections
 	// keep the seat off the Floor.
@@ -588,6 +594,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 		}
 	} else {
 		state.evidence = newMessageSource(ctx, s)
+		state.evidence.publicKeys = publicMessageKeyIndex(state.Messages)
 	}
 	if err := state.validateModelBindings(); err != nil {
 		return state, err
@@ -1310,6 +1317,11 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		// generation as the freshness bound's clock.
 		confirmedAt := held.SourceObservedAt(s.Freshness())
 		state.Usage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+		// Observations belong to the same read as the selected usage view. A
+		// held read keeps its confirmations; a deliberate clear drops both.
+		if state.Usage == a.Usage {
+			state.ModelObservations = a.ModelObservations
+		}
 		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
@@ -1503,14 +1515,22 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 				return err
 			}
 		}
+		resolveMessage := func() error {
+			key, ok := state.resolvePublicMessageKey(a.MessageKey)
+			if !ok {
+				return errors.New("message not found")
+			}
+			a.MessageKey = key
+			return nil
+		}
 		switch a.Kind {
 		case "attach", "detach":
 			task, ok := state.Tasks[id]
 			if !ok {
 				return errors.New("task not found")
 			}
-			if _, ok := state.Messages[a.MessageKey]; !ok {
-				return errors.New("message not found")
+			if err := resolveMessage(); err != nil {
+				return err
 			}
 			remove := func(task Task) Task {
 				var kept []string
@@ -1549,8 +1569,8 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 			}
 
 		case "dismiss":
-			if _, ok := state.Messages[a.MessageKey]; !ok {
-				return errors.New("message not found")
+			if err := resolveMessage(); err != nil {
+				return err
 			}
 			state.Dismissed[a.MessageKey] = true
 		case "cancel", "reopen":
@@ -1558,8 +1578,8 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 			if a.Scope != "action" {
 				return errors.New("cancel/reopen are for exact request actions; --scope action and --message required")
 			}
-			if _, ok := state.Messages[a.MessageKey]; !ok {
-				return errors.New("message not found")
+			if err := resolveMessage(); err != nil {
+				return err
 			}
 			state.ActionCancelled[a.MessageKey] = cancelled
 		default:
@@ -1605,7 +1625,8 @@ func (s Snapshot) ProjectFreshCached(cfg Config, now time.Time, version string, 
 	return projectSnapshot(s, cfg, now, version, fresh, memo, fullProjection)
 }
 
-// ProjectCheck projects the facts used by Check and watch notice routing.
+// ProjectCheck projects private exact facts for Check, retention, and notice
+// joins. Public CheckProblem request IDs are projected at their construction.
 // Flow still places the cards that seat and one-way door checks use.
 func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model {
 	return projectSnapshot(s, cfg, now, "notice", fresh, nil, checkProjection)
@@ -1845,8 +1866,12 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	s.attachStoppedSeatUpdates(&m, memo)
 	if !checkOnly {
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
+		s.attachModelHistoryReport(&m, now)
 	}
 	publicContainerReferences(&m)
+	if !checkOnly {
+		publicMessageReferences(&m)
+	}
 	return m
 }
 
@@ -1890,9 +1915,7 @@ func publicContainerItem(item Item) Item {
 	if item.Container != "" {
 		item.Container = opaqueContainerRef(item.Source, item.Container).ID
 	}
-	if item.Source == claudeTasksSource {
-		item.Namespace, _ = opaqueClaudeNamespace(item.Namespace)
-	}
+	item.Namespace, _ = opaqueNativeNamespace(item.Source, item.Namespace)
 	copiedRelations := false
 	for i := range item.Relations {
 		if item.Relations[i].To.Kind != "container" || item.Relations[i].To.ID == "" {
@@ -2044,10 +2067,23 @@ func derivedFromEntry(entry thread.Entry) *MessageDerived {
 }
 
 func (s Store) verifyMessage(ctx context.Context, messages map[string]Message, key string, entries map[string]thread.Entry) (Message, error) {
+	resolved, ok := resolvePublicMessageKey(messages, key)
+	if !ok {
+		return Message{}, fmt.Errorf("message not found: %s", key)
+	}
+	return s.verifyResolvedMessage(ctx, messages, resolved, key, entries)
+}
+
+// verifyResolvedMessage keeps the requested public ID in user-facing errors
+// while using the exact private key for immutable evidence validation.
+func (s Store) verifyResolvedMessage(ctx context.Context, messages map[string]Message, messageKey, key string, entries map[string]thread.Entry) (Message, error) {
 	if err := readContextError(ctx, "reading message evidence"); err != nil {
 		return Message{}, fmt.Errorf("message %s: %w", key, err)
 	}
-	message, ok := messages[key]
+	message, ok := messages[messageKey]
+	if !ok {
+		return Message{}, fmt.Errorf("message not found: %s", key)
+	}
 	if !ok {
 		return Message{}, fmt.Errorf("message not found: %s", key)
 	}
@@ -2125,10 +2161,11 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot, verified map
 // A view shares verified messages only within one projection. A writer
 // holds hydrated messages and never installs a view accessor on its snapshot.
 type messageSource struct {
-	ctx    context.Context
-	store  Store
-	values map[string]Message
-	err    error
+	ctx        context.Context
+	store      Store
+	values     map[string]Message
+	publicKeys map[string]string
+	err        error
 }
 
 func newMessageSource(ctx context.Context, store Store) *messageSource {
@@ -2144,6 +2181,12 @@ func (s Snapshot) verifiedMessage(key string) Message {
 // that could not be verified. Views can retain already-validated metadata
 // while withholding text whose evidence could not be read.
 func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
+	requested := key
+	resolved, ok := s.resolvePublicMessageKey(key)
+	if !ok {
+		return Message{}, false
+	}
+	key = resolved
 	source := s.evidence
 	if source == nil {
 		return s.Messages[key], true
@@ -2154,7 +2197,7 @@ func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 	if source.err != nil {
 		return Message{}, false
 	}
-	value, err := source.store.verifyMessage(source.ctx, s.Messages, key, nil)
+	value, err := source.store.verifyResolvedMessage(source.ctx, s.Messages, key, requested, nil)
 	if err != nil {
 		source.err = err
 		return Message{}, false

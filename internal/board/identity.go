@@ -151,6 +151,7 @@ func (s Snapshot) Catalogue() []TaskCatalogueEntry {
 		entry.Aliases = publicContainerAliases(entry.Aliases)
 		entry.AdmissionAnchors = publicContainerAliases(entry.AdmissionAnchors)
 		entry.Facts = publicContainerFacts(entry.Facts)
+		publicMessageCatalogue(&entry)
 		result = append(result, entry)
 	}
 	return result

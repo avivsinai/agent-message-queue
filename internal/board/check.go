@@ -120,6 +120,9 @@ type Problem struct {
 	Account  string     `json:"account,omitempty"`
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Text     string     `json:"text"`
+	// requestKey retains the exact private message key for withdrawal lookup;
+	// Request is the opaque public identity. This field is never serialized.
+	requestKey string
 	// summary puts the reply deadline and subject ahead of routing detail.
 	summary string
 	// noticeText overrides Text for floor mail notices when check --json
@@ -283,6 +286,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 					title = card.Title
 				}
 				add(st, ProblemSeatAtLimit, first, fmt.Sprintf("%s is at its plan limit and owns %d current card(s), first: %s", seat, len(st.Now), title))
+			} else if owed := len(openWorkForSeat(m, st)); owed > 0 {
+				add(st, ProblemSeatAtLimit, "", fmt.Sprintf("%s is at its plan limit and owes %d open request(s)", seat, owed))
 			}
 		case StationQuiet, StationOff, StationNotMeasured:
 			// A free seat has no card in progress. A seat whose work is not
@@ -330,7 +335,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 		}
 		if silent, ok := checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now); ok {
-			silent.Text += ownerWithdrawalAction(silent.Request, st, m.openWork)
+			silent.Text += ownerWithdrawalAction(silent.requestKey, st, m.openWork)
 			if silent.CardID != "" && silent.Request == "" {
 				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
 					added.seatNudge = silent.seatNudge
@@ -380,7 +385,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		wait := age(now.Sub(ask.ReplyBy))
 		from := clean(participantLabel(ask.From))
 		subject := cleanTitle(ask.Subject)
-		problem := Problem{Kind: ProblemReplyOverdue, Request: ask.Key}
+		problem := Problem{Kind: ProblemReplyOverdue, Request: publicMessageKey(ask.Key)}
 		switch {
 		case !ask.Human:
 			problem.Handle, problem.Session = ask.Owner.Handle, ask.Owner.Session
@@ -437,7 +442,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			continue
 		}
 		owner, subject, wait := participantLabel(ask.Owner), cleanTitle(ask.Subject), overdueAge(now.Sub(ask.NewsBy))
-		problem := Problem{Kind: ProblemNewsOverdue, Request: ask.Key,
+		problem := Problem{Kind: ProblemNewsOverdue, Request: publicMessageKey(ask.Key),
 			Text:         fmt.Sprintf("no reply seen from %s about %s: %s", owner, subject, wait),
 			summary:      fmt.Sprintf("%s · %s · %s", owner, wait, subject),
 			requester:    ask.From,
@@ -696,12 +701,13 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 				kind := workKindLabel(ask.Kind)
 				subject := cleanTitle(ask.Subject)
 				return Problem{
-					Kind:      ProblemSeatSilentOnWork,
-					Session:   st.Session,
-					Handle:    st.Handle,
-					Request:   ask.Key,
-					Text:      fmt.Sprintf("%s holds open %s %q with %s undrained (no drain since mail arrived)", dialogSeat, kind, subject, unread),
-					seatNudge: fmt.Sprintf("Open %s %q: %s undrained. Run `amq drain --for-turn`, then reply with status.", kind, subject, unread),
+					Kind:       ProblemSeatSilentOnWork,
+					Session:    st.Session,
+					Handle:     st.Handle,
+					Request:    publicMessageKey(ask.Key),
+					requestKey: ask.Key,
+					Text:       fmt.Sprintf("%s holds open %s %q with %s undrained (no drain since mail arrived)", dialogSeat, kind, subject, unread),
+					seatNudge:  fmt.Sprintf("Open %s %q: %s undrained. Run `amq drain --for-turn`, then reply with status.", kind, subject, unread),
 				}, true
 			}
 			title := cleanTitle(expiredCard.Title)
@@ -734,12 +740,13 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 		subject := cleanTitle(ask.Subject)
 		openedAge := age(now.Sub(ask.Opened))
 		return Problem{
-			Kind:      ProblemSeatSilentOnWork,
-			Session:   st.Session,
-			Handle:    st.Handle,
-			Request:   ask.Key,
-			Text:      fmt.Sprintf("%s holds open %s %q (%s) %s", dialogSeat, kind, subject, openedAge, silenceClause),
-			seatNudge: fmt.Sprintf("Open %s %q, opened %s ago. Run `amq drain --for-turn`, post status, or report a blocker.", kind, subject, openedAge),
+			Kind:       ProblemSeatSilentOnWork,
+			Session:    st.Session,
+			Handle:     st.Handle,
+			Request:    publicMessageKey(ask.Key),
+			requestKey: ask.Key,
+			Text:       fmt.Sprintf("%s holds open %s %q (%s) %s", dialogSeat, kind, subject, openedAge, silenceClause),
+			seatNudge:  fmt.Sprintf("Open %s %q, opened %s ago. Run `amq drain --for-turn`, post status, or report a blocker.", kind, subject, openedAge),
 		}, true
 	}
 	if expiredCard != nil {

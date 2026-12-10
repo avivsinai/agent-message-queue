@@ -48,7 +48,7 @@ func TestNewsOverdueProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 1 || got[0].Kind != ProblemNewsOverdue || got[0].Request != m.Key {
+	if len(got) != 1 || got[0].Kind != ProblemNewsOverdue || got[0].Request != publicMessageKey(m.Key) {
 		t.Fatalf("problems = %+v", got)
 	}
 	reply := requestMessage("news-reply", "status", "request", "worker", []string{"lead"}, "s1", now.Add(-90*time.Minute), m.ID)
@@ -96,8 +96,8 @@ func TestClosedDispatchCardStopsNewsNotice(t *testing.T) {
 				requests = append(requests, p.Request)
 			}
 		}
-		if len(requests) != 1 || requests[0] != live.Key {
-			t.Errorf("%s requests = %v, want only %s", kind, requests, live.Key)
+		if len(requests) != 1 || requests[0] != publicMessageKey(live.Key) {
+			t.Errorf("%s requests = %v, want only %s", kind, requests, publicMessageKey(live.Key))
 		}
 	}
 	candidates := SettledRequests(s.RequestView(now), "worker", "s1", done.Root, nil)
