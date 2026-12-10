@@ -1017,7 +1017,7 @@ func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey
 		names[harness[key]] = true
 	}
 	var out []string
-	for _, h := range []string{usage.Claude, usage.Codex, usage.Pi} {
+	for _, h := range []string{usage.Claude, usage.Codex, usage.Pi, usage.Agy} {
 		if names[h] {
 			out = append(out, h)
 			delete(names, h)
