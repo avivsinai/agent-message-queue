@@ -980,12 +980,19 @@ or sends a batch. The lead sends from that session to the session containing
 `amq send --from-session '<batch session>' --session '<owner session>' --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>'`.
 Omit `--from-session` for the base root, and `--session` for a base-root owner.
 
-An audit question requires the `owner-audit` label, valid batch context, and
-a retained question and review copy for the emitted session. Context alone
-does not create audit controls. A missing or foreign-session review fails
-closed. Owner decisions and ledger rows bind to the exact session root of
-the proved owner sent record; a shared base root does not join equal IDs
-from different sessions.
+An audit question requires the `owner-audit` label, valid batch context, the
+unique declared lead as its sender, and a retained question and review copy
+for the emitted session. Context alone does not create audit controls. A
+coder, missing lead declaration, or foreign-session review fails closed.
+The exact owner sent record proves an owner decision. An audit answer then
+follows its exact question reference back to the batch's review root, and
+the question must have an owner copy in the proved sent root. Unlinked
+decisions keep their sent-root join. Retained copies of one evidence record
+produce one ledger row; equal IDs under a shared base do not join sessions.
+
+Harness markers stop confused agents, not a hostile same-user process;
+`env -i` can remove them. An owner-only credential is the upgrade path if
+that stronger boundary is required. Never strip the markers.
 
 Inbox numbers findings from 1 and shows each finding's severity and the
 miss name from the task-tag reference, not the bare miss code. A finding's

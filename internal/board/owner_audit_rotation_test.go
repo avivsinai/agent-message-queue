@@ -8,7 +8,7 @@ import (
 
 func TestOwnerAuditGateRotatesReviewVerdict(t *testing.T) {
 	f := newOwnerAuditFixture(t)
-	f.state.Input.Results = []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK}}}
+	f.state.Input.Results = []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK, Roster: []RosterEntry{{Session: "", Handle: "lead", Role: "lead"}}}}}
 	f.reviewedVerdict(ownerAuditMessageID(1), "pass-task", "pass", "2026-01-01T00:00:00Z", 1)
 	f.reviewedVerdict(ownerAuditMessageID(2), "fix-task", "fix", "2026-01-02T00:00:00Z", 1)
 	cfg := DefaultConfig()

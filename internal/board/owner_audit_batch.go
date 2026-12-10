@@ -301,6 +301,27 @@ func isOwnerAuditQuestion(message Message) bool {
 	return ok
 }
 
+// authorizedOwnerAuditQuestion requires the unique declared lead in the
+// batch's session. Missing or ambiguous team declarations fail closed.
+func (s Snapshot) authorizedOwnerAuditQuestion(message Message) (OwnerAuditBatch, bool) {
+	if !isOwnerAuditQuestion(message) || message.FromProject != "" {
+		return OwnerAuditBatch{}, false
+	}
+	batch, _ := parseOwnerAuditQuestion(message)
+	leads := map[string]bool{}
+	for _, result := range s.Input.Results {
+		for _, seat := range result.Result.Roster {
+			if seat.Session == batch.Session && seat.Role == "lead" && seat.Handle != "" {
+				leads[seat.Handle] = true
+			}
+		}
+	}
+	if len(leads) != 1 || !leads[message.From] {
+		return OwnerAuditBatch{}, false
+	}
+	return batch, true
+}
+
 // NewOwnerAuditQuestion prepares exact text. It performs no delivery.
 func NewOwnerAuditQuestion(batch OwnerAuditBatch) OwnerAuditQuestion {
 	return OwnerAuditQuestion{

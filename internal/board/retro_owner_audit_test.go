@@ -78,24 +78,102 @@ func (f *ownerAuditFixture) decision(id, reviewedEvent, task, from string, dispo
 	f.state.Messages[stored.Key] = stored
 }
 
-func TestProjectOwnerAuditsJoinsBySessionRoot(t *testing.T) {
-	shareBase := func(states ...*Snapshot) {
-		for _, state := range states {
-			for key, message := range state.Messages {
-				message.Namespace = "shared-base"
-				state.Messages[key] = message
-			}
+func shareOwnerAuditNamespace(namespace string, states ...*Snapshot) {
+	for _, state := range states {
+		for key, message := range state.Messages {
+			message.Namespace = namespace
+			state.Messages[key] = message
 		}
 	}
+}
+
+func mergeOwnerAuditMessages(destination *Snapshot, sources ...Snapshot) {
+	for _, source := range sources {
+		for key, message := range source.Messages {
+			destination.Messages[key] = message
+		}
+	}
+}
+
+// Review #2168 F1: the owner's answer must resolve the review bound by the
+// audit question, not disappear because the owner replied from another root.
+func TestProjectOwnerAuditsResolvesAnswerAtAuditRoot(t *testing.T) {
+	lead, owner := newOwnerAuditFixture(t), newOwnerAuditFixture(t)
+	reviewed, questionID, decisionID := ownerAuditMessageID(1), ownerAuditMessageID(2), ownerAuditMessageID(3)
+	lead.reviewedVerdict(reviewed, "demo-1", "pass", "2026-01-01T00:00:00Z", 1)
+	review := lead.state.Messages[lead.root+"#"+reviewed]
+	review.Session, review.EvidenceHash = "source", "f1-review"
+	lead.state.Messages[review.Key] = review
+	batch, ok := lead.state.SelectOwnerAuditBatch(1)
+	if !ok {
+		t.Fatal("fixture has no owner-audit batch")
+	}
+	lead.state.Messages["shared-base#"+questionID] = Message{Namespace: "shared-base", Root: lead.root, Session: "source", Key: "shared-base#" + questionID,
+		ID: questionID, Kind: format.KindQuestion, From: "lead", To: []string{thread.HumanHandle}, Labels: []string{OwnerAuditLabel}, Context: batch.Context(),
+		Copies: []MessageCopy{{Root: lead.root, Session: "source", Agents: []string{"lead"}}, {Root: owner.root, Session: "owner", Agents: []string{thread.HumanHandle}}}}
+	owner.decision(decisionID, reviewed, "demo-1", thread.HumanHandle, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+	decision := owner.state.Messages[owner.root+"#"+decisionID]
+	decision.Refs = []string{questionID}
+	owner.state.Messages[decision.Key] = decision
+	shareOwnerAuditNamespace("shared-base", &lead.state, &owner.state)
+	mergeOwnerAuditMessages(&lead.state, owner.state)
+	lead.state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "lead"}}}}}
+	audits := lead.state.ProjectOwnerAudits()
+	if len(audits) != 1 || audits[0].Disposition != reviewaudit.Agree || audits[0].root != lead.root {
+		t.Fatalf("owner answer did not resolve the audit's review: %#v", audits)
+	}
+}
+
+// Review #2168 F3 and mutants M12/M18: copies are one finding, and proof may
+// be in a later root after an unreadable first root.
+func TestProjectOwnerAuditsDeduplicatesCopies(t *testing.T) {
+	source, owner := newOwnerAuditFixture(t), newOwnerAuditFixture(t)
+	reviewed, decisionID := ownerAuditMessageID(1), ownerAuditMessageID(2)
+	source.reviewed(reviewed, "", "demo-1", 1)
+	review := source.state.Messages[source.root+"#"+reviewed]
+	review.Root, review.Session, review.EvidenceHash = "/000-review", "source", "shared-review"
+	review.Copies = []MessageCopy{{Root: owner.root, Session: "owner"}}
+	source.state.Messages[review.Key] = review
+	if audits := source.state.ProjectOwnerAudits(); len(audits) != 1 || audits[0].ReasonCode != "unaudited" {
+		t.Fatalf("unaudited retained copies produced duplicate rows: %#v", audits)
+	}
+	owner.decision(decisionID, reviewed, "demo-1", thread.HumanHandle, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+	decision := owner.state.Messages[owner.root+"#"+decisionID]
+	decision.Root = "/000-unproven"
+	decision.Copies = []MessageCopy{{Root: owner.root, Session: "owner"}}
+	owner.state.Messages[decision.Key] = decision
+	shareOwnerAuditNamespace("shared-base", &source.state, &owner.state)
+	mergeOwnerAuditMessages(&source.state, owner.state)
+	audits := source.state.ProjectOwnerAudits()
+	if len(audits) != 1 || audits[0].Disposition != reviewaudit.Agree {
+		t.Fatalf("retained copies produced duplicate or unresolved rows: %#v", audits)
+	}
+}
+
+// Mutant M09: two exact sent records are ambiguous, not owner proof.
+func TestProjectOwnerAuditsRejectsDuplicateOwnerProof(t *testing.T) {
+	first, second := newOwnerAuditFixture(t), newOwnerAuditFixture(t)
+	reviewed, decisionID := ownerAuditMessageID(1), ownerAuditMessageID(2)
+	first.reviewed(reviewed, "", "demo-1", 1)
+	first.decision(decisionID, reviewed, "demo-1", thread.HumanHandle, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+	second.decision(decisionID, reviewed, "demo-1", thread.HumanHandle, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+	decision := first.state.Messages[first.root+"#"+decisionID]
+	decision.Copies = []MessageCopy{{Root: second.root, Session: "second"}}
+	first.state.Messages[decision.Key] = decision
+	audits := first.state.ProjectOwnerAudits()
+	if len(audits) != 1 || audits[0].Disposition != "" || audits[0].ReasonCode != "not_owner" {
+		t.Fatalf("two sent records were accepted as one owner proof: %#v", audits)
+	}
+}
+
+func TestProjectOwnerAuditsJoinsBySessionRoot(t *testing.T) {
 	t.Run("foreign decision stays missing", func(t *testing.T) {
 		alpha, beta := newOwnerAuditFixture(t), newOwnerAuditFixture(t)
 		reviewed := ownerAuditMessageID(1)
 		alpha.decision(ownerAuditMessageID(2), reviewed, "demo-1", thread.HumanHandle, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
 		beta.reviewed(reviewed, "", "demo-1", 1)
-		shareBase(&alpha.state, &beta.state)
-		for key, message := range beta.state.Messages {
-			alpha.state.Messages[key] = message
-		}
+		shareOwnerAuditNamespace("shared-base", &alpha.state, &beta.state)
+		mergeOwnerAuditMessages(&alpha.state, beta.state)
 		var foreignMissing, betaUnaudited bool
 		for _, audit := range alpha.state.ProjectOwnerAudits() {
 			if audit.Disposition != "" {
@@ -114,10 +192,8 @@ func TestProjectOwnerAuditsJoinsBySessionRoot(t *testing.T) {
 		alpha.reviewed(reviewed, "", "demo-1", 1)
 		beta.reviewed(reviewed, "", "demo-1", 1)
 		beta.decision(ownerAuditMessageID(2), reviewed, "demo-1", thread.HumanHandle, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
-		shareBase(&alpha.state, &beta.state)
-		for key, message := range beta.state.Messages {
-			alpha.state.Messages[key] = message
-		}
+		shareOwnerAuditNamespace("shared-base", &alpha.state, &beta.state)
+		mergeOwnerAuditMessages(&alpha.state, beta.state)
 		var alphaUnaudited, betaDecided bool
 		var decided int
 		for _, audit := range alpha.state.ProjectOwnerAudits() {

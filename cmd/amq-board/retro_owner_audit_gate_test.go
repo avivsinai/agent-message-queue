@@ -15,7 +15,7 @@ var ownerAuditCommandNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 
 func ownerAuditCommandState() board.Snapshot {
 	return board.Snapshot{Generation: 1, PublishedAt: ownerAuditCommandNow, Messages: map[string]board.Message{},
-		Input: board.Input{Results: []board.NamedResult{{Name: "amq-history", Result: board.Result{Status: board.StatusOK, Coverage: board.Coverage{}}}}},
+		Input: board.Input{Results: []board.NamedResult{{Name: "amq-history", Result: board.Result{Status: board.StatusOK, Coverage: board.Coverage{}, Roster: []board.RosterEntry{{Session: "", Handle: "lead", Role: "lead"}}}}}},
 	}
 }
 
@@ -174,6 +174,29 @@ func TestOwnerAuditGateRequiresLabeledValidContext(t *testing.T) {
 				t.Fatalf("invalid audit question suppressed a valid batch: %+v, %#v", decision, batch)
 			}
 		})
+	}
+}
+
+// Review #2168 F2: the owner copy, not the first exported session, owes the answer.
+func TestOwnerAuditGateFindsOwnerCopyWhenLeadSortsFirst(t *testing.T) {
+	cfg := board.DefaultFileConfig()
+	cfg.Board.OwnerAudit.Enabled = true
+	state := ownerAuditCommandState()
+	state.Input.Results[0].Result.Roster = append(state.Input.Results[0].Result.Roster, board.RosterEntry{Session: "alpha", Handle: "lead", Role: "lead"})
+	ownerAuditCommandReview(&state, "2026-01-02T03-04-05.006Z_pid123_abcd1234", 1)
+	review := state.Messages["fleet#2026-01-02T03-04-05.006Z_pid123_abcd1234"]
+	review.Root, review.Session = "alpha", "alpha"
+	state.Messages[review.Key] = review
+	batch, ok := state.SelectOwnerAuditBatch(1)
+	if !ok {
+		t.Fatal("fixture has no owner-audit batch")
+	}
+	state.Messages["fleet#batch"] = board.Message{Namespace: "fleet", Root: "alpha", Session: "alpha", Key: "fleet#batch", ID: "batch", Thread: "audit",
+		Kind: format.KindQuestion, From: "lead", To: []string{"user"}, Created: ownerAuditCommandNow.Add(-time.Hour).Format(time.RFC3339), Labels: []string{board.OwnerAuditLabel}, Context: batch.Context(),
+		Copies: []board.MessageCopy{{Root: "alpha", Session: "alpha", Agents: []string{"lead"}}, {Root: "owner", Session: "owner", Agents: []string{"user"}}}}
+	decision, _ := state.OwnerAuditGate(cfg.Board, ownerAuditCommandNow)
+	if decision.Due || decision.Reason != "open_batch" {
+		t.Fatalf("open owner copy did not suppress a new batch: %+v", decision)
 	}
 }
 

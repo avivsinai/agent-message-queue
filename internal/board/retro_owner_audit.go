@@ -83,13 +83,25 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 		}
 	}
 
-	rows := map[ownerAuditRef][]ownerAuditCandidate{}
+	rows := map[ownerAuditSampleRef][]ownerAuditCandidate{}
 	for event, origin := range origins {
 		for index := 0; index < origin.findings; index++ {
-			ref := ownerAuditRef{root: event.root, reviewedEvent: event.reviewedEvent, index: index}
+			ref := ownerAuditSampleRef{identity: ownerAuditSampleIdentity(event.root, origin.evidenceHash), reviewedEvent: event.reviewedEvent, index: index}
 			audit := OwnerAudit{root: event.root, evidenceHash: origin.evidenceHash, ReviewedEvent: event.reviewedEvent, Index: index, ReasonCode: "unaudited"}
 			if origin.conflicted {
 				audit.ReasonCode = "conflict"
+			}
+			if existing, ok := rows[ref]; ok {
+				current := existing[0].audit
+				if origin.conflicted {
+					current.ReasonCode = "conflict"
+				}
+				if event.root < current.root {
+					current.root = event.root
+				}
+				existing[0].audit = current
+				rows[ref] = existing
+				continue
 			}
 			rows[ref] = []ownerAuditCandidate{{audit: audit}}
 		}
@@ -112,6 +124,9 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 			owner = proved
 			if proved {
 				decisionRoot = proofRoot
+				if root, ok := s.answeredAuditRoot(message, proofRoot); ok {
+					decisionRoot = root
+				}
 			}
 		}
 		decision, err := reviewaudit.ParseDecision(message.Context)
@@ -124,15 +139,17 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 				if !owner {
 					reason = "not_owner"
 				}
-				candidate := ownerAuditCandidate{audit: OwnerAudit{root: ref.root, ReviewedEvent: ref.reviewedEvent, Index: ref.index, ReasonCode: reason}}
-				rows[ref] = append(rows[ref], candidate)
+				origin := origins[reviewedEventRef{root: ref.root, reviewedEvent: ref.reviewedEvent}]
+				sampleRef := ownerAuditSampleRef{identity: ownerAuditSampleIdentity(ref.root, origin.evidenceHash), reviewedEvent: ref.reviewedEvent, index: ref.index}
+				candidate := ownerAuditCandidate{audit: OwnerAudit{root: ref.root, evidenceHash: origin.evidenceHash, ReviewedEvent: ref.reviewedEvent, Index: ref.index, ReasonCode: reason}}
+				rows[sampleRef] = append(rows[sampleRef], candidate)
 			}
 			continue
 		}
 		for _, item := range decision.Dispositions {
-			ref := ownerAuditRef{root: decisionRoot, reviewedEvent: decision.ReviewedEvent, index: item.Index}
-			candidate := ownerAuditCandidate{audit: OwnerAudit{root: ref.root, ReviewedEvent: ref.reviewedEvent, Index: item.Index, Disposition: item.Disposition}, valid: owner}
-			origin, ok := origins[reviewedEventRef{root: ref.root, reviewedEvent: ref.reviewedEvent}]
+			origin, ok := origins[reviewedEventRef{root: decisionRoot, reviewedEvent: decision.ReviewedEvent}]
+			ref := ownerAuditSampleRef{identity: ownerAuditSampleIdentity(decisionRoot, origin.evidenceHash), reviewedEvent: decision.ReviewedEvent, index: item.Index}
+			candidate := ownerAuditCandidate{audit: OwnerAudit{root: decisionRoot, ReviewedEvent: ref.reviewedEvent, Index: item.Index, Disposition: item.Disposition}, valid: owner}
 			candidate.audit.DecisionMessageID = message.ID
 			if ok {
 				candidate.audit.evidenceHash = origin.evidenceHash
@@ -218,7 +235,7 @@ func reviewedEventFindings(message Message) (string, int, bool) {
 }
 
 // ownerDecisionProofRoot accepts only one exact owner sent record. Inbox
-// copies cannot prove ownership, and the proved root is the decision join key.
+// copies cannot prove ownership; answeredAuditRoot binds the review next.
 func ownerDecisionProofRoot(message Message, readers map[string]*projectReader) (string, bool) {
 	proofRoot := ""
 	for _, sessionRoot := range ownerAuditSessionRoots(message) {
@@ -244,6 +261,28 @@ func ownerDecisionProofRoot(message Message, readers map[string]*projectReader) 
 		proofRoot = sessionRoot
 	}
 	return proofRoot, proofRoot != ""
+}
+
+// answeredAuditRoot joins a proved decision to the review its audit question
+// bound. The lead's question must reach the owner in the proved sent root.
+func (s Snapshot) answeredAuditRoot(decision Message, proofRoot string) (string, bool) {
+	if len(decision.Refs) == 0 {
+		return "", false
+	}
+	question, ok := s.Messages[decision.Namespace+"#"+decision.Refs[len(decision.Refs)-1]]
+	if !ok {
+		return "", false
+	}
+	batch, authorized := s.authorizedOwnerAuditQuestion(question)
+	if !authorized || !slices.ContainsFunc(question.Copies, func(c MessageCopy) bool {
+		return c.Root == proofRoot && slices.Contains(c.Agents, thread.HumanHandle)
+	}) {
+		return "", false
+	}
+	if decision.Context["reviewed_event"] != batch.ReviewedEvent || decision.Context["task"] != batch.Task {
+		return "", false
+	}
+	return batch.root, true
 }
 
 func rawDecisionRefs(context map[string]any, root string) []ownerAuditRef {

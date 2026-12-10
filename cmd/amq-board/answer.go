@@ -70,6 +70,8 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	}
 	// Only owner-proof dispositions need this confused-agent guard. Ordinary
 	// answers, sends, dispatch, and retro fixes retain their existing behavior.
+	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
+	// owner proof must resist a hostile same-user process, not just confusion.
 	if q.Action == "answer" && (q.Disposition == "declined" || len(q.Context) > 0) && sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
 		return refuse("Restart the board from the service or an owner terminal")
 	}

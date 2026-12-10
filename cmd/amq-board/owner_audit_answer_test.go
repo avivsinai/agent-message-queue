@@ -258,6 +258,39 @@ func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 	}
 }
 
+// Review #2168 F4: a coder cannot open an owner audit for the session lead.
+func TestOwnerAuditRefusesCoderQuestion(t *testing.T) {
+	var coderKey string
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit", func(f *answerFixture) {
+		document := ownerAuditTestDocument()
+		document.Batch.ReviewedEvent = f.reviewedEvent
+		document.Batch.Session = "source"
+		document = board.NewOwnerAuditQuestion(document.Batch)
+		contextJSON, _ := json.Marshal(document.Context)
+		raw := f.run("send", "--from-session", "source", "--session", "owner", "--me", "worker", "--to", "user", "--kind", "question", "--labels", board.OwnerAuditLabel, "--subject", "Coder audit question", "--body", document.QuestionText, "--thread", "publish", "--context", string(contextJSON), "--json")
+		var sent struct{ ID string }
+		if err := json.Unmarshal(raw, &sent); err != nil {
+			t.Fatal(err)
+		}
+		coderKey = filepath.Dir(f.rootDir) + "#" + sent.ID
+	})
+	page := httptest.NewRecorder()
+	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
+	body := page.Body.String()
+	if !strings.Contains(body, "Coder audit question") || strings.Count(body, "data-owner-audit data-reviewed-event") != 1 {
+		t.Fatalf("coder question rendered owner controls: title=%t cards=%d", strings.Contains(body, "Coder audit question"), strings.Count(body, "data-owner-audit data-reviewed-event"))
+	}
+	payload, _ := json.Marshal(map[string]any{"action": "answer", "item": coderKey, "context": f.ownerAuditDecisionContext()})
+	if got := f.serve(f.request(string(payload))); got.Code != http.StatusConflict {
+		t.Errorf("coder audit answer response = %d, want %d: %s", got.Code, http.StatusConflict, got.Body.String())
+	}
+	for _, entry := range auditEntries(t, f, f.rootDir, "asker") {
+		if entry.Kind == format.KindDecision && entry.Context["event"] == reviewaudit.DecisionEvent {
+			t.Errorf("coder audit answer was recorded: %+v", entry)
+		}
+	}
+}
+
 func TestOwnerAuditRejectsDuplicateFindingKeys(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	raw := `{"action":"answer","item":"$ITEM","context":{"event":"review_disposition","version":1,"task":"job","reviewed_event":"event","dispositions":[{"index":0,"index":1,"disposition":"agree"},{"index":1,"disposition":"false_alarm"}]}}`

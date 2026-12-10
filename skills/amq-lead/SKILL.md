@@ -110,9 +110,12 @@ session handle; an empty handle means the base root. Send from that session
 to the session containing `user`. Omit `--from-session` for an empty handle,
 and omit `--session` when the owner is in the base root. Never replace the
 handle with a filesystem path or edit the emitted context. The `owner-audit`
-label is required. The board accepts only a retained question and review
-copy for that session. Owner decisions resolve only in the session containing
-their exact owner sent record; identical message IDs in two sessions do not join.
+label is required, and you must be the unique declared lead of the batch
+session. The board accepts only a retained question and review copy for that
+session. The owner's exact sent record proves the answer; its exact question
+reference then joins it to the batch's review root. The question must have an
+owner copy in that proved sent root. Identical message IDs in two sessions
+do not join, and retained copies do not duplicate a ledger finding.
 
 Do not add finding prose. Each Inbox finding shows its task-tag miss name and
 severity, starts at 1, and links to the exact retained review text. The

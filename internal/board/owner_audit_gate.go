@@ -39,6 +39,10 @@ func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecis
 			}
 			opener, found := s.ownerAuditOpener(ob)
 			if found && isOwnerAuditQuestion(opener) {
+				batch, authorized := s.authorizedOwnerAuditQuestion(opener)
+				if !authorized {
+					continue
+				}
 				if ob.Open() {
 					openBatch = true
 				}
@@ -47,7 +51,6 @@ func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecis
 					latestAt = ob.Opener.RawTime
 					latestKey = key
 					latestDeclined = ob.ClosedBy != nil && slices.Contains(ob.ClosedBy.Labels, OwnerAuditDeclinedLabel)
-					batch, _ := parseOwnerAuditQuestion(opener)
 					latestVerdict = s.ownerAuditReviewVerdict(batch)
 				}
 				continue
@@ -97,7 +100,8 @@ func (s Snapshot) ownerAuditHistoryComplete() bool {
 func (s Snapshot) ownerAuditOpener(ob *thread.Obligation) (Message, bool) {
 	var found Message
 	for _, message := range s.Messages {
-		if message.ID != ob.Opener.ID || message.Session != ob.Owner.Session || message.Thread != ob.Opener.Thread || message.From != ob.Opener.From {
+		ownerCopy := message.Session == ob.Owner.Session || slices.ContainsFunc(message.Copies, func(c MessageCopy) bool { return c.Session == ob.Owner.Session })
+		if message.ID != ob.Opener.ID || !ownerCopy || message.Thread != ob.Opener.Thread || message.From != ob.Opener.From {
 			continue
 		}
 		if found.ID != "" {
