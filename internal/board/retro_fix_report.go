@@ -26,13 +26,6 @@ type RetroFixReport struct {
 	Problem  string
 }
 
-func (f RetroFixBaseline) meets(value float64) bool {
-	if f.Metric.lowerIsBetter() {
-		return value <= f.Target
-	}
-	return value >= f.Target
-}
-
 // RetroFixReports reads the same thread reduction used by retro. Results come
 // from the board's own metric, never from the closer's message body.
 func (s Snapshot) RetroFixReports(since, until time.Time, cfg Config, now time.Time) []RetroFixReport {

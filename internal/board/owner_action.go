@@ -179,8 +179,8 @@ func ownerSendFingerprint(q AnswerRequest) string {
 		Version                 int
 		Action, Session, Handle string
 		Kind, Text              string
-		Context                 json.RawMessage
-		Labels                  []string
+		Context                 json.RawMessage `json:",omitempty"`
+		Labels                  []string        `json:",omitempty"`
 	}{ownerActionRecordVersion, q.Action, q.Session, q.Handle, q.Kind, q.Text, q.Context, q.Labels})
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:])
