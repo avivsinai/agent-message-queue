@@ -19,7 +19,6 @@ import (
 func realTeamRecoveryFixture(t *testing.T) (teamRealCLIFixture, board.AnswerRequest, board.TeamCreateRequest, teamCreateOperations) {
 	t.Helper()
 	f := newTeamRealCLIFixture(t)
-	t.Setenv("AM_BASE_ROOT", f.base)
 	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.state.ProjectID, Input: f.state.Input}); err != nil {
 		t.Fatal(err)
 	}

@@ -24,6 +24,8 @@ func TestTeamCreatePayloadIsStrictAndCanonical(t *testing.T) {
 		`{"schema_version":1,"name":"demo","repository":"example","mission":" ","coders":[]}`,
 		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":[{"model":"haiku","executable":"other"}]}`,
 		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":null}`,
+		`{"schema_version":1,"name":"collab","repository":"example","mission":"Do the work.","coders":[]}`,
+		`{"schema_version":1,"name":"../demo","repository":"example","mission":"Do the work.","coders":[]}`,
 		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":[{"model":null}]}`,
 	} {
 		if _, err := DecodeTeamCreatePayload(raw); err == nil {
@@ -70,12 +72,20 @@ func TestTeamCreateJournalReplaysCanonicalRequestAndRejectsEdits(t *testing.T) {
 		t.Fatalf("choice lookup changed original request: %t, %v", found, err)
 	}
 
-	edited := decoded
-	edited.Payload = strings.Replace(decoded.Payload, `"haiku"`, `"sonnet"`, 1)
-	if _, found, err := store.ReserveOwnerAction(edited, "setup-preview"); !found || !errors.Is(err, ErrOwnerActionConflict) {
-		t.Fatalf("edited request did not conflict: %t, %v", found, err)
+	for _, change := range []struct{ from, to string }{{`"haiku"`, `"sonnet"`}, {"Refine the handoff.", "Changed Mission."}} {
+		edited := decoded
+		edited.Payload = strings.Replace(decoded.Payload, change.from, change.to, 1)
+		if edited.Payload == decoded.Payload {
+			t.Fatalf("test edit did not change the payload: %+v", change)
+		}
+		if _, found, err := store.ReserveOwnerAction(edited, "setup-preview"); !found || !errors.Is(err, ErrOwnerActionConflict) {
+			t.Fatalf("edited request did not conflict: %t, %v", found, err)
+		}
 	}
 	if _, ok := decodeAnswer([]byte(`{"action":"send.handle","action_id":"A-01234567-0123456789ab","handle":"worker","kind":"todo","text":"Do the work.","payload":"{}"}`)); ok {
 		t.Fatal("legacy send accepted an unrelated payload")
+	}
+	if _, ok := decodeAnswer([]byte(`{"action":"dispatch.assign","action_id":"A-01234567-0123456789ab","item":"bead-1","payload":"{}"}`)); ok {
+		t.Fatal("dispatch accepted an unrelated team payload")
 	}
 }

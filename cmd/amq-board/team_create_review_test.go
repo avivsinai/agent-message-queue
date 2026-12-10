@@ -1,0 +1,203 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+)
+
+func TestTeamCreateReplayRefusesNonOwnerBeforeApply(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	operations := newTeamTestOperations(t, f.base, true, &f.applyCall)
+	prepared := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, operations, func(context.Context) bool { return true })
+	if len(prepared.Choices) != 1 || f.applyCall != 0 {
+		t.Fatalf("prepare = %+v, applies=%d", prepared, f.applyCall)
+	}
+	answer := f.answer
+	answer.Item = prepared.Choices[0].ActionID
+	answer.Option = string(launchapi.DecisionAcceptDegraded)
+	runner := f.env.Run.(execRunner)
+	runner.initialActor, runner.actorCaptured = "coder", true
+	f.env.Run = runner
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, answer, operations, func(context.Context) bool { return true })
+	if result.Reason != ownerAnswerNotice(f.env) || result.Indeterminate || f.applyCall != 0 {
+		t.Fatalf("non-owner replay = %+v, applies=%d", result, f.applyCall)
+	}
+	saved, found, err := f.store.LookupOwnerAction(answer)
+	if err != nil || !found || saved.State != teamLaunchPrepared {
+		t.Fatalf("saved launch = %+v, found=%t, error=%v", saved, found, err)
+	}
+	if _, err := os.Stat(teamTestEvidence("mission")); !os.IsNotExist(err) {
+		t.Fatalf("non-owner replay sent Mission: %v", err)
+	}
+}
+
+func TestTeamCreatePreflightLogsSanitizedCause(t *testing.T) {
+	f, q, _, operations := realTeamRecoveryFixture(t)
+	cfg, _ := loadConfig(f.env.Dir)
+	repository, ok := teamRepository(cfg.Board.TeamRoots, "example")
+	if !ok {
+		t.Fatal("example repository is missing")
+	}
+	if err := os.RemoveAll(repository.ProjectRoot); err != nil {
+		t.Fatal(err)
+	}
+	var logs strings.Builder
+	live := board.Live{
+		WriteToken: "fixture-write-authority",
+		Submit: func(ctx context.Context, request board.AnswerRequest) board.AnswerResult {
+			return submitTeamCreate(ctx, f.store, f.env, f.state, request, operations, func(context.Context) bool { return true })
+		},
+		Logf: func(format string, args ...any) { _, _ = fmt.Fprintf(&logs, format+"\n", args...) },
+	}
+	const readToken = "fixture-read-authority"
+	handler := live.Handler(readToken, actionHost)
+	body, err := json.Marshal(map[string]string{"action": q.Action, "action_id": q.ActionID, "payload": q.Payload})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := httptest.NewRequest(http.MethodPost, "http://"+actionHost+"/"+readToken+"/actions", bytes.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("Origin", "http://"+actionHost)
+	request.Header.Set("X-AMQ-Write-Token", live.WriteToken)
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	amqExe := f.env.Run.(execRunner).amqExe
+	for _, private := range []string{repository.ProjectRoot, f.base, amqExe} {
+		if strings.Contains(result.Reason, private) || strings.Contains(logs.String(), private) {
+			t.Fatalf("preflight exposed a local path: reason=%q log=%q", result.Reason, logs.String())
+		}
+	}
+	if response.Code != http.StatusConflict || !strings.Contains(result.Reason, "team setup preflight failed") {
+		t.Fatalf("preflight response = HTTP %d, %+v", response.Code, result)
+	}
+	if !strings.Contains(logs.String(), "team-create action="+q.ActionID) || !strings.Contains(logs.String(), "step=setup-preview") || !strings.Contains(logs.String(), "cause=") {
+		t.Fatalf("preflight diagnostic = %q", logs.String())
+	}
+	if _, found, err := f.store.LookupOwnerAction(q); err != nil || found {
+		t.Fatalf("failed preflight reserved an action: found=%t, error=%v", found, err)
+	}
+}
+
+func TestTeamCreateValidatesRecordHubBeforeReservation(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	t.Setenv("AM_BASE_ROOT", "")
+	other := filepath.Join(f.project, "hub-without-default-name")
+	if err := fsq.EnsureRootDirs(other); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(other, "meta", "config.json"), config.Config{Version: 1, CreatedUTC: "2026-01-01T00:00:00Z", Agents: []string{"user"}}, false); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store.BaseRoot, f.store.BaseRootID = other, identity
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
+	if result.Reason != "the Team-record hub is unavailable" || result.Indeterminate {
+		t.Fatalf("unknown hub result = %+v", result)
+	}
+	if _, found, err := f.store.LookupOwnerAction(f.answer); err != nil || found {
+		t.Fatalf("unknown hub reserved an action: found=%t, error=%v", found, err)
+	}
+	if _, err := os.Stat(filepath.Join(other, f.request.Name)); !os.IsNotExist(err) {
+		t.Fatalf("unknown hub created a session: %v", err)
+	}
+}
+
+func TestTeamCreateInFlightMutationDoesNotApplyAgain(t *testing.T) {
+	for _, state := range []string{teamSessionCreating, teamSetupApplying, teamLaunchApplying, teamMissionSending} {
+		t.Run(state, func(t *testing.T) {
+			f := newTeamCreateTestEnvWithMode(t, "")
+			record := board.OwnerActionRecord{State: state}
+			result := continueTeamCreate(t.Context(), f.store, f.env, record, f.answer, f.plan, newTeamTestOperations(t, f.base, false, &f.applyCall))
+			if !result.Indeterminate || result.LogStep != state || f.applyCall != 0 {
+				t.Fatalf("in-flight retry = %+v, applies=%d", result, f.applyCall)
+			}
+			if hasThread := result.CheckThread != ""; hasThread != (state == teamMissionSending) {
+				t.Fatalf("in-flight check_thread = %q for %s", result.CheckThread, state)
+			}
+		})
+	}
+}
+
+func TestTeamCreateDetectsHubRosterChange(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	path := filepath.Join(f.base, "meta", "config.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed := bytes.Replace(raw, []byte(`"user"`), []byte(`"user","other"`), 1)
+	if bytes.Equal(raw, changed) {
+		t.Fatal("hub fixture did not change")
+	}
+	if err := os.WriteFile(path, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if teamHubUnchanged(f.plan, f.store) {
+		t.Fatal("hub roster change was not detected")
+	}
+}
+
+func TestTeamCreateRefusesSameNameDeclarationWithDifferentContents(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	declaration := f.plan.Fleet
+	declaration.Agents[0].Command[2] = "different-model"
+	raw, err := json.MarshalIndent(declaration, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, '\n')
+	path := filepath.Join(f.project, ".amq", "launch.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, newTeamTestOperations(t, f.base, false, &f.applyCall), func(context.Context) bool { return true })
+	if !strings.Contains(result.Reason, "same-name declaration differs") || result.Indeterminate {
+		t.Fatalf("same-name declaration result = %+v", result)
+	}
+	if after, err := os.ReadFile(path); err != nil || !bytes.Equal(raw, after) {
+		t.Fatalf("declaration changed: %v", err)
+	}
+	if _, found, err := f.store.LookupOwnerAction(f.answer); err != nil || found {
+		t.Fatalf("different declaration reserved an action: found=%t, error=%v", found, err)
+	}
+}
+
+func TestTeamCreateSavedPlanMustMatchOriginalRequest(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	raw, err := json.Marshal(f.plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document map[string]any
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	document["request"].(map[string]any)["name"] = "other"
+	raw, err = json.Marshal(document)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := decodeTeamCreatePlan(raw, f.request, f.store); err == nil {
+		t.Fatal("saved plan with a different request was accepted")
+	}
+}

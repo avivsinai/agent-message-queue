@@ -57,6 +57,8 @@ type AnswerResult struct {
 	BusClosed     bool               `json:"bus_closed,omitempty"`
 	OK            bool               `json:"ok,omitempty"`
 	Choices       []TeamCreateChoice `json:"choices,omitempty"`
+	LogStep       string             `json:"-"`
+	LogCause      string             `json:"-"`
 }
 
 func validOwnerActionID(id string) bool {
@@ -190,6 +192,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		return
 	}
 	result := l.Submit(r.Context(), request)
+	if request.Action == ActionTeamCreate && result.LogStep != "" && l.Logf != nil {
+		l.Logf("team-create action=%s team=%s step=%s cause=%s", request.ActionID, request.Session, result.LogStep, result.LogCause)
+	}
 	if request.Action == ActionChangeModel && result.Indeterminate && l.Logf != nil {
 		// The question body and its command error never enter this diagnostic.
 		l.Logf("model-change action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)

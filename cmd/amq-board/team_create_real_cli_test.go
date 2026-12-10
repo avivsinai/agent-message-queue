@@ -25,8 +25,12 @@ type teamRealCLIFixture struct {
 
 func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	t.Helper()
-	base, err := filepath.EvalSymlinks(t.TempDir())
+	baseParent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(baseParent, ".agent-mail")
+	if err := os.MkdirAll(base, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	home, err := filepath.EvalSymlinks(t.TempDir())

@@ -95,7 +95,7 @@ func DecodeTeamCreatePayload(payload string) (TeamCreateRequest, error) {
 		}
 		request.Coders = append(request.Coders, coder)
 	}
-	if !teamCreateNamePattern.MatchString(request.Name) || len(request.Name) > newTeamNameMaxBytes ||
+	if !teamCreateNamePattern.MatchString(request.Name) || request.Name == "collab" || len(request.Name) > newTeamNameMaxBytes ||
 		!newTeamAliasPattern.MatchString(request.Repository) || strings.TrimSpace(request.Repository) != request.Repository {
 		return TeamCreateRequest{}, errors.New("invalid team name or repository")
 	}

@@ -185,10 +185,11 @@ func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", home)
-	base, err := filepath.EvalSymlinks(t.TempDir())
+	baseParent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	base := filepath.Join(baseParent, ".agent-mail")
 	project, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +216,6 @@ func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
 		t.Fatal(err)
 	}
 	store.BaseRootID = identity
-	t.Setenv("AM_BASE_ROOT", base)
 	t.Setenv("AMQ_TEST_TEAM_CONTROL", "1")
 	t.Setenv("AMQ_TEST_TEAM_BASE", base)
 	t.Setenv("AMQ_TEST_TEAM_PROJECT", project)

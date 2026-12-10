@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -180,6 +181,9 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if err := teamDeclarationCheck(repository.ProjectRoot, request, fleet); err != nil {
 		return teamCreatePlan{}, err
 	}
+	if _, err := team.ReadAll(store.BaseRoot); err != nil {
+		return teamCreatePlan{}, errors.New("the Team-record hub is unavailable")
+	}
 	rootID, err := fsq.SnapshotDeliveryRoot(store.BaseRoot)
 	if err != nil {
 		return teamCreatePlan{}, errors.New("team base root is unavailable")
@@ -309,10 +313,44 @@ func teamSaveProgress(store board.Store, q board.AnswerRequest, from, to string,
 	return store.CommitOwnerAction(q, from, to, result, payload, to == teamComplete || to == teamRefused)
 }
 
-func teamIndeterminate(result board.AnswerResult, _ board.Store, request board.TeamCreateRequest, reason string) board.AnswerResult {
-	result.Indeterminate = true
+var teamAbsoluteLogPath = regexp.MustCompile(`(?:[A-Za-z]:[\\/]|/)[^\s"']+`)
+
+func teamCreateLogCause(cause error, fallback string) string {
+	text := fallback
+	if cause != nil {
+		text = cause.Error()
+	}
+	text = teamAbsoluteLogPath.ReplaceAllString(text, "<path>")
+	if text == "" {
+		return "unspecified"
+	}
+	return text
+}
+
+func teamCreatePathFreeError(cause error, paths ...string) error {
+	if cause == nil {
+		return nil
+	}
+	text := cause.Error()
+	for _, path := range paths {
+		if path != "" {
+			text = strings.ReplaceAll(text, path, "<path>")
+		}
+	}
+	return errors.New(teamAbsoluteLogPath.ReplaceAllString(text, "<path>"))
+}
+
+func teamCreateFailure(result board.AnswerResult, step, reason string, cause error) board.AnswerResult {
 	result.Reason = reason
-	if request.Name != "" && result.CheckThread == "" {
+	result.LogStep = step
+	result.LogCause = teamCreateLogCause(cause, reason)
+	return result
+}
+
+func teamIndeterminate(result board.AnswerResult, _ board.Store, request board.TeamCreateRequest, step, reason string, cause error) board.AnswerResult {
+	result = teamCreateFailure(result, step, reason, cause)
+	result.Indeterminate = true
+	if (step == teamMissionSending || step == teamMissionSent) && request.Name != "" && result.CheckThread == "" {
 		result.CheckThread = ownerSendSessionThreadCommand(request.Name, ownerSendRequestThread(board.AnswerRequest{Handle: request.Name + "-lead"}))
 	}
 	return result
@@ -341,6 +379,10 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		return result
 	}
 	result.Session = request.Name
+	if notice := ownerAnswerNotice(env); notice != "" {
+		result.Reason = notice
+		return result
+	}
 	saved, found, lookupErr := store.LookupOwnerAction(q)
 	if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
 		result.Reason = "action id already names another request"
@@ -356,16 +398,16 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		}
 		plan, err := decodeTeamCreatePlan(saved.Payload, request, store)
 		if err != nil || operations.prepare == nil || operations.apply == nil {
-			return teamIndeterminate(result, store, request, "the saved team action cannot be continued; inspect its progress record")
+			return teamIndeterminate(result, store, request, "action-recovery", "the saved team action cannot be continued; inspect its progress record", err)
 		}
 		pinned, err := teamBaseEnvironment(ctx, store, env)
 		if err != nil || !teamHubUnchanged(plan, store) {
-			return teamIndeterminate(result, store, request, "the team base or its roster changed; inspect the saved action before continuing")
+			return teamIndeterminate(result, store, request, "action-recovery", "the team base or its roster changed; inspect the saved action before continuing", err)
 		}
 		if saved.State != board.OwnerActionPending {
 			pinned, err = teamChildEnvironment(ctx, store, pinned, plan)
 			if err != nil {
-				return teamIndeterminate(result, store, request, "the saved child session identity could not be authenticated")
+				return teamIndeterminate(result, store, request, "action-recovery", "the saved child session identity could not be authenticated", err)
 			}
 		}
 		return continueTeamCreate(ctx, store, pinned, saved, q, plan, operations)
@@ -374,16 +416,12 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		result.Reason = "a launch choice requires an existing team action"
 		return result
 	}
-	if notice := ownerAnswerNotice(env); notice != "" {
-		result.Reason = notice
-		return result
-	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		result.Reason = "action id is newer than the board clock; check the clock before retrying"
 		return result
 	}
 	if board.OwnerActionExpired(q.ActionID, env.Now()) {
-		return teamIndeterminate(result, store, request, "action id is older than the retention window; inspect the saved action before retrying")
+		return teamIndeterminate(result, store, request, "action-lookup", "action id is older than the retention window; inspect the saved action before retrying", nil)
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
@@ -444,15 +482,19 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 	}
 	launcher, err := teamSetupPreflight(ctx, pinned, plan)
 	if err != nil {
-		result.Reason = err.Error()
-		return result
+		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
+		reason := "team setup preflight failed: no configured managed launcher or usable project root; inspect the board log"
+		if errors.Is(err, errTeamProjectRootConflict) {
+			reason = errTeamProjectRootConflict.Error()
+		}
+		return teamCreateFailure(result, teamSetupPreview, reason, cause)
 	}
 	plan.Launcher = launcher
 	if _, found, err := store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil {
 		result.Reason = "could not reserve the team action"
 		return result
 	} else if found {
-		return teamIndeterminate(result, store, request, "the saved team action could not be replayed")
+		return teamIndeterminate(result, store, request, "action-reserve", "the saved team action could not be replayed", nil)
 	}
 	record := board.OwnerActionRecord{State: board.OwnerActionPending}
 	return continueTeamCreate(ctx, store, pinned, record, q, plan, operations)
@@ -474,19 +516,19 @@ func teamChildEnvironment(ctx context.Context, store board.Store, env board.Env,
 func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
 	if record.State == teamSessionCreating || record.State == teamSetupApplying || record.State == teamLaunchApplying || record.State == teamMissionSending {
-		return teamIndeterminate(result, store, plan.Request, "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying")
+		return teamIndeterminate(result, store, plan.Request, record.State, "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying", nil)
 	}
 	if record.State == board.OwnerActionPending {
 		if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, result, plan); err != nil {
-			return teamIndeterminate(result, store, plan.Request, "could not preserve the team creation attempt")
+			return teamIndeterminate(result, store, plan.Request, teamSessionCreating, "could not preserve the team creation attempt", err)
 		}
 		var err error
 		plan, env, err = createTeamSession(ctx, store, env, plan, operations)
 		if err != nil {
-			return teamIndeterminate(result, store, plan.Request, "session creation did not confirm an exact result; inspect the session before retrying")
+			return teamIndeterminate(result, store, plan.Request, teamSessionCreating, "session creation did not confirm an exact result; inspect the session before retrying", err)
 		}
 		if err := teamSaveProgress(store, q, teamSessionCreating, teamSessionCreated, result, plan); err != nil {
-			return teamIndeterminate(result, store, plan.Request, "session was created but its progress could not be saved; inspect before continuing")
+			return teamIndeterminate(result, store, plan.Request, teamSessionCreating, "session was created but its progress could not be saved; inspect before continuing", err)
 		}
 		record.State = teamSessionCreated
 	}
@@ -499,7 +541,7 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 	if record.State == teamApplied || record.State == teamMissionSent {
 		return runTeamMission(ctx, store, env, record, q, plan, operations)
 	}
-	return teamIndeterminate(result, store, plan.Request, "unknown team progress state; inspect the action record before retrying")
+	return teamIndeterminate(result, store, plan.Request, record.State, "unknown team progress state; inspect the action record before retrying", nil)
 }
 
 func createTeamSession(ctx context.Context, store board.Store, env board.Env, plan teamCreatePlan, operations teamCreateOperations) (teamCreatePlan, board.Env, error) {
@@ -625,37 +667,37 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	}
 	preview, launcher, err := prepareTeamSetup(ctx, env, plan)
 	if err != nil {
-		result.Reason = err.Error()
-		return result
+		cause := teamCreatePathFreeError(err, store.BaseRoot, plan.SessionRoot, plan.Repository.ProjectRoot, plan.FleetPath, env.Dir, env.Run.(execRunner).amqExe)
+		return teamCreateFailure(result, teamSetupPreview, "team setup preview failed; inspect the board log", cause)
 	}
 	if launcher != plan.Launcher {
 		result.Reason = "the configured managed launcher availability changed after preflight; inspect the saved team before continuing"
 		return result
 	}
 	if record.State == teamSetupPreview && plan.SetupDigest != preview.Digest {
-		return teamIndeterminate(result, store, plan.Request, "setup preview changed after approval; inspect the declaration before continuing")
+		return teamIndeterminate(result, store, plan.Request, teamSetupPreview, "setup preview changed after approval; inspect the declaration before continuing", nil)
 	}
 	if record.State == teamSessionCreated {
 		plan.SetupDigest = preview.Digest
 		if err := teamSaveProgress(store, q, teamSessionCreated, teamSetupPreview, result, plan); err != nil {
-			return teamIndeterminate(result, store, plan.Request, "setup preview was read but its authorization could not be saved")
+			return teamIndeterminate(result, store, plan.Request, teamSetupPreview, "setup preview was read but its authorization could not be saved", err)
 		}
 		record.State = teamSetupPreview
 	}
 	if err := teamSaveProgress(store, q, teamSetupPreview, teamSetupApplying, result, plan); err != nil {
-		return teamIndeterminate(result, store, plan.Request, "setup apply authorization could not be saved")
+		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply authorization could not be saved", err)
 	}
 	args := append(teamSetupArgs(plan), "--apply", plan.SetupDigest)
 	raw, runErr := env.Run.Run(ctx, plan.Repository.ProjectRoot, args)
 	var applied teamSetupResult
 	if err := decodeTeamCommand(raw, runErr, &applied); err != nil || applied.Status != "configured" && applied.Status != "unchanged" || applied.Preview.Digest != plan.SetupDigest {
-		return teamIndeterminate(result, store, plan.Request, "setup apply did not confirm its result; inspect the declaration before retrying")
+		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply did not confirm its result; inspect the declaration before retrying", err)
 	}
 	if !teamHubUnchanged(plan, store) {
-		return teamIndeterminate(result, store, plan.Request, "setup changed the hub roster; preserve the declaration and inspect the session")
+		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup changed the hub roster; preserve the declaration and inspect the session", nil)
 	}
 	if err := teamSaveProgress(store, q, teamSetupApplying, teamSetupApplied, result, plan); err != nil {
-		return teamIndeterminate(result, store, plan.Request, "setup committed but its progress could not be saved; inspect before launching")
+		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup committed but its progress could not be saved; inspect before launching", err)
 	}
 	record.State = teamSetupApplied
 	return runTeamLaunch(ctx, store, env, record, q, plan, operations)
@@ -781,20 +823,17 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	}
 	request, err := teamPrepareRequest(plan, store, env)
 	if err != nil {
-		result.Reason = err.Error()
-		return result
+		return teamCreateFailure(result, teamLaunchPrepared, "launch preparation could not be constructed; inspect the board log", err)
 	}
 	prepared, err := operations.prepare(ctx, request)
 	if err != nil || prepared.ResultVersion != launchapi.ResultVersionV1 || prepared.SubjectSchema != launchapi.SubjectSchemaV2 {
-		result.Reason = "launch preparation could not be validated"
-		return result
+		return teamCreateFailure(result, teamLaunchPrepared, "launch preparation could not be validated; inspect the board log", err)
 	}
 	if prepared.Outcome == launchapi.PrepareOutcomeUnsupported {
-		result.Reason = "launch preparation refused before mutation: " + prepared.Reason
-		return result
+		return teamCreateFailure(result, teamLaunchPrepared, "launch preparation refused before mutation; inspect the board log", errors.New(prepared.Reason))
 	}
 	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired || prepared.Preview.Target != request.Target || prepared.Preview.Backend != plan.Launcher {
-		return teamIndeterminate(result, store, plan.Request, "launch preparation returned an unexpected identity")
+		return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "launch preparation returned an unexpected identity", nil)
 	}
 	choices, initialDecisions, err := teamLaunchChoices(prepared)
 	if err != nil {
@@ -803,7 +842,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	}
 	decisions := initialDecisions
 	if record.State == teamLaunchPrepared && plan.SubjectDigest != prepared.SubjectDigest {
-		return teamIndeterminate(result, store, plan.Request, "the prepared launch subject changed; the previous choice cannot authorize it")
+		return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the prepared launch subject changed; the previous choice cannot authorize it", nil)
 	}
 	if len(choices) != 0 {
 		if record.State == teamSetupApplied {
@@ -814,7 +853,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			plan.SubjectDigest = prepared.SubjectDigest
 			plan.Choices = choices
 			if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
-				return teamIndeterminate(result, store, plan.Request, "the required launch choice could not be saved")
+				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the required launch choice could not be saved", err)
 			}
 			result.Choices = choices
 			return result
@@ -842,13 +881,12 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		var refused bool
 		decisions, refused, err = teamDecisions(prepared, q)
 		if err != nil {
-			result.Reason = err.Error()
-			return result
+			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
 		}
 		if refused {
 			result.Reason = "the launch was refused by the selected choice; no launch apply was performed"
 			if err := teamSaveProgress(store, q, teamLaunchPrepared, teamRefused, result, plan); err != nil {
-				return teamIndeterminate(result, store, plan.Request, "the launch refusal could not be saved")
+				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch refusal could not be saved", err)
 			}
 			return result
 		}
@@ -857,25 +895,25 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		plan.SubjectDigest = prepared.SubjectDigest
 		plan.Choices = choices
 		if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
-			return teamIndeterminate(result, store, plan.Request, "the launch authorization could not be saved")
+			return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch authorization could not be saved", err)
 		}
 		record.State = teamLaunchPrepared
 	}
 	if err := teamSaveProgress(store, q, teamLaunchPrepared, teamLaunchApplying, result, plan); err != nil {
-		return teamIndeterminate(result, store, plan.Request, "the launch apply authorization could not be saved")
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "the launch apply authorization could not be saved", err)
 	}
 	applied, err := operations.apply(ctx, launchapi.ApplyRequestV1{RequestVersion: launchapi.RequestVersionV1, Prepare: request,
 		SubjectSchema: launchapi.SubjectSchemaV2, SubjectDigest: plan.SubjectDigest, Decisions: decisions})
 	if err != nil || applied.ResultVersion != launchapi.ResultVersionV1 || applied.SubjectSchema != launchapi.SubjectSchemaV2 ||
 		applied.SubjectDigest != plan.SubjectDigest || applied.Outcome != "applied" || applied.Disposition != launchapi.MutationDispositionCommittedV1 || applied.Backend != plan.Launcher ||
 		!teamRosterMatches(plan, applied.Roster) {
-		return teamIndeterminate(result, store, plan.Request, "launch apply did not confirm a committed result; inspect its journal and session before retrying")
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch apply did not confirm a committed result; inspect its journal and session before retrying", err)
 	}
 	if !teamHubUnchanged(plan, store) {
-		return teamIndeterminate(result, store, plan.Request, "launch changed the hub roster; inspect the session before sending Mission")
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch changed the hub roster; inspect the session before sending Mission", nil)
 	}
 	if err := teamSaveProgress(store, q, teamLaunchApplying, teamApplied, result, plan); err != nil {
-		return teamIndeterminate(result, store, plan.Request, "launch committed but its progress could not be saved; inspect before sending Mission")
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch committed but its progress could not be saved; inspect before sending Mission", err)
 	}
 	record.State = teamApplied
 	return runTeamMission(ctx, store, env, record, q, plan, operations)
@@ -986,7 +1024,7 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	}
 	child, err := teamChildEnvironment(ctx, store, env, plan)
 	if err != nil {
-		return teamIndeterminate(result, store, plan.Request, "launch is committed but the authenticated team session cannot be verified")
+		return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but the authenticated team session cannot be verified", err)
 	}
 	lead := plan.Request.Name + "-lead"
 	declarations := roster.For(plan.SessionRoot, store.BaseRoot)
@@ -996,14 +1034,14 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	}
 	if record.State == teamApplied {
 		if !teamHubUnchanged(plan, store) {
-			return teamIndeterminate(result, store, plan.Request, "launch is committed but the hub roster changed; inspect the session before sending Mission")
+			return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but the hub roster changed; inspect the session before sending Mission", nil)
 		}
 		if err := teamSaveProgress(store, q, teamApplied, teamMissionSending, result, plan); err != nil {
-			return teamIndeterminate(result, store, plan.Request, "launch is committed but Mission could not be authorized for delivery")
+			return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but Mission could not be authorized for delivery", err)
 		}
 		request, err := board.DecodeTeamCreatePayload(q.Payload)
 		if err != nil {
-			return teamIndeterminate(result, store, plan.Request, "Mission could not be reconstructed from the immutable action")
+			return teamIndeterminate(result, store, plan.Request, teamApplied, "Mission could not be reconstructed from the immutable action", err)
 		}
 		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 		defer cancel()
@@ -1020,22 +1058,22 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 			if reason == "" {
 				reason = "Mission returned no confirmed message ID"
 			}
-			return teamIndeterminate(result, store, plan.Request, "Mission result unknown: "+reason)
+			return teamIndeterminate(result, store, plan.Request, teamMissionSending, "Mission delivery result is unknown; inspect the thread and board log before retrying", errors.New(reason))
 		}
 		plan.Mission = board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name, ID: sent.ID, Thread: sent.Thread, Recipient: lead}
 		if err := teamSaveProgress(store, q, teamMissionSending, teamMissionSent, result, plan); err != nil {
-			return teamIndeterminate(result, store, plan.Request, "Mission committed but its result could not be saved; inspect the exact outbox before completion")
+			return teamIndeterminate(result, store, plan.Request, teamMissionSending, "Mission committed but its result could not be saved; inspect the exact outbox before completion", err)
 		}
 		record.State = teamMissionSent
 	}
 	if record.State != teamMissionSent || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
-		return teamIndeterminate(result, store, plan.Request, "the saved Mission result is invalid; inspect the exact outbox before completion")
+		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the saved Mission result is invalid; inspect the exact outbox before completion", nil)
 	}
 	if err := team.EnsureRecord(store.BaseRoot, committedTeamRecord(plan)); err != nil {
-		return teamIndeterminate(result, store, plan.Request, "Mission was sent but the Team record could not be written; do not resend it")
+		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "Mission was sent but the Team record could not be written; do not resend it", err)
 	}
 	if err := teamSaveProgress(store, q, teamMissionSent, teamComplete, plan.Mission, plan); err != nil {
-		return teamIndeterminate(result, store, plan.Request, "the Team record was written but completion could not be saved; do not resend Mission")
+		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the Team record was written but completion could not be saved; do not resend Mission", err)
 	}
 	return plan.Mission
 }

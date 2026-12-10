@@ -25,7 +25,6 @@ import (
 func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken string) {
 	t.Helper()
 	f := newTeamRealCLIFixture(t)
-	t.Setenv("AM_BASE_ROOT", f.base)
 	f.state.Input.Results[0].Result.AMQ = &board.AMQContext{Sessions: []board.SessionInfo{{Name: "operations"}}}
 	f.state.Input.Results[0].Result.Roster = []board.RosterEntry{{Session: "operations", Handle: "dispatch", Role: "coordinator", ValidHandle: true}}
 	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.state.ProjectID, Input: f.state.Input}); err != nil {
