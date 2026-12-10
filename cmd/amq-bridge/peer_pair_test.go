@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -564,9 +565,18 @@ printf '%%s\n' "$in" | AM_ROOT=%[2]q "$@"
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pairTestTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, scriptBin, "-q", "/dev/null", bin, "peer", "pair",
-		"--root", local, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude",
-		"--remote-root", remote, "--remote-bin", bin, "--", inner)
+	// util-linux script(1) takes the command only through -c; BSD script
+	// (macOS) has no -c but passes trailing arguments to the command.
+	var cmd *exec.Cmd
+	if runtime.GOOS == "linux" {
+		command := strings.ReplaceAll(fmt.Sprintf("%s peer pair --root %s --dial linux --allow-in codex --remote-allow-in claude --remote-root %s --remote-bin %s -- %s", bin, local, remote, bin, inner), "'", `'''`)
+		command = "'" + command + "'"
+		cmd = exec.CommandContext(ctx, scriptBin, "-q", "-c", command, "/dev/null")
+	} else {
+		cmd = exec.CommandContext(ctx, scriptBin, "-q", "/dev/null", bin, "peer", "pair",
+			"--root", local, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude",
+			"--remote-root", remote, "--remote-bin", bin, "--", inner)
+	}
 	// "yes" is pre-typed (the transport reads it while the dial connects).
 	// "y" is typed only after the pin prompt appears: type-ahead is
 	// discarded before the prompt by design.
