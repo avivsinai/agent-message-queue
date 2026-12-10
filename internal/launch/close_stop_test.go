@@ -137,6 +137,21 @@ func TestCloseLayoutStopPreflightAndApply(t *testing.T) {
 	if _, err := LoadBinding(create.Root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("binding remained after close --stop: %v", err)
 	}
+	req.DryRun = true
+	closed := CloseLayout(req)
+	closedAt, err := time.Parse(time.RFC3339Nano, closed.ClosedAt)
+	if err != nil || closedAt.IsZero() || closedAt.Location() != time.UTC || closed.Outcome != "already_closed" || closed.Binding != "absent" {
+		t.Fatalf("dry-run close record = %+v, %v", closed, err)
+	}
+	dir, err := closeStateDir(create.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := readLastClose(dir)
+	_ = dir.Close()
+	if err != nil || record.Generation != req.Generation || !record.ClosedAt.Equal(closedAt) {
+		t.Fatalf("saved close record = %+v, %v", record, err)
+	}
 }
 
 func TestCloseLayoutStopRefusesLiveSeatsByProvider(t *testing.T) {

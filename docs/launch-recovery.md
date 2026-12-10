@@ -161,7 +161,12 @@ can release the binding.
 The `amq/launch-close/v1` result gives the session, backend, generation,
 binding state, per-target outcomes and exit code. A feasible preview reports
 `would_close`. Apply reports `closed` after verifying terminal absence,
-removing the exact binding and syncing its directory. After a partial close,
+persisting the close, removing the exact binding and syncing its directory.
+Before removing the binding, it atomically writes mode-0600
+`meta/launch/last-close.json` with the generation and UTC `closed_at`. A later
+`already_closed` dry run returns that same `closed_at`. A close from an older
+version without this record omits the field; an unreadable record is refused
+rather than treated as a legacy close. After a partial close,
 inspect the reported targets and retry against the same generation. A session
 with no binding or recovery journal reports `already_closed`, including on a
 retry with its old generation. The session keeps its mail and conversations.

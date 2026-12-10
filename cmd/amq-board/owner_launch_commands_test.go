@@ -191,7 +191,7 @@ exec /bin/sleep 60
 	}
 	state := refreshFixtureLaunchSnapshot(t, f)
 	published := fixtureLaunchSession(t, state, "source")
-	if published.Close == nil || published.Close.Outcome != "would_close" || published.Close.Generation == "" || published.Close.Generation != *closePreview.Generation {
+	if published.Close == nil || published.Close.Outcome != "would_close" || published.Close.Generation == "" || published.Close.Generation != *closePreview.Generation || published.Close.ClosedAt != nil {
 		t.Fatalf("pre-close publication = %+v", published)
 	}
 	q := board.AnswerRequest{Action: board.ActionCloseSession, ActionID: ownerSendTestID("A-000000000031"), Session: "source", Generation: published.Close.Generation}
@@ -200,7 +200,7 @@ exec /bin/sleep 60
 	}
 	state = refreshFixtureLaunchSnapshot(t, f)
 	published = fixtureLaunchSession(t, state, "source")
-	if published.Close == nil || published.Close.Outcome != "already_closed" || published.Close.Binding != "absent" {
+	if published.Close == nil || published.Close.Outcome != "already_closed" || published.Close.Binding != "absent" || published.Close.ClosedAt == nil || published.Close.ClosedAt.IsZero() || published.Close.ClosedAt.Location() != time.UTC {
 		t.Fatalf("post-close publication = %+v", published)
 	}
 	if !slices.ContainsFunc(f.model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == "source" }) {

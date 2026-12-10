@@ -41,3 +41,24 @@ func TestLaunchRolesReachFloorStations(t *testing.T) {
 		t.Fatalf("Floor stations do not carry declared roles: %+v; roster = %+v", model.Stations, model.Roster)
 	}
 }
+
+func TestBuildAMQPublishesCloseTime(t *testing.T) {
+	closedAt := time.Date(2026, 12, 10, 2, 45, 0, 0, time.UTC)
+	capture := source.AMQCapture{
+		Env:          []byte(`{"root":"/q","base_root":"/q","project":"example"}`),
+		SessionList:  []byte(`{"sessions":[{"name":"closed","path":"/q/closed","kind":"canonical","agents":["user"],"conversations":[{"handle":"worker","id":"saved","state":"ready","source":"launch"}]}]}`),
+		Who:          []byte(`[]`),
+		Doctor:       map[string][]byte{"closed": []byte(`{"ops":{"agents":[]}}`)},
+		ClosePreview: map[string][]byte{"closed": []byte(`{"schema":"amq/launch-close/v1","session":"closed","dry_run":true,"outcome":"already_closed","binding":"absent","closed_at":"2026-12-10T02:45:00Z","exit_code":0}`)},
+		ThreadOpen:   []byte(`{"schema":"amq/thread-open/v1","items":[]}`),
+		ObservedAt:   closedAt.Add(time.Second),
+	}
+	result := source.BuildAMQ(capture)
+	if result.Status != board.StatusOK || len(result.AMQ.Sessions) != 1 {
+		t.Fatalf("closed-time publication = %+v", result)
+	}
+	close := result.AMQ.Sessions[0].Close
+	if close == nil || close.ClosedAt == nil || !close.ClosedAt.Equal(closedAt) {
+		t.Fatalf("closed_at did not survive source parsing: %+v", close)
+	}
+}

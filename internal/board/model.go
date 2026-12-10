@@ -323,7 +323,7 @@ type RosterAgent struct {
 
 var titlePriority = map[string]int{"beads": 0, "github": 1, "amq": 2}
 
-func hasLiveSessionSeat(roster []RosterEntry, cfg Config, session string) bool {
+func hasLiveSessionSeat(roster []RosterEntry, cfg Config, session string, readTime time.Time, closedAt *time.Time) bool {
 	for _, seat := range roster {
 		if seat.Session != session || seat.Human {
 			continue
@@ -331,9 +331,13 @@ func hasLiveSessionSeat(roster []RosterEntry, cfg Config, session string) bool {
 		if seat.PresenceSource == "notifier_live" {
 			return true
 		}
-		// A finished seat is not an active launch, unless its live notifier
-		// independently proves that it is still running.
-		if seat.PresenceStatus != "" && seat.PresenceStatus != "unknown" && seat.PresenceStatus != "finished" && seat.PresenceAgeSeconds < cfg.LivenessWindow.Seconds() {
+		// Activity before the close belongs to the closed generation. Later
+		// activity proves that this unbound session is still in use.
+		activityAt := readTime.Add(-time.Duration(seat.PresenceAgeSeconds * float64(time.Second)))
+		if closedAt != nil && !activityAt.After(*closedAt) {
+			continue
+		}
+		if seat.PresenceStatus != "" && seat.PresenceStatus != "unknown" && seat.PresenceAgeSeconds < cfg.LivenessWindow.Seconds() {
 			return true
 		}
 	}
@@ -392,11 +396,15 @@ func Build(in Input) Model {
 
 	sessionPaths, peers := amqRoutes(amqCtx)
 	if amqCtx != nil {
+		readTime := observed["amq"]
+		if readTime.IsZero() {
+			readTime = in.Now
+		}
 		m.Project = amqCtx.Project
 		for _, s := range amqCtx.Sessions {
 			m.Sessions = append(m.Sessions, s.Name)
 			if s.Close != nil && s.Close.Outcome == "already_closed" && s.Close.Binding == "absent" &&
-				(hasLiveSessionSeat(roster, in.Config, s.Name) || !hasLaunchEvidence(s, amqCtx.Conversations)) {
+				(hasLiveSessionSeat(roster, in.Config, s.Name, readTime, s.Close.ClosedAt) || !hasLaunchEvidence(s, amqCtx.Conversations)) {
 				continue
 			}
 			if s.Close != nil || s.Reboot != nil {

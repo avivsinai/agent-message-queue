@@ -322,10 +322,11 @@ func dialogHoldsSeat(d *RosterDialog) bool {
 
 // LaunchCloseState is one read-only launch-close preview.
 type LaunchCloseState struct {
-	Outcome    string `json:"outcome"`
-	Generation string `json:"generation,omitempty"`
-	Reason     string `json:"reason,omitempty"`
-	Binding    string `json:"binding,omitempty"`
+	Outcome    string     `json:"outcome"`
+	Generation string     `json:"generation,omitempty"`
+	Reason     string     `json:"reason,omitempty"`
+	Binding    string     `json:"binding,omitempty"`
+	ClosedAt   *time.Time `json:"closed_at,omitempty"`
 }
 
 // LaunchRebootState is the reboot eligibility published by session list.

@@ -202,6 +202,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 			state, stateErr := parseLaunchCloseState(s.Name, c.ClosePreview[s.Name])
 			if stateErr != nil || c.CloseErr[s.Name] != nil && state.Outcome != "action_required" || state.Outcome == "error" {
 				state.Outcome, state.Generation, state.Reason = "unknown", "", "close_preview_unavailable"
+				state.ClosedAt = nil
 			}
 			info.Close = &state
 		}
@@ -295,7 +296,8 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState, error) {
 	var report struct {
 		Schema, Session, Generation, Outcome, Reason, Binding string
-		DryRun                                                bool `json:"dry_run"`
+		DryRun                                                bool       `json:"dry_run"`
+		ClosedAt                                              *time.Time `json:"closed_at"`
 	}
 	result := board.LaunchCloseState{}
 	if err := json.Unmarshal(data, &report); err != nil {
@@ -305,6 +307,7 @@ func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState,
 		return result, fmt.Errorf("invalid launch close preview for %s", session)
 	}
 	result.Outcome, result.Generation, result.Reason, result.Binding = report.Outcome, report.Generation, report.Reason, report.Binding
+	result.ClosedAt = report.ClosedAt
 	return result, nil
 }
 

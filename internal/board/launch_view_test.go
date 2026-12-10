@@ -34,23 +34,31 @@ func TestLiveSessionWithoutLaunchBindingIsNotClosedLaunch(t *testing.T) {
 }
 
 func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
+	now := time.Now().UTC()
+	oneSecondBeforeClose := now.Add(-time.Second)
 	for _, test := range []struct {
 		name, presenceSource, presenceStatus string
+		ageSeconds                           float64
+		closedAt                             *time.Time
 		wantReopen                           bool
 	}{
 		{name: "live seat", presenceSource: "notifier_live", presenceStatus: "active"},
 		{name: "inactive closed team", presenceStatus: "unknown", wantReopen: true},
-		{name: "finished closed team", presenceStatus: "finished", wantReopen: true},
+		{name: "presence at close", presenceSource: "recent_activity", presenceStatus: "active", closedAt: &now, wantReopen: true},
+		{name: "presence older than close", presenceSource: "recent_activity", presenceStatus: "active", ageSeconds: 2, closedAt: &oneSecondBeforeClose, wantReopen: true},
+		{name: "presence newer than close", presenceSource: "recent_activity", presenceStatus: "active", closedAt: &oneSecondBeforeClose},
+		{name: "recent presence without close timestamp", presenceSource: "recent_activity", presenceStatus: "active"},
+		{name: "finished presence without close timestamp", presenceSource: "recent_activity", presenceStatus: "finished"},
+		{name: "live notifier at close", presenceSource: "notifier_live", presenceStatus: "active", closedAt: &now},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			now := time.Now()
 			model := Build(Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{{Name: "amq", Result: Result{
-				Status: StatusOK,
+				Status: StatusOK, ObservedAt: now,
 				AMQ: &AMQContext{
-					Sessions:      []SessionInfo{{Name: "ordinary", Agents: []string{"worker", "user"}, Close: &LaunchCloseState{Outcome: "already_closed", Binding: "absent"}}},
+					Sessions:      []SessionInfo{{Name: "ordinary", Agents: []string{"worker", "user"}, Close: &LaunchCloseState{Outcome: "already_closed", Binding: "absent", ClosedAt: test.closedAt}}},
 					Conversations: []Conversation{{Session: "ordinary", Handle: "worker", ID: "saved-worker", Source: "launch", State: "ready"}},
 				},
-				Roster: []RosterEntry{{Session: "ordinary", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: test.presenceSource, PresenceStatus: test.presenceStatus}},
+				Roster: []RosterEntry{{Session: "ordinary", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: test.presenceSource, PresenceStatus: test.presenceStatus, PresenceAgeSeconds: test.ageSeconds}},
 			}}}})
 			var managed *SessionInfo
 			for i := range model.LaunchSessions {
