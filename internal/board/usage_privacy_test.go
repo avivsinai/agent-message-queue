@@ -2,7 +2,10 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
@@ -180,6 +183,55 @@ func addNativeModelHistoryFaces(t *testing.T, snapshot Snapshot, faces map[strin
 	}
 	faces["model-history/json"] = func() ([]byte, error) { return json.Marshal(history) }
 	return history
+}
+
+func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[string]func() ([]byte, error), marked map[string]bool) {
+	t.Helper()
+	history := addNativeModelHistoryFaces(t, snapshot, faces)
+	if len(history.Tasks) != 1 {
+		t.Fatalf("history privacy fixture projected %d tasks, want one", len(history.Tasks))
+	}
+	// The full repository path is approved only for task-detail JSON.
+	repo := "/fixture/native/model-task-repository"
+	history.Tasks[0].Repo = &repo
+	changed := markNativeStrings(reflect.ValueOf(history), "ModelHistory", marked).Interface().(ModelHistory)
+	faces["model-history/json"] = func() ([]byte, error) { return json.Marshal(changed) }
+}
+
+// The actual server exposes the model report and registered Models page, not
+// the private snapshot used to build them.
+func TestServedModelsExcludeNativeConversationIDs(t *testing.T) {
+	snapshot := fixtureNativeSnapshot()
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if len(snapshot.ModelObservations) != 1 || model.Models == nil {
+		t.Fatal("served privacy fixture lacks private observations and a model report")
+	}
+	live := &Live{
+		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
+		Build: func(context.Context, FileConfig, bool) Model { return model },
+		Now:   func() time.Time { return snapshot.PublishedAt },
+		Logf:  func(string, ...any) {}, Ctx: t.Context(),
+	}
+	live.Refresh(t.Context(), false)
+	const token, host = "fixture-model-privacy-token", "127.0.0.1:4100"
+	handler := live.Handler(token, host)
+	for _, face := range []struct{ path, want string }{
+		{path: "model.json", want: `"schema": 1`},
+		{path: "", want: `class="view view-models"`},
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+"/"+face.path, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", face.path, recorder.Code)
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, fixtureNativeSessionID) {
+			t.Errorf("served %s exposed a native conversation ID", face.path)
+		}
+		if !strings.Contains(body, face.want) {
+			t.Errorf("served %s did not render the Models face", face.path)
+		}
+	}
 }
 
 // Regresses the additional transcript, model-stop and hook-activity leaks
