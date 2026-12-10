@@ -817,6 +817,51 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	if err != nil || len(problems) != 1 || !strings.Contains(problems[0].Text, "Run `amq dispatch next`") || strings.Contains(problems[0].Text, wantSeatCmd) || strings.Contains(problems[0].Text, dbPath) {
 		t.Fatalf("configured idle-seat dispatch remedy = %+v, err=%v", problems, err)
 	}
+	// Regression from ggei on 0.249.0: declared coordination roles are
+	// not available dispatch builders. Role comes from the roster entry,
+	// never from a seat's handle text.
+	for _, row := range []struct {
+		role, handle string
+		wantIdle     bool
+	}{
+		{role: "lead", handle: "ordinary-seat"},
+		{role: "coordinator", handle: "ordinary-seat"},
+		{role: "reviewer", handle: "ordinary-seat"},
+		{role: "builder", handle: "lead-named-seat", wantIdle: true},
+		{role: "coder", handle: "ordinary-seat", wantIdle: true},
+		{handle: "lead-named-seat", wantIdle: true},
+	} {
+		roleSnap := snap
+		roleSnap.Input.Results = append([]NamedResult(nil), snap.Input.Results...)
+		for i := range roleSnap.Input.Results {
+			if roleSnap.Input.Results[i].Name != "amq" {
+				continue
+			}
+			result := roleSnap.Input.Results[i].Result
+			result.Roster = append([]RosterEntry(nil), result.Roster...)
+			result.Roster[0].Role = row.role
+			result.Roster[0].Handle = row.handle
+			roleSnap.Input.Results[i].Result = result
+		}
+		roleModel := roleSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+		if len(roleModel.Stations) != 1 || roleModel.Stations[0].Role != row.role {
+			t.Fatalf("role %q did not reach Station: %+v", row.role, roleModel.Stations)
+		}
+		roleProblems, err := CheckDispatch(roleModel, DefaultConfig(), now, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var idle bool
+		for _, problem := range roleProblems {
+			if problem.Kind == ProblemIdleSeatReadyWork || problem.Kind == ProblemReadyQueueLow {
+				idle = true
+			}
+		}
+		if idle != row.wantIdle {
+			t.Errorf("role %q handle %q idle = %v, want %v: %+v", row.role, row.handle, idle, row.wantIdle, roleProblems)
+		}
+	}
+
 	// Next-view claim actions remain independent of the public floor text.
 	if !strings.Contains(cards[0].Actions[1].Command, wantNextCmd) {
 		t.Fatal("the generic dispatch remedy changed other card actions")
