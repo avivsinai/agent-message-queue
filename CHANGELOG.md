@@ -8,6 +8,24 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.247.0](https://github.com/avivsinai/agent-message-queue/compare/v0.246.0...v0.247.0) (2026-12-10)
+
+
+### Features
+
+* **board:** assign and verify retro fixes ([#2117](https://github.com/avivsinai/agent-message-queue/issues/2117)) ([a312bf0](https://github.com/avivsinai/agent-message-queue/commit/a312bf05ce388fd94188cd903ecdd8b9e193d818))
+* **cli:** validate task quality events ([#2106](https://github.com/avivsinai/agent-message-queue/issues/2106)) ([035cd50](https://github.com/avivsinai/agent-message-queue/commit/035cd50cf4474f962ab333d960e60de3c1c8063e))
+* **dispatch:** let idle seats claim ready fleet work ([#2118](https://github.com/avivsinai/agent-message-queue/issues/2118)) ([1e47e80](https://github.com/avivsinai/agent-message-queue/commit/1e47e80f6422dd51332e9877dcbc5b12d93fdd5b))
+* **gate:** protect one-way tool actions ([#2103](https://github.com/avivsinai/agent-message-queue/issues/2103)) ([ec41768](https://github.com/avivsinai/agent-message-queue/commit/ec417684c719f37120a13fbba1fa849f6448d56c))
+* **instructions:** add owner record lookup ([#2108](https://github.com/avivsinai/agent-message-queue/issues/2108)) ([dbcf021](https://github.com/avivsinai/agent-message-queue/commit/dbcf021176b84ccbc2193edf78c7ea7acef675d3))
+
+
+### Bug Fixes
+
+* **board:** stop silence notices for closed dispatch cards ([#2115](https://github.com/avivsinai/agent-message-queue/issues/2115)) ([6de35b7](https://github.com/avivsinai/agent-message-queue/commit/6de35b744a5e77e904a41b6563d18f559e2c372a))
+* **dispatch:** refuse assignments from a different repository ([#2113](https://github.com/avivsinai/agent-message-queue/issues/2113)) ([76dae2a](https://github.com/avivsinai/agent-message-queue/commit/76dae2afeb1eb9384f0a3b52d73b88dbf915b741))
+* **dispatch:** resume landing after a lost merge reply ([#2116](https://github.com/avivsinai/agent-message-queue/issues/2116)) ([fcc8b7c](https://github.com/avivsinai/agent-message-queue/commit/fcc8b7cfc279ad48a63c2ff6049b8c1e7377cd1e))
+
 ## [0.246.0](https://github.com/avivsinai/agent-message-queue/compare/v0.245.0...v0.246.0) (2026-12-09)
 
 
