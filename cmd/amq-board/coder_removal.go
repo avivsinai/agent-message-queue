@@ -62,9 +62,6 @@ func planOwnerCoderRemoval(base string, model board.Model, q board.AnswerRequest
 			return ownerMessage{}, errors.New("team record is unreadable")
 		}
 		lead := page.OwnerSendHandle
-		if lead == "" && page.LeadSession != nil {
-			lead = page.LeadSession.Handle
-		}
 		if lead == "" || lead == q.Handle {
 			return ownerMessage{}, errors.New("team lead is unavailable")
 		}
@@ -210,6 +207,25 @@ func ownerCoderRemovalSpec() ownerActionSpec {
 				return err.Error()
 			}
 			return ""
+		},
+		beforeReserve: func(store board.Store, plan ownerActionPlan, q board.AnswerRequest) (board.AnswerResult, bool) {
+			if plan.resume {
+				return board.AnswerResult{}, false
+			}
+			saved, found, err := store.FindOwnerCoderRemoval(q.Session, q.Handle)
+			if err != nil {
+				return board.AnswerResult{ActionID: q.ActionID, Reason: "could not verify earlier coder removal requests"}, true
+			}
+			if !found {
+				return board.AnswerResult{}, false
+			}
+			if saved.State == board.OwnerSendSent {
+				result := saved.Result
+				result.Replayed = true
+				return result, true
+			}
+			return board.AnswerResult{ActionID: q.ActionID,
+				Reason: "a removal request for " + q.Handle + " is in progress", Thread: plan.thread}, true
 		},
 		reserve: func(store board.Store, q board.AnswerRequest, plan ownerActionPlan) (board.OwnerActionRecord, bool, error) {
 			if plan.resume {

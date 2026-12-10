@@ -23,7 +23,7 @@ func TestTeamRemoveCoderControlVisibility(t *testing.T) {
 	if got := strings.Count(live.String(), `data-coder-remove data-session="alpha"`); got != 1 {
 		t.Fatalf("coder removal controls = %d", got)
 	}
-	for _, want := range []string{`Ask to remove coder-1`, `data-coder-remove-result`, `data-coder-remove-thread`} {
+	for _, want := range []string{`Ask to remove coder-1`, `data-coder-remove-result`, `data-coder-remove-thread`, `data-coder-remove-retry`} {
 		if !strings.Contains(live.String(), want) {
 			t.Errorf("live Team lacks %q", want)
 		}
@@ -77,10 +77,11 @@ const requests = [], clicks = [], store = new Map();
 const id = "A-01234567-abcdef012345";
 const output = {hidden:true, textContent:"", classList:{toggle(){}}};
 const thread = {hidden:true, dataset:{}};
-const area = {querySelector(s){return s === "[data-coder-remove-result]" ? output : thread;}};
-const agent = {querySelector(){return area;}};
+const retry = {hidden:true, closest(s){return s === "[data-coder-remove-retry]" ? this : s === ".team-agent" ? agent : null;}};
+const area = {querySelector(s){return s === "[data-coder-remove-result]" ? output : s === "[data-coder-remove-thread]" ? thread : retry;}};
+const agent = {querySelector(s){return s === "[data-coder-remove-area]" ? area : s === "[data-coder-remove]" ? button : output;}};
 const button = {dataset:{session:"source", handle:"coder-1"}, disabled:false,
-  setAttribute(){}, removeAttribute(){},
+  setAttribute(){}, removeAttribute(){}, focus(){},
   closest(s){return s === "[data-coder-remove]" ? this : s === ".team-agent" ? agent : null;}};
 const key = "test:remove-coder:source/coder-1";
 store.set(key, id);
@@ -118,7 +119,10 @@ vm.createContext(context);
   await clicks[0]({target:button, preventDefault(){}});
   if (requests.length !== 3 || JSON.parse(requests[2].init.body).action_id !== id) throw new Error("indeterminate retry changed its id");
   if (button.dataset.actionId !== id || store.get(key) !== id) throw new Error("indeterminate result lost its saved id");
-  if (output.hidden || !output.textContent.includes("Result unknown") || thread.hidden) throw new Error("indeterminate result lacks inline recovery");
+  if (output.hidden || !output.textContent.includes("Result unknown") || thread.hidden || retry.hidden) throw new Error("indeterminate result lacks inline recovery");
+  await clicks[0]({target:retry, preventDefault(){}});
+  if (button.dataset.actionId || store.has(key)) throw new Error("Ask again did not clear the saved id");
+  if (!retry.hidden || !output.hidden || requests.length !== 3) throw new Error("Ask again did not reset only the browser state");
 })().catch(function(err){console.error(err);process.exit(1);});
 `
 	cmd := exec.Command(node, "-e", harness)

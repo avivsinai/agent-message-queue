@@ -8,6 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
+	"strings"
 )
 
 // CoderRemovalEvidence binds a lead question to the checked team and action.
@@ -22,7 +25,7 @@ func validCoderRemovalShape(q AnswerRequest) bool {
 	return q.Action == ActionRemoveCoder && validOwnerActionID(q.ActionID) &&
 		q.Item == "" && q.Option == "" && q.Text == "" && q.Kind == "question" &&
 		validHandle(q.Handle) && q.Handle != reservedHuman &&
-		(q.Session == "" || validHandle(q.Session)) && q.Generation == "" &&
+		validHandle(q.Session) && q.Generation == "" &&
 		q.Model == "" && q.CurrentModel == "" &&
 		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == "" &&
 		len(q.Context) == 0 && len(q.Labels) == 0
@@ -38,14 +41,10 @@ func removableTeamRole(role string) bool {
 func CanRemoveCoder(role string) bool { return removableTeamRole(role) }
 
 func teamCanRemoveCoder(page TeamSessionPage, agent teamAgentFace) bool {
-	if page.RecordReadError || agent.Handle == reservedHuman || !removableTeamRole(agent.Role) {
+	if page.Session == "" || page.RecordReadError || agent.Handle == reservedHuman || !removableTeamRole(agent.Role) {
 		return false
 	}
-	lead := page.OwnerSendHandle
-	if lead == "" && page.LeadSession != nil {
-		lead = page.LeadSession.Handle
-	}
-	return lead != "" && lead != agent.Handle
+	return page.OwnerSendHandle != "" && page.OwnerSendHandle != agent.Handle
 }
 
 // ValidateCoderRemoval accepts only the fixed question form. The server
@@ -110,6 +109,62 @@ func (s Store) lookupOwnerCoderRemoval(q AnswerRequest) (OwnerActionRecord, bool
 		return OwnerActionRecord{}, true, ErrOwnerSendIndeterminate
 	}
 	return record, true, nil
+}
+
+// FindOwnerCoderRemoval returns the one live request for a coder. The caller
+// holds the answer lock across this lookup and the following reservation.
+func (s Store) FindOwnerCoderRemoval(session, handle string) (OwnerActionRecord, bool, error) {
+	entries, err := os.ReadDir(filepath.Join(s.Dir, "owner-actions"))
+	if errors.Is(err, os.ErrNotExist) {
+		return OwnerActionRecord{}, false, nil
+	}
+	if err != nil {
+		return OwnerActionRecord{}, false, fmt.Errorf("read owner action reservations: %w", err)
+	}
+	var match *OwnerActionRecord
+	for _, entry := range entries {
+		id, ok := strings.CutSuffix(entry.Name(), ".json")
+		if entry.IsDir() || !ok || !validOwnerActionID(id) {
+			continue
+		}
+		record, found, err := s.readOwnerAction(id)
+		if err != nil {
+			return OwnerActionRecord{}, false, err
+		}
+		if !found || record.ModelChange != nil || len(record.Payload) == 0 {
+			continue
+		}
+		scope, valid := CoderRemovalScope(record.Payload)
+		if !valid || record.ActionID != id || record.Version != ownerActionRecordVersion {
+			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation is invalid")
+		}
+		if scope.Session != session || scope.Handle != handle {
+			continue
+		}
+		request := AnswerRequest{Action: ActionRemoveCoder, ActionID: id, Session: scope.Session, Handle: scope.Handle, Kind: "question"}
+		if record.Fingerprint != coderRemovalFingerprint(request) {
+			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation fingerprint changed")
+		}
+		if record.State != OwnerActionPending && record.State != OwnerSendSent {
+			if record.Terminal {
+				continue
+			}
+			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation state is invalid")
+		}
+		if record.State == OwnerSendSent && (record.Result.ID == "" || record.Result.Recipient != scope.Lead ||
+			record.Result.Thread != ownerRecipientThread(scope.Lead) || record.Result.Indeterminate) {
+			return OwnerActionRecord{}, false, errors.New("owner coder-removal sent result is invalid")
+		}
+		if match != nil {
+			return OwnerActionRecord{}, false, errors.New("multiple owner coder-removal reservations name the same coder")
+		}
+		saved := record
+		match = &saved
+	}
+	if match == nil {
+		return OwnerActionRecord{}, false, nil
+	}
+	return *match, true, nil
 }
 
 // ReserveOwnerCoderRemoval stores the server-resolved lead before delivery.

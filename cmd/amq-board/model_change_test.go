@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -29,6 +30,9 @@ func modelChangeBody(id string) string {
 
 func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answerFixture {
 	t.Helper()
+	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+		t.Setenv(name, "")
+	}
 	options = append(options, func(f *answerFixture) {
 		f.sourceRoster = []board.RosterEntry{
 			{Session: "source", Handle: "source-lead", Role: "lead", Model: "fast", ValidHandle: true},

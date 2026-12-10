@@ -19,6 +19,8 @@ func TestDecodeCoderRemovalRequest(t *testing.T) {
 		{name: "reserved owner", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"user","kind":"question"}`},
 		{name: "invalid action id", body: `{"action":"team.coder.remove.request","action_id":"bad","session":"alpha","handle":"worker-1","kind":"question"}`},
 		{name: "invalid session", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"INVALID","handle":"worker-1","kind":"question"}`},
+		{name: "missing session", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","handle":"worker-1","kind":"question"}`},
+		{name: "base session", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"","handle":"worker-1","kind":"question"}`},
 		{name: "client text", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","text":"remove now"}`},
 		{name: "client context", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","context":{"lead":"spoof"}}`},
 		{name: "client lead", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","lead":"spoof"}`},
@@ -42,6 +44,10 @@ func TestCoderRemovalJournalPreservesCheckedScope(t *testing.T) {
 	if _, replay, err := store.ReserveOwnerCoderRemoval(q, "captain"); err != nil || replay {
 		t.Fatalf("reserve: replay %v, err %v", replay, err)
 	}
+	pending, found, err := store.FindOwnerCoderRemoval(q.Session, q.Handle)
+	if err != nil || !found || pending.State != OwnerActionPending || pending.ActionID != q.ActionID {
+		t.Fatalf("pending target lookup = %+v, found %v, err %v", pending, found, err)
+	}
 	result := AnswerResult{ActionID: q.ActionID, ID: "message-1", Recipient: "captain", Thread: "p2p/captain__user"}
 	if err := store.CommitOwnerAction(q, OwnerActionPending, OwnerSendSent, result, nil, false); err != nil {
 		t.Fatal(err)
@@ -54,6 +60,13 @@ func TestCoderRemovalJournalPreservesCheckedScope(t *testing.T) {
 	if !valid || scope.Session != "alpha" || scope.Handle != "worker-1" || scope.Lead != "captain" || saved.State != OwnerSendSent {
 		t.Fatalf("saved scope = %+v, state %q", scope, saved.State)
 	}
+	sent, found, err := store.FindOwnerCoderRemoval(q.Session, q.Handle)
+	if err != nil || !found || sent.State != OwnerSendSent || sent.Result.ID != "message-1" {
+		t.Fatalf("sent target lookup = %+v, found %v, err %v", sent, found, err)
+	}
+	if _, found, err := store.FindOwnerCoderRemoval(q.Session, "other"); err != nil || found {
+		t.Fatalf("other coder target lookup: found %v, err %v", found, err)
+	}
 	changed := q
 	changed.Handle = "other"
 	if _, _, err := store.LookupOwnerAction(changed); !errors.Is(err, ErrOwnerActionConflict) {
@@ -62,7 +75,7 @@ func TestCoderRemovalJournalPreservesCheckedScope(t *testing.T) {
 }
 
 func TestTeamCanRemoveCoder(t *testing.T) {
-	page := TeamSessionPage{OwnerSendHandle: "captain", LeadSession: &teamAgentFace{Handle: "captain", Role: "lead"}}
+	page := TeamSessionPage{Session: "alpha", OwnerSendHandle: "captain", LeadSession: &teamAgentFace{Handle: "captain", Role: "lead"}}
 	for _, tc := range []struct {
 		name, handle, role string
 		want               bool
@@ -80,6 +93,9 @@ func TestTeamCanRemoveCoder(t *testing.T) {
 	}
 	if teamCanRemoveCoder(TeamSessionPage{}, teamAgentFace{Handle: "worker", Role: "coder"}) {
 		t.Fatal("a missing lead permits removal")
+	}
+	if teamCanRemoveCoder(TeamSessionPage{Session: "alpha", LeadSession: &teamAgentFace{Handle: "captain", Role: "lead"}}, teamAgentFace{Handle: "worker", Role: "coder"}) {
+		t.Fatal("a fallback lead permits removal without the owner lead binding")
 	}
 	page.RecordReadError = true
 	if teamCanRemoveCoder(page, teamAgentFace{Handle: "worker", Role: "coder"}) {

@@ -49,13 +49,6 @@ func TestCoderRemovalMessagePlan(t *testing.T) {
 	}
 }
 
-func TestCoderRemovalMessageUsesBaseSessionLabel(t *testing.T) {
-	plan := coderRemovalMessagePlan("/base", "", "worker-1", "captain", "A-12345678-abcdefabcdef")
-	if plan.root != "/base" || plan.session != "" || plan.argv[9] != "Remove worker-1 from base root" {
-		t.Fatalf("base plan = %+v", plan)
-	}
-}
-
 func coderRemovalBody(id string) string {
 	return fmt.Sprintf(`{"action":"team.coder.remove.request","action_id":%q,"session":"source","handle":"source-1","kind":"question"}`, id)
 }
@@ -134,6 +127,47 @@ func TestOwnerCoderRemovalSendsReplaysAndPreservesTeam(t *testing.T) {
 	if got := f.serve(f.request(changed)); got.Code != http.StatusConflict || len(ownerModelInbox(t, f)) != 1 {
 		t.Fatalf("same id with another coder: HTTP %d: %s", got.Code, got.Body.String())
 	}
+	second := f.serve(f.request(coderRemovalBody(modelChangeTestID("1234abcd1234"))))
+	var secondResult board.AnswerResult
+	if err := json.Unmarshal(second.Body.Bytes(), &secondResult); err != nil || second.Code != http.StatusOK ||
+		!secondResult.Replayed || secondResult.ID != result.ID || len(ownerModelInbox(t, f)) != 1 {
+		t.Fatalf("second click sent a duplicate: HTTP %d, result %+v, err %v", second.Code, secondResult, err)
+	}
+}
+
+func TestOwnerCoderRemovalRefusesSecondPendingRequest(t *testing.T) {
+	f := newModelChangeFixture(t)
+	first := coderRemovalRequest(modelChangeTestID("abcabcabcabc"))
+	if _, replay, err := f.store.ReserveOwnerCoderRemoval(first, "source-lead"); err != nil || replay {
+		t.Fatalf("reserve first request: replay %v, err %v", replay, err)
+	}
+	secondID := modelChangeTestID("defdefdefdef")
+	response := f.serve(f.request(coderRemovalBody(secondID)))
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusConflict || result.Reason != "a removal request for source-1 is in progress" ||
+		result.Thread != "p2p/source-lead__user" || result.CheckThread != "" {
+		t.Fatalf("pending second request: HTTP %d, result %+v", response.Code, result)
+	}
+	requireNoCoderRemovalSideEffects(t, f, secondID)
+}
+
+func updateCoderRemovalTeamRecord(t *testing.T, f *answerFixture, update func(*team.Record)) {
+	t.Helper()
+	records, err := team.List(f.store.BaseRoot)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read team record: %v, %d records", err, len(records))
+	}
+	update(&records[0])
+	raw, err := json.Marshal(records[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(f.store.BaseRoot, "extensions", "amq-team", "teams", "source.json"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestOwnerCoderRemovalRefusalsHaveNoSideEffects(t *testing.T) {
@@ -142,6 +176,7 @@ func TestOwnerCoderRemovalRefusalsHaveNoSideEffects(t *testing.T) {
 		prepare func(*testing.T, *answerFixture)
 		body    func(string) string
 		status  int
+		reason  string
 	}{
 		{name: "missing coder", body: func(id string) string { return strings.Replace(coderRemovalBody(id), "source-1", "missing", 1) }, status: http.StatusConflict},
 		{name: "lead target", body: func(id string) string { return strings.Replace(coderRemovalBody(id), "source-1", "source-lead", 1) }, status: http.StatusConflict},
@@ -155,6 +190,9 @@ func TestOwnerCoderRemovalRefusalsHaveNoSideEffects(t *testing.T) {
 		}, body: coderRemovalBody, status: http.StatusConflict},
 		{name: "consultant", prepare: func(t *testing.T, f *answerFixture) { declareOwnerTestRole(t, f.rootDir, "source-1", "consultant") }, body: coderRemovalBody, status: http.StatusConflict},
 		{name: "changed lead", prepare: func(t *testing.T, f *answerFixture) { declareOwnerTestRole(t, f.rootDir, "source-lead", "coder") }, body: coderRemovalBody, status: http.StatusConflict},
+		{name: "coder missing from team record", prepare: func(t *testing.T, f *answerFixture) {
+			updateCoderRemovalTeamRecord(t, f, func(record *team.Record) { record.Coders = nil })
+		}, body: coderRemovalBody, status: http.StatusConflict, reason: "coder is no longer declared by the team"},
 		{name: "missing live roster", prepare: func(t *testing.T, f *answerFixture) {
 			f.run("init", "--root", f.rootDir, "--agents", "source-lead", "--force")
 		}, body: coderRemovalBody, status: http.StatusConflict},
@@ -165,12 +203,26 @@ func TestOwnerCoderRemovalRefusalsHaveNoSideEffects(t *testing.T) {
 				tc.prepare(t, f)
 			}
 			id := modelChangeTestID("def456def456")
-			if got := f.serve(f.request(tc.body(id))); got.Code != tc.status {
-				t.Fatalf("HTTP %d, want %d: %s", got.Code, tc.status, got.Body.String())
+			response := f.serve(f.request(tc.body(id)))
+			if response.Code != tc.status {
+				t.Fatalf("HTTP %d, want %d: %s", response.Code, tc.status, response.Body.String())
+			}
+			if tc.reason != "" && !strings.Contains(response.Body.String(), tc.reason) {
+				t.Fatalf("guard reason %q missing from %s", tc.reason, response.Body.String())
 			}
 			requireNoCoderRemovalSideEffects(t, f, id)
 		})
 	}
+}
+
+func TestOwnerCoderRemovalRechecksRecordLeadAgainstLiveLead(t *testing.T) {
+	f := newModelChangeFixture(t)
+	q := coderRemovalRequest(modelChangeTestID("abcdabcdabcd"))
+	plan := coderRemovalActionPlan(f.store.BaseRoot, q.Session, q.Handle, "different-lead", q.ActionID)
+	if _, err := inspectCoderRemoval(f.store.BaseRoot, plan, q); err == nil || err.Error() != "the team declaration or team lead changed" {
+		t.Fatalf("live-record guard error = %v", err)
+	}
+	requireNoCoderRemovalSideEffects(t, f, q.ActionID)
 }
 
 func TestOwnerCoderRemovalRefusesAgentShellAndSeatPin(t *testing.T) {
@@ -245,17 +297,91 @@ func TestOwnerCoderRemovalRecoversCommittedQuestion(t *testing.T) {
 	}
 }
 
-func TestOwnerCoderRemovalConcurrentSameID(t *testing.T) {
-	f := newModelChangeFixture(t)
-	id := modelChangeTestID("012301230123")
-	responses := make(chan int, 2)
-	for range 2 {
-		go func() { responses <- f.serve(f.request(coderRemovalBody(id))).Code }()
+func TestOwnerCoderRemovalConcurrentRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		different bool
+	}{
+		{name: "same id"},
+		{name: "different ids", different: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newModelChangeFixture(t)
+			id := modelChangeTestID("012301230123")
+			secondID := id
+			if tc.different {
+				secondID = modelChangeTestID("abcdefabcdef")
+			}
+			responses := make(chan int, 2)
+			for _, requestID := range []string{id, secondID} {
+				go func() { responses <- f.serve(f.request(coderRemovalBody(requestID))).Code }()
+			}
+			codes := []int{<-responses, <-responses}
+			slices.Sort(codes)
+			if !slices.Equal(codes, []int{200, 200}) || len(ownerModelInbox(t, f)) != 1 {
+				t.Fatalf("concurrent results %v, sends %d", codes, len(ownerModelInbox(t, f)))
+			}
+		})
 	}
-	codes := []int{<-responses, <-responses}
-	slices.Sort(codes)
-	if !slices.Equal(codes, []int{200, 200}) || len(ownerModelInbox(t, f)) != 1 {
-		t.Fatalf("concurrent results %v, sends %d", codes, len(ownerModelInbox(t, f)))
+}
+
+func TestOwnerCoderRemovalRoutesEachSessionToItsOwnLead(t *testing.T) {
+	f := newModelChangeFixture(t)
+	betaRoot := filepath.Join(f.store.BaseRoot, "beta")
+	f.run("init", "--root", betaRoot, "--agents", "beta-lead,beta-1")
+	declareOwnerTestRole(t, betaRoot, "beta-lead", "lead")
+	declareOwnerTestRole(t, betaRoot, "beta-1", "coder")
+	if err := team.EnsureRecord(f.store.BaseRoot, team.Record{
+		Schema: team.SchemaVersion, Name: "beta", Repo: "/work/beta", Session: "beta", State: "open", SubjectDigest: "sha256:" + strings.Repeat("b", 64), CreatedUTC: time.Now().UTC().Add(-time.Hour).Format(time.RFC3339),
+		Lead:   team.Seat{Handle: "beta-lead", Program: "claude", Model: "fast", Worktree: "/work/beta-lead"},
+		Coders: []team.Seat{{Handle: "beta-1", Program: "claude", Model: "opus", Worktree: "/work/beta-coder"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Input.Results {
+		nr := &state.Input.Results[i]
+		if nr.Name != "amq" {
+			continue
+		}
+		nr.Result.Roster = append(nr.Result.Roster,
+			board.RosterEntry{Session: "beta", Handle: "beta-lead", Role: "lead", Harness: "claude", ValidHandle: true, Counted: true},
+			board.RosterEntry{Session: "beta", Handle: "beta-1", Role: "coder", Harness: "claude", ValidHandle: true, Counted: true})
+		if nr.Result.AMQ == nil {
+			nr.Result.AMQ = &board.AMQContext{BaseRoot: f.store.BaseRoot}
+		}
+		nr.Result.AMQ.Sessions = append(nr.Result.AMQ.Sessions, board.SessionInfo{Name: "beta"})
+	}
+	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input}); err != nil {
+		t.Fatal(err)
+	}
+	betaInbox := func() int {
+		entries, err := os.ReadDir(filepath.Join(betaRoot, "agents", "beta-lead", "inbox", "new"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(entries)
+	}
+	for _, tc := range []struct {
+		body, lead string
+	}{
+		{body: coderRemovalBody(modelChangeTestID("111122223333")), lead: "source-lead"},
+		{body: fmt.Sprintf(`{"action":"team.coder.remove.request","action_id":%q,"session":"beta","handle":"beta-1","kind":"question"}`, modelChangeTestID("444455556666")), lead: "beta-lead"},
+	} {
+		response := f.serve(f.request(tc.body))
+		var result board.AnswerResult
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || response.Code != http.StatusOK || result.Recipient != tc.lead {
+			t.Fatalf("session routing: HTTP %d, result %+v, err %v", response.Code, result, err)
+		}
+		if tc.lead == "source-lead" && betaInbox() != 0 {
+			t.Fatal("source request reached the beta lead")
+		}
+	}
+	if len(ownerModelInbox(t, f)) != 1 || betaInbox() != 1 {
+		t.Fatalf("cross-session delivery: source %d, beta %d", len(ownerModelInbox(t, f)), betaInbox())
 	}
 }
 

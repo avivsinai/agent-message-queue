@@ -581,12 +581,28 @@
       } catch (_) { /* storage is optional */ }
     });
     document.addEventListener("click", async function (event) {
+      var retry = event.target.closest("[data-coder-remove-retry]");
+      if (retry) {
+        event.preventDefault();
+        var retryRow = retry.closest(".team-agent");
+        var retryButton = retryRow.querySelector("[data-coder-remove]");
+        delete retryButton.dataset.actionId;
+        try { window.sessionStorage.removeItem(removeCoderKey(retryButton)); } catch (_) { /* storage is optional */ }
+        var retryOutput = retryRow.querySelector("[data-coder-remove-result]");
+        retryOutput.hidden = true;
+        retryOutput.textContent = "";
+        retry.hidden = true;
+        say("Saved request cleared. Ask again when ready.");
+        retryButton.focus();
+        return;
+      }
       var button = event.target.closest("[data-coder-remove]");
       if (!button || button.dataset.busy) { return; }
       event.preventDefault();
       var area = button.closest(".team-agent").querySelector("[data-coder-remove-area]");
       var output = area.querySelector("[data-coder-remove-result]");
       var threadButton = area.querySelector("[data-coder-remove-thread]");
+      var retryButton = area.querySelector("[data-coder-remove-retry]");
       function report(message, error) {
         output.hidden = !message;
         output.textContent = message;
@@ -614,6 +630,7 @@
       if (button.dataset.session) { payload.session = button.dataset.session; }
       report("Asking the team lead…", false);
       showThread("");
+      retryButton.hidden = true;
       try {
         var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json().catch(function () { return null; });
@@ -623,14 +640,16 @@
           delete button.dataset.actionId;
           try { window.sessionStorage.removeItem(removeCoderKey(button)); } catch (_) { /* storage is optional */ }
         } else if (reply && reply.indeterminate) {
-          report("Result unknown. Inspect the thread before retrying the same request.", true);
+          report("Result unknown. Inspect the thread, retry the same request, or ask again with a new id.", true);
           showThread(reply.thread);
+          retryButton.hidden = false;
         } else {
           report((reply && reply.reason) || "No response. Retry the same request; the board prevents a duplicate send.", true);
           if (reply) { showThread(reply.thread); }
         }
       } catch (_) {
-        report("No response. Retry with the same action id; the board prevents a duplicate send.", true);
+        report("No response. Retry the same id or ask again; the board prevents a duplicate send.", true);
+        retryButton.hidden = false;
       } finally {
         delete button.dataset.busy;
         button.disabled = false;
