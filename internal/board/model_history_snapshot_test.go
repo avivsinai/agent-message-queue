@@ -128,6 +128,7 @@ func TestModelHistoryCollectsTypedTasksReviewersAndRates(t *testing.T) {
 	if alpha.Model != "model-a" || alpha.ModelStatus != ModelConfirmed || alpha.Seat != "alpha-1" || alpha.Team != "alpha" ||
 		alpha.DeliveredAt == nil || !alpha.DeliveredAt.Equal(created.Add(30*time.Minute)) || alpha.SHA == nil || *alpha.SHA != strings.Repeat("a", 40) ||
 		alpha.FirstVerdict == nil || *alpha.FirstVerdict != "fix" || alpha.FinalVerdict == nil || *alpha.FinalVerdict != "pass" || alpha.Rounds != 2 ||
+		alpha.SettledAt == nil || !alpha.SettledAt.Equal(created.Add(41*time.Minute)) ||
 		alpha.Escaped == nil || !*alpha.Escaped || !alpha.FalseDone || alpha.Audited || alpha.Size == nil || *alpha.Size != "S" || alpha.Repo == nil || alpha.RepoLabel != "repo" {
 		t.Fatalf("alpha task = %#v", alpha)
 	}

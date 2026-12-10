@@ -369,7 +369,15 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEv
 			projection.cycles[review.cycle] = event.verdict
 		}
 		if !projection.verdictConflict {
+			wasSettled := modelTaskSettled(projection.task)
 			projection.task.FinalVerdict = modelStringPointer(event.verdict)
+			switch {
+			case !modelTaskSettled(projection.task):
+				projection.task.SettledAt = nil
+			case !wasSettled:
+				at := event.at
+				projection.task.SettledAt = &at
+			}
 		}
 	}
 	if event.falseDone {
@@ -423,6 +431,7 @@ func (projection *modelTaskProjection) finish(covered bool) {
 	}
 	if projection.verdictConflict {
 		task.FinalVerdict = nil
+		task.SettledAt = nil
 	}
 	if projection.orderUnknown {
 		task.Escaped = nil

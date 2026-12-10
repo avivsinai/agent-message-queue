@@ -89,6 +89,7 @@ type ModelTask struct {
 	FirstVerdict *string    `json:"first_verdict"`
 	Rounds       int        `json:"rounds"`
 	FinalVerdict *string    `json:"final_verdict"`
+	SettledAt    *time.Time `json:"settled_at"`
 	Escaped      *bool      `json:"escaped"`
 	FalseDone    bool       `json:"false_done"`
 	Cost         ModelCost  `json:"cost"`

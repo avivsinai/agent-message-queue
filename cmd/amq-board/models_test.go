@@ -95,7 +95,7 @@ func modelsCommandTasks(report board.ModelsReport, count int) []board.ModelTask 
 		tasks = append(tasks, board.ModelTask{
 			Task: fmt.Sprintf("fixture-%02d", i), Model: "example/large", ModelStatus: board.ModelConfirmed,
 			ModelReason: "fixture", RepoLabel: "example-repo", Size: &size, DeliveredAt: &at, FirstVerdict: &verdict,
-			FinalVerdict: &final, Rounds: rounds,
+			FinalVerdict: &final, SettledAt: &at, Rounds: rounds,
 		})
 	}
 	return tasks

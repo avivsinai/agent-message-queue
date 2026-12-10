@@ -8,14 +8,16 @@ import (
 	"time"
 )
 
-// t-models-settled: unreviewed work must not depress the settled cohort's rate,
-// and later review rounds must not disappear at the report boundary.
+// t-models-settled: unsettled work must not change the settled cohort's rate
+// or findings, and later review rounds must not disappear at the report boundary.
 func TestModelHistoryUsesOnlySettledTasksForCohortMetrics(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	modelHistoryEvent(t, &state, created, "settled-delivery", "alpha", "alpha-1", "handoff", 0,
 		modelHistoryDelivery("settled-task", strings.Repeat("a", 40), "S"), "task:settled-task")
 	modelHistoryEvent(t, &state, created, "pending-delivery", "alpha", "alpha-1", "handoff", 5,
-		modelHistoryDelivery("unreviewed-task", strings.Repeat("b", 40), "S"), "task:unreviewed-task")
+		modelHistoryDelivery("unsettled-task", strings.Repeat("b", 40), "S"), "task:unsettled-task")
+	modelHistoryEvent(t, &state, created, "pending-first", "alpha", "alpha-lead", "review_response", 10,
+		modelHistoryReview("unsettled-task", "fix", 1, false, modelHistoryTag("X1", "high", true)))
 	modelHistoryEvent(t, &state, created, "settled-first", "alpha", "alpha-lead", "review_response", 12,
 		modelHistoryReview("settled-task", "pass", 1, false))
 	modelHistoryEvent(t, &state, created, "settled-second", "alpha", "alpha-lead", "review_response", 20,
@@ -27,7 +29,7 @@ func TestModelHistoryUsesOnlySettledTasksForCohortMetrics(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(history.Report.Models) != 1 || len(history.Findings) != 2 {
+	if len(history.Report.Models) != 1 || len(history.Findings) != 3 {
 		t.Fatalf("cohort report = %+v, findings = %+v", history.Report.Models, history.Findings)
 	}
 	row := history.Report.Models[0]
@@ -41,7 +43,7 @@ func TestModelHistoryUsesOnlySettledTasksForCohortMetrics(t *testing.T) {
 		seen[miss.Miss] = miss.Count
 	}
 	if seen["X1"] != 1 || seen["X2"] != 1 {
-		t.Fatalf("all-round findings = %+v, want one X1 and one later X2", row.Tagged)
+		t.Fatalf("settled findings = %+v, want no finding from the unsettled task", row.Tagged)
 	}
 	data, err := json.Marshal(row.Tasks)
 	if err != nil {
@@ -67,6 +69,54 @@ func TestModelAuditGateUsesSettledReportCounts(t *testing.T) {
 	got, err := requestSnapshot().ModelGate(report, "audit", report.Window.Until)
 	if err != nil || got.Due || got.Reason != "insufficient_tasks" {
 		t.Fatalf("audit gate counted unsettled tasks: %+v, err = %v", got, err)
+	}
+}
+
+// t-models-settled: late settlements and audit marks must not move a closed sample.
+func TestModelAuditSampleFreezesAtWindowEnd(t *testing.T) {
+	tasks := pureAuditTasks(28)
+	initial, err := SampleTasks(tasks, 20, pureGateWindow, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sampled := map[string]bool{}
+	for _, task := range initial {
+		sampled[task.Task] = true
+	}
+	late, audited := map[string]bool{}, map[string]bool{}
+	for _, task := range initial[:7] {
+		late[task.Task], audited[task.Task] = true, true
+	}
+	for _, task := range tasks {
+		if len(late) == 8 {
+			break
+		}
+		if !sampled[task.Task] {
+			late[task.Task] = true
+		}
+	}
+	for i := range tasks {
+		if !late[tasks[i].Task] {
+			continue
+		}
+		settledAt := pureGateWindow.Until.Add(time.Minute)
+		tasks[i].SettledAt = &settledAt
+		tasks[i].Audited = audited[tasks[i].Task]
+	}
+	if got := len(SettledModelTasks(tasks, pureGateWindow)); got != 28 {
+		t.Fatalf("settled helper dropped late settlements: got %d, want 28", got)
+	}
+	after, err := SampleTasks(tasks, 20, pureGateWindow, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range after {
+		if late[task.Task] {
+			t.Errorf("late settlement remained in the closed sample: %s", task.Task)
+		}
+		if task.Audited {
+			t.Errorf("audited task was not pushed out of the closed sample: %s", task.Task)
+		}
 	}
 }
 

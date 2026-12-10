@@ -377,7 +377,7 @@ func pureAuditTasks(n int) []ModelTask {
 		at := pureGateWindow.Since.Add(time.Duration(i) * time.Minute)
 		tasks = append(tasks, ModelTask{
 			Task: fmt.Sprintf("task-%03d", i), Model: "example/large", ModelStatus: ModelConfirmed,
-			Size: &size, FirstVerdict: &verdict, FinalVerdict: &final, Rounds: rounds, DeliveredAt: &at,
+			Size: &size, FirstVerdict: &verdict, FinalVerdict: &final, SettledAt: &at, Rounds: rounds, DeliveredAt: &at,
 		})
 	}
 	return tasks

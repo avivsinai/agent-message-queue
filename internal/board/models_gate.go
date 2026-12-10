@@ -141,6 +141,9 @@ type auditCandidate struct {
 func selectAuditTasks(tasks []ModelTask, n int, window ModelsWindow, auditor string) []ModelTask {
 	byID := map[string]auditCandidate{}
 	for _, task := range SettledModelTasks(tasks, window) {
+		if task.SettledAt == nil || !task.SettledAt.Before(window.Until) {
+			continue
+		}
 		if !ModelAttributionUsable(task.Model, task.ModelStatus) || SameModel(task.Model, auditor) || strings.TrimSpace(task.Task) == "" || task.FirstVerdict == nil {
 			continue
 		}
