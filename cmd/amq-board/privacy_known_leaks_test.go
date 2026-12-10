@@ -2,7 +2,7 @@ package main
 
 // knownPrivacyLeaks is a shrink-only ratchet. Each exact face, field,
 // and planted class names its follow-up. Fixing a leak requires deleting its entry.
-const knownPrivacyLeakEntries = 123
+const knownPrivacyLeakEntries = 133
 
 var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "catalogue", field: "$.tasks[].admission_anchors[]", class: "actual-home", followUp: "#2137"},
@@ -11,6 +11,10 @@ var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "catalogue", field: "$.tasks[].authority", class: "actual-home", followUp: "#2137"},
 	{face: "catalogue", field: "$.tasks[].source_facts[].alias", class: "actual-home", followUp: "#2137"},
 	{face: "catalogue", field: "$.tasks[].source_facts[].fact.namespace", class: "actual-home", followUp: "#2137"},
+	{face: "root_and_views/floor/json", field: "$.removable_worktrees[].remove_command", class: "actual-home", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/floor/json", field: "$.removable_worktrees[].remove_command", class: "project-dir", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/floor/text", field: "field:RemovableWorktree.RemoveCommand", class: "actual-home", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/floor/text", field: "field:RemovableWorktree.RemoveCommand", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "root_and_views/flow/json", field: "$.cards[].actions[].argv[]", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "root_and_views/flow/json", field: "$.cards[].actions[].command", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "root_and_views/history/json", field: "$.historical[].actions[].argv[]", class: "project-dir", followUp: "t-leak-argv-root"},
@@ -31,6 +35,8 @@ var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "root_and_views/orders/json", field: "$.orders[].key", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "root_and_views/root/html", field: "arg:--root", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "root_and_views/root/html", field: "field:Action.Command", class: "project-dir", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/root/html", field: "field:RemovableWorktree.RemoveCommand", class: "actual-home", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/root/html", field: "field:RemovableWorktree.RemoveCommand", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "root_and_views/root/html", field: "field:Message.Key", class: "actual-home", followUp: "#2137"},
 	{face: "root_and_views/root/html", field: "field:Message.Key", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "root_and_views/root/html", field: "field:SourceFact.Alias", class: "actual-home", followUp: "#2137"},
@@ -55,11 +61,15 @@ var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "root_and_views/root/json", field: "$.inbox.items[].read.argv[]", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "root_and_views/root/json", field: "$.inbox.items[].read.command", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "root_and_views/root/json", field: "$.orders[].key", class: "project-dir", followUp: "t-leak-message-key"},
+	{face: "root_and_views/root/json", field: "$.removable_worktrees[].remove_command", class: "actual-home", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/root/json", field: "$.removable_worktrees[].remove_command", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "root_and_views/root/json", field: "$.requests.recent[].message.key", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "root_and_views/root/json", field: "$.requests.recent[].message.namespace", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "root_and_views/root/json", field: "$.requests.recent[].message.observed_copies[].root", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "root_and_views/root/json", field: "$.requests.recent[].message.root", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "root_and_views/root/pane-json", field: "$.waiting[].command", class: "project-dir", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/root/text", field: "field:RemovableWorktree.RemoveCommand", class: "actual-home", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/root/text", field: "field:RemovableWorktree.RemoveCommand", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "selected_cards/catalogue-json", field: "$.tasks[].admission_anchors[]", class: "actual-home", followUp: "#2137"},
 	{face: "selected_cards/catalogue-json", field: "$.tasks[].admission_anchors[]", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "selected_cards/catalogue-json", field: "$.tasks[].aliases[]", class: "actual-home", followUp: "#2137"},

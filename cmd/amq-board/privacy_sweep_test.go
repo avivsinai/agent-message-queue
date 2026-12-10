@@ -257,6 +257,32 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + f.rootDir,
 		"AM_ME=user", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "SystemRoot=" + os.Getenv("SystemRoot")}
+	gitRun := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = f.projectDir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Privacy Fixture", "GIT_AUTHOR_EMAIL=privacy@example.invalid", "GIT_COMMITTER_NAME=Privacy Fixture", "GIT_COMMITTER_EMAIL=privacy@example.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	gitRun("init", "--bare", "-b", "main", origin)
+	gitRun("commit", "--allow-empty", "-m", "privacy fixture")
+	gitRun("remote", "add", "origin", origin)
+	gitRun("push", "-u", "origin", "HEAD:main")
+	gitRun("fetch", "origin")
+	gitRun("remote", "set-head", "origin", "main")
+	for _, worktree := range []string{filepath.Join(home, "wa", "same-wt"), filepath.Join(home, "wb", "same-wt"), filepath.Join(f.projectDir, "wt", "own-wt")} {
+		gitRun("worktree", "add", "--detach", worktree, "origin/main")
+	}
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(gitPath, filepath.Join(tools, "git")); err != nil {
+		t.Fatal(err)
+	}
 	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{
 		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
@@ -312,6 +338,8 @@ func privacyLeakLocations(output []byte, marker, class string) []string {
 			fields = append(fields, "arg:--root")
 		case messageKey.MatchString(line):
 			fields = append(fields, "field:Message.Key")
+		case strings.Contains(line, "worktree remove"):
+			fields = append(fields, "field:RemovableWorktree.RemoveCommand")
 		case strings.Contains(line, "<summary>Related records</summary>"):
 			fields = append(fields, "field:SourceFact.Alias")
 		case strings.Contains(line, `class="cmd"`), strings.Contains(line, `class="item-action"`),
@@ -350,6 +378,9 @@ func privacyLeakFace(name string) string {
 }
 
 func privacyLeakFollowUp(face, field, class string) string {
+	if strings.Contains(field, "RemovableWorktree.RemoveCommand") || strings.Contains(field, ".remove_command") {
+		return "t-leak-argv-root"
+	}
 	lower := strings.ToLower(field)
 	if (field == "field:Action.Command" || strings.Contains(lower, "coverage")) && (class == "actual-home" || class == "unbound-list") {
 		return "t-leak-claude-gap"
@@ -631,6 +662,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				expected := tc.expected
 				if tc.name == "root/pane-json" {
 					expected = "in_flight"
+				}
+				if tc.name == "floor/text" || tc.name == "floor/json" {
+					expectPublicContent(t, "removable worktrees", out, "own-wt", false)
 				}
 				expectPublicContent(t, strings.Join(tc.args, " "), out, expected, false)
 			})
