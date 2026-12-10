@@ -450,7 +450,7 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		amqrcData = append(value, '\n')
 	}
 
-	handles := projectAgentHandles(agents)
+	handles := projectAgentHandles(projectConfig.Agents)
 	baseConfig, currentBaseData, currentAgents, err := setupBaseConfig(root, handles)
 	if err != nil {
 		return setupState{}, err

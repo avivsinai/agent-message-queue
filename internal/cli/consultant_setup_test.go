@@ -1,23 +1,32 @@
 package cli
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-func TestSetupRerunPreservesConsultantDeclaration(t *testing.T) {
+func TestSetupRerunExistingProjectPreservesConsultantDeclaration(t *testing.T) {
+	testSetupRerunPreservesConsultantDeclaration(t, false)
+}
+
+func TestSetupRerunFleetPreservesConsultantDeclaration(t *testing.T) {
+	testSetupRerunPreservesConsultantDeclaration(t, true)
+}
+
+func testSetupRerunPreservesConsultantDeclaration(t *testing.T, fleet bool) {
+	t.Helper()
 	for _, test := range []struct {
 		name    string
-		fleet   bool
 		session string
 	}{
-		{name: "existing declaration"},
-		{name: "fleet declaration", fleet: true},
-		{name: "fleet with a new session", fleet: true, session: "other"},
+		{name: "declaration"},
+		{name: "new session", session: "other"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			project := setupProjectFixture(t, "claude", "codex")
@@ -45,7 +54,7 @@ func TestSetupRerunPreservesConsultantDeclaration(t *testing.T) {
 			}
 
 			args := []string{"-y", "--json"}
-			if test.fleet {
+			if fleet {
 				args = append(args, "--fleet", path)
 			}
 			if test.session != "" {
@@ -77,6 +86,32 @@ func TestSetupRerunPreservesConsultantDeclaration(t *testing.T) {
 			}
 			if parsed.Consultant == nil || parsed.Consultant.Effort != "xhigh" {
 				t.Fatalf("setup consultant = %#v", parsed.Consultant)
+			}
+
+			rootData, err := os.ReadFile(filepath.Join(project, ".amqrc"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var rootDeclaration amqrc
+			if err := json.Unmarshal(rootData, &rootDeclaration); err != nil {
+				t.Fatal(err)
+			}
+			rosterData, err := os.ReadFile(filepath.Join(rootDeclaration.Root, "meta", "config.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var roster struct {
+				Agents []string `json:"agents"`
+			}
+			if err := json.Unmarshal(rosterData, &roster); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(roster.Agents, wantHandle) {
+				t.Fatalf("setup roster agents = %v, want %q", roster.Agents, wantHandle)
+			}
+			info, err := os.Stat(filepath.Join(rootDeclaration.Root, "agents", wantHandle, "inbox", "new"))
+			if err != nil || !info.IsDir() {
+				t.Fatalf("consultant inbox after setup: info=%v err=%v", info, err)
 			}
 		})
 	}
