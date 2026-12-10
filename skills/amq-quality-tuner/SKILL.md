@@ -111,4 +111,4 @@ The lead decides whether to keep or roll back the edit; neither the board nor th
 {"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}
 ```
 
-Use `rolled_back` when the edit was reverted. Record the actual post-change `rate` and delivered-task count `n`. Never mark a change `kept` from an incomplete comparison.
+Use `rolled_back` when the edit was reverted. Record the actual post-change `rate` and settled-task count `n`. Never mark a change `kept` from an incomplete comparison.
