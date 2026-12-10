@@ -222,6 +222,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	// Collect typed evidence before markers invalidate its metadata, then mark
 	// the public history like the Team page above.
 	markNativeModelHistoryFace(t, snapshot, faces, marked)
+	markNativeRetroDeliveryFace(t, faces, marked)
 	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
 		faces[name] = render
 	}
