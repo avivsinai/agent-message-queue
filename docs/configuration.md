@@ -50,19 +50,22 @@ the mark and the closed identities after the binding is removed. Retained
 consultant mailboxes provide allocation evidence if the close record is
 removed. Outside total loss of the binding, journal, and close record, mailbox
 names do not affect allocation. Total loss permits mailbox-based resume and
-AMQ logs it when retained mailboxes add earlier consultants. Removing a seat never lowers the mark or permits reuse.
-Setup retains
-every declaration and provisions every consultant mailbox on each idempotent
-rerun.
+AMQ logs it when retained mailboxes add earlier consultants. Removing a seat
+never lowers the mark or permits reuse. Setup retains every declaration and
+provisions every consultant mailbox on each idempotent rerun.
 
-With consultants, tmux uses the main layout: the lead keeps 70% of the top row
-and all consultants share the remaining 30% equally. Coders share the row below.
-The one-consultant layout is unchanged. A detached tmux session uses the
-caller's terminal size. Before creating a pane, AMQ refuses a width that gives
-each consultant fewer than 10 columns after accounting for pane dividers. No
-other limit applies to the number of
-consultants. Other backends refuse this ratio layout rather than approximating
-it.
+With consultants, tmux and Ghostty use the main layout: the lead keeps 70% of
+the top row and all consultants share the remaining 30% equally. Coders share
+the row below. The one-consultant tmux layout is unchanged. A detached tmux
+session uses the caller's terminal size. Before creating a pane, tmux refuses
+a width that gives each consultant fewer than 10 columns after accounting for
+pane dividers. No other limit applies to the number of consultants.
+
+Ghostty measures terminal columns, sizes the nested consultant tree from right
+to left, and sets the lead last. It does not use window-wide equalization. The
+same 10-column minimum applies. Unavailable, stalled, or undersized geometry
+leaves the valid split tree in place and logs the reason without failing the
+launch. Other backends refuse this ratio layout rather than approximating it.
 
 ## Renamed harness executables
 
