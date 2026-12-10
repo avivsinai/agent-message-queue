@@ -65,7 +65,7 @@
 .team-pill { padding: .25rem .75rem; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: var(--surface); font-size: .8125rem; overflow-wrap: anywhere; }
 .team-compose .composer { max-width: 45rem; margin: 0 auto; padding: .875rem 1rem .625rem; border: 1px solid var(--line); border-radius: 1.125rem; background: var(--surface); box-shadow: 0 1px 2px oklch(20% 0 0 / 6%); }
 .team-compose .composer:focus-within { border-color: var(--ink); }
-.team-compose .composer-text { min-height: 5.5rem; padding: 0; border: 0; border-radius: 0; background: transparent; resize: vertical; }
+.team-compose .composer-text { min-height: 2.75rem; padding: 0; border: 0; border-radius: 0; background: transparent; resize: vertical; }
 .team-compose .composer-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem; margin-top: .375rem; }
 .team-compose .composer-send { border-color: var(--ink); background: var(--ink); color: var(--page); }
 .team-compose .composer-send:hover { border-color: var(--ink); background: var(--ink); }

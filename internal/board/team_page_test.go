@@ -52,6 +52,13 @@ func TestTeamQuoteTextUsesSubjectOrFirst160Runes(t *testing.T) {
 	}
 }
 
+func TestTeamIdleSeatUsesSolidGlyph(t *testing.T) {
+	faces := teamAgentFaces([]TeamSeat{{State: StationQuiet}})
+	if len(faces) != 1 || faces[0].Glyph != "●" || faces[0].StateWord != "idle" {
+		t.Fatalf("idle Team seat = %+v", faces)
+	}
+}
+
 func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	mission := TeamChatMessage{ID: "start-1", Subject: "Mission from the lead", From: "hub", FromRole: "coordinator", To: []string{"captain"}, Created: "2026-12-08T11:00:00Z"}
 	report := TeamChatMessage{ID: "report-1", From: "captain", FromRole: "lead", To: []string{"hub"}, Created: "2026-12-08T19:00:00Z"}
@@ -129,7 +136,7 @@ func TestTeamPageUsesReferenceSectionsAndReadOnlyDisclosures(t *testing.T) {
 	if err := writeLiveHTML(&authorized, Model{TeamPage: view}, "fixture-write-authority", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, wanted := range []string{`<section class="team-compose owner-send" aria-label="Message alpha">`, `data-owner-send-form data-session="alpha" data-handle="captain"`, `placeholder="Message alpha. The lead records it, then passes it on."`, `<span class="team-pill">To: lead</span><input type="hidden" data-owner-send-kind value="todo">`, `class="composer-send" type="submit">Send</button>`} {
+	for _, wanted := range []string{`<section class="team-compose owner-send" aria-label="Message alpha">`, `data-owner-send-form data-session="alpha" data-handle="captain"`, `rows="1"`, `placeholder="Message alpha. The lead records it, then passes it on."`, `<span class="team-pill">To: lead</span><input type="hidden" data-owner-send-kind value="todo">`, `class="composer-send" type="submit">Send</button>`} {
 		if !strings.Contains(authorized.String(), wanted) {
 			t.Errorf("authorized Team composer lacks %q", wanted)
 		}

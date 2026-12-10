@@ -93,10 +93,14 @@ func teamRoleLabel(role string) string {
 func teamAgentFaces(seats []TeamSeat) []teamAgentFace {
 	faces := make([]teamAgentFace, 0, len(seats))
 	for _, seat := range seats {
+		glyph := seat.State.Glyph()
+		if seat.State == StationQuiet {
+			glyph = "●"
+		}
 		faces = append(faces, teamAgentFace{
 			Handle: seat.Handle, Role: seat.Role, RoleLabel: teamRoleLabel(seat.Role),
 			Directory: seat.Cwd, Model: seat.Model, Harness: seat.Harness,
-			State: string(seat.State), StateWord: teamStationWord(seat.State), Glyph: seat.State.Glyph(),
+			State: string(seat.State), StateWord: teamStationWord(seat.State), Glyph: glyph,
 			Why: seat.StateWhy, Activity: seat.Activity, Spend: seat.Spend,
 		})
 	}

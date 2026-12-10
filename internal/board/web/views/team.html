@@ -57,7 +57,7 @@
         </div>
         {{if and $.WriteToken $team.OwnerSendSession $team.OwnerSendHandle}}<section class="team-compose owner-send" aria-label="Message {{$team.Name}}">
           <form class="composer" data-owner-send-form data-session="{{$team.OwnerSendSession}}" data-handle="{{$team.OwnerSendHandle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
-            <label class="sr-only" for="team-message-text-{{$team.OwnerSendSession}}">Message to the team lead</label><textarea id="team-message-text-{{$team.OwnerSendSession}}" class="composer-text" rows="4" required data-owner-send-text placeholder="Message {{$team.Name}}. The lead records it, then passes it on."></textarea>
+            <label class="sr-only" for="team-message-text-{{$team.OwnerSendSession}}">Message to the team lead</label><textarea id="team-message-text-{{$team.OwnerSendSession}}" class="composer-text" rows="1" required data-owner-send-text placeholder="Message {{$team.Name}}. The lead records it, then passes it on."></textarea>
             <div class="composer-row"><span class="team-pill">To: lead</span><input type="hidden" data-owner-send-kind value="todo"><button class="composer-send" type="submit">Send</button></div>
             <p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
           </form>
