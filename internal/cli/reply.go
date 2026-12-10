@@ -73,7 +73,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 	common.Me = me
 	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(common.Root, me); err != nil {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
 		}
 	}

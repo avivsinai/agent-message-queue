@@ -93,7 +93,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	}
 	common.Me = me
 	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(common.Root, me); err != nil {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
 		}
 	}

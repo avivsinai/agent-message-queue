@@ -347,7 +347,7 @@ func guardOwnerProofWrite(root, me string) error {
 	if !pinned && managedPins {
 		return ContextMismatchError("owner-proof writes with managed session pins require AM_ME; use an unpinned owner terminal")
 	}
-	if (managedPins || sessionguard.InAgentSession()) && (!pinned || actor == reservedHumanHandle) {
+	if sessionguard.InAgentSession() && (!pinned || actor == reservedHumanHandle) {
 		return ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session")
 	}
 	if rawRoot, rootPinned := os.LookupEnv(envRoot); rootPinned {
@@ -355,7 +355,10 @@ func guardOwnerProofWrite(root, me string) error {
 			return ContextMismatchError("owner-proof writes require nonempty AM_ROOT and --root values")
 		}
 		target, source := absPath(resolveRoot(root)), absPath(resolveRoot(rawRoot))
-		if target != source && !sameTreeIdentity(target, source) {
+		// A base pin covers its direct child sessions. A session pin does
+		// not cover a sibling; the final routed root is checked as well.
+		baseChild := sameTreeIdentity(filepath.Dir(target), source)
+		if target != source && !sameTreeIdentity(target, source) && !baseChild {
 			return ContextMismatchError("owner-proof write root %q does not match AM_ROOT %q; use the pinned root or an unpinned owner terminal", root, rawRoot)
 		}
 	}

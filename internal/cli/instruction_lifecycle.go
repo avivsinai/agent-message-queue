@@ -23,7 +23,7 @@ func actorInstructionFlags(common *commonFlags) error {
 	if err := requireMe(common.Me); err != nil {
 		return err
 	}
-	if err := guardOwnerProofWrite(common.Root, common.Me); err != nil {
+	if err := guardOwnerProofWrite(resolveRoot(common.Root), common.Me); err != nil {
 		return err
 	}
 	me, err := normalizeHandle(common.Me)

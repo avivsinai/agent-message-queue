@@ -46,7 +46,7 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 		return err
 	}
 	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(common.Root, me); err != nil {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
 		}
 	}

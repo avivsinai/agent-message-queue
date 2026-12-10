@@ -236,9 +236,10 @@ history is not treated as permission or completion.
 For native capture, lifecycle mutations, reserved-owner sends, and destructive
 capture cleanup, a set `AM_ME` must be a valid canonical handle and the actor
 must match it. A set empty value, surrounding whitespace, malformed value, or
-mismatched actor fails with a context mismatch. When `AM_ROOT` is set, an
-explicit `--root` and a root resolved through `--session` must name that same
-root. A marked agent session without an identity pin cannot perform an
+mismatched actor fails with a context mismatch. When `AM_ROOT` names a
+session, an explicit `--root` and a root resolved through `--session` must
+name that same session. A matching actor may select a direct child session of
+an `AM_ROOT` base; sibling and unrelated root changes are refused. A marked agent session without an identity pin cannot perform an
 owner-proof write. Full managed-session pins also require `AM_ME`; only
 `AM_ROOT` alone has the plain-terminal fallback. An agent can never act as
 `user`, even with `AM_ME=user` and no harness-specific marker. Destructive cleanup with owner-evidence

@@ -131,7 +131,7 @@ func runThreadSettle(args []string) error {
 		return UsageError("--me: %v", err)
 	}
 	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(common.Root, me); err != nil {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
 		}
 	}

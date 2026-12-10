@@ -70,7 +70,7 @@ func runInstructionConfigure(args []string) error {
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
 	}
-	if err := guardOwnerProofWrite(common.Root, common.Me); err != nil {
+	if err := guardOwnerProofWrite(resolveRoot(common.Root), common.Me); err != nil {
 		return err
 	}
 	if !common.JSON {
@@ -160,7 +160,7 @@ func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 	if wire.StubID != "" {
 		return writeJSON(os.Stdout, instruction.CaptureResult{Reason: "amq_granted_stub"})
 	}
-	if err := guardOwnerProofWrite(common.Root, wire.Seat); err != nil {
+	if err := guardOwnerProofWrite(resolveRoot(common.Root), wire.Seat); err != nil {
 		return err
 	}
 	if common.Me != "" {

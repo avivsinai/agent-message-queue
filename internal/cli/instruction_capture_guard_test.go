@@ -165,7 +165,7 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 		{name: "agent session without pin", marker: envClaudeSession},
 		{name: "agent session with owner pin", pin: &owner, marker: envClaudeSession},
 		{name: "managed session without handle", managed: true},
-		{name: "unmarked managed seat with owner pin", pin: &owner, managed: true},
+		{name: "managed seat without harness marker", pin: &owner, marker: sessionguard.ManagedSessionEnv, managed: true},
 		{name: "root identity pin without handle", managedRootID: true},
 		{name: "base root identity pin without handle", managedBaseRootID: true},
 	} {
@@ -330,6 +330,36 @@ func TestOwnerProofInstructionSessionCannotWidenAMRoot(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOwnerProofBaseRootMaySelectDirectSession(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	for _, name := range []string{envBaseRoot, envRootID, envBaseRootID, envSession} {
+		setOptionalEnv(t, name, "", false)
+	}
+	base := t.TempDir()
+	child := filepath.Join(base, "owner")
+	for _, root := range []string{base, child, filepath.Join(base, "alpha")} {
+		if err := runInit([]string{"--root", root, "--agents", "lead,user"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(envRoot, base)
+	for _, actor := range []string{"user", "lead", ""} {
+		setOptionalEnv(t, envMe, actor, actor != "")
+		commandActor := actor
+		if commandActor == "" {
+			commandActor = "user"
+		}
+		if err := guardOwnerProofWrite(child, commandActor); err != nil {
+			t.Fatalf("%q could not select a direct child of its base: %v", actor, err)
+		}
+	}
+	t.Setenv(envMe, "lead")
+	t.Setenv(envRoot, filepath.Join(base, "alpha"))
+	if err := guardOwnerProofWrite(child, "lead"); err == nil || GetExitCode(err) != ExitContextMismatch {
+		t.Fatalf("lead widened its session root to a sibling: %v", err)
 	}
 }
 
