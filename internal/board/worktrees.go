@@ -88,15 +88,11 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 }
 
 func removeWorktreeCommand(projectDir, path string) (string, bool) {
-	base := filepath.Clean(projectDir)
-	if resolved, err := filepath.EvalSymlinks(base); err == nil {
-		base = resolved
-	}
-	target, err := filepath.Rel(base, path)
-	if err != nil || target == "." {
+	argv := workspace.RemoveCommandArgv(projectDir, path)
+	if argv == nil {
 		return "", false
 	}
-	return Quote([]string{"git", "worktree", "remove", "--", "./" + target}), true
+	return Quote(argv), true
 }
 
 func labelRemovableWorktrees(worktrees []RemovableWorktree) {
