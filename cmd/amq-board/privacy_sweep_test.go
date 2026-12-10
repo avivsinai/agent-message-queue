@@ -317,9 +317,9 @@ func privacyLeakLocations(output []byte, marker, class string) []string {
 			fields = append(fields, "field:Service.PlanPath")
 		case strings.HasPrefix(trimmed, "Board route is the base session of "):
 			fields = append(fields, "field:Service.Route")
-		case strings.Contains(line, "unbound native task list "):
+		case strings.Contains(line, "unbound native task list ") && (class == "actual-home" || class == "unbound-list"):
 			fields = append(fields, "field:ClaudeListCoverage.Detail")
-		case strings.Contains(line, "enumerated message body missing in "):
+		case strings.Contains(line, "enumerated message body missing in ") && class == "project-dir":
 			if strings.Contains(line, "requests may be missing") {
 				fields = append(fields, "field:RequestCoverage.Detail")
 			} else {
@@ -345,7 +345,7 @@ func privacyLeakFace(name string) string {
 
 func privacyLeakFollowUp(face, field, class string) string {
 	lower := strings.ToLower(field)
-	if strings.Contains(lower, "coverage") && (class == "actual-home" || class == "unbound-list") {
+	if (field == "field:Action.Command" || strings.Contains(lower, "coverage")) && (class == "actual-home" || class == "unbound-list") {
 		return "t-leak-claude-gap"
 	}
 	if class == "home" || class == "actual-home" && !strings.HasPrefix(face, "service_") && !strings.Contains(face, "claude-list") {
