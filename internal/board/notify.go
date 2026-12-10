@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
@@ -329,6 +330,27 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		if !stale {
+			// The owner deadline is independent of the lead's configured dialog wait.
+			for _, st := range report.Model.Stations {
+				if st.Session != plan.Session || st.Dialog == nil || st.Dialog.OpenedAt.IsZero() || now.Sub(st.Dialog.OpenedAt) < 15*time.Minute {
+					continue
+				}
+				problem, ok := st.waitingDialogProblem(now)
+				if !ok {
+					continue
+				}
+				incident := problem.Incident()
+				if active[incident] && (slices.Contains(plan.Recipients, reservedHuman) || slices.Contains(plan.Recipients, st.Handle)) {
+					// The ordinary recipient loop already attempted the owner this pass.
+					continue
+				}
+				active[incident] = true
+				if _, sent := delivered[plan.deliveredPair(incident, reservedHuman)]; !sent {
+					if err := deliver(problem, reservedHuman, false); err != nil {
+						failures = append(failures, err)
+					}
+				}
+			}
 			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
 		}
 		if canPrune {
@@ -484,6 +506,9 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	text := problem.Text
 	if problem.noticeText != "" {
 		text = problem.noticeText
+	}
+	if recipient == reservedHuman {
+		text += dialogguard.Bracket(problem.dialogWhat)
 	}
 	if seatTargeted {
 		switch problem.Kind {
