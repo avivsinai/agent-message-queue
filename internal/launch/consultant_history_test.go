@@ -1,6 +1,7 @@
 package launch
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -31,6 +32,57 @@ func TestNextConsultantNHonorsLegacyAndHighWater(t *testing.T) {
 				t.Fatalf("NextConsultantN = %d, want %d", got, test.want)
 			}
 		})
+	}
+}
+
+func TestReconcileConsultantHighWaterSurvivesBindingCrash(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-consultant-2")
+	req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+	cfg, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[{"n":1,"program":"codex","model":"gpt-astra"},{"n":2,"program":"codex","model":"gpt-astra"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Config = cfg
+	req.CrashHook = func(stage string) error {
+		if stage == "binding_written" {
+			return errors.New("stop before journal clear")
+		}
+		return nil
+	}
+	if _, err := Reconcile(req); err == nil || !strings.Contains(err.Error(), "stop before journal clear") {
+		t.Fatalf("crash error = %v", err)
+	}
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal, err := LoadJournal(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding.ConsultantHighWater != 2 || journal.ConsultantHighWater != 2 {
+		t.Fatalf("crash high-water: binding=%d journal=%d", binding.ConsultantHighWater, journal.ConsultantHighWater)
+	}
+	if next := NextConsultantN(cfg, &binding, &journal); next != 3 {
+		t.Fatalf("next n after crash = %d, want 3", next)
+	}
+
+	req.CrashHook = nil
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 0 {
+		t.Fatalf("recovery = %#v, %v", result, err)
+	}
+	binding, err = LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if binding.ConsultantHighWater != 2 || NextConsultantN(cfg, &binding, nil) != 3 {
+		t.Fatalf("recovery lowered or reused identity: %#v", binding)
+	}
+	if _, err := LoadJournal(req.Root); !os.IsNotExist(err) {
+		t.Fatalf("recovered journal was not cleared: %v", err)
 	}
 }
 

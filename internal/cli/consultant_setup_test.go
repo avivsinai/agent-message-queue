@@ -19,6 +19,89 @@ func TestSetupRerunFleetPreservesConsultantDeclaration(t *testing.T) {
 	testSetupRerunPreservesConsultantDeclaration(t, true)
 }
 
+func TestSetupRerunProvisionsEveryNumberedConsultantMailbox(t *testing.T) {
+	project := setupProjectFixture(t, "claude", "codex")
+	if _, err := captureEnvStdout(t, func() error {
+		return runSetup([]string{"-y", "--agents", "claude,codex", "--default-session", "collab", "--launcher-preference", "commands"})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project, setupConfigPath)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := launch.ParseProjectConfig(setupConfigPath, raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Consultants = []launch.ProjectConsultantConfig{
+		{N: 1, Program: "codex", Model: "gpt-astra"},
+		{N: 2, Program: "codex", Model: "gpt-astra"},
+	}
+	declaration, err := launch.MarshalProjectConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, declaration, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var rootDeclaration amqrc
+	var rosterData []byte
+	var priorConfig string
+	for run := 0; run < 2; run++ {
+		if _, err := captureEnvStdout(t, func() error { return runSetup([]string{"-y", "--json"}) }); err != nil {
+			t.Fatal(err)
+		}
+		currentConfig, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run == 1 && string(currentConfig) != priorConfig {
+			t.Fatalf("setup rerun changed project declaration")
+		}
+		priorConfig = string(currentConfig)
+		parsed, err := launch.ParseProjectConfig(setupConfigPath, currentConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(parsed.Consultants) != 2 || len(parsed.Agents) != 4 {
+			t.Fatalf("setup numbered consultants = %#v", parsed)
+		}
+		rootData, err := os.ReadFile(filepath.Join(project, ".amqrc"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(rootData, &rootDeclaration); err != nil {
+			t.Fatal(err)
+		}
+		currentRoster, err := os.ReadFile(filepath.Join(rootDeclaration.Root, "meta", "config.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run == 1 && string(currentRoster) != string(rosterData) {
+			t.Fatalf("setup rerun changed roster:\nfirst %s\nsecond %s", rosterData, currentRoster)
+		}
+		rosterData = currentRoster
+	}
+	var roster struct {
+		Agents []string `json:"agents"`
+	}
+	if err := json.Unmarshal(rosterData, &roster); err != nil {
+		t.Fatal(err)
+	}
+	for _, handle := range []string{"collab-consultant-1", "collab-consultant-2"} {
+		if !slices.Contains(roster.Agents, handle) {
+			t.Errorf("setup roster agents = %v, missing %q", roster.Agents, handle)
+		}
+		info, err := os.Stat(filepath.Join(rootDeclaration.Root, "agents", handle, "inbox", "new"))
+		if err != nil || !info.IsDir() {
+			t.Errorf("consultant inbox for %s: info=%v err=%v", handle, info, err)
+		}
+	}
+}
+
 func testSetupRerunPreservesConsultantDeclaration(t *testing.T, fleet bool) {
 	t.Helper()
 	for _, test := range []struct {
