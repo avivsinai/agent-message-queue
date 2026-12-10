@@ -200,6 +200,7 @@ type modelTaskProjection struct {
 	task                ModelTask
 	attribution         ModelAttribution
 	deliveries          []modelDelivery
+	fixOf               modelTaskKey
 	claimKeys           map[string]bool
 	reviews             []modelReview
 	cycles              map[modelReviewCycle]string
@@ -219,13 +220,12 @@ func newModelTaskProjection(key modelTaskKey) *modelTaskProjection {
 	}
 }
 
-func ensureModelTaskProjection(byID map[modelTaskKey]*modelTaskProjection, taskKeys map[string][]modelTaskKey, key modelTaskKey) *modelTaskProjection {
+func ensureModelTaskProjection(byID map[modelTaskKey]*modelTaskProjection, key modelTaskKey) *modelTaskProjection {
 	if projection := byID[key]; projection != nil {
 		return projection
 	}
 	projection := newModelTaskProjection(key)
 	byID[key] = projection
-	taskKeys[key.task] = append(taskKeys[key.task], key)
 	return projection
 }
 
@@ -237,46 +237,53 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 		}
 	}
 	byID := map[modelTaskKey]*modelTaskProjection{}
-	taskKeys := map[string][]modelTaskKey{}
 	for _, event := range events {
-		// Later evidence belongs only to the delivery cohort and its fix
-		// lineages. A later new delivery cannot enter the earlier cohort.
-		retains := retained[event.taskKey()] || retained[event.keyForTask(event.fixOf)]
-		if event.kind == modelEventReviewed && event.hasRetainedScope(retained) {
-			retains = true
-		}
-		if !event.at.Before(window.Until) && !retains {
+		// Later non-review evidence belongs only to the delivery cohort and
+		// its fix lineages. Late reviews are checked against each candidate
+		// projection below, so another session's lineage cannot admit them.
+		late := !event.at.Before(window.Until)
+		if late && event.kind != modelEventReviewed && !retained[event.taskKey()] && !retained[event.keyForTask(event.fixOf)] {
 			continue
 		}
 		if event.kind == modelEventFixOf {
-			s.noteModelEscape(byID, taskKeys, event)
+			s.noteModelEscape(byID, event)
 			continue
 		}
 		if event.kind == modelEventReviewed {
 			joined := false
-			for _, key := range taskKeys[event.task] {
+			scopes := event.scopes
+			if len(scopes) == 0 {
+				root := event.root
+				if root == "" {
+					root = event.namespace
+				}
+				scopes = []modelEventScope{{root: root}}
+			}
+			for _, scope := range scopes {
+				key := modelTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
 				projection := byID[key]
-				if projection == nil || !event.hasTaskScope(key) {
+				if projection == nil || late && !retained[key] && !retained[projection.fixOf] {
 					continue
 				}
 				projection.noteModelReview(s, event)
 				joined = true
+				break
 			}
-			if !joined {
+			if !joined && !late {
 				// No existing delivery has a copy of this review. Preserve the
 				// review-before-delivery diagnosis in its canonical session only.
-				ensureModelTaskProjection(byID, taskKeys, event.taskKey()).noteModelReview(s, event)
+				ensureModelTaskProjection(byID, event.taskKey()).noteModelReview(s, event)
 			}
 			continue
 		}
-		projection := ensureModelTaskProjection(byID, taskKeys, event.taskKey())
+		projection := ensureModelTaskProjection(byID, event.taskKey())
 		switch event.kind {
 		case modelEventAudited:
 			if projection.task.SHA != nil && event.sha == *projection.task.SHA {
 				projection.task.Audited = true
 			}
 		case modelEventDelivered:
-			s.noteModelDelivery(byID, taskKeys, projection, event)
+			s.noteModelDelivery(byID, projection, event)
 		}
 	}
 	projections := make([]*modelTaskProjection, 0, len(byID))
@@ -342,20 +349,21 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 	return tasks, findings, reviewCycles
 }
 
-func (s Snapshot) noteModelEscape(byID map[modelTaskKey]*modelTaskProjection, taskKeys map[string][]modelTaskKey, event modelEvent) {
+func (s Snapshot) noteModelEscape(byID map[modelTaskKey]*modelTaskProjection, event modelEvent) {
 	if event.fixOf == "" {
 		return
 	}
-	original := ensureModelTaskProjection(byID, taskKeys, event.keyForTask(event.fixOf))
+	original := ensureModelTaskProjection(byID, event.keyForTask(event.fixOf))
 	original.escaped = true
 	if len(original.deliveries) == 0 || !original.deliveries[0].event.at.Before(event.at) {
 		original.markOrderUnknown("original_delivery_missing")
 	}
 }
 
-func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, taskKeys map[string][]modelTaskKey, projection *modelTaskProjection, event modelEvent) {
+func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, projection *modelTaskProjection, event modelEvent) {
+	projection.fixOf = event.keyForTask(event.fixOf)
 	if event.fixOf != "" {
-		s.noteModelEscape(byID, taskKeys, event)
+		s.noteModelEscape(byID, event)
 	}
 	key := event.at.Format(time.RFC3339Nano) + "\x00" + event.seat.Session + "\x00" + event.seat.Handle + "\x00" + event.sha
 	if projection.claimKeys[key] {

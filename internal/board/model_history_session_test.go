@@ -122,6 +122,102 @@ func TestModelHistoryLateFixReviewJoinsThroughDeliveryCopy(t *testing.T) {
 	}
 }
 
+func TestModelHistoryReviewSettlesOnlyFirstMatchingDelivery(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-first-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-first", strings.Repeat("a", 40), "S"), "task:t-first")
+	modelHistoryEvent(t, &state, created, "d-first-b", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-first", strings.Repeat("b", 40), "M"), "task:t-first")
+	modelHistoryEvent(t, &state, created, "r-first", "beta", "beta-lead", "review_response", 32, modelHistoryReview("t-first", "pass", 1, false), "task:t-first")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-first-a", "/session-roots/alpha", "alpha")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-first-b", "/session-roots/beta", "beta")
+	review := modelHistorySetScope(t, &state, state.BaseRoot+"#r-first", "/session-roots/beta", "beta")
+	review.Copies = []MessageCopy{{Root: "/session-roots/beta", Session: "beta"}, {Root: "/session-roots/alpha", Session: "alpha"}}
+	state.Messages[review.Key] = review
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settled := 0
+	for _, task := range history.Tasks {
+		switch task.Seat {
+		case "alpha-1":
+			if task.FinalVerdict != nil {
+				t.Fatalf("one review also settled alpha: %+v", task)
+			}
+		case "beta-1":
+			if task.FinalVerdict == nil || *task.FinalVerdict != "pass" {
+				t.Fatalf("first matching beta delivery did not settle: %+v", task)
+			}
+		}
+		if task.FinalVerdict != nil && (*task.FinalVerdict == "pass" || *task.FinalVerdict == "takeover") {
+			settled++
+		}
+	}
+	if settled != 1 {
+		t.Fatalf("one review settled %d tasks, want one", settled)
+	}
+	reviews, err := state.RetroReviewReport(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	commits := 0
+	for _, seat := range reviews.Seats {
+		commits += seat.Commits
+	}
+	if commits != 1 {
+		t.Fatalf("one review verified %d commits, want one", commits)
+	}
+}
+
+func TestModelHistoryLateFixReviewRejectsOtherLineage(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-lineage-original", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-lineage-original", strings.Repeat("a", 40), "S"), "task:t-lineage-original")
+	fixed := modelHistoryDelivery("t-lineage-fix", strings.Repeat("b", 40), "M")
+	fixed["fix-of"] = "t-lineage-original"
+	modelHistoryEvent(t, &state, created, "d-lineage-fix", "beta", "beta-1", "handoff", 40, fixed, "task:t-lineage-fix", "task:fix-of:t-lineage-original")
+	modelHistoryEvent(t, &state, created, "r-lineage-fix", "alpha", "alpha-lead", "review_response", 95, modelHistoryReview("t-lineage-fix", "pass", 1, false), "task:t-lineage-fix", "task:fix-of:t-lineage-original")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-lineage-original", "/session-roots/alpha", "alpha")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-lineage-fix", "/session-roots/beta", "beta")
+	review := modelHistorySetScope(t, &state, state.BaseRoot+"#r-lineage-fix", "/session-roots/alpha", "alpha")
+	review.Copies = []MessageCopy{{Root: "/session-roots/alpha", Session: "alpha"}, {Root: "/session-roots/beta", Session: "beta"}}
+	state.Messages[review.Key] = review
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, task := range history.Tasks {
+		if task.Task != "t-lineage-fix" || task.Seat != "beta-1" {
+			continue
+		}
+		found = true
+		if task.FinalVerdict != nil {
+			t.Fatalf("late review settled a different session's fix lineage: %+v", task)
+		}
+	}
+	if !found {
+		t.Fatalf("beta fix delivery is missing: %+v", history.Tasks)
+	}
+}
+
+func TestModelHistoryReviewDoesNotCrossBaseNamespace(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-base-scope", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-base-scope", strings.Repeat("a", 40), "S"), "task:t-base-scope")
+	modelHistoryEvent(t, &state, created, "r-base-scope", "alpha", "alpha-lead", "review_response", 31, modelHistoryReview("t-base-scope", "pass", 1, false), "task:t-base-scope")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-base-scope", "/session-roots/alpha", "alpha")
+	review := modelHistorySetScope(t, &state, state.BaseRoot+"#r-base-scope", "/session-roots/alpha", "alpha")
+	review.Namespace = "other-base"
+	state.Messages[review.Key] = review
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range history.Tasks {
+		if task.Task == "t-base-scope" && task.Seat == "alpha-1" && task.FinalVerdict != nil {
+			t.Fatalf("another base namespace settled the delivery: %+v", task)
+		}
+	}
+}
+
 func TestModelHistorySameIDSeparateSessionRoots(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	modelHistoryEvent(t, &state, created, "shared-id", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-root-a", strings.Repeat("a", 40), "S"), "task:t-root-a")

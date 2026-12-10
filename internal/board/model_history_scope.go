@@ -50,9 +50,6 @@ func modelMessageScopes(message Message) []modelEventScope {
 		if scope.root == "" {
 			scope.root = canonical.root
 		}
-		if scope.session == "" && scope.root == canonical.root {
-			scope.session = canonical.session
-		}
 		if seen[scope] {
 			continue
 		}
@@ -75,42 +72,4 @@ func (event modelEvent) keyForTask(task string) modelTaskKey {
 		scope.root = event.namespace
 	}
 	return modelTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: task}
-}
-
-func (event modelEvent) hasRetainedScope(retained map[modelTaskKey]bool) bool {
-	if retained[event.taskKey()] {
-		return true
-	}
-	for key := range retained {
-		if key.task != event.task && (event.fixOf == "" || key.task != event.fixOf) {
-			continue
-		}
-		// A fix review belongs to its own task, but the original delivery's
-		// scope is what keeps its late evidence in the cohort.
-		key.task = event.task
-		if event.hasTaskScope(key) {
-			return true
-		}
-	}
-	return false
-}
-
-func (event modelEvent) hasTaskScope(key modelTaskKey) bool {
-	if event.namespace != key.namespace || event.task != key.task {
-		return false
-	}
-	scopes := event.scopes
-	if len(scopes) == 0 {
-		scopes = []modelEventScope{{root: event.root}}
-	}
-	for _, scope := range scopes {
-		if scope.root != key.root {
-			continue
-		}
-		if scope.session != "" && key.session != "" && scope.session != key.session {
-			continue
-		}
-		return true
-	}
-	return false
 }
