@@ -347,11 +347,11 @@ func teamCreateFailure(result board.AnswerResult, step, reason string, cause err
 	return result
 }
 
-func teamIndeterminate(result board.AnswerResult, _ board.Store, request board.TeamCreateRequest, step, reason string, cause error) board.AnswerResult {
+func teamIndeterminate(result board.AnswerResult, store board.Store, request board.TeamCreateRequest, step, reason string, cause error) board.AnswerResult {
 	result = teamCreateFailure(result, step, reason, cause)
 	result.Indeterminate = true
 	if (step == teamMissionSending || step == teamMissionSent) && request.Name != "" && result.CheckThread == "" {
-		result.CheckThread = ownerSendSessionThreadCommand(request.Name, ownerSendRequestThread(board.AnswerRequest{Handle: request.Name + "-lead"}))
+		result.CheckThread = ownerSendThreadCommand(filepath.Join(store.BaseRoot, request.Name), request.Name, ownerSendRequestThread(board.AnswerRequest{Handle: request.Name + "-lead"}))
 	}
 	return result
 }
@@ -1052,7 +1052,7 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 		if sent.ID == "" || sent.Thread == "" || sent.Reason != "" {
 			result.CheckThread = sent.CheckThread
 			if result.CheckThread == "" {
-				result.CheckThread = ownerSendSessionThreadCommand(plan.Request.Name, ownerSendRequestThread(board.AnswerRequest{Handle: lead}))
+				result.CheckThread = ownerSendThreadCommand(plan.SessionRoot, plan.Request.Name, ownerSendRequestThread(board.AnswerRequest{Handle: lead}))
 			}
 			reason := sent.Reason
 			if reason == "" {
