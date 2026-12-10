@@ -25,7 +25,6 @@ type modelEvent struct {
 	task      string
 	taskLink  bool
 	fixOf     string
-	namespace string
 	messageID string
 	// root belongs to the message owner. scopes includes every physical copy
 	// that may join a delivery; review routing never changes root.
