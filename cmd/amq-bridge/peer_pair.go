@@ -61,10 +61,12 @@ func runPeerPair(args []string) error {
 		}
 	})
 	var cfg bridge.DialConfig
+	firstTime := false
 	if *remoteRoot != "" || *remoteBin != "" || fs.NArg() > 0 {
 		if *remoteRoot == "" || *remoteBin == "" || fs.NArg() == 0 {
 			return usageError("first-time pairing needs --remote-root, --remote-bin, and -- ARGV...")
 		}
+		firstTime = true
 		cfg, err = bridge.NewDialConfig(*root, *peer, *remoteRoot, *remoteBin, fs.Args(), *timeout, time.Second)
 	} else {
 		if fs.NArg() != 0 {
@@ -117,7 +119,7 @@ func runPeerPair(args []string) error {
 		return localPinErr
 	}
 	if existingLocal != nil && !localPinMatches(existingLocal, remoteParsed, localAllow) {
-		return fmt.Errorf("local peer %s is already pinned with a different identity; to replace it first run: %s", host, remedy)
+		return fmt.Errorf("local peer %s is already pinned with a different identity or allow list; to replace it first run: %s", host, remedy)
 	}
 	localPinned := existingLocal != nil
 
@@ -126,12 +128,12 @@ func runPeerPair(args []string) error {
 		return fmt.Errorf("remote peer list: %w", err)
 	}
 	remoteRemedy := fmt.Sprintf("amq-bridge peer remove --root %s --host %s --confirm-host %s", cfg.RemoteRoot, localHost, localHost)
-	remotePinned, remotePinMatches, err := parseRemotePin(string(remoteList), localHost, remoteAllow, hex.EncodeToString(localStatic[:]))
+	remotePinned, remotePinMatches, err := parseRemotePin(string(remoteList), localHost, remoteAllow, hex.EncodeToString(localStatic[:]), cfg.RemoteRoot)
 	if err != nil {
 		return err
 	}
 	if remotePinned && !remotePinMatches {
-		return fmt.Errorf("remote peer %s already pins this host with a different identity; on the remote host first run: %s", localHost, remoteRemedy)
+		return fmt.Errorf("remote peer %s already pins this host with a different identity or allow list; on the remote host first run: %s", localHost, remoteRemedy)
 	}
 
 	flushStdinInput()
@@ -162,8 +164,33 @@ func runPeerPair(args []string) error {
 	}
 	fmt.Printf("paired local=%s remote=%s\n", localHost, host)
 	// P1-4: make the next step explicit; pair never saves the dial record.
-	fmt.Printf("next: amq-bridge dial set --root %s %s -- %s\n", *root, host, strings.Join(cfg.Argv, " "))
+	// The printed line runs as printed: dial set needs --peer,
+	// --remote-root and --remote-bin, and every argument is shell-quoted.
+	// A saved-record rerun already has the record, so it prints nothing.
+	if firstTime {
+		args := []string{"amq-bridge", "dial", "set", "--root", *root, "--peer", host.String(),
+			"--remote-root", cfg.RemoteRoot, "--remote-bin", cfg.RemoteBin}
+		if cfg.Timeout != 0 {
+			args = append(args, "--timeout", cfg.Timeout.String())
+		}
+		args = append(args, "--")
+		args = append(args, cfg.Argv...)
+		quoted := make([]string, len(args))
+		for i, arg := range args {
+			quoted[i] = shellQuoteDialArg(arg)
+		}
+		fmt.Printf("next: %s\n", strings.Join(quoted, " "))
+	}
 	return nil
+}
+
+// shellQuoteDialArg quotes one argv element for a POSIX shell when it
+// contains characters the shell would treat specially.
+func shellQuoteDialArg(arg string) string {
+	if arg != "" && !strings.ContainsAny(arg, " \t\n\"'`$&|;<>(){}*?[]#~=!\\") {
+		return arg
+	}
+	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
 // loadLocalPin reads the local pin for host: trusted record and peer store
@@ -221,7 +248,7 @@ func localPinMatches(state *pinState, remoteParsed xferv3.Line, allow string) bo
 // parseRemotePin reads remote `peer list` output for our host. A missing
 // line means the remote has no pin for us. A present line must match the
 // allow list and x25519 half this run would store.
-func parseRemotePin(output, localHost, allow, x25519Hex string) (present bool, matches bool, err error) {
+func parseRemotePin(output, localHost, allow, x25519Hex, remoteRoot string) (present bool, matches bool, err error) {
 	for _, raw := range strings.Split(output, "\n") {
 		line := strings.TrimSpace(raw)
 		if !strings.HasPrefix(line, "host="+localHost+" ") {
@@ -234,7 +261,10 @@ func parseRemotePin(output, localHost, allow, x25519Hex string) (present bool, m
 		}
 		remoteAllow, x25519, found := strings.Cut(allowIn, " x25519=")
 		if !found {
-			return true, false, fmt.Errorf("remote peer list: unrecognized entry %q", line)
+			// An older remote prints no x25519 for its pins: the skew
+			// blocks pairing until the remote is upgraded or the stale
+			// pin is removed there.
+			return true, false, fmt.Errorf("remote peer list: entry %q has no x25519; upgrade the remote amq-bridge, or run amq-bridge peer remove --root %s --host %s --confirm-host %s on the remote", line, remoteRoot, localHost, localHost)
 		}
 		return true, remoteAllow == allow && x25519 == x25519Hex, nil
 	}
@@ -285,7 +315,8 @@ func runDialCommand(cfg bridge.DialConfig, remoteArgs []string, stdin []byte) ([
 	if err != nil {
 		return nil, err
 	}
-	waitErr := waitDialProcess(ctx, child.cmd, child.kill, child.stderrDone)
+	defer child.finish(nil, nil)
+	waitErr := waitDialProcess(ctx, child.cmd, child.kill, child.stderrReader, child.stderrDone)
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		if line := child.stderr.String(); line != "" {
 			return nil, commandError{code: 4, err: fmt.Errorf("%w: %s", errDialTimeout, line)}
@@ -294,7 +325,10 @@ func runDialCommand(cfg bridge.DialConfig, remoteArgs []string, stdin []byte) ([
 	}
 	if waitErr != nil {
 		if line := child.stderr.String(); line != "" {
-			return nil, fmt.Errorf("remote command failed: %s: %w", line, waitErr)
+			waitErr = fmt.Errorf("remote command failed: %s: %w", line, waitErr)
+		}
+		if mapped, ok := dialChildExitError(waitErr); ok {
+			return nil, mapped
 		}
 		return nil, waitErr
 	}

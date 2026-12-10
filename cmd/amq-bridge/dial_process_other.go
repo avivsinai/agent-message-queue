@@ -14,6 +14,18 @@ func setDialProcessGroup(*exec.Cmd) {}
 
 func killDialProcessGroup(*exec.Cmd) error { return nil }
 
+// foregroundDialTTY is the no-terminal-platform stub: foreground children
+// keep the caller's group and only the direct child is killed.
+type foregroundDialTTY struct{ armed bool }
+
+func prepareForegroundDialTTY() (*foregroundDialTTY, error) {
+	return &foregroundDialTTY{}, nil
+}
+
+func (t *foregroundDialTTY) close() {}
+
+func (t *foregroundDialTTY) restore() {}
+
 func setForegroundDialProcess(cmd *exec.Cmd) {
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
@@ -32,4 +44,8 @@ func killDialProcess(cmd *exec.Cmd) error {
 		return nil
 	}
 	return err
+}
+
+func applyForegroundDialProcess(cmd *exec.Cmd, _ *foregroundDialTTY) {
+	setForegroundDialProcess(cmd)
 }

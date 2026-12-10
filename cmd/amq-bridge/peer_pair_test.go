@@ -105,14 +105,23 @@ func TestPeerPairDialRefusesMissingHostIdentity(t *testing.T) {
 	}{
 		{name: "missing local host id", broken: "local"},
 		{name: "missing remote host id", broken: "remote"},
+		{name: "local root holds the remote host id", broken: "swapped"},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			localRoot, remoteRoot := missingLocalRoot, missingRemoteRoot
-			if tc.broken == "local" {
+			switch tc.broken {
+			case "local":
 				// Fresh roots per row: ensureHostID only on the healthy side.
 				localRoot = newBridgeRoot(t, "local")
 				remoteRoot = newBridgeRoot(t, "remote")
+				ensureHostID(t, remoteRoot, "linux")
+			case "swapped":
+				// The local root carries the REMOTE host id: pairing must
+				// refuse it, not pair as the wrong host.
+				localRoot = newBridgeRoot(t, "local")
+				remoteRoot = newBridgeRoot(t, "remote")
+				ensureHostID(t, localRoot, "linux")
 				ensureHostID(t, remoteRoot, "linux")
 			}
 			old := pairStdinIsTerminal
@@ -466,16 +475,6 @@ func assertPaired(t *testing.T, root, hostName, allow string, publicKey []byte) 
 	}
 }
 
-func buildBridgeBinary(t *testing.T) string {
-	t.Helper()
-	bin := filepath.Join(t.TempDir(), "amq-bridge")
-	cmd := exec.Command("go", "build", "-o", bin, ".")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("build bridge: %v\n%s", err, output)
-	}
-	return bin
-}
-
 func TestPeerPairDialValidatesAllowInBeforeTransport(t *testing.T) {
 	root := newBridgeRoot(t, "local")
 	ensureHostID(t, root, "mac")
@@ -590,6 +589,7 @@ printf '%%s\n' "$in" | AM_ROOT=%[2]q "$@"
 	}
 	cmd.Stderr = cmd.Stdout
 	var output bytes.Buffer
+	readerDone := make(chan struct{})
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -616,6 +616,7 @@ printf '%%s\n' "$in" | AM_ROOT=%[2]q "$@"
 				}
 			}
 			if readErr != nil {
+				close(readerDone)
 				return
 			}
 		}
@@ -633,6 +634,11 @@ printf '%%s\n' "$in" | AM_ROOT=%[2]q "$@"
 	}
 	if err := cmd.Wait(); err != nil {
 		t.Fatalf("peer pair under pty: %v\n%s", err, output.String())
+	}
+	select {
+	case <-readerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("output reader goroutine did not finish")
 	}
 	if !strings.Contains(output.String(), "paired local=mac remote=linux") {
 		t.Fatalf("pairing output = %q", output.String())

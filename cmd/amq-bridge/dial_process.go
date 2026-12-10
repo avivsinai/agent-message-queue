@@ -60,7 +60,7 @@ func runDialExchangeContext(parent context.Context, root, peer string, cfg bridg
 	if exchangeErr != nil || ctx.Err() != nil {
 		cleanupErr = killDialProcessGroup(child.cmd)
 	}
-	waitErr := waitDialProcess(ctx, child.cmd, child.kill, child.stderrDone)
+	waitErr := waitDialProcess(ctx, child.cmd, child.kill, child.stderrReader, child.stderrDone)
 	if cleanupErr != nil && exchangeErr == nil && waitErr == nil {
 		return fmt.Errorf("dial descendant cleanup: %w", cleanupErr)
 	}
@@ -71,6 +71,9 @@ func runDialExchangeContext(parent context.Context, root, peer string, cfg bridg
 		return commandError{code: 4, err: errDialTimeout}
 	}
 	if exchangeErr != nil {
+		if mapped, ok := dialChildExitError(waitErr); ok {
+			return mapped
+		}
 		return exchangeErr
 	}
 	return waitErr
@@ -130,15 +133,24 @@ type dialProcess struct {
 	stderrDone   <-chan struct{}
 	stderrReader io.Closer
 	kill         func() error
+	foreground   *foregroundDialTTY
 }
 
-// finish releases the child's pipes after a completed or failed run.
+// finish releases the child's pipes after a completed or failed run. A
+// foreground holder gives the terminal back to the caller before the pipes
+// close, so the next prompt the operator sees is the bridge's own.
 func (d *dialProcess) finish(stdin io.Closer, stdout io.Closer) {
+	if d.foreground != nil {
+		d.foreground.restore()
+	}
 	if stdin != nil {
 		_ = stdin.Close()
 	}
 	if stdout != nil {
 		_ = stdout.Close()
+	}
+	if d.foreground != nil {
+		d.foreground.close()
 	}
 }
 
@@ -152,8 +164,14 @@ func startDialProcess(ctx context.Context, cfg bridge.DialConfig, args []string,
 	cmd := exec.CommandContext(ctx, cfg.Argv[0], args...)
 	cmd.Env = append([]string{"PATH=" + cfg.Path}, nonPathEnvironment()...)
 	cmd.WaitDelay = 200 * time.Millisecond
+	holder := &foregroundDialTTY{}
 	if foreground {
-		setForegroundDialProcess(cmd)
+		armed, err := prepareForegroundDialTTY()
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		holder = armed
+		applyForegroundDialProcess(cmd, holder)
 	} else {
 		setDialProcessGroup(cmd)
 	}
@@ -216,17 +234,20 @@ func startDialProcess(ctx context.Context, cfg bridge.DialConfig, args []string,
 	}
 	_ = stderrWriter.Close()
 	kill := func() error {
+		if foreground && holder.armed {
+			return killDialProcessGroup(cmd)
+		}
 		if foreground {
 			return killDialProcess(cmd)
 		}
 		return killDialProcessGroup(cmd)
 	}
-	return &dialProcess{cmd: cmd, stderr: stderr, stderrDone: stderrDone, stderrReader: stderrReader, kill: kill}, stdin, stdoutPipe, nil
+	return &dialProcess{cmd: cmd, stderr: stderr, stderrDone: stderrDone, stderrReader: stderrReader, kill: kill, foreground: holder}, stdin, stdoutPipe, nil
 }
 
 // waitDialProcess reaps the child under the context deadline, kills it when
 // the deadline passes, and drains stderr.
-func waitDialProcess(ctx context.Context, cmd *exec.Cmd, kill func() error, stderrDone <-chan struct{}) error {
+func waitDialProcess(ctx context.Context, cmd *exec.Cmd, kill func() error, stderrReader io.Closer, stderrDone <-chan struct{}) error {
 	waitResult := make(chan error, 1)
 	go func() { waitResult <- cmd.Wait() }()
 	var waitErr error
@@ -239,6 +260,10 @@ func waitDialProcess(ctx context.Context, cmd *exec.Cmd, kill func() error, stde
 	if waitErr != nil {
 		_ = kill()
 	}
+	// A descendant can hold the stderr pipe past the child's death. Close
+	// the read end so the copy goroutine finishes and the wait stays
+	// bounded by the timeout instead of the holder's lifetime.
+	_ = stderrReader.Close()
 	select {
 	case <-stderrDone:
 	case <-time.After(200 * time.Millisecond):
