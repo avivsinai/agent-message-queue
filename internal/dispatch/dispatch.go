@@ -452,8 +452,7 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		return exitcode.UsageError("a disposition requires the original requester or user")
 	}
 	var pr source.DispatchPR
-	if o.Disposition == "" || o.Disposition == "done" {
-		var err error
+	if o.Disposition == "" {
 		pr, err = o.assignmentPR(finishRequester)
 		if err != nil {
 			return err
@@ -461,15 +460,10 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		if landed != nil && (!sameLandingPR(*landed, pr) || pr.State != "MERGED" || pr.Commit != landed.Commit) {
 			return fmt.Errorf("PR changed before finish")
 		}
-		if o.Disposition == "done" && pr.Number != 0 {
-			return exitcode.UsageError("a linked PR exists; use the merged PR or an abandonment disposition")
+		if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) {
+			return fmt.Errorf("finish requires a verified merged PR and merge commit")
 		}
-		if o.Disposition == "" {
-			if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) {
-				return fmt.Errorf("finish requires a verified merged PR and merge commit")
-			}
-			o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
-		}
+		o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
 	}
 	o.Result.Opener = current.Opener.ID
 	o.Result.Assignee = seat
