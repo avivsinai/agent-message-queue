@@ -306,7 +306,7 @@ review. See docs/release.md.
   present tense; put a known limitation as one sentence beside an issue link;
   no historical narration; plans and frozen specs belong in issues, PRs, or the
   AMQ spec workflow).
-- Skills: canonical directories live in `skills/{amq-board,amq-builder,amq-cli,amq-lead,amq-remote,amq-reviewer,amq-spec}/`
+- Skills: canonical directories live in `skills/{amq-board,amq-builder,amq-cli,amq-lead,amq-quality-audit,amq-remote,amq-reviewer,amq-spec}/`
   (`.claude/skills/`, `.agents/skills/`, `.grok/skills/` are symlinks). Edit
   canonical directories only, do not create divergent copies, and run
   `make check-skills`; project skills take precedence over user installations.
