@@ -8,6 +8,23 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.246.0](https://github.com/avivsinai/agent-message-queue/compare/v0.245.0...v0.246.0) (2026-12-09)
+
+
+### Features
+
+* **board:** retry seats after model connection errors ([#2093](https://github.com/avivsinai/agent-message-queue/issues/2093)) ([1f0efae](https://github.com/avivsinai/agent-message-queue/commit/1f0efaefdb7418749b1e2d520543a502db9d48ec))
+* **launch:** adopt a running Claude conversation ([#2105](https://github.com/avivsinai/agent-message-queue/issues/2105)) ([77cb784](https://github.com/avivsinai/agent-message-queue/commit/77cb7840b043cb71a169a99a51ffa85670144b1b))
+* **team:** persist committed team records ([#2095](https://github.com/avivsinai/agent-message-queue/issues/2095)) ([9c3a0c9](https://github.com/avivsinai/agent-message-queue/commit/9c3a0c95611442fed8fd0a5abdeb8bd5857777c4))
+* **thread:** settle requests with resolved work ([#2088](https://github.com/avivsinai/agent-message-queue/issues/2088)) ([7f1171f](https://github.com/avivsinai/agent-message-queue/commit/7f1171f58a529c13168983053ad21304474f89f5))
+
+
+### Bug Fixes
+
+* **board:** deduplicate PR notices per head and count AMQ review responses ([#2102](https://github.com/avivsinai/agent-message-queue/issues/2102)) ([35394c2](https://github.com/avivsinai/agent-message-queue/commit/35394c2eed3a59eb77e9f25bb480f4bd98480d0e))
+* **board:** shorten recurring agent notices ([#2111](https://github.com/avivsinai/agent-message-queue/issues/2111)) ([c862875](https://github.com/avivsinai/agent-message-queue/commit/c862875ba54334937f544b553ab0a9f45348af80))
+* **trace:** show the searched queue when a message is missing ([#2109](https://github.com/avivsinai/agent-message-queue/issues/2109)) ([0ae9cd9](https://github.com/avivsinai/agent-message-queue/commit/0ae9cd9b4ebd972ec7f56d95ae829985904fd912))
+
 ## [0.245.0](https://github.com/avivsinai/agent-message-queue/compare/v0.244.0...v0.245.0) (2026-12-09)
 
 
