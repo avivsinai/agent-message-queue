@@ -44,7 +44,7 @@ func HealthLine(m Model, now time.Time) string {
 	if err != nil {
 		return ""
 	}
-	problems = activeProblems(m, problems, now)
+	problems = ActiveProblems(m, problems, now)
 	switch len(problems) {
 	case 0:
 		return "Fleet: no problems"
@@ -71,7 +71,7 @@ func floorProblems(m Model, now time.Time, note *string) []Problem {
 		}
 		return nil
 	}
-	return activeProblems(m, problems, now)
+	return ActiveProblems(m, problems, now)
 }
 
 // dormantProblemWindow is deliberately longer than the liveness and dialog
@@ -116,31 +116,75 @@ func nowWithinFreshness(measured, now time.Time, cfg Config) bool {
 	return !measured.After(now) && now.Sub(measured) <= FreshnessWindow(cfg)
 }
 
-func dormantSeat(m Model, p Problem) (Station, bool) {
-	var found Station
-	matched := false
-	for _, st := range m.Stations {
-		if st.Handle != p.Handle || (p.Session != "" && st.Session != p.Session) {
-			continue
+func rosterActivity(m Model, a RosterAgent) time.Time {
+	observed := time.Time{}
+	for _, source := range m.Sources {
+		if source.Name == "amq" {
+			observed = source.ObservedAt
 		}
-		if st.Wake.Live || st.LastActivity.IsZero() || m.GeneratedAt.Sub(st.LastActivity) <= dormantProblemWindow || !dormantActivitySourcesComplete(m, st) {
-			return Station{}, false
-		}
-		matched = true
-		found = st
 	}
-	return found, matched
+	at, _, _, _ := lastActivity(a, observed)
+	return at
+}
+
+func dormantRosterSeat(m Model, p Problem) bool {
+	matched := false
+	for _, rs := range m.Roster {
+		for _, a := range append(append([]RosterAgent(nil), rs.Agents...), rs.Quiet...) {
+			if a.Human || a.Handle != p.Handle || (p.Session != "" && a.Session != p.Session) {
+				continue
+			}
+			matched = true
+			if a.PresenceSource == "notifier_live" {
+				return false
+			}
+			activity := rosterActivity(m, a)
+			if a.StartedAt.After(activity) {
+				activity = a.StartedAt
+			}
+			if activity.IsZero() || m.GeneratedAt.Sub(activity) <= dormantProblemWindow {
+				return false
+			}
+			// The usage completeness check uses the public station shape only
+			// for its session/handle/harness identity; activity comes from the
+			// complete roster above, including quiet-folded siblings.
+			if !dormantActivitySourcesComplete(m, Station{Session: a.Session, Handle: a.Handle, Harness: a.Harness}) {
+				return false
+			}
+		}
+	}
+	return matched
+}
+
+func dormantDialogStation(m Model, p Problem) (Station, bool) {
+	for _, st := range m.Stations {
+		// Empty Session is an exact base-mailbox identity for dialogs, not
+		// the handle-only wildcard used by shared work obligations.
+		if st.Handle == p.Handle && st.Session == p.Session {
+			return st, true
+		}
+	}
+	return Station{}, false
 }
 
 func dormantProblem(m Model, p Problem, now time.Time) bool {
-	st, dormant := dormantSeat(m, p)
-	if !dormant {
-		return false
-	}
 	switch p.Kind {
 	case ProblemSeatSilentOnWork:
-		return true
+		if p.Request == "" || !dormantRosterSeat(m, p) {
+			return false
+		}
+		for _, ask := range m.openWork {
+			if ask.Key == p.Request && participantMatchesSeat(ask.Owner, Station{Session: p.Session, Handle: p.Handle}) {
+				return !ask.Opened.IsZero() && now.Sub(ask.Opened) > dormantProblemWindow
+			}
+		}
+		return false
 	case ProblemSeatWaitsOnDialog:
+		st, ok := dormantDialogStation(m, p)
+		if !ok || st.Wake.Live || st.LastActivity.IsZero() || now.Sub(st.LastActivity) <= dormantProblemWindow ||
+			!dormantActivitySourcesComplete(m, st) {
+			return false
+		}
 		// A confirmed open dialog remains an active alarm regardless of age.
 		// An unconfirmed marker must itself be old; an old seat does not make
 		// a recent or undated marker dormant.
@@ -154,7 +198,9 @@ func dormantProblem(m Model, p Problem, now time.Time) bool {
 // activeProblems is the Floor/notification view. Check retains the individual
 // obligations as drill-down; this view bounds prolonged-inactive noise and
 // points to that complete, owner-remedy-bearing list.
-func activeProblems(m Model, problems []Problem, now time.Time) []Problem {
+// ActiveProblems returns the bounded operator text view of an already
+// computed Check list. JSON callers retain the original complete drill-down.
+func ActiveProblems(m Model, problems []Problem, now time.Time) []Problem {
 	active := make([]Problem, 0, len(problems))
 	dormant := map[string]int{}
 	for _, p := range problems {

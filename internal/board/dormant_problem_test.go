@@ -67,7 +67,7 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 	if !seenRequests["/base#old"] || !seenRequests["/base#older"] {
 		t.Fatalf("full check omitted an obligation: %+v", silents)
 	}
-	active := activeProblems(m, problems, now)
+	active := ActiveProblems(m, problems, now)
 	if len(active) != 2 || len(byKind(active, ProblemSeatStalled)) != 1 {
 		t.Fatalf("active problems = %+v", active)
 	}
@@ -79,8 +79,9 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 	// Live or recently active seats never become dormant merely because an
 	// obligation is old. Partial activity reads also fail closed.
 	for name, mutate := range map[string]func(*Model){
-		"live wake":          func(m *Model) { m.Stations[0].Wake.Live = true },
-		"recent activity":    func(m *Model) { m.Stations[0].LastActivity = now.Add(-time.Hour) },
+		"live wake":          func(m *Model) { m.Roster[0].Quiet[0].PresenceSource = "notifier_live" },
+		"recent activity":    func(m *Model) { m.Roster[0].Quiet[0].LastReadAt = now.Add(-time.Hour) },
+		"recent seat start":  func(m *Model) { m.Roster[0].Quiet[0].StartedAt = now.Add(-time.Hour) },
 		"partial AMQ":        func(m *Model) { m.Sources[0].Partial = true },
 		"partial usage":      func(m *Model) { m.Usage.Accounts[0].Partial = true },
 		"missing AMQ source": func(m *Model) { m.Sources = nil },
@@ -89,18 +90,25 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 		"held usage":         func(m *Model) { m.Usage.HeldSince = now.Add(-time.Hour) },
 		"missing usage":      func(m *Model) { m.Usage = nil },
 		"unlisted usage":     func(m *Model) { m.Usage.Accounts[0].Listed = false },
+		"recent assignment":  func(m *Model) { m.openWork[0].Opened = now.Add(-time.Hour) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := m
 			candidate.Stations = append([]Station(nil), m.Stations...)
 			candidate.Sources = append([]SourceView(nil), m.Sources...)
+			candidate.Roster = append([]RosterSession(nil), m.Roster...)
+			candidate.openWork = append([]openWorkAsk(nil), m.openWork...)
+			for i := range candidate.Roster {
+				candidate.Roster[i].Agents = append([]RosterAgent(nil), m.Roster[i].Agents...)
+				candidate.Roster[i].Quiet = append([]RosterAgent(nil), m.Roster[i].Quiet...)
+			}
 			if m.Usage != nil {
 				view := *m.Usage
 				view.Accounts = append([]AccountUsage(nil), m.Usage.Accounts...)
 				candidate.Usage = &view
 			}
 			mutate(&candidate)
-			if got := activeProblems(candidate, problems, now); len(got) != 3 || len(byKind(got, ProblemSeatSilentOnWork)) != 2 || byKind(got, ProblemSeatSilentOnWork)[0].Handle != "builder" {
+			if got := ActiveProblems(candidate, problems, now); len(got) != 3 || len(byKind(got, ProblemSeatSilentOnWork)) != 2 || byKind(got, ProblemSeatSilentOnWork)[0].Handle != "builder" {
 				t.Fatalf("active problems = %+v", got)
 			}
 		})
@@ -109,18 +117,17 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 	t.Run("live sibling of handle-only obligation", func(t *testing.T) {
 		candidate := m
 		candidate.Stations = append([]Station(nil), m.Stations...)
-		candidate.Stations[0].Session = ""
-		sibling := candidate.Stations[0]
+		sibling := candidate.Roster[0].Quiet[0]
 		sibling.Session = "s2"
-		sibling.Wake.Live = true
-		candidate.Stations = append(candidate.Stations, sibling)
+		sibling.PresenceSource = "notifier_live"
+		candidate.Roster = append(candidate.Roster, RosterSession{Session: "s2", Agents: []RosterAgent{sibling}})
 		handleOnly := append([]Problem(nil), problems...)
 		for i := range handleOnly {
 			if handleOnly[i].Kind == ProblemSeatSilentOnWork {
 				handleOnly[i].Session = ""
 			}
 		}
-		if got := activeProblems(candidate, handleOnly, now); len(byKind(got, ProblemSeatSilentOnWork)) != 2 {
+		if got := ActiveProblems(candidate, handleOnly, now); len(byKind(got, ProblemSeatSilentOnWork)) != 2 {
 			t.Fatalf("live sibling was hidden: %+v", got)
 		}
 	})
@@ -155,7 +162,7 @@ func TestDormantUnconfirmedDialogDoesNotHideConfirmedPrompt(t *testing.T) {
 	if len(problems) != 4 {
 		t.Fatalf("check = %+v", problems)
 	}
-	active := activeProblems(m, problems, now)
+	active := ActiveProblems(m, problems, now)
 	if len(active) != 3 {
 		t.Fatalf("active dialog problems = %+v", active)
 	}
@@ -179,6 +186,7 @@ func TestNotifyDoesNotSendDormantSilentRequest(t *testing.T) {
 	old := now.Add(-72 * time.Hour)
 	model := Model{
 		PublishedAt: now, GeneratedAt: now, usageMeasuredAt: now,
+		Roster:   []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "builder", Harness: usage.Pi, Counted: true, LastReadAt: old}}}}},
 		Sources:  []SourceView{{Name: "amq", Status: StatusOK, ObservedAt: now}},
 		Usage:    dormantUsage(now, old),
 		Stations: []Station{{Session: "s1", Handle: "builder", Harness: usage.Pi, Counted: true, State: StationOff, LastActivity: old, EvidenceAt: old, lastReadAt: old}},
@@ -250,5 +258,61 @@ func TestNotifyDoesNotSendDormantDialogToOwner(t *testing.T) {
 	}
 	if _, ok := delivered[pair]; !ok {
 		t.Fatalf("dormant owner pass pruned delivery history: %+v", delivered)
+	}
+}
+
+// agent-message-queue-ylp8 review: complete drill-down must not multiply the
+// live seat's nudge volume. The first open request retains the notice role.
+func TestNotifyKeepsOneLiveSilentSeatNudgeWithFullDrillDown(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	model := Model{
+		PublishedAt: now, GeneratedAt: now,
+		Stations: []Station{{
+			Session: "s1", Handle: "builder", Counted: true, State: StationQuiet,
+			EvidenceAt: now.Add(-time.Hour), lastReadAt: now.Add(-time.Hour), Wake: StationWake{Live: true},
+		}},
+		openWork: []openWorkAsk{
+			{Key: "first", Kind: "todo", Subject: "first request", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-2 * time.Hour)},
+			{Key: "second", Kind: "todo", Subject: "second request", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-time.Hour)},
+		},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model { model.PublishedAt, model.GeneratedAt = at, at; return model }
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
+		t.Fatalf("live nudges: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	if len(report.Problems) != 2 {
+		t.Fatalf("drill-down lost obligations: %+v", report.Problems)
+	}
+}
+
+// agent-message-queue-ylp8 review: an empty dialog session is the exact base
+// mailbox, not a wildcard over same-handle stations in named sessions.
+func TestDormantBaseDialogUsesExactSessionMarker(t *testing.T) {
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-72 * time.Hour)
+	account := dormantUsage(now, old).Accounts[0]
+	account.Workers[0].Session = ""
+	m := Model{
+		PublishedAt: now, GeneratedAt: now, usageMeasuredAt: now,
+		Sources: []SourceView{{Name: "amq", Status: StatusOK, ObservedAt: now}},
+		Usage:   &UsageView{Accounts: []AccountUsage{account}},
+		Stations: []Station{
+			{Session: "", Handle: "builder", Harness: usage.Pi, LastActivity: old, Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: old}},
+			{Session: "s2", Handle: "builder", Harness: usage.Pi, LastActivity: now, Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-time.Hour)}},
+		},
+	}
+	problems, err := Check(m, DefaultConfig(), now)
+	if err != nil || len(problems) != 2 {
+		t.Fatalf("dialog check = %+v, %v", problems, err)
+	}
+	active := ActiveProblems(m, problems, now)
+	if len(active) != 1 || active[0].Session != "s2" {
+		t.Fatalf("base dialog borrowed named-session marker: %+v", active)
 	}
 }

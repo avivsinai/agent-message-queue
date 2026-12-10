@@ -746,19 +746,21 @@ The lead decides and closes the todo; the board never edits the template.
   the pi prompts, and the coop exec Startup markers of Claude Code,
   Codex and Cursor.
 
-The Floor groups `seat_silent_on_work` incidents into one bounded dormant
-summary when a seat has no live wake and its newest mail, usage, or presence
-fact is more than 48 hours old. It omits an unconfirmed prompt marker only
+The Floor and plain-text `amq-board check` group `seat_silent_on_work`
+incidents into one bounded dormant summary when the obligation itself and the
+seat's newest mail, usage, presence, or recorded start are all more than 48
+hours old and no wake is live. It omits an unconfirmed prompt marker only
 when that marker itself is more than 48 hours old. Confirmed `state=open`
 dialogs, recent or undated unconfirmed markers, and live or recently active
 seats stay active. Dormancy also requires a fresh complete AMQ read and a
 fresh, complete, non-held usage read mapped to the seat; missing, partial,
 stale, disabled, or unlisted measurements stay active. A missing live wake
-alone never proves dormancy. `amq-board check` and
-`amq-board check --json` remain the drill-down: they retain every known open
-obligation, owning session, and owner-only withdrawal remedy. Dormant
-incidents are not re-sent, but their notification history is retained until
-the incident resolves.
+alone never proves dormancy. `amq-board check --json` is the complete
+drill-down: it retains every known open obligation, owning session, and
+owner-only withdrawal remedy. Both text and JSON exit 6 when any underlying
+problem exists. A live seat still receives only its first silent-work nudge,
+not one nudge per drill-down row. Dormant incidents are not re-sent, but their
+notification history is retained until the incident resolves.
 - `reply_overdue`: an overdue agent reply, owner question or ruling
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered
