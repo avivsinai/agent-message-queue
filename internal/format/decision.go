@@ -446,9 +446,9 @@ func rejectDuplicateKeys(data []byte, path string, fold bool) error {
 	return walkDuplicateKeys(dec, path, fold)
 }
 
-// foldJSONKey uses the same Unicode simple-fold identity as encoding/json's
-// struct field matching. ASCII fast paths are unnecessary for these small keys.
-func foldJSONKey(key string) string {
+// FoldJSONKey returns the Unicode simple-fold identity used by encoding/json's
+// struct field matching. Equal-fold keys have the same result.
+func FoldJSONKey(key string) string {
 	var folded strings.Builder
 	folded.Grow(len(key))
 	for _, r := range key {
@@ -473,7 +473,7 @@ func walkDuplicateKeys(dec *json.Decoder, path string, fold bool) error {
 		keyPath := pathJoin(path, key)
 		identity := key
 		if fold {
-			identity = foldJSONKey(key)
+			identity = FoldJSONKey(key)
 		}
 		if seen[identity] {
 			return fmt.Errorf("duplicate key %q", keyPath)

@@ -278,3 +278,18 @@ func TestCheckContractObjectNamesKeysInSortedOrder(t *testing.T) {
 		t.Fatalf("first refusal = %q, want the first key in sorted order (mm)", first)
 	}
 }
+
+func TestFoldJSONKeyUsesEncodingJSONIdentity(t *testing.T) {
+	for _, group := range [][]string{
+		{"K", "k", "K"},
+		{"S", "s", "ſ"},
+		{"Model", "model", "MODEL"},
+	} {
+		want := FoldJSONKey(group[0])
+		for _, key := range group[1:] {
+			if got := FoldJSONKey(key); got != want {
+				t.Errorf("FoldJSONKey(%q) = %q; want the same identity as %q (%q)", key, got, group[0], want)
+			}
+		}
+	}
+}
