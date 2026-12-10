@@ -1,0 +1,187 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+)
+
+const (
+	upDialDebounce   = time.Second
+	upDialMaxBackoff = 5 * time.Minute
+)
+
+type upDialSchedulerConfig struct {
+	root     string
+	peers    []string
+	debounce time.Duration
+	now      func() time.Time
+	load     func(string, string) (bridge.DialConfig, error)
+	dial     func(context.Context, string, string, bridge.DialConfig) error
+	logf     func(string, ...any)
+	settled  chan<- string
+}
+
+type upDialPeer struct {
+	next       time.Time
+	interval   time.Duration
+	debounceAt time.Time
+	backoff    time.Duration
+	running    bool
+	cancel     context.CancelFunc
+	done       chan error
+}
+
+type upDialScheduler struct {
+	root     string
+	peers    map[string]*upDialPeer
+	debounce time.Duration
+	now      func() time.Time
+	load     func(string, string) (bridge.DialConfig, error)
+	dial     func(context.Context, string, string, bridge.DialConfig) error
+	logf     func(string, ...any)
+	settled  chan<- string
+	mu       sync.Mutex
+	closed   bool
+	wg       sync.WaitGroup
+}
+
+func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
+	if cfg.now == nil {
+		cfg.now = time.Now
+	}
+	if cfg.debounce <= 0 {
+		cfg.debounce = upDialDebounce
+	}
+	if cfg.load == nil {
+		cfg.load = bridge.LoadDialConfig
+	}
+	if cfg.logf == nil {
+		cfg.logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, "amq-bridge: "+format+"\n", args...) }
+	}
+	s := &upDialScheduler{root: cfg.root, settled: cfg.settled, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf}
+	for _, peer := range cfg.peers {
+		s.peers[peer] = &upDialPeer{}
+	}
+	return s
+}
+
+func (s *upDialScheduler) txChanged() {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, peer := range s.peers {
+		peer.debounceAt = now.Add(s.debounce)
+	}
+}
+
+func (s *upDialScheduler) tick(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return
+	}
+	for name, peer := range s.peers {
+		if peer.running || now.Before(peer.next) || now.Before(peer.debounceAt) {
+			continue
+		}
+		cfg, err := s.load(s.root, name)
+		if err != nil {
+			if !errors.Is(err, bridge.ErrDialNotConfigured) {
+				s.logf("dial peer=%s config: %v", name, err)
+			}
+			peer.next = now.Add(upDialDebounce)
+			continue
+		}
+		peer.debounceAt = time.Time{}
+		peer.interval = cfg.Interval
+		peer.next = now.Add(cfg.Interval)
+		peer.running = true
+		peer.done = make(chan error, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		peer.cancel = cancel
+		s.wg.Add(1)
+		go s.run(ctx, name, peer, cfg)
+	}
+}
+
+func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig) {
+	defer s.wg.Done()
+	err := s.dial(ctx, cfg.Root, name, cfg)
+	peer.done <- err
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	now := s.now()
+	peer.running, peer.cancel = false, nil
+	if err != nil {
+		if peer.backoff == 0 {
+			peer.backoff = upDialDebounce
+		} else {
+			peer.backoff *= 2
+		}
+		if peer.backoff > upDialMaxBackoff {
+			peer.backoff = upDialMaxBackoff
+		}
+		peer.next = now.Add(peer.backoff)
+		s.logf("dial peer=%s failed; next=%s: %v", name, now.Add(peer.backoff).Format(time.RFC3339), err)
+	} else {
+		if peer.backoff != 0 {
+			s.logf("dial peer=%s recovered", name)
+		}
+		peer.backoff = 0
+	}
+	s.mu.Unlock()
+	if s.settled != nil {
+		s.settled <- name
+	}
+}
+
+func (s *upDialScheduler) close() {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		s.wg.Wait()
+		return
+	}
+	s.closed = true
+	for _, peer := range s.peers {
+		if peer.cancel != nil {
+			peer.cancel()
+		}
+	}
+	s.mu.Unlock()
+	s.wg.Wait()
+}
+
+var newUpDialer = func(root string) (*upDialScheduler, error) {
+	peers, err := configuredUpDialPeers(root)
+	if err != nil {
+		return nil, err
+	}
+	return newUpDialScheduler(upDialSchedulerConfig{root: root, peers: peers, dial: runDialExchangeContext}), nil
+}
+
+func configuredUpDialPeers(root string) ([]string, error) {
+	peers, err := xferv3.ListPeers(root)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(peers))
+	for _, peer := range peers {
+		if _, err := bridge.LoadDialConfig(root, peer.Host().String()); err == nil {
+			names = append(names, peer.Host().String())
+		} else if !errors.Is(err, bridge.ErrDialNotConfigured) {
+			return nil, err
+		}
+	}
+	return names, nil
+}

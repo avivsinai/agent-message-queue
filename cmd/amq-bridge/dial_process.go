@@ -18,7 +18,11 @@ import (
 var errDialTimeout = errors.New("bridge dial timed out")
 
 func runDialExchange(root, peer string, cfg bridge.DialConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	return runDialExchangeContext(context.Background(), root, peer, cfg)
+}
+
+func runDialExchangeContext(parent context.Context, root, peer string, cfg bridge.DialConfig) error {
+	ctx, cancel := context.WithTimeout(parent, cfg.Timeout)
 	defer cancel()
 	localHost, err := bridge.LoadHostID(root)
 	if err != nil {

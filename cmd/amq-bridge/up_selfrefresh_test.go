@@ -24,6 +24,7 @@ type fakeUpRefreshController struct {
 	replace   error
 	settleErr []error
 	onCheck   func()
+	onReplace func()
 }
 
 func (f *fakeUpRefreshController) Check(time.Time) selfupgrade.Decision {
@@ -41,6 +42,9 @@ func (f *fakeUpRefreshController) Arm(selfupgrade.ImageEvidence, time.Time) erro
 
 func (f *fakeUpRefreshController) Replace(time.Time, []string, []string) error {
 	f.replaces++
+	if f.onReplace != nil {
+		f.onReplace()
+	}
 	return f.replace
 }
 

@@ -193,8 +193,12 @@ cleanup is not available.
 bound and exits 4, releasing the exchange lock. Unix polls stdin readiness without changing descriptor flags and starts a new
 idle bound after progress. Other
 platforms use close-based cancellation. Zero disables that bound. The
-configured `--interval` records the operator's cadence; it does not start a
-supervisor or an automatic dial loop.
+configured `--interval` records the operator's cadence. `amq-bridge up` uses
+it for automatic inbound pulls and also dials one second after activity in
+`bridge/tx/<peer>/`. Dials run off the watch loop. Failed peers back off
+exponentially to five minutes, and self-refresh stops their children before
+replacement. The transport argv and `PATH` are read at `up` start and require a
+restart to change; `interval` and `timeout` are re-read for each exchange.
 
 For a config-only peer submit, enqueue one AMQ message on stdin:
 
