@@ -155,8 +155,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		canPrune := !stale
 		active := map[string]bool{}
-		retainedSilence := map[string]bool{}
-		if migrateLegacySilentRequestDeliveries(delivered, report.Problems, plan.Session) {
+		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
 			if err := plan.Store.writeDelivered(delivered); err != nil {
 				return err
 			}
@@ -223,12 +222,6 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
 			active[incident] = true
-			if problem.Kind == ProblemSeatSilentOnWork && problem.Request != "" {
-				retainedSilence[incident] = true
-				legacy := problem
-				legacy.Request = ""
-				retainedSilence[legacy.Incident()] = true
-			}
 			if plan.AfterServiceGap {
 				switch problem.Kind {
 				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed:
@@ -329,11 +322,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		if canPrune {
 			changed := false
+			retainedSilence := openSilentRequests(report.Model)
 			openHeads := openPRHeads(report.Model)
 			githubIncomplete := githubSourceIncomplete(report.Model)
 
 			for entry := range delivered {
-				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || entry.Session == plan.Session && !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
+				if entry.Session != plan.Session {
+					continue
+				}
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
 					delete(delivered, entry)
 					changed = true
 				}
@@ -505,45 +502,68 @@ func (plan NotifyPlan) deliveredPair(incident, recipient string) deliveredEntry 
 	return deliveredEntry{Incident: incident, To: recipient, Session: plan.Session}
 }
 
-// A pre-request-key seat reservation is evidence for the request it was sent
-// for when it is still the only matching silent request. Preserve its original
-// time rather than immediately replaying a reminder after a board upgrade.
-func migrateLegacySilentRequestDeliveries(delivered map[deliveredEntry]time.Time, problems []Problem, routedSession string) bool {
+// openSilentRequests uses open obligations, not the currently quiet subset.
+// Fresh usage or other work may make Check healthy without changing or
+// resolving any request. The inherited seat-key form remains reserved for
+// model upgrade continuity, never deleted by another session's notifier.
+func openSilentRequests(model Model) map[string]bool {
+	open := map[string]bool{}
+	for _, ask := range model.openWork {
+		if ask.Owner.Project != "" || ask.Owner.Session == "" || ask.Key == "" {
+			continue
+		}
+		open[silentRequestIncident(ask.Owner.Session, ask.Key, ask.Owner.Handle)] = true
+		open[legacySilentSeatIncident(ask.Owner.Session, ask.Owner.Handle)] = true
+	}
+	return open
+}
+
+func silentRequestIncident(session, request, owner string) string {
+	return (Problem{Kind: ProblemSeatSilentOnWork, Session: session, Request: request, Handle: owner}).Incident()
+}
+
+func legacySilentSeatIncident(session, handle string) string {
+	parts, _ := json.Marshal([]string{string(ProblemSeatSilentOnWork), session, handle})
+	return string(parts)
+}
+
+// Legacy incident space identified only the seat. It can be transferred only
+// when one matching open request exists; two asks do not show which one was
+// observed and delivered before the upgrade. Keep ambiguous evidence intact.
+func migrateLegacySilentRequestDeliveries(delivered map[deliveredEntry]time.Time, work []openWorkAsk, routedSession string) bool {
 	changed := false
 	for entry, sentAt := range delivered {
 		if entry.Session != routedSession {
 			continue
 		}
-		for _, problem := range problems {
-			if problem.Kind != ProblemSeatSilentOnWork || problem.Request == "" || problem.Session != entry.Session {
-				continue
+		var matching []openWorkAsk
+		for _, ask := range work {
+			if ask.Owner.Project == "" && ask.Key != "" && ask.Owner.Session == entry.Session && entry.Incident == legacySilentSeatIncident(entry.Session, ask.Owner.Handle) {
+				matching = append(matching, ask)
 			}
-			legacy := problem
-			legacy.Request = ""
-			if entry.Incident != legacy.Incident() {
-				continue
-			}
-			current := deliveredEntry{Incident: problem.Incident(), To: entry.To, Session: entry.Session}
-			if _, exists := delivered[current]; !exists {
-				delivered[current] = sentAt
-			}
-			delete(delivered, entry)
-			changed = true
-			break
 		}
+		if len(matching) != 1 {
+			continue
+		}
+		current := deliveredEntry{Incident: silentRequestIncident(entry.Session, matching[0].Key, matching[0].Owner.Handle), To: entry.To, Session: entry.Session}
+		if _, exists := delivered[current]; !exists {
+			delivered[current] = sentAt
+		}
+		delete(delivered, entry)
+		changed = true
 	}
 	return changed
 }
 
 // Drain is an observed action, not a timer or completion claim. A drain later
 // than this request's recorded send permits a later genuine silence reminder.
-func drainClearsSilentRequest(entry deliveredEntry, delivered time.Time, stations []Station) bool {
+func drainClearsSilentRequest(entry deliveredEntry, deliveredTime time.Time, stations []Station) bool {
 	var parts []string
-	if err := json.Unmarshal([]byte(entry.Incident), &parts); err != nil || len(parts) != 4 || ProblemKind(parts[0]) != ProblemSeatSilentOnWork {
+	if err := json.Unmarshal([]byte(entry.Incident), &parts); err != nil || len(parts) != 5 || ProblemKind(parts[0]) != ProblemSeatSilentOnWork || parts[1] != "request" {
 		return false
 	}
 	for _, station := range stations {
-		if station.Session == parts[1] && station.Handle == parts[3] && station.lastReadAt.After(delivered) {
+		if station.Session == parts[2] && station.Handle == parts[4] && station.lastReadAt.After(deliveredTime) {
 			return true
 		}
 	}

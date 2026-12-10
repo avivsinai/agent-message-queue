@@ -71,9 +71,9 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemSeatSilentOnWork:
 		if p.Request != "" {
-			parts = append(parts, p.Session, p.Request, p.Handle)
+			parts = append(parts, "request", p.Session, p.Request, p.Handle)
 		} else {
-			parts = append(parts, p.Session, p.Handle, p.CardID)
+			parts = append(parts, "card", p.Session, p.Handle, p.CardID)
 		}
 	case ProblemAccountNearCap:
 		// A provider's reset timestamp can move by a second inside one
