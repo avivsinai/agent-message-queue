@@ -164,6 +164,7 @@ func (p QuestionPlan) reply(kind string) []string {
 
 func (p QuestionPlan) AnswerArgv() []string   { return p.argv(format.KindAnswer) }
 func (p QuestionPlan) OverruleArgv() []string { return p.argv(format.KindTodo) }
+func (p QuestionPlan) DecisionArgv() []string { return p.argv(format.KindDecision) }
 func (p QuestionPlan) argv(kind string) []string {
 	return append(p.reply(kind), "--json")
 }

@@ -31,7 +31,7 @@ func retroOwnerAuditAt(state board.Snapshot, cfg board.FileConfig, fresh board.F
 				board.OwnerAuditGateDecision
 			}{board.OwnerAuditGateSchema, now, decision})
 		} else {
-			fmt.Fprintf(os.Stdout, "owner audit: %s\n", decision.Reason)
+			_, err = fmt.Fprintf(os.Stdout, "owner audit: %s\n", decision.Reason)
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board retro:", err)

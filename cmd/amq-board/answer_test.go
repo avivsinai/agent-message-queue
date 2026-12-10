@@ -146,6 +146,10 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 			recipients = "user,asker"
 		}
 		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+	} else if scenario == "owner_audit" {
+		document := ownerAuditTestDocument()
+		context, _ := json.Marshal(document.Context)
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else {
 		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
 	}

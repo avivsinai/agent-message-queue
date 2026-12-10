@@ -182,5 +182,12 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	if q.Action == "overrule" {
 		m.argv = plan.OverruleArgv()
 	}
+	if q.Action == "answer" && q.Disposition == "declined" {
+		m.argv = plan.DecisionArgv()
+		m.argv = append(m.argv, "--labels", board.OwnerAuditDeclinedLabel+",done")
+	} else if q.Action == "answer" && len(q.Context) > 0 {
+		m.argv = plan.DecisionArgv()
+		m.argv = append(m.argv, "--labels", "done", "--context", string(q.Context))
+	}
 	return m, nil
 }

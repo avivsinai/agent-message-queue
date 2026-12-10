@@ -28,11 +28,12 @@ type OwnerItem struct {
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.
-	Door        string        `json:"door,omitempty"`
-	Options     []OwnerOption `json:"options,omitempty"`
-	Recommended string        `json:"recommended,omitempty"`
-	Why         string        `json:"why,omitempty"`
-	IfLater     string        `json:"if_later,omitempty"`
+	Door        string           `json:"door,omitempty"`
+	Options     []OwnerOption    `json:"options,omitempty"`
+	Audit       *OwnerAuditBatch `json:"owner_audit,omitempty"`
+	Recommended string           `json:"recommended,omitempty"`
+	Why         string           `json:"why,omitempty"`
+	IfLater     string           `json:"if_later,omitempty"`
 	// Answer is one command per option (the option label is the body), then
 	// the free-text answer and the acknowledgement.
 	Answer []Action `json:"answer,omitempty"`
@@ -179,6 +180,9 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		}
 		message := s.messageEnvelope(a.Key)
 		it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
+		if batch, ok := ParseOwnerAuditBatch(message.Context); ok {
+			it.Audit = &batch
+		}
 		if it.Title == "" {
 			it.Title = a.Kind + " from " + it.From
 		}

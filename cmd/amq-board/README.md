@@ -25,6 +25,8 @@ amq-board check                     # one line per floor problem (exit 6 when an
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
+amq-board retro --gate owner-audit --json
+amq-board retro --owner-audit-batch --json
 ```
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
@@ -877,6 +879,36 @@ review finding by `reviewed_event` and zero-based `index`. A decided row has
 owner's exact `user/outbox/sent` decision qualifies. A matching reviewed event
 and task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
+
+### Propose an owner review audit
+
+This is opt-in through the user's `~/.amq/board.json`, not project config:
+
+```json
+{"owner_audit":{"enabled":false,"max_findings":5}}
+```
+
+The cap is 1–10; an invalid value retains the off-by-default settings with a
+warning. `amq-board retro --gate owner-audit --json` returns 0 when due, 3
+when not due, and 1 on unavailable, stale, or incomplete input. A not-due JSON
+object gives `disabled`, `history_incomplete`, `open_quality_question`,
+`open_batch`, `cooldown`, `declined_batch`, or `no_findings` as its reason.
+
+When due, `amq-board retro --owner-audit-batch --json` deterministically
+selects unaudited findings from one reviewed event and emits its
+`amq/board-owner-audit-batch/v1` batch, context, and exact question text.
+Pass reviews precede fix reviews. It includes finding metadata, not review
+prose. These commands only read the published board; `sync` never proposes
+or sends a batch. The lead sends the context and question text through
+`amq send --to user --kind question --labels owner-audit --follow-up 48h`.
+
+Inbox then presents `agree`, `false_alarm`, and `not_worth_it` for every
+sampled finding and sends one a1 `review_disposition` decision. The question
+text provides the equivalent typed CLI reply. Declining is a typed decision
+with labels `owner-audit-declined,done`, without a disposition payload. An
+open audit or quality-loop question suppresses proposal. A completed,
+answered, or declined batch retains a seven-day cooldown; expiry drops the
+declined state and selects remaining findings normally.
 
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the

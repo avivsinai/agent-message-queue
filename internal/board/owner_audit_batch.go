@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
@@ -131,6 +132,30 @@ func candidateOwnerAuditEvent(message Message) (ownerAuditEvent, bool) {
 	return event, true
 }
 
+// ParseOwnerAuditBatch accepts only a complete, bounded question batch.
+func ParseOwnerAuditBatch(context map[string]any) (OwnerAuditBatch, bool) {
+	batch := OwnerAuditBatch{}
+	raw, ok := context["owner_audit"]
+	if !ok {
+		return batch, false
+	}
+	data, err := json.Marshal(raw)
+	if err != nil || json.Unmarshal(data, &batch) != nil || batch.Version != 1 || fsq.ValidateMessageFilename(batch.ReviewedEvent+".md") != nil {
+		return OwnerAuditBatch{}, false
+	}
+	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: batch.Task}); err != nil || len(batch.Findings) == 0 || len(batch.Findings) > 10 {
+		return OwnerAuditBatch{}, false
+	}
+	seen := map[int]bool{}
+	for _, finding := range batch.Findings {
+		if finding.Index < 0 || seen[finding.Index] || (finding.Severity != "high" && finding.Severity != "med" && finding.Severity != "low") || len(finding.Miss) != 2 || finding.Miss[0] != 'X' || finding.Miss[1] < '1' || finding.Miss[1] > '8' {
+			return OwnerAuditBatch{}, false
+		}
+		seen[finding.Index] = true
+	}
+	return batch, true
+}
+
 // NewOwnerAuditQuestion prepares exact text. It performs no delivery.
 func NewOwnerAuditQuestion(batch OwnerAuditBatch) OwnerAuditQuestion {
 	return OwnerAuditQuestion{Schema: OwnerAuditBatchSchema, Batch: batch, Context: batch.Context(), QuestionText: batch.QuestionText()}
@@ -140,7 +165,7 @@ func NewOwnerAuditQuestion(batch OwnerAuditBatch) OwnerAuditQuestion {
 func (batch OwnerAuditBatch) Context() map[string]any {
 	findings := make([]any, 0, len(batch.Findings))
 	for _, finding := range batch.Findings {
-		findings = append(findings, map[string]any{"index": finding.Index})
+		findings = append(findings, map[string]any{"index": finding.Index, "sev": finding.Severity, "miss": finding.Miss, "in_brief": finding.InBrief})
 	}
 	return map[string]any{"owner_audit": map[string]any{
 		"version": batch.Version, "task": batch.Task, "reviewed_event": batch.ReviewedEvent, "findings": findings,

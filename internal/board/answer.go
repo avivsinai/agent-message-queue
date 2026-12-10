@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
 const (
@@ -88,6 +89,9 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 	if match == nil {
 		return QuestionPlan{}, "", errors.New("question is no longer open")
 	}
+	if match.Audit != nil {
+		return q.selectReviewAudit(*match)
+	}
 	if q.Text != "" {
 		return *match.question, q.Text, nil
 	}
@@ -97,6 +101,44 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		}
 	}
 	return QuestionPlan{}, "", errors.New("answer does not match the current options")
+}
+
+// selectReviewAudit requires one complete a1 batch decision or an explicit
+// decline. Client text and alternate options cannot change the reply's shape.
+func (q AnswerRequest) selectReviewAudit(item OwnerItem) (QuestionPlan, string, error) {
+	if q.Disposition == "declined" {
+		if q.Option != "" || q.Text != "" || len(q.Context) != 0 {
+			return QuestionPlan{}, "", errors.New("decline accepts no other answer")
+		}
+		return *item.question, "Declined this review audit.", nil
+	}
+	if q.Disposition != "" || q.Option != "" || q.Text != "" {
+		return QuestionPlan{}, "", errors.New("an audit accepts one batch decision or a decline")
+	}
+	var context map[string]any
+	if err := json.Unmarshal(q.Context, &context); err != nil || context == nil {
+		return QuestionPlan{}, "", errors.New("audit decision must be a JSON object")
+	}
+	decision, err := reviewaudit.ParseDecision(context)
+	if err != nil || decision.Task != item.Audit.Task || decision.ReviewedEvent != item.Audit.ReviewedEvent || len(decision.Dispositions) != len(item.Audit.Findings) {
+		return QuestionPlan{}, "", errors.New("audit decision does not match the current batch")
+	}
+	chosen := map[int]string{}
+	for _, finding := range item.Audit.Findings {
+		chosen[finding.Index] = ""
+	}
+	for _, disposition := range decision.Dispositions {
+		if _, ok := chosen[disposition.Index]; !ok {
+			return QuestionPlan{}, "", errors.New("audit decision names an unknown finding index")
+		}
+		chosen[disposition.Index] = disposition.Disposition
+	}
+	for _, disposition := range chosen {
+		if disposition == "" {
+			return QuestionPlan{}, "", errors.New("audit decision requires every sampled finding")
+		}
+	}
+	return *item.question, "Owner review dispositions.", nil
 }
 
 // selectOverrule resolves a decided record's option not taken into its
@@ -201,6 +243,55 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	write(status, result)
 }
 
+func uniqueJSONKeys(raw []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if !uniqueJSONValue(d, 0) {
+		return false
+	}
+	_, err := d.Token()
+	return err == io.EOF
+}
+
+func uniqueJSONValue(d *json.Decoder, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return true
+	}
+	switch delim {
+	case '{':
+		keys := map[string]bool{}
+		for d.More() {
+			token, err := d.Token()
+			key, ok := token.(string)
+			if err != nil || !ok || keys[key] || !uniqueJSONValue(d, depth+1) {
+				return false
+			}
+			keys[key] = true
+		}
+	case '[':
+		for d.More() {
+			if !uniqueJSONValue(d, depth+1) {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	end, err := d.Token()
+	expected := json.Delim(']')
+	if delim == '{' {
+		expected = '}'
+	}
+	return err == nil && end == expected
+}
+
 // Read exact, unique string fields. The default struct decoder accepts
 // duplicate keys, case-insensitive keys and null string values.
 func decodeAnswer(raw []byte) (AnswerRequest, bool) {
@@ -212,6 +303,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	fields := map[string]string{}
+	var rawContext json.RawMessage
 	for d.More() {
 		k, err := d.Token()
 		if err != nil {
@@ -226,9 +318,15 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "generation", "reason", "disposition", "pr", "expect":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "generation", "reason", "disposition", "pr", "expect", "context":
 		default:
 			return AnswerRequest{}, false
+		}
+		if key == "context" {
+			if err := d.Decode(&rawContext); err != nil || !uniqueJSONKeys(rawContext) {
+				return AnswerRequest{}, false
+			}
+			continue
 		}
 		v, err := d.Token()
 		value, ok := v.(string)
@@ -245,18 +343,30 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"],
-		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"]}
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"], Context: rawContext}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	if q.Action != "answer" && len(q.Context) > 0 {
+		return AnswerRequest{}, false
+	}
 	if q.Action == "add-order" {
-		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
+		return q, q.Item == "" && q.Option == "" && q.Text != "" && q.Disposition == "" && standardFieldsEmpty
 	}
 	switch q.Action {
 	case "withdraw-order":
-		return q, q.Item != "" && q.Option == "" && q.Text == "" && standardFieldsEmpty
+		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.Disposition == "" && standardFieldsEmpty
 	case "answer":
-		return q, q.Item != "" && standardFieldsEmpty && (q.Option != "") != (q.Text != "")
+		if q.Item == "" || !standardFieldsEmpty {
+			return AnswerRequest{}, false
+		}
+		if q.Disposition != "" {
+			return q, q.Disposition == "declined" && q.Option == "" && q.Text == ""
+		}
+		if len(q.Context) > 0 {
+			return q, q.Option == "" && q.Text == ""
+		}
+		return q, (q.Option != "") != (q.Text != "")
 	case "overrule":
-		return q, q.Item != "" && standardFieldsEmpty && q.Option != "" && q.Text == ""
+		return q, q.Item != "" && standardFieldsEmpty && q.Disposition == "" && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
 	case ActionCloseSession, ActionResumeSession:

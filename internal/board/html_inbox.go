@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // pageInbox is the Inbox view: the headline sentence, the first viewLimit
@@ -90,6 +92,7 @@ type pageInboxItem struct {
 	// the row shows "Open pull request" instead of copy buttons.
 	Link    string
 	Options []pageOption
+	Audit   *pageOwnerAudit
 	IfLater string
 	// Buttons are the visible copy actions: one per option, the recommended
 	// first, then the free answer; a request without answers shows its read
@@ -111,6 +114,16 @@ type pageOption struct {
 }
 
 type pageButton struct{ Label, Command string }
+
+type pageOwnerAudit struct {
+	Task, ReviewedEvent string
+	Findings            []pageOwnerAuditFinding
+}
+
+type pageOwnerAuditFinding struct {
+	Index int
+	Label string
+}
 
 type pageMail struct {
 	ID, Session, Counts string
@@ -258,6 +271,22 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if it.question != nil && it.Read != nil {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
+	}
+	if it.Audit != nil {
+		pi.Audit = &pageOwnerAudit{Task: it.Audit.Task, ReviewedEvent: it.Audit.ReviewedEvent}
+		for _, finding := range it.Audit.Findings {
+			brief := "not in brief"
+			if finding.InBrief {
+				brief = "in brief"
+			}
+			pi.Audit.Findings = append(pi.Audit.Findings, pageOwnerAuditFinding{Index: finding.Index, Label: finding.Severity + " / " + finding.Miss + " · " + brief})
+		}
+		if it.question != nil {
+			answer := it.question.copy("complete: review audit", format.KindDecision, "Owner review dispositions.")
+			answer.Argv = append(answer.Argv, "--labels", "done", "--context", "@dispositions.json")
+			answer.Command += " --labels done --context @dispositions.json"
+			it.Answer = []Action{answer}
+		}
 	}
 	pi.Prefix, pi.Title = commitPrefix(cleanTitle(it.Title))
 	if pi.Title == "" {
