@@ -717,7 +717,9 @@ The lead decides and closes the todo; the board never edits the template.
   weekly-or-longer current window shows 90 percent or more used. The newest
   fact for each cap/window decides before the threshold: an older 95-percent
   reading beside a newer half-used one raises nothing. A future reset keeps
-  that reading current. A rolling plan window needs its reset; a cap without
+  that reading current. Each recipient gets one notice for that account until
+  its known reset, even if the account disappears from an intermediate read.
+  Accounts with different keys keep separate notices. A rolling plan window needs its reset; a cap without
   one uses the 15-minute limit bound. Retained inactive identities do not
   raise rolling-window alerts; legacy cap snapshots keep their cap rule.
   Claude Code reads percent-left windows from the owner-wired terminal status line;
