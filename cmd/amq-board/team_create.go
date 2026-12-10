@@ -905,8 +905,15 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
 		}
 		if refused {
-			result.Reason = teamAbortReason(plan, rollbackTeamDeclaration(plan))
-			if err := teamSaveProgress(store, q, teamLaunchPrepared, teamRefused, result, plan); err != nil {
+			rollback := rollbackTeamDeclaration(plan)
+			result.Reason = teamAbortReason(plan, rollback)
+			next := teamRefused
+			if rollback.Retry {
+				result.Indeterminate = true
+				result.LogStep, result.LogCause = teamLaunchPrepared, "declaration rollback needs retry"
+				next = teamLaunchPrepared
+			}
+			if err := teamSaveProgress(store, q, teamLaunchPrepared, next, result, plan); err != nil {
 				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch refusal could not be saved", err)
 			}
 			return result

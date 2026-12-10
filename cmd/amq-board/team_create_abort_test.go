@@ -91,6 +91,7 @@ func TestTeamCreateAbortPreservesChangedAndPreexistingAMQRC(t *testing.T) {
 	}
 }
 
+// Regression for review E4: the exact kept list includes a pre-existing directory.
 func TestTeamCreateAbortPreservesPreexistingDeclarationDirectory(t *testing.T) {
 	f, q, _, _ := realTeamRecoveryFixture(t)
 	path := filepath.Join(f.projects["example"], ".amq")
@@ -98,7 +99,8 @@ func TestTeamCreateAbortPreservesPreexistingDeclarationDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := abortRealTeam(t, f, q, newTeamTestOperations(t, f.base, true, new(int)))
-	if info, err := os.Stat(path); err != nil || !info.IsDir() || !strings.Contains(result.Reason, ".amq/") {
+	wantKept := "Kept: .amq/, the session name recovery-team (choose a new name to start again)."
+	if info, err := os.Stat(path); err != nil || !info.IsDir() || !strings.Contains(result.Reason, wantKept) {
 		t.Fatalf("pre-existing .amq: info=%v error=%v Abort=%+v", info, err, result)
 	}
 }
