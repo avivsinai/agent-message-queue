@@ -713,7 +713,7 @@ func projectConfigDigest(config ProjectConfig) (string, error) {
 		return "", err
 	}
 	var err error
-	config, err = config.withConsultantAgent()
+	config, err = config.withConsultantAgents()
 	if err != nil {
 		return "", err
 	}

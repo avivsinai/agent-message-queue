@@ -222,14 +222,14 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		return result, fmt.Errorf("project root and session are required")
 	}
 	var err error
-	request.Config, err = request.Config.withConsultantAgent()
+	request.Config, err = request.Config.withConsultantAgents()
 	if err != nil {
 		return result, err
 	}
 	if err := request.Config.Validate(); err != nil {
 		return result, err
 	}
-	if request.Config.Consultant != nil {
+	if request.Config.HasConsultants() {
 		placement := clonePlacement(request.Placement)
 		if placement == nil {
 			placement = &Placement{}

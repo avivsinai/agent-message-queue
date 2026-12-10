@@ -353,13 +353,19 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		if err := validateSetupCommittedConfig(existingProject, options.projectRoot, adapters); err != nil {
 			return setupState{}, err
 		}
-		existingProject.Agents = setupDeclaredAgents(existingProject)
+		existingProject.Agents, err = existingProject.DeclaredAgents()
+		if err != nil {
+			return setupState{}, err
+		}
 	}
 	if options.fleetExplicit {
 		if err := validateSetupCommittedConfig(fleet, options.projectRoot, adapters); err != nil {
 			return setupState{}, fmt.Errorf("fleet file %s: %w", options.fleet, err)
 		}
-		fleet.Agents = setupDeclaredAgents(fleet)
+		fleet.Agents, err = fleet.DeclaredAgents()
+		if err != nil {
+			return setupState{}, fmt.Errorf("fleet file %s: %w", options.fleet, err)
+		}
 	}
 	capabilities, err := detectSetupAgents(adapters)
 	if err != nil {
@@ -402,10 +408,12 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		projectConfig.Named = fleet.Named
 		projectConfig.RecoverExitedSeats = fleet.RecoverExitedSeats
 		projectConfig.Consultant = fleet.Consultant
+		projectConfig.Consultants = fleet.Consultants
 	} else if projectExists {
 		projectConfig.Named = existingProject.Named
 		projectConfig.RecoverExitedSeats = existingProject.RecoverExitedSeats
 		projectConfig.Consultant = existingProject.Consultant
+		projectConfig.Consultants = existingProject.Consultants
 	}
 	projectData, err := launch.MarshalProjectConfig(projectConfig)
 	if err != nil {
@@ -707,17 +715,6 @@ func validateSetupCommittedConfig(cfg launch.ProjectConfig, projectRoot string, 
 		}
 	}
 	return nil
-}
-
-func setupDeclaredAgents(cfg launch.ProjectConfig) []launch.ProjectAgentConfig {
-	agents := slices.Clone(cfg.Agents)
-	if cfg.Consultant != nil {
-		handle := cfg.DefaultSession + "-consultant"
-		agents = slices.DeleteFunc(agents, func(agent launch.ProjectAgentConfig) bool {
-			return agent.Handle == handle
-		})
-	}
-	return agents
 }
 
 func chooseSetupAgents(options setupOptions, detected []launch.AdapterCapabilities, existing launch.ProjectConfig, exists bool) ([]launch.ProjectAgentConfig, error) {

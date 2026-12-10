@@ -32,16 +32,18 @@ func knownLaunchers() []string {
 }
 
 type ProjectConfig struct {
-	RecoverExitedSeats bool                     `json:"recover_exited_seats,omitempty"`
-	Schema             int                      `json:"schema"`
-	DefaultSession     string                   `json:"default_session"`
-	Named              *bool                    `json:"named,omitempty"`
-	Agents             []ProjectAgentConfig     `json:"agents"`
-	Layout             LayoutIntent             `json:"layout"`
-	Consultant         *ProjectConsultantConfig `json:"consultant,omitempty"`
+	RecoverExitedSeats bool                      `json:"recover_exited_seats,omitempty"`
+	Schema             int                       `json:"schema"`
+	DefaultSession     string                    `json:"default_session"`
+	Named              *bool                     `json:"named,omitempty"`
+	Agents             []ProjectAgentConfig      `json:"agents"`
+	Layout             LayoutIntent              `json:"layout"`
+	Consultant         *ProjectConsultantConfig  `json:"consultant,omitempty"`
+	Consultants        []ProjectConsultantConfig `json:"consultants,omitempty"`
 }
 
 type ProjectConsultantConfig struct {
+	N       int    `json:"n,omitempty"`
 	Program string `json:"program"`
 	Model   string `json:"model"`
 	Effort  string `json:"effort,omitempty"`
@@ -123,12 +125,16 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 		Agents         []map[string]json.RawMessage `json:"agents"`
 		Layout         json.RawMessage              `json:"layout"`
 		Consultant     json.RawMessage              `json:"consultant"`
+		Consultants    json.RawMessage              `json:"consultants"`
 	}
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return ProjectConfig{}, fmt.Errorf("inspect launch config fields: %w", err)
 	}
-	if err := rejectDuplicateConsultantKeys(data, fields.Consultant); err != nil {
+	if err := rejectDuplicateConsultantKeys(data, fields.Consultant, fields.Consultants); err != nil {
 		return ProjectConfig{}, err
+	}
+	if cfg.Consultant != nil && cfg.Consultants != nil {
+		return ProjectConfig{}, fmt.Errorf("consultant and consultants are mutually exclusive")
 	}
 	if fields.DefaultSession == nil {
 		cfg.DefaultSession = DefaultSessionName
@@ -145,31 +151,50 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 		}
 		applySeatDefaults(&cfg.Agents[i], agentFields)
 	}
-	if cfg.Consultant != nil {
-		handle := cfg.DefaultSession + "-consultant"
+	consultants, err := cfg.consultantAgents()
+	if err != nil {
+		return ProjectConfig{}, err
+	}
+	for _, consultant := range consultants {
 		for _, agent := range cfg.Agents {
-			if agent.Handle == handle {
-				return ProjectConfig{}, fmt.Errorf("declared agent handle %q is reserved for the consultant", handle)
+			if agent.Handle == consultant.Handle {
+				return ProjectConfig{}, fmt.Errorf("declared agent handle %q is reserved for the consultant", consultant.Handle)
 			}
 		}
 	}
 	if err := cfg.Validate(); err != nil {
 		return ProjectConfig{}, err
 	}
-	return cfg.withConsultantAgent()
+	return cfg.withConsultantAgents()
 }
 
 // rejectDuplicateConsultantKeys is deliberately scoped to the consultant
 // declaration. Changing duplicate-key behavior for every config object is a
 // separate compatibility decision.
-func rejectDuplicateConsultantKeys(data []byte, consultant json.RawMessage) error {
-	if err := rejectDuplicateObjectKey(data, "consultant"); err != nil {
-		return err
+func rejectDuplicateConsultantKeys(data []byte, consultant, consultants json.RawMessage) error {
+	for _, key := range []string{"consultant", "consultants"} {
+		if err := rejectDuplicateObjectKey(data, key); err != nil {
+			return err
+		}
 	}
-	if len(consultant) == 0 || bytes.Equal(consultant, []byte("null")) {
+	if len(consultant) != 0 && !bytes.Equal(consultant, []byte("null")) {
+		if err := rejectDuplicateObjectKey(consultant, ""); err != nil {
+			return err
+		}
+	}
+	if len(consultants) == 0 || bytes.Equal(consultants, []byte("null")) {
 		return nil
 	}
-	return rejectDuplicateObjectKey(consultant, "")
+	var entries []json.RawMessage
+	if err := json.Unmarshal(consultants, &entries); err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		if err := rejectDuplicateObjectKey(entry, ""); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func rejectDuplicateObjectKey(data []byte, only string) error {
@@ -250,16 +275,30 @@ func (cfg ProjectConfig) Validate() error {
 	if len(cfg.Agents) == 0 {
 		return fmt.Errorf("launch config requires at least one agent")
 	}
-	if cfg.Consultant != nil {
-		if err := ValidSeatModel(cfg.Consultant.Program, cfg.Consultant.Model); err != nil {
-			return fmt.Errorf("consultant: %w", err)
+	declarations := cfg.consultantDeclarations()
+	seenConsultantNs := make(map[int]struct{}, len(declarations))
+	for i, consultant := range declarations {
+		if consultant.N < 0 || len(declarations) > 1 && consultant.N == 0 {
+			if consultant.N < 0 {
+				return fmt.Errorf("consultants[%d]: invalid consultant n %d", i, consultant.N)
+			}
+			return fmt.Errorf("consultants[%d]: n is required with multiple consultants", i)
 		}
-		if err := validateSeatEffort(cfg.Consultant.Program, cfg.Consultant.Model, cfg.Consultant.Effort); err != nil {
-			return fmt.Errorf("consultant: %w", err)
+		if consultant.N > 0 {
+			if _, exists := seenConsultantNs[consultant.N]; exists {
+				return fmt.Errorf("duplicate consultant n %d", consultant.N)
+			}
+			seenConsultantNs[consultant.N] = struct{}{}
+		}
+		if err := ValidSeatModel(consultant.Program, consultant.Model); err != nil {
+			return fmt.Errorf("consultants[%d]: %w", i, err)
+		}
+		if err := validateSeatEffort(consultant.Program, consultant.Model, consultant.Effort); err != nil {
+			return fmt.Errorf("consultants[%d]: %w", i, err)
 		}
 	}
 	var err error
-	cfg, err = cfg.withConsultantAgent()
+	cfg, err = cfg.withConsultantAgents()
 	if err != nil {
 		return fmt.Errorf("consultant: %w", err)
 	}
@@ -365,36 +404,65 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	return nil
 }
 
-func (cfg ProjectConfig) consultantAgent() (ProjectAgentConfig, bool, error) {
-	if cfg.Consultant == nil {
-		return ProjectAgentConfig{}, false, nil
+func (cfg ProjectConfig) consultantDeclarations() []ProjectConsultantConfig {
+	if cfg.Consultant != nil {
+		return []ProjectConsultantConfig{*cfg.Consultant}
 	}
-	command := []string{cfg.Consultant.Program, "--model", cfg.Consultant.Model}
-	effortArgs, err := seatEffortArgs(cfg.Consultant.Program, cfg.Consultant.Effort)
-	if err != nil {
-		return ProjectAgentConfig{}, true, err
-	}
-	command = append(command, effortArgs...)
-	return ProjectAgentConfig{
-		Handle:       cfg.DefaultSession + "-consultant",
-		Adapter:      cfg.Consultant.Program,
-		Command:      command,
-		ResumePolicy: ResumeEnabled,
-	}, true, nil
+	return cfg.Consultants
 }
 
-// withConsultantAgent adds the optional seat to the ordinary launch roster.
-// The declaration retains only consultant, not this derived agent entry.
-func (cfg ProjectConfig) withConsultantAgent() (ProjectConfig, error) {
-	consultant, ok, err := cfg.consultantAgent()
-	if err != nil || !ok {
+// HasConsultants reports declaration authority, never a seat's handle.
+func (cfg ProjectConfig) HasConsultants() bool {
+	return len(cfg.consultantDeclarations()) != 0
+}
+
+func (cfg ProjectConfig) consultantAgents() ([]ProjectAgentConfig, error) {
+	declarations := cfg.consultantDeclarations()
+	agents := make([]ProjectAgentConfig, 0, len(declarations))
+	for _, consultant := range declarations {
+		handle := cfg.DefaultSession + "-consultant"
+		if consultant.N > 0 {
+			handle = fmt.Sprintf("%s-consultant-%d", cfg.DefaultSession, consultant.N)
+		}
+		command := []string{consultant.Program, "--model", consultant.Model}
+		effortArgs, err := seatEffortArgs(consultant.Program, consultant.Effort)
+		if err != nil {
+			return nil, err
+		}
+		command = append(command, effortArgs...)
+		agents = append(agents, ProjectAgentConfig{
+			Handle: handle, Adapter: consultant.Program, Command: command, ResumePolicy: ResumeEnabled,
+		})
+	}
+	return agents, nil
+}
+
+// withConsultantAgents inserts seats derived only from the consultant fields.
+// An exact derived prefix makes normalization idempotent without name matching.
+func (cfg ProjectConfig) withConsultantAgents() (ProjectConfig, error) {
+	consultants, err := cfg.consultantAgents()
+	if err != nil || len(consultants) == 0 {
 		return cfg, err
 	}
-	if len(cfg.Agents) > 1 && reflect.DeepEqual(cfg.Agents[1], consultant) {
+	if len(cfg.Agents) > len(consultants) && reflect.DeepEqual(cfg.Agents[1:1+len(consultants)], consultants) {
 		return cfg, nil
 	}
-	cfg.Agents = slices.Insert(slices.Clone(cfg.Agents), 1, consultant)
+	cfg.Agents = slices.Insert(slices.Clone(cfg.Agents), 1, consultants...)
 	return cfg, nil
+}
+
+// DeclaredAgents removes only the exact seats derived from consultant config.
+// Ordinary agents with consultant-like handles remain ordinary agents.
+func (cfg ProjectConfig) DeclaredAgents() ([]ProjectAgentConfig, error) {
+	agents := slices.Clone(cfg.Agents)
+	consultants, err := cfg.consultantAgents()
+	if err != nil || len(consultants) == 0 {
+		return agents, err
+	}
+	if len(agents) > len(consultants) && reflect.DeepEqual(agents[1:1+len(consultants)], consultants) {
+		agents = slices.Delete(agents, 1, 1+len(consultants))
+	}
+	return agents, nil
 }
 
 // ValidateLayoutIntent rejects a layout outside the committed grammar.
@@ -452,15 +520,10 @@ func MarshalProjectConfig(cfg ProjectConfig) ([]byte, error) {
 		return nil, err
 	}
 	declared := cfg
-	declared.Agents = slices.Clone(cfg.Agents)
-	consultant, ok, err := cfg.consultantAgent()
+	var err error
+	declared.Agents, err = cfg.DeclaredAgents()
 	if err != nil {
 		return nil, err
-	}
-	if ok {
-		declared.Agents = slices.DeleteFunc(declared.Agents, func(agent ProjectAgentConfig) bool {
-			return agent.Handle == consultant.Handle
-		})
 	}
 	for i := range declared.Agents {
 		if agent := &declared.Agents[i]; agent.Role != "" {

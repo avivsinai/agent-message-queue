@@ -39,6 +39,88 @@ func TestProjectConfigConsultantRoundTripAddsOneLaunchSeat(t *testing.T) {
 	}
 }
 
+func TestProjectConfigConsultantsUseExplicitIdentity(t *testing.T) {
+	raw := []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-1","command":["claude"]}],"layout":{"type":"main"},"consultants":[{"n":1,"program":"codex","model":"gpt-astra"},{"n":2,"program":"agy","model":"neon"}]}`)
+	parsed, err := ParseProjectConfig(".amq/launch.json", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-1"}
+	if len(parsed.Agents) != len(want) {
+		t.Fatalf("launch agents = %#v", parsed.Agents)
+	}
+	for i, handle := range want {
+		if parsed.Agents[i].Handle != handle {
+			t.Errorf("agent %d handle = %q, want %q", i, parsed.Agents[i].Handle, handle)
+		}
+	}
+	declared, err := MarshalProjectConfig(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(declared, []byte("collab-consultant-")) || !bytes.Contains(declared, []byte(`"consultants"`)) {
+		t.Fatalf("declaration did not preserve only explicit consultants:\n%s", declared)
+	}
+	reparsed, err := ParseProjectConfig(".amq/launch.json", declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(reparsed, parsed) {
+		t.Fatalf("consultants round trip changed config:\ngot  %#v\nwant %#v", reparsed, parsed)
+	}
+}
+
+func TestProjectConfigOneEntryConsultantsListKeepsLegacyHandle(t *testing.T) {
+	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultants":[{"program":"codex","model":"gpt-astra"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Agents) != 2 || parsed.Agents[1].Handle != "collab-consultant" {
+		t.Fatalf("one-entry list launch agents = %#v", parsed.Agents)
+	}
+	declared, err := MarshalProjectConfig(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(declared, []byte("collab-consultant")) || bytes.Contains(declared, []byte(`"n"`)) {
+		t.Fatalf("legacy one-entry list changed declaration:\n%s", declared)
+	}
+}
+
+func TestProjectConfigRejectsInvalidConsultantIdentities(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{name: "duplicate n", raw: `"consultants":[{"n":2,"program":"codex","model":"gpt-astra"},{"n":2,"program":"agy","model":"neon"}]`, want: "duplicate consultant n"},
+		{name: "missing n with multiple", raw: `"consultants":[{"program":"codex","model":"gpt-astra"},{"n":2,"program":"agy","model":"neon"}]`, want: "n is required"},
+		{name: "negative n", raw: `"consultants":[{"n":-1,"program":"codex","model":"gpt-astra"}]`, want: "invalid consultant n"},
+		{name: "both declarations", raw: `"consultant":{"program":"codex","model":"gpt-astra"},"consultants":[{"n":2,"program":"agy","model":"neon"}]`, want: "mutually exclusive"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw := `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],` + test.raw + `}`
+			if _, err := ParseProjectConfig(".amq/launch.json", []byte(raw)); err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("ParseProjectConfig error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestProjectConfigMarshalDoesNotInferConsultantFromHandle(t *testing.T) {
+	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-consultant-9","command":["claude"]}],"consultant":{"program":"codex","model":"gpt-astra"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared, err := MarshalProjectConfig(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(declared, []byte(`"handle": "collab-consultant-9"`)) {
+		t.Fatalf("ordinary consultant-like handle was removed:\n%s", declared)
+	}
+}
+
 func TestProjectConfigRejectsInvalidConsultantBeforeLaunch(t *testing.T) {
 	for _, test := range []struct {
 		name       string
