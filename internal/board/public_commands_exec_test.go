@@ -207,6 +207,37 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		}
 	})
 
+	t.Run("named session answer action", func(t *testing.T) {
+		p := newPublicExecProject(t, exe, "s1", "s2")
+		opener := p.send(t, "s1", "lead", "user", "todo", "work", "Complete this in s1")
+		p.send(t, "s2", "lead", "user", "todo", "work", "Wrong session request")
+		facts := &ObligationFacts{
+			OpenerID: opener, Thread: "work", OwnerSession: "s1",
+			Destination:    &Destination{Handle: "lead", Session: "s1"},
+			CompletionKind: format.KindStatus, CompletionLabels: []string{"done"}, AcknowledgeKind: format.KindStatus,
+		}
+		actions, _, reason := AnswerActions(facts, nil, filepath.Join(p.base, "s1"))
+		if len(actions) == 0 || reason != "" {
+			t.Fatalf("answer actions = %+v, reason %q", actions, reason)
+		}
+		out, err := p.runPrinted(t, actions[0].Command, "s2", "Completed in s1")
+		if err != nil {
+			t.Fatalf("named-session answer action: %v\n%s", err, out)
+		}
+		for session, want := range map[string]bool{"s1": true, "s2": false} {
+			completed := false
+			entries := p.thread(t, session, "work")
+			for _, entry := range entries {
+				if entry.From == "user" && entry.Kind == format.KindStatus && strings.TrimSpace(entry.Body) == "Completed in s1" {
+					completed = true
+				}
+			}
+			if completed != want {
+				t.Fatalf("%s completion = %t, want %t; entries=%+v", session, completed, want, entries)
+			}
+		}
+	})
+
 	t.Run("drain and wake check", func(t *testing.T) {
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		p.send(t, "s1", "lead", "user", "todo", "owner-mail", "Owner session mail")
