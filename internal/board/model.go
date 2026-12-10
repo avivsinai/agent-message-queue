@@ -668,7 +668,7 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 		}
 		add(ShowThread(sessionPaths[o.OwnerSession], o.OwnerSession, o.Thread))
 		if it.Owner.Kind == OwnerAgent && it.Owner.Session != "" {
-			add(MessageAgent(sessionPaths[it.Owner.Session], it.Owner.Session, it.Owner.Handle))
+			add(MessageAgent(sessionPaths[""], it.Owner.Session, it.Owner.Handle))
 		}
 	}
 	for _, it := range items {

@@ -25,6 +25,10 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	if !ok {
 		t.Fatal("thread action was refused")
 	}
+	sessionList, ok := SessionList(root, "s1")
+	if !ok {
+		t.Fatal("session-list action was refused")
+	}
 	exact := messageActions(Message{ID: "ask", Thread: "p2p/lead__user", Root: root})
 	if len(exact) != 1 {
 		t.Fatalf("exact-message actions = %+v", exact)
@@ -47,6 +51,7 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 		{name: "base message", argv: messageAction.Argv, command: messageAction.Command},
 		{name: "show thread", argv: threadAction.Argv, command: threadAction.Command},
 		{name: "model-change thread", command: ownerThreadCheck(root, "s1", "p2p/lead__user")},
+		{name: "owner launch recovery", argv: sessionList.Argv, command: sessionList.Command},
 		{name: "message action", argv: exact[0].Argv, command: exact[0].Command},
 		{name: "answered question", argv: items[0].Read.Argv, command: items[0].Read.Command},
 		{name: "model-error requests", command: modelErrorInspectCommand(Model{}, Station{Handle: "worker"}, []openWorkAsk{{root: root}})},
@@ -62,8 +67,11 @@ func assertPublicCommand(t *testing.T, argv []string, command, root string) {
 	if strings.Contains(command, root) || strings.Contains(command, "--root") {
 		t.Fatalf("public command exposes a root: %q", command)
 	}
-	if !strings.HasPrefix(command, "(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID; amq_context=") {
+	if !strings.HasPrefix(command, "(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID AMQ_GLOBAL_ROOT; amq_context=") {
 		t.Fatalf("public command does not establish its own route: %q", command)
+	}
+	if !strings.Contains(command, "$AM_BASE_ROOT_ID") || !strings.Contains(command, "run this from the project folder") {
+		t.Fatalf("public command does not bind the project identity: %q", command)
 	}
 	if strings.Contains(command, "--ignore-session-pin") || strings.Contains(command, projectFolderHint) {
 		t.Fatalf("public command mixes routing or display text into execution: %q", command)

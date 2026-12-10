@@ -3,6 +3,7 @@ package board
 import (
 	"cmp"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -227,7 +228,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	inbox.MaxAge = obligationMaxAgeString(cfg)
 	for _, g := range m.Gates {
 		mail := OwnerMail{Session: g.Session, Unread: g.OpenCount, OldestAgeSeconds: g.OldestAgeSeconds}
-		if read, ok := ReadOwnerMail(g.Session, g.OpenCount); ok {
+		if read, ok := ReadOwnerMail(sessionPaths[g.Session], g.Session, g.OpenCount); ok {
 			mail.Read = &read
 		}
 		inbox.Mail = append(inbox.Mail, mail)
@@ -235,7 +236,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	foldOldMail(&inbox, cfg)
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
-			if d := dialogOwnerItem(a, now, cfg); d != nil {
+			if d := dialogOwnerItem(sessionPaths[a.Session], a, now, cfg); d != nil {
 				inbox.Items = append(inbox.Items, *d)
 			}
 		}
@@ -290,7 +291,7 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 			it.Title = "Question answered"
 		}
 		if validThread(question.Thread) && !hasControl(question.Root) && !hasControl(question.Key) {
-			read := newProjectAction(question.Session, "", "Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json")
+			read := newProjectAction(question.Root, question.Session, "", "Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json")
 			it.Read = &read
 		}
 		if receipt, ok := receipts[answer.Key]; ok && receipt.Asker == answer.To[0] && !receipt.ReadAt.IsZero() && !receipt.ReadAt.Before(answeredAt) && !receipt.ReadAt.After(now) {
@@ -525,7 +526,7 @@ func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool
 // not proof the prompt closed, and its item leaves at the same age at which
 // an unanswered obligation leaves. A seat with no dialog object (an older
 // amq binary) or with state none or not_assessed gives no item.
-func dialogOwnerItem(a RosterAgent, now time.Time, cfg Config) *OwnerItem {
+func dialogOwnerItem(baseRoot string, a RosterAgent, now time.Time, cfg Config) *OwnerItem {
 	d := a.Dialog
 	if d == nil || (d.State != "open" && d.State != "unconfirmed") {
 		return nil
@@ -564,7 +565,7 @@ func dialogOwnerItem(a RosterAgent, now time.Time, cfg Config) *OwnerItem {
 		Since:    since,
 		Blocking: blocking,
 	}
-	if check, ok := WakeCheck(a.Session, a.Handle); ok {
+	if check, ok := WakeCheck(filepath.Join(baseRoot, a.Session), a.Session, a.Handle); ok {
 		it.Read = &check
 	}
 	return &it

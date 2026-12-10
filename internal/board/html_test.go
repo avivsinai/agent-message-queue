@@ -450,7 +450,7 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour), What: "ui_prompt"},
 		Wake:   StationWake{Live: true},
 	}
-	m := Model{GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+	m := Model{BaseRoot: "/q", GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
 		{Session: "s1", Agents: []RosterAgent{open}},
 		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
 	}, Stations: []Station{station, mayStation}}

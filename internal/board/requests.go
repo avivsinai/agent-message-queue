@@ -602,7 +602,7 @@ func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settle
 			continue
 		}
 		argv := []string{"amq", "reply", "--id", ob.Opener.ID, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--body", settledRequestBody}
-		return projectCommand(copy.Session, ob.Owner.Handle, argv), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
+		return projectCommand(copy.Root, copy.Session, ob.Owner.Handle, argv), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
 	}
 	return "", nil
 }

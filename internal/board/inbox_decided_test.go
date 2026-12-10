@@ -41,7 +41,7 @@ func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 	// thread, referencing the record.
 	cmd := rec.Overrule[0].Command
 	for _, want := range []string{
-		"(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID; amq_context=\"$(amq env --session s1 --me user --shell sh)\" && eval \"$amq_context\" && ",
+		"(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID AMQ_GLOBAL_ROOT; amq_context=\"$(amq env --session s1 --me user --shell sh)\" && eval \"$amq_context\" && ",
 		"printf '%s' " + Quote([]string{"Overrule: choose One retry"}) + " | ",
 		"amq reply --me user --id rec --kind todo --body -",
 	} {

@@ -27,7 +27,7 @@ func runPrintedCommand(t *testing.T, command, dir, poisonRoot, stdin string) ([]
 	cmd.Env = []string{
 		"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"),
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
-		"AMQ_NO_UPDATE_CHECK=1", "AM_ROOT=" + poisonRoot, "AM_BASE_ROOT=" + poisonRoot,
+		"AMQ_NO_UPDATE_CHECK=1", "AMQ_GLOBAL_ROOT=" + poisonRoot, "AM_ROOT=" + poisonRoot, "AM_BASE_ROOT=" + poisonRoot,
 		"AM_SESSION=wrong", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong",
 	}
 	return cmd.CombinedOutput()

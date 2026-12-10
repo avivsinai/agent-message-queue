@@ -1,6 +1,7 @@
 package board
 
 import (
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -419,7 +420,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 			ps.OwnerSend = st.Session == "" && st.Handle != reservedHuman
 		}
 		if sum.DoorbellLine != "" {
-			if a, ok := WakeCheck(st.Session, st.Handle); ok {
+			if a, ok := WakeCheck(filepath.Join(m.BaseRoot, st.Session), st.Session, st.Handle); ok {
 				ps.InspectAction = &a
 			}
 		}

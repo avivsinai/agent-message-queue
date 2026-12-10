@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"sort"
@@ -702,7 +703,7 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		}
 		if f.DoorbellLine != "" {
 			line := "doorbell: " + f.DoorbellLine
-			if inspect, ok := WakeCheck(st.Session, st.Handle); ok {
+			if inspect, ok := WakeCheck(filepath.Join(m.BaseRoot, st.Session), st.Session, st.Handle); ok {
 				line += " · inspect: " + inspect.commandWithHint()
 			}
 			parts = append(parts, line)

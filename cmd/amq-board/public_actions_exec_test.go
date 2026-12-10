@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -79,7 +80,7 @@ func TestPublicBaseAnswerRefusesAnotherProject(t *testing.T) {
 			out, err := runPrintedCommand(t, f.model.Inbox.Items[0].Answer[0].Command, dir, poison, "")
 			if tc.wantExit != 0 {
 				var exit *exec.ExitError
-				if !errors.As(err, &exit) || exit.ExitCode() != tc.wantExit || !strings.Contains(string(out), "message not found") {
+				if !errors.As(err, &exit) || exit.ExitCode() != tc.wantExit || !strings.Contains(string(out), "run this from the project folder") {
 					t.Fatalf("wrong-project answer: error=%v output=%s", err, out)
 				}
 			} else if err != nil {
@@ -106,10 +107,11 @@ func TestPublicBaseAnswerRefusesAnotherProject(t *testing.T) {
 func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
 	for _, tc := range []struct {
 		name, session string
-		base          bool
+		base, foreign bool
 	}{
 		{name: "base", base: true},
 		{name: "named session", session: "source"},
+		{name: "base foreign project", base: true, foreign: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, tc.base, "")
@@ -118,12 +120,19 @@ func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
 				t.Fatal("message action is unavailable")
 			}
 			dir := filepath.Join(f.projectDir, "nested", "send-location")
-			if err := os.MkdirAll(dir, 0o700); err != nil {
+			if tc.foreign {
+				dir = initPublicCommandProject(t)
+			} else if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			poison := filepath.Join(f.model.Dir, ".agent-mail", "owner")
 			out, err := runPrintedCommand(t, action.Command, dir, poison, "Copied command body")
-			if err != nil {
+			if tc.foreign {
+				var exit *exec.ExitError
+				if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(string(out), "run this from the project folder") {
+					t.Fatalf("foreign message command: %v\n%s", err, out)
+				}
+			} else if err != nil {
 				t.Fatalf("message command: %v\n%s", err, out)
 			}
 			root := f.rootDir
@@ -132,10 +141,49 @@ func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
 			}
 			raw := f.run("list", "--root", root, "--me", "worker", "--new", "--json")
 			var entries []struct{ From string }
-			if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 1 || entries[0].From != "user" {
+			want := 1
+			if tc.foreign {
+				want = 0
+			}
+			if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != want || want == 1 && entries[0].From != "user" {
 				t.Fatalf("delivered entries = %s, error %v", raw, err)
 			}
+			if tc.foreign {
+				raw := f.run("list", "--root", filepath.Join(dir, ".agent-mail"), "--me", "worker", "--new", "--json")
+				if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 0 {
+					t.Fatalf("foreign queue received the send = %s, error %v", raw, err)
+				}
+			}
 		})
+	}
+}
+
+func TestWebAnswerCheckThreadExecutesInAnswerSession(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f.run("send", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--me", "asker", "--to", "user", "--kind", "question", "--thread", "publish", "--body", "Wrong web-answer session")
+	runner := f.env.Run.(execRunner)
+	wrapper := filepath.Join(t.TempDir(), "reply-fails")
+	script := "#!/bin/sh\nif [ \"$1\" = reply ]; then exit 1; fi\nexec " + shellQuote(buildAnswerCLI(t)) + " \"$@\"\n"
+	if err := os.WriteFile(wrapper, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runner.amqExe = wrapper
+	f.env.Run = runner
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := submitAnswer(t.Context(), f.store, f.env, state, board.AnswerRequest{Action: "answer", Item: f.key, Option: "Later"}, func(context.Context) bool { return true })
+	if result.CheckThread == "" || result.ID != "" {
+		t.Fatalf("failed web answer did not return its recovery command: %+v", result)
+	}
+	subdir := filepath.Join(f.projectDir, "nested", "web-answer-recovery")
+	if err := os.MkdirAll(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runPrintedCommand(t, result.CheckThread, subdir, filepath.Join(f.model.Dir, ".agent-mail", "source"), "")
+	if err != nil || !strings.Contains(string(out), "When?") || strings.Contains(string(out), "Wrong web-answer session") {
+		t.Fatalf("web-answer recovery selected the wrong session: %v\n%s", err, out)
 	}
 }
 

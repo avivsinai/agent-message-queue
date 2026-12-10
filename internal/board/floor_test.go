@@ -587,7 +587,7 @@ func TestDoorbellDeliveryRendersOnFloorAndPreservesStatePrecedence(t *testing.T)
 	if st.DoorbellDelivery == nil || st.DoorbellDelivery.State != "queued" || st.DoorbellDelivery.AgeSource != "enqueued" {
 		t.Fatalf("projected station doorbell = %+v", st.DoorbellDelivery)
 	}
-	model := Model{Config: cfg, GeneratedAt: now, Stations: []Station{st}}
+	model := Model{BaseRoot: "/q", Config: cfg, GeneratedAt: now, Stations: []Station{st}}
 	var htmlBuf, textBuf strings.Builder
 	if err := WriteHTML(&htmlBuf, model, ""); err != nil {
 		t.Fatal(err)

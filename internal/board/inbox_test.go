@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 		answers                int
 		text                   []string
 	}{
-		{"valid decision", valid, "s1", []string{"Today", "After the service"}, 4, []string{"reply by " + clockWords(requestNow.Add(-time.Hour)) + " (overdue 1 h)", "mail: s1 27 unread, oldest 24 h\n    read: " + wrapProjectCommand("s1", reservedHuman, "amq drain --me user --limit 27 --include-body") + " (Run from the project folder)"}},
+		{"valid decision", valid, "s1", []string{"Today", "After the service"}, 4, []string{"reply by " + clockWords(requestNow.Add(-time.Hour)) + " (overdue 1 h)", "mail: s1 27 unread, oldest 24 h\n    read: " + wrapProjectCommand("/base/s1", "s1", reservedHuman, "amq drain --me user --limit 27 --include-body") + " (Run from the project folder)"}},
 		{"invalid stored decision", strings.Replace(valid, `"recommended":"After the service"`, `"recommended":"Never"`, 1), "s1", nil, 0, nil},
 		{"requester in the base root", valid, "", []string{"Today", "After the service"}, 4, nil},
 		{"why rides the recommendation", strings.Replace(valid, `"recommended":"After the service"`, `"recommended":"After the service","why":"one release, not two"`, 1), "s1", []string{"Today", "After the service"}, 4, []string{"Why recommended: one release, not two"}},
@@ -37,6 +38,7 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 			}
 			s := requestSnapshot(ask)
 			s.Input.Results[0].Result.AMQ.Gates = []Gate{{Session: "s1", OpenCount: 27, OldestAgeSeconds: 86400}}
+			s.Input.Results[0].Result.AMQ.Sessions = []SessionInfo{{Name: "s1", Path: "/base/s1"}}
 			m := s.Project(DefaultConfig(), requestNow, "test")
 			if len(m.Inbox.Items) != 1 {
 				t.Fatalf("inbox items = %+v, want 1", m.Inbox.Items)
@@ -56,7 +58,7 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 				t.Fatalf("answers = %+v, no_answer %q, want %d", it.Answer, it.NoAnswer, tc.answers)
 			}
 			for i, label := range tc.options[:min(len(tc.options), tc.answers)] {
-				want := wrapProjectCommand(tc.session, reservedHuman, `printf '%s' `+Quote([]string{label})+" | amq reply --me user --id ask --kind answer --body -")
+				want := wrapProjectCommand(filepath.Join("/base", tc.session), tc.session, reservedHuman, `printf '%s' `+Quote([]string{label})+" | amq reply --me user --id ask --kind answer --body -")
 				if got := it.Answer[i].Command; got != want {
 					t.Errorf("answer %d = %q, want %q", i, got, want)
 				}
@@ -554,7 +556,7 @@ func TestInboxShowsASeatWaitingOnAPrompt(t *testing.T) {
 	if len(it.Answer) != 0 || it.NoAnswer != "" {
 		t.Fatalf("answers = %+v, no_answer %q; a prompt has no answer command", it.Answer, it.NoAnswer)
 	}
-	if it.Read == nil || it.Read.Command != wrapProjectCommand("s1", "worker", "amq wake check --me worker --json --locate-seat") {
+	if it.Read == nil || it.Read.Command != wrapProjectCommand("/q/s1", "s1", "worker", "amq wake check --me worker --json --locate-seat") {
 		t.Fatalf("read = %+v, want the wake check command", it.Read)
 	}
 
