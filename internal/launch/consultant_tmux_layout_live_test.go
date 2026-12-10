@@ -205,6 +205,7 @@ func TestTmuxConsultantLayoutStringWidths(t *testing.T) {
 			}
 			root := tmuxTestRoot(t, handles...)
 			backend := NewTmuxBackend("tmux")
+			backend.terminalSize = func() (int, int, error) { return 0, 0, nil }
 			backend.socketName = fmt.Sprintf("amq-consultant-layout-%d-%d-%d", consultantCount, os.Getpid(), time.Now().UnixNano())
 			t.Cleanup(func() { stopTmuxTestServer(t, backend) })
 			passthrough := filepath.Join(t.TempDir(), "amq")
