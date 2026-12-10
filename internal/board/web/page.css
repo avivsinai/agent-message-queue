@@ -218,6 +218,10 @@ summary:hover { text-decoration: underline; text-underline-offset: .2em; }
 summary { list-style: none; }
 summary::-webkit-details-marker { display: none; }
 details:not(.card-sheet) > summary::before { content: none; }
+/* Keep the reference Usage chevrons under the generic disclosure reset.
+   All three Usage disclosures share one marker and one open-state rotation. */
+details:is(.machine-disclosure, .machine-projects, .machine-status-details) > summary::before { content: ""; display: inline-block; width: .4375rem; height: .4375rem; margin: 0 .625rem 0 .125rem; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); vertical-align: .0625rem; }
+details:is(.machine-disclosure, .machine-projects, .machine-status-details)[open] > summary::before { transform: rotate(45deg); vertical-align: .1875rem; }
 .detail-content { border-radius: .75rem; padding: 1rem; background: var(--subtle); overflow-wrap: anywhere; }
 .detail-content > * + * { margin-top: 1rem; }
 .detail-content > details + details { margin-top: 0; }

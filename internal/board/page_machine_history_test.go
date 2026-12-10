@@ -244,6 +244,14 @@ func TestMachineHistoryUsesSharedDisclosureGlyph(t *testing.T) {
 	if strings.Contains(pageCSS, ".machine-summary::before") {
 		t.Fatal("machine summary overrides the shared disclosure glyph")
 	}
+	for _, selector := range []string{
+		"details:is(.machine-disclosure, .machine-projects, .machine-status-details) > summary::before",
+		"details:is(.machine-disclosure, .machine-projects, .machine-status-details)[open] > summary::before",
+	} {
+		if !strings.Contains(pageCSS, selector) {
+			t.Errorf("usage disclosures do not share the marker state %q", selector)
+		}
+	}
 }
 
 func TestMachineHistoryOtherProjectsKeepTheReferenceLimit(t *testing.T) {
