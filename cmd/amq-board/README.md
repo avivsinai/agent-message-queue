@@ -284,7 +284,7 @@ note and notifier mode, doorbell-parked and roster JSON keys from
 The raw launch working directory stays private. Where a seat needs a folder
 label, Team and Coders show its basename, or `Home` for the home directory.
 A native-ID folder becomes an opaque `container:` reference. Usage home labels
-likewise use a basename instead of an absolute path.
+likewise use a basename, or `Home` for the current home, not an absolute path.
 The Floor wake line shows `bridge not loaded` when doctor reports an
 unloaded pi bridge for new mail. When doctor reports positive,
 generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows

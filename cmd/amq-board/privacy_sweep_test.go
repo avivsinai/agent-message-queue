@@ -88,6 +88,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		t.Fatal(err)
 	}
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Publish weekly digest", "--thread", "standing-orders", "--labels", "standing-order", "--context", `{"decision":{"options":[{"label":"Digest"},{"label":"Skip"}],"decided":"Digest","door":"two-way"}}`)
+	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Choose the concise design", "--thread", "plain-decision", "--context", `{"decision":{"options":[{"label":"Concise"},{"label":"Verbose"}],"decided":"Concise","door":"two-way"}}`)
 	history, messages, evidence, receipts := source.ReadHistory(t.Context(), f.env, f.store.BaseRoot, nil, nil)
 	if history.Status != board.StatusOK {
 		t.Fatalf("standing-order history: %+v", history)
@@ -336,11 +337,92 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 	return common, true
 }
 
+func checkCommandRegistry(t *testing.T) {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]bool{}
+	for _, command := range boardCommands {
+		live[command.name] = true
+	}
+	var usageText strings.Builder
+	for _, decl := range file.Decls {
+		switch decl := decl.(type) {
+		case *ast.FuncDecl:
+			if decl.Name.Name != "runWithIO" {
+				continue
+			}
+			reads, dispatches := 0, 0
+			ast.Inspect(decl.Body, func(node ast.Node) bool {
+				switch node := node.(type) {
+				case *ast.IndexExpr:
+					if id, ok := node.X.(*ast.Ident); ok && id.Name == "args" {
+						if index, ok := node.Index.(*ast.BasicLit); ok && index.Value == "0" {
+							reads++
+						}
+					}
+				case *ast.CallExpr:
+					if id, ok := node.Fun.(*ast.Ident); ok && id.Name == "dispatchBoardCommand" {
+						dispatches++
+					}
+				}
+				return true
+			})
+			if reads != 1 || dispatches != 1 {
+				t.Errorf("runWithIO reads args[0] %d times through %d dispatches; every live verb must use the one registry", reads, dispatches)
+			}
+		case *ast.GenDecl:
+			for _, spec := range decl.Specs {
+				values, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, name := range values.Names {
+					if name.Name != "usage" || i >= len(values.Values) {
+						continue
+					}
+					ast.Inspect(values.Values[i], func(node ast.Node) bool {
+						if literal, ok := node.(*ast.BasicLit); ok && literal.Kind == token.STRING {
+							text, err := strconv.Unquote(literal.Value)
+							if err == nil {
+								usageText.WriteString(text)
+							}
+						}
+						return true
+					})
+				}
+			}
+		}
+	}
+	verbs := 0
+	for _, line := range strings.Split(usageText.String(), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 2 || fields[0] != "amq-board" || strings.HasPrefix(fields[1], "[") || strings.HasPrefix(fields[1], "(") || strings.HasPrefix(fields[1], "-") {
+			continue
+		}
+		for _, verb := range strings.Split(fields[1], "|") {
+			verbs++
+			if !live[verb] {
+				t.Errorf("documented verb %q is missing from boardCommands", verb)
+			}
+			if verb == "service" && (len(fields) < 3 || !slices.Contains(serviceCommands, fields[2])) {
+				t.Errorf("documented service subcommand is missing from serviceCommands: %q", line)
+			}
+		}
+	}
+	if verbs == 0 {
+		t.Fatal("the CLI usage yielded no live command registrations")
+	}
+}
+
 func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
+	checkCommandRegistry(t)
 	sweep := newPrivacySweep(t)
 	t.Run("root and views", func(t *testing.T) {
 		expectedByView := map[string]string{
-			"inbox": "When?", "home": "question from asker in source", "decisions": `"total": 0`,
+			"inbox": "When?", "home": "question from asker in source", "decisions": "Concise",
 			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "cost": "privacy-model",
 			"requests": "shown", "orders": "Publish weekly digest", "projects": "Publish privacy checks",
 			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
@@ -361,7 +443,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				}
 				expected := expectedByView[view]
 				if privacyFormat(format) == "text" {
-					expected = map[string]string{"inbox": "Today", "requests": "recent request", "decisions": "0 recorded"}[view]
+					expected = map[string]string{"inbox": "Today", "requests": "recent request", "decisions": "Concise"}[view]
 					if expected == "" {
 						expected = expectedByView[view]
 					}
