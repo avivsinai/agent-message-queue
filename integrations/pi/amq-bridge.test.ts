@@ -1589,6 +1589,10 @@ test("one-way gate sends incomplete, mismatched, or conflicting pins to the help
 		["wrong session", () => { process.env.AM_SESSION = "different"; }],
 		["wrong root identity", () => { process.env.AM_ROOT_ID = "v1:invalid:0:0"; }],
 		["host identity disagrees with AM_ROOT", () => { process.env.AM_ROOT = "/definitely/another/root"; }],
+		["unpinned host identity disagrees with AM_ROOT", () => {
+			for (const name of ["AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_BASE_ROOT"]) delete process.env[name];
+			process.env.AM_ROOT = "/definitely/another/root";
+		}],
 	] as const) {
 		await t.test(name, async (t) => {
 			const h = harness((root) => ({ identity: () => ({ root, handle: "pi-seat" }) }));
