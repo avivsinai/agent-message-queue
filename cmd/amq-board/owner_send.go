@@ -56,7 +56,12 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
 	var outcome ownerActionOutcome
 	if execCmd == nil {
-		sent := deliverOwnerMessage(ctx, pinned, plan.root, plan.session, q.Handle, q.Kind, q.Text)
+		var sent board.AnswerResult
+		if len(q.Context) != 0 {
+			sent = deliverOwnerMessagePlan(ctx, pinned, q, plan)
+		} else {
+			sent = deliverOwnerMessage(ctx, pinned, plan.root, plan.session, q.Handle, q.Kind, q.Text)
+		}
 		outcome = ownerActionOutcome{result: sent, state: board.OwnerSendSent, commit: sent.ID != ""}
 	} else {
 		raw, sendErr := execCmd(ctx, pinned, pinned.Dir, plan.argv, strings.NewReader(plan.stdin))
@@ -74,10 +79,14 @@ func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRe
 func deliverOwnerMessage(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string) board.AnswerResult {
 	q := board.AnswerRequest{Action: board.ActionSendHandle, Session: session, Handle: handle, Kind: kind, Text: body}
 	plan := ownerSendActionPlan(childRoot, session, handle, kind, body)
+	return deliverOwnerMessagePlan(ctx, env, q, plan)
+}
+
+func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerRequest, plan ownerActionPlan) board.AnswerResult {
 	raw, sendErr := execPinnedOwnerAMQ(ctx, env, env.Dir, plan.argv, strings.NewReader(plan.stdin))
 	outcome := ownerSendSpec().interpret(q, plan, raw, sendErr)
 	if outcome.result.Indeterminate {
-		outcome.result.CheckThread = ownerSendThreadCommand(childRoot, plan.thread)
+		outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.thread)
 	}
 	return outcome.result
 }
@@ -131,19 +140,15 @@ func ownerSendSpec() ownerActionSpec {
 		indeterminateText: "delivery is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before a new send",
 		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
+			root := store.BaseRoot
 			if q.Session != "" {
-				return ownerSendActionPlan(filepath.Join(store.BaseRoot, q.Session), q.Session, q.Handle, q.Kind, q.Text), ""
+				root = filepath.Join(store.BaseRoot, q.Session)
 			}
-			argv := []string{"amq", "send", "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json"}
+			plan := ownerSendActionPlan(root, q.Session, q.Handle, q.Kind, q.Text)
 			if len(q.Context) != 0 {
-				argv = append(argv, "--context", string(q.Context), "--labels", strings.Join(q.Labels, ","))
+				plan.argv = append(plan.argv, "--context", string(q.Context), "--labels", strings.Join(q.Labels, ","))
 			}
-			return ownerActionPlan{
-				root:   store.BaseRoot,
-				thread: ownerSendRequestThread(q),
-				argv:   argv,
-				stdin:  q.Text,
-			}, ""
+			return plan, ""
 		},
 		preReserve: func(_ context.Context, store board.Store, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
 			declarations := roster.For(plan.root, store.BaseRoot)
