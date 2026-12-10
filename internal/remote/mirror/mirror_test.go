@@ -2,6 +2,8 @@ package mirror
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -74,6 +76,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 		lines  []string
 		events []string
 		posts  []string
+		person []bool
 	}{{
 		name: "closing message with a thinking line, then a text line",
 		lines: []string{
@@ -166,7 +169,8 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 		events: []string{Opened, Progress},
 		posts:  []string{"▶ run the suite\n✗ interrupted · 1 tool (Bash) · 2s"},
 	}, {
-		name: "an auto-continuation",
+		name:   "an auto-continuation",
+		person: []bool{true, false},
 		lines: []string{
 			prompt("o1", "p1", 0, "write the report"),
 			assistant("m1", "end_turn", 1, nil, text("Part one.")),
@@ -315,7 +319,8 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 	}, {
 		// Review of the mirror: a task notification with the ended turn's
 		// promptId reopened that turn and folded the new turn into its post.
-		name: "a task notification after an ended turn",
+		name:   "a task notification after an ended turn",
+		person: []bool{true, false},
 		lines: []string{
 			prompt("o1", "p1", 0, "ship it"),
 			assistant("m1", "end_turn", 1, nil, text("Shipped.")),
@@ -327,7 +332,8 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 	}, {
 		// Review of the mirror: a doorbell turn that took a Buzz frame
 		// still showed "AMQ message", so the owner could not find the answer.
-		name: "a Buzz frame absorbed into a doorbell turn",
+		name:   "a Buzz frame absorbed into a doorbell turn",
+		person: []bool{false},
 		lines: []string{
 			prompt("o1", "p1", 0, harness.Doorbell),
 			assistant("m1", "tool_use", 1, nil, tool("Bash")),
@@ -353,6 +359,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 			var st State
 			var kinds, order []string
 			posts := map[string]string{}
+			person := map[string]bool{}
 			for _, raw := range row.lines {
 				l, ok := claude.ParseTranscriptLine(raw)
 				if !ok {
@@ -361,6 +368,7 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 				var evs []Event
 				st, evs = Fold(st, l, isCarried)
 				for _, ev := range evs {
+					person[ev.Turn.ID] = ev.Turn.Person
 					kinds = append(kinds, ev.Kind)
 					if _, seen := posts[ev.Turn.ID]; !seen {
 						order = append(order, ev.Turn.ID)
@@ -372,8 +380,13 @@ func TestFoldRendersEachMeasuredShape(t *testing.T) {
 				t.Fatalf("events = %q; want %q", kinds, row.events)
 			}
 			var got []string
+			var people []bool
 			for _, id := range order {
 				got = append(got, posts[id])
+				people = append(people, person[id])
+			}
+			if row.person != nil && !slices.Equal(people, row.person) {
+				t.Fatalf("Person = %v; want %v", people, row.person)
 			}
 			if !slices.Equal(got, row.posts) {
 				t.Fatalf("posts =\n%q\nwant\n%q", got, row.posts)
@@ -406,5 +419,74 @@ func TestCutDoesNotTreatInlineBackticksAsAFence(t *testing.T) {
 		if !strings.HasSuffix(got, "\n"+cutNote) || strings.HasSuffix(got, "\n```\n"+cutNote) {
 			t.Fatalf("cut added a fence after %q: %q", line, got[len(got)-100:])
 		}
+	}
+}
+
+func TestMirrorModeFailureKeepsAnExclusion(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeMarker(dir, offFile, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(dir, peopleFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = writeMode(dir, ModePeople) // a directory is not a usable people marker
+	if got := ModeOf(dir); got == ModeOn {
+		t.Fatal("failed off to people transition exposed on mode")
+	}
+}
+
+func TestClaudeFoldSetsPersonOrigin(t *testing.T) {
+	for _, tt := range []struct {
+		name, prompt string
+		want         bool
+	}{
+		{name: "typed teammate label", prompt: causeTeammate, want: true},
+		{name: "typed continued", prompt: "continued", want: true},
+		{name: "typed Buzz", prompt: "Buzz", want: true},
+		{name: "teammate", prompt: "<teammate-message>hello</teammate-message>"},
+		{name: "teammate after leading space", prompt: "\n  <teammate-message>hello</teammate-message>"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			raw := prompt("o1", "p1", 0, tt.prompt)
+			var st State
+			for _, raw := range []string{raw, assistant("m1", "end_turn", 1, nil, text("done"))} {
+				l, ok := claude.ParseTranscriptLine(raw)
+				if !ok {
+					t.Fatal("line does not parse")
+				}
+				st, _ = Fold(st, l, nil)
+			}
+			if st.Last == nil || st.Last.Person != tt.want {
+				t.Fatalf("Person = %+v; want %t", st.Last, tt.want)
+			}
+		})
+	}
+	var st State
+	for _, raw := range []string{user("p1", 0, nil, text("<bash-input>ls</bash-input>")), assistant("m1", "end_turn", 1, nil, text("done"))} {
+		l, _ := claude.ParseTranscriptLine(raw)
+		st, _ = Fold(st, l, nil)
+	}
+	if st.Last == nil || !st.Last.Person {
+		t.Fatal("shell command was not marked person-started")
+	}
+}
+
+func TestPersonStarted(t *testing.T) {
+	tests := []struct {
+		name string
+		turn Turn
+		want bool
+	}{
+		{name: "person", turn: Turn{Person: true}, want: true},
+		{name: "not person or old state", turn: Turn{Cause: "fix the parser"}},
+		{name: "answered person keeps its origin", turn: Turn{Person: true, Answered: true}, want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := tt.turn.PersonStarted(); got != tt.want {
+				t.Fatalf("PersonStarted() = %t; want %t", got, tt.want)
+			}
+		})
 	}
 }

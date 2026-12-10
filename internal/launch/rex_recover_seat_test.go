@@ -29,7 +29,9 @@ type rexRecoveryFixture struct {
 func newRexRecoveryFixture(t *testing.T, optIn bool, handles ...string) *rexRecoveryFixture {
 	t.Helper()
 	b, fake := newFakeRexBackend(t)
-	b.healthTimeout, b.healthPoll = 200*time.Millisecond, time.Millisecond
+	// Success paths return as soon as health is confirmed. Scheduling latency
+	// must not turn a healthy fake replacement into an acknowledgement timeout.
+	b.healthTimeout, b.healthPoll = 10*time.Second, time.Millisecond
 	r := rexReconcileRequest(t, b)
 	r.Root = tmuxTestRoot(t, handles...)
 	r.Config.RecoverExitedSeats = optIn
@@ -345,6 +347,7 @@ func TestRexSeatRecoveryJournal(t *testing.T) {
 		{name: "binding unreadable after candidate publication", candidate: true, published: true, unreadBinding: true},
 		// The only wrapper that runs carries the REX_BLOCK of another pane.
 		{name: "candidate recorded and acknowledgement missing", candidate: true, arm: func(t *testing.T, f *rexRecoveryFixture) {
+			f.backend.healthTimeout = 200 * time.Millisecond
 			other := f.pane(t, "second")
 			f.wrapper = func(handle, _ string) {
 				t.Setenv("REX_BLOCK", other)

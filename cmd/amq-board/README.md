@@ -1237,7 +1237,7 @@ the named `nav-new-team` or `nav-teams` template hooks; these templates
 render nothing until such a view is registered.
 
 Codex plan limits use its installed app-server interface and the
-existing bounded collector cache; Claude Code and pi publish no
+existing bounded collector cache; Claude Code, pi and agy publish no
 pre-limit figures. `amq presence set` and `amq presence list` read
 freshness but never write a source-pinned fact. `usage.homes` adds a
 harness home for a harness that writes no record; for example

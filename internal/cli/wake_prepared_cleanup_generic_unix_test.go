@@ -107,6 +107,7 @@ func newGenericWakePreparedCleanupFixture(
 	options := wakeLockAcquireOptions{wakeMode: wakeInjectModeNone}
 	var target *wakeTarget
 	if withTarget {
+		requireInjectViaFixtureHome(t)
 		injectorPath := filepath.Join(root, "test-injector")
 		if err := os.WriteFile(injectorPath, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 			t.Fatal(err)

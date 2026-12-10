@@ -52,11 +52,11 @@ Draft exactly one edit at one place in one existing coder-task template. Keep th
 
 Write `proposal.md` with:
 
-- the model, miss code, finding count, delivered-task denominator, and report window;
+- the model, miss code, finding count, settled-task denominator, and report window;
 - one evidence line per example: its task id, message id, `path:line` citation, and reason. Do not include diff text, code lines, or message bodies;
 - the template path and the exact old and new text for the single edit;
 - why this edit addresses the examples, and what it must not change;
-- the baseline: `baseline_rate = count / baseline_n`, where `baseline_n` sums `tasks.delivered` over that model's `size:"all"` rows across every team;
+- the baseline: `baseline_rate = count / baseline_n`, where `baseline_n` sums `tasks.delivered - tasks.awaiting_review` over that model's `size:"all"` rows across every team. The rate is findings per settled task and can exceed 100%;
 - the measurement rule below, including who applies the edit and who measures it;
 - `Default: Leave unchanged`.
 
@@ -80,7 +80,7 @@ After approval, the lead applies exactly the approved edit. Track exactly one op
 amq send --to <lead> --kind todo --labels quality-change \
   --subject "Measure the <miss> template change" \
   --context @"$scratch/change.json" \
-  --body "Compare the miss after 30 tasks or 14 days, whichever comes first; close with keep or rollback."
+  --body "30 settled tasks or 14 days makes the review due; neither closes the fixed, equal-length window; record a rate only when current.verified is true, with n = current.n."
 ```
 
 The context carries these fields, with no parallel store:
@@ -101,9 +101,9 @@ The context carries these fields, with no parallel store:
 }
 ```
 
-Refresh `amq-board models --json` when applying the edit. Recompute `baseline_rate` as the selected miss count divided by the sum of `tasks.delivered` over that model's `size:"all"` rows across every team, and set `baseline_n` to that denominator. Set `baseline_since` and `baseline_until` from its RFC 3339 report window, set `started` equal to `baseline_until`, and set `window_seconds` to the integer difference between the baseline bounds. `baseline_since` must be before `baseline_until`, and the difference must equal `window_seconds`.
+Refresh `amq-board models --json` when applying the edit. Recompute `baseline_rate` as the selected miss count divided by the sum of `tasks.delivered - tasks.awaiting_review` over that model's `size:"all"` rows across every team, and set `baseline_n` to that denominator. The rate is findings per settled task and can exceed 100%. Set `baseline_since` and `baseline_until` from its RFC 3339 report window, set `started` equal to `baseline_until`, and set `window_seconds` to the integer difference between the baseline bounds. `baseline_since` must be before `baseline_until`, and the difference must equal `window_seconds`.
 
-`amq-board models` compares the baseline with the tasks delivered from `started` until 30 tasks or 14 days, whichever comes first. The current rate is unknown until that comparison window has complete history and at least one delivered task.
+`amq-board models` compares the baseline with the settled tasks of a fixed, equal-length window that starts at `started`. 30 settled tasks or 14 days makes the review due; neither closes the window. Record a rate only when current.verified is true, with n = current.n; until then the current rate is unknown.
 
 The lead decides whether to keep or roll back the edit; neither the board nor this skill applies or reverts it. Close the todo normally and put the measured result in the closing reply context:
 
@@ -111,4 +111,4 @@ The lead decides whether to keep or roll back the edit; neither the board nor th
 {"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}
 ```
 
-Use `rolled_back` when the edit was reverted. Record the actual post-change `rate` and delivered-task count `n`. Never mark a change `kept` from an incomplete comparison.
+Use `rolled_back` when the edit was reverted. Record the actual post-change `rate` and settled-task count `n`. Never mark a change `kept` from an incomplete comparison.

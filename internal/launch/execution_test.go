@@ -668,7 +668,10 @@ type executionFixture struct {
 
 func newExecutionFixture(t *testing.T) executionFixture {
 	t.Helper()
-	project := t.TempDir()
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	session := filepath.Join(project, "session")
 	cwd := filepath.Join(project, "work")
 	if err := os.MkdirAll(filepath.Join(session, "agents"), 0o700); err != nil {

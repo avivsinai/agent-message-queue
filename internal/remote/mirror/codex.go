@@ -188,6 +188,7 @@ func (st *State) codexItem(l codex.RolloutLine, carried Carried) []Event {
 		case harness.IsDoorbell(promptCause(it.Text)):
 			t.Cause = CauseMail
 		default:
+			t.Person = t.Cause == "prompt" && !teammatePrompt(it.Text)
 			if cause := promptCause(it.Text); cause != "" {
 				t.Cause = cause
 			}

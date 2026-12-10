@@ -11,10 +11,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
-const mirrorUsage = "usage: amq-remote mirror on|off|status --self|--name NAME"
+const mirrorUsage = "usage: amq-remote mirror on|off|people|status --self|--name NAME"
 
-// mirrorCommand is `amq-remote mirror on|off|status`: the same switch as
-// typing `mirror on` or `mirror off` in the session's Buzz channel. The
+// mirrorCommand is `amq-remote mirror on|off|people|status`: the same switch as
+// typing `mirror on`, `mirror off` or `mirror people` in the Buzz channel. The
 // machine agent mirrors only the Claude, Codex and pi sessions it serves a
 // channel for (mirror.SourceFor).
 func mirrorCommand(args []string, stdout io.Writer, probe ...*jsonProbe) (int, error) {
@@ -32,7 +32,7 @@ func mirrorCommand(args []string, stdout io.Writer, probe ...*jsonProbe) (int, e
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, mirrorUsage)
 	}
 	verb := rest[0]
-	if verb != "on" && verb != "off" && verb != "status" {
+	if verb != "on" && verb != "off" && verb != "people" && verb != "status" {
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, mirrorUsage)
 	}
 	match := func(b binding.Binding) bool { return b.Name == *name }
@@ -74,7 +74,7 @@ func mirrorCommand(args []string, stdout io.Writer, probe ...*jsonProbe) (int, e
 	}
 	for _, b := range shown {
 		if verb != "status" {
-			if err := mirror.SetOff(b.Name, verb == "off"); err != nil {
+			if err := mirror.SetMode(b.Name, mirror.Mode(verb)); err != nil {
 				return protocol.ExitActionRequired, err
 			}
 		}
@@ -82,10 +82,7 @@ func mirrorCommand(args []string, stdout io.Writer, probe ...*jsonProbe) (int, e
 		if err != nil {
 			return protocol.ExitActionRequired, err
 		}
-		state := "on"
-		if mirror.Off(dir) {
-			state = "off"
-		}
+		state := string(mirror.ModeOf(dir))
 		_, served := machineagent.MachineChannelOf(b)
 		results = append(results, result{Name: b.Name, Mirror: state, Channel: served})
 		if c.json {

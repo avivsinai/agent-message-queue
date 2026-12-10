@@ -99,8 +99,8 @@ func writeCloseStopTicket(t *testing.T, root string, pinned *fsq.DeliveryRoot, b
 	if err := lease.LockHandles(handle); err != nil {
 		t.Fatal(err)
 	}
-	providerBin := writeExecutableForTest(t, provider)
-	amqBin := writeExecutableForTest(t, "amq")
+	providerBin := writeExecutableScriptForTest(t, provider, "#!/bin/sh\nexit 0\n")
+	amqBin := writeExecutableScriptForTest(t, "amq", "#!/bin/sh\nexit 0\n")
 	ticket, err := launch.NewExecutionTicket(launch.ExecutionTicketRequest{
 		Handle:             handle,
 		LaunchNonce:        binding.LaunchNonce,
