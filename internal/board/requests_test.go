@@ -258,10 +258,11 @@ func TestRequestResolvedTaskCarriesAnExactSettleCommand(t *testing.T) {
 	s := requestSnapshot(routed)
 	s.Tasks["bead-x"] = Task{ID: "bead-x", Title: "closed bead", Attachments: []string{routed.Key}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateDone}}
 	r := s.RequestView(requestNow).Recent[0]
-	want := "amq reply --id 'review' --root '/base/s1' --me 'reviewer' --kind status --labels done --notify passive --ignore-session-pin --body 'This request needs nothing more; this done marker closes only its own request.'"
+	want := "amq reply --id 'review' --me 'reviewer' --kind status --labels done --notify passive --ignore-session-pin --body 'This request needs nothing more; this done marker closes only its own request.' # Run from the project folder"
 	if !r.Open || !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "reviewer" || r.SettleCommand != want {
 		t.Fatalf("resolved request = %+v", r)
 	}
+	assertPublicCommand(t, nil, r.SettleCommand, "/base/s1")
 	s.Tasks["bead-x"] = Task{ID: "bead-x", Attachments: []string{routed.Key}, Authority: "beads:x", Aliases: []string{"github:repo/pull/12"}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateActive}}
 	s.Facts["github:repo/pull/12"] = AliasFact{Fact: Item{Ref: Ref{Kind: "github", ID: "12"}, State: StateDone}}
 	r = s.RequestView(requestNow).Recent[0]
