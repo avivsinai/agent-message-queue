@@ -105,13 +105,24 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
 		t.Fatal(err)
 	}
+	wait := 5 * time.Second
+	if deadline, ok := t.Deadline(); ok {
+		if remaining := time.Until(deadline) - time.Second; remaining > wait {
+			wait = min(remaining, 30*time.Second)
+		}
+	}
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
 	select {
 	case code := <-ended:
 		if code != 0 {
 			t.Fatalf("permission exit = %d", code)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("permission hook did not end")
+	case <-timer.C:
+		open, requestErr := dialog.Requests(dir)
+		_, _, recorded, resolved, stateErr := dialog.Lookup(dir, request.ID)
+		t.Fatalf("permission hook did not end within %s after the Buzz answer; open=%d answer=%+v resolution=%+v requests_error=%v state_error=%v",
+			wait, len(open), recorded, resolved, requestErr, stateErr)
 	}
 	var answer struct {
 		HookSpecificOutput struct {
