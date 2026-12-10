@@ -46,9 +46,13 @@ func TestConfigureRetainsLastGoodReaderOnInvalidJSON(t *testing.T) {
 	if err := fsq.EnsureRootDirs(base); err != nil {
 		t.Fatal(err)
 	}
-	route := chatwatch.Route{Root: base, RootID: "base-id", BaseRoot: base, BaseRootID: "base-id"}
-	r := chatwatch.Registry{BaseRoot: base, BaseRootID: "base-id"}
-	before := chatwatch.Config{Schema: chatwatch.Schema, BaseRoot: base, BaseRootID: "base-id", Reader: chatwatch.ReaderConfig{Command: []string{filepath.Join(base, "last-good-reader")}}, Alert: chatwatch.Recipient{Handle: "worker", Route: route}}
+	baseID, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	route := chatwatch.Route{Root: base, RootID: baseID, BaseRoot: base, BaseRootID: baseID}
+	r := chatwatch.Registry{BaseRoot: base, BaseRootID: baseID}
+	before := chatwatch.Config{Schema: chatwatch.Schema, BaseRoot: base, BaseRootID: baseID, Reader: chatwatch.ReaderConfig{Command: []string{filepath.Join(base, "last-good-reader")}}, Alert: chatwatch.Recipient{Handle: "worker", Route: route}}
 	if err := r.WriteConfig(before); err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +68,64 @@ func TestConfigureRetainsLastGoodReaderOnInvalidJSON(t *testing.T) {
 	}
 	if after.Reader.Command[0] != before.Reader.Command[0] || after.BaseRootID != before.BaseRootID || after.Alert != before.Alert {
 		t.Fatalf("last good configuration changed: %+v", after)
+	}
+}
+
+func TestRunConfigReloadRetainsLastGoodAndRequiresRestart(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "queue")
+	if err := fsq.EnsureRootDirs(base); err != nil {
+		t.Fatal(err)
+	}
+	baseID, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := chatwatch.Registry{BaseRoot: base, BaseRootID: baseID}
+	route := chatwatch.Route{Root: base, RootID: baseID, BaseRoot: base, BaseRootID: baseID}
+	cfg := chatwatch.Config{Schema: chatwatch.Schema, BaseRoot: base, BaseRootID: baseID,
+		Reader: chatwatch.ReaderConfig{Command: []string{"/bin/echo"}},
+		Alert:  chatwatch.Recipient{Handle: "worker", Route: route}}
+	if err := registry.WriteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	logs := map[string]string{}
+	entries := 0
+	logChanged := func(key, text string) {
+		if text == "" {
+			delete(logs, key)
+			return
+		}
+		if key == "config" && text != logs[key] {
+			entries++
+			logs[key] = text
+		}
+	}
+	path := filepath.Join(base, chatwatch.DirName, "config.json")
+	if err := os.WriteFile(path, []byte("{malformed"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloadRunConfig(registry, cfg, logChanged); err != nil || entries != 1 {
+		t.Fatalf("malformed reload = %v, log entries %d", err, entries)
+	}
+	if err := registry.WriteConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloadRunConfig(registry, cfg, logChanged); err != nil || logs["config"] != "" {
+		t.Fatalf("recovered config retained a stale log: %v, %v", err, logs)
+	}
+	if err := os.WriteFile(path, []byte("{malformed again"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloadRunConfig(registry, cfg, logChanged); err != nil || entries != 2 {
+		t.Fatalf("new incident was suppressed after recovery: %v, entries %d", err, entries)
+	}
+	changed := cfg
+	changed.Reader.Command = []string{"/bin/echo", "changed-identity"}
+	if err := registry.WriteConfig(changed); err != nil {
+		t.Fatal(err)
+	}
+	if err := reloadRunConfig(registry, cfg, logChanged); !errors.Is(err, errRestartRequired) {
+		t.Fatalf("changed reader identity did not require restart: %v", err)
 	}
 }
 
@@ -233,6 +295,7 @@ func TestChatWatchEndToEnd(t *testing.T) {
 	// The cursor passes the filtered 100.000003 reply. A permalink belongs
 	// to the delivered reply, not that later excluded timestamp.
 	if !bytes.Contains(mail, []byte("Fake provider reply second line; $(touch")) ||
+		!bytes.Contains(mail, []byte("thread `100.000000`")) ||
 		!bytes.Contains(mail, []byte("https://archive.example.invalid/archives/C123456/p100000002?cid=C123456")) ||
 		bytes.Contains(mail, []byte("old reply must not arrive")) || bytes.Contains(mail, []byte("sender filter must exclude this")) {
 		t.Fatalf("wrong notice or filters: %s", mail)

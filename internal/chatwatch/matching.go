@@ -42,8 +42,8 @@ func selectReplies(watches []Watch, messages []Message) (BatchPlan, error) {
 	// A reader may expose the same reply once in its thread and once as a
 	// broadcast. Conversation timestamps identify that one source message.
 	unique := sorted[:0]
-	for i, m := range sorted {
-		if i == 0 || sorted[i-1].Timestamp != m.Timestamp {
+	for _, m := range sorted {
+		if len(unique) == 0 || unique[len(unique)-1].Timestamp != m.Timestamp {
 			unique = append(unique, m)
 			continue
 		}
@@ -52,7 +52,7 @@ func selectReplies(watches []Watch, messages []Message) (BatchPlan, error) {
 		// Reader event order must not hide a deliverable reply behind an
 		// unusable copy. Otherwise prefer the retimed thread metadata.
 		if deliverable && !keptDeliverable ||
-			deliverable == keptDeliverable && m.ThreadTS != "" && m.ThreadTS != m.Timestamp && kept.ThreadTS == m.Timestamp {
+			deliverable == keptDeliverable && m.ThreadTS != "" && m.ThreadTS != m.Timestamp && (kept.ThreadTS == "" || kept.ThreadTS == m.Timestamp) {
 			unique[len(unique)-1] = m
 		}
 	}

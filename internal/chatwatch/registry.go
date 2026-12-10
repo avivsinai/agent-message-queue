@@ -37,6 +37,13 @@ func (r Registry) openRoot() (*fsq.DeliveryRoot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open chat-watch base root: %w", err)
 	}
+	actual, err := fsq.StableTreeIdentityInfo(identity.FileInfo())
+	if err != nil {
+		return nil, fmt.Errorf("verify chat-watch base root identity: %w", err)
+	}
+	if !fsq.SamePersistedTreeIdentity(r.BaseRootID, actual) {
+		return nil, errors.New("chat-watch base root identity changed")
+	}
 	root, err := fsq.OpenDeliveryRoot(r.BaseRoot, identity)
 	if err != nil {
 		return nil, fmt.Errorf("open chat-watch base root: %w", err)

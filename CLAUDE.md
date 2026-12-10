@@ -50,7 +50,7 @@ Full release, signing, secret, and recovery procedures live in
 ## Build and Development Commands
 
 ```bash
-make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board
+make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch
 make test           # go test ./...
 make fmt            # gofmt -w
 make vet            # go vet

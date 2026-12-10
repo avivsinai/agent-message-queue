@@ -19,6 +19,22 @@ import (
 
 const pollInterval = 3 * time.Minute
 
+// A malformed reload cannot guess a replacement reader. A later valid config
+// clears the remembered error so the next incident is visible to the operator.
+func reloadRunConfig(registry chatwatch.Registry, cfg chatwatch.Config, logChanged func(string, string)) error {
+	current, readErr := registry.ReadConfig()
+	if readErr != nil {
+		logChanged("config", "configuration reload refused; keeping the last good reader configuration: "+readErr.Error())
+		return nil
+	}
+	logChanged("config", "")
+	if !slices.Equal(current.Reader.Command, cfg.Reader.Command) ||
+		current.Reader.ArchiveHost != cfg.Reader.ArchiveHost || current.Alert != cfg.Alert {
+		return fmt.Errorf("%w: reader command and health recipient are identity-bound", errRestartRequired)
+	}
+	return nil
+}
+
 func runLoop(ctx context.Context, cc commandContext, cfg chatwatch.Config, stdout, stderr io.Writer, noUpgrade bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -48,7 +64,11 @@ func runLoop(ctx context.Context, cc commandContext, cfg chatwatch.Config, stdou
 	lastSignature := ""
 	lastLog := map[string]string{}
 	logChanged := func(key, text string) {
-		if text != "" && text != lastLog[key] {
+		if text == "" {
+			delete(lastLog, key)
+			return
+		}
+		if text != lastLog[key] {
 			_, _ = fmt.Fprintf(stderr, "amq-chatwatch: %s\n", text)
 			lastLog[key] = text
 		}
@@ -60,12 +80,8 @@ func runLoop(ctx context.Context, cc commandContext, cfg chatwatch.Config, stdou
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		current, readErr := cc.registry.ReadConfig()
-		if readErr != nil {
-			logChanged("config", "configuration reload refused; keeping the last good reader configuration: "+readErr.Error())
-		} else if !slices.Equal(current.Reader.Command, cfg.Reader.Command) ||
-			current.Reader.ArchiveHost != cfg.Reader.ArchiveHost || current.Alert != cfg.Alert {
-			return fmt.Errorf("%w: reader command and health recipient are identity-bound", errRestartRequired)
+		if err := reloadRunConfig(cc.registry, cfg, logChanged); err != nil {
+			return err
 		}
 		// The reader executable, archive host and recipient are restart-only.
 		// records are already reloaded by Tick on every pass. A malformed

@@ -79,6 +79,7 @@ saved cursors differ. The smallest relevant cursor supplies the group read.
 A matching channel reply exposed twice, once as a broadcast and once as a
 thread result, produces one response for that conversation timestamp. A
 deliverable copy takes precedence over an unusable copy in either input order.
+Thread metadata from a thread copy is preserved in either order.
 The reader must preserve the provider's canonical spelling of each timestamp
 across the broadcast and thread copies.
 
@@ -219,7 +220,9 @@ executable, ordered reader arguments, archive host, alert recipient and alert
 route are
 identity-bound: changing them requires restarting `run`. Malformed
 configuration reloads keep the last good configuration and report the
-refusal. `run` performs its existing `selfupgrade.Controller` check only at
+refusal. A later valid read clears the remembered refusal, so a subsequent
+malformed edit is reported again. `run` performs its existing
+`selfupgrade.Controller` check only at
 a quiet point between passes. `--no-self-upgrade` delegates replacement to
 the operator. The companion has no automatic service installation or
 background launch.
@@ -227,7 +230,9 @@ background launch.
 ## Stored state and public field sources
 
 The base-root extension directory is `extensions/chat-watch/`. Directories
-are mode `0700`; durable data files and locks are mode `0600`. State updates
+are mode `0700`; durable data files and locks are mode `0600`. Every operation
+verifies the stored base-root identity before creating locks or reading state.
+Replaced roots are refused without creating storage there. State updates
 use existing AMQ regular-file, pinned-root and atomic-replacement guards.
 Linked extension directories, metadata files and lock paths are refused; no
 watch operation can follow them outside the authorized AMQ base. Metadata is

@@ -23,12 +23,38 @@ func testBase(t *testing.T) Registry {
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
-	return Registry{BaseRoot: root, BaseRootID: "base-id"}
+	identity, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Registry{BaseRoot: root, BaseRootID: identity}
 }
 
 func testSpec(r Registry) WatchSpec {
 	return WatchSpec{Conversation: "C123456", Notify: "worker", Since: "100.000000",
-		Route: Route{Root: r.BaseRoot, RootID: "base-id", BaseRoot: r.BaseRoot, BaseRootID: "base-id"}}
+		Route: Route{Root: r.BaseRoot, RootID: r.BaseRootID, BaseRoot: r.BaseRoot, BaseRootID: r.BaseRootID}}
+}
+
+func TestRegistryRejectsReplacedBaseRoot(t *testing.T) {
+	t.Parallel()
+	r := testBase(t)
+	original := r.BaseRoot
+	replacement := original + ".replacement"
+	if err := fsq.EnsureRootDirs(replacement); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(original, original+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(replacement, original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Snapshot(); err == nil {
+		t.Fatal("registry accepted a replacement base root with a saved identity")
+	}
+	if _, err := os.Stat(filepath.Join(r.BaseRoot, DirName)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("storage was created in a replacement base root: %v", err)
+	}
 }
 
 func TestRegistryDeliveryAcknowledgementAndFailure(t *testing.T) {
@@ -327,6 +353,27 @@ func TestSelectRepliesFiltersExactTimestampsAndBounds(t *testing.T) {
 			plan, err := selectReplies([]Watch{plain}, test.messages)
 			if err != nil || len(plan.ByWatch[plain.ID]) != 1 || plan.ByWatch[plain.ID][0].Text != "visible reply" || plan.Next[plain.ID] != "201.000000" {
 				t.Fatalf("duplicate ordering lost a real reply: %+v (%v)", plan, err)
+			}
+		})
+	}
+
+	thread := plain
+	thread.ThreadTS = "90.000000"
+	channelCopy := Message{Timestamp: "201.000000", Sender: "Alice Example", Text: "thread reply"}
+	threadCopy := channelCopy
+	threadCopy.ThreadTS = thread.ThreadTS
+	threadCopy.Subtype = "thread_broadcast"
+	for _, test := range []struct {
+		name     string
+		messages []Message
+	}{
+		{name: "channel_copy_first", messages: []Message{channelCopy, threadCopy}},
+		{name: "thread_copy_first", messages: []Message{threadCopy, channelCopy}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plan, err := selectReplies([]Watch{thread}, test.messages)
+			if err != nil || len(plan.ByWatch[thread.ID]) != 1 || plan.ByWatch[thread.ID][0].ThreadTS != thread.ThreadTS || plan.Next[thread.ID] != "201.000000" {
+				t.Fatalf("duplicate ordering lost thread metadata: %+v (%v)", plan, err)
 			}
 		})
 	}
