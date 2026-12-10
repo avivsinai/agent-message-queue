@@ -400,7 +400,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	if reused {
 		return held, nil
 	}
-	doc, err := raw.document(content)
+	doc, err := raw.document(content, false)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
@@ -428,38 +428,54 @@ type document struct {
 	generation uint64
 }
 
-func (raw rawPublication) document(content publicationContent) (document, error) {
-	var head publicationHeader
-	var state Snapshot
-	if raw.journal == nil {
+func (raw rawPublication) document(content publicationContent, needData bool) (document, error) {
+	var records []journalRecord
+	var lastGeneration uint64
+	if raw.journal != nil {
+		for rest := raw.journal; len(rest) > 0; {
+			i := bytes.IndexByte(rest, '\n')
+			if i < 0 {
+				return document{}, errors.New("board journal ends in a partial record")
+			}
+			var r journalRecord
+			if err := json.Unmarshal(rest[:i], &r); err != nil {
+				return document{}, fmt.Errorf("board journal record unreadable: %w", err)
+			}
+			records = append(records, r)
+			lastGeneration = r.Generation
+			rest = rest[i+1:]
+		}
+	}
+	if raw.journal == nil || (!needData && len(records) == 0) {
+		var state Snapshot
 		if err := json.Unmarshal(raw.base, &state); err != nil {
 			return document{}, err
 		}
-		head = publicationHeader{Schema: state.Schema, BaseRoot: state.BaseRoot, BaseRootID: state.BaseRootID, HostID: state.HostID, ProjectID: state.ProjectID, Generation: state.Generation}
-	} else if err := json.Unmarshal(raw.base, &head); err != nil {
+		head := publicationHeader{Schema: state.Schema, BaseRoot: state.BaseRoot, BaseRootID: state.BaseRootID, HostID: state.HostID, ProjectID: state.ProjectID, Generation: state.Generation}
+		return document{
+			state: state, reuseState: true, data: raw.base, base: head, content: content, generation: head.Generation,
+			baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
+		}, nil
+	}
+	if !needData {
+		head, state, legacyFallback, err := replayJournalSnapshot(raw.base, records, snapshotLimit)
+		if err != nil {
+			return document{}, err
+		}
+		if !legacyFallback {
+			return document{
+				state: state, reuseState: true, base: head, content: content, generation: lastGeneration,
+				baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
+			}, nil
+		}
+	}
+	var head publicationHeader
+	if err := json.Unmarshal(raw.base, &head); err != nil {
 		return document{}, err
 	}
 	doc := document{
-		state: state, reuseState: raw.journal == nil, data: raw.base, base: head, content: content, generation: head.Generation,
+		data: raw.base, base: head, content: content, generation: head.Generation,
 		baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
-	}
-	if raw.journal == nil {
-		return doc, nil
-	}
-	var records []journalRecord
-	var lastGeneration uint64
-	for rest := raw.journal; len(rest) > 0; {
-		i := bytes.IndexByte(rest, '\n')
-		if i < 0 {
-			return document{}, errors.New("board journal ends in a partial record")
-		}
-		var r journalRecord
-		if err := json.Unmarshal(rest[:i], &r); err != nil {
-			return document{}, fmt.Errorf("board journal record unreadable: %w", err)
-		}
-		records = append(records, r)
-		lastGeneration = r.Generation
-		rest = rest[i+1:]
 	}
 	if len(records) > 0 {
 		doc.generation = lastGeneration
@@ -511,7 +527,7 @@ func (s Store) readPendingDocument() (document, error) {
 	if err != nil {
 		return document{}, err
 	}
-	doc, err := raw.document(raw.content())
+	doc, err := raw.document(raw.content(), true)
 	if err != nil {
 		return document{}, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
