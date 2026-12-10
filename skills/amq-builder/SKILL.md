@@ -1,6 +1,6 @@
 ---
 name: amq-builder
-version: 0.245.0 # x-release-please-version
+version: 0.246.0 # x-release-please-version
 description: "Work as the builder seat of an AMQ fleet. Use when a seat is told to act as the builder or receives a brief to build: do the work in the brief's scope, hand the candidate to the named reviewer, and report the result. Not for leading a fleet (use amq-lead) or for AMQ command mechanics (use amq-cli)."
 metadata:
   short-description: The builder seat of an AMQ fleet
@@ -35,6 +35,7 @@ Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails 
 ## Completion check
 
 A builder may add the optional `task:<id>` label and delivered context to its existing completion reply, never a separate metadata message. See the [task-tag schemas](../amq-lead/references/task-tags.md) for the size bounds.
+A closing `done` reply is passive by default; keep `--notify wake` when the delivered head needs review.
 
 ```sh
 amq reply --id <request-id> --kind status --labels done,task:<id> --context '{"event":"delivered","task":"<id>","sha":"<commit>","size":"S|M|L"}' --notify wake --body "..."

@@ -94,7 +94,7 @@ func modelErrorInspectCommand(m Model, st Station, work []openWorkAsk) string {
 func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
 	var b strings.Builder
 	work := openWorkForSeat(m, st)
-	fmt.Fprintf(&b, " · Known open requests (%d)", len(work))
+	fmt.Fprintf(&b, " · Requests (%d)", len(work))
 	for _, ask := range work {
 		fmt.Fprintf(&b, " · %s (%s)", clean(ask.Key), cleanTitle(ask.Subject))
 		if p := ask.progress; p != nil {
@@ -142,7 +142,7 @@ func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
 		}
 	}
 	if len(gaps) > 0 {
-		fmt.Fprintf(&b, " · Additional assignments unknown (incomplete %s coverage)", strings.Join(gaps, ", "))
+		fmt.Fprintf(&b, " · More assignments may exist (%s incomplete)", strings.Join(gaps, ", "))
 	}
 	if ambiguous {
 		b.WriteString(" · Cards assigned only by handle have unknown session ownership")

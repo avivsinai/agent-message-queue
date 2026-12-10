@@ -110,6 +110,14 @@ amq coop join                 # once per session, inside the session
   that does not run, such as a chat with no process, and says so. That
   session's next `amq` command is refused with the reason, and it joins with
   `--me`.
+- **Optional history adoption.** A live-bound Claude source also records
+  source evidence at `<selected-root>/agents/<handle>/extensions/claude-adoption/`
+  for an exact native conversation ID. After the source exits, a committed
+  launch declaration can use that ID as `adopt_conversation` and take the normal
+  launch path. Record proof before exit: the source registry entry can disappear
+  then. A capture failure warns without undoing the identity binding; repair the
+  provider metadata or transcript and join again before exit. See
+  [Claude native source proof](docs/launch-api.md#claude-native-source-proof).
 - **The handle has a default.** `amq coop join --me reviewer` names it.
   Without `--me`, a session that holds a handle keeps it. A session that
   holds none takes the name its user gave it in Claude Code
@@ -378,6 +386,10 @@ run `amq drain --for-turn` once.
 
 ### Work items
 
+For a queue configured in a Git repository, run dispatch commands from any
+worktree of that repository. Dispatch refuses a different repository before
+it changes the assignment, tracker card, or pull request.
+
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the
 thread when a tracker is configured. The builder works in its own worktree
@@ -394,7 +406,8 @@ has sent the newer request in this queue. Add `--dry-run` to preview the change.
 A reviewer with merge authority records GO on the exact head, then runs
 `amq dispatch land <item> --pr <number> --head <full-commit>`. The command
 checks the PR association, review and required checks, merges, and attempts to sync the shared
-checkout. If sync fails, the command reports the reason in `landing.sync_error`
+checkout. If the merge reply is lost, repeat the same land command. It checks
+the PR and reviewed head before it resumes sync and finish. If sync fails, the command reports the reason in `landing.sync_error`
 and still runs finish. For an already merged PR, a seat other than the assignee can run
 `amq dispatch finish <item> --pr <number>`. For a seat other than the requester
 or `user`, both commands require the card's `external_ref` to name the PR

@@ -18,7 +18,7 @@ test("Pi applies the real helper denial before a selected tool can run", async (
 	const home = path.join(directory, "home");
 	fs.mkdirSync(path.join(home, ".amq"), { mode: 0o700, recursive: true });
 	fs.writeFileSync(path.join(home, ".amq", "one-way-actions.json"), "{\"enabled\":true}", { mode: 0o600 });
-	const previous = { HOME: process.env.HOME, PATH: process.env.PATH, AM_ROOT: process.env.AM_ROOT, AM_ME: process.env.AM_ME };
+	const previous = Object.fromEntries(["HOME", "PATH", "AM_ROOT", "AM_ME", "AM_SESSION", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID"].map((name) => [name, process.env[name]]));
 	t.after(() => {
 		for (const [name, value] of Object.entries(previous)) {
 			if (value === undefined) delete process.env[name];
@@ -27,8 +27,7 @@ test("Pi applies the real helper denial before a selected tool can run", async (
 	});
 	process.env.HOME = home;
 	process.env.PATH = `${directory}:${process.env.PATH}`;
-	delete process.env.AM_ROOT;
-	delete process.env.AM_ME;
+	for (const name of ["AM_ROOT", "AM_ME", "AM_SESSION", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID"]) delete process.env[name];
 
 	let handler: ((event: object, ctx: object) => Promise<{ block?: boolean; reason?: string } | undefined>) | undefined;
 	const pi = { on(name: string, callback: typeof handler) { if (name === "tool_call") handler = callback; } };

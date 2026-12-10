@@ -37,7 +37,7 @@ func classify(policy Policy, facts Facts) (match, error) {
 		}
 	}
 	for _, rule := range policy.Rules {
-		matched := toolMatch(rule.Tool, facts.ToolName)
+		matched := toolMatch(rule.Tool, facts.ToolName) || strings.EqualFold(rule.Tool, facts.ToolName)
 		if command, ok, _ := bashCommand(facts); ok && rule.CommandPrefix != "" {
 			matched = command == rule.CommandPrefix || strings.HasPrefix(command, rule.CommandPrefix+" ")
 		}
@@ -78,6 +78,12 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 		return nil
 	}
 	var out []match
+	for _, word := range words {
+		if strings.Contains(word, opaqueCommand) || strings.Contains(word, opaqueBacktick) {
+			out = append(out, match{"unverified_shell", words[0]})
+			break
+		}
+	}
 	direct := func(words []string) {
 		part, known := commandArgs(words)
 		if !known {
@@ -87,51 +93,90 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 		if len(part) == 0 {
 			return
 		}
-		if strings.Contains(part[0], opaqueArgument) {
+		if parameterExpansion(part[:1]) || strings.Contains(part[0], opaqueArgument) {
 			out = append(out, match{"unverified_shell", part[0]})
-			return
 		}
-		switch program(part[0]) {
+		part = append([]string{program(part[0])}, part[1:]...)
+		switch part[0] {
 		case "gh", "glab":
 			out = append(out, forge(part)...)
 		case "git":
-			if unverifiedGitContext(part) || unknownGitCommand(part) {
+			command := parseGit(part)
+			if unverifiedGitContext(command) || unknownGitCommand(command) || unverifiedGitExecution(command) {
 				out = append(out, match{"unverified_git_context", "git"})
 			}
-			out = append(out, gitRoutingChanges(part)...)
-			if push, target := gitPush(part, policy, facts); target != "" {
+			out = append(out, gitRoutingChanges(command)...)
+			if push, target := gitPush(command, policy, facts); target != "" {
 				out = append(out, match{push, target})
 			}
-			if len(part) > 1 && part[1] == "branch" && branchDelete(part[2:], facts) {
+			if command.name == "branch" && branchDelete(command.args, facts) {
 				out = append(out, match{"branch_delete_outside_worktree", "git branch"})
 			}
-			if len(part) > 1 && part[1] == "rm" {
-				if outside, err := deletionPaths(part[2:], facts); err != nil || outside {
+			if command.name == "rm" {
+				if outside, err := deletionPaths(command.args, facts); err != nil || outside {
 					out = append(out, match{"file_delete_outside_worktree", "git rm"})
 				}
 			}
 		case "rm", "unlink":
+			if parameterExpansion(part[1:]) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
 			if outside, err := deletionPaths(part[1:], facts); err != nil || outside {
 				out = append(out, match{"file_delete_outside_worktree", part[0]})
 			}
 		case "curl", "wget":
+			if parameterExpansion(part[1:]) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
 			if externalCommand(part) {
 				out = append(out, match{"external_message", part[0]})
+			}
+		case "make":
+			if streamedMakefile(part) || containsGatedProgram(part[1:]) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
+		case "echo", "printf", "grep":
+			// These forms consume their arguments as data. Command
+			// substitutions are still classified separately as commands.
+		case "rg":
+			for _, arg := range part[1:] {
+				if arg == "--pre" || strings.HasPrefix(arg, "--pre=") || arg == "--hostname-bin" || strings.HasPrefix(arg, "--hostname-bin=") {
+					if containsGatedProgram(part[1:]) {
+						out = append(out, match{"unverified_shell", part[0]})
+					}
+					break
+				}
 			}
 		case "cd", "pushd":
 			if len(part) > 1 && (part[1] == "-" || part[0] == "pushd" && strings.HasPrefix(part[1], "+") || outsidePath(part[1], facts)) {
 				out = append(out, match{"unverified_shell", part[0]})
 			}
 		case "eval":
+			for _, arg := range part[1:] {
+				if strings.Contains(arg, "$") || strings.Contains(arg, opaqueExpansion) {
+					out = append(out, match{"unverified_shell", part[0]})
+					break
+				}
+			}
 			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts)...)
-		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun":
+		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
+			if parameterExpansion(part[1:]) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
 			payloads, hasCode := inlineScripts(part)
+			if !hasCode && nonFileCodeInput(part) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
 			var nested []match
 			for _, script := range payloads {
 				nested = append(nested, classifyInline(script, part[0], depth, policy, facts)...)
 			}
 			out = append(out, nested...)
 			if hasCode && len(nested) == 0 && relevantText(strings.Join(payloads, "\n")) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
+		default:
+			if containsGatedProgram(part[1:]) {
 				out = append(out, match{"unverified_shell", part[0]})
 			}
 		}
@@ -241,30 +286,75 @@ func inlineScripts(words []string) ([]string, bool) {
 	return out, hasCode
 }
 
-func unverifiedGitContext(words []string) bool {
-	if len(words) < 2 {
-		return false
-	}
-	if words[1] == "push" || words[1] == "branch" || words[1] == "rm" {
-		return false
-	}
-	// Look through global options for a dangerous subcommand. Never scan
-	// ordinary arguments such as a commit message for subcommand names.
-	direct := map[string]bool{"-C": true, "-c": true, "--git-dir": true, "--work-tree": true, "--namespace": true}
+type gitCommand struct {
+	name        string
+	args        []string
+	globalsSafe bool
+}
+
+// parseGit accepts only global options that cannot change repository
+// selection, configuration, or executable routing. Every Git operation
+// consumes the same parsed command instead of guessing where its verb lies.
+func parseGit(words []string) gitCommand {
+	command := gitCommand{globalsSafe: true}
 	for index := 1; index < len(words); index++ {
 		word := words[index]
-		if word == "push" || word == "branch" || word == "rm" {
-			return true
-		}
-		if direct[word] {
-			index++
-			continue
-		}
 		if !strings.HasPrefix(word, "-") {
-			return false
+			command.name, command.args = word, words[index+1:]
+			return command
+		}
+		switch word {
+		case "-P", "--no-pager":
+			continue
+		case "--help", "--version":
+			return gitCommand{name: "help", globalsSafe: true}
+		default:
+			command.globalsSafe = false
+			return command
 		}
 	}
-	return false
+	return command
+}
+
+func unverifiedGitContext(command gitCommand) bool {
+	return !command.globalsSafe
+}
+
+func envSplitOperands(words []string) ([]string, bool, bool) {
+	if len(words) < 2 {
+		return nil, false, true
+	}
+	flag, value, next := words[1], "", 0
+	switch {
+	case flag == "-S" || flag == "--split-string":
+		if len(words) < 3 {
+			return nil, true, false
+		}
+		value, next = words[2], 3
+	case strings.HasPrefix(flag, "-S") && len(flag) > 2:
+		value, next = flag[2:], 2
+	case strings.HasPrefix(flag, "--split-string="):
+		value = strings.TrimPrefix(flag, "--split-string=")
+		next = 2
+	default:
+		return nil, false, true
+	}
+	body := splitCommands(value)
+	// SHORTCUT: accept one command group. Preserve punctuation roles before
+	// accepting more; ambiguous groups stay unverified.
+	if len(body) != 1 || len(body[0]) == 0 {
+		return nil, true, false
+	}
+	rewritten := append([]string{}, body[0]...)
+	rewritten = append(rewritten, words[next:]...)
+	return rewritten, true, true
+}
+
+func expansionMarker(input []rune, index int) string {
+	if index+1 < len(input) && input[index+1] == '(' {
+		return opaqueCommand
+	}
+	return opaqueExpansion
 }
 
 // commandArgs skips only well-known wrapper positions. Unknown wrapper
@@ -284,7 +374,8 @@ func commandArgs(words []string) ([]string, bool) {
 	}
 	for len(words) > 0 {
 		if assignment(words[0]) {
-			if strings.HasPrefix(words[0], "GIT_") {
+			_, value, _ := strings.Cut(words[0], "=")
+			if strings.HasPrefix(words[0], "GIT_") || containsGatedProgram([]string{value}) {
 				return nil, false
 			}
 			words = words[1:]
@@ -295,7 +386,15 @@ func commandArgs(words []string) ([]string, bool) {
 		case "if", "then", "elif", "while", "until", "do", "else", "!":
 			words = words[1:]
 			continue
-		case "env", "sudo", "command", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
+		case "env":
+			if rewritten, found, valid := envSplitOperands(words); found {
+				if !valid {
+					return nil, false
+				}
+				words = rewritten
+				continue
+			}
+		case "sudo", "command", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
 		case "xargs":
 			return nil, false
 		default:
@@ -469,43 +568,29 @@ func forge(words []string) []match {
 	return nil
 }
 
-func gitSubcommand(words []string) (string, []string) {
-	valueFlags := map[string]bool{
-		"-C": true, "-c": true, "--git-dir": true, "--work-tree": true,
-		"--namespace": true, "--config-env": true,
+func unverifiedGitExecution(command gitCommand) bool {
+	if !command.globalsSafe {
+		return false
 	}
-	for index := 1; index < len(words); index++ {
-		word := words[index]
-		if !strings.HasPrefix(word, "-") {
-			return word, words[index+1:]
-		}
-		if valueFlags[word] {
-			index++
-			continue
-		}
-		if word == "--help" || word == "--version" {
-			return "help", nil
-		}
-		if strings.HasPrefix(word, "-C") || strings.HasPrefix(word, "-c") ||
-			strings.HasPrefix(word, "--git-dir=") || strings.HasPrefix(word, "--work-tree=") ||
-			strings.HasPrefix(word, "--namespace=") || strings.HasPrefix(word, "--config-env=") ||
-			strings.HasPrefix(word, "--exec-path") {
-			continue
-		}
-		switch word {
-		case "-P", "--no-pager", "--no-replace-objects", "--literal-pathspecs",
-			"--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--no-optional-locks":
-			continue
-		default:
-			return "", nil
+	executes := command.name == "rebase" ||
+		command.name == "bisect" && len(command.args) > 0 && command.args[0] == "run" ||
+		command.name == "submodule" && len(command.args) > 0 && command.args[0] == "foreach"
+	if !executes {
+		return false
+	}
+	for _, word := range command.args {
+		if strings.Contains(word, opaqueArgument) || strings.Contains(word, opaqueExpansion) {
+			return true
 		}
 	}
-	return "", nil
+	return containsGatedProgram(command.args)
 }
 
-func unknownGitCommand(words []string) bool {
-	command, _ := gitSubcommand(words)
-	if command == "" || command == "help" {
+func unknownGitCommand(command gitCommand) bool {
+	if !command.globalsSafe {
+		return true
+	}
+	if command.name == "" || command.name == "help" {
 		return false
 	}
 	return !map[string]bool{
@@ -520,12 +605,15 @@ func unknownGitCommand(words []string) bool {
 		"show": true, "show-branch": true, "show-ref": true, "sparse-checkout": true,
 		"stash": true, "status": true, "submodule": true, "switch": true,
 		"symbolic-ref": true, "tag": true, "whatchanged": true, "worktree": true,
-	}[command]
+	}[command.name]
 }
 
-func gitRoutingChanges(words []string) []match {
-	command, args := gitSubcommand(words)
-	switch command {
+func gitRoutingChanges(command gitCommand) []match {
+	if !command.globalsSafe {
+		return nil
+	}
+	name, args := command.name, command.args
+	switch name {
 	case "remote":
 		for _, word := range args {
 			if word == "get-url" || word == "show" {
@@ -582,14 +670,14 @@ func pushRoutingKey(word string) bool {
 		strings.HasPrefix(word, "push.") || strings.HasPrefix(word, "branch.") && strings.Contains(strings.TrimPrefix(word, "branch."), ".push")
 }
 
-func gitPush(words []string, policy Policy, facts Facts) (string, string) {
-	if len(words) < 2 || words[1] != "push" {
+func gitPush(command gitCommand, policy Policy, facts Facts) (string, string) {
+	if !command.globalsSafe || command.name != "push" {
 		return "", ""
 	}
 	var actions, refs []string
 	remote := "origin"
 	repositorySet := false
-	for _, word := range words[2:] {
+	for _, word := range command.args {
 		switch {
 		case word == "-f" || word == "--force" || word == "--force-with-lease" || word == "--force-if-includes" || strings.HasPrefix(word, "+") || strings.HasPrefix(word, "--force-with-lease="):
 			actions = appendUnique(actions, "force_push")
@@ -615,16 +703,23 @@ func gitPush(words []string, policy Policy, facts Facts) (string, string) {
 	}
 	if len(refs) > 0 && !repositorySet {
 		remote, refs = refs[0], refs[1:]
+		repositorySet = true
 	}
-	barePush := len(refs) == 0
+	noRefs := len(refs) == 0
 	current := facts.Repository.CurrentBranch
-	if barePush {
-		target := facts.Repository.PushTarget
-		if target.Remote == "" || target.Branch == "" {
+	if noRefs {
+		if repositorySet {
+			// The implicit branch/ref selection belongs to the explicitly named
+			// destination, not to the tracked push destination discovered by Git.
 			actions = appendUnique(actions, "push_unverified_branch")
 		} else {
-			remote = target.Remote
-			refs = []string{"refs/heads/" + target.Branch}
+			target := facts.Repository.PushTarget
+			if target.Remote == "" || target.Branch == "" {
+				actions = appendUnique(actions, "push_unverified_branch")
+			} else {
+				remote = target.Remote
+				refs = []string{"refs/heads/" + target.Branch}
+			}
 		}
 	}
 	if facts.Repository.RemotePushRefs[remote] {
@@ -818,18 +913,102 @@ func deletionPaths(paths []string, facts Facts) (bool, error) {
 	return false, nil
 }
 
-func outsidePath(path string, facts Facts) bool {
-	base := facts.Repository.Worktree
-	if base == "" {
-		base = facts.Cwd
+func parameterExpansion(words []string) bool {
+	for _, word := range words {
+		if strings.Contains(word, opaqueExpansion) {
+			return true
+		}
 	}
-	if base == "" || !filepath.IsAbs(base) || strings.ContainsAny(path, "\x00*?[") || strings.HasPrefix(path, "~") {
+	return false
+}
+
+func programOperand(word string) bool {
+	word = strings.ReplaceAll(word, "\\", "/")
+	if !strings.Contains(word, "/") {
+		return true
+	}
+	return filepath.IsAbs(word) || strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") ||
+		strings.HasPrefix(word, "~/") || len(word) >= 3 && word[1] == ':' && word[2] == '/'
+}
+
+// nonFileCodeInput recognizes streamed code and an interpreter/source call
+// without a literal leading script operand. A plain script-file operand
+// retains the documented file-code limit.
+func nonFileCodeInput(words []string) bool {
+	if len(words) < 2 {
+		return true
+	}
+	// Node's test runner discovers ordinary test files instead of reading
+	// code from stdin. Stream and descriptor operands still ask below.
+	testRunner := words[0] == "node" && words[1] == "--test"
+	if !testRunner && (words[1] == "" || strings.HasPrefix(words[1], "-")) {
+		return true
+	}
+	for _, operand := range words[1:] {
+		if strings.Contains(operand, opaqueArgument) {
+			return true
+		}
+		switch filepath.Clean(operand) {
+		case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
+			return true
+		}
+	}
+	return false
+}
+
+func streamedMakefile(words []string) bool {
+	for index := 1; index < len(words); index++ {
+		if !strings.HasPrefix(words[index], "-f") {
+			continue
+		}
+		operand := strings.TrimPrefix(words[index], "-f")
+		if operand == "" {
+			if index+1 >= len(words) {
+				return true
+			}
+			operand = words[index+1]
+		}
+		if nonFileCodeInput([]string{words[0], strings.TrimPrefix(operand, "=")}) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsGatedProgram(words []string) bool {
+	for _, word := range words {
+		for _, token := range strings.FieldsFunc(word, func(char rune) bool {
+			return unicode.IsSpace(char) || unicode.IsControl(char) || strings.ContainsRune(";|&(){}<>=\"'`!+,[]", char)
+		}) {
+			if !programOperand(token) {
+				continue
+			}
+			switch program(token) {
+			case "gh", "glab", "git", "rm", "unlink", "curl", "wget", "eval",
+				"sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func outsidePath(path string, facts Facts) bool {
+	root := facts.Repository.Worktree
+	if root == "" {
+		root = facts.Cwd
+	}
+	cwd := facts.Cwd
+	if cwd == "" {
+		cwd = root
+	}
+	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00\x02\x03\x04*?[") || strings.HasPrefix(path, "~") {
 		return true
 	}
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(base, path)
+		path = filepath.Join(cwd, path)
 	}
-	relative, err := filepath.Rel(filepath.Clean(base), filepath.Clean(path))
+	relative, err := filepath.Rel(filepath.Clean(root), filepath.Clean(path))
 	if err != nil || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
 		return true
 	}
@@ -910,11 +1089,14 @@ func relevantText(command string) bool {
 // ask. Raise this only with a linear parser and bounded-CPU tests.
 const maxOpaqueCommands = 64
 
-// These markers represent shell syntax that cannot be trusted as a literal
-// argument. They let harmless commands pass without accepting expanded paths.
+// These markers preserve the distinction between literal arguments, shell
+// expansions, and redirections. Unknown expansions must never become an
+// ordinary command merely by hiding an unsupported intermediate program.
 const (
-	opaqueArgument = "\x00"
-	opaqueCommand  = "\x00("
+	opaqueArgument  = "\x00"
+	opaqueCommand   = "\x00("
+	opaqueExpansion = "\x02"
+	opaqueBacktick  = "\x03"
 )
 
 func splitCommands(input string) [][]string {
@@ -937,7 +1119,8 @@ func splitCommands(input string) [][]string {
 			words = nil
 		}
 	}
-	for _, char := range input {
+	inputRunes := []rune(input)
+	for index, char := range inputRunes {
 		if escaped {
 			if char != '\n' {
 				word.WriteRune(char)
@@ -955,7 +1138,7 @@ func splitCommands(input string) [][]string {
 				continue
 			}
 			if quote != '\'' && char == '$' {
-				word.WriteString(opaqueArgument)
+				word.WriteString(expansionMarker(inputRunes, index))
 				continue
 			}
 			if quote != '\'' && char == '`' {
@@ -963,7 +1146,7 @@ func splitCommands(input string) [][]string {
 					backtick = false
 					flushWord()
 				} else {
-					word.WriteString(opaqueCommand)
+					word.WriteString(opaqueBacktick)
 					backtick = true
 				}
 				continue
@@ -980,13 +1163,17 @@ func splitCommands(input string) [][]string {
 				backtick = false
 				flushWord()
 			} else {
-				word.WriteString(opaqueCommand)
+				word.WriteString(opaqueBacktick)
 				backtick = true
 			}
 			continue
 		}
-		if char == '$' || char == '<' || char == '>' {
-			word.WriteRune('\x00')
+		if char == '$' {
+			word.WriteString(expansionMarker(inputRunes, index))
+			continue
+		}
+		if char == '<' || char == '>' {
+			word.WriteString(opaqueArgument)
 			continue
 		}
 		if char == '\n' {

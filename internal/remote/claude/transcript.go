@@ -232,6 +232,7 @@ type transcriptEntry struct {
 	// paths.
 	SessionID string
 	UUID      string
+	Cwd       string
 	// MsgID is origin.msg_id of a peer-delivered entry: the msg_id of the
 	// frame we wrote. It is the ONLY delivery-ownership key.
 	MsgID string
@@ -321,6 +322,7 @@ type peerOrigin struct {
 func parseTranscriptLine(line string) (transcriptEntry, bool) {
 	var raw struct {
 		SessionID     string      `json:"sessionId"`
+		Cwd           string      `json:"cwd"`
 		UUID          string      `json:"uuid"`
 		Type          string      `json:"type"`
 		IsMeta        bool        `json:"isMeta"`
@@ -360,7 +362,7 @@ func parseTranscriptLine(line string) (transcriptEntry, bool) {
 		}
 	}
 	text, blocks, uses, shape := decodeContentWalk(raw.Message.Content)
-	e := transcriptEntry{Type: raw.Type, Meta: raw.IsMeta, Text: text, Blocks: blocks, SessionID: raw.SessionID, UUID: raw.UUID, PromptID: raw.PromptID, ToolUses: uses,
+	e := transcriptEntry{Type: raw.Type, Meta: raw.IsMeta, Text: text, Blocks: blocks, SessionID: raw.SessionID, UUID: raw.UUID, Cwd: raw.Cwd, PromptID: raw.PromptID, ToolUses: uses,
 		TurnOrigin: raw.TurnOrigin, Sidechain: raw.IsSidechain, CompactSummary: raw.IsCompact, VisibleOnly: raw.IsVisibleOnly,
 		MessageID: raw.Message.ID, StopReason: raw.Message.StopReason, APIError: raw.IsAPIError, Model: raw.Message.Model,
 		Content: shape, CarriesInput: len(raw.Message.Content) > 0 || raw.Attachment != nil, HarnessCommand: raw.RowSource == "local"}
@@ -542,8 +544,10 @@ type TranscriptLine struct {
 	Meta      bool
 	SessionID string
 	UUID      string
-	TS        int64
-	Blocks    []TranscriptBlock
+	// Cwd is the provider's working-directory metadata, not a decoded path hint.
+	Cwd    string
+	TS     int64
+	Blocks []TranscriptBlock
 	// PromptID is the user line's promptId; MsgID the origin.msg_id of a
 	// peer delivery; OriginKind its origin.kind; TurnOrigin its turnOrigin.
 	PromptID, MsgID, OriginKind, TurnOrigin string
@@ -568,7 +572,7 @@ const InterruptPrefix = interruptPrefix
 // line is the exported view of e.
 func (e transcriptEntry) line() TranscriptLine {
 	return TranscriptLine{
-		Type: e.Type, Meta: e.Meta, SessionID: e.SessionID, UUID: e.UUID, TS: e.TS,
+		Type: e.Type, Meta: e.Meta, SessionID: e.SessionID, UUID: e.UUID, Cwd: e.Cwd, TS: e.TS,
 		Blocks: e.Blocks, PromptID: e.PromptID, MsgID: e.MsgID, OriginKind: e.OriginKind, TurnOrigin: e.TurnOrigin,
 		Absorbed: e.Absorbed, CrossSession: e.CrossSession, Sidechain: e.Sidechain,
 		CompactSummary: e.CompactSummary, VisibleOnly: e.VisibleOnly,

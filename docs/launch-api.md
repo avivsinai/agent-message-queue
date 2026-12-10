@@ -404,9 +404,9 @@ Its read-only proof must establish source ownership, source exit, working
 directory, and a completed final turn. It must not launch, signal, stop, or
 write to a source harness, and it must not emit transcript text. Live,
 ambiguous, unreadable, mismatched, or incomplete sources refuse with exit 6.
-The CLI does not register a provider inspector automatically. An unverified
-provider also refuses before tickets, launch state, or backends are created.
-Provider-specific proof types are supplied through this interface.
+An unverified provider, or a provider without a registered inspector, refuses
+before tickets, launch state, or backends are created. The CLI registers
+Claude's inspector. Provider-specific proof types use this interface.
 
 A successful proof uses the adapter's ordinary `PlanResume`, then the existing
 ticket, journal, lease, and acknowledgement lifecycle. The exact native UUID is
@@ -449,6 +449,44 @@ the fresh trust carrier without creating tickets, then uses the ordinary
 exact-ID resume plan for a matching consumed adoption.
 
 Use `--dry-run` to inspect the resume plan without persisting trust or launch state.
+
+### Claude native source proof
+
+To prepare Claude adoption, run the existing `amq coop join --me <source-seat>`
+in the selected project and session while the source Claude is live. The source
+must have one interactive registry owner for its native ID and the exact live
+process ancestor of the joining command. The binding records the selected root
+and handle; it does not claim or start the conversation. A second join refreshes
+proof for the same native ID. A proof failure warns without undoing the
+identity binding; repair the source metadata or transcript and rejoin before
+exit. Exit can remove the registry entry (observed with Claude Code 2.1.340), so
+a session that was not live-bound before exit is not eligible.
+
+Capture writes bounded, schema-versioned source evidence to
+`<selected-root>/agents/<source-seat>/extensions/claude-adoption/<native-ID>.json`
+with mode `0600`. It records the pinned root and handle, provider config and cwd,
+process identity, and transcript file identity. It does not copy transcript
+text, become a conversation claim, or create an ownership registry outside the
+selected session root.
+
+After exit, the inspector requires an exactly stale source PID/start token, the
+matching config directory and cwd, a completed final turn in a bounded
+structured transcript, and unchanged transcript file identity and size at EOF.
+It refuses an alive, ambiguous, wrong-kind, duplicate, unreadable, mismatched, or
+incomplete source before claims or backend creation. Proof, transcript, and
+failure messages contain no transcript text. Resume uses the adapter's normal
+`--resume <exact-native-ID>` path. A target seat must not declare `HOME` or
+`CLAUDE_CONFIG_DIR` in its environment override: either key can change the
+conversation storage used by the target. The inspector refuses both.
+
+Join replay can recognize an AMQ resume that already started but has no durable
+join delta. The exact execution ticket's marked pane must match the bound
+session, layout nonce, execution nonce, pane identity and live PID/start token.
+The current native registry owner must be that pane process or its descendant
+with verified process identity. The same saved source proof, cwd, native-ID and
+duplicate-owner checks still apply. tmux markers by themselves do not establish
+ownership, and any uncertain ancestry or PID reuse refuses before another
+backend is created.
 
 In committed `.amq/launch.json`, `agents[].named` overrides the top-level
 `named` setting, and naming is on by default. A managed Claude fresh plan

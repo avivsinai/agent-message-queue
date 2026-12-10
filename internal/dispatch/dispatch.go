@@ -192,7 +192,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 		case "move":
 			err = o.move()
 		case "finish":
-			err = o.finish()
+			err = o.finish(nil)
 		case "land":
 			err = o.land()
 		default:
@@ -430,7 +430,7 @@ func (o *operation) assignmentPR(requester string) (source.DispatchPR, error) {
 	return pr, err
 }
 
-func (o *operation) finish() error {
+func (o *operation) finish(landed *source.DispatchPR) error {
 	current, err := o.finishAssignment()
 	if err != nil {
 		return err
@@ -448,6 +448,9 @@ func (o *operation) finish() error {
 		pr, err = o.assignmentPR(finishRequester)
 		if err != nil {
 			return err
+		}
+		if landed != nil && (!sameLandingPR(*landed, pr) || pr.State != "MERGED" || pr.Commit != landed.Commit) {
+			return fmt.Errorf("PR changed before finish")
 		}
 		if o.Disposition == "done" && pr.Number != 0 {
 			return exitcode.UsageError("a linked PR exists; use the merged PR or an abandonment disposition")

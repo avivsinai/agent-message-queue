@@ -114,6 +114,9 @@ const builtinTool = (name: string): Tool => ({ name, sourceInfo: { source: "buil
 // given, is the module instance to load instead of the shared one.
 function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod?: BridgeModule) {
 	const root = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "amq-pi-bridge-"));
+	const pinNames = ["AM_ROOT", "AM_ME", "AM_SESSION", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID"];
+	const priorPins = new Map(pinNames.map((name) => [name, process.env[name]]));
+	for (const name of pinNames) delete process.env[name];
 	process.env.AM_ROOT = root;
 	process.env.AM_ME = "pi-seat";
 	if (host) {
@@ -281,6 +284,11 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		async done() {
 			await emit("session_shutdown", { reason: "quit" });
 			if (actionGateFixtures.get(root) === gate) actionGateFixtures.delete(root);
+			for (const name of pinNames) {
+				const previous = priorPins.get(name);
+				if (previous === undefined) delete process.env[name];
+				else process.env[name] = previous;
+			}
 			if (!shared) fs.rmSync(root, { recursive: true, force: true });
 		},
 	};
@@ -1540,6 +1548,85 @@ test("one-way gate skips an unavailable helper when root and native policies are
 		}
 		fs.rmSync(home, { recursive: true, force: true });
 		await h.done();
+	}
+});
+
+// treeToken is the POSIX identity format documented by the Go tree reader.
+function treeToken(root: string): string {
+	if (process.platform === "win32") return "unsupported";
+	const stat = fs.statSync(root, { bigint: true });
+	return `v1:${process.platform}:${stat.dev.toString(16)}:${stat.ino.toString(16)}`;
+}
+
+function pinGateEnvironment(t: Parameters<Parameters<typeof test>[1]>[0], root: string): void {
+	for (const [name, value] of Object.entries({ AM_ROOT: root, AM_BASE_ROOT: root, AM_SESSION: "", AM_ROOT_ID: treeToken(root), AM_BASE_ROOT_ID: treeToken(root) })) {
+		const previous = process.env[name];
+		process.env[name] = value;
+		t.after(() => {
+			if (previous === undefined) delete process.env[name];
+			else process.env[name] = previous;
+		});
+	}
+}
+
+test("one-way gate skips the helper for a verified pinned session with absent policy", async (t) => {
+	if (process.platform === "win32") return t.skip("POSIX tree identities only");
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root);
+		pinGateEnvironment(t, h.root);
+		h.gate.error = new Error("no helper should run");
+		assert.equal(await h.tool("read", { path: "." }), undefined, JSON.stringify({ root: h.root, resolvedRoot: fs.realpathSync(h.root), token: treeToken(h.root), pins: Object.fromEntries(["AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"].map((name) => [name, process.env[name]])) }));
+		assert.equal(h.gate.calls.length, 0);
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate sends incomplete, mismatched, or conflicting pins to the helper", async (t) => {
+	for (const [name, change] of [
+		["stripped base", () => { delete process.env.AM_BASE_ROOT; }],
+		["wrong session", () => { process.env.AM_SESSION = "different"; }],
+		["wrong root identity", () => { process.env.AM_ROOT_ID = "v1:invalid:0:0"; }],
+		["host identity disagrees with AM_ROOT", () => { process.env.AM_ROOT = "/definitely/another/root"; }],
+	] as const) {
+		await t.test(name, async (t) => {
+			const h = harness((root) => ({ identity: () => ({ root, handle: "pi-seat" }) }));
+			try {
+				writeRootGateConfig(h.root);
+				if (process.platform !== "win32") pinGateEnvironment(t, h.root);
+				else { process.env.AM_BASE_ROOT = h.root; process.env.AM_SESSION = ""; }
+				change();
+				h.gate.reply = { decision: "deny", reason: "pin refused by helper" };
+				assert.deepEqual(await h.tool("read", { path: "." }), { block: true, reason: "pin refused by helper" });
+				assert.equal(h.gate.calls.length, 1);
+			} finally {
+				await h.done();
+			}
+		});
+	}
+});
+
+test("one-way gate sends symlinked and dangling meta directories to the helper", async (t) => {
+	for (const dangling of [false, true]) {
+		await t.test(dangling ? "dangling meta link" : "meta link", async () => {
+			const h = harness();
+			try {
+				writeRootGateConfig(h.root);
+				const meta = path.join(h.root, "meta");
+				const target = path.join(fs.realpathSync(h.root), dangling ? "missing-meta" : "config-target");
+				fs.rmSync(meta, {
+					recursive: true, force: true,
+				});
+				if (!dangling) { fs.mkdirSync(target); writeRootGateConfig(target); }
+				fs.symlinkSync(target, meta);
+				h.gate.reply = { decision: "deny", reason: "linked meta refused by helper" };
+				assert.deepEqual(await h.tool("read", { path: "." }), { block: true, reason: "linked meta refused by helper" });
+				assert.equal(h.gate.calls.length, 1);
+			} finally {
+				await h.done();
+			}
+		});
 	}
 });
 

@@ -517,16 +517,51 @@ function readGateConfig(file: string): string {
 	}
 }
 
-// An absent policy is off and needs no helper at all. Every uncertain read
-// goes to the matching binary, which refuses incompatible policy state.
+// treeIdentity is the same POSIX token fsq.StableTreeIdentity exposes to AMQ.
+// Windows has no useful portable dev/inode identity, so it always goes through
+// the helper rather than treating a missing policy as proof of a pin match.
+function treeIdentity(directory: string): string | undefined {
+	if (process.platform === "win32") return undefined;
+	const stat = fs.statSync(directory, { bigint: true });
+	return `v1:${process.platform}:${stat.dev.toString(16)}:${stat.ino.toString(16)}`;
+}
+
+// An absent policy is off and needs no helper at all. Every uncertain read,
+// incomplete pin, identity disagreement, or non-directory meta goes to the
+// matching binary, which enforces the same boundary and fails closed.
 function actionGatePolicyAbsent(identity: AmqIdentity | undefined): boolean {
-	const root = identity?.root || process.env.AM_ROOT;
+	const envRoot = process.env.AM_ROOT;
+	const root = identity?.root || envRoot;
+	const pinsPresent = ["AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"].some((name) => process.env[name] !== undefined);
+	if (identity && envRoot && path.resolve(identity.root) !== path.resolve(envRoot)) return false;
+	if (pinsPresent) {
+		const base = process.env.AM_BASE_ROOT?.trim();
+		const session = process.env.AM_SESSION?.trim() || "";
+		if (!envRoot || !base || !path.isAbsolute(base) || (session !== "" && !/^[a-z0-9_-]+$/.test(session))) return false;
+		try {
+			if (path.resolve(envRoot) !== path.resolve(base, session)) return false;
+			const rootID = process.env.AM_ROOT_ID?.trim();
+			const baseID = process.env.AM_BASE_ROOT_ID?.trim();
+			if (process.env.AM_ROOT_ID !== undefined || process.env.AM_BASE_ROOT_ID !== undefined) {
+				if (!rootID || !baseID || treeIdentity(envRoot) !== rootID || treeIdentity(base) !== baseID) return false;
+			}
+		} catch {
+			return false;
+		}
+	}
 	if (root) {
 		if (!path.isAbsolute(root)) return false;
 		const directory = realPath(root);
 		if (!directory) return false;
+		const meta = path.join(directory, "meta");
 		try {
-			const record = JSON.parse(readGateConfig(path.join(directory, "meta", "config.json"))) as unknown;
+			// A dangling link must not turn into ENOENT below.
+			if (!fs.lstatSync(meta).isDirectory()) return false;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "ENOENT") return false;
+		}
+		try {
+			const record = JSON.parse(readGateConfig(path.join(meta, "config.json"))) as unknown;
 			return record !== null && typeof record === "object" && !Array.isArray(record) && !Object.hasOwn(record, "one_way_actions");
 		} catch (error) {
 			return (error as NodeJS.ErrnoException).code === "ENOENT";

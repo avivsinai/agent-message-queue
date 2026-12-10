@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const maxGateInput = 1 << 20
@@ -21,12 +22,11 @@ const maxGateInput = 1 << 20
 // gateInput matches the common PreToolUse/tool_call shape. Owner statements
 // in stdin are not read as approval decisions.
 type gateInput struct {
-	Session      string          `json:"session_id"`
-	Harness      string          `json:"harness"`
-	Cwd          string          `json:"cwd"`
-	ToolName     string          `json:"tool_name"`
-	ToolInput    json.RawMessage `json:"tool_input"`
-	OwnerChannel string          `json:"owner_channel"`
+	Session   string          `json:"session_id"`
+	Harness   string          `json:"harness"`
+	Cwd       string          `json:"cwd"`
+	ToolName  string          `json:"tool_name"`
+	ToolInput json.RawMessage `json:"tool_input"`
 }
 
 func runGate(args []string) error {
@@ -58,16 +58,14 @@ type gateStatus struct {
 }
 
 func runGateStatus(args []string, output io.Writer) error {
-	if len(args) > 0 && (args[0] == "--help" || args[0] == "-h") {
-		writeUsageTo(output, flag.NewFlagSet("gate status", flag.ContinueOnError), "amq gate status [--json]", "Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.")
-		return nil
-	}
 	jsonOutput := false
 	harness := ""
 	fs := flag.NewFlagSet("gate status", flag.ContinueOnError)
 	fs.BoolVar(&jsonOutput, "json", false, "Emit JSON output")
 	fs.StringVar(&harness, "harness", "", "Report one harness: claude, pi, codex, or agy")
-	usage := usageWithFlags(fs, "amq gate status [--json]", "Report which harnesses have a one-way-action adapter. Codex and agy are ungated because they lack a pre-tool hook.")
+	usage := func() {
+		writeUsageTo(output, fs, "amq gate status [--json] [--harness <name>]", "Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.")
+	}
 	if handled, err := parseFlags(fs, args, usage); err != nil {
 		return err
 	} else if handled {
@@ -156,16 +154,16 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 	if err != nil {
 		return writeGateDecision(output, *jsonOutput, gate.Result{Decision: gate.Deny, Reason: err.Error()})
 	}
-	channel := call.OwnerChannel
-	if *ownerChannel != "" {
-		channel = *ownerChannel
-	}
+	channel := *ownerChannel
 	decision, _ := gate.Decide(policy, gate.Facts{Session: call.Session, Harness: call.Harness, Cwd: call.Cwd, OwnerChannel: channel, ToolName: call.ToolName, ToolInput: call.ToolInput, Repository: repository})
 	return writeGateDecision(output, *jsonOutput, decision)
 }
 
 func loadGatePolicy(path string, explicit bool) (gate.Policy, error) {
 	if path == "" {
+		if err := sessionguard.VerifyEnvPin(""); err != nil {
+			return gate.Policy{}, err
+		}
 		return gateconfig.Native()
 	}
 	root := resolveRoot(path)

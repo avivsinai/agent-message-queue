@@ -29,13 +29,13 @@ func TestDiscoverClassifiesConfiguredPushDestinations(t *testing.T) {
 		wantRemote string
 	}{
 		{
-			name: "upstream selects the protected branch",
+			name: "upstream explicit ref selects the protected branch",
 			configure: []string{
 				"config branch.feature.remote origin",
 				"config branch.feature.merge refs/heads/main",
 				"config push.default upstream",
 			},
-			command: "git push --repo=origin", wantAction: "protected_branch_push",
+			command: "git push --repo=origin main", wantAction: "protected_branch_push",
 		},
 		{
 			name: "push URL replaces fetch ownership",
@@ -107,6 +107,25 @@ func TestDiscoverClassifiesConfiguredPushDestinations(t *testing.T) {
 			owned:      []string{"https://example.invalid/upstream/project.git"},
 			command:    "git push",
 			wantRemote: "upstream",
+		},
+		{
+			name: "explicit remote without refspec never inherits tracked origin",
+			configure: []string{
+				"remote add upstream https://example.invalid/seat/upstream.git",
+				"config branch.feature.remote origin",
+				"config branch.feature.merge refs/heads/feature",
+			},
+			owned:   []string{"https://example.invalid/seat/project.git", "https://example.invalid/seat/upstream.git"},
+			command: "git push upstream", wantAction: "push_unverified_branch", wantRemote: "origin",
+		},
+		{
+			name: "explicit URL without refspec never inherits tracked origin",
+			configure: []string{
+				"config branch.feature.remote origin",
+				"config branch.feature.merge refs/heads/feature",
+			},
+			owned:   []string{"https://example.invalid/seat/project.git"},
+			command: "git push https://example.invalid/other/project.git", wantAction: "push_unverified_branch", wantRemote: "origin",
 		},
 		{
 			name: "configured refspec is not an ordinary current-branch push",

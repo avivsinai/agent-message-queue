@@ -228,7 +228,7 @@ func runTrace(args []string) error {
 		return err
 	}
 	if result.Status == "not_found" {
-		return NotFoundError("message evidence not found: %s; verify the message id and AM_ROOT", messageID)
+		return NotFoundError("no message evidence for %s in queue root %q; see trace details", messageID, result.Root)
 	}
 	return nil
 }
@@ -786,7 +786,7 @@ func (c *traceCollector) finishLegs() {
 	}{
 		"message": {
 			detail: "no parsable message copy or matching DLQ original was found",
-			next:   "verify the message id and AM_ROOT; run 'amq who --json' to inspect available sessions",
+			next:   "verify the message id and retry with --root <queue-root>; for a peer, find its delivery_root with 'amq route explain --to <handle> --project <project> [--session <session>] --json'",
 		},
 		"route": {
 			detail: "no message header is available to establish addressing metadata",
@@ -1002,6 +1002,11 @@ func containsTraceString(values []string, want string) bool {
 func writeTraceText(result traceResult) error {
 	if err := writeStdout("Trace %s: %s\n", result.MessageID, result.Status); err != nil {
 		return err
+	}
+	if result.Status == "not_found" {
+		if err := writeStdout("  Queue root: %q\n", result.Root); err != nil {
+			return err
+		}
 	}
 	for _, name := range traceLegOrder {
 		leg, ok := result.Legs[name]

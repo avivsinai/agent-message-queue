@@ -117,6 +117,12 @@ func (f *removeSeatFixture) runTmux(_ context.Context, args ...string) (string, 
 			if v.dead {
 				dead = "1"
 			}
+			if format == "#{window_id}" {
+				return v.window + "\n", nil
+			}
+			if format == tmuxFormat("@amq_pane_agent", "@amq_launch_nonce") {
+				return strings.Join([]string{v.handle, v.layout}, tmuxFieldSeparator) + "\n", nil
+			}
 			if strings.Contains(format, tmuxSeatGenerationOption) {
 				return strings.Join([]string{
 					v.session, v.window, v.pane, v.handle, v.layout, v.generation,
@@ -126,8 +132,18 @@ func (f *removeSeatFixture) runTmux(_ context.Context, args ...string) (string, 
 			return strings.Join([]string{v.pane, v.handle, v.layout, strconv.Itoa(v.serverPID)}, tmuxFieldSeparator) + "\n", nil
 		case "list-panes":
 			var lines []string
-			for _, v := range f.panes {
-				lines = append(lines, strings.Join([]string{strconv.Itoa(v.serverPID), v.epoch, v.pane}, tmuxFieldSeparator))
+			if args[len(args)-1] == tmuxFormat("session_id", "session_name", "pane_id", "@amq_pane_agent") {
+				sessionID, name, err := parseTmuxSessionResource(f.binding)
+				if err != nil {
+					return "", err
+				}
+				for _, v := range f.panes {
+					lines = append(lines, strings.Join([]string{sessionID, name, v.pane, v.handle}, tmuxFieldSeparator))
+				}
+			} else {
+				for _, v := range f.panes {
+					lines = append(lines, strings.Join([]string{strconv.Itoa(v.serverPID), v.epoch, v.pane}, tmuxFieldSeparator))
+				}
 			}
 			return strings.Join(lines, "\n") + "\n", nil
 		case "if-shell":

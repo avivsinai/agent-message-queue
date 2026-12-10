@@ -35,6 +35,7 @@ func nativeGatePolicy(t *testing.T, content string) {
 	}
 	t.Setenv("HOME", filepath.Dir(dir))
 	t.Setenv("AM_ROOT", "")
+	clearGatePinForTest(t)
 	if err := os.WriteFile(filepath.Join(dir, "one-way-actions.json"), []byte(content), 0x180); err != nil {
 		t.Fatal(err)
 	}

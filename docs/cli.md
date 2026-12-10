@@ -15,6 +15,7 @@ options not repeated here.
 - [amq send](#amq-send)
 - [amq list](#amq-list)
 - [amq read](#amq-read)
+- [amq instruction](#amq-instruction)
 - [amq thread](#amq-thread)
 - [amq trace](#amq-trace)
 - [amq gate](#amq-gate)
@@ -43,6 +44,7 @@ options not repeated here.
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
+- [amq instruction show](#amq-instruction-show)
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
@@ -111,6 +113,7 @@ Commands:
   send         Send a message
   list         List inbox messages
   read         Read a message by id
+  instruction  Read owner instructions and terminal evidence
   thread       View a thread
   trace        Join current evidence for a message
   gate         Classify one-way tool calls
@@ -418,6 +421,21 @@ Options:
         Target session under the resolved base root
   -strict
         Error on unknown handles (default: send and reply warn)
+```
+
+## amq instruction
+
+```text
+$ amq instruction --help
+amq instruction - Project exact owner words and channel provenance without granting execution permission
+
+Subcommands:
+  show  Show one immutable owner record as JSON
+
+Examples:
+  amq instruction show <message-id> --json --verify-owner
+
+Use "amq instruction <subcommand> --help" for details.
 ```
 
 ## amq thread
@@ -1438,6 +1456,44 @@ Subcommands:
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
 ```
 
+## amq instruction show
+
+```text
+$ amq instruction show --help
+Usage:
+  amq instruction show <namespace#message-id|message-id> --json [--verify-owner] [options]
+
+Read the exact immutable words and origin evidence of one owner instruction or terminal capture.
+
+A message ID is read only inside the explicitly routed owner root. A qualified namespace must match that root.
+No inbox message is claimed or moved and no receipt is changed.
+
+Legacy owner messages may be valid records with missing provenance. Verification never upgrades
+an agent quote, reserved sender name, receipt or status reply into owner authorship.
+The result concerns origin only: it is never approval or permission to execute anything.
+
+Example:
+  amq instruction show 2026-01-02T03-04-05.006Z_pid123_abcd1234 --json --verify-owner
+
+Options:
+  -id string
+        Owner message ID (also accepted as the single positional argument)
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -session string
+        Owner session under the resolved base root
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -verify-owner
+        Check the exact words against recorded native terminal provenance
+```
+
 ## amq thread open
 
 ```text
@@ -1579,9 +1635,15 @@ Options:
 ```text
 $ amq gate status --help
 Usage:
-  amq gate status [--json]
+  amq gate status [--json] [--harness <name>]
 
 Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.
+
+Options:
+  -harness string
+        Report one harness: claude, pi, codex, or agy
+  -json
+        Emit JSON output
 ```
 
 ## amq presence set

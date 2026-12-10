@@ -1071,7 +1071,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 			t.Fatalf("notice body missing %q:\n%s", want, body)
 		}
 	}
-	for _, forbidden := range []string{"req-01", "req-18", "Known open requests", "--include-body"} {
+	for _, forbidden := range []string{"req-01", "req-18", "Requests (", "--include-body"} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("notice body leaked per-request detail %q:\n%s", forbidden, body)
 		}
@@ -1081,7 +1081,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonText := string(rawJSON)
-	if !strings.Contains(jsonText, "Known open requests (18)") {
+	if !strings.Contains(jsonText, "Requests (18)") {
 		t.Fatalf("check JSON missing full open request count: %s", jsonText)
 	}
 	for i := 1; i <= 18; i++ {

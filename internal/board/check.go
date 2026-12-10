@@ -417,7 +417,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 	// question that names it is a floor problem, once per task.
 	problems = append(problems, doorWithoutGo(m)...)
 	for _, ask := range m.Asks {
-		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied {
+		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied || ask.closedBead {
 			continue
 		}
 		// An unreachable requester is one fact, never an agent's news debt.
@@ -519,7 +519,7 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 		out = append(out, ask)
 	}
 	for _, ask := range m.Asks {
-		if ask.Human || (ask.Kind != "todo" && ask.Kind != "review_request") || !participantMatchesSeat(ask.Owner, st) {
+		if !ask.isOpenAgentWork() || !participantMatchesSeat(ask.Owner, st) {
 			continue
 		}
 		if ask.Key != "" {
@@ -689,7 +689,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 					Handle:    st.Handle,
 					Request:   ask.Key,
 					Text:      fmt.Sprintf("%s holds open %s %q with %s undrained (no drain since mail arrived)", dialogSeat, kind, subject, unread),
-					seatNudge: fmt.Sprintf("You hold open %s %q with %s waiting undrained. Finish or pause this turn, run `amq drain --for-turn`, and reply with your status.", kind, subject, unread),
+					seatNudge: fmt.Sprintf("Open %s %q: %s undrained. Run `amq drain --for-turn`, then reply with status.", kind, subject, unread),
 				}, true
 			}
 			title := cleanTitle(expiredCard.Title)
@@ -699,7 +699,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 				Handle:    st.Handle,
 				CardID:    expiredCard.ID,
 				Text:      fmt.Sprintf("%s holds %s (bead lease expired %s ago) with %s undrained (no drain since mail arrived)", seat, title, age(now.Sub(leaseExp)), unread),
-				seatNudge: fmt.Sprintf("Your bead lease for %s expired %s ago and %s wait undrained. Finish or pause this turn, run `amq drain --for-turn`, and post your status.", title, age(now.Sub(leaseExp)), unread),
+				seatNudge: fmt.Sprintf("Bead lease for %s expired %s ago; %s undrained. Finish or pause the turn, run `amq drain --for-turn`, and post status.", title, age(now.Sub(leaseExp)), unread),
 			}, true
 		}
 	}
@@ -727,7 +727,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 			Handle:    st.Handle,
 			Request:   ask.Key,
 			Text:      fmt.Sprintf("%s holds open %s %q (%s) %s", dialogSeat, kind, subject, openedAge, silenceClause),
-			seatNudge: fmt.Sprintf("You hold open %s %q (opened %s ago) with no recent activity. Drain mail and reply with your status, or tell the lead in one line if blocked.", kind, subject, openedAge),
+			seatNudge: fmt.Sprintf("Open %s %q, opened %s ago. Run `amq drain --for-turn`, post status, or report a blocker.", kind, subject, openedAge),
 		}, true
 	}
 	if expiredCard != nil {
@@ -739,7 +739,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 			Handle:    st.Handle,
 			CardID:    expiredCard.ID,
 			Text:      fmt.Sprintf("%s holds %s with bead lease expired %s ago %s", seat, title, expiredAge, silenceClause),
-			seatNudge: fmt.Sprintf("Your bead lease for %s expired %s ago with no recent activity. Heartbeat or post a one-line status update, or unclaim it if you stopped.", title, expiredAge),
+			seatNudge: fmt.Sprintf("Bead lease for %s expired %s ago, inactive. Heartbeat or post status, or unclaim if stopped.", title, expiredAge),
 		}, true
 	}
 	return Problem{}, false
