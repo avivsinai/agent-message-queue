@@ -124,7 +124,7 @@ func TestEnsureRecordRefusesCallerHistoryAndPreservesOldRecord(t *testing.T) {
 	}
 }
 
-func TestOldRecordModelHistoryIsBackfilledOnlyInMemory(t *testing.T) {
+func TestOldRecordWithoutModelHistoryRemainsUnknown(t *testing.T) {
 	root := initializedRoot(t)
 	record := testRecord(root, "alpha")
 	with := filepath.Join(root, layerDir, "teams")
@@ -140,15 +140,14 @@ func TestOldRecordModelHistoryIsBackfilledOnlyInMemory(t *testing.T) {
 		t.Fatal(err)
 	}
 	records, err := List(root)
-	if err != nil || len(records) != 1 || len(records[0].Lead.Models) != 1 {
+	if err != nil || len(records) != 1 || len(records[0].Lead.Models) != 0 {
 		t.Fatalf("old record read = %#v, %v", records, err)
 	}
 	created, _ := time.Parse(time.RFC3339, record.CreatedUTC)
-	if model, ok := ModelAt(records[0].Lead, created.Add(-time.Second)); model != "" || ok {
-		t.Fatalf("old record before creation = %q, %v", model, ok)
-	}
-	if model, ok := ModelAt(records[0].Lead, created); model != record.Lead.Model || !ok {
-		t.Fatalf("old record at creation = %q, %v", model, ok)
+	for _, at := range []time.Time{created.Add(-time.Second), created, created.Add(time.Hour)} {
+		if model, ok := ModelAt(records[0].Lead, at); model != "" || ok {
+			t.Fatalf("old record at %s = %q, %v", at, model, ok)
+		}
 	}
 	after, _ := os.ReadFile(path)
 	if !bytes.Equal(data, after) {

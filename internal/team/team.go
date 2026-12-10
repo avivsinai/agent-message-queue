@@ -146,7 +146,6 @@ func decodeRecord(data []byte) (Record, error) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return record, errors.New("trailing JSON")
 	}
-	record.initModelHistory()
 	return record, record.validate()
 }
 

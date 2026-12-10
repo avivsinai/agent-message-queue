@@ -18,8 +18,8 @@ Each seat also has an additive `models` history, oldest first. Entries contain
 `model` and a canonical UTC RFC3339 `since`. `EnsureRecord` initializes missing
 history from `CreatedUTC` and appends one entry when a current seat model
 changes. Current model is the only mutable field; callers cannot supply or
-rewrite history. The reader synthesizes a legacy record's initial declaration
-from `CreatedUTC` in memory, without rewriting its file. `ModelAt(seat, t)`
+rewrite history. Legacy records without history remain unknown because their
+current model cannot prove which model was active earlier. `ModelAt(seat, t)`
 returns the last declaration in force at `t`, or `ok=false` before the first
 entry and for a seat with no history.
 
