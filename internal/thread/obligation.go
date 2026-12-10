@@ -178,6 +178,16 @@ type record struct {
 	classified bool
 }
 
+// ScanObligations reads the message headers under scanRoots, skipping
+// files stamped before a nonzero cutoff, and reduces them to obligations.
+func ScanObligations(scanRoots []ScanRoot, cutoff time.Time, onError func(string, error) error) (ScanResult, *Reduction, error) {
+	scan, err := CollectAll(scanRoots, cutoff, nil, onError)
+	if err != nil {
+		return ScanResult{}, nil, err
+	}
+	return scan, ReduceObligations(scanRoots, scan.Entries, cutoff, nil), nil
+}
+
 // ReduceObligations applies the obligation rules to entries in one pass in
 // created order, then id. A direct target missing from entries is read by
 // name from roots; with no roots nothing is read. An opener created before a

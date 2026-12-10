@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -78,7 +79,7 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 		if len(active) > 0 {
 			return exitcode.ActionRequiredError("%s already holds %s", r.Actor, active[0].ID)
 		}
-		if err := checkIdleTodos(r); err != nil {
+		if err := checkIdleRequests(r); err != nil {
 			return err
 		}
 		cards, err := beads.ReadyFleet()
@@ -120,17 +121,35 @@ func Next(r Request, fs *fsq.DeliveryRoot, beads Beads, send func(string, Messag
 	return result, err
 }
 
-func checkIdleTodos(r Request) error {
-	roots := []thread.ScanRoot{r.Root}
-	scan, err := thread.CollectAll(roots, time.Time{}, nil, nil)
+func checkIdleRequests(r Request) error {
+	cutoff := time.Now().Add(-thread.DefaultObligationMaxAge)
+	_, red, err := thread.ScanObligations([]thread.ScanRoot{r.Root}, cutoff, nil)
 	if err != nil {
 		return err
 	}
-	obligations := thread.ReduceObligations(roots, scan.Entries, time.Time{}, nil)
-	for _, ob := range obligations.Obligations {
-		if ob.Open() && ob.Owner == (thread.Participant{Handle: r.Actor, Session: r.Root.Session}) && ob.Opener.Kind == format.KindTodo {
-			return exitcode.ActionRequiredError("%s already owes todo %s", r.Actor, ob.Opener.ID)
+	owner := thread.Participant{Handle: r.Actor, Session: r.Root.Session}
+	var blockers []string
+	for _, ob := range red.Obligations {
+		if !ob.Open() || ob.Owner != owner || (ob.Opener.Kind != format.KindTodo && ob.Opener.Kind != format.KindReviewRequest) {
+			continue
 		}
+		// A requester can settle local asks in the selected thread. For routed
+		// asks, only the recipient's reply can travel back across that route.
+		var remedy string
+		if ob.Requester.Project == "" && ob.Requester.Session == owner.Session && ob.Opener.Thread != "" && !strings.ContainsFunc(ob.Opener.Thread, format.IsControl) {
+			remedy = "requester can settle this thread with " + board.Quote([]string{"amq", "thread", "settle", "--me", ob.Requester.Handle, "--thread", ob.Opener.Thread, "--owed-by", r.Actor, "--older-than", "0"})
+		} else {
+			kind, labels := thread.ClosingReply(ob.Opener.Kind)
+			args := []string{"amq", "reply", "--id", ob.Opener.ID, "--kind", kind}
+			if len(labels) > 0 {
+				args = append(args, "--labels", strings.Join(labels, ","))
+			}
+			remedy = "after completing the request, reply with " + board.Quote(append(args, "--body", "@result.md"))
+		}
+		blockers = append(blockers, fmt.Sprintf("%s %q: %s", ob.Opener.Kind, ob.Opener.ID, remedy))
+	}
+	if len(blockers) > 0 {
+		return exitcode.ActionRequiredError("%s owes work:\n%s", r.Actor, strings.Join(blockers, "\n"))
 	}
 	return nil
 }
