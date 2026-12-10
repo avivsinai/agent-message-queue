@@ -21,6 +21,7 @@ import (
 const (
 	ActionSendHandle     = "send.handle"
 	ActionChangeModel    = "model.change.request"
+	ActionRemoveCoder    = "team.coder.remove.request"
 	ActionCloseSession   = "close.session"
 	ActionResumeSession  = "resume.session"
 	ActionDispatchAssign = "dispatch.assign"
@@ -278,6 +279,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerSendShape(q)
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
+	case ActionRemoveCoder:
+		return q, validCoderRemovalShape(q)
 	case ActionCloseSession, ActionResumeSession:
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
