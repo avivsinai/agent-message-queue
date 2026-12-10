@@ -15,7 +15,7 @@ func olderObligations(s Snapshot, m *Model, sessionPaths map[string]string, peer
 	agents := map[Participant]*OlderAgent{}
 	for key, rows := range m.obligations {
 		for _, ob := range rows {
-			if ob.Closed || !ob.Expired {
+			if !unresolvedObligation(ob) || !ob.Expired {
 				continue
 			}
 			if out == nil {
@@ -59,8 +59,11 @@ func olderObligations(s Snapshot, m *Model, sessionPaths map[string]string, peer
 }
 
 func obligationSeatState(stations []Station, owner Participant) OlderSeatState {
+	if owner.Project != "" {
+		return OlderSeatUnknown
+	}
 	for _, station := range stations {
-		if station.Handle != owner.Handle || owner.Session != "" && station.Session != owner.Session {
+		if station.Handle != owner.Handle || station.Session != owner.Session {
 			continue
 		}
 		if station.State == StationUnknown {
@@ -76,12 +79,19 @@ func obligationSeatState(stations []Station, owner Participant) OlderSeatState {
 
 // olderRequestUnresolved distinguishes window expiry from settlement. Request
 // Open deliberately remains false outside the reduction window so current
-// alerts and settlement mutations keep their existing semantics.
+// alerts keep their existing semantics. Settlement uses unresolvedObligation.
 func olderRequestUnresolved(rows []*thread.Obligation) bool {
 	for _, ob := range rows {
-		if ob.Expired && !ob.Closed {
+		if unresolvedObligation(ob) && ob.Expired {
 			return true
 		}
 	}
 	return false
+}
+
+// unresolvedObligation is the one selection fact shared by the fold and the
+// existing settle helpers. Expiry is not settlement; dismissal is handled by
+// projectAsks before the retained reduction reaches either presentation.
+func unresolvedObligation(ob *thread.Obligation) bool {
+	return !ob.Closed
 }

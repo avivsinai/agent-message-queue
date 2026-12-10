@@ -100,7 +100,7 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 		if !strings.Contains(face, "Open before the 14 d obligation window: 4") && !strings.Contains(face, "4 open before the 14 d obligation window") {
 			t.Error("face does not name the older total and configured default window")
 		}
-		for _, want := range []string{ownerOld.Subject, "live agent seats", "off, dormant, or unknown"} {
+		for _, want := range []string{ownerOld.Subject, "live agent seats", "off or dormant seats", "unknown seats", "unknown-worker", "off or dormant"} {
 			if !strings.Contains(face, want) {
 				t.Errorf("face missing %q", want)
 			}
@@ -128,6 +128,32 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 // Retained cross-project obligations may carry a newer retained-news
 // timestamp than the local opener. Only the reducer's Expired fact selects
 // the fold; a second opener-time predicate would omit this record.
+func TestOlderObligationSeatRequiresExactLocalParticipant(t *testing.T) {
+	local := Station{Handle: "worker", Session: "s1", Wake: StationWake{Live: true}}
+	base := Station{Handle: "worker", Session: "", Wake: StationWake{Live: true}}
+	cases := []struct {
+		name  string
+		owner thread.Participant
+		want  OlderSeatState
+	}{
+		{name: "local exact", owner: thread.Participant{Session: "s1", Handle: "worker"}, want: OlderSeatLive},
+		{name: "remote cannot inherit local", owner: thread.Participant{Project: "remote", Session: "s1", Handle: "worker"}, want: OlderSeatUnknown},
+		{name: "base cannot inherit child", owner: thread.Participant{Handle: "worker"}, want: OlderSeatUnknown},
+		{name: "child cannot inherit base", owner: thread.Participant{Session: "s1", Handle: "worker"}, want: OlderSeatUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			stations := []Station{local}
+			if tc.name == "child cannot inherit base" {
+				stations = []Station{base}
+			}
+			if got := obligationSeatState(stations, Participant{Project: tc.owner.Project, Session: tc.owner.Session, Handle: tc.owner.Handle}); got != tc.want {
+				t.Fatalf("state = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestOlderObligationUsesExpiredFactWithoutOpenerCutoff(t *testing.T) {
 	now := requestNow
 	ob := &thread.Obligation{

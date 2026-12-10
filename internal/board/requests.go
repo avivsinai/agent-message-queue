@@ -593,7 +593,7 @@ func settledRequestReason(x requestIndex, r Request) string {
 func settledParticipants(rows []*thread.Obligation) []Participant {
 	var result []Participant
 	for _, ob := range rows {
-		if ob.Open() {
+		if unresolvedObligation(ob) {
 			result = append(result, Participant{Project: ob.Owner.Project, Session: ob.Owner.Session, Handle: ob.Owner.Handle})
 		}
 	}
@@ -618,14 +618,14 @@ func SettledReplyBody() string { return settledRequestBody }
 
 // settleCommand emits one exact passive reply, never thread settle: the
 // latter would close every unrelated still-active todo on the same thread.
-// Every open recipient is identified; the command exists only for one.
+// Every unresolved recipient is identified; the command exists only for one.
 func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settlement) {
 	if len(settledParticipants(obligations)) != 1 || len(m.Copies) != 1 || m.Copies[0].Root == "" {
 		return "", nil
 	}
 	copy := m.Copies[0]
 	for _, ob := range obligations {
-		if !ob.Open() || ob.Opener.ID != m.ID ||
+		if !unresolvedObligation(ob) || ob.Opener.ID != m.ID ||
 			ob.Requester.Project != ob.Owner.Project ||
 			ob.Requester.Session != ob.Owner.Session ||
 			copy.Session != ob.Requester.Session ||

@@ -6,13 +6,12 @@
   </div>
 
   {{if not .Items}}<div class="empty"><h2>Nothing waits on you.</h2><p>Agents ask here when a decision is yours.</p></div>{{end}}
-  {{with .Older}}<details class="item-details older-obligations"><summary>{{.Total}} open before the {{.Window}} obligation window: {{len .Owner}} for you, {{.Live}} for live agent seats, {{.OffOrDormant}} for off, dormant, or unknown seats</summary><div class="detail-content">
-    <p class="request-note">These records are visible here, not current waiting items, Floor alerts, or owed mail. Live means a station has a live wake. Off, dormant, or unknown does not claim retirement.</p>
+  {{with .Older}}<details class="item-details older-obligations"><summary>{{.Total}} open before the {{.Window}} obligation window: {{len .Owner}} for you, {{.Live}} for live agent seats, {{.OffOrDormant}} for off or dormant seats, {{.Unknown}} for unknown seats</summary><div class="detail-content">
+    <p class="request-note">These records are visible here, not current waiting items, Floor alerts, or owed mail. Live means a station has a live wake. Off or dormant does not claim retirement; unknown means station evidence is missing or unreadable.</p>
     <div class="work-list">{{range .Owner}}{{template "inbox-item" .}}{{end}}</div>
     {{range .Agents}}<p class="request-note">{{if .Participant.Project}}{{.Participant.Project}} / {{end}}{{.Participant.Session}} / {{.Participant.Handle}}: {{.Count}} · {{if eq .State "live"}}live wake{{else if eq .State "off_or_dormant"}}off or dormant{{else}}unknown{{end}}</p>{{end}}
   </div></details>{{end}}
   {{if .More}}<p class="request-note">{{.More}}</p>{{end}}
-  </div>
   {{if .Answered}}<details class="inbox-answered item-details">
     <summary>Answered (last 12h) <span class="stage-count">{{len .Answered}}</span></summary>
     <div class="detail-content work-list">{{range .Answered}}

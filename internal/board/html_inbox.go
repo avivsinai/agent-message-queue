@@ -49,6 +49,7 @@ type pageOlderObligations struct {
 	Owner        []inboxTemplateItem
 	Live         int
 	OffOrDormant int
+	Unknown      int
 	Agents       []OlderAgent
 }
 
@@ -231,7 +232,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.Mail = append(p.Mail, pm)
 	}
 	if inbox.Older != nil {
-		older := &pageOlderObligations{Window: formatConfiguredDuration(inbox.Older.Window), Total: inbox.Older.Total, Live: inbox.Older.Live, OffOrDormant: inbox.Older.OffOrDormant + inbox.Older.Unknown, Agents: inbox.Older.Agents}
+		older := &pageOlderObligations{Window: formatConfiguredDuration(inbox.Older.Window), Total: inbox.Older.Total, Live: inbox.Older.Live, OffOrDormant: inbox.Older.OffOrDormant, Unknown: inbox.Older.Unknown, Agents: inbox.Older.Agents}
 		for _, it := range inbox.Older.Owner {
 			older.Owner = append(older.Owner, newInboxTemplateItem(it, now, "", answerTextLimit()))
 		}
