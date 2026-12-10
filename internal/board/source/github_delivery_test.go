@@ -1,7 +1,10 @@
 package source
 
 import (
+	"context"
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -41,5 +44,53 @@ func TestGitHubBuildRetainsCommitCheckRuns(t *testing.T) {
 	}
 	if !reflect.DeepEqual(restored.CommitChecks, want) {
 		t.Fatalf("restored commit checks = %#v, want %#v", restored.CommitChecks, want)
+	}
+}
+
+type declaredRepoRunner struct {
+	t        *testing.T
+	worktree string
+}
+
+func (r declaredRepoRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	r.t.Helper()
+	switch argv[1] {
+	case "remote":
+		return []byte("https://github.com/octo-org/demo.git\n"), nil
+	case "worktree":
+		return []byte(r.worktree), nil
+	default:
+		r.t.Fatalf("unexpected local git command: %v", argv)
+		return nil, nil
+	}
+}
+
+func (r declaredRepoRunner) RunLimited(ctx context.Context, dir string, argv []string, _ int) ([]byte, error) {
+	return r.Run(ctx, dir, argv)
+}
+
+func TestGitHubRepositorySetRetainsDeclaredRoots(t *testing.T) {
+	root, other := t.TempDir(), t.TempDir()
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	realOther, err := filepath.EvalSymlinks(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(root, alias); err != nil {
+		t.Fatal(err)
+	}
+	runner := declaredRepoRunner{t: t, worktree: "worktree " + root + "\x00worktree " + other + "\x00"}
+	env := board.Env{Dir: alias, Run: runner}
+	repos, roots := (GitHub{Repos: []string{"octo-org/another"}}).repositorySet(t.Context(), env)
+	if want := []string{"octo-org/another", "octo-org/demo"}; !reflect.DeepEqual(repos, want) {
+		t.Fatalf("repos = %v, want %v", repos, want)
+	}
+	wantRoots := map[string]string{alias: "octo-org/demo", realRoot: "octo-org/demo", realOther: "octo-org/demo"}
+	if !reflect.DeepEqual(roots, wantRoots) {
+		t.Fatalf("repository roots = %#v, want %#v", roots, wantRoots)
 	}
 }

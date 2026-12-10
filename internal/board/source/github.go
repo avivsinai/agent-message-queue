@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -64,22 +65,35 @@ var githubFeeds = []board.Column{board.ColumnWaiting, board.ColumnInFlight, boar
 // GitHubRepoSet is the repo set a read uses: the origin remote when it is on
 // github.com, plus the configured repos, normalized and sorted.
 func (g GitHub) RepoSet(ctx context.Context, env board.Env) []string {
-	repos := append([]string(nil), g.Repos...)
-	if out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"}); err == nil {
-		if r, ok := GitHubRemoteRepo(strings.TrimSpace(string(out))); ok {
-			repos = append(repos, r)
-		}
-	}
-	return board.NormalizeRepos(repos)
+	repos, _ := g.repositorySet(ctx, env)
+	return repos
 }
 
-func (g GitHub) Read(ctx context.Context, env board.Env) board.Result {
+func (g GitHub) repositorySet(ctx context.Context, env board.Env) ([]string, map[string]string) {
+	repos := append([]string(nil), g.Repos...)
+	roots := map[string]string{}
+	if out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"}); err == nil {
+		if repo, ok := GitHubRemoteRepo(strings.TrimSpace(string(out))); ok {
+			repos = append(repos, repo)
+			roots[filepath.Clean(env.Dir)] = repo
+			if worktrees, err := projectWorktrees(ctx, env); err == nil {
+				for root := range worktrees {
+					roots[root] = repo
+				}
+			}
+		}
+	}
+	return board.NormalizeRepos(repos), roots
+}
+
+func (g GitHub) Read(ctx context.Context, env board.Env) (res board.Result) {
 	if g.Timeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, g.Timeout)
 		defer cancel()
 	}
-	repos := g.RepoSet(ctx, env)
+	repos, repositoryRoots := g.repositorySet(ctx, env)
+	defer func() { res.RepositoryRoots = repositoryRoots }()
 	if len(repos) == 0 {
 		return board.Result{Status: board.StatusUnavailable, Detail: "no github.com origin remote and no forges.github.repos"}
 	}
@@ -109,7 +123,6 @@ func (g GitHub) Read(ctx context.Context, env board.Env) board.Result {
 	// Each gh call can prompt the keychain, so board runs refresh one at a
 	// time: a run that waited reads the entry the other run wrote, or the
 	// failure it recorded, instead of calling gh again.
-	var res board.Result
 	err := g.Cache.Locked(login, func() bool { return ctx.Err() != nil }, func() error {
 		var ok bool
 		if res, ok = g.cached(login, repos, env.Now()); ok {
