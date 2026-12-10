@@ -42,7 +42,7 @@ func turnFigures(u *UsageView) (map[usage.AccountKind]turnAmount, bool) {
 			amount.dollars += *doorbell
 			amount.priced = true
 		}
-		amount.partial = amount.partial || st.Unmeasured > 0 || unpriced > 0 || st.DoorbellTurns > 0 && doorbell == nil
+		amount.partial = amount.partial || st.Unmeasured > 0 || st.TruncatedPrompts > 0 || unpriced > 0 || st.DoorbellTurns > 0 && doorbell == nil
 		figures[kind] = amount
 	}
 	return figures, withheld
