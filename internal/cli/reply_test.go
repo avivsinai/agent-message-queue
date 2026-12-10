@@ -303,7 +303,7 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 			if err != nil {
 				t.Fatalf("runReply: %v", err)
 			}
-			want := "Progress reply sent. When the requested work is complete, reply to " + originalID + " with --kind status --labels done."
+			want := "Progress reply sent. When the requested work is complete, reply to " + originalID + " with --kind status --labels done --notify wake."
 			if tc.wantGenericWarning {
 				want = "this reply does not close " + originalID + "; closing labels: done, merged, closed, wontfix"
 			}

@@ -485,7 +485,11 @@ func warnProgressReplyDoesNotClose(originalMsg *format.Message, me, kind string,
 	}
 	if originalMsg.Header.Kind == format.KindTodo && kind == format.KindStatus && len(labels) == 0 {
 		_, closeLabels := thread.ClosingReply(format.KindTodo)
-		_ = writeStderr("Progress reply sent. When the requested work is complete, reply to %s with --kind status --labels %s.\n", originalMsg.Header.ID, strings.Join(closeLabels, ","))
+		notify := thread.CompletionNotify(closeLabels)
+		if notify != "" {
+			notify = " --notify " + notify
+		}
+		_ = writeStderr("Progress reply sent. When the requested work is complete, reply to %s with --kind status --labels %s%s.\n", originalMsg.Header.ID, strings.Join(closeLabels, ","), notify)
 		return
 	}
 	_ = writeStderr("this reply does not close %s; closing labels: %s\n", originalMsg.Header.ID, strings.Join(thread.OwnerClosingLabels(originalMsg.Header.Kind), ", "))

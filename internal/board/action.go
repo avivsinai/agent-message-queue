@@ -112,6 +112,9 @@ func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string,
 			}
 			argv = append(argv, "--labels", strings.Join(labels, ","))
 		}
+		if notify := thread.CompletionNotify(labels); notify != "" {
+			argv = append(argv, "--notify", notify)
+		}
 		argv = append(argv, "--body", body)
 		return newAction(label, argv...), true
 	}
