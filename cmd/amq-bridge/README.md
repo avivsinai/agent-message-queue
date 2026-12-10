@@ -207,7 +207,12 @@ it for automatic inbound pulls and also dials one second after activity in
 `bridge/tx/<peer>/`. Dials run off the watch loop. Failed peers back off
 exponentially to five minutes, and self-refresh stops their children before
 replacement. The transport argv and `PATH` are read at `up` start and require a
-restart to change; `interval` and `timeout` are re-read for each exchange.
+restart to change; `interval` and `timeout` are re-read for each exchange. `up`
+also re-reads the dial record each exchange: a cleared record stops dialing for
+that peer (one log line), and a changed argv or `PATH` keeps the pinned
+transport and logs one line asking for a restart — the running `up` never
+swaps its own transport. A record created after `up` starts joins the schedule
+on the next interval tick.
 
 A locally authorized `amq send --to host-b/agent` or a reply to a `host-b/agent` sender invokes `amq-bridge put --root R --dest-alias host-b/agent`. The command reads the complete message on stdin, takes its source handle from the authorized payload, requires the pinned host, and queues a signed record for the next exchange. Cross-host `--wait-for`, `--follow-up`, and `--news-within` are refused because those receipt and reminder clocks are local to one host.
 

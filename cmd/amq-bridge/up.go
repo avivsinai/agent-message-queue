@@ -202,8 +202,15 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 		return false, err
 	}
 	defer dialer.close()
-	dialTicker := time.NewTicker(100 * time.Millisecond)
-	defer dialTicker.Stop()
+	// The 100 ms dial tick exists only for peers with a dial record: an up
+	// with none must cost nothing.
+	var dialC <-chan time.Time
+	var dialTicker *time.Ticker
+	if dialer.hasPeers() {
+		dialTicker = time.NewTicker(100 * time.Millisecond)
+		defer dialTicker.Stop()
+		dialC = dialTicker.C
+	}
 	cleanTick()
 	timer := time.NewTimer(jitter(interval))
 	defer timer.Stop()
@@ -221,18 +228,24 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 					_ = watcher.add(ev.Name)
 				}
 			}
-			dialer.txChanged(upDialPeerName(ev.Name, root))
+			// Only a new transfer file arms the tx dial: consumption and
+			// refusal notes are this host's own exchange output, and each
+			// sending exchange must not trigger a second connection.
+			if ev.Op&(fsnotify.Create|fsnotify.Write) != 0 {
+				dialer.txChanged(upDialPeerName(ev.Name, root))
+			}
 			cleanTick()
 			resetTimer(timer, interval)
 		case <-timer.C:
 			_ = watchTxTree(watcher, tx)
+			dialer.rescan()
 			cleanTick()
 			resetTimer(timer, interval)
 		case err := <-watcher.errors:
 			if err != nil {
 				return false, err
 			}
-		case now := <-dialTicker.C:
+		case now := <-dialC:
 			dialer.tick(now)
 		case <-refreshTicker.C:
 			if refresh != nil {
