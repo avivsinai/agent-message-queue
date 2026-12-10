@@ -116,7 +116,7 @@ func fixtureNativeSnapshot() Snapshot {
 		Status: StatusOK,
 		Roster: []RosterEntry{{
 			Session: "fixture-coop", Handle: "fixture-coop-1", Harness: usage.Pi,
-			Cwd:     "/fixture/owner/" + fixtureNativeSessionID + "/worktree",
+			Cwd:     "/fixture/owner/worktrees/aaaaaaaa-0000-4000-8000-000000000001",
 			Counted: true, ValidHandle: true, PresenceSource: "notifier_live", StartedAt: at,
 			HookActivity: &presence.HookActivity{
 				State: "running", ObservedAt: at.Format(time.RFC3339Nano), SessionID: fixtureNativeSessionID,
@@ -387,7 +387,7 @@ func TestLaunchWorkingDirectoryStaysOutOfEveryPublicFace(t *testing.T) {
 	if model.Roster[0].Agents[0].Cwd != cwd {
 		t.Fatal("public projection destroyed private routing evidence")
 	}
-	if got := model.TeamPage.Sessions[0].Agents[0].Directory; got != "worktree" {
+	if got := model.TeamPage.Sessions[0].Agents[0].Directory; got != opaqueContainerRef("cwd", "aaaaaaaa-0000-4000-8000-000000000001").String() {
 		t.Fatalf("working-directory label = %q", got)
 	}
 	if got := teamCwd("/fixture/owner", "/fixture/owner"); got != "Home" {

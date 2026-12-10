@@ -160,8 +160,11 @@ func teamCwd(cwd, home string) string {
 			if rel == "." {
 				return "Home"
 			}
-			return filepath.Base(filepath.Clean(cwd))
 		}
 	}
-	return filepath.Base(strings.ReplaceAll(cwd, "\\", "/"))
+	base := filepath.Base(strings.ReplaceAll(cwd, "\\", "/"))
+	if ValidHarnessID(base) {
+		return opaqueContainerRef("cwd", base).String()
+	}
+	return base
 }

@@ -90,7 +90,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		if nr.Name == "amq" {
 			nr.Result.Roster = []board.RosterEntry{{
 				Session: "owner", Handle: "worker", ValidHandle: true, Counted: true,
-				Harness: "pi", Role: "coder", Cwd: filepath.Join(privateHome, nativeSession, "worktree"),
+				Harness: "pi", Role: "coder", Cwd: filepath.Join(home, "worktrees", nativeSession),
 				PresenceSource: "notifier_live", PresenceStatus: "active",
 				HookActivity: &presence.HookActivity{State: "running", ObservedAt: state.PublishedAt.Format(time.RFC3339Nano), SessionID: nativeSession},
 			}}
@@ -130,7 +130,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if len(model.Roster) != 1 || len(model.Roster[0].Agents) != 2 {
 		t.Fatalf("privacy fixture lost its roster: %+v", model.Roster)
 	}
-	cwd := filepath.Join(privateHome, nativeSession, "worktree")
+	cwd := filepath.Join(home, "worktrees", nativeSession)
 	planted := false
 	for _, seat := range model.Roster[0].Agents {
 		planted = planted || seat.Cwd == cwd

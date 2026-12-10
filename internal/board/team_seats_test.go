@@ -130,6 +130,7 @@ func TestTeamCwdIsOnlyABasenameLabel(t *testing.T) {
 	for _, test := range []struct{ cwd, want string }{
 		{cwd: home, want: "Home"},
 		{cwd: home + "/workspace/repo", want: "repo"},
+		{cwd: home + "/worktrees/aaaaaaaa-0000-4000-8000-000000000001", want: opaqueContainerRef("cwd", "aaaaaaaa-0000-4000-8000-000000000001").String()},
 		{cwd: home + "-sibling/private", want: "private"},
 		{cwd: "/outside/private", want: "private"},
 		{cwd: "/srv/config", want: "config"},
