@@ -196,6 +196,8 @@ platforms use close-based cancellation. Zero disables that bound. The
 configured `--interval` records the operator's cadence; it does not start a
 supervisor or an automatic dial loop.
 
+A locally authorized `amq send --to host-b/agent` or a reply to a `host-b/agent` sender invokes `amq-bridge put --root R --dest-alias host-b/agent`. The command reads the complete message on stdin, takes its source handle from the authorized payload, requires the pinned host, and queues a signed record for the next exchange. Cross-host `--wait-for`, `--follow-up`, and `--news-within` are refused because those receipt and reminder clocks are local to one host.
+
 For a config-only peer submit, enqueue one AMQ message on stdin:
 
 ```sh

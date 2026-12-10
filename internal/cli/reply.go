@@ -51,6 +51,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
+		"A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
 		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
 		"",
@@ -200,8 +201,17 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	var targetSession string
 	var targetProject string
 	var sourceProject string
+	var targetHost string
 
-	if originalMsg.Header.ReplyProject != "" {
+	if hostRecipient, isHost, hostErr := parseBridgeRecipient(originalMsg.Header.From); hostErr != nil {
+		return fmt.Errorf("invalid bridged sender: %w", hostErr)
+	} else if isHost {
+		targetHost = hostRecipient
+		recipient = hostRecipient
+		if err := validateBridgeSendOptions(targetHost, 1, "", "", waitFor, *followUpFlag > 0, *newsWithinFlag > 0); err != nil {
+			return err
+		}
+	} else if originalMsg.Header.ReplyProject != "" {
 		// Cross-project reply: route via peer lookup.
 		targetProject = strings.TrimSpace(originalMsg.Header.ReplyProject)
 		if targetProject == "" {
@@ -245,15 +255,21 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 
 	}
 
-	routePlan, err := routeWalker().PlanDelivery(root, targetProject, targetSession, route.DeliveryOptions{})
-	if err != nil {
-		return routeRefusal(err)
+	var routePlan route.DeliveryPlan
+	if targetHost == "" {
+		routePlan, err = routeWalker().PlanDelivery(root, targetProject, targetSession, route.DeliveryOptions{})
+		if err != nil {
+			return routeRefusal(err)
+		}
+		deliveryRoot = routePlan.DeliveryRoot
+		targetSession = routePlan.TargetSession
+		sourceProject = routePlan.SourceProject
 	}
-	deliveryRoot = routePlan.DeliveryRoot
-	targetSession = routePlan.TargetSession
-	sourceProject = routePlan.SourceProject
 
 	if verdictVisited {
+		if targetHost != "" {
+			return UsageError("--verdict is not supported for a host recipient; remote review authority is not local review authority")
+		}
 		if originalMsg.Header.Kind != format.KindReviewRequest {
 			return UsageError("--verdict requires replying to a review_request")
 		}
@@ -332,7 +348,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			return err
 		}
 		peerConfigPresent = peerQueue.decls[0].Present
-	} else {
+	} else if targetHost == "" {
 		layoutErr := fsq.ValidateExistingMailboxLayout(deliveryFS, recipient)
 		authorization, cleanup, err := openLocalMailboxAuthorization(
 			deliveryFS,
@@ -444,9 +460,11 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		sourceProject:        sourceProject,
 		targetProject:        targetProject,
 		targetSession:        targetSession,
+		targetHost:           targetHost,
 		sourceFS:             sourceFS,
 		deliveryFS:           deliveryFS,
 		deliveryRoot:         deliveryRoot,
+		sourceRoot:           root,
 		strict:               common.Strict,
 		localAuthorization:   localMailboxAuthorization,
 		sourceConfigFS:       sourceConfigFS,
