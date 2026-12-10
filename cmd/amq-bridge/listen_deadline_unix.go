@@ -1,8 +1,9 @@
-//go:build darwin || linux
+//go:build unix
 
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -31,11 +32,24 @@ type deadlineReader struct {
 }
 
 func (r *deadlineReader) Read(buf []byte) (int, error) {
-	var set unix.FdSet
 	fd := int(r.file.Fd())
-	set.Set(fd)
-	wait := unix.NsecToTimeval(r.timeout.Nanoseconds())
-	ready, err := unix.Select(fd+1, &set, nil, nil, &wait)
+	deadline := time.Now().Add(r.timeout)
+	var ready int
+	var err error
+	for {
+		var set unix.FdSet
+		set.Set(fd)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			ready = 0
+			break
+		}
+		wait := unix.NsecToTimeval(remaining.Nanoseconds())
+		ready, err = unix.Select(fd+1, &set, nil, nil, &wait)
+		if !errors.Is(err, unix.EINTR) {
+			break
+		}
+	}
 	if err != nil {
 		return 0, err
 	}
