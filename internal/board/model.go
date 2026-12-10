@@ -428,6 +428,8 @@ func Build(in Input) Model {
 				continue
 			}
 			if s.Close != nil || s.Reboot != nil {
+				// Path is private routing state in the AMQ source context.
+				s.Path = ""
 				m.LaunchSessions = append(m.LaunchSessions, s)
 			}
 		}

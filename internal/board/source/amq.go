@@ -445,7 +445,8 @@ func parseWho(data []byte) (map[[2]string]whoAgent, error) {
 // dated from observed, when AMQ was read; without it no time is derived.
 func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.RosterEntry, *board.Gate, error) {
 	var out struct {
-		Ops *struct {
+		Error string `json:"error"`
+		Ops   *struct {
 			Agents []struct {
 				Handle                 string  `json:"handle"`
 				UnreadCount            int     `json:"unread_count"`
@@ -492,6 +493,9 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 	}
 	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, nil, err
+	}
+	if out.Error != "" {
+		return nil, nil, errors.New(out.Error)
 	}
 	if out.Ops == nil {
 		return nil, nil, fmt.Errorf("no ops section")

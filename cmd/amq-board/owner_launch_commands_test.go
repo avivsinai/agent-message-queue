@@ -26,6 +26,8 @@ func TestBoardCloseThenResumePreservesNativeConversationID(t *testing.T) {
 		t.Skip("uses an isolated real tmux server")
 	}
 	testenv.LeaveCallerTmux(t)
+	// Keep fixture launch plans independent of the invoking machine's provider state.
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
 		t.Fatal(err)

@@ -339,7 +339,7 @@ type LaunchRebootState struct {
 // SessionInfo is one AMQ session of the project.
 type SessionInfo struct {
 	Name   string             `json:"name"`
-	Path   string             `json:"path"`
+	Path   string             `json:"path,omitempty"`
 	Agents []string           `json:"agents,omitempty"`
 	Close  *LaunchCloseState  `json:"close,omitempty"`
 	Reboot *LaunchRebootState `json:"reboot,omitempty"`
