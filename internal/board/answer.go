@@ -32,22 +32,26 @@ type AnswerRequest struct {
 	Reason, Disposition, PR, Expect string
 	Context                         json.RawMessage `json:",omitempty"`
 	Labels                          []string        `json:",omitempty"`
+	// Payload is strict action-owned JSON, never provider argv or a path.
+	Payload string
 }
 
 type AnswerResult struct {
-	Recipient     string `json:"recipient,omitempty"`
-	ID            string `json:"id,omitempty"`
-	Thread        string `json:"thread,omitempty"`
-	ActionID      string `json:"action_id,omitempty"`
-	Reason        string `json:"reason,omitempty"`
-	CheckThread   string `json:"check_thread,omitempty"`
-	Replayed      bool   `json:"replayed,omitempty"`
-	Indeterminate bool   `json:"indeterminate,omitempty"`
-	Item          string `json:"item,omitempty"`
-	Assignee      string `json:"assignee,omitempty"`
-	Tracker       string `json:"tracker,omitempty"`
-	BusClosed     bool   `json:"bus_closed,omitempty"`
-	OK            bool   `json:"ok,omitempty"`
+	Recipient     string             `json:"recipient,omitempty"`
+	Session       string             `json:"session,omitempty"`
+	ID            string             `json:"id,omitempty"`
+	Thread        string             `json:"thread,omitempty"`
+	ActionID      string             `json:"action_id,omitempty"`
+	Reason        string             `json:"reason,omitempty"`
+	CheckThread   string             `json:"check_thread,omitempty"`
+	Replayed      bool               `json:"replayed,omitempty"`
+	Indeterminate bool               `json:"indeterminate,omitempty"`
+	Item          string             `json:"item,omitempty"`
+	Assignee      string             `json:"assignee,omitempty"`
+	Tracker       string             `json:"tracker,omitempty"`
+	BusClosed     bool               `json:"bus_closed,omitempty"`
+	OK            bool               `json:"ok,omitempty"`
+	Choices       []TeamCreateChoice `json:"choices,omitempty"`
 }
 
 func validOwnerActionID(id string) bool {
@@ -220,7 +224,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "reason", "disposition", "pr", "expect":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "reason", "disposition", "pr", "expect", "payload":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -239,8 +243,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"],
-		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"]}
-	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"], Payload: fields["payload"]}
+	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
 	}
@@ -253,8 +257,14 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, q.Item != "" && standardFieldsEmpty && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
+	case ActionTeamCreate:
+		if (q.Item == "") != (q.Option == "") || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" {
+			return AnswerRequest{}, false
+		}
+		_, err := teamCreateFingerprint(q)
+		return q, err == nil
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
-		return q, validDispatchShape(q)
+		return q, q.Payload == "" && validDispatchShape(q)
 	default:
 		return AnswerRequest{}, false
 	}

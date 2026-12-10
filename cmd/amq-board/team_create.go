@@ -1,0 +1,1032 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/launchapi"
+)
+
+const (
+	teamSessionCreating = "session-create"
+	teamSessionCreated  = "session-created"
+	teamSetupPreview    = "setup-preview"
+	teamSetupApplied    = "setup-applied"
+	teamSetupApplying   = "setup-apply"
+	teamLaunchPrepared  = "launch-prepared"
+	teamLaunchApplying  = "launch-apply"
+	teamApplied         = "applied"
+	teamMissionSending  = "mission-sending"
+	teamMissionSent     = "mission-sent"
+	teamComplete        = "complete"
+	teamRefused         = "refused"
+
+	// Existing declarations are bounded before parsing; no browser field
+	// controls their path or size.
+	teamDeclarationMaxBytes = 1 << 20
+)
+
+// teamCreatePlan is private owner state. It never travels in a browser
+// response; only its original immutable request and typed choices are public.
+type teamCreatePlan struct {
+	Version         int                          `json:"version"`
+	Request         board.TeamCreateRequest      `json:"request"`
+	Repository      board.TeamRepository         `json:"repository"`
+	Coordinator     board.TeamCoordinator        `json:"coordinator"`
+	SessionRoot     string                       `json:"session_root"`
+	SessionRootID   string                       `json:"session_root_id"`
+	HubConfigSHA256 string                       `json:"hub_config_sha256"`
+	Fleet           internallaunch.ProjectConfig `json:"-"`
+	FleetData       []byte                       `json:"fleet_data"`
+	FleetPath       string                       `json:"fleet_path"`
+	Launcher        string                       `json:"launcher"`
+	Created         time.Time                    `json:"created"`
+	SetupDigest     string                       `json:"setup_digest,omitempty"`
+	SubjectDigest   string                       `json:"subject_digest,omitempty"`
+	Choices         []board.TeamCreateChoice     `json:"choices,omitempty"`
+	Mission         board.AnswerResult           `json:"mission,omitempty"`
+}
+
+type teamCreateOperations struct {
+	prepare            func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error)
+	apply              func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
+	exec               ownerCommandFunc
+	afterSessionCreate func()
+	beforeMission      func()
+}
+
+var errTeamProjectRootConflict = errors.New("the selected project .amqrc selects a different queue root")
+
+type teamDeclarationConflict struct{ name string }
+
+func (e teamDeclarationConflict) Error() string {
+	return fmt.Sprintf("this repository root already declares team %s; choose another project root for this team (for example a lead worktree) in board config team.roots", e.name)
+}
+
+func teamFleet(request board.TeamCreateRequest, repository board.TeamRepository) (internallaunch.ProjectConfig, []byte, error) {
+	leadModel := repository.LeadModel()
+	if leadModel == "" {
+		return internallaunch.ProjectConfig{}, nil, errors.New("a lead model is required by the repository configuration")
+	}
+	named := true
+	fleet := internallaunch.ProjectConfig{Schema: internallaunch.ProjectConfigSchema, DefaultSession: request.Name, Named: &named,
+		Layout: internallaunch.LayoutIntent{Type: internallaunch.LayoutMain}, Agents: []internallaunch.ProjectAgentConfig{{
+			Handle: request.Name + "-lead", Command: []string{repository.Harness, "--model", leadModel}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
+		}}}
+	for i, coder := range request.Coders {
+		model, ok := repository.Models[coder.Model]
+		if !ok || model == "" {
+			return internallaunch.ProjectConfig{}, nil, errors.New("coder model is not configured for this repository")
+		}
+		fleet.Agents = append(fleet.Agents, internallaunch.ProjectAgentConfig{
+			Handle: fmt.Sprintf("%s-%d", request.Name, i+1), Command: []string{repository.Harness, "--model", model}, Named: &named, ResumePolicy: internallaunch.ResumeFresh,
+			Worktree: &internallaunch.WorktreeDeclaration{Path: filepath.ToSlash(filepath.Join(".worktrees", request.Name+"-coder-"+strconv.Itoa(i+1))), Base: repository.Base},
+		})
+	}
+	encoded, err := json.MarshalIndent(fleet, "", "  ")
+	if err != nil {
+		return fleet, nil, err
+	}
+	fleet, err = internallaunch.ParseProjectConfig(filepath.Join(repository.ProjectRoot, ".amq", "launch.json"), encoded)
+	if err != nil {
+		return internallaunch.ProjectConfig{}, nil, errors.New("the resolved harness or worktree declaration is invalid")
+	}
+	return fleet, append(encoded, '\n'), nil
+}
+
+func teamDeclarationCheck(root string, request board.TeamCreateRequest, fleet internallaunch.ProjectConfig) error {
+	path := filepath.Join(root, ".amq", "launch.json")
+	raw, err := fsq.ReadRegularNoFollowBounded(path, teamDeclarationMaxBytes)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return errors.New("existing team declaration could not be read")
+	}
+	declaration, err := internallaunch.ParseProjectConfig(path, raw)
+	if err != nil {
+		return errors.New("existing team declaration could not be validated")
+	}
+	if declaration.DefaultSession != request.Name {
+		return teamDeclarationConflict{name: declaration.DefaultSession}
+	}
+	if !reflect.DeepEqual(declaration, fleet) {
+		return errors.New("the existing same-name declaration differs from the requested team")
+	}
+	return nil
+}
+
+func teamActionRepository(request board.TeamCreateRequest, repository board.TeamRepository) board.TeamRepository {
+	resolved := repository
+	resolved.DefaultCoders = nil
+	resolved.Models = map[string]string{}
+	leadModel := repository.LeadModel()
+	aliases := make([]string, 0, len(repository.Models))
+	for alias := range repository.Models {
+		aliases = append(aliases, alias)
+	}
+	slices.Sort(aliases)
+	for _, alias := range aliases {
+		if repository.Models[alias] == leadModel {
+			resolved.Models[alias] = repository.Models[alias]
+			break
+		}
+	}
+	for _, coder := range request.Coders {
+		if model, ok := repository.Models[coder.Model]; ok {
+			resolved.Models[coder.Model] = model
+		}
+	}
+	return resolved
+}
+
+func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRepository, store board.Store, now time.Time) (teamCreatePlan, error) {
+	repository = teamActionRepository(request, repository)
+	fleet, data, err := teamFleet(request, repository)
+	if err != nil {
+		return teamCreatePlan{}, err
+	}
+	if len(repository.LauncherPreference) == 0 {
+		return teamCreatePlan{}, errors.New("repository configuration has no launcher_preference")
+	}
+	hasManagedLauncher := false
+	for _, launcher := range repository.LauncherPreference {
+		if launcher != internallaunch.LauncherCommands {
+			hasManagedLauncher = true
+		}
+	}
+	if !hasManagedLauncher {
+		return teamCreatePlan{}, errors.New("repository configuration requires a managed launcher, not commands")
+	}
+	if err := teamDeclarationCheck(repository.ProjectRoot, request, fleet); err != nil {
+		return teamCreatePlan{}, err
+	}
+	rootID, err := fsq.SnapshotDeliveryRoot(store.BaseRoot)
+	if err != nil {
+		return teamCreatePlan{}, errors.New("team base root is unavailable")
+	}
+	root, err := fsq.OpenDeliveryRoot(store.BaseRoot, rootID)
+	if err != nil {
+		return teamCreatePlan{}, errors.New("team base root is unavailable")
+	}
+	defer func() { _ = root.Close() }()
+	configBytes, err := root.ReadRegularNoFollow("meta/config.json")
+	if err != nil {
+		return teamCreatePlan{}, errors.New("team base roster is unavailable")
+	}
+	sum := sha256.Sum256(configBytes)
+	request.Mission = ""
+	sessionRoot := filepath.Join(store.BaseRoot, request.Name)
+	return teamCreatePlan{Version: 1, Request: request, Repository: repository, SessionRoot: sessionRoot,
+		HubConfigSHA256: hex.EncodeToString(sum[:]), Fleet: fleet, FleetData: data,
+		FleetPath: filepath.Join(sessionRoot, "extensions", "teams", "fleet.json"), Created: now.UTC().Truncate(time.Second)}, nil
+}
+
+func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, store board.Store) (teamCreatePlan, error) {
+	var plan teamCreatePlan
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if len(raw) == 0 || decoder.Decode(&plan) != nil || decoder.Decode(new(any)) != io.EOF {
+		return plan, errors.New("invalid team progress record")
+	}
+	expected := request
+	expected.Mission = ""
+	if plan.Version != 1 || !reflect.DeepEqual(plan.Request, expected) || plan.SessionRoot != filepath.Join(store.BaseRoot, request.Name) || plan.Repository.Name != request.Repository ||
+		len(plan.HubConfigSHA256) != sha256.Size*2 || plan.FleetPath != filepath.Join(plan.SessionRoot, "extensions", "teams", "fleet.json") {
+		return plan, errors.New("team progress record does not match its request")
+	}
+	fleet, data, err := teamFleet(request, plan.Repository)
+	if err != nil || !bytes.Equal(data, plan.FleetData) {
+		return plan, errors.New("team progress declaration is invalid")
+	}
+	plan.Fleet = fleet
+	return plan, nil
+}
+
+func teamRepository(roots []board.TeamRepository, name string) (board.TeamRepository, bool) {
+	for _, repository := range roots {
+		if repository.Name == name {
+			return repository, true
+		}
+	}
+	return board.TeamRepository{}, false
+}
+
+func teamBaseEnvironment(ctx context.Context, store board.Store, env board.Env) (board.Env, error) {
+	selected, pinned, err := resolveBoardSelection(ctx, env, boardSelection{root: store.BaseRoot, me: thread.HumanHandle})
+	if err != nil {
+		return pinned, errors.New("the authenticated owner base is unavailable")
+	}
+	route, err := readBoardContext(ctx, pinned)
+	if err != nil || !slices.Contains([]string{route.Root, route.BaseRoot}, store.BaseRoot) || route.Root != store.BaseRoot || route.BaseRoot != store.BaseRoot || route.BaseRootID != store.BaseRootID || route.Session != "" || route.Me != thread.HumanHandle {
+		return pinned, errors.New("the authenticated owner base changed")
+	}
+	if selected.BaseRoot != store.BaseRoot || selected.BaseRootID != store.BaseRootID {
+		return pinned, errors.New("the authenticated owner base identity changed")
+	}
+	return pinned, nil
+}
+
+func teamHubUnchanged(plan teamCreatePlan, store board.Store) bool {
+	identity, err := fsq.SnapshotDeliveryRoot(store.BaseRoot)
+	if err != nil {
+		return false
+	}
+	root, err := fsq.OpenDeliveryRoot(store.BaseRoot, identity)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	data, err := root.ReadRegularNoFollow("meta/config.json")
+	if err != nil {
+		return false
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]) == plan.HubConfigSHA256
+}
+
+func decodeTeamCommand(raw []byte, runErr error, target any) error {
+	if runErr != nil {
+		return errors.New("command did not complete")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		return errors.New("command returned an invalid result")
+	}
+	if decoder.Decode(new(any)) != io.EOF {
+		return errors.New("command returned an invalid result")
+	}
+	return nil
+}
+
+func teamSessionExists(ctx context.Context, env board.Env, root, name string) (bool, error) {
+	raw, runErr := env.Run.Run(ctx, root, []string{"amq", "session", "list", "--root", root, "--json"})
+	if runErr != nil {
+		return false, errors.New("the team session list could not be read")
+	}
+	// session list includes launch and roster evidence outside team discovery.
+	// Only its named queue children are authority for an existing-name refusal.
+	var report struct {
+		Sessions []struct{ Name string }
+		Skipped  []struct{ Name string }
+	}
+	if err := json.Unmarshal(raw, &report); err != nil {
+		return false, errors.New("the team session list could not be validated")
+	}
+	for _, item := range append(report.Sessions, report.Skipped...) {
+		if item.Name == name {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func teamSaveProgress(store board.Store, q board.AnswerRequest, from, to string, result board.AnswerResult, plan teamCreatePlan) error {
+	payload, err := json.Marshal(plan)
+	if err != nil {
+		return errors.New("could not encode team progress")
+	}
+	return store.CommitOwnerAction(q, from, to, result, payload, to == teamComplete || to == teamRefused)
+}
+
+func teamIndeterminate(result board.AnswerResult, store board.Store, request board.TeamCreateRequest, reason string) board.AnswerResult {
+	result.Indeterminate = true
+	result.Reason = reason
+	if request.Name != "" && result.CheckThread == "" {
+		action, _ := board.ShowThread(store.BaseRoot, ownerSendRequestThread(board.AnswerRequest{Handle: request.Name + "-lead"}))
+		result.CheckThread = action.Command
+	}
+	return result
+}
+
+func teamReplay(record board.OwnerActionRecord, request board.TeamCreateRequest) (board.AnswerResult, bool) {
+	if record.State == teamRefused && record.Result.Reason != "" {
+		result := record.Result
+		result.ActionID = record.ActionID
+		result.Session, result.Replayed = request.Name, true
+		return result, true
+	}
+	result := record.Result
+	if record.State != teamComplete || result.ID == "" || result.Thread == "" || result.Recipient != request.Name+"-lead" {
+		return board.AnswerResult{}, false
+	}
+	result.ActionID, result.Session, result.Replayed = record.ActionID, request.Name, true
+	return result, true
+}
+
+func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, operations teamCreateOperations, versionMatches func(context.Context) bool) board.AnswerResult {
+	result := board.AnswerResult{ActionID: q.ActionID}
+	request, err := board.DecodeTeamCreatePayload(q.Payload)
+	if err != nil || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" {
+		result.Reason = "invalid team request"
+		return result
+	}
+	result.Session = request.Name
+	saved, found, lookupErr := store.LookupOwnerAction(q)
+	if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
+		result.Reason = "action id already names another request"
+		return result
+	}
+	if lookupErr != nil {
+		result.Reason = "could not inspect the saved team action"
+		return result
+	}
+	if found {
+		if replay, ok := teamReplay(saved, request); ok {
+			return replay
+		}
+		plan, err := decodeTeamCreatePlan(saved.Payload, request, store)
+		if err != nil || operations.prepare == nil || operations.apply == nil {
+			return teamIndeterminate(result, store, request, "the saved team action cannot be continued; inspect its progress record")
+		}
+		pinned, err := teamBaseEnvironment(ctx, store, env)
+		if err != nil || !teamHubUnchanged(plan, store) {
+			return teamIndeterminate(result, store, request, "the team base or its roster changed; inspect the saved action before continuing")
+		}
+		if saved.State != board.OwnerActionPending {
+			pinned, err = teamChildEnvironment(ctx, store, pinned, plan)
+			if err != nil {
+				return teamIndeterminate(result, store, request, "the saved child session identity could not be authenticated")
+			}
+		}
+		return continueTeamCreate(ctx, store, pinned, saved, q, plan, operations)
+	}
+	if q.Item != "" || q.Option != "" {
+		result.Reason = "a launch choice requires an existing team action"
+		return result
+	}
+	if notice := ownerAnswerNotice(env); notice != "" {
+		result.Reason = notice
+		return result
+	}
+	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
+		result.Reason = "action id is newer than the board clock; check the clock before retrying"
+		return result
+	}
+	if board.OwnerActionExpired(q.ActionID, env.Now()) {
+		return teamIndeterminate(result, store, request, "action id is older than the retention window; inspect the saved action before retrying")
+	}
+	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
+		if !versionMatches(ctx) {
+			result.Reason = amqChanged
+		} else {
+			result.Reason = "serve-start AMQ route changed"
+		}
+		return result
+	}
+	// Other board settings do not share team creation authority. Their
+	// refusals are independent; the selected trusted root must still validate.
+	cfg, _ := loadConfig(env.Dir)
+	healthy := map[string]bool{}
+	for _, source := range state.Input.Results {
+		healthy[source.Name] = source.Result.Status == board.StatusOK && !source.Result.ReadFailed
+	}
+	if !healthy["amq"] || !healthy["amq-history"] {
+		result.Reason = "published AMQ sources are unavailable or degraded"
+		return result
+	}
+	if err := board.CheckFreshnessAt(state, cfg.Board, env.Now(), store.Freshness()); err != nil {
+		result.Reason = "update first: the published view is stale"
+		return result
+	}
+	coordinator, coordinatorCount := board.TeamCoordinatorFromRoster(state.ProjectFresh(cfg.Board, env.Now(), version, store.Freshness()).Roster)
+	if coordinatorCount > 1 || (coordinatorCount == 1 && (coordinator.Session == "" || fsq.ValidateHandle(coordinator.Handle) != nil || fsq.ValidateHandle(coordinator.Session) != nil)) {
+		result.Reason = "the published coordinator route is missing, ambiguous, or invalid"
+		return result
+	}
+	repository, ok := teamRepository(cfg.Board.TeamRoots, request.Repository)
+	if !ok {
+		result.Reason = "repository is not configured for team creation"
+		return result
+	}
+	plan, err := makeTeamCreatePlan(request, repository, store, env.Now())
+	plan.Coordinator = coordinator
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	pinned, err := teamBaseEnvironment(ctx, store, env)
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	exists, err := teamSessionExists(ctx, pinned, store.BaseRoot, request.Name)
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	if exists {
+		result.Reason = "team name is already used by a session"
+		return result
+	}
+	if operations.prepare == nil || operations.apply == nil {
+		result.Reason = "the managed launch API is unavailable"
+		return result
+	}
+	launcher, err := teamSetupPreflight(ctx, pinned, plan)
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	plan.Launcher = launcher
+	if _, found, err := store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil {
+		result.Reason = "could not reserve the team action"
+		return result
+	} else if found {
+		return teamIndeterminate(result, store, request, "the saved team action could not be replayed")
+	}
+	record := board.OwnerActionRecord{State: board.OwnerActionPending}
+	return continueTeamCreate(ctx, store, pinned, record, q, plan, operations)
+}
+
+func teamChildEnvironment(ctx context.Context, store board.Store, env board.Env, plan teamCreatePlan) (board.Env, error) {
+	_, pinned, err := resolveBoardSelection(ctx, env, boardSelection{root: plan.SessionRoot, me: thread.HumanHandle})
+	if err != nil {
+		return pinned, err
+	}
+	route, err := readBoardContext(ctx, pinned)
+	if err != nil || route.Root != plan.SessionRoot || route.RootID == "" || route.RootID != plan.SessionRootID ||
+		route.BaseRoot != store.BaseRoot || route.BaseRootID != store.BaseRootID || route.Session != plan.Request.Name || route.Me != thread.HumanHandle {
+		return pinned, errors.New("the authenticated child session identity changed")
+	}
+	return pinned, nil
+}
+
+func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
+	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	if record.State == teamSessionCreating || record.State == teamSetupApplying || record.State == teamLaunchApplying || record.State == teamMissionSending {
+		return teamIndeterminate(result, store, plan.Request, "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying")
+	}
+	if record.State == board.OwnerActionPending {
+		if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, result, plan); err != nil {
+			return teamIndeterminate(result, store, plan.Request, "could not preserve the team creation attempt")
+		}
+		var err error
+		plan, env, err = createTeamSession(ctx, store, env, plan, operations)
+		if err != nil {
+			return teamIndeterminate(result, store, plan.Request, "session creation did not confirm an exact result; inspect the session before retrying")
+		}
+		if err := teamSaveProgress(store, q, teamSessionCreating, teamSessionCreated, result, plan); err != nil {
+			return teamIndeterminate(result, store, plan.Request, "session was created but its progress could not be saved; inspect before continuing")
+		}
+		record.State = teamSessionCreated
+	}
+	if record.State == teamSessionCreated || record.State == teamSetupPreview || record.State == teamSetupApplied {
+		return runTeamSetup(ctx, store, env, record, q, plan, operations)
+	}
+	if record.State == teamLaunchPrepared {
+		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
+	}
+	if record.State == teamApplied || record.State == teamMissionSent {
+		return runTeamMission(ctx, store, env, record, q, plan, operations)
+	}
+	return teamIndeterminate(result, store, plan.Request, "unknown team progress state; inspect the action record before retrying")
+}
+
+func createTeamSession(ctx context.Context, store board.Store, env board.Env, plan teamCreatePlan, operations teamCreateOperations) (teamCreatePlan, board.Env, error) {
+	raw, runErr := env.Run.Run(ctx, store.BaseRoot, []string{"amq", "session", "create", plan.Request.Name, "--root", store.BaseRoot, "--json"})
+	var created struct {
+		Name   string
+		Path   string
+		Agents []string
+	}
+	if err := decodeTeamCommand(raw, runErr, &created); err != nil || created.Name != plan.Request.Name || created.Path != plan.SessionRoot {
+		return plan, env, errors.New("session result does not match the request")
+	}
+	if !teamHubUnchanged(plan, store) {
+		return plan, env, errors.New("base roster changed")
+	}
+	_, pinned, err := resolveBoardSelection(ctx, env, boardSelection{root: plan.SessionRoot, me: thread.HumanHandle})
+	if err != nil {
+		return plan, env, err
+	}
+	route, err := readBoardContext(ctx, pinned)
+	if err != nil || route.Root != plan.SessionRoot || route.BaseRoot != store.BaseRoot || route.BaseRootID != store.BaseRootID || route.Session != plan.Request.Name || route.Me != thread.HumanHandle {
+		return plan, pinned, errors.New("created session identity mismatch")
+	}
+	plan.SessionRootID = route.RootID
+	identity, err := fsq.SnapshotDeliveryRoot(plan.SessionRoot)
+	if err != nil {
+		return plan, pinned, err
+	}
+	child, err := fsq.OpenDeliveryRoot(plan.SessionRoot, identity)
+	if err != nil {
+		return plan, pinned, err
+	}
+	defer func() { _ = child.Close() }()
+	if err := child.CreateExclusiveFile(filepath.Join("extensions", "teams", "fleet.json"), plan.FleetData, 0o600); err != nil {
+		return plan, pinned, err
+	}
+	if operations.afterSessionCreate != nil {
+		operations.afterSessionCreate()
+	}
+	return plan, pinned, nil
+}
+
+type teamSetupPreviewResult struct {
+	Digest             string
+	ProjectRoot        string `json:"project_root"`
+	QueueRoot          string `json:"queue_root"`
+	DefaultSession     string `json:"default_session"`
+	Agents             []internallaunch.ProjectAgentConfig
+	Roles              []internallaunch.RoleSource `json:"roles,omitempty"`
+	Layout             internallaunch.LayoutIntent
+	Named              *bool
+	RecoverExitedSeats bool     `json:"recover_exited_seats"`
+	LauncherPreference []string `json:"launcher_preference"`
+	AvailableLaunchers []string `json:"available_launchers"`
+	Explanations       []string `json:"explanations,omitempty"`
+	Changes            []struct{ Path, Action string }
+}
+
+type teamSetupResult struct {
+	Status  string
+	Preview teamSetupPreviewResult
+	Written []string
+}
+
+func teamSetupArgs(plan teamCreatePlan) []string {
+	return []string{"amq", "setup", "--project-root", plan.Repository.ProjectRoot,
+		"--root", plan.SessionRoot, "--fleet", plan.FleetPath, "--default-session", plan.Request.Name,
+		"--launcher-preference", strings.Join(plan.Repository.LauncherPreference, ","), "--no-gitignore", "--json"}
+}
+
+// Preflight uses the real setup preview without creating the queue child.
+// Its temporary declaration is outside every configured repository and queue.
+func teamSetupPreflight(ctx context.Context, env board.Env, plan teamCreatePlan) (string, error) {
+	dir, err := os.MkdirTemp("", "amq-team-preflight-")
+	if err != nil {
+		return "", errors.New("the team setup preflight could not allocate a private declaration")
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	plan.FleetPath = filepath.Join(dir, "fleet.json")
+	if err := os.WriteFile(plan.FleetPath, plan.FleetData, 0o600); err != nil {
+		return "", errors.New("the team setup preflight could not prepare its declaration")
+	}
+	_, launcher, err := prepareTeamSetup(ctx, env, plan)
+	return launcher, err
+}
+
+func prepareTeamSetup(ctx context.Context, env board.Env, plan teamCreatePlan) (teamSetupPreviewResult, string, error) {
+	args := append(teamSetupArgs(plan), "--preview")
+	raw, runErr := env.Run.Run(ctx, plan.Repository.ProjectRoot, args)
+	var result teamSetupResult
+	if runErr != nil {
+		if strings.Contains(runErr.Error(), ".amqrc already selects root") {
+			return teamSetupPreviewResult{}, "", errTeamProjectRootConflict
+		}
+		return teamSetupPreviewResult{}, "", fmt.Errorf("team setup preflight failed: %w", runErr)
+	}
+	if err := decodeTeamCommand(raw, runErr, &result); err != nil || result.Status != "preview" || len(result.Written) != 0 {
+		return teamSetupPreviewResult{}, "", errors.New("team setup could not produce a read-only preview")
+	}
+	preview := result.Preview
+	if preview.ProjectRoot != plan.Repository.ProjectRoot || preview.QueueRoot != plan.SessionRoot || preview.DefaultSession != plan.Request.Name ||
+		preview.RecoverExitedSeats || preview.Named != nil && !*preview.Named {
+		return teamSetupPreviewResult{}, "", errors.New("team setup identity differs from the approved request")
+	}
+	_, err := hex.DecodeString(strings.TrimPrefix(preview.Digest, "sha256:"))
+	if !strings.HasPrefix(preview.Digest, "sha256:") || len(preview.Digest) != len("sha256:")+sha256.Size*2 || err != nil ||
+		!reflect.DeepEqual(preview.Agents, plan.Fleet.Agents) || preview.Layout.Type != internallaunch.LayoutMain ||
+		!slices.Equal(preview.LauncherPreference, plan.Repository.LauncherPreference) {
+		return teamSetupPreviewResult{}, "", errors.New("team setup preview differs from the approved declaration")
+	}
+	for _, preference := range plan.Repository.LauncherPreference {
+		if preference != internallaunch.LauncherCommands && slices.Contains(preview.AvailableLaunchers, preference) {
+			return preview, preference, nil
+		}
+	}
+	return teamSetupPreviewResult{}, "", errors.New("no configured managed launcher is available for this repository")
+}
+
+func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
+	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	if record.State == teamSetupApplied {
+		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
+	}
+	preview, launcher, err := prepareTeamSetup(ctx, env, plan)
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	if launcher != plan.Launcher {
+		result.Reason = "the configured managed launcher availability changed after preflight; inspect the saved team before continuing"
+		return result
+	}
+	if record.State == teamSetupPreview && plan.SetupDigest != preview.Digest {
+		return teamIndeterminate(result, store, plan.Request, "setup preview changed after approval; inspect the declaration before continuing")
+	}
+	if record.State == teamSessionCreated {
+		plan.SetupDigest = preview.Digest
+		if err := teamSaveProgress(store, q, teamSessionCreated, teamSetupPreview, result, plan); err != nil {
+			return teamIndeterminate(result, store, plan.Request, "setup preview was read but its authorization could not be saved")
+		}
+		record.State = teamSetupPreview
+	}
+	if err := teamSaveProgress(store, q, teamSetupPreview, teamSetupApplying, result, plan); err != nil {
+		return teamIndeterminate(result, store, plan.Request, "setup apply authorization could not be saved")
+	}
+	args := append(teamSetupArgs(plan), "--apply", plan.SetupDigest)
+	raw, runErr := env.Run.Run(ctx, plan.Repository.ProjectRoot, args)
+	var applied teamSetupResult
+	if err := decodeTeamCommand(raw, runErr, &applied); err != nil || applied.Status != "configured" && applied.Status != "unchanged" || applied.Preview.Digest != plan.SetupDigest {
+		return teamIndeterminate(result, store, plan.Request, "setup apply did not confirm its result; inspect the declaration before retrying")
+	}
+	if !teamHubUnchanged(plan, store) {
+		return teamIndeterminate(result, store, plan.Request, "setup changed the hub roster; preserve the declaration and inspect the session")
+	}
+	if err := teamSaveProgress(store, q, teamSetupApplying, teamSetupApplied, result, plan); err != nil {
+		return teamIndeterminate(result, store, plan.Request, "setup committed but its progress could not be saved; inspect before launching")
+	}
+	record.State = teamSetupApplied
+	return runTeamLaunch(ctx, store, env, record, q, plan, operations)
+}
+
+func teamPrepareRequest(plan teamCreatePlan, store board.Store, env board.Env) (launchapi.PrepareRequestV1, error) {
+	amqExecutable := env.Run.(execRunner).amqExe
+	if !filepath.IsAbs(amqExecutable) {
+		return launchapi.PrepareRequestV1{}, errors.New("managed AMQ executable is unavailable")
+	}
+	participants := make([]launchapi.ParticipantV1, 0, len(plan.Fleet.Agents))
+	for _, agent := range plan.Fleet.Agents {
+		if len(agent.Command) < 3 {
+			return launchapi.PrepareRequestV1{}, errors.New("the prepared command is incomplete")
+		}
+		participant := launchapi.ParticipantV1{Handle: agent.Handle, Runnable: true,
+			Executable: agent.Command[0], Args: slices.Clone(agent.Command[1:]), ResumePolicy: launchapi.ResumePolicyFresh,
+			OnLive: launchapi.OnLiveRefuse, Execution: &launchapi.ExecutionOptionsV1{Wake: launchapi.WakeOptionsV1{Mode: launchapi.WakeEnabled}}}
+		if agent.Worktree != nil {
+			participant.Worktree = &launchapi.WorktreeV1{Path: agent.Worktree.Path, Base: agent.Worktree.Base}
+		} else {
+			// The lead remains at the selected project root, without an
+			// additional worktree. Only coders have per-seat declarations.
+			participant.Cwd = &launchapi.WorkingDirectoryV1{Kind: launchapi.WorkingDirectoryRelative, Path: "."}
+		}
+		participants = append(participants, participant)
+	}
+	return launchapi.PrepareRequestV1{RequestVersion: launchapi.RequestVersionV1,
+		Target:   launchapi.TargetV1{ProjectRoot: plan.Repository.ProjectRoot, BaseRoot: store.BaseRoot, SessionRoot: plan.SessionRoot, Session: plan.Request.Name},
+		Launcher: plan.Launcher, AMQExecutable: amqExecutable,
+		Placement: &launchapi.PlacementV1{Target: launchapi.PlacementSession, Layout: launchapi.PlacementMain},
+		Intent:    launchapi.LaunchIntentV1{IntentVersion: launchapi.IntentVersionV1, Participants: participants}}, nil
+}
+
+func teamChoice(action launchapi.RequiredActionV1) board.TeamCreateChoice {
+	allowed := make([]string, 0, len(action.AllowedDecisions))
+	for _, choice := range action.AllowedDecisions {
+		allowed = append(allowed, string(choice))
+	}
+	return board.TeamCreateChoice{ActionID: action.ActionID, Kind: string(action.Kind), ReasonCode: action.ReasonCode, AllowedDecisions: allowed}
+}
+
+func teamDecisions(prepared launchapi.PrepareResultV1, q board.AnswerRequest) ([]launchapi.DecisionV1, bool, error) {
+	decisions := make([]launchapi.DecisionV1, 0, len(prepared.RequiredActions))
+	for _, action := range prepared.RequiredActions {
+		if action.Kind == launchapi.RequiredActionTrustConfirmation {
+			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
+				return nil, false, errors.New("exact-subject trust is unavailable")
+			}
+			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+			continue
+		}
+		if q.Item != action.ActionID {
+			return nil, false, errors.New("a real launch choice is still required")
+		}
+		allowed := false
+		for _, choice := range action.AllowedDecisions {
+			allowed = allowed || string(choice) == q.Option
+		}
+		if !allowed {
+			return nil, false, errors.New("the selected choice is not allowed for this launch action")
+		}
+		if q.Option == string(launchapi.DecisionDeny) || q.Option == string(launchapi.DecisionAbort) {
+			return nil, true, nil
+		}
+		decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionChoiceV1(q.Option)})
+	}
+	if q.Item != "" && len(decisions) > 1 {
+		found := false
+		for _, decision := range decisions {
+			if decision.ActionID == q.Item && string(decision.Choice) == q.Option {
+				found = true
+			}
+		}
+		if !found {
+			return nil, false, errors.New("the selected choice was not consumed")
+		}
+	}
+	return decisions, false, nil
+}
+
+func teamLaunchChoices(prepared launchapi.PrepareResultV1) (choices []board.TeamCreateChoice, decisions []launchapi.DecisionV1, err error) {
+	seen := map[string]bool{}
+	for _, action := range prepared.RequiredActions {
+		if action.ActionID == "" || len(action.ActionID) > 256 || seen[action.ActionID] || len(action.AllowedDecisions) == 0 ||
+			!slices.Contains([]launchapi.RequiredActionKindV1{launchapi.RequiredActionTrustConfirmation, launchapi.RequiredActionStaleConversation, launchapi.RequiredActionRebindConfirmation, launchapi.RequiredActionUnsupportedCapability}, action.Kind) {
+			return nil, nil, errors.New("launch returned an invalid required action")
+		}
+		seen[action.ActionID] = true
+		if action.Kind == launchapi.RequiredActionTrustConfirmation {
+			if !slices.Contains(action.AllowedDecisions, launchapi.DecisionTrustExactSubject) {
+				return nil, nil, errors.New("exact-subject trust is unavailable")
+			}
+			decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+			continue
+		}
+		choices = append(choices, teamChoice(action))
+	}
+	return choices, decisions, nil
+}
+
+func teamRosterMatches(plan teamCreatePlan, roster launchapi.RosterDriftV1) bool {
+	expected := map[string]bool{}
+	for _, agent := range plan.Fleet.Agents {
+		expected[agent.Handle] = true
+	}
+	if len(roster.Desired) != len(expected) || len(roster.Present) != len(expected) || len(roster.Missing) != 0 || len(roster.Extra) != 0 {
+		return false
+	}
+	for _, handle := range append(slices.Clone(roster.Desired), roster.Present...) {
+		if !expected[handle] {
+			return false
+		}
+	}
+	return true
+}
+
+func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
+	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	if record.State == teamSetupApplied && (q.Item != "" || q.Option != "") {
+		result.Reason = "a launch choice requires a previously prepared action"
+		return result
+	}
+	request, err := teamPrepareRequest(plan, store, env)
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	prepared, err := operations.prepare(ctx, request)
+	if err != nil || prepared.ResultVersion != launchapi.ResultVersionV1 || prepared.SubjectSchema != launchapi.SubjectSchemaV2 {
+		result.Reason = "launch preparation could not be validated"
+		return result
+	}
+	if prepared.Outcome == launchapi.PrepareOutcomeUnsupported {
+		result.Reason = "launch preparation refused before mutation: " + prepared.Reason
+		return result
+	}
+	if prepared.Outcome != launchapi.PrepareOutcomeReady && prepared.Outcome != launchapi.PrepareOutcomeActionRequired || prepared.Preview.Target != request.Target || prepared.Preview.Backend != plan.Launcher {
+		return teamIndeterminate(result, store, plan.Request, "launch preparation returned an unexpected identity")
+	}
+	choices, initialDecisions, err := teamLaunchChoices(prepared)
+	if err != nil {
+		result.Reason = err.Error()
+		return result
+	}
+	decisions := initialDecisions
+	if record.State == teamLaunchPrepared && plan.SubjectDigest != prepared.SubjectDigest {
+		return teamIndeterminate(result, store, plan.Request, "the prepared launch subject changed; the previous choice cannot authorize it")
+	}
+	if len(choices) != 0 {
+		if record.State == teamSetupApplied {
+			if q.Item != "" || q.Option != "" {
+				result.Reason = "a launch choice was not yet available for this action"
+				return result
+			}
+			plan.SubjectDigest = prepared.SubjectDigest
+			plan.Choices = choices
+			if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
+				return teamIndeterminate(result, store, plan.Request, "the required launch choice could not be saved")
+			}
+			result.Choices = choices
+			return result
+		}
+		if q.Item == "" || q.Option == "" {
+			result.Choices = choices
+			return result
+		}
+		decisions = decisions[:0]
+		for _, action := range prepared.RequiredActions {
+			if action.Kind == launchapi.RequiredActionTrustConfirmation {
+				decisions = append(decisions, launchapi.DecisionV1{ActionID: action.ActionID, Choice: launchapi.DecisionTrustExactSubject})
+			}
+		}
+	}
+	if len(choices) == 0 && record.State == teamLaunchPrepared && (q.Item != "" || q.Option != "") {
+		result.Reason = "the saved launch action does not accept a choice"
+		return result
+	}
+	if len(choices) != 0 {
+		if !reflect.DeepEqual(plan.Choices, choices) {
+			result.Reason = "the launch choices changed; review them again"
+			return result
+		}
+		var refused bool
+		decisions, refused, err = teamDecisions(prepared, q)
+		if err != nil {
+			result.Reason = err.Error()
+			return result
+		}
+		if refused {
+			result.Reason = "the launch was refused by the selected choice; no launch apply was performed"
+			if err := teamSaveProgress(store, q, teamLaunchPrepared, teamRefused, result, plan); err != nil {
+				return teamIndeterminate(result, store, plan.Request, "the launch refusal could not be saved")
+			}
+			return result
+		}
+	}
+	if record.State == teamSetupApplied {
+		plan.SubjectDigest = prepared.SubjectDigest
+		plan.Choices = choices
+		if err := teamSaveProgress(store, q, teamSetupApplied, teamLaunchPrepared, result, plan); err != nil {
+			return teamIndeterminate(result, store, plan.Request, "the launch authorization could not be saved")
+		}
+		record.State = teamLaunchPrepared
+	}
+	if err := teamSaveProgress(store, q, teamLaunchPrepared, teamLaunchApplying, result, plan); err != nil {
+		return teamIndeterminate(result, store, plan.Request, "the launch apply authorization could not be saved")
+	}
+	applied, err := operations.apply(ctx, launchapi.ApplyRequestV1{RequestVersion: launchapi.RequestVersionV1, Prepare: request,
+		SubjectSchema: launchapi.SubjectSchemaV2, SubjectDigest: plan.SubjectDigest, Decisions: decisions})
+	if err != nil || applied.ResultVersion != launchapi.ResultVersionV1 || applied.SubjectSchema != launchapi.SubjectSchemaV2 ||
+		applied.SubjectDigest != plan.SubjectDigest || applied.Outcome != "applied" || applied.Disposition != launchapi.MutationDispositionCommittedV1 || applied.Backend != plan.Launcher ||
+		!teamRosterMatches(plan, applied.Roster) {
+		return teamIndeterminate(result, store, plan.Request, "launch apply did not confirm a committed result; inspect its journal and session before retrying")
+	}
+	if !teamHubUnchanged(plan, store) {
+		return teamIndeterminate(result, store, plan.Request, "launch changed the hub roster; inspect the session before sending Mission")
+	}
+	if err := teamSaveProgress(store, q, teamLaunchApplying, teamApplied, result, plan); err != nil {
+		return teamIndeterminate(result, store, plan.Request, "launch committed but its progress could not be saved; inspect before sending Mission")
+	}
+	record.State = teamApplied
+	return runTeamMission(ctx, store, env, record, q, plan, operations)
+}
+
+const teamLeadTagRule = "Task tags are optional model-quality metadata on messages that agents already send. Do not send a separate metadata-only message.\n" +
+	"\n" +
+	"## Delivered\n" +
+	"\n" +
+	"A builder's completion reply may carry the label `task:<id>` and this context:\n" +
+	"\n" +
+	"```json\n" +
+	"{\"event\":\"delivered\",\"task\":\"<id>\",\"sha\":\"<commit>\",\"size\":\"S|M|L\"}\n" +
+	"```\n" +
+	"\n" +
+	"`size` is `S` under 50 changed lines, `M` under 300, and `L` above 300.\n" +
+	"\n" +
+	"## Reviewed\n" +
+	"\n" +
+	"A lead's review response or dispatch/finish message may carry the label `task:<id>` and this context:\n" +
+	"\n" +
+	"```json\n" +
+	"{\n" +
+	"  \"event\": \"reviewed\",\n" +
+	"  \"task\": \"<id>\",\n" +
+	"  \"verdict\": \"pass|fix|takeover\",\n" +
+	"  \"round\": 1,\n" +
+	"  \"findings\": [\n" +
+	"    {\"sev\": \"high|med|low\", \"miss\": \"X1..X8\", \"in_brief\": true}\n" +
+	"  ],\n" +
+	"  \"false_done\": false\n" +
+	"}\n" +
+	"```\n" +
+	"\n" +
+	"- `verdict`: `pass` means accepted as delivered, `fix` means sent back, and `takeover` means the lead finished it.\n" +
+	"- `round`: 1 for the first review of the task, plus 1 for each later review.\n" +
+	"- `in_brief`: true when the brief asked for the thing that was missed.\n" +
+	"- `false_done`: true when the worker said done but the commit is missing, CI is red, or the work does not run.\n" +
+	"- An empty findings list with verdict `pass` is the normal good case.\n" +
+	"\n" +
+	"Miss types, one per finding:\n" +
+	"\n" +
+	"| Code | Meaning |\n" +
+	"| --- | --- |\n" +
+	"| X1 | Tests missing or weak |\n" +
+	"| X2 | Edge or error path missed |\n" +
+	"| X3 | A requirement in the brief ignored |\n" +
+	"| X4 | Changed what was not asked |\n" +
+	"| X5 | False claim |\n" +
+	"| X6 | Security or guard gap |\n" +
+	"| X7 | Quality-bar miss |\n" +
+	"| X8 | Documentation not updated |\n" +
+	"\n" +
+	"A later fix for a bug that escaped a passed task may add `fix-of:<id>` to the existing message's labels, for example `--labels fix-of:<id>`.\n" +
+	"Tag honestly: the numbers measure the models, not the agent."
+
+const teamLeadQualityBar = `- Idiomatic and best practice for the language, the framework and the repo. Follow the repo's existing patterns.
+- Reuse first: an existing helper, module or library before new code.
+- Generic: no hard-coded people, paths, hosts or one-project values.
+- KISS and YAGNI: the smallest design that solves the real problem. No speculative options or layers.
+- Structure: split into files, classes or modules when one unit does more than one job. Use a design pattern only
+  where it removes real complexity.
+- Tests: unit tests for the logic and an end-to-end test of the user-visible path. Each test must be able to fail for
+  a real reason.
+- Docs: update the README, docs and wiki pages the change affects, in the same change.
+Quality is not optional: a change that misses one of these is not done.`
+
+func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordinator) string {
+	brief := request.Mission + "\n\n"
+	if coordinator.Handle != "" && coordinator.Session != "" {
+		target := "--session " + coordinator.Session
+		brief += "Team operating rule:\n"
+		brief += "When the owner writes directly to you with an instruction, decision, approval, or standing order, relay his exact words upward to your coordinator.\n"
+		brief += fmt.Sprintf("Run: amq send --to %s %s --kind event --notify passive --body \"OWNER SAID: <the owner's exact words>\". Replace the placeholder with his exact words and preserve OWNER SAID. Do not forward questions, status checks or chat. When unsure, forward. Keep passive delivery unless his words ask for immediate action. Wake the coordinator only for an act-now request.\n\n", coordinator.Handle, target)
+	} else {
+		brief += "No coordinator was present when this team was created. No upward relay command was included.\n\n"
+	}
+	return brief + "Engineering quality bar (every change):\n" + teamLeadQualityBar + "\n\nTask tags:\n" + teamLeadTagRule
+}
+
+func committedTeamRecord(plan teamCreatePlan) team.Record {
+	root := plan.Repository.ProjectRoot
+	lead := plan.Fleet.Agents[0]
+	record := team.Record{Schema: team.SchemaVersion, Name: plan.Request.Name, Repo: root, Session: plan.Request.Name, State: "open",
+		SubjectDigest: plan.SubjectDigest, CreatedUTC: plan.Created.UTC().Format(time.RFC3339),
+		Lead: team.Seat{Handle: lead.Handle, Program: lead.Command[0], Model: lead.Command[2], Worktree: root}, Coders: []team.Seat{}}
+	for _, coder := range plan.Fleet.Agents[1:] {
+		record.Coders = append(record.Coders, team.Seat{Handle: coder.Handle, Program: coder.Command[0], Model: coder.Command[2],
+			Worktree: filepath.Join(root, filepath.FromSlash(coder.Worktree.Path))})
+	}
+	return record
+}
+
+func runTeamMission(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
+	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	if record.State == teamApplied && operations.beforeMission != nil {
+		operations.beforeMission()
+	}
+	child, err := teamChildEnvironment(ctx, store, env, plan)
+	if err != nil {
+		return teamIndeterminate(result, store, plan.Request, "launch is committed but the authenticated team session cannot be verified")
+	}
+	lead := plan.Request.Name + "-lead"
+	declarations := roster.For(plan.SessionRoot, store.BaseRoot)
+	if declarations.Err() != nil || !declarations.AnyPresent() || !declarations.Declares(lead) {
+		result.Reason = "launch is committed but the team lead is absent from the real child roster; inspect setup and launch before sending Mission"
+		return result
+	}
+	if record.State == teamApplied {
+		if !teamHubUnchanged(plan, store) {
+			return teamIndeterminate(result, store, plan.Request, "launch is committed but the hub roster changed; inspect the session before sending Mission")
+		}
+		if err := teamSaveProgress(store, q, teamApplied, teamMissionSending, result, plan); err != nil {
+			return teamIndeterminate(result, store, plan.Request, "launch is committed but Mission could not be authorized for delivery")
+		}
+		request, err := board.DecodeTeamCreatePayload(q.Payload)
+		if err != nil {
+			return teamIndeterminate(result, store, plan.Request, "Mission could not be reconstructed from the immutable action")
+		}
+		sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
+		defer cancel()
+		if operations.exec == nil {
+			operations.exec = execPinnedOwnerAMQ
+		}
+		sent := deliverOwnerMessageWithExec(sendCtx, child, plan.SessionRoot, plan.Request.Name, lead, "todo", teamLeadBrief(request, plan.Coordinator), operations.exec)
+		if sent.ID == "" || sent.Thread == "" || sent.Reason != "" {
+			result.CheckThread = sent.CheckThread
+			if result.CheckThread == "" {
+				result.CheckThread = ownerSendThreadCommand(plan.SessionRoot, ownerSendRequestThread(board.AnswerRequest{Handle: lead}))
+			}
+			reason := sent.Reason
+			if reason == "" {
+				reason = "Mission returned no confirmed message ID"
+			}
+			return teamIndeterminate(result, store, plan.Request, "Mission result unknown: "+reason)
+		}
+		plan.Mission = board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name, ID: sent.ID, Thread: sent.Thread, Recipient: lead}
+		if err := teamSaveProgress(store, q, teamMissionSending, teamMissionSent, result, plan); err != nil {
+			return teamIndeterminate(result, store, plan.Request, "Mission committed but its result could not be saved; inspect the exact outbox before completion")
+		}
+		record.State = teamMissionSent
+	}
+	if record.State != teamMissionSent || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
+		return teamIndeterminate(result, store, plan.Request, "the saved Mission result is invalid; inspect the exact outbox before completion")
+	}
+	if err := team.EnsureRecord(store.BaseRoot, committedTeamRecord(plan)); err != nil {
+		return teamIndeterminate(result, store, plan.Request, "Mission was sent but the Team record could not be written; do not resend it")
+	}
+	if err := teamSaveProgress(store, q, teamMissionSent, teamComplete, plan.Mission, plan); err != nil {
+		return teamIndeterminate(result, store, plan.Request, "the Team record was written but completion could not be saved; do not resend Mission")
+	}
+	return plan.Mission
+}

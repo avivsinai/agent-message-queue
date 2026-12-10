@@ -20,8 +20,11 @@ func (m Model) MarshalJSON() ([]byte, error) {
 	return json.Marshal(publicModel(m))
 }
 
-// Config holds the board's display settings.
+// Config holds the board's display settings and trusted team choices.
 type Config struct {
+	// TeamRoots comes only from the user board file. Its paths and provider
+	// choices are server-side authority, not fields the browser can submit.
+	TeamRoots []TeamRepository `json:"-"`
 	// Pages is the ordered set of HTML views. Empty keeps every registered view.
 	Pages []string
 	// LandingView is the initial HTML view. Empty selects the first primary view.
@@ -55,7 +58,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
+	return Config{TeamRoots: []TeamRepository{}, LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
 }
 
 // NamedResult is one source's read, in source order.

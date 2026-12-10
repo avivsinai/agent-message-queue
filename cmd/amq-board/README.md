@@ -65,6 +65,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
+| `--view newteam` | Configured repositories and models for one owner-approved team setup. Paths, launch preferences and executable arguments stay server-side. |
 | `--view team` | Declared session teams, derived Mission and Repo facts, shared seat facts and a bounded direct conversation. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
@@ -93,6 +94,79 @@ Every face keeps the Floor and Cost names. Teams sits beside Floor in the
 main navigation. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
 page. No tokenless path redirects to a token-bearing address. Print removes
 navigation and gives every view a full-width column.
+
+## New team
+
+New team creates one AMQ session per team under the shared hub base:
+`<hub>/<team>`. It is available from the board page and from `--view newteam`
+when user-owned `~/.amq/board.json` configures `team.roots`. A project-file
+`team.roots` is refused because repository roots and launch authority do not
+belong to untrusted repository configuration.
+
+Setup makes the selected project's `.amqrc` resolve `root=<hub>/<team>`,
+`base_root=<hub>`, and `session_name=<team>` through the project AMQ route.
+Each root entry has `name`, absolute `project_root`, optional `base`,
+`harness`, a `models` map of display alias to full model ID, optional
+`default_coders`, and `launcher_preference`. The Claude lead model is
+`claude-opus-5-5`. Each coder receives a board-derived, project-relative
+`.worktrees/<team>-coder-N` declaration. Creation is detached at the prepared
+commit. Reuse preserves registered work, branches, and uncommitted files. The
+lead remains at the selected project root; New team does not create its own
+lead worktree.
+
+Configure at least one launcher per repository. Setup picks the first
+configured available managed launcher. `commands` alone is refused. Up to six
+coders are admitted. Name and Mission are required; Mission is limited to 4000
+UTF-8 bytes. The browser sends only these owner choices and model aliases,
+never project paths, worktree paths, a roster, arbitrary harness arguments,
+or trust digests. It uses the existing authenticated `/actions` endpoint.
+
+One Start confirms setup and the exact initial launch trust subject. Before
+reserving the action, a read-only setup preview validates the project `.amqrc`
+root and an available managed launcher. A refusal reserves no action and
+creates no child session. The server then creates the session, previews and
+applies its own fleet through
+`amq setup`, then uses the typed launch Prepare/Apply API. An existing
+declaration for another team is preserved and refused. A different prepared
+subject also stops the existing choice before Apply. Only a real stale,
+rebind, capability, or other native launch decision adds a second
+confirmation, with the required action ID and its allowed choices.
+
+After committed launch, the owner handle `user` sends Mission once directly
+to `<team>-lead` in the authenticated child session created by that action,
+with strict recipient validation. It uses the same owner-send path as the Team
+page, never a browser-supplied path or invented source session. The brief
+preserves Mission verbatim. For the single published seat with role
+`coordinator`, it includes this upward relay command (substituting the seat's
+actual handle and session):
+
+```sh
+amq send --to <coordinator> --session <session> --kind event --notify passive --body "OWNER SAID: ..."
+```
+
+Only a direct owner instruction, decision, approval, or standing order is
+relayed, with the owner's exact words. Questions, status checks, and chat are
+not forwarded. When unsure, forward. Keep passive delivery unless the owner
+requires immediate action. With no published coordinator, the page says so
+and the brief contains no relay command. More than one published coordinator
+refuses Start before action reservation. A coordinator without a named session
+also refuses instead of emitting an unproven route. The brief includes all seven
+points of the engineering quality bar and the complete optional
+[task-tag rule](../../skills/amq-lead/references/task-tags.md) for existing
+delivery and review messages. Its Mission message ID, thread, and recipient
+are retained by the same action, so terminal replay never sends it twice.
+
+The shared Team record is `extensions/amq-team/teams/<name>.json`, with
+schema, repository, session, subject digest, lead, coders, and creation time.
+Mission is never stored there. The hub roster is not changed.
+
+The durable stages are session-created, setup-preview, setup-applied,
+launch-prepared, applied, and complete. Each has an explicit in-flight state
+for mutation. An interrupted or uncertain mutation is indeterminate and is
+not re-executed automatically. A terminal replay returns the saved result
+without creating seats or resending Mission. Inspect the exact session, setup,
+launch journal, outbox, and owner-action record before recovering an
+indeterminate action.
 
 ## The card
 

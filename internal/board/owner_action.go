@@ -55,7 +55,7 @@ func DispatchThreadID(item string) string {
 }
 
 func validOwnerSendShape(q AnswerRequest) bool {
-	return q.Action == ActionSendHandle && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
+	return q.Action == ActionSendHandle && q.Item == "" && q.Option == "" && q.Payload == "" && validOwnerActionID(q.ActionID) &&
 		(q.Kind == "todo" || q.Kind == "question") && validHandle(q.Handle) &&
 		(q.Session == "" || validHandle(q.Session)) && strings.TrimSpace(q.Text) != "" &&
 		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
@@ -204,6 +204,8 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	switch q.Action {
 	case ActionSendHandle:
 		return ownerSendFingerprint(q), nil
+	case ActionTeamCreate:
+		return teamCreateFingerprint(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return dispatchFingerprint(q), nil
 	default:

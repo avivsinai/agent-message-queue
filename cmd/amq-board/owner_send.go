@@ -58,7 +58,7 @@ func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRe
 	if execCmd == nil {
 		var sent board.AnswerResult
 		if len(q.Context) != 0 {
-			sent = deliverOwnerMessagePlan(ctx, pinned, q, plan)
+			sent = deliverOwnerMessagePlan(ctx, pinned, q, plan, execPinnedOwnerAMQ)
 		} else {
 			sent = deliverOwnerMessage(ctx, pinned, plan.root, plan.session, q.Handle, q.Kind, q.Text)
 		}
@@ -77,13 +77,19 @@ func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRe
 // use this stage without reserving a nested send.handle action. Any nonempty
 // Reason means delivery failed or is indeterminate and must not be retried.
 func deliverOwnerMessage(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string) board.AnswerResult {
-	q := board.AnswerRequest{Action: board.ActionSendHandle, Session: session, Handle: handle, Kind: kind, Text: body}
-	plan := ownerSendActionPlan(childRoot, session, handle, kind, body)
-	return deliverOwnerMessagePlan(ctx, env, q, plan)
+	return deliverOwnerMessageWithExec(ctx, env, childRoot, session, handle, kind, body, execPinnedOwnerAMQ)
 }
 
-func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerRequest, plan ownerActionPlan) board.AnswerResult {
-	raw, sendErr := execPinnedOwnerAMQ(ctx, env, env.Dir, plan.argv, strings.NewReader(plan.stdin))
+// The caller's action journal owns replay. A command failure after dispatch
+// remains indeterminate; this helper never reserves or retries a delivery.
+func deliverOwnerMessageWithExec(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string, execCmd ownerCommandFunc) board.AnswerResult {
+	q := board.AnswerRequest{Action: board.ActionSendHandle, Session: session, Handle: handle, Kind: kind, Text: body}
+	plan := ownerSendActionPlan(childRoot, session, handle, kind, body)
+	return deliverOwnerMessagePlan(ctx, env, q, plan, execCmd)
+}
+
+func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) board.AnswerResult {
+	raw, sendErr := execCmd(ctx, env, env.Dir, plan.argv, strings.NewReader(plan.stdin))
 	outcome := ownerSendSpec().interpret(q, plan, raw, sendErr)
 	if outcome.result.Indeterminate {
 		outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.thread)

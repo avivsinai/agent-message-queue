@@ -157,6 +157,11 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if err := board.CheckFreshnessAt(state, cfg.Board, env.Now(), fresh); err != nil {
 		return refuse("update first: the published view is stale")
 	}
+	if q.Session != "" && !slices.ContainsFunc(state.ProjectFresh(cfg.Board, env.Now(), version, fresh).Roster, func(group board.RosterSession) bool {
+		return group.Session == q.Session
+	}) {
+		return refuse("owner mailbox route changed")
+	}
 	plan, why := spec.plan(store, q)
 	if why != "" {
 		return refuse(why)

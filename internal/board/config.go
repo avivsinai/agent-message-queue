@@ -100,6 +100,7 @@ type rawConfig struct {
 		GitHub *rawGitHub `json:"github"`
 	} `json:"forges"`
 	Providers []rawProvider `json:"providers"`
+	Team      *rawTeam      `json:"team"`
 }
 
 type rawGitHub struct {
@@ -108,6 +109,10 @@ type rawGitHub struct {
 	TTL                      *string           `json:"ttl"`
 	TokenOnce                *bool             `json:"token_once"`
 	ReadyToMergeWaitsOnHuman *bool             `json:"ready_to_merge_waits_on_human"`
+}
+
+type rawTeam struct {
+	Roots []TeamRepository `json:"roots"`
 }
 
 type rawProvider struct {
@@ -214,6 +219,23 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 		}
 	}
 	applyShared(cfg, raw, path, warn)
+	if raw.Team != nil {
+		cfg.Board.TeamRoots = nil
+		seen := map[string]bool{}
+		for _, rawRoot := range raw.Team.Roots {
+			root, err := validatedTeamRepository(rawRoot)
+			if err != nil {
+				warn("%s: team.roots entry %q: %v; ignored", path, rawRoot.Name, err)
+				continue
+			}
+			if seen[root.Name] {
+				warn("%s: team.roots entry %q is listed twice; the first entry wins", path, root.Name)
+				continue
+			}
+			seen[root.Name] = true
+			cfg.Board.TeamRoots = append(cfg.Board.TeamRoots, root)
+		}
+	}
 	if g := githubOf(raw); g != nil && g.ReviewRoutes != nil {
 		cfg.Board.ReviewRoutes = make(map[string]string)
 		for repo, route := range g.ReviewRoutes {
@@ -273,6 +295,9 @@ func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string,
 	}
 	if raw.Identities != nil {
 		warn("%s: identities may be set only in the user file; ignored", path)
+	}
+	if raw.Team != nil {
+		warn("%s: team.roots may be set only in the user file; ignored", path)
 	}
 	if g := githubOf(raw); g != nil {
 		if g.ReviewRoutes != nil {

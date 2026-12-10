@@ -1,0 +1,28 @@
+{{with .Data}}
+<section class="view" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}"{{if $.WriteToken}} data-write-token="{{$.WriteToken}}"{{end}}>
+  <div class="view-heading"><div><h1 id="heading-{{$.ID}}">{{$.Title}}</h1><p class="view-description">Your words go to the team lead. Start launches the team lead and its coders.</p></div></div>
+  {{if not .Available}}<p class="read-error">The form is off: {{.Reason}}</p>
+  {{else}}{{with .Coordinator}}<p class="newteam-note" data-newteam-coordinator>Coordinator: {{.Handle}}{{if .Session}} in session {{.Session}}{{end}}. Relay qualifying direct owner messages upward.</p>{{else}}<p class="newteam-note" data-newteam-coordinator>No coordinator is published. The lead brief has no upward relay command.</p>{{end}}
+  <div class="newteam-form" role="group" aria-label="New team configuration">
+    <label class="newteam-field" for="newteam-name"><span>Name</span><input id="newteam-name" type="text" maxlength="{{.NameBytes}}" pattern="[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?" placeholder="lowercase-with-hyphens" autocomplete="off" required><small class="newteam-note">It names the team and its coders.</small></label>
+    <label class="newteam-field" for="newteam-mission"><span>Mission, in your words</span><textarea id="newteam-mission" rows="4" maxlength="{{.MissionBytes}}" required></textarea></label>
+    <label class="newteam-field" for="newteam-repo"><span>Repository</span><select id="newteam-repo">{{range .Repositories}}<option value="{{.Name}}">{{.Name}}</option>{{end}}</select></label>
+    <fieldset class="newteam-coders"><legend>Coders</legend>
+      {{$repository := index .Repositories 0}}
+      <div class="newteam-coder-list" data-new-team-coders>{{range $coder := $repository.DefaultCoderRows}}
+        <div class="newteam-coder"><span class="newteam-coder-name">Coder {{.Number}}</span><select class="newteam-coder-select" aria-label="Model of coder {{.Number}}">{{range $repository.Models}}<option value="{{.Alias}}"{{if eq .Alias $coder.Alias}} selected{{end}}>{{.Alias}} · {{.ID}}</option>{{end}}</select><button type="button" class="newteam-remove" aria-label="Remove coder {{.Number}}">×</button></div>
+      {{else}}<p class="newteam-none">No coders: the team lead works alone.</p>{{end}}</div>
+      <button type="button" class="newteam-add{{if ge (len (index .Repositories 0).DefaultCoders) .MaxCoders}} is-limit{{end}}"{{if ge (len (index .Repositories 0).DefaultCoders) .MaxCoders}} disabled{{end}}>Add a coder</button>
+    </fieldset>
+    {{if $.WriteToken}}<div class="newteam-actions"><button type="button" class="newteam-start" data-new-team-start disabled>Start team</button><button type="button" class="newteam-cancel" data-view-href="#view-home" data-view-link="home">Cancel</button></div>
+      <section class="newteam-decisions" aria-labelledby="newteam-decisions-title" hidden>
+        <h2 id="newteam-decisions-title">A launch decision is required</h2>
+        <p>Review the prepared launch decision. The team settings are fixed. Choose one of the offered decisions.</p>
+        <p class="newteam-note" data-new-team-decision-note></p>
+        <div class="newteam-decision-buttons" data-new-team-choices></div>
+      </section>
+      <p class="newteam-result" role="status" aria-live="polite"></p>
+    {{else}}<p class="newteam-note">Open the live board to create a team. This page does not run setup or launch.</p>{{end}}
+  </div>{{end}}
+</section>
+{{end}}

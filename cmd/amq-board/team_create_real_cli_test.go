@@ -1,0 +1,178 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+type teamRealCLIFixture struct {
+	env   board.Env
+	store board.Store
+	state board.Snapshot
+	base  string
+}
+
+func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
+	t.Helper()
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	currentHome, _ := os.UserHomeDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	goCache := filepath.Join(os.TempDir(), "amq-newteam-real-cli-cache")
+	if currentHome != "" {
+		goCache = filepath.Join(currentHome, ".cache", "amq-kit10-tmp", "real-cli")
+	}
+	if err := os.MkdirAll(goCache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", goCache)
+	t.Setenv("GOCACHE", filepath.Join(goCache, "go-build"))
+	moduleCache := os.Getenv("GOMODCACHE")
+	if moduleCache == "" {
+		goPath := os.Getenv("GOPATH")
+		if goPath == "" {
+			goPath = filepath.Join(currentHome, "go")
+		}
+		moduleCache = filepath.Join(filepath.SplitList(goPath)[0], "pkg", "mod")
+	}
+	t.Setenv("GOMODCACHE", moduleCache)
+	trustedRoots := make([]map[string]any, 0, 4)
+	for _, name := range []string{"example", "choice", "ui", "ui-choice", "ui-abort"} {
+		projectRoot, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		trustedRoots = append(trustedRoots, map[string]any{
+			"name": name, "project_root": projectRoot, "base": "HEAD", "harness": "claude",
+			"models":         map[string]string{"alternate": "other-example-model", "standard": "example-model"},
+			"default_coders": []string{"standard"}, "launcher_preference": []string{"tmux", "commands"},
+		})
+	}
+	trusted := map[string]any{"landing_view": "unregistered-view", "team": map[string]any{"roots": trustedRoots}}
+	configData, err := json.Marshal(trusted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board.json"), configData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS == "windows" {
+		t.Skip("the real launcher discovery fixture uses POSIX")
+	}
+	launcherBin := t.TempDir()
+	fakeLauncher := "#!/bin/sh\nif [ \"$#\" -ne 1 ] || [ \"$1\" != \"-V\" ]; then printf 'unexpected tmux invocation\\n' >&2; exit 64; fi\nprintf 'tmux 3.4-test\\n'\n"
+	if err := os.WriteFile(filepath.Join(launcherBin, "tmux"), []byte(fakeLauncher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	exe := buildAnswerCLI(t)
+	env := board.Env{Dir: base, Now: time.Now, Run: execRunner{
+		amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + launcherBin + string(os.PathListSeparator) + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1"},
+		amqValidate: func(context.Context) error { return nil },
+	}}
+	run := func(args ...string) []byte {
+		t.Helper()
+		out, err := env.Run.Run(t.Context(), base, append([]string{"amq"}, args...))
+		if err != nil {
+			t.Fatalf("amq %s: %v", args[0], err)
+		}
+		return out
+	}
+	run("init", "--root", base, "--agents", "user")
+	run("session", "create", "existing-team", "--root", base)
+	f := teamRealCLIFixture{env: env, base: base}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store, err = board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.state, err = f.store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store.ProjectID = f.state.ProjectID
+	f.state.Input = board.Input{Dir: base, Now: env.Now(), Known: map[string]string{}, Results: []board.NamedResult{
+		{Name: "amq", Result: board.Result{Status: board.StatusOK}},
+		{Name: "amq-history", Result: board.Result{Status: board.StatusOK}},
+	}}
+	if err := f.store.Commit(t.Context(), board.Acquisition{ProjectID: f.state.ProjectID, Input: f.state.Input}); err != nil {
+		t.Fatal(err)
+	}
+	f.state, err = f.store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f teamRealCLIFixture) sessionList(t *testing.T) []byte {
+	t.Helper()
+	out, err := f.env.Run.Run(t.Context(), f.base, []string{"amq", "session", "list", "--root", f.base, "--json"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+func TestTeamSessionDiscoveryAcceptsRealCLIOutput(t *testing.T) {
+	f := newTeamRealCLIFixture(t)
+	output := f.sessionList(t)
+	for _, field := range []string{`"agents"`, `"agent_details"`, `"reboot"`, `"skipped"`} {
+		if !bytes.Contains(output, []byte(field)) {
+			t.Fatalf("real session-list fixture lacks %s: %s", field, output)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{{"existing-team", true}, {"next-team", false}, {"meta", true}} {
+		got, err := teamSessionExists(t.Context(), f.env, f.base, tc.name)
+		if err != nil || got != tc.want {
+			t.Errorf("session %q: exists=%t, error=%v; want %t", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+func TestTeamCreateRefusesQueueStateBeforeReserve(t *testing.T) {
+	f := newTeamRealCLIFixture(t)
+	request := board.TeamCreateRequest{SchemaVersion: 1, Name: "meta", Repository: "example", Mission: "Build the artifact", Coders: []board.TeamCreateCoder{}}
+	payload, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := board.AnswerRequest{Action: board.ActionTeamCreate, ActionID: fmt.Sprintf("A-%08x-0123456789ab", time.Now().Unix()/60), Payload: string(payload)}
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, teamCreateOperations{}, func(context.Context) bool { return true })
+	if result.Indeterminate || !strings.Contains(result.Reason, "already used by a session") {
+		cfg, warnings := loadConfig(f.env.Dir)
+		t.Fatalf("reserved-name result = %+v; config roots=%+v; warnings=%v", result, cfg.Board.TeamRoots, warnings)
+	}
+	if _, found, err := f.store.LookupOwnerAction(q); err != nil || found {
+		t.Fatalf("reserved-name action was created: found=%t, error=%v", found, err)
+	}
+}

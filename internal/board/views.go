@@ -96,6 +96,10 @@ var boardViews = viewRegistry{
 		},
 	},
 	{
+		ID: "newteam", Title: "New team", nav: secondaryNav,
+		page: newTeamViewPage, text: writeNewTeam, fields: newTeamFields,
+	},
+	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
 		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
 		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },
