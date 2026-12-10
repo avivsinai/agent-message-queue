@@ -1,0 +1,192 @@
+package instruction
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+const testMessageID = "2026-01-02T03-04-05.006Z_pid123_abcd1234"
+
+type ownerFixture struct {
+	path string
+	root *fsq.DeliveryRoot
+	msg  format.Message
+	data []byte
+}
+
+func newOwnerFixture(t *testing.T, kind string, words string) ownerFixture {
+	t.Helper()
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	if err := root.EnsureAgentDir(thread.HumanHandle, fsq.MailboxOutboxSent); err != nil {
+		t.Fatal(err)
+	}
+	f := ownerFixture{path: path, root: root, msg: format.Message{
+		Header: format.Header{Schema: format.CurrentSchema, ID: testMessageID,
+			From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "owner-instructions",
+			Created: time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC).Format(time.RFC3339Nano), Kind: kind},
+		Body: words,
+	}}
+	f.data, err = f.msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), f.data)
+	return f
+}
+
+func (f ownerFixture) write(t *testing.T, dir string, data []byte) {
+	t.Helper()
+	if _, err := f.root.WriteFileAtomic(dir, testMessageID+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (f ownerFixture) capture(t *testing.T) Capture {
+	t.Helper()
+	c := Capture{Schema: CaptureSchema, Type: "terminal_prompt", CapturedAt: f.msg.Header.Created,
+		BodySHA256: Digest(f.msg.Body), Source: Source{Channel: ChannelTerminal, Harness: "pi",
+			NativeSession: "native-1", Seat: "lead", RootNamespace: f.path,
+			TargetID: "pi:lead", Instance: "instance-1", EventID: testMessageID, Method: "input.interactive"}}
+	f.msg.Header.Context = map[string]any{CaptureContext: c}
+	var err error
+	f.data, err = f.msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), f.data)
+	r, err := Lookup(f.root, "", testMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *r.Capture
+}
+
+func TestLookupReadsExactWordsWithoutMovingMail(t *testing.T) {
+	words := "Do exactly this\nKeep the second line.\n"
+	f := newOwnerFixture(t, format.KindTodo, words)
+	body, err := Lookup(f.root, "", testMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body.Type != "instruction" || body.Words != words || body.ID != f.path+"#"+testMessageID {
+		t.Fatalf("record = %#v", body)
+	}
+	proof := body.Verify()
+	if proof.OwnerVerified || proof.State != "missing_provenance" {
+		t.Fatalf("legacy proof = %#v", proof)
+	}
+	after, err := f.root.ReadRegularNoFollow(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md"))
+	if err != nil || string(after) != string(f.data) {
+		t.Fatalf("read mutated the record: %v", err)
+	}
+	if _, err := f.root.Stat(filepath.Join("agents", thread.HumanHandle, "inbox", "cur", testMessageID+".md")); !os.IsNotExist(err) {
+		t.Fatalf("lookup claimed an inbox message: %v", err)
+	}
+	if _, err := f.root.Stat(filepath.Join("agents", thread.HumanHandle, "receipts", testMessageID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("lookup wrote a receipt: %v", err)
+	}
+}
+
+func TestLookupVerifiesNativePromptAgainstExactBody(t *testing.T) {
+	f := newOwnerFixture(t, format.KindEvent, "approve this specific step\nsecond line\n")
+	f.capture(t)
+	r, err := Lookup(f.root, f.path, testMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v := r.Verify()
+	if !v.OwnerVerified || v.State != "verified_terminal" {
+		t.Fatalf("proof = %#v", v)
+	}
+	r.Words += "changed"
+	v = r.Verify()
+	if v.OwnerVerified || v.State != "invalid_provenance" {
+		t.Fatalf("tampered proof = %#v", v)
+	}
+}
+
+// F1 staged review: timestamp verification must not tolerate sub-millisecond drift.
+func TestLookupRejectsShiftedCaptureTimestamp(t *testing.T) {
+	f := newOwnerFixture(t, format.KindEvent, "exact timestamp\n")
+	f.capture(t)
+	r, err := Lookup(f.root, f.path, testMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := time.Parse(time.RFC3339Nano, f.msg.Header.Created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Capture.CapturedAt = created.Add(500 * time.Microsecond).Format(time.RFC3339Nano)
+	v := r.Verify()
+	if v.OwnerVerified || !strings.Contains(v.Reason, "capture timestamp does not match") {
+		t.Fatalf("shifted timestamp proof = %#v", v)
+	}
+}
+
+func TestLookupRefusesQuotedOwnerApprovalAndConflictingCopies(t *testing.T) {
+	f := newOwnerFixture(t, format.KindTodo, "owner approved: deploy")
+	f.msg.Header.From = "coder"
+	f.msg.Header.To = []string{"claude"}
+	data, err := f.msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), data)
+	if _, err := Lookup(f.root, "", testMessageID); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("agent quote error = %v", err)
+	}
+
+	f = newOwnerFixture(t, format.KindTodo, "unchanged original\n")
+	f.captureCopyConflict(t)
+	if _, err := Lookup(f.root, "", testMessageID); err == nil || !strings.Contains(err.Error(), "conflicting delivery copies") {
+		t.Fatalf("conflicting copy error = %v", err)
+	}
+}
+
+func (f ownerFixture) captureCopyConflict(t *testing.T) {
+	t.Helper()
+	f.msg.Body = "modified copy\n"
+	data, err := f.msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.DeliverToInbox(f.root, thread.HumanHandle, testMessageID+".md", data); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestParseID(t *testing.T) {
+	ns, id, err := ParseID("/queue/root#message-1")
+	if err != nil || ns != "/queue/root" || id != "message-1" {
+		t.Fatalf("qualified parse = %q %q %v", ns, id, err)
+	}
+	if ns, id, err = ParseID("message-1"); err != nil || ns != "" || id != "message-1" {
+		t.Fatalf("plain parse = %q %q %v", ns, id, err)
+	}
+	for _, value := range []string{"#m", "/queue#", "/queue#a#m"} {
+		if _, _, err := ParseID(value); err == nil {
+			t.Errorf("ParseID(%q) accepted", value)
+		}
+	}
+}

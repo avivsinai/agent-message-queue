@@ -110,6 +110,14 @@ amq coop join                 # once per session, inside the session
   that does not run, such as a chat with no process, and says so. That
   session's next `amq` command is refused with the reason, and it joins with
   `--me`.
+- **Optional history adoption.** A live-bound Claude source also records
+  source evidence at `<selected-root>/agents/<handle>/extensions/claude-adoption/`
+  for an exact native conversation ID. After the source exits, a committed
+  launch declaration can use that ID as `adopt_conversation` and take the normal
+  launch path. Record proof before exit: the source registry entry can disappear
+  then. A capture failure warns without undoing the identity binding; repair the
+  provider metadata or transcript and join again before exit. See
+  [Claude native source proof](docs/launch-api.md#claude-native-source-proof).
 - **The handle has a default.** `amq coop join --me reviewer` names it.
   Without `--me`, a session that holds a handle keeps it. A session that
   holds none takes the name its user gave it in Claude Code
@@ -377,6 +385,10 @@ In each seat, run `amq env --json` and check `me` and `session_name`, then
 run `amq drain --for-turn` once.
 
 ### Work items
+
+For a queue configured in a Git repository, run dispatch commands from any
+worktree of that repository. Dispatch refuses a different repository before
+it changes the assignment, tracker card, or pull request.
 
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the

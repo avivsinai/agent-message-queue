@@ -33,6 +33,15 @@ func init() {
 		{Name: "list", Summary: "List inbox messages", Handler: runList},
 		{Name: "read", Summary: "Read a message by id", Handler: runRead},
 		{
+			Name: "instruction", Summary: "Read owner instructions and terminal evidence",
+			Description: "Project exact owner words and channel provenance without granting execution permission",
+			Examples:    []string{"amq instruction show <message-id> --json --verify-owner"},
+			Handler:     runInstruction,
+			Children: []CommandInfo{
+				{Name: "show", Summary: "Show one immutable owner record as JSON"},
+			},
+		},
+		{
 			Name:    "thread",
 			Summary: "View a thread",
 			Handler: runThread,

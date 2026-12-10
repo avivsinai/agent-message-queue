@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -14,6 +15,7 @@ import (
 )
 
 type traceResultJSON struct {
+	Root      string                  `json:"root"`
 	Schema    string                  `json:"schema"`
 	MessageID string                  `json:"message_id"`
 	Status    string                  `json:"status"`
@@ -194,14 +196,19 @@ func TestTraceCommandEntryPointJoinsCurrentEvidence(t *testing.T) {
 	}
 }
 
-func TestTraceMissingMessageEmitsContractAndNotFoundExit(t *testing.T) {
+// A delivered message in a different queue used to look lost in this queue.
+func TestTraceMissingMessageReportsSearchScope(t *testing.T) {
 	root := t.TempDir()
 	if err := os.Mkdir(filepath.Join(root, "agents"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
+	other := t.TempDir()
+	configureSendTestRoot(t, other, "alice", "bob")
+	sent := runSendJSONForTest(t, "--root", other, "--me", "alice", "--to", "bob", "--body", "message in a different queue", "--json")
+	id := sent["id"].(string)
 	stdout, _ := captureOutput(t, func() error {
-		err := runTrace([]string{"missing-message", "--root", root, "--json"})
+		err := runTrace([]string{id, "--root", root, "--json"})
 		if err == nil || GetExitCode(err) != ExitNotFound {
 			t.Fatalf("trace missing error = %v, exit = %d", err, GetExitCode(err))
 		}
@@ -214,6 +221,20 @@ func TestTraceMissingMessageEmitsContractAndNotFoundExit(t *testing.T) {
 	}
 	if result.Status != "not_found" {
 		t.Fatalf("status = %q, want not_found", result.Status)
+	}
+	text, _ := captureOutput(t, func() error {
+		if err := runTrace([]string{id, "--root", root}); GetExitCode(err) != ExitNotFound {
+			t.Fatalf("text trace error = %v, want not found", err)
+		}
+		return nil
+	})
+	if result.Root != root || !strings.Contains(text, strconv.Quote(root)) {
+		t.Errorf("missing searched root %q: JSON root %q, text %s", root, result.Root, text)
+	}
+	for _, hint := range []string{"--root", "amq route explain", "--project"} {
+		if !strings.Contains(text, hint) || !strings.Contains(result.Legs["message"].NextStep, hint) {
+			t.Errorf("missing %q in text or JSON recovery guidance", hint)
+		}
 	}
 	for name, leg := range result.Legs {
 		if leg.Status != "no_evidence" {

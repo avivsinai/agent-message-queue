@@ -122,6 +122,9 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err != nil {
 		return err
 	}
+	if err := validateTaskEvent(context, labels); err != nil {
+		return UsageError("%v", err)
+	}
 	if err := validateDecisionContext(context); err != nil {
 		return err
 	}

@@ -23,7 +23,7 @@ var layerMembers = map[string]string{
 		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
 		internal/desktopnotice internal/dialogguard internal/dirwatch internal/execidentity
 		internal/gate internal/gateconfig internal/gatefacts
-		internal/harness internal/hookfile internal/keepalive/adapter internal/keepalive/amq
+		internal/harness internal/hookfile internal/instruction internal/keepalive/adapter internal/keepalive/amq
 		internal/keepalive/app internal/keepalive/hookinstall internal/keepalive/launchd
 		internal/keepalive/registry internal/keepalive/supervisor internal/launch
 		internal/loginservice internal/notificationattempt internal/relay internal/remote/activity
@@ -38,6 +38,7 @@ var layerMembers = map[string]string{
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/selfupgrade internal/semver internal/sessionguard
 		internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
+		internal/remote/adoption
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
 		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock
 		launchapi usage usage/collect usage/edge`,
