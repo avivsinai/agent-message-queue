@@ -302,6 +302,9 @@ func TestOwnerProofInstructionSessionCannotWidenAMRoot(t *testing.T) {
 					}
 					expected = promoted.Lifecycle.CurrentID
 				}
+				if operation == "configure" {
+					setOptionalEnv(t, envMe, "user", true)
+				}
 				t.Setenv(envRoot, alpha)
 				t.Setenv(envBaseRoot, base)
 				t.Setenv(envSession, "alpha")
