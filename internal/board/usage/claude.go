@@ -424,6 +424,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 					if !row.spend.at.Before(s.events[existing.index].at) {
 						s.events[existing.index] = row.spend
 					}
+					s.events[existing.index].nonNative = s.events[existing.index].nonNative && !nativeFile
 					continue
 				}
 				s := session(row.id)
@@ -432,6 +433,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 					index   int
 				}{session: row.id, index: len(s.events)}
 				s.events = append(s.events, row.spend)
+				s.events[len(s.events)-1].nonNative = !nativeFile
 				a := attrs.session(s.ID)
 				a.events = append(a.events, row.identity)
 				a.native = append(a.native, nativeFile)
@@ -447,6 +449,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 				if !row.spend.at.Before(s.events[i].at) {
 					s.events[i] = row.spend
 				}
+				s.events[i].nonNative = s.events[i].nonNative && !nativeFile
 				continue
 			}
 			ids[row.message] = len(s.events)

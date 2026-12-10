@@ -1,0 +1,62 @@
+<section class="view view-models" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}">
+  {{$page := .Data}}
+  <header class="view-heading">
+    <h1 id="heading-{{.ID}}">{{.Title}}</h1>
+    <p class="view-description">Delivery outcomes and cost by model, team and task size. Rates use delivered tasks; unavailable is never zero.</p>
+  </header>
+  {{if not $page.Available}}
+  <p class="empty models-empty" data-availability="not_recorded">Model metrics are not recorded in this snapshot.</p>
+  {{else}}
+  <div class="models-window">
+    <p><time datetime="{{$page.SinceAt}}">{{$page.Since}}</time> – <time datetime="{{$page.UntilAt}}">{{$page.Until}}</time></p>
+    <p>Coverage: {{$page.Coverage}} · Unmatched messages: {{$page.Unmatched}}</p>
+    <p>Generated <time datetime="{{$page.GeneratedAt}}">{{$page.Generated}}</time></p>
+  </div>
+  {{if $page.Notes}}
+  <div class="models-notes">
+    {{range $page.Notes}}<p class="request-note">{{.}}</p>{{end}}
+  </div>
+  {{end}}
+    {{if $page.Empty}}
+  <p class="empty models-empty">{{$page.EmptyText}}</p>
+    {{else}}
+  <div class="models-table-wrap" role="region" aria-labelledby="heading-{{.ID}}" tabindex="0">
+    <table class="models-table">
+      <caption>Outcome quality <span>n = delivered tasks</span></caption>
+      <thead><tr><th scope="col">Model</th><th scope="col">Confirmed</th><th scope="col">First pass</th><th scope="col">Rework</th><th scope="col">Takeover</th><th scope="col">Escapes</th><th scope="col">False done</th><th scope="col">Cost / accepted</th></tr></thead>
+      <tbody>
+        {{range $model := $page.Models}}
+        <tr class="model-row">
+          <th scope="row" data-label="Model"><span class="model-name">{{$model.Name}}</span><span class="model-meta">team {{$model.Team}} · size {{$model.Size}}</span><span class="model-meta">n={{$model.Delivered}} delivered</span></th>
+          <td data-label="Confirmed"><div class="model-metric"><strong>{{$model.Attribution.Value}}</strong><span>{{$model.Attribution.Detail}}</span></div></td>
+          <td data-label="First pass"><div class="model-metric"><strong>{{$model.FirstPass.Value}}</strong><span>{{$model.FirstPass.Detail}}</span></div></td>
+          <td data-label="Rework"><div class="model-metric"><strong>{{$model.Rework.Value}}</strong><span>{{$model.Rework.Detail}}</span></div></td>
+          <td data-label="Takeover"><div class="model-metric"><strong>{{$model.Takeover.Value}}</strong><span>{{$model.Takeover.Detail}}</span></div></td>
+          <td data-label="Escapes"><div class="model-metric"><strong>{{$model.Escapes.Value}}</strong><span>{{$model.Escapes.Detail}}</span></div></td>
+          <td data-label="False done"><div class="model-metric"><strong>{{$model.FalseDone.Value}}</strong><span>{{$model.FalseDone.Detail}}</span></div></td>
+          <td data-label="Cost / accepted"><div class="model-metric"><strong>{{$model.Cost.Value}}</strong>{{with $model.Cost.Detail}}<span>{{.}}</span>{{end}}</div></td>
+        </tr>
+        <tr class="model-miss-row"><td colspan="8">
+          {{if $model.Misses}}
+          <details class="model-misses"><summary>Top miss types for {{$model.Name}}</summary>
+            <ol class="model-miss-list">
+              {{range $miss := $model.Misses}}
+              <li><h3><span class="model-miss-code">{{$miss.Code}}</span> {{$miss.Label}} <span class="model-miss-count">{{$miss.Count}}</span></h3>
+                <ul class="model-example-list">
+                  {{range $example := $miss.Examples}}
+                  <li><div class="model-example-head"><code>{{$example.Task}}</code><code class="model-sha" title="{{$example.FullSHA}}">{{$example.SHA}}</code><span>{{$example.Verdict}} · {{$example.Severity}} severity</span></div><p>{{$example.Brief}} · team {{$example.Team}} · {{$example.Repo}}</p></li>
+                  {{end}}
+                </ul>
+              </li>
+              {{end}}
+            </ol>
+          </details>
+          {{else}}<p class="model-no-misses">No tagged findings.</p>{{end}}
+        </td></tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+    {{end}}
+  {{end}}
+</section>

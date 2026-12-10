@@ -247,7 +247,10 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 			r = &Session{Harness: Codex, ID: root}
 			roots[root] = r
 		}
-		r.events = append(r.events, s.events...)
+		for _, event := range s.events {
+			event.nonNative = id != root
+			r.events = append(r.events, event)
+		}
 		if !child[id] {
 			r.prompts = append(r.prompts, s.prompts...)
 		}

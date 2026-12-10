@@ -44,7 +44,7 @@ func TestRegisteredViewAppearsOnEveryFace(t *testing.T) {
 	if !ok {
 		t.Fatal("missing navigation end")
 	}
-	for _, name := range []string{"example", "inbox", "home", "flow", "floor", "cost", "requests", "orders", "history", "sources", "next"} {
+	for _, name := range []string{"example", "inbox", "home", "flow", "floor", "cost", "models", "requests", "orders", "history", "sources", "next"} {
 		v, err := views.lookup(name)
 		if err != nil {
 			t.Fatal(err)

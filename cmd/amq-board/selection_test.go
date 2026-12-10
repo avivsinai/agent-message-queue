@@ -48,6 +48,26 @@ func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
 	}
 }
 
+func TestBoardModelsJSONPreservesReportSchema(t *testing.T) {
+	m := board.Model{Schema: board.Schema, Models: &board.ModelsReport{Schema: 1, Models: []board.ModelQuality{}}}
+	var out strings.Builder
+	if err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "models", "", true); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Schema string `json:"schema"`
+		Models struct {
+			Schema int `json:"schema"`
+		} `json:"models"`
+	}
+	if err := json.Unmarshal([]byte(out.String()), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Schema != board.Schema || got.Models.Schema != 1 {
+		t.Fatalf("board schema %q or report schema %d was lost: %s", got.Schema, got.Models.Schema, out.String())
+	}
+}
+
 func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	card := board.Card{ID: "pr-42", Title: "Fix startup", UpdatedAt: now}

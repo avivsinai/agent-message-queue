@@ -101,6 +101,8 @@ structured identity controls how source records are grouped.
   identifies billing kinds, the fleet figures show subscription estimates,
   metered charges, internal tokens and unknown usage separately. Provider
   groups show account limits, followed by the seat, model and alert-turn tables.
+- Models compares delivered-task quality, cost, coverage, and finding examples
+  by model, team, task size, and window. Null measurements stay unavailable.
 - Work categories distinguish needs-you items, declared in-progress work, blocked work, and backlog. A source
   strip (ok, degraded, unavailable, disabled, plus "partial" with what was not
   assessed), a roster per session, per-session "N unread for user" lines kept
@@ -120,7 +122,7 @@ structured identity controls how source records are grouped.
 - Inbox, Home, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Home links to the full views. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Teams is a main navigation entry. Decisions, the per-session Teams list, Requests, Standing orders, History, and Sources sit under More; Agents and
+  limits. Teams is a main navigation entry. Decisions, the per-session Teams list, Models, Requests, Standing orders, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.

@@ -59,6 +59,27 @@ cannot give a useful summary; older findings do not need it.
 - **Acting against owner words:** write the decision record first, then act.
 - **Done = user path verified**, not merely a passing test. Close merged items with `amq dispatch finish` (or `--disposition done --reason <text>` without a PR; if `bus_closed: false`, requester or owner runs `finish` to close the open request).
 
+## Measure a template quality change
+
+After the owner approves a coder-template edit and it is applied, track exactly one open todo labelled `quality-change` across the fleet. Copy the baseline from the model report. Times are RFC 3339; `baseline_rate` is the miss count divided by `baseline_n` delivered tasks.
+
+```sh
+amq send --to alice --kind todo --labels quality-change \
+  --subject "Measure the X1 template change" \
+  --context '{"event":"quality-change","model":"example/large","miss":"X1","template":"templates/coder.md","edit":"Require a failing test before the fix.","baseline_rate":0.75,"baseline_n":40,"baseline_since":"2026-11-24T12:00:00Z","baseline_until":"2026-12-01T12:00:00Z","started":"2026-12-01T12:00:00Z","window_seconds":604800}' \
+  --body "Compare X1 after the template edit; close with keep or rollback after 30 tasks or 14 days."
+```
+
+`amq-board models` compares the baseline with the equal-length window beginning at `started`; unlike retro's calendar-aligned cohorts, it does not skip a period. The baseline ends exactly at `started`, and `window_seconds` stores the duration. The current rate is unknown until that full window has complete history and at least one delivered task. After 30 post-change tasks or 14 days, decide whether to keep or roll back; the command never applies or reverts the edit.
+
+Close the todo normally and put the result in the closing reply context. Use `rolled_back` when reverting the edit.
+
+```sh
+amq reply --id <todo-id> --kind status --labels done \
+  --context '{"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}' \
+  --body "Kept: X1 fell from 0.75 to 0.10 over 30 delivered tasks."
+```
+
 ## Owner decisions (`user`)
 
 See `amq-cli` ("Ask the owner without stopping") and [message-format.md](../amq-cli/references/message-format.md#decision-for-the-owner) for exact commands and `context.decision` fields.

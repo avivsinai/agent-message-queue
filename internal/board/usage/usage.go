@@ -183,9 +183,10 @@ func (c Counts) Fresh() int64 { return c.In + c.CacheWrite + c.Out }
 // of the request the harness recorded for the event; 0 means the event is
 // one request and its prompt is its input, cache reads and cache writes.
 type event struct {
-	at     time.Time
-	model  string
-	prompt int64
+	at        time.Time
+	model     string
+	prompt    int64
+	nonNative bool
 	// incrementInput is the whole prompt-token increase when the legacy
 	// counter cannot establish the sizes of all contributing requests.
 	incrementInput int64
