@@ -1,30 +1,31 @@
 package workspace
 
 // Zap worktree import: restore worktrees from a zap artifact into a
-// repository that already has the bundled objects (after a git fetch from
-// the bundle) or bring the objects along itself. The import verifies every
-// digest before it writes user-visible bytes.
+// repository. The import is all-or-nothing: every path, digest, and size is
+// verified before the first effect, every worktree is built in a private
+// staging directory inside the destination's git dir, and a failure
+// anywhere removes the registered worktrees, the created branches, the
+// transaction refs, and the staging directory.
 
 import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 )
 
-// ZapWorktreeImport restores the artifact's worktrees into repoRoot. Every
-// worktree lands under the repository at the path recorded in the manifest.
-// The import never touches the destination's branches or user refs: the
-// bundled HEADs and index trees live under refs/amq-zap/<tx>/...
-func ZapWorktreeImport(ctx context.Context, repo string, artifact string, selected []string) (*ZapWorktreeManifest, error) {
+// ZapWorktreeImport restores the artifact's worktrees into repoRoot. Each
+// worktree lands at the path recorded in the manifest, or at the path the
+// `--at` selection gives for its id. The bundled HEADs and index trees live
+// under refs/amq-zap/<tx>/...; recorded branches are restored by name.
+func ZapWorktreeImport(ctx context.Context, repo string, artifact string, selected []string, at map[string]string) (*ZapWorktreeManifest, error) {
 	repoRoot, err := zapResolveDestination(ctx, repo)
 	if err != nil {
-		return nil, err
-	}
-	if err := zapCheckMembership(repoRoot); err != nil {
 		return nil, err
 	}
 	manifest, bundle, sidecars, err := zapReadArtifact(artifact)
@@ -38,16 +39,62 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	if err != nil {
 		return nil, err
 	}
-	if err := zapRefuseDestinationCollisions(ctx, repoRoot, picked); err != nil {
+	// Refuse everything that can be refused before the first effect:
+	// artifact paths, --at destinations, destination collisions, branch
+	// conflicts, and every sidecar digest and size.
+	if err := zapValidatePickedPaths(picked, at); err != nil {
 		return nil, err
+	}
+	destinations := make(map[string]string, len(picked))
+	for _, entry := range picked {
+		destinations[entry.ID] = zapDestinationRelPath(entry, at)
+	}
+	if err := zapRefuseDestinationCollisions(ctx, repoRoot, picked, destinations); err != nil {
+		return nil, err
+	}
+	for _, entry := range picked {
+		if err := zapVerifySidecars(entry, sidecars); err != nil {
+			return nil, err
+		}
 	}
 	if err := zapFetchBundle(ctx, repoRoot, bundle, manifest); err != nil {
 		return nil, err
 	}
-	for _, entry := range picked {
-		if err := zapImportWorktree(ctx, repoRoot, zapManifestTx(manifest), entry, sidecars); err != nil {
-			return nil, err
+	// The import lock is real: it exists only while this import runs.
+	lockPath := filepath.Join(repoRoot, ".git", "amq-zap-import.lock")
+	if err := zapCreateExclusive(lockPath); err != nil {
+		return nil, err
+	}
+	defer zapCleanupRemove(lockPath)
+	staging, err := os.MkdirTemp(filepath.Join(repoRoot, ".git"), "amq-zap-stage-")
+	if err != nil {
+		return nil, zapRefuse("IMPORT_FAILED", "cannot create the staging directory: %v", err)
+	}
+	tx := zapManifestTx(manifest)
+	registered := make([]string, 0, len(picked))
+	branches := make(map[string]string, len(picked))
+	rollback := func(cause error) error {
+		for _, path := range registered {
+			_, _ = runZapGit(ctx, repoRoot, "worktree", "remove", "--force", path)
 		}
+		_, _ = runZapGit(ctx, repoRoot, "worktree", "prune")
+		for branch := range branches {
+			_ = zapUpdateRefs(ctx, repoRoot, zapRefCommands(nil, []string{zapBranchRef(branch)}))
+		}
+		_ = zapDeleteTxRefs(ctx, repoRoot, tx)
+		_ = os.RemoveAll(staging)
+		return cause
+	}
+	for _, entry := range picked {
+		stage := filepath.Join(staging, entry.ID)
+		if err := zapBuildStagedWorktree(ctx, repoRoot, stage, tx, entry, sidecars); err != nil {
+			return nil, rollback(err)
+		}
+		dest := filepath.Join(repoRoot, filepath.FromSlash(destinations[entry.ID]))
+		if err := zapPublishStaged(ctx, repoRoot, stage, dest, entry, branches); err != nil {
+			return nil, rollback(err)
+		}
+		registered = append(registered, dest)
 	}
 	return manifest, nil
 }
@@ -72,7 +119,7 @@ func zapResolveDestination(ctx context.Context, repo string) (string, error) {
 }
 
 // zapSelectEntries picks the manifest entries to import; an empty selection
-// imports every entry.
+// imports every entry. A selection may name an id or a recorded path.
 func zapSelectEntries(manifest *ZapWorktreeManifest, selected []string) ([]ZapWorktreeEntry, error) {
 	if len(selected) == 0 {
 		return manifest.Worktrees, nil
@@ -101,6 +148,116 @@ func zapSelectEntries(manifest *ZapWorktreeManifest, selected []string) ([]ZapWo
 		}
 	}
 	return picked, nil
+}
+
+// zapDestinationRelPath resolves where one worktree lands: the --at path
+// named for its id or recorded path, otherwise the recorded relative path.
+func zapDestinationRelPath(entry ZapWorktreeEntry, at map[string]string) string {
+	if dest, ok := at[entry.ID]; ok {
+		return dest
+	}
+	if dest, ok := at[entry.Path]; ok {
+		return dest
+	}
+	return entry.Path
+}
+
+// zapValidatePickedPaths runs the artifact path validator over every path
+// the import will act on, before the first effect. A file path that lies
+// under a symlink declared by the same artifact is refused: the write would
+// go through it.
+func zapValidatePickedPaths(picked []ZapWorktreeEntry, at map[string]string) error {
+	type linkKey struct{ id, path string }
+	links := map[linkKey]string{}
+	for _, entry := range picked {
+		if err := zapValidateRelPath("worktree path", entry.Path); err != nil {
+			return err
+		}
+		if len(entry.Files) > zapMaxEntries {
+			return zapRefuse("TOO_MANY_FILES", "%s has more than %d selected files", entry.Path, zapMaxEntries)
+		}
+	}
+	for id, dest := range at {
+		if id == "" {
+			return zapRefuse("UNSAFE_PATH", "--at: empty worktree id")
+		}
+		if err := zapValidateRelPath("--at path", dest); err != nil {
+			return err
+		}
+	}
+	for _, entry := range picked {
+		for _, file := range entry.Files {
+			if err := zapValidateRelPath("sidecar path", file.Path); err != nil {
+				return err
+			}
+			if file.Mode == "120000" {
+				if strings.ContainsAny(file.Target, "\x00") {
+					return zapRefuse("UNSAFE_PATH", "symlink target %q", file.Target)
+				}
+				links[linkKey{entry.ID, file.Path}] = file.Target
+			}
+		}
+		for _, absent := range entry.Absent {
+			if err := zapValidateRelPath("absent path", absent); err != nil {
+				return err
+			}
+		}
+	}
+	for _, entry := range picked {
+		for _, file := range entry.Files {
+			for link := range links {
+				if link.id != entry.ID || link.path == file.Path {
+					continue
+				}
+				if strings.HasPrefix(file.Path, link.path+"/") {
+					return zapRefuse("UNSAFE_PATH", "%s writes through the symlink %s declared by this artifact", file.Path, link.path)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// zapRefuseDestinationCollisions refuses any destination path or branch
+// that the import would have to displace.
+func zapRefuseDestinationCollisions(ctx context.Context, repoRoot string, entries []ZapWorktreeEntry, destinations map[string]string) error {
+	listed, err := runZapGit(ctx, repoRoot, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return zapRefuse("WORKTREE_LIST_FAILED", "cannot list worktrees: %v", err)
+	}
+	registered := map[string]bool{}
+	checkedOut := map[string]bool{}
+	for _, field := range strings.Split(listed.String(), "\x00") {
+		path, ok := strings.CutPrefix(field, "worktree ")
+		if !ok {
+			continue
+		}
+		registered[filepath.Clean(path)] = true
+		if branch, err := runZapGit(ctx, path, "symbolic-ref", "-q", "HEAD"); err == nil {
+			checkedOut[strings.TrimSpace(strings.TrimPrefix(branch.String(), "refs/heads/"))] = true
+		}
+	}
+	for _, entry := range entries {
+		dest := filepath.Join(repoRoot, filepath.FromSlash(destinations[entry.ID]))
+		if _, err := os.Lstat(dest); err == nil {
+			return zapRefuse("DEST_EXISTS", "%s already exists in the destination", destinations[entry.ID])
+		}
+		if registered[dest] {
+			return zapRefuse("DEST_EXISTS", "%s is a registered worktree of the destination", destinations[entry.ID])
+		}
+		if entry.Branch == "" {
+			continue
+		}
+		if checkedOut[entry.Branch] {
+			return zapRefuse("BRANCH_CONFLICT", "branch %s is checked out in another worktree of the destination", entry.Branch)
+		}
+		if resolved, err := runZapGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", zapBranchRef(entry.Branch)); err == nil && strings.TrimSpace(resolved.String()) != "" {
+			if strings.TrimSpace(resolved.String()) != entry.HeadOID {
+				return zapRefuse("BRANCH_CONFLICT", "branch %s already exists in the destination at a different commit", entry.Branch)
+			}
+		}
+	}
+	return nil
 }
 
 // zapReadArtifact reads the tar artifact and returns the manifest, bundle,
@@ -154,9 +311,12 @@ func zapReadArtifact(artifact string) (*ZapWorktreeManifest, []byte, map[string]
 			sawBundle = true
 		case strings.HasPrefix(name, zapSidecarDir+"/"):
 			rest := strings.TrimPrefix(name, zapSidecarDir+"/")
-			key, _, found := strings.Cut(rest, "/")
-			if !found || key == "" || strings.Contains(rest, "..") {
+			key, rel, found := strings.Cut(rest, "/")
+			if !found || key == "" {
 				return nil, nil, nil, zapRefuse("ARTIFACT_CORRUPT", "unsafe sidecar entry %q", name)
+			}
+			if err := zapValidateRelPath("sidecar entry", rel); err != nil {
+				return nil, nil, nil, err
 			}
 			raw, err := io.ReadAll(io.LimitReader(reader, zapMaxSidecarFile+1))
 			if err != nil {
@@ -220,106 +380,126 @@ func zapRefHead(tx, id string) string { return zapRefNamespace + tx + "/" + id +
 
 func zapRefIndex(tx, id string) string { return zapRefNamespace + tx + "/" + id + "/index" }
 
-// zapRefuseDestinationCollisions refuses any destination path or branch that
-// the import would have to displace.
-func zapRefuseDestinationCollisions(ctx context.Context, repoRoot string, entries []ZapWorktreeEntry) error {
-	listed, err := runZapGit(ctx, repoRoot, "worktree", "list", "--porcelain", "-z")
+func zapBranchRef(branch string) string { return "refs/heads/" + branch }
+
+// zapDeleteTxRefs removes every transaction ref the fetch created.
+func zapDeleteTxRefs(ctx context.Context, repoRoot, tx string) error {
+	listed, err := runZapGit(ctx, repoRoot, "for-each-ref", "--format=%(refname)", zapRefNamespace+tx+"/")
 	if err != nil {
-		return zapRefuse("WORKTREE_LIST_FAILED", "cannot list worktrees: %v", err)
+		return err
 	}
-	registered := map[string]bool{}
-	for _, field := range strings.Split(listed.String(), "\x00") {
-		if path, ok := strings.CutPrefix(field, "worktree "); ok {
-			registered[filepath.Clean(path)] = true
-		}
-	}
-	for _, entry := range entries {
-		dest := filepath.Join(repoRoot, filepath.FromSlash(entry.Path))
-		if _, err := os.Stat(dest); err == nil {
-			return zapRefuse("DEST_EXISTS", "%s already exists in the destination", entry.Path)
-		}
-		if registered[dest] {
-			return zapRefuse("DEST_EXISTS", "%s is a registered worktree of the destination", entry.Path)
+	var refs []string
+	for _, line := range strings.Split(listed.String(), "\n") {
+		if ref := strings.TrimSpace(line); ref != "" {
+			refs = append(refs, ref)
 		}
 	}
-	// Branches: the import records HEADs under the private namespace, but a
-	// conflicting local branch name would surprise a later `zap worktree
-	// adopt`; refuse when the branch already exists.
-	for _, entry := range entries {
-		if entry.Branch == "" {
-			continue
-		}
-		if resolved, err := runZapGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", "refs/heads/"+entry.Branch); err == nil && strings.TrimSpace(resolved.String()) != "" {
-			if strings.TrimSpace(resolved.String()) != entry.HeadOID {
-				return zapRefuse("BRANCH_CONFLICT", "branch %s already exists in the destination at a different commit", entry.Branch)
-			}
-		}
+	if len(refs) == 0 {
+		return nil
 	}
-	return nil
+	return zapUpdateRefs(ctx, repoRoot, zapRefCommands(nil, refs))
 }
 
-// zapImportWorktree creates one worktree from its bundled HEAD and index and
-// writes the byte sidecar over it.
-func zapImportWorktree(ctx context.Context, repoRoot, tx string, entry ZapWorktreeEntry, sidecars map[string][]byte) error {
-	headRef := zapRefHead(tx, entry.ID)
-	dest := filepath.Join(repoRoot, filepath.FromSlash(entry.Path))
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return zapRefuse("IMPORT_FAILED", "cannot create the parent of %s: %v", entry.Path, err)
+// zapCreateExclusive creates a lock file that must not exist yet.
+func zapCreateExclusive(path string) error {
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		if errors.Is(err, syscall.EEXIST) {
+			return zapRefuse("IMPORT_IN_PROGRESS", "%s: another import holds the lock", path)
+		}
+		return zapRefuse("IMPORT_FAILED", "cannot create the import lock: %v", err)
 	}
-	if _, err := runZapGit(ctx, repoRoot, "worktree", "add", "--no-checkout", "--detach", dest, headRef); err != nil {
+	return file.Close()
+}
+
+// zapBuildStagedWorktree creates one worktree at the staging path from its
+// bundled HEAD and index and writes the byte sidecar over it. Nothing
+// user-visible exists yet: the worktree still sits in the staging
+// directory.
+func zapBuildStagedWorktree(ctx context.Context, repoRoot, stage, tx string, entry ZapWorktreeEntry, sidecars map[string][]byte) error {
+	headRef := zapRefHead(tx, entry.ID)
+	if err := os.MkdirAll(filepath.Dir(stage), 0o755); err != nil {
+		return zapRefuse("IMPORT_FAILED", "cannot create the staging parent of %s: %v", entry.Path, err)
+	}
+	if _, err := runZapGit(ctx, repoRoot, "worktree", "add", "--no-checkout", "--detach", stage, headRef); err != nil {
 		return zapRefuse("IMPORT_FAILED", "cannot create the worktree %s: %v", entry.Path, err)
 	}
-	// Restore the detached HEAD state the bundle recorded; --detach above
-	// already matches, but resolve the ref explicitly to fail loudly when
-	// the bundle lacks it.
-	if head, err := runZapGit(ctx, dest, "rev-parse", "HEAD"); err != nil || strings.TrimSpace(head.String()) != entry.HeadOID {
+	if head, err := runZapGit(ctx, stage, "rev-parse", "HEAD"); err != nil || strings.TrimSpace(head.String()) != entry.HeadOID {
 		return zapRefuse("DIGEST_MISMATCH", "the worktree %s did not land on %s", entry.Path, entry.HeadOID)
 	}
 	// Restore the index from the bundled index tree through a temporary
 	// index file: read-tree writes the tree into the index named by
 	// GIT_INDEX_FILE, which is then moved into place.
-	tmpIndex := filepath.Join(zapWorktreeGitDir(dest), "amq-zap-index")
-	if _, err := runZapGitEnv(ctx, dest, map[string]string{"GIT_INDEX_FILE": tmpIndex}, "read-tree", entry.IndexTree); err != nil {
+	tmpIndex := filepath.Join(zapWorktreeGitDir(stage), "amq-zap-index")
+	if _, err := runZapGitEnv(ctx, stage, map[string]string{"GIT_INDEX_FILE": tmpIndex}, "read-tree", entry.IndexTree); err != nil {
 		return zapRefuse("IMPORT_FAILED", "cannot restore the index of %s: %v", entry.Path, err)
 	}
-	if err := os.Rename(tmpIndex, filepath.Join(zapWorktreeGitDir(dest), "index")); err != nil {
+	if err := os.Rename(tmpIndex, filepath.Join(zapWorktreeGitDir(stage), "index")); err != nil {
 		return zapRefuse("IMPORT_FAILED", "cannot install the index of %s: %v", entry.Path, err)
 	}
-	if err := zapWriteSidecar(ctx, dest, entry, sidecars); err != nil {
-		return err
+	return zapWriteSidecar(ctx, stage, entry, sidecars)
+}
+
+// zapPublishStaged moves one fully built worktree from the staging area to
+// its destination and restores its recorded branch by name. The worktree is
+// already registered while staged, so `git worktree move` repoints the
+// registration at the destination.
+func zapPublishStaged(ctx context.Context, repoRoot, stage, dest string, entry ZapWorktreeEntry, branches map[string]string) error {
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		return zapRefuse("IMPORT_FAILED", "cannot create the parent of %s: %v", entry.Path, err)
+	}
+	if _, err := runZapGit(ctx, repoRoot, "worktree", "move", stage, dest); err != nil {
+		return zapRefuse("IMPORT_FAILED", "cannot publish the worktree %s: %v", entry.Path, err)
+	}
+	if entry.Branch == "" {
+		return nil
+	}
+	// Create the branch at the HEAD commit when absent (the pre-effect
+	// check verified a present branch carries the same commit) and attach
+	// the worktree to it.
+	if existing := mustRevParse(ctx, repoRoot, zapBranchRef(entry.Branch)); existing == "" {
+		commands := zapRefCommands([][2]string{{zapBranchRef(entry.Branch), entry.HeadOID}}, nil)
+		if err := zapUpdateRefs(ctx, repoRoot, commands); err != nil {
+			return zapRefuse("BRANCH_CONFLICT", "branch %s cannot be created: %v", entry.Branch, err)
+		}
+		branches[entry.Branch] = entry.HeadOID
+	}
+	if _, err := runZapGit(ctx, dest, "symbolic-ref", "HEAD", zapBranchRef(entry.Branch)); err != nil {
+		return zapRefuse("IMPORT_FAILED", "cannot attach %s to branch %s: %v", entry.Path, entry.Branch, err)
 	}
 	return nil
 }
 
-// zapWriteSidecar writes the working bytes recorded at export. Every digest
-// is verified against the manifest before any byte lands.
+// mustRevParse resolves one ref, returning "" when it does not exist.
+func mustRevParse(ctx context.Context, repoRoot, ref string) string {
+	out, err := runZapGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", ref)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out.String())
+}
+
+// zapWriteSidecar writes the working bytes recorded at export. Digests and
+// sizes were verified in zapVerifySidecars before the first effect; the
+// write itself never follows a symlink: regular files land first, symlinks
+// last, and every parent component is checked with lstat under the
+// worktree root.
 func zapWriteSidecar(ctx context.Context, worktree string, entry ZapWorktreeEntry, sidecars map[string][]byte) error {
+	if err := zapVerifySidecars(entry, sidecars); err != nil {
+		return err
+	}
+	var regulars, links []ZapWorktreeFile
 	for _, file := range entry.Files {
-		key := entry.ID + "/" + file.Path
-		raw, ok := sidecars[key]
-		if !ok && file.Mode == "120000" {
-			raw = []byte(file.Target)
-		} else if !ok {
-			return zapRefuse("ARTIFACT_CORRUPT", "the sidecar lacks %s for worktree %s", file.Path, entry.Path)
-		}
-		if file.Mode != "120000" && zapSHA256Hex(raw) != file.SHA256 {
-			return zapRefuse("DIGEST_MISMATCH", "the sidecar bytes of %s do not match the manifest", file.Path)
-		}
-		if int64(len(raw)) != file.Size && file.Mode != "120000" {
-			return zapRefuse("DIGEST_MISMATCH", "the sidecar size of %s does not match the manifest", file.Path)
-		}
-		full := filepath.Join(worktree, filepath.FromSlash(file.Path))
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			return zapRefuse("IMPORT_FAILED", "cannot create the parent of %s: %v", file.Path, err)
-		}
 		if file.Mode == "120000" {
-			_ = os.Remove(full)
-			if err := os.Symlink(file.Target, full); err != nil {
-				return zapRefuse("IMPORT_FAILED", "cannot write the symlink %s: %v", file.Path, err)
-			}
-			continue
+			links = append(links, file)
+		} else {
+			regulars = append(regulars, file)
 		}
-		if err := os.WriteFile(full, raw, zapSidecarMode(file.Mode)); err != nil {
+	}
+	for _, file := range regulars {
+		raw := sidecars[entry.ID+"/"+file.Path]
+		full := filepath.Join(worktree, filepath.FromSlash(file.Path))
+		if err := zapWriteNoFollow(worktree, full, raw, zapSidecarMode(file.Mode)); err != nil {
 			return zapRefuse("IMPORT_FAILED", "cannot write %s: %v", file.Path, err)
 		}
 	}
@@ -328,6 +508,123 @@ func zapWriteSidecar(ctx context.Context, worktree string, entry ZapWorktreeEntr
 		full := filepath.Join(worktree, filepath.FromSlash(absent))
 		if err := os.Remove(full); err != nil && !os.IsNotExist(err) {
 			return zapRefuse("IMPORT_FAILED", "cannot keep %s absent: %v", absent, err)
+		}
+	}
+	for _, file := range links {
+		full := filepath.Join(worktree, filepath.FromSlash(file.Path))
+		if err := zapSymlinkNoFollow(worktree, file.Target, full); err != nil {
+			return zapRefuse("IMPORT_FAILED", "cannot write the symlink %s: %v", file.Path, err)
+		}
+	}
+	return nil
+}
+
+// zapVerifySidecars checks every recorded digest and size against the
+// sidecar bytes before any write.
+func zapVerifySidecars(entry ZapWorktreeEntry, sidecars map[string][]byte) error {
+	for _, file := range entry.Files {
+		key := entry.ID + "/" + file.Path
+		raw, ok := sidecars[key]
+		if !ok && file.Mode == "120000" {
+			continue
+		} else if !ok {
+			return zapRefuse("ARTIFACT_CORRUPT", "the sidecar lacks %s for worktree %s", file.Path, entry.Path)
+		}
+		if file.Mode == "120000" {
+			continue
+		}
+		if zapSHA256Hex(raw) != file.SHA256 {
+			return zapRefuse("DIGEST_MISMATCH", "the sidecar bytes of %s do not match the manifest", file.Path)
+		}
+		if int64(len(raw)) != file.Size {
+			return zapRefuse("DIGEST_MISMATCH", "the sidecar size of %s does not match the manifest", file.Path)
+		}
+	}
+	return nil
+}
+
+// zapWriteNoFollow writes one regular file without ever following a
+// symlink: every parent component is checked with lstat, and the final
+// open uses O_NOFOLLOW so a racing swap cannot redirect the write.
+func zapWriteNoFollow(worktree, full string, raw []byte, mode os.FileMode) error {
+	if err := zapMkdirAllNoFollow(worktree, filepath.Dir(full)); err != nil {
+		return err
+	}
+	file, err := os.OpenFile(full, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+	if err != nil {
+		if errors.Is(err, syscall.EEXIST) {
+			// Checkout or a worktree template left the path behind;
+			// replace it, still without following.
+			if lstat, statErr := os.Lstat(full); statErr == nil && lstat.Mode().IsRegular() {
+				if rmErr := os.Remove(full); rmErr == nil {
+					return zapWriteNoFollow(worktree, full, raw, mode)
+				}
+			}
+			return zapRefuse("IMPORT_FAILED", "%s exists and is not a regular file", full)
+		}
+		return err
+	}
+	if _, err := file.Write(raw); err != nil {
+		_ = file.Close()
+		return err
+	}
+	return file.Close()
+}
+
+// zapSymlinkNoFollow writes one symlink whose parent components are
+// verified with lstat; the target is recorded, never followed.
+func zapSymlinkNoFollow(worktree, target, full string) error {
+	if err := zapMkdirAllNoFollow(worktree, filepath.Dir(full)); err != nil {
+		return err
+	}
+	if err := os.Symlink(target, full); err != nil {
+		if errors.Is(err, syscall.EEXIST) {
+			if lstat, statErr := os.Lstat(full); statErr == nil && lstat.Mode()&os.ModeSymlink != 0 {
+				if rmErr := os.Remove(full); rmErr == nil {
+					return os.Symlink(target, full)
+				}
+			}
+			return zapRefuse("IMPORT_FAILED", "%s exists and is not a symlink", full)
+		}
+		return err
+	}
+	return nil
+}
+
+// zapMkdirAllNoFollow creates dir under root, checking every component
+// with lstat so a symlinked ancestor is refused, never followed.
+func zapMkdirAllNoFollow(root, dir string) error {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return zapRefuse("UNSAFE_PATH", "path escapes the worktree: %s", dir)
+	}
+	if rel == "." {
+		return nil
+	}
+	current := root
+	for _, component := range strings.Split(filepath.ToSlash(rel), "/") {
+		if component == "" || component == "." {
+			continue
+		}
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if err == nil {
+			if info.Mode()&os.ModeSymlink != 0 {
+				return zapRefuse("UNSAFE_PATH", "%s is a symlink", current)
+			}
+			if !info.IsDir() {
+				return zapRefuse("IMPORT_FAILED", "%s is not a directory", current)
+			}
+			continue
+		}
+		if !os.IsNotExist(err) {
+			return err
+		}
+		if err := os.Mkdir(current, 0o755); err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return err
 		}
 	}
 	return nil

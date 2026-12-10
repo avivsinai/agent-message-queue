@@ -37,6 +37,11 @@ func zapRefuse(code, format string, args ...any) error {
 	return &zapActionRequired{Code: code, Detail: fmt.Sprintf(format, args...)}
 }
 
+// ZapUsageError builds a typed usage refusal the command layer reports.
+func ZapUsageError(detail string) error {
+	return &zapActionRequired{Code: "USAGE", Detail: detail}
+}
+
 // ZapActionRequired reports whether the error is a typed zap refusal.
 func ZapActionRequired(err error) bool {
 	var refusal *zapActionRequired
@@ -62,6 +67,33 @@ const (
 	zapMaxEntries = 200_000
 )
 
+// zapValidateRelPath validates one slash-separated repo-relative path used
+// anywhere in an artifact: manifest worktree paths, sidecar file paths,
+// sidecar keys, and absent paths. It refuses absolute paths, "." or ".."
+// components, empty components, any ".git" component in any case, NUL,
+// backslash, and anything filepath.IsLocal rejects.
+func zapValidateRelPath(what, path string) error {
+	if path == "" {
+		return zapRefuse("UNSAFE_PATH", "%s: empty path", what)
+	}
+	if strings.ContainsAny(path, "\x00\\") {
+		return zapRefuse("UNSAFE_PATH", "%s: unsafe path %q", what, path)
+	}
+	for _, component := range strings.Split(path, "/") {
+		switch component {
+		case "", ".", "..":
+			return zapRefuse("UNSAFE_PATH", "%s: unsafe path %q", what, path)
+		}
+		if strings.EqualFold(component, ".git") {
+			return zapRefuse("UNSAFE_PATH", "%s: unsafe path %q", what, path)
+		}
+	}
+	if !filepath.IsLocal(filepath.FromSlash(path)) {
+		return zapRefuse("UNSAFE_PATH", "%s: unsafe path %q", what, path)
+	}
+	return nil
+}
+
 // runZapGit runs one Git command in dir with hooks disabled and conversion
 // filters neutralized.
 func runZapGit(ctx context.Context, dir string, args ...string) (*bytes.Buffer, error) {
@@ -84,6 +116,11 @@ func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdi
 		"-c", "log.showSignature=false",
 		"-c", "gc.auto=0",
 	}
+	// The global config is neutralized, but the user's ignore file still
+	// governs what export sees: re-attach core.excludesFile when set.
+	if excludes := zapUserExcludesFile(); excludes != "" {
+		argv = append(argv, "-c", "core.excludesFile="+excludes)
+	}
 	argv = append(argv, overrides...)
 	argv = append(argv, args...)
 	cmd := exec.CommandContext(ctx, "git", argv...)
@@ -100,6 +137,8 @@ func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdi
 	cmd.Stdout, cmd.Stderr = &out, &stderr
 	if err := cmd.Run(); err != nil {
 		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			// Refusals are one typed line: collapse embedded newlines.
+			detail = strings.Join(strings.Fields(detail), " ")
 			return nil, fmt.Errorf("%v: %s", err, detail)
 		}
 		return nil, err
@@ -253,4 +292,30 @@ func zapRefCommands(creates [][2]string, deletes []string) []byte {
 	}
 	out.WriteString("commit\n")
 	return []byte(out.String())
+}
+
+// zapUserExcludesFile resolves the user's core.excludesFile from their real
+// global Git config (GIT_CONFIG_GLOBAL is neutralized in zap's Git calls).
+func zapUserExcludesFile() string {
+	cmd := exec.Command("git", "config", "--global", "--get", "core.excludesFile")
+	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0")
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
+	}
+	value := strings.TrimSpace(string(out))
+	if value == "" {
+		return ""
+	}
+	if rest, ok := strings.CutPrefix(value, "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return ""
+		}
+		value = filepath.Join(home, filepath.FromSlash(rest))
+	}
+	if !filepath.IsAbs(value) {
+		return ""
+	}
+	return value
 }

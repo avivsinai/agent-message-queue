@@ -137,7 +137,7 @@ func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v: %s", err, out)
 	}
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, []string{"delta"}); err != nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, []string{"delta"}, nil); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	restored := filepath.Join(dest, "delta")
@@ -168,6 +168,32 @@ func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T)
 	} else if head := strings.TrimSpace(string(out)); head == "" {
 		t.Fatal("no HEAD")
 	}
+	// The restored worktree is byte-identical to the source at export
+	// time: status --porcelain=v2 --branch must match.
+	sourceStatus, err := exec.Command("git", "-C", wt, "status", "--porcelain=v2", "--branch").CombinedOutput()
+	if err != nil {
+		t.Fatalf("source status: %v: %s", err, sourceStatus)
+	}
+	restoredStatus, err := exec.Command("git", "-C", restored, "status", "--porcelain=v2", "--branch").CombinedOutput()
+	if err != nil {
+		t.Fatalf("restored status: %v: %s", err, restoredStatus)
+	}
+	if zapNormalizeStatus(string(sourceStatus)) != zapNormalizeStatus(string(restoredStatus)) {
+		t.Fatalf("restored worktree differs from source:\nsource:\n%s\nrestored:\n%s", sourceStatus, restoredStatus)
+	}
+}
+
+// zapNormalizeStatus drops lines the two hosts legitimately differ on:
+// branch tracking lines.
+func zapNormalizeStatus(status string) string {
+	var keep []string
+	for _, line := range strings.Split(status, "\n") {
+		if strings.HasPrefix(line, "# branch.upstream") || strings.HasPrefix(line, "# branch.ab") {
+			continue
+		}
+		keep = append(keep, line)
+	}
+	return strings.Join(keep, "\n")
 }
 
 func TestZapWorktreeExportRefusesUnsafeStates(t *testing.T) {
@@ -268,7 +294,15 @@ func TestZapWorktreeExportRefusesUnsafeStates(t *testing.T) {
 		{
 			name: "shallow",
 			arm: func(t *testing.T, wt string) {
-				zapWrite(t, filepath.Join(zapGitDir(t, wt), "shallow"), strings.Repeat("a", 40)+"\n", 0o644)
+				shallow, err := runZapGit(context.Background(), wt, "rev-parse", "--git-path", "shallow")
+				if err != nil {
+					t.Fatalf("git-path shallow: %v", err)
+				}
+				shallowPath := strings.TrimSpace(shallow.String())
+				if !filepath.IsAbs(shallowPath) {
+					shallowPath = filepath.Join(wt, filepath.FromSlash(shallowPath))
+				}
+				zapWrite(t, shallowPath, strings.Repeat("a", 40)+"\n", 0o644)
 			},
 			code: "SHALLOW_CLONE",
 		},
@@ -358,11 +392,11 @@ func TestZapWorktreeImportRefusesDestinationCollisions(t *testing.T) {
 		t.Fatalf("clone: %v: %s", err, out)
 	}
 	// First import succeeds.
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil); err != nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	// Second import refuses: the path exists.
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil); err == nil || !strings.Contains(err.Error(), "DEST_EXISTS") {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err == nil || !strings.Contains(err.Error(), "DEST_EXISTS") {
 		t.Fatalf("second import must refuse: %v", err)
 	}
 }
@@ -394,7 +428,7 @@ func TestZapWorktreeImportRefusesCorruptArtifact(t *testing.T) {
 	if err := os.WriteFile(artifact, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil); err == nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err == nil {
 		t.Fatalf("corrupt artifact must refuse")
 	} else if !ZapActionRequired(err) {
 		t.Fatalf("refusal must be typed: %v", err)

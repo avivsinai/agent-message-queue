@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // ZapWorktreeManifest is the artifact's table of contents. Digests bind every
@@ -61,9 +63,6 @@ type ZapWorktreeFile struct {
 func ZapWorktreeExport(ctx context.Context, repo string, selected []string, artifact string) (*ZapWorktreeManifest, error) {
 	repoRoot, worktrees, err := zapResolveSelection(ctx, repo, selected)
 	if err != nil {
-		return nil, err
-	}
-	if err := zapCheckMembership(repoRoot); err != nil {
 		return nil, err
 	}
 	tx, err := zapTransactionID()
@@ -215,23 +214,32 @@ func zapSamePath(a, b string) bool {
 	return false
 }
 
-// zapCheckMembership implements the codec membership rule: the workspace
-// never carries the environment's AMQ root storage, .amqrc, or
-// .amq/launch.json.
-func zapCheckMembership(repoRoot string) error {
-	refuse := func(what string) error {
-		return zapRefuse("MEMBERSHIP", "%s is in the export scope; the workspace codec never carries it", what)
-	}
-	if zapFileExists(filepath.Join(repoRoot, ".amqrc")) {
-		return refuse(".amqrc")
-	}
-	if zapFileExists(filepath.Join(repoRoot, ".amq", "launch.json")) {
-		return refuse(".amq/launch.json")
-	}
-	if zapIsAMQRoot(repoRoot) {
-		return refuse("an AMQ root")
+// zapRefuseAMQRootWorktree refuses to export a worktree whose root is
+// itself AMQ root storage: its whole tree is environment state, not repo
+// bytes.
+func zapRefuseAMQRootWorktree(worktree string) error {
+	if zapIsAMQRoot(worktree) {
+		return zapRefuse("MEMBERSHIP", "%s is an AMQ root; the workspace codec never carries it", worktree)
 	}
 	return nil
+}
+
+// zapMembershipExcluded reports whether one slash path is excluded from
+// the export scope: the codec never carries the environment's AMQ root
+// storage, .amqrc, or .amq/launch.json, wherever they sit in a worktree.
+func zapMembershipExcluded(path string) bool {
+	if path == ".amqrc" || path == ".amq/launch.json" {
+		return true
+	}
+	if strings.HasPrefix(path, ".agent-mail/") {
+		rel := strings.TrimPrefix(path, ".agent-mail/")
+		if rel == "meta/config.json" || rel == "meta/config.json.lock" ||
+			rel == "bridge/identity" || rel == "bridge/host-id" ||
+			strings.HasPrefix(rel, "agents/") {
+			return true
+		}
+	}
+	return false
 }
 
 // zapIsAMQRoot reports whether a directory holds AMQ root storage.
@@ -271,6 +279,9 @@ func zapSnapshotWorktree(ctx context.Context, repoRoot, worktree, tx string) (*Z
 		HeadOID:   headOID,
 		Branch:    branch,
 		IndexTree: strings.TrimSpace(indexTree.String()),
+	}
+	if err := zapRefuseAMQRootWorktree(worktree); err != nil {
+		return nil, err
 	}
 	if err := zapCollectFiles(ctx, worktree, entry); err != nil {
 		return nil, err
@@ -317,8 +328,16 @@ func zapRefuseUnsafeState(ctx context.Context, worktree string) error {
 	if zapFileExists(filepath.Join(gitDir, "info", "sparse-checkout")) {
 		return zapRefuse("SPARSE_CHECKOUT", "%s: sparse checkout", worktree)
 	}
-	if zapFileExists(filepath.Join(gitDir, "shallow")) {
-		return zapRefuse("SHALLOW_CLONE", "%s: shallow clone", worktree)
+	// Shallow is repository state, not worktree state: resolve the common
+	// shallow file through git-path (the reply can be repo-relative).
+	if shallow, err := runZapGit(ctx, worktree, "rev-parse", "--git-path", "shallow"); err == nil {
+		reply := strings.TrimSpace(shallow.String())
+		if !filepath.IsAbs(reply) {
+			reply = filepath.Join(worktree, filepath.FromSlash(reply))
+		}
+		if zapFileExists(reply) {
+			return zapRefuse("SHALLOW_CLONE", "%s: shallow clone", worktree)
+		}
 	}
 	if promisor, err := runZapGit(ctx, worktree, "config", "--get-regexp", `^remote\..*\.promisor$|^extensions\.partialclone$`); err == nil && strings.TrimSpace(promisor.String()) != "" {
 		return zapRefuse("PARTIAL_CLONE", "%s: partial clone", worktree)
@@ -441,11 +460,21 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 	}
 	names := make([]string, 0, len(modes))
 	for name := range modes {
+		// Membership applies to every selected worktree, at any depth.
+		if zapMembershipExcluded(name) {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)
 	if len(names) > zapMaxEntries {
 		return zapRefuse("TOO_MANY_FILES", "%s has more than %d selected files", worktree, zapMaxEntries)
+	}
+	if err := zapRefuseNameCollisions(worktree, names); err != nil {
+		return err
+	}
+	if err := zapRefusePathFilters(ctx, worktree, names); err != nil {
+		return err
 	}
 	for _, name := range names {
 		if err := zapCollectOne(worktree, name, modes[name], entry); err != nil {
@@ -455,11 +484,67 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 	return nil
 }
 
+// zapRefuseNameCollisions refuses two selected paths that the destination
+// filesystem could not tell apart: case folding or Unicode normalization.
+func zapRefuseNameCollisions(worktree string, names []string) error {
+	type fold struct {
+		lower string
+		nfc   string
+		nfd   string
+	}
+	seen := map[fold]string{}
+	for _, name := range names {
+		lower := strings.ToLower(name)
+		key := fold{
+			lower: lower,
+			nfc:   normNFC(lower),
+			nfd:   normNFD(lower),
+		}
+		if first, ok := seen[key]; ok && first != name {
+			return zapRefuse("NAME_COLLISION", "%s: %s and %s are not distinguishable on the destination filesystem", worktree, first, name)
+		}
+		seen[key] = name
+	}
+	return nil
+}
+
+// zapRefusePathFilters refuses any selected path a conversion filter (LFS
+// and friends) claims: filter artifacts do not move.
+func zapRefusePathFilters(ctx context.Context, worktree string, names []string) error {
+	if len(names) == 0 {
+		return nil
+	}
+	var stdin strings.Builder
+	for _, name := range names {
+		stdin.WriteString(name)
+		stdin.WriteString("\x00")
+	}
+	attrs, err := runZapGitStdin(ctx, worktree, nil, []byte(stdin.String()), "check-attr", "--stdin", "-z", "filter")
+	if err != nil {
+		return zapRefuse("WORKTREE_UNREADABLE", "cannot read the attributes of %s: %v", worktree, err)
+	}
+	// check-attr --stdin -z emits one record per path as three NUL
+	// fields: path, attribute name, value.
+	fields := strings.Split(attrs.String(), "\x00")
+	for i := 0; i+2 < len(fields); i += 3 {
+		value := fields[i+2]
+		if value != "unspecified" && value != "" {
+			return zapRefuse("LFS", "%s: a conversion filter (%s) is in effect on selected paths", worktree, value)
+		}
+	}
+	return nil
+}
+
 func zapCollectOne(worktree, name, gitMode string, entry *ZapWorktreeEntry) error {
-	if name == "" || strings.Contains(name, "..") {
-		return zapRefuse("UNSAFE_PATH", "%s: unsafe path in %s", name, worktree)
+	if err := zapValidateRelPath("collected path", name); err != nil {
+		return err
 	}
 	full := filepath.Join(worktree, filepath.FromSlash(name))
+	// Export never reads through a symlinked directory: git reports a path
+	// under a replaced directory as deleted, so record it absent.
+	if err := zapRefuseSymlinkAncestor(worktree, full); err != nil {
+		return err
+	}
 	info, err := os.Lstat(full)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -478,12 +563,10 @@ func zapCollectOne(worktree, name, gitMode string, entry *ZapWorktreeEntry) erro
 	case info.Mode().IsRegular():
 		file := ZapWorktreeFile{Path: name}
 		switch gitMode {
-		case "100755":
-			file.Mode = "100755"
-		case "100644", "120000", "":
-			// A tracked file keeps its index mode; an untracked file keeps
-			// its on-disk executable bit.
-			if gitMode == "" && info.Mode().Perm()&0o100 != 0 {
+		case "100755", "100644", "120000", "":
+			// The exec bit comes from the working file, not the index: an
+			// unstaged chmod +x must survive the move.
+			if info.Mode().Perm()&0o100 != 0 {
 				file.Mode = "100755"
 			} else {
 				file.Mode = "100644"
@@ -500,6 +583,8 @@ func zapCollectOne(worktree, name, gitMode string, entry *ZapWorktreeEntry) erro
 		}
 		file.Size, file.SHA256 = size, digest
 		entry.Files = append(entry.Files, file)
+	case info.IsDir():
+		return zapRefuseNestedRepository(worktree, name, info)
 	default:
 		return zapRefuse("UNSUPPORTED_FILE_TYPE", "%s in %s is not a regular file or symlink", name, worktree)
 	}
@@ -526,7 +611,7 @@ func zapReportOmissions(ctx context.Context, repoRoot string, entries []ZapWorkt
 		omitted = append(omitted, fmt.Sprintf(format, args...))
 	}
 	if stashes, err := runZapGit(ctx, repoRoot, "stash", "list"); err == nil {
-		if count := len(strings.Fields(strings.ReplaceAll(strings.TrimSpace(stashes.String()), "\n", " "))); count > 0 {
+		if count := zapNonEmptyLines(stashes.String()); count > 0 {
 			what := "entries"
 			if count == 1 {
 				what = "entry"
@@ -639,26 +724,45 @@ func zapCreateBundle(ctx context.Context, repoRoot, tx string, entries []ZapWork
 // zapRefuseBridgeIdentity scans every changed path in the bundled history
 // and refuses a bridge identity or host id file.
 func zapRefuseBridgeIdentity(ctx context.Context, repoRoot string, refs []string) error {
-	paths, err := runZapGit(ctx, repoRoot, append([]string{"log", "--format=", "--name-only", "--no-renames", "-z"}, refs...)...)
+	paths, err := runZapGit(ctx, repoRoot, append([]string{"log", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", "-z"}, refs...)...)
 	if err != nil {
 		return zapRefuse("BUNDLE_FAILED", "cannot walk the bundled history: %v", err)
 	}
 	for _, field := range strings.Split(paths.String(), "\x00") {
-		switch strings.TrimSpace(field) {
-		case "bridge/identity", "bridge/host-id":
-			return zapRefuse("SECRET_MATERIAL", "the bundled history contains a bridge identity file; remove it from history before export")
+		path := strings.TrimSpace(field)
+		if path == "" {
+			continue
+		}
+		// The identity files can sit at any AMQ root depth.
+		suffix := path
+		if idx := strings.LastIndex(path, "/bridge/"); idx >= 0 {
+			suffix = path[idx+len("/bridge/"):]
+		}
+		if suffix == "identity" || suffix == "host-id" {
+			return zapRefuse("SECRET_MATERIAL", "the bundled history contains a bridge identity file (%s); remove it from history before export", path)
 		}
 	}
 	return nil
 }
 
 // zapWriteArtifact writes the one artifact file: manifest, bundle, sidecar.
+// The bytes land in a sibling temp file first; the artifact path appears
+// only when the whole tar is written, so a partial artifact is never
+// visible at the destination.
 func zapWriteArtifact(path string, manifest *ZapWorktreeManifest, bundle []byte, worktrees []string) error {
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	temp, err := os.CreateTemp(filepath.Dir(path), ".amq-zap-artifact-")
 	if err != nil {
-		return zapRefuse("ARTIFACT_UNWRITABLE", "cannot create %s: %v", path, err)
+		return zapRefuse("ARTIFACT_UNWRITABLE", "cannot create the artifact temp file: %v", err)
 	}
-	defer func() { _ = out.Close() }()
+	tempPath := temp.Name()
+	defer func() {
+		_ = temp.Close()
+		_ = os.Remove(tempPath)
+	}()
+	if err := os.Chmod(tempPath, 0o600); err != nil {
+		return zapRefuse("ARTIFACT_UNWRITABLE", "cannot secure the artifact temp file: %v", err)
+	}
+	out := temp
 	tw := tar.NewWriter(out)
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {
@@ -719,5 +823,63 @@ func zapWriteArtifact(path string, manifest *ZapWorktreeManifest, bundle []byte,
 	if err := tw.Close(); err != nil {
 		return err
 	}
-	return out.Close()
+	if err := out.Close(); err != nil {
+		return zapRefuse("ARTIFACT_UNWRITABLE", "cannot write %s: %v", path, err)
+	}
+	if err := os.Rename(tempPath, path); err != nil {
+		return zapRefuse("ARTIFACT_UNWRITABLE", "cannot publish %s: %v", path, err)
+	}
+	return nil
+}
+
+// normNFC and normNFD normalize one path for the destination-filesystem
+// collision check.
+func normNFC(s string) string { return norm.NFC.String(s) }
+
+func normNFD(s string) string { return norm.NFD.String(s) }
+
+// zapRefuseSymlinkAncestor refuses any collected path whose parent chain
+// contains a symlink: the working bytes would be read through it.
+func zapRefuseSymlinkAncestor(worktree, full string) error {
+	rel, err := filepath.Rel(worktree, full)
+	if err != nil || rel == "." {
+		return nil
+	}
+	components := strings.Split(filepath.ToSlash(rel), "/")
+	components = components[:len(components)-1] // the path itself may be a symlink; only its ancestors matter
+	current := worktree
+	for _, component := range components {
+		if component == "" || component == "." || component == ".." {
+			continue
+		}
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return zapRefuse("UNSAFE_PATH", "%s: %s sits under the symlink %s", worktree, full, current)
+		}
+	}
+	return nil
+}
+
+// zapRefuseNestedRepository refuses an untracked directory that is itself
+// a nested Git repository: its contents are not part of this worktree.
+func zapRefuseNestedRepository(worktree, name string, info os.FileInfo) error {
+	if info.IsDir() && zapFileExists(filepath.Join(worktree, filepath.FromSlash(name), ".git")) {
+		return zapRefuse("NESTED_REPOSITORY", "%s: %s is a nested Git repository; add it as a worktree or submodule", worktree, name)
+	}
+	return nil
+}
+
+// zapNonEmptyLines counts the non-empty lines of one command reply.
+func zapNonEmptyLines(text string) int {
+	count := 0
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) != "" {
+			count++
+		}
+	}
+	return count
 }

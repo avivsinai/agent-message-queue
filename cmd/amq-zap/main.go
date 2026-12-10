@@ -16,6 +16,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
@@ -95,7 +96,7 @@ func zapRunExport(args []string, jsonOut bool) int {
 		return zapPrintJSON(manifest)
 	}
 	for _, entry := range manifest.Worktrees {
-		fmt.Printf("exported %s (head %s)\n", entry.Path, shortOID(entry.HeadOID))
+		fmt.Printf("exported %s id %s (head %s)\n", entry.Path, entry.ID, shortOID(entry.HeadOID))
 	}
 	for _, line := range manifest.Omitted {
 		fmt.Printf("omitted: %s\n", line)
@@ -108,8 +109,9 @@ func zapRunImport(args []string, jsonOut bool) int {
 	fs := flag.NewFlagSet("import", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	repo := fs.String("repo", "", "destination repository root (required)")
-	var at zapListVar
-	fs.Var(&at, "at", "worktree path or id to import (repeatable)")
+	var at, worktrees zapListVar
+	fs.Var(&at, "at", "place a worktree at PATH: worktree-id=PATH (repeatable; ids print at export)")
+	fs.Var(&worktrees, "worktree", "worktree id or recorded path to import (repeatable; default all)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -117,7 +119,11 @@ func zapRunImport(args []string, jsonOut bool) int {
 		zapUsage()
 		return 2
 	}
-	manifest, err := workspace.ZapWorktreeImport(context.Background(), *repo, fs.Arg(0), at)
+	placements, err := zapParseAt(at)
+	if err != nil {
+		return zapReportError(err)
+	}
+	manifest, err := workspace.ZapWorktreeImport(context.Background(), *repo, fs.Arg(0), worktrees, placements)
 	if err != nil {
 		return zapReportError(err)
 	}
@@ -128,6 +134,22 @@ func zapRunImport(args []string, jsonOut bool) int {
 		fmt.Printf("imported %s (head %s)\n", entry.Path, shortOID(entry.HeadOID))
 	}
 	return 0
+}
+
+// zapParseAt parses --at id=PATH placements.
+func zapParseAt(at []string) (map[string]string, error) {
+	if len(at) == 0 {
+		return nil, nil
+	}
+	placements := make(map[string]string, len(at))
+	for _, item := range at {
+		id, path, found := strings.Cut(item, "=")
+		if !found || id == "" || path == "" {
+			return nil, workspace.ZapUsageError("--at expects worktree-id=PATH: " + item)
+		}
+		placements[id] = path
+	}
+	return placements, nil
 }
 
 func zapPrintJSON(manifest *workspace.ZapWorktreeManifest) int {

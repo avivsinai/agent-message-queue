@@ -12,13 +12,14 @@ worktree section of the AMQ workspace spec.
 
 ```sh
 amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
-amq-zap worktree import --repo DIR [--at PATH ...] FILE
+amq-zap worktree import --repo DIR [--worktree ID ...] [--at ID=PATH ...] FILE
 ```
 
 Both commands accept `--json` (manifest on stdout). Flags come before the
-artifact path. An empty selection selects every registered worktree;
-`--worktree`/`--at` take repository-relative or absolute paths (import also
-accepts an entry id from the manifest).
+artifact path. An empty selection selects every registered worktree. Export
+prints each worktree's id next to its path; on import, `--worktree` selects
+ids or recorded paths, and `--at ID=PATH` places a worktree at a different
+repository-relative path than the one it was recorded under.
 
 ## Artifact
 
@@ -40,8 +41,10 @@ manifest's `omitted` array.
 
 ## Refusals
 
-The codec fails closed before any artifact is written or any byte lands.
-Each refusal is one typed line and exit 6 (`AMQ_ZAP_*`):
+Every command fails closed: nothing is written until every check has
+passed, and a failure during the import removes the worktrees, branches,
+refs, and staging it created. Each refusal is one typed line, prefixed with
+its code, and exits 6 (`AMQ_ZAP_*`):
 
 | Code | Condition |
 | --- | --- |
@@ -59,13 +62,21 @@ Each refusal is one typed line and exit 6 (`AMQ_ZAP_*`):
 | `UNSUPPORTED_FILE_TYPE` | fifo, socket, device, or Git index mode outside 100644/100755/120000 |
 | `TOO_MANY_FILES` | more than 200,000 selected files |
 | `WORKTREE_CHANGED` | a file changed while the artifact was written |
-| `DEST_EXISTS` / `BRANCH_CONFLICT` | the destination already holds that worktree path, or the branch head differs |
+| `DEST_EXISTS` | the destination already holds that worktree path, or the path is a registered worktree |
+| `BRANCH_CONFLICT` | the recorded branch exists at a different commit or is checked out in another destination worktree |
 | `DIGEST_MISMATCH` | manifest digest does not match the bundle or a sidecar byte |
-| `SECRET_MATERIAL` | the bundled history contains a bridge identity or host id file |
+| `SECRET_MATERIAL` | the bundled history contains a bridge identity or host id file at any depth |
+| `IMPORT_IN_PROGRESS` | another import holds the destination's lock |
+| `NAME_COLLISION` | two selected paths the destination filesystem cannot distinguish (case folding or Unicode) |
+| `ARTIFACT_CORRUPT` / `ARTIFACT_UNREADABLE` / `ARTIFACT_UNWRITABLE` | the artifact is damaged, unreadable, or its path unwritable |
+| `NOT_IN_ARTIFACT` | a selected id or path is not in the artifact |
 
 ## Environment
 
 The export never writes the user's index, branches, or user refs. The import
-creates worktrees detached at the bundled HEAD, restores the index through a
+creates worktrees detached at the bundled HEAD inside a private staging
+directory under the destination's git dir, restores the index through a
 temporary index file, and writes the sidecar bytes with digest and size
-verification.
+verification, never through a symlink. The artifact appears at its path only
+when complete (written to a temp file first), and a lock file
+`.git/amq-zap-import.lock` exists only while an import runs.

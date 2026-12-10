@@ -63,11 +63,11 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 	if out, err := zapTestGit("clone", "-q", "--no-local", repo, clone); err != nil {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
-	code := run([]string{"worktree", "import", "--repo", clone, "--at", "delta", artifact})
+	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--at", "delta=placed", artifact})
 	if code != 0 {
 		t.Fatalf("import exit code = %d, want 0", code)
 	}
-	raw, err := os.ReadFile(filepath.Join(clone, "delta", "dirty.txt"))
+	raw, err := os.ReadFile(filepath.Join(clone, "placed", "dirty.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
