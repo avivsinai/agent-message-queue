@@ -40,7 +40,7 @@ type ownerActionSpec struct {
 	indeterminateText string
 	expiredText       string
 	plan              func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string)
-	preReserve        func(ctx context.Context, store board.Store, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string
+	preReserve        func(ctx context.Context, store board.Store, model board.Model, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string
 	execute           func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome
 	interpret         func(q board.AnswerRequest, plan ownerActionPlan, raw []byte, cmdErr error) ownerActionOutcome
 }
@@ -197,7 +197,8 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		return refuse("owner mailbox identity changed or request ended before dispatch")
 	}
 	if spec.preReserve != nil {
-		if why := spec.preReserve(ctx, store, pinned, plan, q); why != "" {
+		model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
+		if why := spec.preReserve(ctx, store, model, pinned, plan, q); why != "" {
 			return refuse(why)
 		}
 	}

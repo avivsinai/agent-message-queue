@@ -1,0 +1,1 @@
+{"schema":"amq/launch-close/v1","session":"s2","generation":"launch-s2","binding":"retained","dry_run":true,"outcome":"action_required","reason":"seat_live_or_unverified","exit_code":6,"action_required":true}

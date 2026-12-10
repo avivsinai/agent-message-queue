@@ -1053,9 +1053,47 @@ authenticated pinned-root selection, validates that session in the published
 roster, and validates the recipient in the child roster. The command supplies
 the canonical direct thread and reads literal text on stdin. It requires an
 owner-unpinned serve process, under the same guard as browser answers.
-Named-session plates keep
-their copy-only send commands; no session field can turn
-the form into a cross-session or fanout send.
+The close-team handoff uses the same authenticated route to a declared lead
+in the pinned named session. Other named-session plates keep their copy-only
+send commands; no session field can select a cross-project or fanout send.
+
+Every Close/Reopen preview and command resolves and validates the selected
+session's authenticated context. The board's base identity cannot substitute
+for that session.
+
+A close preview with `binding: absent` does not alone make a session a
+closed managed launch. The Floor withholds launch controls when such a
+session has a live seat, or has neither reboot eligibility nor a saved
+launch conversation. When the launch has a durable `closed_at`, presence
+activity at or before it does not count as live; later activity does. A live
+notifier still blocks Reopen. Closes without that timestamp retain the usual
+presence-age rule. The action route requires the same published managed
+launch classification before permitting Close or Reopen.
+
+For a managed launch, the Floor offers Close only for a vacant or exited
+team, then runs `amq launch close --session NAME --if-generation GENERATION
+--json` after confirmation. This preserves mail and conversation records. It
+does not pass `--stop` or signal a live seat. If the team is live or cannot be
+verified, the page waits for the team to exit. Exactly one published `lead`
+identity enables "Ask the lead to close"; its handoff asks the lead to let
+every coder exit, confirm their exits, exit itself, and report back. Zero or
+multiple published leads disable the handoff; the board does not guess.
+Confirmed Close and Reopen, or a publication outside the waiting state, clear
+the stored close-request wait before the next team generation.
+
+Reopen uses `amq session resume NAME --json` for a closed session only after
+every configured non-human seat has a ready saved launch conversation, and
+requires every returned conversation disposition to be `resumed`. An eligible
+previous-boot launch instead uses `amq launch resume --session NAME
+--if-generation GENERATION --json`. Both paths execute only for the selected
+session and never silently start fresh conversations. Stale or unavailable
+previews disable the action. A failed reboot-resume preview is a refusal even
+when its decoded row says `eligible`; a typed ineligible row supplies its
+reason. Before dispatch, a fresh preview checks the
+saved state and exact generation. An execution whose result cannot be
+confirmed is indeterminate, logged by action id and session, and never
+retried automatically; the page tells the owner to inspect the selected
+session's state.
 
 Each owner-action attempt (`send.handle` on Floor, and `dispatch.assign`, `dispatch.reopen`,
 `dispatch.move`, `dispatch.finish` on Roadmap and Projects) carries an

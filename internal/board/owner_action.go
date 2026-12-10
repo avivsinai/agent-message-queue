@@ -58,7 +58,7 @@ func validOwnerSendShape(q AnswerRequest) bool {
 	return q.Action == ActionSendHandle && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
 		(q.Kind == "todo" || q.Kind == "question") && validHandle(q.Handle) &&
 		(q.Session == "" || validHandle(q.Session)) && strings.TrimSpace(q.Text) != "" &&
-		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+		q.Generation == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 }
 
 func ValidateOwnerSend(q AnswerRequest) bool {
@@ -115,7 +115,7 @@ func validDispatchPR(pr string) bool {
 }
 
 func validDispatchShape(q AnswerRequest) bool {
-	if !validOwnerActionID(q.ActionID) || !validDispatchItem(q.Item) || q.Option != "" || q.Kind != "" ||
+	if !validOwnerActionID(q.ActionID) || !validDispatchItem(q.Item) || q.Option != "" || q.Kind != "" || q.Generation != "" ||
 		(q.Session != "" && !validHandle(q.Session)) || (q.Expect != "" && !validMessageID(q.Expect)) {
 		return false
 	}
@@ -204,6 +204,8 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	switch q.Action {
 	case ActionSendHandle:
 		return ownerSendFingerprint(q), nil
+	case ActionCloseSession, ActionResumeSession:
+		return ownerLaunchFingerprint(q), nil
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return dispatchFingerprint(q), nil
 	default:
