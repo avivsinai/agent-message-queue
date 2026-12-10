@@ -28,17 +28,18 @@ func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 	incomplete := map[SessionRef]bool{}
 	homes := map[SessionRef]string{}
 	for _, account := range r.Accounts {
+		home := CanonicalHome(account.Home)
 		for _, session := range account.Sessions {
 			ref := SessionRef{Harness: session.Harness, ID: session.ID}
-			home, known := sessionHome(session)
-			if !known && account.Home != "" {
-				home, known = CanonicalHome(account.Home), true
+			sessionHome, known := sessionHome(session)
+			if !known && home != "" {
+				sessionHome, known = home, true
 			}
 			if known {
-				if previous, exists := homes[ref]; exists && previous != home {
+				if previous, exists := homes[ref]; exists && previous != sessionHome {
 					incomplete[ref] = true
 				}
-				homes[ref] = home
+				homes[ref] = sessionHome
 			}
 		}
 	}
@@ -47,17 +48,18 @@ func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 		if harness == "" && len(account.Sessions) > 0 {
 			harness = account.Sessions[0].Harness
 		}
-		unknownCoverage := account.Unlisted || account.Read != account.Files || account.Skipped > 0 || account.Unverified > 0 || account.CoveragePartial
+		unknownCoverage := account.Unlisted || account.Read != account.Files || account.Skipped > 0 || account.Unverified > 0
 		if unknownCoverage {
-			for ref, home := range homes {
-				if ref.Harness == harness && home == CanonicalHome(account.Home) {
+			home := CanonicalHome(account.Home)
+			for ref, sessionHome := range homes {
+				if ref.Harness == harness && sessionHome == home {
 					incomplete[ref] = true
 				}
 			}
 		}
 		for _, id := range account.ListedIDs {
 			ref := SessionRef{Harness: harness, ID: id}
-			if _, mapped := mapping[ref]; mapped && (unknownCoverage || account.Unlisted) {
+			if _, mapped := mapping[ref]; mapped && unknownCoverage {
 				incomplete[ref] = true
 			}
 		}
@@ -123,12 +125,9 @@ func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 	})
 }
 
-// sessionHome returns the physical-home identity already encoded in the
-// reader's account key. Login-account keys do not prove which home a
-// conversation came from, so they are not positive scan evidence.
+// sessionHome returns physical-home evidence already present in the scan.
 func sessionHome(session Session) (string, bool) {
-	prefix := ProviderForHarness(session.Harness) + "@"
-	home, ok := strings.CutPrefix(session.AccountKey, prefix)
+	home, ok := strings.CutPrefix(session.AccountKey, ProviderForHarness(session.Harness)+"@")
 	if !ok || home == "" || strings.HasSuffix(home, "#unattributed") {
 		return "", false
 	}
