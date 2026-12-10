@@ -70,9 +70,9 @@ func TestObservedModelUncertainBindingStaysUnknown(t *testing.T) {
 		conversation Conversation
 		observations []usage.ModelObservation
 	}{
-		{name: "missing start", conversation: conversation, observations: []usage.ModelObservation{{Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-a"}}},
-		{name: "revoked binding", start: at.Add(-time.Hour), conversation: Conversation{Session: seat.Session, Handle: seat.Handle, Provider: usage.Pi, ID: "native-1", State: "revoked"}, observations: []usage.ModelObservation{{Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-a"}}},
-		{name: "same-time conflict", start: at.Add(-time.Hour), conversation: conversation, observations: []usage.ModelObservation{{Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-a"}, {Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-b"}}},
+		{name: "missing start", conversation: conversation, observations: []usage.ModelObservation{{Session: seat.Session, Handle: seat.Handle, Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-a"}}},
+		{name: "revoked binding", start: at.Add(-time.Hour), conversation: Conversation{Session: seat.Session, Handle: seat.Handle, Provider: usage.Pi, ID: "native-1", State: "revoked"}, observations: []usage.ModelObservation{{Session: seat.Session, Handle: seat.Handle, Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-a"}}},
+		{name: "same-time conflict", start: at.Add(-time.Hour), conversation: conversation, observations: []usage.ModelObservation{{Session: seat.Session, Handle: seat.Handle, Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-a"}, {Session: seat.Session, Handle: seat.Handle, Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-b"}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var roster []RosterEntry
