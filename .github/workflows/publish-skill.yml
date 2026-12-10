@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Immutable source tag only; select the default branch in Use workflow from"
+        description: "Immutable source tag vX.Y.Z; select the default branch in Use workflow from"
         required: true
         type: string
       alias-from-skill:
@@ -36,6 +36,18 @@ jobs:
             exit 1
           fi
 
+      - name: Resolve version from tag
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$INPUT_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "ERROR: tag must be vX.Y.Z with a stable numeric version, got: $INPUT_TAG" >&2
+            exit 1
+          fi
+          echo "version=${INPUT_TAG#v}"
+          echo "version=${INPUT_TAG#v}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
@@ -62,17 +74,6 @@ jobs:
           umask 077
           mkdir -p ~/.skild
           printf '%s' "$SKILD_AUTH_JSON" > ~/.skild/registry-auth.json
-
-      - name: Resolve version from tag
-        id: version
-        run: |
-          TAG="${{ inputs.tag }}"
-          VERSION="${TAG#v}"
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' || {
-            echo "ERROR: version '$VERSION' is not semver"
-            exit 1
-          }
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Verify release metadata
         run: ./scripts/check-release-version.sh "${{ steps.version.outputs.version }}"
