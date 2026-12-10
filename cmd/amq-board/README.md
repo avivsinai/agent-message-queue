@@ -1139,9 +1139,9 @@ mentioned bead ID does not merge tasks or admit new work. Public keys replace
 the base with an opaque reference before `#`, and message namespaces, roots and
 copy roots use opaque references too. Owner attach, detach, dismiss, cancel,
 reopen, answer, overrule and standing-order withdrawal actions resolve these
-public keys against the private exact keys; legacy raw keys still work. The `amq thread --root` copy
-command and exact-settlement `amq reply --root` command keep the actual roots
-required for routing; they are built before public message projection.
+public keys against the private exact keys; legacy raw keys still work. Printed thread and settlement
+commands route through `amq env --session` and the project identity check,
+not a raw queue root; they are built before public message projection.
 
 To move a retained attachment, use `detach` on its source and `attach` on
 its destination. Stored redirects, aliases, attachments and the read-only

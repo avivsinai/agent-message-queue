@@ -308,6 +308,24 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 }
 
 // A board started by a seat must refuse owner answers before delivery.
+func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
+	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
+	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
+	state := board.Snapshot{Messages: map[string]board.Message{
+		a + "#" + id: {Key: a + "#" + id, ID: id},
+		b + "#" + id: {Key: b + "#" + id, ID: id},
+	}}
+	public := board.PublicMessageKey(a + "#" + id)
+	for _, action := range []string{"answer", "overrule", "withdraw-order"} {
+		t.Run(action, func(t *testing.T) {
+			_, err := planOwnerMessage("/r/base", state, board.Model{}, board.AnswerRequest{Action: action, Item: public})
+			if err == nil || !strings.Contains(err.Error(), "message not found") {
+				t.Fatalf("ambiguous public key reached owner planning: %v", err)
+			}
+		})
+	}
+}
+
 func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail","obligation_max_age":"1ns"}`), 0o600); err != nil {
