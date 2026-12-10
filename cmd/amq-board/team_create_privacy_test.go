@@ -35,7 +35,7 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 		"Version": "version", "Request": "request", "Repository": "repository", "Coordinator": "coordinator",
 		"SessionRoot": "session_root", "SessionRootID": "session_root_id", "HubConfigSHA256": "hub_config_sha256",
 		"Fleet": "-", "FleetData": "fleet_data", "FleetPath": "fleet_path", "Launcher": "launcher", "Created": "created",
-		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "SubjectDigest": "subject_digest", "Choices": "choices", "Mission": "mission",
+		"SetupDigest": "setup_digest", "DeclarationFiles": "declaration_files", "DeclarationDirCreated": "declaration_dir_created", "SubjectDigest": "subject_digest", "Choices": "choices", "Mission": "mission",
 	}
 	for i := 0; i < typeOfPlan.NumField(); i++ {
 		field := typeOfPlan.Field(i)
@@ -89,7 +89,7 @@ func assertTeamCreatePublicFaces(t *testing.T, plan teamCreatePlan, faces map[st
 		"fleet bytes":              string(plan.FleetData),
 		"fleet JSON byte encoding": base64.StdEncoding.EncodeToString(plan.FleetData),
 	}
-	privateKeys := []string{"session_root", "session_root_id", "fleet_data", "fleet_path", "project_root", "hub_config_sha256", "declaration_files"}
+	privateKeys := []string{"session_root", "session_root_id", "fleet_data", "fleet_path", "project_root", "hub_config_sha256", "declaration_files", "declaration_dir_created"}
 	if len(faces) == 0 {
 		t.Fatal("no public team faces collected")
 	}

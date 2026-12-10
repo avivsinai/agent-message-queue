@@ -54,7 +54,7 @@ var document={createElement:function(){return {dataset:{}};}};
 ` + newTeamJSFunction(t, pageJS, "renderChoices", "    function presentChoices") + `
 renderChoices();
 var text=note.children.map(function(node){return node.textContent;}).join(" ")+" "+list.children.map(function(node){return node.textContent;}).join(" ");
-if (note.children.length !== pendingChoice.choices.length) throw new Error("launch reasons are not one per line");
+if (note.children.length !== pendingChoice.choices.length+1) throw new Error("launch reasons or hidden-choice notice are not one per line");
 ` + strings.Join(func() []string {
 		checks := []string{}
 		for _, choice := range choices {
@@ -62,7 +62,7 @@ if (note.children.length !== pendingChoice.choices.length) throw new Error("laun
 		}
 		return checks
 	}(), "\n") + `
-for (const expected of ["Launch trust","Previous conversation","Existing launch","Unsupported capability","Launch decision","Confirm the exact launch configuration before trusting it.","The previous conversation is stale. Start fresh once, or abort.","Confirm the existing launch before rebinding it.","The existing launch belongs to another queue or project. Choose an offered action."]) {
+for (const expected of ["Launch trust","Previous conversation","Existing launch","Unsupported capability","Launch decision","Confirm the exact launch configuration before trusting it.","The previous conversation is stale. Start fresh once, or abort.","Confirm the existing launch before rebinding it.","The existing launch belongs to another queue or project. Choose an offered action.","A newer AMQ offered a choice this board does not know."]) {
   if (!text.includes(expected)) throw new Error("missing plain launch words: "+expected+" in "+text);
 }
 var futureButtons=list.children.filter(function(node){return node.dataset.newTeamChoiceIndex === pendingChoice.choices.length-1;});

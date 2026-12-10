@@ -846,6 +846,7 @@
     "Created": false,
     "SetupDigest": false,
     "DeclarationFiles": false,
+    "DeclarationDirCreated": false,
     "SubjectDigest": false,
     "Choices": false,
     "Mission": false

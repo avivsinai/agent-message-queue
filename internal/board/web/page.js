@@ -510,9 +510,10 @@
       }
       if (!pendingChoice) { return; }
       var labels = {trust_exact_subject:"Trust this exact launch", deny:"Deny this launch", fresh_once:"Start fresh once", abort:"Abort launch", close_old:"Close the old layout", leave_old:"Keep the old layout", accept_degraded:"Continue with reduced capability"};
+      var hiddenUnknown = false;
       pendingChoice.choices.forEach(function (choice, index) {
         choice.allowed_decisions.forEach(function (decision) {
-          if (!labels[decision] || !kinds[choice.kind] && decision !== "abort") { return; }
+          if (!labels[decision] || !kinds[choice.kind] && decision !== "abort") { hiddenUnknown = true; return; }
           var button = document.createElement("button");
           button.type = "button";
           button.dataset.newTeamChoiceIndex = index;
@@ -522,6 +523,11 @@
           list.appendChild(button);
         });
       });
+      if (hiddenUnknown) {
+        var warning = document.createElement("li");
+        warning.textContent = "A newer AMQ offered a choice this board does not know.";
+        notes.appendChild(warning);
+      }
     }
     function presentChoices(value, id, choices) {
       if (!choices.every(function (choice) {

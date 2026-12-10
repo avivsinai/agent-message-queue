@@ -49,23 +49,24 @@ const (
 // teamCreatePlan is private owner state. It never travels in a browser
 // response; only its original immutable request and typed choices are public.
 type teamCreatePlan struct {
-	Version          int                          `json:"version"`
-	Request          board.TeamCreateRequest      `json:"request"`
-	Repository       board.TeamRepository         `json:"repository"`
-	Coordinator      board.TeamCoordinator        `json:"coordinator"`
-	SessionRoot      string                       `json:"session_root"`
-	SessionRootID    string                       `json:"session_root_id"`
-	HubConfigSHA256  string                       `json:"hub_config_sha256"`
-	Fleet            internallaunch.ProjectConfig `json:"-"`
-	FleetData        []byte                       `json:"fleet_data"`
-	FleetPath        string                       `json:"fleet_path"`
-	Launcher         string                       `json:"launcher"`
-	Created          time.Time                    `json:"created"`
-	SetupDigest      string                       `json:"setup_digest,omitempty"`
-	DeclarationFiles []teamDeclarationFileState   `json:"declaration_files,omitempty"`
-	SubjectDigest    string                       `json:"subject_digest,omitempty"`
-	Choices          []board.TeamCreateChoice     `json:"choices,omitempty"`
-	Mission          board.AnswerResult           `json:"mission,omitempty"`
+	Version               int                          `json:"version"`
+	Request               board.TeamCreateRequest      `json:"request"`
+	Repository            board.TeamRepository         `json:"repository"`
+	Coordinator           board.TeamCoordinator        `json:"coordinator"`
+	SessionRoot           string                       `json:"session_root"`
+	SessionRootID         string                       `json:"session_root_id"`
+	HubConfigSHA256       string                       `json:"hub_config_sha256"`
+	Fleet                 internallaunch.ProjectConfig `json:"-"`
+	FleetData             []byte                       `json:"fleet_data"`
+	FleetPath             string                       `json:"fleet_path"`
+	Launcher              string                       `json:"launcher"`
+	Created               time.Time                    `json:"created"`
+	SetupDigest           string                       `json:"setup_digest,omitempty"`
+	DeclarationFiles      []teamDeclarationFileState   `json:"declaration_files,omitempty"`
+	DeclarationDirCreated bool                         `json:"declaration_dir_created,omitempty"`
+	SubjectDigest         string                       `json:"subject_digest,omitempty"`
+	Choices               []board.TeamCreateChoice     `json:"choices,omitempty"`
+	Mission               board.AnswerResult           `json:"mission,omitempty"`
 }
 
 type teamDeclarationFileState struct {
@@ -695,11 +696,12 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 		}
 		record.State = teamSetupPreview
 	}
-	declarationFiles, err := teamDeclarationSnapshot(plan)
+	declarationFiles, declarationDirCreated, err := teamDeclarationSnapshot(plan)
 	if err != nil {
 		return teamCreateFailure(result, teamSetupApplying, "setup rollback state could not be validated; inspect the board log", err)
 	}
 	plan.DeclarationFiles = declarationFiles
+	plan.DeclarationDirCreated = declarationDirCreated
 	if err := teamSaveProgress(store, q, teamSetupPreview, teamSetupApplying, result, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply authorization could not be saved", err)
 	}
