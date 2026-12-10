@@ -14,7 +14,7 @@ import (
 
 func runPeer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("peer subcommand is required (add, list, remove, line)")
+		return fmt.Errorf("peer subcommand is required (add, list, remove, line, pair)")
 	}
 	switch args[0] {
 	case "add":
@@ -25,6 +25,8 @@ func runPeer(args []string) error {
 		return runPeerRemove(args[1:])
 	case "line":
 		return runPeerLine(args[1:])
+	case "pair":
+		return runPeerPair(args[1:])
 	default:
 		return fmt.Errorf("unknown peer subcommand %q", args[0])
 	}
@@ -216,7 +218,7 @@ func runPeerLine(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
-	hostID, err := bridge.LoadHostID(*root)
+	hostID, _, _, parsed, err := localPairingLine(*root)
 	if err != nil {
 		return err
 	}
@@ -224,20 +226,11 @@ func runPeerLine(args []string) error {
 	if err != nil {
 		return err
 	}
-	key, err := bridge.LoadIdentity(*root)
+	line, err := xferv3.FormatLine(host, parsed.Record, *ticket, parsed.X25519)
 	if err != nil {
 		return err
 	}
-	static, err := xferv3.StaticFromSeed(key.Private.Seed())
-	if err != nil {
-		return err
-	}
-	record := fmt.Sprintf("host=%s generation=%s public=%x", hostID, key.Generation, key.Public())
-	line, err := xferv3.FormatLine(host, record, *ticket, static.Public())
-	if err != nil {
-		return err
-	}
-	parsed, err := xferv3.ParseLine(line)
+	parsed, err = xferv3.ParseLine(line)
 	if err != nil {
 		return err
 	}
