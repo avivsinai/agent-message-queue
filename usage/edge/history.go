@@ -205,6 +205,9 @@ type HistoryViewPersistence interface {
 	LoadHistoryView() ([]byte, bool, error)
 	SaveHistoryView([]byte) error
 	StatHistoryView() (size, mtimeNS int64, err error)
+	// StatHistoryJournal cheaply detects publication-status changes without
+	// reading any source record or the journal body.
+	StatHistoryJournal() (size, mtimeNS int64, err error)
 }
 
 // HistoryCounts is the existing reader's normalized token accounting.

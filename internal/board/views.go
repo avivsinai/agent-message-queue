@@ -104,13 +104,14 @@ var boardViews = viewRegistry{
 		fields:  teamViewFields,
 	},
 	{
-		ID: "cost", Title: "Cost", nav: primaryNav, page: costViewPage, text: writeUsage,
+		ID: "cost", Title: "Usage", nav: primaryNav, page: costViewPage, text: writeUsage,
+		fields: costViewFields,
+	},
+	{
+		ID: "status", Title: "Status", nav: primaryNav,
+		page: statusViewPage, text: writeStatus, prepare: prepareStatus,
 		fields: func(m Model) map[string]any {
-			out := map[string]any{}
-			if m.Usage != nil {
-				out["usage"] = publicUsageView(m.Usage)
-			}
-			return out
+			return map[string]any{"status": statusForModel(m)}
 		},
 	},
 	{

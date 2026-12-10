@@ -442,8 +442,47 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	return f
 }
 
+func projectFactsSourceNote(localModels bool) string {
+	if localModels {
+		return "Lower seat costs use account facts and status lines; By model uses local history."
+	}
+	return "Without local-history totals, lower seat/model costs use account facts and status lines."
+}
+
+// withoutProjectModelFacts is only for faces already showing local-history
+// models. It leaves the published usage facts and their JSON projection intact.
+func withoutProjectModelFacts(u *UsageView) *UsageView {
+	if u == nil {
+		return nil
+	}
+	v := *u
+	v.FleetModels = nil
+	v.Accounts = make([]AccountUsage, len(u.Accounts))
+	for i, account := range u.Accounts {
+		account.Models = nil
+		v.Accounts[i] = account
+	}
+	return &v
+}
+
 func costViewPage(p *pageData, m Model) any {
-	cost := buildCostPage(m.Usage, m.GeneratedAt)
+	window := m.historyWindow
+	if window == "" && m.MachineHistory != nil && m.MachineHistory.Enabled {
+		window = m.MachineHistory.Window
+	}
+	usage, notice := costViewUsage(m.Usage, window)
+	cost := buildCostPage(usage, m.GeneratedAt)
+	if window != "" && usage != nil {
+		cost.Quotas = quotaItems(usage.Accounts, m.GeneratedAt)
+	}
+	cost.WindowNotice = notice
+	cost.Machine = buildMachineHistoryPage(m)
+	if window != "" && m.MachineHistory != nil && m.MachineHistory.Enabled {
+		cost.ProjectSource = projectFactsSourceNote(cost.Machine.ShowTotals)
+	}
+	if notice != "" {
+		cost.Headline = ""
+	}
 	// Limit and fleet disclosures belong under their Cost table, not Floor.
 	cost.Fleet = p.Fleet
 	// The Limits table holds each account limit once. This disclosure keeps

@@ -25,6 +25,8 @@ type pageCost struct {
 	ModelsEmpty   string
 	SeatsEmpty    string
 	HasUsage      bool
+	WindowNotice  string
+	ProjectSource string
 	// Cost owns these disclosures, next to the usage facts they describe.
 	Fleet         string
 	OtherSessions []string
@@ -34,6 +36,7 @@ type pageCost struct {
 	TurnsEmpty string
 	TurnsNote  string
 	TurnsTotal *pageTurnTotal
+	Machine    pageMachineHistory
 }
 
 type pageCostKind struct {
@@ -108,7 +111,7 @@ type pageLimitLine struct {
 }
 
 func buildCostPage(u *UsageView, now time.Time) pageCost {
-	p := pageCost{Window: windowName(usage.Window7d)}
+	p := pageCost{Window: windowName(usage.Window7d), Limits: accountLimitPages(u, now)}
 	if u != nil && len(u.Fleet) > 0 {
 		p.Quotas = quotaItems(u.Accounts, now)
 	}
@@ -303,6 +306,17 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 	p.SeatsEmpty = "No spend is recorded for a seat in this snapshot."
 
 	buildTurnsTable(&p, u)
+	return p
+}
+
+// setShares gives each priced row its part of the rows' priced total, as a
+// percent with one decimal; a priced row of a zero total has 0.0%. Only an
+// unpriced row has no share.
+func accountLimitPages(u *UsageView, now time.Time) []pageCostLimit {
+	if u == nil {
+		return nil
+	}
+	var limits []pageCostLimit
 	provider := ""
 	for _, a := range orderedAccounts(u.Accounts) {
 		name := accountProvider(a)
@@ -319,10 +333,10 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if a.Unattributed {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: unmarkedSessions})
 		} else {
+			const noReading = "No pre-limit quota reading (terminal status line not wired)"
 			if len(a.Limits) == 0 {
 				pl.Lines = append(pl.Lines, pageLimitLine{Text: limitsLine(nil, now, a.Harness)})
 			}
-			const noReading = "No pre-limit quota reading (terminal status line not wired)"
 			for _, l := range a.Limits {
 				text := strings.TrimSuffix(limitsLine([]usage.Limit{l}, now, a.Harness), " · "+noReading)
 				line := pageLimitLine{Text: clean(text), Reached: l.Kind == "reached" && !l.Past}
@@ -341,15 +355,11 @@ func buildCostPage(u *UsageView, now time.Time) pageCost {
 		if !a.Unattributed && a.Kind == usage.KindUnknown {
 			pl.Lines = append(pl.Lines, pageLimitLine{Text: "Set usage.accounts[" + clean(a.Key) + "] to declare its billing kind."})
 		}
-
-		p.Limits = append(p.Limits, pl)
+		limits = append(limits, pl)
 	}
-	return p
+	return limits
 }
 
-// setShares gives each priced row its part of the rows' priced total, as a
-// percent with one decimal; a priced row of a zero total has 0.0%. Only an
-// unpriced row has no share.
 func setShares(rows []pageCostRow, us []Usage) {
 	us = append([]Usage(nil), us...)
 	for i := range us {
@@ -596,17 +606,58 @@ func longestWindow(u *UsageView) string {
 	return u.Fleet[len(u.Fleet)-1].Window
 }
 
+// costViewUsage selects the existing board window without changing the
+// source facts. Five-hour selection omits the seven-day prompt-turn data.
+// An empty window retains the legacy view, which predates the shared control.
+func costViewUsage(u *UsageView, window string) (*UsageView, string) {
+	if u == nil || window == "" {
+		return u, ""
+	}
+	selected := *u
+	switch window {
+	case "5h", "7d":
+		selected.Fleet = []Usage{}
+		for _, row := range u.Fleet {
+			if row.Window == window {
+				selected.Fleet = append(selected.Fleet, row)
+			}
+		}
+		selected.FleetByKind = make([]FleetKind, 0, len(u.FleetByKind))
+		for _, group := range u.FleetByKind {
+			row := FleetKind{Kind: group.Kind, Models: group.Models}
+			for _, usage := range group.Usage {
+				if usage.Window == window {
+					row.Usage = append(row.Usage, usage)
+				}
+			}
+			if len(row.Usage) > 0 {
+				selected.FleetByKind = append(selected.FleetByKind, row)
+			}
+		}
+		if window == "5h" {
+			selected.SeatTurns, selected.TurnCoverage = nil, nil
+		}
+		return &selected, ""
+	case "30d", "all":
+		selected.Fleet, selected.FleetByKind = nil, nil
+		selected.SeatTurns, selected.TurnCoverage = nil, nil
+		label := "All"
+		if window == "30d" {
+			label = "30 d"
+		}
+		return &selected, "The board has no " + label + " usage window. Its plan limits are shown below."
+	default:
+		return costViewUsage(u, defaultHistoryWindow)
+	}
+}
+
 // buildTurnsTable writes the turns table: per seat, the turns a mail alert
 // started, their cost, their share of the seat's cost, the median cost of
 // one, and the turns the person started. A seat with usage rows and no
 // prompt events is named in the note, never shown as a zero.
-func buildTurnsTable(p *pageCost, u *UsageView) {
-	if len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
-		return
-	}
-	p.TurnsEmpty = "No seat has prompt records in this snapshot."
+func turnSeatTotals(u *UsageView) map[string]float64 {
 	// A seat's total cost for the share: the seat rows of the by-seat
-	// table, keyed the same way.
+	// table, keyed by kind and exact seat identity.
 	totals := map[string]float64{}
 	for _, a := range faceAccounts(u.Accounts) {
 		for _, wk := range a.Workers {
@@ -625,55 +676,68 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			totals[k] += dollarsOf(w)
 		}
 	}
-	for _, st := range u.SeatTurns {
-		kind, money := turnMoney(u, st)
-		if kind == "" {
-			kind = usage.KindUnknown
+	return totals
+}
+
+func buildTurnRow(u *UsageView, st SeatTurns, totals map[string]float64) pageTurnRow {
+	kind, money := turnMoney(u, st)
+	if kind == "" {
+		kind = usage.KindUnknown
+	}
+	doorbell, owner, median := st.DoorbellCost, st.OwnerCost, st.DoorbellMedian
+	unpriced := st.DoorbellUnpriced + st.OwnerUnpriced
+	if money {
+		doorbell, owner, median, unpriced = turnValues(st, kind)
+	}
+	row := pageTurnRow{Name: clean(st.Handle), Meta: clean(st.Session)}
+	row.Turns = strconv.Itoa(st.DoorbellTurns)
+	row.Cost = costOrNone(doorbell)
+	// A figure is a lower bound when a turn had no priced response
+	// or a session of the seat was not measured.
+	row.OrMore = (st.DoorbellTurns > 0 && doorbell == nil) || st.Unmeasured > 0 || unpriced > 0
+	k := string(kind) + "\x00" + st.Session + "\x00" + st.Handle
+	if unpriced == 0 && st.Unmeasured == 0 && doorbell != nil && totals[k] > 0 {
+		row.Share = shareWords(100 * *doorbell / totals[k])
+	}
+	if median != nil {
+		row.Median = dollars(*median)
+	}
+	row.Owner = strconv.Itoa(st.OwnerTurns)
+	if !money {
+		row.Cost, row.Share, row.Median = "—", "", "—"
+		if kinds := seatKinds(u, st); len(kinds) == 1 && kinds[0] == usage.KindInternal {
+			row.Cost = workerTokens(st, u.Accounts)
 		}
-		doorbell, owner, median := st.DoorbellCost, st.OwnerCost, st.DoorbellMedian
-		unpriced := st.DoorbellUnpriced + st.OwnerUnpriced
-		if money {
-			doorbell, owner, median, unpriced = turnValues(st, kind)
+	} else {
+		if kind == usage.KindSubscription && row.Cost != "none" {
+			row.Cost = "estimate · " + row.Cost
 		}
-		row := pageTurnRow{Name: clean(st.Handle), Meta: clean(st.Session)}
-		row.Turns = strconv.Itoa(st.DoorbellTurns)
-		row.Cost = costOrNone(doorbell)
-		// A figure is a lower bound when a turn had no priced response
-		// or a session of the seat was not measured.
-		row.OrMore = (st.DoorbellTurns > 0 && doorbell == nil) || st.Unmeasured > 0 || unpriced > 0
-		k := string(kind) + "\x00" + st.Session + "\x00" + st.Handle
-		if unpriced == 0 && st.Unmeasured == 0 && doorbell != nil && totals[k] > 0 {
-			row.Share = shareWords(100 * *doorbell / totals[k])
-		}
-		if median != nil {
-			row.Median = dollars(*median)
-		}
-		row.Owner = strconv.Itoa(st.OwnerTurns)
-		if !money {
-			row.Cost, row.Share, row.Median = "—", "", "—"
-			if kinds := seatKinds(u, st); len(kinds) == 1 && kinds[0] == usage.KindInternal {
-				row.Cost = workerTokens(st, u.Accounts)
+		if unpriced > 0 || st.Unmeasured > 0 {
+			if row.Cost != "none" {
+				row.Cost += " (lower bound)"
 			}
-		} else {
-			if kind == usage.KindSubscription && row.Cost != "none" {
-				row.Cost = "estimate · " + row.Cost
+		}
+		if owner != nil {
+			row.Owner += " · " + dollars(*owner)
+			if kind == usage.KindSubscription {
+				row.Owner += " (estimate)"
 			}
 			if unpriced > 0 || st.Unmeasured > 0 {
-				if row.Cost != "none" {
-					row.Cost += " (lower bound)"
-				}
-			}
-			if owner != nil {
-				row.Owner += " · " + dollars(*owner)
-				if kind == usage.KindSubscription {
-					row.Owner += " (estimate)"
-				}
-				if unpriced > 0 || st.Unmeasured > 0 {
-					row.Owner += " (lower bound)"
-				}
+				row.Owner += " (lower bound)"
 			}
 		}
-		p.Turns = append(p.Turns, row)
+	}
+	return row
+}
+
+func buildTurnsTable(p *pageCost, u *UsageView) {
+	if len(u.Fleet) == 0 || len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
+		return
+	}
+	p.TurnsEmpty = "No seat has prompt records in this snapshot."
+	totals := turnSeatTotals(u)
+	for _, st := range u.SeatTurns {
+		p.Turns = append(p.Turns, buildTurnRow(u, st, totals))
 	}
 	// The totals row: the sum over the seat rows, marked "or more" when
 	// any seat's figure is a lower bound.

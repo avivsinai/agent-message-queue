@@ -7,6 +7,7 @@
   {{range $index, $team := .Sessions}}
   <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}"{{if $index}} hidden{{end}}>
     <p class="team-facts">{{teamFacts $team}}</p>
+    {{if $team.RecordReadError}}<p class="read-error" data-team-record-error>record unreadable.</p>{{end}}
     {{range $team.QuestionErrors}}<p class="read-error">Questions: {{.}}.</p>{{end}}
     {{range $team.ThreadErrors}}<p class="org-warn">Some messages were not read: {{.}}.</p>{{end}}
     {{range $team.PresenceErrors}}<p class="org-warn">On and off are unknown: {{.}}.</p>{{end}}

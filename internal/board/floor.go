@@ -210,6 +210,7 @@ func publicHookActivity(activity *presence.HookActivity) *presence.HookActivity 
 // while publishing only their derived state, class and human-readable detail.
 func (s Station) MarshalJSON() ([]byte, error) {
 	s.ModelStop.SessionID = ""
+	s.ModelStop.Model = ""
 	s.HookActivity = publicHookActivity(s.HookActivity)
 	type publicStation Station
 	return json.Marshal(publicStation(s))

@@ -13,6 +13,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
 const nativeMarkerSuffix = "--native-fixture-marker"
@@ -55,7 +58,32 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 			}
 		}
 	}
+	// The Usage view is registered as cost. Render each selector window in
+	// both CLI faces; HTML already includes the complete Cost face above.
+	for _, window := range []string{"5h", "7d", "30d", "all"} {
+		window := window
+		faces["cost/"+window+"/json"] = func() ([]byte, error) {
+			return json.Marshal(costViewFields(WithMachineHistoryWindow(model, window)))
+		}
+		faces["cost/"+window+"/text"] = func() ([]byte, error) {
+			var out strings.Builder
+			writeUsage(&out, WithMachineHistoryWindow(model, window))
+			return []byte(out.String()), nil
+		}
+		faces["cost/"+window+"/html"] = func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, WithMachineHistoryWindow(model, window), "fixture")
+			return []byte(out.String()), err
+		}
+	}
 	return faces
+}
+
+func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
+	audit := markNativeStrings(reflect.ValueOf(OwnerAudit{}), "OwnerAudit", marked).Interface().(OwnerAudit)
+	return map[string]func() ([]byte, error){
+		"retro-owner-audits/json": func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+	}
 }
 
 // markNativeStrings clones every reachable value while planting a unique
@@ -157,11 +185,11 @@ func nativeCoderServedFaces(t *testing.T, model Model) map[string]func() ([]byte
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := (&Live{model: model, page: []byte(html.String()), paneJSON: pane}).Handler(token, host)
+	handler := (&Live{model: model, page: []byte(html.String()), paneJSON: pane, windowViews: map[string]liveView{}}).Handler(token, host)
 	faces := map[string]func() ([]byte, error){}
 	for _, path := range []string{"/", "/model.json"} {
 		path := path
-		faces["serve"+path] = func() ([]byte, error) {
+		faces["model-change-serve"+path] = func() ([]byte, error) {
 			response := httptest.NewRecorder()
 			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+path, nil))
 			if response.Code != http.StatusOK {
@@ -171,6 +199,90 @@ func nativeCoderServedFaces(t *testing.T, model Model) map[string]func() ([]byte
 		}
 	}
 	return faces
+}
+
+// nativeRetroReviewFaces adds the opt-in report to the shared reflection
+// guard. Reports are computed from valid typed evidence before strings are
+// marked, just as the Team and model-history public projections are prepared.
+func nativeRetroReviewFaces(t *testing.T, snapshot *Snapshot, marked map[string]bool) map[string]func() ([]byte, error) {
+	t.Helper()
+	state, created := modelHistoryFixture(t)
+	for _, cycle := range []struct {
+		name string
+		at   int
+		sha  string
+	}{
+		{name: "previous", at: 10, sha: strings.Repeat("a", 40)},
+		{name: "current", at: 60, sha: strings.Repeat("b", 40)},
+	} {
+		task := "task-" + cycle.name
+		modelHistoryEvent(t, &state, created, "delivery-"+cycle.name, "alpha", "alpha-1", "handoff", cycle.at,
+			modelHistoryDelivery(task, cycle.sha, "S"), "task:"+task)
+		modelHistoryEvent(t, &state, created, "review-"+cycle.name, "alpha", "alpha-lead", "review_response", cycle.at+1,
+			modelHistoryReview(task, "pass", 1, false))
+	}
+	until := created.Add(90 * time.Minute)
+	report, err := state.RetroReviewReport(created, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := state.RetroReviewReport(created.Add(45*time.Minute), until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, err := state.RetroReviewReport(created, created.Add(45*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !report.Window.Covered || len(report.Seats) != 1 || report.Seats[0].N != 2 ||
+		len(current.Seats) != 1 || current.Seats[0].N != 1 || current.Seats[0].LeadModel == "" ||
+		len(previous.Seats) != 1 || previous.Seats[0].N != 1 {
+		t.Fatalf("typed native-review fixture is not fully populated: %+v %+v %+v", report, current, previous)
+	}
+	view := state.Retro(created, until, DefaultConfig())
+	view.Reviews = &report
+	comparison := state.RetroComparison(created, until, DefaultConfig())
+	comparison.Current.Reviews = &current
+	comparison.Previous.Reviews = &previous
+	markedView := markNativeStrings(reflect.ValueOf(view), "Retro.View", marked).Interface().(RetroView)
+	markedComparison := markNativeStrings(reflect.ValueOf(comparison), "Retro.Comparison", marked).Interface().(RetroComparison)
+
+	// Keep native identifiers and message prose in the typed source supplied
+	// to the ordinary reflection pass. Generic fixture keys keep the golden
+	// stable; no real transcript or team-record path is serialized.
+	if snapshot.Messages == nil {
+		snapshot.Messages = map[string]Message{}
+	}
+	for _, message := range state.Messages {
+		message.Root = "/fixture/base"
+		message.Namespace = "/fixture/base"
+		message.Key = message.Root + "#" + message.ID
+		message.Thread = fixtureNativeTranscriptPath()
+		message.Body = "unstructured native review prose " + fixtureNativeSessionID
+		snapshot.Messages[message.Key] = message
+	}
+	return map[string]func() ([]byte, error){
+		"retro/reviews/json": func() ([]byte, error) { return json.Marshal(markedView) },
+		"retro/reviews/text": func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteRetroReviewText(&out, *markedView.Reviews)
+			return []byte(out.String()), err
+		},
+		"retro/comparison-reviews/json": func() ([]byte, error) { return json.Marshal(markedComparison) },
+		"retro/comparison-reviews/text": func() ([]byte, error) {
+			var out strings.Builder
+			if err := state.WriteRetroComparison(&out, markedComparison, "14d"); err != nil {
+				return nil, err
+			}
+			if err := WriteRetroReviewText(&out, *markedComparison.Current.Reviews); err != nil {
+				return nil, err
+			}
+			if err := WriteRetroReviewText(&out, *markedComparison.Previous.Reviews); err != nil {
+				return nil, err
+			}
+			return []byte(out.String()), nil
+		},
+	}
 }
 
 // The golden file is the reviewed public/private classification of every
@@ -189,14 +301,84 @@ type nativeMarkerGolden struct {
 	Paths   map[string]bool `json:"paths"`
 }
 
+func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[string]bool) map[string]func() ([]byte, error) {
+	t.Helper()
+	if _, err := SelectView(t.Context(), "status", snapshot, &valid, false); err != nil {
+		t.Fatalf("prepare Status privacy fixture: %v", err)
+	}
+	status := statusForModel(valid)
+	if len(status.Teams) != 1 || len(status.Teams[0].Agents) != 2 || status.Teams[0].Agents[0].Activity == nil || status.Teams[0].Agents[1].Activity == nil || len(status.Seats) == 0 || len(status.LeadTurns) == 0 {
+		t.Fatalf("Status fixture is not populated: %+v", status)
+	}
+	// Status exposes a projection, not the marked Snapshot structure. Mark
+	// that projection and exercise text separately with valid join fields.
+	value := markNativeStrings(reflect.ValueOf(status), "Snapshot.Status", marked, true)
+	activity := markNativeStrings(reflect.ValueOf(valid.Stations[0].HookActivity).Elem(), "Snapshot.Input.Results[0].Result.Roster[0].HookActivity", marked, true).Interface().(presence.HookActivity)
+	valid.Stations[0].HookActivity = &activity
+	var html strings.Builder
+	if err := WriteHTML(&html, valid, "fixture"); err != nil {
+		t.Fatalf("render Status privacy HTML: %v", err)
+	}
+	if !strings.Contains(html.String(), `id="view-status"`) || !strings.Contains(html.String(), `>fixture-seat<`) {
+		t.Fatal("Status HTML privacy fixture is empty")
+	}
+	pane, err := PaneJSON(valid)
+	if err != nil {
+		t.Fatalf("render Status privacy pane: %v", err)
+	}
+	faces := map[string]func() ([]byte, error){
+		"status/json": func() ([]byte, error) { return json.Marshal(value.Interface()) },
+		"status/text": func() ([]byte, error) {
+			var out strings.Builder
+			writeStatus(&out, valid)
+			return []byte(out.String()), nil
+		},
+		"status/html": func() ([]byte, error) { return []byte(html.String()), nil },
+	}
+	const token, host = "fixture-route-token", "board.fixture:4444"
+	handler := (&Live{model: valid, page: []byte(html.String()), paneJSON: pane, windowViews: map[string]liveView{}}).Handler(token, host)
+	for _, path := range []string{"/", "/model.json", "/pane.json"} {
+		path := path
+		faces["serve"+path] = func() ([]byte, error) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+path, nil))
+			if response.Code != http.StatusOK {
+				return nil, fmt.Errorf("served %s: HTTP %d: %s", path, response.Code, response.Body.String())
+			}
+			return response.Body.Bytes(), nil
+		}
+	}
+	return faces
+}
+
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
 	marked := map[string]bool{}
+	retroFaces := nativeRetroReviewFaces(t, &snapshot, marked)
 	changed := markNativeStrings(reflect.ValueOf(&snapshot).Elem(), "Snapshot", marked)
 	if !changed.CanInterface() {
 		t.Fatal("root marker value is not addressable")
 	}
 	model := changed.Interface().(Snapshot).Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	// Start from a fully populated retained-history fixture. Plant a native
+	// session ID, then mark every source string before the public projection.
+	historyModel, historyView := machineHistoryFixtureModel(t)
+	historyView.Merge.Buckets[0].Session = fixtureNativeSessionID
+	historyView.Merge.Buckets[0].Cwd = "/fixture/private/history"
+	history := markNativeStrings(reflect.ValueOf(&historyView).Elem(),
+		"Snapshot.MachineHistoryData", marked).Interface().(usage.HistoryViewSnapshot)
+	// A native directory basename must stay an opaque container reference.
+	// The field-shaped suffix lets the reflection golden identify its source.
+	for i := range history.Merge.Buckets {
+		field := fmt.Sprintf("Snapshot.MachineHistoryData.Merge.Buckets[%d].Cwd", i)
+		history.Merge.Buckets[i].Cwd = "/fixture/019f0000-0000-7000-8000-000000000001-" + field + nativeMarkerSuffix
+	}
+	model.Roster = historyModel.Roster
+	model = WithMachineHistorySnapshot(model, &history)
+	// Mark the complete public projection too. Window renders below still
+	// project it from the marked raw document, so both paths are exercised.
+	model.MachineHistory = markNativeStrings(reflect.ValueOf(model.MachineHistory),
+		"Snapshot.MachineHistory", marked).Interface().(*MachineHistory)
 	// Global string markers invalidate source facts used during projection.
 	// Build Team from a valid model first, then marker it without turning empty
 	// redacted fields back into values. A raw session ID would become a marker.
@@ -204,18 +386,32 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
-	seen := map[string][]string{}
 	faces := nativeFaceRenderers(model)
 	for name, render := range nativeCoderServedFaces(t, model) {
 		faces[name] = render
 	}
-	// Collect typed evidence before markers invalidate its metadata, then mark
-	// the public history like the Team page above.
-	markNativeModelHistoryFace(t, snapshot, faces, marked)
+	for name, render := range nativeStatusFaces(t, snapshot, teamModel, marked) {
+		faces[name] = render
+	}
+	for name, render := range retroFaces {
+		faces[name] = render
+	}
+	seen := map[string][]string{}
+	// Each typed projection needs valid evidence before strings are marked.
+	// Keep model-quality messages separate from the review messages added to
+	// the shared source above, just as its public report is a separate face.
+	modelHistorySnapshot := fixtureNativeTeamSnapshot(t)
+	markNativeModelHistoryFace(t, modelHistorySnapshot, faces, marked)
+	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
+		faces[name] = render
+	}
 	for name, render := range faces {
 		data, err := render()
 		if err != nil {
 			t.Fatalf("render %s: %v", name, err)
+		}
+		if bytes.Contains(data, []byte(fixtureNativeSessionID)) {
+			t.Errorf("%s exposed typed native history evidence", name)
 		}
 		for path := range marked {
 			if nativeFaceContains(data, path+nativeMarkerSuffix) {
