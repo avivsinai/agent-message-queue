@@ -19,17 +19,32 @@ type ModelObservation struct {
 }
 
 // ModelObservations retains model transitions from the already-read native
-// usage events. Repeated observations of one model add no rows. Only the
-// affected session's incomplete or unknown read suppresses its evidence;
-// unrelated partial accounts cannot erase an exact complete conversation.
+// usage events. Repeated observations of one model add no rows. A conversation
+// is exported only when every account partition that can contain it has known
+// complete coverage; independent complete conversations survive unrelated
+// partial accounts.
 func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
+	incomplete := map[SessionRef]bool{}
+	for _, account := range r.Accounts {
+		unknownCoverage := account.Unlisted || account.Read != account.Files || account.Skipped > 0 || account.Unverified > 0 || account.CoveragePartial
+		for _, session := range account.Sessions {
+			ref := SessionRef{Harness: session.Harness, ID: session.ID}
+			if _, mapped := mapping[ref]; !mapped {
+				continue
+			}
+			if unknownCoverage || session.CoveragePartial || session.Unknown != "" {
+				incomplete[ref] = true
+			}
+		}
+	}
 	var observations []ModelObservation
 	for _, account := range r.Accounts {
 		for _, session := range account.Sessions {
-			if session.CoveragePartial || session.Unknown != "" {
+			ref := SessionRef{Harness: session.Harness, ID: session.ID}
+			if incomplete[ref] {
 				continue
 			}
-			seat, ok := mapping[SessionRef{Harness: session.Harness, ID: session.ID}]
+			seat, ok := mapping[ref]
 			if !ok {
 				continue
 			}
