@@ -2,6 +2,7 @@ package launch
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -83,7 +84,10 @@ func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJ
 func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closed *closeRecord, mailboxes ...closeRecord) (int, error) {
 	history := readConsultantHistory(binding, journal, closed)
 	for _, mailbox := range mailboxes {
-		if binding == nil && journal == nil {
+		if binding == nil && journal == nil && closed == nil {
+			if mailbox.ConsultantHighWater > 0 {
+				log.Printf("consultant close history is missing; using retained mailboxes for resume")
+			}
 			history.observe(PlacementPreview{Effective: Placement{
 				Consultant:       mailbox.ConsultantLegacy || len(mailbox.ConsultantNs) > 0,
 				ConsultantLegacy: mailbox.ConsultantLegacy, ConsultantNs: mailbox.ConsultantNs,
@@ -106,6 +110,8 @@ func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, jou
 	return history.highWater, nil
 }
 
+const consultantMailboxMaxN = 9999
+
 func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeRecord, error) {
 	entries, err := os.ReadDir(filepath.Join(root.Base(), "agents"))
 	if os.IsNotExist(err) {
@@ -118,16 +124,17 @@ func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeR
 	legacy := cfg.DefaultSession + "-consultant"
 	prefix := legacy + "-"
 	for _, entry := range entries {
-		if !entry.IsDir() {
+		name := entry.Name()
+		if name != legacy && !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		name := entry.Name()
+		if !entry.IsDir() {
+			log.Printf("skipping non-directory consultant mailbox entry")
+			continue
+		}
 		if name == legacy {
 			record.ConsultantLegacy = true
 			record.ConsultantHighWater = max(record.ConsultantHighWater, 1)
-			continue
-		}
-		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		suffix := strings.TrimPrefix(name, prefix)
@@ -135,7 +142,15 @@ func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeR
 			continue
 		}
 		n, err := strconv.Atoi(suffix)
-		if err == nil && n > 0 {
+		if err != nil {
+			log.Printf("skipping consultant mailbox with unreadable number")
+			continue
+		}
+		if n > consultantMailboxMaxN {
+			log.Printf("skipping consultant mailbox number above %d", consultantMailboxMaxN)
+			continue
+		}
+		if n > 0 {
 			record.ConsultantNs = append(record.ConsultantNs, n)
 			record.ConsultantHighWater = max(record.ConsultantHighWater, n)
 		}

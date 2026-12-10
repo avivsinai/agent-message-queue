@@ -492,17 +492,16 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if hasJournal {
 		historyJournal = &journal
 	}
-	var closed *closeRecord
-	mailbox := closeRecord{}
-	if len(request.Config.ConsultantNs()) > 0 {
-		closed, err = readConsultantClose(request.Root)
-		if err != nil {
-			return result, fmt.Errorf("numbered consultant launch is blocked by an unreadable last-close record; restore a valid record and retry: %w", err)
-		}
-		mailbox, err = consultantMailboxHistory(request.Root, request.Config)
-		if err != nil {
-			return result, fmt.Errorf("read retained consultant mailboxes: %w", err)
-		}
+	closed, closeErr := readConsultantClose(request.Root)
+	if closeErr != nil && len(request.Config.ConsultantNs()) > 0 {
+		return result, fmt.Errorf("numbered consultant launch is blocked by an unreadable last-close record; restore a valid record and retry: %w", closeErr)
+	}
+	if closeErr != nil {
+		closed = nil
+	}
+	mailbox, err := consultantMailboxHistory(request.Root, request.Config)
+	if err != nil {
+		return result, fmt.Errorf("read retained consultant mailboxes: %w", err)
 	}
 	request.consultantHighWater, err = reconcileConsultantHighWater(request.Config, historyBinding, historyJournal, closed, mailbox)
 	if err != nil {

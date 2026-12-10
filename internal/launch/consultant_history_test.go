@@ -313,6 +313,10 @@ func TestLegacyConsultantCloseBlocksNumberedOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	closeConsultantBindingForTest(t, req, backend, binding, legacy)
+	// H1c: setup retains and creates mailboxes, but they do not activate n=1.
+	if err := os.Mkdir(filepath.Join(req.Root.Base(), "agents", "collab-consultant-1"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	numbered, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[{"n":1,"program":"codex","model":"gpt-astra"}]}`))
 	if err != nil {
 		t.Fatal(err)
@@ -327,6 +331,78 @@ func TestLegacyConsultantCloseBlocksNumberedOne(t *testing.T) {
 	}
 	if backend.creates != creates {
 		t.Fatalf("numbered n=1 reuse created a pane: %d -> %d", creates, backend.creates)
+	}
+}
+
+func TestDroppedConsultantMailboxDoesNotBecomeActive(t *testing.T) {
+	parse := func(t *testing.T, ns ...int) ProjectConfig {
+		t.Helper()
+		declarations := make([]string, 0, len(ns))
+		for _, n := range ns {
+			declarations = append(declarations, fmt.Sprintf(`{"n":%d,"program":"codex","model":"gpt-astra"}`, n))
+		}
+		raw := fmt.Sprintf(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[%s]}`, strings.Join(declarations, ","))
+		cfg, err := ParseProjectConfig(".amq/launch.json", []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	for _, test := range []struct {
+		name         string
+		withoutSeats bool
+	}{
+		{name: "dropped number stays closed"},
+		{name: "consultant-free close retains mark", withoutSeats: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+			req := reconcileFixture(t, backend)
+			req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-consultant-3")
+			req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+			run := func(cfg ProjectConfig) {
+				t.Helper()
+				req.Config = cfg
+				req.Fresh = true
+				backend.resourceUp = false
+				result, err := Reconcile(req)
+				if err != nil || result.AggregateCode != 0 {
+					t.Fatalf("reconcile = %#v, %v", result, err)
+				}
+			}
+			closeCurrent := func(cfg ProjectConfig) {
+				t.Helper()
+				binding, err := LoadBinding(req.Root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				closeConsultantBindingForTest(t, req, backend, binding, cfg)
+			}
+			run(parse(t, 1, 2, 3))
+			closeCurrent(parse(t, 1, 2, 3))
+			if test.withoutSeats {
+				run(parse(t))
+				closeCurrent(parse(t))
+				closed, err := readConsultantClose(req.Root)
+				if err != nil || closed == nil || closed.ConsultantHighWater != 3 || len(closed.ConsultantNs) != 0 {
+					t.Fatalf("consultant-free close history = %#v, %v", closed, err)
+				}
+			} else {
+				run(parse(t, 1, 2))
+				closeCurrent(parse(t, 1, 2))
+			}
+			req.Config = parse(t, 1, 2, 3)
+			req.Fresh = true
+			backend.resourceUp = false
+			creates := backend.creates
+			result, err := Reconcile(req)
+			if err == nil || !strings.Contains(err.Error(), "already issued") {
+				t.Fatalf("dropped mailbox became active: %#v, %v", result, err)
+			}
+			if backend.creates != creates {
+				t.Fatalf("dropped mailbox created a pane: %d -> %d", creates, backend.creates)
+			}
+		})
 	}
 }
 
@@ -364,6 +440,31 @@ func TestConsultantMailboxHighWaterIncludesLegacy(t *testing.T) {
 	mailbox, err = consultantMailboxHistory(root, cfg)
 	if err != nil || mailbox.ConsultantHighWater != 3 {
 		t.Fatalf("numbered mailbox history = %#v, %v; want n=3", mailbox, err)
+	}
+}
+
+func TestConsultantMailboxSkipsUnsafeEntries(t *testing.T) {
+	root := tmuxTestRoot(t, "collab-consultant-3")
+	agents := filepath.Join(root.Base(), "agents")
+	if err := os.Mkdir(filepath.Join(agents, "collab-consultant-9223372036854775807"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(agents, "collab-consultant-4"), []byte("not a mailbox"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("collab-consultant-3", filepath.Join(agents, "collab-consultant-5")); err != nil {
+		t.Fatal(err)
+	}
+	mailbox, err := consultantMailboxHistory(root, ProjectConfig{DefaultSession: "collab"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mailbox.ConsultantHighWater != 3 || !reflect.DeepEqual(mailbox.ConsultantNs, []int{3}) {
+		t.Fatalf("unsafe mailbox entries changed history: %#v", mailbox)
+	}
+	cfg := ProjectConfig{Consultants: []ProjectConsultantConfig{{N: 3}}}
+	if next := NextConsultantN(cfg, nil, nil, mailbox); next != 4 {
+		t.Fatalf("next n after unsafe mailbox entries = %d, want 4", next)
 	}
 }
 

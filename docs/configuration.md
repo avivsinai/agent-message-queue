@@ -48,7 +48,9 @@ launch binding records the highest number ever issued, and the recovery journal
 carries that mark during an interrupted launch. The last-close record retains
 the mark and the closed identities after the binding is removed. Retained
 consultant mailboxes provide the same allocation evidence if the close record
-is removed. Removing a seat never lowers the mark or permits number reuse.
+is removed. A mailbox proves issuance, not active status. Only total loss of
+the binding, journal, and close record permits mailbox-based resume, and AMQ
+logs that recovery. Removing a seat never lowers the mark or permits reuse.
 Setup retains
 every declaration and provisions every consultant mailbox on each idempotent
 rerun.
