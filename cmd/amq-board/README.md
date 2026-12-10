@@ -277,7 +277,7 @@ unloaded pi bridge for new mail. When doctor reports positive,
 generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
 `queued behind current turn`, `claimed, start unobserved`, or
 `doorbell turn running` with the measured age source (`enqueued`,
-`oldest unread`, or `started`) and a read-only `amq wake check` inspection
+`oldest unread`, `started`, or `last updated`) and a read-only `amq wake check` inspection
 action for named sessions; an otherwise quiet seat with a proven `queued` or
 `turn_running` doorbell is not offered for idle work, while dialog,
 model-error, and limit states retain their precedence.
@@ -763,7 +763,7 @@ The lead decides and closes the todo; the board never edits the template.
   A provider error alone does not identify which request failed or prove that
   the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
-  arrived.
+  arrived. The notice includes the doorbell state and its measured age when available.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
   an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
   mail or usage past `liveness_window`, or holds an open request / expired
