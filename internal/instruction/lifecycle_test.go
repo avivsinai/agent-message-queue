@@ -3,6 +3,7 @@ package instruction
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -118,6 +119,10 @@ func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
 		stored, err := format.ReadMessageFileRoot(root, filepath.Join("agents", "coder", "outbox", "sent", action.MessageID+".md"))
 		if err != nil || stored.Header.From != "coder" {
 			t.Fatalf("agent action sender = %q, %v", stored.Header.From, err)
+		}
+		_, found, err := readLifecycleSenderOutbox(root, "coder", action.MessageID+".md")
+		if err != nil || !found {
+			t.Fatalf("agent sender outbox was not committed: found=%v, %v", found, err)
 		}
 	})
 	t.Run("omitted assignee is promoter", func(t *testing.T) {
@@ -575,6 +580,32 @@ func TestProjectAllKeepsConflictsOnTheirOwnRecord(t *testing.T) {
 	}
 }
 
+func TestProjectAllLookupConflictKeepsOriginalID(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "known record\n")
+	missing := newTestAction(ActionResolve, "lead", "missing-original")
+	missing.ExpectedID, missing.State = "missing-current", StateDone
+	message, err := actionMessage(missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLifecycleMessage(t, fixture.root, message)
+	projections, err := ProjectAll(fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Projection{}
+	for _, projection := range projections {
+		byID[projection.Record.MessageID] = projection
+	}
+	failed := byID["missing-original"]
+	if failed.Record.MessageID != "missing-original" || !errors.Is(failed.Err, ErrNotFound) || failed.ErrorCode != "not_found" {
+		t.Fatalf("missing projection = %#v", failed)
+	}
+	if good := byID[input.EventID]; good.Err != nil || good.Lifecycle.State != StateUnpromoted {
+		t.Fatalf("known record inherited missing error: %#v", good)
+	}
+}
+
 func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
 	fixture, first := newLifecycleRecord(t, "resolved instruction\n")
 	promotion := newTestAction(ActionPromote, "lead", first.EventID)
@@ -644,6 +675,126 @@ func TestLifecycleIgnoresUnrelatedAgentOutboxes(t *testing.T) {
 	}
 	if _, _, err := Project(root, "", input.EventID); err != nil {
 		t.Fatalf("unrelated agent outbox was scanned: %v", err)
+	}
+}
+
+func TestLifecycleSenderPathFailuresStayScopedToOneRecord(t *testing.T) {
+	for _, tc := range []struct {
+		name, from, symlinkTarget string
+		wantError                 bool
+	}{
+		{name: "parent sender is ignored", from: "../meta"},
+		{name: "escaping sender is ignored", from: "../../outside"},
+		{name: "internal outbox symlink is local error", from: "other", symlinkTarget: "inside", wantError: true},
+		{name: "external outbox symlink is local error", from: "other", symlinkTarget: "outside", wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fixture, first := newLifecycleRecord(t, "first record\n")
+			second := addLifecycleRecord(t, fixture, "second-record", "second record\n", first.ObservedAt.Add(time.Second))
+			promotion := newTestAction(ActionPromote, "lead", first.EventID)
+			promotion.Kind = TypeInstruction
+			message, err := actionMessage(promotion)
+			if err != nil {
+				t.Fatal(err)
+			}
+			message.Header.From = tc.from
+			data, err := message.MarshalPreserveBody()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.symlinkTarget != "" {
+				if err := fixture.root.EnsureAgentDirsSynced(tc.from); err != nil {
+					t.Fatal(err)
+				}
+				target := filepath.Join(fixture.path, "linked-target")
+				if tc.symlinkTarget == "outside" {
+					target = t.TempDir()
+				}
+				if err := os.MkdirAll(target, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				sent := fsq.AgentOutboxSent(fixture.path, tc.from)
+				if err := os.Remove(sent); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, sent); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+			if _, err := fsq.DeliverToInbox(fixture.root, thread.HumanHandle, message.Header.ID+".md", data); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err = Project(fixture.root, "", first.EventID)
+			if (err != nil) != tc.wantError {
+				t.Fatalf("Project error = %v, wantError=%v", err, tc.wantError)
+			}
+			projections, err := ProjectAll(fixture.root)
+			if err != nil || len(projections) != 2 {
+				t.Fatalf("ProjectAll = %#v, %v", projections, err)
+			}
+			for _, projection := range projections {
+				switch projection.Record.MessageID {
+				case first.EventID:
+					if (projection.Err != nil) != tc.wantError || tc.wantError && projection.ErrorCode != "conflict" {
+						t.Fatalf("target error = %v code %q", projection.Err, projection.ErrorCode)
+					}
+				case second.EventID:
+					if projection.Err != nil {
+						t.Fatalf("path error spread to unrelated record: %v", projection.Err)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
+	fixture, _ := newLifecycleRecord(t, "base record\n")
+	root := fixture.root
+	const total = 2500
+	created := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC).Format(time.RFC3339Nano)
+	for i := 0; i < total; i++ {
+		id := fmt.Sprintf("flood-%04d", i)
+		message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
+			From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "routine",
+			Created: created, Kind: format.KindStatus}, Body: "unrelated\n"}
+		data, err := message.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root.Base(), thread.HumanHandle), id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	history, err := scanInstructionHistory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	coldStart := time.Now()
+	if _, err := scanInstructionHistory(root); err != nil {
+		t.Fatal(err)
+	}
+	cold := time.Since(coldStart)
+	extra := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "one-new-message",
+		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: "routine",
+		Created: created, Kind: format.KindStatus}, Body: "new\n"}
+	data, err := extra.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), extra.Header.ID+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lockedStart := time.Now()
+	if err := WithOwnerEvidenceLock(root, func() error {
+		return refreshInstructionHistory(root, &history)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	locked := time.Since(lockedStart)
+	t.Logf("cold scan = %v, locked incremental refresh = %v", cold, locked)
+	if limit := cold/2 + 250*time.Millisecond; locked > limit {
+		t.Fatalf("locked refresh rescanned the mailbox: locked=%v, limit=%v, cold=%v", locked, limit, cold)
 	}
 }
 

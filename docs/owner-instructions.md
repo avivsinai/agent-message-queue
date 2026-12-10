@@ -131,8 +131,10 @@ No lifecycle record grants approval or execution permission.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
 header-filtered history scan. Each `Projection` holds one `Record` and
-`Lifecycle`. Per-record lookup/projection failures set that projection's `Err`;
-only a whole-history scan failure returns the function error. `ProjectAll` uses
+`Lifecycle`. Per-record lookup/projection failures set that projection's `Err`
+and a typed `error_code` (`not_found`, `not_record`, `unauthorized`,
+`invalid_action`, or `conflict`), without a path or raw error text. Only a
+whole-history scan failure returns the function error. `ProjectAll` uses
 original instruction IDs, not lifecycle action IDs. Ordinary owner messages with these reserved context keys can only be
 written through the instruction command.
 
