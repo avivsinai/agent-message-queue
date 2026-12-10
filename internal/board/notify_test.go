@@ -140,6 +140,29 @@ func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
 	}
 }
 
+// A lead waiting on a terminal prompt was the only recipient of its own alert.
+func TestNotifyCopiesLeadDialogToOwnerOnce(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: plan.Session, Handle: reservedHuman, ValidHandle: true})
+	opened := time.Now().UTC().Add(-time.Hour)
+	plan.Projected = func(_ Snapshot, now time.Time) Model {
+		return Model{Schema: Schema, Generation: 1, GeneratedAt: now, PublishedAt: now,
+			Stations: []Station{{Session: plan.Session, Handle: "lead", State: StationDialog,
+				Dialog: &SeatDialog{State: "open", OpenedAt: opened}}},
+		}
+	}
+	for range 2 {
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+		}
+	}
+	if len(runner.calls) != 2 || runner.calls[0].argv[5] != "lead" || runner.calls[1].argv[5] != reservedHuman || runner.calls[1].body != runner.calls[0].body {
+		t.Fatalf("want the same dialog notice once for lead and user, got %+v", runner.calls)
+	}
+}
+
 func TestNotifyReadyWorkIncidents(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
