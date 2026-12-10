@@ -19,7 +19,7 @@ func readGhosttyTTYColumns(path string) (int, error) {
 		return 0, fmt.Errorf("read Ghostty tty size: %w", err)
 	}
 	if size.Col == 0 {
-		return 0, fmt.Errorf("Ghostty tty reported zero columns")
+		return 0, fmt.Errorf("ghostty tty reported zero columns")
 	}
 	return int(size.Col), nil
 }
