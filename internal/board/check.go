@@ -271,6 +271,13 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	var idleSeats []Station
 	var idleLabels []string
 	seenIdleLabel := map[string]bool{}
+	recordIdle := func(st Station, seat string) {
+		idleSeats = append(idleSeats, st)
+		if !seenIdleLabel[seat] {
+			seenIdleLabel[seat] = true
+			idleLabels = append(idleLabels, seat)
+		}
+	}
 	for _, st := range m.Stations {
 		seat := st.Handle
 		if st.HandleSessions == 0 && st.Session != "" {
@@ -314,22 +321,16 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			} else if owed := len(openWorkForSeat(m, st)); owed > 0 {
 				add(st, ProblemSeatAtLimit, "", fmt.Sprintf("%s is at its plan limit and owes %d open request(s)", seat, owed))
 			}
+		case StationWorking:
+			hasStarted, hasReady := seatCardState(cards, st)
+			if seatIdleForPull(m, st, hasStarted, hasReady, cfg, readyGrace, now) {
+				recordIdle(st, seat)
+			}
 		case StationQuiet, StationOff, StationNotMeasured:
 			// A free seat has no card in progress. A seat whose work is not
 			// measured never reads as neglecting ready work; its unread-mail
 			// stall, above, is evidence by itself.
-			hasStarted := seatHoldsTrackerCard(cards, st.Handle)
-			hasReady := false
-			for _, id := range st.Now {
-				if card, ok := cards[id]; ok {
-					switch card.Stage {
-					case StageInProgress:
-						hasStarted = true
-					case StageReady:
-						hasReady = true
-					}
-				}
-			}
+			hasStarted, hasReady := seatCardState(cards, st)
 			for _, id := range st.Now {
 				card, ok := cards[id]
 				if !ok {
@@ -351,13 +352,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 					}
 				}
 			}
-			availableBuilder := st.Role != "lead" && st.Role != "coordinator" && st.Role != "reviewer"
-			if availableBuilder && st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) && !st.hasProvenDoorbellWork() {
-				idleSeats = append(idleSeats, st)
-				if !seenIdleLabel[seat] {
-					seenIdleLabel[seat] = true
-					idleLabels = append(idleLabels, seat)
-				}
+			if seatIdleForPull(m, st, hasStarted, hasReady, cfg, readyGrace, now) {
+				recordIdle(st, seat)
 			}
 		}
 		for _, silent := range checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now) {
@@ -383,7 +379,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				if dispatchNext {
 					remedy = "Run `amq dispatch next`"
 				}
-				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), remedy))
+				stateLabel := st.State.Title()
+				if st.State == StationWorking {
+					stateLabel = "idle"
+				}
+				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, stateLabel, cleanTitle(top.Title), remedy))
 			}
 		} else if beadsSourceHealthy(m.Sources) {
 			slices.Sort(idleLabels)
@@ -628,6 +628,44 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 
 func hasOpenWork(m Model, st Station) bool {
 	return len(openWorkForSeat(m, st)) > 0
+}
+
+func seatCardState(cards map[string]*Card, st Station) (hasStarted, hasReady bool) {
+	hasStarted = seatHoldsTrackerCard(cards, st.Handle)
+	for _, id := range st.Now {
+		if card, ok := cards[id]; ok {
+			switch card.Stage {
+			case StageInProgress:
+				hasStarted = true
+			case StageReady:
+				hasReady = true
+			}
+		}
+	}
+	return hasStarted, hasReady
+}
+
+// seatIdleForPull reports whether a live builder holds no card, unread mail,
+// open request, or active turn and is eligible to pull ready work. A measured
+// Working seat qualifies once its latest non-presence evidence is at least
+// readyGrace old; in_progress_not_worked keeps LivenessWindow.
+func seatIdleForPull(m Model, st Station, hasStarted, hasReady bool, cfg Config, readyGrace time.Duration, now time.Time) bool {
+	availableBuilder := st.Role != "lead" && st.Role != "coordinator" && st.Role != "reviewer"
+	if !availableBuilder || !st.Wake.Live || !st.Counted || st.Eligible != 0 || hasStarted || hasReady || hasOpenWork(m, st) || st.hasProvenDoorbellWork() {
+		return false
+	}
+	if st.State == StationWorking {
+		grace := readyGrace
+		if grace <= 0 {
+			grace = DefaultConfig().ReadyGrace
+		}
+		latest := seatLatestEvidence(st)
+		if latest.IsZero() || now.Sub(latest) < grace || st.hasActiveHookTurn(now, FreshnessWindow(cfg)) {
+			return false
+		}
+		return true
+	}
+	return st.State == StationQuiet || st.State == StationNotMeasured
 }
 
 func workKindLabel(kind string) string {

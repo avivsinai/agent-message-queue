@@ -121,7 +121,7 @@ func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
 			plan.Recipients = []string{"lead"}
 			model := Model{Generation: 1, Schema: Schema, PublishedAt: time.Now(), GeneratedAt: time.Now(),
 				Sources:  []SourceView{{Name: "beads", Status: StatusOK}},
-				Stations: []Station{{Session: tc.session, Handle: "own-seat", State: StationQuiet, WorkMeasured: true, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}},
+				Stations: []Station{{Session: tc.session, Handle: "own-seat", State: StationQuiet, Counted: true, WorkMeasured: true, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}},
 			}
 			if tc.session == "s2" {
 				model.Stations = append([]Station{{Session: "s1", Handle: "own-seat", State: StationWorking, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}}, model.Stations...)
@@ -795,8 +795,8 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 		Sources: []SourceView{{Name: "beads", Status: StatusOK}},
 		Columns: []ColumnView{{ID: ColumnUnclaimed, Cards: []Card{card}}},
 		Stations: []Station{
-			{Session: "s1", Handle: "lead", State: StationQuiet, Wake: StationWake{Live: true}},
-			{Session: "s1", Handle: "builder", State: StationQuiet, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "lead", State: StationQuiet, Counted: true, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "builder", State: StationQuiet, Counted: true, Wake: StationWake{Live: true}},
 		},
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
@@ -857,7 +857,7 @@ func TestNotifyIdleSeatReadyWorkUsesDispatchWithoutPull(t *testing.T) {
 		Columns: []ColumnView{{ID: ColumnUnclaimed, Cards: []Card{card}}},
 		Stations: []Station{
 			{Session: "s1", Handle: "lead", State: StationWorking, WorkMeasured: true, EvidenceAt: now, Wake: StationWake{Live: true}},
-			{Session: "s1", Handle: "builder", State: StationQuiet, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "builder", State: StationQuiet, Counted: true, Wake: StationWake{Live: true}},
 		},
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
