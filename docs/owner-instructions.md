@@ -95,7 +95,9 @@ snapshot reads remain available to agent sessions.
 Browser checks use the identity of the `amq-board serve` process, not the
 process that sends the HTTP POST. Any local process that can read the served
 page can copy its write token and post as the serving owner. Start the board
-only in the intended owner terminal and keep its URL private.
+only in the intended owner terminal and keep its URL private. Browser identity
+refusals return HTTP 403 with a fixed public reason. Detailed root paths stay
+in CLI errors and logs, never in the page response.
 
 ## Promote and resolve
 

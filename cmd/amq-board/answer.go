@@ -20,6 +20,7 @@ import (
 
 const amqChanged = "installed amq changed or is unavailable; restart the board"
 const answerTimeout = 90 * time.Second
+const boardOwnerIdentityRefusal = "owner terminal identity check refused the write"
 
 func ownerAnswerNotice(env board.Env) string {
 	actor := env.Run.(execRunner).initialActor
@@ -40,8 +41,8 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
-		if err := guardBoardOwnerWrite(store); err != nil {
-			return board.AnswerResult{Reason: err.Error()}
+		if reason, refused := boardOwnerWriteRefusal(store); refused {
+			return board.AnswerResult{Reason: reason, Forbidden: true}
 		}
 		ctx, cancel := context.WithTimeout(ctx, answerTimeout)
 		defer cancel()
@@ -64,9 +65,17 @@ func guardBoardOwnerWrite(store board.Store) error {
 	return ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle)
 }
 
+func boardOwnerWriteRefusal(store board.Store) (string, bool) {
+	if guardBoardOwnerWrite(store) != nil {
+		// The detailed CLI error can contain physical roots. Keep it out of the page.
+		return boardOwnerIdentityRefusal, true
+	}
+	return "", false
+}
+
 func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
-	if err := guardBoardOwnerWrite(store); err != nil {
-		return board.AnswerResult{Reason: err.Error()}
+	if reason, refused := boardOwnerWriteRefusal(store); refused {
+		return board.AnswerResult{Reason: reason, Forbidden: true}
 	}
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)

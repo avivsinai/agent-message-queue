@@ -124,8 +124,10 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
-	if err := guardBoardOwnerWrite(store); err != nil {
-		return refuse(err.Error())
+	if reason, refused := boardOwnerWriteRefusal(store); refused {
+		result := refuse(reason)
+		result.Forbidden = true
+		return result
 	}
 	if why := spec.validate(q); why != "" {
 		return refuse(why)

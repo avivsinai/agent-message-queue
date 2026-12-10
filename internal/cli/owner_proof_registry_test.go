@@ -227,6 +227,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 type boardOwnerGraph struct {
 	direct     map[string]bool
 	transitive map[string]bool
+	present    map[string]bool
 	main       *ast.File
 }
 
@@ -236,7 +237,7 @@ func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
 	if err != nil {
 		t.Fatal(err)
 	}
-	graph := boardOwnerGraph{direct: map[string]bool{}, transitive: map[string]bool{}}
+	graph := boardOwnerGraph{direct: map[string]bool{}, transitive: map[string]bool{}, present: map[string]bool{}}
 	functions := map[string]*ast.FuncDecl{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
@@ -255,13 +256,24 @@ func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
 				continue
 			}
 			functions[fn.Name.Name] = fn
+			graph.present[fn.Name.Name] = true
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				if call, ok := node.(*ast.CallExpr); ok && boardOwnerDirectStoreWrite(call) {
-					graph.direct[fn.Name.Name] = true
-					graph.transitive[fn.Name.Name] = true
+				if call, ok := node.(*ast.CallExpr); ok {
+					if boardOwnerDirectStoreWrite(call) {
+						graph.direct[fn.Name.Name] = true
+						graph.transitive[fn.Name.Name] = true
+					}
+					if boardOwnerExternalWriteCall(call) {
+						graph.transitive[fn.Name.Name] = true
+					}
 				}
 				return true
 			})
+		}
+	}
+	for name := range functions {
+		if boardOwnerExternalWriter(name) {
+			graph.transitive[name] = true
 		}
 	}
 	for changed := true; changed; {
@@ -291,19 +303,26 @@ func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
 
 func assertBoardOwnerWriterSets(t *testing.T, graph boardOwnerGraph) {
 	t.Helper()
+	direct := []string{"assignRetroFix", "dispatchOwnerLaunch", "ownerAnswer", "runOwner", "runOwnerActionWithExec"}
+	transitive := []string{"assignRetroFix", "dispatchOwnerLaunch", "main", "ownerAnswer", "run", "runOwner", "runOwnerAction", "runOwnerActionWithExec", "runRetro", "runRetroAssign", "runServe", "runWithIO", "submitAnswer", "submitOwnerDispatch", "submitOwnerLaunch", "submitOwnerSend"}
+	if graph.present["submitTeamCreate"] {
+		direct = append(direct, "submitTeamCreate", "teamSaveProgress")
+		transitive = append(transitive, "continueTeamCreate", "createTeamSession", "runTeamLaunch", "runTeamMission", "runTeamSetup", "submitTeamCreate", "teamSaveProgress", "teamSetupPreflight")
+	}
 	for _, check := range []struct {
 		name string
 		got  map[string]bool
 		want []string
 	}{
-		{name: "direct", got: graph.direct, want: []string{"assignRetroFix", "dispatchOwnerLaunch", "ownerAnswer", "runOwner", "runOwnerActionWithExec"}},
-		{name: "transitive", got: graph.transitive, want: []string{"assignRetroFix", "dispatchOwnerLaunch", "main", "ownerAnswer", "run", "runOwner", "runOwnerAction", "runOwnerActionWithExec", "runRetro", "runRetroAssign", "runServe", "runWithIO", "submitAnswer", "submitOwnerDispatch", "submitOwnerLaunch", "submitOwnerSend"}},
+		{name: "direct", got: graph.direct, want: direct},
+		{name: "transitive", got: graph.transitive, want: transitive},
 	} {
 		var got []string
 		for name := range check.got {
 			got = append(got, name)
 		}
 		slices.Sort(got)
+		slices.Sort(check.want)
 		if !slices.Equal(got, check.want) {
 			t.Errorf("%s board writers changed: got %v want %v; register and guard each new writer", check.name, got, check.want)
 		}
@@ -375,7 +394,7 @@ func checkBoardOwnerGuardOrder(t *testing.T, path, function string, writers map[
 		if !ok {
 			return true
 		}
-		if name, ok := call.Fun.(*ast.Ident); ok && name.Name == "guardBoardOwnerWrite" && !guard.IsValid() {
+		if name, ok := call.Fun.(*ast.Ident); ok && (name.Name == "guardBoardOwnerWrite" || name.Name == "boardOwnerWriteRefusal") && !guard.IsValid() {
 			guard = call.Pos()
 		}
 		if !write.IsValid() && boardOwnerWriteCall(call, writers) {
@@ -402,8 +421,21 @@ func boardOwnerDirectStoreWrite(call *ast.CallExpr) bool {
 	return false
 }
 
+func boardOwnerExternalWriter(name string) bool {
+	switch name {
+	case "createTeamSession", "teamSetupPreflight", "runTeamSetup", "runTeamLaunch":
+		return true
+	}
+	return false
+}
+
+func boardOwnerExternalWriteCall(call *ast.CallExpr) bool {
+	selector, ok := call.Fun.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == "EnsureRecord"
+}
+
 func boardOwnerWriteCall(call *ast.CallExpr, writers map[string]bool) bool {
-	if boardOwnerDirectStoreWrite(call) {
+	if boardOwnerDirectStoreWrite(call) || boardOwnerExternalWriteCall(call) {
 		return true
 	}
 	name, ok := call.Fun.(*ast.Ident)

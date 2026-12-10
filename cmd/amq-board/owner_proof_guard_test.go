@@ -135,9 +135,8 @@ func TestBoardOwnerActionSeamsEnforceOwnerProofIdentity(t *testing.T) {
 					q.Session = "source"
 					result = submitOwnerLaunch(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
 				}
-				want := guardBoardOwnerWrite(fixture.store)
-				if want == nil || result.Reason != want.Error() {
-					t.Fatalf("refusal is not the owner-proof guard: want %v got %+v", want, result)
+				if result.Reason != boardOwnerIdentityRefusal || !result.Forbidden || strings.Contains(result.Reason, fixture.store.BaseRoot) {
+					t.Fatalf("refusal is not the public owner-proof guard: %+v", result)
 				}
 				if seam != "answer" {
 					if _, found, err := fixture.store.LookupOwnerAction(q); err != nil || found {
@@ -185,9 +184,8 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 				if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
 					t.Fatal(err)
 				}
-				want := guardBoardOwnerWrite(fixture.store)
-				if response.Code != 409 || want == nil || result.Reason != want.Error() || before != after {
-					t.Fatalf("HTTP=%d want=%v changed=%v result=%+v", response.Code, want, before != after, result)
+				if response.Code != 403 || result.Reason != boardOwnerIdentityRefusal || strings.Contains(result.Reason, fixture.store.BaseRoot) || before != after {
+					t.Fatalf("HTTP=%d changed=%v result=%+v", response.Code, before != after, result)
 				}
 			})
 		}
