@@ -822,6 +822,78 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		t.Fatal("the generic dispatch remedy changed other card actions")
 	}
 
+	// Regression from l2cj on 0.249.0: a quiet seat still holds an
+	// in-progress tracker card while its PR is in review. ActiveFor refuses
+	// another pull even though the projected stage is no longer in_progress.
+	pr := radarCard("1234567890123456789012345678901234567890", "REVIEW_REQUIRED", "PENDING").Items[0]
+	pr.Relations = []Relation{{Kind: RelationSameWork, To: Ref{Kind: RefBead, ID: "demo-held"}, Basis: "pr_trailer"}}
+	heldSnap := snap
+	heldSnap.Tasks = map[string]Task{}
+	for id, task := range snap.Tasks {
+		heldSnap.Tasks[id] = task
+	}
+	heldSnap.Input.Known = map[string]string{"demo-r1": "open", "demo-held": "in_progress"}
+	heldFact := Item{
+		Source: "beads", Namespace: dbPath, Ref: Ref{Kind: RefBead, ID: "demo-held"},
+		Title: "Held in review", State: StateActive,
+		Owner: Owner{Kind: OwnerAgent, Handle: "builder"}, UpdatedAt: now,
+	}
+	heldSnap.Input.Results = append(append([]NamedResult(nil), snap.Input.Results...), NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+	heldSnap.Tasks["bead:demo-held"] = Task{ID: "bead:demo-held", Title: heldFact.Title, Authority: "beads:demo-held", Aliases: []string{"beads:demo-held"}, Fact: heldFact, ObservedAt: now}
+	heldModel := heldSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	var heldCard *Card
+	for i := range heldModel.Columns {
+		for j := range heldModel.Columns[i].Cards {
+			if heldModel.Columns[i].Cards[j].ID == "bead:demo-held" {
+				heldCard = &heldModel.Columns[i].Cards[j]
+			}
+		}
+	}
+	if heldCard == nil || heldCard.Stage != StageInReview || len(heldModel.Stations) != 1 || heldModel.Stations[0].Now == nil {
+		t.Fatalf("in-review projection = %+v, stations=%+v", heldCard, heldModel.Stations)
+	}
+	problems, err = CheckDispatch(heldModel, DefaultConfig(), now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("seat holding an in-review tracker card was told to pull: %+v", problems)
+	}
+
+	// ProjectCheck also exercises Build's mapping of this sessionless
+	// tracker owner to its one session. A blocked in_progress card is still
+	// returned by dispatch ActiveFor.
+	blockedSnap := snap
+	blockedSnap.Tasks = map[string]Task{}
+	for id, task := range snap.Tasks {
+		blockedSnap.Tasks[id] = task
+	}
+	blockedSnap.Input.Known = map[string]string{"demo-r1": "open", "demo-blocked": "in_progress"}
+	blocked := heldFact
+	blocked.Ref.ID = "demo-blocked"
+	blocked.State = StateBlocked
+	blocked.Evidence = []Evidence{{Field: "status", Value: "in_progress"}}
+	blockedSnap.Tasks["bead:demo-blocked"] = Task{ID: "bead:demo-blocked", Title: blocked.Title, Authority: "beads:demo-blocked", Aliases: []string{"beads:demo-blocked"}, Fact: blocked, ObservedAt: now}
+	blockedModel := blockedSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	var blockedCard *Card
+	for i := range blockedModel.Columns {
+		for j := range blockedModel.Columns[i].Cards {
+			if blockedModel.Columns[i].Cards[j].ID == "bead:demo-blocked" {
+				blockedCard = &blockedModel.Columns[i].Cards[j]
+			}
+		}
+	}
+	if blockedCard == nil || blockedCard.Stage != StageBlocked || len(blockedModel.Stations) != 1 || len(blockedModel.Stations[0].Now) != 1 || blockedModel.Stations[0].Now[0] != "bead:demo-blocked" {
+		t.Fatalf("blocked projection = %+v, stations=%+v", blockedCard, blockedModel.Stations)
+	}
+	problems, err = CheckDispatch(blockedModel, DefaultConfig(), now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("seat holding a blocked in-progress tracker card was told to pull: %+v", problems)
+	}
+
 	// An idle seat with an open todo is not free.
 	checkModel.openWork = []openWorkAsk{{Key: "k-todo", Kind: "todo", Subject: "Active task", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-10 * time.Minute)}}
 	problems, err = Check(checkModel, DefaultConfig(), now)

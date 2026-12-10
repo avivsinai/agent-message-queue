@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -451,6 +452,41 @@ func TestNotifyIncidentDeliverySet(t *testing.T) {
 	if report := Notify(ctx, plan); report.Err != nil || len(r.calls) != 6 {
 		t.Fatalf("recurring incident not sent: %+v %v", r.calls, report.Err)
 	}
+}
+
+// Two account keys alternated on the floor and the same named login alerted
+// again at 90 and 91 percent before its weekly reset.
+func TestNotifyNearCapOncePerAccountAndReset(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	now := time.Date(2026, 12, 10, 8, 25, 0, 0, time.UTC)
+	reset := now.Add(3 * 24 * time.Hour)
+	const named, home = "anthropic:12345678", "anthropic@/example/claude"
+	plan.Now = func() time.Time { return now }
+	var account string
+	var percent float64
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		return Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
+			Key: account, Active: true, Limits: []usage.Limit{{Kind: "window", Name: "weekly", WindowMinutes: 10080, AsOf: at, UsedPercent: &percent, ResetsAt: &reset}},
+		}}}}
+	}
+	observe := func(key string, used float64, want int) {
+		t.Helper()
+		account, percent = key, used
+		report := Notify(t.Context(), plan)
+		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != want {
+			t.Fatalf("account %s, %.0f%%: got %d notices, want %d (check %v, send %v)", key, used, len(runner.calls), want, report.Err, report.NoticeErr)
+		}
+		now = now.Add(time.Minute)
+	}
+	observe(named, 90, 1)
+	observe(home, 90, 2)
+	observe(named, 90, 2)
+	reset = reset.Add(time.Second)
+	observe(named, 91, 2)
+	now = reset
+	reset = reset.Add(7 * 24 * time.Hour)
+	observe(named, 90, 3)
 }
 
 func TestNotifyDedupOfChangingProblemText(t *testing.T) {

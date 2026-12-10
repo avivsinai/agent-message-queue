@@ -8,6 +8,29 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.250.0](https://github.com/avivsinai/agent-message-queue/compare/v0.249.0...v0.250.0) (2026-12-10)
+
+
+### Features
+
+* **board:** add a Status view of problems and team activity ([#2140](https://github.com/avivsinai/agent-message-queue/issues/2140)) ([2e64534](https://github.com/avivsinai/agent-message-queue/commit/2e64534907fa2d9832cec091fa53e301ca31ef00))
+* **launch:** swap a stopped seat model ([#2114](https://github.com/avivsinai/agent-message-queue/issues/2114)) ([bf5f05a](https://github.com/avivsinai/agent-message-queue/commit/bf5f05a3dfcc41b04e0969e3012195d441403926))
+* **retro:** report review verdicts per reviewing seat ([#2157](https://github.com/avivsinai/agent-message-queue/issues/2157)) ([c3bcaab](https://github.com/avivsinai/agent-message-queue/commit/c3bcaabf6b7e2bcf191d2be992b8ec291fe2d441))
+* **skills:** add a model quality tuner skill ([#2146](https://github.com/avivsinai/agent-message-queue/issues/2146)) ([ce9461c](https://github.com/avivsinai/agent-message-queue/commit/ce9461c4bae784259a3d2060dc03fe439842f38a))
+* **wake:** steer urgent mail to busy pi seats ([#2110](https://github.com/avivsinai/agent-message-queue/issues/2110)) ([a73606a](https://github.com/avivsinai/agent-message-queue/commit/a73606a3b5585746b01c03dbf6b5911bef649bd3))
+
+
+### Bug Fixes
+
+* **board:** bound usage turn aggregation ([#2160](https://github.com/avivsinai/agent-message-queue/issues/2160)) ([bbdd8e0](https://github.com/avivsinai/agent-message-queue/commit/bbdd8e0afd381456193f513acf0932819ac7a62b))
+* **board:** dedupe model outage floor notices ([#2154](https://github.com/avivsinai/agent-message-queue/issues/2154)) ([2e09fbe](https://github.com/avivsinai/agent-message-queue/commit/2e09fbefbb4dec0801b5a914afbb6ef6dfaf4d21))
+* **board:** do not pull work for a card-holding seat ([#2161](https://github.com/avivsinai/agent-message-queue/issues/2161)) ([b48e792](https://github.com/avivsinai/agent-message-queue/commit/b48e792efcdf0fdd9b9f62aa3f7285465ad730d0))
+* **board:** notify the owner after a seat waits on a prompt for 15 minutes ([#2155](https://github.com/avivsinai/agent-message-queue/issues/2155)) ([89c3efb](https://github.com/avivsinai/agent-message-queue/commit/89c3efb8685faa7b8eeef33d549f5b0fc3505df0))
+* **board:** notify the owner when an affected seat receives its own alert ([#2151](https://github.com/avivsinai/agent-message-queue/issues/2151)) ([4380aa6](https://github.com/avivsinai/agent-message-queue/commit/4380aa677bdd13f09d72dd7c179d8f7859a15609))
+* **board:** retry a stopped seat when its model answers a peer ([#2153](https://github.com/avivsinai/agent-message-queue/issues/2153)) ([9f1b483](https://github.com/avivsinai/agent-message-queue/commit/9f1b4834f9bedb0a81325bbfe1c9e8a5b254e550))
+* **dispatch:** finish an item with its merged repair PR ([#2162](https://github.com/avivsinai/agent-message-queue/issues/2162)) ([97a8cfd](https://github.com/avivsinai/agent-message-queue/commit/97a8cfd3912cc0340545bd98d3960918c48fce5f))
+* **wake:** preserve urgent steer after doorbell presentation ([#2156](https://github.com/avivsinai/agent-message-queue/issues/2156)) ([d4e103a](https://github.com/avivsinai/agent-message-queue/commit/d4e103a1392a8fd6af937a2791fab10b15925d16))
+
 ## [0.249.0](https://github.com/avivsinai/agent-message-queue/compare/v0.248.0...v0.249.0) (2026-12-10)
 
 

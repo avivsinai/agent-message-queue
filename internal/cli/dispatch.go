@@ -145,7 +145,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		}
 	}
 	svc := dispatch.Services{PullRequest: func(item, ref string, n int) (source.DispatchPR, error) {
-		return source.ReadDispatchPR(run, item, ref, n)
+		return source.ReadDispatchPR(run, item, ref, n, action == "finish")
 	}}
 	if action == "land" {
 		svc.CheckLanding = func(pr source.DispatchPR) error { return source.ReadLandingChecks(run, pr) }
