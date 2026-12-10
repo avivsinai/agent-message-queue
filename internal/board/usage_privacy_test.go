@@ -163,6 +163,9 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 		t.Fatalf("fixture did not retain private station IDs: %+v", model.Stations)
 	}
 	prepareNativeTeam(t, snapshot, &model)
+	if _, err := SelectView(t.Context(), "status", snapshot, &model, false); err != nil {
+		t.Fatalf("prepare Status: %v", err)
+	}
 	if got, want := model.TeamPage.Sessions[0].Agents[0].Activity.State, model.Stations[0].HookActivity.State; got != want {
 		t.Fatalf("Team hook state = %q, want %q", got, want)
 	}
