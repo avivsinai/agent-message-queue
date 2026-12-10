@@ -17,6 +17,7 @@ import (
 
 func TestCaptureUsesWakeClassWithoutChangingOwnerProofBytes(t *testing.T) {
 	for _, inputWords := range []string{
+		"\ufeff \n" + harness.Doorbell,
 		" \n" + harness.Doorbell,
 		"\ufeff\n" + harness.FallbackDoorbell,
 		"<task-notification>\n" + harness.Doorbell + "\n</task-notification>",
@@ -196,9 +197,23 @@ func TestCaptureRejectsFutureObservationBeforeWriting(t *testing.T) {
 	}
 }
 
+func TestHasInjectedWakeLineKeepsExactWakeQuiet(t *testing.T) {
+	wrapped := "<task-notification>\n" + harness.Doorbell + "\n</task-notification>"
+	for _, words := range []string{harness.Doorbell, harness.LegacyDoorbell, harness.FallbackDoorbell, ": " + harness.FallbackDoorbell, wrapped} {
+		if HasInjectedWakeLine(words) {
+			t.Fatalf("ordinary wake %q was reported as typed input", words)
+		}
+	}
+	for _, words := range []string{"owner words\n" + harness.Doorbell, harness.Doorbell + "\nowner words", harness.Doorbell + " owner words", harness.FallbackDoorbell + "\nowner words"} {
+		if !HasInjectedWakeLine(words) {
+			t.Fatalf("wake-adjacent owner input was not classified for a visible skip: %q", words)
+		}
+	}
+}
+
 func TestCaptureRejectsPrefixedSubmitEnvelopes(t *testing.T) {
 	const envelope = "<cross-session-message from=\"peer\">\nagent words\n</cross-session-message>"
-	for _, prefix := range []string{" ", "\r\n", "\ufeff"} {
+	for _, prefix := range []string{" ", "\r\n", "\ufeff", "\ufeff "} {
 		t.Run(fmt.Sprintf("prefix_%q", prefix), func(t *testing.T) {
 			root, _, _, input := captureFixture(t)
 			input.Words = prefix + envelope

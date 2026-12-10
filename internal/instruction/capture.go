@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -57,16 +58,28 @@ type TerminalInput struct {
 	SourceBodySHA256 string    `json:"source_body_sha256,omitempty"`
 }
 
-// HasInjectedWakeLine identifies a wake line inside otherwise typed input.
-// An ordinary wake turn is excluded so its receipt remains quiet. Comparison
-// never changes the body or digest of a prompt that is accepted for capture.
+// HasInjectedWakeLine identifies a wake line inside otherwise typed input,
+// including one followed by more typed text. Exact wake lines remain quiet.
+// Comparison never changes the body or digest of an accepted prompt.
 func HasInjectedWakeLine(words string) bool {
-	wakeText := strings.Trim(strings.TrimSpace(words), "\ufeff")
-	if harness.WakeTurnClass(wakeText) == harness.Doorbell {
+	wakeText := nativeInputComparisonText(words)
+	if harness.IsDoorbell(wakeText) || wakeText == harness.FallbackDoorbell || wakeText == ": "+harness.FallbackDoorbell {
 		return false
 	}
-	return slices.ContainsFunc(strings.Split(wakeText, "\n"), harness.IsDoorbell) ||
+	if harness.WakeTurnClass(wakeText) == harness.Doorbell && !harness.StartsWithDoorbell(wakeText) {
+		return false
+	}
+	return harness.StartsWithDoorbell(wakeText) ||
+		strings.HasPrefix(wakeText, harness.FallbackDoorbell) ||
+		strings.HasPrefix(wakeText, ": "+harness.FallbackDoorbell) ||
+		slices.ContainsFunc(strings.Split(wakeText, "\n"), harness.IsDoorbell) ||
 		strings.HasSuffix(words, "\r\n"+harness.Doorbell)
+}
+
+// nativeInputComparisonText removes whitespace and BOM to a fixed point in
+// one pass. It is only a classifier's view; input bytes remain unchanged.
+func nativeInputComparisonText(words string) string {
+	return strings.TrimFunc(words, func(r rune) bool { return unicode.IsSpace(r) || r == '\ufeff' })
 }
 
 // CaptureResult tells the native adapter how it handled the input. It carries
@@ -219,7 +232,7 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 	if input.Harness == "" || input.Seat == "" || !input.Interactive {
 		return out, fmt.Errorf("capture requires a named harness, owner-facing seat and interactive input")
 	}
-	sourceText := strings.Trim(strings.TrimSpace(input.Words), "\ufeff")
+	sourceText := nativeInputComparisonText(input.Words)
 	if strings.HasPrefix(sourceText, "<cross-session-message") {
 		out.Reason = "amq_injected_input"
 		return out, nil
@@ -265,11 +278,12 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		// Reuse the cross-harness wake grammar. BOM handling is confined to
 		// wake comparison; source bytes and their digest are never normalized.
 		wakeText := sourceText
-		if harness.WakeTurnClass(wakeText) == harness.Doorbell {
+		injectedWake := HasInjectedWakeLine(input.Words)
+		if harness.WakeTurnClass(wakeText) == harness.Doorbell && !injectedWake {
 			out.Reason = "amq_wake_notice"
 			return nil
 		}
-		if HasInjectedWakeLine(input.Words) {
+		if injectedWake {
 			out.Reason = "amq_injected_input"
 			return nil
 		}
