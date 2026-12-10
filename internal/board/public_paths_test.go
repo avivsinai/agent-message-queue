@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -59,7 +60,7 @@ func TestCatalogueLabelsBeadPathsWithoutChangingPrivateFacts(t *testing.T) {
 	fact := AliasFact{Alias: alias, Fact: Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-1"}, Namespace: namespace, Title: "Work", State: StateActive}}
 	snapshot := Snapshot{
 		Input: Input{Results: []NamedResult{{Name: "amq", Result: Result{AMQ: &AMQContext{Project: "fleet"}}}}},
-		Tasks: map[string]Task{"task-1": {ID: "task-1", Title: "Work", Authority: alias, Aliases: []string{alias}, AdmissionAnchors: []string{alias}}},
+		Tasks: map[string]Task{"task-1": {ID: "task-1", Title: "Work", Authority: alias, Aliases: []string{alias}, AdmissionAnchors: []string{alias, "/base#legacy-message"}}},
 		Facts: map[string]AliasFact{alias: fact}, Aliases: map[string]string{alias: "task-1"},
 	}
 	entries := snapshot.Catalogue()
@@ -69,8 +70,64 @@ func TestCatalogueLabelsBeadPathsWithoutChangingPrivateFacts(t *testing.T) {
 	if got := entries[0].AdmissionAnchors[0]; got != "beads:.beads:demo-1" {
 		t.Fatalf("public admission anchor = %q, want its own source basename", got)
 	}
+	if got := entries[0].AdmissionAnchors[1]; got != publicMessageKey("/base#legacy-message") {
+		t.Fatalf("public legacy message anchor = %q", got)
+	}
+	if snapshot.Tasks["task-1"].AdmissionAnchors[1] != "/base#legacy-message" {
+		t.Fatal("catalogue changed the private legacy message anchor")
+	}
 	if snapshot.Tasks["task-1"].Authority != alias || snapshot.Facts[alias].Fact.Namespace != namespace {
 		t.Fatal("catalogue changed private source identity")
+	}
+}
+
+func TestPublicWorktreeLabelsHideNativeAndHomeFolders(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	const nativeID = "aaaaaaaa-0000-4000-8000-000000000001"
+	worktrees := []RemovableWorktree{
+		{Path: filepath.Join(home, ".claude", "worktrees", nativeID)},
+		{Path: filepath.Join(home, "other", "worktrees", nativeID)},
+		{Path: filepath.Join(home, "own-wt")},
+	}
+	labelRemovableWorktrees(worktrees)
+	suffixes := make([]string, len(worktrees))
+	for i, worktree := range worktrees {
+		_, suffixes[i], _ = strings.Cut(worktree.Label, " · ")
+	}
+	for i := range worktrees[:2] {
+		worktrees[i].RemoveCommand = "remove " + nativeID
+	}
+	model := Model{RemovableWorktrees: worktrees}
+	public := publicPathModel(model)
+	for i := range public.RemovableWorktrees[:2] {
+		label := public.RemovableWorktrees[i].Label
+		if strings.Contains(label, nativeID) || strings.Contains(label, "alice") || !strings.HasPrefix(label, "worktrees/"+opaqueContainerRef("cwd", nativeID).String()) {
+			t.Fatalf("native worktree label = %q", label)
+		}
+		if !strings.HasSuffix(label, " · "+suffixes[i]) {
+			t.Fatalf("worktree disambiguation suffix changed: %q", label)
+		}
+		if public.RemovableWorktrees[i].RemoveCommand != "" {
+			t.Fatal("native-ID worktree kept a removal command")
+		}
+	}
+	if got := public.RemovableWorktrees[2].Label; got != "Home/own-wt" {
+		t.Fatalf("home worktree label = %q", got)
+	}
+	twice := publicPathModel(public)
+	for i := range public.RemovableWorktrees {
+		if twice.RemovableWorktrees[i].Label != public.RemovableWorktrees[i].Label || twice.RemovableWorktrees[i].Path != public.RemovableWorktrees[i].Path {
+			t.Fatalf("second projection changed worktree %d: %+v", i, twice.RemovableWorktrees[i])
+		}
+	}
+	for i := range worktrees {
+		if strings.Contains(worktrees[i].Label, "container:") || model.RemovableWorktrees[i].Label != worktrees[i].Label {
+			t.Fatal("public projection mutated the private worktree label")
+		}
 	}
 }
 

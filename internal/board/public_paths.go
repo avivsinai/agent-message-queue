@@ -2,6 +2,8 @@ package board
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -83,6 +85,28 @@ func publicCatalogueEntryPaths(project string, entry TaskCatalogueEntry) TaskCat
 	return entry
 }
 
+func publicWorktreePathLabel(path string) string {
+	home, _ := os.UserHomeDir()
+	return teamCwd(canonicalWorktreePath(path), canonicalWorktreePath(home))
+}
+
+func publicWorktreeLabel(worktree RemovableWorktree) string {
+	label, suffix, disambiguated := strings.Cut(worktree.Label, " · ")
+	base := publicWorktreePathLabel(worktree.Path)
+	parent := publicWorktreePathLabel(filepath.Dir(worktree.Path))
+	if !filepath.IsAbs(worktree.Path) {
+		base = projectLabel("", filepath.Base(label))
+		parent = projectLabel("", filepath.Dir(label))
+	}
+	if strings.Contains(label, "/") && parent != "" {
+		base = parent + "/" + base
+	}
+	if disambiguated {
+		base += " · " + suffix
+	}
+	return base
+}
+
 func publicPathModel(m Model) Model {
 	project := m.Project
 	m.Project = projectLabel(project, m.Dir)
@@ -108,6 +132,10 @@ func publicPathModel(m Model) Model {
 	}
 	m.RemovableWorktrees = append([]RemovableWorktree(nil), m.RemovableWorktrees...)
 	for i := range m.RemovableWorktrees {
+		m.RemovableWorktrees[i].Label = publicWorktreeLabel(m.RemovableWorktrees[i])
+		if ValidHarnessID(filepath.Base(m.RemovableWorktrees[i].Path)) {
+			m.RemovableWorktrees[i].RemoveCommand = ""
+		}
 		m.RemovableWorktrees[i].Path = projectLabel("", m.RemovableWorktrees[i].Path)
 	}
 	publicMessageReferences(&m)

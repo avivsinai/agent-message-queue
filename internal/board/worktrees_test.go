@@ -13,6 +13,25 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
+func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	if err := os.MkdirAll(filepath.Join(home, "own-wt"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	command, ok := removeWorktreeCommand(t.TempDir(), filepath.Join(home, "own-wt"))
+	if !ok || command != `git worktree remove -- "$HOME"/own-wt` || strings.Contains(command, "alice") {
+		t.Fatalf("home worktree command = %q, %v", command, ok)
+	}
+	native := filepath.Join(home, ".claude", "worktrees", "aaaaaaaa-0000-4000-8000-000000000001")
+	if command, ok := removeWorktreeCommand(t.TempDir(), native); ok || command != "" {
+		t.Fatalf("native-ID worktree acquired an executable public command %q", command)
+	}
+}
+
 func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	ctx := t.Context()
 	tmp := t.TempDir()

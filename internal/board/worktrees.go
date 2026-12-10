@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -88,6 +89,17 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 }
 
 func removeWorktreeCommand(projectDir, path string) (string, bool) {
+	path = canonicalWorktreePath(path)
+	if ValidHarnessID(filepath.Base(path)) {
+		return "", false
+	}
+	home, _ := os.UserHomeDir()
+	home = canonicalWorktreePath(home)
+	if home != "" {
+		if rel, err := filepath.Rel(home, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return `git worktree remove -- "$HOME"/` + Quote([]string{filepath.ToSlash(rel)}), true
+		}
+	}
 	argv := workspace.RemoveCommandArgv(projectDir, path)
 	if argv == nil {
 		return "", false

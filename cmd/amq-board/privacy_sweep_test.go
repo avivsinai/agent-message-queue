@@ -273,7 +273,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	gitRun("push", "-u", "origin", "HEAD:main")
 	gitRun("fetch", "origin")
 	gitRun("remote", "set-head", "origin", "main")
-	for _, worktree := range []string{filepath.Join(home, "wa", "same-wt"), filepath.Join(home, "wb", "same-wt"), filepath.Join(f.projectDir, "wt", "own-wt")} {
+	for _, worktree := range []string{filepath.Join(home, "wa", "same-wt"), filepath.Join(home, "wb", "same-wt"), filepath.Join(f.projectDir, "wt", "own-wt"), filepath.Join(home, ".claude", "worktrees", nativeSession), filepath.Join(home, "own-home-wt")} {
 		gitRun("worktree", "add", "--detach", worktree, "origin/main")
 	}
 	gitPath, err := exec.LookPath("git")
@@ -286,7 +286,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{
 		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
-		"actual-home": home,
+		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt",
 	}}
 }
 
@@ -675,6 +675,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				}
 				if tc.name == "floor/text" || tc.name == "floor/json" {
 					expectPublicContent(t, "removable worktrees", out, "own-wt", false)
+					expectPublicContent(t, "home worktree label", out, "Home/own-home-wt", false)
 				}
 				expectPublicContent(t, strings.Join(tc.args, " "), out, expected, false)
 			})
