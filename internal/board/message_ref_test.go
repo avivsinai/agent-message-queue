@@ -12,6 +12,7 @@ func TestPublicPathModelDoesNotMutateInput(t *testing.T) {
 			Items:    []OwnerItem{{ID: key}},
 			Answered: []AnsweredItem{{ID: key}},
 			Decided:  []DecidedRecord{{ID: key}},
+			Older:    &OlderObligations{Owner: []OwnerItem{{ID: key}}},
 		},
 		Decisions: DecisionView{Records: []DecisionRecord{{DecidedRecord: DecidedRecord{ID: key}}}},
 		Asks:      []Ask{{Key: key}},
@@ -23,10 +24,10 @@ func TestPublicPathModelDoesNotMutateInput(t *testing.T) {
 		}}},
 	}
 	public := publicPathModel(model)
-	if public.Inbox.Items[0].ID != publicMessageKey(key) || public.Requests.Recent[0].ReplacedBy.ID != publicMessageKey(key) || public.Requests.Recent[0].Recipients[0].DirectReplies[0] != publicMessageKey(key) {
+	if public.Inbox.Items[0].ID != publicMessageKey(key) || public.Inbox.Older.Owner[0].ID != publicMessageKey(key) || public.Requests.Recent[0].ReplacedBy.ID != publicMessageKey(key) || public.Requests.Recent[0].Recipients[0].DirectReplies[0] != publicMessageKey(key) {
 		t.Fatalf("public projection did not redact references: %+v", public)
 	}
-	if model.Inbox.Items[0].ID != key || model.Inbox.Answered[0].ID != key || model.Inbox.Decided[0].ID != key ||
+	if model.Inbox.Items[0].ID != key || model.Inbox.Answered[0].ID != key || model.Inbox.Decided[0].ID != key || model.Inbox.Older.Owner[0].ID != key ||
 		model.Decisions.Records[0].ID != key || model.Asks[0].Key != key || model.Orders[0].Key != key ||
 		model.Requests.Recent[0].Message.Key != key || model.Requests.Recent[0].ReplacedBy.ID != key ||
 		model.Requests.Recent[0].Recipients[0].DirectReplies[0] != key {

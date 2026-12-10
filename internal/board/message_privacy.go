@@ -266,6 +266,11 @@ func publicMessageReferences(model *Model) {
 	model.Inbox.Items = slices.Clone(model.Inbox.Items)
 	model.Inbox.Answered = slices.Clone(model.Inbox.Answered)
 	model.Inbox.Decided = slices.Clone(model.Inbox.Decided)
+	if model.Inbox.Older != nil {
+		older := *model.Inbox.Older
+		older.Owner = slices.Clone(older.Owner)
+		model.Inbox.Older = &older
+	}
 	model.Decisions.Records = slices.Clone(model.Decisions.Records)
 	model.Asks = slices.Clone(model.Asks)
 	model.Orders = slices.Clone(model.Orders)
