@@ -118,9 +118,10 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 			silent := byKind(got, ProblemSeatSilentOnWork)
 			var live, summaries []Problem
 			for _, p := range silent {
-				if p.Handle == "builder" {
+				switch p.Handle {
+				case "builder":
 					live = append(live, p)
-				} else if p.Handle == "" {
+				case "":
 					summaries = append(summaries, p)
 				}
 			}
