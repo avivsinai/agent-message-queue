@@ -14,7 +14,7 @@ import (
 
 func runPeer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("peer subcommand is required (add, list, remove, line)")
+		return fmt.Errorf("peer subcommand is required (add, list, remove, line, pair)")
 	}
 	switch args[0] {
 	case "add":
@@ -25,6 +25,8 @@ func runPeer(args []string) error {
 		return runPeerRemove(args[1:])
 	case "line":
 		return runPeerLine(args[1:])
+	case "pair":
+		return runPeerPair(args[1:])
 	default:
 		return fmt.Errorf("unknown peer subcommand %q", args[0])
 	}

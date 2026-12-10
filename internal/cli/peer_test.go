@@ -55,3 +55,43 @@ func TestPeerPairExecsAddThenLine(t *testing.T) {
 		t.Fatalf("bridge argv log = %q", text)
 	}
 }
+
+func TestPeerPairDialOnlyExecsBridgeWithTTYStreams(t *testing.T) {
+	dir := t.TempDir()
+	script := filepath.Join(dir, "amq-bridge")
+	body := "#!/bin/sh\nprintf '%s\\n' \"$@\" >\"$AMQ_PAIR_LOG\"\ncat >\"$AMQ_PAIR_STDIN\"\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	logPath, stdinPath := filepath.Join(dir, "log"), filepath.Join(dir, "stdin")
+	t.Setenv("AMQ_PAIR_LOG", logPath)
+	t.Setenv("AMQ_PAIR_STDIN", stdinPath)
+	old := lookAmqBridge
+	lookAmqBridge = func() (string, error) { return script, nil }
+	defer func() { lookAmqBridge = old }()
+	oldStdin := os.Stdin
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Write([]byte("operator answer\n")); err != nil {
+		t.Fatal(err)
+	}
+	_ = writer.Close()
+	os.Stdin = reader
+	defer func() { os.Stdin = oldStdin; _ = reader.Close() }()
+	if err := runPeerPair([]string{"--root", dir, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude"}); err != nil {
+		t.Fatal(err)
+	}
+	argv, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(argv)); got != "peer\npair\n--root\n"+dir+"\n--dial\nlinux\n--allow-in\ncodex\n--remote-allow-in\nclaude" {
+		t.Fatalf("argv = %q", got)
+	}
+	stdin, err := os.ReadFile(stdinPath)
+	if err != nil || string(stdin) != "operator answer\n" {
+		t.Fatalf("stdin = %q, %v", stdin, err)
+	}
+}

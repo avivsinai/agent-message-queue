@@ -43,6 +43,13 @@ local handles that the peer may deliver to. The pin is not written until the
 fingerprint matches. Agents do not run `peer add`,
 `peer remove`, or `peer pair`.
 
+With an operator dial record, `amq peer pair --dial <host> --allow-in <local>
+--remote-allow-in <remote>` execs the bridge pairing command with the TTY
+attached. It reads the remote line with empty child stdin, displays both
+fingerprints, asks once, and pins both ends. Pairing loads the record before a
+pin exists; ordinary `sync --dial` still requires a pinned peer. Both commands
+use the per-peer exchange lock and bounded child lifetime.
+
 `amq-bridge up` is the singleton supervisor: it refuses an empty v3 ledger
 beside a non-empty Maildir, holds `bridge/up.pid`, watches `bridge/tx/`,
 and reprints `status` on a jittered timer. `--ensure` prints the launchd
