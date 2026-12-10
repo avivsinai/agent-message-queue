@@ -45,6 +45,7 @@ func TestModelsHTMLUsesFrozenJSONContract(t *testing.T) {
 		"2 Dec 2026 21:00 UTC", "9 Dec 2026 21:00 UTC",
 		"Coverage: complete", "Unmatched messages: 4%",
 		"example/large", "team alpha · size all", "n=24 delivered",
+		"20 of 24 confirmed", "4 declared unconfirmed",
 		">58.3%</strong>", "n=24 · 14 passed first", ">1.6 rounds</strong>",
 		">4.2%</strong>", "n=24 · 1 takeover", ">8.3%</strong>", "n=24 · 2 escapes",
 		"n=24 · 1 false done", ">$1.85</strong>", "lower bound · some turns unpriced",
@@ -61,6 +62,9 @@ func TestModelsHTMLUsesFrozenJSONContract(t *testing.T) {
 	}
 	if strings.Contains(html, "/path/to/example-repo") {
 		t.Fatal("Models HTML exposes a machine-local repository path")
+	}
+	if strings.Contains(html, "window.covered and window.unknown_code") {
+		t.Fatal("Models HTML renders obsolete fixture contract text as diagnostics")
 	}
 	_, idle, found := strings.Cut(html, "example/idle")
 	if !found {
@@ -83,6 +87,7 @@ func TestModelsTextAndJSONShareFixtureData(t *testing.T) {
 	for _, wanted := range []string{
 		"Window: 2 Dec 2026 21:00 UTC – 9 Dec 2026 21:00 UTC · coverage complete · unmatched 4%",
 		"example/large (team alpha, size all)",
+		"Attribution: 20 of 24 confirmed (4 declared unconfirmed)",
 		"First pass: 58.3% (n=24 · 14 passed first)",
 		"Rework: 1.6 rounds (n=24)",
 		"Cost per accepted task: $1.85 (lower bound · some turns unpriced)",
@@ -113,6 +118,7 @@ func TestModelsTextAndJSONShareFixtureData(t *testing.T) {
 	}
 	for _, wanted := range []string{
 		`"first_pass":null`, `"usd":null`, `"repo":"example-repo"`,
+		`"confirmed_n":20`, `"declared_unconfirmed_n":4`,
 		`"lead_verdict":"fix"`, `"sev":"med"`, `"in_brief":true`,
 	} {
 		if !strings.Contains(string(data), wanted) {
@@ -176,6 +182,47 @@ func TestModelsReportsCoverageAndMissingData(t *testing.T) {
 	}
 	if !strings.Contains(text.String(), "Model metrics are not recorded in this snapshot.\n") {
 		t.Fatalf("missing Models report text = %q", text.String())
+	}
+}
+
+func TestModelsAttributionUnknown(t *testing.T) {
+	for _, test := range []struct {
+		name, want, unexpected string
+		missing                bool
+	}{
+		{name: "missing", want: "attribution not recorded", unexpected: "0 of 24 confirmed", missing: true},
+		{name: "inconsistent", want: "attribution unknown", unexpected: "21 of 24 confirmed"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := modelsFixture(t)
+			row := &model.Models.Models[0]
+			if test.missing {
+				row.ConfirmedN = nil
+			} else {
+				confirmed := 21
+				row.ConfirmedN = &confirmed
+			}
+			html := modelsSection(t, model)
+			if !strings.Contains(html, test.want) || strings.Contains(html, test.unexpected) {
+				t.Errorf("attribution HTML lacks %q or contains %q", test.want, test.unexpected)
+			}
+			var text strings.Builder
+			if err := WriteViewText(&text, model, "models"); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(text.String(), "Attribution: "+test.want) || strings.Contains(text.String(), test.unexpected) {
+				t.Errorf("attribution text = %s", text.String())
+			}
+			if test.missing {
+				data, err := json.Marshal(row)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(data), `"confirmed_n":null`) {
+					t.Errorf("missing attribution JSON = %s", data)
+				}
+			}
+		})
 	}
 }
 

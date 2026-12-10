@@ -23,11 +23,12 @@
   <div class="models-table-wrap" role="region" aria-labelledby="heading-{{.ID}}" tabindex="0">
     <table class="models-table">
       <caption>Outcome quality <span>n = delivered tasks</span></caption>
-      <thead><tr><th scope="col">Model</th><th scope="col">First pass</th><th scope="col">Rework</th><th scope="col">Takeover</th><th scope="col">Escapes</th><th scope="col">False done</th><th scope="col">Cost / accepted</th></tr></thead>
+      <thead><tr><th scope="col">Model</th><th scope="col">Confirmed</th><th scope="col">First pass</th><th scope="col">Rework</th><th scope="col">Takeover</th><th scope="col">Escapes</th><th scope="col">False done</th><th scope="col">Cost / accepted</th></tr></thead>
       <tbody>
         {{range $model := $page.Models}}
         <tr class="model-row">
           <th scope="row" data-label="Model"><span class="model-name">{{$model.Name}}</span><span class="model-meta">team {{$model.Team}} · size {{$model.Size}}</span><span class="model-meta">n={{$model.Delivered}} delivered</span></th>
+          <td data-label="Confirmed"><div class="model-metric"><strong>{{$model.Attribution.Value}}</strong><span>{{$model.Attribution.Detail}}</span></div></td>
           <td data-label="First pass"><div class="model-metric"><strong>{{$model.FirstPass.Value}}</strong><span>{{$model.FirstPass.Detail}}</span></div></td>
           <td data-label="Rework"><div class="model-metric"><strong>{{$model.Rework.Value}}</strong><span>{{$model.Rework.Detail}}</span></div></td>
           <td data-label="Takeover"><div class="model-metric"><strong>{{$model.Takeover.Value}}</strong><span>{{$model.Takeover.Detail}}</span></div></td>
@@ -35,7 +36,7 @@
           <td data-label="False done"><div class="model-metric"><strong>{{$model.FalseDone.Value}}</strong><span>{{$model.FalseDone.Detail}}</span></div></td>
           <td data-label="Cost / accepted"><div class="model-metric"><strong>{{$model.Cost.Value}}</strong>{{with $model.Cost.Detail}}<span>{{.}}</span>{{end}}</div></td>
         </tr>
-        <tr class="model-miss-row"><td colspan="7">
+        <tr class="model-miss-row"><td colspan="8">
           {{if $model.Misses}}
           <details class="model-misses"><summary>Top miss types for {{$model.Name}}</summary>
             <ol class="model-miss-list">

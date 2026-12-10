@@ -8,6 +8,8 @@
       "model": "example/large",
       "team": "alpha",
       "size": "all",
+      "confirmed_n": 20,
+      "declared_unconfirmed_n": 4,
       "tasks": {"delivered": 24, "pass_first": 14, "fix": 9, "takeover": 1, "escapes": 2, "false_done": 1},
       "rates": {"first_pass": 0.583, "rework_rounds_mean": 1.6, "takeover": 0.042, "escape": 0.083, "false_done": 0.042},
       "cost_per_accepted": {"status": "partial", "usd": 1.85},
@@ -25,6 +27,8 @@
       "model": "example/small",
       "team": "alpha",
       "size": "all",
+      "confirmed_n": 3,
+      "declared_unconfirmed_n": 0,
       "tasks": {"delivered": 3, "pass_first": 3, "fix": 0, "takeover": 0, "escapes": 0, "false_done": 0},
       "rates": {"first_pass": 1.0, "rework_rounds_mean": 1.0, "takeover": 0.0, "escape": 0.0, "false_done": 0.0},
       "cost_per_accepted": {"status": "ok", "usd": 0.42},
@@ -34,17 +38,12 @@
       "model": "example/idle",
       "team": "beta",
       "size": "all",
+      "confirmed_n": 0,
+      "declared_unconfirmed_n": 0,
       "tasks": {"delivered": 0, "pass_first": 0, "fix": 0, "takeover": 0, "escapes": 0, "false_done": 0},
       "rates": {"first_pass": null, "rework_rounds_mean": null, "takeover": null, "escape": null, "false_done": null},
       "cost_per_accepted": {"status": "unavailable", "usd": null},
       "tagged": []
     }
-  ],
-  "notes": [
-    "window.covered and window.unknown_code use the same values as retro (covered=false carries unknown_code).",
-    "repo is the machine-local path from the sender seat's declared worktree (null when none); JSON only. HTML and text show a label (the directory name), never the path.",
-    "examples: at most 3 per miss, newest first, each with the finding's sev and in_brief.",
-    "rates are null when tasks.delivered is 0; every face shows n (tasks.delivered) next to each rate.",
-    "cost_per_accepted.status: ok | partial (lower bound, some turns unpriced) | unavailable (no exact task link); usd is null only when unavailable."
   ]
 }

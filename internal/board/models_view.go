@@ -110,6 +110,7 @@ type modelsPage struct {
 type modelQualityRow struct {
 	Name, Team, Size string
 	Delivered        int
+	Attribution      modelMetric
 	FirstPass        modelMetric
 	Rework           modelMetric
 	Takeover         modelMetric
@@ -207,13 +208,14 @@ func modelsViewPage(m Model) modelsPage {
 		n := model.Tasks.Delivered
 		row := modelQualityRow{
 			Name: model.Model, Team: model.Team, Size: model.Size, Delivered: n,
-			FirstPass: modelsRate(model.Rates.FirstPass, n, fmt.Sprintf("%d passed first", model.Tasks.PassFirst)),
-			Rework:    modelsRework(model.Rates.ReworkRoundsMean, n),
-			Takeover:  modelsRate(model.Rates.Takeover, n, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
-			Escapes:   modelsRate(model.Rates.Escape, n, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
-			FalseDone: modelsRate(model.Rates.FalseDone, n, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
-			Cost:      modelsCost(model.CostPerAccepted),
-			Misses:    make([]modelMissView, 0, len(model.Tagged)),
+			Attribution: modelsAttribution(model),
+			FirstPass:   modelsRate(model.Rates.FirstPass, n, fmt.Sprintf("%d passed first", model.Tasks.PassFirst)),
+			Rework:      modelsRework(model.Rates.ReworkRoundsMean, n),
+			Takeover:    modelsRate(model.Rates.Takeover, n, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
+			Escapes:     modelsRate(model.Rates.Escape, n, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
+			FalseDone:   modelsRate(model.Rates.FalseDone, n, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
+			Cost:        modelsCost(model.CostPerAccepted),
+			Misses:      make([]modelMissView, 0, len(model.Tagged)),
 		}
 		for _, miss := range model.Tagged {
 			view := modelMissView{
@@ -248,6 +250,21 @@ func modelsViewPage(m Model) modelsPage {
 
 func modelsTime(t time.Time) string {
 	return t.UTC().Format("2 Jan 2006 15:04 UTC")
+}
+
+func modelsAttribution(model ModelQuality) modelMetric {
+	n := model.Tasks.Delivered
+	if model.ConfirmedN == nil || model.DeclaredUnconfirmedN == nil {
+		return modelMetric{Value: "attribution not recorded"}
+	}
+	confirmed, declared := *model.ConfirmedN, *model.DeclaredUnconfirmedN
+	if n < 0 || confirmed < 0 || declared < 0 || confirmed > n-declared {
+		return modelMetric{Value: "attribution unknown", Detail: "inconsistent counts"}
+	}
+	return modelMetric{
+		Value:  fmt.Sprintf("%d of %d confirmed", confirmed, n),
+		Detail: fmt.Sprintf("%d declared unconfirmed", declared),
+	}
 }
 
 func modelsRate(rate *float64, n int, detail string) modelMetric {
@@ -345,6 +362,11 @@ func writeModelsText(b *strings.Builder, m Model) {
 	}
 	for _, model := range page.Models {
 		fmt.Fprintf(b, "%s (team %s, size %s)\n", model.Name, model.Team, model.Size)
+		fmt.Fprintf(b, "  Attribution: %s", model.Attribution.Value)
+		if model.Attribution.Detail != "" {
+			fmt.Fprintf(b, " (%s)", model.Attribution.Detail)
+		}
+		b.WriteString("\n")
 		for _, metric := range []struct {
 			name  string
 			value modelMetric
