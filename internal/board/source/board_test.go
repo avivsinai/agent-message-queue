@@ -226,10 +226,9 @@ func TestLaunchClosePreviewsDoNotSerializeIntoSourceTimeout(t *testing.T) {
 	started := make(chan struct{}, 2)
 	release := make(chan struct{})
 	runner := launchPreviewConcurrentRunner{fakeRunner: fakeRunner{t: t, outputs: outputs("thread-open.json")}, started: started, release: release}
-	done := make(chan struct{})
+	done := make(chan board.Result, 1)
 	go func() {
-		defer close(done)
-		(source.AMQ{}).Read(t.Context(), board.Env{Dir: "/fixture", Run: runner, Now: time.Now})
+		done <- (source.AMQ{}).Read(t.Context(), board.Env{Dir: "/fixture", Run: runner, Now: time.Now})
 	}()
 	for range 2 {
 		select {
@@ -239,10 +238,20 @@ func TestLaunchClosePreviewsDoNotSerializeIntoSourceTimeout(t *testing.T) {
 		}
 	}
 	close(release)
+	var result board.Result
 	select {
-	case <-done:
+	case result = <-done:
 	case <-time.After(5 * time.Second):
 		t.Fatal("AMQ read did not finish after previews completed")
+	}
+	if result.AMQ == nil || len(result.AMQ.Sessions) != 2 {
+		t.Fatalf("AMQ sessions = %+v", result.AMQ)
+	}
+	wantOutcome := map[string]string{"s1": "would_close", "s2": "action_required"}
+	for _, session := range result.AMQ.Sessions {
+		if session.Close == nil || session.Close.Outcome != wantOutcome[session.Name] {
+			t.Errorf("session %s close preview = %+v, want successful %s", session.Name, session.Close, wantOutcome[session.Name])
+		}
 	}
 }
 
