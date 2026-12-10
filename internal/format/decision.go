@@ -11,6 +11,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/jsonkeys"
 )
 
 // DecisionKey is the header context key that carries the options of a
@@ -429,14 +431,18 @@ func findDuplicateKeys(data []byte) error {
 
 // RejectDuplicateJSONKeysFold refuses exact and Unicode-case-folded duplicate
 // keys throughout one JSON object. path is the root used in the error, such as
-// "$" for a standalone document.
+// "$" for a standalone document. An empty path reports keys without a prefix.
 func RejectDuplicateJSONKeysFold(data []byte, path string) error {
 	return rejectDuplicateKeys(data, path, true)
 }
 
 func rejectDuplicateKeys(data []byte, path string, fold bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	return WalkJSONKeys(dec, JSONKeyPolicy{Path: path, Fold: fold, ObjectOnly: true})
+	policy := jsonkeys.JSONKeyPolicy{Path: path, ObjectOnly: true}
+	if fold {
+		policy.FoldKey = FoldJSONKey
+	}
+	return jsonkeys.WalkJSONKeys(dec, policy)
 }
 
 // FoldJSONKey returns the Unicode simple-fold identity used by encoding/json's

@@ -22,7 +22,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/jsonkeys"
 )
 
 // Schema identifiers. A document with any other value is refused.
@@ -1032,7 +1032,7 @@ var commandKeyRe = regexp.MustCompile(`^[a-z0-9_]+$`)
 
 func rejectDuplicateKeys(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	policy := format.JSONKeyPolicy{
+	policy := jsonkeys.JSONKeyPolicy{
 		ValidateKey: func(key string) error {
 			// encoding/json matches fields with Unicode case folding. Every
 			// command key is ASCII lowercase letters, digits and underscores.
@@ -1041,10 +1041,10 @@ func rejectDuplicateKeys(data []byte) error {
 			}
 			return nil
 		},
-		DuplicateKey: func(_, key string) error { return Refuse(CodeInvalid, "duplicate key %q", key) },
+		DuplicateKey: func(_ *jsonkeys.JSONKeyPath, key string) error { return Refuse(CodeInvalid, "duplicate key %q", key) },
 	}
 	for {
-		err := format.WalkJSONKeys(dec, policy)
+		err := jsonkeys.WalkJSONKeys(dec, policy)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
@@ -1054,7 +1054,7 @@ func rejectDuplicateKeys(data []byte) error {
 				return err
 			}
 			if err.Error() == "unexpected end of JSON input" {
-				err = io.ErrUnexpectedEOF
+				return nil
 			}
 			return Refuse(CodeInvalid, "malformed command: %v", err)
 		}

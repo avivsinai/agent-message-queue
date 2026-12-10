@@ -9,8 +9,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/jsonkeys"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -413,14 +413,14 @@ func decodeStrictJSONValue(data []byte, target any) error {
 // arrays as well as objects. The shared walker supplies the current JSON path
 // for typed duplicate and depth errors.
 func rejectDuplicateJSONKeys(decoder *json.Decoder) error {
-	return format.WalkJSONKeys(decoder, format.JSONKeyPolicy{
+	return jsonkeys.WalkJSONKeys(decoder, jsonkeys.JSONKeyPolicy{
 		Path: "$",
-		DuplicateKey: func(path, key string) error {
-			return &StrictJSONError{Code: StrictJSONDuplicateKey, Path: path, Key: key}
+		DuplicateKey: func(path *jsonkeys.JSONKeyPath, key string) error {
+			return &StrictJSONError{Code: StrictJSONDuplicateKey, Path: path.String(), Key: key}
 		},
-		EnterContainer: func(path string, depth int) error {
+		EnterContainer: func(path *jsonkeys.JSONKeyPath, depth int) error {
 			if depth >= StrictJSONMaxDepth {
-				return &StrictJSONError{Code: StrictJSONDepthExceeded, Path: path}
+				return &StrictJSONError{Code: StrictJSONDepthExceeded, Path: path.String()}
 			}
 			return nil
 		},

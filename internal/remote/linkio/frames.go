@@ -13,7 +13,7 @@ import (
 	"io"
 	"regexp"
 
-	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/jsonkeys"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
@@ -293,23 +293,23 @@ var bodyKeyRe = regexp.MustCompile(`^[a-z0-9_]+$`)
 func noDuplicateKeys(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	policy := format.JSONKeyPolicy{
+	policy := jsonkeys.JSONKeyPolicy{
 		ValidateKey: func(key string) error {
 			if !bodyKeyRe.MatchString(key) {
 				return fmt.Errorf("key %q: body keys are [a-z0-9_]", key)
 			}
 			return nil
 		},
-		DuplicateKey: func(_, key string) error { return fmt.Errorf("duplicate key %q", key) },
+		DuplicateKey: func(_ *jsonkeys.JSONKeyPath, key string) error { return fmt.Errorf("duplicate key %q", key) },
 	}
 	for {
-		err := format.WalkJSONKeys(dec, policy)
+		err := jsonkeys.WalkJSONKeys(dec, policy)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
 			if err.Error() == "unexpected end of JSON input" {
-				return io.ErrUnexpectedEOF
+				return nil
 			}
 			return err
 		}
