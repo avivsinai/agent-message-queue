@@ -19,14 +19,12 @@ type ModelObservation struct {
 }
 
 // ModelObservations retains model transitions from the already-read native
-// usage events. Repeated observations of one model add no rows. Accounts with
-// partial reads stay unconfirmed rather than exporting a selected history.
+// usage events. Repeated observations of one model add no rows. Only the
+// affected session's incomplete or unknown read suppresses its evidence;
+// unrelated partial accounts cannot erase an exact complete conversation.
 func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 	var observations []ModelObservation
 	for _, account := range r.Accounts {
-		if account.Partial() {
-			return nil
-		}
 		for _, session := range account.Sessions {
 			if session.CoveragePartial || session.Unknown != "" {
 				continue
