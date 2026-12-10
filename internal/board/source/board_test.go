@@ -192,7 +192,9 @@ type launchPreviewSessionRunner struct {
 
 func (r launchPreviewSessionRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
 	if strings.HasPrefix(strings.Join(argv, " "), "amq launch close --session ") {
+		callsMu.Lock()
 		*r.calls = append(*r.calls, r.session)
+		callsMu.Unlock()
 		if argv[4] != r.session {
 			r.t.Errorf("preview session = %q, runner session = %q", argv[4], r.session)
 		}
@@ -209,7 +211,7 @@ func TestLaunchClosePreviewUsesSessionEnvironment(t *testing.T) {
 		pinned.Run = launchPreviewSessionRunner{fakeRunner: fakeRunner{t: t, outputs: outputs("thread-open.json")}, session: session, calls: &calls}
 		return pinned, nil
 	}}).Read(context.Background(), env)
-	if !slices.Equal(calls, []string{"s1", "s2"}) {
+	if !slices.Equal(calls, []string{"s1", "s2"}) && !slices.Equal(calls, []string{"s2", "s1"}) {
 		t.Fatalf("session-scoped previews = %v", calls)
 	}
 	if result.AMQ.Sessions[0].Close.Outcome != "would_close" || result.AMQ.Sessions[1].Close.Outcome != "action_required" {
@@ -218,6 +220,48 @@ func TestLaunchClosePreviewUsesSessionEnvironment(t *testing.T) {
 	if runner.calls["amq launch close --session s1 --dry-run --json"] != 0 || runner.calls["amq launch close --session s2 --dry-run --json"] != 0 {
 		t.Fatalf("base runner received a session preview: %v", runner.calls)
 	}
+}
+
+func TestLaunchClosePreviewsDoNotSerializeIntoSourceTimeout(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	runner := launchPreviewConcurrentRunner{fakeRunner: fakeRunner{t: t, outputs: outputs("thread-open.json")}, started: started, release: release}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		(source.AMQ{}).Read(t.Context(), board.Env{Dir: "/fixture", Run: runner, Now: time.Now})
+	}()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("session previews serialized behind the first read")
+		}
+	}
+	close(release)
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AMQ read did not finish after previews completed")
+	}
+}
+
+type launchPreviewConcurrentRunner struct {
+	fakeRunner
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r launchPreviewConcurrentRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	if strings.HasPrefix(strings.Join(argv, " "), "amq launch close --session ") {
+		r.started <- struct{}{}
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return r.fakeRunner.Run(ctx, dir, argv)
 }
 
 func TestLaunchClosePreviewHasItsOwnReadTimeout(t *testing.T) {
