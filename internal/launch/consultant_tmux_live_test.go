@@ -14,21 +14,27 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
-func TestTmuxConsultantPaneAcceptsWakeInput(t *testing.T) {
+func TestTmuxConsultantPaneReceivesTypedInput(t *testing.T) {
 	if ci := os.Getenv("CI"); ci != "1" && ci != "true" {
-		t.Skip("CI-only tmux consultant wake-input proof")
+		t.Skip("CI-only tmux consultant typed-input proof")
 	}
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
 	}
 	testenv.LeaveCallerTmux(t)
+	tmuxTmp, err := os.MkdirTemp("/tmp", "amqc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tmuxTmp) })
+	t.Setenv("TMUX_TMPDIR", tmuxTmp)
 	project := t.TempDir()
 	root := tmuxTestRoot(t, "collab-lead", "collab-consultant", "collab-1", "collab-2")
 	backend := NewTmuxBackend("tmux")
 	backend.socketName = fmt.Sprintf("amq-consultant-%d-%d", os.Getpid(), time.Now().UnixNano())
 	t.Cleanup(func() { stopTmuxTestServer(t, backend) })
 
-	marker := filepath.Join(t.TempDir(), "consultant-wake")
+	marker := filepath.Join(t.TempDir(), "consultant-input")
 	writeSeat := func(handle, body string) string {
 		t.Helper()
 		path := filepath.Join(t.TempDir(), handle)
@@ -97,7 +103,7 @@ func TestTmuxConsultantPaneAcceptsWakeInput(t *testing.T) {
 	if ratio := leadBox[2] * 100 / (leadBox[2] + consultantBox[2]); ratio < 65 || ratio > 75 {
 		t.Fatalf("lead width ratio = %d%%, lead=%v consultant=%v", ratio, leadBox, consultantBox)
 	}
-	if _, err := backend.run(ctx, backend.args("send-keys", "-t", panes["collab-consultant"], "-l", "consultant-awake")...); err != nil {
+	if _, err := backend.run(ctx, backend.args("send-keys", "-t", panes["collab-consultant"], "-l", "consultant-input")...); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := backend.run(ctx, backend.args("send-keys", "-t", panes["collab-consultant"], "Enter")...); err != nil {
@@ -106,14 +112,14 @@ func TestTmuxConsultantPaneAcceptsWakeInput(t *testing.T) {
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		data, err := os.ReadFile(marker)
-		if err == nil && strings.TrimSpace(string(data)) == "consultant-awake" {
+		if err == nil && strings.TrimSpace(string(data)) == "consultant-input" {
 			break
 		}
 		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("consultant pane did not receive wake input")
+			t.Fatal("consultant pane did not receive typed input")
 		}
 		time.Sleep(25 * time.Millisecond)
 	}

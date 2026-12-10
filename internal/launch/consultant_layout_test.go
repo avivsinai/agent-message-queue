@@ -37,4 +37,38 @@ func TestConsultantPlacementRefusesBackendWithoutRatioPlan(t *testing.T) {
 		preview.Effective.Layout != PlacementLayoutMain || !preview.Effective.Consultant {
 		t.Fatalf("tmux consultant placement = %#v, %v", preview, err)
 	}
+	if _, err := ResolvePlacement(LauncherTMux, &Placement{Target: PlacementTargetSession, Layout: PlacementLayoutColumns, Consultant: true}); err == nil || !strings.Contains(err.Error(), "requires the lead-row main layout") {
+		t.Fatalf("consultant columns placement error = %v", err)
+	}
+}
+
+func TestReconcileNormalizesConsultantAndForcesMainPlacement(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	backend.createCheck = func(request CreateRequest) error {
+		if request.Placement == nil || !request.Placement.Consultant || request.Placement.Layout != PlacementLayoutMain {
+			t.Fatalf("Reconcile create placement = %#v", request.Placement)
+		}
+		if len(request.Plan.Agents) != 3 || request.Plan.Agents[0].Handle != "collab-lead" ||
+			request.Plan.Agents[1].Handle != "collab-consultant" || request.Plan.Agents[2].Handle != "collab-1" {
+			t.Fatalf("Reconcile create agents = %#v", request.Plan.Agents)
+		}
+		return nil
+	}
+	request := reconcileFixture(t, backend)
+	request.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant", "collab-1")
+	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-1","command":["claude"]}],"layout":{"type":"columns"},"consultant":{"program":"codex","model":"gpt-astra"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Reconcile receives the declaration form, without an already-derived seat.
+	parsed.Agents = []ProjectAgentConfig{parsed.Agents[0], parsed.Agents[2]}
+	request.Config = parsed
+	request.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+	result, err := Reconcile(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AggregateCode != 0 || backend.creates != 1 {
+		t.Fatalf("Reconcile = %#v, creates = %d", result, backend.creates)
+	}
 }

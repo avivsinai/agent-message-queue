@@ -97,6 +97,26 @@ func TestProjectConfigConsultantEffortUsesProviderRule(t *testing.T) {
 	}
 }
 
+func TestProjectConfigDigestNormalizesDeclaredConsultantSeat(t *testing.T) {
+	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-1","command":["claude"]}],"consultant":{"program":"codex","model":"gpt-astra"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	declared := parsed
+	declared.Agents = []ProjectAgentConfig{parsed.Agents[0], parsed.Agents[2]}
+	declaredDigest, err := projectConfigDigest(declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	normalizedDigest, err := projectConfigDigest(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if declaredDigest != normalizedDigest {
+		t.Fatalf("declared consultant digest = %s, normalized digest = %s", declaredDigest, normalizedDigest)
+	}
+}
+
 func TestProjectConfigConsultantHandleCannotCollide(t *testing.T) {
 	for _, test := range []struct {
 		name  string

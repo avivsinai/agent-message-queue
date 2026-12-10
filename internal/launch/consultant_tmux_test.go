@@ -3,76 +3,135 @@ package launch
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 )
 
-func TestTmuxConsultantLayoutUsesTypedSplitPlan(t *testing.T) {
-	root := tmuxTestRoot(t, "collab-lead", "collab-consultant", "collab-1", "collab-2")
-	nonce := "019c5a10-75d8-7eef-8db7-5ee77f70e7a5"
-	agents := make([]AgentPlan, 0, 4)
-	for i, handle := range []string{"collab-lead", "collab-consultant", "collab-1", "collab-2"} {
-		agents = append(agents, AgentPlan{
-			Handle: handle, Argv: []string{"/bin/sleep", "60"}, Cwd: root.Base(),
-			AdapterMode: AdapterModeMint, ResumePolicy: ResumeFresh,
-			LaunchNonce: nonce, ConversationID: fmt.Sprintf("019c5a10-75d8-7eef-8db7-5ee77f70e7a%d", i+6),
-		})
-	}
-	backend := NewTmuxBackend("")
-	backend.getenv = func(string) string { return "/private/tmux" }
-	var calls, splits, resizes [][]string
-	backend.run = func(_ context.Context, args ...string) (string, error) {
-		calls = append(calls, append([]string(nil), args...))
-		switch args[0] {
-		case "display-message":
-			if strings.Contains(strings.Join(args, " "), "#{session_id}") {
-				return "$1", nil
-			}
-			return "1" + tmuxFieldSeparator + "1", nil
-		case "new-window":
-			return "@1" + tmuxFieldSeparator + "%1", nil
-		case "split-window":
-			splits = append(splits, append([]string(nil), args...))
-			return fmt.Sprintf("%%%d", len(splits)+1), nil
-		case "resize-pane":
-			resizes = append(resizes, append([]string(nil), args...))
-			return "", nil
-		default:
-			return "", nil
-		}
-	}
-	placement := Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, Consultant: true}
-	created, err := backend.createNewWindowLayout(
-		CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: agents}, AMQPath: "amq", Root: root, Placement: &placement},
-		DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"},
-		PlacementPreview{Effective: placement, Supported: true},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if created.Outcome != OutcomeCreated || len(splits) != 3 {
-		t.Fatalf("create = %#v, splits = %#v", created, splits)
-	}
-	for i, want := range []string{
-		"split-window -h -p 30 -t %1",
-		"split-window -v -f -t %1",
-		"split-window -h -t %3",
-	} {
-		if got := strings.Join(splits[i], " "); !strings.HasPrefix(got, want) {
-			t.Errorf("split %d = %q, want prefix %q", i, got, want)
-		}
-	}
-	for _, call := range calls {
-		if call[0] == "select-layout" || call[0] == "set-window-option" {
-			t.Errorf("consultant ratio was overwritten by native layout command: %#v", call)
-		}
-	}
-	if len(resizes) != 2 {
-		t.Fatalf("coder-row resize calls = %#v", resizes)
-	}
-	for i, pane := range []string{"%3", "%4"} {
-		if got := strings.Join(resizes[i], " "); got != "resize-pane -x 50% -t "+pane {
-			t.Errorf("coder resize %d = %q", i, got)
+func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
+	missingSession := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	for _, target := range []string{PlacementTargetSession, PlacementTargetNewWindow} {
+		for _, coderCount := range []int{0, 1, 2, 3, 5} {
+			t.Run(fmt.Sprintf("%s/%d_coders", target, coderCount), func(t *testing.T) {
+				t.Parallel()
+				var declaration strings.Builder
+				declaration.WriteString(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}`)
+				for i := 1; i <= coderCount; i++ {
+					fmt.Fprintf(&declaration, `,{"handle":"collab-%d","command":["claude"]}`, i)
+				}
+				declaration.WriteString(`],"layout":{"type":"main"},"consultant":{"program":"codex","model":"gpt-astra"}}`)
+				cfg, err := ParseProjectConfig(".amq/launch.json", []byte(declaration.String()))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(cfg.Agents) != coderCount+2 || cfg.Agents[0].Handle != "collab-lead" || cfg.Agents[1].Handle != "collab-consultant" {
+					t.Fatalf("parsed launch agents = %#v", cfg.Agents)
+				}
+				for i := 1; i <= coderCount; i++ {
+					if want := fmt.Sprintf("collab-%d", i); cfg.Agents[i+1].Handle != want {
+						t.Fatalf("coder %d handle = %q, want %q", i, cfg.Agents[i+1].Handle, want)
+					}
+				}
+
+				handles := make([]string, len(cfg.Agents))
+				for i, agent := range cfg.Agents {
+					handles[i] = agent.Handle
+				}
+				root := tmuxTestRoot(t, handles...)
+				nonce := "019c5a10-75d8-7eef-8db7-5ee77f70e7a5"
+				agents := make([]AgentPlan, 0, len(cfg.Agents))
+				for i, agent := range cfg.Agents {
+					agents = append(agents, AgentPlan{
+						Handle: agent.Handle, Argv: []string{"/bin/sleep", "60"}, Cwd: root.Base(),
+						AdapterMode: AdapterModeMint, ResumePolicy: ResumeFresh,
+						LaunchNonce: nonce, ConversationID: fmt.Sprintf("019c5a10-75d8-7eef-8db7-5ee77f70e7a%x", i+6),
+					})
+				}
+				backend := NewTmuxBackend("")
+				backend.getenv = func(string) string { return "/private/tmux" }
+				var calls, splits, resizes [][]string
+				backend.run = func(_ context.Context, args ...string) (string, error) {
+					calls = append(calls, append([]string(nil), args...))
+					switch args[0] {
+					case "has-session":
+						return "", missingSession
+					case "display-message":
+						if strings.Contains(strings.Join(args, " "), "#{start_time}") {
+							return "123" + tmuxFieldSeparator + "456", nil
+						}
+						return "$1", nil
+					case "new-session":
+						return "$1" + tmuxFieldSeparator + "@1" + tmuxFieldSeparator + "%1", nil
+					case "new-window":
+						return "@1" + tmuxFieldSeparator + "%1", nil
+					case "split-window":
+						splits = append(splits, append([]string(nil), args...))
+						return fmt.Sprintf("%%%d", len(splits)+1), nil
+					case "resize-pane":
+						resizes = append(resizes, append([]string(nil), args...))
+						return "", nil
+					default:
+						return "", nil
+					}
+				}
+				placement := Placement{Target: target, Layout: PlacementLayoutMain, Consultant: true}
+				request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: agents}, AMQPath: "amq", Root: root, Placement: &placement}
+				detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
+				preview := PlacementPreview{Effective: placement, Supported: true}
+				var created CreateResult
+				if target == PlacementTargetSession {
+					created, err = backend.createSessionLayout(request, detect, preview)
+				} else {
+					created, err = backend.createNewWindowLayout(request, detect, preview)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if created.Outcome != OutcomeCreated || len(splits) != coderCount+1 {
+					t.Fatalf("create = %#v, splits = %#v", created, splits)
+				}
+				for i, split := range splits {
+					var want string
+					switch i {
+					case 0:
+						want = "split-window -h -p 30 -t %1"
+					case 1:
+						want = "split-window -v -f -t %1"
+					default:
+						want = fmt.Sprintf("split-window -h -t %%%d", i+1)
+					}
+					if got := strings.Join(split, " "); !strings.HasPrefix(got, want) {
+						t.Errorf("split %d for %s = %q, want prefix %q", i, agents[i+1].Handle, got, want)
+					}
+				}
+				for _, call := range calls {
+					if call[0] == "select-layout" || call[0] == "set-window-option" {
+						t.Errorf("consultant ratio was overwritten by native layout command: %#v", call)
+					}
+				}
+				wantResizes := 0
+				if coderCount > 1 {
+					wantResizes = coderCount
+				}
+				if len(resizes) != wantResizes {
+					t.Fatalf("coder-row resize calls = %#v, want %d", resizes, wantResizes)
+				}
+				for i, resize := range resizes {
+					want := fmt.Sprintf("resize-pane -x %d%% -t %%%d", 100/coderCount, i+3)
+					if got := strings.Join(resize, " "); got != want {
+						t.Errorf("coder resize %d = %q, want %q", i, got, want)
+					}
+				}
+				resources := created.Binding.Resources.Resources
+				if len(resources) < len(cfg.Agents)+1 {
+					t.Fatalf("binding resources = %#v", resources)
+				}
+				for i, agent := range cfg.Agents {
+					if resources[i+1].Agent != agent.Handle {
+						t.Errorf("resource %d agent = %q, want %q", i, resources[i+1].Agent, agent.Handle)
+					}
+				}
+			})
 		}
 	}
 }
