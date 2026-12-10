@@ -149,7 +149,7 @@ func declaredMainWorktree(leadWorktree string) (string, error) {
 		return "", err
 	}
 	if len(worktrees) == 0 {
-		return "", errors.New("Git returned no worktrees")
+		return "", errors.New("git returned no worktrees")
 	}
 	main, err := filepath.EvalSymlinks(worktrees[0])
 	if err != nil {
