@@ -22,7 +22,12 @@ func UnboundClaudeListGap(home, list string) string {
 // ClaudeListGapRef names an exact private Claude home and list in public
 // coverage text without publishing either raw value.
 func ClaudeListGapRef(home, list string) string {
-	return claudeBindingRef(claudeTasksSource, list) + " in " + claudeBindingRef(claudeHomeRefSource, home)
+	return claudeBindingRef(claudeTasksSource, list) + " in " + ClaudeHomeGapRef(home)
+}
+
+// ClaudeHomeGapRef names an exact private Claude home in public coverage text.
+func ClaudeHomeGapRef(home string) string {
+	return claudeBindingRef(claudeHomeRefSource, home)
 }
 
 // ownerStep is one owner step: a command the owner can copy, or words when

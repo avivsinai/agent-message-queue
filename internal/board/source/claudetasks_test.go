@@ -72,28 +72,129 @@ func TestClaudeBoundCoverageKeepsOnlyOpaqueListReferences(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const broken = "9e1b6c2a-ZQX-bound-broken"
-	const missing = "9e1b6c2a-ZQX-bound-missing"
-	if err = os.MkdirAll(filepath.Join(home, "tasks", broken), 0o700); err != nil {
-		t.Fatal(err)
+	const (
+		broken          = "9e1b6c2a-ZQX-bound-broken"
+		missing         = "9e1b6c2a-ZQX-bound-missing"
+		unreadableList  = "9e1b6c2a-ZQX-bound-list-locked"
+		unreadableTask  = "9e1b6c2a-ZQX-bound-task-locked"
+		oversized       = "9e1b6c2a-ZQX-bound-oversized"
+		budgetExhausted = "zz-budget-exhausted"
+	)
+	for _, list := range []string{broken, unreadableList, unreadableTask, oversized} {
+		if err = os.MkdirAll(filepath.Join(home, "tasks", list), 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err = os.WriteFile(filepath.Join(home, "tasks", broken, "1.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	lockedTask := filepath.Join(home, "tasks", unreadableTask, "1.json")
+	if err = os.WriteFile(lockedTask, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(home, "tasks", oversized, "1.json"), make([]byte, (1<<20)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	bindings := map[string]board.ClaudeListBinding{}
-	for _, list := range []string{broken, missing} {
+	rawLists := []string{broken, missing, unreadableList, unreadableTask, oversized, budgetExhausted}
+	bind := func(home, list string) {
 		bindings[board.ClaudeListKey(home, list)] = board.ClaudeListBinding{Home: home, List: list, Revision: "owner-grant"}
+	}
+	for _, list := range []string{broken, missing, unreadableList, unreadableTask, oversized} {
+		bind(home, list)
+	}
+	for i := 0; i < 16; i++ {
+		list := fmt.Sprintf("budget-%02d", i)
+		rawLists = append(rawLists, list)
+		if err = os.MkdirAll(filepath.Join(home, "tasks", list), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		size := 1 << 20
+		if i == 15 {
+			size -= 2
+		}
+		if err = os.WriteFile(filepath.Join(home, "tasks", list, "1.json"), make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		bind(home, list)
+	}
+	if err = os.MkdirAll(filepath.Join(home, "tasks", budgetExhausted), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(home, "tasks", budgetExhausted, "1.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bind(home, budgetExhausted)
+	for _, path := range []string{filepath.Join(home, "tasks", unreadableList), lockedTask} {
+		if err = os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		path := path
+		t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
 	}
 	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + home + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
 	result := (ClaudeTasks{Home: home, Bindings: bindings}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
-	brokenRef := strings.TrimPrefix(board.UnboundClaudeListGap(home, broken), "unbound native task list ")
-	missingRef := strings.TrimPrefix(board.UnboundClaudeListGap(home, missing), "unbound native task list ")
-	if !strings.Contains(result.Coverage.Detail, "native task schema unsupported "+brokenRef+"/1.json") || !strings.Contains(result.Coverage.Detail, board.BoundClaudeListMissingGap+missingRef) {
-		t.Fatalf("bound coverage lacks opaque references: %q", result.Coverage.Detail)
+	public := result.Detail + "; " + result.Coverage.Detail
+	for _, want := range []string{
+		"native task schema unsupported " + board.ClaudeListGapRef(home, broken) + "/1.json",
+		board.BoundClaudeListMissingGap + board.ClaudeListGapRef(home, missing),
+		"native list unreadable " + board.ClaudeListGapRef(home, unreadableList),
+		"native task unreadable " + board.ClaudeListGapRef(home, unreadableTask) + "/1.json",
+		"native task unreadable " + board.ClaudeListGapRef(home, oversized) + "/1.json",
+		"native task incomplete " + board.ClaudeListGapRef(home, budgetExhausted) + "/1.json",
+	} {
+		if !strings.Contains(public, want) {
+			t.Errorf("coverage lacks %q: %q", want, public)
+		}
 	}
-	for _, raw := range []string{home, broken, missing} {
-		if strings.Contains(result.Coverage.Detail, raw) {
-			t.Fatalf("bound coverage exposes %q: %q", raw, result.Coverage.Detail)
+	for _, raw := range append([]string{home}, rawLists...) {
+		if strings.Contains(public, raw) {
+			t.Errorf("coverage exposes %q: %q", raw, public)
+		}
+	}
+}
+
+func TestClaudeHomeCoverageKeepsOnlyOpaqueReferences(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	absentHome := filepath.Join(home, "absent-home")
+	lockedHome := filepath.Join(home, "locked-home")
+	if err = os.MkdirAll(filepath.Join(lockedHome, "tasks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	unavailableParent := filepath.Join(home, "unavailable-parent")
+	unavailableHome := filepath.Join(unavailableParent, "home")
+	if err = os.MkdirAll(unavailableHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	bindings := map[string]board.ClaudeListBinding{}
+	for _, item := range []struct{ home, list string }{{absentHome, "absent-list"}, {lockedHome, "locked-list"}, {unavailableHome, "unavailable-list"}} {
+		bindings[board.ClaudeListKey(item.home, item.list)] = board.ClaudeListBinding{Home: item.home, List: item.list, Revision: "owner-grant"}
+	}
+	for _, path := range []string{filepath.Join(lockedHome, "tasks"), unavailableParent} {
+		if err = os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		path := path
+		t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
+	}
+	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + home + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
+	result := (ClaudeTasks{Home: home, Bindings: bindings}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
+	public := result.Detail + "; " + result.Coverage.Detail
+	for _, want := range []string{
+		"Claude home " + board.ClaudeHomeGapRef(absentHome) + " is absent",
+		"Claude task lists unreadable in " + board.ClaudeHomeGapRef(lockedHome),
+		"Claude home " + board.ClaudeHomeGapRef(unavailableHome) + " unavailable",
+	} {
+		if !strings.Contains(public, want) {
+			t.Errorf("coverage lacks %q: %q", want, public)
+		}
+	}
+	for _, raw := range []string{home, absentHome, lockedHome, unavailableHome, "absent-list", "locked-list", "unavailable-list"} {
+		if strings.Contains(public, raw) {
+			t.Errorf("coverage exposes %q: %q", raw, public)
 		}
 	}
 }
