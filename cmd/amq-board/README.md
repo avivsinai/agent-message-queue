@@ -311,6 +311,11 @@ named-session send accepts only the selected team's uniquely declared lead.
 It rechecks the Team projection, shared records, and the live identity
 records in the current rosters. A closed team, a session that is not a team,
 or a recipient who is not the sole live lead returns HTTP 409 without sending.
+With live owner write authority, each non-lead coder row in Agents also offers
+`Change model`. Its label pairs the declared alias with any exactly reported
+model ids. Lead, coordinator and unknown-role rows have no model control.
+Static HTML and seat-pinned boards have no model control either. The action
+and its recovery contract are described under Coders below.
 A saved result still replays by its original action id. Base-root sends keep
 their existing recipient checks.
 
@@ -371,6 +376,59 @@ Read failures use their own sources: `Questions: <detail>.` for owner asks,
 are unknown: <detail>.` for presence failures. An unavailable tool raises no
 warning. Hook activity has no separate source status, so no fourth failure
 line is printed.
+
+## Coders
+
+Coders uses the shared Team seat projection. The declared launch alias and
+reported per-seat model IDs stay separate from each other and from request
+outcomes. Last-message history uses already-loaded messages and exports only
+a subject and timestamp, never a body. The columns are Coder, Model, Team,
+State and Last message to its team lead. Coders is read-only. Configured Team
+or Floor links stay inside the same page.
+
+With authenticated browser write authority, a coder's row in Team → Agents
+offers `Change model`. Unknown roles, coordinators, leads and teams without one
+declared lead have no controls. The narrow-card layout stacks the selector and
+its `Ask to set the model` button without dropping access on a phone.
+
+The Models list omits aliases declared only by a coordinator. Other declared
+aliases remain listed when no coder declares them.
+
+The selector pairs each alias with any exactly reported model IDs and offers
+only aliases declared in the same team. Owner prose and arbitrary metadata
+are refused. If there is no alternate, the panel points to the team's launch
+declaration. Another model alias can be added to the declaration in the
+project's `.amq/launch.json`. The action rechecks the exact
+coder, session, current alias and one declared lead, then rechecks both coder
+and lead in the exact queue root's live roster and identity records before reserving
+an action. An open team record supplies the displayed current alias through
+`team.ModelAt`; launch identity aliases remain the fallback when no record
+applies. A missing, closed or changed declaration refuses with HTTP 409 before
+a journal reservation exists.
+
+The action updates only that seat's `Seat.Model` through `team.EnsureRecord`,
+which appends the change to `team.ModelAt` history. The old model remains in
+force before the change time. Clearing a model is not offered. A known local
+write failure saves a terminal refusal, not an indeterminate delivery. The
+action then sends one lead question with literal stdin and a fixed action-ID
+marker. It does not restart the seat or change the running provider.
+
+A matching saved outbox report shows `Requested <alias> from <lead>`; a replay
+does not send another question. If the declaration is already in history but
+the journal is pending, an identical retry reads the exact local thread. The
+matching action marker completes the saved result without a new history entry
+or message. If its history ends at the target and no matching marker exists,
+retry sends only the missing notification. Other pending states remain unknown;
+there is no blind duplicate execution. A declaration change is not proof that
+the provider's reported model IDs changed.
+
+The owner's durable journal preserves the request fingerprint and checked
+scope, never owner prose. Changed reuse of an action ID is refused.
+Pending or ambiguous delivery shows `Result unknown; inspect saved thread`.
+Its saved status shows `Answer arrives in thread <thread>` with only the AMQ
+thread ID, never a local command or base-root path. Corrupt journal state
+disables new requests and reports that model requests were not read. Static
+HTML has no model-change forms or execution authority.
 
 ## Cost
 

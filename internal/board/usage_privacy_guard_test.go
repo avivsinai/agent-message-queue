@@ -171,6 +171,36 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool,
 	}
 }
 
+func nativeCoderServedFaces(t *testing.T, model Model) map[string]func() ([]byte, error) {
+	t.Helper()
+	const token, host = "fixture-route-token", "board.fixture:4444"
+	var html strings.Builder
+	if err := writeLiveHTML(&html, model, token, ""); err != nil {
+		t.Fatalf("render live model HTML: %v", err)
+	}
+	if !strings.Contains(html.String(), "Answer arrives in thread") {
+		t.Fatal("served HTML fixture does not contain the model-request thread")
+	}
+	pane, err := PaneJSON(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := (&Live{model: model, page: []byte(html.String()), paneJSON: pane, windowViews: map[string]liveView{}}).Handler(token, host)
+	faces := map[string]func() ([]byte, error){}
+	for _, path := range []string{"/", "/model.json"} {
+		path := path
+		faces["model-change-serve"+path] = func() ([]byte, error) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+path, nil))
+			if response.Code != http.StatusOK {
+				return nil, fmt.Errorf("served %s: HTTP %d: %s", path, response.Code, response.Body.String())
+			}
+			return response.Body.Bytes(), nil
+		}
+	}
+	return faces
+}
+
 // nativeRetroReviewFaces adds the opt-in report to the shared reflection
 // guard. Reports are computed from valid typed evidence before strings are
 // marked, just as the Team and model-history public projections are prepared.
@@ -277,7 +307,7 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 		t.Fatalf("prepare Status privacy fixture: %v", err)
 	}
 	status := statusForModel(valid)
-	if len(status.Teams) != 1 || len(status.Teams[0].Agents) != 1 || status.Teams[0].Agents[0].Activity == nil || len(status.Seats) == 0 || len(status.LeadTurns) == 0 {
+	if len(status.Teams) != 1 || len(status.Teams[0].Agents) != 2 || status.Teams[0].Agents[0].Activity == nil || status.Teams[0].Agents[1].Activity == nil || len(status.Seats) == 0 || len(status.LeadTurns) == 0 {
 		t.Fatalf("Status fixture is not populated: %+v", status)
 	}
 	// Status exposes a projection, not the marked Snapshot structure. Mark
@@ -355,7 +385,11 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	teamModel := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
+	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
 	faces := nativeFaceRenderers(model)
+	for name, render := range nativeCoderServedFaces(t, model) {
+		faces[name] = render
+	}
 	for name, render := range nativeStatusFaces(t, snapshot, teamModel, marked) {
 		faces[name] = render
 	}

@@ -194,12 +194,15 @@ type Station struct {
 	eligibleArrived time.Time
 }
 
+// publicHookActivity keeps the public activity time and state without
+// provider-owned hook identity. The caller retains its private source evidence.
 func publicHookActivity(activity *presence.HookActivity) *presence.HookActivity {
 	if activity == nil {
 		return nil
 	}
 	out := *activity
 	out.SessionID = ""
+	out.SourceGeneration = ""
 	return &out
 }
 

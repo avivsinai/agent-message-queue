@@ -29,8 +29,9 @@ type teamNavigationLink struct{ ID, Name string }
 // roles, models, safe paths, states, and timestamps; display-only labels,
 // glyphs, and the duplicate header-seat pointer stay out of that projection.
 type TeamViewPage struct {
-	Sessions        []TeamSessionPage `json:"sessions"`
-	RecordReadError bool              `json:"record_read_error,omitempty"`
+	Sessions              []TeamSessionPage `json:"sessions"`
+	RecordReadError       bool              `json:"record_read_error,omitempty"`
+	ModelRequestReadError bool              `json:"model_request_read_error,omitempty"`
 }
 
 type TeamSessionPage struct {
@@ -54,19 +55,22 @@ type TeamSessionPage struct {
 }
 
 type teamAgentFace struct {
-	Handle    string                 `json:"handle"`
-	Role      string                 `json:"role"`
-	RoleLabel string                 `json:"-"`
-	Directory string                 `json:"cwd"`
-	Model     string                 `json:"model"`
-	Harness   string                 `json:"harness,omitempty"`
-	State     string                 `json:"state"`
-	StateWord string                 `json:"-"`
-	Glyph     string                 `json:"-"`
-	Why       string                 `json:"state_why,omitempty"`
-	Activity  *presence.HookActivity `json:"activity,omitempty"`
-	Spend     *Usage                 `json:"spend,omitempty"`
-	Waiting   []TeamOwnerQuestion    `json:"-"`
+	Handle       string                 `json:"handle"`
+	Role         string                 `json:"role"`
+	RoleLabel    string                 `json:"-"`
+	Directory    string                 `json:"cwd"`
+	Model        string                 `json:"model"`
+	Harness      string                 `json:"harness,omitempty"`
+	State        string                 `json:"state"`
+	StateWord    string                 `json:"-"`
+	Glyph        string                 `json:"-"`
+	Why          string                 `json:"state_why,omitempty"`
+	Activity     *presence.HookActivity `json:"activity,omitempty"`
+	Spend        *Usage                 `json:"spend,omitempty"`
+	Waiting      []TeamOwnerQuestion    `json:"-"`
+	ModelIDs     []string               `json:"model_ids,omitempty"`
+	ModelRequest *CoderModelRequest     `json:"model_request,omitempty"`
+	ModelChange  *CoderRow              `json:"-"`
 }
 
 func teamSessionID(session string) string {
