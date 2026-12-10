@@ -198,7 +198,7 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	}
 	result := l.Submit(r.Context(), request)
 	if request.Action == ActionTeamCreate && result.LogStep != "" && l.Logf != nil {
-		l.Logf("team-create action=%s team=%s step=%s cause=%s", request.ActionID, request.Session, result.LogStep, result.LogCause)
+		l.Logf("team-create action=%s team=%s step=%s cause=%s", request.ActionID, result.Session, result.LogStep, result.LogCause)
 	}
 	if request.Action == ActionChangeModel && result.Indeterminate && l.Logf != nil {
 		// The question body and its command error never enter this diagnostic.

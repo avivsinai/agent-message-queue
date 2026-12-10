@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 func newTeamJSFunction(t *testing.T, source, name, next string) string {
@@ -20,6 +22,59 @@ func newTeamJSFunction(t *testing.T, source, name, next string) string {
 		t.Fatalf("New team function %s has no matching boundary", name)
 	}
 	return source[start : start+end]
+}
+
+func TestNewTeamLaunchDecisionLabelsAndStartHover(t *testing.T) {
+	choices := []TeamCreateChoice{}
+	for _, kind := range []launchapi.RequiredActionKindV1{
+		launchapi.RequiredActionTrustConfirmation, launchapi.RequiredActionStaleConversation,
+		launchapi.RequiredActionRebindConfirmation, launchapi.RequiredActionUnsupportedCapability,
+	} {
+		choices = append(choices, TeamCreateChoice{ActionID: string(kind), Kind: string(kind), ReasonCode: "untrusted_config_digest", AllowedDecisions: []string{"abort"}})
+	}
+	choices = append(choices, TeamCreateChoice{ActionID: "future", Kind: "future_launch_kind", ReasonCode: "future_reason", AllowedDecisions: []string{"abort"}})
+	raw, err := json.Marshal(choices)
+	if err != nil {
+		t.Fatal(err)
+	}
+	program := `
+var pendingChoice={choices:` + string(raw) + `};
+var panel={hidden:true},note={textContent:""};
+var list={children:[],replaceChildren:function(){this.children=[];},appendChild:function(node){this.children.push(node);}};
+var page={querySelector:function(selector){
+  if (selector === ".newteam-decisions") return panel;
+  if (selector === "[data-new-team-choices]") return list;
+  if (selector === "[data-new-team-decision-note]") return note;
+  return null;
+}};
+var document={createElement:function(){return {dataset:{}};}};
+` + newTeamJSFunction(t, pageJS, "renderChoices", "    function presentChoices") + `
+renderChoices();
+var text=note.textContent+" "+list.children.map(function(node){return node.textContent;}).join(" ");
+` + strings.Join(func() []string {
+		checks := []string{}
+		for _, choice := range choices {
+			checks = append(checks, "if (text.includes("+strconv.Quote(choice.Kind)+")) throw new Error("+strconv.Quote("raw launch kind was shown: "+choice.Kind)+");")
+		}
+		return checks
+	}(), "\n") + `
+for (const expected of ["Launch trust","Previous conversation","Existing launch","Unsupported capability","Launch decision","Confirm the exact launch configuration before trusting it."]) {
+  if (!text.includes(expected)) throw new Error("missing plain launch words: "+expected+" in "+text);
+}
+if (text.includes("future_reason") || text.includes("_")) throw new Error("unmapped code was shown: "+text);
+`
+	harness := `
+const vm = require("vm");
+const context = {console};
+vm.createContext(context);
+` + "vm.runInContext(" + strconv.Quote(program) + ", context);"
+	cmd := exec.Command("node", "-e", harness)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("New team launch labels: %v\n%s", err, output)
+	}
+	if !strings.Contains(pageCSS, ".newteam-start:not(:disabled):hover, .newteam-start:not(:disabled):active { border-color: var(--ink); background: var(--ink); color: var(--page); }") {
+		t.Fatal("Start hover does not preserve its contrasting colors")
+	}
 }
 
 func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {

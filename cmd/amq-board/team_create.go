@@ -72,6 +72,7 @@ type teamCreateOperations struct {
 	apply              func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
 	exec               ownerCommandFunc
 	afterSessionCreate func()
+	beforeSetupApply   func()
 	beforeMission      func()
 }
 
@@ -313,7 +314,7 @@ func teamSaveProgress(store board.Store, q board.AnswerRequest, from, to string,
 	return store.CommitOwnerAction(q, from, to, result, payload, to == teamComplete || to == teamRefused)
 }
 
-var teamAbsoluteLogPath = regexp.MustCompile(`(?:[A-Za-z]:[\\/]|/)[^\s"']+`)
+var teamAbsoluteLogPath = regexp.MustCompile(`"(?:[A-Za-z]:[\\/]|/)[^"]+"|'(?:[A-Za-z]:[\\/]|/)[^']+'|(?:[A-Za-z]:[\\/]|/)[^\s"']+`)
 
 func teamCreateLogCause(cause error, fallback string) string {
 	text := fallback
@@ -687,6 +688,9 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 	if err := teamSaveProgress(store, q, teamSetupPreview, teamSetupApplying, result, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply authorization could not be saved", err)
 	}
+	if operations.beforeSetupApply != nil {
+		operations.beforeSetupApply()
+	}
 	args := append(teamSetupArgs(plan), "--apply", plan.SetupDigest)
 	raw, runErr := env.Run.Run(ctx, plan.Repository.ProjectRoot, args)
 	var applied teamSetupResult
@@ -884,7 +888,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
 		}
 		if refused {
-			result.Reason = "the launch was refused by the selected choice; no launch apply was performed"
+			result.Reason = fmt.Sprintf("this repository still has the aborted team %s declared; close it first", plan.Request.Name)
 			if err := teamSaveProgress(store, q, teamLaunchPrepared, teamRefused, result, plan); err != nil {
 				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch refusal could not be saved", err)
 			}

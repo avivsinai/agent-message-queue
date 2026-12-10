@@ -87,11 +87,47 @@ func TestTeamCreatePreflightLogsSanitizedCause(t *testing.T) {
 	if response.Code != http.StatusConflict || !strings.Contains(result.Reason, "team setup preflight failed") {
 		t.Fatalf("preflight response = HTTP %d, %+v", response.Code, result)
 	}
-	if !strings.Contains(logs.String(), "team-create action="+q.ActionID) || !strings.Contains(logs.String(), "step=setup-preview") || !strings.Contains(logs.String(), "cause=") {
+	if !strings.Contains(logs.String(), "team-create action="+q.ActionID) || !strings.Contains(logs.String(), "team=recovery-team") || !strings.Contains(logs.String(), "step=setup-preview") || !strings.Contains(logs.String(), "cause=") {
 		t.Fatalf("preflight diagnostic = %q", logs.String())
 	}
 	if _, found, err := f.store.LookupOwnerAction(q); err != nil || found {
 		t.Fatalf("failed preflight reserved an action: found=%t, error=%v", found, err)
+	}
+}
+
+func TestTeamCreateLogCauseScrubsQuotedPathsWithSpaces(t *testing.T) {
+	for _, path := range []string{"/Users/John Smith/acme-repo/.amqrc", `C:\Users\John Smith\acme-repo\.amqrc`} {
+		cause := fmt.Errorf("setup refused '%s'", path)
+		got := teamCreateLogCause(cause, "")
+		if strings.Contains(got, "John Smith") || strings.Contains(got, "acme-repo") || !strings.Contains(got, "<path>") {
+			t.Fatalf("log cause retained a path with spaces: %q", got)
+		}
+	}
+}
+
+func TestTeamCreateSavesApplyingStatesBeforeMutations(t *testing.T) {
+	f := newTeamCreateTestEnvWithMode(t, "")
+	operations := newTeamTestOperations(t, f.base, false, &f.applyCall)
+	setupSaved, launchSaved := false, false
+	operations.beforeSetupApply = func() {
+		saved, found, err := f.store.LookupOwnerAction(f.answer)
+		if err != nil || !found {
+			t.Fatalf("setup action was not saved: found=%t, error=%v", found, err)
+		}
+		setupSaved = saved.State == teamSetupApplying
+	}
+	realApply := operations.apply
+	operations.apply = func(ctx context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+		saved, found, err := f.store.LookupOwnerAction(f.answer)
+		if err != nil || !found {
+			t.Fatalf("launch action was not saved: found=%t, error=%v", found, err)
+		}
+		launchSaved = saved.State == teamLaunchApplying
+		return realApply(ctx, request)
+	}
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, f.answer, operations, func(context.Context) bool { return true })
+	if result.Indeterminate || result.ID == "" || !setupSaved || !launchSaved {
+		t.Fatalf("mutation states: setup=%t launch=%t result=%+v", setupSaved, launchSaved, result)
 	}
 }
 

@@ -188,7 +188,7 @@ For an abandoned attempt, first prove that launch Apply and Mission did not
 commit. Then remove the child `<hub>/<team>` (which includes
 `extensions/teams/fleet.json`), the action record
 `<hub>/extensions/board/owner-actions/<action-id>.json`, and only the
-`.amqrc` and `.amq/launch.json` files that this action created in the selected
+`.amqrc`, `.amq/launch.json`, and `.amq/launch.local.json` files that this action created in the selected
 project. Preserve the hub's `meta/config.json` and every pre-existing project
 declaration. After launch Apply or Mission, do not use this cleanup path and do
 not start another team with the same name. Inspect the child launch journal,

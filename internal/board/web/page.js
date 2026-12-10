@@ -493,11 +493,11 @@
       var panel = page.querySelector(".newteam-decisions");
       if (!panel) { return; }
       var list = page.querySelector("[data-new-team-choices]");
-      var kinds = {trust_confirmation:"Launch trust", stale_conversation:"Previous conversation", rebind_confirmation:"Existing launch", unsupported_capability:"Unsupported capability"};
-      var reasons = {provider_capability_missing:"The provider does not support this launch.", trust_confirmation_required:"Confirm this exact launch before it starts."};
+      var kinds = {trust_confirmation:"Launch trust", stale_conversation_decision:"Previous conversation", rebind_confirmation:"Existing launch", unsupported_capability_ack:"Unsupported capability"};
+      var reasons = {provider_capability_missing:"The provider does not support this launch.", trust_confirmation_required:"Confirm this exact launch before it starts.", untrusted_config_digest:"Confirm the exact launch configuration before trusting it."};
       function words(value) { return value.replace(/_/g, " "); }
-      function kind(choice) { return kinds[choice.kind] || words(choice.kind); }
-      function reason(choice) { return reasons[choice.reason_code] || words(choice.reason_code); }
+      function kind(choice) { return kinds[choice.kind] || "Launch decision"; }
+      function reason(choice) { return reasons[choice.reason_code] || "Review the launch reason in the board log."; }
       panel.hidden = !pendingChoice;
       list.replaceChildren();
       page.querySelector("[data-new-team-decision-note]").textContent = pendingChoice ? pendingChoice.choices.map(function (choice) { return kind(choice) + ": " + reason(choice); }).join(" · ") : "";

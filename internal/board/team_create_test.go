@@ -25,6 +25,10 @@ func TestTeamCreatePayloadIsStrictAndCanonical(t *testing.T) {
 		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":[{"model":"haiku","executable":"other"}]}`,
 		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":null}`,
 		`{"schema_version":1,"name":"collab","repository":"example","mission":"Do the work.","coders":[]}`,
+		`{"schema_version":1,"name":"agents","repository":"example","mission":"Do the work.","coders":[]}`,
+		`{"schema_version":1,"name":"meta","repository":"example","mission":"Do the work.","coders":[]}`,
+		`{"schema_version":1,"name":"bridge","repository":"example","mission":"Do the work.","coders":[]}`,
+		`{"schema_version":1,"name":"extensions","repository":"example","mission":"Do the work.","coders":[]}`,
 		`{"schema_version":1,"name":"../demo","repository":"example","mission":"Do the work.","coders":[]}`,
 		`{"schema_version":1,"name":"demo","repository":"example","mission":"Do the work.","coders":[{"model":null}]}`,
 	} {
@@ -101,7 +105,7 @@ func TestTeamCreateJournalReplaysCanonicalRequestAndRejectsEdits(t *testing.T) {
 	if _, ok := decodeAnswer([]byte(`{"action":"send.handle","action_id":"A-01234567-0123456789ab","handle":"worker","kind":"todo","text":"Do the work.","payload":"{}"}`)); ok {
 		t.Fatal("legacy send accepted an unrelated payload")
 	}
-	if _, ok := decodeAnswer([]byte(`{"action":"dispatch.assign","action_id":"A-01234567-0123456789ab","item":"bead-1","payload":"{}"}`)); ok {
+	if _, ok := decodeAnswer([]byte(`{"action":"dispatch.assign","action_id":"A-01234567-0123456789ab","item":"proj-r1","handle":"agy","payload":"{}"}`)); ok {
 		t.Fatal("dispatch accepted an unrelated team payload")
 	}
 }
