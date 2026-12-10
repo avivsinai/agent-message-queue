@@ -188,60 +188,65 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 }
 
 func TestGateNoPromptApprovalCannotBeLedgerCreated(t *testing.T) {
-	home, cwd := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("AM_ROOT", "")
-	t.Setenv("AM_ME", "")
-	for _, name := range []string{"AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
-		t.Setenv(name, "")
-		if err := os.Unsetenv(name); err != nil {
-			t.Fatal(err)
-		}
-	}
-	t.Setenv(binding.EnvPath, "")
-	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{\"enabled\":true}\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := binding.WriteNamed(binding.Binding{Name: "gate-e2e", Carrier: binding.CarrierNative, Harness: "claude",
-		Root: t.TempDir(), Target: "fixture-target", NativeSession: "gate-session", BoundAt: "2026-12-10T00:00:00Z"}); err != nil {
-		t.Fatal(err)
-	}
-	call := func(id string) string {
-		raw, err := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "session_id": "gate-session", "permission_mode": "bypassPermissions", "cwd": cwd,
-			"tool_use_id": id, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		var out bytes.Buffer
-		claudeSubcommand([]string{"gate-hook"}, strings.NewReader(string(raw)), &out)
-		return out.String()
-	}
-	_ = call("toolu_1")
-	path := filepath.Join(amqhome.Under(home), "extensions", "actiongate", "state.json")
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var state map[string]any
-	if err := json.Unmarshal(raw, &state); err != nil {
-		t.Fatal(err)
-	}
-	for _, value := range state["requests"].(map[string]any) {
-		request := value.(map[string]any)
-		request["status"], request["evidence_channel"], request["decided_at"] = "approved", "terminal", time.Now().UTC().Format(time.RFC3339Nano)
-	}
-	raw, err = json.Marshal(state)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, raw, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if out := call("toolu_2"); strings.Contains(out, `"permissionDecision":"allow"`) {
-		t.Fatalf("no-prompt approval was created by a ledger edit: %s", out)
+	for _, rowMode := range []string{"bypassPermissions", "default"} {
+		t.Run(rowMode, func(t *testing.T) {
+			home, cwd := t.TempDir(), t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("AM_ROOT", "")
+			t.Setenv("AM_ME", "")
+			for _, name := range []string{"AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+				t.Setenv(name, "")
+				if err := os.Unsetenv(name); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv(binding.EnvPath, "")
+			if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{\"enabled\":true}\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := binding.WriteNamed(binding.Binding{Name: "gate-e2e", Carrier: binding.CarrierNative, Harness: "claude",
+				Root: t.TempDir(), Target: "fixture-target", NativeSession: "gate-session", BoundAt: "2026-12-10T00:00:00Z"}); err != nil {
+				t.Fatal(err)
+			}
+			call := func(id string) string {
+				raw, err := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "session_id": "gate-session", "permission_mode": "bypassPermissions", "cwd": cwd,
+					"tool_use_id": id, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				var out bytes.Buffer
+				claudeSubcommand([]string{"gate-hook"}, strings.NewReader(string(raw)), &out)
+				return out.String()
+			}
+			_ = call("toolu_1")
+			path := filepath.Join(amqhome.Under(home), "extensions", "actiongate", "state.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var state map[string]any
+			if err := json.Unmarshal(raw, &state); err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range state["requests"].(map[string]any) {
+				request := value.(map[string]any)
+				request["status"], request["evidence_channel"], request["decided_at"] = "approved", "terminal", time.Now().UTC().Format(time.RFC3339Nano)
+				request["permission_mode"] = rowMode
+			}
+			raw, err = json.Marshal(state)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if out := call("toolu_2"); strings.Contains(out, `"permissionDecision":"allow"`) {
+				t.Fatalf("no-prompt approval was created by a ledger edit: %s", out)
+			}
+		})
 	}
 }
 

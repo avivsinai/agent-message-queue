@@ -105,6 +105,37 @@ func mustDialogID(t *testing.T, store *Store, id string) string {
 	return view.DialogID
 }
 
+func TestApprovalRetryUsesLivePermissionMode(t *testing.T) {
+	for _, test := range []struct {
+		mode  string
+		allow bool
+	}{{mode: "default", allow: true}, {mode: "bypassPermissions"}} {
+		t.Run(test.mode, func(t *testing.T) {
+			s := newTestStore(t)
+			call := classified("live-permission-mode")
+			call.PermissionMode = "default"
+			first, err := s.Prepare(call, testTime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := openDialog(t, s, call, first.RequestID, dialog.ByBuzz, testTime.Add(time.Second))
+			resolveDialog(t, dir, mustDialogID(t, s, first.RequestID), dialog.ByBuzz, true, testTime.Add(2*time.Second))
+			if auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second)); err != nil || auth.Decision != gate.Allow {
+				t.Fatalf("default approval = %+v, %v", auth, err)
+			}
+			if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(4*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			retry := classified("live-permission-mode-retry")
+			retry.PermissionMode = test.mode
+			auth, err := s.Prepare(retry, testTime.Add(5*time.Second))
+			if err != nil || (auth.Decision == gate.Allow) != test.allow {
+				t.Fatalf("live mode %s retry = %+v, %v", test.mode, auth, err)
+			}
+		})
+	}
+}
+
 func TestApprovalSuccessSpendsApproval(t *testing.T) {
 	s := newTestStore(t)
 	call := classified("tool-1")

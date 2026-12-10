@@ -57,6 +57,13 @@ unless managed settings or a Team/Enterprise login applies. In that
 configuration, started-failure evidence can reflect a mod decision rather
 than a human decision.
 
+In no-prompt modes the gate accepts only the owner's phone-signed command,
+checked again on every retry. In prompting modes the agent's write to the
+gate's store goes through the normal permission prompt. The gate does not protect against an agent that deliberately
+rewrites AMQ's own files under `~/.amq`: the agent and AMQ run as the same OS
+user. Protection against that needs AMQ's machine agent under a separate OS
+user, which is not built.
+
 With that approval hook installed, a terminal denial or cancellation closes
 its gate reservation promptly. Without it, some cancellations emit no tool
 result or post-tool event. A later state transaction then closes the

@@ -167,9 +167,9 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			break
 		}
 		if selected != nil && selected.Status == Approved &&
-			(selected.PermissionMode == "bypassPermissions" || selected.PermissionMode == "dontAsk") {
-			// P2 has no legal approval path in no-prompt modes. Such a row is
-			// corrupt even if its remaining fields pass schema validation.
+			(call.PermissionMode == "bypassPermissions" || call.PermissionMode == "dontAsk" || selected.PermissionMode != call.PermissionMode) {
+			// The live hook mode, not a mode stored in the approval row, decides
+			// whether P2 has a legal approval path. A mode switch also refuses reuse.
 			auth = Authorization{Decision: gate.Deny, Reason: "no-prompt approval state is invalid", Action: selected.Action, Target: selected.Target,
 				RequestID: selected.ID, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
 			return nil
