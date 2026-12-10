@@ -1,0 +1,76 @@
+package usage
+
+import (
+	"sort"
+	"time"
+)
+
+// ModelObservation is a persisted native model transition for one exact
+// conversation and its structurally mapped seat. It contains no session path
+// or message text.
+type ModelObservation struct {
+	Session        string    `json:"session"`
+	Handle         string    `json:"handle"`
+	Harness        string    `json:"harness"`
+	ConversationID string    `json:"conversation_id"`
+	At             time.Time `json:"at"`
+	Model          string    `json:"model"`
+}
+
+// ModelObservations retains model transitions from the already-read native
+// usage events. Repeated observations of one model add no rows. Accounts with
+// partial reads stay unconfirmed rather than exporting a selected history.
+func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
+	var observations []ModelObservation
+	for _, account := range r.Accounts {
+		if account.Partial() {
+			return nil
+		}
+		for _, session := range account.Sessions {
+			if session.CoveragePartial || session.Unknown != "" {
+				continue
+			}
+			seat, ok := mapping[SessionRef{Harness: session.Harness, ID: session.ID}]
+			if !ok {
+				continue
+			}
+			for _, event := range session.events {
+				if event.at.IsZero() {
+					continue
+				}
+				row := ModelObservation{
+					Session: seat.Session, Handle: seat.Handle,
+					Harness: session.Harness, ConversationID: session.ID,
+					At: event.at.UTC(), Model: event.model,
+				}
+				if len(observations) > 0 {
+					previous := &observations[len(observations)-1]
+					if previous.Harness == row.Harness && previous.ConversationID == row.ConversationID && previous.Model == row.Model {
+						continue
+					}
+				}
+				observations = append(observations, row)
+			}
+		}
+	}
+	sort.SliceStable(observations, func(i, j int) bool {
+		a, b := observations[i], observations[j]
+		if a.Session != b.Session {
+			return a.Session < b.Session
+		}
+		if a.Handle != b.Handle {
+			return a.Handle < b.Handle
+		}
+		if a.Harness != b.Harness {
+			return a.Harness < b.Harness
+		}
+		if a.ConversationID != b.ConversationID {
+			return a.ConversationID < b.ConversationID
+		}
+		if !a.At.Equal(b.At) {
+			return a.At.Before(b.At)
+		}
+		return a.Model < b.Model
+	})
+	return observations
+}

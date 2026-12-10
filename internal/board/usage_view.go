@@ -56,6 +56,9 @@ type Usage struct {
 // harness account, its limits, its mapped workers and its other sessions in
 // this project.
 type UsageView struct {
+	// ModelObservations are exact native model transitions for structurally
+	// mapped conversations, derived from this same usage read.
+	ModelObservations []usage.ModelObservation `json:"model_observations,omitempty"`
 	// ModelStops are current Pi transcript facts for ready conversations.
 	// A final error or affirmative final completion is concrete evidence.
 	ModelStops map[string]usage.PiModelStop `json:"model_stops,omitempty"`
@@ -372,7 +375,8 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 // the fleet sums every session over the trailing windows instead: a sum
 // never mixes window definitions. It is pure; r.Now dates the windows.
 func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
-	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf}
+	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf,
+		ModelObservations: r.ModelObservations(mapping)}
 	for _, c := range m.Conversations {
 		stop, ok := r.PiModelStops[c.SessionFile]
 		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {

@@ -29,14 +29,16 @@ type ModelsWindow struct {
 }
 
 type ModelQuality struct {
-	Model           string          `json:"model"`
-	Team            string          `json:"team"`
-	Seat            string          `json:"seat"`
-	Size            string          `json:"size"`
-	Tasks           ModelTaskCounts `json:"tasks"`
-	Rates           ModelRates      `json:"rates"`
-	CostPerAccepted ModelCost       `json:"cost_per_accepted"`
-	Tagged          []ModelMiss     `json:"tagged"`
+	Model                string          `json:"model"`
+	Team                 string          `json:"team"`
+	Seat                 string          `json:"seat"`
+	Size                 string          `json:"size"`
+	ConfirmedN           *int            `json:"confirmed_n"`
+	DeclaredUnconfirmedN *int            `json:"declared_unconfirmed_n"`
+	Tasks                ModelTaskCounts `json:"tasks"`
+	Rates                ModelRates      `json:"rates"`
+	CostPerAccepted      ModelCost       `json:"cost_per_accepted"`
+	Tagged               []ModelMiss     `json:"tagged"`
 }
 
 type ModelTaskCounts struct {

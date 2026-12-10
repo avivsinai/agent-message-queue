@@ -18,7 +18,7 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := []string{
-		"task", "model", "team", "seat", "lead", "repo_label", "size", "repo", "sha",
+		"task", "model", "model_status", "model_reason", "team", "seat", "lead", "repo_label", "size", "repo", "sha",
 		"delivered_at", "first_verdict", "rounds", "final_verdict",
 		"escaped", "false_done", "cost", "audited",
 	}
@@ -60,18 +60,27 @@ func TestModelFindingJSONHasRequiredMeasurementFields(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"task", "model", "miss", "msg_id", "round", "sev", "in_brief", "lead", "reviewed_at"} {
+	for _, field := range []string{"task", "model", "model_status", "model_reason", "miss", "msg_id", "round", "sev", "in_brief", "lead", "reviewed_at"} {
 		if _, ok := got[field]; !ok {
 			t.Errorf("missing finding field %q", field)
 		}
 	}
-	if len(got) != 9 {
-		t.Fatalf("finding fields = %d, want 9", len(got))
+	if len(got) != 11 {
+		t.Fatalf("finding fields = %d, want 11", len(got))
 	}
 	for _, field := range []string{"in_brief", "reviewed_at"} {
 		if string(got[field]) != "null" {
 			t.Errorf("unknown %s = %s, want null", field, got[field])
 		}
+	}
+}
+
+func TestNormalizeModelIDDoesNotInventAliases(t *testing.T) {
+	if got := NormalizeModelID(" Example-Model "); got != "example-model" {
+		t.Fatalf("normalized model = %q", got)
+	}
+	if NormalizeModelID("model-long-id") == NormalizeModelID("model") {
+		t.Fatal("normalization invented an alias")
 	}
 }
 
