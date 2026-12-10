@@ -298,10 +298,12 @@ Its `repo` supplies the header's repository folder name without exposing the
 path, and its RFC 3339 `created_utc` supplies `open since`. Closed teams are
 not listed. The roster still supplies declared membership; the record does not
 supply Mission text. The unnamed base roster has no team record. A new
-group send accepts only the selected team's uniquely declared lead. It
-rechecks the current Team projection and shared records; a closed team, a
-session that is not a team, or another recipient returns HTTP 409 without
-sending. A saved result still replays by its original action id.
+named-session send accepts only the selected team's uniquely declared lead.
+It rechecks the Team projection, shared records, and the live identity
+records in the current rosters. A closed team, a session that is not a team,
+or a recipient who is not the sole live lead returns HTTP 409 without sending.
+A saved result still replays by its original action id. Base-root sends keep
+their existing recipient checks.
 
 Without a matching record, an absent record omits `open since`, and Repo is the
 declared `.amqrc` project name or pinned base-root folder name. File timestamps
@@ -318,10 +320,13 @@ change the direct-message or thread counts. With neither message, it says
 `The lead has sent the team lead no message yet.` Neither fact depends on an
 optional record.
 
-With live owner write authority and exactly one declared lead, **Message
-<team>** opens a form below the conversation. It uses the existing
-`send.handle` action with the selected session and declared lead. Static pages,
-seat-pinned boards, and teams without one declared lead do not offer the form.
+With live owner write authority and exactly one declared lead, a rounded
+message card stays open below the conversation, with its `To: lead` pill
+inside the card. The placeholder is `Message <team>. The lead records it,
+then passes it on.` There is no message-kind selector; the lead classifies
+messages. It uses the existing `send.handle` action with the selected session
+and live declared lead. Static pages, seat-pinned boards, and teams without one
+declared lead do not offer the form.
 This view does not add/remove coders, change models, or close teams.
 
 Conversation contains only canonical p2p messages with one recipient, between
