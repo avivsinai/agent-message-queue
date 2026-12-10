@@ -408,6 +408,10 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		s.closeWatch()
 		return err
 	}
+	if root.RootID == "" || root.BaseRootID == "" || state.BaseRootID == "" || root.BaseRootID != state.BaseRootID || root.BaseRoot != state.BaseRoot {
+		s.closeWatch()
+		return errors.New("watch publication and pinned root identities disagree")
+	}
 	if partialAMQRead(state) {
 		if s.validated == nil || s.watcher == nil {
 			s.closeWatch()
@@ -428,7 +432,7 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		s.closeWatch()
 		return err
 	}
-	if s.watcher != nil && sameWatchDirectories(s.watchPaths, dirs.Paths) && maps.Equal(s.mailboxes, dirs.Mailboxes) {
+	if s.watcher != nil && s.validated != nil && sameWatchRoot(s.validated.root, root, state) && sameWatchDirectories(s.watchPaths, dirs.Paths) && maps.Equal(s.mailboxes, dirs.Mailboxes) {
 		s.lastCause = ""
 		s.mailboxes = dirs.Mailboxes
 		s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
