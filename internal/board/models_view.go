@@ -19,6 +19,16 @@ type ModelsReport struct {
 	UnmatchedRate float64                  `json:"unmatched_rate"`
 	Models        []ModelQuality           `json:"models"`
 	QualityChange *QualityChangeEvaluation `json:"quality_change,omitempty"`
+	Unattributed  *ModelUnattributed       `json:"unattributed,omitempty"`
+	Notes         []string                 `json:"notes,omitempty"`
+}
+
+// ModelUnattributed counts parsed delivered tasks without usable worker
+// attribution in the report window. A nil value means there are none in the
+// parsed evidence; window coverage separately describes missing history.
+type ModelUnattributed struct {
+	DeliveredTasks int            `json:"delivered_tasks"`
+	Reasons        map[string]int `json:"reasons"`
 }
 
 type ModelsWindow struct {
@@ -93,6 +103,8 @@ type modelsPage struct {
 	Coverage    string
 	Unmatched   string
 	Models      []modelQualityRow
+	Notes       []string
+	EmptyText   string
 }
 
 type modelQualityRow struct {
@@ -179,6 +191,11 @@ func modelsViewPage(m Model) modelsPage {
 		Coverage:    "complete",
 		Unmatched:   modelsPercent(&report.UnmatchedRate),
 		Models:      make([]modelQualityRow, 0, len(report.Models)),
+		Notes:       append([]string(nil), report.Notes...),
+		EmptyText:   "No model activity in this window.",
+	}
+	if page.Empty && report.Unattributed != nil && report.Unattributed.DeliveredTasks > 0 {
+		page.EmptyText = "No attributed model rows in this window."
 	}
 	if !report.Window.Covered {
 		page.Coverage = "incomplete"
@@ -320,8 +337,11 @@ func writeModelsText(b *strings.Builder, m Model) {
 		return
 	}
 	fmt.Fprintf(b, "Window: %s – %s · coverage %s · unmatched %s\n", page.Since, page.Until, page.Coverage, page.Unmatched)
+	for _, note := range page.Notes {
+		b.WriteString(note + "\n")
+	}
 	if page.Empty {
-		b.WriteString("No model activity in this window.\n")
+		b.WriteString(page.EmptyText + "\n")
 	}
 	for _, model := range page.Models {
 		fmt.Fprintf(b, "%s (team %s, size %s)\n", model.Name, model.Team, model.Size)

@@ -1852,6 +1852,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	s.attachStoppedSeatUpdates(&m, memo)
 	if !checkOnly {
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
+		s.attachModelHistoryReport(&m, now)
 	}
 	return m
 }

@@ -12,8 +12,13 @@
     <p>Coverage: {{$page.Coverage}} · Unmatched messages: {{$page.Unmatched}}</p>
     <p>Generated <time datetime="{{$page.GeneratedAt}}">{{$page.Generated}}</time></p>
   </div>
+  {{if $page.Notes}}
+  <div class="models-notes">
+    {{range $page.Notes}}<p class="request-note">{{.}}</p>{{end}}
+  </div>
+  {{end}}
     {{if $page.Empty}}
-  <p class="empty models-empty">No model activity in this window.</p>
+  <p class="empty models-empty">{{$page.EmptyText}}</p>
     {{else}}
   <div class="models-table-wrap" role="region" aria-labelledby="heading-{{.ID}}" tabindex="0">
     <table class="models-table">

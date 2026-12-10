@@ -103,7 +103,7 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 	})
 	tasks, findings := s.projectModelEvents(events, covered)
 	history.Tasks, history.Findings = tasks, findings
-	history.Report.Models = aggregateModelQuality(history)
+	history.completeModelReport(events)
 	return history, nil
 }
 
