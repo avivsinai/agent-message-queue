@@ -8,12 +8,12 @@ import (
 )
 
 func TestProjectConfigConsultantRoundTripAddsOneLaunchSeat(t *testing.T) {
-	raw := []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"columns"},"consultant":{"program":"codex","model":"gpt-astra"}}`)
+	raw := []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-1","command":["claude"]}],"layout":{"type":"columns"},"consultant":{"program":"codex","model":"gpt-astra"}}`)
 	parsed, err := ParseProjectConfig(".amq/launch.json", raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(parsed.Agents) != 2 {
+	if len(parsed.Agents) != 3 || parsed.Agents[0].Handle != "collab-lead" || parsed.Agents[1].Handle != "collab-consultant" || parsed.Agents[2].Handle != "collab-1" {
 		t.Fatalf("launch agents = %#v", parsed.Agents)
 	}
 	consultant := parsed.Agents[1]
@@ -57,8 +57,34 @@ func TestProjectConfigRejectsInvalidConsultantBeforeLaunch(t *testing.T) {
 }
 
 func TestProjectConfigConsultantHandleCannotCollide(t *testing.T) {
-	raw := `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-consultant","command":["claude"]}],"consultant":{"program":"codex","model":"gpt-astra"}}`
-	if _, err := ParseProjectConfig(".amq/launch.json", []byte(raw)); err == nil || !strings.Contains(err.Error(), "duplicate agent handle") {
-		t.Fatalf("duplicate consultant handle error = %v", err)
+	for _, test := range []struct {
+		name  string
+		agent string
+	}{
+		{name: "lead", agent: `{"handle":"collab-consultant","command":["claude"]}`},
+		{name: "exact derived twin", agent: `{"handle":"collab-consultant","command":["codex","--model","gpt-astra"]}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			raw := `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},` + test.agent + `],"consultant":{"program":"codex","model":"gpt-astra"}}`
+			if _, err := ParseProjectConfig(".amq/launch.json", []byte(raw)); err == nil || !strings.Contains(err.Error(), "reserved for the consultant") {
+				t.Fatalf("declared consultant handle error = %v", err)
+			}
+		})
+	}
+}
+
+func TestProjectConfigRejectsDuplicateConsultantKeys(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "declaration", raw: `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultant":{"program":"codex","model":"a"},"consultant":{"program":"agy","model":"b"}}`},
+		{name: "field", raw: `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultant":{"program":"codex","program":"agy","model":"b"}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if _, err := ParseProjectConfig(".amq/launch.json", []byte(test.raw)); err == nil || !strings.Contains(err.Error(), "duplicate") {
+				t.Fatalf("duplicate consultant key error = %v", err)
+			}
+		})
 	}
 }

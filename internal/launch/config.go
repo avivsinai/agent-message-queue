@@ -116,9 +116,13 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 		DefaultSession json.RawMessage              `json:"default_session"`
 		Agents         []map[string]json.RawMessage `json:"agents"`
 		Layout         json.RawMessage              `json:"layout"`
+		Consultant     json.RawMessage              `json:"consultant"`
 	}
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return ProjectConfig{}, fmt.Errorf("inspect launch config fields: %w", err)
+	}
+	if err := rejectDuplicateConsultantKeys(data, fields.Consultant); err != nil {
+		return ProjectConfig{}, err
 	}
 	if fields.DefaultSession == nil {
 		cfg.DefaultSession = DefaultSessionName
@@ -135,10 +139,65 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 		}
 		applySeatDefaults(&cfg.Agents[i], agentFields)
 	}
+	if cfg.Consultant != nil {
+		handle := cfg.DefaultSession + "-consultant"
+		for _, agent := range cfg.Agents {
+			if agent.Handle == handle {
+				return ProjectConfig{}, fmt.Errorf("declared agent handle %q is reserved for the consultant", handle)
+			}
+		}
+	}
 	if err := cfg.Validate(); err != nil {
 		return ProjectConfig{}, err
 	}
 	return cfg.withConsultantAgent(), nil
+}
+
+// rejectDuplicateConsultantKeys is deliberately scoped to the consultant
+// declaration. Changing duplicate-key behavior for every config object is a
+// separate compatibility decision.
+func rejectDuplicateConsultantKeys(data []byte, consultant json.RawMessage) error {
+	if err := rejectDuplicateObjectKey(data, "consultant"); err != nil {
+		return err
+	}
+	if len(consultant) == 0 || bytes.Equal(consultant, []byte("null")) {
+		return nil
+	}
+	return rejectDuplicateObjectKey(consultant, "")
+}
+
+func rejectDuplicateObjectKey(data []byte, only string) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	token, err := decoder.Token()
+	if err != nil {
+		return err
+	}
+	if delimiter, ok := token.(json.Delim); !ok || delimiter != '{' {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	for decoder.More() {
+		token, err := decoder.Token()
+		if err != nil {
+			return err
+		}
+		key, ok := token.(string)
+		if !ok {
+			return fmt.Errorf("object key is not a string")
+		}
+		if only == "" || key == only {
+			if _, exists := seen[key]; exists {
+				return fmt.Errorf("duplicate %q key", key)
+			}
+			seen[key] = struct{}{}
+		}
+		var value json.RawMessage
+		if err := decoder.Decode(&value); err != nil {
+			return err
+		}
+	}
+	_, err = decoder.Token()
+	return err
 }
 
 // applySeatDefaults fills the adapter from the command and the resume policy
@@ -312,10 +371,10 @@ func (cfg ProjectConfig) withConsultantAgent() ProjectConfig {
 	if !ok {
 		return cfg
 	}
-	if len(cfg.Agents) > 0 && reflect.DeepEqual(cfg.Agents[len(cfg.Agents)-1], consultant) {
+	if len(cfg.Agents) > 1 && reflect.DeepEqual(cfg.Agents[1], consultant) {
 		return cfg
 	}
-	cfg.Agents = append(slices.Clone(cfg.Agents), consultant)
+	cfg.Agents = slices.Insert(slices.Clone(cfg.Agents), 1, consultant)
 	return cfg
 }
 
@@ -375,8 +434,10 @@ func MarshalProjectConfig(cfg ProjectConfig) ([]byte, error) {
 	}
 	declared := cfg
 	declared.Agents = slices.Clone(cfg.Agents)
-	if consultant, ok := cfg.consultantAgent(); ok && len(declared.Agents) > 0 && reflect.DeepEqual(declared.Agents[len(declared.Agents)-1], consultant) {
-		declared.Agents = declared.Agents[:len(declared.Agents)-1]
+	if consultant, ok := cfg.consultantAgent(); ok {
+		declared.Agents = slices.DeleteFunc(declared.Agents, func(agent ProjectAgentConfig) bool {
+			return agent.Handle == consultant.Handle
+		})
 	}
 	for i := range declared.Agents {
 		if agent := &declared.Agents[i]; agent.Role != "" {

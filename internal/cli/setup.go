@@ -353,11 +353,13 @@ func buildSetupState(options setupOptions) (setupState, error) {
 		if err := validateSetupCommittedConfig(existingProject, options.projectRoot, adapters); err != nil {
 			return setupState{}, err
 		}
+		existingProject.Agents = setupDeclaredAgents(existingProject)
 	}
 	if options.fleetExplicit {
 		if err := validateSetupCommittedConfig(fleet, options.projectRoot, adapters); err != nil {
 			return setupState{}, fmt.Errorf("fleet file %s: %w", options.fleet, err)
 		}
+		fleet.Agents = setupDeclaredAgents(fleet)
 	}
 	capabilities, err := detectSetupAgents(adapters)
 	if err != nil {
@@ -399,11 +401,17 @@ func buildSetupState(options setupOptions) (setupState, error) {
 	if options.fleetExplicit {
 		projectConfig.Named = fleet.Named
 		projectConfig.RecoverExitedSeats = fleet.RecoverExitedSeats
+		projectConfig.Consultant = fleet.Consultant
 	} else if projectExists {
 		projectConfig.Named = existingProject.Named
 		projectConfig.RecoverExitedSeats = existingProject.RecoverExitedSeats
+		projectConfig.Consultant = existingProject.Consultant
 	}
 	projectData, err := launch.MarshalProjectConfig(projectConfig)
+	if err != nil {
+		return setupState{}, err
+	}
+	projectConfig, err = launch.ParseProjectConfig(filepath.Join(options.projectRoot, setupConfigPath), projectData)
 	if err != nil {
 		return setupState{}, err
 	}
@@ -699,6 +707,17 @@ func validateSetupCommittedConfig(cfg launch.ProjectConfig, projectRoot string, 
 		}
 	}
 	return nil
+}
+
+func setupDeclaredAgents(cfg launch.ProjectConfig) []launch.ProjectAgentConfig {
+	agents := slices.Clone(cfg.Agents)
+	if cfg.Consultant != nil {
+		handle := cfg.DefaultSession + "-consultant"
+		agents = slices.DeleteFunc(agents, func(agent launch.ProjectAgentConfig) bool {
+			return agent.Handle == handle
+		})
+	}
+	return agents
 }
 
 func chooseSetupAgents(options setupOptions, detected []launch.AdapterCapabilities, existing launch.ProjectConfig, exists bool) ([]launch.ProjectAgentConfig, error) {
