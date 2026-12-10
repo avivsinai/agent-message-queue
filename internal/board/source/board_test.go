@@ -386,7 +386,7 @@ func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
 	if got := actionCommand(cards[refT5], "complete"); got != `(amq_context="$(amq env --root /fixture/.agent-mail/s2 --me user --shell sh)" && eval "$amq_context" && amq reply --me user --id 2026-10-22T08-00-00.000Z_pid101_aa11bb22 --kind answer --body -)` {
 		t.Errorf("T5 complete = %q", got)
 	}
-	if got := actionCommand(cards[refTodo], "complete"); !strings.Contains(got, "--kind status --labels done --body -") {
+	if got := actionCommand(cards[refTodo], "complete"); !strings.Contains(got, "--kind status --labels done --notify wake --body -") {
 		t.Errorf("todo complete = %q", got)
 	}
 	if got := actionCommand(cards[refTodo], "acknowledge"); !strings.Contains(got, "--kind status --body -") {

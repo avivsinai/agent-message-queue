@@ -250,7 +250,38 @@ func TestDrainShowsHowToCloseTodo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "  Close with: amq reply --id " + id + " --kind status --labels done --body @<file>"
+	line := ""
+	for _, candidate := range strings.Split(string(out), "\n") {
+		if strings.Contains(candidate, "Close with: amq reply") {
+			line = candidate
+			break
+		}
+	}
+	fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "Close with:"))
+	if len(fields) < 2 {
+		t.Fatalf("drain output has no close recipe: %q", out)
+	}
+	args := append([]string{"--root", root, "--me", "bob"}, fields[2:]...)
+	for i := range args {
+		if args[i] == "@<file>" {
+			args[i] = "done"
+		}
+	}
+	if err := runReply(args); err != nil {
+		t.Fatalf("run printed close recipe: %v", err)
+	}
+	entries, err := os.ReadDir(fsq.AgentInboxNew(root, "alice"))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("close recipe delivered %d replies, %v", len(entries), err)
+	}
+	reply, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "alice"), entries[0].Name()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !wakeEligible(reply.Header) {
+		t.Fatalf("printed close recipe is passive: notify=%q", reply.Header.Notify)
+	}
+	want := "  Close with: amq reply --id " + id + " --kind status --labels done --notify wake --body @<file>"
 	if !slices.Contains(strings.Split(string(out), "\n"), want) {
 		t.Fatalf("drain output %q is missing %q", out, want)
 	}
