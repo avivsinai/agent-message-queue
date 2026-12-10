@@ -446,11 +446,10 @@ func writeModelsText(b *strings.Builder, m Model) {
 			fmt.Fprintf(b, "  Current %s.\n", currentStatus)
 		}
 		switch {
+		case change.open && change.ReviewDue:
+			fmt.Fprintf(b, "  Review due at 30 settled tasks (%d so far) or %s; current rate verified after %s; record no rate before then.\n", change.TasksSinceStart, modelsTime(change.Change.Started.Add(QualityChangeMaxAge)), modelsTime(change.Current.Until))
 		case change.open:
 			fmt.Fprintf(b, "  Review due at 30 settled tasks (%d so far) or %s.\n", change.TasksSinceStart, modelsTime(change.Change.Started.Add(QualityChangeMaxAge)))
-			if change.ReviewDue {
-				fmt.Fprintf(b, "  Review due; current rate verified after %s; record no rate before then.\n", modelsTime(change.Current.Until))
-			}
 		case change.ReviewDue && (change.Baseline.waitingReviews || change.Current.waitingReviews):
 		case change.ReviewDue && change.Baseline.Rate != nil && change.Current.Rate != nil:
 			b.WriteString("  Keep or roll back now.\n")

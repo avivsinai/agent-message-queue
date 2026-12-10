@@ -137,10 +137,13 @@ func TestAttachQualityChangeKeepsFixedWindowWhenReviewIsDue(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Review due at 30 settled tasks (30 so far)", "Review due; current rate verified after", "record no rate before then"} {
+	for _, want := range []string{"Review due at 30 settled tasks (30 so far)", "current rate verified after", "record no rate before then"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("due-but-open text lacks %q:\n%s", want, text.String())
 		}
+	}
+	if got := strings.Count(text.String(), "Review due"); got != 1 {
+		t.Errorf("due-but-open text repeats the cue %d times:\n%s", got, text.String())
 	}
 }
 
