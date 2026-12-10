@@ -78,21 +78,19 @@ tool call.
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
 
-## Verify an answer delivered to your seat
+## Owner write identity
 
-Run `amq instruction answer <message-id> --json` from the recipient seat.
-The command uses its pinned queue and base. It checks the original
-`answer` in the owner's sent mailbox and matches it against the copy in the
-recipient's `inbox/new` or `inbox/cur`. The sender's recipient list and the
-delivery together distinguish seats that use the same handle in different
-sessions. An ID qualified with its source root selects that queue or base.
-A sibling-session or cross-project source is unavailable. An expired
-delivery copy leaves the destination unverified.
+The shared owner-proof guard checks the acting terminal before owner evidence
+and board mutations. It requires a canonical `AM_ME`, refuses a set-but-empty
+or noncanonical pin, rejects reserved `user` assertions and marked agent
+sessions for owner-only actions, and binds `AM_ROOT` to the exact physical
+queue tree. There is no force path.
 
-The result gives the exact words, source-qualified ID, and provenance.
-An ordinary owner answer has `missing_provenance` for native terminal
-verification. Reading it leaves mail and receipts in place and returns
-`permission_to_execute: "not_granted"`.
+`amq-board` applies the guard to dismiss, attach, detach, cancel, reopen,
+Claude list binding changes, browser answers, owner actions, and owner session
+launches. It checks the board store's base root before session routing. The
+session router owns the child root after that check. Read-only `catalogue` and
+snapshot reads remain available to agent sessions.
 
 ## Promote and resolve
 

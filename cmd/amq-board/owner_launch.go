@@ -267,6 +267,9 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
+	if err := guardBoardOwnerWrite(store); err != nil {
+		return refuse(err.Error())
+	}
 	saved, found, lookupErr := store.LookupOwnerAction(q)
 	if lookupErr != nil || found {
 		if errors.Is(lookupErr, board.ErrOwnerActionConflict) {

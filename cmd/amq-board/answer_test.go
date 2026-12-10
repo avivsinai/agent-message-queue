@@ -75,8 +75,20 @@ func configureSingleWorkerLaunch(t *testing.T, projectDir string) {
 	}
 }
 
+func clearBoardOwnerIdentity(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID",
+		"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID",
+	} {
+		t.Setenv(key, "")
+		_ = os.Unsetenv(key)
+	}
+}
+
 func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, scenario string, opts ...func(*answerFixture)) *answerFixture {
 	t.Helper()
+	clearBoardOwnerIdentity(t)
 	home := t.TempDir()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

@@ -13,7 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
@@ -53,7 +53,16 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	}
 }
 
+func guardBoardOwnerWrite(store board.Store) error {
+	// Store.BaseRoot is the pre-routing base for named sessions. The session
+	// router owns the child root selected for delivery.
+	return ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle)
+}
+
 func submitAnswer(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
+	if err := guardBoardOwnerWrite(store); err != nil {
+		return board.AnswerResult{Reason: err.Error()}
+	}
 	if q.Action == board.ActionSendHandle {
 		return submitOwnerSend(ctx, store, env, state, q, versionMatches)
 	}
