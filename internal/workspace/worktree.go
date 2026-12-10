@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // WorktreeDeclaration asks for one existing or new worktree below the project
@@ -423,7 +425,37 @@ func validWorktreeCommit(value string) bool {
 	return err == nil
 }
 
-func observeWorktree(ctx context.Context, record gitWorktreeRecord, path string) (WorktreeFacts, error) {
+func samePathFile(left, right string) bool {
+	left, leftErr := filepath.EvalSymlinks(left)
+	right, rightErr := filepath.EvalSymlinks(right)
+	return leftErr == nil && rightErr == nil && filepath.Clean(left) == filepath.Clean(right)
+}
+
+func sameWorktreePath(left, right string) bool {
+	return filepath.Clean(filepath.FromSlash(left)) == filepath.Clean(filepath.FromSlash(right))
+}
+
+func observeWorktree(ctx context.Context, projectRoot string, record gitWorktreeRecord, path string) (WorktreeFacts, error) {
+	// Keep the canonical declaration as the comparison anchor. If the path
+	// changes after validation, its differently rooted identity must fail.
+	project, err := worktreeGitIdentity(ctx, projectRoot)
+	if err != nil {
+		return WorktreeFacts{}, err
+	}
+	actual, err := worktreeGitIdentity(ctx, path)
+	if err != nil {
+		return WorktreeFacts{}, err
+	}
+	if project.commonDir != actual.commonDir || !sameWorktreePath(actual.topLevel, path) {
+		return WorktreeFacts{}, worktreeError("worktree_foreign_path", "registered path %q now belongs to a different Git repository or worktree", path)
+	}
+	if sameWorktreePath(path, projectRoot) {
+		if actual.gitDir != project.gitDir {
+			return WorktreeFacts{}, worktreeError("worktree_foreign_path", "registered primary checkout %q has a different Git administrative identity", path)
+		}
+	} else if err := verifyLinkedWorktreeIdentity(path, actual); err != nil {
+		return WorktreeFacts{}, err
+	}
 	commit, err := runWorktreeGit(ctx, path, "rev-parse", "HEAD")
 	if err != nil {
 		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot identify worktree HEAD: %v", err)
@@ -437,6 +469,85 @@ func observeWorktree(ctx context.Context, record gitWorktreeRecord, path string)
 		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot observe worktree status: %v", err)
 	}
 	return WorktreeFacts{Branch: record.Branch, Commit: value, Dirty: len(bytes.TrimSpace(status)) != 0}, nil
+}
+
+// worktreeGitIdentity returns canonical administrative identities reported by
+// the selected checkout, never paths guessed from the registry pathname.
+type worktreeGitAdmin struct {
+	topLevel  string
+	gitDir    string
+	commonDir string
+}
+
+func worktreeGitIdentity(ctx context.Context, path string) (worktreeGitAdmin, error) {
+	raw, err := runWorktreeGit(ctx, path, "rev-parse", "--show-toplevel", "--path-format=absolute", "--absolute-git-dir", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "cannot inspect Git identity at %q: %v", path, err)
+	}
+	lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+	topLevel := lines[0]
+	if len(lines) != 3 {
+		return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "Git returned an invalid administrative identity for %q", path)
+	}
+	for i, identity := range lines {
+		identity = filepath.FromSlash(identity)
+		lines[i] = identity
+		if identity == "" || !filepath.IsAbs(identity) {
+			return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "Git returned an invalid identity at %q", path)
+		}
+		resolved, err := filepath.EvalSymlinks(identity)
+		if err != nil {
+			return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "cannot resolve Git identity at %q: %v", path, err)
+		}
+		if !filepath.IsAbs(resolved) {
+			return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "Git returned a non-canonical identity for %q", path)
+		}
+		lines[i] = resolved
+	}
+	return worktreeGitAdmin{topLevel: topLevel, gitDir: lines[1], commonDir: lines[2]}, nil
+}
+
+// Git's linked-worktree administrative directory explicitly names both its
+// shared common directory and the checkout's .git file. Both are required:
+// sharing a repository's common directory does not identify which checkout is
+// registered at this seat path. Unreadable or cross-repository metadata keeps
+// the original state instead of guessing or repairing another checkout.
+func verifyLinkedWorktreeIdentity(path string, actual worktreeGitAdmin) error {
+	foreign := worktreeError("worktree_foreign_path", "registered path %q now belongs to a different Git worktree", path)
+	if !sameWorktreePath(actual.topLevel, path) {
+		return foreign
+	}
+	relativeAdmin, err := filepath.Rel(actual.commonDir, actual.gitDir)
+	parts := strings.Split(relativeAdmin, string(filepath.Separator))
+	if err != nil || len(parts) != 2 || parts[0] != "worktrees" || parts[1] == "" || parts[1] == "." || parts[1] == ".." {
+		return foreign
+	}
+	commonReference, err := worktreeAdminReference(actual.gitDir, "commondir")
+	if err != nil || !samePathFile(commonReference, actual.commonDir) {
+		return foreign
+	}
+	backlink, err := worktreeAdminReference(actual.gitDir, "gitdir")
+	if err != nil || !sameWorktreePath(backlink, filepath.Join(path, ".git")) {
+		return foreign
+	}
+	return nil
+}
+
+func worktreeAdminReference(adminDir, name string) (string, error) {
+	const maxReferenceSize = 64 * 1024
+	data, err := fsq.ReadRegularNoFollowBounded(filepath.Join(adminDir, name), maxReferenceSize)
+	if err != nil || !utf8.Valid(data) {
+		return "", fmt.Errorf("linked worktree %s is missing or unreadable", name)
+	}
+	value := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	if value == "" || strings.ContainsRune(value, '\x00') {
+		return "", fmt.Errorf("linked worktree %s is ambiguous", name)
+	}
+	path := filepath.FromSlash(value)
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(adminDir, path)
+	}
+	return filepath.Clean(path), nil
 }
 
 func worktreeIgnoreState(ctx context.Context, projectRoot, declared string) (bool, error) {
@@ -508,7 +619,7 @@ func Prepare(ctx context.Context, projectRoot string, declaration *WorktreeDecla
 				return WorktreePlan{}, worktreeError("worktree_branch_already_checked_out", "branch %s is also checked out at %s", record.Branch, other.Path)
 			}
 		}
-		facts, err := observeWorktree(ctx, *record, path)
+		facts, err := observeWorktree(ctx, root, *record, path)
 		if err != nil {
 			return WorktreePlan{}, err
 		}
@@ -595,7 +706,7 @@ func Verify(ctx context.Context, projectRoot string, declaration *WorktreeDeclar
 		if record.Commit != "" && record.Commit != prepared.BaseCommit {
 			return prepared, worktreeError("worktree_base_changed", "created worktree HEAD does not match the prepared commit")
 		}
-		facts, err := observeWorktree(ctx, *record, prepared.Path)
+		facts, err := observeWorktree(ctx, root, *record, prepared.Path)
 		if err != nil {
 			return prepared, err
 		}

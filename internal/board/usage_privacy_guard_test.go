@@ -1,0 +1,192 @@
+package board
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+const nativeMarkerSuffix = "--native-fixture-marker"
+
+func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
+	faces := map[string]func() ([]byte, error){
+		"model/json": func() ([]byte, error) { return json.Marshal(model) },
+		"page-model": func() ([]byte, error) { return json.Marshal(buildPageModel(model)) },
+		"html": func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, model, "fixture")
+			return []byte(out.String()), err
+		},
+		"pane": func() ([]byte, error) { return PaneJSON(model) },
+		"check": func() ([]byte, error) {
+			problems, err := Check(model, DefaultConfig(), model.GeneratedAt)
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(problems)
+		},
+	}
+	for _, view := range boardViews {
+		view := view
+		faces[view.ID+"/json"] = func() ([]byte, error) { return json.Marshal(view.JSONFields(model)) }
+		faces[view.ID+"/text"] = func() ([]byte, error) {
+			var out strings.Builder
+			err := view.WriteText(&out, model)
+			return []byte(out.String()), err
+		}
+	}
+	return faces
+}
+
+// markNativeStrings clones every reachable value while planting a unique
+// marker in strings, string slices and string map keys. A future exported
+// string field is marked without editing the fixture. Binary and time values
+// remain bytes rather than being treated as identifiers.
+func markNativeStrings(value reflect.Value, path string, marked map[string]bool) reflect.Value {
+	switch value.Kind() {
+	case reflect.Pointer:
+		if value.IsNil() {
+			return value
+		}
+		out := reflect.New(value.Type().Elem())
+		out.Elem().Set(markNativeStrings(value.Elem(), path, marked))
+		return out
+	case reflect.Interface:
+		if value.IsNil() {
+			return value
+		}
+		out := reflect.New(value.Type()).Elem()
+		out.Set(markNativeStrings(value.Elem(), path, marked))
+		return out
+	case reflect.Struct:
+		if value.Type() == reflect.TypeOf(time.Time{}) {
+			return value
+		}
+		out := reflect.New(value.Type()).Elem()
+		out.Set(value)
+		for i := range value.NumField() {
+			field := out.Field(i)
+			if !field.CanSet() {
+				continue
+			}
+			field.Set(markNativeStrings(field, path+"."+value.Type().Field(i).Name, marked))
+		}
+		return out
+	case reflect.String:
+		marked[path] = true
+		out := reflect.New(value.Type()).Elem()
+		out.SetString(path + nativeMarkerSuffix)
+		return out
+	case reflect.Slice:
+		if value.IsNil() || value.Type().Elem().Kind() == reflect.Uint8 {
+			return value
+		}
+		out := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
+		for i := range value.Len() {
+			out.Index(i).Set(markNativeStrings(value.Index(i), fmt.Sprintf("%s[%d]", path, i), marked))
+		}
+		return out
+	case reflect.Array:
+		out := reflect.New(value.Type()).Elem()
+		for i := range value.Len() {
+			out.Index(i).Set(markNativeStrings(value.Index(i), fmt.Sprintf("%s[%d]", path, i), marked))
+		}
+		return out
+	case reflect.Map:
+		if value.IsNil() {
+			return value
+		}
+		out := reflect.MakeMapWithSize(value.Type(), value.Len())
+		iter := value.MapRange()
+		for iter.Next() {
+			key := iter.Key()
+			keyPath, valuePath := path, path
+			if key.Kind() == reflect.String {
+				keyPath = path + ".mapKey[" + strconv.Quote(key.String()) + "]"
+				valuePath = path + ".value[" + strconv.Quote(key.String()) + "]"
+			} else if key.CanInterface() {
+				keyPath = fmt.Sprintf("%s.mapKey[%v]", path, key.Interface())
+				valuePath = fmt.Sprintf("%s.value[%v]", path, key.Interface())
+			}
+			out.SetMapIndex(
+				markNativeStrings(key, keyPath, marked),
+				markNativeStrings(iter.Value(), valuePath, marked),
+			)
+		}
+		return out
+	default:
+		return value
+	}
+}
+
+// The golden file is the reviewed public/private classification of every
+// planted marker. The valid evidence-flow regression remains separate: this
+// forward-looking guard also rejects an unclassified field that is dropped.
+type nativeMarkerGolden struct {
+	Version int             `json:"version"`
+	Paths   map[string]bool `json:"paths"`
+}
+
+func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
+	snapshot := fixtureNativeSnapshot()
+	marked := map[string]bool{}
+	changed := markNativeStrings(reflect.ValueOf(&snapshot).Elem(), "Snapshot", marked)
+	if !changed.CanInterface() {
+		t.Fatal("root marker value is not addressable")
+	}
+	model := changed.Interface().(Snapshot).Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	seen := map[string][]string{}
+	for name, render := range nativeFaceRenderers(model) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		for path := range marked {
+			if bytes.Contains(data, []byte(path+nativeMarkerSuffix)) {
+				seen[path] = append(seen[path], name)
+			}
+		}
+	}
+	golden := nativeMarkerGolden{}
+	data, err := os.ReadFile("testdata/usage_privacy_markers.json")
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if err == nil {
+		if err := json.Unmarshal(data, &golden); err != nil {
+			t.Fatal(err)
+		}
+		if golden.Version != 1 {
+			t.Fatalf("unsupported reviewed marker schema %d", golden.Version)
+		}
+	}
+	actual := nativeMarkerGolden{Version: 1, Paths: map[string]bool{}}
+	for path := range marked {
+		_, public := seen[path]
+		actual.Paths[path] = public
+		want, classified := golden.Paths[path]
+		if !classified {
+			t.Errorf("unclassified native marker: %s", path)
+		} else if public != want {
+			t.Errorf("marker visibility changed for %s: public=%v, want %v; faces %v", path, public, want, seen[path])
+		}
+	}
+	for path := range golden.Paths {
+		if _, planted := marked[path]; !planted {
+			t.Errorf("stale reviewed marker path: %s", path)
+		}
+	}
+	if t.Failed() {
+		out, err := json.MarshalIndent(actual, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Logf("current classification for review (not automatically accepted):\n%s", out)
+	}
+}

@@ -59,7 +59,7 @@ recovery does not resend notices for ongoing incidents.
 | Selector | Answer |
 | --- | --- |
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
-| `--json` | Every field: History, full Roster, request bodies. |
+| `--json` | Every public field: History, full Roster, request bodies. Native session IDs used by usage, hooks and retry, transcript paths, per-file model stops and usage-listing IDs stay private. |
 | `--view inbox` | Items that wait on the owner. |
 | `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
 | `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
@@ -689,6 +689,20 @@ Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
 
+### Escaped-fix lineage
+
+The `escapes` JSON object counts unique `fix-of:<task>` tasks, not messages.
+A fix joins a lead only when its message namespace and task ID resolve to one
+accepted `reviewed` event with verdict `pass`. That review's `[since, until)`
+cohort owns the escape, including a later fix. Repeated fix messages do not
+inflate the count. In a `fix-of` chain, each fix is attributed once to the lead
+who accepted the fix it repairs. `leads` contains each matched lead and their source event
+IDs. `unresolved` keeps missing, non-pass, ambiguous, conflicting, and
+time-unknown origins outside lead totals with reason codes. `matched`,
+`total`, and `unknown` expose the coverage; no message bodies are included.
+Text prints one fleet-wide matched/unknown coverage line, then one line per
+lead and the unresolved reason codes.
+
 ### Compare two periods
 
 ```sh
@@ -877,7 +891,10 @@ links to unrendered sections. `pages` is a display and navigation filter,
 not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
 full snapshot. The HTML selection does not limit `--view`, selected text, or
 selected JSON; those machine faces keep every registered view, including
-CLI-only IDs. Without these keys, the
+CLI-only IDs. These faces redact native session IDs used by usage, hooks and retry,
+transcript paths, per-file model stops and usage-listing IDs; the private board
+snapshot retains the evidence needed for Floor attribution and retry decisions.
+Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the

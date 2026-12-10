@@ -19,7 +19,7 @@ var layerMembers = map[string]string{
 		internal/receipt internal/roster internal/route internal/thread`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/agyidentity internal/bridge
-		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/claudeidentity
+		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity
 		internal/claudepeer internal/cli/wakemutation internal/codexidentity internal/codexlaunch
 		internal/desktopnotice internal/dialogguard internal/dirwatch internal/execidentity
 		internal/gate internal/gateconfig internal/gatefacts
@@ -47,7 +47,7 @@ var layerMembers = map[string]string{
 	"factory": `
 		internal/board internal/board/source internal/board/usage internal/dispatch internal/swarm internal/team`,
 	"entry": `
-		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-keepalive cmd/amq-owner-sign
+		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
 		cmd/amq-remote internal/cli scripts/amq-bot-envelope-hop-probe-tool`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake

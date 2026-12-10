@@ -37,10 +37,11 @@ var (
 
 // Seat stores the declared handle, program, model and working directory.
 type Seat struct {
-	Handle   string `json:"handle"`
-	Program  string `json:"program"`
-	Model    string `json:"model,omitempty"`
-	Worktree string `json:"worktree"`
+	Handle   string      `json:"handle"`
+	Program  string      `json:"program"`
+	Model    string      `json:"model,omitempty"`
+	Models   []SeatModel `json:"models,omitempty"`
+	Worktree string      `json:"worktree"`
 }
 
 // Record identifies a team's committed queue session and declared seats.
@@ -145,7 +146,11 @@ func decodeRecord(data []byte) (Record, error) {
 	if err := decoder.Decode(&struct{}{}); err != io.EOF {
 		return record, errors.New("trailing JSON")
 	}
-	return record, record.validate()
+	record.initModelHistory()
+	if err := record.validate(); err != nil {
+		return record, err
+	}
+	return record, record.validateCurrentModels()
 }
 
 func (record Record) validate() error {
@@ -201,6 +206,25 @@ func (record Record) validate() error {
 		if seat.Handle != want || !plainText(seat.Program, true) || !plainText(seat.Model, i > 0) ||
 			!cleanAbsolute(seat.Worktree) {
 			return fmt.Errorf("invalid seat %d", i)
+		}
+		var previous time.Time
+		for _, entry := range seat.Models {
+			since, err := strictUTCTime(entry.Since)
+			if err != nil || !plainText(entry.Model, i > 0) || since.Before(created) || (!previous.IsZero() && since.Before(previous)) {
+				return fmt.Errorf("invalid model history for seat %d", i)
+			}
+			previous = since
+		}
+	}
+	return nil
+}
+
+// validateCurrentModels applies to immutable stored records and final writes,
+// not to an incoming record whose model change still needs its history append.
+func (record Record) validateCurrentModels() error {
+	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
+		if len(seat.Models) > 0 && seat.Models[len(seat.Models)-1].Model != seat.Model {
+			return fmt.Errorf("model history for seat %d does not end at the current model", i)
 		}
 	}
 	return nil
@@ -324,9 +348,9 @@ func withRecordsLock(teams *fsq.DeliveryRoot, fn func() error) error {
 	return fn()
 }
 
-// writeNewRecord preserves every existing different or unreadable record.
-// The layer lock closes the check-then-create race with EnsureRecord.
-func writeNewRecord(root *fsq.DeliveryRoot, record Record) error {
+// writeRecord preserves every non-model difference and unreadable record.
+// The layer lock closes creation and model-history update races.
+func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
@@ -341,21 +365,49 @@ func writeNewRecord(root *fsq.DeliveryRoot, record Record) error {
 	defer func() { _ = layer.Close() }()
 	defer func() { _ = teams.Close() }()
 	return withRecordsLock(teams, func() error {
+		write := func(value Record, manifest bool) error {
+			if err := value.validate(); err != nil {
+				return fmt.Errorf("invalid team record: %w", err)
+			}
+			if err := value.validateCurrentModels(); err != nil {
+				return fmt.Errorf("invalid team record: %w", err)
+			}
+			data, err := json.MarshalIndent(value, "", "  ")
+			if err != nil {
+				return err
+			}
+			if len(data)+1 > maxRecordBytes {
+				return errors.New("team record exceeds 256 KiB")
+			}
+			if manifest {
+				if err := writeManifest(layer); err != nil {
+					return err
+				}
+			}
+			_, err = teams.WriteFileAtomic(".", value.Name+".json", append(data, '\n'), 0o600)
+			return err
+		}
 		stored, err := readRecord(teams, record.Name+".json")
 		if err == nil {
-			if !recordsEqual(stored, record) {
-				return fmt.Errorf("%w: %s is preserved", ErrRecordExists, record.Name)
+			updated, err := mergeModelChanges(stored, record, modelHistoryClock())
+			if err != nil {
+				return err
 			}
-			return nil
+			if recordsEqual(stored, updated) {
+				return nil
+			}
+			return write(updated, false)
 		}
 		if !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("read team record %s: %w", record.Name, err)
 		}
-		if err := writeManifest(layer); err != nil {
-			return err
+		for _, seat := range append([]Seat{record.Lead}, record.Coders...) {
+			if len(seat.Models) > 0 {
+				return errors.New("invalid team record: model history is owned by internal/team")
+			}
 		}
-		_, err = teams.WriteFileAtomic(".", record.Name+".json", append(data, '\n'), 0o600)
-		return err
+		record.initModelHistory()
+		return write(record, true)
 	})
 }
 

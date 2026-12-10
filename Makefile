@@ -22,6 +22,7 @@ build:
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-remote ./cmd/amq-remote
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-owner-sign ./cmd/amq-owner-sign
 	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-board ./cmd/amq-board
+	go build -ldflags "-X main.version=$(EMBED_VERSION)" -o amq-chatwatch ./cmd/amq-chatwatch
 
 # Every target that runs go test goes through this rule: the Go environment is
 # resolved from the real home first, then HOME points at a scratch directory

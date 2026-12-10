@@ -50,7 +50,7 @@ Full release, signing, secret, and recovery procedures live in
 ## Build and Development Commands
 
 ```bash
-make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board
+make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch
 make test           # go test ./...
 make fmt            # gofmt -w
 make vet            # go vet
@@ -116,6 +116,7 @@ Mailbox layout:
 - **Owner instruction evidence**: see [Owner instruction evidence](docs/owner-instructions.md).
   It projects immutable owner messages without moving mail or creating receipts.
   A raw capture is an `event`, not an instruction or permission to execute.
+  Explicit promotion and linked lifecycle actions remain immutable owner messages.
   Writers use `WithOwnerEvidenceLock` to serialize references protecting raw
   evidence. The lock itself grants no capture, promotion, or execution authority.
 - **Message kinds & handoffs**: see
@@ -164,8 +165,10 @@ Mailbox layout:
   [remote control](docs/adr-remote-control.md),
   [remote compat](docs/remote-compat.md),
   [amq-remote](cmd/amq-remote/README.md),
-  [amq-acp](cmd/amq-acp/README.md), and
-  [amq-board](cmd/amq-board/README.md), [team records](internal/team/README.md).
+  [amq-acp](cmd/amq-acp/README.md),
+  [amq-board](cmd/amq-board/README.md),
+  [team records](internal/team/README.md), and
+  [amq-chatwatch](cmd/amq-chatwatch/README.md).
 
 ## Configuration
 
@@ -196,7 +199,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Area | Commands |
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
-| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction show` |
+| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction [show\|promote\|resolve\|supersede]` |
 | Work items | `dispatch assign\|move\|finish\|land` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |

@@ -53,7 +53,9 @@ These checks start real provider processes or use a terminal surface. Run only
 the relevant check in an operator-approved, isolated environment, not in a
 shared agent session. They skip unless their environment switch is `1`.
 Provider checks need the matching installed CLI and credentials; terminal
-checks need the matching macOS application.
+checks need the matching macOS application. The chat-watch proof is different:
+it starts only a private native fake reader and needs none of those external
+providers or credentials.
 
 ```bash
 AMQ_CMUX_LIVE=1 go test ./internal/keepalive/adapter -run '^TestCmuxLiveDiscoverProbe$' -count=1 -v
@@ -86,6 +88,17 @@ turns across a host restart. The Codex
 check submits to the exact live thread you supply; replace the placeholder
 with a disposable thread UUID and keep its writer open. Never omit that UUID:
 the test otherwise selects an active thread. A skipped check is not a live result.
+
+The chat-watch proof uses a private scratch HOME and AMQ queue. It builds the
+real companion and a native fake reader, requires that reader to be called,
+and verifies real scratch-inbox delivery, a constructed archive permalink,
+duplicate handling, excluded-sender filtering, a typed authentication failure,
+backoff, no credential or message
+archive in watcher state, and literal treatment of a command-injection
+canary. It pauses one reader and removes its watch, then checks that no
+pending notice is delivered. It also checks the run lock, graceful shutdown
+to idle presence and deadline cancellation of a reader descendant. No
+network, browser, real provider account or real chat content is used.
 
 The input-guard proof starts a real `coop exec` and wake on private pseudo
 terminals with a raw-mode reader that drains to EAGAIN and logs partial drafts.

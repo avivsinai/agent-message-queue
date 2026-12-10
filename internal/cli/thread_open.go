@@ -247,7 +247,7 @@ func runThreadOpen(args []string) error {
 		result.Sessions = append(result.Sessions, scanRoot.Session)
 	}
 
-	scan, red, err := reduceObligations(scanRoots, cutoff, func(path string, parseErr error) error {
+	scan, red, err := thread.ScanObligations(scanRoots, cutoff, func(path string, parseErr error) error {
 		result.Coverage.Skipped = append(result.Coverage.Skipped, threadOpenSkipped{Path: path, Error: parseErr.Error()})
 		return nil
 	})
@@ -360,16 +360,6 @@ func threadOpenScanRoot(root string) thread.ScanRoot {
 	return thread.ScanRoot{Session: session, Root: root}
 }
 
-// reduceObligations reads the message headers under scanRoots, skipping
-// files stamped before a nonzero cutoff, and reduces them to obligations.
-func reduceObligations(scanRoots []thread.ScanRoot, cutoff time.Time, onError func(string, error) error) (thread.ScanResult, *thread.Reduction, error) {
-	scan, err := thread.CollectAll(scanRoots, cutoff, nil, onError)
-	if err != nil {
-		return thread.ScanResult{}, nil, err
-	}
-	return scan, thread.ReduceObligations(scanRoots, scan.Entries, cutoff, nil), nil
-}
-
 // openObligationIDs are the ids of the openers that `thread open --max-age 0`
 // lists as open under root, and of every message whose refs name one: a
 // reply that acknowledges an opener decides its state. A message whose header
@@ -401,7 +391,7 @@ func historyID(path string, ids map[string]string) string {
 // openObligationIDs protects storage occurrences as well as header IDs.
 func openObligationIDs(root string) (scan thread.ScanResult, ids map[string]bool, closers map[string][]string, err error) {
 	ids, closers = map[string]bool{}, map[string][]string{}
-	scan, red, err := reduceObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, time.Time{}, func(path string, _ error) error {
+	scan, red, err := thread.ScanObligations([]thread.ScanRoot{threadOpenScanRoot(root)}, time.Time{}, func(path string, _ error) error {
 		ids[strings.TrimSuffix(filepath.Base(path), ".md")] = true
 		return nil
 	})

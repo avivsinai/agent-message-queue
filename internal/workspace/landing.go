@@ -68,6 +68,24 @@ func SyncMerged(ctx context.Context, cwd, origin, branch, commit string) error {
 	if _, err := git("merge-base", "--is-ancestor", "HEAD", target); err != nil {
 		return fmt.Errorf("shared checkout cannot fast-forward: %w", err)
 	}
-	_, err = git("-c", "merge.autostash=false", "merge", "--ff-only", "--no-autostash", "--", target)
-	return err
+	if _, err := git("-c", "merge.autostash=false", "merge", "--ff-only", "--no-autostash", "--", target); err != nil {
+		return err
+	}
+	// Validation subprocesses do not own the checkout during the merge. Check
+	// the resulting identity too: a concurrent branch switch must not become
+	// a successful synchronization of a different branch. Preserve both the
+	// half-forward and the mismatch in the landing record instead of rolling
+	// back an actor's checkout or making another mutation.
+	current, err := git("symbolic-ref", "--quiet", "HEAD")
+	if err != nil {
+		return fmt.Errorf("cannot identify shared checkout branch after fast-forward: %w", err)
+	}
+	head, err := git("rev-parse", "--verify", "HEAD^{commit}")
+	if err != nil {
+		return fmt.Errorf("cannot identify shared checkout HEAD after fast-forward: %w", err)
+	}
+	if current != ref || head != target {
+		return fmt.Errorf("shared checkout after fast-forward is %s at %s; want %s at %s", current, head, ref, target)
+	}
+	return nil
 }
