@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 const nativeMarkerSuffix = "--native-fixture-marker"
@@ -51,6 +53,24 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate)
 				return []byte(out.String()), err
 			}
+		}
+	}
+	// The Usage view is registered as cost. Render each selector window in
+	// both CLI faces; HTML already includes the complete Cost face above.
+	for _, window := range []string{"5h", "7d", "30d", "all"} {
+		window := window
+		faces["cost/"+window+"/json"] = func() ([]byte, error) {
+			return json.Marshal(costViewFields(WithMachineHistoryWindow(model, window)))
+		}
+		faces["cost/"+window+"/text"] = func() ([]byte, error) {
+			var out strings.Builder
+			writeUsage(&out, WithMachineHistoryWindow(model, window))
+			return []byte(out.String()), nil
+		}
+		faces["cost/"+window+"/html"] = func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, WithMachineHistoryWindow(model, window), "fixture")
+			return []byte(out.String()), err
 		}
 	}
 	return faces
@@ -172,6 +192,25 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 		t.Fatal("root marker value is not addressable")
 	}
 	model := changed.Interface().(Snapshot).Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	// Start from a fully populated retained-history fixture. Plant a native
+	// session ID, then mark every source string before the public projection.
+	historyModel, historyView := machineHistoryFixtureModel(t)
+	historyView.Merge.Buckets[0].Session = fixtureNativeSessionID
+	historyView.Merge.Buckets[0].Cwd = "/fixture/private/history"
+	history := markNativeStrings(reflect.ValueOf(&historyView).Elem(),
+		"Snapshot.MachineHistoryData", marked).Interface().(usage.HistoryViewSnapshot)
+	// A native directory basename must stay an opaque container reference.
+	// The field-shaped suffix lets the reflection golden identify its source.
+	for i := range history.Merge.Buckets {
+		field := fmt.Sprintf("Snapshot.MachineHistoryData.Merge.Buckets[%d].Cwd", i)
+		history.Merge.Buckets[i].Cwd = "/fixture/019f0000-0000-7000-8000-000000000001-" + field + nativeMarkerSuffix
+	}
+	model.Roster = historyModel.Roster
+	model = WithMachineHistorySnapshot(model, &history)
+	// Mark the complete public projection too. Window renders below still
+	// project it from the marked raw document, so both paths are exercised.
+	model.MachineHistory = markNativeStrings(reflect.ValueOf(model.MachineHistory),
+		"Snapshot.MachineHistory", marked).Interface().(*MachineHistory)
 	// Global string markers invalidate source facts used during projection.
 	// Build Team from a valid model first, then marker it without turning empty
 	// redacted fields back into values. A raw session ID would become a marker.
