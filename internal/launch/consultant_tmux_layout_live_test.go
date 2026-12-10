@@ -57,7 +57,7 @@ func (p *tmuxLayoutParser) take(want byte) error {
 
 func (p *tmuxLayoutParser) node() (tmuxLayoutNode, error) {
 	var node tmuxLayoutNode
-	width, delimiter, err := p.field("x")
+	width, _, err := p.field("x")
 	if err != nil {
 		return node, err
 	}
