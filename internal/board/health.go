@@ -44,6 +44,7 @@ func HealthLine(m Model, now time.Time) string {
 	if err != nil {
 		return ""
 	}
+	problems = activeProblems(m, problems, now)
 	switch len(problems) {
 	case 0:
 		return "Fleet: no problems"
@@ -70,7 +71,75 @@ func floorProblems(m Model, now time.Time, note *string) []Problem {
 		}
 		return nil
 	}
-	return problems
+	return activeProblems(m, problems, now)
+}
+
+// dormantProblemWindow is deliberately longer than the liveness and dialog
+// thresholds. It groups proven old obligations; absence of a live wake alone
+// never says a seat is dormant.
+const dormantProblemWindow = 48 * time.Hour
+
+func dormantActivitySourcesComplete(m Model) bool {
+	for _, source := range m.Sources {
+		if (source.Name == "amq" || source.Name == "usage") && (source.Status != StatusOK || source.ReadFailed || source.Partial) {
+			return false
+		}
+	}
+	return true
+}
+
+func dormantSeat(m Model, p Problem, now time.Time) (Station, bool) {
+	if !dormantActivitySourcesComplete(m) {
+		return Station{}, false
+	}
+	var found Station
+	matched := false
+	for _, st := range m.Stations {
+		if st.Handle != p.Handle || (p.Session != "" && st.Session != p.Session) {
+			continue
+		}
+		matched = true
+		found = st
+		if st.Wake.Live || st.LastActivity.IsZero() || now.Sub(st.LastActivity) <= dormantProblemWindow {
+			return Station{}, false
+		}
+	}
+	return found, matched
+}
+
+func dormantProblem(m Model, p Problem, now time.Time) bool {
+	st, dormant := dormantSeat(m, p, now)
+	if !dormant {
+		return false
+	}
+	switch p.Kind {
+	case ProblemSeatSilentOnWork:
+		return true
+	case ProblemSeatWaitsOnDialog:
+		// A confirmed open dialog remains an active alarm regardless of age.
+		return st.Dialog != nil && st.Dialog.State == "unconfirmed"
+	default:
+		return false
+	}
+}
+
+// activeProblems is the Floor/notification view. Check retains the individual
+// obligations as drill-down; this view bounds prolonged-inactive noise and
+// points to that complete, owner-remedy-bearing list.
+func activeProblems(m Model, problems []Problem, now time.Time) []Problem {
+	active := make([]Problem, 0, len(problems))
+	dormant := map[string]int{}
+	for _, p := range problems {
+		if !dormantProblem(m, p, now) {
+			active = append(active, p)
+			continue
+		}
+		dormant[string(p.Kind)]++
+	}
+	if n := dormant[string(ProblemSeatSilentOnWork)]; n > 0 {
+		active = append(active, Problem{Kind: ProblemSeatSilentOnWork, Text: fmt.Sprintf("%d dormant silent-work alert(s) on seats inactive for more than 48h; run `amq-board check --json` for every obligation, session, and owner-only withdrawal remedy", n)})
+	}
+	return active
 }
 
 // shortCheckReason reduces a check refusal to one clause for the Floor line.

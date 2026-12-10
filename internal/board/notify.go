@@ -195,6 +195,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return lead, item
 		})
 		for _, problem := range problems {
+			if !stale && dormantProblem(report.Model, problem, now) {
+				// Dormancy suppresses delivery, not incident identity or ledger
+				// retention. Check keeps every obligation and its owner remedy.
+				active[problem.Incident()] = true
+				continue
+			}
 			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
 				// This lead has no idle seat to load. The global floor check
 				// still reports other sessions' idle seats.

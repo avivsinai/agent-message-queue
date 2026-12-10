@@ -711,7 +711,8 @@ The lead decides and closes the todo; the board never edits the template.
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
   without a drain. A local request for a closed Beads card no longer counts
-  as active work.
+  as active work. Each open request has its own incident and owner-only
+  `amq thread settle --me user ...` remedy.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
@@ -744,6 +745,17 @@ The lead decides and closes the todo; the board never edits the template.
   agy permission and question dialogs, the Codex permission requests,
   the pi prompts, and the coop exec Startup markers of Claude Code,
   Codex and Cursor.
+
+The Floor groups `seat_silent_on_work` incidents into one bounded dormant
+summary when a seat has no live wake and its newest mail, usage, or presence
+fact is more than 48 hours old. It omits equally old unconfirmed prompt
+markers from active rows and notices. Confirmed `state=open` dialogs, live or
+recently active seats, and seats with partial AMQ or usage reads stay active;
+a missing live wake alone never proves dormancy. `amq-board check` and
+`amq-board check --json` remain the drill-down: they retain every known open
+obligation, owning session, and owner-only withdrawal remedy. Dormant
+incidents are not re-sent, but their notification history is retained until
+the incident resolves.
 - `reply_overdue`: an overdue agent reply, owner question or ruling
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered
