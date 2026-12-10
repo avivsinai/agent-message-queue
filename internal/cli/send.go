@@ -474,6 +474,9 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if format.HasContextKeyFold(context, format.ReviewVerdictKey) {
 		return UsageError("context.review_verdict can only be set with amq reply --verdict")
 	}
+	if err := validateOrdinaryMessageContext(context); err != nil {
+		return err
+	}
 	if err := applyDecisionRecord(context, &kind, &priority, notifyFlag, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}

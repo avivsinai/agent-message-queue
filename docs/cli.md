@@ -437,7 +437,7 @@ Subcommands:
   show       Show one immutable owner record and its lifecycle as JSON
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
-  supersede  Link an instruction successor through the authenticated owner path
+  supersede  Link an instruction successor through the unpinned owner terminal
 
 Examples:
   amq instruction show <message-id> --json --verify-owner
@@ -1577,7 +1577,7 @@ $ amq instruction supersede --help
 Usage:
   amq instruction supersede <instruction-id> --expected <current-id> --body-sha256 <digest> --successor <instruction-id> --json [options]
 
-Link an immutable successor through the authenticated owner path.
+Link an immutable successor through the unpinned owner terminal.
 --expected and --body-sha256 bind this exact change to the current ID and words; stale links are refused.
 Only the unpinned owner terminal can supersede. The successor must already be promoted.
 Supersession records classification history, never execution permission.

@@ -186,6 +186,16 @@ func IsValidKind(k string) bool {
 }
 
 func (m Message) Marshal() ([]byte, error) {
+	return m.marshal(false)
+}
+
+// MarshalPreserveBody keeps the exact body, including a missing final newline.
+// Use it when the body is evidence rather than ordinary Markdown.
+func (m Message) MarshalPreserveBody() ([]byte, error) {
+	return m.marshal(true)
+}
+
+func (m Message) marshal(preserveBody bool) ([]byte, error) {
 	if m.Header.Schema == 0 {
 		m.Header.Schema = CurrentSchema
 	}
@@ -197,7 +207,7 @@ func (m Message) Marshal() ([]byte, error) {
 		return nil, err
 	}
 	body := m.Body
-	if body != "" && !strings.HasSuffix(body, "\n") {
+	if !preserveBody && body != "" && !strings.HasSuffix(body, "\n") {
 		body += "\n"
 	}
 	out := make([]byte, 0, len(frontmatterStart)+len(b)+len(frontmatterEnd)+len(body))
@@ -349,14 +359,19 @@ func splitFrontmatter(data []byte) ([]byte, []byte, error) {
 	if len(data) > MaxMessageSize {
 		return nil, nil, fmt.Errorf("%w: %d bytes", ErrMessageTooLarge, len(data))
 	}
-	// Normalize CRLF to LF for cross-platform compatibility
-	// (handles files edited on Windows or by editors that normalize line endings)
-	data = bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
-
-	if !bytes.HasPrefix(data, []byte(frontmatterStart)) {
+	if !bytes.HasPrefix(data, []byte(frontmatterStartLine)) {
 		return nil, nil, ErrMissingFrontmatterStart
 	}
-	payload := data[len(frontmatterStart):]
+	prefixLength := len(frontmatterStartLine)
+	switch {
+	case bytes.HasPrefix(data[prefixLength:], []byte("\n")):
+		prefixLength++
+	case bytes.HasPrefix(data[prefixLength:], []byte("\r\n")):
+		prefixLength += 2
+	default:
+		return nil, nil, ErrMissingFrontmatterStart
+	}
+	payload := data[prefixLength:]
 	dec := json.NewDecoder(bytes.NewReader(payload))
 	var header json.RawMessage
 	if err := dec.Decode(&header); err != nil {

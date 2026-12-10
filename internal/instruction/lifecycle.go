@@ -51,7 +51,8 @@ var (
 
 // Action is one immutable lifecycle message. MessageID, Created and Reason
 // live in the AMQ envelope or body; the remaining fields are its context.
-// Channel records which authenticated CLI path admitted the actor.
+// Channel records which admitted actor path wrote the action. The owner
+// channel is an unpinned-terminal convention, not a cryptographic signature.
 type Action struct {
 	Schema            int    `json:"schema"`
 	Operation         string `json:"operation"`
@@ -79,13 +80,21 @@ type Lifecycle struct {
 	PromotionID  string `json:"promotion_id,omitempty"`
 	PromotedBy   string `json:"promoted_by,omitempty"`
 	Assignee     string `json:"assignee,omitempty"`
+	Actor        string `json:"actor,omitempty"`
 	ResolutionID string `json:"resolution_id,omitempty"`
 	Reason       string `json:"reason,omitempty"`
 	SuccessorID  string `json:"successor_id,omitempty"`
 }
 
+// Projection is one original record and its derived lifecycle.
+type Projection struct {
+	Record    Record    `json:"record"`
+	Lifecycle Lifecycle `json:"lifecycle"`
+}
+
 type ownerMessage struct {
-	message format.Message
+	message      format.Message
+	senderOutbox bool
 }
 
 // Project reads the original and every linked owner action. Duplicate copies
@@ -101,6 +110,37 @@ func Project(root *fsq.DeliveryRoot, namespace, id string) (Record, Lifecycle, e
 	}
 	lifecycle, err := projectMessages(root, record, messages)
 	return record, lifecycle, err
+}
+
+// ProjectAll reads one header-filtered history snapshot, then projects every
+// original owner instruction or capture. A lifecycle reference to a missing or
+// non-instruction record is an explicit conflict, not an empty result.
+func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
+	history, err := scanInstructionHistory(root)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(history.recordIDs))
+	for id := range history.recordIDs {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	out := make([]Projection, 0, len(ids))
+	for _, id := range ids {
+		record, err := Lookup(root, root.Base(), id)
+		if errors.Is(err, ErrNotRecord) && !history.requiredIDs[id] {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: project %s: %v", ErrConflict, id, err)
+		}
+		lifecycle, err := projectMessages(root, record, history.messages)
+		if err != nil {
+			return nil, fmt.Errorf("project %s: %w", id, err)
+		}
+		out = append(out, Projection{Record: record, Lifecycle: lifecycle})
+	}
+	return out, nil
 }
 
 // Apply validates and writes one action while serialized with capture
@@ -128,6 +168,9 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 			if !reflect.DeepEqual(stored.message, newMessage) {
 				return fmt.Errorf("%w: action ID %s has different content", ErrConflict, action.MessageID)
 			}
+			if !stored.senderOutbox {
+				return fmt.Errorf("%w: action %s has no committed sender outbox copy", ErrConflict, action.MessageID)
+			}
 			var lookupErr error
 			record, lookupErr = Lookup(root, root.Base(), action.InstructionID)
 			if lookupErr != nil {
@@ -140,16 +183,31 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if err != nil {
 			return err
 		}
-		candidateMessages := append(append([]ownerMessage(nil), messages...), ownerMessage{message: newMessage})
+		candidateMessages := append(append([]ownerMessage(nil), messages...), ownerMessage{message: newMessage, senderOutbox: true})
 		lifecycle, err = projectMessages(root, record, candidateMessages)
 		if err != nil {
 			return err
 		}
-		data, err := newMessage.Marshal()
+		data, err := newMessage.MarshalPreserveBody()
 		if err != nil {
 			return err
 		}
-		if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), action.MessageID+".md", data, 0o600); err != nil {
+		roundTrip, err := format.ParseMessage(data)
+		if err != nil || !reflect.DeepEqual(roundTrip, newMessage) {
+			return fmt.Errorf("%w: action does not round-trip exactly", ErrInvalidAction)
+		}
+		outbox := filepath.Join("agents", action.Actor, "outbox", "sent")
+		if action.Actor != thread.HumanHandle {
+			// The recipient copy protects raw refs during retention. Only the
+			// actor's matching outbox copy participates in lifecycle projection.
+			if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, action.MessageID+".md", data); err != nil {
+				return err
+			}
+			if err := root.EnsureAgentDirsSynced(action.Actor); err != nil {
+				return err
+			}
+		}
+		if _, err := root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600); err != nil {
 			return err
 		}
 		after, err := readOwnerMessages(root)
@@ -197,15 +255,11 @@ func actionMessage(action Action) (format.Message, error) {
 		return format.Message{}, err
 	}
 	refs := actionRefs(action)
-	body := action.Reason
-	if body != "" && !strings.HasSuffix(body, "\n") {
-		body += "\n"
-	}
 	return format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: action.MessageID,
-		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: CaptureThread,
+		From: action.Actor, To: []string{thread.HumanHandle}, Thread: CaptureThread,
 		Created: action.Created.UTC().Format(time.RFC3339Nano), Refs: refs,
 		Kind: format.KindEvent, Priority: format.PriorityLow, Notify: format.NotifyPassive,
-		Context: map[string]any{LifecycleContext: raw}}, Body: body}, nil
+		Context: map[string]any{LifecycleContext: raw}}, Body: action.Reason}, nil
 }
 
 func actionRefs(action Action) []string {
@@ -225,43 +279,89 @@ func actionRefs(action Action) []string {
 	return refs
 }
 
+type instructionHistory struct {
+	messages    []ownerMessage
+	recordIDs   map[string]bool
+	requiredIDs map[string]bool
+}
+
 func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
-	byID := map[string]format.Message{}
-	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
-		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
-		entries, err := root.ReadDir(dir)
-		if errors.Is(err, os.ErrNotExist) {
+	history, err := scanInstructionHistory(root)
+	return history.messages, err
+}
+
+func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) {
+	history := instructionHistory{recordIDs: map[string]bool{}, requiredIDs: map[string]bool{}}
+	byID := map[string]ownerMessage{}
+	agents, err := root.ReadDir("agents")
+	if errors.Is(err, os.ErrNotExist) {
+		return history, nil
+	}
+	if err != nil {
+		return instructionHistory{}, err
+	}
+	slices.SortFunc(agents, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
+	for _, agent := range agents {
+		if !agent.IsDir() || fsq.ValidateHandle(agent.Name()) != nil {
 			continue
 		}
-		if err != nil {
-			return nil, err
+		handle := agent.Name()
+		leaves := []fsq.MailboxLeaf{fsq.MailboxOutboxSent}
+		if handle == thread.HumanHandle {
+			leaves = []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent}
 		}
-		for _, entry := range entries {
-			name := entry.Name()
-			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
+		for _, leaf := range leaves {
+			dir := fsq.MailboxRootRelativePath(handle, leaf)
+			entries, err := root.ReadDir(dir)
+			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
-			message, err := format.ReadMessageFileRoot(root, filepath.Join(dir, name))
 			if err != nil {
-				return nil, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				return instructionHistory{}, err
 			}
-			if id := strings.TrimSuffix(name, ".md"); message.Header.ID != id {
-				return nil, fmt.Errorf("%w: filename and message ID differ for %s", ErrConflict, name)
-			}
-			if previous, found := byID[message.Header.ID]; found {
-				if !reflect.DeepEqual(previous, message) {
-					return nil, fmt.Errorf("%w: conflicting delivery copies for %s", ErrConflict, message.Header.ID)
+			for _, entry := range entries {
+				name := entry.Name()
+				if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
+					continue
 				}
-				continue
+				header, err := format.ReadHeaderFileRoot(root, filepath.Join(dir, name))
+				if err != nil {
+					return instructionHistory{}, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				_, lifecycle := header.Context[LifecycleContext]
+				_, capture := header.Context[CaptureContext]
+				if handle == thread.HumanHandle && (header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent) {
+					history.recordIDs[header.ID] = true
+				}
+				if lifecycle && len(header.Refs) > 0 {
+					history.recordIDs[header.Refs[0]] = true
+					history.requiredIDs[header.Refs[0]] = true
+				}
+				withdrawal := handle == thread.HumanHandle && header.Kind == format.KindDecision && slices.Contains(header.Labels, "standing-order-withdrawn")
+				if !lifecycle && !withdrawal {
+					continue
+				}
+				message, err := format.ReadMessageFileRoot(root, filepath.Join(dir, name))
+				if err != nil {
+					return instructionHistory{}, fmt.Errorf("read owner instruction history %s: %w", name, err)
+				}
+				if id := strings.TrimSuffix(name, ".md"); message.Header.ID != id {
+					return instructionHistory{}, fmt.Errorf("%w: filename and message ID differ for %s", ErrConflict, name)
+				}
+				current, found := byID[message.Header.ID]
+				if found && !reflect.DeepEqual(current.message, message) {
+					return instructionHistory{}, fmt.Errorf("%w: conflicting delivery copies for %s", ErrConflict, message.Header.ID)
+				}
+				current.message = message
+				current.senderOutbox = current.senderOutbox || handle == message.Header.From && leaf == fsq.MailboxOutboxSent
+				byID[message.Header.ID] = current
 			}
-			byID[message.Header.ID] = message
 		}
 	}
-	messages := make([]ownerMessage, 0, len(byID))
 	for _, message := range byID {
-		messages = append(messages, ownerMessage{message: message})
+		history.messages = append(history.messages, message)
 	}
-	slices.SortFunc(messages, func(a, b ownerMessage) int {
+	slices.SortFunc(history.messages, func(a, b ownerMessage) int {
 		at, _ := time.Parse(time.RFC3339Nano, a.message.Header.Created)
 		bt, _ := time.Parse(time.RFC3339Nano, b.message.Header.Created)
 		if n := at.Compare(bt); n != 0 {
@@ -269,7 +369,7 @@ func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
 		}
 		return strings.Compare(a.message.Header.ID, b.message.Header.ID)
 	})
-	return messages, nil
+	return history, nil
 }
 
 func projectMessages(root *fsq.DeliveryRoot, record Record, messages []ownerMessage) (Lifecycle, error) {
@@ -301,7 +401,7 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			withdrawn, withdrawalID = true, message.Header.ID
 		}
 		raw, present := message.Header.Context[LifecycleContext]
-		if !present {
+		if !present || !stored.senderOutbox || !slices.Contains(message.Header.Refs, record.MessageID) {
 			continue
 		}
 		action, err := decodeAction(message, raw)
@@ -339,6 +439,7 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			lifecycle.State = action.State
 			lifecycle.CurrentID = action.MessageID
 			lifecycle.ResolutionID = action.MessageID
+			lifecycle.Actor = action.Actor
 			lifecycle.Reason = action.Reason
 		case ActionSupersede:
 			if action.Channel != ChannelOwnerTerminal {
@@ -356,6 +457,7 @@ func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ow
 			lifecycle.State = StateSuperseded
 			lifecycle.CurrentID = action.MessageID
 			lifecycle.ResolutionID = action.MessageID
+			lifecycle.Actor = action.Actor
 			lifecycle.SuccessorID = action.SuccessorID
 		default:
 			return Lifecycle{}, fmt.Errorf("%w: unknown operation %q", ErrConflict, action.Operation)
@@ -397,7 +499,7 @@ func checkSuccessor(root *fsq.DeliveryRoot, namespace, successorID, instructionI
 
 func decodeAction(message format.Message, raw any) (Action, error) {
 	h := message.Header
-	if h.Thread != CaptureThread || h.From != thread.HumanHandle || h.FromProject != "" ||
+	if h.Thread != CaptureThread || h.FromProject != "" ||
 		h.Kind != format.KindEvent || h.Priority != format.PriorityLow || h.Notify != format.NotifyPassive ||
 		len(h.To) != 1 || h.To[0] != thread.HumanHandle || h.ContextError != "" {
 		return Action{}, fmt.Errorf("%w: lifecycle message envelope is invalid", ErrInvalidAction)
@@ -426,6 +528,9 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 	}
 	action.MessageID = h.ID
 	action.Reason = message.Body
+	if h.From != action.Actor {
+		return Action{}, fmt.Errorf("%w: lifecycle sender does not match its actor", ErrInvalidAction)
+	}
 	created, err := time.Parse(time.RFC3339Nano, h.Created)
 	if err != nil {
 		return Action{}, fmt.Errorf("%w: creation time", ErrInvalidAction)
@@ -476,20 +581,4 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 		return Action{}, fmt.Errorf("%w: lifecycle refs do not match its action", ErrInvalidAction)
 	}
 	return action, nil
-}
-
-func decodeActionFromNew(action Action) (Action, error) {
-	message, err := actionMessage(action)
-	if err != nil {
-		return Action{}, err
-	}
-	encoded, err := message.Marshal()
-	if err != nil {
-		return Action{}, err
-	}
-	decoded, err := format.ParseMessage(encoded)
-	if err != nil {
-		return Action{}, err
-	}
-	return decodeAction(decoded, decoded.Header.Context[LifecycleContext])
 }

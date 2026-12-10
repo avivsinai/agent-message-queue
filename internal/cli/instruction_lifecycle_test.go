@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -80,7 +81,7 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	}
 
 	t.Setenv("AM_ME", "lead")
-	promoted, err := call("promote", input.EventID, "--root", root, "--assignee", "coder", "--json")
+	promoted, err := call("promote", "--root", root, "--assignee", "coder", input.EventID, "--json")
 	if err != nil || promoted.Lifecycle.State != instruction.StateOpen || promoted.Lifecycle.Assignee != "coder" ||
 		promoted.Record.Type != instruction.TypeInstruction || promoted.Record.Words != input.Words {
 		t.Fatalf("promotion = %#v, %v", promoted, err)
@@ -94,9 +95,9 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatal("another agent resolved the instruction")
 	}
 	t.Setenv("AM_ME", "coder")
-	deviated, err := call("resolve", input.EventID, "--root", root, "--state", "deviated", "--expected", promoted.Lifecycle.CurrentID,
+	deviated, err := call("resolve", "--root", root, "--state", "deviated", "--expected", promoted.Lifecycle.CurrentID, input.EventID,
 		"--reason", "implemented the verified subset", "--json")
-	if err != nil || deviated.Lifecycle.State != instruction.StateDeviated || deviated.Lifecycle.Reason != "implemented the verified subset\n" {
+	if err != nil || deviated.Lifecycle.State != instruction.StateDeviated || deviated.Lifecycle.Reason != "implemented the verified subset" {
 		t.Fatalf("deviation = %#v, %v", deviated, err)
 	}
 
@@ -108,7 +109,7 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	}
 
 	t.Setenv("AM_ME", "")
-	superseded, err := call("supersede", input.EventID, "--root", root, "--expected", deviated.Lifecycle.CurrentID,
+	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, input.EventID,
 		"--body-sha256", shown.Record.BodySHA256, "--successor", successor.EventID, "--json")
 	if err != nil || superseded.Lifecycle.State != instruction.StateSuperseded || superseded.Lifecycle.SuccessorID != successor.EventID ||
 		superseded.Permission != "not_granted" {
@@ -117,6 +118,44 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	final, err := call("show", input.EventID, "--root", root, "--json")
 	if err != nil || final.Lifecycle != superseded.Lifecycle || final.Record.Words != input.Words {
 		t.Fatalf("final show = %#v, %v", final, err)
+	}
+}
+
+func TestInstructionOwnerMutationRequiresIdentityAndPlainTerminal(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AM_ME", "")
+	t.Setenv(envClaudeSession, "")
+	t.Setenv("CODEX_THREAD_ID", "")
+	if err := runInstruction([]string{"resolve", "id", "--root", root, "--state", "done", "--expected", "current", "--json"}); err == nil || !strings.Contains(err.Error(), "--me is required") {
+		t.Fatalf("missing identity error = %v", err)
+	}
+	t.Setenv("AM_ME", "coder")
+	if err := runInstruction([]string{"promote", "id", "--me", "user", "--root", root, "--json"}); err == nil || !strings.Contains(err.Error(), "unpinned owner terminal") {
+		t.Fatalf("owner pin override error = %v", err)
+	}
+	t.Setenv("AM_ME", "user")
+	t.Setenv(envClaudeSession, "session-in-agent")
+	if err := runInstruction([]string{"supersede", "old", "--root", root, "--expected", "current", "--body-sha256", strings.Repeat("a", 64), "--successor", "new", "--json"}); err == nil || !strings.Contains(err.Error(), "outside an agent session") {
+		t.Fatalf("agent-session owner error = %v", err)
+	}
+}
+
+func TestInstructionContextKeysAreReservedInSendAndReply(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "coder,user"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ME", "coder")
+	for _, key := range []string{"instruction_lifecycle", "OWNER_INPUT"} {
+		err := runSend([]string{"--root", root, "--me", "coder", "--to", "user", "--body", "text", "--context", `{"` + key + `":{}}`})
+		if err == nil || !strings.Contains(err.Error(), "reserved for amq instruction") {
+			t.Fatalf("send context %s error = %v", key, err)
+		}
+	}
+	original := runSendJSONForTest(t, "--root", root, "--me", "coder", "--to", "user", "--kind", "question", "--body", "Choose", "--json")
+	if err := runReply([]string{"--root", root, "--me", "coder", "--id", original["id"].(string), "--body", "answer", "--context", `{"instruction_lifecycle":{}}`}); err == nil || !strings.Contains(err.Error(), "reserved for amq instruction") {
+		t.Fatalf("reply reserved context error = %v", err)
 	}
 }
 

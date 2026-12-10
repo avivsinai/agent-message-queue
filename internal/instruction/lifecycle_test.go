@@ -1,6 +1,7 @@
 package instruction
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -114,6 +115,10 @@ func TestLifecycleAssigneeAndOwnerResolve(t *testing.T) {
 		if err != nil || got.State != StateDone || got.ResolutionID != action.MessageID {
 			t.Fatalf("done = %#v, %v", got, err)
 		}
+		stored, err := format.ReadMessageFileRoot(root, filepath.Join("agents", "coder", "outbox", "sent", action.MessageID+".md"))
+		if err != nil || stored.Header.From != "coder" {
+			t.Fatalf("agent action sender = %q, %v", stored.Header.From, err)
+		}
 	})
 	t.Run("omitted assignee is promoter", func(t *testing.T) {
 		root, input, _, current := promotedFixture(t, "lead", "")
@@ -152,6 +157,48 @@ func TestPromotionRequiresEvidenceAndCapturedLead(t *testing.T) {
 	action.Kind = TypeInstruction
 	if _, _, err := Apply(root, action); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("foreign lead promotion error = %v", err)
+	}
+	if _, err := root.Stat(filepath.Join("agents", "other", "outbox", "sent", action.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused promotion was written: %v", err)
+	}
+	storedForeign := action
+	storedForeign.MessageID = "stored-foreign-promotion"
+	message, err := actionMessage(storedForeign)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLifecycleMessage(t, root, message)
+	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("stored foreign promotion error = %v", err)
+	}
+
+	tampered, tamperedInput := newLifecycleRecord(t, "tampered evidence\n")
+	recordPath := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")
+	encoded, err := tampered.root.ReadRegularNoFollow(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tamperedData := bytes.Replace(encoded, []byte(Digest(tamperedInput.Words)), []byte(Digest("different words")), 1)
+	if bytes.Equal(encoded, tamperedData) {
+		t.Fatal("did not change the stored body digest")
+	}
+	if _, err := tampered.root.WriteFileAtomic(filepath.Dir(recordPath), filepath.Base(recordPath), tamperedData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unverifiedPromotion := newTestAction(ActionPromote, "lead", tamperedInput.EventID)
+	unverifiedPromotion.Kind = TypeInstruction
+	if _, _, err := Apply(tampered.root, unverifiedPromotion); !errors.Is(err, ErrConflict) {
+		t.Fatalf("unverified promotion error = %v", err)
+	}
+	storedUnverified := unverifiedPromotion
+	storedUnverified.MessageID = "stored-unverified-promotion"
+	unverifiedMessage, err := actionMessage(storedUnverified)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLifecycleMessage(t, tampered.root, unverifiedMessage)
+	if _, _, err := Project(tampered.root, "", tamperedInput.EventID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stored unverified promotion error = %v", err)
 	}
 
 	legacy := newOwnerFixture(t, format.KindTodo, "existing instruction\n")
@@ -195,6 +242,23 @@ func TestStandingOrderWithdrawalRemainsTerminal(t *testing.T) {
 	_, got, err := Project(root, "", input.EventID)
 	if err != nil || got.State != StateWithdrawn || got.CurrentID != withdrawal.Header.ID {
 		t.Fatalf("standing withdrawal = %#v, %v", got, err)
+	}
+}
+
+func TestCRLFEvidencePromotesAndDeviationReasonStaysExact(t *testing.T) {
+	fixture, input := newLifecycleRecord(t, "first line\r\nsecond line\r\n")
+	promotion := newTestAction(ActionPromote, "lead", input.EventID)
+	promotion.Kind = TypeInstruction
+	_, current, err := Apply(fixture.root, promotion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolution := newTestAction(ActionResolve, "lead", input.EventID)
+	resolution.ExpectedID, resolution.State = current.CurrentID, StateDeviated
+	resolution.Reason = "first reason\r\nsecond reason"
+	_, got, err := Apply(fixture.root, resolution)
+	if err != nil || got.Reason != resolution.Reason {
+		t.Fatalf("CRLF resolution = %#v, %v", got, err)
 	}
 }
 
@@ -317,6 +381,26 @@ func TestLifecycleOwnerSupersessionRevalidatesCurrentInstruction(t *testing.T) {
 		t.Fatalf("wrong digest error = %v", err)
 	}
 	supersede.InstructionSHA256 = Digest(input.Words)
+	stale := supersede
+	stale.MessageID = "stale-supersession"
+	stale.ExpectedID = "stale-current"
+	if _, _, err := Apply(root, stale); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stale expected ID error = %v", err)
+	}
+	if _, err := root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", stale.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale supersession was written: %v", err)
+	}
+	staleMessage, err := actionMessage(stale)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLifecycleMessage(t, root, staleMessage)
+	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrConflict) {
+		t.Fatalf("stored stale expected ID error = %v", err)
+	}
+	if err := root.Remove(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", stale.MessageID+".md")); err != nil {
+		t.Fatal(err)
+	}
 	missingSuccessor := supersede
 	missingSuccessor.MessageID = "missing-successor"
 	missingSuccessor.SuccessorID = "not-an-existing-record"
@@ -396,6 +480,75 @@ func TestSupersessionRejectsCyclesAndSupersededSuccessorsBeforeWriting(t *testin
 	}
 }
 
+func TestUnrelatedLifecycleContextIsIgnored(t *testing.T) {
+	root, input, _, _ := promotedFixture(t, "lead", "coder")
+	stray := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "unrelated-lifecycle",
+		From: "other", To: []string{thread.HumanHandle}, Thread: CaptureThread,
+		Created: time.Date(2026, 12, 9, 20, 3, 0, 0, time.UTC).Format(time.RFC3339Nano),
+		Kind:    format.KindEvent, Context: map[string]any{LifecycleContext: map[string]any{}}}}
+	writeLifecycleMessage(t, root, stray)
+	_, got, err := Project(root, "", input.EventID)
+	if err != nil || got.State != StateOpen {
+		t.Fatalf("unrelated context changed projection = %#v, %v", got, err)
+	}
+}
+
+func TestLifecycleRejectsActorAndEnvelopeMismatch(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	owner := newTestAction(ActionResolve, "coder", input.EventID)
+	owner.Channel = ChannelOwnerTerminal
+	owner.ExpectedID, owner.State = current.CurrentID, StateDone
+	if _, _, err := Apply(root, owner); !errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("non-owner owner-channel error = %v", err)
+	}
+
+	storedAction := newTestAction(ActionResolve, "coder", input.EventID)
+	storedAction.ExpectedID, storedAction.State = current.CurrentID, StateDone
+	stored, err := actionMessage(storedAction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored.Header.From = "other"
+	writeLifecycleMessage(t, root, stored)
+	if _, _, err := Project(root, "", input.EventID); !errors.Is(err, ErrInvalidAction) {
+		t.Fatalf("sender/actor mismatch error = %v", err)
+	}
+}
+
+func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
+	fixture, first := newLifecycleRecord(t, "resolved instruction\n")
+	promotion := newTestAction(ActionPromote, "lead", first.EventID)
+	promotion.Kind, promotion.Assignee = TypeDecision, "coder"
+	_, current, err := Apply(fixture.root, promotion)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := newTestAction(ActionResolve, "coder", first.EventID)
+	done.ExpectedID, done.State = current.CurrentID, StateDone
+	if _, _, err := Apply(fixture.root, done); err != nil {
+		t.Fatal(err)
+	}
+	second := addLifecycleRecord(t, fixture, "unpromoted-capture", "unpromoted words\n", first.ObservedAt.Add(time.Second))
+	legacy := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "legacy-record",
+		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: CaptureThread,
+		Created: first.ObservedAt.Add(2 * time.Second).Format(time.RFC3339Nano), Kind: format.KindTodo}, Body: "legacy words\n"}
+	writeLifecycleMessage(t, fixture.root, legacy)
+
+	projections, err := ProjectAll(fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]Projection{}
+	for _, projection := range projections {
+		byID[projection.Record.MessageID] = projection
+	}
+	if len(projections) != 3 || byID[first.EventID].Lifecycle.Type != TypeDecision ||
+		byID[first.EventID].Lifecycle.State != StateDone || byID[first.EventID].Lifecycle.Actor != "coder" ||
+		byID[second.EventID].Lifecycle.State != StateUnpromoted || byID[legacy.Header.ID].Lifecycle.State != StateOpen {
+		t.Fatalf("ProjectAll = %#v", projections)
+	}
+}
+
 func TestUnknownLifecycleActionFailsClosed(t *testing.T) {
 	root, input, _, _ := promotedFixture(t, "lead", "coder")
 	unknown := newTestAction("future-action", "coder", input.EventID)
@@ -443,11 +596,14 @@ func TestLifecycleWithdrawalDoesNotBecomeCompletion(t *testing.T) {
 
 func writeLifecycleMessage(t *testing.T, root *fsq.DeliveryRoot, message format.Message) {
 	t.Helper()
-	data, err := message.Marshal()
+	data, err := message.MarshalPreserveBody()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := root.WriteFileAtomic(filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), message.Header.ID+".md", data, 0o600); err != nil {
+	if err := root.EnsureAgentDirsSynced(message.Header.From); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", message.Header.From, "outbox", "sent"), message.Header.ID+".md", data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 }

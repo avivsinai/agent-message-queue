@@ -20,8 +20,8 @@ type instructionMutationResult struct {
 }
 
 func actorInstructionFlags(common *commonFlags) error {
-	if common.Me == "" {
-		common.Me = thread.HumanHandle
+	if err := requireMe(common.Me); err != nil {
+		return err
 	}
 	me, err := normalizeHandle(common.Me)
 	if err != nil {
@@ -31,10 +31,23 @@ func actorInstructionFlags(common *commonFlags) error {
 	return guardReservedOwnerHandle(me)
 }
 
-func runInstructionPromote(args []string) error {
-	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
-		args = append([]string{"--id", args[0]}, args[1:]...)
+func guardUnpinnedOwnerInstructionTerminal() error {
+	if strings.TrimSpace(os.Getenv(envClaudeSession)) != "" || strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")) != "" {
+		return ContextMismatchError("instruction owner mutations require an unpinned owner terminal outside an agent session")
 	}
+	return nil
+}
+
+func validateOrdinaryMessageContext(context map[string]any) error {
+	for _, key := range []string{instruction.CaptureContext, instruction.LifecycleContext} {
+		if format.HasContextKeyFold(context, key) {
+			return UsageError("context.%s is reserved for amq instruction", key)
+		}
+	}
+	return nil
+}
+
+func runInstructionPromote(args []string) error {
 	fs := flag.NewFlagSet("instruction promote", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	idFlag := fs.String("id", "", "Captured terminal event ID")
@@ -47,11 +60,13 @@ func runInstructionPromote(args []string) error {
 		"The captured lead or the unpinned owner terminal can promote; quoted owner text cannot.",
 		"Without --assignee, the promoting seat records done or deviated. The owner can always resolve.",
 		"Promotion does not grant approval or execution permission.")
-	if handled, err := parseFlags(fs, args, usage); err != nil {
+	idValue, handled, err := parseInstructionIDArgs(fs, args, usage, idFlag)
+	if err != nil {
 		return err
 	} else if handled {
 		return nil
 	}
+	*idFlag = idValue
 	if *idFlag == "" {
 		return UsageError("instruction promote requires a capture ID")
 	}
@@ -71,9 +86,6 @@ func runInstructionPromote(args []string) error {
 }
 
 func runInstructionResolve(args []string) error {
-	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
-		args = append([]string{"--id", args[0]}, args[1:]...)
-	}
 	fs := flag.NewFlagSet("instruction resolve", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	idFlag := fs.String("id", "", "Instruction or promoted capture ID")
@@ -87,11 +99,13 @@ func runInstructionResolve(args []string) error {
 		"Only the promotion's assignee or an unpinned owner terminal can resolve.",
 		"A deviated resolution requires --reason. A receipt or ordinary status reply is not a resolution.",
 		"Resolution does not grant approval or execution permission.")
-	if handled, err := parseFlags(fs, args, usage); err != nil {
+	idValue, handled, err := parseInstructionIDArgs(fs, args, usage, idFlag)
+	if err != nil {
 		return err
 	} else if handled {
 		return nil
 	}
+	*idFlag = idValue
 	if *idFlag == "" || *expectedFlag == "" {
 		return UsageError("instruction resolve requires an instruction ID and --expected")
 	}
@@ -115,9 +129,6 @@ func runInstructionResolve(args []string) error {
 }
 
 func runInstructionSupersede(args []string) error {
-	if len(args) > 0 && len(args[0]) > 0 && args[0][0] != '-' {
-		args = append([]string{"--id", args[0]}, args[1:]...)
-	}
 	fs := flag.NewFlagSet("instruction supersede", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	idFlag := fs.String("id", "", "Current instruction or promoted capture ID")
@@ -127,29 +138,29 @@ func runInstructionSupersede(args []string) error {
 	sessionFlag := fs.String("session", "", "Owner session under the resolved base root")
 	ignoreSessionPinFlag := fs.Bool("ignore-session-pin", false, "With explicit --root, ignore a conflicting AM_SESSION pin")
 	usage := usageWithFlags(fs, "amq instruction supersede <instruction-id> --expected <current-id> --body-sha256 <digest> --successor <instruction-id> --json [options]",
-		"Link an immutable successor through the authenticated owner path.",
+		"Link an immutable successor through the unpinned owner terminal.",
 		"--expected and --body-sha256 bind this exact change to the current ID and words; stale links are refused.",
 		"Only the unpinned owner terminal can supersede. The successor must already be promoted.",
 		"Supersession records classification history, never execution permission.")
-	if handled, err := parseFlags(fs, args, usage); err != nil {
+	idValue, handled, err := parseInstructionIDArgs(fs, args, usage, idFlag)
+	if err != nil {
 		return err
 	} else if handled {
 		return nil
 	}
+	*idFlag = idValue
 	if *idFlag == "" || *expectedFlag == "" || *digestFlag == "" || *successorFlag == "" {
 		return UsageError("instruction supersede requires an instruction ID, --expected, --body-sha256 and --successor")
-	}
-	if err := ownerInstructionFlags(common); err != nil {
-		return err
 	}
 	return runInstructionAction(common, *sessionFlag, *ignoreSessionPinFlag, instruction.ActionSupersede, *idFlag, *expectedFlag, *digestFlag, "", "", "", *successorFlag, "")
 }
 
 func runInstructionAction(common *commonFlags, session string, ignorePin bool, operation, idValue, expected, digest, state, kind, assignee, successor, reason string) error {
-	if operation != instruction.ActionSupersede {
-		if err := actorInstructionFlags(common); err != nil {
-			return err
-		}
+	if err := actorInstructionFlags(common); err != nil {
+		return err
+	}
+	if operation == instruction.ActionSupersede && common.Me != thread.HumanHandle {
+		return UsageError("instruction supersede must run as the reserved %q mailbox", thread.HumanHandle)
 	}
 	if !common.JSON {
 		return UsageError("instruction %s requires --json", operation)
@@ -157,6 +168,9 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 	channel := instruction.ChannelAgentSession
 	if common.Me == thread.HumanHandle {
 		channel = instruction.ChannelOwnerTerminal
+		if err := guardUnpinnedOwnerInstructionTerminal(); err != nil {
+			return err
+		}
 	}
 	_, root, err := openInstructionRoot(common, "instruction "+operation, session, ignorePin)
 	if err != nil {

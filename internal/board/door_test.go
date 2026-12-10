@@ -177,6 +177,32 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 		}
 	})
 
+	t.Run("instruction lifecycle is not an owner answer", func(t *testing.T) {
+		s := requestSnapshot()
+		alias := "beads:/work/.beads:demo-9"
+		s.Tasks["task-door"] = Task{ID: "task-door", Title: "The card names owner and door", Authority: alias, Aliases: []string{alias}}
+		fact := newDoorBead(StateQueued)
+		ask := newQuestion()
+		s.Messages[ask.Key] = ask
+		prRef, _ := GitHubRepoRef("acme/app", 42)
+		fact.Relations = []Relation{{Kind: RelationSameWork, To: prRef, Basis: "external_ref"}}
+		s.Facts[alias] = AliasFact{Alias: alias, Fact: fact, ObservedAt: now}
+		pr := Item{Ref: prRef, Title: "the pull request", State: StateActive,
+			Evidence: []Evidence{{Field: "type", Value: ForgePullRequest, Text: "PR #42"}, {Field: "createdAt", At: now.Add(-time.Hour)}}}
+		s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+		capture := requestMessage("capture-go", "event", "owner-instructions", reservedHuman, []string{reservedHuman}, "s1", now)
+		capture.Body = "Go"
+		s.Messages[capture.Key] = capture
+		promotion := requestMessage("promote-go", "event", "owner-instructions", reservedHuman, []string{reservedHuman}, "s1", now.Add(time.Second), "capture-go")
+		s.Messages[promotion.Key] = promotion
+		done := requestMessage("done-go", "event", "owner-instructions", "coder", []string{reservedHuman}, "s1", now.Add(2*time.Second), "capture-go", "promote-go")
+		s.Messages[done.Key] = done
+		m := s.Project(DefaultConfig(), now, "test")
+		if n := doorProblems(m); n != 1 {
+			t.Fatalf("captured go, promotion and done cleared the door gate: %+v", problemsOf(m))
+		}
+	})
+
 	t.Run("human-labelled bead is an Inbox row", func(t *testing.T) {
 		s := requestSnapshot()
 		s.Input.Known = map[string]string{"demo-7": "open"}

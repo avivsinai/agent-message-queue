@@ -55,8 +55,14 @@ Useful JSON fields are:
 | `record.body_sha256` | SHA-256 of the exact stored body. |
 | `record.capture` | Optional native capture facts and source locator. |
 | `lifecycle.state` | `unpromoted`, `open`, `done`, `deviated`, `superseded`, or `withdrawn`. |
+| `lifecycle.type` | The promoted instruction type. |
 | `lifecycle.current_id` | The immutable promotion, origin, or terminal action ID a mutation must name. |
+| `lifecycle.promotion_id` | The explicit promotion action, when present. |
+| `lifecycle.promoted_by` | The actual promoting actor. |
 | `lifecycle.assignee` | The agent that may record its own done/deviated result. |
+| `lifecycle.resolution_id` | The current done/deviated/supersede action. |
+| `lifecycle.actor` | The actual actor of that current resolution. |
+| `lifecycle.reason` | The exact deviation reason. |
 | `lifecycle.successor_id` | The linked replacement after owner supersession. |
 | `verification.state` | `verified_terminal`, `missing_provenance`, `invalid_provenance`, or `not_checked`. |
 | `verification.owner_verified` | Whether the selected verification passed. |
@@ -74,7 +80,8 @@ and argument syntax.
 
 ## Promote and resolve
 
-The captured lead seat or an unpinned owner terminal explicitly promotes
+Mutations require an explicit actor through `--me` or `AM_ME`. Owner changes use
+`--me user` outside a Claude or Codex session. The captured lead seat or an unpinned owner terminal explicitly promotes
 verified raw evidence. `--assignee` is optional; its default is the promoting
 seat:
 
@@ -103,7 +110,7 @@ then bind the exact current ID and words and link both records in one immutable
 owner action:
 
 ```sh
-amq instruction supersede <old-event-id> --root <root> \
+amq instruction supersede <old-event-id> --me user --root <root> \
   --expected <current-id> --body-sha256 <record.body_sha256> \
   --successor <new-event-id> --json
 ```
@@ -115,11 +122,19 @@ different content is a conflict. Existing standing-order withdrawal remains a
 separate terminal fact. Lifecycle projection fails closed on unknown,
 unreadable, or divergent history.
 
-Promotion, resolution, and supersession are `event` messages in the same owner
-mailbox, with low priority, passive notification, structured
-`context.instruction_lifecycle`, and immutable `refs` links. Their actor and
-authenticated CLI channel are explicit context fields. They never grant
-approval or execution permission.
+Promotion, resolution, and supersession are `event` messages with low priority,
+passive notification, structured `context.instruction_lifecycle`, and immutable
+`refs` links. An owner-inbox copy protects referenced evidence. Projection uses
+only the acting sender's matching outbox copy, so agent work is not credited to
+`user`. The channel field is an unpinned-terminal convention, not a signature.
+No lifecycle record grants approval or execution permission.
+
+For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one
+header-filtered history scan. Each `Projection` holds one `Record` and
+`Lifecycle`. `ProjectAll` uses original instruction IDs, not lifecycle action
+IDs, and returns lifecycle references to missing or non-instruction records as
+conflicts. Ordinary owner messages with these reserved context keys can only be
+written through the instruction command.
 
 ## Shared evidence commits
 
