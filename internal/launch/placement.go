@@ -2,6 +2,7 @@ package launch
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -31,6 +32,19 @@ type Placement struct {
 	StaggerMS    int    `json:"stagger_ms,omitempty"`
 	LauncherPane string `json:"launcher_pane,omitempty"`
 	Consultant   bool   `json:"consultant,omitempty"`
+	ConsultantNs []int  `json:"consultant_ns,omitempty"`
+}
+
+// ConsultantCount derives layout shape from config-carried identities. A
+// legacy placement has one consultant and no numbered identity list.
+func (p Placement) ConsultantCount() int {
+	if len(p.ConsultantNs) > 0 {
+		return len(p.ConsultantNs)
+	}
+	if p.Consultant {
+		return 1
+	}
+	return 0
 }
 
 // PlacementPreview reports what the caller requested and what the backend will
@@ -64,8 +78,18 @@ func (p Placement) Validate() error {
 	default:
 		return fmt.Errorf("invalid placement layout %q", p.Layout)
 	}
-	if p.Consultant && p.Layout != PlacementLayoutMain {
+	if p.ConsultantCount() > 0 && p.Layout != PlacementLayoutMain {
 		return fmt.Errorf("consultant layout requires the lead-row main layout")
+	}
+	seenConsultantNs := make(map[int]struct{}, len(p.ConsultantNs))
+	for _, n := range p.ConsultantNs {
+		if n < 1 {
+			return fmt.Errorf("invalid consultant n %d", n)
+		}
+		if _, exists := seenConsultantNs[n]; exists {
+			return fmt.Errorf("duplicate consultant n %d", n)
+		}
+		seenConsultantNs[n] = struct{}{}
 	}
 	if p.StaggerMS < 0 || p.StaggerMS > maxPlacementStaggerMS {
 		return fmt.Errorf("stagger_ms must be between 0 and %d", maxPlacementStaggerMS)
@@ -136,7 +160,7 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 	if err := requested.Validate(); err != nil {
 		return PlacementPreview{}, err
 	}
-	if requested.Consultant && backend != LauncherTMux {
+	if requested.ConsultantCount() > 0 && backend != LauncherTMux {
 		return PlacementPreview{}, fmt.Errorf("backend %q does not support the consultant 70/30 lead-row ratio split", backend)
 	}
 	preview := PlacementPreview{Requested: clonePlacement(requested), Effective: *requested}
@@ -188,6 +212,7 @@ func clonePlacement(p *Placement) *Placement {
 		return nil
 	}
 	copied := *p
+	copied.ConsultantNs = slices.Clone(p.ConsultantNs)
 	return &copied
 }
 

@@ -7,7 +7,7 @@ import (
 )
 
 func TestConsultantMainSplitPlanUsesLeadRowRatio(t *testing.T) {
-	got := mainSplitPlan(4, true)
+	got := mainSplitPlan(4, 1)
 	want := []MainSplit{
 		{Parent: 0, Direction: "right", Percentage: 30},
 		{Parent: 0, Direction: "down", Full: true},

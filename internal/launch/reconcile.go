@@ -236,6 +236,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		}
 		placement.Layout = PlacementLayoutMain
 		placement.Consultant = true
+		placement.ConsultantNs = request.Config.ConsultantNs()
 		request.Placement = placement
 	}
 	for _, agent := range request.Config.Agents {

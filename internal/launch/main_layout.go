@@ -10,10 +10,10 @@ type MainSplit struct {
 }
 
 // mainSplitPlan keeps the lead above at most two rows of remaining seats.
-// With a consultant, its right split takes 30% of the lead row and the first
-// coder split spans the full width below it. Other seats keep the old plan.
-func mainSplitPlan(seats int, consultant bool) []MainSplit {
-	if !consultant {
+// Consultants share 30% of the lead row and the first coder split spans the
+// full width below it. Other seats keep the old plan.
+func mainSplitPlan(seats int, consultants int) []MainSplit {
+	if consultants == 0 {
 		if seats < 2 {
 			return nil
 		}
@@ -33,12 +33,15 @@ func mainSplitPlan(seats int, consultant bool) []MainSplit {
 	}
 	plan := make([]MainSplit, 0, seats-1)
 	plan = append(plan, MainSplit{Parent: 0, Direction: "right", Percentage: 30})
-	for i := 1; i < seats-1; i++ {
-		if i == 1 {
+	for i := 1; i < consultants; i++ {
+		plan = append(plan, MainSplit{Parent: i, Direction: "right"})
+	}
+	for i := consultants + 1; i < seats; i++ {
+		if i == consultants+1 {
 			plan = append(plan, MainSplit{Parent: 0, Direction: "down", Full: true})
 			continue
 		}
-		plan = append(plan, MainSplit{Parent: i, Direction: "right"})
+		plan = append(plan, MainSplit{Parent: i - 1, Direction: "right"})
 	}
 	return plan
 }

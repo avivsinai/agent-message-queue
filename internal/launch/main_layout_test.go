@@ -21,7 +21,7 @@ func TestMainSplitPlanTable(t *testing.T) {
 		{10, []MainSplit{{Parent: 0, Direction: "down"}, {Parent: 1, Direction: "right"}, {Parent: 2, Direction: "right"}, {Parent: 3, Direction: "right"}, {Parent: 4, Direction: "right"}, {Parent: 1, Direction: "down"}, {Parent: 2, Direction: "down"}, {Parent: 3, Direction: "down"}, {Parent: 4, Direction: "down"}}},
 	}
 	for _, tt := range tests {
-		got := mainSplitPlan(tt.seats, false)
+		got := mainSplitPlan(tt.seats, 0)
 		if !reflect.DeepEqual(got, tt.want) {
 			t.Errorf("mainSplitPlan(%d) = %#v, want %#v", tt.seats, got, tt.want)
 		}

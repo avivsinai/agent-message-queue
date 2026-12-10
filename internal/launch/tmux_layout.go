@@ -239,7 +239,7 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
-	if req.Placement.Consultant {
+	if req.Placement.ConsultantCount() > 0 {
 		return b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxSessionResource(sessionID, name)}, panes, paneID)
 	}
 	for i, agent := range req.Plan.Agents[1:] {
@@ -297,7 +297,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
-	if req.Placement.Consultant {
+	if req.Placement.ConsultantCount() > 0 {
 		return b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxWindowResource(windowID)}, panes, paneID)
 	}
 	for i, agent := range req.Plan.Agents[1:] {
@@ -371,8 +371,12 @@ func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect Detect
 }
 
 func (b *TmuxBackend) createConsultantPanes(ctx context.Context, req CreateRequest, detect DetectResult, preview PlacementPreview, container ResourceIdentity, panes []ResourceIdentity, leadPane string) (CreateResult, error) {
+	consultants := req.Placement.ConsultantCount()
+	if consultants < 1 || len(req.Plan.Agents) < consultants+1 {
+		return CreateResult{}, fmt.Errorf("consultant placement count does not fit the launch plan")
+	}
 	paneIDs := []string{leadPane}
-	plan := mainSplitPlan(len(req.Plan.Agents), true)
+	plan := mainSplitPlan(len(req.Plan.Agents), consultants)
 	for i, agent := range req.Plan.Agents[1:] {
 		if err := b.stagger(ctx, req, i+1); err != nil {
 			return CreateResult{}, err
@@ -393,9 +397,17 @@ func (b *TmuxBackend) createConsultantPanes(ctx context.Context, req CreateReque
 		paneIDs = append(paneIDs, paneID)
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
 	}
-	if coderCount := len(paneIDs) - 2; coderCount > 1 {
+	if consultants > 1 {
+		width := strconv.Itoa(30/consultants) + "%"
+		for _, paneID := range paneIDs[1 : consultants+1] {
+			if _, err := b.run(ctx, b.args("resize-pane", "-x", width, "-t", paneID)...); err != nil {
+				return CreateResult{}, fmt.Errorf("equalize tmux consultant row: %w", err)
+			}
+		}
+	}
+	if coderCount := len(paneIDs) - consultants - 1; coderCount > 1 {
 		width := strconv.Itoa(100/coderCount) + "%"
-		for _, paneID := range paneIDs[2:] {
+		for _, paneID := range paneIDs[consultants+1:] {
 			if _, err := b.run(ctx, b.args("resize-pane", "-x", width, "-t", paneID)...); err != nil {
 				return CreateResult{}, fmt.Errorf("equalize tmux coder row: %w", err)
 			}

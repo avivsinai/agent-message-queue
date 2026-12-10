@@ -416,6 +416,19 @@ func (cfg ProjectConfig) HasConsultants() bool {
 	return len(cfg.consultantDeclarations()) != 0
 }
 
+// ConsultantNs returns the explicit identities declared for this launch.
+// The legacy no-n form returns nil and keeps its legacy placement encoding.
+func (cfg ProjectConfig) ConsultantNs() []int {
+	declarations := cfg.consultantDeclarations()
+	var ns []int
+	for _, consultant := range declarations {
+		if consultant.N > 0 {
+			ns = append(ns, consultant.N)
+		}
+	}
+	return ns
+}
+
 func (cfg ProjectConfig) consultantAgents() ([]ProjectAgentConfig, error) {
 	declarations := cfg.consultantDeclarations()
 	agents := make([]ProjectAgentConfig, 0, len(declarations))
