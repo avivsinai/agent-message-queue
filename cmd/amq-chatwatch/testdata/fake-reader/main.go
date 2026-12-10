@@ -28,6 +28,21 @@ func main() {
 		panic(err)
 	}
 	dir := filepath.Dir(exe)
+	mode, _ := os.ReadFile(filepath.Join(dir, "mode"))
+	if string(mode) == "hang" {
+		// Publish the descendant before logging or any other fixture work.
+		// The real reader deadline starts before this process is scheduled.
+		child := exec.Command("sleep", "120")
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			panic(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "provider_child.pid"), []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+			panic(err)
+		}
+		_ = child.Wait()
+		return
+	}
 	argv, _ := json.Marshal(os.Args[1:])
 	logFile, err := os.OpenFile(filepath.Join(dir, "reader_calls.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
@@ -35,21 +50,11 @@ func main() {
 	}
 	_, _ = fmt.Fprintln(logFile, string(argv))
 	_ = logFile.Close()
-	mode, _ := os.ReadFile(filepath.Join(dir, "mode"))
 	switch string(mode) {
 	case "auth":
 		_, _ = fmt.Fprintln(os.Stderr, "private provider authentication details")
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"msgs": []message{{TS: "100.000004", Sender: "provider", Text: "auth-only body must not be stored"}}})
 		os.Exit(6)
-	case "hang":
-		child := exec.Command("sleep", "120")
-		child.Stdout = os.Stdout
-		if err := child.Start(); err != nil {
-			panic(err)
-		}
-		_ = os.WriteFile(filepath.Join(dir, "provider_child.pid"), []byte(strconv.Itoa(child.Process.Pid)), 0o600)
-		_ = child.Wait()
-		return
 	case "waiting":
 		// A deterministic handshake lets the caller delete a watch while this
 		// read is in progress, then test that the pending reply is not sent.
