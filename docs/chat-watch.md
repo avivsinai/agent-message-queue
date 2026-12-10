@@ -64,7 +64,9 @@ On success, the reader returns one JSON object with a required `msgs` array:
 `ts` and `sender` are required. `text` is a string and may be empty.
 `thread_ts` is optional; when present it identifies the thread root in the
 same decimal timestamp format. `subtype` may be empty, omitted, `message`, or
-`bot_message`. Other JSON fields and subtypes are rejected. A reader should
+`bot_message`. Other JSON fields are rejected. Other event types, such as a
+join, edit or deletion, are ignored without a notice. So are entries with no
+visible sender. An invalid timestamp still fails the group read. A reader should
 normalize provider history itself, including attachments: an attachment with
 no text can be represented by a generic message with an empty text string.
 
@@ -98,8 +100,9 @@ A reader call has a 30-second deadline and 1 MiB standard-output limit. Its
 process group, including descendants that inherited its stdout pipe, is
 stopped when the call exceeds its bound. Free-form standard error is
 discarded. AMQ consumes only the documented result fields, not credentials
-from reader output. An invalid subtype or timestamp fails that read group;
-it is not silently ignored.
+from reader output. An invalid timestamp fails that read group. An unsupported
+event or an entry without a visible sender advances past that entry and does
+not block a later ordinary reply.
 
 Reader stdin is closed without authentication input. The configured reader
 must use its own existing profile. AMQ does not open a browser or read a
@@ -140,17 +143,19 @@ recipient before its cursor can advance.
 ## Filters and delivery guarantees
 
 Each pass delivers at most one notice per matching watch, capped at 10
-matching replies. If more than 10 matches arrive, the rest are omitted and
-the cursor can advance past them. Watcher state is not a replay backlog and
-does not replace provider history. Set `--since` explicitly if you need a
-particular boundary; default registration uses the local clock as the first
+matching replies. Further replies are delivered in later passes, with the
+cursor advancing only after each notice's acknowledged delivery. Watcher
+state is not a replay backlog or provider history archive. Set `--since`
+explicitly to your own message timestamp, or another known boundary, to avoid
+an unintended backfill. Default registration uses the local clock as the first
 cursor.
 
 A notice uses one short line per reply:
 
 - the sender label, normalized and capped at 64 Unicode code points;
 - exact source timestamps and any thread timestamp;
-- normalized reply text capped at 200 Unicode code points;
+- normalized reply text capped at 200 Unicode code points, with bidirectional
+  formatting controls removed;
 - `[no text; attachment or empty message]` when text is empty;
 - the watch ID and the ten-reply limit.
 
@@ -223,8 +228,9 @@ background launch.
 The base-root extension directory is `extensions/chat-watch/`. Directories
 are mode `0700`; durable data files and locks are mode `0600`. State updates
 use existing AMQ regular-file, pinned-root and atomic-replacement guards.
-Metadata is bounded to 1 MiB. Corrupt or unexpected state is refused instead
-of overwritten.
+Linked extension directories, metadata files and lock paths are refused; no
+watch operation can follow them outside the authorized AMQ base. Metadata is
+bounded to 1 MiB. Corrupt or unexpected state is refused instead of overwritten.
 
 `config.json` stores the configured executable, ordered arguments and optional
 archive host.
@@ -264,6 +270,7 @@ mechanism.
 | `tick --json.active/busy` | Whether this pass ran, or another pass held the lock. |
 | `tick --json.failures[]` | Public group key, typed reason, and bounded AMQ diagnostic detail for AMQ-only failures. |
 
-The proof command is documented in [CONTRIBUTING](../CONTRIBUTING.md#live-proofs-opt-in).
-Its fixture implements only the reader contract and a private fake AMQ queue;
-it does not validate a real provider account or access owner chat data.
+`go test ./cmd/amq-chatwatch -run '^TestChatWatchEndToEnd$' -count=1 -v`
+runs the offline command-line proof in ordinary Unix CI; `-short` skips it.
+Its fixture implements only the reader contract and a private fake AMQ queue.
+It does not use a real provider account, network service or owner chat data.

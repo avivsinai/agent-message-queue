@@ -143,6 +143,85 @@ func TestRegistryPreservesCorruptStateAndRejectsForeignBase(t *testing.T) {
 	}
 }
 
+func TestRegistryRefusesLinkedExtensionDirectory(t *testing.T) {
+	t.Parallel()
+	r := testBase(t)
+	outside := t.TempDir()
+	extension := filepath.Join(r.BaseRoot, "extensions")
+	if err := os.Remove(extension); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, extension); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.Snapshot(); err == nil {
+		t.Fatal("snapshot accepted an extensions directory outside the authorized base")
+	}
+	release, ok, err := r.LockRun()
+	if err == nil {
+		if ok {
+			release()
+		}
+		t.Fatal("run lock accepted a symlinked extensions directory")
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("chat-watch created files outside its authorized base: %v", entries)
+	}
+}
+
+func TestRegistryRefusesLinkedMetadataAndLockFiles(t *testing.T) {
+	t.Parallel()
+	t.Run("metadata", func(t *testing.T) {
+		r := testBase(t)
+		if _, err := r.Snapshot(); err != nil {
+			t.Fatal(err)
+		}
+		outside := t.TempDir()
+		target := filepath.Join(outside, "watches.json")
+		contents := []byte(`{"schema":"amq/chat-watch/v1","watches":[],"reads":{}}`)
+		if err := os.WriteFile(target, contents, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, filepath.Join(r.BaseRoot, DirName, "watches.json")); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.Snapshot(); err == nil {
+			t.Fatal("snapshot followed a linked metadata file")
+		}
+	})
+	t.Run("lock", func(t *testing.T) {
+		r := testBase(t)
+		release, ok, err := r.LockRun()
+		if err != nil || !ok {
+			t.Fatalf("initial run lock: %t, %v", ok, err)
+		}
+		release()
+		outside := t.TempDir()
+		target := filepath.Join(outside, "run.lock")
+		if err := os.WriteFile(target, []byte("unchanged"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(r.BaseRoot, DirName, "run.lock")
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(target, path); err != nil {
+			t.Fatal(err)
+		}
+		release, ok, err = r.LockRun()
+		if err == nil {
+			if ok {
+				release()
+			}
+			t.Fatal("companion followed a linked lock file")
+		}
+	})
+}
+
 func TestSelectRepliesFiltersExactTimestampsAndBounds(t *testing.T) {
 	t.Parallel()
 	r := testBase(t)

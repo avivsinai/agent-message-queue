@@ -257,6 +257,10 @@ func TestChatWatchEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(stateOut, &state); err != nil || state.Watches[0].Delivered != 1 || state.Watches[0].LastTS != "100.000003" || state.Watches[0].LastError != "sign_in_required" {
 		t.Fatalf("failed reader advanced or hid status: %s (%v)", stateOut, err)
 	}
+	listText, _ := run(chatBin, 0, "list")
+	if !bytes.Contains(listText, []byte("sign_in_required; retry ")) {
+		t.Fatalf("list did not show the saved per-group retry time: %s", listText)
+	}
 	metadata, err := os.ReadFile(filepath.Join(queue, chatwatch.DirName, "watches.json"))
 	if err != nil {
 		t.Fatal(err)

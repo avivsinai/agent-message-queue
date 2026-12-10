@@ -29,7 +29,8 @@ amq-chatwatch configure --alert user --reader-json '{
   "archive_host": "https://archive.example.invalid"
 }'
 
-# Default --since is the registration time. Supply it to choose a boundary.
+# Use --since with your own message timestamp, or another known boundary.
+# The default is the registration time.
 amq-chatwatch add --conv C123456 --notify user --since 0.000000
 
 # One pass, suitable for a manual proof or an explicit scheduler.
@@ -95,15 +96,17 @@ is placed in argv. Subprocesses have deadlines and output bounds.
 ## Delivery boundaries
 
 - One AMQ `status` message per matching watch per pass, with wake enabled.
-- At most 10 matching replies per notice. Older matching replies beyond that
-  cap are omitted, not queued for a later notice. This is not a history
-  backfill or archival tool.
+- At most 10 matching replies per notice. Additional matches arrive in later
+  notices. Use `--since` with your own message timestamp to avoid an
+  unintended backfill. This is not a provider history archive.
 - A reply preview is one line, whitespace-normalized, stripped of Unicode
   control characters and at most 200 Unicode code points. Sender and thread/time remain visible. An empty text body gets
   an explicit attachment/empty-message placeholder.
-- Cursor timestamps remain exact decimal strings. Delivery advances the
-  cursor only after AMQ returns a valid receipt for the intended recipient.
-  Failed or uncertain sends retain the cursor and may replay a notice.
+- Cursor timestamps remain exact decimal strings. Unsupported provider
+  events and entries without a visible sender advance the cursor without a
+  notice. Delivery advances the cursor only after AMQ returns a valid receipt
+  for the intended recipient. Failed or uncertain sends retain the cursor and
+  may replay a notice.
 - Ordinary AMQ inbox/outbox retention applies to each bounded notice. The
   companion's own state stores routing, filters, cursors, statuses and
   counters, not raw reader JSON or complete reply bodies.
