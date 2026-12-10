@@ -451,7 +451,8 @@ func mergeLaunchIdentity(entry *board.RosterEntry, identity *identity, observed 
 		return
 	}
 	if identity.Launch == nil {
-		if !entry.StartedAt.IsZero() && entry.StartedAt.Equal(start) && entry.Model == "" {
+		if entry.Model == "" {
+			entry.StartedAt = start
 			return
 		}
 		if !entry.StartedAt.IsZero() || entry.Model != "" {
