@@ -153,6 +153,8 @@ stages each wanted record under
 `STORED` receipt. The sender removes a record from `bridge/tx/<peer>/` only
 after it verifies that receipt. Repeated exchanges are crash-idempotent; sender and receiver receipts remain distinct.
 
+A locally authorized `amq send --to host-b/agent` or a reply to a `host-b/agent` sender invokes `amq-bridge put --root R --dest-alias host-b/agent`. The command reads the complete message on stdin, takes its source handle from the authorized payload, requires the pinned host, and queues a signed record for the next exchange. Cross-host `--wait-for`, `--follow-up`, and `--news-within` are refused because those receipt and reminder clocks are local to one host.
+
 For a config-only peer submit, enqueue one AMQ message on stdin:
 
 ```sh

@@ -38,6 +38,8 @@ func runBridge(args []string) error {
 		return runRetainedCommand("sync", func() error { return runSync(args[1:]) })
 	case "enqueue":
 		return runRetainedCommand("enqueue", func() error { return runEnqueue(args[1:]) })
+	case "put":
+		return runRetainedCommand("put", func() error { return runPut(args[1:]) })
 	case "peer":
 		return runRetainedCommand("peer", func() error { return runPeer(args[1:]) })
 	case "up":
@@ -69,7 +71,7 @@ type exitError struct{ code int }
 func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 func commandsList() string {
-	return "identity, trust, apply-file, listen, sync, enqueue, peer, up, status, discard"
+	return "identity, trust, apply-file, listen, sync, enqueue, put, peer, up, status, discard"
 }
 
 func runRetainedCommand(name string, run func() error) error {
@@ -82,7 +84,7 @@ func runRetainedCommand(name string, run func() error) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "amq-bridge %s: %v\n", name, err)
-	if strings.Contains(err.Error(), "unexpected arguments") || strings.Contains(err.Error(), "is required") || strings.Contains(err.Error(), "not allowed with enqueue") {
+	if strings.Contains(err.Error(), "unexpected arguments") || strings.Contains(err.Error(), "is required") || strings.Contains(err.Error(), "not allowed with enqueue") || strings.Contains(err.Error(), "not pinned") || strings.Contains(err.Error(), "local handle") {
 		return exitError{code: 2}
 	}
 	return exitError{code: 1}
