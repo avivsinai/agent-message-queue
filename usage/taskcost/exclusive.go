@@ -38,47 +38,54 @@ func Exclusive(seatTasks []TaskEvent, start, end time.Time) bool {
 		}
 		return ordered[i].At.Before(ordered[j].At)
 	})
-	type span struct {
-		first          time.Time
-		lastAssignment time.Time
-		lastDelivered  time.Time
-		assigned       bool
+	type interval struct{ start, end time.Time } // Zero end means still open.
+	type task struct {
+		first, openStart, lastDelivered time.Time
+		assigned, open                  bool
+		intervals                       []interval
 	}
-	spans := make(map[string]*span)
+	tasks := make(map[string]*task)
 	for _, event := range ordered {
-		current := spans[event.ID]
+		current := tasks[event.ID]
 		if current == nil {
-			current = &span{}
-			spans[event.ID] = current
+			current = &task{}
+			tasks[event.ID] = current
 		}
-		if event.Delivered {
-			if !current.assigned || event.At.Before(current.lastAssignment) {
-				continue
+		if !event.Delivered {
+			if !current.assigned {
+				current.first, current.assigned = event.At, true
 			}
-			if event.At.After(current.lastDelivered) {
-				current.lastDelivered = event.At
+			if !current.open {
+				current.openStart, current.open = event.At, true
 			}
 			continue
 		}
-		if !current.assigned {
-			current.first, current.assigned = event.At, true
+		if !current.open {
+			return false // Delivery without its assignment is incomplete history.
 		}
-		current.lastAssignment = event.At
-		if current.lastDelivered.Before(event.At) {
-			current.lastDelivered = time.Time{}
+		current.intervals = append(current.intervals, interval{start: current.openStart, end: event.At})
+		current.open = false
+		if event.At.After(current.lastDelivered) {
+			current.lastDelivered = event.At
 		}
 	}
 	open, candidate := 0, 0
-	for _, current := range spans {
-		if !current.assigned || !current.lastAssignment.Before(end) {
-			continue
+	for _, current := range tasks {
+		if current.open {
+			current.intervals = append(current.intervals, interval{start: current.openStart})
 		}
-		if !current.lastDelivered.IsZero() && !start.Before(current.lastDelivered) {
-			continue // Closed before this interval. End itself is outside [start, end).
-		}
-		open++
-		if current.first.Equal(start) && current.lastDelivered.Equal(end) {
+		if !current.open && current.first.Equal(start) && current.lastDelivered.Equal(end) {
 			candidate++
+		}
+		for _, interval := range current.intervals {
+			if !interval.start.Before(end) {
+				continue // Starts at or after this interval's exclusive end.
+			}
+			if !interval.end.IsZero() && !start.Before(interval.end) {
+				continue // Closed before this interval. End itself is outside [start, end).
+			}
+			open++
+			break
 		}
 	}
 	return open == 1 && candidate == 1
