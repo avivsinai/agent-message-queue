@@ -98,6 +98,13 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if history.Status != board.StatusOK {
 		t.Fatalf("standing-order history: %+v", history)
 	}
+	// A missing exported body currently includes its absolute session root in
+	// source.ReadHistory's coverage detail. Exercise every public consumer of
+	// that degraded amq-history result; the fixed-text follow-up removes these
+	// exact known-leak entries rather than hiding the coverage gap.
+	history.Status = board.StatusDegraded
+	history.Coverage.Unresolved = 1
+	history.Coverage.Detail = "enumerated message body missing in " + f.rootDir + ": fixture-missing"
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -294,6 +301,12 @@ func privacyLeakLocations(output []byte, marker, class string) []string {
 			fields = append(fields, "field:Service.PlanPath")
 		case strings.HasPrefix(trimmed, "Board route is the base session of "):
 			fields = append(fields, "field:Service.Route")
+		case strings.Contains(line, "enumerated message body missing in "):
+			if strings.Contains(line, "requests may be missing") {
+				fields = append(fields, "field:RequestCoverage.Detail")
+			} else {
+				fields = append(fields, "field:SourceCoverage.Detail")
+			}
 		default:
 			fields = append(fields, "line:"+strings.TrimSpace(strings.ReplaceAll(line, marker, "<"+class+">")))
 		}
@@ -317,6 +330,9 @@ func privacyLeakFollowUp(face, field, class string) string {
 		return "#2137"
 	}
 	lower := strings.ToLower(field)
+	if strings.Contains(lower, "coverage") {
+		return "t-leak-history-coverage"
+	}
 	if strings.Contains(lower, "key") || strings.HasSuffix(lower, ".id") || strings.HasSuffix(lower, ".root") ||
 		strings.Contains(lower, ".message.namespace") || strings.Contains(lower, "admission_anchors") {
 		return "t-leak-message-key"
@@ -336,11 +352,18 @@ func (p privacySweep) check(t *testing.T, label string, output []byte) {
 			fields = []string{"unparsed"}
 		}
 		for _, field := range fields {
-			leak := knownPrivacyLeak{face: face, field: field, class: class, followUp: privacyLeakFollowUp(face, field, class)}
-			if slices.Contains(knownPrivacyLeaks, leak) {
+			matched := false
+			for _, leak := range knownPrivacyLeaks {
+				if leak.face != face || leak.field != field || leak.class != class {
+					continue
+				}
 				p.knownMu.Lock()
 				p.knownHits[leak]++
 				p.knownMu.Unlock()
+				matched = true
+				break
+			}
+			if matched {
 				continue
 			}
 			t.Logf("LEAK face=%q class=%q field=%q followUp=%q", face, class, field, privacyLeakFollowUp(face, field, class))
