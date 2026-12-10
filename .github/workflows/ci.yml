@@ -76,7 +76,8 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
           govulncheck ./...
       - name: Native team close/reopen proof
-        run: go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
+        run: |
+          go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
       - name: Test
         run: go test ./...
       - name: Race tests (activity)
@@ -159,7 +160,8 @@ jobs:
       - name: Install tmux for the isolated launch end-to-end test
         run: command -v tmux >/dev/null || brew install tmux
       - name: Native team close/reopen proof
-        run: go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
+        run: |
+          go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
       - name: Test
         run: go test ./...
       - name: Load after macOS tests
