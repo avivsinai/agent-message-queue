@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -27,9 +29,15 @@ func ownerAuditTestDecisionContext() map[string]any {
 	}}
 }
 
+func (f *answerFixture) ownerAuditDecisionContext() map[string]any {
+	context := ownerAuditTestDecisionContext()
+	context["reviewed_event"] = f.reviewedEvent
+	return context
+}
+
 func TestOwnerAuditBrowserAnswerIsOneTypedDecision(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
-	payload, _ := json.Marshal(map[string]any{"action": "answer", "item": "$ITEM", "context": ownerAuditTestDecisionContext()})
+	payload, _ := json.Marshal(map[string]any{"action": "answer", "item": "$ITEM", "context": f.ownerAuditDecisionContext()})
 	if got := f.serve(f.request(string(payload))); got.Code != http.StatusOK {
 		t.Fatalf("owner audit response = %d: %s", got.Code, got.Body.String())
 	}
@@ -40,11 +48,38 @@ func TestOwnerAuditBrowserAnswerIsOneTypedDecision(t *testing.T) {
 		}
 		matches++
 		decision, err := reviewaudit.ParseDecision(entry.Context)
-		if err != nil || decision.Task != "demo-1" || decision.ReviewedEvent != "2026-01-02T03-04-05.006Z_pid123_abcd1234" || len(decision.Dispositions) != 2 {
+		if err != nil || decision.Task != "demo-1" || decision.ReviewedEvent != f.reviewedEvent || len(decision.Dispositions) != 2 {
 			t.Fatalf("decision = %#v, %v", decision, err)
 		}
 		if !slices.Contains(entry.Labels, "done") || decision.Dispositions[0].Disposition != reviewaudit.Agree || decision.Dispositions[1].Disposition != reviewaudit.FalseAlarm {
 			t.Fatalf("decision dispositions = %#v, labels=%v", decision.Dispositions, entry.Labels)
+		}
+	}
+	if matches != 1 {
+		t.Fatalf("owner decisions = %d, want one", matches)
+	}
+}
+
+func TestOwnerAuditBrowserDropsUnknownDecisionFields(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
+	context := f.ownerAuditDecisionContext()
+	context["note"] = "browser supplied text must not reach the owner decision"
+	context["decided"] = "Apply an unrelated policy"
+	context["dispositions"].([]any)[0].(map[string]any)["why"] = "untrusted rationale"
+	payload, _ := json.Marshal(map[string]any{"action": "answer", "item": "$ITEM", "context": context})
+	if got := f.serve(f.request(string(payload))); got.Code != http.StatusOK {
+		t.Fatalf("owner audit response = %d: %s", got.Code, got.Body.String())
+	}
+	want, _ := json.Marshal(f.ownerAuditDecisionContext())
+	matches := 0
+	for _, entry := range auditEntries(t, f, f.rootDir, "asker") {
+		if entry.Kind != format.KindDecision || entry.Context["event"] != reviewaudit.DecisionEvent {
+			continue
+		}
+		matches++
+		got, _ := json.Marshal(entry.Context)
+		if string(got) != string(want) {
+			t.Fatalf("owner decision was not canonical: %s; want %s", got, want)
 		}
 	}
 	if matches != 1 {
@@ -76,6 +111,7 @@ func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
 		name        string
 		disposition string
 		context     map[string]any
+		eventSuffix string
 	}{
 		{name: "unknown index", context: func() map[string]any {
 			context := ownerAuditTestDecisionContext()
@@ -87,6 +123,7 @@ func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
 			context["dispositions"] = []any{map[string]any{"index": 0, "disposition": reviewaudit.Agree}}
 			return context
 		}()},
+		{name: "different reviewed event", context: ownerAuditTestDecisionContext(), eventSuffix: "-other"},
 		{name: "wrong task", context: func() map[string]any {
 			context := ownerAuditTestDecisionContext()
 			context["task"] = "other"
@@ -101,6 +138,7 @@ func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
 				payload["disposition"] = tc.disposition
 			}
 			if tc.context != nil {
+				tc.context["reviewed_event"] = f.reviewedEvent + tc.eventSuffix
 				payload["context"] = tc.context
 			}
 			body, _ := json.Marshal(payload)
@@ -116,11 +154,45 @@ func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
 	}
 }
 
+func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const refusal = "Restart the board from the service or an owner terminal"
+	for _, marker := range []string{"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID"} {
+		runner := f.env.Run.(execRunner)
+		runner.amqEnv = append(slices.Clone(runner.amqEnv), marker+"=agent-session")
+		f.env.Run = runner
+		if got := ownerAnswerNotice(f.env); got != refusal {
+			t.Fatalf("%s notice = %q", marker, got)
+		}
+		for _, request := range []board.AnswerRequest{
+			{Action: "answer", Item: f.key, Context: json.RawMessage(`{"note":"should not reach AMQ"}`)},
+			{Action: "answer", Item: f.key, Disposition: "declined"},
+		} {
+			result := submitAnswer(t.Context(), f.store, f.env, state, request, func(context.Context) bool { return true })
+			if result.Reason != refusal || result.ID != "" || result.CheckThread != "" {
+				t.Fatalf("%s answer result = %+v", marker, result)
+			}
+		}
+	}
+	for _, entry := range auditEntries(t, f, f.rootDir, "asker") {
+		if entry.Kind == format.KindDecision || slices.Contains(entry.Labels, board.OwnerAuditDeclinedLabel) {
+			t.Fatalf("agent-shell attempt delivered: %+v", entry)
+		}
+	}
+}
+
 func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	page := httptest.NewRecorder()
 	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
 	body := page.Body.String()
+	if page.Code != http.StatusOK || strings.Contains(f.log.String(), "not rendered") {
+		t.Fatalf("audit page render = %d: %s", page.Code, f.log.String())
+	}
 	for _, tc := range []struct {
 		fragment string
 		count    int
@@ -135,8 +207,29 @@ func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 	if !strings.Contains(body, "--kind decision") || !strings.Contains(body, "@dispositions.json") || !strings.Contains(body, "Owner review dispositions.") {
 		t.Fatalf("audit fallback is not a typed decision:\n%s", body)
 	}
-	if !strings.Contains(body, "high / X1") || !strings.Contains(body, "med / X2") {
-		t.Fatalf("audit metadata missing:\n%s", body)
+	for _, want := range []string{"high / Tests missing or weak · in brief", "med / Edge or error path missed · not in brief", "<legend>Finding 1</legend>", "<legend>Finding 2</legend>", "Read the review for finding 1", "Read the review for finding 2"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("audit metadata lacks %q:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "<legend>Finding 0</legend>") {
+		t.Fatal("audit finding ordinals must start at one")
+	}
+	reviewURL := "review?event=" + url.QueryEscape(f.reviewedEvent)
+	if !strings.Contains(body, `href="`+reviewURL+`" target="_blank" rel="noopener"`) {
+		t.Fatalf("audit does not link the exact review:\n%s", body)
+	}
+	review := httptest.NewRecorder()
+	f.handler.ServeHTTP(review, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/"+reviewURL, nil))
+	if review.Code != http.StatusOK || !strings.Contains(review.Body.String(), "the changed branch has no test") || !strings.Contains(review.Body.String(), "an unavailable source must not produce an empty audit") {
+		t.Fatalf("review response = %d: %s", review.Code, review.Body.String())
+	}
+	for _, path := range []string{"review", "review?event=unknown", "review?event=" + url.QueryEscape(f.reviewedEvent) + "&event=duplicate"} {
+		refused := httptest.NewRecorder()
+		f.handler.ServeHTTP(refused, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/"+path, nil))
+		if refused.Code != http.StatusNotFound {
+			t.Fatalf("review %q returned %d", path, refused.Code)
+		}
 	}
 }
 

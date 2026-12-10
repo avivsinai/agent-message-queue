@@ -31,6 +31,7 @@ func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecis
 	openBatch := false
 	latestAt := time.Time{}
 	latestDeclined := false
+	latestKey, latestVerdict := "", ""
 	for _, ns := range s.requestNamespaces() {
 		for _, ob := range ns.obligations(s, time.Time{}) {
 			if ob.Owner.Handle != thread.HumanHandle || ob.Opener.Kind != "question" {
@@ -40,9 +41,15 @@ func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecis
 				if ob.Open() {
 					openBatch = true
 				}
-				if latestAt.IsZero() || ob.Opener.RawTime.After(latestAt) {
+				key := ob.Key
+				if latestAt.IsZero() || ob.Opener.RawTime.After(latestAt) || (ob.Opener.RawTime.Equal(latestAt) && key > latestKey) {
 					latestAt = ob.Opener.RawTime
+					latestKey = key
 					latestDeclined = ob.ClosedBy != nil && slices.Contains(ob.ClosedBy.Labels, OwnerAuditDeclinedLabel)
+					latestVerdict = ""
+					if batch, ok := ParseOwnerAuditBatch(ob.Opener.Context); ok {
+						latestVerdict = s.ownerAuditReviewVerdict(batch)
+					}
 				}
 				continue
 			}
@@ -63,7 +70,14 @@ func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecis
 		}
 		return notDue("cooldown")
 	}
-	batch, ok := s.SelectOwnerAuditBatch(cfg.OwnerAudit.MaxFindings)
+	preferred := ""
+	switch latestVerdict {
+	case "pass":
+		preferred = "fix"
+	case "fix":
+		preferred = "pass"
+	}
+	batch, ok := s.selectOwnerAuditBatch(cfg.OwnerAudit.MaxFindings, preferred)
 	if !ok {
 		return notDue("no_findings")
 	}

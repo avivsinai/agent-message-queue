@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -19,6 +20,9 @@ const amqChanged = "installed amq changed or is unavailable; restart the board"
 const answerTimeout = 90 * time.Second
 
 func ownerAnswerNotice(env board.Env) string {
+	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+		return "Restart the board from the service or an owner terminal"
+	}
 	actor := env.Run.(execRunner).initialActor
 	if actor == "" || actor == thread.HumanHandle {
 		return ""
@@ -187,7 +191,7 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		m.argv = append(m.argv, "--labels", board.OwnerAuditDeclinedLabel+",done")
 	} else if q.Action == "answer" && len(q.Context) > 0 {
 		m.argv = plan.DecisionArgv()
-		m.argv = append(m.argv, "--labels", "done", "--context", string(q.Context))
+		m.argv = append(m.argv, "--labels", "done", "--context", string(m.question.DecisionContext))
 	}
 	return m, nil
 }

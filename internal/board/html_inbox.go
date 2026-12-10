@@ -3,11 +3,13 @@ package board
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
 // pageInbox is the Inbox view: the headline sentence, the first viewLimit
@@ -121,8 +123,8 @@ type pageOwnerAudit struct {
 }
 
 type pageOwnerAuditFinding struct {
-	Index int
-	Label string
+	Number, Index int
+	Label, Link   string
 }
 
 type pageMail struct {
@@ -274,12 +276,18 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	}
 	if it.Audit != nil {
 		pi.Audit = &pageOwnerAudit{Task: it.Audit.Task, ReviewedEvent: it.Audit.ReviewedEvent}
+		reviewLink := ""
+		if it.Audit.review != nil {
+			reviewLink = "review?event=" + url.QueryEscape(it.Audit.ReviewedEvent)
+		}
 		for _, finding := range it.Audit.Findings {
 			brief := "not in brief"
 			if finding.InBrief {
 				brief = "in brief"
 			}
-			pi.Audit.Findings = append(pi.Audit.Findings, pageOwnerAuditFinding{Index: finding.Index, Label: finding.Severity + " / " + finding.Miss + " · " + brief})
+			name, _ := reviewaudit.MissName(finding.Miss)
+			label := finding.Severity + " / " + name + " · " + brief
+			pi.Audit.Findings = append(pi.Audit.Findings, pageOwnerAuditFinding{Number: finding.Index + 1, Index: finding.Index, Label: label, Link: reviewLink})
 		}
 		if it.question != nil {
 			answer := it.question.copy("complete: review audit", format.KindDecision, "Owner review dispositions.")

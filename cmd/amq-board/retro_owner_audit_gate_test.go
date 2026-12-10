@@ -85,6 +85,19 @@ func TestRetroOwnerAuditGateAndBatchCLI(t *testing.T) {
 	}
 }
 
+func TestOwnerAuditAnsweredQualityQuestionDoesNotSuppress(t *testing.T) {
+	cfg := board.DefaultFileConfig()
+	cfg.Board.OwnerAudit.Enabled = true
+	state := ownerAuditCommandState()
+	ownerAuditCommandReview(&state, "2026-01-02T03-04-05.006Z_pid123_abcd1234", 1)
+	ownerAuditCommandMessage(&state, "proposal", "quality", format.KindQuestion, ownerAuditCommandNow.Add(-time.Hour), []string{"quality-proposal"})
+	ownerAuditCommandMessage(&state, "proposal-answer", "quality", format.KindDecision, ownerAuditCommandNow.Add(-time.Minute), []string{"done"}, "proposal")
+	decision, batch := state.OwnerAuditGate(cfg.Board, ownerAuditCommandNow)
+	if !decision.Due || batch.ReviewedEvent == "" {
+		t.Fatalf("answered quality question: gate = %+v, batch = %#v", decision, batch)
+	}
+}
+
 func TestOwnerAuditCooldownExpiresAfterSevenDays(t *testing.T) {
 	for _, declined := range []bool{false, true} {
 		cfg := board.DefaultFileConfig()
@@ -123,6 +136,9 @@ func TestRetroOwnerAuditCooldownDeclinedAndSuppression(t *testing.T) {
 		}},
 		{"quality proposal", "open_quality_question", func(state *board.Snapshot) {
 			ownerAuditCommandMessage(state, "proposal", "quality", format.KindQuestion, ownerAuditCommandNow.Add(-time.Hour), []string{"quality-proposal"})
+		}},
+		{"quality loop", "open_quality_question", func(state *board.Snapshot) {
+			ownerAuditCommandMessage(state, "quality-alarm", "quality", format.KindQuestion, ownerAuditCommandNow.Add(-time.Hour), []string{"quality-loop"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -40,7 +40,7 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	if question.Schema != OwnerAuditBatchSchema || question.Context["owner_audit"] == nil {
 		t.Fatalf("question = %#v", question)
 	}
-	for _, want := range []string{"pass-task", pass, "Finding 0", "Finding 1", "false_alarm", "not_worth_it", "amq reply --me user", OwnerAuditDeclinedLabel} {
+	for _, want := range []string{"pass-task", pass, "Finding 1", "Finding 2", "Edge or error path missed", "false_alarm", "not_worth_it", "amq reply --me user", OwnerAuditDeclinedLabel} {
 		if !strings.Contains(question.QuestionText, want) {
 			t.Errorf("question text lacks %q:\n%s", want, question.QuestionText)
 		}

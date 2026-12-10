@@ -88,6 +88,9 @@ See `amq-cli` ("Ask the owner without stopping") and [message-format.md](../amq-
 - **One-way door (irreversible):** ask `user` (`--kind question`, `door: one-way`, `task_ref`) and wait before finishing (an agent never sends `decided` on one; reaching In review/Shipped without an answered question raises `door_without_go`).
 - **Owner-only decision:** send as a question or `decision` bead, never a Backlog task.
 
+- **Ruling:** when work would block on an undoable choice, label `ruling` with undo path and 24h clock and act now.
+- **No default, ever,** for deleting, publishing, deploying, spending, or speaking for the owner. Ask with no follow-up clock and continue other work.
+
 ### Owner review audit (opt-in)
 
 Enable this only in the user's `~/.amq/board.json`, with
@@ -102,14 +105,20 @@ and `question_text`:
 amq send --me lead --to user --kind question --labels owner-audit --follow-up 48h --context '<context JSON>' --body '<exact question_text>'
 ```
 
-Do not add finding prose. The Inbox provides three choices for every finding
-and sends one typed `review_disposition` decision. The CLI equivalent is in
-the exact question text. Declining uses a decision labelled
-`owner-audit-declined,done`, with no dispositions. Open audit or other
-quality-loop questions suppress a new batch. An open or declined batch also
-retains the seven-day cooldown. Do not bypass a not-due reason.
-- **Ruling:** when work would block on an undoable choice, label `ruling` with undo path and 24h clock and act now.
-- **No default, ever,** for deleting, publishing, deploying, spending, or speaking for the owner. Ask with no follow-up clock and continue other work.
+Do not add finding prose. Each Inbox finding shows its task-tag miss name and
+severity, starts at 1, and links to the exact retained review text. The
+owner gets three choices per finding and sends one typed
+`review_disposition` decision; browser-only context fields are dropped. The
+CLI equivalent is in the exact question text. Declining uses a decision
+labelled `owner-audit-declined,done`, with no dispositions.
+
+Every quality-loop owner question carries the `quality-loop` label. The
+existing `quality-proposal` label also marks a tuner question. Open audit or
+quality-loop questions suppress a new batch; an answered one does not. An
+open or declined batch also retains the seven-day cooldown. Do not bypass a
+not-due reason. A board carrying a harness session marker refuses owner
+actions with `Restart the board from the service or an owner terminal`; do
+not strip that marker.
 
 ## Completion check
 

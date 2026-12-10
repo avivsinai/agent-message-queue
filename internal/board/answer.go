@@ -138,6 +138,16 @@ func (q AnswerRequest) selectReviewAudit(item OwnerItem) (QuestionPlan, string, 
 			return QuestionPlan{}, "", errors.New("audit decision requires every sampled finding")
 		}
 	}
+	// Never forward request context: parsed fields alone form the owner record.
+	canonical, err := json.Marshal(map[string]any{
+		"event": reviewaudit.DecisionEvent, "version": 1,
+		"task": decision.Task, "reviewed_event": decision.ReviewedEvent,
+		"dispositions": decision.Dispositions,
+	})
+	if err != nil {
+		return QuestionPlan{}, "", errors.New("audit decision could not be encoded")
+	}
+	item.question.DecisionContext = canonical
 	return *item.question, "Owner review dispositions.", nil
 }
 

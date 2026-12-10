@@ -1,0 +1,84 @@
+package board
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestOwnerAuditReviewMatchesOnlyTheExactEvent(t *testing.T) {
+	f := newOwnerAuditFixture(t)
+	eventID := ownerAuditMessageID(1)
+	f.reviewedVerdict(eventID, "demo-1", "pass", "2026-01-01T00:00:00Z", 2)
+	batch, ok := f.state.SelectOwnerAuditBatch(1)
+	if !ok {
+		t.Fatal("no batch")
+	}
+	batch.review = f.state.reviewForAudit(batch)
+	if batch.review == nil || batch.review.Body != "private review text" {
+		t.Fatalf("matched review = %#v", batch.review)
+	}
+	encoded, err := json.Marshal(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), "private review text") || strings.Contains(string(encoded), f.root) {
+		t.Fatalf("private source escaped into batch JSON: %s", encoded)
+	}
+	wrongTask, wrongIndex := batch, batch
+	wrongTask.Task = "other"
+	wrongIndex.Findings = append([]OwnerAuditBatchFinding(nil), batch.Findings...)
+	wrongIndex.Findings[0].Index = 3
+	if f.state.reviewForAudit(wrongTask) != nil || f.state.reviewForAudit(wrongIndex) != nil {
+		t.Fatal("mismatched task or index linked a review")
+	}
+	duplicate := f.state.Messages[f.root+"#"+eventID]
+	duplicate.Namespace = "another-root"
+	duplicate.Key = duplicate.Namespace + "#" + eventID
+	f.state.Messages[duplicate.Key] = duplicate
+	if f.state.reviewForAudit(batch) != nil {
+		t.Fatal("a duplicate reviewed ID must fail closed")
+	}
+}
+
+func TestOwnerAuditRefusesMissingReviewEvidence(t *testing.T) {
+	f := newOwnerAuditFixture(t)
+	eventID := ownerAuditMessageID(1)
+	f.reviewedVerdict(eventID, "demo-1", "pass", "2026-01-01T00:00:00Z", 2)
+	batch, _ := f.state.SelectOwnerAuditBatch(2)
+	message := f.state.Messages[f.root+"#"+eventID]
+	message.Body = " \n"
+	f.state.Messages[message.Key] = message
+	if f.state.reviewForAudit(batch) != nil {
+		t.Fatal("a bodyless source must not present a review link")
+	}
+}
+
+func TestOwnerAuditHistoryIncompleteIsNotDue(t *testing.T) {
+	f := newOwnerAuditFixture(t)
+	f.reviewedVerdict(ownerAuditMessageID(1), "demo-1", "pass", "2026-01-01T00:00:00Z", 1)
+	f.state.Input.Results = []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK, Coverage: Coverage{Truncated: 1}}}}
+	cfg := DefaultConfig()
+	cfg.OwnerAudit.Enabled = true
+	decision, batch := f.state.OwnerAuditGate(cfg, time.Time{})
+	if decision.Due || decision.Reason != "history_incomplete" || batch.Task != "" {
+		t.Fatalf("incomplete history = %+v, %#v", decision, batch)
+	}
+}
+
+func TestOwnerAuditReviewPageEscapesBodyAndPreservesLines(t *testing.T) {
+	var page strings.Builder
+	if err := writeOwnerAuditReviewPage(&page, Message{Subject: "A fix <script>alert(1)</script>", Body: "First <script>alert(2)</script>\nSecond line"}); err != nil {
+		t.Fatal(err)
+	}
+	text := page.String()
+	for _, bad := range []string{"<script>alert(1)</script>", "<script>alert(2)</script>"} {
+		if strings.Contains(text, bad) {
+			t.Fatalf("unescaped review content: %s", bad)
+		}
+	}
+	if !strings.Contains(text, "First &lt;script&gt;alert(2)&lt;/script&gt;\nSecond line") || !strings.Contains(text, `href="./#view-inbox"`) {
+		t.Fatalf("review page lost text or navigation: %s", text)
+	}
+}

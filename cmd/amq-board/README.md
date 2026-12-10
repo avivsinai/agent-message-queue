@@ -890,20 +890,29 @@ This is opt-in through the user's `~/.amq/board.json`, not project config:
 
 The cap is 1–10; an invalid value retains the off-by-default settings with a
 warning. `amq-board retro --gate owner-audit --json` returns 0 when due, 3
-when not due, and 1 on unavailable, stale, or incomplete input. A not-due JSON
+when not due, and 1 when the publication or its evidence cannot be read.
+Incomplete history returns 3 with `history_incomplete`. A not-due JSON
 object gives `disabled`, `history_incomplete`, `open_quality_question`,
 `open_batch`, `cooldown`, `declined_batch`, or `no_findings` as its reason.
 
 When due, `amq-board retro --owner-audit-batch --json` deterministically
 selects unaudited findings from one reviewed event and emits its
 `amq/board-owner-audit-batch/v1` batch, context, and exact question text.
-Pass reviews precede fix reviews. It includes finding metadata, not review
-prose. These commands only read the published board; `sync` never proposes
-or sends a batch. The lead sends the context and question text through
+The first batch prefers pass reviews; later batches alternate preference
+using the previous batch's reviewed verdict. It includes finding metadata,
+not review prose. These commands only read the published board; `sync`
+never proposes or sends a batch. The lead sends the context and question text through
 `amq send --to user --kind question --labels owner-audit --follow-up 48h`.
 
-Inbox then presents `agree`, `false_alarm`, and `not_worth_it` for every
-sampled finding and sends one a1 `review_disposition` decision. The question
+Inbox numbers findings from 1 and shows each finding's severity and the
+miss name from the task-tag reference, not the bare miss code. Its link
+opens the exact retained review with `GET /<token>/review?event=<id>`,
+HTML-escaped with whitespace preserved. Only a unique source matching the
+current batch's task and findings qualifies; otherwise the route is 404.
+
+The Inbox then presents `agree`, `false_alarm`, and `not_worth_it` for every
+sampled finding and sends one a1 `review_disposition` decision with only
+schema fields. The question
 text provides the equivalent typed CLI reply. Declining is a typed decision
 with labels `owner-audit-declined,done`, without a disposition payload. An
 open audit or quality-loop question suppresses proposal. A completed,

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -136,8 +137,9 @@ func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string,
 // QuestionPlan binds an original message to the mailbox in which the owner
 // received it. AMQ derives the reply destination and lineage from that original.
 type QuestionPlan struct {
-	Obligation ObligationFacts
-	Root       string
+	Obligation      ObligationFacts
+	Root            string
+	DecisionContext json.RawMessage
 }
 
 func questionPlan(o *ObligationFacts, peers map[string]bool, root string) (QuestionPlan, string) {

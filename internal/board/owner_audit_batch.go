@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
 const (
@@ -33,6 +34,7 @@ type OwnerAuditBatch struct {
 	Task          string                   `json:"task"`
 	ReviewedEvent string                   `json:"reviewed_event"`
 	Findings      []OwnerAuditBatchFinding `json:"findings"`
+	review        *Message
 }
 
 // OwnerAuditQuestion is the read-only batch document for the lead to send.
@@ -54,6 +56,10 @@ type ownerAuditEvent struct {
 // SelectOwnerAuditBatch picks unaudited findings from one reviewed event,
 // preferring pass reviews and using deterministic time and ID tie breaks.
 func (s Snapshot) SelectOwnerAuditBatch(maxFindings int) (OwnerAuditBatch, bool) {
+	return s.selectOwnerAuditBatch(maxFindings, "")
+}
+
+func (s Snapshot) selectOwnerAuditBatch(maxFindings int, preferredVerdict string) (OwnerAuditBatch, bool) {
 	if maxFindings <= 0 {
 		return OwnerAuditBatch{}, false
 	}
@@ -80,6 +86,14 @@ func (s Snapshot) SelectOwnerAuditBatch(maxFindings int) (OwnerAuditBatch, bool)
 		return OwnerAuditBatch{}, false
 	}
 	slices.SortFunc(events, func(a, b ownerAuditEvent) int {
+		if preferredVerdict != "" && a.verdict != b.verdict {
+			if a.verdict == preferredVerdict {
+				return -1
+			}
+			if b.verdict == preferredVerdict {
+				return 1
+			}
+		}
 		if a.verdict != b.verdict {
 			if a.verdict == "pass" {
 				return -1
@@ -181,7 +195,8 @@ func (batch OwnerAuditBatch) QuestionText() string {
 		if finding.InBrief {
 			brief = "in brief"
 		}
-		fmt.Fprintf(&b, "- Finding %d: %s, %s, %s. Choose agree, false_alarm, or not_worth_it.\n", finding.Index, finding.Severity, finding.Miss, brief)
+		name, _ := reviewaudit.MissName(finding.Miss)
+		fmt.Fprintf(&b, "- Finding %d: %s severity, %s, %s. Choose agree, false_alarm, or not_worth_it.\n", finding.Index+1, finding.Severity, name, brief)
 	}
 	dispositions := make([]map[string]any, 0, len(batch.Findings))
 	for _, finding := range batch.Findings {

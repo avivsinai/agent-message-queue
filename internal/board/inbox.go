@@ -181,6 +181,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		message := s.messageEnvelope(a.Key)
 		it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
 		if batch, ok := ParseOwnerAuditBatch(message.Context); ok {
+			batch.review = s.reviewForAudit(batch)
 			it.Audit = &batch
 		}
 		if it.Title == "" {
