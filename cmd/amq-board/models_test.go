@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func modelsCommandReport(t *testing.T) board.ModelsReport {
@@ -146,6 +149,47 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 	}
 	if got.Schema != 1 || got.QualityChange == nil || got.QualityChange.Current.Rate == nil || *got.QualityChange.Current.Rate != 7.0/24.0 {
 		t.Fatalf("models JSON = %s", output)
+	}
+}
+
+func TestModelsCommandReadsPublishedHistory(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	fixture := newAnswerFixtureMode(t, exe, "", false, true, "")
+	testenv.ClearSessionRouting()
+	t.Setenv("AM_ME", thread.HumanHandle)
+	t.Setenv("AMQ_NO_UPDATE_CHECK", "1")
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	initial, err := fixture.store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	observed := time.Now().UTC()
+	if _, err := fixture.store.CommitState(t.Context(), board.Acquisition{
+		ProjectID: initial.ProjectID,
+		Input: board.Input{Dir: fixture.projectDir, Now: observed, Results: []board.NamedResult{
+			{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: observed}},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(fixture.projectDir)
+	code := 0
+	output := captureTestStdout(t, func() {
+		code = run([]string{"models", "--json"})
+	})
+	if code != 0 {
+		t.Fatalf("models command = %d: %s", code, output)
+	}
+	var report board.ModelsReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Schema != 1 || report.Window.Covered || report.Window.UnknownCode != "history_incomplete" || report.Models == nil || len(report.Models) != 0 {
+		t.Fatalf("models command report = %s", output)
 	}
 }
 
