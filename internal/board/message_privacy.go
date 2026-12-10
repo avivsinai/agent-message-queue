@@ -230,6 +230,7 @@ func publicMessageCard(card *Card) {
 	card.Actions = publicMessageActions(card.Actions)
 }
 
+// entry.Facts must be a private copy; Catalogue obtains it from publicContainerFacts.
 func publicMessageCatalogue(entry *TaskCatalogueEntry) {
 	entry.Attachments = publicMessageKeys(entry.Attachments)
 	entry.AdmissionAnchors = publicMessageKeys(entry.AdmissionAnchors)
