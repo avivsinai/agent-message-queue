@@ -86,6 +86,11 @@ checks production imports across build targets.
 | Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
 
+Harness one-way-action policy and fact discovery are part of seat runtime:
+`internal/{gate,gateconfig,gatefacts}`. The policy package stays free of
+filesystem, process, and remote-session imports. Fact discovery delegates Git
+reads to `internal/workspace`.
+
 Mailbox layout:
 
 ```text
@@ -167,6 +172,9 @@ Mailbox layout:
 - Four scopes: agent (`<root>/agents/<me>/`), root (`<root>/meta/`), project
   (`.amqrc`, `.amq/launch.json`), and user (`~/.amq/` via `internal/amqhome`;
   no feature joins its own home path).
+- The one-way-action gate uses root `one_way_actions` or shared
+  `~/.amq/one-way-actions.json`; see [one-way actions](docs/one-way-actions.md).
+  Missing policy is disabled, and approval state is never cached by the gate.
 - **Hot-reload rule**: every long-running process must hot-reload its
   configuration without restart, keep the last good value on a refused edit,
   and keep identity bound into locks, targets, or resume state (`--me`,

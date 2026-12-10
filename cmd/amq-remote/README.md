@@ -80,10 +80,13 @@ amq-remote doctor [--fix] [--root ROOT]
 amq-remote version
 amq-remote claude install-stop-hook | uninstall-stop-hook
 amq-remote claude install-approval-hook | uninstall-approval-hook
+amq-remote claude install-gate-hook | uninstall-gate-hook
 amq-remote claude install-prompt-hook | uninstall-prompt-hook
 amq-remote pi bridge-path
 amq-remote statusline [--session ID] [--plain]
 ```
+
+The gate hook is an explicit owner opt-in. Enable its separate shared or root policy and use Claude's own terminal dialog, with optional Buzz mirroring; see [One-way action gate](../../docs/one-way-actions.md).
 
 `serve` runs the endpoint in the foreground. `up` supervises `serve`: it
 respawns a crashed child with backoff and stops when the child exits 0. A

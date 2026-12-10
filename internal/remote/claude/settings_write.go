@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
@@ -19,8 +20,8 @@ import (
 // settings file's lock within its wait.
 var ErrSettingsBusy = hookfile.ErrBusy
 
-// The owner's opt-in: install-approval-hook, install-stop-hook and
-// install-prompt-hook record, per settings file, that the owner wants that
+// The owner's opt-in: install-approval-hook, install-stop-hook,
+// install-gate-hook and install-prompt-hook record, per settings file, that the owner wants that
 // hook there, with the binary it was installed with; the uninstall commands
 // clear it. The machine agent restores a hook that left a file only while
 // its opt-in exists, so a removal the owner made stays removed.
@@ -30,6 +31,7 @@ const (
 	HookApproval = "approval"
 	HookStop     = "stop"
 	HookPrompt   = "prompt"
+	HookGate     = "gate"
 )
 
 // HookOptIn is what the owner installed in one settings file.
@@ -38,37 +40,48 @@ type HookOptIn struct {
 	Approval *HookShape `json:"approval,omitempty"`
 	Stop     *HookShape `json:"stop,omitempty"`
 	Prompt   *HookShape `json:"prompt,omitempty"`
-	// ApprovalRemoved, StopRemoved and PromptRemoved record that the owner
-	// removed that hook with its uninstall command: the machine agent
-	// neither restores it nor warns about it.
+	Gate     *HookShape `json:"gate,omitempty"`
+	// Removed fields record that the owner removed a hook with its uninstall
+	// command: the machine agent neither restores it nor warns about it.
 	ApprovalRemoved bool `json:"approval_removed,omitempty"`
 	StopRemoved     bool `json:"stop_removed,omitempty"`
 	PromptRemoved   bool `json:"prompt_removed,omitempty"`
+	GateRemoved     bool `json:"gate_removed,omitempty"`
 }
 
 // hookKind is one hook the owner installs: the chain and marker that own
 // its entry, the binary its command names, the entry it writes now, and
 // its two fields of the opt-in record.
 type hookKind struct {
-	spec    hookfile.Spec
-	binRe   *regexp.Regexp
-	entry   func(home, bin string) []byte
-	shape   func(*HookOptIn) **HookShape
-	removed func(*HookOptIn) *bool
+	spec        hookfile.Spec
+	binRe       *regexp.Regexp
+	conditional func(string) bool
+	entry       func(home, bin string) []byte
+	shape       func(*HookOptIn) **HookShape
+	removed     func(*HookOptIn) *bool
 	// ownerOnly makes every repair require this kind's opt-in in the file:
 	// only the owner's install puts the hook into a settings file, never
 	// another hook's opt-in or a file that lacks it.
 	ownerOnly bool
 }
 
+func hasExecGuard(command string) bool {
+	return strings.Contains(command, " || exec ")
+}
+
 // hookKinds holds one row per hook kind.
 var hookKinds = map[string]hookKind{
-	HookApproval: {spec: permissionSpec, binRe: permissionHookBinRe, entry: permissionHookEntry,
+	HookApproval: {spec: permissionSpec, binRe: permissionHookBinRe, conditional: hasExecGuard, entry: permissionHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Approval }, removed: func(in *HookOptIn) *bool { return &in.ApprovalRemoved }},
-	HookStop: {spec: stopHook, binRe: stopHookBinRe, entry: stopHookEntry,
+	HookStop: {spec: stopHook, binRe: stopHookBinRe, conditional: hasExecGuard, entry: stopHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Stop }, removed: func(in *HookOptIn) *bool { return &in.StopRemoved }},
-	HookPrompt: {spec: promptHook, binRe: promptHookBinRe, entry: promptHookEntry,
+	HookPrompt: {spec: promptHook, binRe: promptHookBinRe, conditional: hasExecGuard, entry: promptHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Prompt }, removed: func(in *HookOptIn) *bool { return &in.PromptRemoved },
+		ownerOnly: true},
+	HookGate: {spec: gateHook, binRe: gateHookBinRe, conditional: func(cmd string) bool {
+		return strings.Contains(cmd, " else "+gateHookMarker+"exec ")
+	}, entry: gateHookEntry,
+		shape: func(in *HookOptIn) **HookShape { return &in.Gate }, removed: func(in *HookOptIn) *bool { return &in.GateRemoved },
 		ownerOnly: true},
 }
 
@@ -203,6 +216,15 @@ func OptInPromptHook(home, settings, bin string) (bool, error) {
 // the hook costs one sh.
 func OptInStopHook(home, settings, bin string) (bool, error) {
 	return optIn(settings, HookStop, bin, stopHookEntry(home, bin), optInInstall, hookfile.LockWait)
+}
+
+// OptInGateHook installs the owner-opted-in PreToolUse gate. Enabling the
+// policy itself remains an explicit configuration decision.
+func OptInGateHook(home, settings, bin string) (bool, error) {
+	if !filepath.IsAbs(bin) {
+		return false, fmt.Errorf("the hook binary %q must be an absolute path", bin)
+	}
+	return optIn(settings, HookGate, bin, gateHookEntry(home, bin), optInInstall, hookfile.LockWait)
 }
 
 // optInMode is what optIn requires of the owner's opt-in before it writes.

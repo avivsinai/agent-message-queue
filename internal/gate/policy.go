@@ -1,0 +1,171 @@
+// Package gate decides one-way tool calls from action facts and policy. It
+// performs no I/O, writes no approval state, and makes no owner decision.
+package gate
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+)
+
+const (
+	Allow = "allow"
+	Ask   = "ask"
+	Deny  = "deny"
+)
+
+// Rule augments the built-in rules. It can ask, but never create an exemption.
+type Rule struct {
+	Tool          string `json:"tool"`
+	CommandPrefix string `json:"command_prefix,omitempty"`
+	Effect        string `json:"effect"`
+}
+
+// Policy lives under one_way_actions in root config. A missing policy is off.
+type Policy struct {
+	Enabled           bool     `json:"enabled"`
+	UseDefaultRules   *bool    `json:"use_default_rules,omitempty"`
+	Rules             []Rule   `json:"rules,omitempty"`
+	OwnedPushURLs     []string `json:"owned_push_urls,omitempty"`
+	ProtectedBranches []string `json:"protected_branches,omitempty"`
+}
+
+// PushTarget is the remote and branch selected by Git for a bare push.
+type PushTarget struct {
+	Remote string `json:"remote,omitempty"`
+	Branch string `json:"branch,omitempty"`
+}
+
+// Repository contains only verified Git facts discovered by the adapter.
+type Repository struct {
+	Worktree        string              `json:"worktree,omitempty"`
+	Remotes         map[string]string   `json:"remotes,omitempty"`
+	PushRemotes     map[string][]string `json:"push_remotes,omitempty"`
+	DefaultBranches map[string]string   `json:"default_branches,omitempty"`
+	RemotePushRefs  map[string]bool     `json:"remote_push_refs,omitempty"`
+	PushTarget      PushTarget          `json:"push_target,omitempty"`
+	CurrentBranch   string              `json:"current_branch,omitempty"`
+	Tags            map[string]bool     `json:"tags,omitempty"`
+	TagsComplete    bool                `json:"tags_complete,omitempty"`
+}
+
+// Facts is one call from a harness, independent of callbacks or persistence.
+type Facts struct {
+	Session      string
+	Harness      string
+	Cwd          string
+	OwnerChannel string
+	ToolName     string
+	ToolInput    json.RawMessage
+	Repository   Repository
+}
+
+// Result explains why a call is allowed, asked, or denied.
+type Result struct {
+	Decision string `json:"decision"`
+	Action   string `json:"action,omitempty"`
+	Target   string `json:"target,omitempty"`
+	Reason   string `json:"reason,omitempty"`
+}
+
+// Normalize validates configuration without reading or changing its source.
+func (p Policy) Normalize() (Policy, error) {
+	if len(p.Rules) > 256 || len(p.OwnedPushURLs) > 64 || len(p.ProtectedBranches) > 64 {
+		return Policy{}, errors.New("too many one-way action rules")
+	}
+	for _, rule := range p.Rules {
+		if rule.Effect != Ask {
+			return Policy{}, fmt.Errorf("rule effect must be %q", Ask)
+		}
+		if rule.Tool == "" || len(rule.Tool) > 160 || strings.ContainsAny(rule.Tool, "\x00\r\n") {
+			return Policy{}, errors.New("rule tool is empty, too long, or contains a control character")
+		}
+		if rule.CommandPrefix != "" {
+			if !strings.EqualFold(rule.Tool, "bash") || len(rule.CommandPrefix) > 512 || strings.ContainsAny(rule.CommandPrefix, "\x00\r\n") || strings.TrimSpace(rule.CommandPrefix) != rule.CommandPrefix {
+				return Policy{}, errors.New("command_prefix requires Bash and trimmed text without controls")
+			}
+		}
+	}
+	for _, value := range append(append([]string{}, p.OwnedPushURLs...), p.ProtectedBranches...) {
+		if value == "" || strings.TrimSpace(value) != value || len(value) > 4096 || strings.ContainsAny(value, "\x00\r\n") {
+			return Policy{}, errors.New("owned URL or protected branch is invalid")
+		}
+	}
+	return p, nil
+}
+
+func (p Policy) defaultsEnabled() bool {
+	return p.UseDefaultRules == nil || *p.UseDefaultRules
+}
+
+// Decide classifies a call and applies only owner-channel availability. It
+// never treats an agent message as evidence of owner approval.
+func Decide(policy Policy, facts Facts) (Result, error) {
+	if _, err := policy.Normalize(); err != nil {
+		return Result{Decision: Deny, Reason: err.Error()}, nil
+	}
+	if !policy.Enabled {
+		return Result{Decision: Allow}, nil
+	}
+	match, err := classify(policy, facts)
+	if err != nil {
+		return Result{Decision: Deny, Action: "invalid_tool_input", Target: facts.ToolName, Reason: err.Error()}, nil
+	}
+	if match.action == "" {
+		return Result{Decision: Allow}, nil
+	}
+	detail := actionDetail(match.action, facts.ToolInput)
+	result := Result{Decision: Ask, Action: match.action, Target: match.target, Reason: "one-way action requires owner approval: " + detail}
+	switch facts.OwnerChannel {
+	case "terminal", "buzz":
+		return result, nil
+	default:
+		result.Decision = Deny
+		result.Reason = "one-way action requires an owner channel: " + detail
+		return result, nil
+	}
+}
+
+type match struct{ action, target string }
+
+func actionDetail(action string, input json.RawMessage) string {
+	var fields struct {
+		Command      string   `json:"command"`
+		Path         string   `json:"path"`
+		Paths        []string `json:"paths"`
+		FilePath     string   `json:"file_path"`
+		NotebookPath string   `json:"notebook_path"`
+	}
+	_ = json.Unmarshal(input, &fields)
+	detail := fields.Command
+	if detail == "" {
+		detail = fields.Path
+	}
+	if detail == "" {
+		detail = fields.FilePath
+	}
+	if detail == "" {
+		detail = fields.NotebookPath
+	}
+	if detail == "" {
+		detail = strings.Join(fields.Paths, ", ")
+	}
+	if detail == "" {
+		return action
+	}
+	short := []rune(detail)
+	if len(short) > 240 {
+		detail = string(short[:240]) + "..."
+	}
+	return fmt.Sprintf("%s (%q)", action, detail)
+}
+
+func appendUnique(values []string, value string) []string {
+	for _, existing := range values {
+		if existing == value {
+			return values
+		}
+	}
+	return append(values, value)
+}

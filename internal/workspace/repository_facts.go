@@ -1,0 +1,118 @@
+package workspace
+
+import (
+	"context"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// PushTarget is the remote and branch selected by @{push}.
+type PushTarget struct {
+	Remote string `json:"remote,omitempty"`
+	Branch string `json:"branch,omitempty"`
+}
+
+// RepositoryFacts is a read-only snapshot. Empty values mean the corresponding
+// Git fact was unavailable; they are never ownership or default-branch claims.
+type RepositoryFacts struct {
+	Worktree        string              `json:"worktree,omitempty"`
+	Remotes         map[string]string   `json:"remotes,omitempty"`
+	PushRemotes     map[string][]string `json:"push_remotes,omitempty"`
+	DefaultBranches map[string]string   `json:"default_branches,omitempty"`
+	RemotePushRefs  map[string]bool     `json:"remote_push_refs,omitempty"`
+	PushTarget      PushTarget          `json:"push_target,omitempty"`
+	CurrentBranch   string              `json:"current_branch,omitempty"`
+	Tags            map[string]bool     `json:"tags,omitempty"`
+	TagsComplete    bool                `json:"tags_complete,omitempty"`
+}
+
+// DiscoverRepository reads local Git facts without network operations. It
+// preserves the effective user routing config, including global pushInsteadOf
+// rules, while using the workspace's bounded, checked-executable Git runner.
+// A shorter caller deadline takes precedence over the default five seconds.
+// Remote names are provided by %(push:remotename), so a slash in a remote
+// name cannot be mistaken for part of the destination branch.
+func DiscoverRepository(ctx context.Context, cwd string) (RepositoryFacts, error) {
+	facts := RepositoryFacts{
+		Worktree: cwd, Remotes: map[string]string{}, PushRemotes: map[string][]string{},
+		DefaultBranches: map[string]string{}, RemotePushRefs: map[string]bool{}, Tags: map[string]bool{},
+	}
+	if cwd == "" || !filepath.IsAbs(cwd) {
+		return facts, errors.New("workspace fact discovery requires an absolute working directory")
+	}
+	if ctx == nil {
+		return facts, errors.New("workspace fact discovery requires a context")
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+	}
+	if worktree, err := gitText(ctx, cwd, "rev-parse", "--show-toplevel"); err == nil && filepath.IsAbs(worktree) {
+		facts.Worktree = worktree
+	}
+	// Cap the number of local Git invocations in a repository with many
+	// remotes. An omitted remote remains unverified and asks if it is used.
+	const maxRemotes = 64
+	if names, err := gitText(ctx, cwd, "remote"); err == nil && names != "" {
+		for index, name := range strings.Split(names, "\n") {
+			if index == maxRemotes || name == "" {
+				break
+			}
+			if url, err := gitText(ctx, cwd, "remote", "get-url", "--", name); err == nil && url != "" {
+				facts.Remotes[name] = url
+			}
+			if urls, err := gitText(ctx, cwd, "remote", "get-url", "--push", "--all", "--", name); err == nil {
+				urls = strings.TrimSpace(urls)
+				if urls != "" {
+					facts.PushRemotes[name] = strings.Split(urls, "\n")
+				}
+			}
+			prefix := "refs/remotes/" + name + "/"
+			if head, err := gitText(ctx, cwd, "symbolic-ref", "--quiet", prefix+"HEAD"); err == nil && strings.HasPrefix(head, prefix) && len(head) > len(prefix) {
+				facts.DefaultBranches[name] = strings.TrimPrefix(head, prefix)
+			}
+			// Exit 1 means the optional key is absent. A different error
+			// leaves its presence uncertain and must retain fail-closed policy.
+			if refs, err := gitText(ctx, cwd, "config", "--get-all", "remote."+name+".push"); err == nil {
+				facts.RemotePushRefs[name] = strings.TrimSpace(refs) != ""
+			} else {
+				var exitErr *exec.ExitError
+				facts.RemotePushRefs[name] = !errors.As(err, &exitErr) || exitErr.ExitCode() != 1
+			}
+		}
+	}
+	facts.CurrentBranch, _ = gitText(ctx, cwd, "branch", "--show-current")
+	if facts.CurrentBranch != "" {
+		// Unlike rev-parse of @{push}, %(push) describes a first push even
+		// when no local remote-tracking ref exists yet.
+		line, err := gitText(ctx, cwd, "for-each-ref", "--format=%(push:remotename)%00%(push)", "refs/heads/"+facts.CurrentBranch)
+		remote, target, found := strings.Cut(line, "\x00")
+		if err == nil && found && strings.HasPrefix(target, "refs/remotes/"+remote+"/") && len(target) > len("refs/remotes/"+remote+"/") {
+			facts.PushTarget = PushTarget{Remote: remote, Branch: strings.TrimPrefix(target, "refs/remotes/"+remote+"/")}
+		}
+	}
+	tags, err := gitText(ctx, cwd, "for-each-ref", "--format=%(refname:strip=2)", "refs/tags")
+	if err == nil {
+		tags = strings.TrimSpace(tags)
+		facts.TagsComplete = strings.Count(tags, "\n") < 4096
+		for index, tag := range strings.Split(tags, "\n") {
+			if index == 4096 || tag == "" {
+				break
+			}
+			facts.Tags[tag] = true
+		}
+	}
+	return facts, nil
+}
+
+func gitText(ctx context.Context, cwd string, args ...string) (string, error) {
+	data, err := runGitDiagnostic(ctx, cwd, gitPushRoutingConfig, args...)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(string(data)), nil
+}

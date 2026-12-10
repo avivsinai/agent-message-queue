@@ -159,11 +159,18 @@ func (b *cappedGitOutput) Write(p []byte) (int, error) {
 	return len(p), err
 }
 
+type gitConfigMode uint8
+
+const (
+	gitWorkspaceConfig gitConfigMode = iota
+	gitPushRoutingConfig
+)
+
 func runWorktreeGit(ctx context.Context, projectRoot string, args ...string) ([]byte, error) {
-	return runWorktreeGitWithCancellation(ctx, projectRoot, false, args...)
+	return runWorktreeGitWithCancellation(ctx, projectRoot, gitWorkspaceConfig, false, args...)
 }
 
-func runWorktreeGitWithCancellation(ctx context.Context, projectRoot string, finishOnCancel bool, args ...string) ([]byte, error) {
+func runWorktreeGitWithCancellation(ctx context.Context, projectRoot string, mode gitConfigMode, finishOnCancel bool, args ...string) ([]byte, error) {
 	overrides, err := worktreeFilterOverrides(ctx, projectRoot)
 	if err != nil {
 		return nil, err
@@ -176,7 +183,7 @@ func runWorktreeGitWithCancellation(ctx context.Context, projectRoot string, fin
 	}
 	argv = append(argv, overrides...)
 	argv = append(argv, args...)
-	return runNativeWorktreeGit(ctx, projectRoot, finishOnCancel, argv...)
+	return runNativeWorktreeGit(ctx, projectRoot, mode, finishOnCancel, argv...)
 }
 
 func worktreeFilterOverrides(ctx context.Context, projectRoot string) ([]string, error) {
@@ -184,7 +191,7 @@ func worktreeFilterOverrides(ctx context.Context, projectRoot string) ([]string,
 	// Read effective config, then replace every discovered conversion
 	// command. Local, worktree and included config are in scope, so clearing
 	// global-config environment is not the only protection against a driver.
-	raw, err := runNativeWorktreeGit(ctx, projectRoot, false,
+	raw, err := runNativeWorktreeGit(ctx, projectRoot, gitWorkspaceConfig, false,
 		"-C", projectRoot, "config", "--includes", "--null", "--name-only",
 		"--get-regexp", `^filter\..*\.(clean|smudge|process|required)$`)
 	if ErrorCode(err) != "" {
@@ -226,7 +233,7 @@ func worktreeFilterOverrides(ctx context.Context, projectRoot string) ([]string,
 	return overrides, nil
 }
 
-func runNativeWorktreeGit(ctx context.Context, projectRoot string, finishOnCancel bool, argv ...string) ([]byte, error) {
+func runNativeWorktreeGit(ctx context.Context, projectRoot string, mode gitConfigMode, finishOnCancel bool, argv ...string) ([]byte, error) {
 	// Validate both the selected directory entry and its target before starting Git.
 	cmd := exec.CommandContext(ctx, "git", argv...)
 	if cmd.Err != nil {
@@ -260,7 +267,11 @@ func runNativeWorktreeGit(ctx context.Context, projectRoot string, finishOnCance
 		cmd.Cancel = func() error { return nil }
 	}
 	// Stable diagnostic tokens support the typed offline-fetch refusal.
-	cmd.Env = append(StableGitEnvironment(os.Environ()), "LC_ALL=C")
+	environment := StableGitEnvironment(os.Environ())
+	if mode == gitPushRoutingConfig {
+		environment = pushRoutingGitEnvironment(os.Environ())
+	}
+	cmd.Env = append(environment, "LC_ALL=C")
 	var stdout, stderr cappedGitOutput
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err = cmd.Run()
@@ -564,7 +575,7 @@ func Verify(ctx context.Context, projectRoot string, declaration *WorktreeDeclar
 		if candidate != prepared.Path {
 			return prepared, worktreeError("worktree_state_changed", "worktree path changed since preparation; prepare again")
 		}
-		if _, err := runWorktreeGitWithCancellation(ctx, root, true, "worktree", "add", "--detach", "--", prepared.Path, prepared.BaseCommit); err != nil {
+		if _, err := runWorktreeGitWithCancellation(ctx, root, gitWorkspaceConfig, true, "worktree", "add", "--detach", "--", prepared.Path, prepared.BaseCommit); err != nil {
 			if gitNeedsFetch(err) {
 				return prepared, worktreeError("worktree_fetch_required", "required Git objects are not local; fetch them outside launch and prepare again without replacing any partial checkout")
 			}

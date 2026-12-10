@@ -1,0 +1,195 @@
+package claude
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func enableGateForTest(t *testing.T, home string) {
+	t.Helper()
+	dir := filepath.Join(home, ".amq")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "one-way-actions.json"), []byte(`{"enabled":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", "")
+	for _, key := range []string{"AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		// Setenv registers restoration of the agent's inherited pin.
+		// Unset below models the native-session environment under test.
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func gatePayload(cwd, command string) string {
+	return `{"hook_event_name":"PreToolUse","session_id":"fixture-session","cwd":` + mustJSON(cwd) + `,"tool_name":"Bash","tool_input":{"command":` + mustJSON(command) + `}}`
+}
+
+func mustJSON(value string) string {
+	data, _ := json.Marshal(value)
+	return string(data)
+}
+
+func gateResponse(t *testing.T, output string) (event, decision, reason string) {
+	t.Helper()
+	var raw struct {
+		HookSpecificOutput struct {
+			Event    string `json:"hookEventName"`
+			Decision string `json:"permissionDecision"`
+			Reason   string `json:"permissionDecisionReason"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(output), &raw); err != nil {
+		t.Fatalf("invalid hook output %q: %v", output, err)
+	}
+	return raw.HookSpecificOutput.Event, raw.HookSpecificOutput.Decision, raw.HookSpecificOutput.Reason
+}
+
+func TestGateHookUsesClaudePromptWithoutRecording(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("exit = %d, want 0", code)
+	}
+	event, decision, reason := gateResponse(t, output.String())
+	if event != "PreToolUse" || decision != "ask" || !strings.Contains(reason, "gh pr merge 42") {
+		t.Fatalf("response = %q, %q, %q", event, decision, reason)
+	}
+	files, err := os.ReadDir(filepath.Join(home, ".amq"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name() != "one-way-actions.json" {
+		t.Fatalf("hook wrote state: %+v", files)
+	}
+}
+
+func TestGateHookIgnoresOrdinaryCallsAndMissingPolicy(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "make test")), &output); code != 0 || output.Len() != 0 {
+		t.Fatalf("ordinary call: exit = %d, output = %q", code, output.String())
+	}
+	if err := os.Remove(filepath.Join(home, ".amq", "one-way-actions.json")); err != nil {
+		t.Fatal(err)
+	}
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 || output.Len() != 0 {
+		t.Fatalf("missing policy: exit = %d, output = %q", code, output.String())
+	}
+}
+
+func TestGateHookDeniesMalformedInputAndInvalidRootPolicy(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	for _, input := range []string{"not JSON", `{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{}}`} {
+		var output bytes.Buffer
+		if code := RunGateHook(home, strings.NewReader(input), &output); code != 0 {
+			t.Fatalf("malformed input exit = %d", code)
+		}
+		_, decision, _ := gateResponse(t, output.String())
+		if decision != "deny" {
+			t.Fatalf("malformed input decision = %q", decision)
+		}
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"one_way_actions":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("invalid policy exit = %d", code)
+	}
+	_, decision, reason := gateResponse(t, output.String())
+	if decision != "deny" || !strings.Contains(reason, "gate policy") {
+		t.Fatalf("invalid policy = %s", output.String())
+	}
+}
+
+func TestGateHookFailsClosedWhenItsDecisionCannotBeWritten(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), errorWriter{})
+	if code != 2 {
+		t.Fatalf("blocked output exit = %d, want 2", code)
+	}
+}
+
+type errorWriter struct{}
+
+func (errorWriter) Write([]byte) (int, error) { return 0, errors.New("closed output") }
+
+func TestGateHookInstallAndUninstallRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := SettingsPath(home)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"model":"fixture"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(home, "amq-remote")
+	if err := os.WriteFile(bin, []byte("fixture"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	changed, err := OptInGateHook(home, path, bin)
+	if err != nil || !changed {
+		t.Fatalf("install = %v, %v", changed, err)
+	}
+	installed, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settings struct {
+		Hooks map[string][]struct {
+			Hooks []struct {
+				Command   string `json:"command"`
+				Timeout   int    `json:"timeout"`
+				OnFailure string `json:"onFailure"`
+			} `json:"hooks"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(installed, &settings); err != nil {
+		t.Fatal(err)
+	}
+	groups := settings.Hooks["PreToolUse"]
+	if len(groups) != 1 || len(groups[0].Hooks) != 1 || groups[0].Hooks[0].Timeout != 10 || groups[0].Hooks[0].OnFailure != "block" || !strings.Contains(groups[0].Hooks[0].Command, "claude gate-hook") {
+		t.Fatalf("installed PreToolUse = %+v", groups)
+	}
+	record, err := ReadHookOptIn(path)
+	if err != nil || record.Gate == nil || record.Gate.Bin != bin {
+		t.Fatalf("opt-in = %+v, %v", record, err)
+	}
+	if changed, err = OptInGateHook(home, path, bin); err != nil || changed {
+		t.Fatalf("repeat install = %v, %v", changed, err)
+	}
+	again, _ := os.ReadFile(path)
+	if !bytes.Equal(installed, again) {
+		t.Fatal("repeat install rewrote settings")
+	}
+	if err := OptOutHook(path, HookGate); err != nil {
+		t.Fatal(err)
+	}
+	record, err = ReadHookOptIn(path)
+	if err != nil || !record.GateRemoved || record.Gate != nil {
+		t.Fatalf("removed opt-in = %+v, %v", record, err)
+	}
+	if restored, err := RestoreHook(home, path, HookGate, bin); err != nil || restored {
+		t.Fatalf("restore after uninstall = %v, %v", restored, err)
+	}
+}

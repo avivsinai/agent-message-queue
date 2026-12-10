@@ -49,6 +49,7 @@ var (
 	stopHook       = hookfile.Spec{Event: stopHookType, Marker: stopHookMarker}
 	permissionSpec = hookfile.Spec{Event: permissionHookType, Marker: permissionHookMarker}
 	promptHook     = hookfile.Spec{Event: promptHookType, Marker: promptHookMarker}
+	gateHook       = hookfile.Spec{Event: gateHookType, Marker: gateHookMarker}
 )
 
 // InstallPermissionHookAt adds the PermissionRequest hook to the settings
@@ -134,6 +135,7 @@ var (
 	stopHookBinRe       = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude stop-hook$`)
 	permissionHookBinRe = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude permission-hook(?: --wait [0-9]+)?$`)
 	promptHookBinRe     = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude prompt-hook$`)
+	gateHookBinRe       = regexp.MustCompile(`'((?:[^']|'\\'')*)' claude gate-hook; fi$`)
 )
 
 // StopHookForm reports the form of the one installed Stop hook in the
@@ -157,7 +159,7 @@ func PromptHookForm(home, settings string) (string, error) {
 // entry its row renders for the binary the command names.
 func kindForm(home, settings, kind string) (string, error) {
 	row := hookKinds[kind]
-	return hookForm(settings, row.spec, func(cmd string) []byte {
+	return hookForm(settings, row.spec, row.conditional, func(cmd string) []byte {
 		m := row.binRe.FindStringSubmatch(cmd)
 		if m == nil {
 			return nil
@@ -174,7 +176,7 @@ func FormFlagged(form string) bool {
 
 // hookForm compares the one marked group of spec's chain with the group
 // render builds from its command, nil when the command does not parse.
-func hookForm(path string, spec hookfile.Spec, render func(cmd string) []byte) (string, error) {
+func hookForm(path string, spec hookfile.Spec, conditional func(string) bool, render func(cmd string) []byte) (string, error) {
 	groups, err := hookfile.MarkedGroups(path, spec)
 	if err != nil || len(groups) != 1 {
 		return "", err
@@ -184,7 +186,9 @@ func hookForm(path string, spec hookfile.Spec, render func(cmd string) []byte) (
 		return "", err
 	}
 	switch {
-	case !strings.Contains(cmds[0], " || exec "):
+	case render(cmds[0]) == nil:
+		return HookFormStale, nil
+	case !conditional(cmds[0]):
 		return HookFormUngated, nil
 	case hookfile.SameJSON(groups[0], render(cmds[0])):
 		return HookFormCurrent, nil
@@ -345,6 +349,19 @@ const permissionHookTimeout = 86400
 // timeout permissionHookTimeout.
 func permissionHookEntry(home, bin string) []byte {
 	return hookfile.CommandEntry(hookfile.CommandHook{Command: permissionHookCommand(home, bin), Timeout: permissionHookTimeout})
+}
+
+// gateHookEntry forces no transport: Claude owns the prompt after an ask.
+// The receiver allows three seconds for policy and local Git discovery; the
+// configured ten-second timeout leaves room for that receiver to answer.
+func gateHookEntry(home, bin string) []byte {
+	policy := shellQuote(filepath.Join(amqhome.Under(home), "one-way-actions.json"))
+	missing := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"AMQ gate executable is unavailable; owner approval is required for this call."}}`
+	// A selected queue root holds the policy in its configuration. Without
+	// the executable it is not safe to infer that policy is absent.
+	policyTest := `[ -n "${AM_ROOT:-}" ] || [ -e ` + policy + ` ] || [ -L ` + policy + ` ]`
+	command := gateHookMarker + `:; if [ ! -e ` + shellQuote(bin) + ` ]; then if ` + policyTest + `; then printf '%s\n' ` + shellQuote(missing) + ` || exit 2; fi; else ` + gateHookMarker + `exec ` + shellQuote(bin) + ` claude gate-hook; fi`
+	return hookfile.CommandEntry(hookfile.CommandHook{Command: command, Timeout: 10, OnFailure: "block"})
 }
 
 // stopHookEntry renders one Stop matcher group in Claude Code's settings
