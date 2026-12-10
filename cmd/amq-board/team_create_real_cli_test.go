@@ -38,7 +38,7 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	t.Setenv("USERPROFILE", home)
 	goCache := filepath.Join(os.TempDir(), "amq-newteam-real-cli-cache")
 	if currentHome != "" {
-		goCache = filepath.Join(currentHome, ".cache", "amq-kit10-tmp", "real-cli")
+		goCache = filepath.Join(currentHome, ".cache", "amq-newteam-tmp", "real-cli")
 	}
 	if err := os.MkdirAll(goCache, 0o700); err != nil {
 		t.Fatal(err)
