@@ -2,12 +2,15 @@ package team
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func declaredTestRecord(root string) Record {
@@ -114,5 +117,88 @@ func TestDeclaredModelHistoryStartsAtDeclarationTime(t *testing.T) {
 	changedIdentity.Repo += "-other"
 	if err := EnsureRecord(root, changedIdentity); !errors.Is(err, ErrRecordExists) {
 		t.Fatalf("changed declaration error = %v, want ErrRecordExists", err)
+	}
+}
+
+func TestDeclaredRecordsRejectAmbiguousHandles(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(*Record)
+	}{
+		{name: "duplicate handles", change: func(record *Record) { record.Coders[0].Handle = record.Lead.Handle }},
+		{name: "human lead", change: func(record *Record) { record.Lead.Handle = "user" }},
+		{name: "human coder", change: func(record *Record) { record.Coders[0].Handle = "user" }},
+		{name: "invalid declared handle", change: func(record *Record) { record.Coders[0].Handle = "Writer" }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			record := declaredTestRecord(t.TempDir())
+			test.change(&record)
+			if _, err := NewRecord(record); err == nil {
+				t.Fatalf("ambiguous declared handles were accepted: %+v", record)
+			}
+		})
+	}
+}
+
+func TestDeclarationRefusesALiveLaunchBinding(t *testing.T) {
+	root := initializedRoot(t)
+	child := filepath.Join(root, "alpha")
+	if err := fsq.EnsureRootDirs(child); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(child, "meta", "launch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(child, "meta", "launch", "binding.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, declaration); err == nil {
+		t.Fatal("declaration was accepted over a live launch binding")
+	}
+	if _, err := os.Stat(filepath.Join(root, layerDir, "teams", "alpha.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("refused declaration wrote a record: %v", err)
+	}
+}
+
+func TestLegacyRecordReadsDefaultOriginAndPermitsModelChanges(t *testing.T) {
+	root := initializedRoot(t)
+	legacy := testRecord(root, "alpha")
+	data, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, layerDir, "teams")
+	if err := os.MkdirAll(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(path, "alpha.json")
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	listing, err := ReadAll(root)
+	if err != nil || len(listing.Teams) != 1 || listing.Teams[0].Origin != OriginLaunched {
+		t.Fatalf("legacy read = %+v, error=%v", listing, err)
+	}
+	afterRead, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(afterRead, append(data, '\n')) {
+		t.Fatalf("legacy read rewrote its bytes: %v", err)
+	}
+	changed := listing.Teams[0]
+	changed.Lead.Model = "legacy-next"
+	if err := EnsureRecord(root, changed); err != nil {
+		t.Fatalf("legacy model change = %v", err)
+	}
+	listing, err = ReadAll(root)
+	if err != nil || len(listing.Teams) != 1 {
+		t.Fatalf("changed legacy record = %+v, error=%v", listing, err)
+	}
+	models := listing.Teams[0].Lead.Models
+	if listing.Teams[0].Origin != OriginLaunched || len(models) != 2 || models[1].Model != "legacy-next" {
+		t.Fatalf("legacy model history = %+v", listing.Teams[0].Lead)
 	}
 }

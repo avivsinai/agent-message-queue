@@ -109,8 +109,10 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 	}
 	for _, test := range []struct {
 		name, me, marker string
+		asOwner          bool
 	}{
 		{name: "agent mailbox", me: "worker"},
+		{name: "explicit owner override", me: "worker", asOwner: true},
 		{name: "agent harness marker", me: reservedHumanHandle, marker: "native-session"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -118,7 +120,11 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 			if test.marker != "" {
 				t.Setenv(sessionguard.ClaudeSessionEnv, test.marker)
 			}
-			err := runTeamClose([]string{"alpha"})
+			args := []string{"alpha"}
+			if test.asOwner {
+				args = []string{"--me", reservedHumanHandle, "alpha"}
+			}
+			err := runTeamClose(args)
 			if exitCode := GetExitCode(err); exitCode != ExitContextMismatch {
 				t.Fatalf("guard error = %v, exit=%d", err, exitCode)
 			}

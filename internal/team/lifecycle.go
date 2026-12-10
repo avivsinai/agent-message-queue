@@ -49,6 +49,9 @@ func CheckLaunchAllowed(rootPath, session string) error {
 		if record.Origin == OriginDeclared {
 			// SHORTCUT: this record model has no new launch generation.
 			// Add one before reusing even a closed declared session.
+			if record.State == "closed" {
+				return fmt.Errorf("session %s has a closed declared team record; launch into a new session", session)
+			}
 			return fmt.Errorf("session %s has a declared team record; close it with amq team close %s or launch into a new session", session, session)
 		}
 		return nil
@@ -57,6 +60,26 @@ func CheckLaunchAllowed(rootPath, session string) error {
 		return nil
 	}
 	return fmt.Errorf("cannot verify the team record for session %s: %w", session, err)
+}
+
+// checkDeclaredLaunchBinding refuses to declare over managed launch state.
+// Presence is enough: an unreadable or interrupted binding is not safe to replace.
+func checkDeclaredLaunchBinding(root *fsq.DeliveryRoot, session string) error {
+	child, err := root.OpenDirectChild(session)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("%w: cannot inspect session %s: %v", ErrLaunchBindingExists, session, err)
+	}
+	defer func() { _ = child.Close() }()
+	if _, err := child.ReadRegularNoFollow("meta/launch/binding.json"); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("%w: cannot verify session %s: %v", ErrLaunchBindingExists, session, err)
+	}
+	return fmt.Errorf("%w: session %s; run amq launch close --session %s before declaring the team", ErrLaunchBindingExists, session, session)
 }
 
 // CloseDeclaredRecord closes only an unconfirmed declaration. It does not

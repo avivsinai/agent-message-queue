@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
@@ -35,6 +36,8 @@ var (
 	ErrRecordExists = errors.New("team record already exists")
 	// ErrRecordUnreadable separates corrupt record content from other filesystem errors.
 	ErrRecordUnreadable = errors.New("team record is unreadable")
+	// ErrLaunchBindingExists prevents declarations from replacing managed launch state.
+	ErrLaunchBindingExists = errors.New("live launch binding exists")
 )
 
 // Seat stores the declared handle, program, model and working directory.
@@ -61,6 +64,14 @@ type Record struct {
 	Coders        []Seat `json:"coders"`
 	CreatedUTC    string `json:"created_utc"`
 	ClosedUTC     string `json:"closed_utc,omitempty"`
+}
+
+// seats is the single seat iteration order. Every seat class belongs here so
+// identity validation and model history cannot omit a class.
+func (record Record) seats() []Seat {
+	seats := make([]Seat, 0, len(record.Coders)+1)
+	seats = append(seats, record.Lead)
+	return append(seats, record.Coders...)
 }
 
 // SkippedRecord identifies a file that List could not validate.
@@ -247,10 +258,15 @@ func (record Record) validate() error {
 	if !cleanAbsolute(record.Repo) {
 		return errors.New("repo must be a clean absolute path")
 	}
-	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
+	declaredHandles := map[string]struct{}{}
+	for i, seat := range record.seats() {
 		var validHandle bool
 		if origin == OriginDeclared {
-			validHandle = fsq.ValidateHandle(seat.Handle) == nil
+			validHandle = fsq.ValidateHandle(seat.Handle) == nil && seat.Handle != thread.HumanHandle
+			if _, exists := declaredHandles[seat.Handle]; exists {
+				return fmt.Errorf("duplicate declared seat handle %q", seat.Handle)
+			}
+			declaredHandles[seat.Handle] = struct{}{}
 		} else {
 			want := fmt.Sprintf("%s-%d", record.Name, i)
 			if i == 0 {
@@ -406,6 +422,11 @@ func withRecordsLock(teams *fsq.DeliveryRoot, fn func() error) error {
 // writeRecord preserves every non-model difference and unreadable record.
 // The layer lock closes creation and model-history update races.
 func writeRecord(root *fsq.DeliveryRoot, record Record) error {
+	if record.State == "open" && record.Origin == OriginDeclared {
+		if err := checkDeclaredLaunchBinding(root, record.Session); err != nil {
+			return err
+		}
+	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err

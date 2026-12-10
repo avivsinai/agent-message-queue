@@ -67,6 +67,15 @@ func declaredRequest(project string) launchapi.PrepareRequestV1 {
 	}
 }
 
+func declaredLaunchSnapshot(t *testing.T, project, state string) string {
+	t.Helper()
+	entries := []string{"project"}
+	entries = append(entries, snapshotTree(t, project)...)
+	entries = append(entries, "state")
+	entries = append(entries, snapshotTree(t, state)...)
+	return strings.Join(entries, "\n")
+}
+
 func TestDeclaredRecordStopsLegacyLaunchBeforePlanning(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -78,7 +87,7 @@ func TestDeclaredRecordStopsLegacyLaunchBeforePlanning(t *testing.T) {
 		{name: "conversation adoption", adopt: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			project, _ := launchCLIFixture(t, "collab")
+			project, state := launchCLIFixture(t, "collab")
 			if test.adopt {
 				data, err := os.ReadFile(setupConfigPath)
 				if err != nil {
@@ -104,19 +113,22 @@ func TestDeclaredRecordStopsLegacyLaunchBeforePlanning(t *testing.T) {
 				calls++
 				return previousAdapters(configuration)
 			}
-			before := strings.Join(snapshotTree(t, project), "\n")
+			before := declaredLaunchSnapshot(t, project, state)
 			root := filepath.Join(project, defaultCoopRoot, "collab")
 			stdout, _, err := captureEnvOutput(t, func() error {
 				return runLaunchEngine([]string{"--root", root, "--json"}, launchCLIOptions{})
 			})
 			want := "session collab has a declared team record; close it with amq team close collab or launch into a new session"
+			if test.closed {
+				want = "session collab has a closed declared team record; launch into a new session"
+			}
 			if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
 				t.Fatalf("declared launch error = %v, code=%d, stdout=%s\nwant %q", err, GetExitCode(err), stdout, want)
 			}
 			if calls != 0 {
 				t.Fatalf("declared launch reached adapter setup %d times", calls)
 			}
-			if after := strings.Join(snapshotTree(t, project), "\n"); after != before {
+			if after := declaredLaunchSnapshot(t, project, state); after != before {
 				t.Fatalf("declared launch changed the project tree\nbefore:\n%s\nafter:\n%s", before, after)
 			}
 		})
@@ -124,14 +136,14 @@ func TestDeclaredRecordStopsLegacyLaunchBeforePlanning(t *testing.T) {
 }
 
 func TestDeclaredRecordStopsPublicPrepareAndApply(t *testing.T) {
-	project, _ := launchCLIFixture(t, "collab")
+	project, state := launchCLIFixture(t, "collab")
 	request := declaredRequest(project)
 	prepared, err := launchapi.Prepare(context.Background(), request)
 	if err != nil || prepared.Outcome != launchapi.PrepareOutcomeReady || len(prepared.RequiredActions) != 0 {
 		t.Fatalf("initial public prepare = %+v, error=%v", prepared, err)
 	}
 	declaredLaunchRecord(t, project, "collab", false)
-	before := strings.Join(snapshotTree(t, project), "\n")
+	before := declaredLaunchSnapshot(t, project, state)
 	stdout, _, err := captureEnvOutput(t, func() error { return runPublicPrepareThenApply(t.Context(), request, true) })
 	want := "session collab has a declared team record; close it with amq team close collab or launch into a new session"
 	if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
@@ -153,7 +165,35 @@ func TestDeclaredRecordStopsPublicPrepareAndApply(t *testing.T) {
 	if GetExitCode(err) != ExitActionRequired || err == nil || err.Error() != want {
 		t.Fatalf("public apply error = %v, code=%d, stdout=%s", err, GetExitCode(err), stdout)
 	}
-	if after := strings.Join(snapshotTree(t, project), "\n"); after != before {
+	if after := declaredLaunchSnapshot(t, project, state); after != before {
 		t.Fatalf("declared public launch changed the project tree\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestUnreadableRecordStopsLaunchBeforePlanning(t *testing.T) {
+	project, state := launchCLIFixture(t, "collab")
+	base := declaredLaunchRecord(t, project, "collab", false)
+	path := filepath.Join(base, "extensions", "amq-team", "teams", "collab.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previousAdapters := launchAdapters
+	calls := 0
+	launchAdapters = func(configuration launch.ProjectConfig) (map[string]launch.HarnessAdapter, error) {
+		calls++
+		return previousAdapters(configuration)
+	}
+	before := declaredLaunchSnapshot(t, project, state)
+	_, _, err := captureEnvOutput(t, func() error {
+		return runLaunchEngine([]string{"--root", filepath.Join(base, "collab"), "--json"}, launchCLIOptions{})
+	})
+	if GetExitCode(err) != ExitActionRequired || err == nil || !strings.Contains(err.Error(), "cannot verify the team record for session collab") {
+		t.Fatalf("unreadable launch error = %v, code=%d", err, GetExitCode(err))
+	}
+	if calls != 0 {
+		t.Fatalf("unreadable record reached adapter setup %d times", calls)
+	}
+	if after := declaredLaunchSnapshot(t, project, state); after != before {
+		t.Fatalf("unreadable record changed launch state\nbefore:\n%s\nafter:\n%s", before, after)
 	}
 }

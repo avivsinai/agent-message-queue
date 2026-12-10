@@ -12,13 +12,17 @@ The schema identifies the team and source repository, the child queue session,
 seat programs/models/worktree paths, and lifecycle timestamps. `Origin` is
 `launched` or `declared`. An open launched record binds to the exact launch
 subject digest. An open declared record has no launch subject and may retain
-the valid handles of an existing, unmanaged fleet. Missing origin on an older
-record means `launched` in memory without rewriting that file. Origin cannot
+the valid, unique handles of an existing, unmanaged fleet. Declared seats
+must be distinct and cannot use the reserved human handle. Missing origin on
+an older record means `launched` in memory without rewriting that file. Origin cannot
 change. Records are `open` or `closed`, with canonical UTC RFC3339 timestamps.
 A closed record retains its seat declarations. The file does not contain
 message text or a separate confirmation count.
 
 `NewRecord(Declaration)` validates an open declaration without writing it.
+`EnsureRecord` refuses an open declaration when its child session has
+`meta/launch/binding.json`, returning `ErrLaunchBindingExists` without
+publishing a team record. An unreadable binding also fails closed.
 `CloseDeclaredRecord` closes only a declared record, keeps its model history,
 and leaves harness and launch processes alone. Closing a launched record
 refers the owner to `amq launch close --session <session>`.
@@ -29,9 +33,10 @@ field. It does not adopt a declared record or remap its seats.
 Each seat also has an additive `models` history, oldest first. Entries contain
 `model` and a canonical UTC RFC3339 `since`. `EnsureRecord` initializes missing
 history from `CreatedUTC` and appends one entry when a current seat model
-changes. Current model changes append history; declared lifecycle changes update only
-state and closure time. Callers cannot supply or rewrite history. Before this change, internal/team refused every model change,
-so the reader can safely synthesize a legacy record's initial declaration from
+changes. Declared lifecycle changes update only state and closure time.
+Callers cannot supply or rewrite history. Before this change, internal/team
+refused every model change, so the reader can safely synthesize a legacy
+record's initial declaration from
 `CreatedUTC` in memory, without rewriting its file. No writer may change
 `Seat.Model` outside internal/team. `ModelAt(seat, t)` returns the last
 declaration in force at `t`, or `ok=false` before the first entry and for a

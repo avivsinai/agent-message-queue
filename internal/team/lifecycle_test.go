@@ -2,6 +2,7 @@ package team
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -64,8 +65,9 @@ func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := CheckLaunchAllowed(root, "alpha"); err == nil || err.Error() != want {
-		t.Fatalf("closed declaration launch refusal = %v, want %q", err, want)
+	closedWant := "session alpha has a closed declared team record; launch into a new session"
+	if err := CheckLaunchAllowed(root, "alpha"); err == nil || err.Error() != closedWant {
+		t.Fatalf("closed declaration launch refusal = %v, want %q", err, closedWant)
 	}
 	afterClosedRefusal, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(closedData, afterClosedRefusal) {
@@ -94,6 +96,60 @@ func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 	replayed, err := CloseDeclaredRecord(root, "alpha")
 	if err != nil || replayed.ClosedUTC != closed.ClosedUTC {
 		t.Fatalf("close replay = %+v, error=%v", replayed, err)
+	}
+}
+
+func TestDeclaredCloseRefusesAStaleSnapshot(t *testing.T) {
+	root := initializedRoot(t)
+	declaration, err := NewRecord(declaredTestRecord(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureRecord(root, declaration); err != nil {
+		t.Fatal(err)
+	}
+	created, _ := time.Parse(time.RFC3339, declaration.CreatedUTC)
+	oldClock := modelHistoryClock
+	clock := created.Add(time.Hour)
+	modelHistoryClock = func() time.Time { return clock }
+	t.Cleanup(func() { modelHistoryClock = oldClock })
+	listing, err := ReadAll(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stale := listing.Teams[0]
+	changed := stale
+	changed.Lead.Model = "temporary-model"
+	if err := EnsureRecord(root, changed); err != nil {
+		t.Fatal(err)
+	}
+	listing, err = ReadAll(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed = listing.Teams[0]
+	changed.Lead.Model = stale.Lead.Model
+	if err := EnsureRecord(root, changed); err != nil {
+		t.Fatal(err)
+	}
+	stale.State = "closed"
+	stale.ClosedUTC = clock.UTC().Format(time.RFC3339)
+	path := filepath.Join(root, layerDir, "teams", "alpha.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := openBaseRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pinned.Close() }()
+	if err := writeRecord(pinned, stale); !errors.Is(err, ErrRecordExists) {
+		t.Fatalf("stale close error = %v, want ErrRecordExists", err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("stale close replaced newer model history: %v", err)
 	}
 }
 
