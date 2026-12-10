@@ -113,11 +113,9 @@ func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResu
 	if claim == nil || claim.Decision != "claimed" || claim.Req.Generation != live.Generation || claim.Req.PID != live.PID {
 		return
 	}
-	// Revalidate through the owning doorbell path immediately before
-	// publication. A lost claim or changed generation cannot publish a retry.
-	if again := cfg.runPiBridgeDoorbellAttempt(wakePayload{}); again.outcome != wakePiBridgePresented || again.attemptID != bridge.attemptID {
-		return
-	}
+	// The current claimed queue proof above is the revalidation. Running the
+	// doorbell decision again would consume its one cadence presentation a
+	// second time and return BusyHold for an already presented attempt.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}

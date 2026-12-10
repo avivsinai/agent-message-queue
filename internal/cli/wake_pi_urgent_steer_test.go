@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -44,19 +43,23 @@ func TestWakePiBridgeUrgentSteerFromRealHeaders(t *testing.T) {
 	h.capableBridge()
 	h.live.State = piBridgeLivenessLive
 	h.live.BridgeRevision = 10
-	attempt := wakePiBridgeAttemptID(scan.cohortIDs, h.now)
-	h.live.QueuedDoorbell = &wakePiBridgeQueuedDoorbell{Attempt: attempt, EnqueuedAt: h.now}
 	h.bridgeDecision = "claimed"
-	req, err := json.Marshal(wakePiBridgeRequest{Protocol: wakePiBridgeProtocol, Op: "doorbell", Attempt: attempt, Generation: "gen-1", PID: 4242, ProcessStart: h.cfg.wakeOwner.ProcessStart})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(fsq.AgentBase(h.root, "codex"), "extensions", "pi-bridge", "doorbell")
-	if os.MkdirAll(dir, 0o700) != nil || os.WriteFile(filepath.Join(dir, attempt+".json"), req, 0o600) != nil {
-		t.Fatal("publish doorbell request")
-	}
+	h.deliverPending()
+	// Regression from jxiy live acceptance: presentation spends the
+	// attempt's cadence before urgent publication revalidates the same claim.
+	// A second cadence decision returns BusyHold and suppresses the steer.
+	h.deliver() // publish the doorbell ask
 	h.respond()
-	accepted := wakePiBridgeDoorbellResult{outcome: wakePiBridgePresented, attemptID: attempt}
+	accepted := h.cfg.runPiBridgeDoorbellAttempt(wakePayload{})
+	if accepted.outcome != wakePiBridgePresented {
+		t.Fatalf("initial presentation = %+v", accepted)
+	}
+	attempt := accepted.attemptID
+	h.cfg.collectPiBridgeResults()
+	h.live.QueuedDoorbell = &wakePiBridgeQueuedDoorbell{Attempt: attempt, EnqueuedAt: h.now}
+	if !h.cfg.piBridgeCadenceDone[attempt] {
+		t.Fatal("fixture did not record the initial presentation cadence")
+	}
 	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
 	cohort := wakePiBridgeUrgentCohort([]string{"u-1"})
 	steerDir := wakePiBridgeUrgentSteerDir(h.root, "codex", "gen-1")
