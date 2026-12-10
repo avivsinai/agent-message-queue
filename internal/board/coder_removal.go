@@ -10,6 +10,14 @@ import (
 	"io"
 )
 
+// CoderRemovalEvidence binds a lead question to the checked team and action.
+type CoderRemovalEvidence struct {
+	ActionID string `json:"action_id"`
+	Session  string `json:"session"`
+	Handle   string `json:"handle"`
+	Lead     string `json:"lead"`
+}
+
 func validCoderRemovalShape(q AnswerRequest) bool {
 	return q.Action == ActionRemoveCoder && validOwnerActionID(q.ActionID) &&
 		q.Item == "" && q.Option == "" && q.Text == "" && q.Kind == "question" &&

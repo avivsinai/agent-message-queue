@@ -15,12 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-type coderRemovalEvidence struct {
-	ActionID string `json:"action_id"`
-	Session  string `json:"session"`
-	Handle   string `json:"handle"`
-	Lead     string `json:"lead"`
-}
+type coderRemovalEvidence = board.CoderRemovalEvidence
 
 // coderRemovalMessagePlan fixes every owner-facing word and routes only to a
 // lead selected from live team evidence. The browser supplies none of these.

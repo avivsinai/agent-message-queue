@@ -86,6 +86,15 @@ func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]by
 	}
 }
 
+func nativeCoderRemovalMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
+	evidence := markNativeStrings(reflect.ValueOf(CoderRemovalEvidence{}), "CoderRemovalEvidence", marked).Interface().(CoderRemovalEvidence)
+	return map[string]func() ([]byte, error){
+		"coder-removal-context/json": func() ([]byte, error) {
+			return json.Marshal(map[string]any{"coder_removal": evidence})
+		},
+	}
+}
+
 // markNativeStrings clones every reachable value while planting a unique
 // marker in strings, string slices and string map keys. A future exported
 // string field is marked without editing the fixture. Binary and time values
@@ -413,6 +422,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	modelHistorySnapshot := fixtureNativeTeamSnapshot(t)
 	markNativeModelHistoryFace(t, modelHistorySnapshot, faces, marked)
 	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
+		faces[name] = render
+	}
+	for name, render := range nativeCoderRemovalMarkerFaces(marked) {
 		faces[name] = render
 	}
 	for name, render := range faces {
