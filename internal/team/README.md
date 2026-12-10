@@ -14,8 +14,8 @@ seat programs/models/worktree paths, and lifecycle timestamps. `Origin` is
 subject digest. An open declared record has no launch subject and may retain
 the valid, unique handles of an existing, unmanaged fleet. Declared seats
 must be distinct and cannot use the reserved human handle. Missing origin on
-an older record means `launched` in memory without rewriting that file. Origin cannot
-change. Records are `open` or `closed`, with canonical UTC RFC3339 timestamps.
+an older record means `launched` in memory without rewriting that file.
+Origin cannot change. Records are `open` or `closed`, with canonical UTC RFC3339 timestamps.
 A closed record retains its seat declarations. The file does not contain
 message text or a separate confirmation count.
 
@@ -30,11 +30,20 @@ refers the owner to `amq launch close --session <session>`.
 and closed declared records because this record model has no new-generation
 field. It does not adopt a declared record or remap its seats.
 
+Declaration holds the child session's launch lease while checking the binding
+and writing the record. A busy lease refuses declaration with
+`ErrLaunchBindingExists`; it never waits for the launch to finish. Launch
+reconcilers, Apply, and seat replacement run their caller's preflight after
+acquiring that lease, closing the declaration-versus-launch race. Closing a
+declared record does not require the binding to be absent and does not stop
+launch processes.
+
 Each seat also has an additive `models` history, oldest first. Entries contain
 `model` and a canonical UTC RFC3339 `since`. `EnsureRecord` initializes missing
 history from `CreatedUTC` and appends one entry when a current seat model
 changes. Declared lifecycle changes update only state and closure time.
-Callers cannot supply or rewrite history. Before this change, internal/team
+Every seat class uses the same `record.seats()` iteration for identity
+validation and model history. Callers cannot supply or rewrite history. Before this change, internal/team
 refused every model change, so the reader can safely synthesize a legacy
 record's initial declaration from
 `CreatedUTC` in memory, without rewriting its file. No writer may change

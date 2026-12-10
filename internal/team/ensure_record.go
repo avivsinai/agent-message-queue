@@ -16,7 +16,7 @@ func NewRecord(declaration Declaration) (Record, error) {
 	if declaration.Coders == nil {
 		declaration.Coders = []Seat{}
 	}
-	for _, seat := range append([]Seat{declaration.Lead}, declaration.Coders...) {
+	for _, seat := range declaration.seats() {
 		if len(seat.Models) != 0 {
 			return Record{}, errors.New("invalid team declaration: model history is owned by internal/team")
 		}

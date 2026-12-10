@@ -12,6 +12,7 @@ import (
 
 func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
 	declaration, err := NewRecord(declaredTestRecord(root))
 	if err != nil {
 		t.Fatal(err)
@@ -52,6 +53,12 @@ func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 	afterOpenRefusal, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(beforeOpenRefusal, afterOpenRefusal) {
 		t.Fatalf("open declaration launch refusal wrote a record: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "alpha", "meta", "launch"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "alpha", "meta", "launch", "binding.json"), []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	clock = created.Add(2 * time.Hour)
 	closed, err := CloseDeclaredRecord(root, "alpha")
@@ -101,6 +108,7 @@ func TestCloseDeclaredRecordKeepsHistoryAndBlocksLaunch(t *testing.T) {
 
 func TestDeclaredCloseRefusesAStaleSnapshot(t *testing.T) {
 	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
 	declaration, err := NewRecord(declaredTestRecord(root))
 	if err != nil {
 		t.Fatal(err)

@@ -176,6 +176,26 @@ func AcquireLease(root *fsq.DeliveryRoot, nonce string) (*Lease, error) {
 	return lease, nil
 }
 
+type leasePreflightError struct{ err error }
+
+func (e *leasePreflightError) Error() string { return e.err.Error() }
+func (e *leasePreflightError) Unwrap() error { return e.err }
+
+// acquireLeaseWithPreflight runs caller validation while the session lease is
+// held. A refused preflight releases the lease before returning.
+func acquireLeaseWithPreflight(root *fsq.DeliveryRoot, nonce string, preflight func() error) (*Lease, error) {
+	lease, err := AcquireLease(root, nonce)
+	if err != nil {
+		return nil, err
+	}
+	if preflight != nil {
+		if err := preflight(); err != nil {
+			return nil, &leasePreflightError{err: errors.Join(err, lease.Release())}
+		}
+	}
+	return lease, nil
+}
+
 func (l *Lease) LockHandles(handles ...string) error {
 	return l.lockHandles(lockExclusive, handles...)
 }

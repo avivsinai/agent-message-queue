@@ -74,6 +74,15 @@ func (record Record) seats() []Seat {
 	return append(seats, record.Coders...)
 }
 
+func (record *Record) setSeat(index int, seat Seat) {
+	switch {
+	case index == 0:
+		record.Lead = seat
+	case index <= len(record.Coders):
+		record.Coders[index-1] = seat
+	}
+}
+
 // SkippedRecord identifies a file that List could not validate.
 type SkippedRecord struct {
 	Name   string `json:"name"`
@@ -293,7 +302,7 @@ func (record Record) validate() error {
 // validateCurrentModels applies to immutable stored records and final writes,
 // not to an incoming record whose model change still needs its history append.
 func (record Record) validateCurrentModels() error {
-	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
+	for i, seat := range record.seats() {
 		if len(seat.Models) > 0 && seat.Models[len(seat.Models)-1].Model != seat.Model {
 			return fmt.Errorf("model history for seat %d does not end at the current model", i)
 		}
@@ -422,11 +431,6 @@ func withRecordsLock(teams *fsq.DeliveryRoot, fn func() error) error {
 // writeRecord preserves every non-model difference and unreadable record.
 // The layer lock closes creation and model-history update races.
 func writeRecord(root *fsq.DeliveryRoot, record Record) error {
-	if record.State == "open" && record.Origin == OriginDeclared {
-		if err := checkDeclaredLaunchBinding(root, record.Session); err != nil {
-			return err
-		}
-	}
 	data, err := json.MarshalIndent(record, "", "  ")
 	if err != nil {
 		return err
@@ -440,7 +444,7 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 	}
 	defer func() { _ = layer.Close() }()
 	defer func() { _ = teams.Close() }()
-	return withRecordsLock(teams, func() error {
+	return withRecordsLock(teams, func() (returnErr error) {
 		write := func(value Record, manifest bool) error {
 			if err := value.validate(); err != nil {
 				return fmt.Errorf("invalid team record: %w", err)
@@ -463,14 +467,24 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 			_, err = teams.WriteFileAtomic(".", value.Name+".json", append(data, '\n'), 0o600)
 			return err
 		}
-		stored, err := readRecord(teams, record.Name+".json")
-		if err == nil {
-			if stored.Origin != record.Origin {
-				// SHORTCUT: launch never adopts a declared team. Add an explicit
-				// adopt transition (handle map + history carry-over) only when a
-				// real fleet needs it.
-				return fmt.Errorf("%w: team record origin is immutable", ErrRecordExists)
+		stored, readErr := readRecord(teams, record.Name+".json")
+		if readErr == nil && stored.Origin != record.Origin {
+			// SHORTCUT: launch never adopts a declared team. Add an explicit
+			// adopt transition (handle map + history carry-over) only when a
+			// real fleet needs it.
+			return fmt.Errorf("%w: team record origin is immutable", ErrRecordExists)
+		}
+		if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+			return fmt.Errorf("read team record %s: %w", record.Name, readErr)
+		}
+		if record.State == "open" && record.Origin == OriginDeclared {
+			locked, err := lockDeclaredLaunch(root, record.Session)
+			if err != nil {
+				return err
 			}
+			defer func() { returnErr = errors.Join(returnErr, locked.close()) }()
+		}
+		if readErr == nil {
 			if stored.Origin == OriginDeclared && record.State == "closed" {
 				if recordsEqual(stored, record) {
 					return nil
@@ -494,10 +508,7 @@ func writeRecord(root *fsq.DeliveryRoot, record Record) error {
 			}
 			return write(updated, false)
 		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("read team record %s: %w", record.Name, err)
-		}
-		for _, seat := range append([]Seat{record.Lead}, record.Coders...) {
+		for _, seat := range record.seats() {
 			if len(seat.Models) > 0 {
 				return errors.New("invalid team record: model history is owned by internal/team")
 			}

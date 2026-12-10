@@ -462,6 +462,9 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		TrustDeclaration:  true,
 		GateWarningOutput: os.Stderr,
 		HostIdentity:      host,
+		Preflight: func() error {
+			return guardDeclaredTeamLaunch(filepath.Dir(deliveryRoot.Base()), session)
+		},
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
 			launch.ClaudeProvider: remoteadoption.NewClaude(),
 			launch.PiProvider:     remoteadoption.NewPi(),

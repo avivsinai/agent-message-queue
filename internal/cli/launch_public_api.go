@@ -73,14 +73,12 @@ func runPublicLaunch(common *commonFlags, session, launcher, planSource string, 
 			return UsageError("%v", err)
 		}
 		request.Prepare.ApprovePi = request.Prepare.ApprovePi || approvePi
-		base := request.Prepare.Target.BaseRoot
-		if base == "" {
-			base = filepath.Dir(request.Prepare.Target.SessionRoot)
-		}
-		if err := guardDeclaredTeamLaunch(base, request.Prepare.Target.Session); err != nil {
+		if err := guardPublicTeamLaunch(request.Prepare.Target); err != nil {
 			return err
 		}
-		result, err := launchapi.Apply(ctx, request)
+		result, err := launchapi.ApplyWithPreflight(ctx, request, func() error {
+			return guardPublicTeamLaunch(request.Prepare.Target)
+		})
 		if err != nil {
 			return launchCLIError(err)
 		}
@@ -136,17 +134,21 @@ func outputPublicLaunchResult(result any) error {
 	return launchapi.EncodeResultV1(os.Stdout, result)
 }
 
+func guardPublicTeamLaunch(target launchapi.TargetV1) error {
+	base := target.BaseRoot
+	if base == "" {
+		base = filepath.Dir(target.SessionRoot)
+	}
+	return guardDeclaredTeamLaunch(base, target.Session)
+}
+
 // runPublicPrepareThenApply runs the shared Prepare (and, unless prepareOnly,
 // Apply) flow for a PrepareRequestV1. The --plan and --request paths both
 // decode their document into a PrepareRequestV1 and delegate here, so the
 // outcome handling, action-required mapping, and Apply construction live in
 // one place. With prepareOnly, the result is emitted with no mutation.
 func runPublicPrepareThenApply(ctx context.Context, request launchapi.PrepareRequestV1, prepareOnly bool) error {
-	base := request.Target.BaseRoot
-	if base == "" {
-		base = filepath.Dir(request.Target.SessionRoot)
-	}
-	if err := guardDeclaredTeamLaunch(base, request.Target.Session); err != nil {
+	if err := guardPublicTeamLaunch(request.Target); err != nil {
 		return err
 	}
 	prepared, err := launchapi.Prepare(ctx, request)
@@ -165,12 +167,14 @@ func runPublicPrepareThenApply(ctx context.Context, request launchapi.PrepareReq
 		}
 		return nil
 	}
-	result, err := launchapi.Apply(ctx, launchapi.ApplyRequestV1{
+	result, err := launchapi.ApplyWithPreflight(ctx, launchapi.ApplyRequestV1{
 		RequestVersion: launchapi.RequestVersionV1,
 		Prepare:        request,
 		SubjectSchema:  prepared.SubjectSchema,
 		SubjectDigest:  prepared.SubjectDigest,
 		Decisions:      []launchapi.DecisionV1{},
+	}, func() error {
+		return guardPublicTeamLaunch(request.Target)
 	})
 	if err != nil {
 		return launchCLIError(err)

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
 // readNamedRecord reads only the selected team's record. Other record errors
@@ -62,18 +63,45 @@ func CheckLaunchAllowed(rootPath, session string) error {
 	return fmt.Errorf("cannot verify the team record for session %s: %w", session, err)
 }
 
+type declaredSessionLease struct {
+	root  *fsq.DeliveryRoot
+	lease *launch.Lease
+}
+
+func (l *declaredSessionLease) close() error {
+	return errors.Join(l.lease.Release(), l.root.Close())
+}
+
+// lockDeclaredLaunch serializes declaration with every managed launch writer.
+// The lease remains held through binding validation and record publication.
+func lockDeclaredLaunch(root *fsq.DeliveryRoot, session string) (*declaredSessionLease, error) {
+	child, err := root.OpenDirectChild(session)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("declared team session %s: %w", session, err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("%w: cannot inspect session %s: %v", ErrLaunchBindingExists, session, err)
+	}
+	lease, err := launch.AcquireLease(child, "")
+	if err != nil {
+		_ = child.Close()
+		var held *launch.LeaseHeldError
+		if errors.As(err, &held) {
+			return nil, fmt.Errorf("%w: a launch is in progress for %s", ErrLaunchBindingExists, session)
+		}
+		return nil, fmt.Errorf("%w: cannot acquire the launch lease for %s: %v", ErrLaunchBindingExists, session, err)
+	}
+	locked := &declaredSessionLease{root: child, lease: lease}
+	if err := checkDeclaredLaunchBinding(child, session); err != nil {
+		return nil, errors.Join(err, locked.close())
+	}
+	return locked, nil
+}
+
 // checkDeclaredLaunchBinding refuses to declare over managed launch state.
 // Presence is enough: an unreadable or interrupted binding is not safe to replace.
 func checkDeclaredLaunchBinding(root *fsq.DeliveryRoot, session string) error {
-	child, err := root.OpenDirectChild(session)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("%w: cannot inspect session %s: %v", ErrLaunchBindingExists, session, err)
-	}
-	defer func() { _ = child.Close() }()
-	if _, err := child.ReadRegularNoFollow("meta/launch/binding.json"); err != nil {
+	if _, err := root.ReadRegularNoFollow("meta/launch/binding.json"); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}

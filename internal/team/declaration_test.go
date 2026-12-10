@@ -25,6 +25,13 @@ func declaredTestRecord(root string) Record {
 	return record
 }
 
+func initializeDeclaredSession(t *testing.T, root, name string) {
+	t.Helper()
+	if err := fsq.EnsureRootDirs(filepath.Join(root, name)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNewRecordSeparatesLaunchedAndDeclaredRecords(t *testing.T) {
 	root := t.TempDir()
 	canonical := testRecord(root, "alpha")
@@ -80,6 +87,7 @@ func TestTeamOriginIsImmutable(t *testing.T) {
 
 func TestDeclaredModelHistoryStartsAtDeclarationTime(t *testing.T) {
 	root := initializedRoot(t)
+	initializeDeclaredSession(t, root, "alpha")
 	declaration, err := NewRecord(declaredTestRecord(root))
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +104,7 @@ func TestDeclaredModelHistoryStartsAtDeclarationTime(t *testing.T) {
 		t.Fatalf("stored declaration = %+v", record)
 	}
 	created, _ := time.Parse(time.RFC3339, record.CreatedUTC)
-	for i, seat := range append([]Seat{record.Lead}, record.Coders...) {
+	for i, seat := range record.seats() {
 		want := []SeatModel{{Model: seat.Model, Since: record.CreatedUTC}}
 		if !slices.Equal(seat.Models, want) {
 			t.Errorf("seat %d model history = %+v, want %+v", i, seat.Models, want)
@@ -162,6 +170,43 @@ func TestDeclarationRefusesALiveLaunchBinding(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, layerDir, "teams", "alpha.json")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("refused declaration wrote a record: %v", err)
+	}
+}
+
+func TestDeclarationBindingFailuresFailClosed(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(*testing.T, string)
+	}{
+		{name: "session open error", setup: func(t *testing.T, root string) {
+			t.Helper()
+			if err := os.WriteFile(filepath.Join(root, "alpha"), []byte("not a session directory"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "binding read error", setup: func(t *testing.T, root string) {
+			t.Helper()
+			initializeDeclaredSession(t, root, "alpha")
+			if err := os.MkdirAll(filepath.Join(root, "alpha", "meta", "launch", "binding.json"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			root := initializedRoot(t)
+			test.setup(t, root)
+			declaration, err := NewRecord(declaredTestRecord(root))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := EnsureRecord(root, declaration); err == nil {
+				t.Fatal("declaration ignored a launch-state read failure")
+			}
+			if _, err := os.Stat(filepath.Join(root, layerDir, "teams", "alpha.json")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("failed declaration wrote a record: %v", err)
+			}
+		})
 	}
 }
 

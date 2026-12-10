@@ -76,7 +76,14 @@ replays only the remaining deltas, so it cannot duplicate an added window or
 write to a replacement session. The journal also records the seats the join
 kept, and a replay leaves those seats untouched.
 
-On the next launch, AMQ holds the session lease and follows these rules:
+On the next launch, AMQ holds the session lease and follows these rules.
+`ReconcileRequest`, `ApplyDependencies`, and `SeatReplaceRequest` accept a
+caller-owned `Preflight` function. It runs immediately after session lease
+acquisition and before handle locks, roster changes, binding mutation, or
+backend creation. Public Go callers use `launchapi.ApplyWithPreflight` for the
+same boundary. Team declaration uses this callback and holds the same lease
+while checking the binding and writing its record, so a declaration and a
+launch cannot both commit. No process-global policy callback is used.
 
 - A valid binding from the same launch generation is authoritative. AMQ
   completes any interrupted conversation writes and removes the journal.

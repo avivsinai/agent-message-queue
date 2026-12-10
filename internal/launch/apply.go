@@ -50,6 +50,8 @@ type ApplyDependencies struct {
 	AMQPath           string
 	GateWarningOutput io.Writer
 	CrashHook         func(string) error
+	// Preflight runs under the session lease before roster or launch mutation.
+	Preflight func() error
 }
 
 type ApplyResult struct {
@@ -154,6 +156,11 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 		return applyActionResult(current, "launch_lease_unavailable"), nil
 	}
 	defer func() { releaseApplyLease(lease, &result, &returnErr) }()
+	if dependencies.Preflight != nil {
+		if err := dependencies.Preflight(); err != nil {
+			return ApplyResult{}, err
+		}
+	}
 	return applyUnderAuthority(ctx, request, dependencies, state, lease)
 }
 
@@ -258,7 +265,7 @@ func applyPreparedUnderAuthority(ctx context.Context, request ApplyRequest, depe
 			if err := initializeApplySession(staging, handles); err != nil {
 				return err
 			}
-			stagedLease, err = AcquireLease(staging, "")
+			stagedLease, err = acquireLeaseWithPreflight(staging, "", dependencies.Preflight)
 			if err == nil && beforeApplySessionPublishForTest != nil {
 				beforeApplySessionPublishForTest()
 			}

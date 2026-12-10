@@ -12,6 +12,16 @@ import (
 // request-local decisions, provisions the participant roster, and runs the
 // existing managed reconciliation crash contract.
 func Apply(ctx context.Context, request ApplyRequestV1) (ApplyResultV1, error) {
+	return apply(ctx, request, nil)
+}
+
+// ApplyWithPreflight applies a validated request and runs preflight under the
+// session lease before roster or launch mutation.
+func ApplyWithPreflight(ctx context.Context, request ApplyRequestV1, preflight func() error) (ApplyResultV1, error) {
+	return apply(ctx, request, preflight)
+}
+
+func apply(ctx context.Context, request ApplyRequestV1, preflight func() error) (ApplyResultV1, error) {
 	if err := request.Validate(); err != nil {
 		return ApplyResultV1{}, err
 	}
@@ -30,7 +40,7 @@ func Apply(ctx context.Context, request ApplyRequestV1) (ApplyResultV1, error) {
 	result, err := internallaunch.Apply(ctx, internallaunch.ApplyRequest{
 		Prepare: prepared, SubjectDigest: request.SubjectDigest, Decisions: decisions,
 	}, internallaunch.ApplyDependencies{
-		PrepareDependencies: dependencies, AMQPath: dependencies.AMQPath, GateWarningOutput: os.Stderr,
+		PrepareDependencies: dependencies, AMQPath: dependencies.AMQPath, GateWarningOutput: os.Stderr, Preflight: preflight,
 	})
 	if err != nil {
 		return ApplyResultV1{}, err

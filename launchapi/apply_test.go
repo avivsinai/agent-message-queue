@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -84,6 +85,33 @@ func TestPrepareApplyCreatesAuthorizedProfileBaseRoot(t *testing.T) {
 		if path != filepath.Join(sessionRoot, "agents", "operator") && info.Mode().Perm() != 0o700 {
 			t.Fatalf("created path %s mode = %o, want 0700", path, info.Mode().Perm())
 		}
+	}
+}
+
+func TestApplyWithPreflightRunsBeforeSessionPublication(t *testing.T) {
+	fixture := newPublicPrepareFixture(t, false)
+	fixture.request.Intent.Participants = []ParticipantV1{{Handle: "operator", Runnable: false}}
+	prepared, err := Prepare(context.Background(), fixture.request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusal := errors.New("public preflight refused")
+	calls := 0
+	_, err = ApplyWithPreflight(context.Background(), ApplyRequestV1{
+		RequestVersion: RequestVersionV1,
+		Prepare:        fixture.request,
+		SubjectSchema:  prepared.SubjectSchema,
+		SubjectDigest:  prepared.SubjectDigest,
+		Decisions:      []DecisionV1{},
+	}, func() error {
+		calls++
+		return refusal
+	})
+	if !errors.Is(err, refusal) || calls != 1 {
+		t.Fatalf("public preflight calls = %d, error = %v", calls, err)
+	}
+	if _, err := os.Stat(fixture.request.Target.SessionRoot); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("public preflight published the session: %v", err)
 	}
 }
 
