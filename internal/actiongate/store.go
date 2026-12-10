@@ -166,6 +166,14 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			selected = &r
 			break
 		}
+		if selected != nil && selected.Status == Approved &&
+			(selected.PermissionMode == "bypassPermissions" || selected.PermissionMode == "dontAsk") {
+			// P2 has no legal approval path in no-prompt modes. Such a row is
+			// corrupt even if its remaining fields pass schema validation.
+			auth = Authorization{Decision: gate.Deny, Reason: "no-prompt approval state is invalid", Action: selected.Action, Target: selected.Target,
+				RequestID: selected.ID, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
+			return nil
+		}
 		if selected != nil && selected.Status == Approved {
 			current := state.attempt(selected.Attempt)
 			if current == nil {
