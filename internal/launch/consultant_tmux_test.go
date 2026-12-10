@@ -139,8 +139,7 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 							t.Fatalf("resize calls = %#v, want %d", resizes, wantResizes)
 						}
 						for i, resize := range resizes {
-							var want string
-							want = fmt.Sprintf("resize-pane -x %d%% -t %%%d", 100/coderCount, consultantCount+i+2)
+							want := fmt.Sprintf("resize-pane -x %d%% -t %%%d", 100/coderCount, consultantCount+i+2)
 							if got := strings.Join(resize, " "); got != want {
 								t.Errorf("resize %d = %q, want %q", i, got, want)
 							}
