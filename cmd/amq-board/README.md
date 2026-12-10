@@ -769,6 +769,9 @@ initial two-minute delay. A successful `amq send` proves inbox submission,
 not wake acknowledgment. Intermediate user/tool rows and missing or
 in-flight evidence retain the schedule; only affirmative completion,
 a terminal error, or a concrete conversation replacement clears it.
+A later completed turn on the same model from another seat in the same
+session makes a waiting retry due on the next floor check. The floor
+uses the model and timestamp from the completed assistant message.
 An uncertain `send` result retries at bounded 6, 12, and 24 minute slots
 after the previous reservation, with at most three reconciliation attempts. A later observed
 mailbox drain resolves that possible submission without another injection.
