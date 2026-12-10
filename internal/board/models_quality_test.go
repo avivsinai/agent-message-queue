@@ -35,7 +35,7 @@ func TestAttachQualityChangeDoesNotUseExactReportRows(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Quality change: example/large X1 · unknown (n=0) -> unknown (n=0)", "Recorded baseline: 75% (n=40)", "verified false", "in progress (0 of 30, ends 16 Dec 2026 21:00 UTC)"} {
+	for _, want := range []string{"Quality change: example/large X1 · unknown -> unknown", "Recorded baseline: 75% (30 findings / 40 settled tasks)", "verified false", "in progress (0 of 30, ends 16 Dec 2026 21:00 UTC)"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("Models text lacks %q:\n%s", want, text.String())
 		}
@@ -59,7 +59,7 @@ func TestModelsTextShowsMissRateAboveOneHundredPercent(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(text.String(), "103.3% (31 findings / 30 settled tasks)"); got != 2 {
+	if got := strings.Count(text.String(), "103.3% (31 findings / 30 settled tasks)"); got != 3 {
 		t.Fatalf("miss-rate counts = %d, want baseline and current:\n%s", got, text.String())
 	}
 }
@@ -150,7 +150,7 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	if !report.QualityChange.Current.Verified || report.QualityChange.Current.Rate == nil || *report.QualityChange.Current.Rate != 1 || !strings.Contains(text.String(), "n=29 (1 not settled)") {
+	if !report.QualityChange.Current.Verified || report.QualityChange.Current.Rate == nil || *report.QualityChange.Current.Rate != 1 || !strings.Contains(text.String(), "100% (29 findings / 29 settled tasks) (1 not settled)") {
 		t.Fatalf("tolerated unsettled task = %+v, text = %s", report.QualityChange, text.String())
 	}
 	encoded, err := json.Marshal(report.QualityChange)
@@ -230,7 +230,7 @@ func TestAttachQualityChangeRecomputesSettledBaseline(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"100% (n=9 (1 not settled)) -> 100% (n=1)", "Recorded baseline: 70% (n=10)"} {
+	for _, want := range []string{"100% (9 findings / 9 settled tasks) (1 not settled) -> 100% (1 finding / 1 settled task)", "Recorded baseline: 70% (7 findings / 10 settled tasks)"} {
 		if !strings.Contains(text.String(), want) {
 			t.Fatalf("baseline text lacks %q: %s", want, text.String())
 		}
@@ -245,7 +245,7 @@ func TestAttachQualityChangeRecomputesSettledBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.QualityChange.Baseline.Verified || report.QualityChange.Baseline.Rate != nil || report.QualityChange.Baseline.Complete ||
-		!strings.Contains(text.String(), "unknown (n=9) -> 100% (n=1)") || !strings.Contains(text.String(), "Comparison unknown") {
+		!strings.Contains(text.String(), "unknown -> 100% (1 finding / 1 settled task)") || !strings.Contains(text.String(), "Comparison unknown") {
 		t.Fatalf("incomplete baseline = %+v, text = %s", report.QualityChange.Baseline, text.String())
 	}
 }
