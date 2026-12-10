@@ -67,7 +67,7 @@ func TestPiAdoptionRefusesLiveConversationProcess(t *testing.T) {
 	inspector := &piInspector{
 		home: func() (string, error) { return root, nil }, bootTime: func() (time.Time, error) { return boot, nil },
 		processes: func(context.Context) ([]piProcess, error) {
-			return []piProcess{{PID: 42, Command: "pi --session-id " + id}}, nil
+			return []piProcess{{PID: 42}}, nil
 		},
 	}
 	err := inspector.InspectNativeConversation(context.Background(), launch.NativeConversationInspection{
@@ -111,5 +111,34 @@ func TestPiAdoptionRefusesIncompleteSession(t *testing.T) {
 	var refusal *launch.NativeConversationRefusalError
 	if !errors.As(err, &refusal) || refusal.Code != launch.NativeAdoptionSourceIncomplete {
 		t.Fatalf("incomplete refusal = %v", err)
+	}
+}
+
+func TestPiAdoptionRefusesFinalAssistantWithoutStop(t *testing.T) {
+	root := t.TempDir()
+	id := "01a25ceb-ba97-7468-bf3e-6362d93096c0"
+	path := writePiAdoptionSession(t, root, id, root, "stop")
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = file.WriteString(`{"type":"message","message":{"role":"assistant"}}` + "\n")
+	_ = file.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	boot := time.Now().Add(time.Hour)
+	if err := os.Chtimes(path, boot.Add(-time.Hour), boot.Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	_, cwdIdentity, err := canonicalDirectory(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	inspector := &piInspector{home: func() (string, error) { return root, nil }, bootTime: func() (time.Time, error) { return boot, nil }, processes: func(context.Context) ([]piProcess, error) { return nil, nil }}
+	err = inspector.InspectNativeConversation(context.Background(), launch.NativeConversationInspection{Root: &fsq.DeliveryRoot{}, Handle: "worker", Conversation: launch.ConversationIdentity{Provider: launch.PiProvider, ID: id}, ProjectRoot: root, Cwd: root, CwdIdentity: cwdIdentity, LaunchNonce: "nonce"})
+	var refusal *launch.NativeConversationRefusalError
+	if !errors.As(err, &refusal) || refusal.Code != launch.NativeAdoptionSourceIncomplete {
+		t.Fatalf("missing-stop refusal = %v", err)
 	}
 }

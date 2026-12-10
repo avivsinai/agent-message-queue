@@ -33,8 +33,7 @@ type piInspector struct {
 }
 
 type piProcess struct {
-	PID     int
-	Command string
+	PID int
 }
 
 // NewPi supplies the reboot-only native conversation inspector for launch.
@@ -126,21 +125,21 @@ func listPiProcesses(ctx context.Context) ([]piProcess, error) {
 	for _, line := range strings.Split(string(output), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) < 2 {
+			if len(fields) != 0 {
+				return nil, fmt.Errorf("unreadable process row %q", line)
+			}
 			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil || pid <= 0 {
 			return nil, fmt.Errorf("unreadable process row %q", line)
 		}
-		command := strings.Join(fields[1:], " ")
-		base := filepath.Base(fields[1])
 		provider, providerErr := launch.ManagedProvider(fields[1])
 		if providerErr != nil {
 			return nil, fmt.Errorf("identify process %d provider: %w", pid, providerErr)
 		}
-		if provider == launch.PiProvider || base == "amit" ||
-			(strings.Contains(command, "node") && (strings.Contains(command, "/amit") || strings.Contains(command, "pi-coding-agent"))) {
-			processes = append(processes, piProcess{PID: pid, Command: command})
+		if provider == launch.PiProvider {
+			processes = append(processes, piProcess{PID: pid})
 		}
 	}
 	return processes, nil
@@ -196,22 +195,23 @@ func readPiTranscriptProof(ctx context.Context, path, nativeID string) (struct {
 		if err != nil {
 			return empty, refuse(launch.NativeAdoptionSourceUnreadable, err)
 		}
-		if !bytes.Contains(raw, []byte(`"assistant"`)) {
+		if !bytes.Contains(raw, []byte(`"message"`)) {
 			continue
 		}
 		var row struct {
 			Type    string
-			Message struct{ Role, StopReason string }
+			Message struct {
+				Role       string
+				StopReason *string
+			}
 		}
-		if json.Unmarshal(raw, &row) != nil || row.Type != "message" || row.Message.Role != "assistant" {
+		if json.Unmarshal(raw, &row) != nil || row.Type != "message" || row.Message.Role == "" {
+			return empty, refuse(launch.NativeAdoptionSourceUnreadable, errors.New("malformed pi message row"))
+		}
+		if row.Message.Role != "assistant" {
 			continue
 		}
-		switch row.Message.StopReason {
-		case "stop":
-			complete = true
-		case "toolUse", "error":
-			complete = false
-		}
+		complete = row.Message.StopReason != nil && *row.Message.StopReason == "stop"
 	}
 	current, err := fsq.StableFileIdentity(path)
 	if err != nil || current != identity {
@@ -222,11 +222,19 @@ func readPiTranscriptProof(ctx context.Context, path, nativeID string) (struct {
 }
 
 func readPiAdoptionLine(reader *bufio.Reader) ([]byte, error) {
-	line, err := reader.ReadBytes('\n')
-	if len(line) > 16<<20 {
-		return nil, errors.New("pi transcript line exceeds 16 MiB")
+	const maxLine = 16 << 20
+	var line []byte
+	for {
+		fragment, err := reader.ReadSlice('\n')
+		if len(line)+len(fragment) > maxLine {
+			return nil, errors.New("pi transcript line exceeds 16 MiB")
+		}
+		line = append(line, fragment...)
+		if errors.Is(err, bufio.ErrBufferFull) {
+			continue
+		}
+		return bytes.TrimSuffix(line, []byte{'\n'}), err
 	}
-	return bytes.TrimSuffix(line, []byte{'\n'}), err
 }
 
 func findPiTranscript(home, nativeID string) (string, error) {
