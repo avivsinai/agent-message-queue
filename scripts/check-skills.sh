@@ -9,7 +9,7 @@ fail() {
 
 echo "Checking skill symlinks..."
 for dest in .claude .agents .grok; do
-	for skill in amq-cli amq-spec amq-remote amq-board amq-lead amq-builder amq-reviewer amq-quality-audit; do
+	for skill in amq-cli amq-spec amq-remote amq-board amq-lead amq-builder amq-reviewer amq-quality-audit amq-quality-tuner; do
 		[[ -L "$dest/skills/$skill" ]] || fail "$dest/skills/$skill is not a symlink"
 		[[ "$(readlink "$dest/skills/$skill")" == "../../skills/$skill" ]] || fail "$dest/skills/$skill target wrong"
 		file="$dest/skills/$skill/SKILL.md"
