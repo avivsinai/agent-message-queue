@@ -115,12 +115,27 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 			}
 			mutate(&candidate)
 			got := ActiveProblems(candidate, problems, now)
-			wantRows := 2
-			if name == "recent assignment" {
-				wantRows = 3 // one live request plus the bounded dormant summary
+			silent := byKind(got, ProblemSeatSilentOnWork)
+			var live, summaries []Problem
+			for _, p := range silent {
+				if p.Handle == "builder" {
+					live = append(live, p)
+				} else if p.Handle == "" {
+					summaries = append(summaries, p)
+				}
 			}
-			if len(got) != wantRows || len(byKind(got, ProblemSeatSilentOnWork)) != wantRows-1 {
+			if len(live) != 1 || (live[0].Request != "/base#old" && live[0].Request != "/base#older") {
+				t.Fatalf("missing actual live builder request: %+v", got)
+			}
+			wantSummaries := 0
+			if name == "recent assignment" {
+				wantSummaries = 1
+			}
+			if len(summaries) != wantSummaries || len(got) != 1+len(live)+len(summaries) {
 				t.Fatalf("active problems = %+v", got)
+			}
+			if name == "recent assignment" && !strings.Contains(summaries[0].Text, "1 dormant silent-work alert") {
+				t.Fatalf("recent assignment dormant summary = %+v", got)
 			}
 		})
 	}
@@ -152,8 +167,8 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 		sibling.Usage = nil
 		sibling.LastReadAt = old
 		sibling.LastSentAt = time.Time{}
-		sibling.PresenceSource = "notifier_live"
-		candidate.Roster = append(candidate.Roster, RosterSession{Session: "s2", Agents: []RosterAgent{sibling}})
+		sibling.PresenceSource = ""
+		candidate.Roster = append(candidate.Roster, RosterSession{Session: "s2", Quiet: []RosterAgent{sibling}})
 		candidate.Usage = &UsageView{Accounts: append([]AccountUsage(nil), m.Usage.Accounts...)}
 		candidate.Usage.Accounts[0].Workers = append([]WorkerUsage(nil), m.Usage.Accounts[0].Workers...)
 		candidate.Usage.Accounts[0].Workers = append(candidate.Usage.Accounts[0].Workers, WorkerUsage{Session: "s2", Handle: sibling.Handle, Usage: []Usage{{Window: usage.Window5h, AsOf: old}}})
@@ -167,10 +182,16 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 				handleOnly[i].Session = ""
 			}
 		}
+		dormant := byKind(ActiveProblems(candidate, handleOnly, now), ProblemSeatSilentOnWork)
+		if len(dormant) != 1 || dormant[0].Handle != "" || !strings.Contains(dormant[0].Text, "2 dormant silent-work alert") {
+			t.Fatalf("same obligation did not start dormant: %+v", dormant)
+		}
+		sibling.PresenceSource = "notifier_live"
+		candidate.Roster[len(candidate.Roster)-1].Quiet[0] = sibling
 		got := ActiveProblems(candidate, handleOnly, now)
 		silent := byKind(got, ProblemSeatSilentOnWork)
-		if len(silent) != 1 || silent[0].Handle != "builder" {
-			t.Fatalf("live sibling was hidden or drill-down coalesced unexpectedly: %+v", got)
+		if len(silent) != 1 || silent[0].Handle != "builder" || (silent[0].Request != "/base#old" && silent[0].Request != "/base#older") {
+			t.Fatalf("live sibling was hidden or wrong live row returned: %+v", got)
 		}
 	})
 }
