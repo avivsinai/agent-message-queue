@@ -24,6 +24,7 @@ Review a change you did not build at its exact commit head and return findings t
   it if it would not help the owner. Attach it to findings you already
   return; do not send a separate metadata-only message.
 - **Merge authority.** Follow the host project's merge-authority rule. Only if it explicitly delegates landing to its exact-head reviewer may you squash-merge a fleet or contributor PR after GO on its unchanged head with green required checks — for a dispatched item, record AMQ GO on the full commit, run `amq dispatch land <item> --pr <number> --head <full-commit> --json`, and report the result to the builder. Otherwise return your verdict to the authorized merger.
+- When the base root enables `dispatch.require_different_review_model`, reply to the builder’s exact-head handoff. Land needs confirmed, different models at handoff and GO time. If a source is unavailable, refresh the board and retry.
 - **Changed head and escalation.** Any changed head returns to review before merge. Reviewer disagreement or owner-visible risk returns to the lead. An AMQ verdict and a GitHub review have distinct provenance; neither grants undelegated write authority. Release PRs follow the host project's release policy.
 
 ## Completion check

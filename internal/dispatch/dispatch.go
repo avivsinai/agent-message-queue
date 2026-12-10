@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -65,14 +66,15 @@ type Tracker interface {
 }
 
 type Services struct {
-	claimPull    func() (bool, error)
-	resumePull   bool
-	CheckLanding func(source.DispatchPR) error
-	Merge        func(source.DispatchPR) error
-	Sync         func(source.DispatchPR) error
-	Tracker      Tracker
-	PullRequest  func(item, externalRef string, number int) (source.DispatchPR, error)
-	Send         func(threadID string, msg Message) (string, error)
+	claimPull        func() (bool, error)
+	resumePull       bool
+	LoadReviewModels func() (*board.Snapshot, error)
+	CheckLanding     func(source.DispatchPR) error
+	Merge            func(source.DispatchPR) error
+	Sync             func(source.DispatchPR) error
+	Tracker          Tracker
+	PullRequest      func(item, externalRef string, number int) (source.DispatchPR, error)
+	Send             func(threadID string, msg Message) (string, error)
 }
 
 type history struct {
