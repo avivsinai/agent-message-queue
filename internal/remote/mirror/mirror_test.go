@@ -398,9 +398,13 @@ func TestCutClosesOpenCodeFence(t *testing.T) {
 }
 
 func TestCutDoesNotTreatInlineBackticksAsAFence(t *testing.T) {
-	input := "`inline`\n" + strings.Repeat("x\n", TextMax)
-	got := cut(input)
-	if !strings.HasSuffix(got, "\n"+cutNote) || strings.HasSuffix(got, "\n```\n"+cutNote) {
-		t.Fatalf("cut added a fence for inline code: %q", got[len(got)-100:])
+	// A backtick fence's info string has no backtick, so a line that starts
+	// with a triple-backtick inline span opens no fence.
+	for _, line := range []string{"`inline`", "```foo``` and more"} {
+		input := line + "\n" + strings.Repeat("x\n", TextMax)
+		got := cut(input)
+		if !strings.HasSuffix(got, "\n"+cutNote) || strings.HasSuffix(got, "\n```\n"+cutNote) {
+			t.Fatalf("cut added a fence after %q: %q", line, got[len(got)-100:])
+		}
 	}
 }

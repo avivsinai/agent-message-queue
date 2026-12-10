@@ -612,7 +612,8 @@ func Unmention(s string) string {
 }
 
 // openFence returns the length of an unclosed backtick fence. A fence starts
-// after at most three spaces; its closing line has only whitespace after it.
+// after at most three spaces and its info string has no backtick; its closing
+// line has only whitespace after it.
 func openFence(s string) int {
 	fence := 0
 	for line := range strings.Lines(s) {
@@ -627,7 +628,7 @@ func openFence(s string) int {
 		n := end - start
 		switch {
 		case start > 3 || n < 3:
-		case fence == 0:
+		case fence == 0 && !strings.Contains(line[end:], "`"):
 			fence = n
 		case n >= fence && strings.TrimSpace(line[end:]) == "":
 			fence = 0
