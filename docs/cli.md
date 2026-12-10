@@ -52,6 +52,7 @@ options not repeated here.
 - [amq gate status](#amq-gate-status)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
+- [amq dispatch next](#amq-dispatch-next)
 - [amq dispatch assign](#amq-dispatch-assign)
 - [amq dispatch move](#amq-dispatch-move)
 - [amq dispatch land](#amq-dispatch-land)
@@ -790,6 +791,7 @@ $ amq dispatch --help
 amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.
 
 Subcommands:
+  next    Claim the next ready fleet item for an idle seat
   assign  Send a brief and assign its optional tracker card
   move    Replace an assignment and notify the former seat
   land    Squash-merge the reviewed head and finish even if checkout sync fails
@@ -1680,6 +1682,27 @@ Usage:
   amq presence list [options]
 
 Text output includes every stored note and its own note_at age, or (age unknown) for a legacy record without one. JSON includes note_at. Only the board Floor hides notes older than liveness_window; presence list does not drop old records.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq dispatch next
+
+```text
+$ amq dispatch next --help
+Usage:
+  amq dispatch next [--me <seat>] [--json]
+
+Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.
+Items are ordered by priority, then oldest. Exit 3 means no claimable item.
 
 Options:
   -json

@@ -8,11 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 // exitActionRequired is the exit code for a floor that needs action.
@@ -116,7 +120,7 @@ func floorNotice(ctx context.Context, store board.Store, env board.Env, session 
 	if err != nil {
 		return board.NotifyReport{Err: fmt.Errorf("resolve floor handles: %w", err)}
 	}
-	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published})
+	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, PullWork: floorPullWork(store, env, session, roster)})
 }
 
 // floorStep builds the watch loop's floor step. With no recipients it
@@ -135,8 +139,36 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, AfterServiceGap: afterGap}), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, AfterServiceGap: afterGap, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
 	}, log: log}
+}
+
+// floorPullWork leaves the ordinary published floor check offline. Before a
+// seat is told to pull, use the same live candidate query as dispatch next.
+func floorPullWork(store board.Store, env board.Env, session string, roster []board.RosterEntry) func(context.Context) (string, string, error) {
+	return func(ctx context.Context) (string, string, error) {
+		cfg, err := (route.Walker{}).FindAmqrcForRoot(filepath.Join(store.BaseRoot, session))
+		if errors.Is(err, route.ErrAmqrcNotFound) {
+			return "", "", nil
+		}
+		if err != nil {
+			return "", "", err
+		}
+		lead, err := cfg.DispatchLead()
+		if err != nil || !slices.ContainsFunc(roster, func(r board.RosterEntry) bool {
+			return r.ValidHandle && r.Session == session && r.Handle == lead
+		}) {
+			return "", "", nil
+		}
+		ctx, cancel := context.WithTimeout(ctx, board.SourceTimeout)
+		defer cancel()
+		beads := dispatch.Beads{Run: func(argv []string) ([]byte, error) { return env.Run.Run(ctx, env.Dir, argv) }}
+		cards, err := beads.ReadyFleet()
+		if err != nil || len(cards) == 0 {
+			return "", "", err
+		}
+		return lead, cards[0].ID, nil
+	}
 }
 
 // heldFloorRoster derives the completed read's notice identities without

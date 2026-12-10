@@ -121,7 +121,6 @@ type Problem struct {
 	noticeText       string
 	readyTitle       string
 	readyWait        time.Duration
-	claimCommand     string
 	seatNudge        string
 	idleSeats        []Participant
 	requester        Participant
@@ -336,11 +335,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 					seat = st.Session + "/" + seat
 				}
 				claimCmd := claimCommandForSeat(top, st.Handle)
-				added := add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), claimCmd))
-				if added != nil {
-					added.readyTitle = top.Title
-					added.claimCommand = claimCmd
-				}
+				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), claimCmd))
 			}
 		} else if beadsSourceHealthy(m.Sources) {
 			slices.Sort(idleLabels)

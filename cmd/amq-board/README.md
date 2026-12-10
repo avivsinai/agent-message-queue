@@ -585,7 +585,7 @@ recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
 recipients are distinct and validated live before the first send.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
-notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` immediately with the bead's seat-bound `bd --actor <handle> update <id> --claim` command; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
+notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
 age of the work does not decide escalation. No seat receives a second notice,
 the same delivered pair suppresses it. For `ready_not_started` and `seat_silent_on_work`, an owing seat that is absent from the

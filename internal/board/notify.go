@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -29,6 +30,8 @@ type InputRunner interface {
 type NotifyPlan struct {
 	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
 	AfterServiceGap bool
+	// PullWork reads the project lead and the first claimable fleet item.
+	PullWork        func(context.Context) (lead, item string, err error)
 	Sender, Session string
 	Recipients      []string
 	Roster          []RosterEntry
@@ -164,6 +167,18 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			delivered[plan.deliveredPair(problem.Incident(), recipient)] = sentAt
 			return plan.Store.writeDelivered(delivered)
 		}
+		pullWork := sync.OnceValues(func() (string, string) {
+			if plan.PullWork == nil {
+				return "", ""
+			}
+			lead, item, err := plan.PullWork(ctx)
+			if err != nil {
+				failures = append(failures, err)
+				canPrune = false
+				return "", ""
+			}
+			return lead, item
+		})
 		for _, problem := range problems {
 			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
 				// This lead has no idle seat to load. The global floor check
@@ -182,6 +197,20 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if problem.Kind == ProblemSourceFailed {
 				// A failed source can hide an ongoing incident for this pass.
 				canPrune = false
+			}
+			pullable := false
+			if problem.Kind == ProblemIdleSeatReadyWork {
+				if slices.Contains(plan.Recipients, problem.Handle) {
+					continue
+				}
+				if _, eligible := plan.readySeatRecipients(problem); eligible && beadsSourceHealthy(report.Model.Sources) {
+					lead, item := pullWork()
+					if item != "" && lead != "" && lead != problem.Handle {
+						problem.CardID = "bead:" + item
+						problem.Text = fmt.Sprintf("%s is idle while fleet work is ready: %s", participantLabel(Participant{Session: problem.Session, Handle: problem.Handle}), item)
+						pullable = true
+					}
+				}
 			}
 			incident := problem.Incident()
 			if incident == "" {
@@ -223,10 +252,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			case ProblemReadyNotBegun, ProblemSeatSilentOnWork:
 				recipients, seatTargeted = plan.readySeatRecipients(problem)
 			case ProblemIdleSeatReadyWork:
-				if slices.Contains(plan.Recipients, problem.Handle) {
-					continue
+				if pullable {
+					recipients, seatTargeted = []string{problem.Handle}, true
 				}
-				recipients, seatTargeted = plan.readySeatRecipients(problem)
 			case ProblemStackBaseMerged:
 				if !sourceComplete(report.Model, "github") {
 					canPrune = false
@@ -444,7 +472,7 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 			// this current-head failure with its concrete check and URL.
 			text = problem.Text
 		case ProblemIdleSeatReadyWork:
-			text = fmt.Sprintf("You are idle and ready work is waiting: %s. Claim it with `%s`, or tell the lead in one line why not.", cleanTitle(problem.readyTitle), problem.claimCommand)
+			text = "run amq dispatch next"
 		case ProblemSeatSilentOnWork:
 			if problem.seatNudge != "" {
 				text = problem.seatNudge

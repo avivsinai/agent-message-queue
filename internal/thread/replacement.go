@@ -20,8 +20,8 @@ func ValidSuccessor(opener, successor *Entry) bool {
 }
 
 func validSuccessorSender(opener, successor *Entry) bool {
-	orig, next := senderOf(opener), senderOf(successor)
-	if opener.From == successor.From && orig == next {
+	orig, next := requesterOf(opener), senderOf(successor)
+	if opener.requesterHandle() == successor.From && orig == next {
 		return true
 	}
 	return orig.Project == "" && next.Project == "" &&
@@ -43,7 +43,7 @@ func ReplacementID(opener, marker *Entry) (string, string) {
 	if id == "" || strings.TrimSpace(reason) == "" || !slices.ContainsFunc(marker.To, func(h string) bool { return slices.Contains(opener.To, h) }) {
 		return "", ""
 	}
-	requester, from := senderOf(opener), senderOf(marker)
+	requester, from := requesterOf(opener), senderOf(marker)
 	if from != requester {
 		w, ok := OwnerWithdrawalFrom(marker)
 		if !ok || requester.Project != "" || w.Requester != requester.Handle || requester.Session != from.Session {
