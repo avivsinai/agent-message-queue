@@ -66,7 +66,7 @@ func (p Problem) Incident() string {
 	parts := []string{string(p.Kind)}
 	switch p.Kind {
 	case ProblemSeatModelError:
-		parts = append(parts, p.Session, p.Handle, p.modelStop.SessionID, p.modelStop.Detail)
+		parts = append(parts, p.Session, p.Handle, p.modelStop.Model, modelErrorNoticeClass(p.modelStop))
 	case ProblemSeatStalled, ProblemSeatAtLimit:
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemSeatSilentOnWork:
@@ -125,6 +125,7 @@ type Problem struct {
 	// noticeText overrides Text for floor mail notices when check --json
 	// retains a fuller list than the short message body should carry.
 	noticeText       string
+	dialogWhat       string
 	readyTitle       string
 	readyWait        time.Duration
 	seatNudge        string
@@ -171,6 +172,34 @@ func requesterUnreachable(ask Ask, unreachable []UnreachableRequester) bool {
 		}
 	}
 	return false
+}
+
+func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
+	d := st.Dialog
+	if d == nil || (d.State != "open" && d.State != "unconfirmed") {
+		return Problem{}, false
+	}
+	seat := st.Handle
+	if st.Session != "" {
+		seat = st.Session + "/" + seat
+	}
+	p := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, dialogWhat: d.What}
+	if d.OpenedAt.IsZero() {
+		if d.State == "open" {
+			return Problem{}, false
+		}
+		p.CardID = "unknown"
+		p.Text = seat + " may still wait on a prompt, opened at an unknown time, not confirmed"
+		return p, true
+	}
+	p.CardID = d.OpenedAt.UTC().Format(time.RFC3339)
+	wait := age(now.Sub(d.OpenedAt))
+	if d.State == "unconfirmed" {
+		p.Text = fmt.Sprintf("%s may still wait on a prompt, opened %s ago, not confirmed", seat, wait)
+	} else {
+		p.Text = fmt.Sprintf("%s waits on a prompt, %s", seat, wait)
+	}
+	return p, true
 }
 
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
@@ -227,11 +256,6 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		problems = append(problems, problem)
 		return &problems[len(problems)-1]
 	}
-	addSeat := func(st Station, id, text string) *Problem {
-		problem := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, CardID: id, Text: text}
-		problems = append(problems, problem)
-		return &problems[len(problems)-1]
-	}
 	readyBeads := unassignedReadyBeads(m)
 	var idleSeats []Station
 	var idleLabels []string
@@ -245,19 +269,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		if st.Session != "" {
 			dialogSeat = st.Session + "/" + dialogSeat
 		}
-		if d := st.Dialog; d != nil && (d.State == "open" || d.State == "unconfirmed") {
-			if wait := now.Sub(d.OpenedAt); !d.OpenedAt.IsZero() && wait > cfg.DialogWait {
-				text := fmt.Sprintf("%s waits on a prompt, %s", dialogSeat, age(wait))
-				if d.State == "unconfirmed" {
-					text = fmt.Sprintf("%s may still wait on a prompt, opened %s ago, not confirmed", dialogSeat, age(wait))
-				}
-				addSeat(st, d.OpenedAt.UTC().Format(time.RFC3339), text)
-			} else if d.State == "unconfirmed" && d.OpenedAt.IsZero() {
-				// A marker with no opened_at (a corrupt one) shares one
-				// unknown key per seat, so it notices once, not again.
-				addSeat(st, "unknown",
-					fmt.Sprintf("%s may still wait on a prompt, opened at an unknown time, not confirmed", dialogSeat))
-			}
+		if p, ok := st.waitingDialogProblem(now); ok && (st.Dialog.OpenedAt.IsZero() || now.Sub(st.Dialog.OpenedAt) > cfg.DialogWait) {
+			problems = append(problems, p)
 		}
 		switch st.State {
 		case StationModelError:
