@@ -72,36 +72,40 @@ type wakeConfig struct {
 	cohortUnreadable          bool                   // set by each inbox scan: a pending file has no readable header id
 	// settingsSource reads .wake.settings (raw bytes, whether it exists). nil
 	// disables live settings: direct loop tests and legacy callers.
-	settingsSource                func() ([]byte, bool, error)
-	settingsObserved              wakeSettingsObservation
-	machineSettingsSource         func() ([]byte, bool, error) // reads ~/.amq/wake.settings with settingsSource; nil = no machine layer
-	machineSettingsObserved       wakeSettingsObservation
-	machineSettingsPath           string             // resolved machine file path, for messages
-	settingsLayers                wakeSettingsLayers // the last good docs cfg.settings is made of
-	settingsUnseeded              bool               // an unseeded resume runs argv settings until its seed lands
-	settingsTicks                 <-chan time.Time
-	holdPolicyChanged             bool                                             // consumed by the next inbox scan that builds holds
-	attendedChanged               bool                                             // an attended change reset the cohort: the next scan delivers what waits
-	dialogSource                  func(now time.Time) (wakeDialogState, error)     // reads .wake.dialog; nil = no dialog guard (direct loop tests)
-	piBridgeLivenessRead          func(now time.Time) (wakePiBridgeLiveness, bool) // reads the pi bridge heartbeat; nil = the real file read
-	piBridgeOwnerProof            func(pid int) error                              // proves the bridge pid is the wake owner process; nil = the real proof
-	piBridgeResultsSeen           map[string]bool                                  // doorbell result files the attempt ledger already recorded
-	piBridgeAttemptsProcessed     map[string]bool                                  // doorbell attempts whose decision this wake already acted on
-	piBridgeParkedAttempts        map[string]bool                                  // attempt ids published as non-stacking offers, retained until their groups retire
-	piBridgeCadenceDone           map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
-	piBridgeHold                  wakePiBridgeHoldLog                              // the last logged hold and its unread cohort
-	piBridgeHoldActive            bool                                             // the uncertain bridge owns the held-notice ladder
-	lastPiBridgeBypassDetail      string                                           // R4: named reason why the pi bridge was not used on a pi-family terminal write
-	commands                      *wakeCommands                                    // the owner command queue the wake types (wakecmd); nil = none
-	dialogHold                    wakeDialogState                                  // the state last held for, so each change logs once
-	dialogHoldBusy                bool                                             // the last hold was a busy harness turn, so a change of cause logs once
-	dialogHoldGeneration          string                                           // the marker version the held notice ladder belongs to
-	dialogHoldReason              func(time.Time) wakeDialogHoldCause              // why the marker holds input; nil = a generic dialog
-	dialogHoldDetail              func(now time.Time) string                       // the marker's event, kind, harness, tool and age for the wake log; nil = none
-	desktopNotify                 func(title, body string) error                   // the held-doorbell desktop notice; nil = none (direct loop tests)
-	startupTrustRelease           func() bool                                      // a Startup marker closed only by the harness's trust record; nil = never
-	startupReleaseAttempted       bool                                             // input reached the terminal after a trust release
-	startupInputProven            bool                                             // a drain followed a post-release attempt, so the harness accepts input
+	settingsSource            func() ([]byte, bool, error)
+	settingsObserved          wakeSettingsObservation
+	machineSettingsSource     func() ([]byte, bool, error) // reads ~/.amq/wake.settings with settingsSource; nil = no machine layer
+	machineSettingsObserved   wakeSettingsObservation
+	machineSettingsPath       string             // resolved machine file path, for messages
+	settingsLayers            wakeSettingsLayers // the last good docs cfg.settings is made of
+	settingsUnseeded          bool               // an unseeded resume runs argv settings until its seed lands
+	settingsTicks             <-chan time.Time
+	holdPolicyChanged         bool                                             // consumed by the next inbox scan that builds holds
+	attendedChanged           bool                                             // an attended change reset the cohort: the next scan delivers what waits
+	dialogSource              func(now time.Time) (wakeDialogState, error)     // reads .wake.dialog; nil = no dialog guard (direct loop tests)
+	piBridgeLivenessRead      func(now time.Time) (wakePiBridgeLiveness, bool) // reads the pi bridge heartbeat; nil = the real file read
+	piBridgeOwnerProof        func(pid int) error                              // proves the bridge pid is the wake owner process; nil = the real proof
+	piBridgeResultsSeen       map[string]bool                                  // doorbell result files the attempt ledger already recorded
+	piBridgeAttemptsProcessed map[string]bool                                  // doorbell attempts whose decision this wake already acted on
+	piBridgeParkedAttempts    map[string]bool                                  // attempt ids published as non-stacking offers, retained until their groups retire
+	piBridgeCadenceDone       map[string]bool                                  // doorbell attempts whose presentation already advanced the cohort's cadence
+	piBridgeHold              wakePiBridgeHoldLog                              // the last logged hold and its unread cohort
+	piBridgeHoldActive        bool                                             // the uncertain bridge owns the held-notice ladder
+	lastPiBridgeBypassDetail  string                                           // R4: named reason why the pi bridge was not used on a pi-family terminal write
+	commands                  *wakeCommands                                    // the owner command queue the wake types (wakecmd); nil = none
+	dialogHold                wakeDialogState                                  // the state last held for, so each change logs once
+	dialogHoldBusy            bool                                             // the last hold was a busy harness turn, so a change of cause logs once
+	dialogHoldGeneration      string                                           // the marker version the held notice ladder belongs to
+	dialogHoldReason          func(time.Time) wakeDialogHoldCause              // why the marker holds input; nil = a generic dialog
+	dialogHoldDetail          func(now time.Time) string                       // the marker's event, kind, harness, tool and age for the wake log; nil = none
+	desktopNotify             func(title, body string) error                   // the held-doorbell desktop notice; nil = none (direct loop tests)
+	startupTrustRelease       func() bool                                      // a Startup marker closed only by the harness's trust record; nil = never
+	startupReleaseAttempted   bool                                             // input reached the terminal after a trust release
+	startupInputProven        bool                                             // a drain followed a post-release attempt, so the harness accepts input
+	// set by each inbox scan alongside cohortIDs; no message body is read
+	cohortUrgentIDs               []string
+	piBridgeUrgentHoldOnce        bool
+	piBridgeUrgentSeen            map[string]bool
 	recordSettingsApplied         func(wakeSettingsAppliedStatus) error
 	pendingSettingsApplied        *wakeSettingsAppliedStatus
 	doorbellNow                   func() time.Time
@@ -794,6 +798,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		noteWakeSettingsApplied(cfg, cfg.settingsLayers.appliedStatus(cfg.settingsObserved, cfg.machineSettingsObserved))
 	}
 	cfg.cohortIDs = wakeMessageIDs(messages)
+	cfg.cohortUrgentIDs = wakeUrgentMessageIDs(messages)
 	cfg.cohortUnreadable = unreadable
 	if cfg.notificationAttempt != nil && !wakeCohortStillEligible(cfg.notificationAttemptPhysical, currentPending) {
 		cfg.closeCancelledProviderAttempt()
@@ -1424,6 +1429,8 @@ func deliverNewMessageNotification(
 	// delivery paths. Only the one-queued-ask bridge can take it.
 	bridge := cfg.runPiBridgeDoorbellAttempt(notice.output)
 	cfg.notePiBridgeHold(bridge, pending)
+	cfg.maybePublishPiUrgentSteer(bridge, now)
+	cfg.notePiBridgeUrgentSteerResult(cfg.piBridgeInspectLiveness(now))
 	switch bridge.outcome {
 	case wakePiBridgeError:
 		return bridge.err

@@ -67,13 +67,21 @@ recovery does not resend notices for ongoing incidents.
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
 | `--view team` | Declared session teams, derived Mission and Repo facts, shared seat facts and a bounded direct conversation. |
-| `--view cost` | Account limits and fleet, model and seat usage at list prices. |
+| `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
+
+The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
+
+The page-header links select one local-history window for machine-wide totals, teams/models and By project. They also select the matching 5 h or 7 d project/fleet presentation. For 30 d and All, plan limits remain visible and the page explains that the board has no matching project/fleet window. Model JSON keeps the full project source facts; window selection does not recollect them. The lower project/fleet card reports its separate account and status-line sources, with native or list-price estimates, so its seat figures can differ from local history. The combined page keeps one Plan limits card and one visible By model table. Local-history models take precedence; account-facts models remain when machine totals are unavailable. Standalone Cost keeps its existing account and limits presentation. The project/fleet money line, when shown, precedes the price date and limit bars.
+
+Native history session IDs and paths do not enter the public machine projection. An ordinary project uses its folder name. The exact home directory uses the label `Home`. A folder name containing a native transcript UUID uses its opaque project reference.
+
+History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read failed. After a failed write or document read, that age is the retained document's age, not the failed attempt's age; the attempt time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
 
 Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
 `decided[].reply_disposition` is `recorded` or `not_recorded` from the published
@@ -738,7 +746,10 @@ snapshot, `2` bad invocation. `--json` returns `amq/board-check/v1`.
 status message with label `floor` for each new incident to each listed
 recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
-recipients are distinct and validated live before the first send.
+listed recipients are distinct and validated live before the first send.
+If a listed recipient is itself the affected seat in the routed session, the
+owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
+`seat_at_limit`, and `in_progress_not_worked` notices once per incident.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
 notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
@@ -758,6 +769,9 @@ initial two-minute delay. A successful `amq send` proves inbox submission,
 not wake acknowledgment. Intermediate user/tool rows and missing or
 in-flight evidence retain the schedule; only affirmative completion,
 a terminal error, or a concrete conversation replacement clears it.
+A later completed turn on the same model from another seat in the same
+session makes a waiting retry due on the next floor check. The floor
+uses the model and timestamp from the completed assistant message.
 An uncertain `send` result retries at bounded 6, 12, and 24 minute slots
 after the previous reservation, with at most three reconciliation attempts. A later observed
 mailbox drain resolves that possible submission without another injection.
@@ -839,6 +853,14 @@ notices fired, rework rounds. The numbers measure recorded messages,
 not how well an agent worked. The owner-wait line reports how long
 your own requests waited on you, blocking ones apart, and what still
 waits now.
+
+Retro JSON also has an `owner_audits` list. Each row identifies a retained
+review finding by `reviewed_event` and zero-based `index`. A decided row has
+`disposition` and `decision_message_id`; an unknown row has `reason_code`:
+`unaudited`, `missing_ref`, `duplicate`, `not_owner`, or `conflict`. Only the
+owner's exact `user/outbox/sent` decision qualifies. A matching reviewed event
+and task are required, and multiple conflicting decisions stay unknown. The
+list contains no message bodies. Text retro does not add these rows.
 
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
@@ -1105,6 +1127,36 @@ duplicate. Two concurrent legacy publications that interrupt one sync
 commit leave the failing command printing
 `another writer published during this commit; run the command again`;
 no publication is lost.
+
+The served history windows are `5h`, `7d`, `30d` and `all`; an omitted or
+invalid `history_window` selects `7d`. The header uses ordinary document
+links and marks the selected window with `aria-current`; it needs neither
+JavaScript nor a form. Each completed HTML, model and pane
+render retains its own window variant, bounded to those four windows for the
+current publication. A request receives a copy of its selected render, so
+another reader cannot replace it. Refreshes use one completion signal per
+refresh; successive readers cannot reuse a wait group that is still waking.
+
+The machine card follows the reference order: total, Teams and sessions,
+then By model. Its figures and their sources are:
+
+| Field | Source and meaning |
+| --- | --- |
+| List-price dollars and tokens | The selected window of the locally merged transcript history. Dollars are a list-price equivalent, not billed spend; priced zero stays zero, unknown price stays unknown, and unpriced tokens remain visible. |
+| Prices as of | The existing `UsageView.PricesAsOf`, not the history collection clock. The cost basis does not change by billing provider. |
+| Team, seat, role and program | The shared `TeamSeat` metadata for an exact session/handle. Role underscores become spaces; program is its harness. No role is inferred from a transcript. Team and seat rows sort by descending known cost, then name. |
+| This project, not a team seat | Buckets outside declared teams whose CWD is the loaded project directory or its descendant. These are lexical comparisons against the loaded model; rendering resolves or reads no paths. |
+| Other on this machine | The other buckets, including other unmapped sessions. A count and up to ten cost-sorted safe project IDs are shown; the total still includes every selected other bucket. |
+| Subagent cost | The labelled share of matching subagent rows inside the inclusive seat and team costs. It is never added a second time. |
+| Models and no-price labels | Token totals by model/harness. `No price` means tokens exist without a current price. It never means `$0.00`. |
+
+Team and group totals are nullable when no bucket was recorded; metadata-only
+seats don't acquire zero usage. Publication age and normalized failures use
+the history journal as described for collection. Component counters, scan
+limits and capacity diagnostics stay under the closed History status details.
+Raw transcript paths and native history IDs don't enter HTML, text or JSON;
+project labels and the other-session IDs are safe labels and deterministic
+opaque IDs.
 
 A base-roster seat's Floor plate also has a Message form. Message sends
 `todo`; Request sends `question`, with text limited to 64 KiB. The server

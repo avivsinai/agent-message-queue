@@ -72,6 +72,10 @@
         },
         {
           "type": "generic",
+          "path": "skills/amq-quality-audit/SKILL.md"
+        },
+        {
+          "type": "generic",
           "path": "skills/amq-quality-tuner/SKILL.md"
         }
       ]

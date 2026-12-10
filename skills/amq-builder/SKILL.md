@@ -1,6 +1,6 @@
 ---
 name: amq-builder
-version: 0.248.0 # x-release-please-version
+version: 0.249.0 # x-release-please-version
 description: "Work as the builder seat of an AMQ fleet. Use when a seat is told to act as the builder or receives a brief to build: do the work in the brief's scope, hand the candidate to the named reviewer, and report the result. Not for leading a fleet (use amq-lead) or for AMQ command mechanics (use amq-cli)."
 metadata:
   short-description: The builder seat of an AMQ fleet
@@ -22,7 +22,7 @@ Build what the brief asks, hand the candidate to the named reviewer, and report 
 
 ## Pulling ready work
 
-Finish current cards, todos and reviews before running `amq dispatch next`.
+Hold one card at a time: `amq dispatch next` refuses while you hold an in-progress card, including one that waits on its reviewer. Run it in the same turn as the card closes (landed, or finished by the lead), and whenever you hold no card and owe no todo or review.
 
 Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails (reclaimed or closed), stop and check with the lead.
 

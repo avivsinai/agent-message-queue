@@ -80,7 +80,7 @@ checks production imports across build targets.
 
 | Layer | Responsibility and packages |
 | --- | --- |
-| Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity}`. Imports stay within the bus. |
+| Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity,reviewaudit}`. Imports stay within the bus. |
 | Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
 | Factory | Fleet projection in `internal/board/...`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
@@ -306,7 +306,7 @@ review. See docs/release.md.
   present tense; put a known limitation as one sentence beside an issue link;
   no historical narration; plans and frozen specs belong in issues, PRs, or the
   AMQ spec workflow).
-- Skills: canonical directories live in `skills/{amq-board,amq-builder,amq-cli,amq-lead,amq-quality-tuner,amq-remote,amq-reviewer,amq-spec}/`
+- Skills: canonical directories live in `skills/{amq-board,amq-builder,amq-cli,amq-lead,amq-quality-audit,amq-quality-tuner,amq-remote,amq-reviewer,amq-spec}/`
   (`.claude/skills/`, `.agents/skills/`, `.grok/skills/` are symlinks). Edit
   canonical directories only, do not create divergent copies, and run
   `make check-skills`; project skills take precedence over user installations.

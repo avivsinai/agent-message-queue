@@ -47,11 +47,12 @@ type RetroOwnerWait struct {
 
 // RetroView is the measured request history since a time.
 type RetroView struct {
-	Since     time.Time          `json:"since"`
-	Requests  int                `json:"requests"`
-	Seats     []RetroSeat        `json:"seats"`
-	Escapes   RetroEscapeSummary `json:"escapes"`
-	OwnerWait *RetroOwnerWait    `json:"owner_wait,omitempty"`
+	Since       time.Time          `json:"since"`
+	Requests    int                `json:"requests"`
+	Seats       []RetroSeat        `json:"seats"`
+	Escapes     RetroEscapeSummary `json:"escapes"`
+	OwnerWait   *RetroOwnerWait    `json:"owner_wait,omitempty"`
+	OwnerAudits []OwnerAudit       `json:"owner_audits"`
 }
 
 type retroSamples struct {
@@ -74,7 +75,12 @@ func (s Snapshot) retroRange(since, now, until time.Time, cfg Config) RetroView 
 	if !until.IsZero() {
 		escapeUntil = until
 	}
-	view := RetroView{Since: since, Seats: []RetroSeat{}, Escapes: s.RetroEscapes(since, escapeUntil)}
+	view := RetroView{
+		Since:       since,
+		Seats:       []RetroSeat{},
+		Escapes:     s.RetroEscapes(since, escapeUntil),
+		OwnerAudits: []OwnerAudit{},
+	}
 	type seatKey struct{ session, handle string }
 	seats := map[seatKey]*retroSamples{}
 	for _, ns := range s.requestNamespaces() {

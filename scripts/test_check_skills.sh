@@ -9,7 +9,8 @@ cleanup() { rm -rf "$FIX"; }
 trap cleanup EXIT INT TERM
 
 mkdir -p "$FIX/skills/amq-cli" "$FIX/skills/amq-spec" "$FIX/skills/amq-remote" "$FIX/skills/amq-board" "$FIX/skills/amq-lead" \
-	"$FIX/skills/amq-builder" "$FIX/skills/amq-reviewer" "$FIX/skills/amq-quality-tuner" \
+	"$FIX/skills/amq-builder" "$FIX/skills/amq-reviewer" "$FIX/skills/amq-quality-audit" \
+	"$FIX/skills/amq-quality-tuner" \
 	"$FIX/.claude/skills" "$FIX/.agents/skills" "$FIX/.grok/skills"
 printf -- '---\nname: amq-cli\ndescription: cli\n---\n' >"$FIX/skills/amq-cli/SKILL.md"
 printf -- '---\nname: amq-spec\ndescription: spec\n---\n' >"$FIX/skills/amq-spec/SKILL.md"
@@ -18,6 +19,7 @@ printf -- '---\nname: amq-board\ndescription: board\n---\n' >"$FIX/skills/amq-bo
 printf -- '---\nname: amq-lead\ndescription: lead\n---\n' >"$FIX/skills/amq-lead/SKILL.md"
 printf -- '---\nname: amq-builder\ndescription: builder\n---\n' >"$FIX/skills/amq-builder/SKILL.md"
 printf -- '---\nname: amq-reviewer\ndescription: reviewer\n---\n' >"$FIX/skills/amq-reviewer/SKILL.md"
+printf -- '---\nname: amq-quality-audit\ndescription: quality audit\n---\n' >"$FIX/skills/amq-quality-audit/SKILL.md"
 printf -- '---\nname: amq-quality-tuner\ndescription: quality tuner\n---\n' >"$FIX/skills/amq-quality-tuner/SKILL.md"
 for dest in .claude .agents .grok; do
 	ln -s ../../skills/amq-cli "$FIX/$dest/skills/amq-cli"
@@ -27,6 +29,7 @@ for dest in .claude .agents .grok; do
 	ln -s ../../skills/amq-lead "$FIX/$dest/skills/amq-lead"
 	ln -s ../../skills/amq-builder "$FIX/$dest/skills/amq-builder"
 	ln -s ../../skills/amq-reviewer "$FIX/$dest/skills/amq-reviewer"
+	ln -s ../../skills/amq-quality-audit "$FIX/$dest/skills/amq-quality-audit"
 	ln -s ../../skills/amq-quality-tuner "$FIX/$dest/skills/amq-quality-tuner"
 done
 
