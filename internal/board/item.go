@@ -386,8 +386,7 @@ type Result struct {
 	Coverage   Coverage
 	ObservedAt time.Time
 	Version    string
-	// BeadIDs is the bead vocabulary (beads source only): every non-closed
-	// bead id -> its stored status.
+	// BeadIDs maps the IDs observed by this Beads read to their stored statuses.
 	BeadIDs map[string]string
 	// Feeds lists the columns this source can fill, so an empty column names
 	// the sources that did not fully assess it.

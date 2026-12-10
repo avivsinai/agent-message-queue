@@ -560,7 +560,8 @@ read-only.
   unanswered question, or takes the stated default for an unanswered
   ruling.
 - `news_overdue`: a request's first-news clock passed without news
-  from its owner.
+  from its owner. The floor skips a local request whose task reference names
+  a closed Beads card.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.

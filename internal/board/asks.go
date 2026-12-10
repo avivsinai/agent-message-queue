@@ -23,6 +23,9 @@ type Ask struct {
 	Opened       time.Time   `json:"opened,omitzero"`
 	ReplyBy      time.Time   `json:"reply_by,omitzero"`
 	NewsBy       time.Time   `json:"news_by,omitzero"`
+	// closedBead suppresses first-news notices while the bus request awaits settlement.
+	closedBead bool
+
 	// answer is the route of an ask owed by the owner handle.
 	answer *ObligationFacts
 
@@ -154,6 +157,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 			Key: key, Kind: m.Kind, Ruling: slices.Contains(m.Labels, "ruling"), Subject: m.Subject,
 			From: Participant(ob.Requester), Owner: Participant(ob.Owner), Human: human,
 			Opened: ob.Opener.RawTime.UTC(), ReplyBy: due, NewsBy: news, OwnerReplied: ob.OwnerReplied,
+			closedBead: !news.IsZero() && s.closedRequestBead(m) != "",
 		})
 		if human {
 			asks[len(asks)-1].answer = obligationAnswer(ob)
