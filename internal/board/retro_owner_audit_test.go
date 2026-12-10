@@ -1,0 +1,172 @@
+package board
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+type ownerAuditFixture struct {
+	t     *testing.T
+	root  string
+	files *fsq.DeliveryRoot
+	state Snapshot
+}
+
+func newOwnerAuditFixture(t *testing.T) *ownerAuditFixture {
+	t.Helper()
+	rootPath := t.TempDir()
+	if err := fsq.EnsureRootDirs(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files, err := fsq.OpenDeliveryRoot(rootPath, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = files.Close() })
+	return &ownerAuditFixture{t: t, root: rootPath, files: files, state: Snapshot{Messages: map[string]Message{}}}
+}
+
+func ownerAuditMessageID(n int) string {
+	return fmt.Sprintf("2026-01-02T03-04-%02d.006Z_pid123_abcd%04d", n, n)
+}
+
+func (f *ownerAuditFixture) reviewed(eventID, suffix, task string, findings int) {
+	f.t.Helper()
+	items := []any{}
+	for i := 0; i < findings; i++ {
+		items = append(items, map[string]any{"sev": "med", "miss": "X2", "in_brief": true})
+	}
+	message := Message{Namespace: f.root, Root: f.root, Key: f.root + "#" + eventID + suffix, ID: eventID, Kind: format.KindReviewResponse,
+		Context: map[string]any{"event": "reviewed", "task": task, "findings": items}, Body: "private review text"}
+	f.state.Messages[message.Key] = message
+}
+
+func (f *ownerAuditFixture) decision(id, reviewedEvent, task, from string, dispositions ...reviewaudit.Disposition) {
+	f.t.Helper()
+	items := []any{}
+	for _, item := range dispositions {
+		items = append(items, map[string]any{"index": float64(item.Index), "disposition": item.Disposition})
+	}
+	context := map[string]any{"event": reviewaudit.DecisionEvent, "version": float64(1), "task": task, "reviewed_event": reviewedEvent, "dispositions": items}
+	message := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: from, To: []string{"lead"},
+		Thread: "owner-audit", Created: "2026-01-02T03:04:05Z", Kind: format.KindDecision, Context: context}, Body: "private decision text"}
+	data, err := message.Marshal()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if err := f.files.EnsureAgentDir(from, fsq.MailboxOutboxSent); err != nil {
+		f.t.Fatal(err)
+	}
+	directory := "agents/" + from + "/outbox/sent"
+	if _, err := f.files.WriteFileAtomic(directory, id+".md", data, 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	stored := Message{Namespace: f.root, Root: f.root, Key: f.root + "#" + id, ID: id, Kind: format.KindDecision, From: from, Context: context, Body: message.Body}
+	f.state.Messages[stored.Key] = stored
+}
+
+func TestProjectOwnerAuditsMixedVerdictsAndUnaudited(t *testing.T) {
+	f := newOwnerAuditFixture(t)
+	reviewed := ownerAuditMessageID(1)
+	decision := ownerAuditMessageID(2)
+	unaudited := ownerAuditMessageID(3)
+	f.reviewed(reviewed, "", "demo-1", 3)
+	f.reviewed(unaudited, "", "demo-2", 1)
+	f.decision(decision, reviewed, "demo-1", thread.HumanHandle,
+		reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree},
+		reviewaudit.Disposition{Index: 1, Disposition: reviewaudit.FalseAlarm},
+		reviewaudit.Disposition{Index: 2, Disposition: reviewaudit.NotWorthIt})
+	got := f.state.ProjectOwnerAudits()
+	want := []OwnerAudit{
+		{ReviewedEvent: reviewed, Index: 0, Disposition: reviewaudit.Agree, DecisionMessageID: decision},
+		{ReviewedEvent: reviewed, Index: 1, Disposition: reviewaudit.FalseAlarm, DecisionMessageID: decision},
+		{ReviewedEvent: reviewed, Index: 2, Disposition: reviewaudit.NotWorthIt, DecisionMessageID: decision},
+		{ReviewedEvent: unaudited, Index: 0, ReasonCode: "unaudited"},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("owner audits = %#v, want %#v", got, want)
+	}
+	data, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "private") {
+		t.Fatalf("owner audits expose message bodies: %s", data)
+	}
+}
+
+func TestProjectOwnerAuditsUnknownReasons(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		reason        string
+		reviewedEvent string
+		index         int
+		setup         func(*ownerAuditFixture, string, string)
+	}{
+		{"agent copy", "not_owner", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "agent", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		}},
+		{"duplicate", "duplicate", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+			f.decision(ownerAuditMessageID(12), reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		}},
+		{"conflict", "conflict", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+			f.decision(ownerAuditMessageID(12), reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.FalseAlarm})
+		}},
+		{"missing reviewed event", "missing_ref", ownerAuditMessageID(20), 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, ownerAuditMessageID(20), "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		}},
+		{"missing finding index", "missing_ref", "", 2, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 2, Disposition: reviewaudit.Agree})
+		}},
+		{"wrong task", "missing_ref", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "other", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		}},
+		{"duplicate within decision", "duplicate", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree}, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		}},
+		{"ambiguous reviewed event", "conflict", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.reviewed(reviewed, "-second", "other", 1)
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwnerAuditFixture(t)
+			reviewed, decision := ownerAuditMessageID(1), ownerAuditMessageID(2)
+			f.reviewed(reviewed, "", "demo", 1)
+			tc.setup(f, reviewed, decision)
+			got := f.state.ProjectOwnerAudits()
+			targetEvent := tc.reviewedEvent
+			if targetEvent == "" {
+				targetEvent = reviewed
+			}
+			found := 0
+			for _, audit := range got {
+				if audit.ReviewedEvent == targetEvent && audit.Index == tc.index && audit.ReasonCode == tc.reason {
+					found++
+					if audit.Disposition != "" || audit.DecisionMessageID != "" {
+						t.Fatalf("unknown audit has a decision: %#v", audit)
+					}
+				} else if audit.ReasonCode != "unaudited" {
+					t.Fatalf("unexpected owner audit %#v in %#v", audit, got)
+				}
+			}
+			if found != 1 {
+				t.Fatalf("owner audits = %#v, want %s[%d] unknown %q", got, targetEvent, tc.index, tc.reason)
+			}
+		})
+	}
+}

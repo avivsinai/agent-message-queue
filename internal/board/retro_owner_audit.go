@@ -1,0 +1,231 @@
+package board
+
+import (
+	"cmp"
+	"slices"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+// OwnerAudit is one immutable finding reference and its owner disposition.
+// ReasonCode is empty for a decided finding; unknown rows never contain text.
+type OwnerAudit struct {
+	ReviewedEvent     string `json:"reviewed_event"`
+	Index             int    `json:"index"`
+	Disposition       string `json:"disposition,omitempty"`
+	DecisionMessageID string `json:"decision_message_id,omitempty"`
+	ReasonCode        string `json:"reason_code,omitempty"`
+}
+
+type ownerAuditRef struct {
+	reviewedEvent string
+	index         int
+}
+
+type reviewedFindings struct {
+	task       string
+	findings   int
+	conflicted bool
+}
+
+type ownerAuditCandidate struct {
+	audit OwnerAudit
+	valid bool
+}
+
+// ProjectOwnerAudits resolves owner decisions against retained reviewed
+// events. Only immutable decisions in the owner's outbox/sent qualify.
+func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
+	origins := map[string]reviewedFindings{}
+	messages := make([]Message, 0, len(s.Messages))
+	for _, message := range s.Messages {
+		messages = append(messages, message)
+	}
+	slices.SortFunc(messages, func(a, b Message) int { return cmp.Compare(a.Key, b.Key) })
+	for _, message := range messages {
+		task, count, ok := reviewedEventFindings(message)
+		if !ok {
+			continue
+		}
+		origin, exists := origins[message.ID]
+		if !exists {
+			origins[message.ID] = reviewedFindings{task: task, findings: count}
+			continue
+		}
+		if origin.task != task {
+			origin.task = ""
+			origin.conflicted = true
+		}
+		if origin.findings != count {
+			origin.conflicted = true
+			origin.findings = max(origin.findings, count)
+		}
+		origins[message.ID] = origin
+	}
+
+	rows := map[ownerAuditRef][]ownerAuditCandidate{}
+	for id, origin := range origins {
+		for index := 0; index < origin.findings; index++ {
+			ref := ownerAuditRef{reviewedEvent: id, index: index}
+			audit := OwnerAudit{ReviewedEvent: id, Index: index, ReasonCode: "unaudited"}
+			if origin.conflicted {
+				audit.ReasonCode = "conflict"
+			}
+			rows[ref] = []ownerAuditCandidate{{audit: audit}}
+		}
+	}
+
+	readers := map[string]*projectReader{}
+	defer func() {
+		for _, reader := range readers {
+			reader.Close()
+		}
+	}()
+	for _, message := range messages {
+		if message.Kind != format.KindDecision || message.ContextError != "" || message.Context["event"] != reviewaudit.DecisionEvent {
+			continue
+		}
+		owner := message.From == thread.HumanHandle && message.FromProject == ""
+		if owner {
+			root, ok := readers[message.Root]
+			if !ok && message.Root != "" {
+				root, _ = openProjectReader(message.Root)
+				readers[message.Root] = root
+			}
+			owner = root != nil
+			if owner {
+				_, err := instruction.LookupSent(root.files, message.Root, message.ID)
+				owner = err == nil
+			}
+		}
+		decision, err := reviewaudit.ParseDecision(message.Context)
+		if err != nil {
+			for _, ref := range rawDecisionRefs(message.Context) {
+				reason := "missing_ref"
+				if rawDecisionHasDuplicate(message.Context) {
+					reason = "duplicate"
+				}
+				if !owner {
+					reason = "not_owner"
+				}
+				candidate := ownerAuditCandidate{audit: OwnerAudit{ReviewedEvent: ref.reviewedEvent, Index: ref.index, ReasonCode: reason}}
+				rows[ref] = append(rows[ref], candidate)
+			}
+			continue
+		}
+		for _, item := range decision.Dispositions {
+			ref := ownerAuditRef{reviewedEvent: decision.ReviewedEvent, index: item.Index}
+			candidate := ownerAuditCandidate{audit: OwnerAudit{ReviewedEvent: ref.reviewedEvent, Index: item.Index, Disposition: item.Disposition}, valid: owner}
+			origin, ok := origins[ref.reviewedEvent]
+			candidate.audit.DecisionMessageID = message.ID
+			switch {
+			case !owner:
+				candidate.valid = false
+				candidate.audit.Disposition = ""
+				candidate.audit.ReasonCode = "not_owner"
+				candidate.audit.DecisionMessageID = ""
+			case !ok || origin.conflicted || decision.Task != origin.task || item.Index >= origin.findings:
+				candidate.valid = false
+				candidate.audit.Disposition = ""
+				candidate.audit.ReasonCode = "missing_ref"
+				candidate.audit.DecisionMessageID = ""
+				if ok && origin.conflicted {
+					candidate.audit.ReasonCode = "conflict"
+				}
+			}
+			rows[ref] = append(rows[ref], candidate)
+		}
+	}
+
+	audits := make([]OwnerAudit, 0, len(rows))
+	for _, candidates := range rows {
+		current := candidates[0].audit
+		valid := []OwnerAudit{}
+		unknown := ""
+		for _, candidate := range candidates[1:] {
+			if candidate.valid {
+				valid = append(valid, candidate.audit)
+				continue
+			}
+			if candidate.audit.ReasonCode == "not_owner" {
+				unknown = "not_owner"
+			} else if unknown == "" {
+				unknown = candidate.audit.ReasonCode
+			}
+		}
+		switch {
+		case len(valid) == 1:
+			current = valid[0]
+		case len(valid) > 1:
+			current.ReasonCode = "duplicate"
+			for _, candidate := range valid[1:] {
+				if candidate.Disposition != valid[0].Disposition {
+					current.ReasonCode = "conflict"
+					break
+				}
+			}
+		case unknown != "":
+			current.ReasonCode = unknown
+		}
+		audits = append(audits, current)
+	}
+	slices.SortFunc(audits, func(a, b OwnerAudit) int {
+		return cmp.Or(cmp.Compare(a.ReviewedEvent, b.ReviewedEvent), cmp.Compare(a.Index, b.Index))
+	})
+	return audits
+}
+
+func reviewedEventFindings(message Message) (string, int, bool) {
+	if message.ContextError != "" || message.Context["event"] != "reviewed" {
+		return "", 0, false
+	}
+	task, ok := message.Context["task"].(string)
+	if !ok {
+		return "", 0, false
+	}
+	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: task}); err != nil {
+		return "", 0, false
+	}
+	findings, ok := message.Context["findings"].([]any)
+	if !ok {
+		return "", 0, false
+	}
+	for _, raw := range findings {
+		if _, ok := raw.(map[string]any); !ok {
+			return "", 0, false
+		}
+	}
+	return task, len(findings), true
+}
+
+func rawDecisionRefs(context map[string]any) []ownerAuditRef {
+	reviewedEvent, _ := context["reviewed_event"].(string)
+	dispositions, _ := context["dispositions"].([]any)
+	refs := []ownerAuditRef{}
+	for _, raw := range dispositions {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		index, ok := item["index"].(float64)
+		if reviewedEvent == "" || !ok || index < 0 || index != float64(int(index)) {
+			continue
+		}
+		refs = append(refs, ownerAuditRef{reviewedEvent: reviewedEvent, index: int(index)})
+	}
+	return refs
+}
+
+func rawDecisionHasDuplicate(context map[string]any) bool {
+	seen := map[ownerAuditRef]bool{}
+	for _, ref := range rawDecisionRefs(context) {
+		if seen[ref] {
+			return true
+		}
+		seen[ref] = true
+	}
+	return false
+}
