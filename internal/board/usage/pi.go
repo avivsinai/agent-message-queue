@@ -123,13 +123,11 @@ func piPromptClass(content json.RawMessage) (promptClass, bool) {
 
 // PiModelStop identifies the session whose final event reports a model error.
 type PiModelStop struct {
+	Model     string    `json:"model,omitempty"`
 	SessionID string    `json:"session_id"`
 	Detail    string    `json:"detail"`
 	At        time.Time `json:"at,omitzero"`
 	// Retry is true only for a connection or upstream-service failure.
-	// Model is the last assistant model read in this verified session.
-	// It identifies a provider change without reading the provider text.
-	Model string `json:"model,omitempty"`
 	// Class and Retry retain the full provider classifier's verdict.
 	// Detail is only the bounded display text.
 	Class string `json:"class,omitempty"`
@@ -240,11 +238,10 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		case readDone:
 			acct.Read++
 			for _, path := range fl.recordedPaths {
-				stop := PiModelStop{SessionID: read.id, Completed: read.completed, Model: read.finalModel}
+				stop := PiModelStop{SessionID: read.id, Completed: read.completed, Model: read.finalModel, At: read.finalAt}
 				if read.modelError != "" {
 					class := classifyPiModelError(read.modelError, read.modelErrorReason)
 					stop.Detail = modelErrorDetail(read.modelError)
-					stop.At = read.modelErrorAt
 					stop.Class = class.Class
 					stop.Retry = class.Class == "connection"
 				}
@@ -375,11 +372,10 @@ func (e *piEntries) owner(c *piCount) string {
 
 type piFileRead struct {
 	id, unknown      string
-	model            string
-	finalModel       string
 	modelError       string
 	modelErrorReason string
-	modelErrorAt     time.Time
+	finalModel       string
+	finalAt          time.Time
 	completed        bool
 	file             *piFile
 	outcome          readOutcome
@@ -430,7 +426,7 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 		read.outcome = readDone
 		return data
 	}
-	read.id, read.modelErrorAt = h.ID, time.Time{}
+	read.id, read.finalAt = h.ID, time.Time{}
 	read.completed = false
 	if string(h.Version) != strconv.Itoa(piFormat) {
 		// An unsupported or non-integer version reports a fixed diagnostic.
@@ -457,7 +453,8 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 	read.file = file
 	if off < info.Size() {
 		read.modelError = ""
-		read.modelErrorAt = time.Time{}
+		read.finalAt = time.Time{}
+		read.finalModel = ""
 		read.completed = false
 	}
 	before := b.bytes
@@ -466,19 +463,18 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			var row struct {
 				Type      string
 				Timestamp string
-				Message   struct{ Role, StopReason, ErrorMessage, Model string }
+				Message   struct{ Role, Model, StopReason, ErrorMessage string }
 				Error     string
 			}
 			if json.Unmarshal(raw, &row) == nil && row.Type == "message" && row.Message.Role == "assistant" {
+				read.finalModel = row.Message.Model
+				read.finalAt, _ = time.Parse(time.RFC3339Nano, row.Timestamp)
 				switch row.Message.StopReason {
 				case "error":
-					read.finalModel = row.Message.Model
 					read.modelError = row.Message.ErrorMessage
 					read.modelErrorReason = row.Error
-					read.modelErrorAt, _ = time.Parse(time.RFC3339Nano, row.Timestamp)
 				case "stop", "toolUse":
 					// Tool use ends the assistant message, not the turn.
-					read.finalModel = row.Message.Model
 					read.completed = row.Message.StopReason == "stop"
 				}
 			}
@@ -505,9 +501,6 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			return true
 		}
 		read.counts = append(read.counts, piFileCount{id: id, identity: c.identity, ev: c.ev})
-		if c.ev.model != "" {
-			read.model = c.ev.model
-		}
 		data.window.include(c.ev.at)
 		return true
 	})

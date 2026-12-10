@@ -746,7 +746,10 @@ snapshot, `2` bad invocation. `--json` returns `amq/board-check/v1`.
 status message with label `floor` for each new incident to each listed
 recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
-recipients are distinct and validated live before the first send.
+listed recipients are distinct and validated live before the first send.
+If a listed recipient is itself the affected seat in the routed session, the
+owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
+`seat_at_limit`, and `in_progress_not_worked` notices once per incident.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
 notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
@@ -766,6 +769,9 @@ initial two-minute delay. A successful `amq send` proves inbox submission,
 not wake acknowledgment. Intermediate user/tool rows and missing or
 in-flight evidence retain the schedule; only affirmative completion,
 a terminal error, or a concrete conversation replacement clears it.
+A later completed turn on the same model from another seat in the same
+session makes a waiting retry due on the next floor check. The floor
+uses the model and timestamp from the completed assistant message.
 An uncertain `send` result retries at bounded 6, 12, and 24 minute slots
 after the previous reservation, with at most three reconciliation attempts. A later observed
 mailbox drain resolves that possible submission without another injection.
