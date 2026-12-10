@@ -151,6 +151,11 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		return a.namespace < b.namespace
 	})
 	for _, event := range events {
+		// Model history retains later reviews for settled quality. This report
+		// cannot use evidence that was not available at the caller's clock.
+		if !event.at.Before(through) {
+			continue
+		}
 		key := retroDeliveryTaskKey{namespace: event.namespace, task: event.task}
 		switch event.kind {
 		case modelEventDelivered:

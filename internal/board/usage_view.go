@@ -125,6 +125,7 @@ type SeatTurns struct {
 	// UnmeasuredHarness names the harness of an unmeasured session, for
 	// the coverage note when no seat can carry it.
 	UnmeasuredHarness string `json:"unmeasured_harness,omitempty"`
+	TruncatedPrompts  int    `json:"truncated_prompts,omitempty"`
 	// DoorbellUnpriced and OwnerUnpriced retain native unresolved-cost counts.
 	DoorbellUnpriced int64 `json:"doorbell_unpriced_tokens,omitzero"`
 	OwnerUnpriced    int64 `json:"owner_unpriced_tokens,omitzero"`
@@ -274,6 +275,7 @@ func publicSeatTurn(row SeatTurns) SeatTurns {
 		DoorbellListPriceCost: row.DoorbellListPriceCost, OwnerListPriceCost: row.OwnerListPriceCost,
 		DoorbellListPriceMedian: row.DoorbellListPriceMedian, PromptsSince: row.PromptsSince,
 		Unmeasured: row.Unmeasured, UnmeasuredHarness: row.UnmeasuredHarness,
+		TruncatedPrompts: row.TruncatedPrompts,
 		DoorbellUnpriced: row.DoorbellUnpriced, OwnerUnpriced: row.OwnerUnpriced,
 		DoorbellListPriceUnpriced: row.DoorbellListPriceUnpriced,
 		OwnerListPriceUnpriced:    row.OwnerListPriceUnpriced,
@@ -446,7 +448,11 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			addModelSpend(s, windows, au.Partial, models)
 			addModelSpend(s, trailing, au.Partial, fleetModels, byKind[k].models)
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
-			if t := s.Turns(trailing[len(trailing)-1].from, trailing[len(trailing)-1].to); mapped && t != nil {
+			var t *usage.Turns
+			if mapped {
+				t = s.Turns(trailing[len(trailing)-1].from, trailing[len(trailing)-1].to)
+			}
+			if t != nil {
 				if seatTurns[key] == nil {
 					seatTurns[key] = &usage.Turns{}
 				}
@@ -917,7 +923,8 @@ func earlier(a, b time.Time) time.Time {
 
 // mergeTurns folds one session's turns into a seat's running totals.
 func mergeTurns(into, from *usage.Turns) {
-	if into.From.IsZero() || from.From.Before(into.From) {
+	into.Truncated += from.Truncated
+	if !from.From.IsZero() && (into.From.IsZero() || from.From.Before(into.From)) {
 		into.From = from.From
 	}
 	into.Doorbell.Turns += from.Doorbell.Turns
@@ -935,11 +942,12 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 	var out []SeatTurns
 	for key, t := range seatTurns {
 		st := SeatTurns{
-			Session:       key.Session,
-			Handle:        key.Handle,
-			DoorbellTurns: t.Doorbell.Turns,
-			OwnerTurns:    t.Owner.Turns,
-			PromptsSince:  t.From,
+			Session:          key.Session,
+			Handle:           key.Handle,
+			DoorbellTurns:    t.Doorbell.Turns,
+			OwnerTurns:       t.Owner.Turns,
+			PromptsSince:     t.From,
+			TruncatedPrompts: t.Truncated,
 		}
 		if unmeasured[key] {
 			st.Unmeasured, st.UnmeasuredHarness = 1, harness[key]
@@ -948,11 +956,13 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 		st.OwnerCost = t.Owner.Cost
 		st.DoorbellListPriceCost = t.Doorbell.ListPriceValue()
 		st.OwnerListPriceCost = t.Owner.ListPriceValue()
-		if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
-			st.DoorbellMedian = &m
-		}
-		if m, ok := t.Doorbell.ListPriceMedian(t.DoorbellTurns); ok {
-			st.DoorbellListPriceMedian = &m
+		if t.Truncated == 0 {
+			if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
+				st.DoorbellMedian = &m
+			}
+			if m, ok := t.Doorbell.ListPriceMedian(t.DoorbellTurns); ok {
+				st.DoorbellListPriceMedian = &m
+			}
 		}
 		st.DoorbellUnpriced = t.Doorbell.Unpriced
 		st.OwnerUnpriced = t.Owner.Unpriced

@@ -76,8 +76,7 @@ func (p Problem) Incident() string {
 			parts = append(parts, "card", p.Session, p.Handle, p.CardID)
 		}
 	case ProblemAccountNearCap:
-		// A provider's reset timestamp can move by a second inside one
-		// period. A below-cap pass clears the delivered record instead.
+		// Delivery tracks the reset window separately from this account identity.
 		parts = append(parts, p.Account)
 	case ProblemSourceFailed:
 		parts = append(parts, p.Source)
@@ -202,6 +201,17 @@ func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
 	return p, true
 }
 
+func seatHoldsTrackerCard(cards map[string]*Card, seat string) bool {
+	for _, card := range cards {
+		for _, item := range card.Items {
+			if TrackerItemHeld(item, seat) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 	return check(m, cfg, cfg.ReadyGrace, now, false)
 }
@@ -303,7 +313,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			// A free seat has no card in progress. A seat whose work is not
 			// measured never reads as neglecting ready work; its unread-mail
 			// stall, above, is evidence by itself.
-			hasStarted := false
+			hasStarted := seatHoldsTrackerCard(cards, st.Handle)
 			hasReady := false
 			for _, id := range st.Now {
 				if card, ok := cards[id]; ok {
@@ -436,7 +446,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 			problems = append(problems, Problem{
 				Kind: ProblemDecisionWithoutOptions, CardID: card.ID, Handle: handle, Session: session,
-				Text: fmt.Sprintf("%s waits on a decision, and no question carries its options: the owner cannot answer it", cleanTitle(card.Title)),
+				ambiguousSession: len(card.Owners) > 0 && ownerSessionUnresolved(m, card.Owners[0]),
+				Text:             fmt.Sprintf("%s waits on a decision, and no question carries its options: the owner cannot answer it", cleanTitle(card.Title)),
 			})
 		}
 	}
@@ -528,6 +539,31 @@ func beadsSourceHealthy(sources []SourceView) bool {
 
 func participantMatchesSeat(p Participant, st Station) bool {
 	return p.Project == "" && p.Handle == st.Handle && p.Session == st.Session
+}
+
+// ownerSessionUnresolved preserves an unqualified owner that the roster
+// cannot map to exactly one session. An empty Session can still name a
+// unique base-root mailbox; multiple or no matches remain ambiguous.
+func ownerSessionUnresolved(m Model, owner Owner) bool {
+	if owner.Handle == "" || owner.Session != "" {
+		return false
+	}
+	sessions := map[string]bool{}
+	for _, roster := range m.Roster {
+		for _, agents := range [][]RosterAgent{roster.Agents, roster.Quiet} {
+			for _, agent := range agents {
+				if agent.Handle == owner.Handle {
+					sessions[agent.Session] = true
+				}
+			}
+		}
+	}
+	if len(sessions) > 0 {
+		return len(sessions) != 1
+	}
+	return !slices.ContainsFunc(m.Stations, func(st Station) bool {
+		return st.Session == "" && st.Handle == owner.Handle && st.HandleSessions == 1
+	})
 }
 
 func openWorkForSeat(m Model, st Station) []openWorkAsk {

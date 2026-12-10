@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -655,13 +656,9 @@ func costViewUsage(u *UsageView, window string) (*UsageView, string) {
 // started, their cost, their share of the seat's cost, the median cost of
 // one, and the turns the person started. A seat with usage rows and no
 // prompt events is named in the note, never shown as a zero.
-func buildTurnsTable(p *pageCost, u *UsageView) {
-	if len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
-		return
-	}
-	p.TurnsEmpty = "No seat has prompt records in this snapshot."
+func turnSeatTotals(u *UsageView) map[string]float64 {
 	// A seat's total cost for the share: the seat rows of the by-seat
-	// table, keyed the same way.
+	// table, keyed by kind and exact seat identity.
 	totals := map[string]float64{}
 	for _, a := range faceAccounts(u.Accounts) {
 		for _, wk := range a.Workers {
@@ -680,55 +677,68 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			totals[k] += dollarsOf(w)
 		}
 	}
+	return totals
+}
+
+func buildTurnRow(u *UsageView, st SeatTurns, totals map[string]float64) pageTurnRow {
+	kind, money := turnMoney(u, st)
+	if kind == "" {
+		kind = usage.KindUnknown
+	}
+	doorbell, owner, median := st.DoorbellCost, st.OwnerCost, st.DoorbellMedian
+	unpriced := st.DoorbellUnpriced + st.OwnerUnpriced
+	if money {
+		doorbell, owner, median, unpriced = turnValues(st, kind)
+	}
+	row := pageTurnRow{Name: clean(st.Handle), Meta: clean(st.Session)}
+	row.Turns = strconv.Itoa(st.DoorbellTurns)
+	row.Cost = costOrNone(doorbell)
+	// A figure is a lower bound when a turn had no priced response
+	// or a session of the seat was not measured.
+	row.OrMore = (st.DoorbellTurns > 0 && doorbell == nil) || st.Unmeasured > 0 || st.TruncatedPrompts > 0 || unpriced > 0
+	k := string(kind) + "\x00" + st.Session + "\x00" + st.Handle
+	if unpriced == 0 && st.Unmeasured == 0 && st.TruncatedPrompts == 0 && doorbell != nil && totals[k] > 0 {
+		row.Share = shareWords(100 * *doorbell / totals[k])
+	}
+	if median != nil && st.TruncatedPrompts == 0 {
+		row.Median = dollars(*median)
+	}
+	row.Owner = strconv.Itoa(st.OwnerTurns)
+	if !money {
+		row.Cost, row.Share, row.Median = "—", "", "—"
+		if kinds := seatKinds(u, st); len(kinds) == 1 && kinds[0] == usage.KindInternal {
+			row.Cost = workerTokens(st, u.Accounts)
+		}
+	} else {
+		if kind == usage.KindSubscription && row.Cost != "none" {
+			row.Cost = "estimate · " + row.Cost
+		}
+		if unpriced > 0 || st.Unmeasured > 0 || st.TruncatedPrompts > 0 {
+			if row.Cost != "none" {
+				row.Cost += " (lower bound)"
+			}
+		}
+		if owner != nil {
+			row.Owner += " · " + dollars(*owner)
+			if kind == usage.KindSubscription {
+				row.Owner += " (estimate)"
+			}
+			if unpriced > 0 || st.Unmeasured > 0 || st.TruncatedPrompts > 0 {
+				row.Owner += " (lower bound)"
+			}
+		}
+	}
+	return row
+}
+
+func buildTurnsTable(p *pageCost, u *UsageView) {
+	if len(u.Fleet) == 0 || len(u.SeatTurns) == 0 && len(u.TurnCoverage) == 0 {
+		return
+	}
+	p.TurnsEmpty = "No seat has prompt records in this snapshot."
+	totals := turnSeatTotals(u)
 	for _, st := range u.SeatTurns {
-		kind, money := turnMoney(u, st)
-		if kind == "" {
-			kind = usage.KindUnknown
-		}
-		doorbell, owner, median := st.DoorbellCost, st.OwnerCost, st.DoorbellMedian
-		unpriced := st.DoorbellUnpriced + st.OwnerUnpriced
-		if money {
-			doorbell, owner, median, unpriced = turnValues(st, kind)
-		}
-		row := pageTurnRow{Name: clean(st.Handle), Meta: clean(st.Session)}
-		row.Turns = strconv.Itoa(st.DoorbellTurns)
-		row.Cost = costOrNone(doorbell)
-		// A figure is a lower bound when a turn had no priced response
-		// or a session of the seat was not measured.
-		row.OrMore = (st.DoorbellTurns > 0 && doorbell == nil) || st.Unmeasured > 0 || unpriced > 0
-		k := string(kind) + "\x00" + st.Session + "\x00" + st.Handle
-		if unpriced == 0 && st.Unmeasured == 0 && doorbell != nil && totals[k] > 0 {
-			row.Share = shareWords(100 * *doorbell / totals[k])
-		}
-		if median != nil {
-			row.Median = dollars(*median)
-		}
-		row.Owner = strconv.Itoa(st.OwnerTurns)
-		if !money {
-			row.Cost, row.Share, row.Median = "—", "", "—"
-			if kinds := seatKinds(u, st); len(kinds) == 1 && kinds[0] == usage.KindInternal {
-				row.Cost = workerTokens(st, u.Accounts)
-			}
-		} else {
-			if kind == usage.KindSubscription && row.Cost != "none" {
-				row.Cost = "estimate · " + row.Cost
-			}
-			if unpriced > 0 || st.Unmeasured > 0 {
-				if row.Cost != "none" {
-					row.Cost += " (lower bound)"
-				}
-			}
-			if owner != nil {
-				row.Owner += " · " + dollars(*owner)
-				if kind == usage.KindSubscription {
-					row.Owner += " (estimate)"
-				}
-				if unpriced > 0 || st.Unmeasured > 0 {
-					row.Owner += " (lower bound)"
-				}
-			}
-		}
-		p.Turns = append(p.Turns, row)
+		p.Turns = append(p.Turns, buildTurnRow(u, st, totals))
 	}
 	// The totals row: the sum over the seat rows, marked "or more" when
 	// any seat's figure is a lower bound.
@@ -771,6 +781,11 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			names = append(names, harnessLabel(h))
 		}
 		note = append(note, "Not measured: sessions of no listed seat whose records hold no prompt rows ("+strings.Join(names, ", ")+").")
+	}
+	for _, st := range u.SeatTurns {
+		if st.TruncatedPrompts > 0 {
+			note = append(note, fmt.Sprintf("Turn costs and counts for %s are lower bounds; shares and medians are omitted for the retained sample: %d prompts over the %d-prompt session cap.", st.Handle, st.TruncatedPrompts, usage.TurnPromptLimit))
+		}
 	}
 	if u.Fleet[len(u.Fleet)-1].Partial {
 		note = append(note, "Figures marked \u201cor more\u201d count only the files this snapshot read.")

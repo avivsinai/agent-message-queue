@@ -19,7 +19,7 @@ func TestLaunchSeatReplaceFlagsHelpAndCallerGuard(t *testing.T) {
 	}
 	for _, want := range []string{
 		"--keep-conversation",
-		"Resume the saved conversation after a model-only declaration change",
+		"Resume the saved conversation during replacement",
 		"Live seats are refused; exit the seat first",
 		"Trust confirmation is scoped to the selected session",
 	} {

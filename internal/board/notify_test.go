@@ -14,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -450,6 +452,41 @@ func TestNotifyIncidentDeliverySet(t *testing.T) {
 	if report := Notify(ctx, plan); report.Err != nil || len(r.calls) != 6 {
 		t.Fatalf("recurring incident not sent: %+v %v", r.calls, report.Err)
 	}
+}
+
+// Two account keys alternated on the floor and the same named login alerted
+// again at 90 and 91 percent before its weekly reset.
+func TestNotifyNearCapOncePerAccountAndReset(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	now := time.Date(2026, 12, 10, 8, 25, 0, 0, time.UTC)
+	reset := now.Add(3 * 24 * time.Hour)
+	const named, home = "anthropic:12345678", "anthropic@/example/claude"
+	plan.Now = func() time.Time { return now }
+	var account string
+	var percent float64
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		return Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
+			Key: account, Active: true, Limits: []usage.Limit{{Kind: "window", Name: "weekly", WindowMinutes: 10080, AsOf: at, UsedPercent: &percent, ResetsAt: &reset}},
+		}}}}
+	}
+	observe := func(key string, used float64, want int) {
+		t.Helper()
+		account, percent = key, used
+		report := Notify(t.Context(), plan)
+		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != want {
+			t.Fatalf("account %s, %.0f%%: got %d notices, want %d (check %v, send %v)", key, used, len(runner.calls), want, report.Err, report.NoticeErr)
+		}
+		now = now.Add(time.Minute)
+	}
+	observe(named, 90, 1)
+	observe(home, 90, 2)
+	observe(named, 90, 2)
+	reset = reset.Add(time.Second)
+	observe(named, 91, 2)
+	now = reset
+	reset = reset.Add(7 * 24 * time.Hour)
+	observe(named, 90, 3)
 }
 
 func TestNotifyDedupOfChangingProblemText(t *testing.T) {
@@ -1516,5 +1553,49 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 		if strings.Contains(call.body, "s1/builder2") {
 			t.Fatalf("s2 notifier received s1 seat notice: %+v", call)
 		}
+	}
+}
+
+func TestModelErrorNoticeUsesDispatchWorkAndSessionQualifiedMoveCommands(t *testing.T) {
+	st := Station{Session: "s2", Handle: "worker", State: StationModelError}
+	model := Model{Stations: []Station{st}, Known: map[string]string{"work-open": "open", "work-closed": "closed"}}
+	snapshot := Snapshot{Aliases: map[string]string{}, Messages: map[string]Message{}}
+	for i, item := range []string{"work-open", "work-unknown", "work-closed", "review-item"} {
+		key := fmt.Sprintf("ask-%d", i)
+		snapshot.Aliases["work/"+key] = key
+		msg := Message{Key: key, ID: key, Kind: format.KindTodo, From: "lead", To: []string{"worker"}, Subject: "Move " + item, Thread: format.DispatchThreadID(item), Context: map[string]any{format.TaskRefKey: item}}
+		if item == "review-item" {
+			msg.Kind = format.KindReviewRequest
+		}
+		snapshot.Messages[key] = msg
+		model.openWork = append(model.openWork, openWorkAsk{Key: key, Requester: "lead", Owner: Participant{Session: st.Session, Handle: st.Handle}})
+	}
+	snapshot.attachStoppedSeatUpdates(&model, nil)
+	for i, item := range []string{"work-open", "", "", ""} {
+		if model.openWork[i].BeadID != item {
+			t.Errorf("ask %d resolved item = %q want %q", i, model.openWork[i].BeadID, item)
+		}
+	}
+	work := []openWorkAsk{
+		{Requester: "lead", BeadID: "work-open", BeadTitle: "First move"},
+		{Requester: "lead", BeadID: "work-open", BeadTitle: "Duplicate review obligation"},
+	}
+	for i := range work {
+		work[i].Owner = Participant{Session: st.Session, Handle: st.Handle}
+	}
+	body := modelErrorNoticeBody("worker stopped", Model{openWork: work}, st)
+	if strings.Count(body, "dispatch move work-open") != 1 || strings.Contains(body, "review-item") {
+		t.Fatalf("unsafe or duplicate hand-back command: %s", body)
+	}
+	for _, want := range []string{
+		"amq dispatch move work-open --me lead --to '<replacement-seat>' --reason 'model outage'",
+		"amq launch seat replace --session s2 --handle worker --model '<working-model-id>' --keep-conversation",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("notice missing %q: %s", want, body)
+		}
+	}
+	if body := modelErrorNoticeBody("worker stopped", Model{openWork: work}, Station{Handle: "worker"}); strings.Contains(body, "dispatch move") || strings.Contains(body, "--session ''") {
+		t.Fatalf("unsafe command for unscoped seat: %s", body)
 	}
 }

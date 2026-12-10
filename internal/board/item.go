@@ -84,6 +84,27 @@ type Item struct {
 	BeadCards *BeadCards `json:"bead_cards,omitempty"`
 }
 
+// DispatchCardHeld reports the tracker state that prevents a seat from
+// pulling another dispatch card. The board's active state represents the
+// tracker's in_progress status; no other work stage makes the seat idle.
+// Both dispatch's ActiveFor validation and the floor's idle check use this
+// rule so they cannot disagree about held work.
+func DispatchCardHeld(status, assignee, seat string) bool {
+	return status == "in_progress" && assignee == seat && seat != ""
+}
+
+// TrackerItemHeld applies DispatchCardHeld to a source-shaped tracker item.
+func TrackerItemHeld(item Item, seat string) bool {
+	if item.Source != "beads" || item.Ref.Kind != RefBead || item.Owner.Kind != OwnerAgent {
+		return false
+	}
+	status := evidenceValue(item, "status")
+	if status == "" && item.State == StateActive {
+		status = "in_progress"
+	}
+	return DispatchCardHeld(status, item.Owner.Handle, seat)
+}
+
 // Ref is a canonical identity; build it only with the constructors in ref.go.
 type Ref struct {
 	Kind string `json:"kind"`
@@ -401,6 +422,9 @@ type Result struct {
 	// from an earlier pass or absent. A healthy partial or unavailable
 	// source is false.
 	ReadFailed bool `json:"read_failed,omitempty"`
+	// HomeAbsent records a not-installed native tool home. It is a typed
+	// fact distinct from a present unreadable home or a failed source read.
+	HomeAbsent bool `json:"home_absent,omitempty"`
 	Detail     string
 	Coverage   Coverage
 	ObservedAt time.Time

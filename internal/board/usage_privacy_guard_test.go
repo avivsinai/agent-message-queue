@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"html"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strconv"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
 const nativeMarkerSuffix = "--native-fixture-marker"
@@ -268,6 +271,56 @@ type nativeMarkerGolden struct {
 	Paths   map[string]bool `json:"paths"`
 }
 
+func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[string]bool) map[string]func() ([]byte, error) {
+	t.Helper()
+	if _, err := SelectView(t.Context(), "status", snapshot, &valid, false); err != nil {
+		t.Fatalf("prepare Status privacy fixture: %v", err)
+	}
+	status := statusForModel(valid)
+	if len(status.Teams) != 1 || len(status.Teams[0].Agents) != 1 || status.Teams[0].Agents[0].Activity == nil || len(status.Seats) == 0 || len(status.LeadTurns) == 0 {
+		t.Fatalf("Status fixture is not populated: %+v", status)
+	}
+	// Status exposes a projection, not the marked Snapshot structure. Mark
+	// that projection and exercise text separately with valid join fields.
+	value := markNativeStrings(reflect.ValueOf(status), "Snapshot.Status", marked, true)
+	activity := markNativeStrings(reflect.ValueOf(valid.Stations[0].HookActivity).Elem(), "Snapshot.Input.Results[0].Result.Roster[0].HookActivity", marked, true).Interface().(presence.HookActivity)
+	valid.Stations[0].HookActivity = &activity
+	var html strings.Builder
+	if err := WriteHTML(&html, valid, "fixture"); err != nil {
+		t.Fatalf("render Status privacy HTML: %v", err)
+	}
+	if !strings.Contains(html.String(), `id="view-status"`) || !strings.Contains(html.String(), `>fixture-coop-1<`) {
+		t.Fatal("Status HTML privacy fixture is missing its seat")
+	}
+	pane, err := PaneJSON(valid)
+	if err != nil {
+		t.Fatalf("render Status privacy pane: %v", err)
+	}
+	faces := map[string]func() ([]byte, error){
+		"status/json": func() ([]byte, error) { return json.Marshal(value.Interface()) },
+		"status/text": func() ([]byte, error) {
+			var out strings.Builder
+			writeStatus(&out, valid)
+			return []byte(out.String()), nil
+		},
+		"status/html": func() ([]byte, error) { return []byte(html.String()), nil },
+	}
+	const token, host = "fixture-route-token", "board.fixture:4444"
+	handler := (&Live{model: valid, page: []byte(html.String()), paneJSON: pane, windowViews: map[string]liveView{}}).Handler(token, host)
+	for _, path := range []string{"/", "/model.json", "/pane.json"} {
+		path := path
+		faces["serve"+path] = func() ([]byte, error) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+path, nil))
+			if response.Code != http.StatusOK {
+				return nil, fmt.Errorf("served %s: HTTP %d: %s", path, response.Code, response.Body.String())
+			}
+			return response.Body.Bytes(), nil
+		}
+	}
+	return faces
+}
+
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
 	marked := map[string]bool{}
@@ -303,6 +356,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	faces := nativeFaceRenderers(model)
+	for name, render := range nativeStatusFaces(t, snapshot, teamModel, marked) {
+		faces[name] = render
+	}
 	for name, render := range retroFaces {
 		faces[name] = render
 	}
