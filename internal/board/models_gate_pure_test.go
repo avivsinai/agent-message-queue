@@ -1,6 +1,8 @@
 package board
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -47,37 +49,92 @@ func TestGateTunerPureHoldsAndSelection(t *testing.T) {
 	}
 }
 
+func TestGateTunerSumsModelAcrossTeams(t *testing.T) {
+	history := ModelHistory{Report: ModelsReport{Window: pureGateWindow, Models: []ModelQuality{
+		{Model: "example/large", Team: "alpha", Size: "all", Tagged: []ModelMiss{{Miss: "X1", Count: 20}}},
+		{Model: "example/large", Team: "beta", Size: "all", Tagged: []ModelMiss{{Miss: "X1", Count: 15}}},
+		{Model: "example/large", Team: "alpha", Size: "M", Tagged: []ModelMiss{{Miss: "X1", Count: 50}}},
+	}}}
+	got := GateTuner(history, false, nil)
+	if !got.Due || got.Count != 35 || got.Team != "" {
+		t.Fatalf("cross-team tuner = %+v", got)
+	}
+}
+
 func TestGateAuditPureWindowAndAuditedSample(t *testing.T) {
 	tasks := pureAuditTasks(20)
 	history := ModelHistory{Tasks: tasks}
-	if got := GateAudit(history, pureGateWindow); !got.Due {
+	if got := GateAudit(history, pureGateWindow, ""); !got.Due {
 		t.Fatalf("20-task audit = %+v", got)
 	}
-	if got := GateAudit(ModelHistory{Tasks: tasks[:19]}, pureGateWindow); got.Due || got.Reason != "insufficient_tasks" {
+	if got := GateAudit(ModelHistory{Tasks: tasks[:19]}, pureGateWindow, ""); got.Due || got.Reason != "insufficient_tasks" {
 		t.Fatalf("19-task audit = %+v", got)
 	}
 	for i := range tasks {
 		tasks[i].Audited = true
 	}
-	if got := GateAudit(ModelHistory{Tasks: tasks}, pureGateWindow); got.Due || got.Reason != "window_audited" {
+	if got := GateAudit(ModelHistory{Tasks: tasks}, pureGateWindow, ""); got.Due || got.Reason != "window_audited" {
 		t.Fatalf("audited window = %+v", got)
 	}
 	window := pureGateWindow
 	window.Covered = false
-	if got := GateAudit(history, window); got.Due || got.Reason != "history_incomplete" {
+	if got := GateAudit(history, window, ""); got.Due || got.Reason != "history_incomplete" {
 		t.Fatalf("incomplete audit = %+v", got)
+	}
+}
+
+func TestGateAuditFixedSampleWithProgressAndMetadataChanges(t *testing.T) {
+	tasks := pureAuditTasks(40)
+	initial, err := SampleTasks(tasks, 20, pureGateWindow, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantIDs := auditTaskIDs(initial)
+	for i, task := range initial {
+		for j := range tasks {
+			if tasks[j].Task == task.Task {
+				tasks[j].Audited = i < 12
+				tasks[j].Rounds++
+				tasks[j].FinalVerdict = stringPointerForQuality("fix")
+			}
+		}
+	}
+	resumed, err := SampleTasks(tasks, 20, pureGateWindow, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(wantIDs, auditTaskIDs(resumed)) {
+		t.Fatal("audited replacements or metadata changed the fixed sample")
+	}
+	for i, task := range resumed {
+		if task.Audited != (i < 12) {
+			t.Fatalf("audit flag at sample row %d = %v", i, task.Audited)
+		}
+	}
+	if got := GateAudit(ModelHistory{Tasks: tasks}, pureGateWindow, ""); !got.Due {
+		t.Fatalf("12 audited rows closed the window early: %+v", got)
+	}
+	for i := range tasks {
+		for _, task := range resumed {
+			if tasks[i].Task == task.Task {
+				tasks[i].Audited = true
+			}
+		}
+	}
+	if got := GateAudit(ModelHistory{Tasks: tasks}, pureGateWindow, ""); got.Due || got.Reason != "window_audited" {
+		t.Fatalf("finished sample reopened: %+v", got)
 	}
 }
 
 func TestSampleTasksDeterministicBalancedAndOrderFree(t *testing.T) {
 	tasks := pureAuditTasks(30)
-	first, err := SampleTasks(tasks, 24, pureGateWindow)
+	first, err := SampleTasks(tasks, 24, pureGateWindow, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	reversed := slices.Clone(tasks)
 	slices.Reverse(reversed)
-	second, err := SampleTasks(reversed, 24, pureGateWindow)
+	second, err := SampleTasks(reversed, 24, pureGateWindow, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,7 +164,30 @@ func TestSampleTasksDeterministicBalancedAndOrderFree(t *testing.T) {
 	}
 }
 
-func TestSampleTasksSkipsOnlyUnknownOrIneligibleEvidence(t *testing.T) {
+func TestSampleTasksIncludesTakeoverInFixBucket(t *testing.T) {
+	tasks := pureAuditTasks(20)
+	for i := range tasks {
+		if *tasks[i].FirstVerdict == "fix" {
+			tasks[i].FirstVerdict = stringPointerForQuality("takeover")
+			tasks[i].FinalVerdict = stringPointerForQuality("pass")
+		}
+	}
+	got, err := SampleTasks(tasks, 20, pureGateWindow, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	takeover := 0
+	for _, task := range got {
+		if *task.FirstVerdict == "takeover" {
+			takeover++
+		}
+	}
+	if takeover != 4 {
+		t.Fatalf("takeover rows = %d, want the 20%% bucket", takeover)
+	}
+}
+
+func TestSampleTasksSkipsUnknownEvidence(t *testing.T) {
 	tasks := pureAuditTasks(20)
 	escaped := true
 	for i := range tasks {
@@ -115,18 +195,19 @@ func TestSampleTasksSkipsOnlyUnknownOrIneligibleEvidence(t *testing.T) {
 		tasks[i].Size = nil
 	}
 	tasks = append(tasks,
-		ModelTask{Task: "unknown-verdict", FirstVerdict: stringPointerForQuality("takeover"), DeliveredAt: timePointerForQuality(pureGateWindow.Since)},
 		ModelTask{Task: "nil-verdict", DeliveredAt: timePointerForQuality(pureGateWindow.Since)},
-		ModelTask{Task: "outside-window", FirstVerdict: stringPointerForQuality("pass"), DeliveredAt: timePointerForQuality(pureGateWindow.Until)},
+		ModelTask{Task: "before-window", FirstVerdict: stringPointerForQuality("pass"), DeliveredAt: timePointerForQuality(pureGateWindow.Since.Add(-time.Second))},
+		ModelTask{Task: "at-window-end", FirstVerdict: stringPointerForQuality("pass"), DeliveredAt: timePointerForQuality(pureGateWindow.Until)},
+		ModelTask{Task: "nil-time", FirstVerdict: stringPointerForQuality("pass")},
 		tasks[0],
 	)
-	got, err := SampleTasks(tasks, 20, pureGateWindow)
+	got, err := SampleTasks(tasks, 20, pureGateWindow, "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	seen := map[string]bool{}
 	for _, task := range got {
-		if seen[task.Task] || task.Audited || task.FirstVerdict == nil || (*task.FirstVerdict != "pass" && *task.FirstVerdict != "fix") || task.DeliveredAt == nil {
+		if seen[task.Task] || task.FirstVerdict == nil || (*task.FirstVerdict != "pass" && *task.FirstVerdict != "fix") || task.DeliveredAt == nil {
 			t.Fatalf("ineligible or duplicate task in sample: %+v", task)
 		}
 		seen[task.Task] = true
@@ -139,18 +220,68 @@ func TestSampleTasksSkipsOnlyUnknownOrIneligibleEvidence(t *testing.T) {
 	}
 }
 
-func TestSampleTasksSkipsAuditedAndRefusesSmallSamples(t *testing.T) {
+func TestSampleTasksDedupesByCanonicalRow(t *testing.T) {
 	tasks := pureAuditTasks(20)
-	for i := range tasks {
-		tasks[i].Audited = true
+	changed := tasks[0]
+	changed.Rounds = 99
+	changedAgain := tasks[0]
+	changedAgain.Rounds = 50
+	first := append(slices.Clone(tasks), changed, changedAgain)
+	second := slices.Clone(first)
+	slices.Reverse(second)
+	got, err := SampleTasks(first, 20, pureGateWindow, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := SampleTasks(tasks, 20, pureGateWindow); !errors.Is(err, ErrModelSampleInsufficient) {
-		t.Fatalf("fully audited sample error = %v", err)
+	other, err := SampleTasks(second, 20, pureGateWindow, "")
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, err := SampleTasks(tasks[:19], 20, pureGateWindow); !errors.Is(err, ErrModelSampleInsufficient) {
+	if !slices.Equal(got, other) {
+		t.Fatal("duplicate input order changed the sample")
+	}
+	candidates := []ModelTask{tasks[0], changed, changedAgain}
+	slices.SortFunc(candidates, func(a, b ModelTask) int {
+		left, _ := json.Marshal(a)
+		right, _ := json.Marshal(b)
+		return bytes.Compare(left, right)
+	})
+	for _, task := range got {
+		if task.Task == tasks[0].Task && !bytes.Equal(mustTaskJSON(t, task), mustTaskJSON(t, candidates[0])) {
+			t.Fatalf("dedupe kept input order instead of canonical row: %+v", task)
+		}
+	}
+}
+
+func TestSampleTasksCapsToValidRowsAndExcludesAuditor(t *testing.T) {
+	tasks := pureAuditTasks(20)
+	got, err := SampleTasks(tasks, 25, pureGateWindow, "")
+	if err != nil || len(got) != 20 {
+		t.Fatalf("capped sample = %d rows, %v", len(got), err)
+	}
+	auditorTask := tasks[0]
+	auditorTask.Task = "auditor-task"
+	auditorTask.Model = "example/auditor"
+	got, err = SampleTasks(append(slices.Clone(tasks), auditorTask), 20, pureGateWindow, "example/auditor")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range got {
+		if task.Model == "example/auditor" {
+			t.Fatal("worker model appears in its own audit sample")
+		}
+	}
+	if got := GateAudit(ModelHistory{Tasks: tasks}, pureGateWindow, "example/large"); got.Due || got.Reason != "insufficient_tasks" {
+		t.Fatalf("auditor-only audit = %+v", got)
+	}
+}
+
+func TestSampleTasksRefusesSmallSamples(t *testing.T) {
+	tasks := pureAuditTasks(19)
+	if _, err := SampleTasks(tasks, 20, pureGateWindow, ""); !errors.Is(err, ErrModelSampleInsufficient) {
 		t.Fatalf("small sample error = %v", err)
 	}
-	if _, err := SampleTasks(pureAuditTasks(20), 19, pureGateWindow); err == nil {
+	if _, err := SampleTasks(pureAuditTasks(20), 19, pureGateWindow, ""); err == nil {
 		t.Fatal("sample below the audit minimum was accepted")
 	}
 }
@@ -170,6 +301,23 @@ func pureAuditTasks(n int) []ModelTask {
 		})
 	}
 	return tasks
+}
+
+func auditTaskIDs(tasks []ModelTask) []string {
+	ids := make([]string, 0, len(tasks))
+	for _, task := range tasks {
+		ids = append(ids, task.Task)
+	}
+	return ids
+}
+
+func mustTaskJSON(t *testing.T, task ModelTask) []byte {
+	t.Helper()
+	data, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func stringPointerForQuality(value string) *string     { return &value }

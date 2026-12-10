@@ -15,7 +15,8 @@ import (
 type QualityProposalHold func(model, miss string) bool
 
 // GateTuner decides whether one model and miss meets the tuner threshold.
-// Among equal counts it retains the report's row order.
+// Aggregate rows over all teams; size-specific rows would double count them.
+// Among equal counts it retains the report's first-seen key order.
 func GateTuner(history ModelHistory, openQualityChange bool, openProposal QualityProposalHold) ModelGateResult {
 	result := ModelGateResult{Gate: "tuner", Reason: "insufficient_findings"}
 	if !history.Report.Window.Covered {
@@ -26,19 +27,42 @@ func GateTuner(history ModelHistory, openQualityChange bool, openProposal Qualit
 		result.Reason = "open_quality_change"
 		return result
 	}
-	held := false
+	type key struct{ model, miss string }
+	type total struct {
+		count int
+		team  string
+	}
+	totals := map[key]total{}
+	keys := []key{}
 	for _, model := range history.Report.Models {
+		if model.Size != "" && model.Size != "all" {
+			continue
+		}
 		for _, miss := range model.Tagged {
-			if miss.Count < ModelsTunerFindingThreshold {
-				continue
+			k := key{model: model.Model, miss: miss.Miss}
+			current, found := totals[k]
+			if !found {
+				keys = append(keys, k)
+				current.team = model.Team
+			} else if current.team != model.Team {
+				current.team = ""
 			}
-			if openProposal != nil && openProposal(model.Model, miss.Miss) {
-				held = true
-				continue
-			}
-			if miss.Count > result.Count {
-				result.Model, result.Team, result.Miss, result.Count = model.Model, model.Team, miss.Miss, miss.Count
-			}
+			current.count += miss.Count
+			totals[k] = current
+		}
+	}
+	held := false
+	for _, k := range keys {
+		current := totals[k]
+		if current.count < ModelsTunerFindingThreshold {
+			continue
+		}
+		if openProposal != nil && openProposal(k.model, k.miss) {
+			held = true
+			continue
+		}
+		if current.count > result.Count {
+			result.Model, result.Team, result.Miss, result.Count = k.model, current.team, k.miss, current.count
 		}
 	}
 	if result.Count > 0 {
@@ -49,44 +73,43 @@ func GateTuner(history ModelHistory, openQualityChange bool, openProposal Qualit
 	return result
 }
 
-// GateAudit decides whether a fixed window has a new 20-task audit sample.
-// Once every task in that deterministic sample is audited, the window is done.
-func GateAudit(history ModelHistory, window ModelsWindow) ModelGateResult {
+// GateAudit decides whether a fixed window's deterministic audit sample still
+// has unaudited rows. The worker model named auditor never audits itself.
+func GateAudit(history ModelHistory, window ModelsWindow, auditor string) ModelGateResult {
 	result := ModelGateResult{Gate: "audit", Reason: "insufficient_tasks"}
 	if !window.Covered {
 		result.Reason = "history_incomplete"
 		return result
 	}
-	previous := selectAuditTasks(history.Tasks, ModelsAuditTaskThreshold, window, true)
-	if len(previous) == ModelsAuditTaskThreshold {
-		audited := true
-		for _, task := range previous {
-			audited = audited && task.Audited
-		}
-		if audited {
-			result.Reason = "window_audited"
+	sample := selectAuditTasks(history.Tasks, ModelsAuditTaskThreshold, window, auditor)
+	if len(sample) < ModelsAuditTaskThreshold {
+		return result
+	}
+	for _, task := range sample {
+		if !task.Audited {
+			result.Due, result.Reason = true, ""
 			return result
 		}
 	}
-	if len(selectAuditTasks(history.Tasks, ModelsAuditTaskThreshold, window, false)) == ModelsAuditTaskThreshold {
-		result.Due, result.Reason = true, ""
-	}
+	result.Reason = "window_audited"
 	return result
 }
 
-// ErrModelSampleInsufficient means a window cannot fill a fresh audit sample.
-var ErrModelSampleInsufficient = errors.New("insufficient unaudited audit tasks")
+// ErrModelSampleInsufficient means a window has fewer than 20 valid tasks.
+var ErrModelSampleInsufficient = errors.New("insufficient valid audit tasks")
 
-// SampleTasks returns an order-independent, duplicate-free sample. It targets
-// 80% first-pass passes and 20% fixes, spread over size groups as supply allows.
-// Unknown size is its own group. Unknown time/verdict and takeover are excluded.
-func SampleTasks(tasks []ModelTask, n int, window ModelsWindow) ([]ModelTask, error) {
+// SampleTasks returns the same order-independent, duplicate-free sample on
+// every run, with audited flags intact. It caps at the valid row count and
+// targets 80% first-pass pass and 20% fix or takeover, spread over size groups
+// as supply allows. Unknown size is its own group. Unknown time/verdict and
+// first-pass rows outside the window are excluded before ranking.
+func SampleTasks(tasks []ModelTask, n int, window ModelsWindow, auditor string) ([]ModelTask, error) {
 	if n < ModelsAuditTaskThreshold {
 		return nil, fmt.Errorf("audit sample size %d is below %d", n, ModelsAuditTaskThreshold)
 	}
-	selected := selectAuditTasks(tasks, n, window, false)
-	if len(selected) != n {
-		return nil, fmt.Errorf("%w: got %d, need %d", ErrModelSampleInsufficient, len(selected), n)
+	selected := selectAuditTasks(tasks, n, window, auditor)
+	if len(selected) < ModelsAuditTaskThreshold {
+		return nil, fmt.Errorf("%w: got %d, need %d", ErrModelSampleInsufficient, len(selected), ModelsAuditTaskThreshold)
 	}
 	return selected, nil
 }
@@ -97,16 +120,14 @@ type auditCandidate struct {
 	order     string
 }
 
-// selectAuditTasks also serves GateAudit's check of the previous sample, so
-// its includeAudited argument deliberately includes already-audit rows.
-func selectAuditTasks(tasks []ModelTask, n int, window ModelsWindow, includeAudited bool) []ModelTask {
+func selectAuditTasks(tasks []ModelTask, n int, window ModelsWindow, auditor string) []ModelTask {
 	byID := map[string]auditCandidate{}
 	for _, task := range tasks {
-		if !includeAudited && task.Audited || strings.TrimSpace(task.Task) == "" || task.DeliveredAt == nil || task.FirstVerdict == nil {
+		if auditor != "" && task.Model == auditor || strings.TrimSpace(task.Task) == "" || task.DeliveredAt == nil || task.FirstVerdict == nil {
 			continue
 		}
 		verdict := *task.FirstVerdict
-		if verdict != "pass" && verdict != "fix" || task.DeliveredAt.Before(window.Since) || !task.DeliveredAt.Before(window.Until) {
+		if verdict != "pass" && verdict != "fix" && verdict != "takeover" || task.DeliveredAt.Before(window.Since) || !task.DeliveredAt.Before(window.Until) {
 			continue
 		}
 		canonical, err := json.Marshal(task)
@@ -123,17 +144,22 @@ func selectAuditTasks(tasks []ModelTask, n int, window ModelsWindow, includeAudi
 	seed := window.Since.UTC().Format(time.RFC3339Nano) + "/" + window.Until.UTC().Format(time.RFC3339Nano)
 	groups := map[string]map[string][]auditCandidate{}
 	for id, candidate := range byID {
-		sum := sha256.Sum256([]byte(seed + "\x00" + id + "\x00" + candidate.canonical))
+		// Sample identity is bound only to window and task ID. Auditing or any
+		// later evidence must not move another task into the sample.
+		sum := sha256.Sum256([]byte(seed + "\x00" + id))
 		candidate.order = string(sum[:])
 		size := "unknown"
 		if candidate.task.Size != nil && strings.TrimSpace(*candidate.task.Size) != "" {
 			size = *candidate.task.Size
 		}
-		verdict := *candidate.task.FirstVerdict
+		bucket := "pass"
+		if *candidate.task.FirstVerdict != "pass" {
+			bucket = "fix"
+		}
 		if groups[size] == nil {
 			groups[size] = map[string][]auditCandidate{}
 		}
-		groups[size][verdict] = append(groups[size][verdict], candidate)
+		groups[size][bucket] = append(groups[size][bucket], candidate)
 	}
 	sizes := make([]string, 0, len(groups))
 	for size, verdicts := range groups {
