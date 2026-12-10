@@ -88,7 +88,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 	}
 	worktrees, err := projectWorktrees(ctx, env)
 	if err != nil {
-		fail("project worktrees unknown: " + err.Error())
+		fail("project worktrees unknown")
 		return result
 	}
 	entries, err := os.ReadDir(filepath.Join(home, "tasks"))
@@ -101,7 +101,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 	}
 	hosts, hostErr := claudeTaskHosts(ctx, env)
 	if hostErr != nil {
-		gap("host attribution unavailable: " + hostErr.Error())
+		gap("host attribution unavailable")
 	}
 	count := 0
 	for _, entry := range entries {

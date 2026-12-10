@@ -154,6 +154,45 @@ func TestClaudeBoundCoverageKeepsOnlyOpaqueListReferences(t *testing.T) {
 	}
 }
 
+func TestClaudeReadErrorsOmitMachinePaths(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, command, failure, want string
+	}{
+		{name: "worktrees", command: "git worktree list --porcelain -z", failure: "gitfile does not point to a valid repository: ", want: "project worktrees unknown"},
+		{name: "host attribution", command: "amq session list --json", failure: "base root not found at ", want: "host attribution unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Join(home, "tasks"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			runner := claudePermRunner(func(argv []string) ([]byte, error) {
+				switch strings.Join(argv, " ") {
+				case "claude --version":
+					return []byte("2.1.312 (Claude Code)\n"), nil
+				case "git worktree list --porcelain -z":
+					if tc.command == "git worktree list --porcelain -z" {
+						return nil, errors.New(tc.failure + home)
+					}
+					return []byte("worktree " + home + "\x00\x00"), nil
+				case tc.command:
+					return nil, errors.New(tc.failure + home)
+				default:
+					return nil, errors.New("unexpected command")
+				}
+			})
+			result := (ClaudeTasks{Home: home}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
+			public := result.Detail + "; " + result.Coverage.Detail
+			if !strings.Contains(public, tc.want) || strings.Contains(public, home) {
+				t.Fatalf("read error exposes a machine path: %q", public)
+			}
+		})
+	}
+}
+
 func TestClaudeHomeCoverageKeepsOnlyOpaqueReferences(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
