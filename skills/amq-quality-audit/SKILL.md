@@ -153,4 +153,4 @@ Miss types:
 
 For each lead, divide agreeing audited tasks by all tasks with a boolean `agrees_with_lead`. Report the sample size, unavailable count, findings, and per-lead agreement to the host.
 
-Send one owner question through `amq send --to user --kind question` only when a lead's agreement is below 80%. Include the lead, rate, denominator, task IDs, and concise path-and-reason discrepancies, following the same privacy ban on diff text and repository paths. Do not send an owner question at or above 80%, and do not count null agreements.
+Send one owner question through `amq send --to user --kind question --labels quality-loop` only when a lead's agreement is below 80%. Include the lead, rate, denominator, task IDs, and concise path-and-reason discrepancies, following the same privacy ban on diff text and repository paths. Do not send an owner question at or above 80%, and do not count null agreements.
