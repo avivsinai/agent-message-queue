@@ -56,7 +56,7 @@ Write `proposal.md` with:
 - one evidence line per example: its task id, message id, `path:line` citation, and reason. Do not include diff text, code lines, or message bodies;
 - the template path and the exact old and new text for the single edit;
 - why this edit addresses the examples, and what it must not change;
-- the baseline: `baseline_rate = count / baseline_n`, where `baseline_n` is the model row's `tasks.delivered`;
+- the baseline: `baseline_rate = count / baseline_n`, where `baseline_n` sums `tasks.delivered` over that model's `team:"all"` rows across every team;
 - the measurement rule below, including who applies the edit and who measures it;
 - `Default: Leave unchanged`.
 
@@ -101,7 +101,7 @@ The context carries these fields, with no parallel store:
 }
 ```
 
-Refresh `amq-board models --json` when applying the edit. Recompute `baseline_rate` as the selected miss count divided by the current model row's `tasks.delivered`, and set `baseline_n` to that denominator. Set `baseline_since` and `baseline_until` from its RFC 3339 report window, set `started` equal to `baseline_until`, and set `window_seconds` to the integer difference between the baseline bounds. `baseline_since` must be before `baseline_until`, and the difference must equal `window_seconds`.
+Refresh `amq-board models --json` when applying the edit. Recompute `baseline_rate` as the selected miss count divided by the sum of `tasks.delivered` over that model's `team:"all"` rows across every team, and set `baseline_n` to that denominator. Set `baseline_since` and `baseline_until` from its RFC 3339 report window, set `started` equal to `baseline_until`, and set `window_seconds` to the integer difference between the baseline bounds. `baseline_since` must be before `baseline_until`, and the difference must equal `window_seconds`.
 
 `amq-board models` compares the baseline with the tasks delivered from `started` until 30 tasks or 14 days, whichever comes first. The current rate is unknown until that comparison window has complete history and at least one delivered task.
 
