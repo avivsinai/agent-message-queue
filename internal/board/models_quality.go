@@ -101,18 +101,9 @@ func (s Snapshot) ModelGate(report ModelsReport, gate string, now time.Time) (Mo
 	}
 
 	unchanged := s.recentUnchangedProposals(now)
-	for _, model := range report.Models {
-		for _, miss := range model.Tagged {
-			if miss.Count < ModelsTunerFindingThreshold || miss.Count <= result.Count || unchanged[qualityProposalKey{model: model.Model, miss: miss.Miss}] {
-				continue
-			}
-			result.Model, result.Team, result.Miss, result.Count = model.Model, model.Team, miss.Miss, miss.Count
-		}
-	}
-	if result.Count > 0 {
-		result.Due, result.Reason = true, ""
-	}
-	return result, nil
+	return GateTuner(ModelHistory{Report: report}, false, func(model, miss string) bool {
+		return unchanged[qualityProposalKey{model: model, miss: miss}]
+	}), nil
 }
 
 func (s Snapshot) hasOpenQualityProposal() bool {
