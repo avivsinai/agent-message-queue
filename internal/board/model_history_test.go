@@ -107,6 +107,26 @@ func TestNormalizeModelIDDoesNotInventAliases(t *testing.T) {
 	}
 }
 
+func TestNormalizeModelIDRemovesKnownWrappers(t *testing.T) {
+	tests := []struct{ input, want string }{
+		{"claude-opus-5-5[1m]", "claude-opus-5-5"},
+		{" Anthropic/Claude-Opus-5-5[1M] ", "claude-opus-5-5"},
+		{"openai/gpt-5.2", "gpt-5.2"},
+		{"custom/claude-opus-5-5", "custom/claude-opus-5-5"},
+	}
+	for _, test := range tests {
+		if got := NormalizeModelID(test.input); got != test.want {
+			t.Errorf("NormalizeModelID(%q) = %q, want %q", test.input, got, test.want)
+		}
+	}
+	if !SameModel("anthropic/opus[1m]", "Claude-Opus-5-5[1M]") {
+		t.Fatal("known wrappers prevent a valid alias match")
+	}
+	if SameModel("anthropic/claude-opus-5-5", "anthropic/claude-opus-5-6") {
+		t.Fatal("normalization collapsed two different full IDs")
+	}
+}
+
 func TestModelTaskRepoPathAndBoardRepoLabel(t *testing.T) {
 	path := "/private/task/repository"
 	label := "labelled-repository"

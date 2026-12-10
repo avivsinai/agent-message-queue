@@ -5,10 +5,22 @@ import (
 	"time"
 )
 
-// NormalizeModelID trims outer whitespace and lowercases a model ID. It does
-// not infer aliases or translate an ID into a different model.
+// NormalizeModelID trims outer whitespace and lowercases an ID, removes one
+// trailing context tag, and removes a known provider prefix. It does not
+// translate an ID into a different model version.
 func NormalizeModelID(model string) string {
-	return strings.ToLower(strings.TrimSpace(model))
+	model = strings.ToLower(strings.TrimSpace(model))
+	if open := strings.LastIndex(model, "["); open > 0 && strings.HasSuffix(model, "]") {
+		tag := model[open+1 : len(model)-1]
+		if tag != "" && !strings.ContainsAny(tag, "[]") {
+			model = strings.TrimSpace(model[:open])
+		}
+	}
+	// SHORTCUT: small provider-prefix table, one line per new provider.
+	for _, prefix := range []string{"anthropic/", "openai/"} {
+		model = strings.TrimPrefix(model, prefix)
+	}
+	return model
 }
 
 // SameModel compares normalized model IDs. A declared Claude alias and a
@@ -49,9 +61,9 @@ func ModelAttributionUsable(model, status string) bool {
 // ModelHistory carries the report and its per-task evidence. Only typed
 // message timestamps populate the times; a nil time or verdict stays unknown.
 type ModelHistory struct {
-	Report   ModelsReport
-	Tasks    []ModelTask
-	Findings []ModelFinding
+	Report   ModelsReport   `json:"report"`
+	Tasks    []ModelTask    `json:"tasks"`
+	Findings []ModelFinding `json:"findings"`
 	// Issues names the first malformed event IDs for diagnosis. These remain
 	// outside the frozen report and task JSON envelopes.
 	Issues        []string `json:"-"`

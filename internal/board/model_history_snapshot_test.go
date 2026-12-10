@@ -269,6 +269,25 @@ func TestModelHistoryCountsTakeoverCycle(t *testing.T) {
 	}
 }
 
+func TestModelHistoryJSONHasSnakeCaseFields(t *testing.T) {
+	encoded, err := json.Marshal(ModelHistory{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(encoded, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if len(fields) != 3 {
+		t.Fatalf("history JSON fields = %v", fields)
+	}
+	for _, name := range []string{"report", "tasks", "findings"} {
+		if _, present := fields[name]; !present {
+			t.Errorf("history JSON lacks %q", name)
+		}
+	}
+}
+
 func TestModelHistoryRejectsInvalidWindow(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 0, 0, 0, time.UTC)
 	if _, err := (Snapshot{}).ModelHistory(now, now); err == nil {
