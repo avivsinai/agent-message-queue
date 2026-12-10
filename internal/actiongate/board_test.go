@@ -145,6 +145,51 @@ func TestBoardOwnerPreservesFirstWriterAndRejectsClaims(t *testing.T) {
 	})
 }
 
+func TestExpiredOwnerDecisionCannotReserveExecution(t *testing.T) {
+	store, call, id, _ := pendingBoardRequest(t, false)
+	view, err := store.View(id, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	late := view.ExpiresAt.Add(time.Second)
+	if auth, err := store.ResolveOwner(id, call.ToolCallID, late); err == nil || auth.Decision == gate.Allow {
+		t.Fatalf("late owner decision = %+v, %v", auth, err)
+	}
+	view, err = store.View(id, late)
+	if err != nil || view.Status != Expired || view.ActiveAttempt != "" || view.EvidenceChannel != "" {
+		t.Fatalf("late owner state = %+v, %v", view, err)
+	}
+}
+
+func TestBoardOwnerRejectsTamperedEvidenceDigest(t *testing.T) {
+	store, call, id, dir := pendingBoardRequest(t, false)
+	view, err := store.View(id, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt, verified := "board-action-tampered", strings.Repeat("7", 64)
+	answer := dialog.Answer{ID: view.DialogID, Option: 1, By: dialog.ByBoard, At: testTime.Add(2 * time.Second), Credential: receipt, Event: verified}
+	answer.DocumentDigest = boardProofDigest(view.DialogBinding, view.DialogID, id, call.ToolCallID, dialog.OutcomeAllowed, receipt, verified)
+	replacement := "0"
+	if strings.HasPrefix(answer.DocumentDigest, "0") {
+		replacement = "1"
+	}
+	answer.DocumentDigest = replacement + answer.DocumentDigest[1:]
+	if _, err := dialog.WriteAnswer(dir, answer); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: view.DialogID, Outcome: dialog.OutcomeAllowed, Label: "Allow once", By: dialog.ByBoard, At: answer.At}); err != nil {
+		t.Fatal(err)
+	}
+	if auth, err := store.ResolveOwner(id, call.ToolCallID, testTime.Add(3*time.Second)); err == nil || auth.Decision == gate.Allow {
+		t.Fatalf("tampered board evidence = %+v, %v", auth, err)
+	}
+	view, err = store.View(id, testTime.Add(3*time.Second))
+	if err != nil || view.Status != Pending || view.DecidedAt != nil || view.EvidenceChannel != "" {
+		t.Fatalf("tampered board evidence changed state: %+v, %v", view, err)
+	}
+}
+
 func TestBoardOwnerRejectsBroaderScopeEvidence(t *testing.T) {
 	store, call, id, dir := pendingBoardRequest(t, true)
 	view, err := store.View(id, testTime)

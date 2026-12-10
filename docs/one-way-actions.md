@@ -34,7 +34,9 @@ For native sessions with no AMQ root, use the shared native policy at
 ```
 
 The root takes precedence when one is selected. It must match the inherited
-session pin, including any queue pin left without a selected root. An absent
+session pin, including any queue pin left without a selected root. Root policy
+without an authenticated queue scope denies a gated call; a native binding or
+native policy does not replace that queue scope. An absent
 policy or `enabled: false` disables the gate. A corrupt, unsafe, or unreadable present
 policy denies rather than allowing a risky call. Stop with
 `amq-remote claude uninstall-gate-hook` when the receiver is no longer wanted.
@@ -125,11 +127,14 @@ verified owner denial is never replaced by a later result. Unrelated completion
 events, changed tool input, and mismatched tool-call IDs are ignored.
 
 The reuse deadline defaults to one hour after the request. Before it, an
-unresolved active execution prevents another execution. On the next pre-tool
-check after it, AMQ closes an unresolved request as `no_result` and asks again.
-Closing does not prove that the original execution did not start, and does not
-stop a running tool. A later exact result settles its original request without
-approving another execution.
+unresolved active execution prevents another execution. A later state
+transaction closes every expired unresolved request as `no_result`; the next
+pre-tool check for that action asks again. Closing does not prove that the
+original execution did not start, and does not stop a running tool. While the
+record is retained, a later exact result settles its original request without
+approving another execution. Attempts and completions cannot move backward
+past the recorded attempt timeline; a backward clock step cannot reopen a
+failed approval.
 
 Queue-root state and the native user-home state both use
 `extensions/actiongate/state.json`. State and audit transitions share one
@@ -139,10 +144,13 @@ expiry, and outcomes. They exclude raw commands, tool input, transcripts, owner
 prose, public keys, credentials, and claimed sender handles. Userinfo in URLs,
 `Authorization` header values, `--password` and `--token` values, and
 `GH_TOKEN`/`GITHUB_TOKEN` assignments are masked before summary truncation.
-Closed requests and their audit entries use a seven-day retention cutoff. There are at most
-4,096 attempts. Unresolved executions and unresolved native outcomes retain
-their linked evidence. Read storage errors are errors, not empty approval
-lists. Do not edit the state file directly.
+Closed requests and their audit entries use a seven-day retention cutoff.
+There are at most 4,096 attempts. Active attempts and unresolved native
+outcomes keep their linked evidence until expiry and that cutoff. Expired
+undecided requests also retire after the cutoff or when the attempt bound
+requires space, so old requests cannot wedge new approvals. Read storage
+errors are errors, not empty approval lists. Do not edit the state file
+directly.
 
 ## Policy fields
 

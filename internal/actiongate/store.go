@@ -94,7 +94,9 @@ func (s *Store) transaction(now time.Time, apply func(*State) error) error {
 		if err != nil {
 			return err
 		}
-		state.expire(now)
+		if err := state.expire(now); err != nil {
+			return err
+		}
 		applyErr := apply(&state)
 		if errors.Is(applyErr, errReadOnly) {
 			return nil
@@ -157,6 +159,15 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			}
 			selected = &r
 			break
+		}
+		if selected != nil && selected.Status == Approved {
+			current := state.attempt(selected.Attempt)
+			if current == nil {
+				return fmt.Errorf("approved request has no current audit attempt")
+			}
+			if current.Finished != nil && now.Before(*current.Finished) {
+				return fmt.Errorf("execution time predates the recorded attempt completion")
+			}
 		}
 		if selected != nil && selected.Status == Pending && selected.ToolCallID != call.ToolCallID {
 			id, err := newAttemptID()
@@ -401,6 +412,9 @@ func (s *Store) Finish(requestID, toolCallID string, succeeded bool, now time.Ti
 		}
 		if a.ToolCall != toolCallID {
 			return fmt.Errorf("completion tool call does not match the current attempt")
+		}
+		if err := checkAttemptResultTime(state, r, now); err != nil {
+			return err
 		}
 		outcome := "failed"
 		if succeeded {

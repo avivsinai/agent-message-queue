@@ -1,12 +1,76 @@
 package actiongate
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
+
+func TestUnrelatedTransactionClosesExpiredExecution(t *testing.T) {
+	s := newTestStore(t)
+	call := classified("unrelated-expiry")
+	first, err := s.Prepare(call, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approve(t, s, call, first.RequestID, dialog.ByBuzz)
+	later := first.ExpiresAt.Add(30 * 24 * time.Hour)
+	other := classified("unrelated-expiry-other")
+	other.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 99"}`)
+	other.Match, _ = gate.Decide(other.Policy, other.Facts)
+	if _, err := s.Prepare(other, later); err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.View(first.RequestID, later)
+	if err != nil || view.Status != Expired || view.ActiveAttempt != "" {
+		t.Fatalf("expired execution = %+v, %v", view, err)
+	}
+	state, err := load(s.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempt := state.attempt(view.Attempt); attempt == nil || attempt.Outcome != outcomeNoResult {
+		t.Fatalf("expired execution audit = %+v", attempt)
+	}
+}
+
+func TestBackwardClockCannotReuseFailedApproval(t *testing.T) {
+	t.Run("retry", func(t *testing.T) {
+		s := newTestStore(t)
+		call := classified("backward-retry")
+		first, err := s.Prepare(call, testTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approve(t, s, call, first.RequestID, dialog.ByBuzz)
+		if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		retry := call
+		retry.ToolCallID = "backward-retry-call"
+		if auth, err := s.Prepare(retry, testTime.Add(4*time.Second)); err == nil || auth.Decision == gate.Allow {
+			t.Fatalf("backward retry = %+v, %v", auth, err)
+		}
+	})
+	t.Run("completion", func(t *testing.T) {
+		s := newTestStore(t)
+		call := classified("backward-completion")
+		first, err := s.Prepare(call, testTime)
+		if err != nil {
+			t.Fatal(err)
+		}
+		approve(t, s, call, first.RequestID, dialog.ByBuzz)
+		if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(5*time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(4*time.Second)); err == nil {
+			t.Fatal("backward completion rewrote the recorded attempt")
+		}
+	})
+}
 
 func TestExpiryClosesUnresolvedApprovalAndRequiresFreshOwner(t *testing.T) {
 	for _, test := range []struct {

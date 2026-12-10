@@ -288,6 +288,39 @@ func TestGatePermissionRefusesUnreadablePolicyBeforeOwnerChoice(t *testing.T) {
 	}
 }
 
+func TestGatePermissionRefusesPolicyReadFailureWhileOwnerWaits(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	var bound actiongate.Request
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+		requests := pendingGateRequests(t, home)
+		if len(requests) == 1 && requests[0].DialogID != "" {
+			bound = requests[0]
+			break
+		}
+	}
+	if bound.ID == "" {
+		t.Fatal("permission request was not bound before the policy edit")
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("unreadable policy during wait = %v", decision)
+	}
+	records := pendingGateRequests(t, home)
+	if len(records) != 1 || records[0].Status != actiongate.Denied || records[0].EvidenceChannel != "" {
+		t.Fatalf("unreadable policy during wait record = %+v", records)
+	}
+}
+
 func TestGatePermissionRefusesPolicyChangedWhileOwnerWaits(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {

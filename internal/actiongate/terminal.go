@@ -34,6 +34,9 @@ func (s *Store) CompleteNativeTool(identity ToolIdentity, succeeded bool, now ti
 			return errReadOnly
 		}
 		found = true
+		if err := checkAttemptResultTime(state, r, now); err != nil {
+			return err
+		}
 		if !succeeded {
 			if r.Status == Expired && r.EvidenceChannel != "" {
 				// This is a late ambiguous error on an already closed,
@@ -83,6 +86,9 @@ func (s *Store) FailStartedNativeTool(identity ToolIdentity, now time.Time) (boo
 			return errReadOnly
 		}
 		found = true
+		if err := checkAttemptResultTime(state, r, now); err != nil {
+			return err
+		}
 		if r.EvidenceChannel == "" {
 			r.DecidedAt, r.EvidenceChannel = at(now), "terminal"
 		}
@@ -96,6 +102,17 @@ func (s *Store) FailStartedNativeTool(identity ToolIdentity, now time.Time) (boo
 		return false, err
 	}
 	return found, nil
+}
+
+func checkAttemptResultTime(state *State, request Request, now time.Time) error {
+	attempt := state.attempt(request.Attempt)
+	if attempt == nil {
+		return fmt.Errorf("tool result has no current audit attempt")
+	}
+	if now.Before(attempt.Started) || attempt.Finished != nil && now.Before(*attempt.Finished) {
+		return fmt.Errorf("tool result time predates the recorded attempt timeline")
+	}
+	return nil
 }
 
 func pendingNativeRequest(state *State, identity ToolIdentity, digest string) (Request, bool, error) {

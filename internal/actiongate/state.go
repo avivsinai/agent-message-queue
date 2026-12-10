@@ -153,10 +153,9 @@ func at(t time.Time) *time.Time {
 	return &t
 }
 
-// StatusAt derives an expired view without releasing an active attempt. The
-// approval TTL limits new execution; it is not a claim that a running tool
-// has stopped. An active attempt with no post-tool result stays approved and
-// active, because marking it spent or reusable would guess its outcome.
+// StatusAt derives a view without changing audit state. Store.expire performs
+// the audited no-result close for active attempts. This method alone never
+// releases an active attempt or guesses its outcome.
 func (r Request) StatusAt(now time.Time) Status {
 	if (r.Status == Pending || r.Status == Approved) && r.ActiveAttempt == "" && !now.Before(r.ExpiresAt) {
 		return Expired
@@ -203,16 +202,24 @@ func load(root *fsq.DeliveryRoot) (State, error) {
 	return s, nil
 }
 
-func (s *State) expire(now time.Time) {
+func (s *State) expire(now time.Time) error {
 	for id, r := range s.Requests {
+		if (r.Status == Pending || r.Status == Approved || r.Status == Expired) && !r.ExpiresAt.After(now) {
+			if err := expireAtDeadline(s, r, now); err != nil {
+				return err
+			}
+			continue
+		}
 		r.Status = r.StatusAt(now)
 		s.Requests[id] = r
 	}
+	return nil
 }
 
 func (s *State) trim(cutoff time.Time) {
-	// A request and all of its attempts retire together. Active attempts and
-	// unknown native outcomes stay linked instead of losing their proof.
+	// A request and all of its attempts retire together. Active attempts stay
+	// linked. Closed requests, including undecided expired requests, retire
+	// after the cutoff or when the attempt bound requires space.
 	latest := make(map[string]time.Time, len(s.Requests))
 	for id, r := range s.Requests {
 		latest[id] = r.RequestedAt
@@ -234,7 +241,7 @@ func (s *State) trim(cutoff time.Time) {
 	}
 	var candidates []retirement
 	for id, r := range s.Requests {
-		if r.ActiveAttempt != "" || r.DecidedAt == nil && r.EvidenceChannel == "" {
+		if r.ActiveAttempt != "" {
 			continue
 		}
 		switch r.StatusAt(cutoff) {

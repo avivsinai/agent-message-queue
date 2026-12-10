@@ -2,13 +2,16 @@ package claude
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 func gateCallPayload(cwd, callID, event, command string) string {
@@ -34,6 +37,39 @@ func runGateCall(t *testing.T, home, cwd, callID, event, command, want string) s
 		t.Fatalf("%s output = %q, want %s", event, output.String(), want)
 	}
 	return output.String()
+}
+
+func TestGateTranscriptErrorDoesNotReleaseApprovedExecution(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "allow" {
+		t.Fatalf("owner approval = %v", decision)
+	}
+	before := pendingGateRequests(t, home)
+	if len(before) != 1 || before[0].Status != actiongate.Approved || before[0].ActiveAttempt == "" {
+		t.Fatalf("approved execution = %+v", before)
+	}
+	scope, err := openGateScope(home, "fixture-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scope.Close()
+	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
+		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: json.RawMessage(`{"command":"gh pr merge 42"}`)}
+	if err := completeHarnessTool(scope.Store(), identity, false, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	after := pendingGateRequests(t, home)
+	if len(after) != 1 || after[0].Status != actiongate.Approved || after[0].ActiveAttempt != before[0].ActiveAttempt {
+		t.Fatalf("transcript error released execution: before=%+v after=%+v", before, after)
+	}
 }
 
 func TestGatePostToolUseSpendsOnlyTheExactCall(t *testing.T) {
