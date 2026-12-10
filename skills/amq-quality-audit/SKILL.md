@@ -11,14 +11,14 @@ metadata:
 
 Check a deterministic sample of delivered work against the lead's first verdict. This skill runs a model only when the host invokes it. Do not install a timer, run on every board read, or add another metrics collector.
 
-The auditor model must differ from the worker model. Skip any row whose worker model matches the auditor, post no event for it, and continue with the other selected rows. A model must not audit its own work. Report the skipped count to the host.
+The auditor model must differ from the worker model. Skip any row whose worker model matches the auditor, post no event for it, and continue with the other selected rows. A model must not audit its own work. Report the skipped count to the host. Set `<auditor model>` to the auditor's own model ID exactly as the host reports it.
 
 ## 1. Check the gate
 
 Run:
 
 ```sh
-amq-board models --gate audit
+amq-board models --gate audit --auditor "<auditor model>"
 ```
 
 - Exit `0`: continue.
@@ -29,7 +29,7 @@ amq-board models --gate audit
 ## 2. Select or resume the sample
 
 ```sh
-amq-board models --tasks --sample 25 --json > audit-sample.json
+amq-board models --tasks --sample 25 --auditor "<auditor model>" --json > audit-sample.json
 ```
 
 Choose a sample from 20 through 30. The default is 25, capped at the number of valid rows. The board selects deterministically from the fixed window, targets 80% first-pass `pass` and 20% `fix` or `takeover`, and rotates through task sizes including an unknown-size group. It skips invalid rows, keeps escaped rows, and rejects duplicate task IDs. Fewer than 20 valid rows is an error.
