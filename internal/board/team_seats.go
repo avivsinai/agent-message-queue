@@ -42,9 +42,9 @@ type TeamSeat struct {
 	Spend    *Usage                 `json:"spend,omitempty"`
 }
 
-// readTeam is the seat projection shared by the Team and Coders views. With
-// no known home prefix it uses only the folder name, never a raw absolute
-// path. readTeamWithHome also replaces that exact prefix with "~".
+// readTeam is the seat projection shared by the Team and Coders views.
+// Working directories are private. Only their basename is a useful label;
+// the home directory itself is Home, never its private path.
 func readTeam(roster []RosterSession, stations []Station, usage *UsageView) TeamView {
 	return readTeamWithHome(roster, stations, usage, "")
 }
@@ -148,8 +148,8 @@ func readTeamWithRecords(roster []RosterSession, stations []Station, usage *Usag
 	return out
 }
 
-// teamCwd uses only a known home prefix. Other absolute paths expose their
-// folder name rather than a foreign home or user-specific absolute path.
+// teamCwd never publishes a working-directory hierarchy. Home identifies
+// only an exact home-directory match. A child or unrelated path is a label.
 func teamCwd(cwd, home string) string {
 	if cwd == "" {
 		return ""
@@ -158,9 +158,9 @@ func teamCwd(cwd, home string) string {
 		rel, err := filepath.Rel(filepath.Clean(home), filepath.Clean(cwd))
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			if rel == "." {
-				return "~"
+				return "Home"
 			}
-			return "~" + string(filepath.Separator) + rel
+			return filepath.Base(filepath.Clean(cwd))
 		}
 	}
 	return filepath.Base(strings.ReplaceAll(cwd, "\\", "/"))

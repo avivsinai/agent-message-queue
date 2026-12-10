@@ -354,10 +354,12 @@ type RosterAgent struct {
 	ReadySessionID string `json:"-"`
 }
 
-// MarshalJSON leaves private harness hook facts available in memory while
-// keeping the native session ID out of the public roster.
+// MarshalJSON keeps private harness hook facts and the launch working directory
+// available in memory without publishing them. Snapshot.Input keeps the
+// original roster for identity joins and later projections.
 func (a RosterAgent) MarshalJSON() ([]byte, error) {
 	a.HookActivity = publicHookActivity(a.HookActivity)
+	a.Cwd = ""
 	type publicRosterAgent RosterAgent
 	return json.Marshal(publicRosterAgent(a))
 }

@@ -116,6 +116,7 @@ func fixtureNativeSnapshot() Snapshot {
 		Status: StatusOK,
 		Roster: []RosterEntry{{
 			Session: "fixture-coop", Handle: "fixture-coop-1", Harness: usage.Pi,
+			Cwd:     "/fixture/owner/" + fixtureNativeSessionID + "/worktree",
 			Counted: true, ValidHandle: true, PresenceSource: "notifier_live", StartedAt: at,
 			HookActivity: &presence.HookActivity{
 				State: "running", ObservedAt: at.Format(time.RFC3339Nano), SessionID: fixtureNativeSessionID,
@@ -375,6 +376,40 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	if model.Stations[0].ModelStop.SessionID != fixtureNativeSessionID ||
 		model.Stations[0].HookActivity.SessionID != fixtureNativeSessionID {
 		t.Fatal("public serialization changed private in-memory facts")
+	}
+}
+
+func TestLaunchWorkingDirectoryStaysOutOfEveryPublicFace(t *testing.T) {
+	snapshot := fixtureNativeTeamSnapshot(t)
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	prepareNativeTeam(t, snapshot, &model)
+	cwd := snapshot.Input.Results[0].Result.Roster[0].Cwd
+	if model.Roster[0].Agents[0].Cwd != cwd {
+		t.Fatal("public projection destroyed private routing evidence")
+	}
+	if got := model.TeamPage.Sessions[0].Agents[0].Directory; got != "worktree" {
+		t.Fatalf("working-directory label = %q", got)
+	}
+	if got := teamCwd("/fixture/owner", "/fixture/owner"); got != "Home" {
+		t.Fatalf("home label = %q", got)
+	}
+	for name, render := range nativeFaceRenderers(model) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		for _, private := range []string{cwd, "/fixture/owner"} {
+			if bytes.Contains(data, []byte(private)) {
+				t.Errorf("%s exposed private roster cwd %q", name, private)
+			}
+		}
+	}
+	data, err := snapshotBytes(&snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(cwd)) {
+		t.Fatal("private snapshot lost the working directory")
 	}
 }
 
