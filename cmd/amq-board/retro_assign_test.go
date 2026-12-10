@@ -128,6 +128,10 @@ func TestRetroAssignIgnoresClosedMalformedFix(t *testing.T) {
 		Created: at.Add(time.Minute).Format(time.RFC3339Nano), Labels: []string{"done"}}
 	state := board.Snapshot{Messages: map[string]board.Message{fix.Key: fix, close.Key: close},
 		Input: board.Input{Results: []board.NamedResult{{Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}}}
+	reports := state.RetroFixReports(time.Time{}, time.Time{}, board.DefaultConfig(), at.Add(time.Hour))
+	if len(reports) != 1 || !reports[0].Closed || reports[0].Code != "invalid_metadata" {
+		t.Fatalf("closed malformed fixture = %+v", reports)
+	}
 	if id, err := openRetroFix(state, at.Add(time.Hour), "closed", ""); err != nil || id != "" {
 		t.Fatalf("closed malformed fix blocked assignment = %q, %v", id, err)
 	}
