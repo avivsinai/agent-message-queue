@@ -97,9 +97,14 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			if nr.Result.AMQ == nil {
 				nr.Result.AMQ = &board.AMQContext{BaseRoot: f.store.BaseRoot}
 			}
+			nr.Result.AMQ.Sessions = []board.SessionInfo{{Name: "owner"}}
+			nr.Result.Roster = append(nr.Result.Roster, board.RosterEntry{
+				Session: "owner", Handle: "native-codex", ValidHandle: true, Counted: true,
+				Harness: "codex", Role: "coder", PresenceSource: "notifier_live", PresenceStatus: "active",
+			})
 			nr.Result.AMQ.Conversations = []board.Conversation{
 				{Session: "owner", Handle: "worker", Provider: "pi", ID: nativeSession, State: "ready", Source: "launch", SessionFile: filepath.Join(privateHome, nativeSession, "session.jsonl")},
-				{Session: "owner", Handle: "worker", Provider: "codex", ID: conversationID, State: "ready", Source: "launch"},
+				{Session: "owner", Handle: "native-codex", Provider: "codex", ID: conversationID, State: "ready", Source: "launch"},
 			}
 		}
 	}
@@ -122,6 +127,17 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		t.Fatal(err)
 	}
 	model := state.ProjectFresh(board.DefaultConfig(), now, "privacy-sweep", f.store.Freshness())
+	if len(model.Roster) != 1 || len(model.Roster[0].Agents) != 2 {
+		t.Fatalf("privacy fixture lost its roster: %+v", model.Roster)
+	}
+	cwd := filepath.Join(privateHome, nativeSession, "worktree")
+	planted := false
+	for _, seat := range model.Roster[0].Agents {
+		planted = planted || seat.Cwd == cwd
+	}
+	if !planted {
+		t.Fatal("privacy fixture did not plant its private roster path")
+	}
 	tools := t.TempDir()
 	for name, target := range map[string]string{"amq": amqTestExe} {
 		if err := os.Symlink(target, filepath.Join(tools, name)); err != nil {
