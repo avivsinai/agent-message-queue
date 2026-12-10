@@ -67,7 +67,7 @@ func TestGateHookDiscoveryDeadlineLeavesTimeForHarness(t *testing.T) {
 
 func gateHookCommand(t *testing.T, home, bin string) string {
 	t.Helper()
-	entry := gateHookEntry(home, bin)
+	entry := gateHookEntry(home, bin, gateHookType)
 	var group struct {
 		Hooks []struct{ Command string } `json:"hooks"`
 	}

@@ -17,9 +17,9 @@ import (
 )
 
 // claudeSubcommand dispatches the Stop-hook bridge subcommands. The
-// receiver is fail-open: exit 0 on any error path. install/uninstall are
-// the only subcommands allowed to fail (exit 1) — they run from the
-// operator, never from inside Claude Code.
+// Stop and permission receivers are fail-open: exit 0 on any error path.
+// A gate-completion error is nonzero because it could not settle exact tool
+// state. install/uninstall also fail as operator commands.
 func claudeSubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 {
 		say(os.Stderr, "claude subcommand required (stop-hook | install-stop-hook | uninstall-stop-hook | permission-hook | install-approval-hook | uninstall-approval-hook | gate-hook | install-gate-hook | uninstall-gate-hook | prompt-hook | install-prompt-hook | uninstall-prompt-hook)\n")
@@ -102,9 +102,9 @@ func claudeSubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 1
 		}
 		if changed {
-			say(stdout, "one-way action hook installed\n")
+			say(stdout, "one-way action hooks installed\n")
 		} else {
-			say(stdout, "one-way action hook already current\n")
+			say(stdout, "one-way action hooks already current\n")
 		}
 		say(stdout, "Enable one_way_actions.enabled in root meta/config.json, or set enabled in ~/.amq/one-way-actions.json for native sessions; install-approval-hook mirrors Claude's prompts to Buzz\n")
 		return 0
@@ -113,7 +113,7 @@ func claudeSubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 			say(os.Stderr, "uninstall-gate-hook: %v\n", err)
 			return 1
 		}
-		say(stdout, "one-way action hook removed\n")
+		say(stdout, "one-way action hooks removed\n")
 		return 0
 	case "prompt-hook":
 		return promptHook(home, stdin, stdout)
