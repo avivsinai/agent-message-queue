@@ -247,15 +247,11 @@ func replayJournalState(base json.RawMessage, baseGeneration uint64, records []j
 		if err == nil {
 			return data, nil
 		}
-		var reset Snapshot
-		if decodeErr := json.Unmarshal(base, &reset); decodeErr != nil {
-			return nil, err
-		}
-		*state = reset
 		data, rawErr := replayJournal(base, baseGeneration, records)
 		if rawErr != nil {
 			return nil, rawErr
 		}
+		*state = Snapshot{}
 		if decodeErr := json.Unmarshal(data, state); decodeErr != nil {
 			return nil, decodeErr
 		}
@@ -334,7 +330,7 @@ func (v reflectedJournalValue) flush() {
 func (v reflectedJournalValue) indirect() reflect.Value {
 	for v.value.Kind() == reflect.Pointer {
 		if v.value.IsNil() {
-			v.value.Set(reflect.New(v.value.Type().Elem()))
+			return reflect.Value{}
 		}
 		v.value = v.value.Elem()
 	}
@@ -343,12 +339,21 @@ func (v reflectedJournalValue) indirect() reflect.Value {
 
 func (v reflectedJournalValue) child(key string) (journalValue, error) {
 	value := v.indirect()
+	if !value.IsValid() {
+		return nil, errors.New("journal path crosses null")
+	}
 	switch value.Kind() {
 	case reflect.Struct:
 		typeOf := value.Type()
 		for i := range value.NumField() {
 			field := typeOf.Field(i)
+			if field.PkgPath != "" {
+				continue
+			}
 			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			if name == "-" {
+				continue
+			}
 			if name == "" {
 				name = field.Name
 			}
@@ -418,6 +423,9 @@ func (v reflectedJournalValue) set(key string, raw json.RawMessage, delete bool)
 		}
 		return child.setValue(raw, delete)
 	case reflect.Map:
+		if value.IsNil() {
+			return errors.New("journal path crosses a scalar")
+		}
 		mapKey := reflect.ValueOf(key).Convert(value.Type().Key())
 		if delete {
 			if !value.MapIndex(mapKey).IsValid() {
@@ -455,6 +463,9 @@ func (v reflectedJournalValue) setValue(raw json.RawMessage, delete bool) error 
 		return json.Unmarshal(raw, v.value.Addr().Interface())
 	}
 	value := v.indirect()
+	if !value.IsValid() {
+		return errors.New("journal path crosses null")
+	}
 	value.SetZero()
 	if !value.CanAddr() {
 		copy := reflect.New(value.Type()).Elem()

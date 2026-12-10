@@ -280,6 +280,48 @@ func TestReadViewMatchesRawReplay(t *testing.T) {
 		}
 	}
 
+	baseWithUsage, err := json.Marshal(Snapshot{Usage: &UsageView{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	baseNilUsage, err := json.Marshal(Snapshot{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		name string
+		base []byte
+		op   journalOp
+	}{
+		{name: "null pointer child", base: baseNilUsage, op: journalOp{Path: []string{"usage", "accounts"}, Value: json.RawMessage("{}")}},
+		{name: "nil map assignment", base: baseNilUsage, op: journalOp{Path: []string{"dismissed", "x"}, Value: json.RawMessage("true")}},
+		{name: "missing map delete", base: baseWithUsage, op: journalOp{Path: []string{"usage", "missing"}, Delete: true}},
+		{name: "ignored field", base: baseWithUsage, op: journalOp{Path: []string{"newBase"}, Value: json.RawMessage("true")}},
+		{name: "unexported field", base: baseWithUsage, op: journalOp{Path: []string{"publication"}, Value: json.RawMessage("{}")}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			records := []journalRecord{{Generation: 1, Ops: []journalOp{row.op}}}
+			raw, rawErr := replayJournal(row.base, 0, records)
+			var got Snapshot
+			if err := json.Unmarshal(row.base, &got); err != nil {
+				t.Fatal(err)
+			}
+			typed, typedErr := replayJournalState(row.base, 0, records, &got)
+			if (rawErr == nil) != (typedErr == nil) {
+				t.Fatalf("raw error = %v, typed error = %v", rawErr, typedErr)
+			}
+			if rawErr == nil {
+				var want Snapshot
+				if err := json.Unmarshal(raw, &want); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(got, want) || !json.Valid(typed) {
+					t.Fatalf("raw and typed results differ")
+				}
+			}
+		})
+	}
+
 	state := Snapshot{Usage: &UsageView{}}
 	if _, err = replayJournalState(nil, 0, []journalRecord{{Generation: 1, Ops: []journalOp{{Path: []string{"usage"}, Value: json.RawMessage("null")}}}}, &state); err != nil || state.Usage != nil {
 		t.Fatalf("null pointer replacement = %+v, %v", state.Usage, err)

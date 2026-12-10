@@ -486,7 +486,7 @@ func (raw rawPublication) decodeDocument(content publicationContent, view bool) 
 		return document{}, errors.New("board snapshot bound exceeded")
 	}
 	if doc.data == nil && int64(len(raw.base))+int64(len(raw.journal)) > snapshotLimit {
-		encoded, err := json.Marshal(doc.state)
+		encoded, err := replayJournal(raw.base, head.Generation, records)
 		if err != nil {
 			return document{}, err
 		}
