@@ -25,9 +25,6 @@ func TestBoardCloseThenResumePreservesNativeConversationID(t *testing.T) {
 	if testing.Short() {
 		t.Skip("uses an isolated real tmux server")
 	}
-	if _, err := exec.LookPath("tmux"); err != nil {
-		t.Skip("tmux is not installed")
-	}
 	testenv.LeaveCallerTmux(t)
 	bin := filepath.Join(t.TempDir(), "bin")
 	if err := os.MkdirAll(bin, 0o700); err != nil {
@@ -47,6 +44,31 @@ exec /bin/sleep 60
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "single_launch_worker", func(f *answerFixture) { f.useAMQRead = true })
+	// Verify the complete fixture before the native prerequisite. This catches
+	// inherited or missing sender scopes even on a machine without tmux.
+	var roster struct {
+		Sessions []struct {
+			Name   string   `json:"name"`
+			Agents []string `json:"agents"`
+		} `json:"sessions"`
+	}
+	if err := json.Unmarshal(f.run("session", "list", "--json"), &roster); err != nil {
+		t.Fatal(err)
+	}
+	var fixtureAgents []string
+	for _, row := range roster.Sessions {
+		if row.Name == "source" {
+			fixtureAgents = row.Agents
+			break
+		}
+	}
+	if !slices.Equal(fixtureAgents, []string{"user", "worker"}) {
+		t.Fatalf("source fixture has the wrong seats: %v", fixtureAgents)
+	}
+	t.Logf("worker-only source and cross-session questions verified before tmux")
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed; fixture setup passed, native execution proof still required")
+	}
 	project := f.model.Dir
 	xdg := t.TempDir()
 	socketDir, err := os.MkdirTemp("/tmp", "board-resume-proof-")

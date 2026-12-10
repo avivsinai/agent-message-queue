@@ -97,6 +97,9 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	f := &answerFixture{}
 	f.run = func(args ...string) []byte {
 		t.Helper()
+		if args[0] == "send" {
+			t.Logf("fixture send argv: %v", args)
+		}
 		out, err := runner.Run(ctx, dir, append([]string{"amq"}, args...))
 		if err != nil {
 			t.Fatalf("amq %s: %v", args[0], err)
@@ -133,14 +136,22 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	var sent struct{ ID string }
 	var openerArgs []string
+	openerFromSession, openerToSession := "source", "owner"
+	if scenario == "single_launch_worker" {
+		openerFromSession, openerToSession = "owner", "source"
+	}
 	if decision {
 		recipients := "user"
 		if scenario == "multi_recipient" {
 			recipients = "user,asker"
 		}
-		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
 	} else {
-		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+	}
+	if scenario == "single_launch_worker" {
+		// Cross-session sends need an explicit base from an unpinned shell.
+		openerArgs = append(openerArgs, "--root", base)
 	}
 	if baseMode {
 		openerArgs = append([]string{"send"}, openerArgs[5:]...)
@@ -177,7 +188,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		env.Run = runner
 	}
 	if !baseMode {
-		f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
+		readyArgs := []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?"}
+		if scenario == "single_launch_worker" {
+			readyArgs = []string{"send", "--root", base, "--from-session", "owner", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?"}
+		}
+		f.run(readyArgs...)
 	}
 	store, pinned, err := resolveBoardContext(ctx, env)
 	if err != nil {
