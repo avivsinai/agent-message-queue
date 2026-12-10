@@ -266,7 +266,7 @@ func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) 
 			if logf == nil {
 				logf = log.Printf
 			}
-			logf("ghostty consultant ratio was not applied; retaining the split tree: %v", err)
+			logf("ghostty consultant ratio was not applied; retaining the split tree: %v; measured columns %v", err, b.ghosttyColumnsForLog(ids))
 		}
 		return nil
 	}
@@ -800,7 +800,8 @@ on run argv
 		set matches to terminals whose id is targetID
 		if (count of matches) is not 1 then error "ghostty terminal not unique"
 		if direction is not "left" and direction is not "right" then error "invalid split resize direction"
-		perform action ("resize_split:" & direction & "," & amount) on (item 1 of matches)
+		set accepted to perform action ("resize_split:" & direction & "," & amount) on (item 1 of matches)
+		if accepted is not true then error "ghostty resize refused"
 		return "ok"
 	end tell
 end run

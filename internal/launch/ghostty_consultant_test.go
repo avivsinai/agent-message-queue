@@ -41,14 +41,13 @@ func TestGhosttyConsultantsUseRowFirstSplitTree(t *testing.T) {
 	for i := range plan.Agents {
 		plan.Agents[i].Cwd = project
 	}
+	plan.Agents[1].Handle = "collab-consultant-9"
+	plan.Agents[2].Handle = "collab-consultant-2"
 	handles := make([]string, len(plan.Agents))
-	consultantNs := make([]int, 0, 2)
 	for i, agent := range plan.Agents {
 		handles[i] = agent.Handle
-		if i > 0 && i < 3 {
-			consultantNs = append(consultantNs, i)
-		}
 	}
+	consultantNs := []int{9, 2}
 	created, err := backend.Create(CreateRequest{
 		ProjectRoot: project, Session: "collab", Root: tmuxTestRoot(t, handles...), Plan: plan,
 		AMQPath:   writeGhosttySleepAMQ(t),
@@ -59,13 +58,17 @@ func TestGhosttyConsultantsUseRowFirstSplitTree(t *testing.T) {
 	}
 	terms := fake.windows[0].terminals
 	var got []string
+	equalizes := 0
 	for _, call := range fake.ops() {
 		if call[0] == "split" {
 			got = append(got, call[1]+" "+call[3])
 		}
 		if call[0] == "main-layout" {
-			t.Fatal("consultant layout called window-wide equalize_splits")
+			equalizes++
 		}
+	}
+	if equalizes != 1 {
+		t.Fatalf("equalize calls = %d, want 1", equalizes)
 	}
 	want := []string{terms[0] + " down", terms[0] + " right", terms[2] + " right", terms[1] + " right"}
 	if !reflect.DeepEqual(got, want) {
@@ -81,11 +84,12 @@ func TestGhosttyConsultantsUseRowFirstSplitTree(t *testing.T) {
 }
 
 type fakeGhosttyGeometry struct {
-	ids        []string
-	widths     map[string]float64
-	cellPoints float64
-	calls      [][]string
-	afterLead  int
+	ids            []string
+	widths         map[string]float64
+	cellPoints     float64
+	calls          [][]string
+	afterLead      int
+	equalizedTotal int
 }
 
 func newFakeGhosttyGeometry(ids []string, totalPoints, cellPoints float64) *fakeGhosttyGeometry {
@@ -109,7 +113,7 @@ func (f *fakeGhosttyGeometry) columns(tty string) (int, error) {
 	if !ok || width <= 0 {
 		return 0, errors.New("tty columns unavailable")
 	}
-	return int(width), nil
+	return max(1, int(width)), nil
 }
 
 func (f *fakeGhosttyGeometry) run(_ context.Context, args ...string) (string, error) {
@@ -117,6 +121,18 @@ func (f *fakeGhosttyGeometry) run(_ context.Context, args ...string) (string, er
 	switch args[0] {
 	case "terminal-tty":
 		return args[1] + ".tty", nil
+	case "main-layout":
+		total := 0.0
+		for _, width := range f.widths {
+			total += width
+		}
+		equal := total / float64(len(f.ids))
+		f.equalizedTotal = 0
+		for _, id := range f.ids {
+			f.widths[id] = equal
+			f.equalizedTotal += max(1, int(equal))
+		}
+		return "ok", nil
 	case "resize-split":
 		amount, err := strconv.Atoi(args[3])
 		if err != nil {
@@ -155,10 +171,10 @@ func (f *fakeGhosttyGeometry) run(_ context.Context, args ...string) (string, er
 }
 
 func TestGhosttyConsultantRatiosUseMeasuredDividerMovement(t *testing.T) {
-	for _, consultants := range []int{1, 2, 3, 4} {
-		for _, totalPoints := range []float64{600, 1200, 2400, 3600} {
-			for _, cellPoints := range []float64{6, 7, 8, 9, 10, 11, 12} {
-				t.Run(fmt.Sprintf("n%d/size%.0f/cell%.0f", consultants, totalPoints, cellPoints), func(t *testing.T) {
+	for _, consultants := range []int{1, 2, 3, 4, 5, 6, 8, 9, 12} {
+		for _, totalPoints := range []float64{400, 600, 1000, 2300, 3000, 3700, 5000} {
+			for _, cellPoints := range []float64{5, 6, 7, 8, 8.4, 9, 10, 11, 12, 13, 14} {
+				t.Run(fmt.Sprintf("n%d/size%.0f/cell%.1f", consultants, totalPoints, cellPoints), func(t *testing.T) {
 					ids := []string{"lead"}
 					consultantNs := make([]int, 0, consultants)
 					for i := 1; i <= consultants; i++ {
@@ -183,9 +199,12 @@ func TestGhosttyConsultantRatiosUseMeasuredDividerMovement(t *testing.T) {
 					if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: consultantNs}, ids); err != nil {
 						t.Fatal(err)
 					}
+					if fake.equalizedTotal > 0 {
+						totalColumns = float64(fake.equalizedTotal)
+					}
 					if err := validateConsultantWidth(int(totalColumns), consultants); err != nil {
 						for _, call := range fake.calls {
-							if call[0] == "resize-split" || call[0] == "main-layout" {
+							if call[0] == "resize-split" {
 								t.Fatalf("physical refusal resized the row: %v", fake.calls)
 							}
 						}
@@ -222,14 +241,21 @@ func TestGhosttyConsultantRatiosUseMeasuredDividerMovement(t *testing.T) {
 					if maxConsultant-minConsultant > 1 {
 						t.Errorf("consultant widths differ by %d: %v; widths=%v calls=%v", maxConsultant-minConsultant, final, fake.widths, fake.calls)
 					}
+					if len(fake.calls) == 0 || fake.calls[0][0] != "main-layout" {
+						t.Fatalf("fresh tree was not equalized before measurement: %v", fake.calls)
+					}
 					moves := make(map[string]int)
+					equalizes := 0
 					for _, call := range fake.calls {
 						if call[0] == "main-layout" {
-							t.Fatal("consultant ratio called equalize_splits")
+							equalizes++
 						}
 						if call[0] == "resize-split" {
 							moves[call[1]]++
 						}
+					}
+					if equalizes != 1 {
+						t.Errorf("equalize calls = %d, want 1", equalizes)
 					}
 					for id, count := range moves {
 						if count > 3 {
@@ -242,23 +268,46 @@ func TestGhosttyConsultantRatiosUseMeasuredDividerMovement(t *testing.T) {
 	}
 }
 
+func TestGhosttyResizeScriptChecksRefusal(t *testing.T) {
+	script, err := ghosttyScript("resize-split")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(script, "set accepted to perform action") || !strings.Contains(script, "if accepted is not true then error") {
+		t.Fatalf("resize refusal is not checked:\n%s", script)
+	}
+}
+
+func TestGhosttyFakeDividerClampKeepsColumnsPositive(t *testing.T) {
+	fake := newFakeGhosttyGeometry([]string{"lead", "consultant-1", "consultant-2"}, 1000, 8)
+	if _, err := fake.run(context.Background(), "resize-split", "lead", "right", "100000"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range fake.ids {
+		cols, err := fake.columns(id + ".tty")
+		if err != nil || cols < 1 {
+			t.Fatalf("clamped pane %s columns = %d, %v", id, cols, err)
+		}
+	}
+	if got := int(fake.widths["lead"]); got != 112 {
+		t.Fatalf("clamped lead columns = %d, want 112", got)
+	}
+}
+
 func TestGhosttyConsultantGeometryFailureKeepsTree(t *testing.T) {
 	for _, test := range []struct {
 		name       string
 		readError  bool
 		wantMoves  int
 		wantLogBit string
+		wantCols   string
 	}{
-		{name: "tty read fails", readError: true, wantLogBit: "read denied"},
-		{name: "probe does not settle", wantMoves: 1, wantLogBit: "did not settle"},
+		{name: "tty read fails", readError: true, wantLogBit: "read denied", wantCols: "[0 0]"},
+		{name: "probe does not settle", wantMoves: 1, wantLogBit: "did not settle", wantCols: "[75 75]"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ids := []string{"lead", "consultant-1"}
 			fake := newFakeGhosttyGeometry(ids, 1200, 8)
-			before := make(map[string]float64, len(fake.widths))
-			for id, width := range fake.widths {
-				before[id] = width
-			}
 			backend := NewGhosttyBackend()
 			backend.run = fake.run
 			backend.ttyColumns = fake.columns
@@ -281,20 +330,21 @@ func TestGhosttyConsultantGeometryFailureKeepsTree(t *testing.T) {
 			if err != nil {
 				t.Fatalf("geometry failure failed launch layout: %v", err)
 			}
-			if !reflect.DeepEqual(fake.widths, before) {
-				t.Fatalf("geometry failure changed widths: before %v, after %v", before, fake.widths)
-			}
 			moves := 0
+			equalizes := 0
 			for _, call := range fake.calls {
 				if call[0] == "main-layout" {
-					t.Fatal("geometry failure called window-wide equalize_splits")
+					equalizes++
 				}
 				if call[0] == "resize-split" {
 					moves++
 				}
 			}
-			if moves != test.wantMoves {
-				t.Fatalf("resize moves = %d, want %d; calls %v", moves, test.wantMoves, fake.calls)
+			if moves != test.wantMoves || equalizes != 1 {
+				t.Fatalf("resize moves = %d, equalizes = %d; want %d, 1; calls %v", moves, equalizes, test.wantMoves, fake.calls)
+			}
+			if !strings.Contains(logLines.String(), "measured columns "+test.wantCols) {
+				t.Fatalf("final measured columns missing from log: %q", logLines.String())
 			}
 			if !strings.Contains(logLines.String(), "retaining the split tree") || !strings.Contains(logLines.String(), test.wantLogBit) {
 				t.Fatalf("geometry failure log = %q, want %q", logLines.String(), test.wantLogBit)
