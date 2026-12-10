@@ -920,7 +920,9 @@ requires every returned conversation disposition to be `resumed`. An eligible
 previous-boot launch instead uses `amq launch resume --session NAME
 --if-generation GENERATION --json`. Both paths execute only for the selected
 session and never silently start fresh conversations. Stale or unavailable
-previews disable the action. Before dispatch, a fresh preview checks the
+previews disable the action. A failed reboot-resume preview is a refusal even
+when its decoded row says `eligible`; a typed ineligible row supplies its
+reason. Before dispatch, a fresh preview checks the
 saved state and exact generation. An execution whose result cannot be
 confirmed is indeterminate, logged by action id and session, and never
 retried automatically; the page tells the owner to inspect the selected

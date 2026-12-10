@@ -210,6 +210,17 @@ func TestOwnerLaunchUnexpectedOutcomeStaysIndeterminate(t *testing.T) {
 	}
 }
 
+func TestOwnerLaunchRebootPreviewRefusesFailedRunner(t *testing.T) {
+	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-0123456789b2", "generation-1")
+	key := "amq launch resume --session collab --if-generation generation-1 --dry-run --json"
+	runner := &ownerLaunchFakeRunner{t: t, replies: map[string][]byte{
+		key: []byte(`{"dry_run":true,"sessions":[{"session":"collab","status":"eligible","generation":"generation-1"}]}`),
+	}, errs: map[string]error{key: errors.New("preview failed")}}
+	if err := ownerLaunchRebootPreview(t.Context(), runner, t.TempDir(), q); err == nil {
+		t.Fatal("eligible preview with a failed runner was accepted")
+	}
+}
+
 func TestOwnerLaunchRejectsFreshSessionResume(t *testing.T) {
 	raw := json.RawMessage(`{"session":"collab","outcome":"created","aggregate_code":0,"agents":[{"code":0,"conversation_disposition":"fresh_after_stale"}]}`)
 	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-0123456789b1", "")

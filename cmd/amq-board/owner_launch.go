@@ -64,7 +64,7 @@ func ownerLaunchClosePreview(ctx context.Context, runner board.Runner, dir, sess
 }
 
 func ownerLaunchRebootPreview(ctx context.Context, runner board.Runner, dir string, q board.AnswerRequest) error {
-	raw, _ := runner.Run(ctx, dir, []string{"amq", "launch", "resume", "--session", q.Session, "--if-generation", q.Generation, "--dry-run", "--json"})
+	raw, runErr := runner.Run(ctx, dir, []string{"amq", "launch", "resume", "--session", q.Session, "--if-generation", q.Generation, "--dry-run", "--json"})
 	var report ownerLaunchRebootReport
 	if json.Unmarshal(raw, &report) != nil || !report.DryRun || len(report.Sessions) != 1 || report.Sessions[0].Session != q.Session {
 		return errors.New("reboot resume preview is unavailable")
@@ -72,6 +72,9 @@ func ownerLaunchRebootPreview(ctx context.Context, runner board.Runner, dir stri
 	row := report.Sessions[0]
 	if row.Status != "eligible" {
 		return errors.New(ownerLaunchReason("reboot resume refused the session", row.Reason))
+	}
+	if runErr != nil {
+		return errors.New("reboot resume preview failed")
 	}
 	if row.Generation != q.Generation {
 		return errors.New("launch generation changed")
