@@ -186,3 +186,36 @@ func TestPeerPairDialValidatesAllowInBeforeTransport(t *testing.T) {
 	}
 	assertNoPeerPin(t, root, "linux")
 }
+
+func TestBoundedOutputLimitsExecPipeCopy(t *testing.T) {
+	var output boundedOutput
+	cmd := exec.Command("/bin/sh", "-c", "printf %05000d 0")
+	cmd.Stdout = &output
+	if err := cmd.Run(); err == nil || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("exec error = %v", err)
+	}
+}
+
+func TestPeerPairDialRejectsDuplicateHandlesBeforeTransport(t *testing.T) {
+	root := newBridgeRoot(t, "local")
+	ensureHostID(t, root, "mac")
+	if err := bridge.WriteIdentity(root, testHostKey("mac", "1")); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "transport-called")
+	transport := filepath.Join(t.TempDir(), "transport")
+	if err := os.WriteFile(transport, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := pairStdinIsTerminal
+	pairStdinIsTerminal = func() bool { return true }
+	defer func() { pairStdinIsTerminal = old }()
+	err := runPeerPair([]string{"--root", root, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude,claude", "--remote-root", "/srv/amq", "--remote-bin", "/opt/amq-bridge", "--", transport})
+	if err == nil || !strings.Contains(err.Error(), "duplicate handle") {
+		t.Fatalf("error = %v", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatal("transport ran before duplicate validation")
+	}
+	assertNoPeerPin(t, root, "linux")
+}

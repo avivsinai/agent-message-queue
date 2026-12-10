@@ -209,5 +209,5 @@ func runBoundedDial(cfg bridge.DialConfig, args []string, input io.Reader) ([]by
 		}
 		return nil, waitErr
 	}
-	return stdout.Bytes(), nil
+	return stdout.buf.Bytes(), nil
 }

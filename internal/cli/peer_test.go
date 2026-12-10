@@ -80,14 +80,14 @@ func TestPeerPairDialOnlyExecsBridgeWithTTYStreams(t *testing.T) {
 	_ = writer.Close()
 	os.Stdin = reader
 	defer func() { os.Stdin = oldStdin; _ = reader.Close() }()
-	if err := runPeerPair([]string{"--root", dir, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude"}); err != nil {
+	if err := runPeerPair([]string{"--root", dir, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude", "--remote-root", "/srv/amq", "--remote-bin", "/opt/amq-bridge", "--", "ssh", "host"}); err != nil {
 		t.Fatal(err)
 	}
 	argv, err := os.ReadFile(logPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(argv)); got != "peer\npair\n--root\n"+dir+"\n--dial\nlinux\n--allow-in\ncodex\n--remote-allow-in\nclaude" {
+	if got := strings.TrimSpace(string(argv)); got != "peer\npair\n--root\n"+dir+"\n--dial\nlinux\n--allow-in\ncodex\n--remote-allow-in\nclaude\n--remote-root\n/srv/amq\n--remote-bin\n/opt/amq-bridge\n--timeout\n1m0s\n--\nssh\nhost" {
 		t.Fatalf("argv = %q", got)
 	}
 	stdin, err := os.ReadFile(stdinPath)

@@ -159,23 +159,29 @@ func runDialCommand(cfg bridge.DialConfig, remoteArgs []string, stdin []byte) ([
 func canonicalHandles(value string) (string, error) {
 	parts := strings.Split(value, ",")
 	canonical := make([]string, 0, len(parts))
+	seen := make(map[string]struct{}, len(parts))
 	for _, part := range parts {
 		handle, err := xferv3.ParseHandle(strings.TrimSpace(part))
 		if err != nil {
 			return "", err
 		}
-		canonical = append(canonical, handle.String())
+		name := handle.String()
+		if _, exists := seen[name]; exists {
+			return "", fmt.Errorf("duplicate handle %s", name)
+		}
+		seen[name] = struct{}{}
+		canonical = append(canonical, name)
 	}
 	return strings.Join(canonical, ","), nil
 }
 
 type boundedOutput struct {
-	bytes.Buffer
+	buf bytes.Buffer
 }
 
 func (w *boundedOutput) Write(p []byte) (int, error) {
-	if w.Len()+len(p) > xferv3.MaxRecordBytes*4 {
+	if w.buf.Len()+len(p) > xferv3.MaxRecordBytes*4 {
 		return 0, fmt.Errorf("remote command output exceeds %d bytes", xferv3.MaxRecordBytes*4)
 	}
-	return w.Buffer.Write(p)
+	return w.buf.Write(p)
 }
