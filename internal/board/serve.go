@@ -235,7 +235,7 @@ func (l *Live) teamRecordsReady() bool {
 		if record, ok := records[session.Session]; ok {
 			repo, created = record.repo, record.created
 		}
-		if session.Repo != repo || session.Created != created {
+		if session.Repo != repo || session.Created != created || session.RecordReadError != records[session.Session].unreadable {
 			return false
 		}
 	}

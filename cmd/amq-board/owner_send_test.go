@@ -90,6 +90,31 @@ func TestOwnerSendDeliversAndReplaysItsSavedResult(t *testing.T) {
 	}
 }
 
+func TestOwnerSendNamedSessionRequiresPublishedLead(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
+	// Publish the named roster without assigning any seat the lead role.
+	refreshFixtureLaunchSnapshot(t, f)
+	body := strings.Replace(ownerSendBody("A-0123456789ab", "Close when every seat exits"), `"kind"`, `"session":"source","kind"`, 1)
+	w := f.serve(f.request(body))
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "the team is closed or its lead changed") {
+		t.Fatalf("send without a lead: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	var entries []thread.Entry
+	raw := f.run("thread", "--root", f.rootDir, "--id", "p2p/user__worker", "--include-body", "--json")
+	if err := json.Unmarshal(raw, &entries); err != nil || len(entries) != 0 {
+		t.Fatalf("send without a lead delivered: %+v, error %v", entries, err)
+	}
+	q := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-000000000021"), Session: "source", Handle: "worker", Kind: "todo", Text: "Inspect named root"}
+	if _, found, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve named action: found %t, error %v", found, err)
+	}
+	body = `{"action":"send.handle","action_id":"` + q.ActionID + `","session":"source","handle":"worker","kind":"todo","text":"Inspect named root"}`
+	w = f.serve(f.request(body))
+	if w.Code != 502 || !strings.Contains(w.Body.String(), f.rootDir) || !strings.Contains(w.Body.String(), "p2p/user__worker") {
+		t.Fatalf("named inspection points at the wrong root: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestOwnerSendConcurrentRetryReplays(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	responses := make(chan int, 2)
@@ -499,6 +524,41 @@ func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
 				t.Fatalf("refused send reserved an action: %v", err)
 			}
 		})
+	}
+}
+
+func TestOwnerSendIsolatesAnUnreadableTeamRecord(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f.run("init", "--root", f.rootDir, "--agents", ownerTestLead+","+ownerTestCoder+",user")
+	openOwnerTestTeam(t, f)
+	otherRoot := filepath.Join(f.store.BaseRoot, "other")
+	f.run("init", "--root", otherRoot, "--agents", "other-lead,other-1,user")
+	declareOwnerTestRole(t, otherRoot, "other-lead", "lead")
+	declareOwnerTestRole(t, otherRoot, "other-1", "coder")
+	if err := teamlayer.EnsureRecord(f.store.BaseRoot, teamlayer.Record{
+		Schema: teamlayer.SchemaVersion, Name: "other", Repo: "/work/other", Session: "other",
+		State: "open", SubjectDigest: "sha256:" + strings.Repeat("b", 64), CreatedUTC: "2026-12-01T09:00:00Z",
+		Lead:   teamlayer.Seat{Handle: "other-lead", Program: "pi", Worktree: "/work/lead"},
+		Coders: []teamlayer.Seat{{Handle: "other-1", Program: "pi", Worktree: "/work/coder", Model: "provider/shared-model"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	publishOwnerSendRoster(t, f)
+	record := filepath.Join(f.store.BaseRoot, "extensions", "amq-team", "teams", "source.json")
+	if err := os.WriteFile(record, []byte(`{"schema":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	badID := ownerSendTestID("A-bad12345678a")
+	if w := f.serve(f.request(ownerSessionSendBody(badID, "source", ownerTestLead, "Refuse an unreadable team"))); w.Code != http.StatusConflict || len(ownerChildSends(t, f, f.rootDir, ownerTestLead)) != 0 {
+		t.Fatalf("unreadable team send: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Lstat(filepath.Join(f.store.Dir, "owner-actions", badID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("unreadable team reserved an action: %v", err)
+	}
+	goodID := ownerSendTestID("A-fa112345678a")
+	if w := f.serve(f.request(ownerSessionSendBody(goodID, "other", "other-lead", "Keep a good team working"))); w.Code != http.StatusOK || len(ownerChildSends(t, f, otherRoot, "other-lead")) != 1 {
+		t.Fatalf("good team send: HTTP %d: %s", w.Code, w.Body.String())
 	}
 }
 
