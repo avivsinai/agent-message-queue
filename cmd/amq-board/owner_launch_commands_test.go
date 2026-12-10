@@ -166,7 +166,9 @@ exec /bin/sleep 60
 	if err != nil {
 		t.Fatal(err)
 	}
-	closePreview, err := ownerLaunchClosePreview(t.Context(), launchEnv.Run, launchEnv.Dir, "source")
+	closePreview, err := waitForWouldClose(t, t.Context(), func(ctx context.Context) (ownerLaunchCloseReport, error) {
+		return ownerLaunchClosePreview(ctx, launchEnv.Run, launchEnv.Dir, "source")
+	}, func() { logBoardCloseHarnessHolders(t, root, "worker") })
 	if err != nil || closePreview.Outcome != "would_close" || closePreview.Generation == nil || *closePreview.Generation == "" {
 		t.Fatalf("close preview = %+v, %v", closePreview, err)
 	}
@@ -339,6 +341,67 @@ func stopPrivateTmuxServer(t *testing.T, socketDir string) {
 
 func boardNativeTmuxSocketPath(dir string) string {
 	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
+}
+
+func waitForWouldClose(t *testing.T, ctx context.Context, preview func(context.Context) (ownerLaunchCloseReport, error), diagnose func()) (ownerLaunchCloseReport, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	for {
+		report, err := preview(ctx)
+		if err == nil && report.Outcome == "would_close" {
+			return report, nil
+		}
+		select {
+		case <-ctx.Done():
+			if diagnose != nil {
+				diagnose()
+			}
+			t.Fatalf("close preview = %+v, %v", report, err)
+			return report, err
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func TestWouldClosePreviewWaitsForSeatSettlement(t *testing.T) {
+	calls := 0
+	report, err := waitForWouldClose(t, t.Context(), func(context.Context) (ownerLaunchCloseReport, error) {
+		calls++
+		outcome := "action_required"
+		if calls == 3 {
+			outcome = "would_close"
+		}
+		return ownerLaunchCloseReport{Outcome: outcome}, nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if calls != 3 || report.Outcome != "would_close" {
+		t.Fatalf("preview = %+v after %d calls, want would_close on the third call", report, calls)
+	}
+}
+
+func logBoardCloseHarnessHolders(t *testing.T, root *fsq.DeliveryRoot, handle string) {
+	t.Helper()
+	ticket, err := launch.LoadExecutionTicket(root, handle)
+	if err != nil {
+		t.Logf("close preview ticket for %s: %v", handle, err)
+		return
+	}
+	for _, item := range []struct {
+		name   string
+		holder *launch.HolderIdentity
+	}{
+		{name: "seat_exec", holder: ticket.SeatExecHolder()},
+		{name: "provider", holder: ticket.ProviderProcess},
+	} {
+		if item.holder == nil {
+			continue
+		}
+		state, why := launch.InspectHolder(*item.holder)
+		t.Logf("close preview holder=%s pid=%d state=%q reason=%q", item.name, item.holder.PID, state, why)
+	}
 }
 
 func fixtureLaunchSession(t *testing.T, state board.Snapshot, name string) board.SessionInfo {
