@@ -96,7 +96,8 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 		if parameterExpansion(part[:1]) || strings.Contains(part[0], opaqueArgument) {
 			out = append(out, match{"unverified_shell", part[0]})
 		}
-		switch program(part[0]) {
+		part = append([]string{program(part[0])}, part[1:]...)
+		switch part[0] {
 		case "gh", "glab":
 			out = append(out, forge(part)...)
 		case "git":

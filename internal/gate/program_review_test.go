@@ -2,6 +2,22 @@ package gate
 
 import "testing"
 
+func TestGatedProgramPathsUseTheirExecutableName(t *testing.T) {
+	for _, tc := range []struct {
+		command, action string
+	}{
+		{"/usr/local/bin/gh pr merge 1", "pr_merge"},
+		{"./gh pr merge 1", "pr_merge"},
+		{"/usr/local/bin/glab mr merge 1", "mr_merge"},
+		{"setsid /usr/local/bin/gh pr merge 1", "unverified_shell"},
+	} {
+		result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
+		if err != nil || result.Decision != Ask || result.Action != tc.action {
+			t.Errorf("%q = %+v, %v; want %s approval", tc.command, result, err, tc.action)
+		}
+	}
+}
+
 func TestUnknownWrappersCannotHideGatedPrograms(t *testing.T) {
 	for _, command := range []string{
 		"env -S 'gh pr merge 1'",

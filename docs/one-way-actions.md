@@ -85,7 +85,8 @@ indirection remains subject to harness and OS permissions.
 
 ## Default rules
 
-Matching `gh` and `glab` pull/merge-request merges, approvals, closes,
+Program matching uses the normalized executable name, including full and
+relative paths. Matching `gh` and `glab` pull/merge-request merges, approvals, closes,
 reopens, and write-method API calls ask. API data flags (`-f`, `-F`,
 `--field`, `--raw-field`, `--input`) imply POST without an explicit method.
 GET, HEAD, and OPTIONS keep ordinary harness handling; other, missing, or
