@@ -7,7 +7,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
+
+func validateOwnerReviewDisposition(context map[string]any, kind, from string) error {
+	return reviewaudit.ValidateEnvelope(context, kind, from)
+}
 
 var taskEventFields = map[string][]string{
 	"delivered": {"event", "task", "sha", "size"},

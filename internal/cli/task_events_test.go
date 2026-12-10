@@ -160,3 +160,25 @@ func TestReplyDeliversTypedTaskEventWithNullableAudit(t *testing.T) {
 		t.Fatalf("reply context = %+v", message.Header.Context)
 	}
 }
+
+func TestSendDeliversOwnerReviewDisposition(t *testing.T) {
+	t.Setenv(envMe, "")
+	root := t.TempDir()
+	for _, agent := range []string{"user", "lead"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configureSendTestRoot(t, root, "user", "lead")
+	context := `{"event":"review_disposition","version":1,"task":"demo-1","reviewed_event":"2026-01-02T03-04-05.006Z_pid123_abcd1234","dispositions":[{"index":0,"disposition":"agree"}]}`
+	result := runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "lead", "--kind", "decision", "--context", context,
+		"--subject", "Review finding disposition", "--body", "Owner decision.", "--json")
+	id := result["id"].(string)
+	message, err := format.ReadMessageFile(filepath.Join(root, "agents", "user", "outbox", "sent", id+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if message.Header.Kind != format.KindDecision || message.Header.From != "user" || message.Header.Context["event"] != "review_disposition" {
+		t.Fatalf("owner decision = %+v", message.Header)
+	}
+}
