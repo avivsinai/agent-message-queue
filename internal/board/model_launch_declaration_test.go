@@ -46,6 +46,13 @@ func TestModelAtUsesExplicitManagedLaunchDeclaration(t *testing.T) {
 func TestModelAtManagedLaunchDeclarationFailsClosed(t *testing.T) {
 	started := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 	seat := usage.RosterKey{Session: "session1", Handle: "builder"}
+	root := filepath.Join(t.TempDir(), ".agent-mail")
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(root, "meta", "config.json"), config.Config{Version: 1}, false); err != nil {
+		t.Fatal(err)
+	}
 	base := Result{AMQ: &AMQContext{Conversations: []Conversation{{Session: seat.Session, Handle: seat.Handle, Provider: usage.Pi, ID: "native-1", State: "ready"}}}}
 	for _, test := range []struct {
 		name   string
@@ -56,12 +63,13 @@ func TestModelAtManagedLaunchDeclarationFailsClosed(t *testing.T) {
 		{name: "before start", roster: []RosterEntry{{Session: seat.Session, Handle: seat.Handle, Model: "provider/model-a", StartedAt: started}}, at: started.Add(-time.Second)},
 		{name: "missing model", roster: []RosterEntry{{Session: seat.Session, Handle: seat.Handle, StartedAt: started}}, at: started},
 		{name: "conflicting start", roster: []RosterEntry{{Session: seat.Session, Handle: seat.Handle, Model: "provider/model-a", StartedAt: started}, {Session: seat.Session, Handle: seat.Handle, Model: "provider/model-a", StartedAt: started.Add(time.Second)}}, at: started.Add(time.Minute)},
+		{name: "conflicting model at same start", roster: []RosterEntry{{Session: seat.Session, Handle: seat.Handle, Model: "provider/model-a", StartedAt: started}, {Session: seat.Session, Handle: seat.Handle, Model: "provider/model-b", StartedAt: started}}, at: started.Add(time.Minute)},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			result := base
 			result.Roster = test.roster
-			state := Snapshot{Input: Input{Results: []NamedResult{{Result: result}}}}
-			if got := state.ModelAt(seat, test.at); got.Status != ModelUnknown || got.Model != "" {
+			state := Snapshot{BaseRoot: root, Input: Input{Results: []NamedResult{{Result: result}}}}
+			if got := state.ModelAt(seat, test.at); got.Status != ModelUnknown || got.Model != "" || got.Reason != "seat_not_declared" {
 				t.Fatalf("uncertain launch declaration = %#v", got)
 			}
 		})

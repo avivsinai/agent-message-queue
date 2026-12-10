@@ -75,17 +75,17 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 	if missingHistory {
 		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
 	}
+	for _, skipped := range listing.Skipped {
+		if strings.EqualFold(skipped.Name, seat.Session+".json") {
+			return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unreadable"}
+		}
+	}
 	if declared, since, ok := s.managedLaunchDeclaration(seat, at); ok {
 		result := ModelAttribution{Model: declared, Status: ModelDeclaredUnconfirmed}
 		if s.Usage == nil {
 			return result
 		}
 		return s.confirmModel(result, seat, at, since)
-	}
-	for _, skipped := range listing.Skipped {
-		if strings.EqualFold(skipped.Name, seat.Session+".json") {
-			return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unreadable"}
-		}
 	}
 	return ModelAttribution{Status: ModelUnknown, Reason: "seat_not_declared"}
 }
@@ -191,17 +191,18 @@ func (s Snapshot) managedLaunchDeclaration(seat usage.RosterKey, at time.Time) (
 	if since.IsZero() || at.Before(since) {
 		return "", time.Time{}, false
 	}
+	declared := ""
 	for _, result := range s.Input.Results {
 		for _, entry := range result.Result.Roster {
 			if entry.Session != seat.Session || entry.Handle != seat.Handle || !entry.StartedAt.Equal(since) {
 				continue
 			}
-			declared := NormalizeModelID(entry.Model)
-			if declared == "" {
+			model := NormalizeModelID(entry.Model)
+			if model == "" || declared != "" && model != declared {
 				return "", time.Time{}, false
 			}
-			return declared, since, true
+			declared = model
 		}
 	}
-	return "", time.Time{}, false
+	return declared, since, declared != ""
 }
