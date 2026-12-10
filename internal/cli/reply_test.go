@@ -261,12 +261,14 @@ func TestReply_TodoDefaultsToStatus(t *testing.T) {
 // stderr after delivery, and a closing reply prints nothing.
 func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		args     []string
-		wantLine bool
-		wantWake bool
+		name               string
+		args               []string
+		wantLine           bool
+		wantWake           bool
+		wantGenericWarning bool
 	}{
 		{name: "progress reply", args: []string{"--kind", "status", "--body", "working on it"}, wantLine: true},
+		{name: "non-closing label on any kind", args: []string{"--kind", "status", "--labels", "superseded", "--body", "later handled elsewhere"}, wantLine: true, wantGenericWarning: true},
 		{name: "closing reply", args: []string{"--kind", "status", "--labels", "done", "--body", "done"}, wantLine: false},
 		// Peer's 9x8o recut finding: an urgent completion must remain wake,
 		// not become the illegal urgent-plus-passive envelope.
@@ -302,6 +304,9 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 				t.Fatalf("runReply: %v", err)
 			}
 			want := "Progress reply sent. When the requested work is complete, reply to " + originalID + " with --kind status --labels done."
+			if tc.wantGenericWarning {
+				want = "this reply does not close " + originalID + "; closing labels: settled-through, done, merged, closed, wontfix, withdrawn"
+			}
 			if tc.wantLine && !strings.Contains(stderr, want) {
 				t.Fatalf("stderr = %q, want %q", stderr, want)
 			}

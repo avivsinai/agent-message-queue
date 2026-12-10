@@ -473,18 +473,17 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	return nil
 }
 
-// warnProgressReplyDoesNotClose tells the sender when its progress reply
-// leaves the original todo open. It runs only after a successful delivery,
-// uses only the already-loaded original, and its stderr write failure is
-// ignored: stdout, the JSON output and the exit status never change.
+// warnProgressReplyDoesNotClose tells the sender when its reply leaves an
+// addressed opener open. It follows successful delivery only, derives closure
+// from the actual kind/label combination, and ignores diagnostic write errors.
 func warnProgressReplyDoesNotClose(originalMsg *format.Message, me, kind string, labels []string) {
-	if originalMsg.Header.Kind != format.KindTodo || kind != format.KindStatus {
+	if !thread.OpensObligation(originalMsg.Header.Kind, nil) || !slices.Contains(originalMsg.Header.To, me) || thread.OwnerCloses(originalMsg.Header.Kind, kind, labels) {
 		return
 	}
-	if !slices.Contains(originalMsg.Header.To, me) || thread.OwnerCloses(format.KindTodo, kind, labels) {
+	if originalMsg.Header.Kind == format.KindTodo && kind == format.KindStatus && len(labels) == 0 {
+		_, closeLabels := thread.ClosingReply(format.KindTodo)
+		_ = writeStderr("Progress reply sent. When the requested work is complete, reply to %s with --kind status --labels %s.\n", originalMsg.Header.ID, strings.Join(closeLabels, ","))
 		return
 	}
-	closeKind, closeLabels := thread.ClosingReply(format.KindTodo)
-	_ = writeStderr("Progress reply sent. When the requested work is complete, reply to %s with --kind %s --labels %s.\n",
-		originalMsg.Header.ID, closeKind, strings.Join(closeLabels, ","))
+	_ = writeStderr("this reply does not close %s; closing labels: %s\n", originalMsg.Header.ID, strings.Join(thread.ClosingLabels(), ", "))
 }
