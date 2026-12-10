@@ -162,6 +162,20 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		m := ownerMessage{root: base, thread: board.OrdersThread, recipient: thread.HumanHandle, body: q.Text}
 		label := board.StandingOrderLabel
 		m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", thread.HumanHandle, "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", m.thread}
+		context := map[string]any{}
+		if q.AudienceRole != "" {
+			context[board.OrderAudienceRoleKey] = q.AudienceRole
+		}
+		if q.AudienceSession != "" {
+			context[board.OrderAudienceSessionKey] = q.AudienceSession
+		}
+		if len(context) != 0 {
+			raw, err := json.Marshal(context)
+			if err != nil {
+				return ownerMessage{}, err
+			}
+			m.argv = append(m.argv, "--context", string(raw))
+		}
 		if q.Action == "withdraw-order" {
 			i := slices.IndexFunc(model.Orders, func(order board.StandingOrder) bool { return order.Key == q.Item })
 			if i < 0 {

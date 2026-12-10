@@ -10,17 +10,22 @@ import (
 )
 
 const (
-	StandingOrderLabel = "standing-order"
-	WithdrawOrderLabel = "standing-order-withdrawn"
-	OrdersThread       = "standing-orders"
+	OrderAudienceRoleKey    = "order_audience_role"
+	OrderAudienceSessionKey = "order_audience_session"
+	StandingOrderLabel      = "standing-order"
+	WithdrawOrderLabel      = "standing-order-withdrawn"
+	OrdersThread            = "standing-orders"
 )
 
 type StandingOrder struct {
-	Key     string `json:"key"`
-	ID      string `json:"id"`
-	Sender  string `json:"sender"`
-	Created string `json:"created"`
-	Body    string `json:"body"`
+	Key             string `json:"key"`
+	ID              string `json:"id"`
+	Sender          string `json:"sender"`
+	Created         string `json:"created"`
+	Body            string `json:"body"`
+	AudienceRole    string `json:"audience_role,omitempty"`
+	AudienceSession string `json:"audience_session,omitempty"`
+	Audience        string `json:"audience"`
 }
 
 func ownerDecision(m Message) bool {
@@ -42,7 +47,15 @@ func (s Snapshot) standingOrders() []StandingOrder {
 				withdrawn[m.Namespace+"#"+ref] = true
 			}
 		case slices.Contains(m.Labels, StandingOrderLabel):
-			orders = append(orders, StandingOrder{Key: key, ID: m.ID, Sender: m.From, Created: m.Created, Body: m.Body})
+			role, _ := m.Context[OrderAudienceRoleKey].(string)
+			session, _ := m.Context[OrderAudienceSessionKey].(string)
+			audience := "All seats in this project"
+			if role != "" {
+				audience = "Role: " + role
+			} else if session != "" {
+				audience = "Session: " + session
+			}
+			orders = append(orders, StandingOrder{Key: key, ID: m.ID, Sender: m.From, Created: m.Created, Body: m.Body, AudienceRole: role, AudienceSession: session, Audience: audience})
 		}
 	}
 	orders = slices.DeleteFunc(orders, func(o StandingOrder) bool { return withdrawn[o.Key] })
@@ -70,6 +83,7 @@ func writeOrders(b *strings.Builder, m Model) {
 		b.WriteString("No active standing orders.\n")
 	}
 	for _, order := range m.Orders {
+		fmt.Fprintf(b, "Audience: %s\n", order.Audience)
 		body := strings.Map(func(r rune) rune {
 			if r != '\n' && r != '\t' && (format.IsControl(r) || format.IsBidiControl(r)) {
 				return '�'
