@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -47,6 +48,26 @@ func buildAnswerCLI(t *testing.T) string {
 		t.Fatal("shared amq test binary did not build")
 	}
 	return amqTestExe
+}
+
+func configureSingleWorkerLaunch(t *testing.T, projectDir string) {
+	t.Helper()
+	configDir := filepath.Join(projectDir, ".amq")
+	if err := os.MkdirAll(filepath.Join(configDir, "roles"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	role := []byte(`{"schema":1,"adapter":"claude","command":["claude"],"resume_policy":"resume"}`)
+	if err := os.WriteFile(filepath.Join(configDir, "roles", "lead.json"), role, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, _ := json.Marshal(map[string]any{"schema": 1, "default_session": "source", "agents": []map[string]any{{"handle": "worker", "role": "lead"}}})
+	if err := os.WriteFile(filepath.Join(configDir, "launch.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local, _ := json.Marshal(launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherTMux, launch.LauncherCommands}})
+	if err := os.WriteFile(filepath.Join(configDir, "launch.local.json"), local, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, scenario string, opts ...func(*answerFixture)) *answerFixture {
@@ -105,6 +126,9 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		f.rootDir = base
 	} else {
 		f.run("session", "create", "owner")
+		if scenario == "single_launch_worker" {
+			configureSingleWorkerLaunch(t, dir)
+		}
 		f.run("session", "create", "source")
 	}
 	var sent struct{ ID string }

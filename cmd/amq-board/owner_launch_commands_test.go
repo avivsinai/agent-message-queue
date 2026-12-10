@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,26 +46,14 @@ exec /bin/sleep 60
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.useAMQRead = true })
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "single_launch_worker", func(f *answerFixture) { f.useAMQRead = true })
 	project := f.model.Dir
-	configDir := filepath.Join(project, ".amq")
-	if err := os.MkdirAll(filepath.Join(configDir, "roles"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	role := []byte(`{"schema":1,"adapter":"claude","command":["claude"],"resume_policy":"resume"}`)
-	if err := os.WriteFile(filepath.Join(configDir, "roles", "lead.json"), role, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	config, _ := json.Marshal(map[string]any{"schema": 1, "default_session": "source", "agents": []map[string]any{{"handle": "worker", "role": "lead"}}})
-	if err := os.WriteFile(filepath.Join(configDir, "launch.json"), config, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	local, _ := json.Marshal(launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherTMux, launch.LauncherCommands}})
-	if err := os.WriteFile(filepath.Join(configDir, "launch.local.json"), local, 0o600); err != nil {
-		t.Fatal(err)
-	}
 	xdg := t.TempDir()
 	socketDir, err := os.MkdirTemp("/tmp", "board-resume-proof-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	canonicalSocketDir, err := filepath.EvalSymlinks(socketDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -80,17 +69,19 @@ exec /bin/sleep 60
 		}
 		return raw
 	}
+	socketPath := func(dir string) string { return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default") }
 	stopServer := func() {
-		socket := filepath.Join(socketDir, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
+		socket := socketPath(socketDir)
 		if _, err := os.Stat(socket); os.IsNotExist(err) {
 			return
 		}
 		command := exec.Command("tmux", "kill-server")
 		command.Env = []string{"PATH=" + os.Getenv("PATH"), "TMUX_TMPDIR=" + socketDir}
 		if out, err := command.CombinedOutput(); err != nil {
-			// A stale private socket can outlive its server. Only tmux's
-			// exact already-stopped reply is an expected cleanup outcome.
-			if strings.TrimSpace(string(out)) == "no server running on "+socket {
+			// A stale private socket can outlive its server. Only the exact
+			// already-stopped reply at its logical or canonical path is expected.
+			message := strings.TrimSpace(string(out))
+			if message == "no server running on "+socket || message == "no server running on "+socketPath(canonicalSocketDir) {
 				return
 			}
 			t.Errorf("stop private tmux server: %v, %s", err, out)
@@ -128,12 +119,14 @@ exec /bin/sleep 60
 	var listed struct {
 		Sessions []struct {
 			Name          string            `json:"name"`
+			Agents        []string          `json:"agents"`
 			Conversations []conversationRow `json:"conversations"`
 		} `json:"sessions"`
 	}
 	// Review of PR #2056: the backend can return before the execution
 	// wrapper saves the minted ID. Wait for that durable acknowledgement.
 	var conversation conversationRow
+	var sourceAgents []string
 	deadline := time.Now().Add(3 * time.Second)
 	for {
 		listed.Sessions = nil
@@ -145,6 +138,7 @@ exec /bin/sleep 60
 			if session.Name != "source" || len(session.Conversations) != 1 {
 				continue
 			}
+			sourceAgents = append([]string{}, session.Agents...)
 			row := session.Conversations[0]
 			if row.Handle == "worker" && row.ID != "" && row.State == "ready" && row.Source == "launch" {
 				conversation = row
@@ -158,6 +152,9 @@ exec /bin/sleep 60
 	}
 	if conversation.ID == "" {
 		t.Fatalf("source has no ready launch conversation after ack wait: %+v", listed)
+	}
+	if !slices.Equal(sourceAgents, []string{"user", "worker"}) {
+		t.Fatalf("source inherited a seat outside the worker-only launch: %v", sourceAgents)
 	}
 	stopServer()
 	// Review of PR #2056 CI: this preflight must use the named-session
