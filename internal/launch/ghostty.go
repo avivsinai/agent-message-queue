@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -33,6 +34,8 @@ const (
 type GhosttyBackend struct {
 	backendTiming
 	run         func(context.Context, ...string) (string, error)
+	ttyColumns  func(string) (int, error)
+	logf        func(string, ...any)
 	hostname    func() (string, error)
 	getenv      func(string) string
 	mu          sync.Mutex
@@ -41,6 +44,7 @@ type GhosttyBackend struct {
 
 func NewGhosttyBackend() *GhosttyBackend {
 	b := &GhosttyBackend{
+		ttyColumns: readGhosttyTTYColumns, logf: log.Printf,
 		hostname: os.Hostname, getenv: os.Getenv,
 		generations: make(map[string]string),
 	}
@@ -250,11 +254,21 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 }
 
 func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) error {
-	if layout.Layout != PlacementLayoutMain || len(ids) < 2 || layout.ConsultantCount() > 0 {
+	if layout.Layout != PlacementLayoutMain || len(ids) < 2 {
 		return nil
 	}
 	if runtime.GOOS != "darwin" {
 		return fmt.Errorf("ghostty main layout requires macOS")
+	}
+	if layout.ConsultantCount() > 0 {
+		if err := b.layoutGhosttyConsultants(layout, ids); err != nil {
+			logf := b.logf
+			if logf == nil {
+				logf = log.Printf
+			}
+			logf("ghostty consultant ratio was not applied; retaining the split tree: %v", err)
+		}
+		return nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 	defer cancel()
@@ -773,6 +787,21 @@ on run argv
 		set win to new window with configuration cfg
 		set term to terminal 1 of selected tab of win
 		return (id of win) & "|" & (id of selected tab of win) & "|" & (id of term)
+	end tell
+end run
+`, nil
+	case "resize-split":
+		return `
+on run argv
+	set targetID to item 1 of argv
+	set direction to item 2 of argv
+	set amount to item 3 of argv
+	tell application "Ghostty"
+		set matches to terminals whose id is targetID
+		if (count of matches) is not 1 then error "ghostty terminal not unique"
+		if direction is not "left" and direction is not "right" then error "invalid split resize direction"
+		perform action ("resize_split:" & direction & "," & amount) on (item 1 of matches)
+		return "ok"
 	end tell
 end run
 `, nil
