@@ -151,6 +151,9 @@ type Model struct {
 	Roster     []RosterSession     `json:"roster"`
 	RosterNote string              `json:"roster_note,omitempty"`
 	Usage      *UsageView          `json:"usage,omitempty"`
+	// usageMeasuredAt is the acquisition clock for the usage view. It is
+	// private check evidence; zero means the read's age is unknown.
+	usageMeasuredAt time.Time
 	// MachineHistoryData is local-only history. It contains source attribution
 	// and must never enter project JSON. MachineHistory is its safe projection.
 	MachineHistoryData *usage.HistoryViewSnapshot `json:"-"`

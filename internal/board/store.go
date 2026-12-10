@@ -1653,6 +1653,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.
 	m.Usage = s.Usage
+	m.usageMeasuredAt = s.Input.Now
 	m.UsageState = s.UsageState
 	attachUsage(&m)
 	m.Generation = s.Generation
@@ -2052,20 +2053,79 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot, verified map
 
 // A view shares verified messages only within one projection. A writer
 // holds hydrated messages and never installs a view accessor on its snapshot.
+const evidenceReadWorkers = 32
+
+type messageRead struct {
+	value Message
+	err   error
+}
+
 type messageSource struct {
 	ctx    context.Context
 	store  Store
 	values map[string]Message
+	reads  map[string]messageRead
 	err    error
 }
 
 func newMessageSource(ctx context.Context, store Store) *messageSource {
-	return &messageSource{ctx: ctx, store: store, values: make(map[string]Message)}
+	return &messageSource{ctx: ctx, store: store, values: make(map[string]Message), reads: make(map[string]messageRead)}
 }
 
 func (s Snapshot) verifiedMessage(key string) Message {
 	value, _ := s.verifiedMessageStatus(key)
 	return value
+}
+
+// preload reads distinct messages concurrently. It only populates a cache;
+// the existing render traversal consumes each result and chooses the first
+// visible error, preserving the same order as serial verification.
+func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
+	pending := make([]string, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if _, ok := s.values[key]; !ok {
+			if _, read := s.reads[key]; !read {
+				pending = append(pending, key)
+			}
+		}
+	}
+	results := make([]messageRead, len(pending))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range evidenceReadWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				key := pending[i]
+				results[i].value, results[i].err = s.store.verifyMessage(s.ctx, snapshot.Messages, key, nil)
+			}
+		}()
+	}
+	for i := range pending {
+		select {
+		case jobs <- i:
+		case <-s.ctx.Done():
+			close(jobs)
+			wg.Wait()
+			return readContextError(s.ctx, "reading message evidence")
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	for i, result := range results {
+		if result.err == nil {
+			s.values[pending[i]] = result.value
+		} else {
+			s.reads[pending[i]] = result
+		}
+	}
+	return readContextError(s.ctx, "projecting the published board")
 }
 
 // verifiedMessageStatus distinguishes a legitimately empty body from a body
@@ -2080,6 +2140,10 @@ func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 		return value, true
 	}
 	if source.err != nil {
+		return Message{}, false
+	}
+	if result, ok := source.reads[key]; ok {
+		source.err = result.err
 		return Message{}, false
 	}
 	value, err := source.store.verifyMessage(source.ctx, s.Messages, key, nil)

@@ -8,6 +8,40 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.252.0](https://github.com/avivsinai/agent-message-queue/compare/v0.251.0...v0.252.0) (2026-12-10)
+
+
+### Features
+
+* **board:** show release gaps on Status ([#2179](https://github.com/avivsinai/agent-message-queue/issues/2179)) ([c64739f](https://github.com/avivsinai/agent-message-queue/commit/c64739ff4e88c191e1eec22d09a24313754051e2))
+* **dispatch:** require different review models when configured ([#2184](https://github.com/avivsinai/agent-message-queue/issues/2184)) ([d93de09](https://github.com/avivsinai/agent-message-queue/commit/d93de09c5ed6579c62b753cffc69a9a6fd3e9baf))
+
+
+### Bug Fixes
+
+* **board:** group dormant seat alerts ([#2182](https://github.com/avivsinai/agent-message-queue/issues/2182)) ([cf7a1a9](https://github.com/avivsinai/agent-message-queue/commit/cf7a1a923673568190d3b4de3afb90c2d90754f3))
+* **board:** keep 'unknown time' when a snapshot has no publication time ([#2180](https://github.com/avivsinai/agent-message-queue/issues/2180)) ([7e56bac](https://github.com/avivsinai/agent-message-queue/commit/7e56bacfd516ee6531ab137138ebc3b8404478fb))
+* **board:** read session close previews concurrently ([#2172](https://github.com/avivsinai/agent-message-queue/issues/2172)) ([4296729](https://github.com/avivsinai/agent-message-queue/commit/42967296cfad22d93cb260a251029a1bea31276d))
+* **release:** publish skills under their configured canonical names ([#2178](https://github.com/avivsinai/agent-message-queue/issues/2178)) ([041261a](https://github.com/avivsinai/agent-message-queue/commit/041261a8f9b194390d10496685542fb3a62857b4))
+
+## [0.251.0](https://github.com/avivsinai/agent-message-queue/compare/v0.250.0...v0.251.0) (2026-12-10)
+
+
+### Features
+
+* **board:** alert the lead when a merged PR leaves its bead in progress ([#2170](https://github.com/avivsinai/agent-message-queue/issues/2170)) ([6157f3d](https://github.com/avivsinai/agent-message-queue/commit/6157f3d99444acfb9142e2b0cc8951d8e7169b4c))
+* **board:** show coders and models, and ask the lead to change a coder's model ([#2167](https://github.com/avivsinai/agent-message-queue/issues/2167)) ([7590bea](https://github.com/avivsinai/agent-message-queue/commit/7590bea87a8d786e93355af1781e0f9a5f032465))
+
+
+### Bug Fixes
+
+* **board:** do not pull work for coordination roles ([#2171](https://github.com/avivsinai/agent-message-queue/issues/2171)) ([09daa98](https://github.com/avivsinai/agent-message-queue/commit/09daa98104285554866c8d07120bb8e01c08ae3c))
+* **board:** keep near-cap notices through the account reset ([#2164](https://github.com/avivsinai/agent-message-queue/issues/2164)) ([441b29c](https://github.com/avivsinai/agent-message-queue/commit/441b29c2b0b44a6daf63edbffe2866283118e757))
+* **board:** measure model quality on settled tasks only ([#2158](https://github.com/avivsinai/agent-message-queue/issues/2158)) ([f4ad21a](https://github.com/avivsinai/agent-message-queue/commit/f4ad21ac86a6240879aff7ba5fafa10ee73a588e))
+* **board:** preserve live queue read failures ([#2173](https://github.com/avivsinai/agent-message-queue/issues/2173)) ([dc00217](https://github.com/avivsinai/agent-message-queue/commit/dc002173288f579576f4eb8e1ffedce3205d149b))
+* **dispatch:** ignore closed foreign requests ([#2165](https://github.com/avivsinai/agent-message-queue/issues/2165)) ([6db45ba](https://github.com/avivsinai/agent-message-queue/commit/6db45ba195bf37a2c79e158a4c509508ff781200))
+* **wake:** show the last doorbell update in stalled-seat notices ([#2175](https://github.com/avivsinai/agent-message-queue/issues/2175)) ([39a2381](https://github.com/avivsinai/agent-message-queue/commit/39a23814aa955d5903bd4244c1970299c661acc2))
+
 ## [0.250.0](https://github.com/avivsinai/agent-message-queue/compare/v0.249.0...v0.250.0) (2026-12-10)
 
 

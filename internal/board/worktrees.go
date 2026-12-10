@@ -47,7 +47,16 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 		return
 	}
 	launchSeats := s.worktreeSeatsFromLaunch(m)
-	dispatchSeats := s.worktreeSeatsFromDispatch(candidates, m)
+	var unresolved []workspace.WorktreeAuditEntry
+	for _, entry := range candidates {
+		if _, ok := singleSeat(launchSeats[entry.Path]); !ok {
+			unresolved = append(unresolved, entry)
+		}
+	}
+	var dispatchSeats map[string]map[string]struct{}
+	if len(unresolved) > 0 {
+		dispatchSeats = s.worktreeSeatsFromDispatch(unresolved, m)
+	}
 	removable := make([]RemovableWorktree, 0, len(candidates))
 	for _, entry := range candidates {
 		if hasControl(audit.RepoRoot) || hasControl(entry.Path) {
@@ -262,41 +271,62 @@ func (s Snapshot) worktreeSeatsFromDispatch(candidates []workspace.WorktreeAudit
 		}
 		return workMsgs[i].Key < workMsgs[j].Key
 	})
+	candidateSet := make(map[string]struct{}, len(candidates))
+	for _, entry := range candidates {
+		if canon := canonicalWorktreePath(entry.Path); canon != "" {
+			candidateSet[canon] = struct{}{}
+		}
+	}
+	if len(candidateSet) == 0 {
+		return matches
+	}
+	canonCache := make(map[string]string)
+	canonicalCached := func(raw string) string {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || !filepath.IsAbs(trimmed) {
+			return ""
+		}
+		if canon, ok := canonCache[trimmed]; ok {
+			return canon
+		}
+		canon := canonicalWorktreePath(trimmed)
+		canonCache[trimmed] = canon
+		return canon
+	}
+	recordMatch := func(raw, seat string) {
+		canon := canonicalCached(raw)
+		if canon == "" {
+			return
+		}
+		if _, ok := candidateSet[canon]; !ok {
+			return
+		}
+		if matches[canon] == nil {
+			matches[canon] = make(map[string]struct{})
+		}
+		matches[canon][seat] = struct{}{}
+	}
 	for _, msg := range workMsgs {
 		seat := formatWorktreeSeat(msg.Session, msg.From, multiSession)
 		if seat == "" {
 			continue
 		}
+		if raw, ok := msg.Context["worktree_created"].(string); ok {
+			recordMatch(raw, seat)
+		}
 		body := msg.Body
 		if body == "" && s.evidence != nil && msg.EvidenceHash != "" {
 			body = s.verifiedMessage(msg.Key).Body
 		}
-		for _, entry := range candidates {
-			if dispatchMessageProvesWorktreeCreator(msg, body, entry.Path) {
-				addSeatMatch(matches, entry.Path, seat)
+		if body == "" || !strings.Contains(body, "worktree=") {
+			continue
+		}
+		for line := range strings.SplitSeq(body, "\n") {
+			trimmed := strings.TrimSpace(line)
+			if val, ok := strings.CutPrefix(trimmed, "worktree="); ok {
+				recordMatch(val, seat)
 			}
 		}
 	}
 	return matches
-}
-
-func dispatchMessageProvesWorktreeCreator(msg Message, body, wtPath string) bool {
-	if wtPath == "" {
-		return false
-	}
-	if raw, ok := msg.Context["worktree_created"].(string); ok && canonicalWorktreePath(raw) == wtPath {
-		return true
-	}
-	if body == "" {
-		return false
-	}
-	for line := range strings.SplitSeq(body, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if val, ok := strings.CutPrefix(trimmed, "worktree="); ok {
-			if canonicalWorktreePath(val) == wtPath {
-				return true
-			}
-		}
-	}
-	return false
 }

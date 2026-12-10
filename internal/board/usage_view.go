@@ -389,8 +389,15 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 // the fleet sums every session over the trailing windows instead: a sum
 // never mixes window definitions. It is pure; r.Now dates the windows.
 func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
+	return WithUsageModelObservations(m, r, mapping, r.ModelObservations(mapping))
+}
+
+// WithUsageModelObservations accepts native evidence derived before plan
+// enrichment splits physical homes into account groups. The usage projection
+// and its private observations therefore retain their distinct scan facts.
+func WithUsageModelObservations(m Model, r usage.Report, mapping usage.Mapping, observations []usage.ModelObservation) Model {
 	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf,
-		modelObservations: r.ModelObservations(mapping)}
+		modelObservations: slices.Clone(observations)}
 	for _, c := range m.Conversations {
 		stop, ok := r.PiModelStops[c.SessionFile]
 		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {

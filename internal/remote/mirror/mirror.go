@@ -611,6 +611,32 @@ func Unmention(s string) string {
 	return b.String()
 }
 
+// openFence returns the length of an unclosed backtick fence. A fence starts
+// after at most three spaces and its info string has no backtick; its closing
+// line has only whitespace after it.
+func openFence(s string) int {
+	fence := 0
+	for line := range strings.Lines(s) {
+		start := 0
+		for start < len(line) && line[start] == ' ' {
+			start++
+		}
+		end := start
+		for end < len(line) && line[end] == '`' {
+			end++
+		}
+		n := end - start
+		switch {
+		case start > 3 || n < 3:
+		case fence == 0 && !strings.Contains(line[end:], "`"):
+			fence = n
+		case n >= fence && strings.TrimSpace(line[end:]) == "":
+			fence = 0
+		}
+	}
+	return fence
+}
+
 func endMark(kind string) string {
 	switch kind {
 	case "":
@@ -644,20 +670,31 @@ func bound(text string) string {
 	return text[:end]
 }
 
-// cut bounds text at TextMax bytes, at a line end where one falls inside
-// the bound.
-func cut(text string) string {
-	if len(text) <= TextMax {
+// cut bounds an answer at TextMax bytes (CutAt).
+func cut(text string) string { return CutAt(text, TextMax) }
+
+// CutAt bounds text at limit bytes, at a line end where one falls inside the
+// bound, closes an open code fence, and ends it with the cut note. Text
+// within limit is returned as is; a limit of zero leaves the note alone.
+func CutAt(text string, limit int) string {
+	if len(text) <= limit {
 		return text
 	}
-	end := TextMax
+	end := max(limit, 0)
 	for end > 0 && !utf8.RuneStart(text[end]) {
 		end--
 	}
 	if i := strings.LastIndexByte(text[:end], '\n'); i > 0 {
 		end = i
 	}
-	return strings.TrimRight(text[:end], "\n") + "\n" + cutNote
+	kept := strings.TrimRight(text[:end], "\n")
+	if fence := openFence(kept); fence > 0 {
+		kept += "\n" + strings.Repeat("`", fence)
+	}
+	if kept == "" {
+		return cutNote
+	}
+	return kept + "\n" + cutNote
 }
 
 // Root is the mirror's state directory, beside the binding file:
