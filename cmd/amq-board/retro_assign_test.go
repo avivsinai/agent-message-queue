@@ -116,6 +116,27 @@ func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
 	}
 }
 
+func TestRetroAssignIgnoresClosedMalformedFix(t *testing.T) {
+	at := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
+	fix := board.Message{Namespace: "/base", Key: "/base#bad-fix", Root: "/base", ID: "bad-fix",
+		Copies: []board.MessageCopy{{Root: "/base", Agents: []string{"user", "worker"}}},
+		Thread: "p2p/user__worker", Subject: "fix", Kind: "todo", From: "user", To: []string{"worker"},
+		Created: at.Format(time.RFC3339Nano), Labels: []string{board.RetroFixEvent}, Context: map[string]any{"event": board.RetroFixEvent}}
+	close := board.Message{Namespace: "/base", Key: "/base#bad-close", Root: "/base", ID: "bad-close",
+		Copies: []board.MessageCopy{{Root: "/base", Agents: []string{"user", "worker"}}},
+		Thread: fix.Thread, Subject: "done", Kind: "status", From: "worker", To: []string{"user"}, Refs: []string{fix.ID},
+		Created: at.Add(time.Minute).Format(time.RFC3339Nano), Labels: []string{"done"}}
+	state := board.Snapshot{Messages: map[string]board.Message{fix.Key: fix, close.Key: close},
+		Input: board.Input{Results: []board.NamedResult{{Name: "amq-history", Result: board.Result{Status: board.StatusOK}}}}}
+	if id, err := openRetroFix(state, at.Add(time.Hour), "closed", ""); err != nil || id != "" {
+		t.Fatalf("closed malformed fix blocked assignment = %q, %v", id, err)
+	}
+	delete(state.Messages, close.Key)
+	if _, err := openRetroFix(state, at.Add(time.Hour), "closed", ""); err == nil {
+		t.Fatal("open malformed fix did not block duplicate assignment")
+	}
+}
+
 func TestRetroAssignRejectsBadArgumentsBeforeRefresh(t *testing.T) {
 	if _, err := parseRetroAssign("median_wait", "3", "worker", "", "14d", false); err == nil {
 		t.Fatal("ambiguous metric accepted")

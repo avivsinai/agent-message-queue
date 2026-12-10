@@ -43,7 +43,7 @@ func (s Snapshot) RetroFixReports(since, until time.Time, cfg Config, now time.T
 			fix, err := ParseRetroFix(opener.Context)
 			if err != nil {
 				reports = append(reports, RetroFixReport{Key: ns.keys[opener.ID], ID: opener.ID, Status: "unknown",
-					Code: "invalid_metadata", Problem: err.Error(), Closed: obligation.Closed})
+					Code: "invalid_metadata", Problem: err.Error(), Open: obligation.Open(), Closed: obligation.Closed})
 				continue
 			}
 			if len(opener.To) != 1 {

@@ -678,7 +678,8 @@ one cohort according to its opening time. Both views otherwise use the same
 published snapshot. Later replies and closures remain attached to the
 request's opening cohort. Each owner-wait period stops at its cohort's
 `until`; `waiting_now` appears only in the current cohort and is measured
-against the common current clock. `owner_wait_max` is the largest
+against the common current clock. `amq/board-retro/v1` exposes this as
+`owner_wait.max_seconds` when nonzero. Assignable `owner_wait_max` is the largest
 per-request wait after clipping each request to its cohort, not a current age.
 Text prints both exact bounds and
 current-minus-previous changes. A duration whose doubled length cannot fit
@@ -727,7 +728,9 @@ waits are fleet-wide and refuse it. `--seat` accepts the retro label
 `session/handle`, `/handle` for a base-root seat, or `you` for the owner.
 
 The todo's typed context records the exact baseline, target, start and baseline
-window. No second task store exists. Unknown or partial baseline history, a
+window. No second task store exists. `retro-fix` todos are excluded from retro
+measurements so closing a fix cannot pass its own target. They remain ordinary
+requests in the follow-through list. Unknown or partial baseline history, a
 missing wait sample, or a duplicate open todo for the same metric and seat
 refuses the assignment. Sending retains the existing owner-action journal,
 pinned identity and base-roster checks. A sender must use the owner terminal.

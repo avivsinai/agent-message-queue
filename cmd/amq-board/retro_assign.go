@@ -96,6 +96,12 @@ func assignRetroFix(ctx context.Context, store board.Store, env board.Env, state
 // openRetroFix ignores prose and accepts only an open typed AMQ request.
 func openRetroFix(state board.Snapshot, now time.Time, metric, seat string) (string, error) {
 	for _, report := range state.RetroFixReports(time.Time{}, time.Time{}, board.DefaultConfig(), now) {
+		if report.Closed {
+			continue
+		}
+		if report.Code == "invalid_metadata" {
+			return "", fmt.Errorf("existing retro-fix %s has invalid metadata: %s", report.Key, report.Problem)
+		}
 		if !report.Open {
 			continue
 		}

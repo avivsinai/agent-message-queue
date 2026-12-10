@@ -38,7 +38,7 @@ func TestRetroFixReportsUseBoardMeasurementAndCloseWindow(t *testing.T) {
 	state.Messages[closer.Key] = closer
 	now := fix.Started.Add(3 * time.Hour)
 	report := state.RetroFixReports(fix.Started, now, DefaultConfig(), now)
-	if len(report) != 1 || report[0].Status != "verified" || report[0].Value == nil || *report[0].Value != 2 {
+	if len(report) != 1 || report[0].Status != "verified" || report[0].Value == nil || *report[0].Value != 1 {
 		t.Fatalf("board measurement was replaced by closer context: %+v", report)
 	}
 	var out strings.Builder
@@ -98,6 +98,17 @@ func TestRetroFixReportsKeepOpenTaskUnknownBeforeFullWindow(t *testing.T) {
 	report := state.RetroFixReports(fix.Started, fix.Started.Add(3*time.Hour), DefaultConfig(), fix.Started.Add(30*time.Minute))
 	if len(report) != 1 || report[0].Status != "unknown" || report[0].Code != "incomplete_window" || report[0].Value != nil || !report[0].Open {
 		t.Fatalf("open partial fix = %+v", report)
+	}
+}
+
+func TestRetroFixDoesNotCountItsOwnClosure(t *testing.T) {
+	state, fix, todo := retroFixFixture(t)
+	state.Messages[todo.Key] = todo
+	closer := retroFixtureClose(todo, fix)
+	state.Messages[closer.Key] = closer
+	got, err := state.VerifyRetroFix(fix, DefaultConfig(), fix.Started.Add(3*time.Hour))
+	if err != nil || got.UnknownCode != "" || got.Value != 0 || got.Verified {
+		t.Fatalf("own fix todo changed its metric = %+v, %v", got, err)
 	}
 }
 
