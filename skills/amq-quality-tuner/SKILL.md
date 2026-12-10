@@ -16,7 +16,9 @@ Turn one well-evidenced miss pattern into one owner decision. This skill is opt-
 Run:
 
 ```sh
-amq-board models --gate tuner
+scratch=$(mktemp -d)
+printf '%s\n' "$scratch"
+amq-board models --gate tuner --json > "$scratch/tuner-gate.json"
 ```
 
 - Exit `0`: continue.
@@ -29,12 +31,10 @@ amq-board models --gate tuner
 Run:
 
 ```sh
-scratch=$(mktemp -d)
-printf '%s\n' "$scratch"
 amq-board models --json > "$scratch/models.json"
 ```
 
-Keep `models.json`, `proposal.md`, `decision.json`, and `change.json` in this scratch directory, not the current folder. Use schema `1`. Across all model rows, select the tagged miss with the highest `count` of at least 30; preserve report order for a tie. Confirm that it has three `examples`. If those facts are absent, the report is incomplete: report that to the host and send no owner question.
+Keep `tuner-gate.json`, `models.json`, `proposal.md`, `decision.json`, and `change.json` in this scratch directory, not the current folder. Read `model`, `miss`, and `count` from `tuner-gate.json`; the gate already skipped held keys and chose among qualifying rows. Use that exact model and miss to find their tagged entries and three examples in the schema `1` report. Do not select another model or miss from the JSON. Confirm that the gate count is at least 30 and that the selected entries have three examples. If those facts are absent, the report is incomplete: report that to the host and send no owner question.
 
 Read all three examples, newest first as supplied by the report. Each example carries `task`, `msg_id`, `sha`, `repo`, `team`, `lead_verdict`, `sev`, and `in_brief`. Use `amq trace <msg_id>` to find its thread, then read the bodies without changing inbox state:
 
