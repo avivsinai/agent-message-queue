@@ -193,6 +193,15 @@ func (x requestIndex) timeOfKey(key string) (time.Time, bool) {
 
 func newRequestIndex(s Snapshot) requestIndex {
 	x := requestIndex{s: s, byID: map[string][]string{}, byThread: map[string][]string{}, lastRef: map[string][]string{}, referrer: map[string][]string{}, tasks: map[string][]RequestTask{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
+	bind := func(id, key, binding string) {
+		task := s.Tasks[id]
+		for _, t := range x.tasks[key] {
+			if t.TaskID == id && t.Binding == binding {
+				return
+			}
+		}
+		x.tasks[key] = append(x.tasks[key], RequestTask{TaskID: id, Title: task.Title, State: task.Fact.State, Cancelled: task.Cancelled, Binding: binding})
+	}
 	for _, nr := range s.Input.Results {
 		if nr.Name == "amq" && nr.Result.AMQ != nil {
 			x.project = nr.Result.AMQ.Project
@@ -228,34 +237,34 @@ func newRequestIndex(s Snapshot) requestIndex {
 		}
 	}
 	ids := make([]string, 0, len(s.Tasks))
-	for id := range s.Tasks {
-		ids = append(ids, id)
+	tasksByRef := make(map[string][]string)
+	for id, task := range s.Tasks {
+		if task.RedirectTo == "" {
+			ids = append(ids, id)
+			tasksByRef[id] = append(tasksByRef[id], id)
+			tasksByRef[task.Authority] = append(tasksByRef[task.Authority], id)
+			for _, alias := range task.Aliases {
+				tasksByRef[alias] = append(tasksByRef[alias], id)
+			}
+		}
 	}
 	sort.Strings(ids)
-	for _, id := range ids {
-		task := s.Tasks[id]
-		if task.RedirectTo != "" {
+	for key, m := range s.Messages {
+		ref, ok, _ := format.ParseTaskRef(m.Context)
+		if !ok {
 			continue
 		}
-		bind := func(key, binding string) {
-			for _, t := range x.tasks[key] {
-				if t.TaskID == id && t.Binding == binding {
-					return
-				}
-			}
-			x.tasks[key] = append(x.tasks[key], RequestTask{TaskID: id, Title: task.Title, State: task.Fact.State, Cancelled: task.Cancelled, Binding: binding})
+		for _, id := range tasksByRef[ref] {
+			bind(id, key, "context.task_ref")
 		}
+	}
+	for _, id := range ids {
+		task := s.Tasks[id]
 		for _, key := range task.Attachments {
-			bind(key, "owner attachment")
+			bind(id, key, "owner attachment")
 		}
 		for _, b := range task.ModelAttachments {
-			bind(b.Unit.MessageKey, "owner-adopted suggestion")
-		}
-		for key, m := range s.Messages {
-			ref, ok, _ := format.ParseTaskRef(m.Context)
-			if ok && (ref == id || ref == task.Authority || slices.Contains(task.Aliases, ref)) {
-				bind(key, "context.task_ref")
-			}
+			bind(id, b.Unit.MessageKey, "owner-adopted suggestion")
 		}
 	}
 	return x

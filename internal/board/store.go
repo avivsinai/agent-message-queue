@@ -2053,7 +2053,7 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot, verified map
 
 // A view shares verified messages only within one projection. A writer
 // holds hydrated messages and never installs a view accessor on its snapshot.
-const evidenceReadWorkers = 16
+const evidenceReadWorkers = 32
 
 type messageSource struct {
 	ctx    context.Context
