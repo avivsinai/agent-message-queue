@@ -8,6 +8,25 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.248.0](https://github.com/avivsinai/agent-message-queue/compare/v0.247.0...v0.248.0) (2026-12-10)
+
+
+### Features
+
+* **board:** count escaped fixes per reviewing lead ([#2126](https://github.com/avivsinai/agent-message-queue/issues/2126)) ([a2674b7](https://github.com/avivsinai/agent-message-queue/commit/a2674b7c6b563f40dec1b83e3d49c78a28e5e5cb))
+* **instructions:** track owner instruction status ([#2125](https://github.com/avivsinai/agent-message-queue/issues/2125)) ([4dde99c](https://github.com/avivsinai/agent-message-queue/commit/4dde99c2ee50b8bf5608e73bd01cb106c717411a))
+* **pi:** gate one-way tool calls ([#2107](https://github.com/avivsinai/agent-message-queue/issues/2107)) ([041877e](https://github.com/avivsinai/agent-message-queue/commit/041877e428a1fe79646aaf6f9da2fa92a49adfab))
+* **team:** keep seat model history ([#2121](https://github.com/avivsinai/agent-message-queue/issues/2121)) ([887c965](https://github.com/avivsinai/agent-message-queue/commit/887c965035898ce0dd2a566915f43d56d38acf39))
+
+
+### Bug Fixes
+
+* **board:** show the empty Requests state only for complete history ([#2119](https://github.com/avivsinai/agent-message-queue/issues/2119)) ([9783796](https://github.com/avivsinai/agent-message-queue/commit/9783796eaad162a5d1287415bffddc5659c402ff))
+* **dispatch:** check current work before claiming a fleet item ([#2122](https://github.com/avivsinai/agent-message-queue/issues/2122)) ([ab6878b](https://github.com/avivsinai/agent-message-queue/commit/ab6878bd8fefbf291bca4a1cd9652d4dc20f1323))
+* **handoff:** warn when a reviewer has no active seat ([#2124](https://github.com/avivsinai/agent-message-queue/issues/2124)) ([8b6ad50](https://github.com/avivsinai/agent-message-queue/commit/8b6ad50ef8c5e409fccd3c54c6e40c1afe3c84b8))
+* **worktree:** refuse replacement checkout identities ([#2128](https://github.com/avivsinai/agent-message-queue/issues/2128)) ([ec95de8](https://github.com/avivsinai/agent-message-queue/commit/ec95de86b95137360c6ea4a3ca1312345466cafd))
+* **worktree:** verify shared checkout after fast-forward ([#2129](https://github.com/avivsinai/agent-message-queue/issues/2129)) ([3679828](https://github.com/avivsinai/agent-message-queue/commit/3679828b527255f4e07787f78a77d97fe90a7751))
+
 ## [0.247.0](https://github.com/avivsinai/agent-message-queue/compare/v0.246.0...v0.247.0) (2026-12-10)
 
 
