@@ -9,11 +9,13 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -85,7 +87,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if _, err := f.store.BindClaudeList(t.Context(), claudeHome, claudeList, false); err != nil {
 		t.Fatal(err)
 	}
-	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Publish weekly digest", "--thread", "standing-orders", "--labels", "standing-order")
+	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Publish weekly digest", "--thread", "standing-orders", "--labels", "standing-order", "--context", `{"decision":{"options":[{"label":"Digest"},{"label":"Skip"}],"decided":"Digest","door":"two-way"}}`)
 	history, messages, evidence, receipts := source.ReadHistory(t.Context(), f.env, f.store.BaseRoot, nil, nil)
 	if history.Status != board.StatusOK {
 		t.Fatalf("standing-order history: %+v", history)
@@ -126,10 +128,17 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		}
 	}
 	now := time.Now()
+	if acquisition.Input.Known == nil {
+		acquisition.Input.Known = map[string]string{}
+	}
+	acquisition.Input.Known["next-123"] = "open"
 	for i := range acquisition.Input.Results {
 		nr := &acquisition.Input.Results[i]
 		if nr.Name == "beads" {
-			nr.Result.Items = append(nr.Result.Items, board.Item{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "done-123"}, Title: "Completed task", State: board.StateDone, Structural: true, UpdatedAt: now})
+			nr.Result.Items = append(nr.Result.Items,
+				board.Item{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "done-123"}, Title: "Completed task", State: board.StateDone, Structural: true, UpdatedAt: now},
+				board.Item{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "next-123"}, Title: "Unclaimed task", State: board.StateOpenUnowned, Structural: true, UpdatedAt: now},
+			)
 		}
 	}
 	price := 1.25
@@ -146,11 +155,12 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			Workers: []board.WorkerUsage{{Session: "owner", Handle: "worker", Usage: []board.Usage{row}, Sessions: []string{nativeSession}}},
 		}},
 	}
-	lead := "owner"
+	lead := "OWNER"
 	record := board.ProjectRecord{
-		SchemaVersion: 1, Key: "privacy-demo", Title: "Publish privacy checks", Status: "active", Lead: &lead, Recorded: true, UpdatedAt: now.UTC().Format(time.RFC3339),
+		SchemaVersion: 1, Key: "privacy-demo", Title: "Publish privacy checks", Status: "active", Lead: &lead, Why: "Keep paths private", Recorded: true, UpdatedAt: now.UTC().Format(time.RFC3339),
 		Areas:  []board.ProjectArea{{Key: "core", Title: "Core checks"}},
 		Pieces: []board.ProjectPiece{{N: 1, Area: "core", Title: "Publish privacy checks", State: "being_built", PRs: []board.ProjectPR{}, Waits: []board.ProjectWait{}}},
+		Tasks:  []board.ProjectTask{},
 	}
 	recordData, err := json.Marshal(record)
 	if err != nil {
@@ -229,67 +239,217 @@ func (p privacySweep) check(t *testing.T, label string, output []byte) {
 
 func (p privacySweep) run(t *testing.T, args ...string) []byte {
 	t.Helper()
+	out, code := p.runInput(t, "", args...)
+	if code != 0 {
+		t.Fatalf("amq-board %s exited %d: %s", args, code, out)
+	}
+	return out
+}
+
+func (p privacySweep) runInput(t *testing.T, input string, args ...string) ([]byte, int) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.exe, args...)
 	cmd.Dir, cmd.Env = p.dir, p.env
+	cmd.Stdin = strings.NewReader(input)
 	out, err := cmd.CombinedOutput()
+	code := 0
 	var exit *exec.ExitError
-	if err != nil && !errors.As(err, &exit) {
+	if errors.As(err, &exit) {
+		code = exit.ExitCode()
+	} else if err != nil {
 		t.Fatalf("amq-board %s: %v", args, err)
 	}
 	if ctx.Err() != nil {
 		t.Fatalf("amq-board %s exceeded its privacy sweep bound", args)
 	}
 	p.check(t, "amq-board "+strings.Join(args, " "), out)
-	return out
+	return out, code
+}
+
+func expectPublicContent(t *testing.T, label string, out []byte, expected string, allowEmpty bool) {
+	t.Helper()
+	if len(out) == 0 && allowEmpty {
+		return
+	}
+	if expected == "" {
+		if len(out) == 0 && !allowEmpty {
+			t.Errorf("%s produced no public output", label)
+		}
+		return
+	}
+	if !bytes.Contains(out, []byte(expected)) {
+		t.Errorf("%s lacks expected public content %q: %.400s", label, expected, out)
+	}
+}
+
+func (p privacySweep) taskID(title string) string {
+	for _, entry := range p.catalogue {
+		if entry.Title == title {
+			return entry.ID
+		}
+	}
+	return ""
+}
+
+type privacyCommandSpec struct {
+	args                 []string
+	expected, jsonOutput string
+	stdin                string
+	exit                 []int
+	allowEmpty, json     bool
+}
+
+func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool) {
+	if name == "service" && child != "" {
+		return privacyCommandSpec{args: []string{child}, exit: []int{0, 1, exitActionRequired}, json: true}, true
+	}
+	task := p.taskID("A task")
+	common := privacyCommandSpec{exit: []int{0}, allowEmpty: true}
+	switch name {
+	case "statusline":
+		common.stdin = fmt.Sprintf(`{"session_id":%q,"transcript_path":%q,"cwd":%q,"model":{"id":"privacy-model","display_name":"Privacy Model"}}`, p.markers["native-session"], p.markers["home"]+"/status.jsonl", p.markers["home"])
+	case "retro":
+		common.expected, common.json, common.jsonOutput, common.allowEmpty = "requests", true, "requests", false
+	case "check":
+		common.exit, common.json, common.jsonOutput = []int{0, exitActionRequired}, true, "schema"
+	case "sync":
+		common.expected, common.allowEmpty = "published generation", false
+	case "serve":
+		common.args, common.expected, common.allowEmpty = []string{"--help"}, "Serve", false
+	case "service":
+		common.exit, common.expected, common.allowEmpty = []int{exitUsage}, "usage", false
+	case "cancel", "reopen":
+		common.args = []string{"--scope", "action", "--message", p.key}
+	case "attach", "detach":
+		common.args = []string{"--task", task, "--message", p.key}
+	case "dismiss":
+		common.args = []string{"--message", p.key}
+	case "bind-claude-list", "unbind-claude-list":
+		common.args, common.expected = []string{"--home", p.claudeHome, "--list", "privacy-secondary-list"}, "privacy-secondary-list"
+	case "catalogue":
+		common.expected = "Native goal"
+	default:
+		return privacyCommandSpec{}, false
+	}
+	return common, true
 }
 
 func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 	sweep := newPrivacySweep(t)
 	t.Run("root and views", func(t *testing.T) {
+		expectedByView := map[string]string{
+			"inbox": "When?", "home": "question from asker in source", "decisions": `"total": 0`,
+			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "cost": "privacy-model",
+			"requests": "shown", "orders": "Publish weekly digest", "projects": "Publish privacy checks",
+			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
+			"next": "Unclaimed task",
+		}
 		var cases []struct {
-			name string
-			args []string
+			name, expected string
+			args           []string
 		}
 		for _, format := range [][]string{nil, {"--json"}, {"--html"}, {"--pane-json"}} {
 			cases = append(cases, struct {
-				name string
-				args []string
-			}{name: "root/" + privacyFormat(format), args: format})
+				name, expected string
+				args           []string
+			}{name: "root/" + privacyFormat(format), expected: "worker", args: format})
 			for _, view := range viewNames {
 				if privacyFormat(format) != "text" && privacyFormat(format) != "json" {
 					continue
 				}
+				expected := expectedByView[view]
+				if privacyFormat(format) == "text" {
+					expected = map[string]string{"inbox": "Today", "requests": "recent request", "decisions": "0 recorded"}[view]
+					if expected == "" {
+						expected = expectedByView[view]
+					}
+				}
+				if expected == "" {
+					t.Fatalf("registered view %q has no public-content expectation", view)
+				}
 				cases = append(cases, struct {
-					name string
-					args []string
-				}{name: view + "/" + privacyFormat(format), args: append([]string{"--view", view}, format...)})
+					name, expected string
+					args           []string
+				}{name: view + "/" + privacyFormat(format), expected: expected, args: append([]string{"--view", view}, format...)})
 			}
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
 				t.Parallel()
 				out := sweep.run(t, tc.args...)
-				if len(out) == 0 {
-					t.Errorf("%v produced no public output", tc.args)
+				expected := tc.expected
+				if tc.name == "root/pane-json" {
+					expected = "in_flight"
 				}
+				expectPublicContent(t, strings.Join(tc.args, " "), out, expected, false)
 			})
 		}
 	})
+	t.Run("selected cards", func(t *testing.T) {
+		if len(sweep.catalogue) < 4 {
+			t.Fatalf("selected-card fixture has %d catalogue entries", len(sweep.catalogue))
+		}
+		for _, entry := range sweep.catalogue {
+			if entry.ID == "" || entry.Title == "" {
+				t.Fatalf("invalid catalogue fixture: %+v", entry)
+			}
+			for _, format := range [][]string{nil, {"--json"}} {
+				t.Run(entry.ID+"/"+privacyFormat(format), func(t *testing.T) {
+					t.Parallel()
+					out := sweep.run(t, append([]string{"--task", entry.ID}, format...)...)
+					expectPublicContent(t, "selected card "+entry.ID, out, entry.Title, false)
+					out = sweep.run(t, "catalogue", "--task", entry.ID)
+					expectPublicContent(t, "selected catalogue card "+entry.ID, out, entry.Title, false)
+				})
+			}
+		}
+	})
 	t.Run("served routes", func(t *testing.T) {
+		submitted := make(chan board.AnswerRequest, 1)
 		live := board.Live{
 			Load:  func() (board.FileConfig, []string) { return board.FileConfig{Board: board.DefaultConfig()}, nil },
 			Build: func(context.Context, board.FileConfig, bool) board.Model { return sweep.model },
-			Now:   time.Now, Logf: func(string, ...any) {}, Ctx: t.Context(),
+			Now:   time.Now, Logf: func(string, ...any) {}, Ctx: t.Context(), WriteToken: "privacy-write-token",
+			Submit: func(_ context.Context, request board.AnswerRequest) board.AnswerResult {
+				submitted <- request
+				return board.AnswerResult{OK: true, ID: "privacy-response"}
+			},
 		}
 		live.Refresh(t.Context(), false)
+		defer live.Wait()
 		handler := live.Handler("privacy-route", "board.test")
 		for _, route := range liveRouteNames(t) {
 			t.Run(route, func(t *testing.T) {
 				t.Parallel()
+				method, status := http.MethodGet, http.StatusOK
+				var body io.Reader
+				if route == "actions" {
+					method, status = http.MethodPost, http.StatusOK
+					body = strings.NewReader(`{"action":"send.handle","action_id":"A-12345678-abcdefabcdef","session":"owner","kind":"todo","handle":"worker","text":"safe response"}`)
+				} else if route == "refresh" {
+					status = http.StatusAccepted
+				}
+				request := httptest.NewRequest(method, "http://board.test/privacy-route/"+route, body)
+				request.Header.Set("Origin", "http://board.test")
+				request.Header.Set("Content-Type", "application/json")
+				request.Header.Set("X-AMQ-Write-Token", "privacy-write-token")
 				out := httptest.NewRecorder()
-				handler.ServeHTTP(out, httptest.NewRequest(http.MethodGet, "http://board.test/privacy-route/"+route, nil))
+				handler.ServeHTTP(out, request)
+				if out.Code != status {
+					t.Errorf("HTTP %s = %d, want %d: %s", route, out.Code, status, out.Body.String())
+				}
+				if route == "actions" {
+					select {
+					case answer := <-submitted:
+						if answer.Action != board.ActionSendHandle || answer.Handle != "worker" {
+							t.Fatalf("submitted action = %+v", answer)
+						}
+					default:
+						t.Fatal("POST actions did not reach Submit")
+					}
+				}
 				sweep.check(t, "HTTP "+route, out.Body.Bytes())
 			})
 		}
@@ -301,28 +461,33 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			nested = append(nested, serviceCommands...)
 		}
 		for _, child := range nested {
-			if name == "catalogue" {
-				continue
+			spec, known := sweep.commandSpec(name, child)
+			if !known {
+				t.Fatalf("live command %q has no output contract", name)
 			}
-			name := name
-			child := child
 			t.Run(strings.TrimSpace(name+" "+child), func(t *testing.T) {
-				args := []string{name}
-				if child != "" {
-					args = append(args, child)
+				args := append([]string{name}, spec.args...)
+				out, code := sweep.runInput(t, spec.stdin, args...)
+				if !slices.Contains(spec.exit, code) {
+					t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
 				}
-				if name == "serve" {
-					args = append(args, "--help")
+				expectPublicContent(t, strings.Join(args, " "), out, spec.expected, spec.allowEmpty)
+				if !spec.json {
+					t.Log("skip --json and --html: this command does not advertise those output formats")
+					return
 				}
-				for _, format := range [][]string{nil, {"--json"}, {"--html"}} {
-					call := append(append([]string(nil), args...), format...)
-					t.Run(privacyFormat(format), func(t *testing.T) { sweep.run(t, call...) })
+				args = append(args, "--json")
+				out, code = sweep.runInput(t, spec.stdin, args...)
+				if !slices.Contains(spec.exit, code) {
+					t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
 				}
+				expected := spec.jsonOutput
+				if expected == "" {
+					expected = spec.expected
+				}
+				expectPublicContent(t, strings.Join(args, " "), out, expected, spec.allowEmpty)
 			})
 		}
-	}
-	for _, format := range [][]string{nil, {"--json"}, {"--html"}, {"--task", "fresh-123"}} {
-		sweep.run(t, append([]string{"catalogue"}, format...)...)
 	}
 }
 
