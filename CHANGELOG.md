@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.252.0](https://github.com/avivsinai/agent-message-queue/compare/v0.251.0...v0.252.0) (2026-12-10)
+
+
+### Features
+
+* **board:** show release gaps on Status ([#2179](https://github.com/avivsinai/agent-message-queue/issues/2179)) ([c64739f](https://github.com/avivsinai/agent-message-queue/commit/c64739ff4e88c191e1eec22d09a24313754051e2))
+* **dispatch:** require different review models when configured ([#2184](https://github.com/avivsinai/agent-message-queue/issues/2184)) ([d93de09](https://github.com/avivsinai/agent-message-queue/commit/d93de09c5ed6579c62b753cffc69a9a6fd3e9baf))
+
+
+### Bug Fixes
+
+* **board:** group dormant seat alerts ([#2182](https://github.com/avivsinai/agent-message-queue/issues/2182)) ([cf7a1a9](https://github.com/avivsinai/agent-message-queue/commit/cf7a1a923673568190d3b4de3afb90c2d90754f3))
+* **board:** keep 'unknown time' when a snapshot has no publication time ([#2180](https://github.com/avivsinai/agent-message-queue/issues/2180)) ([7e56bac](https://github.com/avivsinai/agent-message-queue/commit/7e56bacfd516ee6531ab137138ebc3b8404478fb))
+* **board:** read session close previews concurrently ([#2172](https://github.com/avivsinai/agent-message-queue/issues/2172)) ([4296729](https://github.com/avivsinai/agent-message-queue/commit/42967296cfad22d93cb260a251029a1bea31276d))
+* **release:** publish skills under their configured canonical names ([#2178](https://github.com/avivsinai/agent-message-queue/issues/2178)) ([041261a](https://github.com/avivsinai/agent-message-queue/commit/041261a8f9b194390d10496685542fb3a62857b4))
+
 ## [0.251.0](https://github.com/avivsinai/agent-message-queue/compare/v0.250.0...v0.251.0) (2026-12-10)
 
 
