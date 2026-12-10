@@ -2127,9 +2127,6 @@ func (s Store) verifyResolvedMessage(ctx context.Context, messages map[string]Me
 	if !ok {
 		return Message{}, fmt.Errorf("message not found: %s", key)
 	}
-	if !ok {
-		return Message{}, fmt.Errorf("message not found: %s", key)
-	}
 	hash := message.EvidenceHash
 	if len(hash) != 64 {
 		return Message{}, fmt.Errorf("message evidence identity invalid: %s", key)
@@ -2297,12 +2294,19 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 // while withholding text whose evidence could not be read.
 func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 	requested := key
+	source := s.evidence
 	resolved, ok := s.ResolvePublicMessageKey(key)
 	if !ok {
+		if source != nil {
+			if result, cached := source.reads[requested]; cached {
+				source.err = result.err
+			} else {
+				source.err = fmt.Errorf("message not found: %s", requested)
+			}
+		}
 		return Message{}, false
 	}
 	key = resolved
-	source := s.evidence
 	if source == nil {
 		return s.Messages[key], true
 	}

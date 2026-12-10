@@ -3,12 +3,62 @@ package board
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+func ambiguousEvidenceSnapshot() Snapshot {
+	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
+	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
+	messages := map[string]Message{a + "#" + id: {Key: a + "#" + id, ID: id}, b + "#" + id: {Key: b + "#" + id, ID: id}}
+	return Snapshot{Messages: messages, evidence: &messageSource{ctx: context.Background(), values: map[string]Message{}, reads: map[string]messageRead{}, publicKeys: publicMessageKeyIndex(messages)}}
+}
+
+func TestUnresolvedPublicMessageFailsEvidenceCallers(t *testing.T) {
+	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
+	public := publicMessageKey("/r/f5d14058f6f4#" + id)
+	tests := []struct {
+		name string
+		run  func(Snapshot) error
+	}{
+		{name: "FillInbox", run: func(s Snapshot) error {
+			inbox := Inbox{Answered: []AnsweredItem{{ID: public}}}
+			return s.FillInbox(&inbox, false)
+		}},
+		{name: "FillCard", run: func(s Snapshot) error {
+			card := Card{Attachments: []Attachment{{Message: Message{Key: public}}}}
+			return s.FillCard(&card, true)
+		}},
+		{name: "FillModel", run: func(s Snapshot) error {
+			model := Model{Config: DefaultConfig(), Generation: 1, PublishedAt: time.Now(), Requests: RequestView{Recent: []Request{{Message: Message{Key: public}}}}}
+			return s.FillModel(context.Background(), &model, true)
+		}},
+		{name: "CheckQuotes", run: func(s Snapshot) error {
+			return s.CheckQuotes([]ModelAttachment{{Unit: EvidenceUnit{MessageKey: public}}})
+		}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			err := test.run(ambiguousEvidenceSnapshot())
+			if err == nil || !strings.Contains(err.Error(), "message not found") {
+				t.Fatalf("ambiguous public key did not fail closed: %v", err)
+			}
+		})
+	}
+
+	state := ambiguousEvidenceSnapshot()
+	cached := errors.New("cached ambiguous message error")
+	state.evidence.reads[public] = messageRead{err: cached}
+	inbox := Inbox{Answered: []AnsweredItem{{ID: public}}}
+	if err := state.FillInbox(&inbox, false); !errors.Is(err, cached) {
+		t.Fatalf("cached evidence error was not preserved: %v", err)
+	}
+}
 
 func TestFillModelPreloadCachesOnlyRawMessageKeys(t *testing.T) {
 	store, project := acquisitionTestStore(t)
