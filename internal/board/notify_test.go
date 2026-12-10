@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -1516,5 +1517,49 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 		if strings.Contains(call.body, "s1/builder2") {
 			t.Fatalf("s2 notifier received s1 seat notice: %+v", call)
 		}
+	}
+}
+
+func TestModelErrorNoticeUsesDispatchWorkAndSessionQualifiedMoveCommands(t *testing.T) {
+	st := Station{Session: "s2", Handle: "worker", State: StationModelError}
+	model := Model{Stations: []Station{st}, Known: map[string]string{"work-open": "open", "work-closed": "closed"}}
+	snapshot := Snapshot{Aliases: map[string]string{}, Messages: map[string]Message{}}
+	for i, item := range []string{"work-open", "work-unknown", "work-closed", "review-item"} {
+		key := fmt.Sprintf("ask-%d", i)
+		snapshot.Aliases["work/"+key] = key
+		msg := Message{Key: key, ID: key, Kind: format.KindTodo, From: "lead", To: []string{"worker"}, Subject: "Move " + item, Thread: format.DispatchThreadID(item), Context: map[string]any{format.TaskRefKey: item}}
+		if item == "review-item" {
+			msg.Kind = format.KindReviewRequest
+		}
+		snapshot.Messages[key] = msg
+		model.openWork = append(model.openWork, openWorkAsk{Key: key, Requester: "lead", Owner: Participant{Session: st.Session, Handle: st.Handle}})
+	}
+	snapshot.attachStoppedSeatUpdates(&model, nil)
+	for i, item := range []string{"work-open", "", "", ""} {
+		if model.openWork[i].BeadID != item {
+			t.Errorf("ask %d resolved item = %q want %q", i, model.openWork[i].BeadID, item)
+		}
+	}
+	work := []openWorkAsk{
+		{Requester: "lead", BeadID: "work-open", BeadTitle: "First move"},
+		{Requester: "lead", BeadID: "work-open", BeadTitle: "Duplicate review obligation"},
+	}
+	for i := range work {
+		work[i].Owner = Participant{Session: st.Session, Handle: st.Handle}
+	}
+	body := modelErrorNoticeBody("worker stopped", Model{openWork: work}, st)
+	if strings.Count(body, "dispatch move work-open") != 1 || strings.Contains(body, "review-item") {
+		t.Fatalf("unsafe or duplicate hand-back command: %s", body)
+	}
+	for _, want := range []string{
+		"amq dispatch move work-open --me lead --to '<replacement-seat>' --reason 'model outage'",
+		"amq launch seat replace --session s2 --handle worker --model '<working-model-id>' --keep-conversation",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("notice missing %q: %s", want, body)
+		}
+	}
+	if body := modelErrorNoticeBody("worker stopped", Model{openWork: work}, Station{Handle: "worker"}); strings.Contains(body, "dispatch move") || strings.Contains(body, "--session ''") {
+		t.Fatalf("unsafe command for unscoped seat: %s", body)
 	}
 }

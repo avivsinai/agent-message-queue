@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
@@ -44,19 +43,23 @@ func TestWakePiBridgeUrgentSteerFromRealHeaders(t *testing.T) {
 	h.capableBridge()
 	h.live.State = piBridgeLivenessLive
 	h.live.BridgeRevision = 10
-	attempt := wakePiBridgeAttemptID(scan.cohortIDs, h.now)
-	h.live.QueuedDoorbell = &wakePiBridgeQueuedDoorbell{Attempt: attempt, EnqueuedAt: h.now}
 	h.bridgeDecision = "claimed"
-	req, err := json.Marshal(wakePiBridgeRequest{Protocol: wakePiBridgeProtocol, Op: "doorbell", Attempt: attempt, Generation: "gen-1", PID: 4242, ProcessStart: h.cfg.wakeOwner.ProcessStart})
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(fsq.AgentBase(h.root, "codex"), "extensions", "pi-bridge", "doorbell")
-	if os.MkdirAll(dir, 0o700) != nil || os.WriteFile(filepath.Join(dir, attempt+".json"), req, 0o600) != nil {
-		t.Fatal("publish doorbell request")
-	}
+	h.deliverPending()
+	// Regression from jxiy live acceptance: presentation spends the
+	// attempt's cadence before urgent publication revalidates the same claim.
+	// A second cadence decision returns BusyHold and suppresses the steer.
+	h.deliver() // publish the doorbell ask
 	h.respond()
-	accepted := wakePiBridgeDoorbellResult{outcome: wakePiBridgePresented, attemptID: attempt}
+	accepted := h.cfg.runPiBridgeDoorbellAttempt(wakePayload{})
+	if accepted.outcome != wakePiBridgePresented {
+		t.Fatalf("initial presentation = %+v", accepted)
+	}
+	attempt := accepted.attemptID
+	h.cfg.collectPiBridgeResults()
+	h.live.QueuedDoorbell = &wakePiBridgeQueuedDoorbell{Attempt: attempt, EnqueuedAt: h.now}
+	if !h.cfg.piBridgeCadenceDone[attempt] {
+		t.Fatal("fixture did not record the initial presentation cadence")
+	}
 	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
 	cohort := wakePiBridgeUrgentCohort([]string{"u-1"})
 	steerDir := wakePiBridgeUrgentSteerDir(h.root, "codex", "gen-1")
@@ -67,6 +70,40 @@ func TestWakePiBridgeUrgentSteerFromRealHeaders(t *testing.T) {
 	var request wakePiBridgeUrgentSteerRequest
 	if json.Unmarshal(data, &request) != nil || len(request.MessageIDs) != 1 || request.MessageIDs[0] != "u-1" || request.DoorbellAttempt != attempt || request.Generation != "gen-1" || request.HeldReason == "" {
 		t.Fatalf("urgent steer request = %s", data)
+	}
+	// Review regression on 40a193047: revalidation must still refuse a newly
+	// uncertain owner and a claim whose result has already completed. Neither
+	// case may publish even while the old queue attestation remains visible.
+	if err := os.Remove(filepath.Join(steerDir, cohort+".json")); err != nil {
+		t.Fatal(err)
+	}
+	h.proofErr = os.ErrPermission
+	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
+	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); !os.IsNotExist(err) {
+		t.Fatalf("owner proof loss published a steer: %v", err)
+	}
+	h.ownerDead = true
+	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
+	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); !os.IsNotExist(err) {
+		t.Fatalf("exited owner published a steer: %v", err)
+	}
+	h.ownerDead = false
+	h.proofErr = nil
+	resultPath := filepath.Join(h.root, "agents", "codex", "extensions", "pi-bridge", "doorbell", attempt+".result.json")
+	resultEvidence, err := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "attempt": attempt, "accepted": true})
+	if err != nil || os.WriteFile(resultPath, resultEvidence, 0o600) != nil {
+		t.Fatal(err)
+	}
+	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
+	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); !os.IsNotExist(err) {
+		t.Fatalf("completed claim published a steer: %v", err)
+	}
+	if err := os.Remove(resultPath); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
+	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); err != nil {
+		t.Fatalf("restored valid claim did not steer: %v", err)
 	}
 	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
 	entries, err := os.ReadDir(steerDir)

@@ -23,7 +23,7 @@ amq-board --html --out board.html   # one self-contained page
 amq-board serve                     # live view on 127.0.0.1
 amq-board check                     # one line per floor problem (exit 6 when any)
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
-amq-board retro [--since DUR] [--json]  # request history per seat
+amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 ```
 
@@ -501,6 +501,19 @@ setting) and reads only appended lines while the file identity, header and last
 complete line match; otherwise it rereads the transcript within the usage
 window.
 
+## Status
+
+`amq-board --view status` joins one publication's check problems, declared team
+and coder activity, source coverage, open requests and lead-turn shares. Text,
+HTML and selected JSON share the same projection. Exact sessions and seats join
+role and problem evidence; an unset session does not absorb an ambiguous owner.
+
+Missing readings, optional absent tool homes and unmeasured checks stay distinct.
+Unavailable totals are withheld rather than printed as zero. Partial request
+history reads `at least N open`, and costs or lower bounds follow the same usage
+records as Cost. Status does not infer provider or local-process health, running
+models, or facts outside the publication.
+
 ## Requests
 
 Every recorded `question`, `review_request` and `todo` in AMQ history
@@ -926,6 +939,37 @@ absent, `covered` is false, and `unknown_code` gives the reason:
 older history is unavailable. If either cohort is unknown, `seats` is `null`
 and text reports unknown changes. An invalid internal interval uses
 `invalid_window`; normal CLI input is validated before the comparison.
+
+### Review cycles
+
+`amq-board retro --reviews` adds an opt-in report from typed message history.
+It does not inspect or infer verdicts from message prose. Each row aggregates
+one exact session and reviewing seat, including passes that have no findings.
+A cycle uses a task, review round and verified SHA as its identity. If no SHA
+can be verified, the same task and round still deduplicate into one cycle.
+Message IDs do not split a cycle into additional counts.
+
+The mapping is `pass = go`, `fix = changes_requested`, `takeover = hold`.
+`n` counts deduplicated review cycles. `commits` counts distinct verified
+SHAs. Only an unambiguous latest preceding delivery can verify a commit, and
+its timestamp must be strictly before the review. Unknown or conflicting
+candidates contribute no commit. Conflicting verdicts increment
+`verdict_conflicts` and none of the three verdict buckets.
+
+Reviewer model attribution uses `Snapshot.ModelAt` at the latest review's UTC
+timestamp. Never substitute the worker's finding metadata. `unknown` counts
+unknown reviewer attribution; `declared_unconfirmed` remains a separate
+counter. Model identity belongs to the latest review; counts are not
+partitioned by model or presented as a model-quality score.
+
+A cycle belongs to the half-open `[since, until)` cohort of its first review.
+Verdicts at or after until are not read. A later verdict never opens a cycle
+in the next window. `--compare --reviews` attaches a
+report to both exact windows. JSON adds `reviews` to ordinary output and to
+`current` and `previous` in comparison output. Each report contains its own
+`window` and `seats`. Default text and JSON do not
+change. Uncovered model-history input leaves `reviews.seats` null and text
+explains that review data is unknown instead of reporting a measured zero.
 
 ### Assign a measured fix
 

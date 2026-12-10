@@ -3157,9 +3157,9 @@ Options:
 ```text
 $ amq launch seat replace --help
 Usage:
-  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--keep-conversation] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
+  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation, or its saved conversation after a model-only change, without touching surviving sibling seats. Run from outside the target session.
+Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. Run from outside the target session.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
@@ -3175,7 +3175,9 @@ Options:
   -json
         Emit amq/launch-seat/v1
   -keep-conversation
-        Resume the saved conversation after a model-only declaration change
+        Resume the saved conversation during replacement
+  -model string
+        Change this seat's declared --model value during replacement
   -root string
         Existing named session root under the current project
   -session string

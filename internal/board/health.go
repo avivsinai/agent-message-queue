@@ -11,6 +11,18 @@ import (
 // problem list and the health line's count. No face words the problems a
 // second time. A stale snapshot, or any model Check refuses, leaves the
 // problems NOT KNOWN: the caller says so instead of claiming health.
+// publicationFreshness is the read-only guard for a Status selection.
+// Preparing a view does not rerun Check; its one projection does that work.
+func publicationFreshness(m Model) error {
+	if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness); err != nil {
+		return err
+	}
+	if m.Stale {
+		return fmt.Errorf("the board snapshot is stale; run amq-board sync first")
+	}
+	return nil
+}
+
 func healthProblems(m Model, now time.Time) ([]Problem, error) {
 	if m.Stale {
 		// A stale model never claims health, even when the publication is

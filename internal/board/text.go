@@ -346,6 +346,9 @@ func writeSourceLine(b *strings.Builder, m Model) {
 	var strip []string
 	for _, s := range m.Sources {
 		tok := s.Name + " " + string(s.Status)
+		if statusAbsentTool(s) {
+			tok = s.Name + " not present"
+		}
 		if s.Partial {
 			tok += " (partial)"
 		}
@@ -1235,6 +1238,11 @@ func windowForPeople(d time.Duration) string {
 	}
 }
 
+func sourceReadIncomplete(s SourceView, cfg Config, now time.Time) bool {
+	return s.Status != StatusDisabled && !s.ObservedAt.IsZero() && now.Sub(s.ObservedAt) > FreshnessWindow(cfg) ||
+		s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
+}
+
 // WriteViewText uses the same section and coverage lines as the full board.
 func WriteViewText(w io.Writer, m Model, view string) error {
 	spec, err := boardViews.lookup(view)
@@ -1257,8 +1265,7 @@ func (spec ViewSpec) WriteText(w io.Writer, m Model) error {
 	}
 	writeHeader(&b, m, counts, false, "")
 	if !spec.includesSources && slices.ContainsFunc(m.Sources, func(s SourceView) bool {
-		old := s.Status != StatusDisabled && !s.ObservedAt.IsZero() && m.GeneratedAt.Sub(s.ObservedAt) > FreshnessWindow(m.Config)
-		return old || s.Partial || s.ReadFailed || s.Status == StatusDegraded || s.Status == StatusUnavailable
+		return sourceReadIncomplete(s, m.Config, m.GeneratedAt)
 	}) {
 		writeSourceLine(&b, m)
 	}

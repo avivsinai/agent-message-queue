@@ -20,7 +20,7 @@ amq-board --task TASK_ID --json    # exact card ID, alias, bead ID, or forge num
 amq-board --html --out board.html  # static page
 ```
 
-Ask for one view with `--view inbox|home|team|decisions|flow|floor|cost|requests|orders|history|sources|next`.
+Ask for one view with `--view inbox|home|team|decisions|flow|floor|cost|status|requests|orders|history|sources|next`.
 Team shows declared seat facts, the bounded direct conversation, and owner messages to the declared team lead. Teams is a main navigation entry; choose a particular session from its list under More. With live owner authority and one declared lead, an always-open message card below the conversation has its To: lead pill inside the card and no message-kind selector; the lead classifies messages. It uses the existing `send.handle` flow; static pages and seat-pinned boards do not show that form. Decisions is read-only history under More.
 Add `--json` to read its fields. With `--task`, use an exact task ID or alias. Plain `amq-board` gives the first look at the Inbox, Floor, Flow and cost. Full `amq-board --json` is for tools that need every record, including request bodies.
 

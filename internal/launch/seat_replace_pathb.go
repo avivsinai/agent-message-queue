@@ -420,11 +420,12 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 	}
 
 	// Re-read declaration & re-verify authority snapshot under the lease.
-	reloadedCfg, targetPlanned, reloadedAMQ, authReason, authErr := reloadAndVerifySeatAuth(req, seatNonce, freshDigest, authSnapshot)
+	reloadedCfg, targetPlanned, reloadedAMQ, authReason, authErr := reloadAndVerifySeatAuth(req, seatNonce, freshDigest, authSnapshot, &r)
 	if authErr != nil {
 		r.refuse(authReason, authErr.Error())
 		return r
 	}
+	r.SeatGeneration = seatNonce
 
 	// Retire leftover wake under the lease when --stop is set.
 	if req.Stop && stopPlan != nil {

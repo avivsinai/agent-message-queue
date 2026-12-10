@@ -121,6 +121,10 @@ type openWorkAsk struct {
 	Opened    time.Time
 	Requester string
 	Thread    string
+	// BeadID is populated only by a resolved, open same-seat bead relation.
+	// These are per-notice facts, not public projection evidence.
+	BeadID    string
+	BeadTitle string
 }
 
 // projectAsks records whether any recipient still owes on each opener,

@@ -31,7 +31,8 @@ func doorWithoutGo(m Model) []Problem {
 			}
 			problems = append(problems, Problem{
 				Kind: ProblemDoorWithoutGo, CardID: c.ID, Handle: handle, Session: session,
-				Text: fmt.Sprintf("%s is %s and cannot be undone, but no answered question gave the go: the lead confirms the owner agreed", cleanTitle(c.Title), stage.Title),
+				ambiguousSession: len(c.Owners) > 0 && ownerSessionUnresolved(m, c.Owners[0]),
+				Text:             fmt.Sprintf("%s is %s and cannot be undone, but no answered question gave the go: the lead confirms the owner agreed", cleanTitle(c.Title), stage.Title),
 			})
 		}
 	}

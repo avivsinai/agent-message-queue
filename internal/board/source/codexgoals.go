@@ -63,6 +63,7 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 			// No Codex home on this machine: the source is not present,
 			// not a failed read. Any other home error stays a failed read.
 			res.Status, res.Detail = board.StatusUnavailable, "codex home "+absolute+" is absent"
+			res.HomeAbsent = true
 			res.Coverage.Unresolved++
 			return res
 		}

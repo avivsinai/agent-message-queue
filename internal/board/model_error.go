@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // Attach only the evidence needed by stopped seats. The notice projection
@@ -28,8 +30,14 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 		if index == nil {
 			x := s.requestIndexFor(memo)
 			index = &x
+
 		}
 		msg := s.messageEnvelope(work.Key)
+		if msg.Kind == format.KindTodo && msg.ContextError == "" && m.Known != nil {
+			if id, ok := msg.Context[format.TaskRefKey].(string); ok && id != "" && msg.Thread == format.DispatchThreadID(id) && m.Known[id] != "" && strings.ToLower(m.Known[id]) != "closed" {
+				work.BeadID, work.BeadTitle = id, msg.Subject
+			}
+		}
 		recipient := RequestRecipient{Session: work.Owner.Session, Handle: work.Owner.Handle, Scoped: true, DirectReplies: index.directReplies(msg, work.Owner)}
 		work.progress = index.resolveRecipientProgress(msg, recipient)
 		if !validHandle(work.Owner.Handle) {
@@ -52,16 +60,46 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 	}
 }
 
-// modelErrorNoticeBody keeps the floor notice to two lines: the stop line
-// and the open-request count with one scoped inspect command. Check JSON
-// retains the full per-request detail in Problem.Text.
+// The notice gives a copyable model swap and one hand-back line per resolved
+// open bead. Unresolved requests retain the scoped inspection command.
 func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
 	work := openWorkForSeat(m, st)
 	summary := fmt.Sprintf("Open requests: %d", len(work))
 	if cmd := modelErrorInspectCommand(m, st, work); cmd != "" {
 		summary += "; inspect: " + cmd
 	}
+	if st.Session != "" && validHandle(st.Handle) {
+		handback := modelErrorHandBackCommands(work, st)
+		if handback != "" {
+			handback += "\n"
+		}
+		swap := fmt.Sprintf("Model swap: %s\n", Quote([]string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"}))
+		return clean(stopLine) + "\n" + swap + handback + summary
+	}
 	return clean(stopLine) + "\n" + summary
+}
+
+func modelErrorHandBackCommands(work []openWorkAsk, st Station) string {
+	var commands []string
+	seen := map[string]bool{}
+	for _, ask := range work {
+		requester := ask.Requester
+		if ask.BeadID == "" || seen[ask.BeadID] {
+			continue
+		}
+		seen[ask.BeadID] = true
+		if len(commands) == 3 {
+			continue
+		}
+		if !validHandle(requester) || !validHandle(st.Handle) || st.Session == "" {
+			continue
+		}
+		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", ask.BeadID, "--me", requester, "--to", "<replacement-seat>", "--reason", "model outage"})))
+	}
+	if len(seen) > len(commands) {
+		commands = append(commands, fmt.Sprintf("+%d more: amq-board check --json", len(seen)-len(commands)))
+	}
+	return strings.Join(commands, "\n")
 }
 
 func modelErrorInspectCommand(m Model, st Station, work []openWorkAsk) string {
