@@ -1,8 +1,8 @@
 package taskcost
 
 // ComposeTaskCost combines independently attributed worker and lead costs.
-// Without worker exclusivity the result is unavailable/not_exclusive. Lead
-// cost and coverage enter only
+// Without worker exclusivity the result is unavailable/not_exclusive, with no
+// money or response coverage. Lead cost and coverage enter only
 // when the lead was exclusive. Worker unavailability makes the total
 // unavailable regardless of lead cost and excludes lead coverage.
 // Without lead exclusivity, only worker facts contribute and the result is a
@@ -16,6 +16,8 @@ func ComposeTaskCost(worker, lead TaskCostResult, workerExclusive, leadExclusive
 	}
 	if !workerExclusive {
 		result.Reason = ReasonNotExclusive
+		result.PricedRows = 0
+		result.AcceptedRows = 0
 		return result
 	}
 	if worker.Status == StatusUnavailable {

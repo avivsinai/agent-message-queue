@@ -10,8 +10,12 @@ import (
 )
 
 const (
-	modelCostReasonPartialCoverage = "partial_coverage"
-	modelCostReasonHistoryPartial  = "usage_history_incomplete"
+	modelCostReasonPartialCoverage       = "partial_coverage"
+	modelCostReasonHistoryPartial        = "usage_history_incomplete"
+	modelCostReasonStartUnknown          = "start_unknown"
+	modelCostReasonEndUnknown            = "end_unknown"
+	modelCostReasonTakeoverUnmeasured    = "takeover_unmeasured"
+	modelCostReasonFinalReviewUnmeasured = "lead_final_review_unmeasured"
 )
 
 // WithModelCostHistory attaches exact, deduplicated response rows to an
@@ -24,47 +28,73 @@ func (s Snapshot) WithModelCostHistory(rows map[usage.SessionRef][]edge.HistoryL
 	return s
 }
 
-type modelCostSpan struct {
-	start, end time.Time
+type modelCostTaskKey struct {
+	root, id string
 }
 
+type modelCostMessageKey struct {
+	root, id string
+}
+
+type modelCostSeatKey struct {
+	root string
+	seat usage.RosterKey
+}
+
+type modelCostEventKind uint8
+
+const (
+	modelCostRecordIgnored modelCostEventKind = iota
+	modelCostRecordParticipant
+	modelCostRecordOpens
+	modelCostRecordDelivers
+)
+
 type modelCostEventIndex struct {
-	events       map[usage.RosterKey][]taskcost.TaskEvent
-	spans        map[usage.RosterKey]map[string]modelCostSpan
-	participants map[string]map[usage.RosterKey]bool
-	bad          map[usage.RosterKey]bool
+	events       map[modelCostSeatKey][]taskcost.TaskEvent
+	participants map[modelCostTaskKey]map[modelCostSeatKey]bool
+	bad          map[modelCostSeatKey]bool
+}
+
+func modelCostMessageRoot(message Message) string {
+	if message.Root != "" {
+		return message.Root
+	}
+	return message.Namespace
 }
 
 func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 	index := modelCostEventIndex{
-		events:       make(map[usage.RosterKey][]taskcost.TaskEvent),
-		spans:        make(map[usage.RosterKey]map[string]modelCostSpan),
-		participants: make(map[string]map[usage.RosterKey]bool),
-		bad:          make(map[usage.RosterKey]bool),
+		events:       make(map[modelCostSeatKey][]taskcost.TaskEvent),
+		participants: make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
+		bad:          make(map[modelCostSeatKey]bool),
 	}
 	keys := make([]string, 0, len(messages))
 	for key := range messages {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
-	seen := map[string]bool{}
-	taskEvents := map[string][]taskcost.TaskEvent{}
+	seen := map[modelCostMessageKey]bool{}
+	taskEvents := map[modelCostTaskKey][]taskcost.TaskEvent{}
 	for _, key := range keys {
 		message := messages[key]
-		if message.ID != "" && seen[message.ID] {
+		root := modelCostMessageRoot(message)
+		messageKey := modelCostMessageKey{root: root, id: message.ID}
+		if message.ID != "" && seen[messageKey] {
 			continue
 		}
-		event, sender, present, valid := modelCostEvent(message)
-		if !present {
+		event, sender, kind, valid := modelCostEvent(message)
+		if kind == modelCostRecordIgnored {
 			continue
 		}
 		if message.ID != "" {
-			seen[message.ID] = true
+			seen[messageKey] = true
 		}
-		seats := []usage.RosterKey{sender}
+		taskKey := modelCostTaskKey{root: root, id: event.ID}
+		seats := []modelCostSeatKey{{root: root, seat: sender}}
 		for _, handle := range message.To {
 			if handle != "" && handle != sender.Handle {
-				seats = append(seats, usage.RosterKey{Session: message.Session, Handle: handle})
+				seats = append(seats, modelCostSeatKey{root: root, seat: usage.RosterKey{Session: message.Session, Handle: handle}})
 			}
 		}
 		if !valid {
@@ -74,81 +104,142 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 			}
 			continue
 		}
-		if index.participants[event.ID] == nil {
-			index.participants[event.ID] = map[usage.RosterKey]bool{}
+		if index.participants[taskKey] == nil {
+			index.participants[taskKey] = map[modelCostSeatKey]bool{}
 		}
 		for _, seat := range seats {
-			index.participants[event.ID][seat] = true
+			index.participants[taskKey][seat] = true
 		}
-		// Reviews and audits prove participation, not another open work
-		// interval after the task's final explicit delivery.
-		name, _ := message.Context["event"].(string)
-		if event.Delivered || name != "reviewed" && name != "audited" && message.Kind != "review_response" {
-			taskEvents[event.ID] = append(taskEvents[event.ID], event)
+		if kind == modelCostRecordOpens || kind == modelCostRecordDelivers {
+			taskEvents[taskKey] = append(taskEvents[taskKey], event)
 		}
 	}
-	for taskID, seats := range index.participants {
-		events := taskEvents[taskID]
-		var span modelCostSpan
-		for _, event := range events {
-			if span.start.IsZero() || event.At.Before(span.start) {
-				span.start = event.At
-			}
-			if event.Delivered && span.end.Before(event.At) {
-				span.end = event.At
-			}
-		}
+	for taskKey, seats := range index.participants {
 		for seat := range seats {
-			index.events[seat] = append(index.events[seat], events...)
-			if index.spans[seat] == nil {
-				index.spans[seat] = map[string]modelCostSpan{}
-			}
-			index.spans[seat][taskID] = span
+			index.events[seat] = append(index.events[seat], taskEvents[taskKey]...)
 		}
 	}
 	return index
 }
 
-// modelCostEvent keeps every canonical task-labelled or context-tagged record
-// needed to establish seat exclusivity. Only an explicit delivered event
-// closes a round. Other records include assignments and rework; a legacy kind
-// alone cannot fabricate the final delivery that ends this measurement.
-func modelCostEvent(m Message) (taskcost.TaskEvent, usage.RosterKey, bool, bool) {
+// modelCostEvent admits only records that can prove participation or a work
+// boundary. Dispatch todos and direct assignments open the first interval;
+// a reviewed fix verdict opens rework; explicit delivered events close it.
+// Pass/takeover reviews prove participation but do not reopen work. Audits,
+// owner dispositions, and arbitrary task-labelled records have no cost effect.
+func modelCostEvent(m Message) (taskcost.TaskEvent, usage.RosterKey, modelCostEventKind, bool) {
 	seat := usage.RosterKey{Session: m.Session, Handle: m.From}
-	rawTask, hasContext := m.Context["task"]
-	labelTask := firstTaskLabel(m.Labels)
-	if !hasContext && labelTask == "" {
-		return taskcost.TaskEvent{}, seat, false, false
-	}
-	contextTask := ""
-	if hasContext && rawTask != nil {
+	name := ""
+	if value, present := m.Context["event"]; present && value != nil {
 		var ok bool
-		contextTask, ok = rawTask.(string)
+		name, ok = value.(string)
 		if !ok {
-			return taskcost.TaskEvent{}, seat, true, false
+			return taskcost.TaskEvent{}, seat, modelCostRecordOpens, false
 		}
+	}
+	kind := modelCostRecordIgnored
+	switch name {
+	case "assigned":
+		kind = modelCostRecordOpens
+	case "delivered":
+		kind = modelCostRecordDelivers
+	case "reviewed":
+		kind = modelCostRecordParticipant
+		verdict, ok := m.Context["verdict"].(string)
+		if !ok {
+			return taskcost.TaskEvent{}, seat, kind, false
+		}
+		switch verdict {
+		case "fix":
+			kind = modelCostRecordOpens
+		case "pass", "takeover":
+		default:
+			return taskcost.TaskEvent{}, seat, kind, false
+		}
+	case "audited", "review_disposition":
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	case "":
+		if m.Kind == "todo" {
+			if _, present := m.Context["task_ref"]; present {
+				kind = modelCostRecordOpens
+			}
+		}
+	default:
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	if kind == modelCostRecordIgnored {
+		return taskcost.TaskEvent{}, seat, kind, true
+	}
+	contextTask, hasTask, valid := modelCostStringField(m.Context, "task")
+	if !valid {
+		return taskcost.TaskEvent{}, seat, kind, false
+	}
+	taskRef, hasRef, valid := modelCostStringField(m.Context, "task_ref")
+	if !valid || hasTask && hasRef && contextTask != taskRef {
+		return taskcost.TaskEvent{}, seat, kind, false
+	}
+	if !hasTask {
+		contextTask = taskRef
+	}
+	if !hasTask && !hasRef && firstTaskLabel(m.Labels) == "" {
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
 	}
 	id, err := modelEventTaskID(contextTask, m.Labels)
 	if err != nil {
-		return taskcost.TaskEvent{}, seat, true, false
+		return taskcost.TaskEvent{}, seat, kind, false
 	}
 	at, err := time.Parse(time.RFC3339Nano, m.Created)
 	if err != nil {
-		return taskcost.TaskEvent{}, seat, true, false
+		return taskcost.TaskEvent{}, seat, kind, false
 	}
-	delivered := false
-	if value, present := m.Context["event"]; present && value != nil {
-		name, ok := value.(string)
-		if !ok {
-			return taskcost.TaskEvent{}, seat, true, false
-		}
-		delivered = name == "delivered"
-	}
-	return taskcost.TaskEvent{ID: id, At: at.UTC(), Delivered: delivered}, seat, true, true
+	return taskcost.TaskEvent{ID: id, At: at.UTC(), Delivered: kind == modelCostRecordDelivers}, seat, kind, true
 }
 
-func (index modelCostEventIndex) exclusive(seat usage.RosterKey, span modelCostSpan) bool {
-	return !index.bad[seat] && taskcost.Exclusive(index.events[seat], span.start, span.end)
+func modelCostStringField(context map[string]any, name string) (string, bool, bool) {
+	raw, present := context[name]
+	if !present || raw == nil {
+		return "", false, true
+	}
+	value, ok := raw.(string)
+	return value, true, ok
+}
+
+// uniqueSeat is the compatibility path until ModelTask carries its delivery
+// root. Multiple roots for the same handle/task fail closed instead of joining
+// another session's lifecycle. New root-aware task records use seatInTask.
+func (index modelCostEventIndex) uniqueSeat(taskID, handle string) (modelCostSeatKey, bool) {
+	var found modelCostSeatKey
+	seen := false
+	for taskKey, seats := range index.participants {
+		if taskKey.id != taskID {
+			continue
+		}
+		for seat := range seats {
+			if seat.seat.Handle != handle {
+				continue
+			}
+			if seen && seat != found {
+				return modelCostSeatKey{}, false
+			}
+			found, seen = seat, true
+		}
+	}
+	return found, seen
+}
+
+func (index modelCostEventIndex) seatInTask(taskKey modelCostTaskKey, handle string) (modelCostSeatKey, bool) {
+	var found modelCostSeatKey
+	seen := false
+	for seat := range index.participants[taskKey] {
+		if seat.seat.Handle != handle {
+			continue
+		}
+		if seen && seat != found {
+			return modelCostSeatKey{}, false
+		}
+		found, seen = seat, true
+	}
+	return found, seen
 }
 
 func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
@@ -180,30 +271,48 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		if !accepted[task.Task] {
 			continue
 		}
-		workerSession, workerKnown := index.session(task.Task, task.Seat)
-		workerKey := usage.RosterKey{Session: workerSession, Handle: task.Seat}
-		workerSpan, ok := index.spans[workerKey][task.Task]
-		if !workerKnown || !ok || workerSpan.start.IsZero() || workerSpan.end.IsZero() {
+		workerSeat, workerKnown := index.uniqueSeat(task.Task, task.Seat)
+		if !workerKnown {
 			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNotExclusive}
 			continue
 		}
-		worker := modelCostForSeat(workerKey, workerSpan, mapping, refs, s.modelCostHistory)
-		lead := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNoRows}
-		leadExclusive := false
+		taskKey := modelCostTaskKey{root: workerSeat.root, id: task.Task}
+		workerIntervals := taskcost.ExclusiveIntervals(index.events[workerSeat], task.Task)
+		switch {
+		case workerIntervals.StartUnknown:
+			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: modelCostReasonStartUnknown}
+			continue
+		case index.bad[workerSeat] || !workerIntervals.Valid:
+			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNotExclusive}
+			continue
+		}
+
+		leadSeat, leadKnown := modelCostSeatKey{}, false
+		selfLed := false
+		leadIntervals := taskcost.IntervalResult{}
 		if task.Lead != nil {
-			leadSession, leadKnown := index.session(task.Task, *task.Lead)
-			leadKey := usage.RosterKey{Session: leadSession, Handle: *task.Lead}
+			leadSeat, leadKnown = index.seatInTask(taskKey, *task.Lead)
+			selfLed = leadKnown && leadSeat == workerSeat
+			if leadKnown && !selfLed {
+				leadIntervals = taskcost.ExclusiveIntervals(index.events[leadSeat], task.Task)
+			}
+		}
+		parts := make([]taskcost.TaskCostResult, 0, len(workerIntervals.Spans))
+		for i, span := range workerIntervals.Spans {
+			worker := modelCostForSeatSpan(workerSeat.seat, span, mapping, refs, s.modelCostHistory)
+			lead := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNoRows}
+			leadExclusive := false
 			switch {
-			case leadKnown && leadKey == workerKey:
-				// A self-led task already includes this seat in the worker cost.
+			case selfLed:
 				lead = taskcost.TaskCostResult{Status: taskcost.StatusOK}
 				leadExclusive = true
 			case leadKnown:
-				lead = modelCostForSeat(leadKey, workerSpan, mapping, refs, s.modelCostHistory)
-				leadExclusive = index.exclusive(leadKey, workerSpan)
+				lead = modelCostForSeatSpan(leadSeat.seat, span, mapping, refs, s.modelCostHistory)
+				leadExclusive = leadIntervals.Valid && !index.bad[leadSeat] && i < len(leadIntervals.Exclusive) && leadIntervals.Exclusive[i]
 			}
+			parts = append(parts, taskcost.ComposeTaskCost(worker, lead, workerIntervals.Exclusive[i], leadExclusive))
 		}
-		composed := taskcost.ComposeTaskCost(worker, lead, index.exclusive(workerKey, workerSpan), leadExclusive)
+		composed := combineModelCostIntervals(parts)
 		if s.modelCostHistoryPartial {
 			composed = modelTaskCostWithPartialHistory(composed)
 		}
@@ -211,36 +320,59 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 			Status: composed.Status, USD: composed.USD, Reason: composed.Reason,
 			PricedRows: composed.PricedRows, AcceptedRows: composed.AcceptedRows,
 		}
+		if task.Cost.Status != taskcost.StatusUnavailable {
+			switch {
+			case task.FinalVerdict != nil && *task.FinalVerdict == "takeover":
+				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonTakeoverUnmeasured
+			case workerIntervals.EndUnknown:
+				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
+			case task.Cost.Status == taskcost.StatusOK && task.FinalVerdict != nil:
+				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonFinalReviewUnmeasured
+			}
+		} else if workerIntervals.EndUnknown && task.Cost.Reason == taskcost.ReasonNoRows {
+			task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
+		}
 	}
 }
 
-// session uses task participants, not the current root or whichever roster
-// entry happens to carry the same handle. Its bool distinguishes a unique
-// base session from missing or multi-session evidence.
-func (index modelCostEventIndex) session(taskID, handle string) (string, bool) {
-	session, found := "", false
-	for seat := range index.participants[taskID] {
-		if seat.Handle != handle {
-			continue
+func combineModelCostIntervals(parts []taskcost.TaskCostResult) taskcost.TaskCostResult {
+	result := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable}
+	allOK := len(parts) > 0
+	var total float64
+	hasAmount := false
+	for _, part := range parts {
+		result.AcceptedRows += part.AcceptedRows
+		result.PricedRows += part.PricedRows
+		result.Reason = mergeModelCostReason(result.Reason, part.Reason)
+		allOK = allOK && part.Status == taskcost.StatusOK
+		if part.USD != nil {
+			total += *part.USD
+			hasAmount = true
 		}
-		if found && session != seat.Session {
-			return "", false
-		}
-		session, found = seat.Session, true
 	}
-	return session, found
+	if hasAmount {
+		result.USD = &total
+		if allOK {
+			result.Status, result.Reason = taskcost.StatusOK, ""
+		} else {
+			result.Status = taskcost.StatusPartial
+		}
+	} else if result.Reason == "" {
+		result.Reason = taskcost.ReasonNoRows
+	}
+	return result
 }
 
-func modelCostForSeat(seat usage.RosterKey, span modelCostSpan, mapping map[usage.SessionRef]usage.RosterKey, refs []usage.SessionRef, rows map[usage.SessionRef][]edge.HistoryLine) taskcost.TaskCostResult {
+func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[usage.SessionRef]usage.RosterKey, refs []usage.SessionRef, rows map[usage.SessionRef][]edge.HistoryLine) taskcost.TaskCostResult {
 	result := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNoRows}
-	if seat.Handle == "" || span.start.IsZero() || !span.start.Before(span.end) {
+	if seat.Handle == "" || span.Start.IsZero() || !span.Start.Before(span.End) {
 		return result
 	}
 	for _, ref := range refs {
 		if mapping[ref] != seat {
 			continue
 		}
-		part := taskcost.TaskCost(rows[ref], ref.ID, span.start, span.end)
+		part := taskcost.TaskCost(rows[ref], ref.ID, span.Start, span.End)
 		if part.AcceptedRows == 0 {
 			continue
 		}
@@ -333,6 +465,14 @@ func modelCostTextReason(reason string) string {
 		return "usage history incomplete"
 	case modelCostReasonPartialCoverage:
 		return "partial cost coverage"
+	case modelCostReasonStartUnknown:
+		return "task start unknown"
+	case modelCostReasonEndUnknown:
+		return "task end unknown"
+	case modelCostReasonTakeoverUnmeasured:
+		return "takeover work unmeasured"
+	case modelCostReasonFinalReviewUnmeasured:
+		return "final lead review unmeasured"
 	default:
 		return "some turns unpriced"
 	}

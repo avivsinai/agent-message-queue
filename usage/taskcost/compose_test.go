@@ -41,7 +41,7 @@ func TestComposeTaskCostEveryStatusCombination(t *testing.T) {
 			if !workerExclusive {
 				name += " without worker exclusivity"
 				wantStatus, wantReason, wantUSD = StatusUnavailable, ReasonNotExclusive, nil
-				wantPriced, wantAccepted = tt.worker.PricedRows, tt.worker.AcceptedRows
+				wantPriced, wantAccepted = 0, 0
 			}
 			t.Run(name, func(t *testing.T) {
 				got := ComposeTaskCost(tt.worker, tt.lead, workerExclusive, tt.leadExclusive)

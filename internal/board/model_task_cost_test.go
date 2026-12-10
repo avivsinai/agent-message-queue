@@ -78,7 +78,7 @@ func settledModelCostFixture(t *testing.T, session, worker, lead string) *modelT
 	return f
 }
 
-func TestModelTaskCostUsesFullReworkSpanAndPreservesPrivacy(t *testing.T) {
+func TestModelTaskCostSumsWorkingIntervalsAndPreservesPrivacy(t *testing.T) {
 	f := newModelTaskCostFixture(t)
 	f.event("rework-assign", "alpha", "alpha-lead", "status", 10, map[string]any{"event": "assigned", "task": "t-rework"}, "alpha-1")
 	f.event("rework-first", "alpha", "alpha-1", "handoff", 20, modelHistoryDelivery("t-rework", strings.Repeat("a", 40), "S"), "alpha-lead")
@@ -101,16 +101,16 @@ func TestModelTaskCostUsesFullReworkSpanAndPreservesPrivacy(t *testing.T) {
 		t.Fatalf("tasks = %d, want one", len(history.Tasks))
 	}
 	cost := history.Tasks[0].Cost
-	requireModelTaskCostUSD(t, cost, 6.5)
-	if cost.Status != taskcost.StatusOK || cost.AcceptedRows != 4 || cost.PricedRows != 4 {
+	requireModelTaskCostUSD(t, cost, 4.5)
+	if cost.Status != taskcost.StatusPartial || cost.Reason != taskcost.ReasonNoRows || cost.AcceptedRows != 3 || cost.PricedRows != 3 {
 		t.Fatalf("rework cost coverage = %#v", cost)
 	}
 	if len(history.Report.Models) != 1 {
 		t.Fatalf("aggregate rows = %d, want one", len(history.Report.Models))
 	}
 	aggregate := history.Report.Models[0].CostPerAccepted
-	requireModelTaskCostUSD(t, aggregate, 6.5)
-	if aggregate.Status != taskcost.StatusOK || aggregate.AcceptedTasks != 1 || aggregate.CoveredTasks != 1 || aggregate.AcceptedRows != 4 || aggregate.PricedRows != 4 {
+	requireModelTaskCostUSD(t, aggregate, 4.5)
+	if aggregate.Status != taskcost.StatusPartial || aggregate.AcceptedTasks != 1 || aggregate.CoveredTasks != 1 || aggregate.AcceptedRows != 3 || aggregate.PricedRows != 3 {
 		t.Fatalf("aggregate cost = %#v", aggregate)
 	}
 
@@ -118,7 +118,7 @@ func TestModelTaskCostUsesFullReworkSpanAndPreservesPrivacy(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &history.Report}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text.String(), "$6.50") || !strings.Contains(text.String(), "1 of 1 accepted tasks with cost") {
+	if !strings.Contains(text.String(), "$4.50") || !strings.Contains(text.String(), "1 of 1 accepted tasks with cost") {
 		t.Fatalf("cost text = %s", text.String())
 	}
 	before, err := json.Marshal(f.state)
@@ -184,6 +184,9 @@ func TestModelTaskCostReportsPartialCoverage(t *testing.T) {
 		if cost.Status != taskcost.StatusPartial || cost.Reason != taskcost.ReasonUnpricedRows || cost.AcceptedRows != 3 || cost.PricedRows != 2 {
 			t.Fatalf("unpriced task cost = %#v", cost)
 		}
+		if aggregate := history.Report.Models[0].CostPerAccepted; aggregate.Status != taskcost.StatusPartial {
+			t.Fatalf("partial task produced an OK aggregate: %#v", aggregate)
+		}
 	})
 	t.Run("missing task keeps accepted denominator", func(t *testing.T) {
 		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
@@ -218,8 +221,11 @@ func TestModelTaskCostRefusesWorkerOverlap(t *testing.T) {
 	f.row("native-lead-private", 6, modelTaskCostPrice(1))
 	history, _ := f.history(t, false)
 	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
-	if cost.USD != nil || cost.Status != taskcost.StatusUnavailable || cost.Reason != taskcost.ReasonNotExclusive {
+	if cost.USD != nil || cost.Status != taskcost.StatusUnavailable || cost.Reason != taskcost.ReasonNotExclusive || cost.AcceptedRows != 0 || cost.PricedRows != 0 {
 		t.Fatalf("overlapping worker cost = %#v", cost)
+	}
+	if aggregate := history.Report.Models[0].CostPerAccepted; aggregate.AcceptedRows != 0 || aggregate.PricedRows != 0 {
+		t.Fatalf("nonexclusive rows entered aggregate coverage: %#v", aggregate)
 	}
 }
 
@@ -255,7 +261,7 @@ func TestModelTaskCostSupportsBaseSession(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := history.Tasks[0].Cost
 	requireModelTaskCostUSD(t, cost, 3)
-	if cost.Status != taskcost.StatusOK {
+	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" {
 		t.Fatalf("base-session cost = %#v", cost)
 	}
 }
@@ -266,7 +272,194 @@ func TestModelTaskCostDoesNotDoubleCountSelfLead(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := history.Tasks[0].Cost
 	requireModelTaskCostUSD(t, cost, 2)
-	if cost.Status != taskcost.StatusOK || cost.AcceptedRows != 1 || cost.PricedRows != 1 {
+	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" || cost.AcceptedRows != 1 || cost.PricedRows != 1 {
 		t.Fatalf("self-led cost = %#v", cost)
+	}
+}
+
+func TestModelTaskCostUsesDispatchAndFixProtocol(t *testing.T) {
+	t.Run("dispatch task ref opens the first interval", func(t *testing.T) {
+		f := newModelTaskCostFixture(t)
+		f.event("dispatch-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-doc"}, "alpha-1")
+		f.event("dispatch-delivery", "alpha", "alpha-1", "status", 10, modelHistoryDelivery("t-doc", strings.Repeat("a", 40), "S"), "alpha-lead")
+		f.event("dispatch-review", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-doc", "pass", 1, false), "alpha-1")
+		f.conversation("alpha", "alpha-1", "native-worker-private")
+		f.conversation("alpha", "alpha-lead", "native-lead-private")
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		f.row("native-lead-private", 6, modelTaskCostPrice(1))
+		history, _ := f.history(t, false)
+		cost := modelHistoryTasksByID(history.Tasks)["t-doc"].Cost
+		requireModelTaskCostUSD(t, cost, 3)
+		if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" {
+			t.Fatalf("documented dispatch cost = %#v", cost)
+		}
+	})
+	t.Run("fix verdict opens rework without a synthetic assignment", func(t *testing.T) {
+		f := newModelTaskCostFixture(t)
+		f.event("fix-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-fix"}, "alpha-1")
+		f.event("fix-first", "alpha", "alpha-1", "handoff", 10, modelHistoryDelivery("t-fix", strings.Repeat("a", 40), "S"), "alpha-lead")
+		f.event("fix-verdict", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-fix", "fix", 1, false), "alpha-1")
+		f.event("fix-final", "alpha", "alpha-1", "handoff", 20, modelHistoryDelivery("t-fix", strings.Repeat("b", 40), "S"), "alpha-lead")
+		f.event("fix-pass", "alpha", "alpha-lead", "review_response", 22, modelHistoryReview("t-fix", "pass", 2, false), "alpha-1")
+		f.conversation("alpha", "alpha-1", "native-worker-private")
+		f.conversation("alpha", "alpha-lead", "native-lead-private")
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		f.row("native-worker-private", 15, modelTaskCostPrice(1))
+		f.row("native-lead-private", 6, modelTaskCostPrice(0.5))
+		f.row("native-lead-private", 15, modelTaskCostPrice(0.25))
+		history, _ := f.history(t, false)
+		cost := modelHistoryTasksByID(history.Tasks)["t-fix"].Cost
+		requireModelTaskCostUSD(t, cost, 3.75)
+		if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" || cost.AcceptedRows != 4 {
+			t.Fatalf("fix-round cost = %#v", cost)
+		}
+	})
+}
+
+func TestModelTaskCostAllowsOtherWorkDuringReviewWait(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("wait-open", "alpha", "alpha-lead", "todo", 10, map[string]any{"task_ref": "t-wait"}, "alpha-1")
+	f.event("wait-first", "alpha", "alpha-1", "handoff", 20, modelHistoryDelivery("t-wait", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("wait-fix", "alpha", "alpha-lead", "review_response", 25, modelHistoryReview("t-wait", "fix", 1, false), "alpha-1")
+	f.event("wait-final", "alpha", "alpha-1", "handoff", 40, modelHistoryDelivery("t-wait", strings.Repeat("b", 40), "S"), "alpha-lead")
+	f.event("wait-pass", "alpha", "alpha-lead", "review_response", 45, modelHistoryReview("t-wait", "pass", 2, false), "alpha-1")
+	f.task("t-during-review", "alpha", "alpha-1", "beta-lead", 21, 24, 26)
+	f.conversation("alpha", "alpha-1", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.row("native-worker-private", 15, modelTaskCostPrice(1))
+	f.row("native-worker-private", 22, modelTaskCostPrice(100))
+	f.row("native-worker-private", 35, modelTaskCostPrice(2))
+	f.row("native-lead-private", 15, modelTaskCostPrice(0.5))
+	f.row("native-lead-private", 35, modelTaskCostPrice(0.5))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-wait"].Cost
+	requireModelTaskCostUSD(t, cost, 4)
+	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" || cost.AcceptedRows != 4 {
+		t.Fatalf("review-gap cost = %#v", cost)
+	}
+}
+
+func TestModelTaskCostIgnoresOwnerDisposition(t *testing.T) {
+	build := func(withDisposition bool) (ModelCost, ModelCost) {
+		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+		f.task("t-next", "alpha", "alpha-1", "alpha-lead", 40, 45, 47)
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		f.row("native-lead-private", 6, modelTaskCostPrice(1))
+		f.row("native-worker-private", 41, modelTaskCostPrice(4))
+		if withDisposition {
+			f.event("owner-disposition", "alpha", "user", "decision", 30, map[string]any{"event": "review_disposition", "task": "t-cost"}, "alpha-lead")
+		}
+		history, _ := f.history(t, false)
+		tasks := modelHistoryTasksByID(history.Tasks)
+		return tasks["t-cost"].Cost, tasks["t-next"].Cost
+	}
+	costBefore, nextBefore := build(false)
+	costAfter, nextAfter := build(true)
+	if costBefore.Status != costAfter.Status || costBefore.Reason != costAfter.Reason || nextBefore.Status != nextAfter.Status || nextBefore.Reason != nextAfter.Reason {
+		t.Fatalf("owner disposition changed costs: before=%#v/%#v after=%#v/%#v", costBefore, nextBefore, costAfter, nextAfter)
+	}
+	requireModelTaskCostUSD(t, costAfter, 3)
+	requireModelTaskCostUSD(t, nextAfter, 4)
+}
+
+func TestModelTaskCostAuditAddsNoParticipants(t *testing.T) {
+	build := func(withAudit bool) ModelCost {
+		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+		f.task("t-peer", "alpha", "alpha-2", "beta-lead", 6, 9, 11)
+		f.conversation("alpha", "alpha-2", "native-peer-private")
+		f.row("native-peer-private", 7, modelTaskCostPrice(5))
+		if withAudit {
+			f.event("late-audit", "alpha", "alpha-2", "status", 80, map[string]any{"event": "audited", "task": "t-cost", "sha": strings.Repeat("a", 40)})
+		}
+		history, _ := f.history(t, false)
+		return modelHistoryTasksByID(history.Tasks)["t-peer"].Cost
+	}
+	before, after := build(false), build(true)
+	if before.Status != after.Status || before.Reason != after.Reason {
+		t.Fatalf("audit changed the auditor's own task: before=%#v after=%#v", before, after)
+	}
+	requireModelTaskCostUSD(t, after, 5)
+}
+
+func TestModelTaskCostMarksTakeoverUnmeasured(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("takeover-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-takeover"}, "alpha-1")
+	f.event("takeover-delivery", "alpha", "alpha-1", "handoff", 10, modelHistoryDelivery("t-takeover", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("takeover-review", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-takeover", "takeover", 1, false), "alpha-1")
+	f.conversation("alpha", "alpha-1", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	f.row("native-lead-private", 20, modelTaskCostPrice(50))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-takeover"].Cost
+	requireModelTaskCostUSD(t, cost, 3)
+	if cost.Status != taskcost.StatusPartial || cost.Reason != "takeover_unmeasured" || cost.AcceptedRows != 2 {
+		t.Fatalf("takeover cost = %#v", cost)
+	}
+}
+
+func TestModelTaskCostOverlapInvalidatesOnlyItsInterval(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("round-open", "alpha", "alpha-lead", "todo", 10, map[string]any{"task_ref": "t-rounds"}, "alpha-1")
+	f.event("round-first", "alpha", "alpha-1", "handoff", 20, modelHistoryDelivery("t-rounds", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("round-fix", "alpha", "alpha-lead", "review_response", 25, modelHistoryReview("t-rounds", "fix", 1, false), "alpha-1")
+	f.event("round-final", "alpha", "alpha-1", "handoff", 40, modelHistoryDelivery("t-rounds", strings.Repeat("b", 40), "S"), "alpha-lead")
+	f.event("round-pass", "alpha", "alpha-lead", "review_response", 45, modelHistoryReview("t-rounds", "pass", 2, false), "alpha-1")
+	f.task("t-round-overlap", "alpha", "alpha-1", "beta-lead", 30, 35, 36)
+	f.conversation("alpha", "alpha-1", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.row("native-worker-private", 15, modelTaskCostPrice(1))
+	f.row("native-worker-private", 27, modelTaskCostPrice(2))
+	f.row("native-worker-private", 31, modelTaskCostPrice(4))
+	f.row("native-lead-private", 15, modelTaskCostPrice(0.5))
+	f.row("native-lead-private", 27, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-rounds"].Cost
+	requireModelTaskCostUSD(t, cost, 1.5)
+	if cost.Status != taskcost.StatusPartial || cost.Reason != taskcost.ReasonNotExclusive || cost.AcceptedRows != 2 || cost.PricedRows != 2 {
+		t.Fatalf("partially overlapping task = %#v", cost)
+	}
+}
+
+func TestModelTaskCostRejectsUnknownIntervalBounds(t *testing.T) {
+	t.Run("start unknown", func(t *testing.T) {
+		f := newModelTaskCostFixture(t)
+		f.event("unknown-delivery", "alpha", "alpha-1", "handoff", 10, modelHistoryDelivery("t-start", strings.Repeat("a", 40), "S"), "alpha-lead")
+		f.event("unknown-review", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-start", "pass", 1, false), "alpha-1")
+		f.conversation("alpha", "alpha-1", "native-worker-private")
+		f.conversation("alpha", "alpha-lead", "native-lead-private")
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		f.row("native-lead-private", 6, modelTaskCostPrice(1))
+		history, _ := f.history(t, false)
+		cost := modelHistoryTasksByID(history.Tasks)["t-start"].Cost
+		if cost.USD != nil || cost.Status != taskcost.StatusUnavailable || cost.Reason != "start_unknown" || cost.AcceptedRows != 0 {
+			t.Fatalf("missing-start cost = %#v", cost)
+		}
+	})
+	t.Run("end unknown", func(t *testing.T) {
+		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+		f.event("unclosed-round", "alpha", "alpha-lead", "status", 50, map[string]any{"event": "assigned", "task": "t-cost"}, "alpha-1")
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		f.row("native-lead-private", 6, modelTaskCostPrice(1))
+		f.row("native-worker-private", 60, modelTaskCostPrice(100))
+		history, _ := f.history(t, false)
+		cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+		requireModelTaskCostUSD(t, cost, 3)
+		if cost.Status != taskcost.StatusPartial || cost.Reason != "end_unknown" || cost.AcceptedRows != 2 {
+			t.Fatalf("unclosed-interval cost = %#v", cost)
+		}
+	})
+}
+
+func TestModelTaskCostInvalidRecordFailsClosed(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.event("invalid-assignment", "alpha", "alpha-1", "status", 6, map[string]any{"event": "assigned", "task": 17}, "alpha-lead")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+	if cost.USD != nil || cost.Status != taskcost.StatusUnavailable || cost.Reason != taskcost.ReasonNotExclusive || cost.AcceptedRows != 0 {
+		t.Fatalf("invalid lifecycle record did not fail closed: %#v", cost)
 	}
 }
