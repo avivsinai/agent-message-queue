@@ -2473,7 +2473,7 @@ Usage:
 
 Set up co-op mode and exec into the agent (replaces this process).
 
-Sets AM_ROOT (always a session subdirectory) and AM_ME,
+Sets AM_ROOT to the selected base or session root, and AM_ME,
 starts amq wake in background, then
 replaces itself with the given command via exec.
 
