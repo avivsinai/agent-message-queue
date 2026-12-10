@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strconv"
@@ -153,14 +155,40 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 	value := markNativeStrings(reflect.ValueOf(status), "Snapshot.Status", marked, true)
 	activity := markNativeStrings(reflect.ValueOf(valid.Stations[0].HookActivity).Elem(), "Snapshot.Input.Results[0].Result.Roster[0].HookActivity", marked, true).Interface().(presence.HookActivity)
 	valid.Stations[0].HookActivity = &activity
-	return map[string]func() ([]byte, error){
+	var html strings.Builder
+	if err := WriteHTML(&html, valid, "fixture"); err != nil {
+		t.Fatalf("render Status privacy HTML: %v", err)
+	}
+	if !strings.Contains(html.String(), `id="view-status"`) || !strings.Contains(html.String(), `>fixture-seat<`) {
+		t.Fatal("Status HTML privacy fixture is empty")
+	}
+	pane, err := PaneJSON(valid)
+	if err != nil {
+		t.Fatalf("render Status privacy pane: %v", err)
+	}
+	faces := map[string]func() ([]byte, error){
 		"status/json": func() ([]byte, error) { return json.Marshal(value.Interface()) },
 		"status/text": func() ([]byte, error) {
 			var out strings.Builder
 			writeStatus(&out, valid)
 			return []byte(out.String()), nil
 		},
+		"status/html": func() ([]byte, error) { return []byte(html.String()), nil },
 	}
+	const token, host = "fixture-route-token", "board.fixture:4444"
+	handler := (&Live{model: valid, page: []byte(html.String()), paneJSON: pane}).Handler(token, host)
+	for _, path := range []string{"/", "/model.json", "/pane.json"} {
+		path := path
+		faces["serve"+path] = func() ([]byte, error) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+path, nil))
+			if response.Code != http.StatusOK {
+				return nil, fmt.Errorf("served %s: HTTP %d: %s", path, response.Code, response.Body.String())
+			}
+			return response.Body.Bytes(), nil
+		}
+	}
+	return faces
 }
 
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
