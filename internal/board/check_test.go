@@ -21,8 +21,13 @@ func TestCheck(t *testing.T) {
 		requestKey   string
 		replyOverdue bool
 		recentCard   bool
+		doorbell     *DoorbellDelivery
 	}{
 		{name: "a stalled seat has unread mail", state: StationStalled, want: ProblemSeatStalled},
+		// A stalled seat's notice omitted the doorbell state and its last update.
+		{name: "a stalled seat reports the last doorbell update", state: StationStalled, want: ProblemSeatStalled,
+			doorbell: &DoorbellDelivery{State: "turn_running", AgeSource: "turn_updated", ObservedAt: now.Add(-3 * time.Minute).Format(time.RFC3339Nano)},
+			full:     "s1/builder: unread mail waits and the seat shows no activity since it arrived (idle since 10:00) · doorbell turn running (last updated 3 min ago)"},
 		{name: "seat at limit owns one card", state: StationLimit, want: ProblemSeatAtLimit, card: "one"},
 		// m0ef, 2026-11-28: the board reported a worker idle with ready work
 		// three minutes after its task was sent. Ready work alarms only
@@ -67,7 +72,7 @@ func TestCheck(t *testing.T) {
 				c.Items = []Item{{Source: "beads", Ref: Ref{Kind: RefBead, ID: "check-r1"}, UpdatedAt: now.Add(-5 * time.Minute)}}
 			}
 			m := Model{PublishedAt: now.Add(-time.Minute),
-				Stations: []Station{{Session: "s1", Handle: "builder", State: row.state, StateWhy: "idle since 10:00", Now: []string{"one"}}},
+				Stations: []Station{{Session: "s1", Handle: "builder", State: row.state, DoorbellDelivery: row.doorbell, StateWhy: "idle since 10:00", Now: []string{"one"}}},
 				Columns:  []ColumnView{{ID: "todo", Cards: []Card{c}}}}
 			if row.name == "a seat with ready work and one in progress is not free" {
 				m.Columns[0].Cards[0].Stage = StageInProgress
@@ -817,9 +822,126 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	if err != nil || len(problems) != 1 || !strings.Contains(problems[0].Text, "Run `amq dispatch next`") || strings.Contains(problems[0].Text, wantSeatCmd) || strings.Contains(problems[0].Text, dbPath) {
 		t.Fatalf("configured idle-seat dispatch remedy = %+v, err=%v", problems, err)
 	}
+	// Regression from ggei on 0.249.0: declared coordination roles are
+	// not available dispatch builders. Role comes from the roster entry,
+	// never from a seat's handle text.
+	for _, row := range []struct {
+		role, handle string
+		wantIdle     bool
+	}{
+		{role: "lead", handle: "ordinary-seat"},
+		{role: "coordinator", handle: "ordinary-seat"},
+		{role: "reviewer", handle: "ordinary-seat"},
+		{role: "builder", handle: "lead-named-seat", wantIdle: true},
+		{role: "coder", handle: "ordinary-seat", wantIdle: true},
+		{handle: "lead-named-seat", wantIdle: true},
+	} {
+		roleSnap := snap
+		roleSnap.Input.Results = append([]NamedResult(nil), snap.Input.Results...)
+		for i := range roleSnap.Input.Results {
+			if roleSnap.Input.Results[i].Name != "amq" {
+				continue
+			}
+			result := roleSnap.Input.Results[i].Result
+			result.Roster = append([]RosterEntry(nil), result.Roster...)
+			result.Roster[0].Role = row.role
+			result.Roster[0].Handle = row.handle
+			roleSnap.Input.Results[i].Result = result
+		}
+		roleModel := roleSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+		if len(roleModel.Stations) != 1 || roleModel.Stations[0].Role != row.role {
+			t.Fatalf("role %q did not reach Station: %+v", row.role, roleModel.Stations)
+		}
+		roleProblems, err := CheckDispatch(roleModel, DefaultConfig(), now, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var idle bool
+		for _, problem := range roleProblems {
+			if problem.Kind == ProblemIdleSeatReadyWork || problem.Kind == ProblemReadyQueueLow {
+				idle = true
+			}
+		}
+		if idle != row.wantIdle {
+			t.Errorf("role %q handle %q idle = %v, want %v: %+v", row.role, row.handle, idle, row.wantIdle, roleProblems)
+		}
+	}
+
 	// Next-view claim actions remain independent of the public floor text.
 	if !strings.Contains(cards[0].Actions[1].Command, wantNextCmd) {
 		t.Fatal("the generic dispatch remedy changed other card actions")
+	}
+
+	// Regression from l2cj on 0.249.0: a quiet seat still holds an
+	// in-progress tracker card while its PR is in review. ActiveFor refuses
+	// another pull even though the projected stage is no longer in_progress.
+	pr := radarCard("1234567890123456789012345678901234567890", "REVIEW_REQUIRED", "PENDING").Items[0]
+	pr.Relations = []Relation{{Kind: RelationSameWork, To: Ref{Kind: RefBead, ID: "demo-held"}, Basis: "pr_trailer"}}
+	heldSnap := snap
+	heldSnap.Tasks = map[string]Task{}
+	for id, task := range snap.Tasks {
+		heldSnap.Tasks[id] = task
+	}
+	heldSnap.Input.Known = map[string]string{"demo-r1": "open", "demo-held": "in_progress"}
+	heldFact := Item{
+		Source: "beads", Namespace: dbPath, Ref: Ref{Kind: RefBead, ID: "demo-held"},
+		Title: "Held in review", State: StateActive,
+		Owner: Owner{Kind: OwnerAgent, Handle: "builder"}, UpdatedAt: now,
+	}
+	heldSnap.Input.Results = append(append([]NamedResult(nil), snap.Input.Results...), NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}})
+	heldSnap.Tasks["bead:demo-held"] = Task{ID: "bead:demo-held", Title: heldFact.Title, Authority: "beads:demo-held", Aliases: []string{"beads:demo-held"}, Fact: heldFact, ObservedAt: now}
+	heldModel := heldSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	var heldCard *Card
+	for i := range heldModel.Columns {
+		for j := range heldModel.Columns[i].Cards {
+			if heldModel.Columns[i].Cards[j].ID == "bead:demo-held" {
+				heldCard = &heldModel.Columns[i].Cards[j]
+			}
+		}
+	}
+	if heldCard == nil || heldCard.Stage != StageInReview || len(heldModel.Stations) != 1 || heldModel.Stations[0].Now == nil {
+		t.Fatalf("in-review projection = %+v, stations=%+v", heldCard, heldModel.Stations)
+	}
+	problems, err = CheckDispatch(heldModel, DefaultConfig(), now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("seat holding an in-review tracker card was told to pull: %+v", problems)
+	}
+
+	// ProjectCheck also exercises Build's mapping of this sessionless
+	// tracker owner to its one session. A blocked in_progress card is still
+	// returned by dispatch ActiveFor.
+	blockedSnap := snap
+	blockedSnap.Tasks = map[string]Task{}
+	for id, task := range snap.Tasks {
+		blockedSnap.Tasks[id] = task
+	}
+	blockedSnap.Input.Known = map[string]string{"demo-r1": "open", "demo-blocked": "in_progress"}
+	blocked := heldFact
+	blocked.Ref.ID = "demo-blocked"
+	blocked.State = StateBlocked
+	blocked.Evidence = []Evidence{{Field: "status", Value: "in_progress"}}
+	blockedSnap.Tasks["bead:demo-blocked"] = Task{ID: "bead:demo-blocked", Title: blocked.Title, Authority: "beads:demo-blocked", Aliases: []string{"beads:demo-blocked"}, Fact: blocked, ObservedAt: now}
+	blockedModel := blockedSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	var blockedCard *Card
+	for i := range blockedModel.Columns {
+		for j := range blockedModel.Columns[i].Cards {
+			if blockedModel.Columns[i].Cards[j].ID == "bead:demo-blocked" {
+				blockedCard = &blockedModel.Columns[i].Cards[j]
+			}
+		}
+	}
+	if blockedCard == nil || blockedCard.Stage != StageBlocked || len(blockedModel.Stations) != 1 || len(blockedModel.Stations[0].Now) != 1 || blockedModel.Stations[0].Now[0] != "bead:demo-blocked" {
+		t.Fatalf("blocked projection = %+v, stations=%+v", blockedCard, blockedModel.Stations)
+	}
+	problems, err = CheckDispatch(blockedModel, DefaultConfig(), now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("seat holding a blocked in-progress tracker card was told to pull: %+v", problems)
 	}
 
 	// An idle seat with an open todo is not free.

@@ -1,0 +1,61 @@
+{{define "machine-history-windows"}}{{if .Enabled}}<nav class="machine-window-choices" aria-label="History window">
+  {{range .Choices}}<a href="{{.Link}}" data-history-window="{{.Value}}"{{if .Selected}} aria-current="page"{{end}}>{{.Label}}</a>{{end}}
+</nav>{{end}}{{end}}
+{{define "machine-money"}}<span class="machine-cost">{{with .Amount}}<span class="machine-cost-amount">{{.}}</span>{{end}}{{with .NoPrice}}<span class="machine-no-price-note">{{.}}</span>{{end}}{{with .Missing}}<span class="machine-cost-missing">{{.}}</span>{{end}}</span>{{end}}
+{{define "machine-history"}}{{if .Visible}}
+<section class="machine-history" aria-labelledby="machine-history-title">
+  <div class="machine-card">
+    <div class="machine-history-heading"><h2 id="machine-history-title">All usage on this machine</h2></div>
+    {{with .FullLabel}}<p class="machine-warning">{{.}}</p>{{end}}
+    <div class="machine-total-line">
+      <strong class="machine-total">{{.Total}}</strong>
+      {{with .Unpriced}}<span class="machine-no-price-note">{{.}}</span>{{end}}
+    </div>
+    {{if .ShowTotals}}<p class="machine-tokens">{{.Tokens}}</p>{{end}}
+    {{with .Prices}}<p class="machine-price-as-of">{{.}} {{$.CostBasis}} · not billed · {{$.WindowLabel}}.{{with $.Age}} {{.}}{{end}}</p>{{end}}
+    {{if .ShowTotals}}
+    <section class="machine-breakdown" aria-labelledby="machine-breakdown-title">
+      <h3 id="machine-breakdown-title">Teams and sessions</h3>
+      {{range .Teams}}<details class="machine-disclosure machine-team" id="history-team-{{.ID}}">
+        <summary class="machine-summary" aria-label="{{.Name}} {{.Meta}}. {{.SeatCount}}. Total {{.Cost.Amount}}{{with .Cost.NoPrice}} plus {{.}}{{end}}"><span class="machine-summary-name">{{.Name}}{{with .Meta}}<span class="machine-summary-meta">{{.}}</span>{{end}}</span>{{template "machine-money" .Cost}}</summary>
+        <div class="cost-table machine-seat-table-wrap"><table class="machine-seat-table">
+          <caption class="sr-only">Seats in {{.Name}}. Subagent cost is included in the seat total.</caption>
+          <thead><tr><th scope="col">Seat</th><th scope="col">Role</th><th scope="col">Program</th><th scope="col" class="num">Cost</th><th scope="col" class="num">Subagent cost</th></tr></thead>
+          <tbody>{{range .Seats}}<tr data-team-seat-id="{{.ID}}"><th scope="row" data-label="Seat">{{.Handle}}</th><td data-label="Role">{{.Role}}</td><td data-label="Program">{{.Program}}</td><td class="num machine-price" data-label="Cost">{{template "machine-money" .Cost}}</td><td class="num machine-price" data-label="Subagent cost">{{template "machine-money" .Subagent}}</td></tr>{{end}}</tbody>
+        </table></div>
+      </details>{{end}}
+      {{if not .Teams}}<p class="machine-empty">No declared team seats.</p>{{end}}
+      <div class="machine-simple-row"><span>This project, not a team seat</span><strong>{{template "machine-money" .ProjectCost}}</strong></div>
+      <details class="machine-disclosure machine-other" id="history-other-machine">
+        <summary class="machine-summary"><span class="machine-summary-name">Other on this machine{{with .Other.Meta}}<span class="machine-summary-meta">{{.}}</span>{{end}}</span><strong class="machine-cost">{{.Other.Cost}}</strong></summary>
+        {{if .Other.Projects}}<div class="machine-folders">{{range .Other.Projects}}<div class="machine-folder" data-project-id="{{.ID}}"><div><strong class="machine-folder-name">{{.Name}}</strong><span class="machine-folder-tokens">{{.Tokens}}</span></div><strong class="machine-cost">{{.Cost}}</strong></div>{{end}}</div>
+        {{else}}<p class="machine-empty">No other projects.</p>{{end}}
+      </details>
+    </section>
+    <section class="machine-models-section" aria-labelledby="machine-models-title">
+      <h3 id="machine-models-title">By model</h3>
+      {{if .Models}}<div class="cost-table machine-model-table-wrap" tabindex="0" role="region" aria-label="Model usage"><table class="machine-model-table">
+        <thead><tr><th scope="col">Model</th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Cost</th></tr></thead>
+        <tbody>{{range .Models}}<tr><th scope="row" data-label="Model">{{.Name}}{{if .NoPrice}} <span class="machine-price-kind">No price</span>{{end}}</th><td class="num machine-price" data-label="Tokens">{{.Tokens}}</td><td class="num machine-price" data-label="Cost">{{.Cost}}</td></tr>{{end}}</tbody>
+      </table></div>{{else}}<p class="machine-empty">No model usage in this window.</p>{{end}}
+    </section>
+    {{end}}
+  </div>
+  {{with .Note}}<p class="machine-note" data-state="{{$.Status}}">{{.}}</p>{{end}}
+  {{if or .Source .PublicationAttempt}}<p class="machine-meta">{{.Source}}{{with .PublicationAttempt}} {{.}}{{end}}</p>{{end}}
+  {{if or .Components .Pass .Publication .FullLabel}}<details class="machine-status-details" id="history-status">
+    <summary>History status</summary>
+    {{with .Components}}<p class="machine-meta">{{.}}</p>{{end}}
+    {{with .Publication}}<p class="machine-meta machine-warning">{{.}}</p>{{end}}
+    {{with .Pass}}<p class="machine-meta">{{.}}</p>{{end}}
+  </details>{{end}}
+  {{if .Projects}}<details class="machine-projects" id="history-projects"><summary>By project</summary>
+    <div class="detail-content"><div class="cost-table machine-project-table-wrap"><table class="machine-project-table">
+      <caption>Projects in this history window</caption>
+      <thead><tr><th scope="col">Project</th><th scope="col">Tokens</th><th scope="col">Cost</th><th scope="col">Cost basis</th></tr></thead>
+      <tbody>{{range .Projects}}<tr data-project-id="{{.ID}}"><th scope="row" data-label="Project">{{.Name}}</th><td data-label="Tokens">{{.Tokens}}</td><td data-label="Cost">{{.Cost}}</td><td data-label="Cost basis">{{.CostBasis}}</td></tr>{{end}}</tbody>
+    </table></div></div>
+  </details>{{end}}
+  {{if .ShowTotals}}<p class="machine-foot">Unknown sessions receive opaque IDs. Native session identifiers and local paths stay out of this view. Subagent cost is already included in seat and team totals.</p>{{end}}
+</section>
+{{end}}{{end}}

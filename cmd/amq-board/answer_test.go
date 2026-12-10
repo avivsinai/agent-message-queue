@@ -33,12 +33,13 @@ type answerFixture struct {
 	// projectDir is the scratch project directory the fixture runs its amq
 	// commands in; tests exec printed commands there instead of the
 	// package directory, which sits below a checkout with an .amqrc.
-	projectDir string
-	run        func(...string) []byte
-	env        board.Env
-	store      board.Store
-	actor      string
-	useAMQRead bool
+	projectDir   string
+	run          func(...string) []byte
+	env          board.Env
+	store        board.Store
+	actor        string
+	sourceRoster []board.RosterEntry
+	useAMQRead   bool
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -226,6 +227,10 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
+	}
+	amqResult.Roster = append(amqResult.Roster, f.sourceRoster...)
+	if len(f.sourceRoster) > 0 && amqResult.AMQ == nil {
+		amqResult.AMQ = &board.AMQContext{BaseRoot: store.BaseRoot, Sessions: []board.SessionInfo{{Path: store.BaseRoot}}}
 	}
 	acquisition := board.Acquisition{ProjectID: store.ProjectID, Input: board.Input{Dir: dir, Known: map[string]string{"fresh-123": "open"}, Now: time.Now(), Results: []board.NamedResult{{Name: "amq", Result: amqResult}, {Name: "beads", Result: board.Result{Status: board.StatusOK, Namespace: filepath.Join(dir, ".beads"), ObservedAt: time.Now(), Items: []board.Item{{Ref: board.Ref{Kind: board.RefBead, ID: "fresh-123"}, Title: "A task", Structural: true}}}}, {Name: "amq-history", Result: history}}}, Messages: messages, AnswerReceipts: answerReceipts, Evidence: blobs}
 	if err := store.Commit(ctx, acquisition); err != nil {

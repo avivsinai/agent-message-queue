@@ -567,8 +567,8 @@ func pinMailboxSession(t *testing.T, root string) {
 
 // runApprovalHook runs count approval hooks at once in this process, each
 // for one Bash dialog of session, with the binding writer the installed hook
-// uses, and returns the dialogs open in name's directory once count are, or
-// after 1 s. The hooks then end as answered in the terminal.
+// uses. It returns when the dialogs open or the hooks return without one. A
+// generous bound covers a hook that is still waiting for an expected dialog.
 func runApprovalHook(t *testing.T, count int, session, name string) []dialog.Request {
 	t.Helper()
 	done, ended := make(chan struct{}), make(chan int, count)
@@ -583,12 +583,23 @@ func runApprovalHook(t *testing.T, count int, session, name string) []dialog.Req
 		t.Fatal(err)
 	}
 	var open []dialog.Request
-	for deadline := time.Now().Add(time.Second); len(open) < count && time.Now().Before(deadline); time.Sleep(5 * time.Millisecond) {
+	finished := 0
+	deadline := time.Now().Add(10 * time.Second)
+	for len(open) < count && finished < count && time.Now().Before(deadline) {
+		select {
+		case <-ended:
+			finished++
+		case <-time.After(5 * time.Millisecond):
+		}
 		open, _ = dialog.Requests(ddir)
 	}
+	timedOut := len(open) < count && finished < count
 	close(done)
-	for range count {
+	for ; finished < count; finished++ {
 		<-ended
+	}
+	if timedOut {
+		t.Fatalf("approval hooks opened %d of %d dialogs within 10s", len(open), count)
 	}
 	return open
 }

@@ -7,7 +7,19 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
+
+func validateOwnerReviewDisposition(context map[string]any, kind, from string) error {
+	if err := reviewaudit.ValidateEnvelope(context, kind, from); err != nil {
+		return UsageError("%v", err)
+	}
+	if context["event"] == reviewaudit.DecisionEvent && sessionguard.InAgentSession() {
+		return ContextMismatchError("owner review dispositions require an unpinned owner terminal outside an agent session")
+	}
+	return nil
+}
 
 var taskEventFields = map[string][]string{
 	"delivered": {"event", "task", "sha", "size"},

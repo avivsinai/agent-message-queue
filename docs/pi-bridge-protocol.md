@@ -638,7 +638,9 @@ runs with.
   for weaker unconfirmed claims without matching `queued_doorbell` (including
   idle submissions before `message_start` and older bridges), and
   `turn_running` (`doorbell turn running`) while a matching
-  `doorbell/<attempt>.turn.json` attestation is running. A displaced
+  `doorbell/<attempt>.turn.json` attestation is running. Its age comes from the acceptance time (`started`)
+  or, when that time is unavailable, the last valid turn update (`turn_updated`).
+  A displaced
   generation, dropped follow-up, stale heartbeat, or unrelated cohort never
   keeps a positive queue indication.
 - **Mailbox and owner.** An ownerless wake asks the live bridge serving its
@@ -661,8 +663,9 @@ runs with.
   (`live=false`) while the pi process is still alive holds for one heartbeat
   staleness bound (`5s`) in case the extension is reloading. Once that bound
   passes with no fresh heartbeat, the wake treats the seat as pi with no bridge
-  loaded and uses the terminal path once per cohort with bypass reason
-  `bridge_unloaded` in both the wake log and attempt ledger.
+  loaded and uses the terminal path with one delayed undrained re-ring
+  (default three minutes, `re_ring_after`) before parking the cohort. The
+  bypass reason is `bridge_unloaded` in both the wake log and attempt ledger.
 - **Newer generation supersedes older claims.** A claim belongs to one process
   identity and one session generation. Same-generation claims stay protected
   until their result arrives, the 10-minute ask hold elapses, or the
@@ -732,6 +735,49 @@ The adapter's epoch rules:
    `session_start` never runs in a session it was not sent to. The adapter
    maps the refusal to `stale_epoch` and drops its pin for a request it
    submitted; the next delivered request's receipt pins the live generation.
+
+## Bridge revision 10: urgent wake steering
+
+The wake handles unread urgent headers separately from ordinary `amq-remote`
+requests. After its presented doorbell is claimed and the same attempt has
+positive `queued_doorbell` evidence, it creates
+`urgent-steer/<generation>/<cohort>.json`. `cohort` hashes only the sorted
+urgent message IDs. The request has `protocol`, `op: "urgent_steer"`,
+`generation`, `doorbell_attempt`, `message_ids`, `created_at`, `held_reason`,
+and `bridge_revision: 10`. It contains no message body. A request and its
+result belong to one generation. A revision below 10 keeps the existing
+busy-doorbell behavior and the wake logs `urgent steer unavailable: bridge
+revision N` once.
+
+The reference bridge advertises `urgent_steer: 10` in `bridge.liveness` when
+it owns ordinary `sendUserMessage` delivery. A host `deliver` embedding does
+not advertise this capability and is not silently given a fallback. The
+bridge permits at most one active urgent call, and submits only the fixed text:
+
+```text
+AMQ urgent mail arrived during this turn. Run `amq drain --for-turn` now and act on the urgent mail. Do not abandon or repeat the current task.
+```
+
+It calls `sendUserMessage(text, { deliverAs: "steer" })`. Pi schedules this
+message after the current assistant message's tool-call batch finishes and
+before the next model call. It does not interrupt a command that is already
+running. The agent must drain in its tool loop; the wake cannot guarantee
+when that loop reaches a tool boundary. This exchange never aborts a tool,
+preempts current work, or grants task authority. Normal mail stays on the
+ordinary doorbell and ordinary `amq-remote` requests keep their final `busy`
+refusal.
+
+Before calling pi, the bridge creates `<cohort>.result.json` with
+`submitted_at`, using create-new semantics. A synchronous throw without a
+result never sends; otherwise `sendUserMessage` returning without a
+matching `message_start` is uncertain and is not retried. Only a user
+`message_start` whose content is the exact fixed line permits
+`<cohort>.observed.json` with `observed_at`. Return from the call alone is
+not evidence of session admission. Crash, timeout, unobserved delivery, or a
+session change leaves the durable request pending and does not justify a
+retry. A new generation has its own namespace. The wake records the result
+once; an unreadable result remains pending and is never treated as success.
+The normal doorbell and the operator's manual drain remain available.
 
 ## Extension processing rules
 

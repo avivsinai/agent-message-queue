@@ -127,6 +127,21 @@ func nextModelRetry(record modelRetry, found bool, stopAt, now time.Time) bool {
 	return !now.Before(since.Add(delay))
 }
 
+// A peer's completed turn can shorten backoff only for a failure it postdates.
+// Reconciliation of an uncertain send keeps its own schedule.
+func peerCompletedAfterFailure(stations []Station, problem Problem, previous modelRetry, now time.Time) bool {
+	stop := problem.modelStop
+	if stop.Model == "" || stop.At.IsZero() || !previous.PendingAt.IsZero() {
+		return false
+	}
+	since := later(stop.At, previous.SentAt)
+	return slices.ContainsFunc(stations, func(peer Station) bool {
+		outcome := peer.ModelStop
+		return peer.Session == problem.Session && peer.Handle != problem.Handle &&
+			outcome.Completed && outcome.Model == stop.Model && outcome.At.After(since) && !outcome.At.After(now)
+	})
+}
+
 func modelRetryBusy(st Station) bool {
 	if st.DoorbellDelivery == nil {
 		return false
@@ -225,11 +240,16 @@ func retryModelErrors(ctx context.Context, plan NotifyPlan, model Model, problem
 		if previous.Submitted {
 			previous.PendingAt = time.Time{}
 		}
-		if !uncertain && (!nextModelRetry(previous, exists, problem.modelStop.At, now) || exists && !problem.modelStop.At.After(previous.ErrorAt)) {
-			if previous != (modelRetry{}) {
-				retries[key] = previous
+		if !uncertain {
+			newFailure := !exists || problem.modelStop.At.After(previous.ErrorAt)
+			due := nextModelRetry(previous, exists, problem.modelStop.At, now) ||
+				peerCompletedAfterFailure(model.Stations, problem, previous, now)
+			if !newFailure || !due {
+				if exists {
+					retries[key] = previous
+				}
+				continue
 			}
-			continue
 		}
 		// Reserve the next attempt before running send. A crash still loses
 		// this lock if its write fails: Notify retains that error for the lead.

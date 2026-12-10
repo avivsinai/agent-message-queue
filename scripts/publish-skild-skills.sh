@@ -270,7 +270,7 @@ for dir in "$SKILLS_DIR"/*/; do
   TEMP_OUTPUT_FILE=$output_file
 
   echo "Publishing $canonical@$VERSION"
-  if "$NPX_BIN" skild publish --dir "$dir" --skill-version "$VERSION" >"$output_file" 2>&1; then
+  if "$NPX_BIN" skild publish --dir "$dir" --name "$canonical" --skill-version "$VERSION" >"$output_file" 2>&1; then
     echo "Published $canonical@$VERSION"
   elif grep -Fqx '{"ok":false,"error":"Version already exists."}' "$output_file"; then
     echo "$canonical@$VERSION already exists"

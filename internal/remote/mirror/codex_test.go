@@ -97,16 +97,19 @@ func TestFoldCodexRendersFinishedTurns(t *testing.T) {
 			post   string
 		}{"doorbell prompt " + doorbell, turn(codexPrompt(0, doorbell, nil)), []string{Ended}, "▶ AMQ message\n✓ 3 tools (command ×2, edit) · 12s\nAll green."})
 	}
+	wantPeople := map[string]bool{"terminal prompt": true, "items after the end that change no post": true, "error before any work": true}
 	src := SourceFor("codex")
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			var st State
 			var kinds []string
 			post := ""
+			person := false
 			for _, l := range row.lines {
 				var evs []Event
 				st, evs = src.Fold(st, l, carried)
 				for _, ev := range evs {
+					person = ev.Turn.Person
 					kinds = append(kinds, ev.Kind)
 					post = Render(ev.Turn)
 				}
@@ -114,8 +117,47 @@ func TestFoldCodexRendersFinishedTurns(t *testing.T) {
 			if !slices.Equal(kinds, row.events) {
 				t.Fatalf("events = %q, want %q", kinds, row.events)
 			}
+			if person != wantPeople[row.name] {
+				t.Fatalf("Person = %t; want %t", person, wantPeople[row.name])
+			}
 			if post != row.post || strings.Contains(post, "SECRET") {
 				t.Fatalf("post =\n%s\nwant\n%s", post, row.post)
+			}
+		})
+	}
+}
+
+func TestCodexFoldSetsPersonOrigin(t *testing.T) {
+	for _, tt := range []struct {
+		name, trigger, text string
+		content             []any
+		want                bool
+	}{
+		{name: "typed teammate label", trigger: "user", text: causeTeammate, want: true},
+		{name: "image only", trigger: "user", content: []any{map[string]any{"type": "input_image"}}, want: true},
+		{name: "goal", trigger: "goal", text: "run"},
+		{name: "daemon recovery", trigger: "daemon_recovery", text: "run"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var extra map[string]any
+			if tt.content != nil {
+				extra = map[string]any{"content": tt.content}
+			}
+			lines := []string{
+				rollout(0, map[string]any{"type": "task_started", "turn_id": "t1", "turn_attribution": map[string]any{"turn_id": "t1", "turn_trigger": tt.trigger}}),
+				codexPrompt(0, tt.text, extra),
+				codexItem(1, "t1", map[string]any{"type": "AgentMessage", "id": "a1", "phase": "final_answer", "content": []any{map[string]any{"type": "Text", "text": "done"}}}),
+				rollout(2, map[string]any{"type": "task_complete", "turn_id": "t1", "last_agent_message": "done", "error": nil}),
+			}
+			var st State
+			for _, raw := range lines {
+				var evs []Event
+				st, evs = SourceFor("codex").Fold(st, raw, nil)
+				for _, ev := range evs {
+					if ev.Turn.PersonStarted() != tt.want {
+						t.Fatalf("PersonStarted = %t; want %t", ev.Turn.PersonStarted(), tt.want)
+					}
+				}
 			}
 		})
 	}

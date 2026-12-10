@@ -4,13 +4,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 // fillTeam gives the Team face the same seat facts Coders use. Mission comes
 // from the verified conversation; optional record and body failures stay local.
 func (s Snapshot) fillTeam(m *Model) {
 	home, _ := os.UserHomeDir()
-	seats := readTeamWithHome(m.Roster, m.Stations, m.Usage, home)
+	records, err := readTeamRecordsAt(s.BaseRoot, m.GeneratedAt)
+	seats := readTeamWithRecords(m.Roster, m.Stations, m.Usage, home, records)
 	var members []teamMemberRef
 	for _, session := range seats.Sessions {
 		for _, seat := range session.Agents {
@@ -27,12 +30,15 @@ func (s Snapshot) fillTeam(m *Model) {
 		}
 	}
 	out := TeamViewPage{Sessions: make([]TeamSessionPage, 0, len(seats.Sessions))}
-	records, err := readTeamRecords(s.BaseRoot)
 	if err != nil {
 		out.RecordReadError = true
 		m.TeamPage = out
 		return
 	}
+	requests, requestErr := s.readModelChanges()
+	out.ModelRequestReadError = requestErr != nil
+	choices := coderModelChoices(seats)
+	modelUsage := indexCoderModels(m.Usage)
 	for _, group := range seats.Sessions {
 		// The shared seat projection owns member classification. A coordinator
 		// remains routing evidence, not an extra team member or coder card.
@@ -59,16 +65,16 @@ func (s Snapshot) fillTeam(m *Model) {
 			}
 		}
 		repo := teamRepoLabel(m.Project, s.BaseRoot)
-		if hasRecord {
+		if hasRecord && !record.unreadable {
 			repo = record.repo
 		}
 		page := TeamSessionPage{
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
-			Repo: repo, Created: record.created,
+			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
-		if conversation.LeadCount == 1 {
+		if !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
 					page.LeadSession = &page.Agents[i]
@@ -79,9 +85,58 @@ func (s Snapshot) fillTeam(m *Model) {
 				}
 			}
 		}
+		attachTeamModelChanges(&page, choices[group.Session], coderModels(nil, TeamView{Sessions: []TeamSession{group}}, modelUsage),
+			modelUsage, requests, requestErr != nil)
 		out.Sessions = append(out.Sessions, page)
 	}
+	for i := range out.Sessions {
+		for j := range out.Sessions[i].Agents {
+			key := usage.RosterKey{Session: out.Sessions[i].Session, Handle: out.Sessions[i].Agents[j].Handle}
+			if observed, ok := s.ObservedModel(key, m.GeneratedAt); ok {
+				out.Sessions[i].Agents[j].ObservedModel = &observed
+			}
+		}
+	}
 	m.TeamPage = out
+}
+
+func (s Snapshot) readModelChanges() ([]CoderModelRequest, error) {
+	if s.BaseRoot == "" {
+		return []CoderModelRequest{}, nil
+	}
+	store := Store{BaseRoot: s.BaseRoot, Dir: filepath.Join(s.BaseRoot, "extensions", "board")}
+	return store.readModelChanges()
+}
+
+// attachTeamModelChanges reuses the Coders action and model catalogue.
+// Neither the page nor a reported model id defines a new permitted alias.
+func attachTeamModelChanges(page *TeamSessionPage, choices []string, catalogue []CoderModel,
+	modelUsage map[usage.RosterKey][]ModelUsage, requests []CoderModelRequest, unavailable bool) {
+	allowed := make(map[string]bool, len(choices))
+	for _, alias := range choices {
+		allowed[alias] = true
+	}
+	var declared []CoderModel
+	for _, model := range catalogue {
+		if allowed[model.Alias] {
+			declared = append(declared, model)
+		}
+	}
+	for i := range page.Agents {
+		agent := &page.Agents[i]
+		key := usage.RosterKey{Session: page.Session, Handle: agent.Handle}
+		agent.ModelIDs = reportedCoderModels(modelUsage[key])
+		if unavailable || !teamCoder(agent.Role) || page.OwnerSendHandle == "" {
+			continue
+		}
+		row := CoderRow{Session: page.Session, Handle: agent.Handle, Role: agent.Role,
+			ModelAlias: agent.Model, ModelIDs: agent.ModelIDs, TeamLead: page.OwnerSendHandle,
+			ModelChoices: append([]string{}, choices...), DeclaredModels: declared}
+		rows := []CoderRow{row}
+		attachModelRequests(rows, requests)
+		agent.ModelRequest = rows[0].ModelRequest
+		agent.ModelChange = &rows[0]
+	}
 }
 
 // teamReadFailure refuses an unavailable tool that was never read. A

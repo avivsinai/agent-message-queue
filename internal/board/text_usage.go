@@ -17,9 +17,17 @@ import (
 // writeUsage prints the fleet total, one limits line per account, and each
 // account's spend outside mapped workers.
 func writeUsage(b *strings.Builder, m Model) {
+	writeMachineHistory(b, machineHistoryFields(m))
 	u := m.Usage
 	if u == nil {
 		return
+	}
+	localModels := m.MachineHistory != nil && m.MachineHistory.Enabled && m.MachineHistory.MergeHasData()
+	if localModels {
+		u = withoutProjectModelFacts(u)
+	}
+	if m.MachineHistory != nil && m.MachineHistory.Enabled {
+		b.WriteString(projectFactsSourceNote(localModels) + "\n")
 	}
 	now := m.GeneratedAt
 	if quota := quotaHeadline(u.Accounts, now); quota != "" {

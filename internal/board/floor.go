@@ -194,12 +194,15 @@ type Station struct {
 	eligibleArrived time.Time
 }
 
+// publicHookActivity keeps the public activity time and state without
+// provider-owned hook identity. The caller retains its private source evidence.
 func publicHookActivity(activity *presence.HookActivity) *presence.HookActivity {
 	if activity == nil {
 		return nil
 	}
 	out := *activity
 	out.SessionID = ""
+	out.SourceGeneration = ""
 	return &out
 }
 
@@ -207,6 +210,7 @@ func publicHookActivity(activity *presence.HookActivity) *presence.HookActivity 
 // while publishing only their derived state, class and human-readable detail.
 func (s Station) MarshalJSON() ([]byte, error) {
 	s.ModelStop.SessionID = ""
+	s.ModelStop.Model = ""
 	s.HookActivity = publicHookActivity(s.HookActivity)
 	type publicStation Station
 	return json.Marshal(publicStation(s))
@@ -819,7 +823,7 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 // readersCover says whether the usage readers cover the harness.
 func readersCover(h string) bool {
 	switch h {
-	case usage.Claude, usage.Codex, usage.Pi:
+	case usage.Claude, usage.Codex, usage.Pi, usage.Agy:
 		return true
 	}
 	return false
@@ -873,10 +877,10 @@ func lastActivity(a RosterAgent, observed time.Time) (at time.Time, source strin
 // with any usage record, including a zero-token one, is measured.
 func workNotMeasuredWhy(a RosterAgent) string {
 	switch a.Harness {
-	case usage.Claude, usage.Codex, usage.Pi:
+	case usage.Claude, usage.Codex, usage.Pi, usage.Agy:
 		return "no usage record maps to this seat; add the harness home under usage.homes in the board configuration"
 	}
-	return "the usage readers cover claude, codex and pi only; this harness has no work evidence"
+	return "the usage readers cover claude, codex, pi and agy only; this harness has no work evidence"
 }
 
 // workObserved reports whether the seat has evidence that it works, not
@@ -1057,7 +1061,7 @@ func projectDoorbellDelivery(d *DoorbellDelivery, now time.Time) *DoorbellDelive
 		Inspect:    clean(d.Inspect),
 	}
 	switch d.AgeSource {
-	case "enqueued", "oldest_unread", "started":
+	case "enqueued", "oldest_unread", "started", "turn_updated":
 		if observed, err := time.Parse(time.RFC3339Nano, d.ObservedAt); err == nil && !observed.After(now.Add(time.Minute)) {
 			elapsed := max(int64(now.Sub(observed).Seconds()), 0)
 			out.ObservedAt = observed.UTC().Format(time.RFC3339Nano)
@@ -1094,6 +1098,8 @@ func doorbellDeliverySummary(d *DoorbellDelivery, now time.Time) string {
 				label += " (oldest unread " + age(elapsed) + " ago)"
 			case "started":
 				label += " (started " + age(elapsed) + " ago)"
+			case "turn_updated":
+				label += " (last updated " + age(elapsed) + " ago)"
 			}
 		}
 	}

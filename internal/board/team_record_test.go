@@ -163,6 +163,51 @@ func TestLiveRefreshesEveryTeamRecordChange(t *testing.T) {
 	}
 }
 
+func TestAnUnreadableTeamRecordIsScopedToItsSession(t *testing.T) {
+	root := t.TempDir()
+	writeTeamRecordAt(t, root, "good", "", "2026-12-01T09:00:00Z")
+	path := filepath.Join(root, "extensions", "amq-team", "teams", "broken.json")
+	if err := os.WriteFile(path, []byte(`{"schema":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	model := Model{Roster: []RosterSession{
+		{Session: "good", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "good", Handle: "good-lead", Role: "lead"}}}},
+		{Session: "broken", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "broken", Handle: "broken-lead", Role: "lead"}}}},
+	}}
+	(Snapshot{BaseRoot: root}).fillTeam(&model)
+	if model.TeamPage.RecordReadError || len(model.TeamPage.Sessions) != 2 {
+		t.Fatalf("one record error disabled every team: %+v", model.TeamPage)
+	}
+	pages := make(map[string]TeamSessionPage)
+	for _, session := range model.TeamPage.Sessions {
+		pages[session.Session] = session
+	}
+	good, bad := pages["good"], pages["broken"]
+	if good.RecordReadError || good.OwnerSendSession != "good" || good.OwnerSendHandle != "good-lead" {
+		t.Fatalf("good team lost its facts or composer: %+v", good)
+	}
+	if !bad.RecordReadError || bad.OwnerSendSession != "" || bad.OwnerSendHandle != "" {
+		t.Fatalf("unreadable team retained owner-send authority: %+v", bad)
+	}
+	var rendered strings.Builder
+	if err := writeLiveHTML(&rendered, model, "fixture-write-authority", ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{`id="team/good"`, `data-session="good" data-handle="good-lead"`, `id="team/broken"`, "record unreadable"} {
+		if !strings.Contains(rendered.String(), expected) {
+			t.Errorf("rendered Team lacks %q", expected)
+		}
+	}
+	if strings.Contains(rendered.String(), `data-session="broken"`) {
+		t.Fatal("unreadable team kept a send composer")
+	}
+	var text strings.Builder
+	writeTeam(&text, model.TeamPage)
+	if !strings.Contains(text.String(), "record unreadable") {
+		t.Fatalf("text Team reports no local record error:\n%s", text.String())
+	}
+}
+
 func TestReadTeamRecordsRefusesAnUnpinnedRoot(t *testing.T) {
 	if _, err := readTeamRecords(""); err == nil {
 		t.Fatal("an unpinned root was accepted")

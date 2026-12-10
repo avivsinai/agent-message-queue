@@ -1,0 +1,93 @@
+package board
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+)
+
+func TestMachineHistoryHealthyPublicationWithinCadence(t *testing.T) {
+	view := machineHistoryFixture(t)
+	model := WithMachineHistorySnapshot(Model{GeneratedAt: view.SourceTime, UsageState: "ready"}, &view)
+	model = WithMachineHistoryPublication(model, view.SourceTime.Add(-5*time.Minute), "")
+	history := machineHistoryFields(model)
+	if history.Stale || history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 300 {
+		t.Fatalf("healthy idle publication = %+v", history)
+	}
+	html := renderedMachineHistory(t, model)
+	for _, unwanted := range []string{"STALE", "The newest history publication failed", "History publication is overdue", "Errors: ."} {
+		if strings.Contains(html, unwanted) {
+			t.Fatalf("healthy idle publication shows %q", unwanted)
+		}
+	}
+	if !strings.Contains(html, "Usage 5 min old.") {
+		t.Fatal("healthy publication age is missing")
+	}
+}
+
+func TestMachineHistoryPublicationReachesHTMLAndText(t *testing.T) {
+	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	cost := 3.5
+	document := usage.HistoryViewSnapshot{Schema: usage.HistoryViewSchema, SourceTime: now.Add(-time.Minute),
+		Merge: usage.HistoryMerge{Stats: usage.HistoryMergeStats{Revision: 9, CacheHit: true}, Buckets: []usage.HistoryBucket{{
+			Time: now.Add(-time.Minute), Model: "demo", Harness: "pi", Counts: usage.Counts{In: 129_000, Cost: &cost}, CostKind: usage.ListPrice,
+		}}}, Pass: completeHistoryPass(now)}
+	model := WithMachineHistorySnapshot(Model{GeneratedAt: now}, &document)
+	model = WithMachineHistoryPublication(model, now.Add(-21*time.Minute), "")
+	history := machineHistoryFields(model)
+	if !history.Stale || history.State != "stale" || history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 1260 {
+		t.Fatalf("overdue publication = %+v", history)
+	}
+	var text strings.Builder
+	writeMachineHistory(&text, history)
+	if !strings.Contains(text.String(), "Usage 21 min old, STALE") || strings.Contains(text.String(), "Errors: .") {
+		t.Fatalf("text publication age = %q", text.String())
+	}
+	html := renderedMachineHistory(t, model)
+	if !strings.Contains(html, "Usage 21 min old, STALE.") || !strings.Contains(html, "$3.50") ||
+		!strings.Contains(html, "History publication is overdue. No attempt arrived within twice the publication cadence. Last publication attempt: 2026-12-09T11:39:00Z.") ||
+		strings.Contains(html, "The newest history publication failed.") || strings.Contains(html, "Errors: .") {
+		t.Fatal("HTML did not keep verified data beside the exact overdue age and cause")
+	}
+	model = WithMachineHistoryPublication(model, now.Add(-10*time.Second), "history_write")
+	history = machineHistoryFields(model)
+	if history.PublishedAt == nil || !history.PublishedAt.Equal(now.Add(-10*time.Second)) {
+		t.Fatalf("failed write must retain its attempt time: %v", history.PublishedAt)
+	}
+	html = renderedMachineHistory(t, model)
+	if !strings.Contains(html, "Usage 60 s old, STALE.") || strings.Contains(html, "Usage 10 s old") ||
+		!strings.Contains(html, "History document write failed (history_write). The last verified history is shown when available. Last publication attempt: 2026-12-09T11:59:50Z.") ||
+		!strings.Contains(html, "Errors: history_write.") || strings.Contains(html, "History publication is overdue.") {
+		t.Fatalf("write failure must show source-data age, its attempt time and its exact cause: history=%+v page=%+v", history, buildMachineHistoryPage(model))
+	}
+	oldDocument := document
+	oldDocument.SourceTime = now.Add(-40 * time.Minute)
+	model = WithMachineHistorySnapshot(Model{GeneratedAt: now, UsageState: "ready"}, &oldDocument)
+	model = WithMachineHistoryPublication(model, now.Add(-10*time.Second), "history_write")
+	history = machineHistoryFields(model)
+	if history.PublishedAgeSeconds == nil || *history.PublishedAgeSeconds != 2400 || history.PublishedAt == nil || !history.PublishedAt.Equal(now.Add(-10*time.Second)) {
+		t.Fatalf("failed write confused data age with attempt time: %+v", history)
+	}
+	if html = renderedMachineHistory(t, model); !strings.Contains(html, "Usage 40 min old, STALE.") {
+		t.Fatalf("failed write did not use the retained data age: %s", html)
+	}
+	model = WithMachineHistoryPublication(model, now, "")
+	history = machineHistoryFields(model)
+	if history.Stale || history.PublicationErrorCode != "" || history.State != "partial" {
+		t.Fatalf("fresh publication retained stale state: %+v", history)
+	}
+	if history.PublishedAt == nil || !history.PublishedAt.Equal(now) {
+		t.Fatalf("publication timestamp was not refreshed: %+v", history.PublishedAt)
+	}
+	withoutCache := WithMachineHistoryStatus(Model{GeneratedAt: now, UsageState: "ready"}, true, true)
+	withoutCache = WithMachineHistoryPublication(withoutCache, now.Add(-3*time.Minute), "history_write")
+	html = renderedMachineHistory(t, withoutCache)
+	if !strings.Contains(html, `id="history-status"`) || !strings.Contains(html, "History document write failed (history_write).") {
+		t.Fatal("a write failure without retained data must still expose its cause")
+	}
+	if strings.Contains(html, "$0.00") || strings.Contains(html, "0 tokens") {
+		t.Fatal("a write failure without retained data fabricated a zero total")
+	}
+}

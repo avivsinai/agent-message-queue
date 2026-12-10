@@ -58,6 +58,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionTeamCreate {
 		return submitTeamCreate(ctx, store, env, state, q, teamCreateOperations{prepare: launchapi.Prepare, apply: launchapi.Apply}, versionMatches)
 	}
+	if q.Action == board.ActionChangeModel {
+		return submitOwnerModelChange(ctx, store, env, state, q, versionMatches)
+	}
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
 		return submitOwnerLaunch(ctx, store, env, state, q, versionMatches)
 	}

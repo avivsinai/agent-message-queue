@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/usage/collect"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
@@ -169,4 +170,20 @@ func recordHistoryPublishAttempt(store edge.HistoryViewPersistence, journal edge
 		return fmt.Errorf("history publication journal: %w", err)
 	}
 	return nil
+}
+
+// applyHistoryView attaches only a verified local document. Missing data is
+// a reading state, not a complete zero. HTTP never reads transcripts or prices.
+func applyHistoryView(model board.Model, snapshot *boardusage.HistoryViewSnapshot, err error) board.Model {
+	enabled := model.UsageState != board.UsageOff
+	if err != nil {
+		if snapshot != nil {
+			model = board.WithMachineHistorySnapshot(model, snapshot)
+		}
+		return board.WithMachineHistoryStatus(model, enabled, true)
+	}
+	if snapshot == nil {
+		return board.WithMachineHistoryStatus(model, enabled, false)
+	}
+	return board.WithMachineHistorySnapshot(model, snapshot)
 }

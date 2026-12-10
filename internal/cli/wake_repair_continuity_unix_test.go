@@ -18,6 +18,7 @@ import (
 )
 
 func TestWakeRepairNotifiesMessageDeliveredDuringDowntime(t *testing.T) {
+	requireInjectViaFixtureHome(t)
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatalf("EnsureRootDirs: %v", err)

@@ -16,6 +16,7 @@ type Reader struct {
 	claude map[string]transcript[claudeFile]
 	codex  map[string]transcript[codexFile]
 	pi     map[string]transcript[piFileRead]
+	agy    map[string]transcript[agyFileRead]
 }
 
 func (r *Reader) Read(cfg Config, now time.Time, roots []string, mapping Mapping) Report {
@@ -23,6 +24,7 @@ func (r *Reader) Read(cfg Config, now time.Time, roots []string, mapping Mapping
 		r.claude = map[string]transcript[claudeFile]{}
 		r.codex = map[string]transcript[codexFile]{}
 		r.pi = map[string]transcript[piFileRead]{}
+		r.agy = map[string]transcript[agyFileRead]{}
 	}
 	return readWithCheckpoints(cfg, now, roots, mapping, time.Now, r)
 }
@@ -41,6 +43,9 @@ func (r *Reader) hasVersion(harness, path string, clock time.Time) bool {
 		v, ok = data.version, found && data.settled
 	case Pi:
 		data, found := r.pi[path]
+		v, ok = data.version, found && data.settled
+	case Agy:
+		data, found := r.agy[path]
 		v, ok = data.version, found && data.settled
 	}
 	if !ok {

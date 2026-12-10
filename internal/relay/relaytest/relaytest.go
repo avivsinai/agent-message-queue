@@ -14,6 +14,7 @@ import (
 	"fiatjaf.com/nostr"
 	"github.com/coder/websocket"
 
+	"github.com/avivsinai/agent-message-queue/internal/relay"
 	"github.com/avivsinai/agent-message-queue/internal/remote/bodykey"
 )
 
@@ -125,6 +126,8 @@ func (r *Relay) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if err != nil {
 		return
 	}
+	// Accept the largest publish frame the relay client may send.
+	ws.SetReadLimit(relay.DefaultMaxOutbound)
 	defer func() { _ = ws.CloseNow() }()
 	ctx := req.Context()
 	var writeMu sync.Mutex

@@ -1,0 +1,52 @@
+/* Coders and models: declared seats and their reported model ids. */
+.coders-read-note { margin: 0 0 1rem; padding: .625rem .75rem; border-radius: .5rem; background: var(--error-bg); color: var(--error); font-size: .875rem; overflow-wrap: anywhere; }
+.coders-frame { overflow-x: auto; container-type: inline-size; border: 1px solid var(--line); border-radius: .875rem; background: var(--surface); }
+.coders-table { width: 100%; min-width: 58rem; border-collapse: collapse; font-size: .875rem; }
+.coders-actions { text-align: right; white-space: nowrap; }
+.coders-table th { position: relative; padding: .625rem .875rem; background: var(--subtle); color: var(--muted); font-weight: 500; text-align: left; }
+.coders-table td { padding: .625rem .875rem; border-top: 1px solid var(--row-line); vertical-align: top; }
+.coders-name { font-weight: 600; white-space: nowrap; }
+.coders-alias { display: block; font-weight: 600; }
+.coders-id, .coders-at { display: block; color: var(--muted); font-size: .75rem; overflow-wrap: anywhere; }
+.coders-last { display: block; overflow-wrap: anywhere; }
+.coders-model-request, .coders-model-response { display: block; margin-top: .375rem; font-size: .75rem; overflow-wrap: anywhere; }
+.coders-model-request { color: var(--body); }
+.coders-model-response.is-error { color: var(--error); }
+.coders-change-open, .coders-change-submit { margin-top: .375rem; padding: .1875rem .5rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--surface); color: var(--body); font: 500 .75rem/1.5 var(--font-ui); }
+.coders-change-open:hover, .coders-change-submit:hover { background: var(--subtle); }
+/* The form wraps at the visible frame even though the table scrolls. The
+   subtraction leaves room for the two table-cell padding edges. */
+.coders-change-panel { position: sticky; inset-inline-start: 0; max-width: calc(100cqw - 2rem); padding: .75rem 0; border-top: 1px solid var(--row-line); }
+.coders-change-form { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem .75rem; margin-top: .5rem; }
+.coders-change-form[hidden], .coders-change-open[hidden], .coders-change-submit[hidden], .coders-change-panel[hidden], .coders-thread-copy .copy[hidden] { display: none; }
+.coders-change-label { display: grid; gap: .125rem; font-size: .8125rem; color: var(--body); }
+.coders-change-label:first-child { flex: 1 0 16rem; }
+.coders-change-label + .coders-change-label { order: 2; flex-basis: 100%; }
+.coders-change-submit.primary { order: 1; margin-inline-start: auto; background: var(--ink); border-color: var(--ink); color: var(--page); }
+.coders-change-target, .coders-change-note { display: block; box-sizing: border-box; width: 100%; margin-top: .125rem; padding: .25rem .375rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--surface); color: var(--body); font: .75rem/1.5 var(--font-ui); }
+.coders-change-note { min-width: 12rem; resize: vertical; }
+.coders-change-explanation { order: 3; flex-basis: 100%; margin: 0; color: var(--muted); font-size: .75rem; }
+.coders-thread-copy, .coders-response-thread { display: block; margin-top: .125rem; }
+.coders-response-thread[hidden] { display: none; }
+.coders-thread-copy .copy { padding: .125rem .375rem; font-size: .75rem; }
+.coders-command { display: block; box-sizing: border-box; width: 100%; min-width: 12rem; margin-top: .25rem; padding: .25rem; border: 1px solid var(--line); border-radius: .375rem; background: var(--surface); color: var(--body); resize: vertical; font: .6875rem/1.4 var(--font-mono); }
+[data-model-request-state="unknown"] { color: var(--error); }
+.coders-state { display: inline-flex; align-items: center; gap: .375rem; padding: .0625rem .5rem; border-radius: 999px; background: var(--tint); font-size: .75rem; font-weight: 600; line-height: 1.5; }
+.coders-state-mark { width: .4375rem; height: .4375rem; border-radius: 50%; background: currentColor; }
+.coders-state.s-running, .coders-state.s-on { background: var(--working-bg); color: var(--good); }
+.coders-state.s-idle, .coders-state.s-finished { background: var(--tint); color: var(--body); }
+.coders-state.s-off, .coders-state.s-unknown { background: var(--subtle); color: var(--muted); }
+.coders-state.s-waits { background: var(--stalled-bg); color: var(--warning); }
+.coders-models { margin-top: 1.75rem; }
+.coders-models > h2 { margin-bottom: .375rem; color: var(--muted); font: 600 .8125rem/1.55 var(--font-ui); }
+.coders-model-box { border: 1px solid var(--line); border-radius: .875rem; background: var(--surface); padding: .25rem 1rem; }
+.coders-model { display: grid; grid-template-columns: 5.625rem minmax(0, 1fr) auto; gap: .75rem; padding: .5rem 0; border-top: 1px solid var(--row-line); font-size: .875rem; }
+.coders-model:first-child { border-top: 0; }
+@media (max-width: 40rem) {
+  .coders-model-box { padding: .25rem .625rem; }
+  .coders-model { grid-template-columns: 1fr; gap: .25rem; padding: .625rem 0; }
+  .coders-used { white-space: normal; }
+}
+.coders-model-id { overflow-wrap: anywhere; }
+.coders-used { color: var(--muted); white-space: nowrap; }
+.coders-empty { padding: 1.5rem 0; color: var(--muted); }

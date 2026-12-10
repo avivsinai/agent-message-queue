@@ -275,6 +275,7 @@ func TestAcquireWakeLockAfterResumeKeepsRequestUntilNewPreparedProof(t *testing.
 }
 
 func TestWakeRestartRejectsRegisteredOwnerlessInjectViaBeforeSignal(t *testing.T) {
+	requireInjectViaFixtureHome(t)
 	fixture := newWakeRestartFixture(t)
 	removeWakeRestartRecordForTest(t, fixture)
 	injector := filepath.Join(secureTempDirForTest(t), "injector")

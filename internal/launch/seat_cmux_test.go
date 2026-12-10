@@ -4,11 +4,9 @@ package launch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -16,7 +14,9 @@ import (
 	"testing"
 	"time"
 
+	"encoding/json"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"path/filepath"
 )
 
 type fakeCmuxSurface struct {
@@ -1278,5 +1278,12 @@ func TestCmuxReplaceAndRemoveSeatInNonCurrentWindow(t *testing.T) {
 		if !slices.Equal(selects2, []string{boundWS2, savedWS2}) {
 			t.Fatalf("select-workspace targets = %v, want [%s %s]", selects2, boundWS2, savedWS2)
 		}
+	})
+}
+
+func TestCmuxModelDeclarationPersistence(t *testing.T) {
+	exerciseBackendModelDeclaration(t, func(t *testing.T) (SeatReplaceRequest, string) {
+		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
+		return f.replace, f.priorConv.Identity.ID
 	})
 }

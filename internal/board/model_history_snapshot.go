@@ -10,9 +10,9 @@ import (
 const modelHistoryIssueLimit = 3
 
 // ModelHistory builds model-quality history from the published messages.
-// Report.Window is [since, until). Tasks and Findings also retain older events
-// needed to join a task correctly; consumers filter delivered_at for task
-// metrics and reviewed_at for review evidence, using their own closed window.
+// Report.Window is [since, until) for the delivery cohort. Events outside it
+// retain older identity and later review evidence for that cohort. Consumers
+// still filter delivered_at to select tasks and modelTaskSettled for metrics.
 // The caller supplies the clock. No native usage source is read again.
 func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 	history := ModelHistory{
@@ -48,16 +48,13 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 			}
 			continue
 		}
-		// A pre-window event can be needed for task lineage, but is not a
-		// source-event after the caller's clock or part of window health.
-		if !at.Before(until) {
-			continue
-		}
+		// Later review events can settle an in-window task. They are not
+		// source events in the report window or part of its unmatched rate.
 		if !modelEventCandidate(message) || seenMessages[message.ID] {
 			continue
 		}
 		seenMessages[message.ID] = true
-		inWindow := !at.Before(since)
+		inWindow := at.Before(until) && !at.Before(since)
 		if inWindow {
 			seen++
 		}
@@ -101,8 +98,9 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		return a.task < b.task
 	})
-	tasks, findings := s.projectModelEvents(events, covered)
+	tasks, findings, reviewCycles := s.projectModelEvents(events, history.Report.Window, covered)
 	history.Tasks, history.Findings = tasks, findings
+	history.reviewCycles = reviewCycles
 	history.completeModelReport(events)
 	return history, nil
 }
@@ -176,6 +174,8 @@ func (s Snapshot) modelHistoryBaseline(since time.Time) (time.Time, bool) {
 
 type modelDelivery struct {
 	event modelEvent
+	// Distinct candidates at the same timestamp cannot verify one SHA.
+	ambiguousSHA bool
 }
 
 type modelReviewCycle struct {
@@ -212,9 +212,20 @@ func newModelTaskProjection(id string) *modelTaskProjection {
 	}
 }
 
-func (s Snapshot) projectModelEvents(events []modelEvent, covered bool) ([]ModelTask, []ModelFinding) {
+func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, covered bool) ([]ModelTask, []ModelFinding, []retroReviewCycle) {
+	retained := map[string]bool{}
+	for _, event := range events {
+		if event.kind == modelEventDelivered && event.fixOf == "" && modelTimeInWindow(event.at, window) {
+			retained[event.task] = true
+		}
+	}
 	byID := map[string]*modelTaskProjection{}
 	for _, event := range events {
+		// Later evidence belongs only to the delivery cohort and its fix
+		// lineages. A later new delivery cannot enter the earlier cohort.
+		if !event.at.Before(window.Until) && !retained[event.task] && !retained[event.fixOf] {
+			continue
+		}
 		if event.kind == modelEventFixOf {
 			s.noteModelEscape(byID, event)
 			continue
@@ -255,8 +266,16 @@ func (s Snapshot) projectModelEvents(events []modelEvent, covered bool) ([]Model
 	})
 	tasks := make([]ModelTask, 0, len(projections))
 	var findings []ModelFinding
+	var reviewCycles []retroReviewCycle
 	for _, projection := range projections {
 		tasks = append(tasks, projection.task)
+		for _, review := range projection.reviews {
+			// Delivery quality retains late reviews. Retro review cycles remain
+			// bounded by the report's exclusive end.
+			if review.event.at.Before(window.Until) {
+				reviewCycles = append(reviewCycles, retroReviewEvidence(review, projection.deliveries))
+			}
+		}
 		for _, review := range projection.reviews {
 			for _, tag := range review.event.findings {
 				at := review.event.at
@@ -277,7 +296,7 @@ func (s Snapshot) projectModelEvents(events []modelEvent, covered bool) ([]Model
 		}
 		return findings[i].ReviewedAt.Before(*findings[j].ReviewedAt)
 	})
-	return tasks, findings
+	return tasks, findings, reviewCycles
 }
 
 func (s Snapshot) noteModelEscape(byID map[string]*modelTaskProjection, event modelEvent) {
@@ -321,7 +340,17 @@ func (s Snapshot) noteModelDelivery(byID map[string]*modelTaskProjection, projec
 			projection.sizeConflict = true
 		}
 	}
-	projection.deliveries = append(projection.deliveries, modelDelivery{event: event})
+	ambiguous := false
+	if len(projection.deliveries) > 0 && event.at.Equal(projection.deliveries[len(projection.deliveries)-1].event.at) {
+		for i := range projection.deliveries {
+			delivery := &projection.deliveries[i]
+			if delivery.event.at.Equal(event.at) && delivery.event.sha != event.sha {
+				delivery.ambiguousSHA = true
+				ambiguous = true
+			}
+		}
+	}
+	projection.deliveries = append(projection.deliveries, modelDelivery{event: event, ambiguousSHA: ambiguous})
 }
 
 func sameModelSize(a, b *string) bool {
@@ -361,7 +390,15 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEv
 			projection.cycles[review.cycle] = event.verdict
 		}
 		if !projection.verdictConflict {
+			wasSettled := modelTaskSettled(projection.task)
 			projection.task.FinalVerdict = modelStringPointer(event.verdict)
+			switch {
+			case !modelTaskSettled(projection.task):
+				projection.task.SettledAt = nil
+			case !wasSettled:
+				at := event.at
+				projection.task.SettledAt = &at
+			}
 		}
 	}
 	if event.falseDone {
@@ -415,6 +452,7 @@ func (projection *modelTaskProjection) finish(covered bool) {
 	}
 	if projection.verdictConflict {
 		task.FinalVerdict = nil
+		task.SettledAt = nil
 	}
 	if projection.orderUnknown {
 		task.Escaped = nil
@@ -464,14 +502,14 @@ func aggregateModelQuality(history ModelHistory) []ModelQuality {
 		group.addTask(task)
 	}
 	for _, finding := range history.Findings {
-		if finding.ReviewedAt == nil || !modelTimeInWindow(*finding.ReviewedAt, history.Report.Window) || finding.Round <= 0 || !ModelAttributionUsable(finding.Model, finding.ModelStatus) {
+		if finding.ReviewedAt == nil || finding.Round <= 0 || !ModelAttributionUsable(finding.Model, finding.ModelStatus) {
 			continue
 		}
 		if finding.InBrief == nil {
 			continue
 		}
 		for _, task := range history.Tasks {
-			if task.Task != finding.Task || task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, history.Report.Window) || task.Model != finding.Model || task.ModelStatus != finding.ModelStatus {
+			if task.Task != finding.Task || task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, history.Report.Window) || !modelTaskSettled(task) || task.Model != finding.Model || task.ModelStatus != finding.ModelStatus {
 				continue
 			}
 			key := NormalizeModelID(task.Model) + "\x00" + task.Team
@@ -497,6 +535,10 @@ func (group *modelQualityAggregate) addTask(task ModelTask) {
 		(*group.row.ConfirmedN)++
 	case ModelDeclaredUnconfirmed:
 		(*group.row.DeclaredUnconfirmedN)++
+	}
+	if !modelTaskSettled(task) {
+		group.row.Tasks.AwaitingReview++
+		return
 	}
 	if task.FirstVerdict != nil && *task.FirstVerdict == "pass" {
 		group.row.Tasks.PassFirst++
@@ -545,7 +587,7 @@ func (group *modelQualityAggregate) addFinding(finding ModelFinding, task ModelT
 
 func (group *modelQualityAggregate) finish() {
 	tasks := &group.row.Tasks
-	n := tasks.Delivered
+	n := tasks.Delivered - tasks.AwaitingReview
 	group.row.Rates.FirstPass = modelRateValue(tasks.PassFirst, n)
 	group.row.Rates.Takeover = modelRateValue(tasks.Takeover, n)
 	if !group.unknownEscapes {

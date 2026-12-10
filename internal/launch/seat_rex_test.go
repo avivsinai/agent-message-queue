@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"path/filepath"
 )
 
 type rexSeatFixture struct {
@@ -452,6 +452,24 @@ func TestRexReplaceSeatCrashPartialAndAbandonFailed(t *testing.T) {
 	})
 }
 
+// Regression: t-rex-local-fail; success fixtures have a generous budget,
+// while the acknowledgement-timeout path remains bounded and observable.
+func TestRexReplaceSeatReportsAcknowledgementTimeout(t *testing.T) {
+	f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
+	f.base.wrapper = func(string, string) {} // The replacement never acknowledges.
+	polls := 0
+	f.base.backend.sleep = func(context.Context, time.Duration) error {
+		polls++
+		if polls > 1 {
+			t.Fatal("acknowledgement timeout did not stop polling")
+		}
+		return context.DeadlineExceeded
+	}
+	if res := ReplaceSeat(f.replace); res.ExitCode != 6 || res.Reason != "seat_replace_unconfirmed" {
+		t.Fatalf("unacknowledged replacement = %+v", res)
+	}
+}
+
 func TestRexRemoveSeatHappyPathPreflightAndRecovery(t *testing.T) {
 	t.Run("happy_path_retained_and_absent", func(t *testing.T) {
 		for _, paneAbsent := range []bool{false, true} {
@@ -781,5 +799,12 @@ func TestRexSettlementVacancySiblingsAndRemovePostCloseRecheck(t *testing.T) {
 		if got.ExitCode != 6 || got.Binding == "updated" || !hasTicket || !hasJournal {
 			t.Fatalf("post-close --stop new wake = %+v ticket=%v journal=%v, want refusal with ticket+journal preserved", got, hasTicket, hasJournal)
 		}
+	})
+}
+
+func TestRexModelDeclarationPersistence(t *testing.T) {
+	exerciseBackendModelDeclaration(t, func(t *testing.T) (SeatReplaceRequest, string) {
+		f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		return f.replace, f.priorConv.Identity.ID
 	})
 }

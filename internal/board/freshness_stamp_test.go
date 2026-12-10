@@ -82,7 +82,7 @@ func TestNotifyUnchangedPublicationUsesCurrentClock(t *testing.T) {
 	if report.Err != nil {
 		t.Fatal(report.Err)
 	}
-	if len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatStalled || len(calls.calls) != 2 {
+	if len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatStalled || len(calls.calls) != 3 {
 		t.Fatalf("unchanged generation missed the crossed deadline: %+v; sends=%d", report, len(calls.calls))
 	}
 	for _, call := range calls.calls {

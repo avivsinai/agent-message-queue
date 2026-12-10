@@ -64,7 +64,7 @@ amq-remote detach --self | --name NAME | --all
 amq-remote bindings
 amq-remote dialogs [--days N] [--json]
 amq-remote channel reset NAME
-amq-remote mirror on|off|status --self | --name NAME
+amq-remote mirror on|off|people|status --self | --name NAME
 amq-remote link add NAME URL --code CODE
 amq-remote link keys add NAME --code CODE
 amq-remote link local-key NAME
@@ -128,8 +128,9 @@ commands that take it are listed under [Common flags](#common). `serve` and
 ## Status line
 
 `amq-remote statusline` prints one status-line segment for a session bound
-to Buzz: `📡 buzz`, or `📡 buzz (mirror off)` while the session's mirror is
-off. It prints nothing for an unknown session, an ended or detached binding,
+to Buzz: `📡 buzz`, `📡 buzz (mirror off)` or `📡 buzz (mirror people)`
+when that mirror mode is selected. It prints nothing for an unknown session,
+an ended or detached binding,
 or any error, and always exits 0, so a status line never shows an error. It
 reads only the binding files: no network, no process scan, no lock, no write.
 `--plain` prints `buzz` without the emoji.
@@ -1411,9 +1412,10 @@ most 200 characters, harness markup left out), a slash command's name,
 `image`, `pasted text`, `message from a teammate`, `Buzz`, `AMQ message`,
 `message from another session`, `background task finished`, `scheduled
 task`, `shell command`, or `continued`. A turn that answered a Buzz message
-(the message reached the running turn, or the session replied to it during
-the turn) shows `Buzz` in place of `AMQ message` or `background task
-finished`, and keeps that label. The second line is how
+(the message reached the running turn, or the session gave a final reply to
+it during the turn) shows `Buzz` in place of `AMQ message` or `background task
+finished`, and keeps that label. A status reply alone is progress, not an
+answer. The second line is how
 the turn ended (`✓`; `✗ interrupted`, `unfinished`, `error` or `refused`;
 `■ ended` when the session ended or was cleared), the tools it used by name
 and count, and how long it ran. Tool input never leaves the machine. The
@@ -1442,16 +1444,24 @@ long stop the newest turn is shown with the number of turns left out. Each
 turn is posted at most once; a post whose outcome is unknown is not posted
 again.
 
-An owner message in the channel that is exactly `mirror off` or `mirror on`
-(case ignored) switches this for that session and is not delivered to it.
+An owner message in the channel that is exactly `mirror off`, `mirror on`
+or `mirror people` (case ignored) switches this for that session and is not
+delivered to it.
 The switch counts only as its signed event, fetched from the relay and
 signed by the owner's key; with no verified event it does not apply, and the
 channel gets one line saying why. A switch signed before the decision that
 set the mirror as it is does not apply.
-`amq-remote mirror on|off|status --self` (or `--name NAME`) is the same
-switch from the session's terminal, and always applies. While it is off, turns that end are not
-shown later. A turn that runs when the mirror is turned off ends its message
-with `■ ended (mirror off)`, and that message is not updated again.
+`amq-remote mirror on|off|people|status --self` (or `--name NAME`) is the
+same switch from the session's terminal, and always applies. While it is off,
+turns that end are not shown later. A turn that runs when the mirror is turned
+off ends its message with `■ ended (mirror off)`, and that message is not
+updated again. People mode shows only turns a person typed into the session,
+including slash commands, images, pasted text and shell commands. It suppresses
+AMQ doorbells, background tasks, other sessions and teammates, scheduled tasks,
+and Buzz turns. Auto-continuations are skipped because the fold does not carry
+the earlier turn's cause. Turns that ended while suppressed are not posted
+after switching to `on`; a turn still running at that switch can post at its
+end. The default is `on`.
 
 Codex needs no hook: Codex approvals reach Buzz only for a session on the
 Codex app-server (`codex app-server daemon start`, then `codex --remote

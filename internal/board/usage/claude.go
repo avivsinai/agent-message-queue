@@ -242,6 +242,8 @@ func identifySessions(home string, originals []Session, identities sessionAttrib
 				carrier.provider = "openai"
 			case Pi:
 				carrier.provider = "pi"
+			case Agy:
+				carrier.provider = "agy"
 			}
 			parts[carrier] = nil
 		}

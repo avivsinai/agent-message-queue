@@ -77,6 +77,19 @@ func hasAttributedTasks(model ModelQuality) bool {
 	return model.ConfirmedN != nil && *model.ConfirmedN > 0 || model.DeclaredUnconfirmedN != nil && *model.DeclaredUnconfirmedN > 0
 }
 
+// SettledModelTasks selects the delivery cohort whose final verdict is pass
+// or takeover. Callers apply their model and coverage filters separately.
+func SettledModelTasks(tasks []ModelTask, window ModelsWindow) []ModelTask {
+	settled := make([]ModelTask, 0, len(tasks))
+	for _, task := range tasks {
+		if task.DeliveredAt == nil || task.DeliveredAt.Before(window.Since) || !task.DeliveredAt.Before(window.Until) || !modelTaskSettled(task) {
+			continue
+		}
+		settled = append(settled, task)
+	}
+	return settled
+}
+
 // GateAudit decides whether a fixed window's deterministic audit sample still
 // has unaudited rows. The worker model named auditor never audits itself.
 func GateAudit(history ModelHistory, window ModelsWindow, auditor string) ModelGateResult {
@@ -105,9 +118,9 @@ var ErrModelSampleInsufficient = errors.New("insufficient valid audit tasks")
 // SampleTasks returns the same order-independent, duplicate-free sample on
 // every run, with audited flags intact. It caps at the valid row count and
 // targets 80% first-pass pass and 20% fix or takeover, spread over size groups
-// as supply allows. Unknown size is its own group. Unknown time/verdict and
-// first-pass rows outside the window are excluded before ranking. Unknown or
-// mismatched model attribution is ineligible, including a blank model ID.
+// as supply allows. Unknown size is its own group. Audit candidates come from
+// SettledModelTasks and need a known first verdict. Unknown or mismatched model
+// attribution is ineligible, including a blank model ID.
 func SampleTasks(tasks []ModelTask, n int, window ModelsWindow, auditor string) ([]ModelTask, error) {
 	if n < ModelsAuditTaskThreshold {
 		return nil, fmt.Errorf("audit sample size %d is below %d", n, ModelsAuditTaskThreshold)
@@ -127,12 +140,15 @@ type auditCandidate struct {
 
 func selectAuditTasks(tasks []ModelTask, n int, window ModelsWindow, auditor string) []ModelTask {
 	byID := map[string]auditCandidate{}
-	for _, task := range tasks {
-		if !ModelAttributionUsable(task.Model, task.ModelStatus) || SameModel(task.Model, auditor) || strings.TrimSpace(task.Task) == "" || task.DeliveredAt == nil || task.FirstVerdict == nil {
+	for _, task := range SettledModelTasks(tasks, window) {
+		if task.SettledAt == nil || !task.SettledAt.Before(window.Until) {
+			continue
+		}
+		if !ModelAttributionUsable(task.Model, task.ModelStatus) || SameModel(task.Model, auditor) || strings.TrimSpace(task.Task) == "" || task.FirstVerdict == nil {
 			continue
 		}
 		verdict := *task.FirstVerdict
-		if verdict != "pass" && verdict != "fix" && verdict != "takeover" || task.DeliveredAt.Before(window.Since) || !task.DeliveredAt.Before(window.Until) {
+		if verdict != "pass" && verdict != "fix" && verdict != "takeover" {
 			continue
 		}
 		canonical, err := json.Marshal(task)

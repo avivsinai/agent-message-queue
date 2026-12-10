@@ -150,7 +150,7 @@ func TestTeamCreateFakeCommand(t *testing.T) {
 		if err := os.WriteFile(teamTestEvidence("mission"), mission, 0o600); err != nil {
 			panic(err)
 		}
-		if teamTestFlag(argv, "--root") != child || teamTestFlag(argv, "--session") != "alpha" || teamTestFlag(argv, "--to") != "alpha-lead" {
+		if teamTestFlag(argv, "--root") != "" || teamTestFlag(argv, "--session") != "" || teamTestFlag(argv, "--to") != "alpha-lead" || os.Getenv("AM_ROOT") != child || os.Getenv("AM_ME") != "user" {
 			fail()
 		}
 		if os.Getenv("AMQ_TEST_TEAM_SEND_FAILURE") == "1" {

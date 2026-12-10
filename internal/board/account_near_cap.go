@@ -59,6 +59,23 @@ func accountNearCap(m Model, now time.Time) []Problem {
 	return out
 }
 
+const capResetDrift = time.Second
+
+// A provider can revise the reported reset by one second within one window.
+// Match the original receipt so successive revisions cannot move its deadline.
+func nearCapDelivery(delivered map[deliveredEntry]time.Time, want deliveredEntry) deliveredEntry {
+	if _, ok := delivered[want]; ok {
+		return want
+	}
+	for prior := range delivered {
+		if prior.Session == want.Session && prior.To == want.To && prior.Incident == want.Incident &&
+			!prior.ResetsAt.IsZero() && prior.ResetsAt.Sub(want.ResetsAt).Abs() <= capResetDrift {
+			return prior
+		}
+	}
+	return want
+}
+
 // nearCapLimit picks the account's problem cap, or nil. The freshest fresh
 // fact for each cap decides whether that cap passes the threshold.
 func nearCapLimit(ls []usage.Limit, now time.Time, active bool) *usage.Limit {

@@ -14,6 +14,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -135,6 +137,72 @@ func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
 			}
 			if tc.notices != 0 && !strings.Contains(r.calls[0].body, tc.expected) {
 				t.Fatalf("notice body = %q, want seat %q", r.calls[0].body, tc.expected)
+			}
+		})
+	}
+}
+
+// A lead waiting on a terminal prompt was the only recipient of its own alert.
+func TestNotifyCopiesLeadDialogToOwnerOnce(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: plan.Session, Handle: reservedHuman, ValidHandle: true})
+	opened := time.Now().UTC().Add(-time.Hour)
+	plan.Projected = func(_ Snapshot, now time.Time) Model {
+		return Model{Schema: Schema, Generation: 1, GeneratedAt: now, PublishedAt: now,
+			Stations: []Station{{Session: plan.Session, Handle: "lead", State: StationDialog,
+				Dialog: &SeatDialog{State: "open", OpenedAt: opened}}},
+		}
+	}
+	for range 2 {
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+		}
+	}
+	if len(runner.calls) != 2 || runner.calls[0].argv[5] != "lead" || runner.calls[1].argv[5] != reservedHuman || runner.calls[1].body != runner.calls[0].body {
+		t.Fatalf("want the same dialog notice once for lead and user, got %+v", runner.calls)
+	}
+}
+
+// Field regression: worker dialogs lasted hours after only the lead received mail.
+func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
+	for _, leadWait := range []time.Duration{DialogWaitDefault, 20 * time.Minute} {
+		t.Run(leadWait.String(), func(t *testing.T) {
+			plan, runner := noticeTestPlan(t, noticeStore(t))
+			plan.Recipients = []string{"lead"}
+			plan.Config.DialogWait = leadWait
+			opened := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+			at := opened
+			plan.Now = func() time.Time { return at }
+			plan.Projected = func(_ Snapshot, now time.Time) Model {
+				return Model{Schema: Schema, Generation: 1, PublishedAt: now, GeneratedAt: now,
+					Stations: []Station{{Session: plan.Session, Handle: "worker", State: StationDialog,
+						Dialog: &SeatDialog{State: "open", What: "approval", OpenedAt: opened}}}}
+			}
+			for _, elapsed := range []time.Duration{14 * time.Minute, 15 * time.Minute, 3 * time.Hour} {
+				at = opened.Add(elapsed)
+				before := len(runner.calls)
+				report := Notify(context.Background(), plan)
+				if report.Err != nil || report.NoticeErr != nil {
+					t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+				}
+				var got []string
+				for _, call := range runner.calls[before:] {
+					got = append(got, call.argv[5]+" "+call.body)
+				}
+				var want []string
+				switch {
+				case elapsed == 15*time.Minute:
+					want = []string{"user s1/worker waits on a prompt, 15 min (approval)"}
+				case elapsed == 14*time.Minute && leadWait == DialogWaitDefault:
+					want = []string{"lead s1/worker waits on a prompt, 14 min"}
+				case elapsed == 3*time.Hour && leadWait > 15*time.Minute:
+					want = []string{"lead s1/worker waits on a prompt, 3 h"}
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("after %s: got %q, want %q", elapsed, got, want)
+				}
 			}
 		})
 	}
@@ -384,6 +452,41 @@ func TestNotifyIncidentDeliverySet(t *testing.T) {
 	if report := Notify(ctx, plan); report.Err != nil || len(r.calls) != 6 {
 		t.Fatalf("recurring incident not sent: %+v %v", r.calls, report.Err)
 	}
+}
+
+// Two account keys alternated on the floor and the same named login alerted
+// again at 90 and 91 percent before its weekly reset.
+func TestNotifyNearCapOncePerAccountAndReset(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	now := time.Date(2026, 12, 10, 8, 25, 0, 0, time.UTC)
+	reset := now.Add(3 * 24 * time.Hour)
+	const named, home = "anthropic:12345678", "anthropic@/example/claude"
+	plan.Now = func() time.Time { return now }
+	var account string
+	var percent float64
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		return Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
+			Key: account, Active: true, Limits: []usage.Limit{{Kind: "window", Name: "weekly", WindowMinutes: 10080, AsOf: at, UsedPercent: &percent, ResetsAt: &reset}},
+		}}}}
+	}
+	observe := func(key string, used float64, want int) {
+		t.Helper()
+		account, percent = key, used
+		report := Notify(t.Context(), plan)
+		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != want {
+			t.Fatalf("account %s, %.0f%%: got %d notices, want %d (check %v, send %v)", key, used, len(runner.calls), want, report.Err, report.NoticeErr)
+		}
+		now = now.Add(time.Minute)
+	}
+	observe(named, 90, 1)
+	observe(home, 90, 2)
+	observe(named, 90, 2)
+	reset = reset.Add(time.Second)
+	observe(named, 91, 2)
+	now = reset
+	reset = reset.Add(7 * 24 * time.Hour)
+	observe(named, 90, 3)
 }
 
 func TestNotifyDedupOfChangingProblemText(t *testing.T) {
@@ -708,8 +811,17 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	if r.calls[0].argv[5] != "builder" || r.calls[0].body != "run amq dispatch next" {
 		t.Fatalf("seat nudge = to=%q body=%q", r.calls[0].argv[5], r.calls[0].body)
 	}
-	// After ReadyGrace with no claim, escalate once to the lead.
+	// An unreadable live queue must not masquerade as an empty queue and
+	// escalate to the lead. Preserve the seat delivery for the next healthy pass.
 	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
+	pullErr := errors.New("bd ready timed out")
+	plan.PullWork = func(context.Context) (string, string, error) { return "", "", pullErr }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || !errors.Is(report.NoticeErr, pullErr) || len(r.calls) != 1 {
+		t.Fatalf("unreadable queue: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	// After ReadyGrace with no claim, escalate once to the lead.
+	plan.PullWork = func(context.Context) (string, string, error) { return "lead", "demo-r2", nil }
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
 		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
@@ -914,6 +1026,32 @@ func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
 	Notify(context.Background(), plan)
 	if len(r.calls) != before+2 || r.calls[len(r.calls)-2].argv[5] != "alt" || r.calls[len(r.calls)-1].argv[5] != "worker" {
 		t.Fatalf("replacement conversation did not start the lead notice and its own retry lifecycle: %#v", r.calls[before:])
+	}
+}
+
+// During a provider outage, seats remained idle after a peer completed a turn
+// because their next retry was still on the thirty-minute backoff.
+func TestModelRetryUsesPeerCompletionDuringBackoff(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	sent := time.Date(2026, 12, 10, 7, 5, 0, 0, time.UTC)
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	prior := modelRetry{modelRetryKey: key, Attempts: 4, SentAt: sent, ErrorAt: sent.Add(-time.Minute), Retry: true, Submitted: true}
+	if err := plan.Store.writeModelRetries(map[modelRetryKey]modelRetry{key: prior}); err != nil {
+		t.Fatal(err)
+	}
+	stop := ModelStop{SessionID: "seat", Model: "example", Detail: "HTTP 503", Retry: true, At: sent.Add(time.Second)}
+	peer := ModelStop{SessionID: "peer", Model: "example", Completed: true, At: sent.Add(7 * time.Minute)}
+	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: stop}, {Session: "s1", Handle: "peer", ModelStop: peer}}}
+	problems := []Problem{{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: stop}}
+	plan.Now = func() time.Time { return sent.Add(10 * time.Minute) }
+	for range 2 {
+		if errs := retryModelErrors(context.Background(), plan, model, problems, nil); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+	}
+	if len(runner.calls) != 1 || runner.calls[0].argv[5] != "worker" {
+		t.Fatalf("want one early retry for the stopped seat, got %+v", runner.calls)
 	}
 }
 
@@ -1425,4 +1563,110 @@ func TestNotifySeatNoticesStayScopedToRoutedSession(t *testing.T) {
 			t.Fatalf("s2 notifier received s1 seat notice: %+v", call)
 		}
 	}
+}
+
+func TestModelErrorNoticeUsesDispatchWorkAndSessionQualifiedMoveCommands(t *testing.T) {
+	st := Station{Session: "s2", Handle: "worker", State: StationModelError}
+	model := Model{Stations: []Station{st}, Known: map[string]string{"work-open": "open", "work-closed": "closed"}}
+	snapshot := Snapshot{Aliases: map[string]string{}, Messages: map[string]Message{}}
+	for i, item := range []string{"work-open", "work-unknown", "work-closed", "review-item"} {
+		key := fmt.Sprintf("ask-%d", i)
+		snapshot.Aliases["work/"+key] = key
+		msg := Message{Key: key, ID: key, Kind: format.KindTodo, From: "lead", To: []string{"worker"}, Subject: "Move " + item, Thread: format.DispatchThreadID(item), Context: map[string]any{format.TaskRefKey: item}}
+		if item == "review-item" {
+			msg.Kind = format.KindReviewRequest
+		}
+		snapshot.Messages[key] = msg
+		model.openWork = append(model.openWork, openWorkAsk{Key: key, Requester: "lead", Owner: Participant{Session: st.Session, Handle: st.Handle}})
+	}
+	snapshot.attachStoppedSeatUpdates(&model, nil)
+	for i, item := range []string{"work-open", "", "", ""} {
+		if model.openWork[i].BeadID != item {
+			t.Errorf("ask %d resolved item = %q want %q", i, model.openWork[i].BeadID, item)
+		}
+	}
+	work := []openWorkAsk{
+		{Requester: "lead", BeadID: "work-open", BeadTitle: "First move"},
+		{Requester: "lead", BeadID: "work-open", BeadTitle: "Duplicate review obligation"},
+	}
+	for i := range work {
+		work[i].Owner = Participant{Session: st.Session, Handle: st.Handle}
+	}
+	body := modelErrorNoticeBody("worker stopped", Model{openWork: work}, st)
+	if strings.Count(body, "dispatch move work-open") != 1 || strings.Contains(body, "review-item") {
+		t.Fatalf("unsafe or duplicate hand-back command: %s", body)
+	}
+	for _, want := range []string{
+		"amq dispatch move work-open --me lead --to '<replacement-seat>' --reason 'model outage'",
+		"amq launch seat replace --session s2 --handle worker --model '<working-model-id>' --keep-conversation",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("notice missing %q: %s", want, body)
+		}
+	}
+	if body := modelErrorNoticeBody("worker stopped", Model{openWork: work}, Station{Handle: "worker"}); strings.Contains(body, "dispatch move") || strings.Contains(body, "--session ''") {
+		t.Fatalf("unsafe command for unscoped seat: %s", body)
+	}
+}
+
+// A default-branch merge left its linked bead in progress until the lead
+// found it by hand. A later repair PR can make the accepted merge ambiguous.
+func TestNotifyMergedPRWithInProgressBead(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	now := radarNow
+	plan.Now = func() time.Time { return now }
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-task"}, State: StateActive, Structural: true,
+		Evidence: []Evidence{{Field: "status", Value: "in_progress"}}}
+	merged := Item{Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#12"}, State: StateDone,
+		Relations: []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}},
+		Reason:    Reason{Field: "mergedAt", Since: now.Add(-8 * time.Minute)},
+		Evidence:  []Evidence{{Field: "type", Value: ForgePullRequest}, {Field: "default_base_merge", Value: "true"}}}
+	repair := merged
+	repair.Ref.ID = "github.com/demo/project#15"
+	repair.Reason.Since = now.Add(-5 * time.Minute)
+	s := Snapshot{Generation: 1, PublishedAt: now, Input: Input{Results: []NamedResult{
+		{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{merged, repair}}},
+	}}}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		s.Tasks = map[string]Task{"task": {ID: "task", Title: "Repair", Authority: "beads", Fact: bead}}
+		return s.ProjectCheck(plan.Config, at, Freshness{})
+	}
+	check := func(wantActive bool, wantSent int) {
+		t.Helper()
+		report := Notify(t.Context(), plan)
+		active := slices.ContainsFunc(report.Problems, func(p Problem) bool { return p.Kind == "merged_pr_open_bead" })
+		if report.Err != nil || report.NoticeErr != nil || active != wantActive || len(runner.calls) != wantSent {
+			t.Fatalf("active=%t, sent=%d, want %t/%d; problems=%+v errors=%v/%v", active, len(runner.calls), wantActive, wantSent, report.Problems, report.Err, report.NoticeErr)
+		}
+	}
+	check(false, 0)
+	now = now.Add(3 * time.Minute)
+	check(true, 1)
+	for _, detail := range []string{"demo/project#12", "demo/project#15", "amq dispatch finish demo-task --pr"} {
+		if !strings.Contains(runner.calls[0].body, detail) {
+			t.Fatalf("missing %q in %q", detail, runner.calls[0].body)
+		}
+	}
+	github := &s.Input.Results[1].Result
+	github.ObservedAt = now.Add(-time.Hour)
+	check(false, 1)
+	github.ObservedAt = now
+	github.Coverage.Truncated = 1
+	check(false, 1)
+	github.Coverage.Truncated = 0
+	check(true, 1)
+	github.Items[1].State = StateActive
+	github.Items[1].Reason = Reason{}
+	github.Items[1].Evidence = []Evidence{{Field: "type", Value: ForgePullRequest}}
+	check(false, 1)
+	github.Items = github.Items[:1]
+	check(true, 2)
+	if !strings.Contains(runner.calls[1].body, "amq dispatch finish demo-task --pr 12") {
+		t.Fatal(runner.calls[1].body)
+	}
+	bead.Evidence[0].Value = "closed"
+	bead.State = StateDone
+	check(false, 2)
 }

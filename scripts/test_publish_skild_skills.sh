@@ -167,6 +167,9 @@ printf '%s' "$status"
 FAKE
 
 run_case fresh fresh fresh success "" 3
+# The unscoped v0.250.0 publish failed when the registry omitted its publisher handle.
+grep -Fq -- '--name @avivsinai/amq-spec ' "$TEST_ROOT/fresh/state/npx.log" ||
+  fail "publish did not specify the canonical skill name"
 run_case version_exists exists exists success "" 3
 run_case wrong_alias_409 wrong-alias exists failure "" 2
 run_case wrong_conflict_409 wrong-conflict exists failure spec 2
@@ -218,7 +221,10 @@ grep -Fq "$RELEASE_COMMAND" "$RELEASE_WORKFLOW" ||
 grep -Fq 'alias-from-skill:' "$MANUAL_WORKFLOW" ||
   fail "manual workflow does not expose explicit alias migration"
 grep -Fq "$WORKFLOW_SHA_REF" "$MANUAL_WORKFLOW" ||
-  fail "manual workflow does not check out current publisher tooling"
+  fail "manual workflow does not pin current publisher tooling"
+ruby "$REPO_ROOT/scripts/test_publish_skill_workflow_guard.rb" "$MANUAL_WORKFLOW"
+grep -Fq 'gh workflow run publish-skill.yml --ref main -f tag=vX.Y.Z' "$REPO_ROOT/docs/release.md" ||
+  fail "skill recovery does not select the current workflow independently of its tag"
 grep -Fq "$MANUAL_COMMAND" "$MANUAL_WORKFLOW" ||
   fail "manual workflow does not use the hardened publisher"
 if grep -Fq 'retrying without alias' "$RELEASE_WORKFLOW" "$MANUAL_WORKFLOW"; then

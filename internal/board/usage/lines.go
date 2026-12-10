@@ -9,21 +9,29 @@ import (
 	"time"
 )
 
-var tsKey = []byte(`"timestamp":"`)
+var (
+	tsKey        = []byte(`"timestamp":"`)
+	createdAtKey = []byte(`"created_at":"`)
+)
 
-// lineTime dates a transcript line by its first "timestamp" string field.
+// lineTime dates a transcript line by its first "timestamp" or "created_at"
+// string field.
 func lineTime(line []byte) (time.Time, bool) {
-	i := bytes.Index(line, tsKey)
-	if i < 0 {
-		return time.Time{}, false
+	for _, key := range [][]byte{tsKey, createdAtKey} {
+		i := bytes.Index(line, key)
+		if i < 0 {
+			continue
+		}
+		rest := line[i+len(key):]
+		j := bytes.IndexByte(rest, '"')
+		if j < 0 {
+			continue
+		}
+		if t, err := time.Parse(time.RFC3339Nano, string(rest[:j])); err == nil {
+			return t, true
+		}
 	}
-	rest := line[i+len(tsKey):]
-	j := bytes.IndexByte(rest, '"')
-	if j < 0 {
-		return time.Time{}, false
-	}
-	t, err := time.Parse(time.RFC3339Nano, string(rest[:j]))
-	return t, err == nil
+	return time.Time{}, false
 }
 
 // seekWindow returns an offset at or before the first line dated at or after

@@ -125,6 +125,7 @@ type SeatTurns struct {
 	// UnmeasuredHarness names the harness of an unmeasured session, for
 	// the coverage note when no seat can carry it.
 	UnmeasuredHarness string `json:"unmeasured_harness,omitempty"`
+	TruncatedPrompts  int    `json:"truncated_prompts,omitempty"`
 	// DoorbellUnpriced and OwnerUnpriced retain native unresolved-cost counts.
 	DoorbellUnpriced int64 `json:"doorbell_unpriced_tokens,omitzero"`
 	OwnerUnpriced    int64 `json:"owner_unpriced_tokens,omitzero"`
@@ -207,6 +208,8 @@ type WorkerUsage struct {
 	Handle   string   `json:"handle"`
 	Usage    []Usage  `json:"usage"`
 	Sessions []string `json:"harness_sessions,omitempty"`
+	// Models sums exact per-seat model ids over the trailing windows.
+	Models []ModelUsage `json:"models,omitempty"`
 }
 
 // Public usage types are allow-listed. The private snapshot retains native
@@ -274,6 +277,7 @@ func publicSeatTurn(row SeatTurns) SeatTurns {
 		DoorbellListPriceCost: row.DoorbellListPriceCost, OwnerListPriceCost: row.OwnerListPriceCost,
 		DoorbellListPriceMedian: row.DoorbellListPriceMedian, PromptsSince: row.PromptsSince,
 		Unmeasured: row.Unmeasured, UnmeasuredHarness: row.UnmeasuredHarness,
+		TruncatedPrompts: row.TruncatedPrompts,
 		DoorbellUnpriced: row.DoorbellUnpriced, OwnerUnpriced: row.OwnerUnpriced,
 		DoorbellListPriceUnpriced: row.DoorbellListPriceUnpriced,
 		OwnerListPriceUnpriced:    row.OwnerListPriceUnpriced,
@@ -316,6 +320,7 @@ func publicUsageView(view *UsageView) *UsageView {
 		for _, worker := range account.Workers {
 			outAccount.Workers = append(outAccount.Workers, WorkerUsage{
 				Session: worker.Session, Handle: worker.Handle, Usage: publicUsages(worker.Usage),
+				Models: publicModelUsages(worker.Models),
 			})
 		}
 		out.Accounts = append(out.Accounts, outAccount)
@@ -384,8 +389,15 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 // the fleet sums every session over the trailing windows instead: a sum
 // never mixes window definitions. It is pure; r.Now dates the windows.
 func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
+	return WithUsageModelObservations(m, r, mapping, r.ModelObservations(mapping))
+}
+
+// WithUsageModelObservations accepts native evidence derived before plan
+// enrichment splits physical homes into account groups. The usage projection
+// and its private observations therefore retain their distinct scan facts.
+func WithUsageModelObservations(m Model, r usage.Report, mapping usage.Mapping, observations []usage.ModelObservation) Model {
 	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf,
-		modelObservations: r.ModelObservations(mapping)}
+		modelObservations: slices.Clone(observations)}
 	for _, c := range m.Conversations {
 		stop, ok := r.PiModelStops[c.SessionFile]
 		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {
@@ -429,6 +441,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		otherSpend := spendState{}
 		workerSpend := map[usage.RosterKey]*spendState{}
 		workerCounts := map[usage.RosterKey][]usage.Counts{}
+		workerModels := map[usage.RosterKey]modelSums{}
 		workerAsOf := map[usage.RosterKey][]time.Time{}
 		workerLast := map[usage.RosterKey]*lastCounts{}
 		models := modelSums{}
@@ -446,7 +459,15 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			addModelSpend(s, windows, au.Partial, models)
 			addModelSpend(s, trailing, au.Partial, fleetModels, byKind[k].models)
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
-			if t := s.Turns(trailing[len(trailing)-1].from, trailing[len(trailing)-1].to); mapped && t != nil {
+			var t *usage.Turns
+			if mapped {
+				if workerModels[key] == nil {
+					workerModels[key] = modelSums{}
+				}
+				addModelSpend(s, trailing, au.Partial, workerModels[key])
+				t = s.Turns(trailing[len(trailing)-1].from, trailing[len(trailing)-1].to)
+			}
+			if t != nil {
 				if seatTurns[key] == nil {
 					seatTurns[key] = &usage.Turns{}
 				}
@@ -492,6 +513,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			}
 		}
 		for key, w := range workers {
+			w.Models = workerModels[key].view(trailing)
 			for i, win := range windows {
 				w.Usage = append(w.Usage, makeUsage(win, workerCounts[key][i], workerAsOf[key][i], au.Partial, workerSpend[key].unknown()))
 			}
@@ -917,7 +939,8 @@ func earlier(a, b time.Time) time.Time {
 
 // mergeTurns folds one session's turns into a seat's running totals.
 func mergeTurns(into, from *usage.Turns) {
-	if into.From.IsZero() || from.From.Before(into.From) {
+	into.Truncated += from.Truncated
+	if !from.From.IsZero() && (into.From.IsZero() || from.From.Before(into.From)) {
 		into.From = from.From
 	}
 	into.Doorbell.Turns += from.Doorbell.Turns
@@ -935,11 +958,12 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 	var out []SeatTurns
 	for key, t := range seatTurns {
 		st := SeatTurns{
-			Session:       key.Session,
-			Handle:        key.Handle,
-			DoorbellTurns: t.Doorbell.Turns,
-			OwnerTurns:    t.Owner.Turns,
-			PromptsSince:  t.From,
+			Session:          key.Session,
+			Handle:           key.Handle,
+			DoorbellTurns:    t.Doorbell.Turns,
+			OwnerTurns:       t.Owner.Turns,
+			PromptsSince:     t.From,
+			TruncatedPrompts: t.Truncated,
 		}
 		if unmeasured[key] {
 			st.Unmeasured, st.UnmeasuredHarness = 1, harness[key]
@@ -948,11 +972,13 @@ func seatTurnsView(seatTurns map[usage.RosterKey]*usage.Turns, unmeasured map[us
 		st.OwnerCost = t.Owner.Cost
 		st.DoorbellListPriceCost = t.Doorbell.ListPriceValue()
 		st.OwnerListPriceCost = t.Owner.ListPriceValue()
-		if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
-			st.DoorbellMedian = &m
-		}
-		if m, ok := t.Doorbell.ListPriceMedian(t.DoorbellTurns); ok {
-			st.DoorbellListPriceMedian = &m
+		if t.Truncated == 0 {
+			if m, ok := t.Doorbell.Median(t.DoorbellTurns); ok {
+				st.DoorbellMedian = &m
+			}
+			if m, ok := t.Doorbell.ListPriceMedian(t.DoorbellTurns); ok {
+				st.DoorbellListPriceMedian = &m
+			}
 		}
 		st.DoorbellUnpriced = t.Doorbell.Unpriced
 		st.OwnerUnpriced = t.Owner.Unpriced
@@ -991,7 +1017,7 @@ func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey
 		names[harness[key]] = true
 	}
 	var out []string
-	for _, h := range []string{usage.Claude, usage.Codex, usage.Pi} {
+	for _, h := range []string{usage.Claude, usage.Codex, usage.Pi, usage.Agy} {
 		if names[h] {
 			out = append(out, h)
 			delete(names, h)

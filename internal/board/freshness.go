@@ -64,4 +64,5 @@ func MarkStale(m *Model) {
 	}
 	m.PublishedAgeSeconds = max(0, int64(nowAge(*m)/time.Second))
 	m.Stale = CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
+	markMachineHistoryFreshness(*m, m.MachineHistory)
 }

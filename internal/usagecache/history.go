@@ -124,6 +124,19 @@ func (s *HistoryStore) StatHistoryView() (int64, int64, error) {
 	return info.Size(), info.ModTime().UnixNano(), nil
 }
 
+// StatHistoryJournal cheaply detects a changed publication attempt without
+// decoding collection or transcript state.
+func (s *HistoryStore) StatHistoryJournal() (int64, int64, error) {
+	info, err := os.Lstat(filepath.Join(s.dir, historyJournal))
+	if err != nil {
+		return 0, 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, 0, fmt.Errorf("history journal: %w: not a regular file", edge.ErrCorrupt)
+	}
+	return info.Size(), info.ModTime().UnixNano(), nil
+}
+
 // SaveHistoryView accepts one bounded document from the history merger.
 func (s *HistoryStore) SaveHistoryView(data []byte) error {
 	return s.save(historyViewFile, maxHistoryIndex, json.RawMessage(data))

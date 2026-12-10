@@ -65,14 +65,31 @@ Required repository configuration:
 
 If **Resolve merged release pull request** fails before tagging, re-run the failed jobs in the same **Release Tag** run after GitHub links the merged PR to the commit.
 
-For a failed publication, dispatch **Release** (`release.yml`) with the
-existing tag instead of creating or moving a tag:
+For failed artifact publication, dispatch **Release** (`release.yml`) with
+the existing tag instead of creating or moving a tag. Leave
+`skip-skill-publish` enabled unless this run must also publish skills. Use
+`goreleaser-config-from-workflow-ref` only when recovering a tag whose
+packaging configuration failed; it builds the tag source with the dispatched
+ref's packaging configuration.
 
-- Leave `skip-skill-publish` enabled unless skill publication also needs
-  recovery.
-- Use `goreleaser-config-from-workflow-ref` only when recovering a tag whose
-  packaging configuration failed; it builds the tag source with the dispatched
-  ref's packaging configuration.
+For skill-only recovery after the immutable GitHub release exists, do not
+repeat artifact publication through `release.yml`. Dispatch **Publish Skills**
+(`publish-skill.yml`) with the existing tag and no alias transfer:
+
+```bash
+gh workflow run publish-skill.yml --ref main -f tag=vX.Y.Z -f alias-from-skill=''
+```
+
+`--ref main` selects the current workflow; `tag` selects the immutable skill
+contents. In the Actions UI, select **main** under **Use workflow from**, then
+enter `vX.Y.Z` only in **tag**. Do not select the release tag as the workflow
+ref: it contains historical publisher tooling. The current workflow refuses
+that selection before checkout or publication. A workflow stored on an older
+tag has no such guard; select `main` to use this protection.
+
+The dedicated workflow checks out the tag and default-branch publisher tooling.
+Follow its run to canonical registry verification. It does not build or upload
+release artifacts again.
 
 ## macOS codesigning and notarization
 

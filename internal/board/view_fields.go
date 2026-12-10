@@ -71,6 +71,17 @@ func (r DecisionRecord) MarshalJSON() ([]byte, error) {
 	return json.Marshal(viewDecisionRecord(r))
 }
 
+func costViewFields(m Model) map[string]any {
+	fields := map[string]any{}
+	if m.Usage != nil {
+		fields["usage"] = publicUsageView(m.Usage)
+	}
+	if m.MachineHistory != nil || m.MachineHistoryData != nil || m.UsageState == UsageOff {
+		fields["machine_history"] = machineHistoryFields(m)
+	}
+	return fields
+}
+
 func decisionFields(m Model) map[string]any {
 	rows := make([]viewDecision, 0, len(m.Decisions.Records))
 	for _, row := range m.Decisions.Records {

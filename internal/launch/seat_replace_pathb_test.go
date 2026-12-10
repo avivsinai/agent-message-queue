@@ -3,6 +3,7 @@
 package launch
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -887,5 +888,104 @@ func TestReplaceSeatPathBMovedAtPublicationRefusesAndPreservesBinding(t *testing
 	}
 	if _, hasJ, err := loadOptionalJournal(f.req.Root); err != nil || !hasJ {
 		t.Fatalf("expected journal preserved on moved-at-publication refusal, has=%v err=%v", hasJ, err)
+	}
+}
+
+func TestReplaceSeatPathBModelSwapRestoresStagedPreDispatchRefusal(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.CrashHook = func(stage string) error {
+		if stage == "seat_pathb_staged" {
+			ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+			if err != nil || ticket.State != ExecutionPending || ticket.RecoveryAttempt != nil {
+				t.Fatalf("staged ticket = %+v, %v", ticket, err)
+			}
+			return errors.New("stop before dispatch")
+		}
+		return nil
+	}
+	res := ReplaceSeat(f.req)
+	if res.ExitCode != 6 || res.Reason != "crash_injected" {
+		t.Fatalf("pre-dispatch staged refusal = %+v", res)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("pre-dispatch Path B declaration = %s, %v", got, err)
+	}
+}
+
+func TestReplaceSeatPathBModelSwapPersistsAcrossAckAndUncertainty(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		keep, fail bool
+	}{
+		{name: "model_only"},
+		{name: "keep_conversation_acknowledged", keep: true},
+		{name: "uncertain_dispatch_preserved", keep: true, fail: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newPathBSeatFixture(t, false)
+			f.req.Adapters[ClaudeProvider] = keepConversationTestMintTicket(t, f.req.Root, "coder")
+			path := filepath.Join(t.TempDir(), "launch.json")
+			data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"],"resume_policy":"resume"}]}`)
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			f.req.DeclarationPath, f.req.Model, f.req.KeepConversation = path, "new-model", tt.keep
+			f.req.ReloadConfig = func() (ProjectConfig, error) {
+				data, err := os.ReadFile(path)
+				if err != nil {
+					return ProjectConfig{}, err
+				}
+				return ParseProjectConfig(path, data)
+			}
+			f.req.Config = mustParseProjectConfig(t, path)
+			prior, err := LoadConversation(f.req.Root, "coder")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tt.fail {
+				f.onNewWindow = func(pane, _, _ string) { f.mu.Lock(); delete(f.panes, pane); f.mu.Unlock() }
+			} else {
+				f.onNewWindow = func(pane, handle, nonce string) {
+					ticket, err := LoadExecutionTicket(f.req.Root, handle)
+					if err != nil || !slices.Contains(ticket.TargetArgv, "new-model") {
+						t.Errorf("model launch = %+v, %v", ticket, err)
+						return
+					}
+					f.ackWG.Add(1)
+					go func() {
+						defer f.ackWG.Done()
+						f.ackPathBReplacement(handle, pane, nonce)
+					}()
+				}
+			}
+			res := ReplaceSeat(f.req)
+			if tt.fail {
+				if res.Reason != "seat_replace_exited_unconfirmed" || !res.DeclarationReplaced || res.SeatGeneration == "" {
+					t.Fatalf("uncertain model replacement = %+v", res)
+				}
+			} else if res.ExitCode != 0 || !res.DeclarationReplaced || res.SeatGeneration == "" {
+				t.Fatalf("model replacement = %+v remedy=%s", res, seatRemedy(res))
+			}
+			got, _ := os.ReadFile(path)
+			if !bytes.Contains(got, []byte(`"new-model"`)) || !bytes.Contains(got, []byte(`"lead"`)) {
+				t.Fatalf("model declaration = %s", got)
+			}
+			ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+			if err != nil || !slices.Contains(ticket.TargetArgv, "new-model") {
+				t.Fatalf("target argv = %+v, %v", ticket, err)
+			}
+			if tt.keep && ticket.ConversationID != prior.Identity.ID {
+				t.Fatalf("conversation = %q want %q", ticket.ConversationID, prior.Identity.ID)
+			}
+		})
 	}
 }

@@ -27,10 +27,12 @@ func newWatchFixture(t *testing.T, opened *atomic.Int32) (*eventScheduler, board
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := board.Snapshot{BaseRoot: base}
+	state := board.Snapshot{BaseRoot: base, BaseRootID: identity}
 	s := &eventScheduler{
-		run:  &syncRun{store: store, held: state},
-		root: func() (boardContext, error) { return boardContext{BaseRoot: base, Root: base}, nil },
+		run: &syncRun{store: store, held: state},
+		root: func() (boardContext, error) {
+			return boardContext{BaseRoot: base, Root: base, RootID: identity, BaseRootID: identity}, nil
+		},
 		open: func([]string) (directoryWatch, error) {
 			if opened != nil {
 				opened.Add(1)

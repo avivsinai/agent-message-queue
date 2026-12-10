@@ -632,6 +632,22 @@ func TestGhosttyReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 }
 
+func TestGhosttyReplaceSeatReportsAcknowledgementTimeout(t *testing.T) {
+	f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+	f.onSubmit = func(LaunchJournal) {} // The replacement never acknowledges.
+	polls := 0
+	f.base.backend.sleep = func(context.Context, time.Duration) error {
+		polls++
+		if polls > 1 {
+			t.Fatal("acknowledgement timeout did not stop polling")
+		}
+		return context.DeadlineExceeded
+	}
+	if res := ReplaceSeat(f.replace); res.ExitCode != 6 || res.Reason != "seat_replace_exited_unconfirmed" {
+		t.Fatalf("unacknowledged replacement = %+v", res)
+	}
+}
+
 func TestGhosttyRemoveSeatHappyPathAndRefusals(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -898,4 +914,11 @@ func TestGhosttyReplaceSeatDispatchedSplitIntentNeverAutoRollsBack(t *testing.T)
 	if j, hasJ, err := loadOptionalJournal(f.replace.Root); err != nil || !hasJ || j.SeatOp == nil || j.SeatOp.Phase != SeatOpPhaseIntent || !j.SeatOp.Dispatched {
 		t.Fatalf("indeterminate intent journal must be preserved: has=%v j=%+v err=%v", hasJ, j, err)
 	}
+}
+
+func TestGhosttyModelDeclarationPersistence(t *testing.T) {
+	exerciseBackendModelDeclaration(t, func(t *testing.T) (SeatReplaceRequest, string) {
+		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		return f.replace, f.priorConv.Identity.ID
+	})
 }

@@ -415,6 +415,10 @@ and still runs finish. For an already merged PR, a seat other than the assignee 
 or `user`, both commands require the card's `external_ref` to name the PR
 (`gh-<number>`) or the PR body to contain a `Bead: <item>` trailer. The requester
 or `user` can supply the PR number when neither link exists.
+When several PRs name the item, pass the merged PR number to finish. For example,
+pass the repair PR number when both the original and its repair name the item.
+The requester or `user` can also finish with `--disposition done --reason "<reason>"`
+without looking up a PR.
 After an owner move, the original requester keeps finish authority for the
 moved assignment. When that requester finishes it, the owner receives a
 notice on the item thread. If the result says `bus_closed: false`, the
@@ -637,6 +641,10 @@ so it can activate an approval dialog. See
 [Wake operations](docs/wake-operations.md#plain-doorbell-and-the-opt-in-dialog-guard)
 for the opt-in dialog guards, attended seats and the macOS input guard. `amq coop exec`
 prints which dialog guard a seat uses; choose `none` when no synthetic input
+
+A revision-10 pi bridge steers only the wake's urgent mail at pi's next tool
+boundary; it never interrupts a running command or grants task authority.
+See [pi bridge protocol](docs/pi-bridge-protocol.md#bridge-revision-10-urgent-wake-steering).
 is permitted. On an attended seat the person reads the notice and mentions
 the mail at the next prompt; nothing is typed into the terminal. Only the harness's documented, version-checked guard can reduce dialog
 collisions. A wake binary that knows the `attended` key honours it and reports

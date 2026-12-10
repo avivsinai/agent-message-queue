@@ -68,6 +68,7 @@ type wakeStateUnixFixture struct {
 
 func newWakeStateUnixFixture(t *testing.T, arg string) wakeStateUnixFixture {
 	t.Helper()
+	requireInjectViaFixtureHome(t)
 	root := secureTempDirForTest(t)
 	injector := filepath.Join(root, "injector")
 	if err := os.WriteFile(injector, []byte("fixture"), 0o700); err != nil {

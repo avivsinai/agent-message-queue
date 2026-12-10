@@ -1048,6 +1048,8 @@ Options:
         Disable automatic replacement by a newer installed AMQ image
   -preview-len int
         Max subject preview length (default 48)
+  -re-ring-after duration
+        Re-ring an undrained bridgeless Pi terminal doorbell once after this delay (0 = never) (default 3m0s)
   -retry-until string
         Doorbell acknowledgement: drained or injected (default "drained")
   -root string
@@ -1909,7 +1911,7 @@ Finish requires a verified merged PR or a requester/owner disposition and reason
 
 Options:
   -head string
-        Full reviewed commit ID
+        Full reviewed commit ID. When dispatch.require_different_review_model is enabled in base-root meta/config.json, a bound GO must confirm a different model.
   -json
         Emit JSON output
   -me string
@@ -2174,6 +2176,8 @@ Options:
         Agent handle (or AM_ME)
   -preview-len int
         Max subject preview length (default 48)
+  -re-ring-after duration
+        Re-ring an undrained bridgeless Pi terminal doorbell once after this delay (0 = never) (default 3m0s)
   -reset
         Replace the settings file with exactly the given setting flags (none = no overrides)
   -root string
@@ -3157,9 +3161,9 @@ Options:
 ```text
 $ amq launch seat replace --help
 Usage:
-  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--keep-conversation] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
+  amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID] [--keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]
 
-Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation, or its saved conversation after a model-only change, without touching surviving sibling seats. Run from outside the target session.
+Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID, replace the declared model. Add --keep-conversation to resume the saved conversation without touching surviving sibling seats. Run from outside the target session.
 Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).
 Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.
 
@@ -3175,7 +3179,9 @@ Options:
   -json
         Emit amq/launch-seat/v1
   -keep-conversation
-        Resume the saved conversation after a model-only declaration change
+        Resume the saved conversation during replacement
+  -model string
+        Change this seat's declared --model value during replacement
   -root string
         Existing named session root under the current project
   -session string

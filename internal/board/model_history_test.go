@@ -19,7 +19,7 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 	}
 	fields := []string{
 		"task", "model", "model_status", "model_reason", "team", "seat", "lead", "repo_label", "size", "repo", "sha",
-		"delivered_at", "first_verdict", "rounds", "final_verdict",
+		"delivered_at", "first_verdict", "rounds", "final_verdict", "settled_at",
 		"escaped", "false_done", "cost", "audited",
 	}
 	if len(got) != len(fields) {
@@ -32,7 +32,7 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 	}
 	for _, field := range []string{
 		"lead", "size", "repo", "sha", "delivered_at",
-		"first_verdict", "final_verdict", "escaped",
+		"first_verdict", "final_verdict", "settled_at", "escaped",
 	} {
 		if string(got[field]) != "null" {
 			t.Errorf("unknown %s = %s, want null", field, got[field])
