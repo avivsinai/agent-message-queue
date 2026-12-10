@@ -40,6 +40,16 @@ initiator offers records from its `bridge/tx/<peer>/` outbox; the receiver
 files each wanted record into the destination Maildir and answers with a
 signed `STORED` receipt.
 
+An operator may configure `amq-bridge sync --dial` to run a transport argv
+for each exchange. The command appends the remote `listen --stdio` flags and
+uses protocol pipes rather than inheriting the caller's stdin. A per-exchange
+child has a timeout and its own process group on Unix; it is never restarted
+or kept alive. A per-root/peer nonblocking exchange lock makes concurrent
+sync or listen calls refuse `bridge exchange busy` rather than race the
+transaction cursor. Responder listen also has an idle-input timeout. Dial
+configuration is operator-owned user state outside the queue root, with an
+absolute resolved executable and safe remote path arguments.
+
 The manually operated **`amq-bridge apply-file`** path remains available for
 recovery and file-based exchange. It verifies one complete envelope file
 under `bridge/drop/` and uses the same local apply and receipt rules; it is not a remote drain or a Maildir synchronizer.

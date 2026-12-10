@@ -36,6 +36,8 @@ func runBridge(args []string) error {
 		return runRetainedCommand("listen", func() error { return runListen(args[1:]) })
 	case "sync":
 		return runRetainedCommand("sync", func() error { return runSync(args[1:]) })
+	case "dial":
+		return runRetainedCommand("dial", func() error { return runDial(args[1:]) })
 	case "enqueue":
 		return runRetainedCommand("enqueue", func() error { return runEnqueue(args[1:]) })
 	case "peer":
@@ -69,7 +71,7 @@ type exitError struct{ code int }
 func (e exitError) Error() string { return fmt.Sprintf("exit %d", e.code) }
 
 func commandsList() string {
-	return "identity, trust, apply-file, listen, sync, enqueue, peer, up, status, discard"
+	return "identity, trust, apply-file, listen, sync, dial, enqueue, peer, up, status, discard"
 }
 
 func runRetainedCommand(name string, run func() error) error {
@@ -82,6 +84,13 @@ func runRetainedCommand(name string, run func() error) error {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "amq-bridge %s: %v\n", name, err)
+	var command commandError
+	if errors.As(err, &command) {
+		return exitError{code: command.code}
+	}
+	if errors.Is(err, errExchangeBusy) {
+		return exitError{code: 1}
+	}
 	if strings.Contains(err.Error(), "unexpected arguments") || strings.Contains(err.Error(), "is required") || strings.Contains(err.Error(), "not allowed with enqueue") {
 		return exitError{code: 2}
 	}
