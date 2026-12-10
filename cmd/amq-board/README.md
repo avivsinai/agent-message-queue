@@ -840,6 +840,14 @@ not how well an agent worked. The owner-wait line reports how long
 your own requests waited on you, blocking ones apart, and what still
 waits now.
 
+Retro JSON also has an `owner_audits` list. Each row identifies a retained
+review finding by `reviewed_event` and zero-based `index`. A decided row has
+`disposition` and `decision_message_id`; an unknown row has `reason_code`:
+`unaudited`, `missing_ref`, `duplicate`, `not_owner`, or `conflict`. Only the
+owner's exact `user/outbox/sent` decision qualifies. A matching reviewed event
+and task are required, and multiple conflicting decisions stay unknown. The
+list contains no message bodies. Text retro does not add these rows.
+
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.

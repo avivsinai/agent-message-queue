@@ -139,7 +139,11 @@ func TestProjectOwnerAuditsUnknownReasons(t *testing.T) {
 			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree}, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
 		}},
 		{"ambiguous reviewed event", "conflict", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
-			f.reviewed(reviewed, "-second", "other", 1)
+			f.reviewed(reviewed, "-second", "demo", 1)
+			key := f.root + "#" + reviewed + "-second"
+			message := f.state.Messages[key]
+			message.EvidenceHash = "different-message-evidence"
+			f.state.Messages[key] = message
 			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
 		}},
 	} {

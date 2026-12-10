@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -26,9 +27,10 @@ type ownerAuditRef struct {
 }
 
 type reviewedFindings struct {
-	task       string
-	findings   int
-	conflicted bool
+	task         string
+	findings     int
+	evidenceHash string
+	conflicted   bool
 }
 
 type ownerAuditCandidate struct {
@@ -52,7 +54,7 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 		}
 		origin, exists := origins[message.ID]
 		if !exists {
-			origins[message.ID] = reviewedFindings{task: task, findings: count}
+			origins[message.ID] = reviewedFindings{task: task, findings: count, evidenceHash: message.EvidenceHash}
 			continue
 		}
 		if origin.task != task {
@@ -62,6 +64,9 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 		if origin.findings != count {
 			origin.conflicted = true
 			origin.findings = max(origin.findings, count)
+		}
+		if origin.evidenceHash != message.EvidenceHash {
+			origin.conflicted = true
 		}
 		origins[message.ID] = origin
 	}
@@ -203,6 +208,9 @@ func reviewedEventFindings(message Message) (string, int, bool) {
 
 func rawDecisionRefs(context map[string]any) []ownerAuditRef {
 	reviewedEvent, _ := context["reviewed_event"].(string)
+	if fsq.ValidateMessageFilename(reviewedEvent+".md") != nil {
+		return nil
+	}
 	dispositions, _ := context["dispositions"].([]any)
 	refs := []ownerAuditRef{}
 	for _, raw := range dispositions {
