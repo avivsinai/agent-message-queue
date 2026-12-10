@@ -81,8 +81,40 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 
 func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
 	audit := markNativeStrings(reflect.ValueOf(OwnerAudit{}), "OwnerAudit", marked).Interface().(OwnerAudit)
+	batch := OwnerAuditBatch{
+		Version: 1, Task: "demo-1", ReviewedEvent: ownerAuditMessageID(1),
+		Findings: []OwnerAuditBatchFinding{{Index: 0, Severity: "med", Miss: "X2", InBrief: true, Summary: "The failed read path is untested."}},
+		review:   &Message{Root: "/fixture/base", Namespace: "/fixture/base", Subject: "private review title", Body: "private review prose " + fixtureNativeSessionID},
+	}
+	batch = markNativeStrings(reflect.ValueOf(batch), "OwnerAuditBatch", marked).Interface().(OwnerAuditBatch)
+	question := markNativeStrings(reflect.ValueOf(NewOwnerAuditQuestion(batch)), "OwnerAuditQuestion", marked).Interface().(OwnerAuditQuestion)
+	item := OwnerItem{ID: "owner-audit", Kind: "question", Title: "Owner review audit", Audit: &batch}
+	model := Model{Inbox: Inbox{Items: []OwnerItem{item}}, Config: DefaultConfig(), Version: "fixture", GeneratedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	// The unexported source pointer survives the public projection. Check its
+	// evidence explicitly because reflection cannot plant markers in it.
+	guard := func(name string, render func() ([]byte, error)) func() ([]byte, error) {
+		return func() ([]byte, error) {
+			data, err := render()
+			if err != nil {
+				return nil, err
+			}
+			for _, private := range []string{"/fixture/base", "private review title", "private review prose", fixtureNativeSessionID} {
+				if bytes.Contains(data, []byte(private)) {
+					return nil, fmt.Errorf("%s exposed private review evidence", name)
+				}
+			}
+			return data, nil
+		}
+	}
 	return map[string]func() ([]byte, error){
-		"retro-owner-audits/json": func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+		"retro-owner-audits/json":      func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+		"retro-owner-audit-batch/json": guard("owner-audit batch JSON", func() ([]byte, error) { return json.Marshal(question) }),
+		"inbox-owner-audit/json":       guard("owner-audit inbox JSON", func() ([]byte, error) { return json.Marshal(item) }),
+		"inbox-owner-audit/html": guard("owner-audit inbox HTML", func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, model, "fixture")
+			return []byte(out.String()), err
+		}),
 	}
 }
 

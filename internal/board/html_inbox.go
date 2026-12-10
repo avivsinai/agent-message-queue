@@ -125,6 +125,7 @@ type pageOwnerAudit struct {
 type pageOwnerAuditFinding struct {
 	Number, Index int
 	Label, Link   string
+	Summary       string
 }
 
 type pageMail struct {
@@ -287,7 +288,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			}
 			name, _ := reviewaudit.MissName(finding.Miss)
 			label := finding.Severity + " / " + name + " · " + brief
-			pi.Audit.Findings = append(pi.Audit.Findings, pageOwnerAuditFinding{Number: finding.Index + 1, Index: finding.Index, Label: label, Link: reviewLink})
+			pi.Audit.Findings = append(pi.Audit.Findings, pageOwnerAuditFinding{Number: finding.Index + 1, Index: finding.Index, Label: label, Link: reviewLink, Summary: finding.Summary})
 		}
 		if it.question != nil {
 			answer := it.question.copy("complete: review audit", format.KindDecision, "Owner review dispositions.")

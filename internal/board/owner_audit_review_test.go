@@ -33,6 +33,12 @@ func TestOwnerAuditReviewMatchesOnlyTheExactEvent(t *testing.T) {
 	if f.state.reviewForAudit(wrongTask) != nil || f.state.reviewForAudit(wrongIndex) != nil {
 		t.Fatal("mismatched task or index linked a review")
 	}
+	wrongSummary := batch
+	wrongSummary.Findings = append([]OwnerAuditBatchFinding(nil), batch.Findings...)
+	wrongSummary.Findings[0].Summary = "Different summary text."
+	if f.state.reviewForAudit(wrongSummary) != nil {
+		t.Fatal("mismatched summary linked a review")
+	}
 	duplicate := f.state.Messages[f.root+"#"+eventID]
 	duplicate.Namespace = "another-root"
 	duplicate.Key = duplicate.Namespace + "#" + eventID

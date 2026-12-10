@@ -309,6 +309,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .audit-finding { min-inline-size: 0; margin: 0; padding: .75rem 0 0; border: 0; border-block-start: 1px solid var(--divider); }
 .audit-finding legend { padding: 0; font-weight: 600; }
 .audit-meta { margin: .375rem 0 0; color: var(--muted); font-size: .875rem; }
+.audit-finding-summary { max-inline-size: 65ch; margin: .5rem 0 0; line-height: 1.5; overflow-wrap: anywhere; }
 .audit-source { margin-top: .5rem; font-size: .875rem; }
 .audit-source a, .review-nav a { display: inline-flex; align-items: center; min-height: 2.75rem; }
 .review-sheet { max-width: 70ch; margin: 0 auto; padding: 1.25rem; }

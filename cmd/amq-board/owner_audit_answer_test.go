@@ -15,9 +15,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
+const ownerAuditSummaryForHTML = "The <unsafe> case & initial errors are not tested."
+
 func ownerAuditTestDocument() board.OwnerAuditQuestion {
 	return board.NewOwnerAuditQuestion(board.OwnerAuditBatch{Version: 1, Task: "demo-1", ReviewedEvent: "2026-01-02T03-04-05.006Z_pid123_abcd1234", Findings: []board.OwnerAuditBatchFinding{
-		{Index: 0, Severity: "high", Miss: "X1", InBrief: true},
+		{Index: 0, Severity: "high", Miss: "X1", InBrief: true, Summary: ownerAuditSummaryForHTML},
 		{Index: 1, Severity: "med", Miss: "X2", InBrief: false},
 	}})
 }
@@ -53,6 +55,11 @@ func TestOwnerAuditBrowserAnswerIsOneTypedDecision(t *testing.T) {
 		}
 		if !slices.Contains(entry.Labels, "done") || decision.Dispositions[0].Disposition != reviewaudit.Agree || decision.Dispositions[1].Disposition != reviewaudit.FalseAlarm {
 			t.Fatalf("decision dispositions = %#v, labels=%v", decision.Dispositions, entry.Labels)
+		}
+		want, _ := json.Marshal(f.ownerAuditDecisionContext())
+		got, _ := json.Marshal(entry.Context)
+		if string(got) != string(want) {
+			t.Fatalf("owner decision was not canonical: %s; want %s", got, want)
 		}
 	}
 	if matches != 1 {
@@ -221,13 +228,16 @@ func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 	if !strings.Contains(body, "--kind decision") || !strings.Contains(body, "@dispositions.json") || !strings.Contains(body, "Owner review dispositions.") {
 		t.Fatalf("audit fallback is not a typed decision:\n%s", body)
 	}
-	for _, want := range []string{"high / Tests missing or weak · The brief asked for this", "med / Edge or error path missed · Not in the brief", "<legend>Finding 1</legend>", "<legend>Finding 2</legend>", "Read the review for finding 1", "Read the review for finding 2"} {
+	for _, want := range []string{"high / Tests missing or weak · The brief asked for this", "med / Edge or error path missed · Not in the brief", "The &lt;unsafe&gt; case &amp; initial errors are not tested.", "<legend>Finding 1</legend>", "<legend>Finding 2</legend>", "Read the review for finding 1", "Read the review for finding 2"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("audit metadata lacks %q:\n%s", want, body)
 		}
 	}
 	if strings.Contains(body, "<legend>Finding 0</legend>") {
 		t.Fatal("audit finding ordinals must start at one")
+	}
+	if strings.Contains(body, "The <unsafe>") || strings.Count(body, `class="audit-finding-summary"`) != 1 {
+		t.Fatal("summary must be escaped once, and absent for the legacy finding")
 	}
 	reviewURL := "review?event=" + url.QueryEscape(f.reviewedEvent)
 	if !strings.Contains(body, `href="`+reviewURL+`" target="_blank" rel="noopener"`) {

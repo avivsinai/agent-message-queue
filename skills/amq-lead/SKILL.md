@@ -98,11 +98,11 @@ Enable this only in the user's `~/.amq/board.json`, with
 Neither `sync` nor the gate sends a question or starts a timer. After a fresh
 sync, run `amq-board retro --gate owner-audit --json`: exit 0 means due, 3
 means not due, and 1 means error. When due, obtain the batch once with
-`amq-board retro --owner-audit-batch --json` and send exactly its `context`
-and `question_text`:
+`amq-board retro --owner-audit-batch --json` and send exactly its `subject`,
+`context`, and `question_text`:
 
 ```sh
-amq send --me lead --to user --kind question --labels owner-audit --follow-up 48h --context '<context JSON>' --body '<exact question_text>'
+amq send --me lead --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>' --context '<context JSON>' --body '<exact question_text>'
 ```
 
 Do not add finding prose. Each Inbox finding shows its task-tag miss name and

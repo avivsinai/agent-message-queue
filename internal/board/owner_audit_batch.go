@@ -20,12 +20,14 @@ const (
 	OwnerAuditDeclinedLabel = "owner-audit-declined"
 )
 
-// OwnerAuditBatchFinding is public task-event metadata, never finding prose.
+// OwnerAuditBatchFinding is public finding metadata with an optional
+// bounded summary, never the review body.
 type OwnerAuditBatchFinding struct {
 	Index    int    `json:"index"`
 	Severity string `json:"sev"`
 	Miss     string `json:"miss"`
 	InBrief  bool   `json:"in_brief"`
+	Summary  string `json:"summary,omitempty"`
 }
 
 // OwnerAuditBatch samples one immutable reviewed event.
@@ -40,6 +42,7 @@ type OwnerAuditBatch struct {
 // OwnerAuditQuestion is the read-only batch document for the lead to send.
 type OwnerAuditQuestion struct {
 	Schema       string          `json:"schema"`
+	Subject      string          `json:"subject"`
 	Batch        OwnerAuditBatch `json:"batch"`
 	Context      map[string]any  `json:"context"`
 	QuestionText string          `json:"question_text"`
@@ -112,6 +115,39 @@ func (s Snapshot) selectOwnerAuditBatch(maxFindings int, preferredVerdict string
 	return batch, true
 }
 
+func ownerAuditFindingSummary(finding map[string]any) (string, bool) {
+	raw, present := finding["summary"]
+	if !present {
+		return "", true
+	}
+	summary, ok := raw.(string)
+	if !ok || format.ValidateFindingSummary(summary) != nil {
+		return "", false
+	}
+	return summary, true
+}
+
+func ownerAuditSummaryFields(raw any) bool {
+	batch, ok := raw.(map[string]any)
+	if !ok {
+		return false
+	}
+	findings, ok := batch["findings"].([]any)
+	if !ok {
+		return false
+	}
+	for _, raw := range findings {
+		finding, ok := raw.(map[string]any)
+		if !ok {
+			return false
+		}
+		if _, ok := ownerAuditFindingSummary(finding); !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func candidateOwnerAuditEvent(message Message) (ownerAuditEvent, bool) {
 	event := ownerAuditEvent{message: message}
 	if message.ContextError != "" || message.Context["event"] != "reviewed" {
@@ -138,10 +174,11 @@ func candidateOwnerAuditEvent(message Message) (ownerAuditEvent, bool) {
 		sev, _ := finding["sev"].(string)
 		miss, _ := finding["miss"].(string)
 		inBrief, boolOK := finding["in_brief"].(bool)
-		if (sev != "high" && sev != "med" && sev != "low") || len(miss) != 2 || miss[0] != 'X' || miss[1] < '1' || miss[1] > '8' || !boolOK {
+		summary, summaryOK := ownerAuditFindingSummary(finding)
+		if (sev != "high" && sev != "med" && sev != "low") || len(miss) != 2 || miss[0] != 'X' || miss[1] < '1' || miss[1] > '8' || !boolOK || !summaryOK {
 			return ownerAuditEvent{}, false
 		}
-		event.findings = append(event.findings, OwnerAuditBatchFinding{Index: i, Severity: sev, Miss: miss, InBrief: inBrief})
+		event.findings = append(event.findings, OwnerAuditBatchFinding{Index: i, Severity: sev, Miss: miss, InBrief: inBrief, Summary: summary})
 	}
 	return event, true
 }
@@ -154,7 +191,7 @@ func ParseOwnerAuditBatch(context map[string]any) (OwnerAuditBatch, bool) {
 		return batch, false
 	}
 	data, err := json.Marshal(raw)
-	if err != nil || json.Unmarshal(data, &batch) != nil || batch.Version != 1 || fsq.ValidateMessageFilename(batch.ReviewedEvent+".md") != nil {
+	if err != nil || !ownerAuditSummaryFields(raw) || json.Unmarshal(data, &batch) != nil || batch.Version != 1 || fsq.ValidateMessageFilename(batch.ReviewedEvent+".md") != nil {
 		return OwnerAuditBatch{}, false
 	}
 	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: batch.Task}); err != nil || len(batch.Findings) == 0 || len(batch.Findings) > 10 {
@@ -172,14 +209,21 @@ func ParseOwnerAuditBatch(context map[string]any) (OwnerAuditBatch, bool) {
 
 // NewOwnerAuditQuestion prepares exact text. It performs no delivery.
 func NewOwnerAuditQuestion(batch OwnerAuditBatch) OwnerAuditQuestion {
-	return OwnerAuditQuestion{Schema: OwnerAuditBatchSchema, Batch: batch, Context: batch.Context(), QuestionText: batch.QuestionText()}
+	return OwnerAuditQuestion{
+		Schema: OwnerAuditBatchSchema, Subject: fmt.Sprintf("Audit %d review findings for %s", len(batch.Findings), batch.Task),
+		Batch: batch, Context: batch.Context(), QuestionText: batch.QuestionText(),
+	}
 }
 
 // Context is the nested batch proof carried by the lead's owner question.
 func (batch OwnerAuditBatch) Context() map[string]any {
 	findings := make([]any, 0, len(batch.Findings))
 	for _, finding := range batch.Findings {
-		findings = append(findings, map[string]any{"index": finding.Index, "sev": finding.Severity, "miss": finding.Miss, "in_brief": finding.InBrief})
+		value := map[string]any{"index": finding.Index, "sev": finding.Severity, "miss": finding.Miss, "in_brief": finding.InBrief}
+		if finding.Summary != "" {
+			value["summary"] = finding.Summary
+		}
+		findings = append(findings, value)
 	}
 	return map[string]any{"owner_audit": map[string]any{
 		"version": batch.Version, "task": batch.Task, "reviewed_event": batch.ReviewedEvent, "findings": findings,

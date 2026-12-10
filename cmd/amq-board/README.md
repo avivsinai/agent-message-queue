@@ -897,15 +897,17 @@ object gives `disabled`, `history_incomplete`, `open_quality_question`,
 
 When due, `amq-board retro --owner-audit-batch --json` deterministically
 selects unaudited findings from one reviewed event and emits its
-`amq/board-owner-audit-batch/v1` batch, context, and exact question text.
+`amq/board-owner-audit-batch/v1` batch, subject, context, and exact question text.
 The first batch prefers pass reviews; later batches alternate preference
 using the previous batch's reviewed verdict. It includes finding metadata,
 not review prose. These commands only read the published board; `sync`
-never proposes or sends a batch. The lead sends the context and question text through
-`amq send --to user --kind question --labels owner-audit --follow-up 48h`.
+never proposes or sends a batch. The lead sends the subject, context, and question text through
+`amq send --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>'`.
 
 Inbox numbers findings from 1 and shows each finding's severity and the
-miss name from the task-tag reference, not the bare miss code. Its link
+miss name from the task-tag reference, not the bare miss code. A finding's
+optional plain-text summary appears below that metadata; an absent summary
+adds no paragraph. Its link
 opens the exact retained review with `GET /<token>/review?event=<id>`,
 HTML-escaped with whitespace preserved. Only a unique source matching the
 current batch's task and findings qualifies; otherwise the route is 404.

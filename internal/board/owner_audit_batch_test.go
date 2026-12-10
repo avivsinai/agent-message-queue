@@ -24,13 +24,14 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	pass, fix := ownerAuditMessageID(1), ownerAuditMessageID(2)
 	f.reviewedVerdict(pass, "pass-task", "pass", "2026-01-01T00:00:00Z", 3)
 	passFindings := f.state.Messages[f.root+"#"+pass].Context["findings"].([]any)
+	passFindings[0].(map[string]any)["summary"] = "The failed read path is untested."
 	passFindings[1].(map[string]any)["in_brief"] = false
 	f.reviewedVerdict(fix, "fix-task", "fix", "2026-01-03T00:00:00Z", 1)
 	batch, ok := f.state.SelectOwnerAuditBatch(2)
 	if !ok || batch.Task != "pass-task" || batch.ReviewedEvent != pass || len(batch.Findings) != 2 {
 		t.Fatalf("capped batch = %#v, %v", batch, ok)
 	}
-	if batch.Findings[0].Index != 0 || batch.Findings[1].Index != 1 || batch.Findings[0].Severity != "med" || batch.Findings[0].Miss != "X2" || !batch.Findings[0].InBrief {
+	if batch.Findings[0].Index != 0 || batch.Findings[1].Index != 1 || batch.Findings[0].Severity != "med" || batch.Findings[0].Miss != "X2" || !batch.Findings[0].InBrief || batch.Findings[0].Summary != "The failed read path is untested." || batch.Findings[1].Summary != "" {
 		t.Fatalf("finding metadata = %#v", batch.Findings)
 	}
 	again, ok := f.state.SelectOwnerAuditBatch(2)
@@ -42,6 +43,17 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	if question.Schema != OwnerAuditBatchSchema || question.Context["owner_audit"] == nil {
 		t.Fatalf("question = %#v", question)
 	}
+	parsed, ok := ParseOwnerAuditBatch(question.Context)
+	if !ok || !reflect.DeepEqual(parsed.Findings, batch.Findings) {
+		t.Fatalf("summary round trip = %#v, %v; want %#v", parsed.Findings, ok, batch.Findings)
+	}
+	fields := question.Context["owner_audit"].(map[string]any)["findings"].([]any)
+	if fields[0].(map[string]any)["summary"] != "The failed read path is untested." {
+		t.Fatalf("summary not retained in question context: %#v", fields[0])
+	}
+	if _, present := fields[1].(map[string]any)["summary"]; present {
+		t.Fatal("a missing summary must stay absent, rather than become an empty placeholder")
+	}
 	for _, want := range []string{"pass-task", pass, "Finding 1", "Finding 2", "Edge or error path missed", "The brief asked for this", "Not in the brief", "false_alarm", "not_worth_it", "amq reply --me user", OwnerAuditDeclinedLabel} {
 		if !strings.Contains(question.QuestionText, want) {
 			t.Errorf("question text lacks %q:\n%s", want, question.QuestionText)
@@ -50,6 +62,13 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	data, err := json.Marshal(question)
 	if err != nil {
 		t.Fatal(err)
+	}
+	var published map[string]any
+	if err := json.Unmarshal(data, &published); err != nil {
+		t.Fatal(err)
+	}
+	if got := published["subject"]; got != "Audit 2 review findings for pass-task" {
+		t.Errorf("published subject = %v; want Audit 2 review findings for pass-task", got)
 	}
 	if strings.Contains(string(data), "private") || strings.Contains(string(data), f.root) {
 		t.Fatalf("question contains body or root paths: %s", data)
@@ -62,5 +81,33 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	next, ok := f.state.SelectOwnerAuditBatch(5)
 	if !ok || next.Task != "fix-task" || next.ReviewedEvent != fix {
 		t.Fatalf("next batch = %#v, %v; want retained fix review", next, ok)
+	}
+}
+
+func TestOwnerAuditRejectsMalformedFindingSummaries(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		summary any
+	}{
+		{name: "over 120 code points", summary: strings.Repeat("x", 121)},
+		{name: "control character", summary: "First line\nSecond line"},
+		{name: "bidi character", summary: "Left \u202eright"},
+		{name: "null rather than text", summary: nil},
+		{name: "absolute path", summary: "Inspect /srv/work/file before fixing."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwnerAuditFixture(t)
+			f.reviewedVerdict(ownerAuditMessageID(1), "demo-1", "fix", "2026-01-01T00:00:00Z", 1)
+			f.state.Messages[f.root+"#"+ownerAuditMessageID(1)].Context["findings"].([]any)[0].(map[string]any)["summary"] = tc.summary
+			if batch, ok := f.state.SelectOwnerAuditBatch(5); ok {
+				t.Fatalf("malformed source summary was accepted: %#v", batch)
+			}
+			batch := OwnerAuditBatch{Version: 1, Task: "demo-1", ReviewedEvent: ownerAuditMessageID(1), Findings: []OwnerAuditBatchFinding{{Index: 0, Severity: "high", Miss: "X1", InBrief: true}}}
+			context := batch.Context()
+			context["owner_audit"].(map[string]any)["findings"].([]any)[0].(map[string]any)["summary"] = tc.summary
+			if parsed, ok := ParseOwnerAuditBatch(context); ok {
+				t.Fatalf("malformed batch summary was accepted: %#v", parsed)
+			}
+		})
 	}
 }
