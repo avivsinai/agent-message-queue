@@ -116,11 +116,10 @@ func TestHostSendAndReplyQueueBridgeMessage(t *testing.T) {
 	}
 }
 
-// The refusal contract from review-s3-r1.md P2-1: a host-qualified send
-// with a local-only option must refuse with its own text and must never
-// reach amq-bridge. The bridge seams are stubbed to fail the test if put is
-// reached: without them the rows silently exec the machine's installed
-// amq-bridge, so the test passes whenever that binary happens to exit non-// zero.
+// A host-qualified send with a local-only option must refuse with its own
+// text and must never reach amq-bridge. The bridge seams are stubbed to
+// fail the test if put is reached: the old test stubbed nothing, so it
+// passed whenever an installed amq-bridge refused with a non-zero exit.
 func TestHostSendRejectsLocalOnlyOptions(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "alice")
 	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
