@@ -142,7 +142,10 @@ with no white space, control characters or bidi formatting characters.
 comparison is unavailable, such as a missing diff. Every finding requires
 `sev` (`high`, `med` or `low`), `miss` (`X1` through `X8`) and boolean
 `in_brief`. An empty findings list is valid. A `pass` verdict may retain
-findings, and a `takeover` may occur on round 1.
+findings, and a `takeover` may occur on round 1. A `reviewed` finding may
+also have an optional `summary`: [task-tag findings](../../amq-lead/references/task-tags.md#reviewed)
+define its plain-text content, 120-code-point limit, and omission behavior.
+Events without it remain valid.
 
 `amq send` and `amq reply` reject a known event with a missing or mistyped
 required member, an invalid enum or a label/context id mismatch as a usage

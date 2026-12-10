@@ -40,8 +40,13 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 A lead may add the optional `task:<id>` label and reviewed context to its existing review response or dispatch/finish message, never a separate metadata message. See the [task-tag schemas](references/task-tags.md); add `--labels fix-of:<id>` when an existing message assigns a fix for an escaped defect.
 
 ```sh
-amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}' --body "..."
+amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false,"summary":"The error path is untested."}],"false_done":true|false}' --body "..."
 ```
+
+A finding's optional `summary` uses the task-tag reference: one plain-text
+line of at most 120 Unicode code points. Do not include file paths, code,
+backtick markup, control characters, or bidi formatting characters. Omit it if you
+cannot give a useful summary; older findings do not need it.
 
 - **Independent review:** No person reads the code; a builder never reviews its own work (nor do you review what you built). Review by the `amq-reviewer` method.
 

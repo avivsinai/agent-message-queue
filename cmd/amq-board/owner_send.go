@@ -150,7 +150,10 @@ func ownerSendSpec() ownerActionSpec {
 			}
 			return plan, ""
 		},
-		preReserve: func(_ context.Context, store board.Store, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
+		preReserve: func(_ context.Context, store board.Store, model board.Model, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
+			if q.Session != "" && board.PublishedLeadHandle(model, q.Session) != q.Handle {
+				return "recipient is not the unique published lead of this session"
+			}
 			declarations := roster.For(plan.root, store.BaseRoot)
 			if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
 				return "recipient is not in the current session roster"
