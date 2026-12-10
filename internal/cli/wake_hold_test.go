@@ -19,6 +19,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 type wakeHoldHarness struct {
@@ -140,6 +141,107 @@ func (h *wakeHoldHarness) deadline() time.Time {
 }
 
 var wakeHoldRecommended = wakeHoldPolicy{normal: 5 * time.Minute, low: 30 * time.Minute}
+
+func TestWakePiNoBridgeReRingsUndrainedOnce(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.cfg.settings = defaultWakeSettings()
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial doorbells = %d, want 1", got)
+	}
+	h.advance(3*time.Minute - time.Second)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("doorbells before the re-ring delay = %d, want 0", got)
+	}
+	h.advance(time.Second)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("doorbells after the re-ring delay = %d, want 1", got)
+	}
+	h.advance(3 * time.Minute)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("doorbells after the only re-ring = %d, want 0", got)
+	}
+}
+
+func TestWakePiNoBridgeReRingDisabled(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.cfg.settings = defaultWakeSettings()
+	h.cfg.settings.reRingAfter = 0
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial doorbells = %d, want 1", got)
+	}
+	h.advance(3 * time.Minute)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("doorbells with re-ring disabled = %d, want 0", got)
+	}
+}
+
+func TestWakePiNoBridgeReRingDelayHotReloads(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.useSettingsFile(`{"schema":1,"settings":{"re_ring_after":"10m","defer_while_input":false}}`)
+	if !h.cfg.reloadSettings() {
+		t.Fatal("initial re-ring setting was not applied")
+	}
+	start := h.now
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial doorbells = %d, want 1", got)
+	}
+	h.useSettingsFile(`{"schema":1,"settings":{"re_ring_after":"1m","defer_while_input":false}}`)
+	if !h.cfg.reloadSettings() || !h.cfg.reRingChanged {
+		t.Fatal("live re-ring delay change was not observed")
+	}
+	h.scan(h.cfg)
+	if got, want := h.deadline(), start.Add(time.Minute); !got.Equal(want) {
+		t.Fatalf("retimed deadline = %v, want %v", got, want)
+	}
+	h.advance(time.Minute - time.Second)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("doorbells before the new delay = %d, want 0", got)
+	}
+	h.advance(time.Second)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("doorbells after the new delay = %d, want 1", got)
+	}
+}
+
+func TestWakePiNoBridgeDoesNotReRingDrained(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.cfg.settings = defaultWakeSettings()
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial doorbells = %d, want 1", got)
+	}
+	h.drain()
+	h.advance(3 * time.Minute)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("doorbells after the drain = %d, want 0", got)
+	}
+}
 
 func TestWakeHoldRecoveryRequiredPrecedesParkedOffer(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)

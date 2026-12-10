@@ -82,6 +82,7 @@ type wakeConfig struct {
 	settingsTicks             <-chan time.Time
 	holdPolicyChanged         bool                                             // consumed by the next inbox scan that builds holds
 	attendedChanged           bool                                             // an attended change reset the cohort: the next scan delivers what waits
+	reRingChanged             bool                                             // a new re-ring delay needs its pending deadline retimed
 	dialogSource              func(now time.Time) (wakeDialogState, error)     // reads .wake.dialog; nil = no dialog guard (direct loop tests)
 	piBridgeLivenessRead      func(now time.Time) (wakePiBridgeLiveness, bool) // reads the pi bridge heartbeat; nil = the real file read
 	piBridgeOwnerProof        func(pid int) error                              // proves the bridge pid is the wake owner process; nil = the real proof
@@ -657,6 +658,7 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 	}
 	// Only after the canonical check: a change is in force for this scan.
 	cfg.reloadSettings()
+	cfg.reRingChanged = false
 
 	var entries []os.DirEntry
 	var err error
@@ -1347,6 +1349,7 @@ func deliverNewMessageNotification(
 	}
 	now := cfg.wakeDoorbellNow()
 	previousCohort := cfg.doorbell.cohort
+	cfg.doorbell.retimeUndrainedReRing(now, cfg.settings.reRingAfter)
 	plan := cfg.doorbell.planHeld(now, currentPending, cfg.holds)
 	if plan.progress && cfg.startupReleaseAttempted && wakeCohortDrained(previousCohort, pending.physical) {
 		cfg.startupInputProven = true
@@ -1461,7 +1464,7 @@ func deliverNewMessageNotification(
 		persistWakeDoorbellStatusBestEffort(cfg)
 		return nil
 	}
-	forceFullLine := bridge.fullLine
+	forceFullLine := bridge.fullLine || cfg.doorbell.reRingPending()
 	guardedReminder := reminder && cfg.guardedInputEnabled() && !cfg.inputGuard.lastOwnRead.IsZero()
 	// A harness released from its trust dialog by its trust record alone
 	// may not accept input yet, so a write then does not confirm the
@@ -1537,10 +1540,18 @@ func deliverNewMessageNotification(
 				// A guarded reminder is a second full doorbell, and a busy
 				// agent takes it as one more message. One recovers a first
 				// doorbell the editor did not take; more would only repeat it.
-				// On a pi-family seat's terminal path (no bridge or pi exited,
-				// R3), a possibly-submitted write runs once per cohort and is
-				// never repeated while the turn that may hold it runs.
-				cfg.doorbell.parkCurrentCohort(cfg.wakeDoorbellNow())
+				if cfg.lastPiBridgeBypassDetail != "" && cfg.doorbell.reminderAttempts == 1 {
+					// A bridgeless Pi terminal write may precede the editor. Allow
+					// one delayed full re-ring while the message stays undrained,
+					// then park the cohort instead of repeating without a bound.
+					delay := cfg.settings.reRingAfter
+					cfg.doorbell.scheduleUndrainedReRing(cfg.wakeDoorbellNow(), delay)
+					if delay > 0 {
+						_ = writeWakeDiagnostic(cfg, "amq wake: undrained terminal doorbell re-rings once at %s\n", cfg.doorbell.nextAttempt.UTC().Format(time.RFC3339))
+					}
+				} else {
+					cfg.doorbell.parkCurrentCohort(cfg.wakeDoorbellNow())
+				}
 				persistWakeDoorbellStatusBestEffort(cfg)
 			}
 		}

@@ -56,6 +56,9 @@ type wakeDoorbellState struct {
 	// announced or parked ladder already covered. A live hold-policy change
 	// recomputes holdUntil with it, so covered messages do not count again.
 	holdSkip map[string]*wakeFileIdentity
+	// reRingBase is the first terminal attempt's time while one delayed
+	// undrained re-ring is pending. Zero means no pending re-ring.
+	reRingBase time.Time
 }
 
 type wakeDoorbellPlan struct {
@@ -199,6 +202,7 @@ func (state *wakeDoorbellState) holdsAddition(added, now time.Time) bool {
 
 func (state *wakeDoorbellState) arm(current map[string]os.FileInfo) {
 	state.phase = wakeDoorbellRetrying
+	state.reRingBase = time.Time{}
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
 	if state.attemptBudget == 0 {
@@ -325,8 +329,41 @@ func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
 // can park the acknowledged cohort here without changing the budget model.
 func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
 	state.phase = wakeDoorbellParked
+	state.reRingBase = time.Time{}
 	state.nextAttempt = time.Time{}
 	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
+}
+
+// scheduleUndrainedReRing allows one full doorbell after a terminal write
+// that reached the transport but left its message undrained. The next
+// attempt consumes the remaining budget and parks the cohort again.
+func (state *wakeDoorbellState) scheduleUndrainedReRing(now time.Time, after time.Duration) {
+	if after <= 0 {
+		state.parkCurrentCohort(now)
+		return
+	}
+	state.reRingBase = now
+	state.attemptBudget = state.reminderAttempts + 1
+	state.nextAttempt = now.Add(after)
+	state.nextParkedOffer = time.Time{}
+}
+
+// retimeUndrainedReRing applies a live delay change to the same first
+// attempt. Disabling it cancels the pending write and parks the cohort.
+func (state *wakeDoorbellState) retimeUndrainedReRing(now time.Time, after time.Duration) {
+	if state.reRingBase.IsZero() {
+		return
+	}
+	if after <= 0 {
+		state.parkCurrentCohort(now)
+		return
+	}
+	state.attemptBudget = state.reminderAttempts + 1
+	state.nextAttempt = state.reRingBase.Add(after)
+}
+
+func (state wakeDoorbellState) reRingPending() bool {
+	return !state.reRingBase.IsZero()
 }
 
 // Parked offers are separate from the reminder lifetime budget. Presence
