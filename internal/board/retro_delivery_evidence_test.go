@@ -1,0 +1,214 @@
+package board
+
+import (
+	"encoding/json"
+	"math/rand"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+)
+
+func TestRetroDeliveryRequiresExactFullSHA(t *testing.T) {
+	for _, test := range []struct {
+		name, delivered, observed string
+	}{
+		{name: "shared prefix", delivered: strings.Repeat("a", 39) + "1", observed: strings.Repeat("a", 39) + "2"},
+		{name: "replaced head", delivered: strings.Repeat("a", 40), observed: strings.Repeat("b", 40)},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			modelHistoryEvent(t, &state, created, "d-exact-sha", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-exact-sha", test.delivered, "S"), "task:t-exact-sha")
+			retroDeliveryAddGitHub(t, &state, created, []CommitChecks{{Repository: "octo-org/demo", SHA: test.observed, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}}})
+			until := created.Add(90 * time.Minute)
+			row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-exact-sha")
+			if row.CI != nil || !slices.Contains(row.Reasons, "sha_not_observed") {
+				t.Fatalf("different full SHA inherited CI: %+v", row)
+			}
+		})
+	}
+}
+
+func TestRetroDeliveryRetriesAreOrderIndependent(t *testing.T) {
+	sha := strings.Repeat("c", 40)
+	base := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+	runs := []CheckRun{
+		{ID: 101, Name: "test", Conclusion: "FAILURE", StartedAt: base, Workflow: "ci.yml", App: "github-actions"},
+		{ID: 102, Name: "test", Conclusion: "FAILURE", StartedAt: base.Add(time.Minute), Workflow: "ci.yml", App: "github-actions"},
+		{ID: 103, Name: "test", Conclusion: "SUCCESS", StartedAt: base.Add(2 * time.Minute), Workflow: "ci.yml", App: "github-actions"},
+		{ID: 201, Name: "lint", Conclusion: "SUCCESS", StartedAt: base, Workflow: "ci.yml", App: "github-actions"},
+		{ID: 301, Name: "test", Conclusion: "SUCCESS", StartedAt: base, Workflow: "other.yml", App: "github-actions"},
+	}
+	rng := rand.New(rand.NewSource(1))
+	for i := 0; i < 40; i++ {
+		first, second := slices.Clone(runs), slices.Clone(runs)
+		rng.Shuffle(len(first), func(i, j int) { first[i], first[j] = first[j], first[i] })
+		rng.Shuffle(len(second), func(i, j int) { second[i], second[j] = second[j], second[i] })
+		index := newRetroDeliveryCIIndex([]NamedResult{{Name: "github", Result: Result{
+			RepositoryRoots: map[string]string{"/fixture/repository": "octo-org/demo"},
+			CommitChecks: []CommitChecks{
+				{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: first},
+				{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: second},
+			},
+		}}})
+		result := index.lookup("octo-org/demo", sha)
+		if result.ci == nil || result.ci.Verdict != "SUCCESS" || result.ci.Retries == nil || *result.ci.Retries != 2 {
+			t.Fatalf("shuffle %d changed CI or retry identity: %+v", i, result)
+		}
+	}
+}
+
+func TestRetroDeliveryCIConflictsAndCoverage(t *testing.T) {
+	sha, started := strings.Repeat("d", 40), time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name        string
+		commits     []CommitChecks
+		wantVerdict string
+		wantRetries int
+		wantReason  string
+	}{
+		{
+			name: "expected is pending", wantVerdict: "PENDING", wantRetries: 0,
+			commits: []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "EXPECTED", Runs: []CheckRun{{ID: 1, Name: "test"}}}},
+		},
+		{
+			name: "same run has conflicting conclusions", wantRetries: -1, wantReason: "ambiguous_checks",
+			commits: []CommitChecks{
+				{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "FAILURE", StartedAt: started}}},
+				{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS", StartedAt: started}}},
+			},
+		},
+		{
+			name: "commit verdicts conflict", wantRetries: -1, wantReason: "ambiguous_checks",
+			commits: []CommitChecks{
+				{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS"},
+				{Repository: "octo-org/demo", SHA: sha, Verdict: "PENDING"},
+			},
+		},
+		{
+			name: "truncation makes retries unknown", wantVerdict: "SUCCESS", wantRetries: -1, wantReason: "checks_truncated",
+			commits: []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Truncated: true, Runs: []CheckRun{
+				{ID: 1, Name: "test", Conclusion: "FAILURE", StartedAt: started},
+				{ID: 2, Name: "test", Conclusion: "SUCCESS", StartedAt: started.Add(time.Minute)},
+			}}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			index := newRetroDeliveryCIIndex([]NamedResult{{Name: "github", Result: Result{
+				RepositoryRoots: map[string]string{"/fixture/repository": "octo-org/demo"}, CommitChecks: test.commits,
+			}}})
+			result := index.lookup("octo-org/demo", sha)
+			if test.wantVerdict == "" {
+				if result.ci != nil || !slices.Contains(result.reasons, test.wantReason) {
+					t.Fatalf("conflicting evidence produced CI: %+v", result)
+				}
+				return
+			}
+			if result.ci == nil || result.ci.Verdict != test.wantVerdict {
+				t.Fatalf("CI verdict = %+v, want %s", result, test.wantVerdict)
+			}
+			if test.wantRetries < 0 {
+				if result.ci.Retries != nil || !slices.Contains(result.reasons, test.wantReason) {
+					t.Fatalf("unknown retries/reasons = %+v/%v", result.ci.Retries, result.reasons)
+				}
+			} else if result.ci.Retries == nil || *result.ci.Retries != test.wantRetries {
+				t.Fatalf("retries = %v, want %d", result.ci.Retries, test.wantRetries)
+			}
+		})
+	}
+}
+
+func TestRetroDeliveryDeduplicatesIdenticalClaims(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	for _, id := range []string{"d-duplicate-a", "d-duplicate-b"} {
+		modelHistoryEvent(t, &state, created, id, "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-duplicate", sha, "S"), "task:t-duplicate")
+	}
+	modelHistoryEvent(t, &state, created, "r-duplicate", "alpha", "alpha-lead", "review_response", 31, modelHistoryReview("t-duplicate", "pass", 1, false), "task:t-duplicate")
+	retroDeliveryAddGitHub(t, &state, created, []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}}})
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	if len(report.Rows) != 1 || report.Rows[0].DeliveryEventID != "d-duplicate-a" || report.Rows[0].Review == nil {
+		t.Fatalf("identical claims were not deduplicated: %+v", report.Rows)
+	}
+	if len(report.Seats) != 1 || report.Seats[0].CI.Total != 1 || report.Seats[0].Reviews.Total != 1 {
+		t.Fatalf("duplicate claims inflated coverage: %+v", report.Seats)
+	}
+}
+
+func TestRetroDeliveryReviewRequiresExactTaskEvidence(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-linked", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-linked", sha, "S"), "task:t-linked")
+	modelHistoryEvent(t, &state, created, "r-unlinked", "alpha", "alpha-lead", "review_response", 31, modelHistoryReview("t-linked", "pass", 1, false))
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-linked")
+	if row.Review != nil || !slices.Contains(row.Reasons, "not_reviewed") {
+		t.Fatalf("review without the exact task label joined: %+v", row)
+	}
+}
+
+func TestRetroDeliveryLaterDeliveryOwnsLaterReview(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-in-cohort", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-reset", strings.Repeat("a", 40), "S"), "task:t-reset")
+	modelHistoryEvent(t, &state, created, "d-outside-cohort", "alpha", "alpha-1", "handoff", 45, modelHistoryDelivery("t-reset", strings.Repeat("b", 40), "S"), "task:t-reset")
+	modelHistoryEvent(t, &state, created, "r-outside-cohort", "alpha", "alpha-lead", "review_response", 50, modelHistoryReview("t-reset", "pass", 1, false), "task:t-reset")
+	report := state.deliveryHistory(created.Add(10*time.Minute), created.Add(40*time.Minute), created.Add(90*time.Minute))
+	row := retroDeliveryRow(t, report, "d-in-cohort")
+	if row.Review != nil {
+		t.Fatalf("review of a later delivery joined the cohort delivery: %+v", row.Review)
+	}
+}
+
+func TestRetroDeliveryRefusesAmbiguousRepository(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-ambiguous-repo", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-ambiguous-repo", sha, "S"), "task:t-ambiguous-repo")
+	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	for i, repository := range []string{"octo-org/demo", "octo-org/other"} {
+		state.Input.Results = append(state.Input.Results, NamedResult{Name: "github-" + repository, Result: Result{
+			Status: StatusOK, RepositoryRoots: map[string]string{*alpha.Repo: repository},
+			CommitChecks: []CommitChecks{{Repository: repository, SHA: sha, Verdict: "SUCCESS", Runs: []CheckRun{{ID: int64(i + 1), Name: "test", Conclusion: "SUCCESS"}}}},
+		}})
+	}
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-ambiguous-repo")
+	if row.Repository != nil || row.CI != nil || !slices.Contains(row.Reasons, "repo_ambiguous") {
+		t.Fatalf("ambiguous repository declaration joined CI: %+v", row)
+	}
+}
+
+func TestRetroDeliveryReportsUndeclaredRepository(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-undeclared-repo", "alpha", "other-worker", "handoff", 30, modelHistoryDelivery("t-undeclared-repo", strings.Repeat("a", 40), "S"), "task:t-undeclared-repo")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-undeclared-repo")
+	if row.RepoLabel != nil || row.Repository != nil || row.CI != nil || !slices.Contains(row.Reasons, "repo_unavailable") {
+		t.Fatalf("undeclared repository was inferred: %+v", row)
+	}
+}
+
+func TestRetroDeliveryRejectsCredentialedRepositoryEvidence(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-private-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-private-a", sha, "S"), "task:t-private-a")
+	modelHistoryEvent(t, &state, created, "d-private-b", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-private-b", sha, "S"), "task:t-private-b")
+	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	remote := "https://usr:fixture-secret-token@github.com/octo-org/demo"
+	state.Input.Results = append(state.Input.Results, NamedResult{Name: "github", Result: Result{
+		Status: StatusOK, RepositoryRoots: map[string]string{*alpha.Repo: remote, "/fixture/planted-home": "octo-org/demo"},
+		CommitChecks: []CommitChecks{{Repository: remote, SHA: sha, Verdict: "SUCCESS"}},
+	}})
+	until := created.Add(90 * time.Minute)
+	data, err := json.Marshal(state.deliveryHistory(created.Add(10*time.Minute), until, until))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{"fixture-secret-token", "user:", "/fixture/planted-home", state.BaseRoot, *alpha.Repo, "native-"} {
+		if strings.Contains(string(data), private) {
+			t.Errorf("report leaked %q: %s", private, data)
+		}
+	}
+}

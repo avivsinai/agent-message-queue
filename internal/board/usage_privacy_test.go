@@ -311,6 +311,34 @@ func TestServedModelsExcludeNativeConversationIDs(t *testing.T) {
 	}
 }
 
+func TestPublicFacesExcludePlantedCISourceSecrets(t *testing.T) {
+	snapshot := fixtureNativeTeamSnapshot(t)
+	secret := "fixture-secret-token"
+	remote := "https://usr:" + secret + "@github.com/octo-org/demo"
+	home := "/fixture/planted-home"
+	snapshot.Input.Results = append(snapshot.Input.Results, NamedResult{Name: "github-planted", Result: Result{
+		Status: StatusOK,
+		RepositoryRoots: map[string]string{
+			home + "/work/repository": remote,
+			home + "/other":           "octo-org/demo",
+		},
+		CommitChecks: []CommitChecks{{Repository: remote, SHA: strings.Repeat("a", 40), Verdict: secret,
+			Runs: []CheckRun{{ID: 7, Name: "planted-check", Workflow: "planted-workflow", App: "planted-app", Context: secret}}}},
+	}})
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	for name, render := range nativeFaceRenderers(model) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		for _, private := range []string{secret, home, "planted-check", "planted-workflow", "planted-app"} {
+			if bytes.Contains(data, []byte(private)) {
+				t.Errorf("%s exposed planted CI evidence %q", name, private)
+			}
+		}
+	}
+}
+
 // Regresses the additional transcript, model-stop and hook-activity leaks
 // found by the full-face privacy review.
 func TestLaunchSessionPathStaysOutOfEveryPublicFace(t *testing.T) {

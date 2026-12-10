@@ -71,6 +71,13 @@ type RetroDeliveryCoverage struct {
 
 type retroDeliveryTaskKey struct{ namespace, task string }
 
+type retroDeliveryClaimKey struct {
+	task retroDeliveryTaskKey
+	at   time.Time
+	seat usage.RosterKey
+	sha  string
+}
+
 type retroDeliveryRepo struct {
 	label, repository, reason string
 	declared                  bool
@@ -121,6 +128,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	ci := newRetroDeliveryCIIndex(s.Input.Results)
 	repos := map[retroDeliveryRepoKey]retroDeliveryRepo{}
 	current := map[retroDeliveryTaskKey]int{}
+	deliveryClaims := map[retroDeliveryClaimKey]bool{}
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
 	reviews := map[int]*retroDeliveryReviewState{}
@@ -146,6 +154,11 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		key := retroDeliveryTaskKey{namespace: event.namespace, task: event.task}
 		switch event.kind {
 		case modelEventDelivered:
+			claim := retroDeliveryClaimKey{task: key, at: event.at, seat: event.seat, sha: event.sha}
+			if deliveryClaims[claim] {
+				continue
+			}
+			deliveryClaims[claim] = true
 			if previous, ok := lastDeliveries[key]; ok {
 				if !previous.at.Equal(event.at) {
 					ambiguousDeliveries[key] = false

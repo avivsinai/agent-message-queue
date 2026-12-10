@@ -50,12 +50,16 @@ func TestGitHubBuildRetainsCommitCheckRuns(t *testing.T) {
 type declaredRepoRunner struct {
 	t        *testing.T
 	worktree string
+	remote   string
 }
 
 func (r declaredRepoRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
 	r.t.Helper()
 	switch argv[1] {
 	case "remote":
+		if r.remote != "" {
+			return []byte(r.remote + "\n"), nil
+		}
 		return []byte("https://github.com/Octo-Org/Demo.git\n"), nil
 	case "worktree":
 		return []byte(r.worktree), nil
@@ -92,5 +96,36 @@ func TestGitHubRepositorySetRetainsDeclaredRoots(t *testing.T) {
 	wantRoots := map[string]string{alias: "octo-org/demo", realRoot: "octo-org/demo", realOther: "octo-org/demo"}
 	if !reflect.DeepEqual(roots, wantRoots) {
 		t.Fatalf("repository roots = %#v, want %#v", roots, wantRoots)
+	}
+}
+
+func TestGitHubRepositorySetCanonicalizesAndValidatesRemotes(t *testing.T) {
+	dir := t.TempDir()
+	for _, test := range []struct {
+		name, remote, want string
+	}{
+		{name: "HTTPS mixed case", remote: "https://github.com/Octo-Org/Demo.git", want: "octo-org/demo"},
+		{name: "SSH mixed case", remote: "git@github.com:Octo-Org/Demo.git", want: "octo-org/demo"},
+		{name: "credentials refused", remote: "https://usr:fixture-secret-token@github.com/octo-org/demo.git"},
+		{name: "other forge refused", remote: "https://gitlab.com/octo-org/demo.git"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runner := declaredRepoRunner{t: t, remote: test.remote, worktree: "worktree " + dir + "\x00"}
+			repos, roots := (GitHub{}).repositorySet(t.Context(), board.Env{Dir: dir, Run: runner})
+			if test.want == "" {
+				if len(repos) != 0 || len(roots) != 0 {
+					t.Fatalf("unsafe remote produced repos %v and roots %v", repos, roots)
+				}
+				return
+			}
+			if len(repos) != 1 || repos[0] != test.want {
+				t.Fatalf("repos = %v, want %q", repos, test.want)
+			}
+			for _, repository := range roots {
+				if repository != test.want {
+					t.Fatalf("root repository = %q, want %q", repository, test.want)
+				}
+			}
+		})
 	}
 }
