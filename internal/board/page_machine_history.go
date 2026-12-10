@@ -3,7 +3,9 @@ package board
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"path"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -615,11 +617,21 @@ func sortMachineProjects(rows []MachineHistoryProject) {
 	})
 }
 
+var nativeHistoryProjectID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
+
 func historyProjectBase(cwd string) string {
 	trimmed := strings.TrimRight(strings.ReplaceAll(cwd, "\\", "/"), "/")
+	if home, err := os.UserHomeDir(); err == nil && trimmed != "" &&
+		path.Clean(strings.ReplaceAll(home, "\\", "/")) == path.Clean(trimmed) {
+		return "Home"
+	}
 	label := clean(path.Base(trimmed))
 	if trimmed == "" || label == "" || label == "/" || label == "." {
 		return "Other projects"
+	}
+	if nativeHistoryProjectID.MatchString(label) {
+		digest := sha256.Sum256([]byte(cwd))
+		return "p-" + hex.EncodeToString(digest[:8])
 	}
 	return label
 }

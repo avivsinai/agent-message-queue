@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -21,9 +22,12 @@ import (
 func TestLiveHistoryWindowIsolatesConcurrentResponses(t *testing.T) {
 	now := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
 	zero := 0.0
+	home := "/fixture/local-account"
+	t.Setenv("HOME", home)
+	threadDirectory := "rollout-019f0000-0000-7000-8000-000000000001"
 	buckets := []usage.HistoryBucket{
-		{Time: now.Add(-time.Hour), Model: "public-model", Harness: "claude", Session: "private-native-window", Counts: usage.Counts{In: 1000, Cost: &zero, CostKind: usage.ListPrice}, CostKind: usage.ListPrice},
-		{Time: now.Add(-25 * time.Hour), Model: "public-model", Harness: "claude", Session: "private-native-window", Counts: usage.Counts{In: 6000, Cost: &zero, CostKind: usage.ListPrice}, CostKind: usage.ListPrice},
+		{Time: now.Add(-time.Hour), Model: "public-model", Harness: "claude", Session: "private-native-window", Cwd: home, Counts: usage.Counts{In: 1000, Cost: &zero, CostKind: usage.ListPrice}, CostKind: usage.ListPrice},
+		{Time: now.Add(-25 * time.Hour), Model: "public-model", Harness: "claude", Session: "private-native-window", Cwd: "/fixture/" + threadDirectory, Counts: usage.Counts{In: 6000, Cost: &zero, CostKind: usage.ListPrice}, CostKind: usage.ListPrice},
 	}
 	doc := usage.HistoryViewSnapshot{
 		Schema: usage.HistoryViewSchema, SourceTime: now,
@@ -56,8 +60,10 @@ func TestLiveHistoryWindowIsolatesConcurrentResponses(t *testing.T) {
 			return nil, fmt.Errorf("%s %q: HTTP %d", window, endpoint, response.Code)
 		}
 		body := response.Body.Bytes()
-		if strings.Contains(string(body), "private-native-window") {
-			return nil, fmt.Errorf("%s %q: native session name escaped", window, endpoint)
+		for _, native := range []string{"private-native-window", "local-account", threadDirectory} {
+			if strings.Contains(string(body), native) {
+				return nil, fmt.Errorf("%s %q: native identifier %q escaped", window, endpoint, native)
+			}
 		}
 		switch endpoint {
 		case "":
@@ -189,8 +195,11 @@ func TestCostWindowMatchesHistorySelector(t *testing.T) {
 		t.Fatal("window projection mutated the source usage facts")
 	}
 	fields := costViewFields(Model{Usage: usageView})
-	if got := fields["usage"].(*UsageView); got != usageView || len(got.Fleet) != 2 {
-		t.Fatal("JSON lost the full source usage facts")
+	if got := fields["usage"]; !reflect.DeepEqual(got, publicUsageView(usageView)) {
+		t.Fatal("JSON lost or bypassed the public source facts")
+	}
+	if _, ok := costViewFields(Model{})["usage"]; ok {
+		t.Fatal("JSON must omit absent source usage facts")
 	}
 }
 

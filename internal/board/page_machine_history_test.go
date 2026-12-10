@@ -254,6 +254,41 @@ func TestMachineHistoryUsesSharedDisclosureGlyph(t *testing.T) {
 	}
 }
 
+func TestHistoryProjectLabelsKeepHomeAndNativeIDsOpaque(t *testing.T) {
+	home := "/fixture/local-account"
+	t.Setenv("HOME", home)
+	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, cwd, want string
+	}{
+		{name: "home", cwd: home, want: "Home"},
+		{name: "claude UUID", cwd: "/fixture/019f0000-0000-7000-8000-000000000001"},
+		{name: "codex thread", cwd: "/fixture/rollout-019f0000-0000-7000-8000-000000000001"},
+		{name: "pi session", cwd: "/fixture/2026-10-22T10-00-00-000Z_eeeeeeee-0000-4000-8000-000000000005"},
+		{name: "ordinary project", cwd: "/fixture/project-alpha", want: "project-alpha"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			view := projectMachineHistory(usage.HistoryMerge{Buckets: []usage.HistoryBucket{{
+				Time: now, Cwd: tc.cwd, Session: "019f0000-0000-7000-8000-000000000001", Harness: "pi", Model: "generic",
+			}}}, nil, now, "all", nil, TeamView{}, "/fixture/current-project")
+			if len(view.OtherOnMachine.Projects) != 1 {
+				t.Fatalf("project rows = %+v", view.OtherOnMachine.Projects)
+			}
+			row := view.OtherOnMachine.Projects[0]
+			want := tc.want
+			if want == "" {
+				want = row.ID
+				if want == "" || strings.Contains(want, "019f0000") || strings.Contains(want, "eeeeeeee") {
+					t.Fatalf("native label is not an opaque reference: %+v", row)
+				}
+			}
+			if row.Label != want {
+				t.Errorf("project label = %q, want %q", row.Label, want)
+			}
+		})
+	}
+}
+
 func TestMachineHistoryOtherProjectsKeepTheReferenceLimit(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	costs := make([]float64, 12)

@@ -72,38 +72,14 @@ func (r DecisionRecord) MarshalJSON() ([]byte, error) {
 }
 
 func costViewFields(m Model) map[string]any {
-	usage := m.Usage
-	if usageViewHasNativeIDs(usage) {
-		usage = publicUsageView(usage)
+	fields := map[string]any{}
+	if m.Usage != nil {
+		fields["usage"] = publicUsageView(m.Usage)
 	}
-	fields := map[string]any{"usage": usage}
 	if m.MachineHistory != nil || m.MachineHistoryData != nil || m.UsageState == UsageOff {
 		fields["machine_history"] = machineHistoryFields(m)
 	}
 	return fields
-}
-
-// Cost JSON keeps its complete public source view. Retained native evidence
-// selects the narrower public projection; new private carriers must join this
-// check rather than enter the serialized source by default.
-func usageViewHasNativeIDs(view *UsageView) bool {
-	if view == nil {
-		return false
-	}
-	if len(view.ModelStops) > 0 || len(view.ListedIDs) > 0 {
-		return true
-	}
-	for _, account := range view.Accounts {
-		if len(account.ListedIDs) > 0 {
-			return true
-		}
-		for _, worker := range account.Workers {
-			if len(worker.Sessions) > 0 {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func decisionFields(m Model) map[string]any {
