@@ -1,9 +1,12 @@
 package cli
 
 import (
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
-	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -171,28 +174,21 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mainSource, err := os.ReadFile(filepath.Join(repoRoot, "cmd", "amq-board", "main.go"))
-	if err != nil {
-		t.Fatal(err)
+	boardDir := filepath.Join(repoRoot, "cmd", "amq-board")
+	for _, path := range boardOwnerDispatchPaths(t, boardDir) {
+		if registered[path] {
+			t.Fatalf("command %q is registered more than once", path)
+		}
+		registered[path] = true
 	}
-	dispatch := regexp.MustCompile(`(?m)^[ \t]*case[ \t]+("[^"]+"(?:[ \t]*,[ \t]*"[^"]+")*):[ \t]*\n[ \t]*return runOwner\(args\[0\], args\[1:\]\)`)
-	for _, match := range dispatch.FindAllStringSubmatch(string(mainSource), -1) {
-		for _, name := range strings.Split(match[1], ",") {
-			path := "board " + strings.Trim(strings.TrimSpace(name), `"`)
-			if registered[path] {
-				t.Fatalf("command %q is registered more than once", path)
-			}
-			registered[path] = true
-		}
-	}
-	for _, file := range []string{"snapshot.go", "answer.go", "owner_action.go", "owner_launch.go"} {
-		data, err := os.ReadFile(filepath.Join(repoRoot, "cmd", "amq-board", file))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(string(data), "guardBoardOwnerWrite") {
-			t.Errorf("cmd/amq-board/%s has no shared owner-proof guard", file)
-		}
+	for _, seam := range []struct{ file, function string }{
+		{"snapshot.go", "runOwner"},
+		{"answer.go", "ownerAnswer"},
+		{"answer.go", "submitAnswer"},
+		{"owner_action.go", "runOwnerActionWithExec"},
+		{"owner_launch.go", "submitOwnerLaunch"},
+	} {
+		checkBoardOwnerGuardOrder(t, filepath.Join(boardDir, seam.file), seam.function)
 	}
 	for path := range registered {
 		if _, ok := classified[path]; !ok {
@@ -212,8 +208,152 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 		}
 	}
 	for path, ownerProof := range classified {
-		if ownerProof && writers[path] == 0 {
+		if ownerProof && writers[path] == 0 && !strings.HasPrefix(path, "board ") {
 			t.Errorf("owner-proof command %q has no writer probe", path)
 		}
 	}
+}
+
+func boardOwnerDispatchPaths(t *testing.T, dir string) []string {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writers := map[string]bool{}
+	var main *ast.File
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if filepath.Base(path) == "main.go" {
+			main = file
+		}
+		for _, declaration := range file.Decls {
+			fn, ok := declaration.(*ast.FuncDecl)
+			if !ok {
+				continue
+			}
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				if call, ok := node.(*ast.CallExpr); ok && boardOwnerDirectStoreWrite(call) {
+					writers[fn.Name.Name] = true
+				}
+				return true
+			})
+		}
+	}
+	if main == nil {
+		t.Fatal("board main.go not found")
+	}
+	var commands []string
+	ast.Inspect(main, func(node ast.Node) bool {
+		clause, ok := node.(*ast.CaseClause)
+		if !ok {
+			return true
+		}
+		owner := false
+		ast.Inspect(clause, func(node ast.Node) bool {
+			call, ok := node.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			if name, ok := call.Fun.(*ast.Ident); ok && writers[name.Name] {
+				owner = true
+			}
+			return true
+		})
+		if !owner {
+			return false
+		}
+		for _, expression := range clause.List {
+			literal, ok := expression.(*ast.BasicLit)
+			if !ok {
+				t.Errorf("board owner dispatch has a nonliteral command")
+				continue
+			}
+			name, err := strconv.Unquote(literal.Value)
+			if err != nil {
+				t.Errorf("board owner dispatch command: %v", err)
+				continue
+			}
+			commands = append(commands, "board "+name)
+		}
+		return false
+	})
+	if len(commands) == 0 {
+		t.Fatal("no board owner dispatch found")
+	}
+	return commands
+}
+
+func checkBoardOwnerGuardOrder(t *testing.T, path, function string) {
+	t.Helper()
+	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body *ast.BlockStmt
+	for _, declaration := range file.Decls {
+		if fn, ok := declaration.(*ast.FuncDecl); ok && fn.Name.Name == function {
+			body = fn.Body
+		}
+	}
+	if body == nil {
+		t.Errorf("%s: function %s not found", path, function)
+		return
+	}
+	var guard, write token.Pos
+	ast.Inspect(body, func(node ast.Node) bool {
+		call, ok := node.(*ast.CallExpr)
+		if !ok {
+			return true
+		}
+		if name, ok := call.Fun.(*ast.Ident); ok && name.Name == "guardBoardOwnerWrite" && !guard.IsValid() {
+			guard = call.Pos()
+		}
+		if !write.IsValid() && boardOwnerWriteCall(call) {
+			write = call.Pos()
+		}
+		return true
+	})
+	if !guard.IsValid() {
+		t.Errorf("%s: %s has no owner-proof guard", path, function)
+	} else if write.IsValid() && guard > write {
+		t.Errorf("%s: %s writes before its owner-proof guard", path, function)
+	}
+}
+
+func boardOwnerDirectStoreWrite(call *ast.CallExpr) bool {
+	selector, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	receiver, ok := selector.X.(*ast.Ident)
+	if !ok || receiver.Name != "store" {
+		return false
+	}
+	switch selector.Sel.Name {
+	case "Apply", "BindClaudeList", "UnbindClaudeListKey", "ReserveOwnerAction", "CommitOwnerAction", "WithAnswerSnapshot":
+		return true
+	}
+	return false
+}
+
+func boardOwnerWriteCall(call *ast.CallExpr) bool {
+	if boardOwnerDirectStoreWrite(call) {
+		return true
+	}
+	name, ok := call.Fun.(*ast.Ident)
+	if !ok {
+		return false
+	}
+	switch name.Name {
+	case "submitOwnerSend", "submitOwnerLaunch", "submitOwnerDispatch", "dispatchOwnerLaunch":
+		return true
+	}
+	return false
 }

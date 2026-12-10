@@ -81,16 +81,21 @@ and argument syntax.
 ## Owner write identity
 
 The shared owner-proof guard checks the acting terminal before owner evidence
-and board mutations. It requires a canonical `AM_ME`, refuses a set-but-empty
-or noncanonical pin, rejects reserved `user` assertions and marked agent
-sessions for owner-only actions, and binds `AM_ROOT` to the exact physical
-queue tree. There is no force path.
+and board mutations. When set, `AM_ME` must be canonical. The guard refuses a
+set-but-empty or noncanonical pin, reserved `user` assertions, and marked
+agent sessions for owner-only actions. It binds `AM_ROOT` to the exact
+physical queue tree. There is no force path.
 
 `amq-board` applies the guard to dismiss, attach, detach, cancel, reopen,
 Claude list binding changes, browser answers, owner actions, and owner session
 launches. It checks the board store's base root before session routing. The
 session router owns the child root after that check. Read-only `catalogue` and
 snapshot reads remain available to agent sessions.
+
+Browser checks use the identity of the `amq-board serve` process, not the
+process that sends the HTTP POST. Any local process that can read the served
+page can copy its write token and post as the serving owner. Start the board
+only in the intended owner terminal and keep its URL private.
 
 ## Promote and resolve
 

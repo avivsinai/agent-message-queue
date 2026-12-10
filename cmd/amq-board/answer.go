@@ -40,6 +40,9 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 	startVersion := installedVersion(ctx)
 	versionMatches := func(ctx context.Context) bool { return startVersion != "" && installedVersion(ctx) == startVersion }
 	return func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
+		if err := guardBoardOwnerWrite(store); err != nil {
+			return board.AnswerResult{Reason: err.Error()}
+		}
 		ctx, cancel := context.WithTimeout(ctx, answerTimeout)
 		defer cancel()
 		var result board.AnswerResult
@@ -54,6 +57,8 @@ func ownerAnswer(ctx context.Context, store board.Store, env board.Env) board.Su
 }
 
 func guardBoardOwnerWrite(store board.Store) error {
+	// SHORTCUT: any local process that can read the page can post as the
+	// owner; upgrade: keep the write token out of the page the read token serves.
 	// Store.BaseRoot is the pre-routing base for named sessions. The session
 	// router owns the child root selected for delivery.
 	return ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle)

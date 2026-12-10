@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
@@ -15,6 +16,26 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+type boardOwnerIdentity struct {
+	name string
+	env  []string
+}
+
+func boardOwnerIdentities(base string) []boardOwnerIdentity {
+	return []boardOwnerIdentity{
+		{name: "coder pin", env: []string{"AM_ME=coder"}},
+		{name: "set empty pin", env: []string{"AM_ME="}},
+		{name: "noncanonical pin", env: []string{"AM_ME= lead"}},
+		{name: "Claude marker", env: []string{"CLAUDE_CODE_SESSION_ID=agent-session"}},
+		{name: "Codex marker", env: []string{"CODEX_THREAD_ID=agent-session"}},
+		{name: "Pi marker", env: []string{"AMQ_PI_SESSION_ID=agent-session"}},
+		{name: "owner pin in agent session", env: []string{"AM_ME=" + thread.HumanHandle, "CLAUDE_CODE_SESSION_ID=agent-session"}},
+		{name: "managed owner pin", env: []string{"AMQ_MANAGED_SESSION=1", "AM_ME=" + thread.HumanHandle, "AM_BASE_ROOT=" + base, "AM_SESSION="}},
+		{name: "managed pin without AM_ME", env: []string{"AM_BASE_ROOT=" + base, "AM_SESSION="}},
+		{name: "session root pin", env: []string{"AM_ROOT=" + filepath.Join(base, "source")}},
+	}
+}
 
 func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 	boardExe := filepath.Join(t.TempDir(), "amq-board")
@@ -41,19 +62,7 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		{name: "bind-claude-list", args: []string{"bind-claude-list", "--home", home, "--list", "fixture-list"}},
 		{name: "unbind-claude-list", args: []string{"unbind-claude-list", "--binding-key", "fixture-binding"}},
 	}
-	identities := []struct {
-		name string
-		env  []string
-	}{
-		{name: "coder pin", env: []string{"AM_ME=coder"}},
-		{name: "set empty pin", env: []string{"AM_ME="}},
-		{name: "noncanonical pin", env: []string{"AM_ME= lead"}},
-		{name: "Claude marker", env: []string{"CLAUDE_CODE_SESSION_ID=agent-session"}},
-		{name: "Codex marker", env: []string{"CODEX_THREAD_ID=agent-session"}},
-		{name: "Pi marker", env: []string{"AMQ_PI_SESSION_ID=agent-session"}},
-		{name: "owner pin in agent session", env: []string{"AM_ME=" + thread.HumanHandle, "CLAUDE_CODE_SESSION_ID=agent-session"}},
-		{name: "managed pin without AM_ME", env: []string{"AM_BASE_ROOT=" + base, "AM_SESSION="}},
-	}
+	identities := boardOwnerIdentities(base)
 	run := func(env []string, args []string) (int, string) {
 		t.Helper()
 		command := exec.Command(boardExe, args...)
@@ -97,19 +106,7 @@ func TestBoardOwnerActionSeamsEnforceOwnerProofIdentity(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identities := []struct {
-		name string
-		env  []string
-	}{
-		{name: "coder pin", env: []string{"AM_ME=coder"}},
-		{name: "set empty pin", env: []string{"AM_ME="}},
-		{name: "noncanonical pin", env: []string{"AM_ME= lead"}},
-		{name: "Claude marker", env: []string{"CLAUDE_CODE_SESSION_ID=agent-session"}},
-		{name: "Codex marker", env: []string{"CODEX_THREAD_ID=agent-session"}},
-		{name: "Pi marker", env: []string{"AMQ_PI_SESSION_ID=agent-session"}},
-		{name: "owner pin in agent session", env: []string{"AM_ME=" + thread.HumanHandle, "CLAUDE_CODE_SESSION_ID=agent-session"}},
-		{name: "managed pin without AM_ME", env: []string{"AM_BASE_ROOT=" + fixture.store.BaseRoot, "AM_SESSION="}},
-	}
+	identities := boardOwnerIdentities(fixture.store.BaseRoot)
 	for _, identity := range identities {
 		for _, seam := range []string{"answer", "owner action", "launch"} {
 			t.Run(identity.name+"/"+seam, func(t *testing.T) {
@@ -137,13 +134,59 @@ func TestBoardOwnerActionSeamsEnforceOwnerProofIdentity(t *testing.T) {
 					q.Session = "source"
 					result = submitOwnerLaunch(t.Context(), fixture.store, fixture.env, state, q, func(context.Context) bool { return true })
 				}
-				if result.Reason == "" {
-					t.Fatalf("identity was accepted: %+v", result)
+				want := guardBoardOwnerWrite(fixture.store)
+				if want == nil || result.Reason != want.Error() {
+					t.Fatalf("refusal is not the owner-proof guard: want %v got %+v", want, result)
 				}
 				if seam != "answer" {
 					if _, found, err := fixture.store.LookupOwnerAction(q); err != nil || found {
 						t.Fatalf("identity refusal reserved an action: found=%v err=%v", found, err)
 					}
+				}
+			})
+		}
+	}
+}
+
+func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
+	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	id := ownerSendTestID("A-0000000000aa")
+	actions := []map[string]string{
+		{"action": "add-order", "text": "must not write"},
+		{"action": "withdraw-order", "item": fixture.key},
+		{"action": "answer", "item": fixture.key, "option": "Later"},
+		{"action": "overrule", "item": fixture.key, "option": "Today"},
+		{"action": board.ActionSendHandle, "action_id": id, "handle": "worker", "kind": "todo", "text": "must not send"},
+		{"action": board.ActionCloseSession, "action_id": id, "session": "source", "generation": "generation-1"},
+		{"action": board.ActionResumeSession, "action_id": id, "session": "source"},
+		{"action": board.ActionDispatchAssign, "action_id": id, "item": "proj-1", "handle": "worker", "text": "must not assign"},
+		{"action": board.ActionDispatchReopen, "action_id": id, "item": "proj-1", "handle": "worker", "text": "must not reopen"},
+		{"action": board.ActionDispatchMove, "action_id": id, "item": "proj-1", "handle": "worker", "reason": "must not move"},
+		{"action": board.ActionDispatchFinish, "action_id": id, "item": "proj-1", "disposition": "done", "reason": "must not finish"},
+	}
+	for _, identity := range boardOwnerIdentities(fixture.store.BaseRoot) {
+		for _, fields := range actions {
+			t.Run(identity.name+"/"+fields["action"], func(t *testing.T) {
+				clearBoardOwnerIdentity(t)
+				t.Setenv("AM_ROOT", fixture.store.BaseRoot)
+				for _, env := range identity.env {
+					key, value, _ := strings.Cut(env, "=")
+					t.Setenv(key, value)
+				}
+				body, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+				response := fixture.serve(fixture.request(string(body)))
+				after := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+				var result board.AnswerResult
+				if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+					t.Fatal(err)
+				}
+				want := guardBoardOwnerWrite(fixture.store)
+				if response.Code != 409 || want == nil || result.Reason != want.Error() || before != after {
+					t.Fatalf("HTTP=%d want=%v changed=%v result=%+v", response.Code, want, before != after, result)
 				}
 			})
 		}
