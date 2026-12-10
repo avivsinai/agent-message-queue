@@ -9,7 +9,7 @@ import (
 )
 
 func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
-	data, err := json.Marshal(ModelTask{Cost: ModelCost{Status: "unavailable"}})
+	data, err := json.Marshal(ModelTask{ModelStatus: ModelDeclaredUnconfirmed, Cost: ModelCost{Status: "unavailable"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 }
 
 func TestModelFindingJSONHasRequiredMeasurementFields(t *testing.T) {
-	data, err := json.Marshal(ModelFinding{})
+	data, err := json.Marshal(ModelFinding{ModelStatus: ModelDeclaredUnconfirmed})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -72,6 +72,29 @@ func TestModelFindingJSONHasRequiredMeasurementFields(t *testing.T) {
 		if string(got[field]) != "null" {
 			t.Errorf("unknown %s = %s, want null", field, got[field])
 		}
+	}
+}
+
+func TestUnsetModelAttributionJSON(t *testing.T) {
+	task, err := json.Marshal(ModelTask{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	finding, err := json.Marshal(ModelFinding{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, data := range [][]byte{task, finding} {
+		if bytes.Contains(data, []byte(`"model_status":`)) {
+			t.Errorf("unset model status was serialized: %s", data)
+		}
+	}
+	row, err := json.Marshal(ModelQuality{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(row, []byte(`"confirmed_n":null`)) || !bytes.Contains(row, []byte(`"declared_unconfirmed_n":null`)) {
+		t.Fatalf("unset attribution counts were not null: %s", row)
 	}
 }
 

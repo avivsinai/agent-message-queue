@@ -42,6 +42,22 @@ func TestModelObservationsRetainMappedTransitions(t *testing.T) {
 	}
 }
 
+func TestModelObservationsSkipSubagentsAndSortBeforeDeduplication(t *testing.T) {
+	start := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	report := Report{Accounts: []Account{{Sessions: []Session{{
+		Harness: "claude", ID: "parent", events: []event{
+			{at: start.Add(time.Second), model: "claude-haiku-4-5", nonNative: true},
+			{at: start.Add(time.Second), model: "claude-opus-4-5"},
+			{at: start, model: "claude-opus-4-5"},
+		},
+	}}}}}
+	mapping := Mapping{SessionRef{Harness: "claude", ID: "parent"}: {Session: "team", Handle: "worker"}}
+	rows := report.ModelObservations(mapping)
+	if len(rows) != 1 || rows[0].Model != "claude-opus-4-5" || !rows[0].At.Equal(start) {
+		t.Fatalf("subagent observations affected the native model: %#v", rows)
+	}
+}
+
 func TestModelObservationsDoNotSelectFromPartialReads(t *testing.T) {
 	report := Report{Accounts: []Account{{Files: 2, Read: 1, Sessions: []Session{{
 		Harness: "native-harness", ID: "conversation-one", events: []event{{at: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), model: "model-a"}},

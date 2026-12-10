@@ -67,10 +67,11 @@ func modelAttributionFixture(t *testing.T, history []team.SeatModel, closed time
 				{Session: "alpha", Handle: "alpha-lead", Provider: "native-harness", ID: "native-lead", State: "ready"},
 			}},
 		}}}},
-		Usage: &UsageView{ModelObservations: []usage.ModelObservation{{
+		Usage: &UsageView{},
+		ModelObservations: []usage.ModelObservation{{
 			Session: "alpha", Handle: "alpha-1", Harness: "native-harness",
 			ConversationID: "native-1", At: created.Add(2 * time.Minute), Model: "model-a",
-		}}},
+		}},
 	}, created
 }
 
@@ -82,13 +83,13 @@ func TestModelAtConfirmsOnlyExactNativeBinding(t *testing.T) {
 	if got.Model != "model-a" || got.Status != ModelConfirmed || got.Reason != "" || got.Team != "alpha" || got.RepoLabel != "repo" {
 		t.Fatalf("confirmed attribution = %#v", got)
 	}
-	state.Usage.ModelObservations = append(state.Usage.ModelObservations, usage.ModelObservation{
+	state.ModelObservations = append(state.ModelObservations, usage.ModelObservation{
 		Harness: "native-harness", ConversationID: "unbound", At: created.Add(3 * time.Minute), Model: "different-model",
 	})
 	if got = state.ModelAt(seat, query); got.Status != ModelConfirmed {
 		t.Fatalf("another conversation changed the attribution: %#v", got)
 	}
-	state.Usage.ModelObservations[0].Model = "different-model"
+	state.ModelObservations[0].Model = "different-model"
 	got = state.ModelAt(seat, query)
 	if got.Model != "" || got.Status != ModelUnknown || got.Reason != "model_mismatch" {
 		t.Fatalf("mismatch = %#v", got)
@@ -105,7 +106,7 @@ func TestModelAtKeepsDeclarationWhenConfirmationIsUnavailable(t *testing.T) {
 			At: created.Add(-time.Minute), Model: "different-model"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			state.Usage.ModelObservations = observations
+			state.ModelObservations = observations
 			got := state.ModelAt(seat, created.Add(time.Hour))
 			if got.Model != "model-a" || got.Status != ModelDeclaredUnconfirmed {
 				t.Fatalf("attribution = %#v", got)
@@ -126,7 +127,7 @@ func TestModelAtUsesDeclaredModelAtEventTime(t *testing.T) {
 	if before.Model != "model-a" || before.Status != ModelConfirmed {
 		t.Fatalf("before change = %#v", before)
 	}
-	state.Usage.ModelObservations = append(state.Usage.ModelObservations, usage.ModelObservation{
+	state.ModelObservations = append(state.ModelObservations, usage.ModelObservation{
 		Harness: "native-harness", ConversationID: "native-1", At: changed.Add(time.Minute), Model: "model-b",
 	})
 	after := state.ModelAt(seat, changed.Add(time.Hour))
@@ -137,7 +138,7 @@ func TestModelAtUsesDeclaredModelAtEventTime(t *testing.T) {
 
 func TestModelAtIncludesDeclaredLead(t *testing.T) {
 	state, created := modelAttributionFixture(t, nil, time.Time{})
-	state.Usage.ModelObservations = append(state.Usage.ModelObservations, usage.ModelObservation{
+	state.ModelObservations = append(state.ModelObservations, usage.ModelObservation{
 		Harness: "native-harness", ConversationID: "native-lead", At: created.Add(time.Minute), Model: "lead-model",
 	})
 	got := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-lead"}, created.Add(time.Hour))

@@ -31,7 +31,7 @@ type ModelHistory struct {
 type ModelTask struct {
 	Task         string     `json:"task"`
 	Model        string     `json:"model"`
-	ModelStatus  string     `json:"model_status"`
+	ModelStatus  string     `json:"model_status,omitempty"`
 	ModelReason  string     `json:"model_reason"`
 	Team         string     `json:"team"`
 	Seat         string     `json:"seat"`
@@ -55,7 +55,7 @@ type ModelTask struct {
 type ModelFinding struct {
 	Task        string     `json:"task"`
 	Model       string     `json:"model"`
-	ModelStatus string     `json:"model_status"`
+	ModelStatus string     `json:"model_status,omitempty"`
 	ModelReason string     `json:"model_reason"`
 	Miss        string     `json:"miss"`
 	MsgID       string     `json:"msg_id"`

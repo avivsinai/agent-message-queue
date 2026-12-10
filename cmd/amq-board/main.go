@@ -371,7 +371,8 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	} else {
 		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.usageRead)
 	}
-	return board.Acquisition{Input: input, Usage: m.Usage, UsageState: state}
+	return board.Acquisition{Input: input, Usage: m.Usage,
+		ModelObservations: m.Usage.ModelObservations(), UsageState: state}
 }
 
 // writePage writes the static page to stdout, or to out through a temporary

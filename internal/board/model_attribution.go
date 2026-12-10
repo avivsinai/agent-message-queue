@@ -67,7 +67,7 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 			if s.Usage == nil {
 				return result
 			}
-			return s.confirmModel(result, seat, at)
+			return s.confirmModel(result, seat, at, modelDeclarationSince(seatRecord, at, declared))
 		}
 	}
 	if missingHistory {
@@ -81,40 +81,80 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 	return ModelAttribution{Status: ModelUnknown, Reason: "seat_not_declared"}
 }
 
-func (s Snapshot) confirmModel(result ModelAttribution, seat usage.RosterKey, at time.Time) ModelAttribution {
+func (s Snapshot) confirmModel(result ModelAttribution, seat usage.RosterKey, at, declaredSince time.Time) ModelAttribution {
 	mapping := UsageMapping(s.nativeConversations())
 	started, conflicting := seatStartTimes(s.Input.Results)
 	if conflicting[seat] {
 		return result
 	}
+	earliest := declaredSince
+	if earliest.Before(started[seat]) {
+		earliest = started[seat]
+	}
 	var latest time.Time
 	var model string
-	for _, observation := range s.Usage.ModelObservations {
+	conflictingTime := false
+	for _, observation := range s.ModelObservations {
 		if mapped, ok := mapping[usage.SessionRef{Harness: observation.Harness, ID: observation.ConversationID}]; !ok || mapped != seat {
 			continue
 		}
-		if observation.At.IsZero() || observation.At.After(at) ||
-			(!started[seat].IsZero() && observation.At.Before(started[seat])) {
+		if observation.At.IsZero() || observation.At.After(at) || observation.At.Before(earliest) {
 			continue
 		}
 		observed := NormalizeModelID(observation.Model)
 		if observation.At.Equal(latest) && observed != model {
-			result.Model, result.Status, result.Reason = "", ModelUnknown, "model_mismatch"
-			return result
+			conflictingTime = true
+			continue
 		}
 		if observation.At.After(latest) {
 			latest, model = observation.At, observed
+			conflictingTime = false
 		}
+	}
+	if conflictingTime {
+		result.Model, result.Status, result.Reason = "", ModelUnknown, "model_conflict"
+		return result
 	}
 	if latest.IsZero() || model == "" {
 		return result
 	}
-	if model != result.Model {
+	if !matchesDeclaredModel(result.Model, model) {
 		result.Model, result.Status, result.Reason = "", ModelUnknown, "model_mismatch"
 		return result
 	}
+	// A short declaration gains precision from its matching full native ID.
+	result.Model = model
 	result.Status = ModelConfirmed
 	return result
+}
+
+// modelDeclarationSince uses team.ModelAt's selected declaration and returns
+// its activation bound. ModelAt remains the owner of validity and selection.
+func modelDeclarationSince(seat team.Seat, at time.Time, declared string) time.Time {
+	var since time.Time
+	for _, entry := range seat.Models {
+		if NormalizeModelID(entry.Model) != declared {
+			continue
+		}
+		atEntry, err := time.Parse(time.RFC3339, entry.Since)
+		if err == nil && !at.Before(atEntry) && since.Before(atEntry) {
+			since = atEntry
+		}
+	}
+	return since.UTC()
+}
+
+func matchesDeclaredModel(declared, native string) bool {
+	declared, native = NormalizeModelID(declared), NormalizeModelID(native)
+	if declared == native {
+		return true
+	}
+	// SHORTCUT: fixed alias family table; a new family needs one line.
+	switch declared {
+	case "opus", "sonnet", "haiku", "fable":
+		return strings.HasPrefix(native, "claude-"+declared+"-")
+	}
+	return false
 }
 
 func (s Snapshot) nativeConversations() []Conversation {

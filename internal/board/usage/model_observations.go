@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"slices"
 	"sort"
 	"time"
 )
@@ -35,7 +36,7 @@ func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 				continue
 			}
 			for _, event := range session.events {
-				if event.at.IsZero() {
+				if event.nonNative || event.at.IsZero() {
 					continue
 				}
 				row := ModelObservation{
@@ -43,16 +44,12 @@ func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 					Harness: session.Harness, ConversationID: session.ID,
 					At: event.at.UTC(), Model: event.model,
 				}
-				if len(observations) > 0 {
-					previous := &observations[len(observations)-1]
-					if previous.Harness == row.Harness && previous.ConversationID == row.ConversationID && previous.Model == row.Model {
-						continue
-					}
-				}
 				observations = append(observations, row)
 			}
 		}
 	}
+	// Sort before removing repeats: account/session traversal order cannot
+	// decide which native transition came first.
 	sort.SliceStable(observations, func(i, j int) bool {
 		a, b := observations[i], observations[j]
 		if a.Session != b.Session {
@@ -72,5 +69,9 @@ func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 		}
 		return a.Model < b.Model
 	})
-	return observations
+	return slices.CompactFunc(observations, func(a, b ModelObservation) bool {
+		return a.Session == b.Session && a.Handle == b.Handle &&
+			a.Harness == b.Harness && a.ConversationID == b.ConversationID &&
+			a.Model == b.Model
+	})
 }
