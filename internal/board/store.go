@@ -417,6 +417,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 // snapshot with the journal replayed over it.
 type document struct {
 	state        Snapshot
+	reuseState   bool
 	data         []byte
 	base         publicationHeader
 	content      publicationContent
@@ -439,7 +440,7 @@ func (raw rawPublication) document(content publicationContent) (document, error)
 		return document{}, err
 	}
 	doc := document{
-		state: state, data: raw.base, base: head, content: content, generation: head.Generation,
+		state: state, reuseState: raw.journal == nil, data: raw.base, base: head, content: content, generation: head.Generation,
 		baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
 	}
 	if raw.journal == nil {
@@ -524,7 +525,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 	if err := s.safeDirectory(); err != nil {
 		return state, err
 	}
-	if doc.journalBytes > 0 {
+	if !doc.reuseState {
 		state = Snapshot{}
 		if err := json.Unmarshal(doc.data, &state); err != nil {
 			return state, fmt.Errorf("board snapshot recovery required: %w", err)

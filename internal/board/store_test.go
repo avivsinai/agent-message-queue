@@ -829,14 +829,21 @@ func TestEmptyJournalReadReusesDecodedBase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc.state.Generation == 0 || doc.journalBytes != 0 {
-		t.Fatalf("document state/journal = %d/%d", doc.state.Generation, doc.journalBytes)
+	if doc.state.Generation == 0 || doc.journalBytes != 0 || !doc.reuseState {
+		t.Fatalf("document state/journal/reuse = %d/%d/%v", doc.state.Generation, doc.journalBytes, doc.reuseState)
 	}
-	state, err := store.readParsed(ctx, doc, nil, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if state.Generation != doc.state.Generation || state.Schema != doc.state.Schema || state.BaseRootID != doc.state.BaseRootID {
-		t.Fatal("empty journal read changed decoded base")
+	for _, presentEmpty := range []bool{false, true} {
+		if presentEmpty {
+			if err = os.WriteFile(filepath.Join(store.Dir, journalName), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state, err := store.Read()
+		if err != nil {
+			t.Fatalf("Read present-empty=%v: %v", presentEmpty, err)
+		}
+		if state.Generation != doc.state.Generation || state.Schema != doc.state.Schema || state.BaseRootID != doc.state.BaseRootID {
+			t.Fatalf("Read present-empty=%v changed decoded base", presentEmpty)
+		}
 	}
 }
