@@ -221,7 +221,7 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 					_ = watcher.add(ev.Name)
 				}
 			}
-			dialer.txChanged()
+			dialer.txChanged(upDialPeerName(ev.Name, root))
 			cleanTick()
 			resetTimer(timer, interval)
 		case <-timer.C:

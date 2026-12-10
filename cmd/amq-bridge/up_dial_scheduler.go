@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -28,11 +30,14 @@ type upDialSchedulerConfig struct {
 }
 
 type upDialPeer struct {
-	next       time.Time
-	debounceAt time.Time
-	backoff    time.Duration
-	running    bool
-	cancel     context.CancelFunc
+	transport bridge.DialConfig
+	timing    bridge.DialConfig
+	pullAt    time.Time
+	retryAt   time.Time
+	txAt      time.Time
+	backoff   time.Duration
+	running   bool
+	cancel    context.CancelFunc
 }
 
 type upDialScheduler struct {
@@ -63,17 +68,21 @@ func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
 	}
 	s := &upDialScheduler{root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf}
 	for _, peer := range cfg.peers {
-		s.peers[peer] = &upDialPeer{}
+		transport, err := cfg.load(cfg.root, peer)
+		if err != nil {
+			continue
+		}
+		s.peers[peer] = &upDialPeer{transport: transport, timing: transport}
 	}
 	return s
 }
 
-func (s *upDialScheduler) txChanged() {
+func (s *upDialScheduler) txChanged(name string) {
 	now := s.now()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, peer := range s.peers {
-		peer.debounceAt = now.Add(s.debounce)
+	if peer := s.peers[name]; peer != nil {
+		peer.txAt = now.Add(s.debounce)
 	}
 }
 
@@ -84,19 +93,25 @@ func (s *upDialScheduler) tick(now time.Time) {
 		return
 	}
 	for name, peer := range s.peers {
-		if peer.running || now.Before(peer.next) || now.Before(peer.debounceAt) {
+		if peer.running || now.Before(peer.retryAt) {
 			continue
 		}
-		cfg, err := s.load(s.root, name)
-		if err != nil {
-			if !errors.Is(err, bridge.ErrDialNotConfigured) {
-				s.logf("dial peer=%s config: %v", name, err)
-			}
-			peer.next = now.Add(upDialDebounce)
+		txDue := !peer.txAt.IsZero() && !now.Before(peer.txAt)
+		pullDue := !now.Before(peer.pullAt)
+		if !txDue && !pullDue {
 			continue
 		}
-		peer.debounceAt = time.Time{}
-		peer.next = now.Add(cfg.Interval)
+		cfg := peer.transport
+		latest, err := s.load(s.root, name)
+		if err == nil {
+			peer.timing.Timeout, peer.timing.Interval = latest.Timeout, latest.Interval
+		}
+		cfg.Timeout, cfg.Interval = peer.timing.Timeout, peer.timing.Interval
+		if err != nil && !errors.Is(err, bridge.ErrDialNotConfigured) {
+			s.logf("dial peer=%s config refused; keeping last good timing: %v", name, err)
+		}
+		peer.txAt = time.Time{}
+		peer.pullAt = now.Add(cfg.Interval)
 		peer.running = true
 		ctx, cancel := context.WithCancel(context.Background())
 		peer.cancel = cancel
@@ -116,6 +131,7 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 	now := s.now()
 	peer.running, peer.cancel = false, nil
 	if err != nil {
+		previous := peer.backoff
 		if peer.backoff == 0 {
 			peer.backoff = upDialDebounce
 		} else {
@@ -124,8 +140,10 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 		if peer.backoff > upDialMaxBackoff {
 			peer.backoff = upDialMaxBackoff
 		}
-		peer.next = now.Add(peer.backoff)
-		s.logf("dial peer=%s failed; next=%s: %v", name, now.Add(peer.backoff).Format(time.RFC3339), err)
+		peer.retryAt = now.Add(peer.backoff)
+		if previous != upDialMaxBackoff {
+			s.logf("dial peer=%s failed; next=%s: %v", name, now.Add(peer.backoff).Format(time.RFC3339), err)
+		}
 	} else {
 		if peer.backoff != 0 {
 			s.logf("dial peer=%s recovered", name)
@@ -174,4 +192,13 @@ func configuredUpDialPeers(root string) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+func upDialPeerName(eventPath, root string) string {
+	rel, err := filepath.Rel(filepath.Join(root, "bridge", "tx"), eventPath)
+	if err != nil {
+		return ""
+	}
+	peer, _, _ := strings.Cut(rel, string(filepath.Separator))
+	return peer
 }

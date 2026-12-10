@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
@@ -34,8 +35,8 @@ func TestUpDialerDebouncesTxAndPullsOnInterval(t *testing.T) {
 		},
 	})
 	defer scheduler.close()
-	scheduler.txChanged()
-	scheduler.txChanged()
+	scheduler.txChanged("linux")
+	scheduler.txChanged("linux")
 	scheduler.tick(now.Add(25 * time.Millisecond))
 	select {
 	case <-dials:
@@ -111,10 +112,10 @@ func TestUpDialerBackoffDoublesAndCaps(t *testing.T) {
 	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
 		scheduler.tick(now)
 		waitUpDialIdle(t, scheduler, "linux")
-		if got := scheduler.peers["linux"].next.Sub(now); got != want {
-			t.Fatalf("iteration %d backoff = %s, want %s; now=%s next=%s recorded=%s", i, got, want, now, scheduler.peers["linux"].next, scheduler.peers["linux"].backoff)
+		if got := scheduler.peers["linux"].retryAt.Sub(now); got != want {
+			t.Fatalf("iteration %d backoff = %s, want %s; now=%s next=%s recorded=%s", i, got, want, now, scheduler.peers["linux"].retryAt, scheduler.peers["linux"].backoff)
 		}
-		now = scheduler.peers["linux"].next
+		now = scheduler.peers["linux"].retryAt
 	}
 }
 
@@ -177,8 +178,15 @@ func TestUpSelfRefreshClosesDialBeforeReplace(t *testing.T) {
 
 func TestRunDialExchangeContextCancellationKillsTransport(t *testing.T) {
 	root := t.TempDir()
+	writeHostID(t, root, "mac")
+	if err := bridge.WriteIdentity(root, testHostKey("mac", "1")); err != nil {
+		t.Fatal(err)
+	}
+	pinTestExchangePeer(t, root, "linux", testHostKey("linux", "1"), "codex")
+	startedPath := filepath.Join(root, "started")
 	transport := filepath.Join(root, "transport")
-	if err := os.WriteFile(transport, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+	script := "#!/bin/sh\necho started > " + startedPath + "\nsleep 30\n"
+	if err := os.WriteFile(transport, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -189,13 +197,28 @@ func TestRunDialExchangeContextCancellationKillsTransport(t *testing.T) {
 			RemoteBin: "/missing/amq-bridge", Timeout: time.Minute,
 		})
 	}()
+	deadline := time.Now().Add(time.Second)
+	for {
+		if _, err := os.Stat(startedPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			select {
+			case err := <-done:
+				t.Fatalf("transport did not start: %v", err)
+			default:
+				t.Fatal("transport did not start")
+			}
+		}
+		time.Sleep(time.Millisecond)
+	}
 	cancel()
 	select {
 	case err := <-done:
 		if err == nil {
 			t.Fatal("canceled dial returned success")
 		}
-	case <-time.After(time.Second):
+	case <-time.After(3 * time.Second):
 		t.Fatal("dial child outlived context cancellation")
 	}
 }
@@ -213,4 +236,86 @@ func waitUpDialIdle(t *testing.T, scheduler *upDialScheduler, peer string) {
 		time.Sleep(time.Millisecond)
 	}
 	t.Fatal("dial did not settle")
+}
+
+func TestUpDialerTxAfterPullIsIndependentOfQuietPeer(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	dialed := make(chan string, 4)
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{
+		peers: []string{"linux", "mac"}, now: func() time.Time { return now },
+		load: func(_ string, peer string) (bridge.DialConfig, error) {
+			return bridge.DialConfig{Argv: []string{"start-" + peer}, Interval: time.Hour, Timeout: time.Second}, nil
+		},
+		dial: func(_ context.Context, _ string, peer string, _ bridge.DialConfig) error {
+			dialed <- peer
+			return nil
+		},
+	})
+	defer scheduler.close()
+	scheduler.tick(now)
+	for range 2 {
+		<-dialed
+		waitUpDialIdle(t, scheduler, "linux")
+		waitUpDialIdle(t, scheduler, "mac")
+	}
+	scheduler.txChanged("linux")
+	scheduler.tick(now.Add(500 * time.Millisecond))
+	select {
+	case peer := <-dialed:
+		t.Fatalf("debounce violated by %s", peer)
+	default:
+	}
+	scheduler.tick(now.Add(time.Second))
+	select {
+	case peer := <-dialed:
+		if peer != "linux" {
+			t.Fatalf("tx dialed %s, want linux", peer)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("post-pull tx waited for interval")
+	}
+	select {
+	case peer := <-dialed:
+		t.Fatalf("quiet peer %s was pulled by another peer's tx", peer)
+	default:
+	}
+}
+
+func TestUpDialerPinsTransportAndReloadsOnlyTiming(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	cfg := bridge.DialConfig{Argv: []string{"original"}, Path: "original-path", Interval: time.Hour, Timeout: time.Second}
+	loadErr := error(nil)
+	dialed := make(chan bridge.DialConfig, 2)
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{
+		peers: []string{"linux"}, now: func() time.Time { return now },
+		load: func(string, string) (bridge.DialConfig, error) { return cfg, loadErr },
+		dial: func(_ context.Context, _ string, _ string, got bridge.DialConfig) error {
+			dialed <- got
+			return nil
+		},
+		logf: func(string, ...any) {},
+	})
+	defer scheduler.close()
+	scheduler.tick(now)
+	first := <-dialed
+	waitUpDialIdle(t, scheduler, "linux")
+	cfg.Argv, cfg.Path = []string{"replacement"}, "replacement-path"
+	cfg.Timeout, cfg.Interval = 2*time.Second, 2*time.Hour
+	scheduler.txChanged("linux")
+	scheduler.tick(now.Add(time.Second))
+	second := <-dialed
+	if first.Argv[0] != "original" || second.Argv[0] != "original" || second.Path != "original-path" {
+		t.Fatalf("transport identity changed: first=%+v second=%+v", first, second)
+	}
+	if second.Timeout != 2*time.Second || second.Interval != 2*time.Hour {
+		t.Fatalf("timing was not reloaded: %+v", second)
+	}
+	waitUpDialIdle(t, scheduler, "linux")
+	loadErr = errors.New("refused")
+	scheduler.txChanged("linux")
+	scheduler.tick(now.Add(2 * time.Second))
+	third := <-dialed
+	if third.Timeout != 2*time.Second || third.Interval != 2*time.Hour || third.Argv[0] != "original" {
+		t.Fatalf("refused edit did not retain last good config: %+v", third)
+	}
 }
