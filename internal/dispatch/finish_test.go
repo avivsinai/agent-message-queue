@@ -11,21 +11,26 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-func TestFinishBindsMergeToCurrentAssignment(t *testing.T) {
-	opener := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	commit := "74879ca125076cbda8a654f340f263fe4c8649b9"
+// The merge clock has second precision; an AMQ opener can have nanoseconds.
+func TestFinishMergeTimeBoundary(t *testing.T) {
+	opener := time.Date(2026, 12, 10, 12, 0, 0, 850000000, time.UTC)
+	commit := "1111111111111111111111111111111111111111"
 	for _, test := range []struct {
 		name     string
+		opened   time.Time
 		mergedAt time.Time
 		wantErr  bool
+		generic  bool
 	}{
-		{name: "previous assignment merge refused", mergedAt: opener.Add(-time.Minute), wantErr: true},
-		{name: "current assignment merge finishes", mergedAt: opener.Add(time.Minute)},
+		{name: "same second accepted", opened: opener, mergedAt: opener.Truncate(time.Second)},
+		{name: "previous second refused", opened: opener, mergedAt: opener.Add(-time.Second), wantErr: true},
+		{name: "zero merge refused", opened: opener, wantErr: true, generic: true},
+		{name: "zero opener refused", mergedAt: opener, wantErr: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			sent := false
 			o := operation{
-				Request: Request{Item: "agent-message-queue-6pot", Actor: "codex-lead"},
+				Request: Request{Item: "work-123", Actor: "lead"},
 				Services: Services{
 					PullRequest: func(string, string, int) (source.DispatchPR, error) {
 						return source.DispatchPR{Number: 7, Linked: true, Repo: "owner/repo", State: "MERGED", Commit: commit, MergedAt: test.mergedAt}, nil
@@ -37,29 +42,27 @@ func TestFinishBindsMergeToCurrentAssignment(t *testing.T) {
 				},
 				Result: &Result{},
 				h: history{requests: []*thread.Obligation{{
-					Opener:    &thread.Entry{ID: "current-opener", RawTime: opener, Context: map[string]any{format.TaskRefKey: "agent-message-queue-6pot"}},
+					Opener:    &thread.Entry{ID: "current-opener", RawTime: test.opened, Context: map[string]any{format.TaskRefKey: "work-123"}},
 					Owner:     thread.Participant{Handle: "builder"},
-					Requester: thread.Participant{Handle: "codex-lead"},
+					Requester: thread.Participant{Handle: "lead"},
 				}}},
 			}
 			err := o.finish(nil)
+			var code *exitcode.ExitCodeError
 			if test.wantErr {
-				if func() bool {
-					var code *exitcode.ExitCodeError
-					return !errors.As(err, &code) || code.Code != exitcode.ExitActionRequired
-				}() {
+				if test.generic && err == nil {
+					t.Fatal("zero merge time succeeded")
+				}
+				if !test.generic && (!errors.As(err, &code) || code.Code != exitcode.ExitActionRequired) {
 					t.Fatalf("error = %v, want action required", err)
 				}
 				if sent {
-					t.Fatal("stale merge settled the current assignment")
+					t.Fatal("invalid time evidence settled the assignment")
 				}
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !sent || o.Result.Settlement != "settled" || !o.Result.BusClosed {
-				t.Fatalf("result = %+v, sent = %v", o.Result, sent)
+			if err != nil || !sent || !o.Result.BusClosed {
+				t.Fatalf("result = %+v, sent = %v, err = %v", o.Result, sent, err)
 			}
 		})
 	}

@@ -469,10 +469,13 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		if landed != nil && (!sameLandingPR(*landed, pr) || pr.State != "MERGED" || pr.Commit != landed.Commit) {
 			return fmt.Errorf("PR changed before finish")
 		}
-		if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) {
+		if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) || pr.MergedAt.IsZero() {
 			return fmt.Errorf("finish requires a verified merged PR and merge commit")
 		}
-		if pr.MergedAt.Before(current.Opener.RawTime) {
+		if current.Opener.RawTime.IsZero() {
+			return exitcode.ActionRequiredError("current assignment has no valid opener time")
+		}
+		if pr.MergedAt.Before(current.Opener.RawTime.Truncate(time.Second)) {
 			return exitcode.ActionRequiredError("PR #%d merged before the current assignment opened; new work is required", pr.Number)
 		}
 		o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)

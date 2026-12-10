@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
@@ -354,7 +355,7 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 				case slices.Contains(argv, "list"):
 					return []byte(`[{"number":7,"body":"Bead: work-123"},{"number":8,"body":"Bead: work-123"}]`), nil
 				case slices.Contains(argv, "view") && (argv[3] == "7" || argv[3] == "8"):
-					return []byte(fmt.Sprintf(`{"number":%s,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q}}`, argv[3], oid)), nil
+					return []byte(fmt.Sprintf(`{"number":%s,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q},"mergedAt":"2026-12-10T23:59:59Z"}`, argv[3], oid)), nil
 				default:
 					return nil, fmt.Errorf("unexpected command %v", argv)
 				}
@@ -398,7 +399,7 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 		case argv[0] == "gh" && slices.Contains(argv, "list"):
 			return []byte(`[]`), nil
 		case argv[0] == "gh" && slices.Contains(argv, "view"):
-			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":%q,"mergeCommit":{"oid":%q}}`, body, oid)), nil
+			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":%q,"mergeCommit":{"oid":%q},"mergedAt":"2026-12-10T23:59:59Z"}`, body, oid)), nil
 		case slices.Contains(argv, "where"):
 			return []byte(`{}`), nil
 		case slices.Contains(argv, "list"):
@@ -507,7 +508,7 @@ func (f *landingTestForge) run(args []string) ([]byte, error) {
 		if f.state == "MERGED" && f.readUnavailable {
 			return nil, fmt.Errorf("PR read unavailable")
 		}
-		return []byte(`{"number":7,"state":"` + f.state + `","headRefOid":"` + landingTestHead + `","baseRefName":"main","mergeCommit":{"oid":"` + landingTestMerge + `"}}`), nil
+		return []byte(`{"number":7,"state":"` + f.state + `","headRefOid":"` + landingTestHead + `","baseRefName":"main","mergeCommit":{"oid":"` + landingTestMerge + `"},"mergedAt":"2026-12-10T23:59:59Z"}`), nil
 	case slices.Equal(args, []string{"gh", "pr", "merge", "7", "--repo", "example/project", "--squash", "--match-head-commit", landingTestHead}):
 		f.state = "MERGED"
 		f.steps = append(f.steps, "merge")
@@ -560,5 +561,49 @@ func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, ret
 	}
 	if syncErr != nil && got.SyncError != syncErr.Error() {
 		t.Errorf("sync error = %q, want %q", got.SyncError, syncErr)
+	}
+}
+
+// Regression: after a reopen, a third-party finish must not reuse the previous
+// assignment's merge; a merge belonging to the new assignment still finishes.
+func TestDispatchFinishRejectsPreviousAssignmentMerge(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer")
+	const oid = "1111111111111111111111111111111111111111"
+	mergedAt := "2026-01-01T00:00:00Z"
+	run := func(argv []string) ([]byte, error) {
+		switch {
+		case argv[0] == "git":
+			return []byte("https://github.com/example/project.git"), nil
+		case argv[0] == "gh" && slices.Contains(argv, "list"):
+			return []byte(`[{"number":7,"body":"Bead: work-123"}]`), nil
+		case argv[0] == "gh" && slices.Contains(argv, "view"):
+			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q},"mergedAt":%q}`, oid, mergedAt)), nil
+		default:
+			return dispatchTool(argv)
+		}
+	}
+	first := dispatchResult(t, root, run, "assign", "work-123", "--body", "Build", "--me", "lead", "--to", "builder", "--tracker", "none")
+	if err := runReply([]string{"--root", root, "--me", "lead", "--id", first.Opener, "--kind", "status", "--labels", "done", "--body", "First generation complete."}); err != nil {
+		t.Fatal(err)
+	}
+	second := dispatchResult(t, root, run, "assign", "work-123", "--body", "Build again", "--me", "lead", "--to", "builder", "--tracker", "none", "--reopen")
+	finish := func() (dispatch.Result, error) {
+		out, _, err := captureEnvOutput(t, func() error {
+			return dispatchWithTools([]string{"finish", "work-123", "--root", root, "--me", "reviewer", "--pr", "7", "--tracker", "none", "--json"}, run, syncSharedPR)
+		})
+		var result dispatch.Result
+		if json.Unmarshal([]byte(out), &result) != nil {
+			t.Fatalf("invalid finish result %q", out)
+		}
+		return result, err
+	}
+	result, err := finish()
+	if GetExitCode(err) != ExitActionRequired || result.BusCommitted || !strings.Contains(err.Error(), "before the current assignment") {
+		t.Fatalf("stale finish = %+v, %v", result, err)
+	}
+	mergedAt = time.Now().UTC().Add(time.Second).Format(time.RFC3339)
+	result, err = finish()
+	if err != nil || !result.BusCommitted || result.Notice == "" || result.Opener != second.Opener {
+		t.Fatalf("current finish = %+v, %v", result, err)
 	}
 }

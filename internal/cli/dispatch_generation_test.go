@@ -197,7 +197,7 @@ func TestDispatchFinishExpectedAssignmentAfterBuilderDone(t *testing.T) {
 		case argv[0] == "gh" && slices.Contains(argv, "list"):
 			return []byte("[]"), nil
 		case argv[0] == "gh" && slices.Contains(argv, "view"):
-			return []byte(`{"number":7,"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"}}`), nil
+			return []byte(`{"number":7,"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"},"mergedAt":"2026-12-10T23:59:59Z"}`), nil
 		default:
 			return card.run(argv)
 		}
