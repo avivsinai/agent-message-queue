@@ -11,7 +11,7 @@
     <thead><tr><th scope="col">Coder</th><th scope="col">Model</th><th scope="col">Team</th><th scope="col">State</th><th scope="col">Last message to its team lead</th></tr></thead>
     <tbody>{{range .Rows}}<tr>
       <td class="coders-name">{{.Handle}}</td>
-      <td><span class="coders-alias">{{or .ModelAlias "not set"}}</span><span class="coders-id">{{range $i, $id := .ModelIDs}}{{if $i}}, {{end}}{{$id}}{{else}}not recorded{{end}}</span></td>
+      <td><span class="coders-alias">{{or .ModelAlias "not set"}}</span><span class="coders-id">{{range $i, $id := .ModelIDs}}{{if $i}}, {{end}}{{$id}}{{else}}not recorded{{end}}</span>{{with .ObservedModel}}<span class="coders-observed">{{observedModelText .}}</span>{{end}}</td>
       <td>{{if .TeamHref}}<a href="{{.TeamHref}}">{{or .TeamName "not recorded"}}</a>{{else}}{{or .TeamName "not recorded"}}{{end}}</td>
       <td>{{if .StateClass}}<span class="coders-state s-{{.StateClass}}"{{with .StateWhy}} title="{{.}}"{{end}}><span class="coders-state-mark" aria-hidden="true"></span>{{.State}}</span>{{else}}<span class="coders-at">not read yet</span>{{end}}</td>
       <td>{{if .Last}}<span class="coders-last">{{or .Last.Subject "not recorded"}}</span><span class="coders-at">{{if .LastAt}}<time datetime="{{.Last.At}}">{{.LastAt}}</time>{{else}}not recorded{{end}}</span>{{else}}<span class="coders-at">none yet</span>{{end}}</td>
