@@ -1,0 +1,25 @@
+{{define "model-change-toggle"}}
+  {{with .ModelChange}}<button id="{{.ChangeID}}--toggle" class="coders-change-open" data-model-change-open type="button" aria-expanded="false" aria-controls="{{.ChangeID}}" hidden>Change model</button>{{end}}
+{{end}}
+
+{{define "model-change-status"}}
+  <span class="coders-model-request" data-model-request-state="{{.State}}">{{if eq .State "requested"}}Requested {{.Model}} from {{.Lead}}{{else if eq .State "refused"}}Refused: {{or .Reason "action not applied"}}{{else}}Result unknown; inspect saved thread{{end}}</span><span class="coders-at">Requested <time datetime="{{.RequestedAt}}">{{.RequestedAt.Local.Format "Jan 2, 15:04"}}</time></span>{{if .CheckThread}}<span class="coders-thread-copy cmd"><textarea class="coders-command" aria-label="Read the saved model-request thread" rows="2" readonly>{{.CheckThread}}</textarea><button class="copy" type="button" data-command="{{.CheckThread}}" hidden>Copy thread command</button></span>{{end}}
+{{end}}
+
+{{define "model-change-panel"}}
+  {{with .ModelChange}}
+  <div data-model-change-area>
+    <div id="{{.ChangeID}}" class="coders-change-panel" hidden>
+      {{$current := .ModelAlias}}{{$alternates := false}}{{range .ModelChoices}}{{if ne . $current}}{{$alternates = true}}{{end}}{{end}}
+      {{if $alternates}}<form id="{{.ChangeID}}-form" class="coders-change-form" data-panel="{{.ChangeID}}" data-model-change data-session="{{.Session}}" data-handle="{{.Handle}}" data-current-model="{{.ModelAlias}}" data-view-current-model="{{.ModelAlias}}" data-lead-name="{{.TeamLead}}" hidden method="post">
+        <label class="coders-change-label">New model for {{.Handle}}<select class="coders-change-target" data-model-target>{{range .DeclaredModels}}{{if ne .Alias $current}}<option value="{{.Alias}}">{{.Alias}}{{with .ModelIDs}} · {{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}}{{end}}</option>{{end}}{{end}}</select></label>
+        <p class="coders-change-explanation">This updates the team declaration and asks the lead. The running provider does not restart.</p>
+        <button class="coders-change-submit primary" type="submit" hidden>Ask to set the model</button>
+      </form>{{else}}<p class="request-note">The team declaration has no other model for this seat.</p>{{end}}
+    </div>
+    <span class="coders-model-response" data-model-change-result role="status" hidden></span>
+    {{with .ModelRequest}}{{template "model-change-status" .}}{{end}}
+    <span class="check-thread coders-response-thread" hidden><textarea class="coders-command" aria-label="Read the saved model-request thread" rows="2" readonly></textarea><button class="copy" type="button" data-command="" hidden>Copy thread command</button></span>
+  </div>
+  {{end}}
+{{end}}

@@ -64,6 +64,24 @@ var boardViews = viewRegistry{
 		fields: flowViewFields,
 	},
 	{
+		ID: "coders", Title: "Coders", nav: secondaryNav,
+		page: func(p *pageData, m Model) any {
+			view := codersForFace(m)
+			linkCoders(&view, p.HasView)
+			return view
+		},
+		text: func(b *strings.Builder, m Model) { writeCoders(b, codersForFace(m)) },
+		fields: func(m Model) map[string]any {
+			view := codersForFace(m)
+			out := coderFields(view.Rows, view.Models)
+			if len(view.ReadNotes) > 0 {
+				out["read_notes"] = view.ReadNotes
+			}
+			return out
+		},
+		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.prepareCoders(m); return nil },
+	},
+	{
 		ID: "floor", Title: "Floor", nav: primaryNav, page: floorViewPage,
 		prepare: func(ctx context.Context, s Snapshot, m *Model, _ bool) error {
 			s.AttachRemovableWorktrees(ctx, m)
@@ -201,12 +219,21 @@ func (views viewRegistry) lookup(id string) (ViewSpec, error) {
 	return ViewSpec{}, exitcode.UsageError("unknown board view %q", id)
 }
 
+// HasView reports whether this build registered the named view.
+func (views viewRegistry) HasView(id string) bool {
+	_, err := views.lookup(id)
+	return err == nil
+}
+
 // SelectView resolves a CLI selection and loads any evidence that view needs.
 // Project reads use the snapshot's validated canonical root.
 func SelectView(ctx context.Context, id string, s Snapshot, m *Model, bounded bool) (ViewSpec, error) {
 	v, err := boardViews.lookup(id)
 	if err == nil && v.prepare != nil {
 		err = v.prepare(ctx, s, m, bounded)
+	}
+	if m.Coders != nil {
+		linkCoders(m.Coders, viewsForConfig(m.Config).HasView)
 	}
 	return v, err
 }

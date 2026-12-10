@@ -1,27 +1,60 @@
 package board
 
-import "github.com/avivsinai/agent-message-queue/internal/team"
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
 
-// teamRecordFacts is the board's read-only projection of a published team
-// record. internal/team owns its on-disk format and reads every field.
+	usagefacts "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/team"
+)
+
 type teamRecordFacts struct {
 	repo    string
 	created string
 	closed  bool
+	models  map[usagefacts.RosterKey]string
 }
 
+// readTeamRecords preserves the legacy display facts. History-aware views use
+// readTeamRecordsAt so a declaration takes effect only at its stated time.
 func readTeamRecords(baseRoot string) (map[string]teamRecordFacts, error) {
-	records, err := team.List(baseRoot)
+	return readTeamRecordsAt(baseRoot, time.Time{})
+}
+
+func readTeamRecordsAt(baseRoot string, at time.Time) (map[string]teamRecordFacts, error) {
+	if baseRoot == "" {
+		return nil, fmt.Errorf("unpinned team root")
+	}
+	_, err := os.Stat(filepath.Join(baseRoot, "extensions", "amq-team", "teams"))
+	if os.IsNotExist(err) {
+		return map[string]teamRecordFacts{}, nil
+	}
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]teamRecordFacts, len(records))
-	for _, record := range records {
-		out[record.Session] = teamRecordFacts{
-			repo:    teamRepoLabel("", record.Repo),
-			created: record.CreatedUTC,
-			closed:  record.State == "closed",
+	listing, err := team.ReadAll(baseRoot)
+	if err != nil {
+		return nil, err
+	}
+	if len(listing.Skipped) != 0 {
+		return nil, fmt.Errorf("team records contain an unreadable declaration")
+	}
+	out := make(map[string]teamRecordFacts, len(listing.Teams))
+	for _, record := range listing.Teams {
+		facts := teamRecordFacts{
+			repo: teamRepoLabel("", record.Repo), created: record.CreatedUTC,
+			closed: record.State == "closed", models: map[usagefacts.RosterKey]string{},
 		}
+		for _, seat := range append([]team.Seat{record.Lead}, record.Coders...) {
+			model := seat.Model
+			if !at.IsZero() {
+				model, _ = team.ModelAt(seat, at)
+			}
+			facts.models[usagefacts.RosterKey{Session: record.Session, Handle: seat.Handle}] = model
+		}
+		out[record.Session] = facts
 	}
 	return out, nil
 }
