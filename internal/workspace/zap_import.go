@@ -117,7 +117,7 @@ func zapReadArtifact(artifact string) (*ZapWorktreeManifest, []byte, map[string]
 	if err != nil {
 		return nil, nil, nil, zapRefuse("ARTIFACT_UNREADABLE", "cannot read %s: %v", artifact, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	reader := tar.NewReader(file)
 	sidecars := map[string][]byte{}
 	var manifest *ZapWorktreeManifest

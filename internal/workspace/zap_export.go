@@ -658,7 +658,7 @@ func zapWriteArtifact(path string, manifest *ZapWorktreeManifest, bundle []byte,
 	if err != nil {
 		return zapRefuse("ARTIFACT_UNWRITABLE", "cannot create %s: %v", path, err)
 	}
-	defer out.Close()
+	defer func() { _ = out.Close() }()
 	tw := tar.NewWriter(out)
 	manifestBytes, err := json.Marshal(manifest)
 	if err != nil {

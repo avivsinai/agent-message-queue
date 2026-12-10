@@ -121,6 +121,12 @@ func zapSHA256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// zapCleanupRemove is a best-effort remove for temporary files on an error
+// path: the original error is the one that matters.
+func zapCleanupRemove(name string) {
+	_ = os.Remove(name)
+}
+
 func zapFileExists(path string) bool {
 	_, err := os.Stat(path)
 	return err == nil
@@ -160,7 +166,7 @@ func zapCopyIndexFile(worktree string) (string, error) {
 	}
 	name := tmp.Name()
 	if err := tmp.Close(); err != nil {
-		os.Remove(name)
+		zapCleanupRemove(name)
 		return "", err
 	}
 	source := filepath.Join(zapWorktreeGitDir(worktree), "index")
@@ -169,22 +175,22 @@ func zapCopyIndexFile(worktree string) (string, error) {
 		if os.IsNotExist(err) {
 			return name, nil
 		}
-		os.Remove(name)
+		zapCleanupRemove(name)
 		return "", err
 	}
-	defer in.Close()
+	defer func() { _ = in.Close() }()
 	out, err := os.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0o600)
 	if err != nil {
-		os.Remove(name)
+		zapCleanupRemove(name)
 		return "", err
 	}
 	if _, err := io.Copy(out, in); err != nil {
 		out.Close()
-		os.Remove(name)
+		zapCleanupRemove(name)
 		return "", err
 	}
 	if err := out.Close(); err != nil {
-		os.Remove(name)
+		zapCleanupRemove(name)
 		return "", err
 	}
 	return name, nil
@@ -196,7 +202,7 @@ func zapDigestFile(path string, limit int64) (string, int64, error) {
 	if err != nil {
 		return "", 0, err
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	digest := sha256.New()
 	n, err := io.Copy(digest, io.LimitReader(file, limit+1))
 	if err != nil {
