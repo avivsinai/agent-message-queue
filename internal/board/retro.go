@@ -55,6 +55,8 @@ type RetroView struct {
 	OwnerAudits []OwnerAudit       `json:"owner_audits"`
 	// Reviews is nil unless the caller explicitly opts into typed review data.
 	Reviews *RetroReviewReport `json:"reviews,omitempty"`
+	// Delivery records exact delivery, CI, and review evidence for this cohort.
+	Delivery *RetroDeliveryReport `json:"delivery,omitempty"`
 }
 
 type retroSamples struct {
@@ -83,6 +85,8 @@ func (s Snapshot) retroRange(since, now, until time.Time, cfg Config) RetroView 
 		Escapes:     s.RetroEscapes(since, escapeUntil),
 		OwnerAudits: []OwnerAudit{},
 	}
+	delivery := s.deliveryHistory(since, escapeUntil, now)
+	view.Delivery = &delivery
 	type seatKey struct{ session, handle string }
 	seats := map[seatKey]*retroSamples{}
 	for _, ns := range s.requestNamespaces() {
@@ -269,6 +273,15 @@ func (s Snapshot) ownerWait(since, until, now time.Time, cfg Config) *RetroOwner
 func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) error {
 	if _, err := fmt.Fprintf(w, "Retro since %s (%s) · %d requests\n", view.Since.Format(time.RFC3339), clean(period), view.Requests); err != nil {
 		return err
+	}
+	if view.Delivery != nil {
+		noun := "deliveries"
+		if len(view.Delivery.Rows) == 1 {
+			noun = "delivery"
+		}
+		if _, err := fmt.Fprintf(w, "Delivery cohort [%s, %s): %d %s\n", view.Delivery.Since.UTC().Format(time.RFC3339Nano), view.Delivery.Until.UTC().Format(time.RFC3339Nano), len(view.Delivery.Rows), noun); err != nil {
+			return err
+		}
 	}
 	if err := WriteRetroEscapes(w, view.Escapes); err != nil {
 		return err

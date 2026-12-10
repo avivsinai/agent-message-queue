@@ -865,6 +865,45 @@ owner's exact `user/outbox/sent` decision qualifies. A matching reviewed event
 and task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
 
+### Delivery outcomes
+
+Retro JSON includes a versioned `delivery` report. Its `since` and `until`
+bounds select deliveries by their delivered event in `[since, until)`; later
+CI and reviews remain attached to that delivery. Comparison embeds the same
+report in each covered `retro` view. Text names the delivery cohort and its
+row count without printing message evidence.
+
+Each row has the native task ID, delivery event ID, session and seat,
+repository label, canonical `owner/repo` when known, full SHA, size, delivery
+time, and reason codes. A delivery and review must have the same native
+namespace, equal `task:<id>` label and `context.task`, and a strictly later
+review timestamp. A later delivery starts a new review cohort. Identical
+claims at one timestamp, seat, and SHA count once; conflicting same-time SHAs
+or review verdicts stay unknown. Missing or malformed verdicts never become
+passes. Message bodies, native task namespaces, and checkout paths are not
+included.
+
+`ci` comes only from the published GitHub projection at the same canonical
+repository and full SHA. `SUCCESS`, `FAILURE`, `ERROR`, and `PENDING` remain
+distinct; GitHub `EXPECTED` maps to `PENDING`. `retries` counts extra runs of
+the same check by native run ID and start time. It is null when native IDs or
+the complete check set are unavailable. A failed GitHub read marks cached
+evidence `ci_stale`; a SHA absent from that failed read is `ci_unavailable`,
+not `sha_not_observed`. Other CI reasons include `repo_unavailable`,
+`repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`, `sha_not_observed`,
+`no_checks`, `checks_truncated`, `check_run_id_unavailable`, and
+`ambiguous_checks`.
+
+`review` contains the latest accepted verdict, round, reviewer, timestamp,
+and event IDs. Review reasons include `not_reviewed`, `ambiguous_review`,
+`ambiguous_delivery`, `task_link_unavailable`, and
+`task_namespace_unavailable`. Unknown CI or review objects are JSON null,
+never zero or passing values. Per-seat `ci` and `reviews` coverage objects
+contain `matched`, `total`, and a reason-to-count map. `history_covered`,
+`history_reason`, and each seat's `history_reason` expose incomplete or
+invalid retained history explicitly. This projection does not change the
+Models view or its `cost_per_accepted` rendering.
+
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
