@@ -16,7 +16,7 @@ var redactions = []struct {
 	replacement string
 }{
 	{regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@`), `${1}***@`},
-	{regexp.MustCompile(`(?i)([?&](?:access_token|refresh_token|id_token|api_key|apikey|token|password|passwd|secret|client_secret|signature|sig|key|auth|authorization|credential|code|jwt|session)=)[^&#\s]*`), `${1}***`},
+	{regexp.MustCompile(`(?i)([?&#](?:access_token|refresh_token|id_token|api_key|apikey|token|password|passwd|secret|client_secret|signature|sig|key|auth|authorization|credential|code|jwt|session)=)[^&#\s]*`), `${1}***`},
 	{regexp.MustCompile(`(?i)(-H(?:=|\s+)|--header(?:=|\s+))(['"]?)Authorization:\s*([^'"]*)(['"]?)`), `${1}${2}Authorization: ***${4}`},
 	{regexp.MustCompile(`(?i)(--(?:password|token)(?:=|\s+))('[^']*'|"[^"]*"|[^\s]+)`), `${1}***`},
 	{regexp.MustCompile(`(?i)\b(GH_TOKEN|GITHUB_TOKEN)=('[^']*'|"[^"]*"|[^\s]+)`), `${1}=***`},
@@ -25,6 +25,9 @@ var redactions = []struct {
 func Redact(value string) string {
 	for _, redaction := range redactions {
 		value = redaction.pattern.ReplaceAllString(value, redaction.replacement)
+	}
+	for _, pattern := range secretTokenPatterns {
+		value = pattern.ReplaceAllString(value, "***")
 	}
 	return value
 }
@@ -53,6 +56,10 @@ func DisplayToolInput(input json.RawMessage) string {
 			}
 		case map[string]any:
 			for key, item := range value {
+				if secretJSONKey(key) {
+					value[key] = "***"
+					continue
+				}
 				value[key] = render(item)
 			}
 		}
@@ -66,4 +73,19 @@ func DisplayToolInput(input json.RawMessage) string {
 		return "input hidden"
 	}
 	return strings.TrimSuffix(output.String(), "\n")
+}
+
+func secretJSONKey(key string) bool {
+	key = strings.ToLower(strings.TrimSpace(key))
+	key = strings.ReplaceAll(key, "-", "_")
+	switch key {
+	case "token", "secret", "password", "passwd", "api_key", "apikey", "authorization", "cookie", "private_key", "access_key", "session_key":
+		return true
+	}
+	for _, suffix := range []string{"_token", "_secret", "_password", "_api_key", "_authorization", "_cookie"} {
+		if strings.HasSuffix(key, suffix) {
+			return true
+		}
+	}
+	return false
 }

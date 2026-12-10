@@ -52,6 +52,19 @@ func TestGateHookReasonRedactsCredentials(t *testing.T) {
 	}
 }
 
+func TestGateHookReasonRedactsBareToken(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	command := "gh pr merge 42 --body ghp_SECRET11abcdefghijklmnopqrstuvwxyz0123"
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, command)), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	if _, _, reason := gateResponse(t, output.String()); strings.Contains(reason, "SECRET") {
+		t.Fatalf("hook reason exposed a bare token: %q", reason)
+	}
+}
+
 func gateResponse(t *testing.T, output string) (event, decision, reason string) {
 	t.Helper()
 	var raw struct {

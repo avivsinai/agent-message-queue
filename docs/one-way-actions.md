@@ -147,9 +147,11 @@ prose, public keys, credentials, and claimed sender handles. Userinfo in URLs,
 `Authorization` header values, `--password` and `--token` values, and
 `GH_TOKEN`/`GITHUB_TOKEN` assignments are masked before summary truncation.
 The same redactor covers hook reasons, dialog text and session labels, Pi's
-`display_input`, Buzz-mirrored dialog text, and board-facing summaries. Raw
-input is retained only for authorization fingerprints and is never shown as a
-fallback.
+`display_input`, Buzz-mirrored dialog text, and board-facing summaries. Bare
+provider tokens, secret-keyed JSON values, URL fragments, and known webhook
+paths are masked too. Path-segment masking is limited to known webhook hosts.
+Raw input is retained only for authorization fingerprints and is never shown
+as a fallback.
 Closed requests and their audit entries use a seven-day retention cutoff.
 There are at most 4,096 attempts. A flood of denied attempts within one
 live TTL can fill that bound and deny new calls until the requests expire;

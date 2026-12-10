@@ -109,6 +109,31 @@ func TestDialogTextRedactsNonBashInput(t *testing.T) {
 	}
 }
 
+func TestDialogTextRedactsBareAndStructuredSecrets(t *testing.T) {
+	for _, test := range []struct {
+		name, tool, input string
+	}{
+		{name: "nested environment", tool: "mcp__slack__send_message", input: `{"blocks":[{"text":{"text":"GH_TOKEN=ghp_SECRET1"}}]}`},
+		{name: "nested URL", tool: "mcp__slack__send_message", input: `{"meta":{"links":["https://u:SECRET2@h/x"]}}`},
+		{name: "nested authorization", tool: "mcp__slack__send_message", input: `{"req":{"headers":{"Authorization":"Bearer SECRET3"}}}`},
+		{name: "secret JSON key", tool: "mcp__slack__send_message", input: `{"auth":{"token":"SECRET4"}}`},
+		{name: "bare GitHub token", tool: "mcp__slack__send_message", input: `{"text":"use ghp_SECRET5abcdefghijklmnopqrstuvwxyz0123"}`},
+		{name: "URL fragment", tool: "WebFetch", input: `{"url":"https://h/cb#access_token=SECRET6&x=1","prompt":"p"}`},
+		{name: "webhook path", tool: "WebFetch", input: `{"url":"https://hooks.slack.com/services/T000/B000/SECRET7","prompt":"p"}`},
+		{name: "prompt token", tool: "WebFetch", input: `{"url":"https://h/x","prompt":"token ghp_SECRET8abcdefghijklmnopqrstuvwxyz0123"}`},
+		{name: "Slack token", tool: "WebFetch", input: `{"url":"https://h/x","prompt":"token xoxb-1234-SECRET9"}`},
+		{name: "API token", tool: "WebFetch", input: `{"url":"https://h/x","prompt":"key sk-SECRET10abcdefghijklmnop"}`},
+		{name: "Bash bare token", tool: "Bash", input: `{"command":"gh pr merge 42 --body ghp_SECRET11abcdefghijklmnopqrstuvwxyz0123"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text, _ := dialogText(test.tool, "/tmp", json.RawMessage(test.input))
+			if strings.Contains(text, "SECRET") {
+				t.Fatalf("dialog exposed a credential: %q", text)
+			}
+		})
+	}
+}
+
 func TestSessionScopeRedactsCommandCredentials(t *testing.T) {
 	label := sessionScope([]json.RawMessage{json.RawMessage(`{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"GH_TOKEN=fixture-dialog-secret gh pr merge 42"}]}`)})
 	if strings.Contains(label, "fixture-dialog-secret") || !strings.Contains(label, "GH_TOKEN=***") {
