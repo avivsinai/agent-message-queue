@@ -472,6 +472,9 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) {
 			return fmt.Errorf("finish requires a verified merged PR and merge commit")
 		}
+		if pr.MergedAt.Before(current.Opener.RawTime) {
+			return exitcode.ActionRequiredError("PR #%d merged before the current assignment opened; new work is required", pr.Number)
+		}
 		o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
 	}
 	o.Result.Opener = current.Opener.ID
