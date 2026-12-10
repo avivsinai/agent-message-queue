@@ -436,14 +436,7 @@ func RejectDuplicateJSONKeysFold(data []byte, path string) error {
 
 func rejectDuplicateKeys(data []byte, path string, fold bool) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
-	tok, err := dec.Token()
-	if err != nil {
-		return err
-	}
-	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
-		return errors.New("want a JSON object")
-	}
-	return walkDuplicateKeys(dec, path, fold)
+	return WalkJSONKeys(dec, JSONKeyPolicy{Path: path, Fold: fold, ObjectOnly: true})
 }
 
 // FoldJSONKey returns the Unicode simple-fold identity used by encoding/json's
@@ -458,87 +451,6 @@ func FoldJSONKey(key string) string {
 		folded.WriteRune(r)
 	}
 	return folded.String()
-}
-
-// walkDuplicateKeys names the first repeated key's full JSON path, so the
-// refusal carries the same shape as every other contract refusal.
-func walkDuplicateKeys(dec *json.Decoder, path string, fold bool) error {
-	seen := map[string]bool{}
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		key, _ := keyTok.(string)
-		keyPath := pathJoin(path, key)
-		identity := key
-		if fold {
-			identity = FoldJSONKey(key)
-		}
-		if seen[identity] {
-			return fmt.Errorf("duplicate key %q", keyPath)
-		}
-		seen[identity] = true
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := tok.(json.Delim)
-		if !ok {
-			continue
-		}
-		switch delim {
-		case '{':
-			if err := walkDuplicateKeys(dec, keyPath, fold); err != nil {
-				return err
-			}
-			if _, err := dec.Token(); err != nil {
-				return err
-			}
-		case '[':
-			if err := walkArrayValues(dec, keyPath, fold); err != nil {
-				return err
-			}
-			if _, err := dec.Token(); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-// walkArrayValues walks every element of one array, naming each element's
-// index on the path, so a duplicate inside the second element still carries
-// its full path and the decoder stays in step for what follows the array.
-func walkArrayValues(dec *json.Decoder, path string, fold bool) error {
-	for index := 0; dec.More(); index++ {
-		elementPath := fmt.Sprintf("%s[%d]", path, index)
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		delim, ok := tok.(json.Delim)
-		if !ok {
-			continue
-		}
-		switch delim {
-		case '{':
-			if err := walkDuplicateKeys(dec, elementPath, fold); err != nil {
-				return err
-			}
-			if _, err := dec.Token(); err != nil {
-				return err
-			}
-		case '[':
-			if err := walkArrayValues(dec, elementPath, fold); err != nil {
-				return err
-			}
-			if _, err := dec.Token(); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
 }
 
 // ParseDecision reads context.decision. ok is false when the key is absent.

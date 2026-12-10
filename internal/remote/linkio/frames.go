@@ -13,6 +13,7 @@ import (
 	"io"
 	"regexp"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
@@ -292,54 +293,25 @@ var bodyKeyRe = regexp.MustCompile(`^[a-z0-9_]+$`)
 func noDuplicateKeys(raw []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	type frame struct {
-		object bool
-		keys   map[string]bool
-		key    bool // the next string token is a key
+	policy := format.JSONKeyPolicy{
+		ValidateKey: func(key string) error {
+			if !bodyKeyRe.MatchString(key) {
+				return fmt.Errorf("key %q: body keys are [a-z0-9_]", key)
+			}
+			return nil
+		},
+		DuplicateKey: func(_, key string) error { return fmt.Errorf("duplicate key %q", key) },
 	}
-	var stack []*frame
 	for {
-		tok, err := dec.Token()
+		err := format.WalkJSONKeys(dec, policy)
 		if errors.Is(err, io.EOF) {
 			return nil
 		}
 		if err != nil {
+			if err.Error() == "unexpected end of JSON input" {
+				return io.ErrUnexpectedEOF
+			}
 			return err
-		}
-		var top *frame
-		if len(stack) > 0 {
-			top = stack[len(stack)-1]
-		}
-		switch t := tok.(type) {
-		case json.Delim:
-			switch t {
-			case '{', '[':
-				if top != nil && top.object {
-					top.key = true
-				}
-				stack = append(stack, &frame{object: t == '{', keys: map[string]bool{}, key: t == '{'})
-			default:
-				stack = stack[:len(stack)-1]
-			}
-		case string:
-			if top != nil && top.object && top.key {
-				if top.keys[t] {
-					return fmt.Errorf("duplicate key %q", t)
-				}
-				if !bodyKeyRe.MatchString(t) {
-					return fmt.Errorf("key %q: body keys are [a-z0-9_]", t)
-				}
-				top.keys[t] = true
-				top.key = false
-				continue
-			}
-			if top != nil && top.object {
-				top.key = true
-			}
-		default:
-			if top != nil && top.object {
-				top.key = true
-			}
 		}
 	}
 }
