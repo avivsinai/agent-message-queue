@@ -445,6 +445,7 @@ func TestClaudeFoldSetsPersonOrigin(t *testing.T) {
 		{name: "typed continued", prompt: "continued", want: true},
 		{name: "typed Buzz", prompt: "Buzz", want: true},
 		{name: "teammate", prompt: "<teammate-message>hello</teammate-message>"},
+		{name: "teammate after leading space", prompt: "\n  <teammate-message>hello</teammate-message>"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			raw := prompt("o1", "p1", 0, tt.prompt)
