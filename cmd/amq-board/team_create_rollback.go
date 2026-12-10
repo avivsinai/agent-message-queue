@@ -168,7 +168,9 @@ func rollbackTeamDeclaration(plan teamCreatePlan) teamRollbackResult {
 		for _, path := range teamDeclarationPaths {
 			result.keep(nil, path, err, false)
 		}
-		result.Kept = append(result.Kept, ".amq/")
+		if !errors.Is(err, os.ErrNotExist) {
+			result.keep(nil, ".amq/", err, false)
+		}
 		return result
 	}
 	defer func() { _ = root.Close() }()

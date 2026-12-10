@@ -113,6 +113,9 @@ func TestTeamCreateAbortPermanentFailuresAreFinal(t *testing.T) {
 			}
 			result := finishRealTeamAbort(t, f, q, choice)
 			saved, found, err := f.store.LookupOwnerAction(q)
+			if kind == "missing-repository" && strings.Contains(result.Reason, ", .amq/,") {
+				t.Errorf("gone repository lists a kept directory: %s", result.Reason)
+			}
 			if result.Indeterminate || !strings.Contains(result.Reason, want) || err != nil || !found || !saved.Terminal || saved.State != teamRefused {
 				t.Fatalf("permanent Abort = %+v, saved=%+v, found=%t, error=%v", result, saved, found, err)
 			}

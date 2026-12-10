@@ -70,6 +70,31 @@ type teamCreatePlan struct {
 	Mission               board.AnswerResult           `json:"mission,omitempty"`
 }
 
+type teamChoicePolicy uint8
+
+const (
+	teamChoicesNone teamChoicePolicy = iota
+	teamChoicesOffered
+	teamChoicesAbortOnly
+)
+
+var teamStateChoicePolicy = map[string]teamChoicePolicy{
+	board.OwnerActionPending: teamChoicesNone,
+	teamSessionCreating:      teamChoicesNone,
+	teamSessionCreated:       teamChoicesNone,
+	teamSetupPreview:         teamChoicesNone,
+	teamSetupApplying:        teamChoicesNone,
+	teamSetupApplied:         teamChoicesNone,
+	teamLaunchPrepared:       teamChoicesOffered,
+	teamLaunchAborting:       teamChoicesAbortOnly,
+	teamLaunchApplying:       teamChoicesNone,
+	teamApplied:              teamChoicesNone,
+	teamMissionSending:       teamChoicesNone,
+	teamMissionSent:          teamChoicesNone,
+	teamComplete:             teamChoicesNone,
+	teamRefused:              teamChoicesNone,
+}
+
 type teamDeclarationFileState struct {
 	Path     string `json:"path"`
 	SHA256   string `json:"sha256,omitempty"`
@@ -528,6 +553,19 @@ func teamChildEnvironment(ctx context.Context, store board.Store, env board.Env,
 
 func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	if q.Item != "" || q.Option != "" {
+		switch teamStateChoicePolicy[record.State] {
+		case teamChoicesOffered:
+		case teamChoicesAbortOnly:
+			if q.Option != string(launchapi.DecisionAbort) {
+				result.Reason = "This launch is being aborted. Retry Abort."
+				return result
+			}
+		default:
+			result.Reason = "This team action does not accept a launch choice in its current state."
+			return result
+		}
+	}
 	if record.State == teamSessionCreating || record.State == teamSetupApplying || record.State == teamLaunchApplying || record.State == teamMissionSending {
 		return teamIndeterminate(result, store, plan.Request, record.State, "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying", nil)
 	}
@@ -839,10 +877,6 @@ func teamRosterMatches(plan teamCreatePlan, roster launchapi.RosterDriftV1) bool
 
 func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
-	if record.State == teamLaunchAborting && q.Option != string(launchapi.DecisionAbort) {
-		result.Reason = "This launch is being aborted. Retry Abort."
-		return result
-	}
 	if record.State == teamSetupApplied && (q.Item != "" || q.Option != "") {
 		result.Reason = "a launch choice requires a previously prepared action"
 		return result
