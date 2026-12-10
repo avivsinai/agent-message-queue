@@ -417,7 +417,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 	// question that names it is a floor problem, once per task.
 	problems = append(problems, doorWithoutGo(m)...)
 	for _, ask := range m.Asks {
-		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied {
+		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied || ask.closedBead {
 			continue
 		}
 		// An unreachable requester is one fact, never an agent's news debt.
@@ -519,7 +519,7 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 		out = append(out, ask)
 	}
 	for _, ask := range m.Asks {
-		if ask.Human || (ask.Kind != "todo" && ask.Kind != "review_request") || !participantMatchesSeat(ask.Owner, st) {
+		if !ask.isOpenAgentWork() || !participantMatchesSeat(ask.Owner, st) {
 			continue
 		}
 		if ask.Key != "" {

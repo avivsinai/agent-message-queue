@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -59,6 +60,49 @@ func TestNewsOverdueProjection(t *testing.T) {
 	}
 	if len(got) != 0 {
 		t.Fatalf("announcement after the owner's reply: %+v", got)
+	}
+}
+
+// An installed floor sent a silence notice one second after the dispatch card closed.
+func TestClosedDispatchCardStopsNewsNotice(t *testing.T) {
+	now := requestNow
+	ask := func(item string) Message {
+		m := requestMessage("ask-"+item, "todo", format.DispatchThreadID(item), "lead", []string{"worker"}, "s1", now.Add(-time.Hour))
+		m.Context = map[string]any{format.TaskRefKey: item}
+		m.NewsBy = now.Add(-time.Minute).Format(time.RFC3339)
+		return m
+	}
+	done, live := ask("work-done"), ask("work-live")
+	s := requestSnapshot(done, live)
+	amq := &s.Input.Results[0].Result
+	amq.AMQ.Sessions = []SessionInfo{{Name: "s1", Path: done.Root}}
+	amq.ObservedAt = now
+	amq.Roster = []RosterEntry{{
+		Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+		PresenceSource: "notifier_live", LastReadAt: now.Add(-45 * time.Minute),
+	}}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "beads", Result: Result{
+		Status: StatusOK, BeadIDs: map[string]string{"work-done": "closed", "work-live": "in_progress"},
+	}})
+	s.PublishedAt = now
+	problems, err := Check(s.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []ProblemKind{ProblemNewsOverdue, ProblemSeatSilentOnWork} {
+		var requests []string
+		for _, p := range problems {
+			if p.Kind == kind {
+				requests = append(requests, p.Request)
+			}
+		}
+		if len(requests) != 1 || requests[0] != live.Key {
+			t.Errorf("%s requests = %v, want only %s", kind, requests, live.Key)
+		}
+	}
+	candidates := SettledRequests(s.RequestView(now), "worker", "s1", done.Root, nil)
+	if len(candidates) != 1 || candidates[0].Settlement == nil || candidates[0].Settlement.RequestID != done.ID {
+		t.Errorf("settlement candidates = %+v, want only %s", candidates, done.ID)
 	}
 }
 
