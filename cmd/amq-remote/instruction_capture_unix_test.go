@@ -114,6 +114,10 @@ func TestPromptHookCapturesVerifiedClaudeInputEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The bound server owns the capture seat. Ambient shell identity and agent
+	// markers cannot replace it; only the generic shell receiver uses that guard.
+	t.Setenv("AM_ME", "coder")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
 	var output bytes.Buffer
 	if code := claudeSubcommand([]string{"prompt-hook"}, bytes.NewReader(input), &output); code != 0 || output.Len() != 0 {
 		t.Fatalf("prompt hook code = %d, output = %q", code, output.String())
