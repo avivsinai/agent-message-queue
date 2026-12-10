@@ -83,7 +83,10 @@ type Input struct {
 type Model struct {
 	// BaseRoot pins a copy command to the authenticated queue, never the
 	// shell where its reader happens to run.
-	BaseRoot    string               `json:"-"`
+	BaseRoot string `json:"-"`
+	// Known contains resolved bead statuses so stopped-seat notices can
+	// draft moves only for work a bead source proves is still open.
+	Known       map[string]string    `json:"-"`
 	Catalogue   []TaskCatalogueEntry `json:"catalogue"`
 	Redirects   map[string]string    `json:"redirects"`
 	Historical  []Card               `json:"historical"`
@@ -393,6 +396,7 @@ func Build(in Input) Model {
 	m := Model{
 		Schema:      Schema,
 		GeneratedAt: in.Now.UTC(),
+		Known:       in.Known,
 		Version:     in.Version,
 		Dir:         in.Dir,
 		Sessions:    []string{},

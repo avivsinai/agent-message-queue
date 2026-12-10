@@ -899,3 +899,10 @@ func TestGhosttyReplaceSeatDispatchedSplitIntentNeverAutoRollsBack(t *testing.T)
 		t.Fatalf("indeterminate intent journal must be preserved: has=%v j=%+v err=%v", hasJ, j, err)
 	}
 }
+
+func TestGhosttyModelDeclarationPersistence(t *testing.T) {
+	exerciseBackendModelDeclaration(t, func(t *testing.T) (SeatReplaceRequest, string) {
+		f := newGhosttySeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		return f.replace, f.priorConv.Identity.ID
+	})
+}
