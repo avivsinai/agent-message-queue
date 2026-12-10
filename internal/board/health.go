@@ -98,7 +98,7 @@ func dormantActivitySourcesComplete(m Model, st Station) bool {
 			continue
 		}
 		for _, worker := range account.Workers {
-			if worker.Handle != st.Handle || (st.Session != "" && worker.Session != st.Session) {
+			if worker.Handle != st.Handle || worker.Session != st.Session {
 				continue
 			}
 			// One complete account cannot prove coverage for the same seat on
@@ -186,7 +186,11 @@ func dormantProblem(m Model, p Problem, now time.Time) bool {
 		return false
 	case ProblemSeatWaitsOnDialog:
 		st, ok := dormantDialogStation(m, p)
-		if !ok || st.Wake.Live || st.LastActivity.IsZero() || now.Sub(st.LastActivity) <= dormantProblemWindow ||
+		activity := st.LastActivity
+		if st.StartedAt.After(activity) {
+			activity = st.StartedAt
+		}
+		if !ok || st.Wake.Live || activity.IsZero() || now.Sub(activity) <= dormantProblemWindow ||
 			!dormantActivitySourcesComplete(m, st) {
 			return false
 		}
@@ -203,13 +207,29 @@ func dormantProblem(m Model, p Problem, now time.Time) bool {
 // activeProblems is the Floor/notification view. Check retains the individual
 // obligations as drill-down; this view bounds prolonged-inactive noise and
 // points to that complete, owner-remedy-bearing list.
+func activeProblemVisible(p Problem, seen map[string]bool) bool {
+	if p.Kind != ProblemSeatSilentOnWork {
+		return true
+	}
+	seat := p.Session + "\x00" + p.Handle
+	if seen[seat] {
+		return false
+	}
+	seen[seat] = true
+	return true
+}
+
 // ActiveProblems returns the bounded operator text view of an already
 // computed Check list. JSON callers retain the original complete drill-down.
 func ActiveProblems(m Model, problems []Problem, now time.Time) []Problem {
 	active := make([]Problem, 0, len(problems))
 	dormant := map[string]int{}
+	seenSilentSeat := map[string]bool{}
 	for _, p := range problems {
 		if !dormantProblem(m, p, now) {
+			if !activeProblemVisible(p, seenSilentSeat) {
+				continue
+			}
 			active = append(active, p)
 			continue
 		}

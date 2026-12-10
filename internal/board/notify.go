@@ -165,13 +165,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		active := map[string]bool{}
+		seenActiveSilentSeat := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
 			if err := plan.Store.writeDelivered(delivered); err != nil {
 				return err
 			}
 		}
 		var failures []error
-		seenSilentSeat := map[string]bool{}
 		deliver := func(problem Problem, pair deliveredEntry, seatTargeted bool) error {
 			if err := notifySend(ctx, plan, pair.To, problem, seatTargeted); err != nil {
 				return err
@@ -202,14 +202,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				active[problem.Incident()] = true
 				continue
 			}
-			if problem.Kind == ProblemSeatSilentOnWork {
-				seat := problem.Session + "\x00" + problem.Handle
-				if seenSilentSeat[seat] {
-					// Check keeps every obligation for drill-down, but a live seat
-					// gets one nudge, as before per-request drill-down was added.
-					continue
-				}
-				seenSilentSeat[seat] = true
+			if !stale && !activeProblemVisible(problem, seenActiveSilentSeat) {
+				continue
 			}
 			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
 				// This lead has no idle seat to load. The global floor check

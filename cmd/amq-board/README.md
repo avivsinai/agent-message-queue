@@ -758,9 +758,10 @@ stale, disabled, or unlisted measurements stay active. A missing live wake
 alone never proves dormancy. `amq-board check --json` is the complete
 drill-down: it retains every known open obligation, owning session, and
 owner-only withdrawal remedy. Both text and JSON exit 6 when any underlying
-problem exists. A live seat still receives only its first silent-work nudge,
-not one nudge per drill-down row. Dormant incidents are not re-sent, but their
-notification history is retained until the incident resolves.
+problem exists. Plain check, the Floor, the health count, and notification
+routing share one active row per live session/handle: its first silent-work
+request. JSON still contains every request. Dormant incidents are not re-sent,
+but their notification history is retained until the incident resolves.
 - `reply_overdue`: an overdue agent reply, owner question or ruling
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered

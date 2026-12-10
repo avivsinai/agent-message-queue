@@ -114,7 +114,12 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 				candidate.Usage = &view
 			}
 			mutate(&candidate)
-			if got := ActiveProblems(candidate, problems, now); len(got) != 3 || len(byKind(got, ProblemSeatSilentOnWork)) != 2 || byKind(got, ProblemSeatSilentOnWork)[0].Handle != "builder" {
+			got := ActiveProblems(candidate, problems, now)
+			wantRows := 2
+			if name == "recent assignment" {
+				wantRows = 3 // one live request plus the bounded dormant summary
+			}
+			if len(got) != wantRows || len(byKind(got, ProblemSeatSilentOnWork)) != wantRows-1 {
 				t.Fatalf("active problems = %+v", got)
 			}
 		})
@@ -133,7 +138,7 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 				handleOnly[i].Session = ""
 			}
 		}
-		if got := ActiveProblems(candidate, handleOnly, now); len(byKind(got, ProblemSeatSilentOnWork)) != 2 {
+		if got := ActiveProblems(candidate, handleOnly, now); len(byKind(got, ProblemSeatSilentOnWork)) != 1 {
 			t.Fatalf("live sibling was hidden: %+v", got)
 		}
 	})
@@ -295,6 +300,12 @@ func TestNotifyKeepsOneLiveSilentSeatNudgeWithFullDrillDown(t *testing.T) {
 	if len(report.Problems) != 2 {
 		t.Fatalf("drill-down lost obligations: %+v", report.Problems)
 	}
+	if active := ActiveProblems(model, report.Problems, now); len(active) != 1 {
+		t.Fatalf("active faces did not coalesce live requests: %+v", active)
+	}
+	if line := HealthLine(model, now); line != "Fleet: 1 problem" {
+		t.Fatalf("health count = %q", line)
+	}
 }
 
 // agent-message-queue-ylp8 review: an empty dialog session is the exact base
@@ -321,4 +332,37 @@ func TestDormantBaseDialogUsesExactSessionMarker(t *testing.T) {
 	if len(active) != 1 || active[0].Session != "s2" {
 		t.Fatalf("base dialog borrowed named-session marker: %+v", active)
 	}
+}
+
+// agent-message-queue-ylp8 review: base usage and dialog start facts are
+// exact-seat evidence; named siblings cannot make the base mailbox dormant.
+func TestDormantBaseSeatRequiresOwnUsageAndOldStart(t *testing.T) {
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-72 * time.Hour)
+	base := Station{Session: "", Handle: "builder", Harness: usage.Pi, LastActivity: old, Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: old}}
+	problem, ok := base.waitingDialogProblem(now)
+	if !ok {
+		t.Fatal("base dialog did not produce a problem")
+	}
+	m := Model{
+		GeneratedAt: now, usageMeasuredAt: now,
+		Sources:  []SourceView{{Name: "amq", Status: StatusOK, ObservedAt: now}},
+		Stations: []Station{base},
+		Usage: &UsageView{Accounts: []AccountUsage{{
+			Harness: usage.Pi, Listed: true,
+			Workers: []WorkerUsage{{Session: "s2", Handle: "builder", Usage: []Usage{{Window: usage.Window5h, AsOf: old}}}},
+		}}},
+	}
+	t.Run("exact base usage", func(t *testing.T) {
+		if dormantProblem(m, problem, now) {
+			t.Fatal("named-sibling usage made the unmeasured base seat dormant")
+		}
+	})
+	t.Run("recent base start", func(t *testing.T) {
+		m.Usage.Accounts[0].Workers[0].Session = ""
+		m.Stations[0].StartedAt = now.Add(-time.Hour)
+		if dormantProblem(m, problem, now) {
+			t.Fatal("recent base-seat start was ignored")
+		}
+	})
 }
