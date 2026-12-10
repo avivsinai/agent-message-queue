@@ -61,7 +61,7 @@ cannot give a useful summary; older findings do not need it.
 
 ## Measure a template quality change
 
-After the owner approves a coder-template edit and it is applied, track exactly one open todo labelled `quality-change` across the fleet. Copy the baseline from the model report. Times are RFC 3339; `baseline_rate` is the miss count divided by `baseline_n` delivered tasks.
+After the owner approves a coder-template edit and it is applied, track exactly one open todo labelled `quality-change` across the fleet. Copy the baseline from the model report. Times are RFC 3339; `baseline_n` is the sum of `delivered - awaiting_review` for the model's size-all rows, and `baseline_rate` is its miss count divided by that settled task count. A miss rate can exceed 100%: 31 findings over 30 settled tasks is 103.3%. The text report shows the finding and settled-task counts beside each rate.
 
 ```sh
 amq send --to alice --kind todo --labels quality-change \

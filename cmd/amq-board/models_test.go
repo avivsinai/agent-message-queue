@@ -87,13 +87,15 @@ func modelsCommandTasks(report board.ModelsReport, count int) []board.ModelTask 
 	size := "M"
 	for i := 0; i < count; i++ {
 		verdict := "pass"
+		final, rounds := "pass", 1
 		if i%5 == 4 {
-			verdict = "fix"
+			verdict, final, rounds = "fix", "takeover", 2
 		}
 		at := report.Window.Since.Add(time.Duration(i) * time.Minute)
 		tasks = append(tasks, board.ModelTask{
 			Task: fmt.Sprintf("fixture-%02d", i), Model: "example/large", ModelStatus: board.ModelConfirmed,
 			ModelReason: "fixture", RepoLabel: "example-repo", Size: &size, DeliveredAt: &at, FirstVerdict: &verdict,
+			FinalVerdict: &final, SettledAt: &at, Rounds: rounds,
 		})
 	}
 	return tasks
@@ -126,7 +128,7 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 			t.Fatalf("models text exit = %d", code)
 		}
 	})
-	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · 75% (n=40) -> 29.2% (n=24)", "verified true"} {
+	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · 75% (30 findings / 40 settled tasks) -> 29.2% (7 findings / 24 settled tasks)", "verified true"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("models text lacks %q:\n%s", want, text)
 		}
