@@ -28,6 +28,24 @@ func pendingGateRequests(t *testing.T, home string) []actiongate.Request {
 	return requests
 }
 
+func TestGateDialogRedactsCommandCredentials(t *testing.T) {
+	_, dir, _, input := approvalFixture(t, t.TempDir(), "GH_TOKEN=fixture-dialog-secret gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	if strings.Contains(request.Text, "fixture-dialog-secret") || !strings.Contains(request.Text, "GH_TOKEN=***") {
+		t.Fatalf("stored dialog exposed credentials: %q", request.Text)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: len(request.Options), By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("dialog cleanup decision = %v", decision)
+	}
+}
+
 func TestGateHookBindsPendingApprovalToExactToolCall(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)

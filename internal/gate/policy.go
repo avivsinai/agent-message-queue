@@ -65,10 +65,11 @@ type Facts struct {
 
 // Result explains why a call is allowed, asked, or denied.
 type Result struct {
-	Decision string `json:"decision"`
-	Action   string `json:"action,omitempty"`
-	Target   string `json:"target,omitempty"`
-	Reason   string `json:"reason,omitempty"`
+	Decision     string `json:"decision"`
+	Action       string `json:"action,omitempty"`
+	Target       string `json:"target,omitempty"`
+	Reason       string `json:"reason,omitempty"`
+	DisplayInput string `json:"display_input,omitempty"`
 }
 
 // Normalize validates configuration without reading or changing its source.
@@ -124,7 +125,7 @@ func Decide(policy Policy, facts Facts) (Result, error) {
 		return Result{Decision: Allow}, nil
 	}
 	detail := actionDetail(match.action, facts.ToolInput)
-	result := Result{Decision: Ask, Action: match.action, Target: match.target, Reason: "one-way action requires owner approval: " + detail}
+	result := Result{Decision: Ask, Action: match.action, Target: Redact(match.target), Reason: "one-way action requires owner approval: " + detail, DisplayInput: DisplayToolInput(facts.ToolInput)}
 	switch facts.OwnerChannel {
 	case "terminal", "buzz":
 		return result, nil
@@ -162,6 +163,7 @@ func actionDetail(action string, input json.RawMessage) string {
 	if detail == "" {
 		return action
 	}
+	detail = Redact(detail)
 	short := []rune(detail)
 	if len(short) > 240 {
 		detail = string(short[:240]) + "..."

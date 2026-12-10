@@ -107,6 +107,8 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {
+	result.Target = gate.Redact(result.Target)
+	result.Reason = gate.Redact(result.Reason)
 	var output struct {
 		HookSpecificOutput struct {
 			HookEventName string `json:"hookEventName"`

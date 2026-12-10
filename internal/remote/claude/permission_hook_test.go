@@ -92,6 +92,13 @@ func decisionOf(t *testing.T, out string) map[string]any {
 	return got.HookSpecificOutput.Decision
 }
 
+func TestSessionScopeRedactsCommandCredentials(t *testing.T) {
+	label := sessionScope([]json.RawMessage{json.RawMessage(`{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"GH_TOKEN=fixture-dialog-secret gh pr merge 42"}]}`)})
+	if strings.Contains(label, "fixture-dialog-secret") || !strings.Contains(label, "GH_TOKEN=***") {
+		t.Fatalf("session label exposed credentials: %q", label)
+	}
+}
+
 func TestPermissionHookAppliesBuzzOption(t *testing.T) {
 	dir := boundHookEnv(t)
 	transcript := filepath.Join(t.TempDir(), "session.jsonl")

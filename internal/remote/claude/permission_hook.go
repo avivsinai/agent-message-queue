@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
@@ -704,7 +705,7 @@ func sessionScope(rules []json.RawMessage) string {
 	if len(parts) == 0 {
 		return "Allow this session"
 	}
-	return truncateRunes(strings.Join(parts, "; "), maxOptionLabel)
+	return truncateRunes(gate.Redact(strings.Join(parts, "; ")), maxOptionLabel)
 }
 
 // maxOptionLabel bounds an option label.
@@ -819,15 +820,15 @@ func dialogText(tool string, cwd string, input json.RawMessage) (text string, co
 		bashDec := json.NewDecoder(bytes.NewReader(input))
 		bashDec.DisallowUnknownFields()
 		if bashDec.Decode(&bash) == nil && strictBashKeys(input) && strings.TrimSpace(bash.Command) != "" {
-			b.WriteString("$ " + bash.Command)
+			b.WriteString("$ " + gate.Redact(bash.Command))
 			if bash.Description != "" {
-				b.WriteString("\n(" + bash.Description + ")")
+				b.WriteString("\n(" + gate.Redact(bash.Description) + ")")
 			}
 			complete = true
 		} else {
-			b.WriteString("$ " + in.Command)
+			b.WriteString("$ " + gate.Redact(in.Command))
 			if in.Description != "" {
-				b.WriteString("\n(" + in.Description + ")")
+				b.WriteString("\n(" + gate.Redact(in.Description) + ")")
 			}
 		}
 		if cwd != "" {

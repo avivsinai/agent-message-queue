@@ -50,8 +50,8 @@ decision or a channel.
 
 With that approval hook installed, a terminal denial or cancellation closes
 its gate reservation promptly. Without it, some cancellations emit no tool
-result or post-tool event. The reuse deadline then closes the unresolved
-reservation on its next pre-tool check and the new call asks again. This never
+result or post-tool event. A later state transaction then closes the
+unresolved reservation and the new call asks again. This never
 turns a denial or cancellation into approval.
 
 ## Enable Pi
@@ -67,8 +67,10 @@ result or a dialog failure also denies rather than becoming permission. Channel
 availability is not approval: only the actual dialog result permits an `ask`.
 The linked-task arm gate remains independent, and either gate's denial stops
 the call. Each answer applies only to that call and its exact input, never to
-approval or routing text from an agent. The dialog shows the complete escaped
-input; an input that cannot be shown whole is denied. An approval dialog
+approval or routing text from an agent. The dialog shows the complete sanitized
+JSON `display_input` returned by the helper, never raw tool input. A missing
+display field shows `input hidden`; an input that cannot be shown whole is
+denied. An approval dialog
 requires the current Pi tool-call ID. An ordinary call with a missing or
 disabled policy does not. With no policy and a valid queue pin, or with a
 properly unpinned session and native `~/.amq/one-way-actions.json` absent,
@@ -144,6 +146,10 @@ expiry, and outcomes. They exclude raw commands, tool input, transcripts, owner
 prose, public keys, credentials, and claimed sender handles. Userinfo in URLs,
 `Authorization` header values, `--password` and `--token` values, and
 `GH_TOKEN`/`GITHUB_TOKEN` assignments are masked before summary truncation.
+The same redactor covers hook reasons, dialog text and session labels, Pi's
+`display_input`, Buzz-mirrored dialog text, and board-facing summaries. Raw
+input is retained only for authorization fingerprints and is never shown as a
+fallback.
 Closed requests and their audit entries use a seven-day retention cutoff.
 There are at most 4,096 attempts. Active attempts and unresolved native
 outcomes keep their linked evidence until expiry and that cutoff. Expired
@@ -253,7 +259,8 @@ JSON
 ```
 
 The result is `allow`, `ask`, or `deny`, with an action and bounded reason.
-This command does not grant permission, execute the call, create an approval,
+For a matched call, `display_input` contains the complete sanitized JSON input
+for owner display. This command does not grant permission, execute the call, create an approval,
 or spend an existing approval. With no root, use
 the shared native policy above. `--owner-channel` accepts `terminal` or
 `buzz` only when the caller really has that channel. An empty value expresses

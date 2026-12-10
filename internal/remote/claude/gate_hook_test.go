@@ -39,6 +39,19 @@ func mustJSON(value string) string {
 	return string(data)
 }
 
+func TestGateHookReasonRedactsCredentials(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "GH_TOKEN=fixture-dialog-secret gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	_, decision, reason := gateResponse(t, output.String())
+	if decision != "ask" || strings.Contains(reason, "fixture-dialog-secret") || !strings.Contains(reason, "GH_TOKEN=***") {
+		t.Fatalf("hook reason exposed credentials: %q", output.String())
+	}
+}
+
 func gateResponse(t *testing.T, output string) (event, decision, reason string) {
 	t.Helper()
 	var raw struct {
