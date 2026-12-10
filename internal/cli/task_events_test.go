@@ -25,6 +25,10 @@ func TestValidateTaskEvent(t *testing.T) {
 	validDelivered := `{"event":"delivered","task":"demo-1","sha":"` + taskEventSHA + `","size":"S"}`
 	validReviewed := `{"event":"reviewed","task":"demo-1","verdict":"fix","round":1,"findings":[{"sev":"high","miss":"X1","in_brief":true}],"false_done":false}`
 	validAudited := `{"event":"audited","task":"demo-1","findings":[],"agrees_with_lead":true}`
+	withSummary := func(summary string) string {
+		quoted, _ := json.Marshal(summary)
+		return strings.Replace(validReviewed, `"in_brief":true`, `"in_brief":true,"summary":`+string(quoted), 1)
+	}
 	tests := []struct {
 		name    string
 		labels  []string
@@ -32,7 +36,7 @@ func TestValidateTaskEvent(t *testing.T) {
 		want    string
 	}{
 		{name: "delivered", context: validDelivered},
-		{name: "reviewed", context: validReviewed},
+		{name: "reviewed without an optional finding summary", context: validReviewed},
 		{name: "audited", context: validAudited},
 		{name: "audit agreement can be unknown", context: strings.Replace(validAudited, `"agrees_with_lead":true`, `"agrees_with_lead":null`, 1)},
 		{name: "pass can retain a high finding", context: strings.Replace(validReviewed, `"fix"`, `"pass"`, 1)},
@@ -57,6 +61,15 @@ func TestValidateTaskEvent(t *testing.T) {
 		{name: "finding in brief is boolean", context: strings.Replace(validReviewed, `"in_brief":true`, `"in_brief":"yes"`, 1), want: "context.findings[0].in_brief"},
 		{name: "audited agreement is boolean or null", context: strings.Replace(validAudited, `"agrees_with_lead":true`, `"agrees_with_lead":"yes"`, 1), want: "context.agrees_with_lead"},
 		{name: "a later finding version can add fields", context: strings.Replace(validAudited, `"findings":[]`, `"findings":[{"sev":"med","miss":"X2","in_brief":false,"extra":1}]`, 1)},
+		{name: "optional finding summary", context: withSummary("The error path is untested.")},
+		{name: "finding summary allows 120 Unicode code points", context: withSummary(strings.Repeat("א", 120))},
+		{name: "finding summary over 120 code points", context: withSummary(strings.Repeat("x", 121)), want: "context.findings[0].summary"},
+		{name: "finding summary control", context: withSummary("first line\nsecond line"), want: "control character"},
+		{name: "finding summary bidi", context: withSummary("left \u202eright"), want: "bidi"},
+		{name: "finding summary is not a type", context: strings.Replace(withSummary("text"), `"text"`, `null`, 1), want: "context.findings[0].summary"},
+		{name: "finding summary is trimmed", context: withSummary(" leading"), want: "white space"},
+		{name: "finding summary is not code markup", context: withSummary("Use `read` here"), want: "code markup"},
+		{name: "audited summary remains a forward-compatible extra member", context: strings.Replace(validAudited, `"findings":[]`, `"findings":[{"sev":"high","miss":"X1","in_brief":true,"summary":null}]`, 1)},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
