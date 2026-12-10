@@ -20,7 +20,6 @@ const (
 	RetroMetricOwnerWaitTotal RetroMetric = "owner_wait_total"
 	RetroMetricOwnerWaitMax   RetroMetric = "owner_wait_max"
 	RetroFixEvent                         = "retro-fix"
-	RetroFixResultEvent                   = "retro_fix_result"
 )
 
 func (m RetroMetric) lowerIsBetter() bool { return m != RetroMetricClosed }
@@ -70,8 +69,8 @@ func NewRetroFixContext(fix RetroFixBaseline) map[string]any {
 }
 
 // BaselineWindow is the shared, typed evidence interval for a fix todo.
-// Baseline covers [BaselineSince, BaselineUntil). Verification begins one
-// complete period after Started; the baseline is useful evidence, not proof.
+// Baseline covers [BaselineSince, BaselineUntil). Verification covers the
+// first period after Started; the baseline is evidence, not proof.
 type BaselineWindow struct {
 	BaselineSince time.Time
 	BaselineUntil time.Time
@@ -117,8 +116,7 @@ func windowSeconds(value any) time.Duration {
 }
 
 func (w BaselineWindow) following() (time.Time, time.Time) {
-	since := w.Started.Add(w.Period)
-	return since, since.Add(w.Period)
+	return w.Started, w.Started.Add(w.Period)
 }
 
 func ParseRetroFix(context map[string]any) (RetroFixBaseline, error) {
@@ -196,15 +194,7 @@ func (s Snapshot) NewRetroFixBaseline(name, seat string, target float64, period 
 		BaselineWindow: BaselineWindow{BaselineSince: since, BaselineUntil: now, Started: now, Period: period}}
 	switch metric {
 	case RetroMetricClosed:
-		if seat != "" {
-			selected, unknown := findRetroFixSeat(view, seat)
-			if unknown != "" {
-				return RetroFixBaseline{}, fmt.Errorf("retro baseline unavailable (%s)", unknown)
-			}
-			fix.Baseline = float64(selected.Closed)
-		} else {
-			fix.Baseline = float64(retroFixClosed(view))
-		}
+		fix.Baseline = float64(retroFixClosed(view, seat))
 	case RetroMetricSeatDoneMedian, RetroMetricSeatDoneMax:
 		seat, unknown := findRetroFixSeat(view, seat)
 		if unknown != "" {
@@ -237,7 +227,7 @@ type RetroFixObservation struct {
 	Verified    bool
 }
 
-// VerifyRetroFix evaluates [started+window, started+2*window). Current-partial
+// VerifyRetroFix evaluates [started, started+window). Current-partial
 // history can never close a fix. A successful complete window carries the same
 // interval as its numeric result.
 func (s Snapshot) VerifyRetroFix(f RetroFixBaseline, cfg Config, now time.Time) (RetroFixObservation, error) {
@@ -252,15 +242,7 @@ func (s Snapshot) VerifyRetroFix(f RetroFixBaseline, cfg Config, now time.Time) 
 	report := RetroFixObservation{}
 	switch f.Metric {
 	case RetroMetricClosed:
-		if f.Seat != "" {
-			selected, unknown := findRetroFixSeat(view, f.Seat)
-			if unknown != "" {
-				return RetroFixObservation{UnknownCode: unknown}, nil
-			}
-			report.Value = float64(selected.Closed)
-		} else {
-			report.Value = float64(retroFixClosed(view))
-		}
+		report.Value = float64(retroFixClosed(view, f.Seat))
 	case RetroMetricSeatDoneMedian, RetroMetricSeatDoneMax:
 		seat, unknown := findRetroFixSeat(view, f.Seat)
 		if unknown != "" {
@@ -307,10 +289,12 @@ func findRetroFixSeat(view RetroView, name string) (RetroSeat, string) {
 	return RetroSeat{}, "seat_missing"
 }
 
-func retroFixClosed(view RetroView) int {
+func retroFixClosed(view RetroView, scope string) int {
 	closed := 0
 	for _, seat := range view.Seats {
-		closed += seat.Closed
+		if scope == "" || retroSeatLabel(seat.Session, seat.Handle, seat.Human) == scope {
+			closed += seat.Closed
+		}
 	}
 	return closed
 }

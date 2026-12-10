@@ -13,7 +13,7 @@ func closedRequestAt(opened, closed time.Time) (Message, Message) {
 	return todo, done
 }
 
-func TestRetroFixClosedUsesCompleteFollowingWindow(t *testing.T) {
+func TestRetroFixClosedUsesFirstCompleteWindow(t *testing.T) {
 	now := requestNow
 	todo, done := closedRequestAt(now.Add(-time.Hour), now.Add(-30*time.Minute))
 	baselineState := requestSnapshot(todo, done)
@@ -25,22 +25,22 @@ func TestRetroFixClosedUsesCompleteFollowingWindow(t *testing.T) {
 	if baseline.Baseline != 1 || !baseline.Started.Equal(now) {
 		t.Fatalf("baseline = %+v", baseline)
 	}
-	if got, err := baselineState.VerifyRetroFix(baseline, DefaultConfig(), now.Add(90*time.Minute)); err != nil || got.UnknownCode != "incomplete_window" {
-		t.Fatalf("partial window = %+v, %v", got, err)
+	if got, err := baselineState.VerifyRetroFix(baseline, DefaultConfig(), now.Add(30*time.Minute)); err != nil || got.UnknownCode != "incomplete_window" {
+		t.Fatalf("partial first window = %+v, %v", got, err)
 	}
 	context := NewRetroFixContext(baseline)
 	roundTrip, err := ParseRetroFix(context)
 	if err != nil || roundTrip.Baseline != 1 || roundTrip.Period != time.Hour || context["event"] != RetroFixEvent {
 		t.Fatalf("flat task context = %#v, %+v, %v", context, roundTrip, err)
 	}
-	opened, closed := closedRequestAt(now.Add(time.Hour), now.Add(90*time.Minute))
+	opened, closed := closedRequestAt(now, now.Add(30*time.Minute))
 	next := requestSnapshot(opened, closed)
 	next.HistoryBaseline = now.Add(-2 * time.Hour)
-	if got, err := next.VerifyRetroFix(baseline, DefaultConfig(), now.Add(2*time.Hour)); err != nil || got.UnknownCode != "" || got.Verified || got.Value != 1 {
-		t.Fatalf("complete next window = %+v, %v", got, err)
+	if got, err := next.VerifyRetroFix(baseline, DefaultConfig(), now.Add(time.Hour)); err != nil || got.UnknownCode != "" || got.Verified || got.Value != 1 {
+		t.Fatalf("complete first window = %+v, %v", got, err)
 	}
 	baseline.Target = 1
-	if got, _ := next.VerifyRetroFix(baseline, DefaultConfig(), now.Add(2*time.Hour)); !got.Verified {
+	if got, _ := next.VerifyRetroFix(baseline, DefaultConfig(), now.Add(time.Hour)); !got.Verified {
 		t.Fatalf("closed target did not verify = %+v", got)
 	}
 }

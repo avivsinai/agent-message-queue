@@ -42,7 +42,7 @@ func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	state.HistoryBaseline = time.Now().UTC().Add(-2 * time.Hour)
+	state.HistoryBaseline = time.Now().UTC().Add(-15 * 24 * time.Hour)
 	raw, _ := json.Marshal(state)
 	if err := os.WriteFile(filepath.Join(f.store.Dir, "snapshot.json"), raw, 0o600); err != nil {
 		t.Fatal(err)
@@ -50,7 +50,7 @@ func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
 
 	code := 0
 	out, trace := captureTestOutput(t, func() {
-		code = run([]string{"retro", "--assign", "closed", "--target", "2", "--owner", "worker", "--window", "1h"})
+		code = run([]string{"retro", "--assign", "closed", "--target", "2", "--owner", "worker"})
 	})
 	if code != 0 {
 		t.Fatalf("first assignment = %d, stderr=%s", code, trace)
@@ -67,7 +67,7 @@ func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
 	if err != nil || !board.ValidateOwnerSend(request) {
 		t.Fatalf("new assignment request is invalid: %v", err)
 	}
-	if err != nil || fix.Period != time.Hour || fix.Target != 2 || fix.BaselineSince.IsZero() || fix.Started.IsZero() {
+	if err != nil || fix.Period != 14*24*time.Hour || fix.Target != 2 || fix.BaselineSince.IsZero() || fix.Started.IsZero() {
 		t.Fatalf("typed fix = %+v, %v", fix, err)
 	}
 	if !strings.Contains(out, "baseline") || !strings.Contains(out, sent[0].ID) {
@@ -94,7 +94,7 @@ func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
 	if err := json.Unmarshal(raw, &saved); err != nil {
 		t.Fatal(err)
 	}
-	if saved["event"] != "retro-fix" || saved["window_seconds"] != float64(3600) {
+	if saved["event"] != "retro-fix" || saved["window_seconds"] != float64(14*24*3600) {
 		t.Fatalf("published context = %#v", saved)
 	}
 	period, _ := time.ParseDuration("1h")
@@ -111,7 +111,7 @@ func TestRetroAssignDeliversTypedTodoAndRefusesDuplicate(t *testing.T) {
 		t.Fatal(err)
 	}
 	reports := state.RetroFixReports(fix.Started, time.Now(), board.DefaultConfig(), time.Now())
-	if len(reports) != 1 || reports[0].Status != "unknown" || reports[0].Code != "missing_result" {
+	if len(reports) != 1 || reports[0].Status != "unknown" || reports[0].Code != "incomplete_window" {
 		t.Fatalf("ordinary close without typed proof = %+v", reports)
 	}
 }

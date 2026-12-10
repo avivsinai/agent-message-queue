@@ -21,29 +21,25 @@ func retroFixFixture(t *testing.T) (Snapshot, RetroFixBaseline, Message) {
 	return state, fix, todo
 }
 
-func retroFixtureClose(todo Message, fix RetroFixBaseline, value float64, verified bool) Message {
+func retroFixtureClose(todo Message, fix RetroFixBaseline) Message {
 	closer := requestMessage("fix-close", "status", todo.Thread, "worker", []string{reservedHuman}, "", fix.Started.Add(150*time.Minute), todo.ID)
 	closer.Labels = []string{"done"}
-	closer.Context = map[string]any{
-		"event": RetroFixResultEvent, "todo_id": todo.ID, "value": value, "verified": verified,
-		"since": fix.Started.Add(fix.Period).Format(time.RFC3339Nano),
-		"until": fix.Started.Add(2 * fix.Period).Format(time.RFC3339Nano),
-	}
+	// A closer's claim must never become the measurement.
+	closer.Context = map[string]any{"value": 5, "verified": true}
 	return closer
 }
 
-func TestRetroFixReportsRespectCloseEvidenceAndWindow(t *testing.T) {
+func TestRetroFixReportsUseBoardMeasurementAndCloseWindow(t *testing.T) {
 	state, fix, todo := retroFixFixture(t)
 	state.Messages[todo.Key] = todo
-	opened, closed := closedRequestAt(fix.Started.Add(time.Hour), fix.Started.Add(90*time.Minute))
+	opened, closed := closedRequestAt(fix.Started, fix.Started.Add(30*time.Minute))
 	state.Messages[opened.Key], state.Messages[closed.Key] = opened, closed
-	closer := retroFixtureClose(todo, fix, 1, true)
+	closer := retroFixtureClose(todo, fix)
 	state.Messages[closer.Key] = closer
 	now := fix.Started.Add(3 * time.Hour)
-
 	report := state.RetroFixReports(fix.Started, now, DefaultConfig(), now)
-	if len(report) != 1 || report[0].Status != "verified" || report[0].Value == nil || *report[0].Value != 1 {
-		t.Fatalf("closed verified report = %+v", report)
+	if len(report) != 1 || report[0].Status != "verified" || report[0].Value == nil || *report[0].Value != 2 {
+		t.Fatalf("board measurement was replaced by closer context: %+v", report)
 	}
 	var out strings.Builder
 	if err := WriteRetroFixReports(&out, report); err != nil || !strings.Contains(out.String(), "verified") {
@@ -56,28 +52,60 @@ func TestRetroFixReportsRespectCloseEvidenceAndWindow(t *testing.T) {
 		t.Fatalf("repeat read differs = %+v", again)
 	}
 
-	closer.Context = nil
+	closer.From = reservedHuman
 	state.Messages[closer.Key] = closer
-	plain := state.RetroFixReports(fix.Started, now, DefaultConfig(), now)
-	if len(plain) != 1 || plain[0].Status != "unknown" || plain[0].Code != "missing_result" {
-		t.Fatalf("untyped close became verified = %+v", plain)
-	}
-	closer.Context = map[string]any{"event": RetroFixResultEvent, "todo_id": todo.ID,
-		"value": float64(0), "verified": true,
-		"since": fix.Started.Add(fix.Period).Format(time.RFC3339Nano),
-		"until": fix.Started.Add(2 * fix.Period).Format(time.RFC3339Nano)}
-	state.Messages[closer.Key] = closer
-	bad := state.RetroFixReports(fix.Started, now, DefaultConfig(), now)
-	if len(bad) != 1 || bad[0].Status != "unknown" || bad[0].Code != "invalid_result" {
-		t.Fatalf("false verification claim accepted = %+v", bad)
+	other := state.RetroFixReports(fix.Started, now, DefaultConfig(), now)
+	if len(other) != 1 || !other[0].Open || other[0].Status != "verified" {
+		t.Fatalf("another sender changed the open task = %+v", other)
 	}
 }
 
-func TestRetroFixReportsKeepOpenTaskVisible(t *testing.T) {
+func TestRetroFixCloseStatusRejectsAnotherOwner(t *testing.T) {
+	_, _, todo := retroFixFixture(t)
+	opener := obligationEntry(todo, "")
+	entry := opener
+	entry.From = "someone-else"
+	status, code := retroFixCloseStatus(&opener, &entry)
+	if status != "unknown" || code != "closed_by_other" {
+		t.Fatalf("other close = %s/%s", status, code)
+	}
+}
+
+func TestRetroFixReportsRejectBadCoverage(t *testing.T) {
 	state, fix, todo := retroFixFixture(t)
 	state.Messages[todo.Key] = todo
-	report := state.RetroFixReports(fix.Started, fix.Started.Add(3*time.Hour), DefaultConfig(), fix.Started.Add(time.Hour))
-	if len(report) != 1 || report[0].Status != "not yet" || report[0].Value != nil || !report[0].Open {
+	opened, closed := closedRequestAt(fix.Started, fix.Started.Add(30*time.Minute))
+	state.Messages[opened.Key], state.Messages[closed.Key] = opened, closed
+	closer := retroFixtureClose(todo, fix)
+	state.Messages[closer.Key] = closer
+	now := fix.Started.Add(3 * time.Hour)
+	state.PrunedBefore = fix.Started.Add(time.Minute)
+	report := state.RetroFixReports(fix.Started, now, DefaultConfig(), now)
+	if len(report) != 1 || report[0].Status != "unknown" || report[0].Code != "history_pruned" || report[0].Value != nil {
+		t.Fatalf("pruned history fabricated measurement = %+v", report)
+	}
+	state.PrunedBefore = time.Time{}
+	state.Input.Results = state.Input.Results[:1]
+	report = state.RetroFixReports(fix.Started, now, DefaultConfig(), now)
+	if len(report) != 1 || report[0].Code != "history_unavailable" || report[0].Value != nil {
+		t.Fatalf("missing history fabricated measurement = %+v", report)
+	}
+}
+
+func TestRetroFixReportsKeepOpenTaskUnknownBeforeFullWindow(t *testing.T) {
+	state, fix, todo := retroFixFixture(t)
+	state.Messages[todo.Key] = todo
+	report := state.RetroFixReports(fix.Started, fix.Started.Add(3*time.Hour), DefaultConfig(), fix.Started.Add(30*time.Minute))
+	if len(report) != 1 || report[0].Status != "unknown" || report[0].Code != "incomplete_window" || report[0].Value != nil || !report[0].Open {
 		t.Fatalf("open partial fix = %+v", report)
+	}
+}
+
+func TestRetroFixClosedEmptySeatIsZeroInCompleteHistory(t *testing.T) {
+	state, fix, _ := retroFixFixture(t)
+	fix.Seat = "empty/worker"
+	got, err := state.VerifyRetroFix(fix, DefaultConfig(), fix.Started.Add(time.Hour))
+	if err != nil || got.UnknownCode != "" || got.Value != 0 || got.Verified {
+		t.Fatalf("empty complete seat = %+v, %v", got, err)
 	}
 }

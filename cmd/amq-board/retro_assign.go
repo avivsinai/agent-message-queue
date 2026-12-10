@@ -18,25 +18,30 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-func parseRetroAssign(metric, target, owner, seat, window string, compare bool) (float64, error) {
+type retroAssignment struct {
+	target float64
+	period time.Duration
+}
+
+func parseRetroAssign(metric, target, owner, seat, window string, compare bool) (retroAssignment, error) {
 	if metric == "" || owner == "" || target == "" || compare || (seat != "" && !validRetroSeat(seat)) {
-		return 0, errors.New("usage: amq-board retro --assign <metric> --target <value> --owner <handle> [--seat <seat>] [--window 14d]")
+		return retroAssignment{}, errors.New("usage: amq-board retro --assign <metric> --target <value> --owner <handle> [--seat <seat>] [--window 14d]")
 	}
 	if owner == thread.HumanHandle || fsq.ValidateHandle(owner) != nil {
-		return 0, errors.New("owner must be a non-reserved AMQ handle")
+		return retroAssignment{}, errors.New("owner must be a non-reserved AMQ handle")
 	}
 	n, err := strconv.ParseFloat(target, 64)
 	if err != nil {
-		return 0, fmt.Errorf("invalid target %q", target)
+		return retroAssignment{}, fmt.Errorf("invalid target %q", target)
 	}
 	period, err := board.ParseDuration(window)
 	if err != nil {
-		return 0, err
+		return retroAssignment{}, err
 	}
 	if err := board.ValidateRetroFixParameters(metric, seat, n, period); err != nil {
-		return 0, err
+		return retroAssignment{}, err
 	}
-	return n, nil
+	return retroAssignment{target: n, period: period}, nil
 }
 
 func validRetroSeat(seat string) bool {
@@ -91,6 +96,9 @@ func assignRetroFix(ctx context.Context, store board.Store, env board.Env, state
 // openRetroFix ignores prose and accepts only an open typed AMQ request.
 func openRetroFix(state board.Snapshot, now time.Time, metric, seat string) (string, error) {
 	for _, report := range state.RetroFixReports(time.Time{}, time.Time{}, board.DefaultConfig(), now) {
+		if !report.Open {
+			continue
+		}
 		if report.Code == "invalid_metadata" {
 			return "", fmt.Errorf("existing retro-fix %s has invalid metadata: %s", report.Key, report.Problem)
 		}
@@ -132,7 +140,7 @@ func installedOwnerVersion(ctx context.Context, env board.Env) string {
 }
 
 func runRetroAssign(ctx context.Context, metric, target, owner, seat, window string) int {
-	value, err := parseRetroAssign(metric, target, owner, seat, window, false)
+	params, err := parseRetroAssign(metric, target, owner, seat, window, false)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitUsage
@@ -164,11 +172,7 @@ func runRetroAssign(ctx context.Context, metric, target, owner, seat, window str
 		fmt.Fprintln(os.Stderr, "amq-board: installed AMQ is unavailable")
 		return exitGeneral
 	}
-	period, err := time.ParseDuration(window)
-	if err != nil {
-		return exitUsage
-	}
-	fix, result := assignRetroFix(ctx, store, env, state, metric, value, owner, seat, period, cfg.Board,
+	fix, result := assignRetroFix(ctx, store, env, state, metric, params.target, owner, seat, params.period, cfg.Board,
 		func(ctx context.Context) bool { return installedOwnerVersion(ctx, env) == started })
 	if result.Reason != "" || result.Indeterminate || result.ID == "" {
 		if result.Reason == "" {

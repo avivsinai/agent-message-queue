@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -98,23 +99,48 @@ func TestOwnerSendConcurrentRetryReplays(t *testing.T) {
 	}
 }
 
-func TestOwnerSendDeliversTypedContextAndLabels(t *testing.T) {
+func TestOwnerSendKeepsTypedMetadataInsideTheValidatedCommand(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
-	body := strings.TrimSuffix(ownerSendBody("A-131313131313", "Inspect the baseline"), "}") + `,"context":{"event":"retro-fix","metric":"closed"},"labels":["retro-fix"]}`
-	w := f.serve(f.request(body))
-	if w.Code != 200 {
-		t.Fatalf("typed send: HTTP %d: %s", w.Code, w.Body.String())
+	body := strings.TrimSuffix(ownerSendBody("A-131313131313", "Inspect the baseline"), "}") + `,"context":{"event":"retro-fix"},"labels":["retro-fix"]}`
+	if w := f.serve(f.request(body)); w.Code != http.StatusBadRequest || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("page bypassed typed-send validation: HTTP %d: %s", w.Code, w.Body.String())
 	}
-	sent := ownerSends(t, f)
-	if len(sent) != 1 || sent[0].Context["event"] != "retro-fix" || !slices.Equal(sent[0].Labels, []string{"retro-fix"}) {
-		t.Fatalf("typed metadata was not delivered: %+v", sent)
+
+	now := time.Now().UTC()
+	fix := board.RetroFixBaseline{Event: board.RetroFixEvent, Metric: board.RetroMetricClosed, Target: 2,
+		BaselineWindow: board.BaselineWindow{Period: time.Hour, BaselineSince: now.Add(-time.Hour), BaselineUntil: now, Started: now}}
+	q, err := newRetroFixRequest("worker", fix, now)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if again := f.serve(f.request(body)); again.Code != 200 || len(ownerSends(t, f)) != 1 {
-		t.Fatalf("typed replay: HTTP %d: %s", again.Code, again.Body.String())
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
 	}
-	changed := strings.Replace(body, `"metric":"closed"`, `"metric":"owner_wait_total"`, 1)
-	if conflict := f.serve(f.request(changed)); conflict.Code != http.StatusConflict || len(ownerSends(t, f)) != 1 {
-		t.Fatalf("metadata replay conflict: HTTP %d: %s", conflict.Code, conflict.Body.String())
+	calls := 0
+	exec := func(_ context.Context, _ board.Env, _ string, argv []string, stdin io.Reader) ([]byte, error) {
+		calls++
+		if !slices.Contains(argv, "--context") || !slices.Contains(argv, "--labels") {
+			t.Fatalf("missing typed message arguments: %q", argv)
+		}
+		text, _ := io.ReadAll(stdin)
+		if string(text) != q.Text {
+			t.Fatalf("body = %q, want %q", text, q.Text)
+		}
+		return []byte(`{"id":"typed-1","thread":"p2p/user__worker","to":["worker"],"outbox":{"written":true}}`), nil
+	}
+	result := runOwnerActionWithExec(t.Context(), f.store, f.env, state, q, ownerSendSpec(), exec, func(context.Context) bool { return true })
+	if result.ID != "typed-1" || calls != 1 {
+		t.Fatalf("typed owner command = %+v after %d sends", result, calls)
+	}
+	replay := runOwnerActionWithExec(t.Context(), f.store, f.env, state, q, ownerSendSpec(), exec, func(context.Context) bool { return true })
+	if !replay.Replayed || calls != 1 {
+		t.Fatalf("typed replay = %+v after %d sends", replay, calls)
+	}
+	q.Context = []byte(`{"event":"changed"}`)
+	changed := runOwnerActionWithExec(t.Context(), f.store, f.env, state, q, ownerSendSpec(), exec, func(context.Context) bool { return true })
+	if !strings.Contains(changed.Reason, "another request") || calls != 1 {
+		t.Fatalf("metadata conflict = %+v after %d sends", changed, calls)
 	}
 }
 

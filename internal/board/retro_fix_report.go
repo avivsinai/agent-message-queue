@@ -1,11 +1,9 @@
 package board
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"maps"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -35,8 +33,8 @@ func (f RetroFixBaseline) meets(value float64) bool {
 	return value >= f.Target
 }
 
-// RetroFixReports reads the same thread reduction used by retro. A closing
-// result is trusted only from the task owner, with typed exact-window evidence.
+// RetroFixReports reads the same thread reduction used by retro. Results come
+// from the board's own metric, never from the closer's message body.
 func (s Snapshot) RetroFixReports(since, until time.Time, cfg Config, now time.Time) []RetroFixReport {
 	var reports []RetroFixReport
 	seen := map[string]bool{}
@@ -82,7 +80,9 @@ func (s Snapshot) RetroFixReports(since, until time.Time, cfg Config, now time.T
 						continue
 					}
 				}
-				report.Problem = closeRetroFixResult(obligation, fix, &report)
+				if status, code := retroFixCloseStatus(opener, obligation.ClosedBy); code != "" {
+					report.Status, report.Code, report.Value = status, code, nil
+				}
 			} else if obligation.Expired {
 				continue
 			}
@@ -93,10 +93,14 @@ func (s Snapshot) RetroFixReports(since, until time.Time, cfg Config, now time.T
 	return reports
 }
 
-func outcomeStatus(observed RetroFixObservation) string {
-	if observed.UnknownCode == "incomplete_window" {
-		return "not yet"
+func retroFixCloseStatus(opener, closer *thread.Entry) (string, string) {
+	if closer == nil || closer.From != opener.To[0] {
+		return "unknown", "closed_by_other"
 	}
+	return "", ""
+}
+
+func outcomeStatus(observed RetroFixObservation) string {
 	if observed.UnknownCode != "" {
 		return "unknown"
 	}
@@ -104,63 +108,6 @@ func outcomeStatus(observed RetroFixObservation) string {
 		return "verified"
 	}
 	return "not yet"
-}
-
-type retroFixResult struct {
-	Event       string    `json:"event"`
-	TodoID      string    `json:"todo_id"`
-	Value       float64   `json:"value"`
-	Verified    bool      `json:"verified"`
-	Since       time.Time `json:"since"`
-	Until       time.Time `json:"until"`
-	UnknownCode string    `json:"unknown,omitempty"`
-}
-
-func closeRetroFixResult(obligation *thread.Obligation, fix RetroFixBaseline, report *RetroFixReport) string {
-	closer := obligation.ClosedBy
-	if closer == nil || closer.From != obligation.Owner.Handle || closer.Context["event"] != RetroFixResultEvent {
-		report.Status, report.Code = "unknown", "missing_result"
-		return "closed without an owner-authored retro_fix_result"
-	}
-	raw, err := json.Marshal(closer.Context)
-	if err != nil {
-		report.Status, report.Code = "unknown", "invalid_result"
-		return err.Error()
-	}
-	var result retroFixResult
-	dec := json.NewDecoder(strings.NewReader(string(raw)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&result); err != nil {
-		report.Status, report.Code = "unknown", "invalid_result"
-		return err.Error()
-	}
-	since, until := fix.following()
-	if result.Event != RetroFixResultEvent || result.TodoID != obligation.Opener.ID ||
-		!result.Since.Equal(since) || !result.Until.Equal(until) ||
-		math.IsNaN(result.Value) || math.IsInf(result.Value, 0) {
-		report.Status, report.Code = "unknown", "invalid_result"
-		return "result task ID or complete evidence window does not match"
-	}
-	report.Value = &result.Value
-	if result.UnknownCode != "" {
-		if result.Verified {
-			report.Status, report.Code = "unknown", "invalid_result"
-			return "unknown result also claims verification"
-		}
-		report.Status = "unknown"
-		report.Code = result.UnknownCode
-		return ""
-	}
-	if !result.Verified && !fix.meets(result.Value) {
-		report.Status, report.Code = "not yet", ""
-		return ""
-	}
-	if !result.Verified || !fix.meets(result.Value) {
-		report.Status, report.Code = "unknown", "invalid_result"
-		return "verification result conflicts with its metric and target"
-	}
-	report.Status, report.Code, report.Problem = "verified", "", ""
-	return ""
 }
 
 // WriteRetroFixReports prints only the ordinary task identity and evidence.

@@ -734,15 +734,15 @@ pinned identity and base-roster checks. A sender must use the owner terminal.
 
 Default retro stays read-only. It lists an open fix with its status. After a
 normal request close, it lists the fix only if the close falls in the selected
-retro window; a later window omits it. A close carrying `context` with
-`event=retro_fix_result`, `todo_id`, `value`, `verified`, `since`, and `until`
-proves the final result. Those times must equal the complete verification window
-`[started+window, started+2*window)`. `verified=true` must also agree with the
-metric direction and target. A numeric miss is `not yet`. Use `unknown` for an
-unmeasurable result. Closing without this owner-authored context is `unknown`,
-never `verified`. The closing sender must be the todo owner's handle, which can
-be a lead or another seat; no human-only close proof is required. Retro never
-closes a todo or infers a result from prose.
+retro window; a later window omits it. The reported metric is always the
+board's own measurement over `[started, started+window)`, never a number from
+the closer's message. An incomplete window or unknown history is `unknown`.
+With complete history, matching the metric direction and target is `verified`;
+a measured miss is `not yet`. A complete window with no requests for a closed
+metric's selected seat is a real zero. A closed obligation with another
+closing sender is `closed_by_other` and unknown. The ordinary todo close by
+the assigned handle is sufficient; no extra result message or human-only
+proof is required. Retro never closes a todo or infers a result from prose.
 
 ## Tasks
 

@@ -206,8 +206,6 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	fields := map[string]string{}
-	var typedContext json.RawMessage
-	var labels []string
 	for d.More() {
 		k, err := d.Token()
 		if err != nil {
@@ -222,16 +220,6 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "context":
-			if err := d.Decode(&typedContext); err != nil {
-				return AnswerRequest{}, false
-			}
-			continue
-		case "labels":
-			if err := d.Decode(&labels); err != nil {
-				return AnswerRequest{}, false
-			}
-			continue
 		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "reason", "disposition", "pr", "expect":
 		default:
 			return AnswerRequest{}, false
@@ -251,8 +239,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"],
-		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"],
-		Context: typedContext, Labels: labels}
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"]}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
