@@ -117,30 +117,60 @@ func (i *piInspector) excludeLivePiProcesses(ctx context.Context, _ string, _ la
 }
 
 func listPiProcesses(ctx context.Context) ([]piProcess, error) {
-	output, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=").Output()
-	if err != nil {
+	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=")
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	collectorPID := cmd.Process.Pid
+	if err := cmd.Wait(); err != nil {
 		return nil, err
 	}
 	var processes []piProcess
-	for _, line := range strings.Split(string(output), "\n") {
+	fail := func(err error) ([]piProcess, error) {
+		if len(processes) != 0 {
+			return processes, nil
+		}
+		return nil, err
+	}
+	for _, line := range strings.Split(stdout.String(), "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
 		if len(fields) != 1 {
-			return nil, fmt.Errorf("unreadable process row %q", line)
+			return fail(fmt.Errorf("unreadable process row %q", line))
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil || pid <= 0 {
-			return nil, fmt.Errorf("unreadable process row %q", line)
+			return fail(fmt.Errorf("unreadable process row %q", line))
+		}
+		if pid == collectorPID {
+			continue
 		}
 		executable, err := launch.ProcessExecutable(pid)
 		if err != nil {
-			return nil, fmt.Errorf("inspect process %d executable: %w", pid, err)
+			if processGone(pid) {
+				continue
+			}
+			args, argsErr := launch.ProcessArgs(pid)
+			if argsErr == nil && len(args) != 0 && filepath.IsAbs(args[0]) {
+				executable = args[0]
+			} else {
+				kernelOnly, kernelErr := processKernelOnly(pid)
+				if kernelErr != nil {
+					return fail(fmt.Errorf("inspect process %d kernel identity: %w", pid, kernelErr))
+				}
+				if kernelOnly {
+					continue
+				}
+				return fail(fmt.Errorf("inspect process %d executable: %w", pid, err))
+			}
 		}
 		provider, err := launch.ManagedProvider(executable)
 		if err != nil {
-			return nil, fmt.Errorf("identify process %d provider: %w", pid, err)
+			return fail(fmt.Errorf("identify process %d provider: %w", pid, err))
 		}
 		if provider == launch.PiProvider {
 			processes = append(processes, piProcess{PID: pid})
@@ -152,13 +182,16 @@ func listPiProcesses(ctx context.Context) ([]piProcess, error) {
 		}
 		args, err := launch.ProcessArgs(pid)
 		if err != nil {
-			return nil, fmt.Errorf("inspect interpreter process %d arguments: %w", pid, err)
+			if processGone(pid) {
+				continue
+			}
+			return fail(fmt.Errorf("inspect interpreter process %d arguments: %w", pid, err))
 		}
 		identified := false
 		for _, arg := range args[1:] {
 			provider, err := launch.ManagedProvider(arg)
 			if err != nil {
-				return nil, fmt.Errorf("identify interpreter process %d argument provider: %w", pid, err)
+				return fail(fmt.Errorf("identify interpreter process %d argument provider: %w", pid, err))
 			}
 			if provider == launch.PiProvider {
 				processes = append(processes, piProcess{PID: pid})
@@ -167,7 +200,7 @@ func listPiProcesses(ctx context.Context) ([]piProcess, error) {
 			}
 		}
 		if !identified {
-			return nil, fmt.Errorf("interpreter process %d provider identity is unknown", pid)
+			return fail(fmt.Errorf("interpreter process %d provider identity is unknown", pid))
 		}
 	}
 	return processes, nil
