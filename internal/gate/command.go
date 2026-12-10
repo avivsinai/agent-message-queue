@@ -102,7 +102,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			out = append(out, forge(part)...)
 		case "git":
 			command := parseGit(part)
-			if unverifiedGitContext(command) || unknownGitCommand(command) {
+			if unverifiedGitContext(command) || unknownGitCommand(command) || unverifiedGitExecution(command) {
 				out = append(out, match{"unverified_git_context", "git"})
 			}
 			out = append(out, gitRoutingChanges(command)...)
@@ -130,6 +130,10 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			}
 			if externalCommand(part) {
 				out = append(out, match{"external_message", part[0]})
+			}
+		case "make":
+			if streamedMakefile(part) || containsGatedProgram(part[1:]) {
+				out = append(out, match{"unverified_shell", part[0]})
 			}
 		case "echo", "printf", "grep":
 			// These forms consume their arguments as data. Command
@@ -370,7 +374,8 @@ func commandArgs(words []string) ([]string, bool) {
 	}
 	for len(words) > 0 {
 		if assignment(words[0]) {
-			if strings.HasPrefix(words[0], "GIT_") {
+			_, value, _ := strings.Cut(words[0], "=")
+			if strings.HasPrefix(words[0], "GIT_") || containsGatedProgram([]string{value}) {
 				return nil, false
 			}
 			words = words[1:]
@@ -561,6 +566,24 @@ func forge(words []string) []match {
 		}
 	}
 	return nil
+}
+
+func unverifiedGitExecution(command gitCommand) bool {
+	if !command.globalsSafe {
+		return false
+	}
+	executes := command.name == "rebase" ||
+		command.name == "bisect" && len(command.args) > 0 && command.args[0] == "run" ||
+		command.name == "submodule" && len(command.args) > 0 && command.args[0] == "foreach"
+	if !executes {
+		return false
+	}
+	for _, word := range command.args {
+		if strings.Contains(word, opaqueArgument) || strings.Contains(word, opaqueExpansion) {
+			return true
+		}
+	}
+	return containsGatedProgram(command.args)
 }
 
 func unknownGitCommand(command gitCommand) bool {
@@ -933,10 +956,29 @@ func nonFileCodeInput(words []string) bool {
 	return false
 }
 
+func streamedMakefile(words []string) bool {
+	for index := 1; index < len(words); index++ {
+		if !strings.HasPrefix(words[index], "-f") {
+			continue
+		}
+		operand := strings.TrimPrefix(words[index], "-f")
+		if operand == "" {
+			if index+1 >= len(words) {
+				return true
+			}
+			operand = words[index+1]
+		}
+		if nonFileCodeInput([]string{words[0], strings.TrimPrefix(operand, "=")}) {
+			return true
+		}
+	}
+	return false
+}
+
 func containsGatedProgram(words []string) bool {
 	for _, word := range words {
 		for _, token := range strings.FieldsFunc(word, func(char rune) bool {
-			return unicode.IsSpace(char) || unicode.IsControl(char) || strings.ContainsRune(";|&(){}<>=", char)
+			return unicode.IsSpace(char) || unicode.IsControl(char) || strings.ContainsRune(";|&(){}<>=\"'`!+,[]", char)
 		}) {
 			if !programOperand(token) {
 				continue

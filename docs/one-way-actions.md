@@ -128,10 +128,15 @@ whose payloads contain a gated program ask. `env -S` and `--split-string`
 re-parse their bounded argument before wrapper handling; ambiguous split
 forms ask. Operand program names are limited to bare names, absolute paths,
 and explicit `./`, `../`, or `~/` paths; ordinary directory paths stay data.
+Quoted execution payloads use the same program-word boundaries. An environment
+assignment whose value contains a gated program word asks. Git `rebase`
+`--exec`/`-x`, `bisect run`, and `submodule foreach` check their execution
+operands too. `make -f` follows the same stream-input rule below.
 Without an explicit code option, an interpreter, `source`, or `.` with no
 literal leading script operand, or with a stream operand, asks. `node --test`
 keeps its native test-runner handling. More than 64 parenthesized command substitutions in one simple command asks as unverified syntax. Plain interpreter script
-files are not inspected. Inline interpreter code goes through the same command
+files are not inspected. Text built from smaller strings inside interpreter
+code is not reconstructed. Inline interpreter code goes through the same command
 splitter, with at most four nesting levels. Shell `-c` supports combined short
 flags such as `-lc` and `-ec`. Python `-c`, JavaScript `-e`/`--print`, Ruby and
 Perl eval options are inspected too. Text with command-like punctuation that
