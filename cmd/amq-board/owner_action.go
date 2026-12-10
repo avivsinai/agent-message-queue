@@ -16,11 +16,14 @@ import (
 )
 
 type ownerActionPlan struct {
-	session string
-	root    string
-	thread  string
-	argv    []string
-	stdin   string
+	session    string
+	root       string
+	thread     string
+	recipient  string
+	argv       []string
+	stdin      string
+	resume     bool
+	teamUsable bool
 }
 
 type ownerActionOutcome struct {
@@ -35,12 +38,14 @@ type ownerActionOutcome struct {
 // journal, route-validation, and crash-safe execution invariants.
 type ownerActionSpec struct {
 	validate          func(board.AnswerRequest) string
-	checkThread       func(baseRoot string, q board.AnswerRequest) string
+	checkThread       func(store board.Store, q board.AnswerRequest, saved board.OwnerActionRecord) string
 	replay            func(board.AnswerRequest, board.OwnerActionRecord) (board.AnswerResult, bool)
 	indeterminateText string
 	expiredText       string
-	plan              func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string)
+	plan              func(store board.Store, q board.AnswerRequest, projection board.Model) (ownerActionPlan, string)
 	preReserve        func(ctx context.Context, store board.Store, model board.Model, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string
+	reserve           func(store board.Store, q board.AnswerRequest, plan ownerActionPlan) (board.OwnerActionRecord, bool, error)
+	recover           func(store board.Store, q board.AnswerRequest, saved board.OwnerActionRecord, projection board.Model) (ownerActionPlan, bool)
 	execute           func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome
 	interpret         func(q board.AnswerRequest, plan ownerActionPlan, raw []byte, cmdErr error) ownerActionOutcome
 }
@@ -114,21 +119,28 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	defaultRoot := filepath.Join(store.BaseRoot, q.Session)
 	defaultThread := ""
 	if spec.checkThread != nil {
-		defaultThread = spec.checkThread(store.BaseRoot, q)
+		defaultThread = spec.checkThread(store, q, board.OwnerActionRecord{})
 	}
 	// Resolve every saved action before transient guards. A stale view must
 	// still replay a committed result, and it must never mint a replacement id.
 	saved, found, lookupErr := store.LookupOwnerAction(q)
+	recovering := false
 	if lookupErr != nil || found {
 		if errors.Is(lookupErr, board.ErrOwnerActionConflict) {
 			return refuse("action id already names another request")
 		}
 		if lookupErr == nil {
+			if spec.checkThread != nil {
+				defaultThread = spec.checkThread(store, q, saved)
+			}
 			if replay, ok := spec.replay(q, saved); ok {
 				return replay
 			}
+			recovering = saved.State == board.OwnerActionPending && spec.recover != nil
 		}
-		return uncertainAt(defaultRoot, defaultThread, spec.indeterminateText)
+		if !recovering {
+			return uncertainAt(defaultRoot, defaultThread, spec.indeterminateText)
+		}
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		return refuse("action id is newer than the board clock; check the clock before retrying")
@@ -157,9 +169,31 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if err := board.CheckFreshnessAt(state, cfg.Board, env.Now(), fresh); err != nil {
 		return refuse("update first: the published view is stale")
 	}
-	plan, why := spec.plan(store, q)
-	if why != "" {
-		return refuse(why)
+	var projection board.Model
+	if q.Action == board.ActionChangeModel {
+		projection = state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
+		if !recovering {
+			if _, err := board.SelectView(ctx, "coders", state, &projection, false); err != nil {
+				return refuse("coder declarations are unavailable")
+			}
+		}
+		if _, err := board.SelectView(ctx, "team", state, &projection, true); err != nil {
+			return refuse("the team is closed or its lead changed")
+		}
+	}
+	var plan ownerActionPlan
+	if recovering {
+		var ok bool
+		plan, ok = spec.recover(store, q, saved, projection)
+		if !ok {
+			return uncertainAt(defaultRoot, defaultThread, spec.indeterminateText)
+		}
+	} else {
+		var why string
+		plan, why = spec.plan(store, q, projection)
+		if why != "" {
+			return refuse(why)
+		}
 	}
 	if plan.root != filepath.Join(store.BaseRoot, plan.session) {
 		return refuse("owner mailbox route changed")
@@ -202,7 +236,13 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 			return refuse(why)
 		}
 	}
-	reserved, found, err := store.ReserveOwnerAction(q, board.OwnerActionPending)
+	reserve := spec.reserve
+	if reserve == nil {
+		reserve = func(store board.Store, q board.AnswerRequest, _ ownerActionPlan) (board.OwnerActionRecord, bool, error) {
+			return store.ReserveOwnerAction(q, board.OwnerActionPending)
+		}
+	}
+	reserved, found, err := reserve(store, q, plan)
 	if errors.Is(err, board.ErrOwnerActionConflict) {
 		return refuse("action id already names another request")
 	}
@@ -282,7 +322,7 @@ func ownerDispatchSpec() ownerActionSpec {
 			}
 			return ""
 		},
-		checkThread: func(_ string, q board.AnswerRequest) string {
+		checkThread: func(_ board.Store, q board.AnswerRequest, _ board.OwnerActionRecord) string {
 			return board.DispatchThreadID(q.Item)
 		},
 		replay: func(_ board.AnswerRequest, record board.OwnerActionRecord) (board.AnswerResult, bool) {
@@ -307,7 +347,7 @@ func ownerDispatchSpec() ownerActionSpec {
 		},
 		indeterminateText: "dispatch state is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before retrying",
-		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
+		plan: func(store board.Store, q board.AnswerRequest, _ board.Model) (ownerActionPlan, string) {
 			// Legacy requests can replay a saved result. A new mutation must name its opener.
 			if (q.Action == board.ActionDispatchMove || q.Action == board.ActionDispatchFinish) && q.Expect == "" {
 				return ownerActionPlan{}, "refresh the board to select the current assignment"

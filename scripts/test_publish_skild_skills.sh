@@ -221,6 +221,8 @@ grep -Fq "$WORKFLOW_SHA_REF" "$MANUAL_WORKFLOW" ||
   fail "manual workflow does not check out current publisher tooling"
 grep -Fq "$MANUAL_COMMAND" "$MANUAL_WORKFLOW" ||
   fail "manual workflow does not use the hardened publisher"
+grep -Fq 'gh workflow run publish-skill.yml -f tag=vX.Y.Z' "$REPO_ROOT/docs/release.md" ||
+  fail "release recovery does not name the dedicated skills-only workflow"
 if grep -Fq 'retrying without alias' "$RELEASE_WORKFLOW" "$MANUAL_WORKFLOW"; then
   fail "a workflow still masks alias conflicts with an aliasless retry"
 fi

@@ -393,6 +393,34 @@
   // Drafts survive Update. An id stays paired with its exact text and kind,
   // even while the visible draft changes, so edit-back is the same attempt.
   if (writeAuthority) {
+    function modelToggleFor(form) { return document.getElementById(form.dataset.panel + "--toggle"); }
+    function setModelToggle(open, visible) {
+      var panel = document.getElementById(open.getAttribute("aria-controls"));
+      var slot = open.closest("tr").nextElementSibling;
+      if (!panel || !slot) { return; }
+      var form = panel.querySelector("form[data-model-change]");
+      panel.hidden = !visible;
+      open.setAttribute("aria-expanded", String(visible));
+      if (form) { form.hidden = !visible; }
+      var ask = panel.querySelector("[type=submit]");
+      if (ask) { ask.hidden = !visible; }
+      var notice = slot.querySelector("[data-model-request-state]");
+      var response = slot.querySelector("[data-model-change-result]");
+      slot.hidden = !visible && !notice && !response.textContent;
+      if (visible && form) { form.querySelector("[data-model-target]").focus({preventScroll:true}); }
+    }
+    var modelToggles = [];
+    document.querySelectorAll("[data-model-change-open]").forEach(function (open) {
+      if (!open.id) { return; }
+      modelToggles.push(open);
+      open.hidden = false;
+    });
+    if (modelToggles.length > 0) document.addEventListener("click", function (event) {
+      var open = event.target.closest("[data-model-change-open]");
+      if (!open || open.disabled) { return; }
+      var panel = document.getElementById(open.getAttribute("aria-controls"));
+      if (panel) { setModelToggle(open, panel.hidden); }
+    });
     function validActionId(id) { return typeof id === "string" && /^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(id); }
     function newActionId() {
       return "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
@@ -433,6 +461,117 @@
       if (validActionId(stored.id) && (stored.draft === undefined || stored.draft === signature(form))) { form.dataset.actionId = stored.id; }
       form.addEventListener("input", function () { syncSendIdentity(form); });
       form.addEventListener("change", function () { syncSendIdentity(form); });
+    });
+    function modelKey(form) { return storageKey + ":model:" + form.dataset.session + "/" + form.dataset.handle; }
+    function modelSignature(form) {
+      return JSON.stringify([form.dataset.session || "", form.dataset.handle || "", form.dataset.currentModel || "", form.querySelector("[data-model-target]").value]);
+    }
+    function readModel(form) {
+      try { return JSON.parse(window.sessionStorage.getItem(modelKey(form)) || "{}"); } catch (e) { return {}; }
+    }
+    function persistModel(form, reserve) {
+      var previous = readModel(form), draft = modelSignature(form);
+      if (!reserve && validActionId(previous.id) && previous.draft && previous.draft !== draft) {
+        previous.working_target = form.querySelector("[data-model-target]").value;
+      } else {
+        previous = {session: form.dataset.session || "", handle: form.dataset.handle || "", current_model: form.dataset.currentModel || "", target: form.querySelector("[data-model-target]").value,
+          id: form.dataset.actionId || "", draft: draft};
+      }
+      try { window.sessionStorage.setItem(modelKey(form), JSON.stringify(previous)); } catch (e) { /* the form still works for this page load */ }
+    }
+    function clearModel(form) {
+      try { window.sessionStorage.removeItem(modelKey(form)); } catch (e) { /* storage is optional */ }
+    }
+    function restoreModelTarget(form, target) {
+      if (typeof target !== "string") { return; }
+      var select = form.querySelector("[data-model-target]");
+      select.value = target;
+      if (target && select.value !== target && target === form.dataset.savedTarget && validActionId(form.dataset.actionId)) {
+        var option = document.createElement("option");
+        option.value = target;
+        option.textContent = target;
+        option.selected = true;
+        select.appendChild(option);
+      }
+    }
+    function syncModelIdentity(form) {
+      var stored = readModel(form);
+      if (form.dataset.draft !== undefined && modelSignature(form) !== form.dataset.draft) {
+        delete form.dataset.actionId;
+        delete form.dataset.savedTarget;
+        form.dataset.currentModel = form.dataset.viewCurrentModel || "";
+      }
+      if (stored.draft === modelSignature(form) && validActionId(stored.id)) {
+        form.dataset.actionId = stored.id;
+        form.dataset.savedTarget = stored.target;
+      }
+      persistModel(form, false);
+    }
+    var modelForms = [];
+    document.querySelectorAll("form[data-model-change]").forEach(function (form) {
+      if (!form.querySelector("[data-model-target]")) { return; }
+      modelForms.push(form);
+      var stored = readModel(form);
+      if (stored.session !== undefined && (stored.session !== (form.dataset.session || "") || stored.handle !== form.dataset.handle)) { stored = {}; }
+      if (typeof stored.current_model === "string") { form.dataset.currentModel = stored.current_model; }
+      if (validActionId(stored.id) && typeof stored.target === "string") {
+        form.dataset.actionId = stored.id;
+        form.dataset.savedTarget = stored.target;
+      }
+      restoreModelTarget(form, typeof stored.working_target === "string" ? stored.working_target : stored.target);
+      if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
+      if (!stored.draft || stored.draft !== modelSignature(form)) { delete form.dataset.actionId; }
+      persistModel(form, false);
+      form.addEventListener("input", function () { syncModelIdentity(form); });
+      form.addEventListener("change", function () { syncModelIdentity(form); });
+    });
+    if (modelForms.length > 0) document.addEventListener("submit", async function (event) {
+      var form = event.target.closest("form[data-model-change]");
+      if (!form) { return; }
+      event.preventDefault();
+      if (form.dataset.busy) { return; }
+      var target = form.querySelector("[data-model-target]");
+      var cell = form.closest('[data-model-change-area]');
+      var output = cell.querySelector("[data-model-change-result]");
+      function report(message, error) { output.hidden = !message; output.textContent = message; output.classList.toggle("is-error", error); say(message); }
+      if (!target.value) { report("Choose a model alias declared by this team.", true); return; }
+      if (form.dataset.draft !== undefined && modelSignature(form) !== form.dataset.draft) {
+        delete form.dataset.actionId;
+        form.dataset.currentModel = form.dataset.viewCurrentModel || "";
+      }
+      persistModel(form, false);
+      if (!validActionId(form.dataset.actionId) && Date.now() - confirmedAt > freshnessWindow * 1000) { report("Update the published board first. Your choices are preserved.", true); return; }
+      form.dataset.actionId = form.dataset.actionId || newActionId();
+      form.dataset.draft = modelSignature(form);
+      persistModel(form, true);
+      form.dataset.busy = "true";
+      var button = form.querySelector("[type=submit]");
+      button.setAttribute("aria-busy", "true");
+      form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = true; });
+      var requested = target.value;
+      var payload = {action: "model.change.request", action_id: form.dataset.actionId, handle: form.dataset.handle, kind: "question", model: target.value};
+      if (form.dataset.session) { payload.session = form.dataset.session; }
+      if (form.dataset.currentModel) { payload.current_model = form.dataset.currentModel; }
+      report("Sending request…", false);
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json().catch(function () { return null; });
+        if (response.ok && reply && reply.id) {
+          form.dataset.delivery = "sent";
+          report("Requested " + requested + " from " + reply.recipient + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ". Model changes require new declared and reported model facts.", false);
+          delete form.dataset.actionId;
+          delete form.dataset.draft;
+          clearModel(form);
+          setModelToggle(modelToggleFor(form), false);
+        } else if (reply && reply.indeterminate) {
+          report("Result unknown. Inspect the saved thread after updating the board.", true);
+        } else { report(reply && reply.reason || "No response. Retry the same request; the board prevents a duplicate send.", true); }
+      } catch (_) { report("No response. Retry the same request; the board prevents a duplicate send.", true); }
+      finally {
+        delete form.dataset.busy;
+        button.removeAttribute("aria-busy");
+        form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
+      }
     });
     document.addEventListener("submit", async function (event) {
       var form = event.target.closest("[data-owner-send-form]");

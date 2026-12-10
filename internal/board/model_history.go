@@ -102,6 +102,10 @@ type ModelTask struct {
 	FalseDone    bool       `json:"false_done"`
 	Cost         ModelCost  `json:"cost"`
 	Audited      bool       `json:"audited"`
+	// Private scope and owner roots keep same-named tasks and cost joins
+	// session-local without exposing checkout paths in public JSON.
+	key                modelTaskKey
+	seatRoot, leadRoot string
 	// fix and takeover retain any review cycle, not only the final verdict,
 	// for aggregation. They are internal evidence, not additional JSON fields.
 	fix, takeover bool
@@ -130,8 +134,9 @@ type ModelFinding struct {
 	InBrief         *bool      `json:"in_brief"`
 	Lead            string     `json:"lead"`
 	ReviewedAt      *time.Time `json:"reviewed_at"`
-	// delivery distinguishes a repeated round before and after a new delivery;
-	// verdict supplies its exact source for aggregate miss examples.
+	// key and delivery distinguish equal public task IDs and repeated rounds
+	// across sessions. verdict supplies the exact aggregate miss source.
+	key      modelTaskKey
 	delivery int
 	verdict  string
 }
