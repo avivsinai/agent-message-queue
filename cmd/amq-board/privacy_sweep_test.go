@@ -47,6 +47,24 @@ type privacySweep struct {
 	knownMu    *sync.Mutex
 }
 
+// privacyMissingBodyRunner makes the real history reader observe an empty
+// export for every enumerated body. No coverage string is copied by hand.
+type privacyMissingBodyRunner struct{ board.Runner }
+
+func (r privacyMissingBodyRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	if slices.Contains(argv, "--include-body") && slices.Contains(argv, "coverage-missing") {
+		return []byte("[]"), nil
+	}
+	return r.Runner.Run(ctx, dir, argv)
+}
+
+func (r privacyMissingBodyRunner) RunLimited(ctx context.Context, dir string, argv []string, maxOut int) ([]byte, error) {
+	if slices.Contains(argv, "--include-body") && slices.Contains(argv, "coverage-missing") {
+		return []byte("[]"), nil
+	}
+	return r.Runner.RunLimited(ctx, dir, argv, maxOut)
+}
+
 var (
 	privacyBoardOnce sync.Once
 	privacyBoardExe  string
@@ -94,17 +112,13 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Publish weekly digest", "--thread", "standing-orders", "--labels", "standing-order", "--context", `{"decision":{"options":[{"label":"Digest"},{"label":"Skip"}],"decided":"Digest","door":"two-way"}}`)
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Choose the concise design", "--thread", "plain-decision", "--context", `{"decision":{"options":[{"label":"Concise"},{"label":"Verbose"}],"decided":"Concise","door":"two-way"}}`)
-	history, messages, evidence, receipts := source.ReadHistory(t.Context(), f.env, f.store.BaseRoot, nil, nil)
-	if history.Status != board.StatusOK {
-		t.Fatalf("standing-order history: %+v", history)
+	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "status", "--body", "Coverage gap probe", "--thread", "coverage-missing")
+	historyEnv := f.env
+	historyEnv.Run = privacyMissingBodyRunner{Runner: f.env.Run}
+	history, messages, evidence, receipts := source.ReadHistory(t.Context(), historyEnv, f.store.BaseRoot, nil, nil)
+	if history.Status != board.StatusDegraded || !strings.Contains(history.Coverage.Detail, "enumerated message body missing in "+f.rootDir) {
+		t.Fatalf("missing-body history did not exercise the real root leak: %+v", history)
 	}
-	// A missing exported body currently includes its absolute session root in
-	// source.ReadHistory's coverage detail. Exercise every public consumer of
-	// that degraded amq-history result; the fixed-text follow-up removes these
-	// exact known-leak entries rather than hiding the coverage gap.
-	history.Status = board.StatusDegraded
-	history.Coverage.Unresolved = 1
-	history.Coverage.Detail = "enumerated message body missing in " + f.rootDir + ": fixture-missing"
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +344,7 @@ func privacyLeakFollowUp(face, field, class string) string {
 		return "#2137"
 	}
 	lower := strings.ToLower(field)
-	if strings.Contains(lower, "coverage") {
+	if strings.Contains(lower, "coverage") || field == "$.columns[].empty" {
 		return "t-leak-history-coverage"
 	}
 	if strings.Contains(lower, "key") || strings.HasSuffix(lower, ".id") || strings.HasSuffix(lower, ".root") ||
@@ -352,18 +366,11 @@ func (p privacySweep) check(t *testing.T, label string, output []byte) {
 			fields = []string{"unparsed"}
 		}
 		for _, field := range fields {
-			matched := false
-			for _, leak := range knownPrivacyLeaks {
-				if leak.face != face || leak.field != field || leak.class != class {
-					continue
-				}
+			leak := knownPrivacyLeak{face: face, field: field, class: class, followUp: privacyLeakFollowUp(face, field, class)}
+			if slices.Contains(knownPrivacyLeaks, leak) {
 				p.knownMu.Lock()
 				p.knownHits[leak]++
 				p.knownMu.Unlock()
-				matched = true
-				break
-			}
-			if matched {
 				continue
 			}
 			t.Logf("LEAK face=%q class=%q field=%q followUp=%q", face, class, field, privacyLeakFollowUp(face, field, class))
