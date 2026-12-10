@@ -21,7 +21,7 @@ Build what the brief asks, hand the candidate to the named reviewer, and report 
 
 ## Pulling ready work
 
-No card and no todo: run `amq dispatch next`.
+Finish current cards, todos and reviews before running `amq dispatch next`.
 
 Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails (reclaimed or closed), stop and check with the lead.
 
