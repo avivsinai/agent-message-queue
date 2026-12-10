@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -24,7 +25,7 @@ func TestHostSendAndReplyQueueBridgeMessage(t *testing.T) {
 	var payloads []format.Message
 	oldExec := execBridgePut
 	oldLook := lookAmqBridge
-	execBridgePut = func(binary, sourceRoot, destination string, data []byte) error {
+	execBridgePut = func(binary, sourceRoot, destination, sender string, data []byte) error {
 		if binary != "amq-bridge-test" || sourceRoot != root {
 			t.Fatalf("bridge command = %q root = %q", binary, sourceRoot)
 		}
@@ -158,7 +159,7 @@ func TestHostSendFailurePreservesUsageExitAndWritesNoOutbox(t *testing.T) {
 	}
 	oldExec := execBridgePut
 	oldLook := lookAmqBridge
-	execBridgePut = func(binary, sourceRoot, destination string, data []byte) error {
+	execBridgePut = func(binary, sourceRoot, destination, sender string, data []byte) error {
 		return WithExitCode(ExitUsage, fmt.Errorf("destination host is not pinned"))
 	}
 	lookAmqBridge = func() (string, error) { return "amq-bridge-test", nil }
@@ -176,7 +177,10 @@ func TestHostSendFailurePreservesUsageExitAndWritesNoOutbox(t *testing.T) {
 	if writeErr := os.WriteFile(script, []byte("#!/bin/sh\nexit 2\n"), 0o700); writeErr != nil {
 		t.Fatal(writeErr)
 	}
-	err = execBridgePut(script, root, "mac/claude", []byte("unused"))
+	if runtime.GOOS == "windows" {
+		t.Skip("shell helper is Unix-only")
+	}
+	err = oldExec(script, root, "mac/claude", "alice", []byte("unused"))
 	if GetExitCode(err) != ExitUsage {
 		t.Fatalf("real child exit-2 error = %v, code = %d, want usage", err, GetExitCode(err))
 	}

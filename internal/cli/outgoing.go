@@ -241,7 +241,7 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 		if err := m.sourceFS.VerifyBase(); err != nil {
 			return o, err
 		}
-		if err := queueBridgeMessage(m.sourceRoot, m.targetHost, data); err != nil {
+		if err := queueBridgeMessage(m.sourceRoot, m.targetHost, m.me, data); err != nil {
 			return o, err
 		}
 	} else {

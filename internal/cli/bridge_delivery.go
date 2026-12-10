@@ -11,8 +11,9 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 )
 
-var execBridgePut = func(binary, root, destination string, message []byte) error {
+var execBridgePut = func(binary, root, destination, sender string, message []byte) error {
 	command := exec.Command(binary, "put", "--root", root, "--dest-alias", destination)
+	command.Env = append(os.Environ(), "AM_ME="+sender)
 	command.Stdin = bytes.NewReader(message)
 	command.Stderr = os.Stderr
 	if err := command.Run(); err != nil {
@@ -59,10 +60,10 @@ func validateBridgeSendOptions(destination string, recipients int, project, sess
 	return nil
 }
 
-func queueBridgeMessage(sourceRoot, destination string, message []byte) error {
+func queueBridgeMessage(sourceRoot, destination, sender string, message []byte) error {
 	binary, err := lookAmqBridge()
 	if err != nil {
 		return err
 	}
-	return execBridgePut(binary, sourceRoot, destination, message)
+	return execBridgePut(binary, sourceRoot, destination, sender, message)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func TestRunPutWritesPinnedTransferFromPayloadSource(t *testing.T) {
@@ -54,6 +56,7 @@ func TestRunPutWritesPinnedTransferFromPayloadSource(t *testing.T) {
 func TestRunPutRefusesInvalidSourceOrUnpinnedHost(t *testing.T) {
 	clearPutPin(t)
 	t.Setenv("AM_ME", "codex")
+	clearAgentSession(t)
 	root := newBridgeRoot(t, "codex")
 	writeHostID(t, root, "box")
 	host, _ := xferv3.ParseHost("mac")
@@ -94,6 +97,7 @@ func TestRunPutRefusesInvalidSourceOrUnpinnedHost(t *testing.T) {
 }
 
 func TestRunPutRejectsSpoofedSourcePinnedRootEscapeAndDestinationMismatch(t *testing.T) {
+	clearAgentSession(t)
 	root := newBridgeRoot(t, "codex")
 	writeHostID(t, root, "box")
 	host, _ := xferv3.ParseHost("mac")
@@ -187,4 +191,53 @@ func runPutWithMessage(t *testing.T, root string, message []byte) error {
 	defer func() { os.Stdin = oldStdin; _ = read.Close() }()
 	go func() { _, _ = write.Write(message); _ = write.Close() }()
 	return runPut([]string{"--root", root, "--dest-alias", "mac/claude"})
+}
+
+func TestRunPutOwnerRequiresUnpinnedOwnerTerminal(t *testing.T) {
+	clearPutPin(t)
+	root := newBridgeRoot(t, "user")
+	writeHostID(t, root, "box")
+	key, err := bridge.GenerateHostKey("1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.WriteIdentity(root, key); err != nil {
+		t.Fatal(err)
+	}
+	host, _ := xferv3.ParseHost("mac")
+	handle, _ := xferv3.ParseHandle("claude")
+	peer, err := xferv3.NewPeer(host, []xferv3.Handle{handle}, [32]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	clearAgentSession(t)
+	t.Setenv("AM_ME", "user")
+	if err := runPutWithMessage(t, root, testPutMessage(t, "put-owner", "user", "mac/claude")); err != nil {
+		t.Fatalf("unpinned owner put: %v", err)
+	}
+	t.Setenv("AM_ME", "")
+	t.Setenv(sessionguard.ClaudeSessionEnv, "agent-session")
+	if err := runPutWithMessage(t, root, testPutMessage(t, "put-owner-refused", "user", "mac/claude")); err == nil || !strings.Contains(err.Error(), "agent session") {
+		t.Fatalf("agent-session owner error = %v", err)
+	}
+	err = runPut([]string{})
+	var command commandError
+	if !errors.As(err, &command) || command.code != 2 {
+		t.Fatalf("put usage error = %v, want exit 2", err)
+	}
+	t.Setenv("AM_ME", "alice")
+	err = runPutWithMessage(t, root, testPutMessage(t, "put-owner-mismatch", "user", "mac/claude"))
+	if !errors.As(err, &command) || command.code != 2 {
+		t.Fatalf("put sender-mismatch error = %v, want exit 2", err)
+	}
+}
+
+func clearAgentSession(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+		t.Setenv(key, "")
+	}
 }

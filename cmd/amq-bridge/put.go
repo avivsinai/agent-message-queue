@@ -79,11 +79,11 @@ func runPut(args []string) error {
 		return usageError("message from must be a valid local handle: %v", err)
 	}
 	me := strings.TrimSpace(os.Getenv("AM_ME"))
-	if me == "" {
-		return usageError("AM_ME is required to authorize the message source")
-	}
-	if me != parsed.Header.From {
+	if me != "" && me != parsed.Header.From {
 		return usageError("message from %q does not match AM_ME %q", parsed.Header.From, me)
+	}
+	if parsed.Header.From == "user" && sessionguard.InAgentSession() {
+		return usageError("reserved owner handle %q cannot be used from an agent session; use an unpinned owner terminal", parsed.Header.From)
 	}
 	if len(parsed.Header.To) != 1 || parsed.Header.To[0] != dest.Alias() {
 		return usageError("message to must be exactly --dest-alias %q", dest.Alias())
