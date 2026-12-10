@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"math"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -27,11 +28,29 @@ func newModelTaskCostFixture(t *testing.T) *modelTaskCostFixture {
 
 func (f *modelTaskCostFixture) event(id, session, from, kind string, minute int, context map[string]any, to ...string) {
 	f.t.Helper()
-	modelHistoryEvent(f.t, &f.state, f.at, id, session, from, kind, minute, context)
+	root := f.state.BaseRoot
+	if session != "" {
+		root = filepath.Join(root, session)
+	}
 	key := f.state.BaseRoot + "#" + id
+	previous, duplicate := f.state.Messages[key]
+	if duplicate && previous.Root != "" && previous.Root != root {
+		delete(f.state.Messages, key)
+	} else if duplicate {
+		f.t.Fatalf("duplicate fixture key %q in root %q", key, root)
+	}
+	modelHistoryEvent(f.t, &f.state, f.at, id, session, from, kind, minute, context)
 	message := f.state.Messages[key]
+	message.Root = root
+	message.Copies = []MessageCopy{{Root: root, Session: session}}
 	message.To = append([]string(nil), to...)
-	f.state.Messages[key] = message
+	if duplicate {
+		delete(f.state.Messages, key)
+		f.state.Messages[previous.Root+"#"+id] = previous
+		f.state.Messages[root+"#"+id] = message
+	} else {
+		f.state.Messages[key] = message
+	}
 }
 
 func (f *modelTaskCostFixture) task(id, session, worker, lead string, start, delivered, reviewed int) {
@@ -246,6 +265,11 @@ func TestModelTaskCostKeepsWorkerOnlyWhenLeadOverlaps(t *testing.T) {
 func TestModelTaskCostRejectsAmbiguousSessions(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	f.event("other-session-copy", "other", "alpha-1", "status", 6, map[string]any{"event": "assigned", "task": "t-cost"})
+	key := f.state.BaseRoot + "#other-session-copy"
+	message := f.state.Messages[key]
+	message.Root = filepath.Join(f.state.BaseRoot, "alpha")
+	message.Copies = []MessageCopy{{Root: message.Root, Session: "other"}}
+	f.state.Messages[key] = message
 	f.row("native-worker-private", 6, modelTaskCostPrice(2))
 	history, _ := f.history(t, false)
 	cost := history.Tasks[0].Cost
@@ -513,4 +537,62 @@ func TestModelTaskCostDispatchMoveSeparatesSeatTimelines(t *testing.T) {
 	if later.Status != taskcost.StatusPartial || later.Reason == taskcost.ReasonNotExclusive {
 		t.Fatalf("previous seat inherited the moved task: %#v", later)
 	}
+}
+
+func TestModelTaskCostScopesIdenticalIDsBySessionRoot(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.task("t-cost", "beta", "alpha-1", "alpha-lead", 20, 25, 27)
+	f.conversation("beta", "alpha-1", "native-beta-worker-private")
+	f.conversation("beta", "alpha-lead", "native-beta-lead-private")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	f.row("native-beta-worker-private", 21, modelTaskCostPrice(4))
+	f.row("native-beta-lead-private", 21, modelTaskCostPrice(2))
+	history, _ := f.history(t, false)
+	if len(history.Tasks) != 2 {
+		t.Fatalf("tasks = %d, want two root-scoped tasks", len(history.Tasks))
+	}
+	for session, want := range map[string]float64{"alpha": 3, "beta": 6} {
+		root := filepath.Join(f.state.BaseRoot, session)
+		found := false
+		for _, task := range history.Tasks {
+			if task.seatRoot == root {
+				found = true
+				requireModelTaskCostUSD(t, task.Cost, want)
+			}
+		}
+		if !found {
+			t.Fatalf("missing task in session root %q", session)
+		}
+	}
+}
+
+func TestModelTaskCostUsesRecipientCopySession(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	alphaRoot := filepath.Join(f.state.BaseRoot, "alpha")
+	betaRoot := filepath.Join(f.state.BaseRoot, "beta")
+	alpha := modelEventScope{root: alphaRoot, session: "alpha"}
+	beta := modelEventScope{root: betaRoot, session: "beta"}
+	cross := func(id string, canonical modelEventScope, other modelEventScope, from, kind string, minute int, context map[string]any, to ...string) {
+		t.Helper()
+		key := canonical.root + "#" + id
+		f.state.Messages[key] = Message{
+			Namespace: "models", Key: key, Root: canonical.root, Session: canonical.session,
+			ID: id, From: from, Kind: kind, Created: f.at.Add(time.Duration(minute) * time.Minute).Format(time.RFC3339Nano),
+			Context: context, EvidenceHash: id, To: to,
+			Copies: []MessageCopy{{Root: canonical.root, Session: canonical.session}, {Root: other.root, Session: other.session}},
+		}
+	}
+	cross("cross-open", beta, alpha, "beta-lead", "status", 5, map[string]any{"event": "assigned", "task": "t-cross"}, "alpha-1")
+	cross("cross-delivery", alpha, beta, "alpha-1", "handoff", 10, modelHistoryDelivery("t-cross", strings.Repeat("a", 40), "S"), "beta-lead")
+	cross("cross-review", beta, alpha, "beta-lead", "review_response", 12, modelHistoryReview("t-cross", "pass", 1, false), "alpha-1")
+	f.conversation("alpha", "alpha-1", "native-cross-worker-private")
+	f.conversation("beta", "beta-lead", "native-cross-lead-private")
+	f.row("native-cross-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-cross-lead-private", 6, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	if len(history.Tasks) != 1 {
+		t.Fatalf("tasks = %d, want one", len(history.Tasks))
+	}
+	requireModelTaskCostUSD(t, history.Tasks[0].Cost, 3)
 }

@@ -67,6 +67,24 @@ func modelCostMessageRoot(message Message) string {
 	return message.Namespace
 }
 
+func modelCostMessageScopes(message Message) []modelEventScope {
+	scopes := modelMessageScopes(message)
+	if message.Session != "" || len(scopes) < 2 {
+		return scopes
+	}
+	// Model history infers a scope name from a non-empty root. A physical
+	// base copy with an empty session is still the canonical base message.
+	root := modelCostMessageRoot(message)
+	result := scopes[:1]
+	for _, scope := range scopes[1:] {
+		if scope.root == root && scope.session == "" {
+			continue
+		}
+		result = append(result, scope)
+	}
+	return result
+}
+
 func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 	index := modelCostEventIndex{
 		events:       make(map[modelCostSeatKey][]taskcost.TaskEvent),
@@ -93,8 +111,9 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 		}
 		event, _, kind, valid := modelCostEvent(message)
 		if valid && kind == modelCostRecordOpens {
-			root := modelCostMessageRoot(message)
-			openers[modelCostMessageKey{root: root, id: message.ID}] = modelCostTaskKey{root: root, id: event.ID}
+			for _, scope := range modelCostMessageScopes(message) {
+				openers[modelCostMessageKey{root: scope.root, id: message.ID}] = modelCostTaskKey{root: scope.root, id: event.ID}
+			}
 		}
 	}
 	type activeTask struct {
@@ -107,96 +126,122 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 	workerEvents := map[modelCostSeatKey][]taskcost.TaskEvent{}
 	leadParticipants := map[modelCostTaskKey]map[modelCostSeatKey]bool{}
 	for _, key := range keys {
-		message := messages[key]
-		root := modelCostMessageRoot(message)
-		messageKey := modelCostMessageKey{root: root, id: message.ID}
-		if message.ID != "" && seen[messageKey] {
+		original := messages[key]
+		canonicalKey := modelCostMessageKey{root: modelCostMessageRoot(original), id: original.ID}
+		if original.ID != "" && seen[canonicalKey] {
 			continue
 		}
-		event, sender, kind, valid := modelCostEvent(message)
-		if kind == modelCostRecordIgnored {
-			event, sender, kind, valid = modelCostDispatchClose(message, openers)
-		}
-		if kind == modelCostRecordIgnored {
-			continue
-		}
-		if message.ID != "" {
-			seen[messageKey] = true
-		}
-		taskKey := modelCostTaskKey{root: root, id: event.ID}
-		senderSeat := modelCostSeatKey{root: root, seat: sender}
-		recipients := modelCostRecipientSeats(message, root)
-		seats := append([]modelCostSeatKey{senderSeat}, recipients...)
-		if !valid {
-			// Unreadable or conflicting work history cannot prove exclusivity.
-			for _, seat := range seats {
-				index.bad[seat] = true
+		for i, scope := range modelCostMessageScopes(original) {
+			message := original
+			message.Root = scope.root
+			message.Session = scope.session
+			if i == 0 {
+				// A base-root message has an empty session name. The model
+				// history scope fallback is not a native seat identity.
+				message.Session = original.Session
 			}
-			continue
-		}
-		if index.participants[taskKey] == nil {
-			index.participants[taskKey] = map[modelCostSeatKey]bool{}
-		}
-		for _, seat := range seats {
-			index.participants[taskKey][seat] = true
-		}
-		if leadParticipants[taskKey] == nil {
-			leadParticipants[taskKey] = map[modelCostSeatKey]bool{}
-		}
-		current := active[taskKey]
-		switch kind {
-		case modelCostRecordParticipant:
-			leadParticipants[taskKey][senderSeat] = true
-		case modelCostRecordOpens:
-			name, _ := message.Context["event"].(string)
-			switch {
-			case message.Kind == format.KindTodo, name == "reviewed":
-				if len(recipients) > 0 {
-					current.workers = modelCostSeatSet(recipients)
-				}
-			case !current.open || len(current.workers) == 0:
-				current.workers = modelCostSeatSet(recipients)
+			if i > 0 {
+				// The sender is evidence in its canonical root only. Other
+				// physical copies prove recipient participation in that root.
+				message.From = ""
 			}
-			if len(current.workers) == 0 {
-				current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
+			root := scope.root
+			event, sender, kind, valid := modelCostEvent(message)
+			if kind == modelCostRecordIgnored {
+				event, sender, kind, valid = modelCostDispatchClose(message, openers)
 			}
-			modelCostAppendEvents(workerEvents, current.workers, event)
-			lead := senderSeat
-			if pull, ok := message.Context[format.DispatchPullRequester].(string); ok && pull != "" {
-				lead = modelCostSeatKey{root: root, seat: usage.RosterKey{Session: message.Session, Handle: pull}}
-				index.participants[taskKey][lead] = true
+			if kind == modelCostRecordIgnored {
+				continue
 			}
-			leadParticipants[taskKey][lead] = true
-			current.open = true
-		case modelCostRecordDelivers:
-			if current.open && len(current.workers) > 0 && !current.workers[senderSeat] {
-				index.bad[senderSeat] = true
-				for seat := range current.workers {
+			taskKey := modelCostTaskKey{root: root, id: event.ID}
+			senderSeat := modelCostSeatKey{root: root, seat: sender}
+			recipients := modelCostRecipientSeats(message, root)
+			seats := append([]modelCostSeatKey{}, recipients...)
+			if sender.Handle != "" {
+				seats = append(seats, senderSeat)
+			}
+			if !valid {
+				// Unreadable or conflicting work history cannot prove exclusivity.
+				for _, seat := range seats {
 					index.bad[seat] = true
 				}
+				continue
 			}
-			workerEvents[senderSeat] = append(workerEvents[senderSeat], event)
-			current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
-			current.open = false
-			for _, seat := range recipients {
-				leadParticipants[taskKey][seat] = true
+			if index.participants[taskKey] == nil {
+				index.participants[taskKey] = map[modelCostSeatKey]bool{}
 			}
-		case modelCostRecordCloses:
-			workers := modelCostSeatSet(recipients)
-			if len(workers) == 0 {
-				workers = current.workers
+			for _, seat := range seats {
+				index.participants[taskKey][seat] = true
 			}
-			modelCostAppendEvents(workerEvents, workers, event)
-			_, finish := message.Context[format.DispatchFinish]
-			if finish || modelCostSeatSetsOverlap(current.workers, workers) {
-				current.workers = workers
-				current.open = false
+			if leadParticipants[taskKey] == nil {
+				leadParticipants[taskKey] = map[modelCostSeatKey]bool{}
 			}
-			leadParticipants[taskKey][senderSeat] = true
+			current := active[taskKey]
+			switch kind {
+			case modelCostRecordParticipant:
+				if sender.Handle != "" {
+					leadParticipants[taskKey][senderSeat] = true
+				}
+			case modelCostRecordOpens:
+				name, _ := message.Context["event"].(string)
+				switch {
+				case message.Kind == format.KindTodo, name == "reviewed":
+					if len(recipients) > 0 {
+						current.workers = modelCostSeatSet(recipients)
+					}
+				case !current.open || len(current.workers) == 0:
+					current.workers = modelCostSeatSet(recipients)
+				}
+				if len(current.workers) == 0 && sender.Handle != "" {
+					current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
+				}
+				modelCostAppendEvents(workerEvents, current.workers, event)
+				if sender.Handle != "" {
+					lead := senderSeat
+					if pull, ok := message.Context[format.DispatchPullRequester].(string); ok && pull != "" {
+						lead = modelCostSeatKey{root: root, seat: usage.RosterKey{Session: message.Session, Handle: pull}}
+						index.participants[taskKey][lead] = true
+					}
+					leadParticipants[taskKey][lead] = true
+				}
+				current.open = true
+			case modelCostRecordDelivers:
+				if sender.Handle != "" {
+					if current.open && len(current.workers) > 0 && !current.workers[senderSeat] {
+						index.bad[senderSeat] = true
+						for seat := range current.workers {
+							index.bad[seat] = true
+						}
+					}
+					workerEvents[senderSeat] = append(workerEvents[senderSeat], event)
+					current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
+					current.open = false
+				}
+				for _, seat := range recipients {
+					leadParticipants[taskKey][seat] = true
+				}
+			case modelCostRecordCloses:
+				workers := modelCostSeatSet(recipients)
+				if len(workers) == 0 {
+					workers = current.workers
+				}
+				modelCostAppendEvents(workerEvents, workers, event)
+				_, finish := message.Context[format.DispatchFinish]
+				if finish || modelCostSeatSetsOverlap(current.workers, workers) {
+					current.workers = workers
+					current.open = false
+				}
+				if sender.Handle != "" {
+					leadParticipants[taskKey][senderSeat] = true
+				}
+			}
+			active[taskKey] = current
+			if kind != modelCostRecordParticipant {
+				taskEvents[taskKey] = append(taskEvents[taskKey], event)
+			}
 		}
-		active[taskKey] = current
-		if kind != modelCostRecordParticipant {
-			taskEvents[taskKey] = append(taskEvents[taskKey], event)
+		if original.ID != "" {
+			seen[canonicalKey] = true
 		}
 	}
 	for taskKey, seats := range index.participants {
@@ -365,29 +410,6 @@ func modelCostStringField(context map[string]any, name string) (string, bool, bo
 	return value, true, ok
 }
 
-// uniqueSeat is the compatibility path until ModelTask carries its delivery
-// root. Multiple roots for the same handle/task fail closed instead of joining
-// another session's lifecycle. New root-aware task records use seatInTask.
-func (index modelCostEventIndex) uniqueSeat(taskID, handle string) (modelCostSeatKey, bool) {
-	var found modelCostSeatKey
-	seen := false
-	for taskKey, seats := range index.participants {
-		if taskKey.id != taskID {
-			continue
-		}
-		for seat := range seats {
-			if seat.seat.Handle != handle {
-				continue
-			}
-			if seen && seat != found {
-				return modelCostSeatKey{}, false
-			}
-			found, seen = seat, true
-		}
-	}
-	return found, seen
-}
-
 func (index modelCostEventIndex) seatInTask(taskKey modelCostTaskKey, handle string) (modelCostSeatKey, bool) {
 	var found modelCostSeatKey
 	seen := false
@@ -423,21 +445,21 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		}
 		return refs[i].ID < refs[j].ID
 	})
-	accepted := map[string]bool{}
+	accepted := map[modelCostTaskKey]bool{}
 	for _, task := range SettledModelTasks(h.Tasks, h.Report.Window) {
-		accepted[task.Task] = true
+		accepted[modelCostTaskKey{root: task.seatRoot, id: task.Task}] = true
 	}
 	for i := range h.Tasks {
 		task := &h.Tasks[i]
-		if !accepted[task.Task] {
+		taskKey := modelCostTaskKey{root: task.seatRoot, id: task.Task}
+		if !accepted[taskKey] {
 			continue
 		}
-		workerSeat, workerKnown := index.uniqueSeat(task.Task, task.Seat)
+		workerSeat, workerKnown := index.seatInTask(taskKey, task.Seat)
 		if !workerKnown {
 			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNotExclusive}
 			continue
 		}
-		taskKey := modelCostTaskKey{root: workerSeat.root, id: task.Task}
 		workerIntervals := taskcost.ExclusiveIntervals(index.events[workerSeat], task.Task)
 		switch {
 		case workerIntervals.StartUnknown:
@@ -452,7 +474,8 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		selfLed := false
 		leadIntervals := taskcost.IntervalResult{}
 		if task.Lead != nil {
-			leadSeat, leadKnown = index.seatInTask(taskKey, *task.Lead)
+			leadTaskKey := modelCostTaskKey{root: task.leadRoot, id: task.Task}
+			leadSeat, leadKnown = index.seatInTask(leadTaskKey, *task.Lead)
 			selfLed = leadKnown && leadSeat == workerSeat
 			if leadKnown && !selfLed {
 				leadIntervals = taskcost.ExclusiveIntervals(index.events[leadSeat], task.Task)
@@ -469,7 +492,11 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 				leadExclusive = true
 			case leadKnown:
 				lead = modelCostForSeatSpan(leadSeat.seat, span, mapping, refs, s.modelCostHistory)
-				leadExclusive = leadIntervals.Valid && !index.bad[leadSeat] && i < len(leadIntervals.Exclusive) && leadIntervals.Exclusive[i]
+				for j, leadSpan := range leadIntervals.Spans {
+					if leadSpan == span && leadIntervals.Valid && !index.bad[leadSeat] && j < len(leadIntervals.Exclusive) {
+						leadExclusive = leadIntervals.Exclusive[j]
+					}
+				}
 			}
 			parts = append(parts, taskcost.ComposeTaskCost(worker, lead, workerIntervals.Exclusive[i], leadExclusive))
 		}
