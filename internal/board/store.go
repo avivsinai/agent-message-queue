@@ -400,7 +400,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	if reused {
 		return held, nil
 	}
-	doc, err := raw.viewDocument(content)
+	doc, err := raw.document(content)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
@@ -428,32 +428,21 @@ type document struct {
 }
 
 func (raw rawPublication) document(content publicationContent) (document, error) {
-	return raw.decodeDocument(content, false)
-}
-
-func (raw rawPublication) viewDocument(content publicationContent) (document, error) {
-	return raw.decodeDocument(content, true)
-}
-
-func (raw rawPublication) decodeDocument(content publicationContent, view bool) (document, error) {
+	var head publicationHeader
 	var state Snapshot
-	if err := json.Unmarshal(raw.base, &state); err != nil {
-		return document{}, err
-	}
-	head := publicationHeader{Schema: state.Schema, BaseRoot: state.BaseRoot, BaseRootID: state.BaseRootID, HostID: state.HostID, ProjectID: state.ProjectID, Generation: state.Generation}
-	if state.Schema == "" {
-		if err := json.Unmarshal(raw.base, &head); err != nil {
+	if raw.journal == nil {
+		if err := json.Unmarshal(raw.base, &state); err != nil {
 			return document{}, err
 		}
+		head = publicationHeader{Schema: state.Schema, BaseRoot: state.BaseRoot, BaseRootID: state.BaseRootID, HostID: state.HostID, ProjectID: state.ProjectID, Generation: state.Generation}
+	} else if err := json.Unmarshal(raw.base, &head); err != nil {
+		return document{}, err
 	}
 	doc := document{
-		state: state, base: head, data: raw.base, content: content, generation: head.Generation,
+		state: state, data: raw.base, base: head, content: content, generation: head.Generation,
 		baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
 	}
 	if raw.journal == nil {
-		if view && head.Schema != legacySnapshotSchema {
-			doc.data = nil
-		}
 		return doc, nil
 	}
 	var records []journalRecord
@@ -475,24 +464,11 @@ func (raw rawPublication) decodeDocument(content publicationContent, view bool) 
 		doc.generation = lastGeneration
 	}
 	var err error
-	var typed *Snapshot
-	if view && head.Schema != legacySnapshotSchema {
-		typed = &doc.state
-	}
-	if doc.data, err = replayJournalState(raw.base, head.Generation, records, typed); err != nil {
+	if doc.data, err = replayJournal(raw.base, head.Generation, records); err != nil {
 		return document{}, err
 	}
 	if len(doc.data) > snapshotLimit {
 		return document{}, errors.New("board snapshot bound exceeded")
-	}
-	if doc.data == nil && int64(len(raw.base))+int64(len(raw.journal)) > snapshotLimit {
-		encoded, err := replayJournal(raw.base, head.Generation, records)
-		if err != nil {
-			return document{}, err
-		}
-		if len(encoded) > snapshotLimit {
-			return document{}, errors.New("board snapshot bound exceeded")
-		}
 	}
 	return doc, nil
 }
@@ -548,7 +524,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 	if err := s.safeDirectory(); err != nil {
 		return state, err
 	}
-	if doc.data != nil {
+	if doc.journalBytes > 0 {
 		state = Snapshot{}
 		if err := json.Unmarshal(doc.data, &state); err != nil {
 			return state, fmt.Errorf("board snapshot recovery required: %w", err)

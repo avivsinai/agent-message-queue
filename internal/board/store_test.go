@@ -808,3 +808,35 @@ func TestBoardAcceptsBaseRootRenumberedByReboot(t *testing.T) {
 		t.Fatalf("published base_root_id = %q, want %q (%v)", published.BaseRootID, identity, err)
 	}
 }
+
+// Board snapshot read overhead: an empty journal must not decode the same
+// base document once for its header and again for its state.
+func TestEmptyJournalReadReusesDecodedBase(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := store.readPendingDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.state.Generation == 0 || doc.journalBytes != 0 {
+		t.Fatalf("document state/journal = %d/%d", doc.state.Generation, doc.journalBytes)
+	}
+	state, err := store.readParsed(ctx, doc, nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Generation != doc.state.Generation || state.Schema != doc.state.Schema || state.BaseRootID != doc.state.BaseRootID {
+		t.Fatal("empty journal read changed decoded base")
+	}
+}
