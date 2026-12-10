@@ -36,7 +36,8 @@ retention. A completed assignment requires `assign --reopen` to start again.
 
 A tracker card already in progress with a different assignee prevents a new
 assignment in a queue with no open request unless the caller chooses `--reopen`.
-Two queues can still race if both read the card before either updates it.
+Assignment and move compare the tracker status and holder read by dispatch;
+Beads refuses the write if another queue changed either fact first.
 
 A local seat other than the builder can run
 `amq dispatch land <item> --pr <number> --head <full-commit> --json`.

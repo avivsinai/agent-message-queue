@@ -60,7 +60,7 @@ type Card struct {
 }
 type Tracker interface {
 	Resolve(item string) (*Card, error)
-	Assign(id, seat string) error
+	Assign(id, status, assignee, seat string) error
 	Move(id, from, to string) error
 	Close(id, reason string) error
 }
@@ -235,7 +235,7 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 				err = svc.Tracker.Move(o.card.ID, o.moveFrom, r.To)
 			}
 		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
-			err = svc.Tracker.Assign(o.card.ID, r.To)
+			err = svc.Tracker.Assign(o.card.ID, o.card.Status, o.card.Assignee, r.To)
 		}
 		if err != nil {
 			result.FailedLeg = "tracker"
