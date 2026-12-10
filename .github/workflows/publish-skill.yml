@@ -32,7 +32,7 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           if [[ "$REF_TYPE" != branch || "$REF_NAME" != "$DEFAULT_BRANCH" ]]; then
-            echo "ERROR: select the '$DEFAULT_BRANCH' workflow in Actions > Use workflow from, not a tag. The selected tag '$REF_NAME' contains historical tooling; enter the source tag only in the tag input."
+            echo "ERROR: workflow ref '$REF_NAME' ($REF_TYPE) is not the default branch. Select '$DEFAULT_BRANCH' in Actions > Use workflow from; enter the immutable source tag only in the tag input."
             exit 1
           fi
 
@@ -43,7 +43,7 @@ jobs:
       - name: Checkout current publisher tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ github.workflow_sha }}
           path: .skild-publisher
           sparse-checkout: scripts/publish-skild-skills.sh
           sparse-checkout-cone-mode: false

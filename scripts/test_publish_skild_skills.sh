@@ -213,17 +213,16 @@ fi
 RELEASE_WORKFLOW="$REPO_ROOT/.github/workflows/release.yml"
 MANUAL_WORKFLOW="$REPO_ROOT/.github/workflows/publish-skill.yml"
 RELEASE_COMMAND="run: ./scripts/publish-skild-skills.sh \"\$TAG_VERSION\""
-WORKFLOW_DEFAULT_BRANCH_REF="ref: \${{ github.event.repository.default_branch }}"
+WORKFLOW_SHA_REF="ref: \${{ github.workflow_sha }}"
 MANUAL_COMMAND="run: ./.skild-publisher/scripts/publish-skild-skills.sh \"\$TAG_VERSION\" \"\$ALIAS_FROM_SKILL\""
 
 grep -Fq "$RELEASE_COMMAND" "$RELEASE_WORKFLOW" ||
   fail "release workflow does not use the hardened publisher"
 grep -Fq 'alias-from-skill:' "$MANUAL_WORKFLOW" ||
   fail "manual workflow does not expose explicit alias migration"
-grep -Fq "$WORKFLOW_DEFAULT_BRANCH_REF" "$MANUAL_WORKFLOW" ||
-  fail "manual workflow does not check out default-branch publisher tooling"
-grep -Fq 'github.ref_type' "$MANUAL_WORKFLOW" ||
-  fail "manual workflow does not reject a tag-selected workflow ref"
+grep -Fq "$WORKFLOW_SHA_REF" "$MANUAL_WORKFLOW" ||
+  fail "manual workflow does not pin current publisher tooling"
+python3 "$REPO_ROOT/scripts/test_publish_skill_workflow_guard.py" "$MANUAL_WORKFLOW"
 grep -Fq 'gh workflow run publish-skill.yml --ref main -f tag=vX.Y.Z' "$REPO_ROOT/docs/release.md" ||
   fail "skill recovery does not select the current workflow independently of its tag"
 grep -Fq "$MANUAL_COMMAND" "$MANUAL_WORKFLOW" ||

@@ -83,9 +83,9 @@ gh workflow run publish-skill.yml --ref main -f tag=vX.Y.Z -f alias-from-skill='
 `--ref main` selects the current workflow; `tag` selects the immutable skill
 contents. In the Actions UI, select **main** under **Use workflow from**, then
 enter `vX.Y.Z` only in **tag**. Do not select the release tag as the workflow
-ref: it contains historical publisher tooling. Run 48528918423 selected
-`v0.251.0` both ways and failed on publisher inference; the current workflow
-refuses that selection before checkout or publication.
+ref: it contains historical publisher tooling. The current workflow refuses
+that selection before checkout or publication. A workflow stored on an older
+tag has no such guard; select `main` to use this protection.
 
 The dedicated workflow checks out the tag and default-branch publisher tooling.
 Follow its run to canonical registry verification. It does not build or upload
