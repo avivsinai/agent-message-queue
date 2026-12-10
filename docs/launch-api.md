@@ -81,7 +81,10 @@ are client mappings, not decoder aliases.
 A project declaration can add one consultant beside the lead. It is off by
 default. `program` selects a built-in launch provider and `model` is checked
 by that provider's committed launch rule; an unknown program or invalid model
-is refused before launch side effects.
+is refused before launch side effects. Optional `effort` is stored exactly as
+declared and checked by the same adapter rules. Claude, agy, and grok receive
+`--effort`; Codex receives `-c model_reasoning_effort=<effort>`. Providers
+without an effort argument refuse the field clearly.
 
 ```json
 {
@@ -89,12 +92,12 @@ is refused before launch side effects.
   "default_session": "collab",
   "agents": [{"handle": "collab-lead", "command": ["claude"]}],
   "layout": {"type": "main"},
-  "consultant": {"program": "codex", "model": "gpt-astra"}
+  "consultant": {"program": "codex", "model": "gpt-astra", "effort": "xhigh"}
 }
 ```
 
 The derived launch handle is `<default_session>-consultant`. Supported
-programs are `claude`, `codex`, `agy`, `pi`, `cursor`, and `grok`. The
+programs are `claude`, `codex`, `agy`, `pi`, `cursor-agent`, and `grok`. The
 consultant joins the ordinary launch roster and trust plan, but the
 serialized declaration retains only the `consultant` object, not a duplicate
 agent entry.

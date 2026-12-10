@@ -42,6 +42,7 @@ type ProjectConfig struct {
 type ProjectConsultantConfig struct {
 	Program string `json:"program"`
 	Model   string `json:"model"`
+	Effort  string `json:"effort,omitempty"`
 }
 
 type ProjectAgentConfig struct {
@@ -150,7 +151,7 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 	if err := cfg.Validate(); err != nil {
 		return ProjectConfig{}, err
 	}
-	return cfg.withConsultantAgent(), nil
+	return cfg.withConsultantAgent()
 }
 
 // rejectDuplicateConsultantKeys is deliberately scoped to the consultant
@@ -248,8 +249,15 @@ func (cfg ProjectConfig) Validate() error {
 		if err := ValidSeatModel(cfg.Consultant.Program, cfg.Consultant.Model); err != nil {
 			return fmt.Errorf("consultant: %w", err)
 		}
+		if err := validateSeatEffort(cfg.Consultant.Program, cfg.Consultant.Model, cfg.Consultant.Effort); err != nil {
+			return fmt.Errorf("consultant: %w", err)
+		}
 	}
-	cfg = cfg.withConsultantAgent()
+	var err error
+	cfg, err = cfg.withConsultantAgent()
+	if err != nil {
+		return fmt.Errorf("consultant: %w", err)
+	}
 	seen := make(map[string]struct{}, len(cfg.Agents))
 	worktreePaths := make(map[string]struct{})
 	adoptions := make(map[string]string)
@@ -352,30 +360,36 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	return nil
 }
 
-func (cfg ProjectConfig) consultantAgent() (ProjectAgentConfig, bool) {
+func (cfg ProjectConfig) consultantAgent() (ProjectAgentConfig, bool, error) {
 	if cfg.Consultant == nil {
-		return ProjectAgentConfig{}, false
+		return ProjectAgentConfig{}, false, nil
 	}
+	command := []string{cfg.Consultant.Program, "--model", cfg.Consultant.Model}
+	effortArgs, err := seatEffortArgs(cfg.Consultant.Program, cfg.Consultant.Effort)
+	if err != nil {
+		return ProjectAgentConfig{}, true, err
+	}
+	command = append(command, effortArgs...)
 	return ProjectAgentConfig{
 		Handle:       cfg.DefaultSession + "-consultant",
 		Adapter:      cfg.Consultant.Program,
-		Command:      []string{cfg.Consultant.Program, "--model", cfg.Consultant.Model},
+		Command:      command,
 		ResumePolicy: ResumeEnabled,
-	}, true
+	}, true, nil
 }
 
 // withConsultantAgent adds the optional seat to the ordinary launch roster.
 // The declaration retains only consultant, not this derived agent entry.
-func (cfg ProjectConfig) withConsultantAgent() ProjectConfig {
-	consultant, ok := cfg.consultantAgent()
-	if !ok {
-		return cfg
+func (cfg ProjectConfig) withConsultantAgent() (ProjectConfig, error) {
+	consultant, ok, err := cfg.consultantAgent()
+	if err != nil || !ok {
+		return cfg, err
 	}
 	if len(cfg.Agents) > 1 && reflect.DeepEqual(cfg.Agents[1], consultant) {
-		return cfg
+		return cfg, nil
 	}
 	cfg.Agents = slices.Insert(slices.Clone(cfg.Agents), 1, consultant)
-	return cfg
+	return cfg, nil
 }
 
 // ValidateLayoutIntent rejects a layout outside the committed grammar.
@@ -434,7 +448,11 @@ func MarshalProjectConfig(cfg ProjectConfig) ([]byte, error) {
 	}
 	declared := cfg
 	declared.Agents = slices.Clone(cfg.Agents)
-	if consultant, ok := cfg.consultantAgent(); ok {
+	consultant, ok, err := cfg.consultantAgent()
+	if err != nil {
+		return nil, err
+	}
+	if ok {
 		declared.Agents = slices.DeleteFunc(declared.Agents, func(agent ProjectAgentConfig) bool {
 			return agent.Handle == consultant.Handle
 		})

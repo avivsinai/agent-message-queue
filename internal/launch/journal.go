@@ -712,7 +712,11 @@ func projectConfigDigest(config ProjectConfig) (string, error) {
 	if err := config.Validate(); err != nil {
 		return "", err
 	}
-	config = config.withConsultantAgent()
+	var err error
+	config, err = config.withConsultantAgent()
+	if err != nil {
+		return "", err
+	}
 	data, err := json.Marshal(config)
 	if err != nil {
 		return "", err

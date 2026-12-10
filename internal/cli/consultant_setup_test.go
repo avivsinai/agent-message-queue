@@ -35,7 +35,7 @@ func TestSetupRerunPreservesConsultantDeclaration(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg.Consultant = &launch.ProjectConsultantConfig{Program: "codex", Model: "gpt-astra"}
+			cfg.Consultant = &launch.ProjectConsultantConfig{Program: "codex", Model: "gpt-astra", Effort: "xhigh"}
 			declaration, err := launch.MarshalProjectConfig(cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -74,6 +74,9 @@ func TestSetupRerunPreservesConsultantDeclaration(t *testing.T) {
 			}
 			if len(parsed.Agents) != 3 || parsed.Agents[1].Handle != wantHandle {
 				t.Fatalf("setup launch agents = %#v", parsed.Agents)
+			}
+			if parsed.Consultant == nil || parsed.Consultant.Effort != "xhigh" {
+				t.Fatalf("setup consultant = %#v", parsed.Consultant)
 			}
 		})
 	}

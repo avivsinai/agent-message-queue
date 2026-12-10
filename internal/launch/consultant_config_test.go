@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bytes"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -46,11 +47,51 @@ func TestProjectConfigRejectsInvalidConsultantBeforeLaunch(t *testing.T) {
 	}{
 		{name: "unknown program", consultant: `{"program":"shell","model":"model"}`, want: "unsupported seat program"},
 		{name: "invalid model", consultant: `{"program":"codex","model":"--unsafe"}`, want: "invalid model"},
+		{name: "invalid agy effort", consultant: `{"program":"agy","model":"neon","effort":"extreme"}`, want: "invalid effort"},
+		{name: "invalid codex effort", consultant: `{"program":"codex","model":"gpt-astra","effort":"max"}`, want: "invalid effort"},
+		{name: "pi effort unsupported", consultant: `{"program":"pi","model":"model","effort":"high"}`, want: "does not support consultant effort"},
+		{name: "cursor effort unsupported", consultant: `{"program":"cursor-agent","model":"model","effort":"high"}`, want: "does not support consultant effort"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			raw := `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultant":` + test.consultant + `}`
 			if _, err := ParseProjectConfig(".amq/launch.json", []byte(raw)); err == nil || !strings.Contains(err.Error(), test.want) {
 				t.Fatalf("ParseProjectConfig error = %v, want %q", err, test.want)
+			}
+		})
+	}
+}
+
+func TestProjectConfigConsultantEffortUsesProviderRule(t *testing.T) {
+	for _, test := range []struct {
+		program string
+		model   string
+		effort  string
+		command []string
+	}{
+		{program: "claude", model: "opus", effort: "xhigh", command: []string{"claude", "--model", "opus", "--effort", "xhigh"}},
+		{program: "codex", model: "gpt-astra", effort: "xhigh", command: []string{"codex", "--model", "gpt-astra", "-c", "model_reasoning_effort=xhigh"}},
+		{program: "agy", model: "neon", effort: "xhigh", command: []string{"agy", "--model", "neon", "--effort", "xhigh"}},
+		{program: "grok", model: "grok-4.5", effort: "max", command: []string{"grok", "--model", "grok-4.5", "--effort", "max"}},
+	} {
+		t.Run(test.program, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultant":{"program":%q,"model":%q,"effort":%q}}`, test.program, test.model, test.effort)
+			parsed, err := ParseProjectConfig(".amq/launch.json", []byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(parsed.Agents[1].Command, test.command) {
+				t.Fatalf("consultant command = %#v, want %#v", parsed.Agents[1].Command, test.command)
+			}
+			declared, err := MarshalProjectConfig(parsed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reparsed, err := ParseProjectConfig(".amq/launch.json", declared)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(reparsed, parsed) || reparsed.Consultant.Effort != test.effort {
+				t.Fatalf("effort round trip changed config: %#v", reparsed.Consultant)
 			}
 		})
 	}
