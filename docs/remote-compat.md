@@ -78,6 +78,7 @@ files from the pi-bridge directory and calls the extension API; a claim marked
 | Session-switch/reload epoch triggers | `session_before_switch`, `session_before_fork`, `session_before_compact`, `session_shutdown`, `session_before_tree` extension events | delivered | (source: pi `src/core/extensions/types.ts` event declarations) |
 | Local draft access (must not submit) | `ctx.ui.getEditorText()` reads the input editor text; the bridge does not read it. The `clear_queue` RPC command returns already-queued text, not an unsent draft | n/a | (source: pi `src/core/extensions/types.ts` `getEditorText`; `docs/rpc-commands.md` "clear_queue") |
 | Inspect/roster | RPC `get_state`, `get_tree`, `get_messages`, `get_session_stats`, and `get_entries` with a `since` entry-id cursor | delivered | (source: pi `docs/rpc-commands.md`) |
+| Owner terminal input | With explicit owner configuration, the current serving TUI bridge observes only `input` events whose `source` is `interactive`, using the published native session and bridge generation. RPC and extension inputs are excluded. The private AMQ receiver validates the binding again before writing immutable owner evidence, then reads it back. Exact text never grants instruction status or execution permission. | channel-bound observation | (source: pi `src/core/extensions/types.ts` `InputEvent`); [Owner instruction evidence](owner-instructions.md) |
 | Observation | Session JSONL append-only files under `~/.pi/agent/sessions/` plus the `pi.events` in-process bus for extensions in the same runtime; RPC mode is a child process over stdin/stdout, with no socket or server mode | delivered (a file tail is lossy for streaming deltas) | (source: pi `docs/sessions.md`, `docs/session-format.md`, `docs/rpc.md`) |
 
 ### 3.3 Claude Code
@@ -103,6 +104,20 @@ observed on Claude Code 2.1.278. The adapter is `internal/remote/claude`.
 | Local draft access (must not submit) | `unavailable`: no draft or compose primitive on the messaging socket or CLI surface | n/a | Capture §3 |
 | Inspect/roster | `claude agents --json` (`status`, `waitingFor`, `state`, `kind`, `pid`) | delivered, session-level polling only | `claude agents --help` |
 | Observation | Transcript JSONL tail (`~/.claude/projects/<slug>/<uuid>.jsonl`) plus `~/.claude/sessions/<pid>.json` process metadata (`messagingSocketPath`, `peerProtocol`, `peerFeatures`) | delivered | Capture §1, §3.2; `transcriptPath` |
+
+An owner terminal can also use that prompt hook for explicit,
+channel-bound raw evidence capture. `amq-remote serve` requires the live
+target, instance and native session, plus the enabled exact binding. The
+receiver stores the unchanged prompt as a low-priority `event` in the owner's
+outbox. It does not promote the text or change the grant reply. See
+[Owner instruction evidence](owner-instructions.md).
+
+Input beginning with `<cross-session-message` is never recorded as native
+owner input. This includes native wakes, `amq-remote submit` text and Buzz
+answers, and injected continuations after a cleared stub. Each native receiver
+applies this check before writing and treats the `amq_injected_input` receipt
+quietly. These texts gain no owner authority from a session binding, a
+quotation, or a reference to an existing request.
 
 Claude Code 2.1.331 does not run the `UserPromptSubmit` hook for its own continuation prompt after a usage limit; a continued granted task stands on the mode report of its own prompt.
 

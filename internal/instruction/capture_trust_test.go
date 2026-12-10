@@ -72,6 +72,24 @@ func TestCaptureNeverWritesThroughSymlinkedOutbox(t *testing.T) {
 	}
 }
 
+func TestCaptureDoesNotReplaceUnreadableSourceEvent(t *testing.T) {
+	// OI-F2: a round-trip failure on an earlier commit must not make replay destructive.
+	root, _, _, input := captureFixture(t)
+	path := filepath.Join("agents", thread.HumanHandle, "outbox", "sent")
+	broken := []byte("---json\n{")
+	if _, err := root.WriteFileAtomic(path, input.EventID+".md", broken, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input.Words = "a replay with matching source facts"
+	if result, err := CaptureTerminal(root, input); err == nil || result.Captured {
+		t.Fatalf("unreadable source was replaced: result = %#v, error = %v", result, err)
+	}
+	stored, err := root.ReadRegularNoFollow(filepath.Join(path, input.EventID+".md"))
+	if err != nil || string(stored) != string(broken) {
+		t.Fatalf("unreadable source changed: %q, %v", stored, err)
+	}
+}
+
 func TestCaptureHeaderIndexSkipsUnrelatedUnreadableHistory(t *testing.T) {
 	// OI-F5: unrelated history is header-scanned, not expanded and unresolved per capture.
 	root, _, _, input := captureFixture(t)

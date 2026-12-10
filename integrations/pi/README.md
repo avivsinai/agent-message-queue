@@ -114,8 +114,10 @@ Owner input capture is opt-in through `amq instruction configure`. The bridge
 requires the current serving TUI, an `interactive` input source, and a known
 native session. It sends the exact text, session, seat, root, target, bridge
 generation, event ID, observation time, and body digest to the private AMQ
-capture receiver. RPC and extension input, fixed-form AMQ notices, and granted
-stubs do not become owner terminal evidence.
+capture receiver. RPC, extension-mode, and non-TUI inputs do not become owner
+terminal evidence. Text beginning with `<cross-session-message` is also
+discarded quietly. This includes native wakes, submitted Buzz answers, and
+injected stub continuations.
 
 The receiver validates the exact enabled binding, writes a raw owner `event`,
 and reads it back before reporting success. It does not change prompt routing,

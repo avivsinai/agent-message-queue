@@ -185,7 +185,7 @@ func runInstructionShow(args []string) error {
 	if err := writeJSON(os.Stdout, result); err != nil {
 		return err
 	}
-	if *verify && result.Verification.OwnerVerified == false {
+	if *verify && !result.Verification.OwnerVerified {
 		return ActionRequiredError("owner verification is %s, not verified_terminal", result.Verification.State)
 	}
 	return nil

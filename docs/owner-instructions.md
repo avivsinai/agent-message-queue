@@ -25,6 +25,61 @@ queue files; a hostile process with the same OS-user access is out of scope.
 A legacy owner `todo` or `decision` may be a meaningful record while its
 provenance remains `missing_provenance`.
 
+## Observe an owner terminal
+
+Capture is opt-in for one exact terminal. The owner names the queue root, seat,
+harness, native session, attachment target, and instance. AMQ never infers
+owner authority from a name, role, paragraph, or the reserved `user` handle.
+Run the configuration command from an unpinned owner terminal:
+
+```sh
+amq instruction configure --root /path/to/queue --me user \
+  --seat lead --harness pi --native-session sess-abc \
+  --target-id pi:lead --instance inst-abc --enable --json
+```
+
+Settings live in `agents/<seat>/extensions/instructions/capture.json`. This is
+binding and retention metadata, not an instruction store. AMQ traverses its
+path and the owner outbox through direct, non-symlink child directories of the
+authorized delivery root. A missing file means capture is disabled. Malformed,
+conflicting, unknown, or unreadable settings are not silently treated as off.
+The setting is re-read for each native input. `--disable` stops new evidence at
+the next input without changing the saved binding or retention settings.
+
+A configured Pi terminal accepts only `input` events with `source=interactive`
+in `ctx.mode=tui`, from the serving bridge and known native session. A Claude
+terminal must match its live target, instance, native session, and
+`UserPromptSubmit` report. Ordinary prompt and grant handling continues even
+when capture is disabled or fails.
+
+AMQ never records injected input as owner words. Text beginning with
+`<cross-session-message` is skipped as `amq_injected_input`. This covers native
+wake messages, text submitted through `amq-remote` including Buzz answers, and
+injected continuations received after a cleared stub. Native adapters skip this
+receipt quietly. Capturing or the configured seat alone does not promote these
+words to instructions, approvals, or permission.
+
+Capture preserves the exact prompt body, including CRLF, trailing spaces,
+Unicode, and a missing final newline. AMQ marshals and parses the complete
+message and checks its words and proof before writing. It then reads the actual
+owner message back and verifies its origin. Every capture is a low-priority,
+passive `event`. Capture notices and errors use event IDs and reasons, not a
+copy of the prompt text.
+
+Raw evidence uses per-seat retention bounds. `--max-records` defaults to 256
+and accepts 1–256. `--max-age` defaults to 168h and accepts whole seconds from
+1s to one year. Capture and approved history cleanup can remove only complete,
+re-checked, verified, unpromoted, unreferenced raw evidence. References linked
+by lifecycle messages protect evidence. Unknown, unreadable, unverified,
+conflicting, or referenced records remain. Agent-authored messages on the
+owner-instructions thread retain ordinary history bounds even when they contain
+owner-input-shaped metadata.
+
+Unrelated history is header-scanned. Full record lookup is limited to candidate
+outbox evidence. An identical replay of a source event returns its existing
+record. Changed words or conflicting copies are refused rather than rewritten.
+Capture and lifecycle commits share the owner-evidence lock described below.
+
 ## Inspect one record
 
 Run this operation from an unpinned owner terminal. Passing `--me user` from an
@@ -73,7 +128,10 @@ the exact record ID and body digest against the stored source facts. These
 include the matching root, owner-facing seat, terminal channel, native session,
 target, instance, method, and timestamps. Proof checks describe origin only.
 They do not turn quotations into owner words, approve an action, or authorize a
-tool call.
+tool call. With `--verify-owner`, AMQ prints the complete JSON result and then
+returns exit 6 (`action required`) unless `owner_verified` is true. The JSON
+preserves the record and the missing or invalid proof state. This exit reports
+the requested origin check only and never grants execution permission.
 
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.

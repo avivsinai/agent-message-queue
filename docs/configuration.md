@@ -84,6 +84,14 @@ each refresh. `amq-chatwatch run` reads subscriptions and configuration on
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
+For owner-terminal capture, `amq-remote serve` reads the enabled
+seat's `extensions/instructions/capture.json` on each native prompt report.
+The pi bridge invokes the same receiver for eligible typed input. Changing
+`enabled`, the exact native binding, or retention limits takes effect on the
+next attempt. A malformed or unknown setting produces a reported capture
+error, not silent capture-off or a new authority. Settings and the owner outbox
+are traversed through direct, non-symlink child directories of the pinned
+root. Disabling does not delete existing records or the other settings.
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
 to refresh the granted tool profiles and the default profile.
