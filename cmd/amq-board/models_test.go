@@ -87,13 +87,15 @@ func modelsCommandTasks(report board.ModelsReport, count int) []board.ModelTask 
 	size := "M"
 	for i := 0; i < count; i++ {
 		verdict := "pass"
+		final, rounds := "pass", 1
 		if i%5 == 4 {
-			verdict = "fix"
+			verdict, final, rounds = "fix", "takeover", 2
 		}
 		at := report.Window.Since.Add(time.Duration(i) * time.Minute)
 		tasks = append(tasks, board.ModelTask{
 			Task: fmt.Sprintf("fixture-%02d", i), Model: "example/large", ModelStatus: board.ModelConfirmed,
 			ModelReason: "fixture", RepoLabel: "example-repo", Size: &size, DeliveredAt: &at, FirstVerdict: &verdict,
+			FinalVerdict: &final, Rounds: rounds,
 		})
 	}
 	return tasks

@@ -596,7 +596,12 @@ read-only.
 Open **More → Models** to compare delivered-task quality and cost by model,
 team and task size for the report's window. The table shows first-pass rate,
 mean rework rounds, takeover rate, escapes, false done, and cost per accepted
-task. Every rate carries its delivered-task count. Each model's top miss types
+task. `tasks.delivered` is the delivery cohort; `tasks.awaiting_review` counts
+its tasks whose last verdict is absent or fix. Text shows these counts as
+`n=<delivered> (<k> awaiting review)`. Only settled tasks, whose last verdict
+is pass or takeover, enter rates and miss counts. All findings from all their
+review rounds count, including reviews recorded after the report window.
+Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.
 Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
@@ -647,9 +652,11 @@ flat context carries `event`, `model`, `miss`, `template`, `edit`,
 and `window_seconds`. The baseline ends exactly at `started`, and the current
 measurement uses `[started, started+window_seconds)`, with no skipped period
 as in retro's calendar-aligned cohorts. The report's `quality_change` shows
-the baseline and current miss rate. Current is unknown until that whole window
-has complete history and at least one delivered task. The keep-or-rollback
-cue appears after 30 post-change tasks or 14 days, whichever comes first.
+the baseline and current miss rate. Each rate uses the settled delivery
+cohort and all its review rounds; `baseline_n` is the settled task count from
+the report. Current is unknown until that whole window has complete history
+and at least one settled task. The keep-or-rollback
+cue appears after 30 post-change settled tasks or 14 days, whichever comes first.
 The lead decides and closes the todo; the board never edits the template.
 
 ## Check the floor

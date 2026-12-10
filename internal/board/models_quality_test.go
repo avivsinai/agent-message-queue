@@ -37,6 +37,13 @@ func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
 			t.Errorf("Models text lacks %q:\n%s", want, text.String())
 		}
 	}
+	report.Models[0].Tasks.AwaitingReview = 4
+	if err := state.AttachQualityChange(&report, report.Window.Until); err != nil {
+		t.Fatal(err)
+	}
+	if got := report.QualityChange; got == nil || got.Current.N != 20 || got.Current.Rate == nil || *got.Current.Rate != 7.0/20.0 {
+		t.Fatalf("quality change included awaiting-review tasks: %+v", got)
+	}
 }
 
 func qualityProposal(now time.Time) Message {

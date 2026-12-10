@@ -108,7 +108,7 @@ func TestGateAuditFixedSampleWithProgressAndMetadataChanges(t *testing.T) {
 			if tasks[j].Task == task.Task {
 				tasks[j].Audited = i < 12
 				tasks[j].Rounds++
-				tasks[j].FinalVerdict = stringPointerForQuality("fix")
+				tasks[j].RepoLabel = "reviewed-again"
 			}
 		}
 	}
@@ -369,14 +369,15 @@ func pureAuditTasks(n int) []ModelTask {
 	tasks := make([]ModelTask, 0, n)
 	for i := range n {
 		verdict := "pass"
+		final, rounds := "pass", 1
 		if i%5 == 4 {
-			verdict = "fix"
+			verdict, final, rounds = "fix", "takeover", 2
 		}
 		size := []string{"L", "M", "S"}[i%3]
 		at := pureGateWindow.Since.Add(time.Duration(i) * time.Minute)
 		tasks = append(tasks, ModelTask{
 			Task: fmt.Sprintf("task-%03d", i), Model: "example/large", ModelStatus: ModelConfirmed,
-			Size: &size, FirstVerdict: &verdict, DeliveredAt: &at,
+			Size: &size, FirstVerdict: &verdict, FinalVerdict: &final, Rounds: rounds, DeliveredAt: &at,
 		})
 	}
 	return tasks

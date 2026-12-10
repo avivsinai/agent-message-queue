@@ -98,6 +98,10 @@ type ModelTask struct {
 	fix, takeover bool
 }
 
+func modelTaskSettled(task ModelTask) bool {
+	return task.FinalVerdict != nil && (*task.FinalVerdict == "pass" || *task.FinalVerdict == "takeover")
+}
+
 // ModelFinding is a typed model-quality tag on a reviewed task. Model and
 // ModelStatus are the worker attribution shared with ModelTask by exact task
 // ID. LeadModel and LeadModelStatus describe only the reviewer at review time;

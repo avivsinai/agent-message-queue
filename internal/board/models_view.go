@@ -53,12 +53,13 @@ type ModelQuality struct {
 }
 
 type ModelTaskCounts struct {
-	Delivered int `json:"delivered"`
-	PassFirst int `json:"pass_first"`
-	Fix       int `json:"fix"`
-	Takeover  int `json:"takeover"`
-	Escapes   int `json:"escapes"`
-	FalseDone int `json:"false_done"`
+	Delivered      int `json:"delivered"`
+	AwaitingReview int `json:"awaiting_review"`
+	PassFirst      int `json:"pass_first"`
+	Fix            int `json:"fix"`
+	Takeover       int `json:"takeover"`
+	Escapes        int `json:"escapes"`
+	FalseDone      int `json:"false_done"`
 }
 
 type ModelRates struct {
@@ -209,11 +210,11 @@ func modelsViewPage(m Model) modelsPage {
 		row := modelQualityRow{
 			Name: model.Model, Team: model.Team, Size: model.Size, Delivered: n,
 			Attribution: modelsAttribution(model),
-			FirstPass:   modelsRate(model.Rates.FirstPass, n, fmt.Sprintf("%d passed first", model.Tasks.PassFirst)),
-			Rework:      modelsRework(model.Rates.ReworkRoundsMean, n),
-			Takeover:    modelsRate(model.Rates.Takeover, n, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
-			Escapes:     modelsRate(model.Rates.Escape, n, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
-			FalseDone:   modelsRate(model.Rates.FalseDone, n, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
+			FirstPass:   modelsRate(model.Rates.FirstPass, model.Tasks, fmt.Sprintf("%d passed first", model.Tasks.PassFirst)),
+			Rework:      modelsRework(model.Rates.ReworkRoundsMean, model.Tasks),
+			Takeover:    modelsRate(model.Rates.Takeover, model.Tasks, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
+			Escapes:     modelsRate(model.Rates.Escape, model.Tasks, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
+			FalseDone:   modelsRate(model.Rates.FalseDone, model.Tasks, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
 			Cost:        modelsCost(model.CostPerAccepted),
 			Misses:      make([]modelMissView, 0, len(model.Tagged)),
 		}
@@ -267,16 +268,16 @@ func modelsAttribution(model ModelQuality) modelMetric {
 	}
 }
 
-func modelsRate(rate *float64, n int, detail string) modelMetric {
-	metric := modelMetric{Value: modelsPercent(rate), Detail: fmt.Sprintf("n=%d", n)}
+func modelsRate(rate *float64, tasks ModelTaskCounts, detail string) modelMetric {
+	metric := modelMetric{Value: modelsPercent(rate), Detail: modelsTaskDenominator(tasks)}
 	if rate != nil {
 		metric.Detail += " · " + detail
 	}
 	return metric
 }
 
-func modelsRework(rounds *float64, n int) modelMetric {
-	metric := modelMetric{Value: "unavailable", Detail: fmt.Sprintf("n=%d", n)}
+func modelsRework(rounds *float64, tasks ModelTaskCounts) modelMetric {
+	metric := modelMetric{Value: "unavailable", Detail: modelsTaskDenominator(tasks)}
 	if rounds == nil {
 		return metric
 	}
@@ -286,6 +287,10 @@ func modelsRework(rounds *float64, n int) modelMetric {
 	}
 	metric.Value = strconv.FormatFloat(*rounds, 'f', -1, 64) + " " + unit
 	return metric
+}
+
+func modelsTaskDenominator(tasks ModelTaskCounts) string {
+	return fmt.Sprintf("n=%d (%d awaiting review)", tasks.Delivered, tasks.AwaitingReview)
 }
 
 func modelsPercent(rate *float64) string {
