@@ -502,6 +502,41 @@ func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
 	}
 }
 
+func TestOwnerSendIsolatesAnUnreadableTeamRecord(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f.run("init", "--root", f.rootDir, "--agents", ownerTestLead+","+ownerTestCoder+",user")
+	openOwnerTestTeam(t, f)
+	otherRoot := filepath.Join(f.store.BaseRoot, "other")
+	f.run("init", "--root", otherRoot, "--agents", "other-lead,other-1,user")
+	declareOwnerTestRole(t, otherRoot, "other-lead", "lead")
+	declareOwnerTestRole(t, otherRoot, "other-1", "coder")
+	if err := teamlayer.EnsureRecord(f.store.BaseRoot, teamlayer.Record{
+		Schema: teamlayer.SchemaVersion, Name: "other", Repo: "/work/other", Session: "other",
+		State: "open", SubjectDigest: "sha256:" + strings.Repeat("b", 64), CreatedUTC: "2026-12-01T09:00:00Z",
+		Lead:   teamlayer.Seat{Handle: "other-lead", Program: "pi", Worktree: "/work/lead"},
+		Coders: []teamlayer.Seat{{Handle: "other-1", Program: "pi", Worktree: "/work/coder", Model: "provider/shared-model"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	publishOwnerSendRoster(t, f)
+	record := filepath.Join(f.store.BaseRoot, "extensions", "amq-team", "teams", "source.json")
+	if err := os.WriteFile(record, []byte(`{"schema":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	badID := ownerSendTestID("A-bad12345678a")
+	if w := f.serve(f.request(ownerSessionSendBody(badID, "source", ownerTestLead, "Refuse an unreadable team"))); w.Code != http.StatusConflict || len(ownerChildSends(t, f, f.rootDir, ownerTestLead)) != 0 {
+		t.Fatalf("unreadable team send: HTTP %d: %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Lstat(filepath.Join(f.store.Dir, "owner-actions", badID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("unreadable team reserved an action: %v", err)
+	}
+	goodID := ownerSendTestID("A-fa112345678a")
+	if w := f.serve(f.request(ownerSessionSendBody(goodID, "other", "other-lead", "Keep a good team working"))); w.Code != http.StatusOK || len(ownerChildSends(t, f, otherRoot, "other-lead")) != 1 {
+		t.Fatalf("good team send: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
 func TestTeamSendBindingMatchesSessionAndRecipient(t *testing.T) {
 	model := board.Model{TeamPage: board.TeamViewPage{Sessions: []board.TeamSessionPage{
 		{Session: "alpha", OwnerSendSession: "alpha", OwnerSendHandle: "lead"},

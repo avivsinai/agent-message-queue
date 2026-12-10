@@ -217,6 +217,9 @@ func writeTeam(b *strings.Builder, view TeamViewPage) {
 	}
 	for _, session := range view.Sessions {
 		fmt.Fprintf(b, "\n%s (#%s)\n", session.Name, session.ID)
+		if session.RecordReadError {
+			b.WriteString("  record unreadable.\n")
+		}
 		fmt.Fprintf(b, "  %s\n", teamSessionFacts(session))
 		for _, detail := range session.QuestionErrors {
 			fmt.Fprintf(b, "  Questions: %s.\n", detail)
