@@ -150,7 +150,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		Outbox     struct{ Written bool }
 	}
 	if err != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || !report.Outbox.Written || report.InReplyTo != delivery.opener || report.Thread != delivery.thread || !slices.Equal(report.To, []string{delivery.recipient}) {
-		read, _ := board.ShowThread(delivery.root, delivery.thread)
+		read, _ := board.ShowThread(delivery.root, delivery.session, delivery.thread)
 		return board.AnswerResult{CheckThread: read.Command}
 	}
 	return board.AnswerResult{ID: report.ID, Recipient: delivery.recipient}

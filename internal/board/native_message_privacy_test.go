@@ -3,83 +3,9 @@ package board
 import (
 	"bytes"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
-	"time"
 )
-
-func nativePublicActionRoots(t *testing.T, value reflect.Value, roots map[string]bool) {
-	t.Helper()
-	if !value.IsValid() || !value.CanInterface() {
-		return
-	}
-	if value.Type() == reflect.TypeOf(Action{}) {
-		action := value.Interface().(Action)
-		for i := 0; i+1 < len(action.Argv); i++ {
-			if action.Argv[i] != "--root" {
-				continue
-			}
-			if len(action.Argv) < 2 || action.Argv[0] != "amq" || action.Argv[1] != "thread" && action.Argv[1] != "reply" {
-				t.Errorf("non-routing action exposes --root: %+v", action)
-				continue
-			}
-			roots[action.Argv[i+1]] = true
-		}
-		return
-	}
-	switch value.Kind() {
-	case reflect.Pointer, reflect.Interface:
-		if !value.IsNil() {
-			nativePublicActionRoots(t, value.Elem(), roots)
-		}
-	case reflect.Struct:
-		if value.Type() == reflect.TypeOf(time.Time{}) {
-			return
-		}
-		for i := range value.NumField() {
-			field := value.Type().Field(i)
-			if field.PkgPath != "" || field.Tag.Get("json") == "-" {
-				continue
-			}
-			nativePublicActionRoots(t, value.Field(i), roots)
-		}
-	case reflect.Slice, reflect.Array:
-		for i := range value.Len() {
-			nativePublicActionRoots(t, value.Index(i), roots)
-		}
-	case reflect.Map:
-		iter := value.MapRange()
-		for iter.Next() {
-			nativePublicActionRoots(t, iter.Key(), roots)
-			nativePublicActionRoots(t, iter.Value(), roots)
-		}
-	}
-}
-
-func maskNativeRootArguments(data []byte, roots map[string]bool) []byte {
-	for root := range roots {
-		for from := 0; from < len(data); {
-			i := bytes.Index(data[from:], []byte(root))
-			if i < 0 {
-				break
-			}
-			i += from
-			prefix := strings.TrimRight(string(data[:i]), " \t\r\n\",'")
-			if !strings.HasSuffix(prefix, "--root") {
-				from = i + len(root)
-				continue
-			}
-			masked := make([]byte, 0, len(data))
-			masked = append(masked, data[:i]...)
-			masked = append(masked, "[queue-root]"...)
-			masked = append(masked, data[i+len(root):]...)
-			data = masked
-			from = i + len("[queue-root]")
-		}
-	}
-	return data
-}
 
 func TestPublicMessageRootsStayOpaqueWithoutBreakingActions(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -173,14 +99,10 @@ func TestPublicMessageRootsStayOpaqueWithoutBreakingActions(t *testing.T) {
 			t.Fatal("a public message copy retained its raw queue root")
 		}
 	}
-	readRoot := ""
+	readCommand := ""
 	for _, action := range actions {
 		if action.Label == "Read exact thread" {
-			for i := 0; i+1 < len(action.Argv); i++ {
-				if action.Argv[i] == "--root" {
-					readRoot = action.Argv[i+1]
-				}
-			}
+			readCommand = action.Command
 		}
 		if action.Label == "Detach this evidence from this task" {
 			joined := strings.Join(action.Argv, " ")
@@ -189,26 +111,21 @@ func TestPublicMessageRootsStayOpaqueWithoutBreakingActions(t *testing.T) {
 			}
 		}
 	}
-	// This is the one routing exception: amq thread --root must receive the
-	// actual root to read this exact thread. The public message fields above
-	// do not expose that path, and owner actions use the opaque key instead.
-	if readRoot != root {
-		t.Fatal("exact-thread CLI action lost its required real queue root")
+	// The printed command routes through its project session, never a raw root.
+	if readCommand == "" || strings.Contains(readCommand, " --root ") || !strings.Contains(readCommand, "amq env") {
+		t.Fatalf("exact-thread CLI action lost its project route: %s", readCommand)
 	}
 
-	allowedRoots := map[string]bool{}
-	nativePublicActionRoots(t, reflect.ValueOf(model), allowedRoots)
-	if !allowedRoots[root] {
-		t.Fatal("privacy proof did not find the exact-thread root argument")
-	}
 	for name, render := range nativeFaceRenderers(model, snapshot) {
 		data, err := render()
 		if err != nil {
 			t.Fatalf("render %s: %v", name, err)
 		}
-		data = maskNativeRootArguments(data, allowedRoots)
+		if bytes.Contains(data, []byte(" --root ")) || bytes.Contains(data, []byte("--root=")) {
+			t.Errorf("%s published a raw --root argument", name)
+		}
 		if bytes.Contains(data, []byte(home)) || bytes.Contains(data, []byte(fixtureConfigHome)) {
-			t.Errorf("%s published a config home outside exact-message routing", name)
+			t.Errorf("%s published a config home", name)
 		}
 	}
 	after, err := snapshotBytes(&snapshot)

@@ -15,8 +15,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-func ownerSendThreadCommand(root, threadID string) string {
-	action, _ := board.ShowThread(root, threadID)
+func ownerSendThreadCommand(root, session, threadID string) string {
+	action, _ := board.ShowThread(root, session, threadID)
 	return action.Command
 }
 

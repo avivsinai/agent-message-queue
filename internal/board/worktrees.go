@@ -2,6 +2,8 @@ package board
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"path/filepath"
 	"sort"
@@ -13,6 +15,7 @@ import (
 // RemovableWorktree is a merged, clean linked worktree that can be removed
 // safely. The board never removes a worktree.
 type RemovableWorktree struct {
+	Label         string `json:"label"`
 	Path          string `json:"path"`
 	Commit        string `json:"commit,omitempty"`
 	Branch        string `json:"branch,omitempty"`
@@ -59,11 +62,15 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 		if hasControl(audit.RepoRoot) || hasControl(entry.Path) {
 			continue
 		}
+		removeCommand, ok := removeWorktreeCommand(m.Dir, entry.Path)
+		if !ok {
+			continue
+		}
 		item := RemovableWorktree{
 			Path:          entry.Path,
 			Commit:        entry.Commit,
 			Branch:        entry.Branch,
-			RemoveCommand: Quote(workspace.RemoveCommandArgv(audit.RepoRoot, entry.Path)),
+			RemoveCommand: removeCommand,
 		}
 		if seat, ok := singleSeat(launchSeats[entry.Path]); ok {
 			item.Seat = seat
@@ -75,7 +82,36 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 		removable = append(removable, item)
 	}
 	if len(removable) > 0 {
+		labelRemovableWorktrees(removable)
 		m.RemovableWorktrees = removable
+	}
+}
+
+func removeWorktreeCommand(projectDir, path string) (string, bool) {
+	argv := workspace.RemoveCommandArgv(projectDir, path)
+	if argv == nil {
+		return "", false
+	}
+	return Quote(argv), true
+}
+
+func labelRemovableWorktrees(worktrees []RemovableWorktree) {
+	counts := make(map[string]int, len(worktrees))
+	for i := range worktrees {
+		path := filepath.Clean(worktrees[i].Path)
+		base := filepath.Base(path)
+		parent := filepath.Base(filepath.Dir(path))
+		worktrees[i].Label = base
+		if parent != "." && parent != string(filepath.Separator) && parent != base {
+			worktrees[i].Label = parent + "/" + base
+		}
+		counts[worktrees[i].Label]++
+	}
+	for i := range worktrees {
+		if counts[worktrees[i].Label] > 1 {
+			sum := sha256.Sum256([]byte(filepath.Clean(worktrees[i].Path)))
+			worktrees[i].Label += " · " + hex.EncodeToString(sum[:4])
+		}
 	}
 }
 

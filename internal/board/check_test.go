@@ -986,6 +986,142 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	}
 }
 
+// Regression (agent-message-queue-gnin, 2026-12-10 12:50Z field defect):
+// a measured Working builder with no card and no open work must get an
+// idle-seat pull once silent for ready_grace inside liveness_window, while
+// an active builder (< ready_grace), a builder holding an open request, and
+// in_progress_not_worked (still governed by liveness_window) stay quiet.
+func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 55, 0, 0, time.UTC)
+	dbPath := "/tmp/demo-beads/beads.db"
+	root := "/work/.agent-mail/s1"
+	readyBead := Item{
+		Source:    "beads",
+		Namespace: dbPath,
+		Ref:       Ref{Kind: RefBead, ID: "demo-ready"},
+		Title:     "Pull ready work",
+		State:     StateOpenUnowned,
+		Owner:     Owner{Kind: OwnerNone},
+		UpdatedAt: now.Add(-time.Hour),
+		Reason:    Reason{Since: now.Add(-time.Hour)},
+		Evidence:  []Evidence{{Field: "priority", Value: "P1"}},
+	}
+	closedAsk := requestMessage("closed-work", "todo", "work/closed", "lead", []string{"builder"}, "s1", now.Add(-45*time.Minute))
+	closedAsk.Root = root
+	closedAsk.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"lead", "builder"}}}
+	closedAsk.Context = map[string]any{"task_ref": "demo-done"}
+
+	openAsk := requestMessage("open-work", "todo", "p2p/builder2__lead", "lead", []string{"builder2"}, "s1", now.Add(-45*time.Minute))
+	openAsk.Root = root
+	openAsk.Copies = []MessageCopy{{Root: root, Session: "s1", Agents: []string{"lead", "builder2"}}}
+
+	makeSnap := func(idleFor time.Duration, withInProgress bool) Snapshot {
+		usageAt := now.Add(-idleFor)
+		tasks := map[string]Task{
+			"bead:demo-ready": {
+				ID: "bead:demo-ready", Title: readyBead.Title,
+				Authority: "beads:demo-ready", Aliases: []string{"beads:demo-ready"},
+				Fact: readyBead, ObservedAt: now,
+			},
+		}
+		facts := map[string]AliasFact{
+			"beads:demo-ready": {Fact: readyBead, ObservedAt: now},
+		}
+		known := map[string]string{"demo-ready": "open", "demo-done": "closed"}
+		if withInProgress {
+			inProg := Item{
+				Source: "beads", Namespace: dbPath, Ref: Ref{Kind: RefBead, ID: "demo-active"},
+				Title: "Active card", State: StateActive,
+				Owner:     Owner{Kind: OwnerAgent, Handle: "builder"},
+				UpdatedAt: usageAt, Reason: Reason{Since: usageAt},
+				Evidence: []Evidence{{Field: "status", Value: "in_progress"}},
+			}
+			tasks["bead:demo-active"] = Task{
+				ID: "bead:demo-active", Title: inProg.Title,
+				Authority: "beads:demo-active", Aliases: []string{"beads:demo-active"},
+				Fact: inProg, ObservedAt: now,
+			}
+			facts["beads:demo-active"] = AliasFact{Fact: inProg, ObservedAt: now}
+			known["demo-active"] = "in_progress"
+		}
+		return Snapshot{
+			Schema:      SnapshotSchema,
+			Generation:  1,
+			PublishedAt: now,
+			Messages:    map[string]Message{closedAsk.Key: closedAsk, openAsk.Key: openAsk},
+			Tasks:       tasks,
+			Facts:       facts,
+			Usage: &UsageView{Accounts: []AccountUsage{{
+				Key: "pi-1", Harness: usage.Pi,
+				Workers: []WorkerUsage{
+					{Session: "s1", Handle: "builder", Usage: []Usage{{Window: usage.Window5h, AsOf: usageAt}}},
+					{Session: "s1", Handle: "builder2", Usage: []Usage{{Window: usage.Window5h, AsOf: usageAt}}},
+				},
+			}}},
+			Input: Input{
+				Known:  known,
+				Config: DefaultConfig(),
+				Now:    now,
+				Results: []NamedResult{
+					{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: dbPath, BeadIDs: known}},
+					{Name: "amq", Result: Result{
+						Status: StatusOK, ObservedAt: now,
+						AMQ: &AMQContext{
+							Sessions: []SessionInfo{{Name: "s1", Path: root}},
+							Conversations: []Conversation{
+								{Session: "s1", Handle: "builder", Provider: usage.Pi, ID: "conv-1", State: "ready"},
+								{Session: "s1", Handle: "builder2", Provider: usage.Pi, ID: "conv-2", State: "ready"},
+							},
+						},
+						Roster: []RosterEntry{
+							{Session: "s1", Handle: "builder", Role: "builder", Harness: usage.Pi, ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: usageAt},
+							{Session: "s1", Handle: "builder2", Role: "builder", Harness: usage.Pi, ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: usageAt},
+						},
+					}},
+				},
+			},
+		}
+	}
+
+	// 18m silent (past 15m ready_grace, inside 30m liveness_window):
+	// builder (only a closed-bead ask) gets the pull; builder2 (unresolved open
+	// request, matching drain --for-turn) does not.
+	idleModel := makeSnap(18*time.Minute, false).ProjectCheck(DefaultConfig(), now, Freshness{})
+	if len(idleModel.Stations) != 2 || idleModel.Stations[0].State != StationWorking || idleModel.Stations[1].State != StationWorking {
+		t.Fatalf("stations = %+v, want both StationWorking", idleModel.Stations)
+	}
+	problems, err := CheckDispatch(idleModel, DefaultConfig(), now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" || !strings.Contains(problems[0].Text, "Run `amq dispatch next`") {
+		t.Fatalf("18m silent working builders = %+v, want single idle_seat_ready_work for builder", problems)
+	}
+
+	// 10m silent (< 15m ready_grace): neither builder gets a pull.
+	recentModel := makeSnap(10*time.Minute, false).ProjectCheck(DefaultConfig(), now, Freshness{})
+	if problems, err := CheckDispatch(recentModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
+		t.Fatalf("10m recent working builders = %+v, err=%v, want none", problems, err)
+	}
+
+	// 18m silent with an in-progress card: neither idle_seat_ready_work nor
+	// in_progress_not_worked fires (liveness_window remains 30m).
+	activeModel := makeSnap(18*time.Minute, true).ProjectCheck(DefaultConfig(), now, Freshness{})
+	if problems, err := CheckDispatch(activeModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
+		t.Fatalf("18m in-progress working builder = %+v, err=%v, want none", problems, err)
+	}
+
+	// 18m silent with an uncounted, unreadable inbox: affirmative mailbox
+	// coverage is missing, so the working builder must not be declared idle.
+	uncountedSnap := makeSnap(18*time.Minute, false)
+	uncountedSnap.Input.Results[1].Result.Roster[0].Counted = false
+	uncountedSnap.Input.Results[1].Result.Roster[0].CountError = "permission denied"
+	uncountedModel := uncountedSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if problems, err := CheckDispatch(uncountedModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
+		t.Fatalf("18m uncounted working builder = %+v, err=%v, want none", problems, err)
+	}
+}
+
 func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
 	now := time.Date(2026, 12, 9, 11, 0, 0, 0, time.UTC)
 	root := "/work/.agent-mail/s1"
@@ -1006,8 +1142,8 @@ func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
 	problems, err := Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
 	// Reproduction: o7s6 found both-sides-retired silent rows repeating on
 	// every board check with no owner action capable of withdrawing them.
-	want := "withdraw (owner): amq thread settle --me user --requester alpha --thread p2p/alpha__beta --owed-by beta --older-than 0 --reason '<reason>'"
-	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || !strings.HasSuffix(problems[0].Text, want) {
+	want := "amq thread settle --me user --requester alpha --thread p2p/alpha__beta --owed-by beta --older-than 0 --reason '<reason>'"
+	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || !strings.Contains(problems[0].Text, want) || !strings.Contains(problems[0].Text, "amq env --session s1 --me user") {
 		t.Fatalf("pre-withdrawal silent row/action = %+v; %v", problems, err)
 	}
 	snap.Messages[withdraw.Key] = withdraw
@@ -1364,8 +1500,8 @@ func TestSeatSilentWithdrawalMatchesAddressedSeatOnSharedRequest(t *testing.T) {
 	if silent == nil {
 		t.Fatalf("missing seat_silent_on_work for builder2: %+v", problems)
 	}
-	want := "withdraw (owner): amq thread settle --me user --requester codex --thread perf/phase2 --owed-by builder2 --older-than 0 --reason '<reason>'"
-	if !strings.HasSuffix(silent.Text, want) {
+	want := "amq thread settle --me user --requester codex --thread perf/phase2 --owed-by builder2 --older-than 0 --reason '<reason>'"
+	if !strings.Contains(silent.Text, want) || !strings.Contains(silent.Text, "amq env --session s1 --me user") {
 		t.Fatalf("withdrawal command mismatched silent seat:\ngot:  %s\nwant suffix: %s", silent.Text, want)
 	}
 }

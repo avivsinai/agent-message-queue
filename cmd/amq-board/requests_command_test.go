@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"html"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -101,13 +102,24 @@ func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 	}
 	var commands []string
 	for _, line := range strings.Split(page.String(), "\n") {
-		if i := strings.Index(line, "amq thread --id "); i >= 0 {
-			command := line[i:]
-			if j := strings.IndexAny(command, "<\""); j >= 0 {
-				command = command[:j]
-			}
-			commands = append(commands, strings.ReplaceAll(command, "&#39;", "'"))
+		i := strings.Index(line, "amq thread --id ")
+		if i < 0 {
+			continue
 		}
+		tag := strings.LastIndex(line[:i], "<textarea")
+		if tag < 0 {
+			continue
+		}
+		start := strings.Index(line[tag:i], ">")
+		if start < 0 {
+			t.Fatal("unterminated command textarea")
+		}
+		start += tag + 1
+		end := strings.Index(line[start:], "</textarea>")
+		if end < 0 {
+			t.Fatal("unterminated command textarea body")
+		}
+		commands = append(commands, html.UnescapeString(line[start:start+end]))
 	}
 	if len(commands) == 0 {
 		t.Fatal("Requests page printed no exact-thread command")
@@ -118,17 +130,24 @@ func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
 	}
 	ownerRoot := filepath.Join(f.store.BaseRoot, "owner")
 	for _, command := range commands {
-		if !strings.Contains(command, ownerRoot) {
-			t.Fatalf("printed command lost its private route: %s", command)
+		threadID, want, unwanted := "publish", "When?", "Ready?"
+		if strings.Contains(command, "--id internal") {
+			threadID, want, unwanted = "internal", "Ready?", "When?"
+		}
+		if strings.Contains(command, " --root ") || !strings.Contains(command, "amq env --session owner") || !strings.Contains(command, "amq thread --id "+threadID+" --include-body") {
+			t.Fatalf("printed command lost its project session route: %s", command)
 		}
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		cmd := exec.CommandContext(ctx, "/bin/sh", "-c", command)
 		cmd.Dir = f.projectDir
-		cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + tools + ":/usr/bin:/bin", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1"}
+		cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + tools + ":/usr/bin:/bin", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "AM_ROOT=" + ownerRoot, "AM_BASE_ROOT=" + f.store.BaseRoot, "AM_SESSION=owner", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong"}
 		out, err := cmd.CombinedOutput()
 		cancel()
 		if err != nil {
 			t.Fatalf("printed command failed: %v: %s", err, out)
+		}
+		if !bytes.Contains(out, []byte(want)) || bytes.Contains(out, []byte(unwanted)) {
+			t.Fatalf("printed command selected the wrong thread: %s", out)
 		}
 	}
 }

@@ -1,6 +1,7 @@
 package board
 
 import (
+	"html"
 	"strings"
 	"testing"
 	"time"
@@ -236,7 +237,7 @@ func TestRequestResolvedTaskRefDoesNotLoseOwners(t *testing.T) {
 	s = requestSnapshot(review)
 	s.Tasks["demo-x1"] = Task{ID: "demo-x1", Fact: Item{State: StateDone}}
 	r = s.RequestView(requestNow).Recent[0]
-	if !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "bob" || !strings.Contains(r.SettleCommand, "--id 'review'") || !strings.Contains(r.SettleCommand, "--me 'bob'") || strings.Contains(r.SettleCommand, "thread settle") {
+	if !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "bob" || !strings.Contains(r.SettleCommand, "--id review") || !strings.Contains(r.SettleCommand, "--me bob") || strings.Contains(r.SettleCommand, "thread settle") {
 		t.Fatalf("self-claimed bead's precise settle command = %+v", r)
 	}
 
@@ -258,10 +259,11 @@ func TestRequestResolvedTaskCarriesAnExactSettleCommand(t *testing.T) {
 	s := requestSnapshot(routed)
 	s.Tasks["bead-x"] = Task{ID: "bead-x", Title: "closed bead", Attachments: []string{routed.Key}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateDone}}
 	r := s.RequestView(requestNow).Recent[0]
-	want := "amq reply --id 'review' --root '/base/s1' --me 'reviewer' --kind status --labels done --notify passive --ignore-session-pin --body 'This request needs nothing more; this done marker closes only its own request.'"
-	if !r.Open || !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "reviewer" || r.SettleCommand != want {
+	if !r.Open || !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "reviewer" ||
+		!strings.Contains(r.SettleCommand, "amq env --session s1 --me reviewer") || !strings.Contains(r.SettleCommand, "amq reply --id review") {
 		t.Fatalf("resolved request = %+v", r)
 	}
+	assertPublicCommand(t, nil, r.SettleCommand, "/base/s1")
 	s.Tasks["bead-x"] = Task{ID: "bead-x", Attachments: []string{routed.Key}, Authority: "beads:x", Aliases: []string{"github:repo/pull/12"}, Fact: Item{Ref: Ref{Kind: "bead", ID: "x"}, State: StateActive}}
 	s.Facts["github:repo/pull/12"] = AliasFact{Fact: Item{Ref: Ref{Kind: "github", ID: "12"}, State: StateDone}}
 	r = s.RequestView(requestNow).Recent[0]
@@ -343,7 +345,7 @@ func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testin
 		"Ship handback (bead-1): context.task_ref, recorded done",
 		"worker in s1",
 		"Slice 1 merged, slice 2 awaits review.",
-		prog2.Read.Command,
+		html.EscapeString(prog2.Read.Command),
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("HTML Requests lacks %q", want)

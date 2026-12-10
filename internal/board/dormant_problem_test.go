@@ -60,7 +60,7 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 	seenRequests := map[string]bool{}
 	for _, silent := range silents {
 		seenRequests[silent.Request] = true
-		if !strings.Contains(silent.Text, "withdraw (owner): amq thread settle --me user --requester user --thread p2p/user__builder --owed-by builder") {
+		if !strings.Contains(silent.Text, "amq thread settle --me user --requester user --thread p2p/user__builder --owed-by builder") || !strings.Contains(silent.Text, "amq env --session s1 --me user") {
 			t.Fatalf("owner-only drill-down remedy missing: %q", silent.Text)
 		}
 	}

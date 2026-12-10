@@ -429,6 +429,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
+	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
+	marked[worktreeLabel] = true
+	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}
 	faces := nativeFaceRenderers(model, markedSnapshot)
 	for name, render := range nativeCoderServedFaces(t, model) {
 		faces[name] = render

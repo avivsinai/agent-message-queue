@@ -178,7 +178,7 @@
   {{if .Quiet}}<details class="quiet"><summary>{{len .Quiet}} without recent presence</summary><ul>{{range .Quiet}}<li>{{.}}</li>{{end}}</ul></details>{{end}}</section>
 {{end}}
 {{define "cmd"}}
-<div class="cmd"><label class="cmd-label">{{.Label}}<textarea readonly rows="2" spellcheck="false">{{.Command}}</textarea></label><code class="sr-only">{{.Command}}</code><button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy: {{.Label}}">Copy command</button></div>
+<div class="cmd"><label class="cmd-label">{{.Label}}{{if .ProjectHint}} ({{.ProjectHint}}){{end}}<textarea readonly rows="2" spellcheck="false">{{.Command}}</textarea></label><code class="sr-only">{{.Command}}</code><button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy: {{.Label}}">Copy command</button></div>
 {{end}}
 {{define "dispatch-work"}}
 {{if or .Ready .InProgress}}

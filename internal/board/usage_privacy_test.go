@@ -238,8 +238,9 @@ func prepareNativeTeam(t *testing.T, snapshot Snapshot, model *Model) {
 		t.Fatalf("Coders fixture is not populated: %+v", model.Coders)
 	}
 	request := model.Coders.Rows[0].ModelRequest
-	if request.CheckThread == "" || !strings.Contains(request.CheckThread, snapshot.BaseRoot) || request.Thread == "" {
-		t.Fatalf("coder fixture lacks its internal root and public thread: %+v", request)
+	if request.CheckThread == "" || strings.Contains(request.CheckThread, snapshot.BaseRoot) ||
+		!strings.Contains(request.CheckThread, "amq env --session "+request.Session) || request.Thread == "" {
+		t.Fatalf("coder fixture lacks its routed public thread or exposes a root: %+v", request)
 	}
 }
 
