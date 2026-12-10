@@ -66,6 +66,13 @@ injected continuations received after a cleared stub. Native adapters skip this
 receipt quietly. Capturing or the configured seat alone does not promote these
 words to instructions, approvals, or permission.
 
+Leading whitespace and BOM markers are ignored only for the injection-class
+comparison. A wake line inside other typed input is still dropped and gets a
+reason-only `amq_injected_input` capture-log notice. Capture rejects a future
+observation timestamp before writing any evidence file. Native `owner_input`
+proof is accepted only from the reserved owner's `outbox/sent`, never from an
+inbox copy alone.
+
 Capture preserves the exact prompt body, including CRLF, trailing spaces,
 Unicode, and a missing final newline. AMQ marshals and parses the complete
 message and checks its words and proof before writing. It then reads the actual

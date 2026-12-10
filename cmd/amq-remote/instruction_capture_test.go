@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -120,6 +121,20 @@ func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 	}
 	if _, err := instruction.Lookup(root, "", req.EventID); err == nil {
 		t.Fatal("unverified quote was recorded as owner evidence")
+	}
+
+	req.EventID = "input-injected-wake-004"
+	req.Words = "a typed owner question\r\n" + harness.Doorbell
+	req.SourceBodySHA256 = instruction.Digest(req.Words)
+	warningsBefore = warnings.Len()
+	record = captureOwnerPrompt(func(core.PromptReport) bool { return true }, path, "lead", &warnings)
+	record(req)
+	note := warnings.String()[warningsBefore:]
+	if !strings.Contains(note, "skipped amq_injected_input") || strings.Contains(note, req.Words) {
+		t.Fatalf("wake suppression notice = %q", note)
+	}
+	if _, err := instruction.Lookup(root, "", req.EventID); err == nil {
+		t.Fatal("a prompt containing a wake line became owner evidence")
 	}
 }
 

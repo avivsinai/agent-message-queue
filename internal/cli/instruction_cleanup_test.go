@@ -16,15 +16,32 @@ import (
 
 func TestInstructionLifecycleSurvivesHistoryCleanupAndMatchesPreview(t *testing.T) {
 	t.Setenv("AM_ME", "")
-	t.Setenv(envClaudeSession, "")
-	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
-	t.Setenv("CODEX_THREAD_ID", "")
+	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
 	input := writeInstructionCLICapture(t, root, "retained-owner-evidence", "keep the evidence and its lifecycle\n",
 		time.Now().UTC().Add(-time.Hour))
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := instruction.WriteCaptureConfig(pinned, instruction.CaptureConfig{
+		Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead", RootNamespace: root,
+		Harness: "pi", NativeSession: "session-1", TargetID: "pi:lead", Instance: "instance-1",
+		MaxRecords: instruction.DefaultMaxRecords, MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second),
+	}); err != nil {
+		_ = pinned.Close()
+		t.Fatal(err)
+	}
+	_ = pinned.Close()
+	stale := writeInstructionCLICapture(t, root, "stale-unreferenced-evidence", "remove this expired capture\n",
+		time.Now().UTC().Add(-8*24*time.Hour))
 	command := func(args ...string) []byte {
 		t.Helper()
 		stdout, stderr := captureOutput(t, func() error { return runInstruction(args) })
@@ -83,6 +100,9 @@ func TestInstructionLifecycleSurvivesHistoryCleanupAndMatchesPreview(t *testing.
 	if err := json.Unmarshal([]byte(stdout), &preview); err != nil {
 		t.Fatalf("preview = %q: %v", stdout, err)
 	}
+	if len(preview.Candidates) != 1 || filepath.Base(preview.Candidates[0]) != stale.EventID+".md" {
+		t.Fatalf("preview must select one expired unreferenced capture: %v", preview.Candidates)
+	}
 	var removal struct {
 		Removed int `json:"removed"`
 	}
@@ -95,23 +115,27 @@ func TestInstructionLifecycleSurvivesHistoryCleanupAndMatchesPreview(t *testing.
 	if err := json.Unmarshal([]byte(stdout), &removal); err != nil {
 		t.Fatalf("cleanup = %q: %v", stdout, err)
 	}
-	if removal.Removed != len(preview.Candidates) {
+	if removal.Removed != 1 || removal.Removed != len(preview.Candidates) {
 		t.Fatalf("cleanup removed %d files, previewed %d: %v", removal.Removed, len(preview.Candidates), preview.Candidates)
 	}
+	stalePath := filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), stale.EventID+".md")
+	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
+		t.Fatalf("expired unreferenced evidence was retained: %v", err)
+	}
 	after := messageBytes()
-	if len(before) < 3 || len(after) != len(before) {
-		t.Fatalf("lifecycle records changed: before=%v after=%v", before, after)
+	if len(before) < 3 || len(after) != len(before)-1 {
+		t.Fatalf("cleanup retained lifecycle bytes except the one previewed capture: before=%v after=%v", before, after)
 	}
 	for path, data := range before {
-		if !bytes.Equal(data, after[path]) {
+		if path != stalePath && !bytes.Equal(data, after[path]) {
 			t.Fatalf("cleanup changed retained record %s", path)
 		}
 	}
-	identity, err := fsq.SnapshotDeliveryRoot(root)
+	identity, err = fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	pinned, err := fsq.OpenDeliveryRoot(root, identity)
+	pinned, err = fsq.OpenDeliveryRoot(root, identity)
 	if err != nil {
 		t.Fatal(err)
 	}

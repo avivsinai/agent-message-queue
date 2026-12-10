@@ -57,6 +57,18 @@ type TerminalInput struct {
 	SourceBodySHA256 string    `json:"source_body_sha256,omitempty"`
 }
 
+// HasInjectedWakeLine identifies a wake line inside otherwise typed input.
+// An ordinary wake turn is excluded so its receipt remains quiet. Comparison
+// never changes the body or digest of a prompt that is accepted for capture.
+func HasInjectedWakeLine(words string) bool {
+	wakeText := strings.Trim(strings.TrimSpace(words), "\ufeff")
+	if harness.WakeTurnClass(wakeText) == harness.Doorbell {
+		return false
+	}
+	return slices.ContainsFunc(strings.Split(wakeText, "\n"), harness.IsDoorbell) ||
+		strings.HasSuffix(words, "\r\n"+harness.Doorbell)
+}
+
 // CaptureResult tells the native adapter how it handled the input. It carries
 // the new message ID, not a copy of the owner's prompt into logs or notices.
 type CaptureResult struct {
@@ -207,7 +219,8 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 	if input.Harness == "" || input.Seat == "" || !input.Interactive {
 		return out, fmt.Errorf("capture requires a named harness, owner-facing seat and interactive input")
 	}
-	if strings.HasPrefix(input.Words, "<cross-session-message") {
+	sourceText := strings.Trim(strings.TrimSpace(input.Words), "\ufeff")
+	if strings.HasPrefix(sourceText, "<cross-session-message") {
 		out.Reason = "amq_injected_input"
 		return out, nil
 	}
@@ -239,6 +252,9 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		if !matches {
 			return fmt.Errorf("terminal input does not match the enabled owner-facing lead binding")
 		}
+		if input.ObservedAt.After(time.Now().Add(time.Second)) {
+			return fmt.Errorf("capture observation time is in the future")
+		}
 		if input.SourceBodySHA256 != Digest(input.Words) {
 			return fmt.Errorf("native input words do not match the source body digest")
 		}
@@ -248,11 +264,13 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		}
 		// Reuse the cross-harness wake grammar. BOM handling is confined to
 		// wake comparison; source bytes and their digest are never normalized.
-		wakeText := strings.Trim(strings.TrimSpace(input.Words), "\ufeff")
-		if harness.WakeTurnClass(wakeText) == harness.Doorbell ||
-			slices.ContainsFunc(strings.Split(wakeText, "\n"), harness.IsDoorbell) ||
-			strings.HasSuffix(input.Words, "\r\n"+harness.Doorbell) {
+		wakeText := sourceText
+		if harness.WakeTurnClass(wakeText) == harness.Doorbell {
 			out.Reason = "amq_wake_notice"
+			return nil
+		}
+		if HasInjectedWakeLine(input.Words) {
+			out.Reason = "amq_injected_input"
 			return nil
 		}
 		if err := fsq.ValidateMessageFilename(input.EventID + ".md"); err != nil {

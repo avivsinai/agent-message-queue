@@ -95,6 +95,7 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 		return Record{}, fmt.Errorf("invalid owner message ID: %w", err)
 	}
 	var header format.Header
+	var sourceLeaf fsq.MailboxLeaf
 	found := false
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew} {
 		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
@@ -108,7 +109,7 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 		if h.ID != id {
 			return Record{}, fmt.Errorf("owner message ID changed while being read")
 		}
-		header, found = h, true
+		header, sourceLeaf, found = h, leaf, true
 		break
 	}
 	if !found {
@@ -132,6 +133,9 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 	out := Record{ID: base + "#" + id, MessageID: id, Namespace: base,
 		Type: kind, Words: message.Body, Created: message.Created, Kind: message.Kind, BodySHA256: Digest(message.Body)}
 	if message.Kind == format.KindEvent {
+		if _, claimed := message.Context[CaptureContext]; claimed && sourceLeaf != fsq.MailboxOutboxSent {
+			return Record{}, fmt.Errorf("%w: native evidence is outside owner outbox/sent", ErrInvalidProof)
+		}
 		var c Capture
 		if err := decodeCapture(message.Context, &c); err != nil {
 			return Record{}, fmt.Errorf("%w: %v", ErrInvalidProof, err)

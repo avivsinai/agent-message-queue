@@ -27,7 +27,10 @@ func PruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool) ([]string
 func PruneSelectedCaptures(root *fsq.DeliveryRoot, now time.Time, approved []string) ([]string, error) {
 	paths := make(map[string]bool, len(approved))
 	for _, path := range approved {
-		paths[filepath.Clean(path)] = true
+		// pruneEvidence selects root-relative paths; cleanup previews absolute
+		// paths rooted at this already pinned delivery capability.
+		relative := strings.TrimPrefix(filepath.Clean(path), root.Base()+string(filepath.Separator))
+		paths[filepath.Clean(relative)] = true
 	}
 	return pruneCaptures(root, now, false, paths)
 }

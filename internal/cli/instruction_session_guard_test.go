@@ -14,8 +14,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+func clearInstructionAgentMarkers(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{envClaudeSession, "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID"} {
+		t.Setenv(name, "")
+	}
+}
+
 func TestCaptureConfigurationRefusesAnAgentSession(t *testing.T) {
 	t.Setenv("AM_ME", "")
+	clearInstructionAgentMarkers(t)
 	t.Setenv(envClaudeSession, "an-agent-owned-claude-session")
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
@@ -34,6 +42,7 @@ func TestCaptureConfigurationRefusesAnAgentSession(t *testing.T) {
 
 func TestNativeCaptureReceiverRefusesAgentSessionsAndClaude(t *testing.T) {
 	t.Setenv("AM_ME", "")
+	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)

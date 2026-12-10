@@ -74,6 +74,10 @@ func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, 
 		if result.Captured {
 			_, _ = fmt.Fprintf(stderr, "owner-input capture %s: saved evidence %s\n", req.EventID, result.ID)
 		}
+		if result.Reason == "amq_injected_input" && instruction.HasInjectedWakeLine(req.Words) {
+			warn(errors.New("skipped amq_injected_input: wake line present"))
+			return
+		}
 		if !result.Captured && result.Reason != "capture_disabled" && result.Reason != "amq_injected_input" && result.Reason != "amq_wake_notice" && result.Reason != "empty_prompt" {
 			warn(fmt.Errorf("capture was not recorded: %s", result.Reason))
 		}

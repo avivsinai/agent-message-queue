@@ -2,10 +2,12 @@ package instruction
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -148,5 +150,66 @@ func TestCaptureHistoryRetainsLifecycleMessagesByFilenameAndID(t *testing.T) {
 	}
 	if !keepIDs[message.Header.ID] || !keepFiles[message.Header.ID+".md"] {
 		t.Fatalf("lifecycle was not retained by ID and filename: IDs=%v files=%v", keepIDs, keepFiles)
+	}
+}
+
+func TestLookupAcceptsNativeEvidenceOnlyFromOwnerOutbox(t *testing.T) {
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur} {
+		t.Run(string(leaf), func(t *testing.T) {
+			fixture := newOwnerFixture(t, format.KindEvent, "hand-written native-shaped evidence\n")
+			fixture.capture(t)
+			initial, err := Lookup(fixture.root, "", testMessageID)
+			if err != nil || !initial.Verify().OwnerVerified {
+				t.Fatalf("positive outbox control = %#v, %v", initial, err)
+			}
+			sent := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")
+			capturedBytes, err := fixture.root.ReadRegularNoFollow(sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(fixture.path, sent)); err != nil {
+				t.Fatal(err)
+			}
+			if err := fixture.root.EnsureAgentDir(thread.HumanHandle, leaf); err != nil {
+				t.Fatal(err)
+			}
+			rel := filepath.Join("agents", thread.HumanHandle, string(leaf), testMessageID+".md")
+			fixture.write(t, filepath.Dir(rel), capturedBytes)
+			record, err := Lookup(fixture.root, "", testMessageID)
+			if !errors.Is(err, ErrInvalidProof) || record.Verify().OwnerVerified {
+				t.Fatalf("inbox evidence = %#v, verification = %#v, %v", record, record.Verify(), err)
+			}
+		})
+	}
+}
+
+func TestCaptureRejectsFutureObservationBeforeWriting(t *testing.T) {
+	root, _, _, input := captureFixture(t)
+	input.Words = "future capture must not become unknown evidence"
+	input.ObservedAt = time.Now().UTC().Add(time.Hour)
+	captured, err := CaptureTerminal(root, input)
+	if err == nil || captured.Captured {
+		t.Fatalf("future capture = %#v, %v", captured, err)
+	}
+	if _, err := Lookup(root, "", input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("future capture left evidence on disk: %v", err)
+	}
+}
+
+func TestCaptureRejectsPrefixedSubmitEnvelopes(t *testing.T) {
+	const envelope = "<cross-session-message from=\"peer\">\nagent words\n</cross-session-message>"
+	for _, prefix := range []string{" ", "\r\n", "\ufeff"} {
+		t.Run(fmt.Sprintf("prefix_%q", prefix), func(t *testing.T) {
+			root, _, _, input := captureFixture(t)
+			input.Words = prefix + envelope
+			input.SourceBodySHA256 = Digest(input.Words)
+			captured, err := CaptureTerminal(root, input)
+			if err != nil || captured.Captured || captured.Reason != "amq_injected_input" {
+				t.Fatalf("prefixed envelope = %#v, %v", captured, err)
+			}
+			if _, err := Lookup(root, "", input.EventID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("prefixed injection wrote evidence: %v", err)
+			}
+		})
 	}
 }
