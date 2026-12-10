@@ -56,10 +56,19 @@ func runPeerPair(args []string) error {
 		if err != nil {
 			return err
 		}
+		timeoutSet := false
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "timeout" {
+				timeoutSet = true
+			}
+		})
 		args := []string{"peer", "pair", "--root", root, "--dial", *dial,
 			"--allow-in", *allowIn, "--remote-allow-in", *remoteAllowIn}
+		if timeoutSet {
+			args = append(args, "--timeout", timeout.String())
+		}
 		if *remoteRoot != "" || *remoteBin != "" || fs.NArg() > 0 {
-			args = append(args, "--remote-root", *remoteRoot, "--remote-bin", *remoteBin, "--timeout", timeout.String(), "--")
+			args = append(args, "--remote-root", *remoteRoot, "--remote-bin", *remoteBin, "--")
 			args = append(args, fs.Args()...)
 		}
 		cmd := exec.Command(bridgeBin, args...)

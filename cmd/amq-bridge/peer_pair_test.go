@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
@@ -126,6 +127,52 @@ func TestPeerPairDialRefusesMissingRemoteIdentity(t *testing.T) {
 	}
 	assertNoPeerPin(t, local, "linux")
 	assertNoPeerPin(t, remote, "mac")
+}
+
+func TestPeerPairDialSavedRecordHonorsTimeoutOverride(t *testing.T) {
+	bin := buildBridgeBinary(t)
+	local := newBridgeRoot(t, "local")
+	remote := newBridgeRoot(t, "remote")
+	ensureHostID(t, local, "mac")
+	ensureHostID(t, remote, "linux")
+	if err := bridge.WriteIdentity(local, testHostKey("mac", "1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.WriteIdentity(remote, testHostKey("linux", "1")); err != nil {
+		t.Fatal(err)
+	}
+	transport := filepath.Join(t.TempDir(), "fake-transport")
+	body := fmt.Sprintf("#!/bin/sh\nAM_ROOT=%q exec \"$@\"\n", remote)
+	if err := os.WriteFile(transport, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := bridge.NewDialConfig(local, "linux", remote, bin, []string{transport}, time.Hour, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.SaveDialConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	stdinReader, stdinWriter, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = stdinWriter.Write([]byte("y\n"))
+	_ = stdinWriter.Close()
+	oldStdin, oldTerminal := os.Stdin, pairStdinIsTerminal
+	os.Stdin = stdinReader
+	pairStdinIsTerminal = func() bool { return true }
+	defer func() { os.Stdin = oldStdin; pairStdinIsTerminal = oldTerminal; _ = stdinReader.Close() }()
+	if err := runPeerPair([]string{"--root", local, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude", "--timeout", "2s"}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := bridge.LoadDialConfig(local, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.Timeout != time.Hour {
+		t.Fatal("timeout override mutated the saved dial record")
+	}
 }
 
 const pairTestTimeout = 5 * 1000000000

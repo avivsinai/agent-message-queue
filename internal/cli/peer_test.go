@@ -87,7 +87,7 @@ func TestPeerPairDialOnlyExecsBridgeWithTTYStreams(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.TrimSpace(string(argv)); got != "peer\npair\n--root\n"+dir+"\n--dial\nlinux\n--allow-in\ncodex\n--remote-allow-in\nclaude\n--remote-root\n/srv/amq\n--remote-bin\n/opt/amq-bridge\n--timeout\n1m0s\n--\nssh\nhost" {
+	if got := strings.TrimSpace(string(argv)); got != "peer\npair\n--root\n"+dir+"\n--dial\nlinux\n--allow-in\ncodex\n--remote-allow-in\nclaude\n--remote-root\n/srv/amq\n--remote-bin\n/opt/amq-bridge\n--\nssh\nhost" {
 		t.Fatalf("argv = %q", got)
 	}
 	stdin, err := os.ReadFile(stdinPath)

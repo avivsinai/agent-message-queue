@@ -53,6 +53,12 @@ func runPeerPair(args []string) error {
 	if err != nil {
 		return err
 	}
+	timeoutSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "timeout" {
+			timeoutSet = true
+		}
+	})
 	var cfg bridge.DialConfig
 	if *remoteRoot != "" || *remoteBin != "" || fs.NArg() > 0 {
 		if *remoteRoot == "" || *remoteBin == "" || fs.NArg() == 0 {
@@ -66,6 +72,12 @@ func runPeerPair(args []string) error {
 		cfg, err = bridge.LoadDialConfig(*root, *peer)
 	}
 	if err != nil {
+		return err
+	}
+	if timeoutSet {
+		cfg.Timeout = *timeout
+	}
+	if err := cfg.Validate(); err != nil {
 		return err
 	}
 	release, err := acquireExchangeLock(*root, *peer)
