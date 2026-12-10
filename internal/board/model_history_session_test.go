@@ -91,6 +91,37 @@ func TestModelHistoryReviewJoinsThroughDeliveryCopy(t *testing.T) {
 	}
 }
 
+func TestModelHistoryLateFixReviewJoinsThroughDeliveryCopy(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-original-late", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-original-late", strings.Repeat("a", 40), "S"), "task:t-original-late")
+	fixed := modelHistoryDelivery("t-fix-late", strings.Repeat("b", 40), "M")
+	fixed["fix-of"] = "t-original-late"
+	modelHistoryEvent(t, &state, created, "d-fix-late", "alpha", "alpha-1", "handoff", 40, fixed, "task:t-fix-late", "task:fix-of:t-original-late")
+	modelHistoryEvent(t, &state, created, "r-fix-late", "beta", "beta-lead", "review_response", 95, modelHistoryReview("t-fix-late", "pass", 1, false), "task:t-fix-late", "task:fix-of:t-original-late")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-original-late", "/session-roots/alpha", "alpha")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-fix-late", "/session-roots/alpha", "alpha")
+	review := modelHistorySetScope(t, &state, state.BaseRoot+"#r-fix-late", "/session-roots/beta", "beta")
+	review.Copies = []MessageCopy{{Root: "/session-roots/beta", Session: "beta"}, {Root: "/session-roots/alpha", Session: "alpha"}}
+	state.Messages[review.Key] = review
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, task := range history.Tasks {
+		if task.Task != "t-fix-late" {
+			continue
+		}
+		found = true
+		if task.FinalVerdict == nil || *task.FinalVerdict != "pass" {
+			t.Fatalf("late fix review did not join its delivery copy: %+v", task)
+		}
+	}
+	if !found {
+		t.Fatalf("fix delivery is missing: %+v", history.Tasks)
+	}
+}
+
 func TestModelHistorySameIDSeparateSessionRoots(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	modelHistoryEvent(t, &state, created, "shared-id", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-root-a", strings.Repeat("a", 40), "S"), "task:t-root-a")

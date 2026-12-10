@@ -82,6 +82,12 @@ func (event modelEvent) hasRetainedScope(retained map[modelTaskKey]bool) bool {
 		return true
 	}
 	for key := range retained {
+		if key.task != event.task && (event.fixOf == "" || key.task != event.fixOf) {
+			continue
+		}
+		// A fix review belongs to its own task, but the original delivery's
+		// scope is what keeps its late evidence in the cohort.
+		key.task = event.task
 		if event.hasTaskScope(key) {
 			return true
 		}
