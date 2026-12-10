@@ -459,6 +459,13 @@ exact-ID resume plan for a matching consumed adoption.
 
 Use `--dry-run` to inspect the resume plan without persisting trust or launch state.
 
+### Pi native source proof
+
+Pi adoption is limited to a completed conversation whose transcript was last
+modified before the current OS boot. The inspector refuses same-boot files and
+any live or uninspectable pi process that names the conversation or runs in the
+declared cwd, then rechecks those facts before the launch claim commits.
+
 ### Claude native source proof
 
 To prepare Claude adoption, run the existing `amq coop join --me <source-seat>`
