@@ -22,11 +22,6 @@ func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
 	dir := evalSymlinksFatal(t, t.TempDir())
 	ctx := context.Background()
 	// HOME is isolated before any amqhome identity file is created.
-	previousDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(previousDir) })
 	t.Setenv("HOME", dir)
 	t.Setenv("TMPDIR", filepath.Join(dir, "tmp"))
 	t.Setenv("XDG_CONFIG_HOME", "")
@@ -89,9 +84,7 @@ func TestServiceStatusShowsPublisherCapabilityNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, jsonOut := range []bool{false, true} {
-		if err := os.Chdir(dir); err != nil {
-			t.Fatal(err)
-		}
+		t.Chdir(dir)
 		read, write, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
