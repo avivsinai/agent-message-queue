@@ -32,6 +32,8 @@ amq-board models --gate audit --auditor "<auditor model>"
 amq-board models --tasks --sample 25 --auditor "<auditor model>" --json > audit-sample.json
 ```
 
+The JSON envelope has `{report, tasks, findings}`. Read the selected rows from `.tasks`.
+
 Choose a sample from 20 through 30. The default is 25, capped at the number of valid rows. The board selects deterministically from the fixed window, targets 80% first-pass `pass` and 20% `fix` or `takeover`, and rotates through task sizes including an unknown-size group. It skips invalid rows, keeps escaped rows, and rejects duplicate task IDs. Fewer than 20 valid rows is an error.
 
 Every selected row supplies `task`, `model`, `team`, `lead`, `size`, `repo`, `sha`, `delivered_at`, `first_verdict`, `rounds`, `final_verdict`, `escaped`, and `audited`. The fixed bounds make a rerun return the same sample. Skip a row whose `audited` field is true; do not read its diff or post another event. Resume only the unaudited rows in that same sample. Never start a second sample to work around a partial run.
