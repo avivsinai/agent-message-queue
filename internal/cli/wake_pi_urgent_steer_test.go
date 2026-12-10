@@ -71,6 +71,34 @@ func TestWakePiBridgeUrgentSteerFromRealHeaders(t *testing.T) {
 	if json.Unmarshal(data, &request) != nil || len(request.MessageIDs) != 1 || request.MessageIDs[0] != "u-1" || request.DoorbellAttempt != attempt || request.Generation != "gen-1" || request.HeldReason == "" {
 		t.Fatalf("urgent steer request = %s", data)
 	}
+	// Review regression on 40a193047: revalidation must still refuse a newly
+	// uncertain owner and a claim whose result has already completed. Neither
+	// case may publish even while the old queue attestation remains visible.
+	if err := os.Remove(filepath.Join(steerDir, cohort+".json")); err != nil {
+		t.Fatal(err)
+	}
+	h.proofErr = os.ErrPermission
+	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
+	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); !os.IsNotExist(err) {
+		t.Fatalf("owner proof loss published a steer: %v", err)
+	}
+	h.proofErr = nil
+	resultPath := filepath.Join(h.root, "agents", "codex", "extensions", "pi-bridge", "doorbell", attempt+".result.json")
+	resultEvidence, err := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "attempt": attempt, "accepted": true})
+	if err != nil || os.WriteFile(resultPath, resultEvidence, 0o600) != nil {
+		t.Fatal(err)
+	}
+	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
+	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); !os.IsNotExist(err) {
+		t.Fatalf("completed claim published a steer: %v", err)
+	}
+	if err := os.Remove(resultPath); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
+	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); err != nil {
+		t.Fatalf("restored valid claim did not steer: %v", err)
+	}
 	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
 	entries, err := os.ReadDir(steerDir)
 	if err != nil || len(entries) != 1 {

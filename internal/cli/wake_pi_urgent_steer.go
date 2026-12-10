@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -108,14 +109,17 @@ func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResu
 	if live.QueuedDoorbell == nil || live.QueuedDoorbell.Attempt != bridge.attemptID || live.BridgeRevision < wakePiBridgeUrgentSteerRevision {
 		return
 	}
+	// Reuse the pure claim decision without executing its one-shot cadence.
+	// Fresh process/owner proof and an unfinished current claim remain
+	// mandatory; an already presented claim must not become a BusyHold here.
 	doorbellDir := filepath.Join(fsq.AgentBase(cfg.root, cfg.me), "extensions", "pi-bridge", "doorbell")
-	claim := readPiBridgeAskSnapshot(doorbellDir, bridge.attemptID, now)
-	if claim == nil || claim.Decision != "claimed" || claim.Req.Generation != live.Generation || claim.Req.PID != live.PID {
+	claim := facts.CohortAsk
+	claimIDs, claimIDsErr := readWakePiBridgeCohort(doorbellDir, bridge.attemptID)
+	if claim == nil || claim.HasResult || claim.AttemptID != bridge.attemptID || claimIDsErr != nil || !slices.Equal(claimIDs, ids) ||
+		claim.Decision != "claimed" || claim.Req.Generation != live.Generation || claim.Req.PID != live.PID ||
+		decidePiBridge(facts).action != piBridgeActionPresentClaim {
 		return
 	}
-	// The current claimed queue proof above is the revalidation. Running the
-	// doorbell decision again would consume its one cadence presentation a
-	// second time and return BusyHold for an already presented attempt.
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return
 	}
