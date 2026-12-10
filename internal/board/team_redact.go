@@ -6,14 +6,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 )
 
-var teamSecretPatterns = gate.SecretPatterns()
-
 // teamMaskText applies the reference Team message-face redactions after
 // bounding text. Verification uses the stored evidence; only this copy is changed.
 func teamMaskText(text string) string {
-	for _, pattern := range teamSecretPatterns {
-		text = pattern.ReplaceAllString(text, "[hidden]")
-	}
+	text = gate.RedactSharedSecrets(text, "[hidden]")
 	var out strings.Builder
 	last, start := 0, 0
 	for i := 0; i <= len(text); i++ {
