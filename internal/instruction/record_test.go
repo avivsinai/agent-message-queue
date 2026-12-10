@@ -126,7 +126,7 @@ func TestLookupVerifiesNativePromptAgainstExactBody(t *testing.T) {
 }
 
 func TestLookupRejectsIncompleteTerminalProvenance(t *testing.T) {
-	// OI-F4: native-channel, method, non-owner seat, and session are independently mandatory.
+	// Native-channel, method, non-owner seat, and session are independently mandatory.
 	f := newOwnerFixture(t, format.KindEvent, "exact owner words\n")
 	f.capture(t)
 	r, err := Lookup(f.root, f.path, testMessageID)
@@ -154,7 +154,7 @@ func TestLookupRejectsIncompleteTerminalProvenance(t *testing.T) {
 	}
 }
 
-// F1 staged review: timestamp verification must not tolerate sub-millisecond drift.
+// Timestamp verification must not tolerate sub-millisecond drift.
 func TestLookupRejectsShiftedCaptureTimestamp(t *testing.T) {
 	f := newOwnerFixture(t, format.KindEvent, "exact timestamp\n")
 	f.capture(t)

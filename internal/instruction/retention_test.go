@@ -10,7 +10,7 @@ import (
 )
 
 func TestCaptureHistoryDoesNotProtectAgentShapedMessages(t *testing.T) {
-	// OI-F7: agent messages keep ordinary history bounds even on the evidence thread.
+	// Agent messages keep ordinary history bounds even on the evidence thread.
 	root, _, _, _ := captureFixture(t)
 	agent := format.Message{Header: format.Header{
 		Schema: format.CurrentSchema, ID: "agent-ledger-shaped", From: "lead", To: []string{thread.HumanHandle},

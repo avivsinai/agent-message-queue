@@ -79,7 +79,7 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 		callErr = runInstruction([]string{"show", "--root", root, msg.Header.ID, "--json", "--verify-owner"})
 		return nil
 	})
-	// OI-F6: the JSON is available, but missing proof must also fail the exit status.
+	// JSON output alone is not success: missing proof must also fail the exit status.
 	if callErr == nil || GetExitCode(callErr) != ExitActionRequired {
 		t.Fatalf("verification exit = %v, stderr = %q", callErr, stderr)
 	}

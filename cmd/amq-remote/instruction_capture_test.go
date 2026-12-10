@@ -72,7 +72,7 @@ func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 		t.Fatal("captured prompt bytes gained or lost a final newline")
 	}
 
-	// OI-F4: a granted stub never reaches the terminal verifier or the evidence store.
+	// A granted stub never reaches the terminal verifier or the evidence store.
 	stub := req
 	stub.EventID = "input-stub-002"
 	stub.StubID = "granted-1"
@@ -85,7 +85,7 @@ func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 		t.Fatal("grant stub became owner evidence")
 	}
 
-	// OI-F1: an injected cross-session message is skipped without an owner warning.
+	// An injected cross-session message is skipped without an owner warning.
 	injected := req
 	injected.EventID = "input-injected-003"
 	injected.Words = "<cross-session-message channel=\"submit\">agent answer</cross-session-message>"

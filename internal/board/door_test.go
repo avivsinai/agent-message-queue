@@ -137,7 +137,7 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 		if n := doorProblems(m); n != 1 {
 			t.Fatalf("door_without_go = %d, want exactly 1: %+v", n, problemsOf(m))
 		}
-		// D10/OI-F4: verified raw evidence never answers a one-way-door question.
+		// Verified raw evidence never answers a one-way-door question.
 		proof := instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_capture",
 			CapturedAt: now.Format(time.RFC3339Nano), BodySHA256: instruction.Digest("go"),
 			Source: instruction.Source{Channel: instruction.ChannelTerminal, Harness: "pi", NativeSession: "session-1",

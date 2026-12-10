@@ -286,7 +286,7 @@ func TestPromptHookWithItsBudgetSpentCallsNoEndpoint(t *testing.T) {
 	}
 }
 
-// F2 staged review: a failed evidence ID must not erase legacy grant context.
+// A failed evidence ID must not erase legacy grant context.
 func TestPromptHookIDFailureStillReachesGrantHandler(t *testing.T) {
 	const (
 		id   = "55555555-5555-4555-8555-555555555511"

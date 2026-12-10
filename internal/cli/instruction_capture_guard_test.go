@@ -16,7 +16,7 @@ import (
 )
 
 func TestNativeInstructionReceiverGuardRails(t *testing.T) {
-	// OI-F4: a removed stub or harness-identity guard must fail this live-record test.
+	// A removed stub or harness-identity guard must fail this live-record test.
 	t.Setenv("AM_ME", "")
 	clearInstructionAgentMarkers(t)
 	path := t.TempDir()
