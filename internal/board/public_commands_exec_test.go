@@ -20,8 +20,8 @@ type publicExecProject struct {
 	dir, base, binDir string
 }
 
-// Review of t-leak-argv-root: these commands must execute correctly, not only
-// parse. Each runs from a subfolder with all parent routing variables poisoned.
+// These commands must execute correctly, not only parse. Each runs from a
+// subfolder with all parent routing variables poisoned.
 func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "amq-test")
 	if out, err := exec.Command("go", "build", "-o", exe, "../../cmd/amq").CombinedOutput(); err != nil {
@@ -203,6 +203,52 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 			var entries []json.RawMessage
 			if err := json.Unmarshal(raw[start:], &entries); err != nil || len(entries) != want {
 				t.Fatalf("%s worker mail = %s, want %d; error %v", session, raw, want, err)
+			}
+		}
+	})
+
+	t.Run("named session inbox wake check", func(t *testing.T) {
+		p := newPublicExecProject(t, exe, "s1", "s2")
+		item := dialogOwnerItem(filepath.Join(p.base, "s1"), RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Dialog: &RosterDialog{State: "open", OpenedAt: requestNow.Add(-time.Hour).Format(time.RFC3339)}}}, requestNow, DefaultConfig())
+		if item == nil || item.Read == nil {
+			t.Fatal("named-session prompt has no wake check")
+		}
+		out, err := p.runPrinted(t, item.Read.Command, "s2", "")
+		var exit *exec.ExitError
+		if err != nil && (!errors.As(err, &exit) || exit.ExitCode() != 6) {
+			t.Fatalf("inbox wake check: %v\n%s", err, out)
+		}
+		if !json.Valid([]byte(strings.TrimSpace(string(out)))) {
+			t.Fatalf("inbox wake check did not print JSON: %s", out)
+		}
+	})
+
+	t.Run("model error hand back", func(t *testing.T) {
+		p := newPublicExecProject(t, exe, "s1", "s2")
+		for _, session := range []string{"s1", "s2"} {
+			p.amq(t, "dispatch", "assign", "bead-x", "--root", filepath.Join(p.base, session), "--me", "lead", "--to", "worker", "--tracker", "none", "--subject", "Move this work", "--body", "Work")
+		}
+		work := []openWorkAsk{{BeadID: "bead-x", BeadTitle: "Move this work", Requester: "lead", root: filepath.Join(p.base, "s1")}}
+		text := modelErrorHandBackCommands(work, Station{Session: "s1", Handle: "worker"})
+		_, command, ok := strings.Cut(text, ": ")
+		if !ok || command == "" {
+			t.Fatalf("hand-back command is missing: %q", text)
+		}
+		command = strings.Replace(command, "<replacement-seat>", "reviewer", 1)
+		out, err := p.runPrinted(t, command, "s2", "")
+		if err != nil {
+			t.Fatalf("model-error hand-back: %v\n%s", err, out)
+		}
+		for session, want := range map[string]bool{"s1": true, "s2": false} {
+			moved := false
+			entries := p.thread(t, session, format.DispatchThreadID("bead-x"))
+			for _, entry := range entries {
+				if slices.Contains(entry.To, "reviewer") {
+					moved = true
+				}
+			}
+			if moved != want {
+				t.Fatalf("%s hand-back = %t, want %t; entries=%+v", session, moved, want, entries)
 			}
 		}
 	})

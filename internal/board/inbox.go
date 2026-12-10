@@ -572,7 +572,7 @@ func dialogOwnerItem(baseRoot string, a RosterAgent, now time.Time, cfg Config) 
 		Since:    since,
 		Blocking: blocking,
 	}
-	if check, ok := WakeCheck(filepath.Join(baseRoot, a.Session), a.Session, a.Handle); ok {
+	if check, ok := WakeCheck(baseRoot, a.Session, a.Handle); ok {
 		it.Read = &check
 	}
 	return &it

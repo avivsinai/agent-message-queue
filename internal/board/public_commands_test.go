@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// Regression (t-leak-argv-root): public copy commands must resolve the owner's
-// project without disclosing the authenticated queue's absolute path.
+// Public copy commands must resolve the owner's project without disclosing
+// the authenticated queue's absolute path.
 func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	const root = "/private/authenticated/queue"
 	question := QuestionPlan{Obligation: ObligationFacts{OpenerID: "ask", OwnerSession: "s1"}, Root: root}

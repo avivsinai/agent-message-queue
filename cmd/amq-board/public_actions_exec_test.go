@@ -15,7 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// Review of t-leak-argv-root: syntax checks passed commands that read or
+// Syntax checks passed commands that read or
 // wrote a different queue. Execute the printed text with a poisoned parent
 // routing environment so the command must establish its own route.
 func TestPublicReadCommandsKeepTheirSession(t *testing.T) {

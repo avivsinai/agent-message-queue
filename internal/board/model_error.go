@@ -94,6 +94,8 @@ func modelErrorHandBackCommands(work []openWorkAsk, st Station) string {
 		if !validHandle(requester) || !validHandle(st.Handle) || st.Session == "" {
 			continue
 		}
+		// ask.root is the message copy's exact session root. Pass the session
+		// separately for identity verification without joining it twice.
 		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), projectCommand(ask.root, st.Session, requester, []string{"amq", "dispatch", "move", ask.BeadID, "--me", requester, "--to", "<replacement-seat>", "--reason", "model outage"})))
 	}
 	if len(seen) > len(commands) {

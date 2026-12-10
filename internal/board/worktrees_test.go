@@ -362,7 +362,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("printed command removed the wrong worktree: %v", err)
 	}
 
-	// Review of t-leak-argv-root: git -C changes the base for a relative
+	// git -C changes the base for a relative
 	// worktree path, and git also accepts a bare path by its suffix. Run from
 	// the project subfolder with ./ so only the row's exact worktree matches.
 	project := filepath.Join(repo, "app")
