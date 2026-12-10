@@ -70,7 +70,7 @@ func firstNLines(s string, n int) string {
 // assertSettleDeliveryProves checks the marker is physically written in the
 // two documented places, receipt status doesn't matter on an explicit route.
 func TestThreadSettleOwnerWithdrawal(t *testing.T) {
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	root, openers := buildOwnerWithdrawalFixture(t)
 	stdout, errout := captureOutput(t, func() error {
 		return runThread([]string{"settle", "--root", root, "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--owed-by", "beta", "--older-than", "0", "--reason", "both seats retired"})

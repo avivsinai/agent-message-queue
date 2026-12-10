@@ -19,6 +19,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func runCleanup(args []string) error {
@@ -351,8 +352,8 @@ func runCleanup(args []string) error {
 		return nil
 	}
 
-	if historySelected && !*dryRunFlag {
-		if err := guardInstructionActorPin(common.Me); err != nil {
+	if len(captureCandidates) > 0 && !*dryRunFlag {
+		if err := guardOwnerProofWrite(common.Root, thread.HumanHandle); err != nil {
 			return err
 		}
 	}

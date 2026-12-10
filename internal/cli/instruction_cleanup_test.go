@@ -92,6 +92,7 @@ func TestInstructionLifecycleSurvivesHistoryCleanupAndMatchesPreview(t *testing.
 		}
 		return files
 	}
+	setOptionalEnv(t, envMe, "", false)
 	var preview struct {
 		Candidates []string `json:"candidates"`
 	}

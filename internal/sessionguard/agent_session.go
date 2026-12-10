@@ -3,6 +3,8 @@ package sessionguard
 import (
 	"os"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
 // InAgentSession reports whether the current process carries a supported
@@ -15,7 +17,7 @@ const (
 )
 
 func InAgentSession() bool {
-	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv} {
+	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, harness.PiSessionEnv} {
 		if strings.TrimSpace(os.Getenv(name)) != "" {
 			return true
 		}

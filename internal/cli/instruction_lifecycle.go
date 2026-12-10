@@ -9,7 +9,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -24,7 +23,7 @@ func actorInstructionFlags(common *commonFlags) error {
 	if err := requireMe(common.Me); err != nil {
 		return err
 	}
-	if err := guardInstructionActorPin(common.Me); err != nil {
+	if err := guardOwnerProofWrite(common.Root, common.Me); err != nil {
 		return err
 	}
 	me, err := normalizeHandle(common.Me)
@@ -32,34 +31,6 @@ func actorInstructionFlags(common *commonFlags) error {
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
-	return nil
-}
-
-// guardInstructionActorPin prevents --me from widening an AM_ME-pinned
-// shell's identity. An unset pin remains the explicit unpinned-terminal path.
-func guardInstructionActorPin(me string) error {
-	raw := os.Getenv(envMe)
-	if strings.TrimSpace(raw) == "" {
-		return nil
-	}
-	pinned, err := normalizeHandle(raw)
-	if err != nil {
-		return ContextMismatchError("instruction owner evidence requires a valid AM_ME pin: %v; use an unpinned owner terminal", err)
-	}
-	actor, err := normalizeHandle(me)
-	if err != nil {
-		return ContextMismatchError("instruction owner evidence actor is invalid: %v", err)
-	}
-	if actor != pinned {
-		return ContextMismatchError("instruction owner evidence actor %q does not match AM_ME pin %q; use an unpinned owner terminal", actor, pinned)
-	}
-	return nil
-}
-
-func guardUnpinnedOwnerInstructionTerminal() error {
-	if sessionguard.InAgentSession() {
-		return ContextMismatchError("instruction owner mutations require an unpinned owner terminal outside an agent session")
-	}
 	return nil
 }
 
@@ -193,9 +164,6 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 	channel := instruction.ChannelAgentSession
 	if common.Me == thread.HumanHandle {
 		channel = instruction.ChannelOwnerTerminal
-		if err := guardUnpinnedOwnerInstructionTerminal(); err != nil {
-			return err
-		}
 	}
 	_, root, err := openInstructionRoot(common, "instruction "+operation, session, ignorePin)
 	if err != nil {

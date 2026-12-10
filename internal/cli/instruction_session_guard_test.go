@@ -10,19 +10,20 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func clearInstructionAgentMarkers(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{envClaudeSession, "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID"} {
+	for _, name := range []string{envClaudeSession, "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID", harness.PiSessionEnv} {
 		t.Setenv(name, "")
 	}
 }
 
 func TestCaptureConfigurationRefusesAnAgentSession(t *testing.T) {
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
 	t.Setenv(envClaudeSession, "an-agent-owned-claude-session")
 	root := t.TempDir()
@@ -32,7 +33,7 @@ func TestCaptureConfigurationRefusesAnAgentSession(t *testing.T) {
 	err := runInstructionConfigure([]string{"--root", root, "--me", "user", "--seat", "lead", "--harness", "claude",
 		"--native-session", "sess-abc", "--target-id", "cc-lead", "--instance", "inst-abc", "--enable", "--json"})
 	t.Logf("configuration refusal: %v", err)
-	if err == nil || !strings.Contains(err.Error(), "instruction owner mutations require an unpinned owner terminal") {
+	if err == nil || !strings.Contains(err.Error(), "outside an agent session") {
 		t.Fatalf("agent configuration error = %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "agents", "lead", "extensions", "instructions", "capture.json")); !os.IsNotExist(err) {
@@ -41,7 +42,7 @@ func TestCaptureConfigurationRefusesAnAgentSession(t *testing.T) {
 }
 
 func TestNativeCaptureReceiverRefusesAgentSessionsAndClaude(t *testing.T) {
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {

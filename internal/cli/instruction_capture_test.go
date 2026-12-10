@@ -49,7 +49,7 @@ func TestInstructionRetentionFlagsRejectInvalidValues(t *testing.T) {
 }
 
 func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
-	t.Setenv("AM_ME", "") // An owner configures from an unpinned owner terminal.
+	setOptionalEnv(t, envMe, "", false) // An owner configures from an unpinned owner terminal.
 	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {

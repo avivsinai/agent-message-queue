@@ -72,8 +72,10 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(common.Root, me); err != nil {
+			return err
+		}
 	}
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)

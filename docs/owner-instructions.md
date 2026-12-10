@@ -30,7 +30,8 @@ provenance remains `missing_provenance`.
 Capture is opt-in for one exact terminal. The owner names the queue root, seat,
 harness, native session, attachment target, and instance. AMQ never infers
 owner authority from a name, role, paragraph, or the reserved `user` handle.
-Run the configuration command from an unpinned owner terminal:
+Run the configuration command outside an agent session, with `AM_ME` unset
+or set to `user`:
 
 ```sh
 amq instruction configure --root /path/to/queue --me user \
@@ -47,11 +48,14 @@ The setting is re-read for each native input. `--disable` stops new evidence at
 the next input without changing the saved binding or retention settings.
 
 The private `__instruction-capture` receiver accepts only structured requests
-from the Pi extension. It refuses an agent session, even one passing
-`--me user`. Claude Code prompts use only the live endpoint's in-process
+from the Pi extension with a canonical `AM_ME` matching the captured seat. A
+marked agent session without that pin cannot write owner evidence, and an
+agent can never act as `user`. Managed Pi launch sets `AMQ_PI_SESSION_ID` to
+the exact native session so this distinction does not depend on a Claude or
+Codex marker. Claude Code prompts use only the live endpoint's in-process
 `UserPromptSubmit` handler; the generic receiver cannot mint Claude evidence.
-Configuration also requires the unpinned owner terminal, not an agent
-asserting the reserved `user` identity.
+Configuration is owner-only and rejects an agent asserting the reserved
+`user` identity.
 
 A configured Pi terminal accepts only `input` events with `source=interactive`
 in `ctx.mode=tui`, from the serving bridge and known native session. A Claude
@@ -155,7 +159,7 @@ and argument syntax.
 ## Promote and resolve
 
 Mutations require an explicit actor through `--me` or `AM_ME`. Owner changes use
-`--me user` outside a Claude or Codex session. The captured lead seat or an unpinned owner terminal explicitly promotes
+`--me user` outside a Claude, Codex, or Pi agent session. The captured lead seat or an unpinned owner terminal explicitly promotes
 verified raw evidence. `--assignee` is optional; its default is the promoting
 seat:
 
@@ -227,10 +231,21 @@ receiver's four-second command timeout. Other evidence writers keep the short
 default. Failure to acquire or commit is returned to the caller; uncertain
 history is not treated as permission or completion.
 
-A shell pinned with `AM_ME` cannot use `--me` to act as another seat for
-native capture, lifecycle mutations, or destructive capture cleanup. A
-malformed or mismatched pin fails with a context mismatch. An unset pin remains
-the explicit unpinned-owner-terminal path.
+For native capture, lifecycle mutations, reserved-owner sends, and destructive
+capture cleanup, a set `AM_ME` must be a valid canonical handle and the actor
+must match it. A set empty value, surrounding whitespace, malformed value, or
+mismatched actor fails with a context mismatch. When `AM_ROOT` is set, an
+explicit `--root` must name that same root. A marked agent session without an
+identity pin cannot perform an owner-proof write. Full managed-session pins
+also require `AM_ME`; only `AM_ROOT` alone has the plain-terminal fallback. An agent can never act as
+`user`, even with `AM_ME=user`. Destructive cleanup with owner-evidence
+candidates requires an owner terminal; a matching non-owner pin is not enough.
+Read-only preview and lookup do not use this write guard.
+
+`AM_ME` unset with no harness marker is the documented plain-owner-terminal
+path. **SHORTCUT:** a process that strips every marker is indistinguishable
+from that terminal. The upgrade path is owner evidence accepted only from the
+live owner hook process, never from a shell command.
 
 The lock coordinates storage operations only. It does not promote a raw event,
 modify message text, create an approval, or permit execution. Read-only lookup

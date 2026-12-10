@@ -130,8 +130,10 @@ func runThreadSettle(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(common.Root, me); err != nil {
+			return err
+		}
 	}
 	requesterHandle := me
 	ownerWithdrawal := me == thread.HumanHandle && *requesterFlag != "" && *requesterFlag != me

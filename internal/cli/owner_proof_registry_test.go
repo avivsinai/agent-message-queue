@@ -1,0 +1,140 @@
+package cli
+
+import "testing"
+
+func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
+	classified := map[string]bool{}
+	for _, group := range []struct {
+		ownerProof bool
+		paths      []string
+	}{
+		{ownerProof: true, paths: []string{
+			"__instruction-capture",
+			"cleanup",
+			"instruction configure",
+			"instruction promote",
+			"instruction resolve",
+			"instruction supersede",
+			"reply",
+			"send",
+			"thread settle",
+		}},
+		{ownerProof: false, paths: []string{
+			"completion",
+			"coop",
+			"coop exec",
+			"coop hook",
+			"coop init",
+			"coop install-hooks",
+			"coop join",
+			"coop leave",
+			"coop parent-start",
+			"coop uninstall-hooks",
+			"dispatch",
+			"dispatch assign",
+			"dispatch finish",
+			"dispatch land",
+			"dispatch move",
+			"dispatch next",
+			"dlq",
+			"dlq list",
+			"dlq purge",
+			"dlq read",
+			"dlq retry",
+			"doctor",
+			"drain",
+			"env",
+			"gate",
+			"gate check",
+			"gate status",
+			"handoff",
+			"init",
+			"instruction",
+			"instruction show",
+			"launch",
+			"list",
+			"monitor",
+			"peer",
+			"peer pair",
+			"presence",
+			"presence list",
+			"presence set",
+			"read",
+			"receipts",
+			"receipts list",
+			"receipts wait",
+			"route",
+			"route explain",
+			"route peers",
+			"session",
+			"session create",
+			"session list",
+			"session resume",
+			"setup",
+			"shell-setup",
+			"swarm",
+			"swarm block",
+			"swarm bridge",
+			"swarm claim",
+			"swarm complete",
+			"swarm fail",
+			"swarm join",
+			"swarm leave",
+			"swarm list",
+			"swarm tasks",
+			"thread",
+			"thread list",
+			"thread open",
+			"trace",
+			"upgrade",
+			"wake",
+			"wake check",
+			"wake config",
+			"wake dialog",
+			"wake install-dialog-hook",
+			"wake recover-owner",
+			"wake repair",
+			"wake restart",
+			"wake retire",
+			"wake uninstall-dialog-hook",
+			"watch",
+			"who",
+		}},
+	} {
+		for _, path := range group.paths {
+			if _, duplicate := classified[path]; duplicate {
+				t.Fatalf("duplicate owner-proof classification for %q", path)
+			}
+			classified[path] = group.ownerProof
+		}
+	}
+	registered := map[string]bool{
+		"__instruction-capture": true, // Private dispatch in Run, before help.
+		"thread settle":         true, // runThread dispatch; retained in docs/cli.md.
+	}
+	var walk func(string, []CommandInfo)
+	walk = func(parent string, commands []CommandInfo) {
+		for _, command := range commands {
+			path := command.Name
+			if parent != "" {
+				path = parent + " " + path
+			}
+			if registered[path] {
+				t.Fatalf("command %q is registered more than once", path)
+			}
+			registered[path] = true
+			walk(path, command.Children)
+		}
+	}
+	walk("", commands)
+	for path := range registered {
+		if _, ok := classified[path]; !ok {
+			t.Errorf("command %q has no owner-proof classification", path)
+		}
+	}
+	for path := range classified {
+		if !registered[path] {
+			t.Errorf("owner-proof classification names unknown command %q", path)
+		}
+	}
+}

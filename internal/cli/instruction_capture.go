@@ -70,11 +70,11 @@ func runInstructionConfigure(args []string) error {
 	if err := ownerInstructionFlags(common); err != nil {
 		return err
 	}
+	if err := guardOwnerProofWrite(common.Root, common.Me); err != nil {
+		return err
+	}
 	if !common.JSON {
 		return UsageError("instruction configure requires --json")
-	}
-	if err := guardUnpinnedOwnerInstructionTerminal(); err != nil {
-		return err
 	}
 	_, root, err := openInstructionRoot(common, "instruction configure", *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
@@ -118,9 +118,6 @@ func runInstructionConfigure(args []string) error {
 func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 	// Claude Code capture is local to its live amq-remote endpoint. The generic
 	// receiver accepts only the Pi extension, and never an agent's terminal.
-	if err := guardUnpinnedOwnerInstructionTerminal(); err != nil {
-		return err
-	}
 	fs := flag.NewFlagSet("__instruction-capture", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	usage := usageWithFlags(fs, "amq __instruction-capture < native-input.json")
@@ -159,7 +156,7 @@ func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 	if wire.StubID != "" {
 		return writeJSON(os.Stdout, instruction.CaptureResult{Reason: "amq_granted_stub"})
 	}
-	if err := guardInstructionActorPin(wire.Seat); err != nil {
+	if err := guardOwnerProofWrite(common.Root, wire.Seat); err != nil {
 		return err
 	}
 	if common.Me != "" {

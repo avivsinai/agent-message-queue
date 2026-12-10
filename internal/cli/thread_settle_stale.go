@@ -45,8 +45,10 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if err := requireMe(me); err != nil {
 		return err
 	}
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(common.Root, me); err != nil {
+			return err
+		}
 	}
 	var owedBy []string
 	if rawOwedBy != "" {

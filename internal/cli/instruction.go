@@ -45,7 +45,7 @@ func ownerInstructionFlags(common *commonFlags) error {
 		return UsageError("this instruction operation must run as the reserved %q mailbox", thread.HumanHandle)
 	}
 	common.Me = me
-	return guardReservedOwnerHandle(me)
+	return nil
 }
 
 func runInstruction(args []string) error {

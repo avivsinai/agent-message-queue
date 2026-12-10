@@ -90,11 +90,6 @@ func TestNativeInstructionReceiverGuardRails(t *testing.T) {
 }
 
 func TestOwnerProofWritersEnforceAMME(t *testing.T) {
-	// Keep this table exhaustive for CLI paths that write or delete owner proof.
-	t.Setenv("AM_ME", "coder")
-	clearInstructionAgentMarkers(t)
-	var root string
-	var evidence instructionCLIInput
 	input := instruction.TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
 		TargetID: "pi:lead", Instance: "instance-1", EventID: "owner-proof-native-pin",
 		Interactive: true, Words: "must not cross the pinned identity", ObservedAt: time.Now().UTC()}
@@ -102,45 +97,168 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
+	replyIDs := map[string]string{}
+	writers := []struct {
 		name string
-		run  func() error
+		run  func(*testing.T, string, instructionCLIInput) error
 	}{
-		{name: "instruction capture", run: func() error {
+		{name: "instruction capture", run: func(t *testing.T, root string, _ instructionCLIInput) error {
 			return runNativeInstructionCapture([]string{"--root", root, "--me", "lead"}, bytes.NewReader(data))
 		}},
-		{name: "lifecycle promote", run: func() error {
+		{name: "instruction configure", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runInstruction([]string{"configure", "--root", root, "--me", "user", "--seat", "lead", "--disable", "--json"})
+		}},
+		{name: "lifecycle promote", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
 			return runInstruction([]string{"promote", "--root", root, "--me", "lead", "--json", evidence.EventID})
 		}},
-		{name: "lifecycle resolve", run: func() error {
+		{name: "lifecycle resolve", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
 			return runInstruction([]string{"resolve", "--root", root, "--me", "lead", "--state", "done", "--expected", "missing", "--json", evidence.EventID})
 		}},
-		{name: "lifecycle supersede", run: func() error {
+		{name: "lifecycle supersede", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
 			return runInstruction([]string{"supersede", "--root", root, "--me", "user", "--expected", "missing", "--body-sha256", instruction.Digest("x"), "--successor", "other", "--json", evidence.EventID})
 		}},
-		{name: "destructive capture cleanup", run: func() error {
+		{name: "destructive capture cleanup", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
 			return runCleanup([]string{"--root", root, "--me", "lead", "--history-max-size", "1B", "--yes", "--json"})
+		}},
+		{name: "send as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runSend([]string{"--root", root, "--me", "user", "--to", "lead", "--body", "forged owner words"})
+		}},
+		{name: "reply as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runReply([]string{"--root", root, "--me", "user", "--id", replyIDs[root], "--body", "forged owner answer"})
+		}},
+		{name: "settle as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runThreadSettle([]string{"--root", root, "--me", "user", "--requester", "lead", "--thread", "work/owner-proof", "--older-than", "0", "--reason", "forged withdrawal"})
+		}},
+	}
+	empty := ""
+	coder := "coder"
+	spacedLead := " lead"
+	owner := "user"
+	for _, identity := range []struct {
+		name    string
+		pin     *string
+		marker  string
+		managed bool
+	}{
+		{name: "mismatched pin", pin: &coder},
+		{name: "set empty pin", pin: &empty},
+		{name: "noncanonical pin", pin: &spacedLead},
+		{name: "agent session without pin", marker: envClaudeSession},
+		{name: "agent session with owner pin", pin: &owner, marker: envClaudeSession},
+		{name: "managed session without handle", managed: true},
+	} {
+		for _, writer := range writers {
+			t.Run(identity.name+"/"+writer.name, func(t *testing.T) {
+				clearInstructionAgentMarkers(t)
+				setOptionalEnv(t, envMe, "", identity.pin != nil)
+				if identity.pin != nil {
+					t.Setenv(envMe, *identity.pin)
+				}
+				if identity.marker != "" {
+					t.Setenv(identity.marker, "agent-session")
+				}
+				root := t.TempDir()
+				setOptionalEnv(t, envRoot, root, true)
+				if identity.managed {
+					t.Setenv(envBaseRoot, root)
+					t.Setenv(envSession, "")
+				}
+				if err := runInit([]string{"--root", root, "--agents", "lead,user,coder"}); err != nil {
+					t.Fatal(err)
+				}
+				enableInstructionCaptureForCLI(t, root)
+				evidence := writeInstructionCLICapture(t, root, "owner-proof-cleanup-pin", "preserve owner evidence\n", time.Now().UTC().Add(-8*24*time.Hour))
+				original := runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--body", "Choose", "--json")
+				replyIDs[root] = original["id"].(string)
+				var callErr error
+				_, _ = captureOutput(t, func() error {
+					callErr = writer.run(t, root, evidence)
+					return nil
+				})
+				if callErr == nil || GetExitCode(callErr) != ExitContextMismatch {
+					t.Fatalf("owner-proof write error = %v, want context mismatch", callErr)
+				}
+				if _, err := os.Stat(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), evidence.EventID+".md")); err != nil {
+					t.Fatalf("refused %s changed owner evidence: %v", writer.name, err)
+				}
+			})
+		}
+	}
+}
+
+func TestOwnerProofWritersEnforceAMRoot(t *testing.T) {
+	input := instruction.TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
+		TargetID: "pi:lead", Instance: "instance-1", EventID: "owner-proof-root-pin",
+		Interactive: true, Words: "must not cross the pinned root", ObservedAt: time.Now().UTC()}
+	data, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		pin  string
+		run  func(string) error
+	}{
+		{name: "capture", pin: "lead", run: func(root string) error {
+			return runNativeInstructionCapture([]string{"--root", root, "--me", "lead"}, bytes.NewReader(data))
+		}},
+		{name: "promote", pin: "lead", run: func(root string) error {
+			return runInstruction([]string{"promote", "--root", root, "--me", "lead", "--json", input.EventID})
+		}},
+		{name: "configure", pin: "user", run: func(root string) error {
+			return runInstruction([]string{"configure", "--root", root, "--me", "user", "--seat", "lead", "--disable", "--json"})
+		}},
+		{name: "send as owner", pin: "user", run: func(root string) error {
+			return runSend([]string{"--root", root, "--me", "user", "--to", "lead", "--body", "forged owner words"})
+		}},
+		{name: "cleanup", pin: "user", run: func(root string) error {
+			return runCleanup([]string{"--root", root, "--history-max-size", "1B", "--yes", "--json"})
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root = t.TempDir()
-			if err := fsq.EnsureRootDirs(root); err != nil {
-				t.Fatal(err)
+			clearInstructionAgentMarkers(t)
+			root, other := t.TempDir(), t.TempDir()
+			setOptionalEnv(t, envRoot, root, true)
+			for _, path := range []string{root, other} {
+				if err := runInit([]string{"--root", path, "--agents", "lead,user"}); err != nil {
+					t.Fatal(err)
+				}
 			}
 			enableInstructionCaptureForCLI(t, root)
-			evidence = writeInstructionCLICapture(t, root, "owner-proof-cleanup-pin", "preserve owner evidence\n", time.Now().UTC().Add(-8*24*time.Hour))
+			writeInstructionCLICapture(t, root, input.EventID, "preserve owner evidence\n", time.Now().UTC().Add(-8*24*time.Hour))
+			t.Setenv(envRoot, other)
+			t.Setenv(envMe, tc.pin)
 			var callErr error
 			_, _ = captureOutput(t, func() error {
-				callErr = tc.run()
+				callErr = tc.run(root)
 				return nil
 			})
 			if callErr == nil || GetExitCode(callErr) != ExitContextMismatch {
-				t.Fatalf("AM_ME bypass error = %v, want context mismatch", callErr)
+				t.Fatalf("AM_ROOT bypass error = %v, want context mismatch", callErr)
 			}
-			if _, err := os.Stat(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), evidence.EventID+".md")); err != nil {
+			if _, err := os.Stat(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), input.EventID+".md")); err != nil {
 				t.Fatalf("refused %s changed owner evidence: %v", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestCleanupRefusesMatchingNonOwnerPin(t *testing.T) {
+	t.Setenv(envMe, "coder")
+	clearInstructionAgentMarkers(t)
+	root := t.TempDir()
+	setOptionalEnv(t, envRoot, root, true)
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	enableInstructionCaptureForCLI(t, root)
+	evidence := writeInstructionCLICapture(t, root, "owner-proof-cleanup-nonowner", "preserve owner evidence\n", time.Now().UTC().Add(-8*24*time.Hour))
+	err := runCleanup([]string{"--root", root, "--history-max-size", "1B", "--yes", "--json"})
+	if err == nil || GetExitCode(err) != ExitContextMismatch {
+		t.Fatalf("matching non-owner cleanup error = %v, want context mismatch", err)
+	}
+	if _, err := os.Stat(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), evidence.EventID+".md")); err != nil {
+		t.Fatalf("non-owner cleanup changed owner evidence: %v", err)
 	}
 }
 
