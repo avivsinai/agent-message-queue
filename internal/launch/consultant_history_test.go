@@ -406,6 +406,68 @@ func TestDroppedConsultantMailboxDoesNotBecomeActive(t *testing.T) {
 	}
 }
 
+func TestDeclaredConsultantMailboxDoesNotBlockAddition(t *testing.T) {
+	for _, closed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("closed=%v", closed), func(t *testing.T) {
+			backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+			req := reconcileFixture(t, backend)
+			req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-consultant-3")
+			req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+			config := func(ns ...int) ProjectConfig {
+				declarations := make([]string, 0, len(ns))
+				for _, n := range ns {
+					declarations = append(declarations, fmt.Sprintf(`{"n":%d,"program":"codex","model":"gpt-astra"}`, n))
+				}
+				raw := fmt.Sprintf(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[%s]}`, strings.Join(declarations, ","))
+				cfg, err := ParseProjectConfig(".amq/launch.json", []byte(raw))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return cfg
+			}
+			run := func(cfg ProjectConfig) {
+				t.Helper()
+				req.Config = cfg
+				req.Fresh = true
+				backend.resourceUp = false
+				result, err := Reconcile(req)
+				if err != nil || result.AggregateCode != 0 {
+					t.Fatalf("reconcile = %#v, %v", result, err)
+				}
+			}
+			run(config(1, 2, 3))
+			if closed {
+				binding, err := LoadBinding(req.Root)
+				if err != nil {
+					t.Fatal(err)
+				}
+				closeConsultantBindingForTest(t, req, backend, binding, config(1, 2, 3))
+			}
+			// K1: setup provisions the declared n=4 mailbox before launch.
+			if err := os.Mkdir(filepath.Join(req.Root.Base(), "agents", "collab-consultant-4"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			run(config(1, 2, 3, 4))
+			binding, err := LoadBinding(req.Root)
+			if err != nil || binding.ConsultantHighWater != 4 {
+				t.Fatalf("added consultant binding = %#v, %v", binding, err)
+			}
+		})
+	}
+}
+
+func TestTotalLossMailboxRaisesHighWater(t *testing.T) {
+	cfg := ProjectConfig{DefaultSession: "collab", Consultants: []ProjectConsultantConfig{{N: 1}, {N: 2}}}
+	mailbox := closeRecord{ConsultantHighWater: 4, ConsultantNs: []int{1, 2, 4}}
+	mark, err := reconcileConsultantHighWater(cfg, nil, nil, nil, mailbox)
+	if err != nil || mark != 4 {
+		t.Fatalf("total-loss high-water = %d, %v; want 4, nil", mark, err)
+	}
+	if next := NextConsultantN(cfg, nil, nil, mailbox); next != 5 {
+		t.Fatalf("next n after total-loss mailbox history = %d, want 5", next)
+	}
+}
+
 func TestWriteLastCloseRetainsLegacyConsultant(t *testing.T) {
 	root := tmuxTestRoot(t, "collab-lead")
 	if err := os.MkdirAll(filepath.Join(root.Base(), bindingDirectory), 0o700); err != nil {

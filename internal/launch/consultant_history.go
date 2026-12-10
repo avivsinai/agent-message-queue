@@ -13,7 +13,7 @@ import (
 
 // consultantHistory is persisted launch identity. Current numbers come from
 // placement derived from project config. Canonical consultant mailboxes are
-// durable allocation evidence only; they never classify a runtime seat.
+// total-loss allocation evidence only; they never classify a runtime seat.
 type consultantHistory struct {
 	highWater int
 	current   map[int]struct{}
@@ -84,17 +84,16 @@ func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJ
 func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closed *closeRecord, mailboxes ...closeRecord) (int, error) {
 	history := readConsultantHistory(binding, journal, closed)
 	for _, mailbox := range mailboxes {
-		if binding == nil && journal == nil && closed == nil {
-			if mailbox.ConsultantHighWater > 0 {
-				log.Printf("consultant close history is missing; using retained mailboxes for resume")
-			}
-			history.observe(PlacementPreview{Effective: Placement{
-				Consultant:       mailbox.ConsultantLegacy || len(mailbox.ConsultantNs) > 0,
-				ConsultantLegacy: mailbox.ConsultantLegacy, ConsultantNs: mailbox.ConsultantNs,
-			}}, mailbox.ConsultantHighWater)
-		} else if mailbox.ConsultantHighWater > history.highWater {
-			history.highWater = mailbox.ConsultantHighWater
+		if binding != nil || journal != nil || closed != nil {
+			continue
 		}
+		if consultantMailboxHasUndeclared(cfg, mailbox) {
+			log.Printf("no consultant launch history; treating retained consultant mailboxes as earlier consultants")
+		}
+		history.observe(PlacementPreview{Effective: Placement{
+			Consultant:       mailbox.ConsultantLegacy || len(mailbox.ConsultantNs) > 0,
+			ConsultantLegacy: mailbox.ConsultantLegacy, ConsultantNs: mailbox.ConsultantNs,
+		}}, mailbox.ConsultantHighWater)
 	}
 	issued := history.highWater
 	for _, n := range cfg.ConsultantNs() {
@@ -110,7 +109,20 @@ func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, jou
 	return history.highWater, nil
 }
 
-const consultantMailboxMaxN = 9999
+const consultantMaxN = 9999
+
+func consultantMailboxHasUndeclared(cfg ProjectConfig, mailbox closeRecord) bool {
+	declared := make(map[int]struct{}, len(cfg.ConsultantNs()))
+	for _, n := range cfg.ConsultantNs() {
+		declared[n] = struct{}{}
+	}
+	for _, n := range mailbox.ConsultantNs {
+		if _, ok := declared[n]; !ok {
+			return true
+		}
+	}
+	return mailbox.ConsultantLegacy && !cfg.HasLegacyConsultant()
+}
 
 func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeRecord, error) {
 	entries, err := os.ReadDir(filepath.Join(root.Base(), "agents"))
@@ -146,8 +158,8 @@ func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeR
 			log.Printf("skipping consultant mailbox with unreadable number")
 			continue
 		}
-		if n > consultantMailboxMaxN {
-			log.Printf("skipping consultant mailbox number above %d", consultantMailboxMaxN)
+		if n > consultantMaxN {
+			log.Printf("skipping consultant mailbox number above %d", consultantMaxN)
 			continue
 		}
 		if n > 0 {

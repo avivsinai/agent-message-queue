@@ -47,10 +47,10 @@ A tool that adds a consultant writes the next number explicitly. The persistent
 launch binding records the highest number ever issued, and the recovery journal
 carries that mark during an interrupted launch. The last-close record retains
 the mark and the closed identities after the binding is removed. Retained
-consultant mailboxes provide the same allocation evidence if the close record
-is removed. A mailbox proves issuance, not active status. Only total loss of
-the binding, journal, and close record permits mailbox-based resume, and AMQ
-logs that recovery. Removing a seat never lowers the mark or permits reuse.
+consultant mailboxes provide allocation evidence if the close record is
+removed. Outside total loss of the binding, journal, and close record, mailbox
+names do not affect allocation. Total loss permits mailbox-based resume and
+AMQ logs it when retained mailboxes add earlier consultants. Removing a seat never lowers the mark or permits reuse.
 Setup retains
 every declaration and provisions every consultant mailbox on each idempotent
 rerun.

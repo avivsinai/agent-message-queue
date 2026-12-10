@@ -270,8 +270,8 @@ func (cfg ProjectConfig) Validate() error {
 	seenConsultantNs := make(map[int]struct{}, len(declarations))
 	legacyConsultant := false
 	for i, consultant := range declarations {
-		if consultant.N < 0 {
-			return fmt.Errorf("consultants[%d]: invalid consultant n %d", i, consultant.N)
+		if consultant.N < 0 || consultant.N > consultantMaxN {
+			return fmt.Errorf("consultants[%d]: invalid consultant n %d (maximum %d)", i, consultant.N, consultantMaxN)
 		}
 		n := consultant.N
 		if n == 0 {

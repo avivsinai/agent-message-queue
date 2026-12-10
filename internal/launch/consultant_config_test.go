@@ -115,6 +115,7 @@ func TestProjectConfigRejectsInvalidConsultantIdentities(t *testing.T) {
 		{name: "two legacy entries", raw: `"consultants":[{"program":"codex","model":"gpt-astra"},{"program":"agy","model":"neon"}]`, want: "at most one legacy consultant"},
 		{name: "legacy and explicit one", raw: `"consultants":[{"program":"codex","model":"gpt-astra"},{"n":1,"program":"agy","model":"neon"}]`, want: "duplicate consultant n 1"},
 		{name: "negative n", raw: `"consultants":[{"n":-1,"program":"codex","model":"gpt-astra"}]`, want: "invalid consultant n"},
+		{name: "above maximum n", raw: `"consultants":[{"n":9223372036854775807,"program":"codex","model":"gpt-astra"}]`, want: "maximum 9999"},
 		{name: "both declarations", raw: `"consultant":{"program":"codex","model":"gpt-astra"},"consultants":[{"n":2,"program":"agy","model":"neon"}]`, want: "mutually exclusive"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
