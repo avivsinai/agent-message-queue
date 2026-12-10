@@ -49,7 +49,7 @@ func PublicMessageKey(key string) string { return publicMessageKey(key) }
 // PublicProblems clones floor problems for a public rendering. Private checks
 // retain exact request keys for incident identity and owner joins.
 func PublicProblems(problems []Problem) []Problem {
-	out := slices.Clone(problems)
+	out := append([]Problem{}, problems...)
 	for i := range out {
 		out[i].Request = PublicMessageKey(out[i].Request)
 	}
