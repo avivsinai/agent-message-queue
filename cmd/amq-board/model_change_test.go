@@ -27,14 +27,15 @@ func modelChangeBody(id string) string {
 	return fmt.Sprintf(`{"action":"model.change.request","action_id":%q,"handle":"source-1","kind":"question","session":"source","current_model":"opus","model":"fast"}`, id)
 }
 
-func newModelChangeFixture(t *testing.T) *answerFixture {
+func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answerFixture {
 	t.Helper()
-	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "", func(f *answerFixture) {
+	options = append(options, func(f *answerFixture) {
 		f.sourceRoster = []board.RosterEntry{
 			{Session: "source", Handle: "source-lead", Role: "lead", Model: "fast", ValidHandle: true},
 			{Session: "source", Handle: "source-1", Role: "coder", Model: "opus", ValidHandle: true},
 		}
 	})
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "", options...)
 	f.run("init", "--root", f.rootDir, "--agents", "source-lead,source-1")
 	declareOwnerTestRole(t, f.rootDir, "source-lead", "lead")
 	declareOwnerTestRole(t, f.rootDir, "source-1", "coder")

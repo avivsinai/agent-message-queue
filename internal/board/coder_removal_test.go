@@ -1,6 +1,9 @@
 package board
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestDecodeCoderRemovalRequest(t *testing.T) {
 	valid := `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question"}`
@@ -20,6 +23,8 @@ func TestDecodeCoderRemovalRequest(t *testing.T) {
 		{name: "client context", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","context":{"lead":"spoof"}}`},
 		{name: "client lead", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","lead":"spoof"}`},
 		{name: "generation", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","generation":"1"}`},
+		{name: "model", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","model":"fast"}`},
+		{name: "current model", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","current_model":"opus"}`},
 		{name: "labels", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","labels":["spoof"]}`},
 		{name: "extra argv", body: `{"action":"team.coder.remove.request","action_id":"A-12345678-abcdefabcdef","session":"alpha","handle":"worker-1","kind":"question","argv":[]}`},
 	} {
@@ -28,6 +33,57 @@ func TestDecodeCoderRemovalRequest(t *testing.T) {
 				t.Fatal("invalid removal request decoded")
 			}
 		})
+	}
+}
+
+func TestCoderRemovalJournalPreservesCheckedScope(t *testing.T) {
+	store, _ := acquisitionTestStore(t)
+	q := AnswerRequest{Action: ActionRemoveCoder, ActionID: ownerSendStoreActionID("abc123abc123"), Session: "alpha", Handle: "worker-1", Kind: "question"}
+	if _, replay, err := store.ReserveOwnerCoderRemoval(q, "captain"); err != nil || replay {
+		t.Fatalf("reserve: replay %v, err %v", replay, err)
+	}
+	result := AnswerResult{ActionID: q.ActionID, ID: "message-1", Recipient: "captain", Thread: "p2p/captain__user"}
+	if err := store.CommitOwnerAction(q, OwnerActionPending, OwnerSendSent, result, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	saved, found, err := store.LookupOwnerAction(q)
+	if err != nil || !found {
+		t.Fatalf("lookup: found %v, err %v", found, err)
+	}
+	scope, valid := CoderRemovalScope(saved.Payload)
+	if !valid || scope.Session != "alpha" || scope.Handle != "worker-1" || scope.Lead != "captain" || saved.State != OwnerSendSent {
+		t.Fatalf("saved scope = %+v, state %q", scope, saved.State)
+	}
+	changed := q
+	changed.Handle = "other"
+	if _, _, err := store.LookupOwnerAction(changed); !errors.Is(err, ErrOwnerActionConflict) {
+		t.Fatalf("changed request error = %v", err)
+	}
+}
+
+func TestTeamCanRemoveCoder(t *testing.T) {
+	page := TeamSessionPage{OwnerSendHandle: "captain", LeadSession: &teamAgentFace{Handle: "captain", Role: "lead"}}
+	for _, tc := range []struct {
+		name, handle, role string
+		want               bool
+	}{
+		{name: "coder", handle: "worker", role: "coder", want: true},
+		{name: "consultant", handle: "worker", role: "consultant"},
+		{name: "lead", handle: "captain", role: "lead"},
+		{name: "reserved user", handle: "user", role: "coder"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := teamCanRemoveCoder(page, teamAgentFace{Handle: tc.handle, Role: tc.role}); got != tc.want {
+				t.Fatalf("eligibility = %v, want %v", got, tc.want)
+			}
+		})
+	}
+	if teamCanRemoveCoder(TeamSessionPage{}, teamAgentFace{Handle: "worker", Role: "coder"}) {
+		t.Fatal("a missing lead permits removal")
+	}
+	page.RecordReadError = true
+	if teamCanRemoveCoder(page, teamAgentFace{Handle: "worker", Role: "coder"}) {
+		t.Fatal("an unreadable record permits removal")
 	}
 }
 

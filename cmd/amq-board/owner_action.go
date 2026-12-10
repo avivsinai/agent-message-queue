@@ -181,6 +181,14 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 			return refuse("the team is closed or its lead changed")
 		}
 	}
+	if q.Action == board.ActionRemoveCoder {
+		projection = state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
+		if !recovering {
+			if _, err := board.SelectView(ctx, "team", state, &projection, true); err != nil {
+				return refuse("the team is closed or its lead changed")
+			}
+		}
+	}
 	var plan ownerActionPlan
 	if recovering {
 		var ok bool
