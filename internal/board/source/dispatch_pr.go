@@ -26,7 +26,7 @@ type dispatchPRRow struct {
 
 // ReadDispatchPR resolves the project origin and checks the exact linked pull request.
 // Search results are candidates; only an exact Bead trailer establishes a link.
-func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, requested int) (DispatchPR, error) {
+func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, requested int, finish bool) (DispatchPR, error) {
 	var result DispatchPR
 	linked := 0
 	if value, ok := strings.CutPrefix(external, "gh-"); ok {
@@ -53,6 +53,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if !ok {
 		return result, fmt.Errorf("origin does not identify a GitHub repository")
 	}
+	var multipleLinks bool
 	if bead && linked == 0 {
 		raw, err = run([]string{"gh", "pr", "list", "--repo", repo, "--state", "all", "--search", fmt.Sprintf("in:body \"%s\"", item), "--limit", "101", "--json", "number,body"})
 		if err != nil {
@@ -68,15 +69,24 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 		if len(candidates) > 100 {
 			return result, fmt.Errorf("PR search is incomplete; resolve the card's external reference")
 		}
+		matches := make(map[int]bool)
 		for _, row := range candidates {
 			a, b := beadTrailer(row.Body)
 			if a != item && b != item {
 				continue
 			}
-			if b != "" || (linked != 0 && linked != row.Number) {
+			if b != "" {
 				return result, fmt.Errorf("ambiguous PR association for %s", item)
 			}
+			matches[row.Number] = true
 			linked = row.Number
+		}
+		multipleLinks = len(matches) > 1
+		if multipleLinks {
+			if !finish || !matches[requested] || requested == 0 {
+				return result, fmt.Errorf("ambiguous PR association for %s", item)
+			}
+			linked = requested
 		}
 	}
 	if requested != 0 {
@@ -102,6 +112,11 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	trailer, other := beadTrailer(row.Body)
 	if trailer != "" && (trailer != item || other != "") {
 		return result, fmt.Errorf("PR #%d names a different or ambiguous item", linked)
+	}
+	// A finish that selects among several links relies on the selected PR's
+	// current trailer. Search alone cannot establish that it still names the item.
+	if multipleLinks && trailer != item {
+		return result, fmt.Errorf("PR #%d no longer names %s", linked, item)
 	}
 	result = DispatchPR{Number: linked, Linked: cardLinked || trailer == item, Repo: repo, State: row.State, Origin: origin, Head: row.HeadRefOid, Base: row.BaseRefName}
 	if row.State == "MERGED" {
