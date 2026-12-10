@@ -155,6 +155,38 @@ func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
 	}
 }
 
+func TestPublicPathModelIdempotentForUnnamedProject(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "repo")
+	alias := "beads:" + filepath.Join(root, ".beads") + ":task-1"
+	const nativeID = "aaaaaaaa-0000-4000-8000-000000000003"
+	nativePath := filepath.Join(root, "sessions", nativeID, "worktree")
+	model := Model{
+		Dir:                root,
+		Catalogue:          []TaskCatalogueEntry{{ID: "task-1", Authority: alias, Aliases: []string{alias}}},
+		RemovableWorktrees: []RemovableWorktree{{Path: nativePath, RemoveCommand: "remove " + nativeID}},
+	}
+	once := publicPathModel(model)
+	twice := publicPathModel(once)
+	onceJSON, err := json.Marshal(once)
+	if err != nil {
+		t.Fatal(err)
+	}
+	twiceJSON, err := json.Marshal(twice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(onceJSON, twiceJSON) {
+		t.Fatalf("second projection changed the public model:\n%s\n%s", onceJSON, twiceJSON)
+	}
+	if once.Catalogue[0].Authority != "beads:.beads:task-1" || once.RemovableWorktrees[0].RemoveCommand != "" || once.RemovableWorktrees[0].RemoveReason != privateWorktreeIDReason || bytes.Contains(onceJSON, []byte(nativeID)) {
+		t.Fatalf("unsafe or non-public projection: %s", onceJSON)
+	}
+	binding := PublicClaudeBindingKey(ClaudeListKey(filepath.Join(root, ".claude"), "private-list"))
+	if got := PublicClaudeBindingKey(binding); got != binding {
+		t.Fatalf("second binding projection changed %q to %q", binding, got)
+	}
+}
+
 func TestPublicClaudeBindingKeyRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()

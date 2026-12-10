@@ -22,7 +22,11 @@ func publicSourceAlias(project, alias string) string {
 	if separator <= 0 || separator == len(rest)-1 {
 		return alias
 	}
-	label := projectLabel(project, rest[:separator])
+	path := rest[:separator]
+	if !filepath.IsAbs(path) {
+		return alias
+	}
+	label := projectLabel(project, path)
 	if label == "" {
 		return alias
 	}
@@ -133,7 +137,7 @@ func publicPathModel(m Model) Model {
 	m.RemovableWorktrees = append([]RemovableWorktree(nil), m.RemovableWorktrees...)
 	for i := range m.RemovableWorktrees {
 		m.RemovableWorktrees[i].Label = publicWorktreeLabel(m.RemovableWorktrees[i])
-		if ValidHarnessID(filepath.Base(m.RemovableWorktrees[i].Path)) {
+		if worktreePathHasNativeID(m.RemovableWorktrees[i].Path) {
 			m.RemovableWorktrees[i].RemoveCommand = ""
 			if m.RemovableWorktrees[i].RemoveReason == "" {
 				m.RemovableWorktrees[i].RemoveReason = privateWorktreeIDReason
@@ -158,7 +162,7 @@ func (s Snapshot) configuredProject() string {
 // retaining a copyable key for UnbindClaudeListKey.
 func PublicClaudeBindingKey(key string) string {
 	var parts [2]string
-	if json.Unmarshal([]byte(key), &parts) != nil || !nativeName.MatchString(parts[1]) || len(parts[1]) > 256 {
+	if json.Unmarshal([]byte(key), &parts) != nil || !filepath.IsAbs(parts[0]) || !nativeName.MatchString(parts[1]) || len(parts[1]) > 256 {
 		return key
 	}
 	return ClaudeListKey(projectLabel("", parts[0]), opaqueContainerRef(claudeTasksSource, parts[1]).ID)

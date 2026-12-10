@@ -68,7 +68,7 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 			continue
 		}
 		removeCommand, ok := removeWorktreeCommand(m.Dir, entry.Path)
-		if !ok && !ValidHarnessID(filepath.Base(canonicalWorktreePath(entry.Path))) {
+		if !ok && !worktreePathHasNativeID(canonicalWorktreePath(entry.Path)) {
 			log.Printf("amq-board: skipping one merged clean worktree: no safe removal command")
 			continue
 		}
@@ -96,14 +96,29 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 	}
 }
 
+func worktreePathHasNativeID(path string) bool {
+	for _, segment := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
+		if ValidHarnessID(segment) {
+			return true
+		}
+	}
+	return false
+}
+
 func removeWorktreeCommand(projectDir, path string) (string, bool) {
+	if hasControl(projectDir) || hasControl(path) {
+		return "", false
+	}
 	path = canonicalWorktreePath(path)
-	if ValidHarnessID(filepath.Base(path)) {
+	if worktreePathHasNativeID(path) {
 		return "", false
 	}
 	projectRoot := canonicalWorktreePath(projectDir)
 	if projectRoot != "" {
 		if rel, err := filepath.Rel(projectRoot, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if hasControl(rel) || worktreePathHasNativeID(rel) {
+				return "", false
+			}
 			argv := workspace.RemoveCommandArgv(projectDir, path)
 			if argv != nil {
 				return Quote(argv), true
@@ -114,6 +129,9 @@ func removeWorktreeCommand(projectDir, path string) (string, bool) {
 	home = canonicalWorktreePath(home)
 	if home != "" {
 		if rel, err := filepath.Rel(home, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if hasControl(rel) || worktreePathHasNativeID(rel) {
+				return "", false
+			}
 			return `git worktree remove -- "$HOME"/` + Quote([]string{filepath.ToSlash(rel)}), true
 		}
 	}

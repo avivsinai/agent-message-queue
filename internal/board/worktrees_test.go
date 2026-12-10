@@ -34,9 +34,19 @@ func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
 	if !ok || command != "git worktree remove -- ./.worktrees/kit" {
 		t.Fatalf("project-relative worktree command = %q, %v", command, ok)
 	}
-	native := filepath.Join(home, ".claude", "worktrees", "aaaaaaaa-0000-4000-8000-000000000001")
+	nativeID := "aaaaaaaa-0000-4000-8000-000000000001"
+	native := filepath.Join(home, ".claude", "worktrees", nativeID)
 	if command, ok := removeWorktreeCommand(t.TempDir(), native); ok || command != "" {
 		t.Fatalf("native-ID worktree acquired an executable public command %q", command)
+	}
+	ancestor := filepath.Join(home, ".claude", "sessions", nativeID, "worktree")
+	if command, ok := removeWorktreeCommand(t.TempDir(), ancestor); ok || command != "" {
+		t.Fatalf("native-ID ancestor acquired an executable public command %q", command)
+	}
+	for _, path := range []string{filepath.Join(home, "worktrees", "bad\npath"), filepath.Join(home, "proj", ".worktrees", "bad\npath")} {
+		if command, ok := removeWorktreeCommand(filepath.Join(home, "proj"), path); ok || command != "" || strings.ContainsAny(command, "\r\n") {
+			t.Fatalf("control path acquired an executable public command %q", command)
+		}
 	}
 }
 
@@ -395,19 +405,25 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	nativeID := "aaaaaaaa-0000-4000-8000-000000000001"
 	nativePath := filepath.Join(tmp, "worktrees", nativeID)
 	runGit(repo, "worktree", "add", "--detach", nativePath, "origin/main")
+	ancestorID := "aaaaaaaa-0000-4000-8000-000000000002"
+	ancestorPath := filepath.Join(tmp, "sessions", ancestorID, "worktree")
+	runGit(repo, "worktree", "add", "--detach", ancestorPath, "origin/main")
 	nativeModel := Model{Dir: repo, GeneratedAt: now, Stations: []Station{}}
 	nativeView, err := SelectView(ctx, "floor", state, &nativeModel, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var nativeRow *RemovableWorktree
+	var nativeRow, ancestorRow *RemovableWorktree
 	for i := range nativeModel.RemovableWorktrees {
-		if nativeModel.RemovableWorktrees[i].Path == nativePath {
+		switch nativeModel.RemovableWorktrees[i].Path {
+		case nativePath:
 			nativeRow = &nativeModel.RemovableWorktrees[i]
+		case ancestorPath:
+			ancestorRow = &nativeModel.RemovableWorktrees[i]
 		}
 	}
-	if nativeRow == nil || nativeRow.RemoveReason != privateWorktreeIDReason || nativeRow.RemoveCommand != "" {
-		t.Fatalf("native-ID worktree row = %+v", nativeModel.RemovableWorktrees)
+	if nativeRow == nil || nativeRow.RemoveReason != privateWorktreeIDReason || nativeRow.RemoveCommand != "" || ancestorRow == nil || ancestorRow.RemoveReason != privateWorktreeIDReason || ancestorRow.RemoveCommand != "" {
+		t.Fatalf("native-ID worktree rows = %+v", nativeModel.RemovableWorktrees)
 	}
 	var nativeHTML, nativeText bytes.Buffer
 	if err := WriteHTML(&nativeHTML, nativeModel, ""); err != nil {
@@ -422,7 +438,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	}
 	nativeLabel := "worktrees/" + opaqueContainerRef("cwd", nativeID).String()
 	for _, output := range []string{nativeHTML.String(), nativeText.String(), string(nativeJSON)} {
-		if !strings.Contains(output, nativeLabel) || !strings.Contains(output, privateWorktreeIDReason) || strings.Contains(output, nativeID) {
+		if !strings.Contains(output, nativeLabel) || !strings.Contains(output, privateWorktreeIDReason) || strings.Contains(output, nativeID) || strings.Contains(output, ancestorID) {
 			t.Fatalf("native-ID worktree output lost its row or reason: %s", output)
 		}
 	}
