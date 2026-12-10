@@ -121,9 +121,9 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 					return []byte(fmt.Sprintf(`[{"id":"work-6enc","status":%q,"assignee":%q}]`, status, assignee)), nil
 				case argv[1] == "update":
 					updates = append(updates, argv)
-					// bd does not allow a holder overwrite without --force.
-					if holder == "predecessor" && assignee == "first" && !slices.Contains(argv, "--force") {
-						return nil, fmt.Errorf("cannot reassign work-6enc: held by first (in_progress)")
+					// The holder precondition authorizes transfer and enforces CAS.
+					if holder == "predecessor" && assignee == "first" && !slices.Contains(argv, "--if-assignee") {
+						return nil, fmt.Errorf("cannot reassign work-6enc without holder precondition")
 					}
 					for i, arg := range argv {
 						if arg == "--assignee" {
@@ -154,7 +154,7 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(updates) != 2 || !slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": ""}[holder] {
+			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": ""}[holder] {
 				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
 			}
 			dispatchResult(t, root, run, args...)
