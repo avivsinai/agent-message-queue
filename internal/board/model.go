@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // Schema names the JSON face.
@@ -104,7 +105,10 @@ type Model struct {
 	Asks []Ask `json:"asks"`
 	// openWork records every non-human open todo and review_request obligation
 	// (timed or untimed) so idle-seat and silence checks see active work.
-	openWork     []openWorkAsk
+	openWork []openWorkAsk
+	// obligations is the retained reduction used by Requests and the folded
+	// older-obligation presentation. It never becomes current open work.
+	obligations  map[string][]*thread.Obligation
 	requestedPRs map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
 	reviewedPRs  map[string]amqPRReview // Open PR refs with AMQ review_response observations.
 	// UnreachableRequesters groups the asks whose requester project cannot

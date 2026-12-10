@@ -188,24 +188,30 @@ func renderedOwnerPanels(t *testing.T, m Model) []string {
 		t.Fatal("missing Inbox text section")
 	}
 	section, _, _ = strings.Cut(section, "\n== ")
-	_, panel, found := strings.Cut(html, `id="needs-you"`)
+	_, panel, found := strings.Cut(html, `<div class="inbox-decisions">`)
 	if !found {
-		t.Fatal("missing Needs you HTML panel")
+		t.Fatal("missing Inbox decisions panel")
 	}
-	panel, _, _ = strings.Cut(panel, "</section>")
+	panel, _, _ = strings.Cut(panel, `<details class="inbox-answered`)
 	return []string{section, panel}
 }
 
-// The first real project run of 0.154.0 showed 13 owner requests from two to
-// four months ago that the ordinary workflow could no longer close.
-func TestExpiredOwnerQuestionLeavesNeedsYouAndHeadline(t *testing.T) {
+// Expired requests stay out of the current count, but unresolved owner
+// questions remain answerable in the folded older-obligation group.
+func TestExpiredOwnerQuestionStaysInOlderObligationsWithoutCurrentCount(t *testing.T) {
 	q := requestMessage("expired", "question", "work", "lead", []string{reservedHuman}, "s1", requestNow.Add(-60*24*time.Hour))
 	m := requestSnapshot(q).Project(DefaultConfig(), requestNow, "test")
 	m.PublishedAt = requestNow
 	m.Stale = false
+	if m.Inbox.Older == nil || len(m.Inbox.Older.Owner) != 1 || len(m.Inbox.Older.Owner[0].Answer) == 0 {
+		t.Fatalf("expired owner question lost its answer: %+v", m.Inbox.Older)
+	}
 	for _, panel := range renderedOwnerPanels(t, m) {
-		if strings.Contains(panel, q.Subject) {
-			t.Errorf("expired owner question visible: %s", panel)
+		if !strings.Contains(panel, q.Subject) {
+			t.Errorf("older owner question not visible: %s", panel)
+		}
+		if strings.Contains(panel, "1 wait") {
+			t.Errorf("older owner question became current: %s", panel)
 		}
 	}
 	var text strings.Builder
@@ -414,8 +420,8 @@ func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testin
 	if strings.Contains(expPage, "obligation closed") || strings.Contains(expText, "obligation closed") {
 		t.Fatalf("expired partial request falsely claimed obligation closed:\n%s", expText)
 	}
-	if !strings.Contains(expPage, "obligation out of window") || !strings.Contains(expText, "obligation out of window") {
-		t.Fatalf("expired partial request did not report out of window:\n%s", expText)
+	if !strings.Contains(expPage, "open before the obligation window") || !strings.Contains(expText, "open before the obligation window") {
+		t.Fatalf("out of window now reports open before the obligation window:\n%s", expText)
 	}
 
 	// Review finding (agent-message-queue-4x4f): an empty-body status whose

@@ -318,6 +318,14 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		p.BrandView = p.DefaultView
 	}
 	sections := make([]viewSection, 0, len(views))
+	for i := range p.Inbox.Items {
+		p.Inbox.Items[i].WriteToken = p.WriteToken
+	}
+	if p.Inbox.Older != nil {
+		for i := range p.Inbox.Older.Owner {
+			p.Inbox.Older.Owner[i].WriteToken = p.WriteToken
+		}
+	}
 	for _, v := range views {
 		if v.nav == cliOnly {
 			continue

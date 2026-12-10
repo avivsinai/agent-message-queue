@@ -22,7 +22,8 @@ func actionButtonLabel(action Action, label string) string {
 type pageInbox struct {
 	Headline, More string
 	Count          int
-	Items          []pageInboxItem
+	Items          []inboxTemplateItem
+	Older          *pageOlderObligations
 	Answered       []pageAnswered
 	Decided        []pageDecided
 	DecidedWindow  string
@@ -34,6 +35,25 @@ type pageInbox struct {
 	MaxAge  string
 	// shown holds the anchors of the rendered items.
 	shown map[string]bool
+}
+
+type inboxTemplateItem struct {
+	pageInboxItem
+	WriteToken  string
+	AnswerLimit string
+}
+
+type pageOlderObligations struct {
+	Window       string
+	Total        int
+	Owner        []inboxTemplateItem
+	Live         int
+	OffOrDormant int
+	Agents       []OlderAgent
+}
+
+func newInboxTemplateItem(it OwnerItem, now time.Time, writeToken string, answerLimit string) inboxTemplateItem {
+	return inboxTemplateItem{pageInboxItem: buildInboxItem(it, now), WriteToken: writeToken, AnswerLimit: answerLimit}
 }
 
 // pageAnswered is one closed-history row: the chosen words, when, and the
@@ -171,7 +191,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 			blocking++
 		}
 		if i < viewLimit {
-			item := buildInboxItem(it, now)
+			item := newInboxTemplateItem(it, now, "", answerTextLimit())
 			p.shown[item.ID] = true
 			p.Items = append(p.Items, item)
 		}
@@ -209,6 +229,13 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	for _, mail := range inbox.Mail {
 		pm := pageMail{ID: inboxAnchor("mail/" + mail.Session), Session: clean(sessionLabel(mail.Session)), Counts: pluralize(mail.Unread, "unread message") + ", oldest " + age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
 		p.Mail = append(p.Mail, pm)
+	}
+	if inbox.Older != nil {
+		older := &pageOlderObligations{Window: formatConfiguredDuration(inbox.Older.Window), Total: inbox.Older.Total, Live: inbox.Older.Live, OffOrDormant: inbox.Older.OffOrDormant + inbox.Older.Unknown, Agents: inbox.Older.Agents}
+		for _, it := range inbox.Older.Owner {
+			older.Owner = append(older.Owner, newInboxTemplateItem(it, now, "", answerTextLimit()))
+		}
+		p.Older = older
 	}
 	if inbox.OldMail != nil {
 		om := &pageOldMail{

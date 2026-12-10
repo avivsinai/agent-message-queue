@@ -663,7 +663,8 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
 		r.SettleReason = settledRequestReason(x, r)
-		if r.Open && r.SettleReason != "" {
+		unresolved := olderRequestUnresolved(obligations[key])
+		if (r.Open || unresolved) && r.SettleReason != "" {
 			r.StaleResolved = true
 			r.SettleBy = settledParticipants(obligations[key])
 			r.SettleCommand, r.Settlement = settleCommand(obligations[key], r.Message)
@@ -1063,7 +1064,7 @@ func formatObligationState(r Request) string {
 	case ObligationClosed:
 		return "obligation closed"
 	case ObligationExpired:
-		return "obligation out of window"
+		return "open before the obligation window"
 	default:
 		return "obligation unknown"
 	}
