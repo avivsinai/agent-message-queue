@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -131,7 +134,7 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 			t.Fatalf("models text exit = %d", code)
 		}
 	})
-	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · 75% (30 findings / 40 settled tasks) -> 29.2% (7 findings / 24 settled tasks)", "verified true"} {
+	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · 75% (n=40) -> unknown (n=24)", "in progress (24 of 30, ends 16 Dec 2026 21:00 UTC)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("models text lacks %q:\n%s", want, text)
 		}
@@ -147,9 +150,14 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Schema != 1 || got.QualityChange == nil || got.QualityChange.Current.Rate == nil || *got.QualityChange.Current.Rate != 7.0/24.0 {
+	if got.Schema != 1 || got.QualityChange == nil || got.QualityChange.Current.Rate != nil || got.QualityChange.Current.N != 24 || got.QualityChange.ReviewDue {
 		t.Fatalf("models JSON = %s", output)
 	}
+}
+
+func modelsCommandEntry(message board.Message) thread.Entry {
+	return thread.Entry{ID: message.ID, Thread: message.Thread, From: message.From, To: message.To, Subject: message.Subject,
+		Kind: message.Kind, Labels: message.Labels, Refs: message.Refs, Context: message.Context, Created: message.Created}
 }
 
 func TestModelsCommandReadsPublishedHistory(t *testing.T) {
@@ -167,13 +175,47 @@ func TestModelsCommandReadsPublishedHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	observed := time.Now().UTC()
-	if _, err := fixture.store.CommitState(t.Context(), board.Acquisition{
+	started := time.Now().UTC().Add(-14*24*time.Hour - 2*time.Hour).Truncate(time.Second)
+	observed := started.Add(14*24*time.Hour + 2*time.Hour)
+	if err := team.EnsureRecord(fixture.store.BaseRoot, team.Record{
+		Schema: 1, Name: "example", Repo: fixture.projectDir, Session: "example", State: "open",
+		SubjectDigest: "sha256:" + strings.Repeat("b", 64),
+		Lead:          team.Seat{Handle: "example-lead", Program: "native-harness", Model: "review-model", Worktree: fixture.projectDir},
+		Coders:        []team.Seat{{Handle: "example-1", Program: "native-harness", Model: "model-a", Worktree: fixture.projectDir}},
+		CreatedUTC:    started.Add(-time.Hour).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	change := modelsCommandChange(board.ModelsReport{Window: board.ModelsWindow{Since: started}})
+	change.Context["model"] = "model-a"
+	entries := []thread.Entry{
+		{ID: "delivery", Thread: "work/example", From: "example-1", To: []string{"example-lead"}, Kind: "handoff", Created: started.Add(10 * time.Minute).Format(time.RFC3339Nano),
+			Labels: []string{"task:t-example"}, Context: map[string]any{"event": "delivered", "task": "t-example", "sha": strings.Repeat("a", 40), "size": "S"}},
+		{ID: "review", Thread: "work/example", From: "example-lead", To: []string{"example-1"}, Kind: "review_response", Created: started.Add(20 * time.Minute).Format(time.RFC3339Nano),
+			Labels: []string{"task:t-example"}, Context: map[string]any{"event": "reviewed", "task": "t-example", "verdict": "fix", "round": 1, "false_done": false,
+				"findings": []any{map[string]any{"sev": "high", "miss": "X1", "in_brief": true}}}},
+		{ID: "after-window", Thread: "work/after", From: "example-1", To: []string{"example-lead"}, Kind: "handoff", Created: started.Add(14*24*time.Hour + 30*time.Minute).Format(time.RFC3339Nano),
+			Labels: []string{"task:t-after"}, Context: map[string]any{"event": "delivered", "task": "t-after", "sha": strings.Repeat("b", 40), "size": "S"}},
+		modelsCommandEntry(change),
+	}
+	acquisition := board.Acquisition{
 		ProjectID: initial.ProjectID,
 		Input: board.Input{Dir: fixture.projectDir, Now: observed, Results: []board.NamedResult{
+			{Name: "amq", Result: board.Result{Status: board.StatusOK, Roster: []board.RosterEntry{{Session: "example", Handle: "example-1", StartedAt: started.Add(-time.Hour)}}, ObservedAt: observed}},
 			{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: observed}},
 		}},
-	}); err != nil {
+	}
+	for _, entry := range entries {
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(raw)
+		hash := hex.EncodeToString(digest[:])
+		acquisition.Messages = append(acquisition.Messages, board.MessageFromEntry(fixture.store.BaseRoot, filepath.Join(fixture.store.BaseRoot, "example"), "example", entry, hash))
+		acquisition.Evidence = append(acquisition.Evidence, raw)
+	}
+	if _, err := fixture.store.CommitState(t.Context(), acquisition); err != nil {
 		t.Fatal(err)
 	}
 	t.Chdir(fixture.projectDir)
@@ -188,7 +230,9 @@ func TestModelsCommandReadsPublishedHistory(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &report); err != nil {
 		t.Fatal(err)
 	}
-	if report.Schema != 1 || report.Window.Covered || report.Window.UnknownCode != "history_incomplete" || report.Models == nil || len(report.Models) != 0 {
+	changeReport := report.QualityChange
+	if report.Schema != 1 || changeReport == nil || !changeReport.Current.Verified || changeReport.Current.Rate == nil ||
+		*changeReport.Current.Rate != 1 || changeReport.Current.N != 1 || changeReport.TasksSinceStart != 2 || !changeReport.ReviewDue || !changeReport.Current.Until.Equal(started.Add(14*24*time.Hour)) {
 		t.Fatalf("models command report = %s", output)
 	}
 }

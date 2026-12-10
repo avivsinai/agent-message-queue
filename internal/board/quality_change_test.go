@@ -68,11 +68,12 @@ func TestQualityChangeEvaluation(t *testing.T) {
 		rate     float64
 		due      bool
 	}{
-		{name: "partial window", now: started.Add(47 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 30, WindowFindings: 6, WindowComplete: true, TasksSinceStart: 30}, due: true},
-		{name: "incomplete coverage", now: started.Add(48 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 30, WindowFindings: 6, TasksSinceStart: 30}, due: true},
-		{name: "full complete window", now: started.Add(48 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 30, WindowFindings: 6, WindowComplete: true, TasksSinceStart: 30}, verified: true, rate: 0.2, due: true},
-		{name: "no measured tasks", now: started.Add(48 * time.Hour), metrics: QualityChangeMetrics{WindowComplete: true}},
-		{name: "fourteen days", now: started.Add(14 * 24 * time.Hour), metrics: QualityChangeMetrics{WindowComplete: true}, due: true},
+		{name: "in progress", now: started.Add(2 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(14 * 24 * time.Hour), WindowTasks: 24, WindowFindings: 6, WindowComplete: true, TasksSinceStart: 24}},
+		{name: "thirty tasks closes the window", now: started.Add(2 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(2 * time.Hour), WindowTasks: 30, WindowFindings: 6, WindowComplete: true, TasksSinceStart: 30}, verified: true, rate: 0.2, due: true},
+		{name: "incomplete coverage", now: started.Add(2 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(2 * time.Hour), WindowTasks: 30, WindowFindings: 6, TasksSinceStart: 30}, due: true},
+		{name: "fourteen days closes the window", now: started.Add(14 * 24 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(14 * 24 * time.Hour), WindowTasks: 4, WindowFindings: 1, WindowComplete: true, TasksSinceStart: 4}, verified: true, rate: 0.25, due: true},
+		{name: "no measured tasks", now: started.Add(14 * 24 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(14 * 24 * time.Hour), WindowComplete: true}, due: true},
+		{name: "clock before start", now: started, metrics: QualityChangeMetrics{WindowUntil: started.Add(14 * 24 * time.Hour), WindowComplete: false}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -83,7 +84,7 @@ func TestQualityChangeEvaluation(t *testing.T) {
 			if test.verified && (got.Current.Rate == nil || *got.Current.Rate != test.rate) {
 				t.Fatalf("current rate = %v, want %v", got.Current.Rate, test.rate)
 			}
-			if test.verified && (!got.Current.Since.Equal(started) || !got.Current.Until.Equal(started.Add(48*time.Hour))) {
+			if test.verified && (!got.Current.Since.Equal(started) || !got.Current.Until.Equal(test.metrics.WindowUntil)) {
 				t.Fatalf("current window = [%s, %s)", got.Current.Since, got.Current.Until)
 			}
 			if !test.verified && got.Current.Rate != nil {

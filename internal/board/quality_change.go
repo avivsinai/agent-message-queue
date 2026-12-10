@@ -31,11 +31,11 @@ type QualityChange struct {
 	WindowSeconds int64     `json:"window_seconds"`
 }
 
-// QualityChangeMetrics measures the change's model and miss after Started.
-// Window fields cover [Started, Started+baseline duration). TasksSinceStart
-// covers all tasks since Started so the review threshold does not stop at the
-// comparison window's end.
+// QualityChangeMetrics measures [Started, WindowUntil]. The window closes at
+// the 30th matching delivery or Started+14d, whichever comes first.
+// TasksSinceStart also counts later deliveries so progress remains accurate.
 type QualityChangeMetrics struct {
+	WindowUntil     time.Time
 	WindowTasks     int
 	WindowFindings  int
 	WindowComplete  bool
@@ -43,7 +43,7 @@ type QualityChangeMetrics struct {
 }
 
 // QualityMeasurement is a miss rate over N delivered tasks. Rate is nil until
-// the full comparison window has complete coverage and at least one task.
+// the comparison window closes with complete coverage and at least one task.
 type QualityMeasurement struct {
 	Rate     *float64  `json:"rate"`
 	N        int       `json:"n"`
@@ -137,22 +137,23 @@ func validQualityMiss(miss string) bool {
 	return len(miss) == 2 && miss[0] == 'X' && miss[1] >= '1' && miss[1] <= '8'
 }
 
-// Evaluate compares an equal-length post-change window with the baseline.
+// Evaluate reports the current measurement through one comparison window.
 func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) QualityChangeEvaluation {
-	period := time.Duration(c.WindowSeconds) * time.Second
-	since := c.Started
-	until := since.Add(period)
+	until := metrics.WindowUntil
+	if until.IsZero() {
+		until = c.Started.Add(QualityChangeMaxAge)
+	}
+	due := metrics.TasksSinceStart >= QualityChangeTaskThreshold || !now.Before(c.Started.Add(QualityChangeMaxAge))
 	current := QualityMeasurement{
-		N: metrics.WindowTasks, Since: since, Until: until,
+		N: metrics.WindowTasks, Since: c.Started, Until: until,
 		Complete: metrics.WindowComplete,
-		Verified: !now.Before(until) && metrics.WindowComplete && metrics.WindowTasks > 0,
+		Verified: due && metrics.WindowComplete && metrics.WindowTasks > 0,
 	}
 	if current.Verified {
 		rate := float64(metrics.WindowFindings) / float64(metrics.WindowTasks)
 		current.Rate = &rate
 	}
 	return QualityChangeEvaluation{
-		Change: c, Current: current, TasksSinceStart: metrics.TasksSinceStart,
-		ReviewDue: metrics.TasksSinceStart >= QualityChangeTaskThreshold || !now.Before(c.Started.Add(QualityChangeMaxAge)),
+		Change: c, Current: current, TasksSinceStart: metrics.TasksSinceStart, ReviewDue: due,
 	}
 }

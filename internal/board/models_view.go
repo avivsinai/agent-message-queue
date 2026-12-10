@@ -418,7 +418,7 @@ func writeModelsText(b *strings.Builder, m Model) {
 		if change.ReviewDue {
 			b.WriteString("  Keep or roll back now.\n")
 		} else {
-			b.WriteString("  Keep or roll back after 30 tasks or 14 days.\n")
+			fmt.Fprintf(b, "  in progress (%d of 30, ends %s).\n", change.TasksSinceStart, modelsTime(change.Current.Until))
 		}
 	}
 }

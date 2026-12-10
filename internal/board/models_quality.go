@@ -26,9 +26,8 @@ type ModelGateResult struct {
 	Count  int    `json:"count,omitempty"`
 }
 
-// AttachQualityChange adds the open template change to the shared report. An
-// exact report-window match is reused; any other start gets its own history
-// window and a separate post-start task count.
+// AttachQualityChange adds the open template change to the shared report.
+// All time bounds come from the published snapshot, not the reader's clock.
 func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error {
 	if report == nil {
 		return nil
@@ -37,26 +36,43 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	if err != nil || change == nil {
 		return err
 	}
-	until := change.Started.Add(time.Duration(change.WindowSeconds) * time.Second)
-	historyReport := *report
-	exact := report.Window.Since.Equal(change.Started) && report.Window.Until.Equal(until)
-	if !exact {
-		history, err := s.ModelHistory(change.Started, until)
+	latest := change.Started.Add(QualityChangeMaxAge)
+	if !now.After(change.Started) {
+		evaluation := change.Evaluate(QualityChangeMetrics{WindowUntil: latest}, now)
+		report.QualityChange = &evaluation
+		return nil
+	}
+
+	observed, err := s.ModelHistory(change.Started, now)
+	if err != nil {
+		return err
+	}
+	exact := report.Window.Since.Equal(change.Started) && report.Window.Until.Equal(now)
+	tasksSinceStart := qualityChangeWindowMetrics(observed.Report, *change).WindowTasks
+	if exact {
+		tasksSinceStart = qualityChangeWindowMetrics(*report, *change).WindowTasks
+	}
+	until, historyUntil := latest, latest
+	if cutoff := qualityChangeThirtiethDelivery(observed.Tasks, *change); cutoff != nil && cutoff.Before(latest) {
+		until = *cutoff
+		historyUntil = cutoff.Add(time.Nanosecond) // include the threshold delivery
+	} else if now.Before(latest) {
+		historyUntil = now
+	}
+	historyReport := observed.Report
+	if exact {
+		historyReport = *report
+	}
+	if !historyUntil.Equal(now) {
+		history, err := s.ModelHistory(change.Started, historyUntil)
 		if err != nil {
 			return err
 		}
 		historyReport = history.Report
 	}
 	metrics := qualityChangeWindowMetrics(historyReport, *change)
-	if exact && now.Equal(until) {
-		metrics.TasksSinceStart = metrics.WindowTasks
-	} else {
-		history, err := s.ModelHistory(change.Started, now)
-		if err != nil {
-			return err
-		}
-		metrics.TasksSinceStart = qualityChangeTaskCount(history.Report, *change)
-	}
+	metrics.TasksSinceStart = tasksSinceStart
+	metrics.WindowUntil = until
 	evaluation := change.Evaluate(metrics, now)
 	report.QualityChange = &evaluation
 	return nil
@@ -65,7 +81,7 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 func qualityChangeWindowMetrics(report ModelsReport, change QualityChange) QualityChangeMetrics {
 	metrics := QualityChangeMetrics{WindowComplete: report.Window.Covered}
 	for _, model := range report.Models {
-		if model.Model != change.Model || (model.Size != "" && model.Size != "all") {
+		if !sameQualityModel(model.Model, change.Model) || (model.Size != "" && model.Size != "all") || !hasAttributedTasks(model) {
 			continue
 		}
 		metrics.WindowTasks += model.Tasks.Delivered - model.Tasks.AwaitingReview
@@ -78,14 +94,25 @@ func qualityChangeWindowMetrics(report ModelsReport, change QualityChange) Quali
 	return metrics
 }
 
-func qualityChangeTaskCount(report ModelsReport, change QualityChange) int {
-	tasks := 0
-	for _, model := range report.Models {
-		if model.Model == change.Model && (model.Size == "" || model.Size == "all") {
-			tasks += model.Tasks.Delivered - model.Tasks.AwaitingReview
+func sameQualityModel(a, b string) bool {
+	a, b = NormalizeModelID(a), NormalizeModelID(b)
+	return a != "" && a == b
+}
+
+func qualityChangeThirtiethDelivery(tasks []ModelTask, change QualityChange) *time.Time {
+	var delivered []time.Time
+	for _, task := range tasks {
+		if !sameQualityModel(task.Model, change.Model) || !ModelAttributionUsable(task.Model, task.ModelStatus) || task.DeliveredAt == nil || task.DeliveredAt.Before(change.Started) {
+			continue
+
 		}
+		delivered = append(delivered, *task.DeliveredAt)
 	}
-	return tasks
+	if len(delivered) < QualityChangeTaskThreshold {
+		return nil
+	}
+	slices.SortFunc(delivered, time.Time.Compare)
+	return &delivered[QualityChangeTaskThreshold-1]
 }
 
 // ModelGate evaluates tuner or audit without starting either workflow.

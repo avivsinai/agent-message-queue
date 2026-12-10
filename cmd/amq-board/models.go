@@ -44,7 +44,7 @@ func runModels(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
 		return exitGeneral
 	}
-	return modelsPublishedAt(opts, state, cfg, fresh, time.Now(), func(state board.Snapshot, since, until time.Time) (board.ModelHistory, error) {
+	return modelsPublishedAt(opts, state, cfg, fresh, state.SourceObservedAt(fresh), func(state board.Snapshot, since, until time.Time) (board.ModelHistory, error) {
 		return state.ModelHistory(since, until)
 	})
 }

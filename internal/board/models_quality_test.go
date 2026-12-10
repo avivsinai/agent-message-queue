@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -25,14 +26,14 @@ func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 7.0/24.0 || got.Current.N != 24 || got.ReviewDue {
+	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 24 || got.TasksSinceStart != 24 || got.ReviewDue {
 		t.Fatalf("quality evaluation = %+v", got)
 	}
 	var text strings.Builder
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Quality change: example/large X1 · 75% (30 findings / 40 settled tasks) -> 29.2% (7 findings / 24 settled tasks)", "verified true", "Keep or roll back after 30 tasks or 14 days"} {
+	for _, want := range []string{"Quality change: example/large X1 · 75% (n=40) -> unknown (n=24)", "verified false", "in progress (24 of 30, ends 16 Dec 2026 21:00 UTC)"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("Models text lacks %q:\n%s", want, text.String())
 		}
@@ -68,20 +69,54 @@ func TestAttachQualityChangeReadsItsOwnHistoryWindow(t *testing.T) {
 		modelHistoryDelivery("t-example", strings.Repeat("a", 40), "S"), "task:t-example")
 	modelHistoryEvent(t, &state, created, "review", "alpha", "alpha-lead", "review_response", 31,
 		modelHistoryReview("t-example", "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:t-example")
+	modelHistoryEvent(t, &state, created, "after-window", "alpha", "alpha-1", "handoff", 10+14*24*60+30,
+		modelHistoryDelivery("t-after", strings.Repeat("b", 40), "S"), "task:t-after")
 	change := qualityChangeMessage("change", started)
-	change.Context["model"] = "model-a"
+	change.Context["model"] = " Anthropic/Model-A [tag] "
 	change.Context["baseline_since"] = started.Add(-80 * time.Minute).Format(time.RFC3339Nano)
 	change.Context["baseline_until"] = started.Format(time.RFC3339Nano)
 	change.Context["started"] = started.Format(time.RFC3339Nano)
 	change.Context["window_seconds"] = 4800.0
 	state.Messages[change.Key] = change
-	now := started.Add(80 * time.Minute)
+	early := ModelsReport{}
+	if err := state.AttachQualityChange(&early, started); err != nil {
+		t.Fatal(err)
+	}
+	if early.QualityChange == nil || early.QualityChange.Current.N != 0 || early.QualityChange.ReviewDue {
+		t.Fatalf("clock-skew evaluation = %+v", early.QualityChange)
+	}
+	now := started.Add(14*24*time.Hour + time.Hour)
 	report := ModelsReport{Schema: 1, Generated: now, Window: ModelsWindow{Since: now.Add(-time.Hour), Until: now, Covered: true}, Models: []ModelQuality{}}
 	if err := state.AttachQualityChange(&report, now); err != nil {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 1 || got.TasksSinceStart != 1 {
+	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 1 || got.TasksSinceStart != 2 {
+		t.Fatalf("quality evaluation = %+v", got)
+	}
+}
+
+func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
+	state, started := modelHistoryFixture(t)
+	for i := 1; i <= 31; i++ {
+		task := fmt.Sprintf("t-%02d", i)
+		modelHistoryEvent(t, &state, started, fmt.Sprintf("d-%02d", i), "alpha", "alpha-1", "handoff", 4*i,
+			modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
+		if i == 1 {
+			modelHistoryEvent(t, &state, started, "r-01", "alpha", "alpha-lead", "review_response", 4*i+1,
+				modelHistoryReview(task, "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:"+task)
+		}
+	}
+	change := qualityChangeMessage("change", started)
+	change.Context["model"] = "model-a"
+	state.Messages[change.Key] = change
+	now := started.Add(3 * time.Hour)
+	report := ModelsReport{}
+	if err := state.AttachQualityChange(&report, now); err != nil {
+		t.Fatal(err)
+	}
+	got := report.QualityChange
+	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1.0/30.0 || got.Current.N != 30 || got.TasksSinceStart != 31 || !got.ReviewDue || !got.Current.Until.Equal(started.Add(2*time.Hour)) {
 		t.Fatalf("quality evaluation = %+v", got)
 	}
 }
