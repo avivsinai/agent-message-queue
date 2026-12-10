@@ -166,8 +166,8 @@ func TestProjectsHTMLKeepsAreasTeamsAndPiecesInTheirCard(t *testing.T) {
 	model.Projects.Teams = append(model.Projects.Teams, ProjectTeam{Team: "area-team", RepoKey: repo})
 	model.Projects.teamsByRepo = nil
 	html := projectHTMLSection(t, model)
-	if !strings.Contains(projectHTMLCard(t, html, "alpha"), ">area-team</span>") {
-		t.Error("area repo lacks its team")
+	if link := `<a class="tag" href="#team/area-team">area-team</a>`; !strings.Contains(projectHTMLCard(t, html, "alpha"), link) {
+		t.Errorf("area repo lacks its linked team %q", link)
 	}
 	if strings.Contains(projectHTMLCard(t, html, "beta"), "area-team") {
 		t.Error("area team moved into another card")

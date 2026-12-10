@@ -135,6 +135,24 @@ func fixtureNativeSnapshot() Snapshot {
 	}
 }
 
+func fixtureNativeTeamSnapshot(t *testing.T) Snapshot {
+	snapshot := fixtureNativeSnapshot()
+	snapshot.BaseRoot = t.TempDir()
+	snapshot.Input.Results[0].Result.Roster[0].Role = "lead"
+	writeTeamRecordAt(t, snapshot.BaseRoot, "fixture-coop", "", snapshot.PublishedAt.UTC().Format(time.RFC3339))
+	return snapshot
+}
+
+func prepareNativeTeam(t *testing.T, snapshot Snapshot, model *Model) {
+	t.Helper()
+	if _, err := SelectView(t.Context(), "team", snapshot, model, true); err != nil {
+		t.Fatal(err)
+	}
+	if len(model.TeamPage.Sessions) != 1 || len(model.TeamPage.Sessions[0].Agents) != 1 || model.TeamPage.Sessions[0].Agents[0].Activity == nil {
+		t.Fatalf("Team fixture did not project hook activity: %+v\nroster=%+v stations=%+v", model.TeamPage, model.Roster, model.Stations)
+	}
+}
+
 // Regresses the additional transcript, model-stop and hook-activity leaks
 // found by the full-face privacy review.
 func TestLaunchSessionPathStaysOutOfEveryPublicFace(t *testing.T) {
@@ -156,7 +174,7 @@ func TestLaunchSessionPathStaysOutOfEveryPublicFace(t *testing.T) {
 }
 
 func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
-	snapshot := fixtureNativeSnapshot()
+	snapshot := fixtureNativeTeamSnapshot(t)
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	if len(model.Conversations) != 1 || model.Conversations[0].ID != fixtureNativeSessionID {
 		t.Fatal("fixture did not project a native conversation")
@@ -164,6 +182,10 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	if len(model.Stations) != 1 || model.Stations[0].ModelStop.SessionID != fixtureNativeSessionID ||
 		model.Stations[0].HookActivity == nil || model.Stations[0].HookActivity.SessionID != fixtureNativeSessionID {
 		t.Fatalf("fixture did not retain private station IDs: %+v", model.Stations)
+	}
+	prepareNativeTeam(t, snapshot, &model)
+	if got, want := model.TeamPage.Sessions[0].Agents[0].Activity.State, model.Stations[0].HookActivity.State; got != want {
+		t.Fatalf("Team hook state = %q, want %q", got, want)
 	}
 	faces := nativeFaceRenderers(model)
 	for name, face := range faces {

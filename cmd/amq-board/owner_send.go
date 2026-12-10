@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -23,6 +26,20 @@ func ownerSendRequestThread(q board.AnswerRequest) string {
 	return "p2p/" + participants[0] + "__" + participants[1]
 }
 
+func ownerSendActionPlan(root, session, handle, kind, body string) ownerActionPlan {
+	plan := ownerActionPlan{root: filepath.Clean(root), session: session, thread: ownerSendRequestThread(board.AnswerRequest{Handle: handle}), stdin: body}
+	plan.argv = []string{"amq", "send"}
+	if session != "" {
+		plan.argv = append(plan.argv, "--root", plan.root, "--session", session)
+	}
+	plan.argv = append(plan.argv, "--me", thread.HumanHandle, "--to", handle, "--kind", kind, "--body", "-", "--json")
+	if session != "" {
+		// Keep the direct thread used by the Team conversation evidence.
+		plan.argv = append(plan.argv, "--thread", plan.thread)
+	}
+	return plan
+}
+
 func ownerSendReplay(q board.AnswerRequest, saved board.OwnerActionRecord) (board.AnswerResult, bool) {
 	if saved.State != board.OwnerSendSent || saved.Result.ID == "" || saved.Result.Recipient != q.Handle || saved.Result.Thread == "" {
 		return board.AnswerResult{}, false
@@ -34,6 +51,75 @@ func ownerSendReplay(q board.AnswerRequest, saved board.OwnerActionRecord) (boar
 
 func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
 	return runOwnerAction(ctx, store, env, state, q, ownerSendSpec(), versionMatches)
+}
+
+func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
+	var outcome ownerActionOutcome
+	if execCmd == nil {
+		var sent board.AnswerResult
+		if len(q.Context) != 0 {
+			sent = deliverOwnerMessagePlan(ctx, pinned, q, plan)
+		} else {
+			sent = deliverOwnerMessage(ctx, pinned, plan.root, plan.session, q.Handle, q.Kind, q.Text)
+		}
+		outcome = ownerActionOutcome{result: sent, state: board.OwnerSendSent, commit: sent.ID != ""}
+	} else {
+		raw, sendErr := execCmd(ctx, pinned, pinned.Dir, plan.argv, strings.NewReader(plan.stdin))
+		outcome = ownerSendSpec().interpret(q, plan, raw, sendErr)
+	}
+	outcome.result.ActionID = q.ActionID
+	return outcome
+}
+
+// deliverOwnerMessage only dispatches a message through the existing pinned
+// AMQ CLI. The caller resolves env to the authenticated, server-selected
+// childRoot before checking its real roster. A caller-owned action journal can
+// use this stage without reserving a nested send.handle action. Any nonempty
+// Reason means delivery failed or is indeterminate and must not be retried.
+func deliverOwnerMessage(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string) board.AnswerResult {
+	q := board.AnswerRequest{Action: board.ActionSendHandle, Session: session, Handle: handle, Kind: kind, Text: body}
+	plan := ownerSendActionPlan(childRoot, session, handle, kind, body)
+	return deliverOwnerMessagePlan(ctx, env, q, plan)
+}
+
+func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerRequest, plan ownerActionPlan) board.AnswerResult {
+	raw, sendErr := execPinnedOwnerAMQ(ctx, env, env.Dir, plan.argv, strings.NewReader(plan.stdin))
+	outcome := ownerSendSpec().interpret(q, plan, raw, sendErr)
+	if outcome.result.Indeterminate {
+		outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.thread)
+	}
+	return outcome.result
+}
+
+func liveTeamLeadMatches(root string, declarations roster.Declarations, recipient string) bool {
+	lead := ""
+	seen := make(map[string]bool)
+	for _, source := range declarations {
+		for _, handle := range source.Agents {
+			if seen[handle] {
+				continue
+			}
+			seen[handle] = true
+			if err := fsq.ValidateHandle(handle); err != nil {
+				return false
+			}
+			identity, err := agentidentity.Read(root, handle)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return false
+			}
+			if identity.Launch == nil || identity.Launch.Role != "lead" {
+				continue
+			}
+			if lead != "" {
+				return false
+			}
+			lead = handle
+		}
+	}
+	return lead != "" && lead == recipient
 }
 
 func ownerSendSpec() ownerActionSpec {
@@ -54,32 +140,30 @@ func ownerSendSpec() ownerActionSpec {
 		indeterminateText: "delivery is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before a new send",
 		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
-			argv := []string{"amq", "send", "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json"}
-			if len(q.Context) != 0 {
-				argv = append(argv, "--context", string(q.Context), "--labels", strings.Join(q.Labels, ","))
+			root := store.BaseRoot
+			if q.Session != "" {
+				root = filepath.Join(store.BaseRoot, q.Session)
 			}
-			return ownerActionPlan{
-				session: q.Session,
-				root:    filepath.Join(store.BaseRoot, q.Session),
-				thread:  ownerSendRequestThread(q),
-				argv:    argv,
-				stdin:   q.Text,
-			}, ""
+			plan := ownerSendActionPlan(root, q.Session, q.Handle, q.Kind, q.Text)
+			if len(q.Context) != 0 {
+				plan.argv = append(plan.argv, "--context", string(q.Context), "--labels", strings.Join(q.Labels, ","))
+			}
+			return plan, ""
 		},
-		preReserve: func(_ context.Context, store board.Store, model board.Model, _ board.Env, _ ownerActionPlan, q board.AnswerRequest) string {
+		preReserve: func(_ context.Context, store board.Store, model board.Model, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
 			if q.Session != "" && board.PublishedLeadHandle(model, q.Session) != q.Handle {
 				return "recipient is not the unique published lead of this session"
 			}
-			rosterRoot := store.BaseRoot
-			if q.Session != "" {
-				rosterRoot = filepath.Join(store.BaseRoot, q.Session)
-			}
-			declarations := roster.For(rosterRoot, store.BaseRoot)
+			declarations := roster.For(plan.root, store.BaseRoot)
 			if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
 				return "recipient is not in the current session roster"
 			}
+			if plan.session != "" && !liveTeamLeadMatches(plan.root, declarations, q.Handle) {
+				return "the team is closed or its lead changed"
+			}
 			return ""
 		},
+		execute: executeOwnerMessage,
 		interpret: func(q board.AnswerRequest, plan ownerActionPlan, raw []byte, sendErr error) ownerActionOutcome {
 			var report struct {
 				ID, Thread string

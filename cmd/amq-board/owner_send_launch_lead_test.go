@@ -71,7 +71,8 @@ func refreshFixtureLaunchSnapshot(t *testing.T, f *answerFixture) board.Snapshot
 }
 
 func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
-	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	// A named send requires a launcher-backed team as well as a unique lead.
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
 	publishFixtureLaunchRole(t, f, "worker", "lead")
 	rolePublished := false
 	for _, session := range f.model.Roster {
@@ -91,7 +92,7 @@ func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
 
 	publishFixtureLaunchRole(t, f, "asker", "lead")
 	response = f.serve(f.request(strings.Replace(ownerSendBody("A-000000000052", "Do not choose between leads"), `"kind"`, `"session":"source","kind"`, 1)))
-	if response.Code != 409 || !strings.Contains(response.Body.String(), "unique published lead") {
+	if response.Code != 409 || !strings.Contains(response.Body.String(), "the team is closed or its lead changed") {
 		t.Fatalf("two-lead send = HTTP %d: %s", response.Code, response.Body.String())
 	}
 	raw := f.run("thread", "--root", f.rootDir, "--id", "p2p/user__worker", "--include-body", "--json")

@@ -41,6 +41,7 @@ type ownerActionSpec struct {
 	expiredText       string
 	plan              func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string)
 	preReserve        func(ctx context.Context, store board.Store, model board.Model, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string
+	execute           func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome
 	interpret         func(q board.AnswerRequest, plan ownerActionPlan, raw []byte, cmdErr error) ownerActionOutcome
 }
 
@@ -86,7 +87,9 @@ func allowlistedOwnerArgv(argv []string) bool {
 }
 
 func runOwnerAction(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, spec ownerActionSpec, versionMatches func(context.Context) bool) board.AnswerResult {
-	return runOwnerActionWithExec(ctx, store, env, state, q, spec, execPinnedOwnerAMQ, versionMatches)
+	// A nil executor selects the production CLI command. An explicit executor
+	// keeps the command-interpreter seam used by the other owner-action kinds.
+	return runOwnerActionWithExec(ctx, store, env, state, q, spec, nil, versionMatches)
 }
 
 func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, spec ownerActionSpec, execCmd ownerCommandFunc, versionMatches func(context.Context) bool) board.AnswerResult {
@@ -161,6 +164,19 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if plan.root != filepath.Join(store.BaseRoot, plan.session) {
 		return refuse("owner mailbox route changed")
 	}
+	// Published roster membership is not team-send authority. Check the
+	// selected session and shared records here; the send pre-dispatch check
+	// separately verifies current roles from the live identity records.
+	if q.Action == board.ActionSendHandle && plan.session != "" {
+		model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
+		known := slices.ContainsFunc(model.Roster, func(group board.RosterSession) bool { return group.Session == plan.session })
+		if !known {
+			return refuse("owner mailbox route changed")
+		}
+		if _, err := board.SelectView(ctx, "team", state, &model, true); err != nil || !teamSendBinding(&model, plan.session, q.Handle) {
+			return refuse("the team is closed or its lead changed")
+		}
+	}
 	if !allowlistedOwnerArgv(plan.argv) {
 		return refuse("owner action command is not allowlisted")
 	}
@@ -208,8 +224,16 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if plan.stdin != "" {
 		stdin = strings.NewReader(plan.stdin)
 	}
-	raw, cmdErr := execCmd(sendCtx, pinned, env.Dir, plan.argv, stdin)
-	outcome := spec.interpret(q, plan, raw, cmdErr)
+	var outcome ownerActionOutcome
+	if spec.execute != nil {
+		outcome = spec.execute(sendCtx, pinned, q, plan, execCmd)
+	} else {
+		if execCmd == nil {
+			execCmd = execPinnedOwnerAMQ
+		}
+		raw, cmdErr := execCmd(sendCtx, pinned, env.Dir, plan.argv, stdin)
+		outcome = spec.interpret(q, plan, raw, cmdErr)
+	}
 	if outcome.commit {
 		if err := store.CommitOwnerAction(q, board.OwnerActionPending, outcome.state, outcome.result, nil, outcome.terminal); err != nil {
 			return uncertainAt(plan.root, plan.thread, "action completed but its result could not be saved")
@@ -232,6 +256,15 @@ type dispatchCommandResult struct {
 	Error        string `json:"error"`
 	TrackerError string `json:"tracker_error"`
 	Assignee     string `json:"assignee"`
+}
+
+func teamSendBinding(model *board.Model, session, handle string) bool {
+	for _, team := range model.TeamPage.Sessions {
+		if team.Session == session && team.OwnerSendHandle == handle {
+			return true
+		}
+	}
+	return false
 }
 
 func submitOwnerDispatch(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {

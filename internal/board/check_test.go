@@ -990,7 +990,7 @@ func TestCheckSeatSilentOnWork(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != msgKey || problems[0].Incident() != `["seat_silent_on_work","s1","builder"]` {
+		if len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || problems[0].Request != msgKey || problems[0].Incident() != `["seat_silent_on_work","request","s1","`+msgKey+`","builder"]` {
 			t.Fatalf("%s drained silent seat = %+v", kind, problems)
 		}
 	}
