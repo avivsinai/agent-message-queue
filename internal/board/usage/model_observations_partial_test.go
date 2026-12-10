@@ -5,8 +5,8 @@ import (
 	"time"
 )
 
-// agent-message-queue-jkjz: unrelated unread files do not erase exact model
-// transitions from a completely read mapped conversation.
+// Unrelated unread files do not erase exact model transitions from a
+// completely read mapped conversation.
 func TestModelObservationsRetainCompleteSessionInPartialAccount(t *testing.T) {
 	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	report := Report{Accounts: []Account{
@@ -64,12 +64,57 @@ func TestModelObservationsSuppressConversationFromUnknownCoverage(t *testing.T) 
 		"unknown":  {Files: 1, Read: 1, Unverified: 1},
 	} {
 		t.Run(name, func(t *testing.T) {
-			account.Sessions = []Session{{Harness: Pi, ID: "shared", events: []event{{at: at, model: "provider/old"}}}}
+			account.Home = "/partial"
+			account.Sessions = []Session{{Harness: Pi, ID: "shared", AccountKey: "pi@/partial", events: []event{{at: at, model: "provider/old"}}}}
 			report := Report{Accounts: []Account{account}}
 			rows := report.ModelObservations(Mapping{{Harness: Pi, ID: "shared"}: {Session: "session1", Handle: "builder"}})
 			if len(rows) != 0 {
 				t.Fatalf("unknown account coverage produced observations: %#v", rows)
 			}
 		})
+	}
+}
+
+// A listed but unread conversation may emit no Session row. Listing evidence
+// still suppresses its complete-looking partition in another account.
+func TestModelObservationsSuppressListedUnreadConversation(t *testing.T) {
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	report := Report{Accounts: []Account{
+		{Files: 1, Read: 1, Sessions: []Session{
+			{Harness: Pi, ID: "shared", events: []event{{at: at, model: "provider/old"}}},
+			{Harness: Pi, ID: "independent", events: []event{{at: at, model: "provider/complete"}}},
+		}},
+		{Harness: Pi, Files: 1, Read: 0, ListedIDs: []string{"shared"}},
+	}}
+	rows := report.ModelObservations(Mapping{
+		{Harness: Pi, ID: "shared"}:      {Session: "session1", Handle: "builder"},
+		{Harness: Pi, ID: "independent"}: {Session: "session1", Handle: "other"},
+	})
+	if len(rows) != 1 || rows[0].ConversationID != "independent" {
+		t.Fatalf("listed unread conversation leaked an old model: %#v", rows)
+	}
+}
+
+// Incomplete enumeration leaves same-harness conversations in that home
+// uncertain, but does not erase a complete history in another home.
+func TestModelObservationsScopeUnlistedCoverageToHarnessHome(t *testing.T) {
+	at := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
+	mapping := Mapping{
+		{Harness: Pi, ID: "same-home"}:  {Session: "session1", Handle: "builder"},
+		{Harness: Pi, ID: "other-home"}: {Session: "session1", Handle: "other"},
+	}
+	report := Report{Accounts: []Account{
+		{Harness: Pi, Home: "/complete", Files: 2, Read: 2, Sessions: []Session{
+			{Harness: Pi, ID: "same-home", AccountKey: "pi@/complete", events: []event{{at: at, model: "provider/old"}}},
+			{Harness: Pi, ID: "other-home", AccountKey: "pi@/complete", events: []event{{at: at, model: "provider/complete"}}},
+		}},
+		{Harness: Pi, Home: "/partial", Files: 1, Read: 1, Unlisted: true},
+	}}
+	if rows := report.ModelObservations(mapping); len(rows) != 2 {
+		t.Fatalf("different unlisted home hid complete histories: %#v", rows)
+	}
+	report.Accounts[1].Home = "/complete"
+	if rows := report.ModelObservations(mapping); len(rows) != 0 {
+		t.Fatalf("unlisted same-home account left apparent complete histories: %#v", rows)
 	}
 }

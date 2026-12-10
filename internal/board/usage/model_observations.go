@@ -3,6 +3,7 @@ package usage
 import (
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -25,8 +26,41 @@ type ModelObservation struct {
 // partial accounts.
 func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 	incomplete := map[SessionRef]bool{}
+	homes := map[SessionRef]string{}
 	for _, account := range r.Accounts {
+		for _, session := range account.Sessions {
+			ref := SessionRef{Harness: session.Harness, ID: session.ID}
+			home, known := sessionHome(session)
+			if !known && account.Home != "" {
+				home, known = CanonicalHome(account.Home), true
+			}
+			if known {
+				if previous, exists := homes[ref]; exists && previous != home {
+					incomplete[ref] = true
+				}
+				homes[ref] = home
+			}
+		}
+	}
+	for _, account := range r.Accounts {
+		harness := account.Harness
+		if harness == "" && len(account.Sessions) > 0 {
+			harness = account.Sessions[0].Harness
+		}
 		unknownCoverage := account.Unlisted || account.Read != account.Files || account.Skipped > 0 || account.Unverified > 0 || account.CoveragePartial
+		if unknownCoverage {
+			for ref, home := range homes {
+				if ref.Harness == harness && home == CanonicalHome(account.Home) {
+					incomplete[ref] = true
+				}
+			}
+		}
+		for _, id := range account.ListedIDs {
+			ref := SessionRef{Harness: harness, ID: id}
+			if _, mapped := mapping[ref]; mapped && (unknownCoverage || account.Unlisted) {
+				incomplete[ref] = true
+			}
+		}
 		for _, session := range account.Sessions {
 			ref := SessionRef{Harness: session.Harness, ID: session.ID}
 			if _, mapped := mapping[ref]; !mapped {
@@ -87,4 +121,16 @@ func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 			a.Harness == b.Harness && a.ConversationID == b.ConversationID &&
 			a.Model == b.Model
 	})
+}
+
+// sessionHome returns the physical-home identity already encoded in the
+// reader's account key. Login-account keys do not prove which home a
+// conversation came from, so they are not positive scan evidence.
+func sessionHome(session Session) (string, bool) {
+	prefix := ProviderForHarness(session.Harness) + "@"
+	home, ok := strings.CutPrefix(session.AccountKey, prefix)
+	if !ok || home == "" || strings.HasSuffix(home, "#unattributed") {
+		return "", false
+	}
+	return home, true
 }
