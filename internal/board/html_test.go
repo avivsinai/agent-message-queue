@@ -450,7 +450,7 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 		Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-4 * time.Hour), What: "ui_prompt"},
 		Wake:   StationWake{Live: true},
 	}
-	m := Model{GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
+	m := Model{BaseRoot: "/q", GeneratedAt: now, Config: DefaultConfig(), Roster: []RosterSession{
 		{Session: "s1", Agents: []RosterAgent{open}},
 		{Session: "s2", Agents: []RosterAgent{unconfirmed}},
 	}, Stations: []Station{station, mayStation}}
@@ -465,7 +465,8 @@ func TestHTMLRendersAPromptWaitOnTheInboxAndTheFloor(t *testing.T) {
 		"2 items wait on you, 1 blocks work.",
 		"stuck waits on a prompt",
 		"may still show a prompt (ui_prompt)",
-		"amq wake check --me stuck --session s1 --json --locate-seat",
+		"amq env --session s1 --me stuck",
+		"amq wake check --me stuck --json --locate-seat",
 	} {
 		if !strings.Contains(html, want) {
 			t.Errorf("Inbox view lacks %q", want)

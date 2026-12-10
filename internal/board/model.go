@@ -81,8 +81,8 @@ type Input struct {
 
 // Model is the board: what every face renders.
 type Model struct {
-	// BaseRoot pins a copy command to the authenticated queue, never the
-	// shell where its reader happens to run.
+	// BaseRoot identifies the authenticated queue. Public copy commands resolve
+	// it from the owner's project folder instead of exposing its absolute path.
 	BaseRoot string `json:"-"`
 	// Known contains resolved bead statuses so stopped-seat notices can
 	// draft moves only for work a bead source proves is still open.
@@ -529,8 +529,8 @@ func Build(in Input) Model {
 	return m
 }
 
-// amqRoutes are the session roots and the .amqrc peer projects of the AMQ
-// context, which every copy command routes by.
+// amqRoutes are the session roots and .amqrc peer projects used to build
+// commands. Public commands expose only named routes, never absolute roots.
 func amqRoutes(amqCtx *AMQContext) (map[string]string, map[string]bool) {
 	sessionPaths := map[string]string{}
 	peers := map[string]bool{}
@@ -669,9 +669,9 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 				add(a, true)
 			}
 		}
-		add(ShowThread(sessionPaths[o.OwnerSession], o.Thread))
+		add(ShowThread(sessionPaths[o.OwnerSession], o.OwnerSession, o.Thread))
 		if it.Owner.Kind == OwnerAgent && it.Owner.Session != "" {
-			add(MessageAgent(sessionPaths[it.Owner.Session], it.Owner.Session, it.Owner.Handle))
+			add(MessageAgent(sessionPaths[""], it.Owner.Session, it.Owner.Handle))
 		}
 	}
 	for _, it := range items {

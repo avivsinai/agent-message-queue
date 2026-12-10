@@ -633,13 +633,8 @@ func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settle
 			!slices.Contains(copy.Agents, ob.Owner.Handle) {
 			continue
 		}
-		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'" + settledRequestBody + "'"}
-		for i, word := range words {
-			if i > 0 && (words[i-1] == "--root" || words[i-1] == "--me" || words[i-1] == "--id") {
-				words[i] = "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
-			}
-		}
-		return strings.Join(words, " "), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
+		argv := []string{"amq", "reply", "--id", ob.Opener.ID, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--body", settledRequestBody}
+		return projectCommand(copy.Root, copy.Session, ob.Owner.Handle, argv), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
 	}
 	return "", nil
 }

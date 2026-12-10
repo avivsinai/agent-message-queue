@@ -1229,7 +1229,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 			Subject: fmt.Sprintf("Task %02d", i+1),
 			Owner:   Participant{Session: "s2", Handle: "worker"},
 			Opened:  now.Add(-time.Duration(i+1) * time.Hour),
-			inspect: fmt.Sprintf("amq thread --root /base/s2 --agents worker --id work-%02d --message-ids %s --include-body", i+1, id),
+			inspect: wrapProjectCommand("/base/s2", "s2", "", fmt.Sprintf("amq thread --agents worker --id work-%02d --message-ids %s --include-body", i+1, id)),
 		}
 	}
 	model := Model{
@@ -1260,7 +1260,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 	}
 	for _, want := range []string{
 		"s2/worker stopped: model error: 502 no connection to the model service; retry or pick another model in the seat",
-		"Open requests: 18; inspect: amq thread open --root /base/s2 --owed-by worker",
+		"Open requests: 18; inspect: " + wrapProjectCommand("/base/s2", "s2", "", "amq thread open --owed-by worker") + " (" + projectFolderHint + ")",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("notice body missing %q:\n%s", want, body)

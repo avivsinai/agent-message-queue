@@ -1951,7 +1951,7 @@ func messageActions(message Message) []Action {
 	if !validThread(message.Thread) || !validMessageID(message.ID) || hasControl(message.Root) || hasControl(message.Key) {
 		return nil
 	}
-	return []Action{newAction("Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json", "--root", message.Root)}
+	return []Action{newProjectAction(message.Root, message.Session, "", "Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json")}
 }
 
 // CheckDecisionUsable reports why the owner cannot answer or overrule m:

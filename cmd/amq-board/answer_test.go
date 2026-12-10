@@ -113,10 +113,10 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		agents = "asker,user"
 	}
 	f.run("init", "--root", base, "--agents", agents)
+	if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if sourceOnlyWorker {
-		if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.Mkdir(filepath.Join(dir, ".amq"), 0o700); err != nil {
 			t.Fatal(err)
 		}

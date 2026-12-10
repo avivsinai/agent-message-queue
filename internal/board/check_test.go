@@ -1142,8 +1142,8 @@ func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
 	problems, err := Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
 	// Reproduction: o7s6 found both-sides-retired silent rows repeating on
 	// every board check with no owner action capable of withdrawing them.
-	want := "withdraw (owner): amq thread settle --me user --requester alpha --thread p2p/alpha__beta --owed-by beta --older-than 0 --reason '<reason>'"
-	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || !strings.HasSuffix(problems[0].Text, want) {
+	want := "amq thread settle --me user --requester alpha --thread p2p/alpha__beta --owed-by beta --older-than 0 --reason '<reason>'"
+	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || !strings.Contains(problems[0].Text, want) || !strings.Contains(problems[0].Text, "amq env --session s1 --me user") {
 		t.Fatalf("pre-withdrawal silent row/action = %+v; %v", problems, err)
 	}
 	snap.Messages[withdraw.Key] = withdraw
@@ -1500,8 +1500,8 @@ func TestSeatSilentWithdrawalMatchesAddressedSeatOnSharedRequest(t *testing.T) {
 	if silent == nil {
 		t.Fatalf("missing seat_silent_on_work for builder2: %+v", problems)
 	}
-	want := "withdraw (owner): amq thread settle --me user --requester codex --thread perf/phase2 --owed-by builder2 --older-than 0 --reason '<reason>'"
-	if !strings.HasSuffix(silent.Text, want) {
+	want := "amq thread settle --me user --requester codex --thread perf/phase2 --owed-by builder2 --older-than 0 --reason '<reason>'"
+	if !strings.Contains(silent.Text, want) || !strings.Contains(silent.Text, "amq env --session s1 --me user") {
 		t.Fatalf("withdrawal command mismatched silent seat:\ngot:  %s\nwant suffix: %s", silent.Text, want)
 	}
 }
