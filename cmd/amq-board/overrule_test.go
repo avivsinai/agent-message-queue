@@ -6,13 +6,36 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
+
+func runPrintedCommand(t *testing.T, command, dir, poisonRoot, stdin string) ([]byte, error) {
+	t.Helper()
+	exe := buildAnswerCLI(t)
+	binDir := t.TempDir()
+	wrapper := "#!/bin/sh\nexec " + shellQuote(exe) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "amq"), []byte(wrapper), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = dir
+	cmd.Stdin = strings.NewReader(stdin)
+	cmd.Env = []string{
+		"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"),
+		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"AMQ_NO_UPDATE_CHECK=1", "AM_ROOT=" + poisonRoot, "AM_BASE_ROOT=" + poisonRoot,
+		"AM_SESSION=wrong", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong",
+	}
+	return cmd.CombinedOutput()
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
 
 // The decided list's overrule button rides the one routed answer builder.
 // This test reads the command the published model prints for a record that
@@ -32,15 +55,12 @@ func TestOverruleCommandDeliversToTheDecider(t *testing.T) {
 			t.Fatalf("overrule = %q, want it to carry %q", cmd, want)
 		}
 	}
-	// The rendered command names the bare amq executable; bind it to the
-	// binary built for this test so no installed amq is needed on PATH.
-	for _, sub := range []string{"env", "reply"} {
-		cmd = strings.ReplaceAll(cmd, "amq "+sub, strconv.Quote(exe)+" "+sub)
+	subdir := filepath.Join(f.projectDir, "nested", "copy-location")
+	if err := os.MkdirAll(subdir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	c := exec.Command("/bin/sh", "-c", cmd)
-	c.Dir = f.projectDir
-	c.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1"}
-	out, err := c.CombinedOutput()
+	poison := filepath.Join(f.model.Dir, ".agent-mail", "source")
+	out, err := runPrintedCommand(t, cmd, subdir, poison, "")
 	if err != nil {
 		t.Fatalf("run overrule command: %v\n%s", err, out)
 	}

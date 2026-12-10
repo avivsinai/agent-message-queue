@@ -594,11 +594,12 @@ func TestDoorbellDeliveryRendersOnFloorAndPreservesStatePrecedence(t *testing.T)
 	}
 	html := htmlBuf.String()
 	if !strings.Contains(html, `>Doorbell</span><span class="fact-value">queued behind current turn (enqueued 2 min ago)</span>`) ||
-		!strings.Contains(html, `amq wake check --me pi --session s1 --json --locate-seat`) {
+		!strings.Contains(html, `amq env --session s1 --me pi`) || !strings.Contains(html, `amq wake check --me pi --json --locate-seat`) {
 		t.Fatalf("floor HTML missing queued doorbell or read-only inspect action")
 	}
 	writeFloor(&textBuf, model, now, false)
-	if !strings.Contains(textBuf.String(), "doorbell: queued behind current turn (enqueued 2 min ago) · inspect: amq wake check --me pi --session s1 --json --locate-seat") {
+	if !strings.Contains(textBuf.String(), "doorbell: queued behind current turn (enqueued 2 min ago) · inspect: ") ||
+		!strings.Contains(textBuf.String(), "amq env --session s1 --me pi") || !strings.Contains(textBuf.String(), "amq wake check --me pi --json --locate-seat") {
 		t.Fatalf("floor text = %s", textBuf.String())
 	}
 

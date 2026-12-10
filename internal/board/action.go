@@ -26,6 +26,23 @@ type Action struct {
 	Label   string        `json:"label"`
 	Argv    []string      `json:"argv"`
 	Command string        `json:"command"`
+	project bool
+}
+
+const projectFolderHint = "Run from the project folder"
+
+func (a Action) ProjectHint() string {
+	if a.project {
+		return projectFolderHint
+	}
+	return ""
+}
+
+func (a Action) commandWithHint() string {
+	if hint := a.ProjectHint(); hint != "" {
+		return a.Command + " (" + hint + ")"
+	}
+	return a.Command
 }
 
 // seatActorLiteral is the fixed POSIX parameter expansion ClaimBead appends
@@ -48,18 +65,27 @@ func newAction(label string, argv ...string) Action {
 	return Action{Purpose: ActionContext, Label: label, Argv: argv, Command: Quote(argv)}
 }
 
-func newProjectAction(label string, argv ...string) Action {
+func newProjectAction(session, me, label string, argv ...string) Action {
 	action := newAction(label, argv...)
-	action.Command = withProjectFolderHint(action.Command)
+	action.Command = projectCommand(session, me, argv)
+	action.project = true
 	return action
 }
 
-func withProjectFolderHint(command string) string {
-	return command + " # Run from the project folder"
+func wrapProjectCommand(session, me, command string) string {
+	envArgv := []string{"amq", "env"}
+	if session != "" {
+		envArgv = append(envArgv, "--session", session)
+	}
+	if me != "" {
+		envArgv = append(envArgv, "--me", me)
+	}
+	envArgv = append(envArgv, "--shell", "sh")
+	return `(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID; amq_context="$(` + Quote(envArgv) + `)" && eval "$amq_context" && ` + command + ")"
 }
 
-func projectCommand(argv []string) string {
-	return withProjectFolderHint(Quote(argv))
+func projectCommand(session, me string, argv []string) string {
+	return wrapProjectCommand(session, me, Quote(argv))
 }
 
 // Quote renders argv as one POSIX shell line. Elements outside a safe
@@ -127,7 +153,7 @@ func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string,
 			argv = append(argv, "--labels", strings.Join(labels, ","))
 		}
 		argv = append(argv, "--body", body)
-		return newAction(label, argv...), true
+		return newProjectAction(o.OwnerSession, reservedHuman, label, argv...), true
 	}
 	var out []Action
 	for _, option := range options {
@@ -188,13 +214,8 @@ func (p QuestionPlan) copy(label, kind, option string) Action {
 	if option != "" {
 		cmd = "printf '%s' " + Quote([]string{option}) + " | " + cmd
 	}
-	envArgv := []string{"amq", "env"}
-	if session := p.Obligation.OwnerSession; session != "" {
-		envArgv = append(envArgv, "--session", session)
-	}
-	envArgv = append(envArgv, "--me", reservedHuman, "--shell", "sh")
-	selectRoot := Quote(envArgv)
-	a.Command = withProjectFolderHint(`(amq_context="$(` + selectRoot + `)" && eval "$amq_context" && ` + cmd + ")")
+	a.Command = wrapProjectCommand(p.Obligation.OwnerSession, reservedHuman, cmd)
+	a.project = true
 	return a
 }
 
@@ -246,10 +267,7 @@ func MessageAgent(baseRoot, session, handle string) (Action, bool) {
 		argv = append(argv, "--session", session)
 	}
 	argv = append(argv, "--me", reservedHuman, "--to", handle, "--body", "-")
-	if session == "" {
-		return newProjectAction("message "+handle, argv...), true
-	}
-	return newAction("message "+handle, argv...), true
+	return newProjectAction(session, reservedHuman, "message "+handle, argv...), true
 }
 
 // ReadOwnerMail builds the drain of the owner's unread mail in one session,
@@ -259,7 +277,7 @@ func ReadOwnerMail(session string, unread int) (Action, bool) {
 	if !validHandle(session) || unread < 1 {
 		return Action{}, false
 	}
-	return newAction("read mail", "amq", "drain", "--me", reservedHuman, "--session", session, "--limit", strconv.Itoa(unread), "--include-body"), true
+	return newProjectAction(session, reservedHuman, "read mail", "amq", "drain", "--me", reservedHuman, "--limit", strconv.Itoa(unread), "--include-body"), true
 }
 
 // ShowThread builds the read-only thread inspection command.
@@ -267,12 +285,7 @@ func ShowThread(sessionRoot, session, thread string) (Action, bool) {
 	if sessionRoot == "" || hasControl(sessionRoot) || session != "" && !validHandle(session) || !validThread(thread) {
 		return Action{}, false
 	}
-	argv := []string{"amq", "thread"}
-	if session != "" {
-		argv = append(argv, "--session", session)
-	}
-	argv = append(argv, "--id", thread, "--include-body")
-	return newProjectAction("show thread", argv...), true
+	return newProjectAction(session, "", "show thread", "amq", "thread", "--id", thread, "--include-body"), true
 }
 
 // WakeCheck builds the read-only wake inspection for one seat: its dialog
@@ -281,7 +294,7 @@ func WakeCheck(session, handle string) (Action, bool) {
 	if !validHandle(session) || !validHandle(handle) {
 		return Action{}, false
 	}
-	return newAction("wake check", "amq", "wake", "check", "--me", handle, "--session", session, "--json", "--locate-seat"), true
+	return newProjectAction(session, handle, "wake check", "amq", "wake", "check", "--me", handle, "--json", "--locate-seat"), true
 }
 
 var repoSlugActionRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)

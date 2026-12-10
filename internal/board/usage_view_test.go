@@ -735,7 +735,7 @@ func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {
 		if p.Kind != ProblemSeatModelError {
 			continue
 		}
-		for _, want := range []string{"s1/worker", "/base#first", "/base#second", "Parser is ready.", "Requests (2)", "amq thread --agents worker --id work --message-ids first,update --include-body # Run from the project folder", "amq-board catalogue --task card-1", "More assignments may exist"} {
+		for _, want := range []string{"s1/worker", "/base#first", "/base#second", "Parser is ready.", "Requests (2)", wrapProjectCommand("s1", "", "amq thread --agents worker --id work --message-ids first,update --include-body") + " (" + projectFolderHint + ")", "amq-board catalogue --task card-1", "More assignments may exist"} {
 			if !strings.Contains(p.Text, want) {
 				t.Errorf("missing %q in %s", want, p.Text)
 			}
@@ -743,7 +743,7 @@ func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {
 		if strings.Contains(p.Text, "other-seat") {
 			t.Fatalf("included another session's assignment: %s", p.Text)
 		}
-		if !strings.Contains(p.noticeText, "Open requests: 2; inspect: amq thread open --owed-by worker # Run from the project folder") {
+		if !strings.Contains(p.noticeText, "Open requests: 2; inspect: "+wrapProjectCommand("s1", "", "amq thread open --owed-by worker")+" ("+projectFolderHint+")") {
 			t.Fatalf("model-error notice body = %q", p.noticeText)
 		}
 		return

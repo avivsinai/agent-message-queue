@@ -218,19 +218,19 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 				continue
 			}
 			if a, ok := answers["answer "+o.Label]; ok {
-				fmt.Fprintf(b, "    answer %s: %s\n", optionLetter(i), a.Command)
+				fmt.Fprintf(b, "    answer %s: %s\n", optionLetter(i), a.commandWithHint())
 				answered = true
 			}
 		}
 		if !answered && len(it.Options) == 0 && len(it.Answer) > 0 {
-			fmt.Fprintf(b, "    answer: %s\n", it.Answer[0].Command)
+			fmt.Fprintf(b, "    answer: %s\n", it.Answer[0].commandWithHint())
 			answered = true
 		}
 		if it.NoAnswer != "" {
 			fmt.Fprintf(b, "    %s\n", clean(it.NoAnswer))
 		}
 		if !answered && it.Read != nil {
-			fmt.Fprintf(b, "    read: %s\n", it.Read.Command)
+			fmt.Fprintf(b, "    read: %s\n", it.Read.commandWithHint())
 		}
 	}
 	writeOmitted(b, len(inbox.Items)-len(shown), "item")
@@ -247,7 +247,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 				fmt.Fprintf(b, "    delivered, not read yet\n")
 			}
 			if it.Read != nil {
-				fmt.Fprintf(b, "    read: %s\n", it.Read.Command)
+				fmt.Fprintf(b, "    read: %s\n", it.Read.commandWithHint())
 			}
 		}
 	}
@@ -286,13 +286,13 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 				fmt.Fprintf(b, "    You replied%s: %s\n", repliedAge(rec.RepliedAge), clean(rec.Replied))
 			}
 			for _, a := range rec.Overrule {
-				fmt.Fprintf(b, "    %s: %s\n", a.Label, a.Command)
+				fmt.Fprintf(b, "    %s: %s\n", a.Label, a.commandWithHint())
 			}
 			if rec.Replied == "" && rec.NoOverrule != "" {
 				fmt.Fprintf(b, "    no overrule command: %s\n", clean(rec.NoOverrule))
 			}
 			if rec.Read != nil {
-				fmt.Fprintf(b, "    read: %s\n", rec.Read.Command)
+				fmt.Fprintf(b, "    read: %s\n", rec.Read.commandWithHint())
 			}
 		}
 		if n := len(inbox.Decided) - len(shownDecided); n > 0 {
@@ -305,7 +305,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 	for _, mail := range inbox.Mail {
 		fmt.Fprintf(b, "  mail: %s %d unread, oldest %s\n", clean(sessionLabel(mail.Session)), mail.Unread, age(seconds(mail.OldestAgeSeconds)))
 		if detail && mail.Read != nil {
-			fmt.Fprintf(b, "    read: %s\n", mail.Read.Command)
+			fmt.Fprintf(b, "    read: %s\n", mail.Read.commandWithHint())
 		}
 	}
 	if om := inbox.OldMail; om != nil {
@@ -422,12 +422,12 @@ func nextCopyCommand(card Card) string {
 	if card.Column == ColumnUnclaimed {
 		for _, a := range card.Actions {
 			if a.Label == "claim bead" && a.IsContext() {
-				return a.Command
+				return a.commandWithHint()
 			}
 		}
 	}
 	if len(card.Actions) > 0 {
-		return card.Actions[0].Command
+		return card.Actions[0].commandWithHint()
 	}
 	return ""
 }
@@ -703,7 +703,7 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 		if f.DoorbellLine != "" {
 			line := "doorbell: " + f.DoorbellLine
 			if inspect, ok := WakeCheck(st.Session, st.Handle); ok {
-				line += " · inspect: " + inspect.Command
+				line += " · inspect: " + inspect.commandWithHint()
 			}
 			parts = append(parts, line)
 		}
@@ -789,7 +789,7 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 	if len(asks) > 0 {
 		fmt.Fprintf(b, "    %s\n", clean(askSummary(asks)))
 		if asks[0].Action != nil {
-			fmt.Fprintf(b, "    %s: %s\n", asks[0].Action.Label+" of the newest request", asks[0].Action.Command)
+			fmt.Fprintf(b, "    %s: %s\n", asks[0].Action.Label+" of the newest request", asks[0].Action.commandWithHint())
 		}
 	}
 	// One source fact and one command name where a card came from; the
@@ -806,7 +806,7 @@ func writeCard(b *strings.Builder, c Card, now time.Time, live map[[2]string]str
 		fmt.Fprintf(b, "    %s: %s\n      %s\n", state, clean(attachment.Message.Key), cleanTitle(attachment.Message.Subject))
 	}
 	for _, a := range c.Actions {
-		fmt.Fprintf(b, "    %s: %s\n", a.Label, a.Command)
+		fmt.Fprintf(b, "    %s: %s\n", a.Label, a.commandWithHint())
 	}
 }
 
@@ -923,7 +923,7 @@ func writeRequestProgressLines(b *strings.Builder, r Request, now time.Time) {
 		} else if summary := clean(p.Summary); summary != "" {
 			line += ": " + summary
 		} else if p.Read != nil {
-			line += " · " + p.Read.Command
+			line += " · " + p.Read.commandWithHint()
 		} else {
 			line += " · summary and local read unavailable"
 		}

@@ -290,7 +290,7 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 			it.Title = "Question answered"
 		}
 		if validThread(question.Thread) && !hasControl(question.Root) && !hasControl(question.Key) {
-			read := newProjectAction("Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json")
+			read := newProjectAction(question.Session, "", "Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json")
 			it.Read = &read
 		}
 		if receipt, ok := receipts[answer.Key]; ok && receipt.Asker == answer.To[0] && !receipt.ReadAt.IsZero() && !receipt.ReadAt.Before(answeredAt) && !receipt.ReadAt.After(now) {

@@ -53,7 +53,7 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 				if p := work.progress; p != nil && validMessageID(p.MessageID) {
 					ids += "," + p.MessageID
 				}
-				work.inspect = projectCommand([]string{"amq", "thread", "--agents", work.Owner.Handle, "--id", msg.Thread, "--message-ids", ids, "--include-body"})
+				work.inspect = projectCommand(work.Owner.Session, "", []string{"amq", "thread", "--agents", work.Owner.Handle, "--id", msg.Thread, "--message-ids", ids, "--include-body"})
 			}
 			break
 		}
@@ -66,7 +66,7 @@ func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
 	work := openWorkForSeat(m, st)
 	summary := fmt.Sprintf("Open requests: %d", len(work))
 	if cmd := modelErrorInspectCommand(m, st, work); cmd != "" {
-		summary += "; inspect: " + cmd
+		summary += "; inspect: " + cmd + " (" + projectFolderHint + ")"
 	}
 	if st.Session != "" && validHandle(st.Handle) {
 		handback := modelErrorHandBackCommands(work, st)
@@ -119,7 +119,7 @@ func modelErrorInspectCommand(m Model, st Station, work []openWorkAsk) string {
 			}
 		}
 		if unique && root != "" {
-			return projectCommand([]string{"amq", "thread", "open", "--owed-by", st.Handle})
+			return projectCommand(st.Session, "", []string{"amq", "thread", "open", "--owed-by", st.Handle})
 		}
 	}
 	cmd := Quote([]string{"amq-board", "check", "--json"})
@@ -142,7 +142,7 @@ func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
 			}
 		}
 		if ask.inspect != "" {
-			fmt.Fprintf(&b, ", inspect: %s", ask.inspect)
+			fmt.Fprintf(&b, ", inspect: %s (%s)", ask.inspect, projectFolderHint)
 		} else {
 			b.WriteString(", request inspection unavailable")
 		}

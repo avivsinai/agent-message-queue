@@ -13,6 +13,9 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	const root = "/private/authenticated/queue"
 	question := QuestionPlan{Obligation: ObligationFacts{OpenerID: "ask", OwnerSession: "s1"}, Root: root}
 	answer := question.copy("answer", "answer", "")
+	if answer.ProjectHint() != projectFolderHint || strings.Contains(answer.Command, projectFolderHint) {
+		t.Fatalf("project hint is not separate display text: %+v", answer)
+	}
 
 	messageAction, ok := MessageAgent(root, "", "worker")
 	if !ok {
@@ -58,8 +61,11 @@ func assertPublicCommand(t *testing.T, argv []string, command, root string) {
 	if strings.Contains(command, root) || strings.Contains(command, "--root") {
 		t.Fatalf("public command exposes a root: %q", command)
 	}
-	if !strings.Contains(command, "Run from the project folder") {
-		t.Fatalf("public command lacks its project-folder hint: %q", command)
+	if !strings.HasPrefix(command, "(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID; amq_context=") {
+		t.Fatalf("public command does not establish its own route: %q", command)
+	}
+	if strings.Contains(command, "--ignore-session-pin") || strings.Contains(command, projectFolderHint) {
+		t.Fatalf("public command mixes routing or display text into execution: %q", command)
 	}
 	for i, arg := range argv {
 		if arg == "--root" || strings.Contains(arg, root) {
