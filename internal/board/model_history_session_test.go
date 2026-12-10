@@ -1,0 +1,158 @@
+package board
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func modelHistorySetScope(t *testing.T, state *Snapshot, key, root, session string) Message {
+	t.Helper()
+	message, ok := state.Messages[key]
+	if !ok {
+		t.Fatalf("message %q is missing", key)
+	}
+	message.Root, message.Session = root, session
+	message.Copies = []MessageCopy{{Root: root, Session: session}}
+	state.Messages[key] = message
+	return message
+}
+
+func TestModelHistoryReviewDoesNotCrossSessionRoots(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-shared", strings.Repeat("a", 40), "S"), "task:t-shared")
+	modelHistoryEvent(t, &state, created, "r-b", "beta", "beta-lead", "review_response", 31, modelHistoryReview("t-shared", "fix", 1, false), "task:t-shared")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-a", "/session-roots/alpha", "alpha")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#r-b", "/session-roots/beta", "beta")
+	since, until := created.Add(10*time.Minute), created.Add(90*time.Minute)
+	history, err := state.ModelHistory(since, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var task ModelTask
+	for _, candidate := range history.Tasks {
+		if candidate.Task == "t-shared" && candidate.Seat == "alpha-1" {
+			task = candidate
+		}
+	}
+	if task.Seat != "alpha-1" {
+		t.Fatalf("alpha delivery is missing: %+v", history.Tasks)
+	}
+	if task.FinalVerdict != nil {
+		t.Fatalf("another session's review settled the delivery: %+v", task)
+	}
+	if task.seatRoot != "/session-roots/alpha" || task.leadRoot != "" {
+		t.Fatalf("owner roots crossed sessions: seat=%q lead=%q", task.seatRoot, task.leadRoot)
+	}
+	reviews, err := state.RetroReviewReport(since, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, seat := range reviews.Seats {
+		if seat.Handle == "beta-lead" && seat.Commits != 0 {
+			t.Fatalf("another session's review verified a SHA: %+v", seat)
+		}
+	}
+}
+
+func TestModelHistoryReviewJoinsThroughDeliveryCopy(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		minute int
+	}{{name: "inside window", minute: 31}, {name: "after window", minute: 95}} {
+		t.Run(test.name, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			modelHistoryEvent(t, &state, created, "d-copy", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-copy", strings.Repeat("a", 40), "S"), "task:t-copy")
+			modelHistoryEvent(t, &state, created, "r-copy", "beta", "beta-lead", "review_response", test.minute, modelHistoryReview("t-copy", "pass", 1, false), "task:t-copy")
+			modelHistorySetScope(t, &state, state.BaseRoot+"#d-copy", "/session-roots/alpha", "alpha")
+			review := modelHistorySetScope(t, &state, state.BaseRoot+"#r-copy", "/session-roots/beta", "beta")
+			review.Copies = []MessageCopy{{Root: "/session-roots/beta", Session: "beta"}, {Root: "/session-roots/alpha", Session: "alpha"}}
+			state.Messages[review.Key] = review
+			history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(history.Tasks) != 1 || history.Tasks[0].FinalVerdict == nil || *history.Tasks[0].FinalVerdict != "pass" {
+				t.Fatalf("delivery copy did not join its review: %+v", history.Tasks)
+			}
+			task := history.Tasks[0]
+			if task.seatRoot != "/session-roots/alpha" || task.leadRoot != "/session-roots/beta" {
+				t.Fatalf("owner roots were replaced by join scopes: seat=%q lead=%q", task.seatRoot, task.leadRoot)
+			}
+			data, err := json.Marshal(history)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), "/session-roots/") {
+				t.Fatalf("private session roots entered model history JSON: %s", data)
+			}
+		})
+	}
+}
+
+func TestModelHistorySameIDSeparateSessionRoots(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "shared-id", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-root-a", strings.Repeat("a", 40), "S"), "task:t-root-a")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#shared-id", "/session-roots/alpha", "alpha")
+	other := state.Messages[state.BaseRoot+"#shared-id"]
+	other.Key = state.BaseRoot + "#shared-id-other"
+	other.Root, other.Session = "/session-roots/beta", "beta"
+	other.Copies = []MessageCopy{{Root: other.Root, Session: other.Session}}
+	other.Context = modelHistoryDelivery("t-root-b", strings.Repeat("b", 40), "M")
+	other.Labels = []string{"task:t-root-b"}
+	state.Messages[other.Key] = other
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Tasks) != 2 {
+		t.Fatalf("equal IDs in different session roots collapsed: %+v", history.Tasks)
+	}
+}
+
+func TestModelQualityFindingsStayInSession(t *testing.T) {
+	at := time.Date(2026, time.January, 2, 4, 0, 0, 0, time.UTC)
+	pass, inBrief := "pass", true
+	keyA := modelTaskKey{namespace: "base", root: "/session-roots/alpha", session: "alpha", task: "t-shared"}
+	keyB := modelTaskKey{namespace: "base", root: "/session-roots/beta", session: "beta", task: "t-shared"}
+	task := func(key modelTaskKey, sha string) ModelTask {
+		return ModelTask{Task: key.task, key: key, Model: "model", ModelStatus: ModelConfirmed, Team: "team", SHA: &sha, DeliveredAt: &at, FinalVerdict: &pass}
+	}
+	finding := func(key modelTaskKey) ModelFinding {
+		return ModelFinding{Task: key.task, key: key, Model: "model", ModelStatus: ModelConfirmed, Miss: "miss", MsgID: "shared-review", Round: 1, Severity: "P1", InBrief: &inBrief, ReviewedAt: &at}
+	}
+	history := ModelHistory{
+		Report:   ModelsReport{Window: ModelsWindow{Since: at.Add(-time.Hour), Until: at.Add(time.Hour)}},
+		Tasks:    []ModelTask{task(keyA, strings.Repeat("a", 40)), task(keyB, strings.Repeat("b", 40))},
+		Findings: []ModelFinding{finding(keyA), finding(keyB)},
+	}
+	rows := aggregateModelQuality(history)
+	if len(rows) != 1 || len(rows[0].Tagged) != 1 || rows[0].Tagged[0].Count != 2 || len(rows[0].Tagged[0].Examples) != 2 {
+		t.Fatalf("session findings were merged or dropped: %+v", rows)
+	}
+	shas := map[string]bool{}
+	for _, example := range rows[0].Tagged[0].Examples {
+		shas[example.SHA] = true
+	}
+	if !shas[strings.Repeat("a", 40)] || !shas[strings.Repeat("b", 40)] {
+		t.Fatalf("finding examples crossed session SHAs: %+v", rows[0].Tagged[0].Examples)
+	}
+}
+
+func TestModelHistoryFixOfDoesNotCrossSessionRoots(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-original", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-original", strings.Repeat("a", 40), "S"), "task:t-original")
+	modelHistoryEvent(t, &state, created, "fix-other", "beta", "beta-1", "event", 31, map[string]any{"event": "fix-of", "task": "t-original", "fix-of": "t-original"}, "task:fix-of:t-original")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-original", "/session-roots/alpha", "alpha")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#fix-other", "/session-roots/beta", "beta")
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, task := range history.Tasks {
+		if task.Task == "t-original" && task.Seat == "alpha-1" && task.Escaped != nil && *task.Escaped {
+			t.Fatalf("another session's fix marked this delivery escaped: %+v", task)
+		}
+	}
+}

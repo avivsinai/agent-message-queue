@@ -690,6 +690,11 @@ The window's coverage and the unmatched-message rate stay visible above the
 table. A null rate or unavailable cost displays **unavailable**, never zero;
 a partial cost is marked as a lower bound.
 
+Task evidence joins only within its native session root and actual message
+copies. Equal task and message IDs in another session stay separate. An
+unmatched review retains its reviewer evidence but verifies no commit.
+Session roots and reviewer owner roots never enter public JSON.
+
 Use `amq-board --view models` for the same data as text or add `--json` for
 the typed report nested under `models`, with the report schema preserved.
 Empty lists remain `[]`. The HTML view uses the report attached by the
