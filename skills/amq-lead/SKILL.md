@@ -70,7 +70,7 @@ amq send --to alice --kind todo --labels quality-change \
   --body "Compare X1 after the template edit; close with keep or rollback after 30 tasks or 14 days."
 ```
 
-`amq-board models` measures from `started` until the 30th matching delivered task or `started+14d`, whichever comes first. The baseline ends exactly at `started`; `window_seconds` records only the baseline duration. While the comparison is open, the report shows progress and an unknown current rate. The rate becomes available after that chosen window closes with complete history and at least one delivered task. `review_due` marks the same closing event. Decide whether to keep or roll back; the command never applies or reverts the edit.
+`amq-board models` measures from `started` until the 30th matching delivered task or `started+14d`, whichever comes first. The baseline ends exactly at `started`; `window_seconds` records only the baseline duration. Baseline and current findings belong to tasks delivered in their respective windows, even when a review arrives later. While the comparison is open, the report shows progress and an unknown current rate. After it closes, the report waits for every selected task's first review. A rate requires complete history, at least one task, and all first reviews. Reviews still missing 72 hours after closing leave the rate unknown and name the unreviewed task count. `review_due` marks the window closing event. Decide whether to keep or roll back; the command never applies or reverts the edit.
 
 Close the todo normally and put the result in the closing reply context. Use `rolled_back` when reverting the edit.
 

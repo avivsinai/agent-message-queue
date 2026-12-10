@@ -415,9 +415,14 @@ func writeModelsText(b *strings.Builder, m Model) {
 			modelsMissRate(&change.Change.BaselineRate, change.Change.BaselineN), current)
 		fmt.Fprintf(b, "  Verification window: %s – %s · verified %t\n", modelsTime(change.Current.Since), modelsTime(change.Current.Until), change.Current.Verified)
 		fmt.Fprintf(b, "  Template %s · %s\n", change.Change.Template, change.Change.Edit)
-		if change.ReviewDue {
+		switch {
+		case change.pendingReviews > 0 && change.reviewsExpired:
+			fmt.Fprintf(b, "  unknown (%d tasks never reviewed).\n", change.pendingReviews)
+		case change.pendingReviews > 0:
+			fmt.Fprintf(b, "  in progress (waiting for %d reviews).\n", change.pendingReviews)
+		case change.ReviewDue:
 			b.WriteString("  Keep or roll back now.\n")
-		} else {
+		default:
 			fmt.Fprintf(b, "  in progress (%d of 30, ends %s).\n", change.TasksSinceStart, modelsTime(change.Current.Until))
 		}
 	}

@@ -48,9 +48,9 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 		return err
 	}
 	exact := report.Window.Since.Equal(change.Started) && report.Window.Until.Equal(now)
-	tasksSinceStart := qualityChangeWindowMetrics(observed.Report, *change).WindowTasks
+	tasksSinceStart := qualityChangeReportMetrics(observed.Report, *change).WindowTasks
 	if exact {
-		tasksSinceStart = qualityChangeWindowMetrics(*report, *change).WindowTasks
+		tasksSinceStart = qualityChangeReportMetrics(*report, *change).WindowTasks
 	}
 	until, historyUntil := latest, latest
 	if cutoff := qualityChangeThirtiethDelivery(observed.Tasks, *change); cutoff != nil && cutoff.Before(latest) {
@@ -70,7 +70,10 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 		}
 		historyReport = history.Report
 	}
-	metrics := qualityChangeWindowMetrics(historyReport, *change)
+	metrics := qualityChangeHistoryMetrics(observed, ModelsWindow{Since: change.Started, Until: historyUntil, Covered: historyReport.Window.Covered && observed.Report.Window.Covered}, *change)
+	if exact && tasksSinceStart < QualityChangeTaskThreshold && now.Before(latest) {
+		metrics = qualityChangeReportMetrics(*report, *change)
+	}
 	metrics.TasksSinceStart = tasksSinceStart
 	metrics.WindowUntil = until
 	evaluation := change.Evaluate(metrics, now)
@@ -78,7 +81,27 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	return nil
 }
 
-func qualityChangeWindowMetrics(report ModelsReport, change QualityChange) QualityChangeMetrics {
+func qualityChangeHistoryMetrics(history ModelHistory, window ModelsWindow, change QualityChange) QualityChangeMetrics {
+	tasks := make([]ModelTask, 0, len(history.Tasks))
+	pending := 0
+	for _, task := range history.Tasks {
+		if task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, window) || !sameQualityModel(task.Model, change.Model) || !ModelAttributionUsable(task.Model, task.ModelStatus) {
+			continue
+		}
+		tasks = append(tasks, task)
+		if task.FirstVerdict == nil {
+			pending++
+		}
+	}
+	history.Tasks = tasks
+	history.Report.Window = window
+	history.Report.Models = aggregateModelQuality(history)
+	metrics := qualityChangeReportMetrics(history.Report, change)
+	metrics.pendingReviews = pending
+	return metrics
+}
+
+func qualityChangeReportMetrics(report ModelsReport, change QualityChange) QualityChangeMetrics {
 	metrics := QualityChangeMetrics{WindowComplete: report.Window.Covered}
 	for _, model := range report.Models {
 		if !sameQualityModel(model.Model, change.Model) || (model.Size != "" && model.Size != "all") || !hasAttributedTasks(model) {

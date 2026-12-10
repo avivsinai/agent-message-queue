@@ -13,7 +13,8 @@ const (
 	// QualityChangeTaskThreshold is the post-change task count that asks for a keep or rollback decision.
 	QualityChangeTaskThreshold = 30
 	// QualityChangeMaxAge is the longest a change waits for that decision.
-	QualityChangeMaxAge = 14 * 24 * time.Hour
+	QualityChangeMaxAge      = 14 * 24 * time.Hour
+	qualityChangeReviewGrace = 72 * time.Hour
 )
 
 // QualityChange is the typed context of the one open template-change todo.
@@ -40,10 +41,12 @@ type QualityChangeMetrics struct {
 	WindowFindings  int
 	WindowComplete  bool
 	TasksSinceStart int
+	pendingReviews  int
 }
 
 // QualityMeasurement is a miss rate over N delivered tasks. Rate is nil until
-// the comparison window closes with complete coverage and at least one task.
+// the comparison window closes with complete coverage and every selected task
+// has its first review.
 type QualityMeasurement struct {
 	Rate     *float64  `json:"rate"`
 	N        int       `json:"n"`
@@ -59,6 +62,8 @@ type QualityChangeEvaluation struct {
 	Current         QualityMeasurement `json:"current"`
 	TasksSinceStart int                `json:"tasks_since_start"`
 	ReviewDue       bool               `json:"review_due"`
+	pendingReviews  int
+	reviewsExpired  bool
 }
 
 // OpenQualityChange returns the fleet's one open quality-change todo. Two open
@@ -147,7 +152,7 @@ func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) Qua
 	current := QualityMeasurement{
 		N: metrics.WindowTasks, Since: c.Started, Until: until,
 		Complete: metrics.WindowComplete,
-		Verified: due && metrics.WindowComplete && metrics.WindowTasks > 0,
+		Verified: due && metrics.WindowComplete && metrics.WindowTasks > 0 && metrics.pendingReviews == 0,
 	}
 	if current.Verified {
 		rate := float64(metrics.WindowFindings) / float64(metrics.WindowTasks)
@@ -155,5 +160,7 @@ func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) Qua
 	}
 	return QualityChangeEvaluation{
 		Change: c, Current: current, TasksSinceStart: metrics.TasksSinceStart, ReviewDue: due,
+		pendingReviews: metrics.pendingReviews,
+		reviewsExpired: due && metrics.pendingReviews > 0 && !now.Before(until.Add(qualityChangeReviewGrace)),
 	}
 }

@@ -735,10 +735,14 @@ and `window_seconds`. The baseline ends exactly at `started`; `window_seconds`
 records the baseline duration only. The current measurement starts at
 `started` and closes at the 30th matching delivered task or `started+14d`,
 whichever comes first. The report's `quality_change` shows the baseline and
-current miss rate. While the window is open, text shows progress and `unknown`.
-A rate is available only after that chosen window closes with complete history
-and at least one settled task. `review_due` marks the same closing event;
-the lead decides and closes the todo. The board never edits the template.
+current miss rate. Baseline and current findings belong to tasks delivered in
+their respective windows; a later review still joins its task's cohort. While
+the window is open, text shows progress and `unknown`. After it closes, text
+waits for every selected task's first review. A rate requires complete history,
+at least one task, and all first reviews. If reviews are still missing 72 hours
+after the window closes, text reports how many tasks were never reviewed and
+the rate stays unknown. `review_due` marks the window closing event; the lead
+decides and closes the todo. The board never edits the template.
 
 ## Check the floor
 

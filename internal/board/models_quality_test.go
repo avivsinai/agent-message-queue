@@ -102,22 +102,49 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 		task := fmt.Sprintf("t-%02d", i)
 		modelHistoryEvent(t, &state, started, fmt.Sprintf("d-%02d", i), "alpha", "alpha-1", "handoff", 4*i,
 			modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
-		if i == 1 {
-			modelHistoryEvent(t, &state, started, "r-01", "alpha", "alpha-lead", "review_response", 4*i+1,
+		if i < 30 {
+			modelHistoryEvent(t, &state, started, fmt.Sprintf("r-%02d", i), "alpha", "alpha-lead", "review_response", 4*i+5,
 				modelHistoryReview(task, "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:"+task)
 		}
 	}
 	change := qualityChangeMessage("change", started)
 	change.Context["model"] = "model-a"
 	state.Messages[change.Key] = change
-	now := started.Add(3 * time.Hour)
+	cutoff := started.Add(2 * time.Hour)
 	report := ModelsReport{}
-	if err := state.AttachQualityChange(&report, now); err != nil {
+	if err := state.AttachQualityChange(&report, cutoff.Add(2*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1.0/30.0 || got.Current.N != 30 || got.TasksSinceStart != 31 || !got.ReviewDue || !got.Current.Until.Equal(started.Add(2*time.Hour)) {
-		t.Fatalf("quality evaluation = %+v", got)
+	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 30 || got.TasksSinceStart != 30 || !got.ReviewDue || got.pendingReviews != 1 || !got.Current.Until.Equal(cutoff) {
+		t.Fatalf("waiting quality evaluation = %+v", got)
+	}
+	var text strings.Builder
+	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), "in progress (waiting for 1 reviews)") {
+		t.Fatalf("waiting text = %s", text.String())
+	}
+	if err := state.AttachQualityChange(&report, cutoff.Add(qualityChangeReviewGrace)); err != nil {
+		t.Fatal(err)
+	}
+	text.Reset()
+	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
+		t.Fatal(err)
+	}
+	if report.QualityChange.Current.Rate != nil || !report.QualityChange.reviewsExpired || !strings.Contains(text.String(), "unknown (1 tasks never reviewed)") {
+		t.Fatalf("expired quality evaluation = %+v, text = %s", report.QualityChange, text.String())
+	}
+	modelHistoryEvent(t, &state, started, "r-30", "alpha", "alpha-lead", "review_response", 125,
+		modelHistoryReview("t-30", "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:t-30")
+	report = ModelsReport{}
+	if err := state.AttachQualityChange(&report, cutoff.Add(6*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	got = report.QualityChange
+	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 30 || got.TasksSinceStart != 31 || !got.ReviewDue || !got.Current.Until.Equal(cutoff) {
+		t.Fatalf("completed quality evaluation = %+v", got)
 	}
 }
 
