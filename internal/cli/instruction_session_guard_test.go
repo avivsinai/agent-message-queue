@@ -17,7 +17,7 @@ import (
 
 func clearInstructionAgentMarkers(t *testing.T) {
 	t.Helper()
-	for _, name := range []string{envClaudeSession, "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID", sessionguard.PiSessionEnv} {
+	for _, name := range []string{envClaudeSession, "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID", sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		t.Setenv(name, "")
 	}
 }

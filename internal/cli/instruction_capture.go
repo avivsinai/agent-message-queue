@@ -76,11 +76,14 @@ func runInstructionConfigure(args []string) error {
 	if !common.JSON {
 		return UsageError("instruction configure requires --json")
 	}
-	_, root, err := openInstructionRoot(common, "instruction configure", *sessionFlag, *ignoreSessionPinFlag)
+	rootPath, root, err := openInstructionRoot(common, "instruction configure", *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
+		return err
+	}
 	cfg, err := instruction.ReadCaptureConfig(root, *seat)
 	if err != nil {
 		return err
@@ -117,7 +120,8 @@ func runInstructionConfigure(args []string) error {
 // to the native adapter, never permission for an agent to act as the owner.
 func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 	// Claude Code capture is local to its live amq-remote endpoint. The generic
-	// receiver accepts only the Pi extension, and never an agent's terminal.
+	// receiver accepts only the Pi extension protocol. A managed lead's own
+	// tool shell can present the same pins; they prove seat and root, not human authorship.
 	fs := flag.NewFlagSet("__instruction-capture", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	usage := usageWithFlags(fs, "amq __instruction-capture < native-input.json")
@@ -168,11 +172,14 @@ func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 			return ContextMismatchError("capture seat %q does not match harness identity %q", wire.Seat, me)
 		}
 	}
-	_, root, err := openInstructionRoot(common, "instruction capture", "", false)
+	rootPath, root, err := openInstructionRoot(common, "instruction capture", "", false)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := guardOwnerProofWrite(rootPath, wire.Seat); err != nil {
+		return err
+	}
 	result, err := instruction.CaptureTerminal(root, wire.TerminalInput)
 	if err != nil {
 		return err

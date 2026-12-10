@@ -3,9 +3,10 @@ package sessionguard
 import "testing"
 
 func TestInAgentSessionRecognizesHarnessMarkers(t *testing.T) {
-	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, PiSessionEnv} {
+	markers := []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
+	for _, name := range markers {
 		t.Run(name, func(t *testing.T) {
-			for _, other := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, PiSessionEnv} {
+			for _, other := range markers {
 				t.Setenv(other, "")
 			}
 			if InAgentSession() {

@@ -162,6 +162,11 @@ func runThreadSettle(args []string) error {
 	if !dirExists(root) {
 		return NotFoundError("root not found at %s", root)
 	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
+	}
 	scanRoots := []thread.ScanRoot{threadOpenScanRoot(root)}
 	// The caller as a participant of the scanned root. A request is the
 	// caller's only when its requester is this whole value: an agent of

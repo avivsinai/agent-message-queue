@@ -11,6 +11,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -98,6 +99,12 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 		t.Fatal(err)
 	}
 	replyIDs := map[string]string{}
+	lifecycleActor := func() string {
+		if os.Getenv(envMe) == thread.HumanHandle {
+			return thread.HumanHandle
+		}
+		return "lead"
+	}
 	writers := []struct {
 		name string
 		run  func(*testing.T, string, instructionCLIInput) error
@@ -109,10 +116,10 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 			return runInstruction([]string{"configure", "--root", root, "--me", "user", "--seat", "lead", "--disable", "--json"})
 		}},
 		{name: "lifecycle promote", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
-			return runInstruction([]string{"promote", "--root", root, "--me", "lead", "--json", evidence.EventID})
+			return runInstruction([]string{"promote", "--root", root, "--me", lifecycleActor(), "--json", evidence.EventID})
 		}},
 		{name: "lifecycle resolve", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
-			return runInstruction([]string{"resolve", "--root", root, "--me", "lead", "--state", "done", "--expected", "missing", "--json", evidence.EventID})
+			return runInstruction([]string{"resolve", "--root", root, "--me", lifecycleActor(), "--state", "done", "--expected", "missing", "--json", evidence.EventID})
 		}},
 		{name: "lifecycle supersede", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
 			return runInstruction([]string{"supersede", "--root", root, "--me", "user", "--expected", "missing", "--body-sha256", instruction.Digest("x"), "--successor", "other", "--json", evidence.EventID})
@@ -135,10 +142,12 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 	spacedLead := " lead"
 	owner := "user"
 	for _, identity := range []struct {
-		name    string
-		pin     *string
-		marker  string
-		managed bool
+		name              string
+		pin               *string
+		marker            string
+		managed           bool
+		managedRootID     bool
+		managedBaseRootID bool
 	}{
 		{name: "mismatched pin", pin: &coder},
 		{name: "set empty pin", pin: &empty},
@@ -146,6 +155,9 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 		{name: "agent session without pin", marker: envClaudeSession},
 		{name: "agent session with owner pin", pin: &owner, marker: envClaudeSession},
 		{name: "managed session without handle", managed: true},
+		{name: "unmarked managed seat with owner pin", pin: &owner, managed: true},
+		{name: "root identity pin without handle", managedRootID: true},
+		{name: "base root identity pin without handle", managedBaseRootID: true},
 	} {
 		for _, writer := range writers {
 			t.Run(identity.name+"/"+writer.name, func(t *testing.T) {
@@ -158,6 +170,9 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 					t.Setenv(identity.marker, "agent-session")
 				}
 				root := t.TempDir()
+				for _, name := range []string{envBaseRoot, envRootID, envBaseRootID, envSession} {
+					setOptionalEnv(t, name, "", false)
+				}
 				setOptionalEnv(t, envRoot, root, true)
 				if identity.managed {
 					t.Setenv(envBaseRoot, root)
@@ -170,6 +185,12 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 				evidence := writeInstructionCLICapture(t, root, "owner-proof-cleanup-pin", "preserve owner evidence\n", time.Now().UTC().Add(-8*24*time.Hour))
 				original := runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--body", "Choose", "--json")
 				replyIDs[root] = original["id"].(string)
+				if identity.managedRootID {
+					t.Setenv(envRootID, "root-id")
+				}
+				if identity.managedBaseRootID {
+					t.Setenv(envBaseRootID, "base-root-id")
+				}
 				var callErr error
 				_, _ = captureOutput(t, func() error {
 					callErr = writer.run(t, root, evidence)
@@ -240,6 +261,65 @@ func TestOwnerProofWritersEnforceAMRoot(t *testing.T) {
 				t.Fatalf("refused %s changed owner evidence: %v", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestOwnerProofInstructionSessionCannotWidenAMRoot(t *testing.T) {
+	for _, marker := range []string{"", sessionguard.PiSessionEnv} {
+		for _, operation := range []string{"promote", "resolve"} {
+			t.Run(marker+"/"+operation, func(t *testing.T) {
+				clearInstructionAgentMarkers(t)
+				for _, name := range []string{envRoot, envBaseRoot, envRootID, envBaseRootID, envSession} {
+					setOptionalEnv(t, name, "", false)
+				}
+				base := t.TempDir()
+				alpha, beta := filepath.Join(base, "alpha"), filepath.Join(base, "beta")
+				for _, root := range []string{alpha, beta} {
+					if err := runInit([]string{"--root", root, "--agents", "lead,user"}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				evidence := writeInstructionCLICapture(t, beta, "session-pin-"+operation, "preserve beta evidence\n", time.Now().UTC())
+				setOptionalEnv(t, envMe, "lead", true)
+				expected := "missing"
+				if operation == "resolve" {
+					stdout, _ := captureOutput(t, func() error {
+						return runInstruction([]string{"promote", "--root", beta, "--me", "lead", "--json", evidence.EventID})
+					})
+					var promoted instructionCLIResult
+					if err := json.Unmarshal([]byte(stdout), &promoted); err != nil || promoted.Lifecycle.CurrentID == "" {
+						t.Fatalf("setup promotion = %q, %v", stdout, err)
+					}
+					expected = promoted.Lifecycle.CurrentID
+				}
+				t.Setenv(envRoot, alpha)
+				t.Setenv(envBaseRoot, base)
+				t.Setenv(envSession, "alpha")
+				rootID, baseRootID := treeIdentityTokens(alpha, base)
+				t.Setenv(envRootID, rootID)
+				t.Setenv(envBaseRootID, baseRootID)
+				if marker != "" {
+					t.Setenv(marker, "managed-native-session")
+				}
+				before, _ := filepath.Glob(filepath.Join(fsq.AgentOutboxSent(beta, thread.HumanHandle), "*.md"))
+				var callErr error
+				_, _ = captureOutput(t, func() error {
+					if operation == "promote" {
+						callErr = runInstruction([]string{"promote", "--me", "lead", "--session", "beta", "--json", evidence.EventID})
+					} else {
+						callErr = runInstruction([]string{"resolve", "--me", "lead", "--session", "beta", "--state", "done", "--expected", expected, "--json", evidence.EventID})
+					}
+					return nil
+				})
+				if callErr == nil || GetExitCode(callErr) != ExitContextMismatch {
+					t.Fatalf("routed owner-proof write error = %v, want context mismatch", callErr)
+				}
+				after, _ := filepath.Glob(filepath.Join(fsq.AgentOutboxSent(beta, thread.HumanHandle), "*.md"))
+				if len(after) != len(before) {
+					t.Fatalf("refused %s added beta evidence: before=%d after=%d", operation, len(before), len(after))
+				}
+			})
+		}
 	}
 }
 

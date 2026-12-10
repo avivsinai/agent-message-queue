@@ -343,10 +343,11 @@ func guardOwnerProofWrite(root, me string) error {
 			return ContextMismatchError("instruction owner evidence actor %q does not match AM_ME pin %q; use an unpinned owner terminal", me, seat)
 		}
 	}
-	if !pinned && (strings.TrimSpace(os.Getenv(envBaseRoot)) != "" || strings.TrimSpace(os.Getenv(envRootID)) != "" || strings.TrimSpace(os.Getenv(envBaseRootID)) != "") {
+	managedPins := strings.TrimSpace(os.Getenv(envBaseRoot)) != "" || strings.TrimSpace(os.Getenv(envRootID)) != "" || strings.TrimSpace(os.Getenv(envBaseRootID)) != ""
+	if !pinned && managedPins {
 		return ContextMismatchError("owner-proof writes with managed session pins require AM_ME; use an unpinned owner terminal")
 	}
-	if sessionguard.InAgentSession() && (!pinned || actor == reservedHumanHandle) {
+	if (managedPins || sessionguard.InAgentSession()) && (!pinned || actor == reservedHumanHandle) {
 		return ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session")
 	}
 	if rawRoot, rootPinned := os.LookupEnv(envRoot); rootPinned {

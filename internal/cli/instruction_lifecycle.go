@@ -165,11 +165,14 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 	if common.Me == thread.HumanHandle {
 		channel = instruction.ChannelOwnerTerminal
 	}
-	_, root, err := openInstructionRoot(common, "instruction "+operation, session, ignorePin)
+	rootPath, root, err := openInstructionRoot(common, "instruction "+operation, session, ignorePin)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
+	if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
+		return err
+	}
 	if err := validateKnownHandlesDeliveryRoot(root, common.Strict, common.Me); err != nil {
 		return err
 	}

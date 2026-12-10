@@ -353,7 +353,7 @@ func runCleanup(args []string) error {
 	}
 
 	if len(captureCandidates) > 0 && !*dryRunFlag {
-		if err := guardOwnerProofWrite(common.Root, thread.HumanHandle); err != nil {
+		if err := guardOwnerProofWrite(root, thread.HumanHandle); err != nil {
 			return err
 		}
 	}

@@ -50,9 +50,11 @@ the next input without changing the saved binding or retention settings.
 The private `__instruction-capture` receiver accepts only structured requests
 from the Pi extension with a canonical `AM_ME` matching the captured seat. A
 marked agent session without that pin cannot write owner evidence, and an
-agent can never act as `user`. Managed Pi launch sets `AMQ_PI_SESSION_ID` to
-the exact native session so this distinction does not depend on a Claude or
-Codex marker. Claude Code prompts use only the live endpoint's in-process
+agent can never act as `user`. Every managed co-op launch sets
+`AMQ_MANAGED_SESSION=1`; managed Pi launch also sets `AMQ_PI_SESSION_ID` to
+the exact native session. A pinned lead's own tool shell can invoke the Pi
+receiver as that lead. The channel binding proves the seat and root, not a
+separate human process. Claude Code prompts use only the live endpoint's in-process
 `UserPromptSubmit` handler; the generic receiver cannot mint Claude evidence.
 Configuration is owner-only and rejects an agent asserting the reserved
 `user` identity.
@@ -235,10 +237,11 @@ For native capture, lifecycle mutations, reserved-owner sends, and destructive
 capture cleanup, a set `AM_ME` must be a valid canonical handle and the actor
 must match it. A set empty value, surrounding whitespace, malformed value, or
 mismatched actor fails with a context mismatch. When `AM_ROOT` is set, an
-explicit `--root` must name that same root. A marked agent session without an
-identity pin cannot perform an owner-proof write. Full managed-session pins
-also require `AM_ME`; only `AM_ROOT` alone has the plain-terminal fallback. An agent can never act as
-`user`, even with `AM_ME=user`. Destructive cleanup with owner-evidence
+explicit `--root` and a root resolved through `--session` must name that same
+root. A marked agent session without an identity pin cannot perform an
+owner-proof write. Full managed-session pins also require `AM_ME`; only
+`AM_ROOT` alone has the plain-terminal fallback. An agent can never act as
+`user`, even with `AM_ME=user` and no harness-specific marker. Destructive cleanup with owner-evidence
 candidates requires an owner terminal; a matching non-owner pin is not enough.
 Read-only preview and lookup do not use this write guard.
 
@@ -246,6 +249,11 @@ Read-only preview and lookup do not use this write guard.
 path. **SHORTCUT:** a process that strips every marker is indistinguishable
 from that terminal. The upgrade path is owner evidence accepted only from the
 live owner hook process, never from a shell command.
+
+**SHORTCUT:** a pinned lead's own tool shell can use the Pi receiver to mint
+owner evidence as that lead. This cannot widen the lead to `user` or grant
+execution permission, but it does not prove separate human authorship. The
+upgrade path is capture only from a process the agent cannot drive.
 
 The lock coordinates storage operations only. It does not promote a raw event,
 modify message text, create an approval, or permit execution. Read-only lookup

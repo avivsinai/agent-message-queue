@@ -267,6 +267,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		sourceSession = fromSession
 		fromSessionBase = root
 	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(sourceRoot, me); err != nil {
+			return err
+		}
+	}
 	noteActingHandle(sourceRoot, me)
 	if targetProject != "" || targetSession != "" {
 		routePlan, err = routeWalker().PlanDelivery(sourceRoot, targetProject, targetSession, route.DeliveryOptions{

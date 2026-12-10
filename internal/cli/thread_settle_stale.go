@@ -66,6 +66,11 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if err := guardPinnedSourceContext("settle --stale-resolved", root, false, false, common.rootExplicit()); err != nil {
 		return err
 	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
+	}
 	session := threadOpenScanRoot(root).Session
 	base := baseRootOf(root)
 	if pin.Present && isPinnedBaseRootWithPin(root, pin) {
