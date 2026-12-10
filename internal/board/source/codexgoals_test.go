@@ -232,8 +232,8 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	env := board.Env{Dir: t.TempDir(), Now: func() time.Time { return now }, LookPath: func(string) (string, error) { return "", nil }}
 	missing := filepath.Join(t.TempDir(), "no-such-codex-home")
 	result := (CodexGoals{Home: missing}).Read(context.Background(), env)
-	if result.Status != board.StatusUnavailable || result.ReadFailed {
-		t.Fatalf("absent home: status=%s readFailed=%v detail=%q", result.Status, result.ReadFailed, result.Detail)
+	if result.Status != board.StatusUnavailable || result.ReadFailed || !result.HomeAbsent {
+		t.Fatalf("absent home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
 	// The absence names the configured absolute path, not a symlink target.
 	if !strings.Contains(result.Detail, missing) {
@@ -248,7 +248,7 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	result = (CodexGoals{Home: locked}).Read(context.Background(), env)
-	if result.Status == board.StatusUnavailable || !result.ReadFailed {
-		t.Fatalf("unreadable home: status=%s readFailed=%v detail=%q", result.Status, result.ReadFailed, result.Detail)
+	if result.Status == board.StatusUnavailable || !result.ReadFailed || result.HomeAbsent {
+		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v", result.Status, result.ReadFailed, result.HomeAbsent)
 	}
 }
