@@ -50,6 +50,7 @@ func TestModelsCommandsExcludeNativeConversationIDs(t *testing.T) {
 	history.Tasks[0].DeliveredAt = &delivered
 	verdict := "pass"
 	history.Tasks[0].FirstVerdict, history.Tasks[0].FinalVerdict = &verdict, &verdict
+	history.Tasks[0].SettledAt = &delivered
 	history.Tasks[0].Rounds = 1
 	repoPath := "/fixture/private-cli-task-repository"
 	history.Tasks[0].Repo = &repoPath

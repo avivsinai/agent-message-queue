@@ -475,3 +475,20 @@ func CodexHome(home string) string {
 	}
 	return filepath.Join(home, ".codex")
 }
+
+// AgyAppDataDir is the directory where agy keeps its brain transcripts and
+// conversation state: $ANTIGRAVITY_APP_DATA_DIR when set, else
+// home/.gemini/antigravity-cli.
+func AgyAppDataDir(home string) string {
+	if dir := strings.TrimSpace(os.Getenv("ANTIGRAVITY_APP_DATA_DIR")); dir != "" {
+		return dir
+	}
+	return filepath.Join(home, ".gemini", "antigravity-cli")
+}
+
+// UserAgyAppDataDir is AgyAppDataDir for this process's user:
+// $ANTIGRAVITY_APP_DATA_DIR when set, even when the home cannot be resolved,
+// else ~/.gemini/antigravity-cli.
+func UserAgyAppDataDir() (string, error) {
+	return userDir("ANTIGRAVITY_APP_DATA_DIR", AgyAppDataDir)
+}

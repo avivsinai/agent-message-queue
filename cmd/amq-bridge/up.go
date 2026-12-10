@@ -197,6 +197,13 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			fmt.Fprintf(os.Stderr, "amq-bridge: %v\n", err)
 		}
 	}
+	dialer, err := newUpDialer(root)
+	if err != nil {
+		return false, err
+	}
+	defer dialer.close()
+	dialTicker := time.NewTicker(100 * time.Millisecond)
+	defer dialTicker.Stop()
 	cleanTick()
 	timer := time.NewTimer(jitter(interval))
 	defer timer.Stop()
@@ -214,6 +221,7 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 					_ = watcher.add(ev.Name)
 				}
 			}
+			dialer.txChanged(upDialPeerName(ev.Name, root))
 			cleanTick()
 			resetTimer(timer, interval)
 		case <-timer.C:
@@ -224,6 +232,8 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			if err != nil {
 				return false, err
 			}
+		case now := <-dialTicker.C:
+			dialer.tick(now)
 		case <-refreshTicker.C:
 			if refresh != nil {
 				if err := refresh.settle(); err != nil {
@@ -250,6 +260,7 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			closed = true
 			refreshTicker.Stop()
 			stop()
+			dialer.close()
 			replace()
 			return true, nil
 		}

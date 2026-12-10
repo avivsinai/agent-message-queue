@@ -31,6 +31,7 @@ const (
 	Claude = "claude"
 	Codex  = "codex"
 	Pi     = "pi"
+	Agy    = "agy"
 )
 
 // The windows every total is computed for.
@@ -125,6 +126,7 @@ func DefaultConfig(home string) Config {
 			Claude: {harness.ClaudeConfigDir(home)},
 			Codex:  {harness.CodexHome(home)},
 			Pi:     {filepath.Join(home, ".pi")},
+			Agy:    {harness.AgyAppDataDir(home)},
 		},
 		BudgetWall:  DefaultBudgetWall,
 		BudgetBytes: DefaultBudgetBytes,
@@ -488,7 +490,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 			}
 		}
 	}()
-	for _, harness := range []string{Claude, Codex, Pi} {
+	for _, harness := range []string{Claude, Codex, Pi, Agy} {
 		for _, h := range cfg.Homes[harness] {
 			path := CanonicalHome(h)
 			duplicate := false
@@ -516,7 +518,7 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		h.files, h.unlisted = sessionFiles(h.harness, h.path, now.Add(-span), h.first, b)
 	}
 	since := now.Add(-span)
-	for _, harness := range []string{Claude, Codex, Pi} {
+	for _, harness := range []string{Claude, Codex, Pi, Agy} {
 		recorded := cfg.SessionFiles[harness]
 		if len(recorded) == 0 {
 			continue
@@ -643,6 +645,9 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		if !incomplete[Pi] {
 			dropMissing(reader.pi, listed)
 		}
+		if !incomplete[Agy] {
+			dropMissing(reader.agy, listed)
+		}
 	}
 	// Homes with fewer files read first, so the budget a small home leaves
 	// passes on to the large ones.
@@ -718,6 +723,8 @@ func readHome(harness, home string, files []file, now time.Time, eligible Eligib
 		readCodex(&acct, files, now, eligible, b, reader.codex)
 	case Pi:
 		readPi(&acct, files, now, eligible, b, reader.pi, stops)
+	case Agy:
+		readAgy(&acct, files, now, mapping, b, reader.agy)
 	}
 	acct.ListedIDs = fileIDs(harness, files)
 	acct.Listed = true
@@ -741,6 +748,17 @@ func sessionFileID(harness, path string) string {
 		return stripCodexTimePrefix(strings.TrimPrefix(stem, "rollout-"))
 	case Pi:
 		return stripPiTimePrefix(stem)
+	case Agy:
+		if filepath.Base(path) != "transcript.jsonl" {
+			return ""
+		}
+		logsDir := filepath.Dir(path)
+		sysDir := filepath.Dir(logsDir)
+		convDir := filepath.Dir(sysDir)
+		if filepath.Base(logsDir) != "logs" || filepath.Base(sysDir) != ".system_generated" || filepath.Base(filepath.Dir(convDir)) != "brain" {
+			return ""
+		}
+		return filepath.Base(convDir)
 	}
 	return stem
 }
@@ -943,6 +961,8 @@ func sessionFiles(harness, home string, since time.Time, first func(string) bool
 		patterns = [][]string{{"sessions", "*", "*", "*", "rollout-*.jsonl"}, {"archived_sessions", "rollout-*.jsonl"}}
 	case Pi:
 		patterns = [][]string{{"agent", "sessions", "*", "*.jsonl"}}
+	case Agy:
+		patterns = [][]string{{"brain", "*", ".system_generated", "logs", "transcript.jsonl"}}
 	}
 	for _, segs := range patterns {
 		files, incomplete := listPattern(home, segs, since, first, b)
@@ -1206,6 +1226,10 @@ func (s Session) Last() (Counts, time.Time) {
 	return last.Counts, last.at
 }
 
+// TurnPromptLimit bounds the prompts aggregated for one session and window.
+// Totals and ByModel are not truncated.
+const TurnPromptLimit = 10000
+
 // Turns is what the session's typed prompts and the responses between them
 // spent, from: doorbell turns and their cost, owner turns and their cost,
 // and the median cost of one turn of each class. A turn is one prompt and
@@ -1222,6 +1246,15 @@ func (s Session) Turns(from, to time.Time) *Turns {
 	}
 	out := &Turns{}
 	sort.SliceStable(s.prompts, func(i, j int) bool { return s.prompts[i].at.Before(s.prompts[j].at) })
+	start := sort.Search(len(s.prompts), func(i int) bool { return !s.prompts[i].at.Before(from) })
+	end := sort.Search(len(s.prompts), func(i int) bool { return s.prompts[i].at.After(to) })
+	if n := end - start; n > TurnPromptLimit {
+		out.Truncated = n - TurnPromptLimit
+		start = end - TurnPromptLimit
+	}
+	if start >= end {
+		return nil
+	}
 	oldest := time.Time{}
 	if s.turnEvents != nil {
 		s.events = s.turnEvents
@@ -1229,11 +1262,9 @@ func (s Session) Turns(from, to time.Time) *Turns {
 	// Sort events once: they arrive in file order, which is timestamp
 	// order in practice, and the single walk needs it.
 	sort.SliceStable(s.events, func(i, j int) bool { return s.events[i].at.Before(s.events[j].at) })
-	ei := 0
-	for i, p := range s.prompts {
-		if p.at.Before(from) || p.at.After(to) {
-			continue
-		}
+	ei := sort.Search(len(s.events), func(i int) bool { return !s.events[i].at.Before(s.prompts[start].at) })
+	for i := start; i < end; i++ {
+		p := s.prompts[i]
 		// From names what the two counted columns cover: an other row
 		// bounds turns but starts no figure, so it moves From no more
 		// than an uncounted response would.
@@ -1270,10 +1301,12 @@ func (s Session) Turns(from, to time.Time) *Turns {
 			out.OwnerTurns = append(out.OwnerTurns, turn)
 		}
 	}
-	if oldest.IsZero() {
+	if oldest.IsZero() && out.Truncated == 0 {
 		return nil
 	}
-	out.From = oldest.UTC()
+	if !oldest.IsZero() {
+		out.From = oldest.UTC()
+	}
 	return out
 }
 
@@ -1297,6 +1330,9 @@ type Turns struct {
 	Owner    TurnClass
 	// OtherTurns is the count of other turn-starting rows in the window.
 	OtherTurns int
+	// Truncated is the number of older prompts omitted at the per-session
+	// bound. These figures cover only the retained newest prompts.
+	Truncated int
 	// DoorbellTurns and OwnerTurns hold one entry per turn, its cost or
 	// nil where no response in the turn had a price, for the medians.
 	DoorbellTurns []Turn

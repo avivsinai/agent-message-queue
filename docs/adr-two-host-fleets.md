@@ -56,6 +56,13 @@ the exact [peer exchange commands](../cmd/amq-bridge/README.md#peer-exchange) on
 the two hosts. Mail and signed outcomes travel in both directions. The initiator
 needs no inbound network login. The signed envelope and local apply path are
 frozen in [the companion bridge protocol ADR](adr-bridge-protocol.md).
+A configured `sync --dial` runs one operator-selected transport command per
+exchange, with remote `listen --stdio` flags, a bounded child lifetime, and a
+nonblocking per-peer exchange lock. It does not supervise a remote process or
+turn the transport into an AMQ-owned daemon. The dial record is operator-owned
+user state outside the queue root; agents cannot select its argv or remote
+root through message content.
+
 The manually operated `amq-bridge apply-file` path remains available for
 recovery and file-based exchange.
 

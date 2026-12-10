@@ -34,13 +34,14 @@ var ErrOwnerActionConflict = errors.New("owner action id already names another r
 // OwnerActionRecord is the board-owned action journal. Payload is an optional
 // action-owned JSON value. Each action strict-decodes and validates its schema.
 type OwnerActionRecord struct {
-	Version     int             `json:"version"`
-	ActionID    string          `json:"action_id"`
-	Fingerprint string          `json:"fingerprint"`
-	State       string          `json:"state"`
-	Result      AnswerResult    `json:"result"`
-	Payload     json.RawMessage `json:"payload,omitempty"`
-	Terminal    bool            `json:"terminal,omitempty"`
+	Version     int               `json:"version"`
+	ActionID    string            `json:"action_id"`
+	Fingerprint string            `json:"fingerprint"`
+	State       string            `json:"state"`
+	Result      AnswerResult      `json:"result"`
+	ModelChange *OwnerModelChange `json:"model_change,omitempty"`
+	Payload     json.RawMessage   `json:"payload,omitempty"`
+	Terminal    bool              `json:"terminal,omitempty"`
 }
 
 // IsDispatchAction reports whether action is an allowlisted board dispatch mutation.
@@ -58,7 +59,8 @@ func validOwnerSendShape(q AnswerRequest) bool {
 	return q.Action == ActionSendHandle && q.Item == "" && q.Option == "" && validOwnerActionID(q.ActionID) &&
 		(q.Kind == "todo" || q.Kind == "question") && validHandle(q.Handle) &&
 		(q.Session == "" || validHandle(q.Session)) && strings.TrimSpace(q.Text) != "" &&
-		q.Generation == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+		q.Generation == "" && q.Model == "" && q.CurrentModel == "" &&
+		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 }
 
 func ValidateOwnerSend(q AnswerRequest) bool {
@@ -116,6 +118,7 @@ func validDispatchPR(pr string) bool {
 
 func validDispatchShape(q AnswerRequest) bool {
 	if !validOwnerActionID(q.ActionID) || !validDispatchItem(q.Item) || q.Option != "" || q.Kind != "" || q.Generation != "" ||
+		q.Model != "" || q.CurrentModel != "" ||
 		(q.Session != "" && !validHandle(q.Session)) || (q.Expect != "" && !validMessageID(q.Expect)) {
 		return false
 	}
@@ -202,6 +205,8 @@ func ownerActionPath(dir, actionID string) string {
 
 func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	switch q.Action {
+	case ActionChangeModel:
+		return modelChangeFingerprint(q), nil
 	case ActionSendHandle:
 		return ownerSendFingerprint(q), nil
 	case ActionCloseSession, ActionResumeSession:
@@ -216,6 +221,9 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 // LookupOwnerAction examines the durable journal without reserving a new
 // action. The dispatch path calls it before every transient source guard.
 func (s Store) LookupOwnerAction(q AnswerRequest) (OwnerActionRecord, bool, error) {
+	if q.Action == ActionChangeModel {
+		return s.lookupOwnerModelChange(q)
+	}
 	fingerprint, err := ownerActionFingerprint(q)
 	if err != nil {
 		return OwnerActionRecord{}, false, err
@@ -240,7 +248,7 @@ func (s Store) ReserveOwnerAction(q AnswerRequest, state string) (OwnerActionRec
 	if strings.TrimSpace(state) == "" {
 		return OwnerActionRecord{}, false, errors.New("owner action initial state is blank")
 	}
-	if state == OwnerSendSent && q.Action != ActionSendHandle {
+	if state == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionChangeModel {
 		return OwnerActionRecord{}, false, errors.New("owner action state sent is reserved for send.handle")
 	}
 	record, found, err := s.LookupOwnerAction(q)
@@ -261,7 +269,7 @@ func (s Store) CommitOwnerAction(q AnswerRequest, from, to string, result Answer
 	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" || len(payload) > 0 && !json.Valid(payload) {
 		return errors.New("owner action transition or payload is invalid")
 	}
-	if to == OwnerSendSent && q.Action != ActionSendHandle {
+	if to == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionChangeModel {
 		return errors.New("owner action state sent is reserved for send.handle")
 	}
 	record, found, err := s.readOwnerAction(q.ActionID)

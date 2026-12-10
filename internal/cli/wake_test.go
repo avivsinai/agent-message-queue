@@ -91,6 +91,7 @@ func injectViaCaptureConfig(t *testing.T, fixedArgs ...string) (*wakeConfig, str
 
 func copyTestBinaryForInjectVia(t *testing.T) string {
 	t.Helper()
+	requireInjectViaFixtureHome(t)
 
 	path := filepath.Join(secureTempDirForTest(t), "inject-via-helper")
 	copyTestAMQ(t, path)
@@ -936,6 +937,7 @@ func TestNotifyNewMessagesCustomInterruptUsesSanitizedOperatorPayloadForInputAnd
 }
 
 func TestNotifyNewMessages_InjectViaInjectCmdPayload(t *testing.T) {
+	requireInjectViaFixtureHome(t)
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatalf("EnsureRootDirs: %v", err)

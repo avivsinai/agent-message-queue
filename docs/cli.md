@@ -290,6 +290,8 @@ Usage:
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
+Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
+Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
 
 Cross-session example:
   amq send --to codex --session auth --thread xsession/auth-review --body "..."
@@ -738,6 +740,7 @@ After local delivery, held in JSON or a warning names a dialog holding the typed
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
+A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
 To follow up on a sent cross-session message, use amq send --session instead.
 A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
 
@@ -1048,6 +1051,8 @@ Options:
         Disable automatic replacement by a newer installed AMQ image
   -preview-len int
         Max subject preview length (default 48)
+  -re-ring-after duration
+        Re-ring an undrained bridgeless Pi terminal doorbell once after this delay (0 = never) (default 3m0s)
   -retry-until string
         Doorbell acknowledgement: drained or injected (default "drained")
   -root string
@@ -1909,7 +1914,7 @@ Finish requires a verified merged PR or a requester/owner disposition and reason
 
 Options:
   -head string
-        Full reviewed commit ID
+        Full reviewed commit ID. When dispatch.require_different_review_model is enabled in base-root meta/config.json, a bound GO must confirm a different model.
   -json
         Emit JSON output
   -me string
@@ -2174,6 +2179,8 @@ Options:
         Agent handle (or AM_ME)
   -preview-len int
         Max subject preview length (default 48)
+  -re-ring-after duration
+        Re-ring an undrained bridgeless Pi terminal doorbell once after this delay (0 = never) (default 3m0s)
   -reset
         Replace the settings file with exactly the given setting flags (none = no overrides)
   -root string

@@ -26,6 +26,23 @@ type Action struct {
 	Label   string        `json:"label"`
 	Argv    []string      `json:"argv"`
 	Command string        `json:"command"`
+	project bool
+}
+
+const projectFolderHint = "Run from the project folder"
+
+func (a Action) ProjectHint() string {
+	if a.project {
+		return projectFolderHint
+	}
+	return ""
+}
+
+func (a Action) commandWithHint() string {
+	if hint := a.ProjectHint(); hint != "" {
+		return a.Command + " (" + hint + ")"
+	}
+	return a.Command
 }
 
 // seatActorLiteral is the fixed POSIX parameter expansion ClaimBead appends
@@ -46,6 +63,61 @@ var (
 
 func newAction(label string, argv ...string) Action {
 	return Action{Purpose: ActionContext, Label: label, Argv: argv, Command: Quote(argv)}
+}
+
+func newProjectAction(sessionRoot, session, me, label string, argv ...string) Action {
+	action := newAction(label, argv...)
+	action.Command = projectCommand(sessionRoot, session, me, argv)
+	action.project = true
+	return action
+}
+
+func projectIdentityToken(sessionRoot, session string) string {
+	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) {
+		return "unavailable"
+	}
+	root := sessionRoot
+	if session != "" {
+		root = filepath.Dir(sessionRoot)
+	}
+	identity, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		return "unavailable"
+	}
+	return identity
+}
+
+func wrapProjectCommand(sessionRoot, session, me, command string) string {
+	return wrapProjectCommandMode(sessionRoot, session, me, command, false)
+}
+
+func wrapProjectCommandMode(sessionRoot, session, me, command string, isolated bool) string {
+	envArgv := []string{"amq", "env"}
+	if session != "" {
+		envArgv = append(envArgv, "--session", session)
+	}
+	if me != "" {
+		envArgv = append(envArgv, "--me", me)
+	}
+	envArgv = append(envArgv, "--shell", "sh")
+	identity := Quote([]string{projectIdentityToken(sessionRoot, session)})
+	failure := `{ printf '%s\n' 'run this from the project folder, or the board is stale: refresh it' >&2; exit 3; }`
+	if isolated {
+		check := `{ (eval "$amq_context" && [ "$AM_BASE_ROOT_ID" = ` + identity + ` ]) || ` + failure + `; }`
+		return `(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID AMQ_GLOBAL_ROOT; amq_context="$(` + Quote(envArgv) + `)" && ` + check + ` && ` + command + ")"
+	}
+	check := `{ [ "$AM_BASE_ROOT_ID" = ` + identity + ` ] || ` + failure + `; }`
+	return `(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID AMQ_GLOBAL_ROOT; amq_context="$(` + Quote(envArgv) + `)" && eval "$amq_context" && ` + check + ` && ` + command + ")"
+}
+
+func projectCommand(sessionRoot, session, me string, argv []string) string {
+	return wrapProjectCommand(sessionRoot, session, me, Quote(argv))
+}
+
+// projectCommandIsolated verifies the project in a nested shell. Commands
+// that refuse to run inside their target session must not inherit its route.
+func projectCommandIsolated(sessionRoot, session, me string, argv []string) string {
+	return wrapProjectCommandMode(sessionRoot, session, me, Quote(argv), true)
 }
 
 // Quote renders argv as one POSIX shell line. Elements outside a safe
@@ -112,8 +184,11 @@ func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string,
 			}
 			argv = append(argv, "--labels", strings.Join(labels, ","))
 		}
+		if notify := thread.CompletionNotify(labels); notify != "" {
+			argv = append(argv, "--notify", notify)
+		}
 		argv = append(argv, "--body", body)
-		return newAction(label, argv...), true
+		return newProjectAction(sourceRoot, o.OwnerSession, reservedHuman, label, argv...), true
 	}
 	var out []Action
 	for _, option := range options {
@@ -174,8 +249,8 @@ func (p QuestionPlan) copy(label, kind, option string) Action {
 	if option != "" {
 		cmd = "printf '%s' " + Quote([]string{option}) + " | " + cmd
 	}
-	selectRoot := Quote([]string{"amq", "env", "--root", p.Root, "--me", reservedHuman, "--shell", "sh"})
-	a.Command = `(amq_context="$(` + selectRoot + `)" && eval "$amq_context" && ` + cmd + ")"
+	a.Command = wrapProjectCommand(p.Root, p.Obligation.OwnerSession, reservedHuman, cmd)
+	a.project = true
 	return a
 }
 
@@ -218,45 +293,54 @@ func answerRoute(o *ObligationFacts, peers map[string]bool) ([]string, string) {
 
 // MessageAgent builds a send to one agent of a session or the base root.
 func MessageAgent(baseRoot, session, handle string) (Action, bool) {
-	if !validHandle(handle) || (session != "" && !validHandle(session)) ||
-		(session == "" && (!filepath.IsAbs(baseRoot) || hasControl(baseRoot))) {
+	if !validHandle(handle) || (session != "" && !validHandle(session)) || !filepath.IsAbs(baseRoot) || hasControl(baseRoot) {
 		return Action{}, false
 	}
 	argv := []string{"amq", "send"}
 	if session != "" {
 		argv = append(argv, "--session", session)
-	} else {
-		argv = append(argv, "--root", filepath.Clean(baseRoot))
 	}
 	argv = append(argv, "--me", reservedHuman, "--to", handle, "--body", "-")
-	return newAction("message "+handle, argv...), true
+	sessionRoot := baseRoot
+	if session != "" {
+		sessionRoot = filepath.Join(baseRoot, session)
+	}
+	return newProjectAction(sessionRoot, session, reservedHuman, "message "+handle, argv...), true
 }
 
 // ReadOwnerMail builds the drain of the owner's unread mail in one session,
 // with a limit that covers the unread count. The base root has no session
 // name to route by, so it has no command.
-func ReadOwnerMail(session string, unread int) (Action, bool) {
-	if !validHandle(session) || unread < 1 {
+func ReadOwnerMail(sessionRoot, session string, unread int) (Action, bool) {
+	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) || !validHandle(session) || unread < 1 {
 		return Action{}, false
 	}
-	return newAction("read mail", "amq", "drain", "--me", reservedHuman, "--session", session, "--limit", strconv.Itoa(unread), "--include-body"), true
+	return newProjectAction(sessionRoot, session, reservedHuman, "read mail", "amq", "drain", "--me", reservedHuman, "--limit", strconv.Itoa(unread), "--include-body"), true
 }
 
 // ShowThread builds the read-only thread inspection command.
-func ShowThread(sessionRoot, thread string) (Action, bool) {
-	if sessionRoot == "" || hasControl(sessionRoot) || !validThread(thread) {
+func ShowThread(sessionRoot, session, thread string) (Action, bool) {
+	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) || session != "" && !validHandle(session) || !validThread(thread) {
 		return Action{}, false
 	}
-	return newAction("show thread", "amq", "thread", "--root", sessionRoot, "--id", thread, "--include-body"), true
+	return newProjectAction(sessionRoot, session, "", "show thread", "amq", "thread", "--id", thread, "--include-body"), true
 }
 
 // WakeCheck builds the read-only wake inspection for one seat: its dialog
 // state, capability and repair facts, as the Details of a prompt wait.
-func WakeCheck(session, handle string) (Action, bool) {
-	if !validHandle(session) || !validHandle(handle) {
+func WakeCheck(sessionRoot, session, handle string) (Action, bool) {
+	if !filepath.IsAbs(sessionRoot) || hasControl(sessionRoot) || !validHandle(session) || !validHandle(handle) {
 		return Action{}, false
 	}
-	return newAction("wake check", "amq", "wake", "check", "--me", handle, "--session", session, "--json", "--locate-seat"), true
+	return newProjectAction(sessionRoot, session, handle, "wake check", "amq", "wake", "check", "--me", handle, "--json", "--locate-seat"), true
+}
+
+// SessionList builds the read-only recovery inspection for an owner launch.
+func SessionList(baseRoot, session string) (Action, bool) {
+	if !filepath.IsAbs(baseRoot) || hasControl(baseRoot) || !validHandle(session) {
+		return Action{}, false
+	}
+	return newProjectAction(filepath.Join(baseRoot, session), session, "", "session list", "amq", "session", "list", "--json"), true
 }
 
 var repoSlugActionRe = regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`)

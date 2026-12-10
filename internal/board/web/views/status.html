@@ -16,6 +16,8 @@
       {{if $.HasView "floor"}}<p class="status-row-meta"><a href="#view-floor" data-view-link="floor">Floor states and evidence</a></p>{{end}}
       <h2 class="status-h" id="status-machine">Machine{{if .Age}} <span class="status-age">{{.Age}}</span>{{end}}</h2>
       {{with .Board}}<div class="status-machine{{if .Alert}} is-bad{{end}}"><span class="status-machine-what">{{.Name}}<span class="status-machine-detail">{{.Detail}}</span></span><span class="status-machine-state">{{.State}}</span></div>{{end}}
+      {{range .Releases}}<div class="status-machine is-warn"><span class="status-machine-what">Unreleased {{.Repo}}<span class="status-machine-detail">{{.Count}} merged PRs since {{.Release}}</span></span><span class="status-machine-state">not released</span></div>{{end}}
+      {{if .BoardPublisher}}<p class="status-row-meta">{{.BoardPublisher}}</p>{{end}}
       {{with .Wake}}<div class="status-machine{{if .Partial}} is-warn{{end}}"><span class="status-machine-what">{{.Name}}<span class="status-machine-detail">{{.Detail}}</span></span><span class="status-machine-state">{{.State}}</span></div>{{end}}
       {{range .Sources}}<div class="status-machine{{if .Alert}} is-bad{{else if .Muted}} is-muted{{else if .Partial}} is-warn{{end}}"><span class="status-machine-what">{{.Name}}<span class="status-machine-detail">{{.Detail}}</span></span><span class="status-machine-state">{{.State}}</span></div>{{else}}<p class="status-none">No source facts are in this publication.</p>{{end}}
       {{if $.HasView "sources"}}<p class="status-row-meta"><a href="#view-sources" data-view-link="sources">Source coverage and read steps</a></p>{{end}}

@@ -80,6 +80,13 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 			return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unreadable"}
 		}
 	}
+	if declared, since, ok := s.managedLaunchDeclaration(seat, at); ok {
+		result := ModelAttribution{Model: declared, Status: ModelDeclaredUnconfirmed}
+		if s.Usage == nil {
+			return result
+		}
+		return s.confirmModel(result, seat, at, since)
+	}
 	return ModelAttribution{Status: ModelUnknown, Reason: "seat_not_declared"}
 }
 
@@ -162,7 +169,8 @@ func seatStartTimes(results []NamedResult) (map[usage.RosterKey]time.Time, map[u
 	for _, result := range results {
 		for _, entry := range result.Result.Roster {
 			seat := usage.RosterKey{Session: entry.Session, Handle: entry.Handle}
-			if previous, ok := started[seat]; ok && !previous.Equal(entry.StartedAt) {
+			previous, ok := started[seat]
+			if entry.LaunchIdentityConflict || ok && !previous.Equal(entry.StartedAt) {
 				conflicting[seat] = true
 			} else if !ok {
 				started[seat] = entry.StartedAt
@@ -170,4 +178,32 @@ func seatStartTimes(results []NamedResult) (map[usage.RosterKey]time.Time, map[u
 		}
 	}
 	return started, conflicting
+}
+
+// managedLaunchDeclaration reads the explicit model published by a managed
+// launch. StartedAt is that launch incarnation's activation bound; roster
+// values are never copied into earlier history.
+func (s Snapshot) managedLaunchDeclaration(seat usage.RosterKey, at time.Time) (string, time.Time, bool) {
+	started, conflicting := seatStartTimes(s.Input.Results)
+	if conflicting[seat] {
+		return "", time.Time{}, false
+	}
+	since := started[seat]
+	if since.IsZero() || at.Before(since) {
+		return "", time.Time{}, false
+	}
+	declared := ""
+	for _, result := range s.Input.Results {
+		for _, entry := range result.Result.Roster {
+			if entry.Session != seat.Session || entry.Handle != seat.Handle || !entry.StartedAt.Equal(since) {
+				continue
+			}
+			model := NormalizeModelID(entry.Model)
+			if model == "" || declared != "" && model != declared {
+				return "", time.Time{}, false
+			}
+			declared = model
+		}
+	}
+	return declared, since, declared != ""
 }

@@ -1088,7 +1088,8 @@ func TestPiBridgePositiveDeliveryInspection(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(doorbellDir, attemptA+".result.json"), resRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	turnRaw, _ := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "attempt": attemptA, "phase": "running", "generation": "gen-1", "pid": 4242, "updatedAt": h.now.Format(time.RFC3339Nano)})
+	updatedAt := h.now.Add(-10 * time.Second)
+	turnRaw, _ := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "attempt": attemptA, "phase": "running", "generation": "gen-1", "pid": 4242, "updatedAt": updatedAt.Format(time.RFC3339Nano)})
 	if err := os.WriteFile(filepath.Join(doorbellDir, attemptA+".turn.json"), turnRaw, 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -1096,6 +1097,19 @@ func TestPiBridgePositiveDeliveryInspection(t *testing.T) {
 	running := inspectWakePiBridgeDelivery(h.root, "pi", h.now)
 	if running == nil || running.State != "turn_running" || running.Summary != "doorbell turn running" || running.AgeSource != "started" || running.AgeSeconds == nil || *running.AgeSeconds != 30 {
 		t.Fatalf("running doorbell turn = %+v", running)
+	}
+
+	// The floor observed a running turn without an acceptance timestamp.
+	result, err := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "accepted": true, "attempt": attemptA})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(doorbellDir, attemptA+".result.json"), result, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	updated := inspectWakePiBridgeDelivery(h.root, "pi", h.now)
+	if updated == nil || updated.AgeSource != "turn_updated" || updated.ObservedAt != updatedAt.Format(time.RFC3339Nano) || updated.AgeSeconds == nil || *updated.AgeSeconds != 10 || updated.description() != "doorbell turn running (last updated 10s ago)" {
+		t.Fatalf("running turn without a start time = %+v", updated)
 	}
 
 	// Dropped follow-up (accepted: false, no running turn) leaves no positive indication even if the second wake's refusal lingers.

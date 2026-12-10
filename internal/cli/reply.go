@@ -51,6 +51,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
 		"Finds the original message, sets to/thread/refs automatically.",
 		"Cross-session replies are routed via reply_to header.",
+		"A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
 		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
 		"",
@@ -195,13 +196,29 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 
 	// Determine recipient and delivery root.
+	if originalMsg.Header.From == me && len(originalMsg.Header.To) == 1 {
+		if _, isHost, hostErr := parseBridgeRecipient(originalMsg.Header.To[0]); hostErr != nil {
+			return fmt.Errorf("invalid bridged recipient: %w", hostErr)
+		} else if isHost {
+			return UsageError("cannot reply to your own sent host message; use amq send --to %s for a follow-up", originalMsg.Header.To[0])
+		}
+	}
 	var recipient string
 	var deliveryRoot string
 	var targetSession string
 	var targetProject string
 	var sourceProject string
+	var targetHost string
 
-	if originalMsg.Header.ReplyProject != "" {
+	if hostRecipient, isHost, hostErr := parseBridgeRecipient(originalMsg.Header.From); hostErr != nil {
+		return fmt.Errorf("invalid bridged sender: %w", hostErr)
+	} else if isHost {
+		targetHost = hostRecipient
+		recipient = hostRecipient
+		if err := validateBridgeSendOptions(targetHost, 1, "", "", waitFor, *followUpFlag > 0, *newsWithinFlag > 0); err != nil {
+			return err
+		}
+	} else if originalMsg.Header.ReplyProject != "" {
 		// Cross-project reply: route via peer lookup.
 		targetProject = strings.TrimSpace(originalMsg.Header.ReplyProject)
 		if targetProject == "" {
@@ -245,15 +262,23 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 
 	}
 
-	routePlan, err := routeWalker().PlanDelivery(root, targetProject, targetSession, route.DeliveryOptions{})
-	if err != nil {
-		return routeRefusal(err)
+	var routePlan route.DeliveryPlan
+	if targetHost != "" {
+		deliveryRoot = root
+	} else {
+		routePlan, err = routeWalker().PlanDelivery(root, targetProject, targetSession, route.DeliveryOptions{})
+		if err != nil {
+			return routeRefusal(err)
+		}
+		deliveryRoot = routePlan.DeliveryRoot
+		targetSession = routePlan.TargetSession
+		sourceProject = routePlan.SourceProject
 	}
-	deliveryRoot = routePlan.DeliveryRoot
-	targetSession = routePlan.TargetSession
-	sourceProject = routePlan.SourceProject
 
 	if verdictVisited {
+		if targetHost != "" {
+			return UsageError("--verdict is not supported for a host recipient; remote review authority is not local review authority")
+		}
 		if originalMsg.Header.Kind != format.KindReviewRequest {
 			return UsageError("--verdict requires replying to a review_request")
 		}
@@ -332,7 +357,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			return err
 		}
 		peerConfigPresent = peerQueue.decls[0].Present
-	} else {
+	} else if targetHost == "" {
 		layoutErr := fsq.ValidateExistingMailboxLayout(deliveryFS, recipient)
 		authorization, cleanup, err := openLocalMailboxAuthorization(
 			deliveryFS,
@@ -355,20 +380,22 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			}
 			localMailboxAuthorization = authorization
 		}
-		senderQueue, closeSenderQueue, err := openLocalEndpointQueue(sourceFS, root, pin, *ignoreSessionPinFlag)
-		if err != nil {
-			return err
-		}
-		defer closeSenderQueue()
-		if err := checkEndpointRegistration(senderQueue, endpointSender, common.Strict, true, me); err != nil {
-			return err
-		}
 		recipientQueue, closeRecipientQueue, err := openLocalEndpointQueue(deliveryFS, deliveryRoot, pin, *ignoreSessionPinFlag)
 		if err != nil {
 			return err
 		}
 		defer closeRecipientQueue()
 		if err := checkEndpointRegistration(recipientQueue, endpointRecipient, common.Strict, true, recipient); err != nil {
+			return err
+		}
+	}
+	if targetProject == "" {
+		senderQueue, closeSenderQueue, err := openLocalEndpointQueue(sourceFS, root, pin, *ignoreSessionPinFlag)
+		if err != nil {
+			return err
+		}
+		defer closeSenderQueue()
+		if err := checkEndpointRegistration(senderQueue, endpointSender, common.Strict, true, me); err != nil {
 			return err
 		}
 	}
@@ -444,9 +471,11 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		sourceProject:        sourceProject,
 		targetProject:        targetProject,
 		targetSession:        targetSession,
+		targetHost:           targetHost,
 		sourceFS:             sourceFS,
 		deliveryFS:           deliveryFS,
 		deliveryRoot:         deliveryRoot,
+		sourceRoot:           root,
 		strict:               common.Strict,
 		localAuthorization:   localMailboxAuthorization,
 		sourceConfigFS:       sourceConfigFS,
@@ -485,7 +514,11 @@ func warnProgressReplyDoesNotClose(originalMsg *format.Message, me, kind string,
 	}
 	if originalMsg.Header.Kind == format.KindTodo && kind == format.KindStatus && len(labels) == 0 {
 		_, closeLabels := thread.ClosingReply(format.KindTodo)
-		_ = writeStderr("Progress reply sent. When the requested work is complete, reply to %s with --kind status --labels %s.\n", originalMsg.Header.ID, strings.Join(closeLabels, ","))
+		notify := thread.CompletionNotify(closeLabels)
+		if notify != "" {
+			notify = " --notify " + notify
+		}
+		_ = writeStderr("Progress reply sent. When the requested work is complete, reply to %s with --kind status --labels %s%s.\n", originalMsg.Header.ID, strings.Join(closeLabels, ","), notify)
 		return
 	}
 	_ = writeStderr("this reply does not close %s; closing labels: %s\n", originalMsg.Header.ID, strings.Join(thread.OwnerClosingLabels(originalMsg.Header.Kind), ", "))

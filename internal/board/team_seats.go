@@ -50,6 +50,10 @@ func readTeam(roster []RosterSession, stations []Station, usage *UsageView) Team
 }
 
 func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageView, home string) TeamView {
+	return readTeamWithRecords(roster, stations, usage, home, nil)
+}
+
+func readTeamWithRecords(roster []RosterSession, stations []Station, usage *UsageView, home string, records map[string]teamRecordFacts) TeamView {
 	stationIndex := make(map[usagefacts.RosterKey]Station, len(stations))
 	for _, station := range stations {
 		stationIndex[usagefacts.RosterKey{Session: station.Session, Handle: station.Handle}] = station
@@ -94,6 +98,11 @@ func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageVi
 			// No recent station is off, not an unmeasured state. An existing
 			// station with no reading is the distinct unknown case.
 			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Role: agent.Role, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}
+			if record, ok := records[seat.Session]; ok && !record.closed {
+				if model, declared := record.models[key]; declared {
+					seat.Model = model
+				}
+			}
 			if measured {
 				seat.State, seat.StateWhy = station.State, station.StateWhy
 				if seat.State == "" {

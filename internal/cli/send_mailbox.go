@@ -39,15 +39,7 @@ func openMailboxConfigSelection(
 		return selection, nil
 	}
 
-	configIdentity, err := fsq.SnapshotDeliveryRoot(configBase)
-	if err != nil {
-		return mailboxConfigSelection{}, err
-	}
-	if expectedBaseRootID != "" &&
-		verifyTreeIdentityInfo(configIdentity.FileInfo(), expectedBaseRootID) != TreeRelationSame {
-		return mailboxConfigSelection{}, ContextMismatchError("authorized base root identity changed before config capability open")
-	}
-	baseConfigFS, err := fsq.OpenDeliveryRoot(configBase, configIdentity)
+	baseConfigFS, err := openConfigAuthority(configBase, expectedBaseRootID)
 	if err != nil {
 		return mailboxConfigSelection{}, err
 	}
@@ -61,6 +53,18 @@ func openMailboxConfigSelection(
 	selection.AuthorityRoot = configBase
 	selection.close = func() { _ = baseConfigFS.Close() }
 	return selection, nil
+}
+
+func openConfigAuthority(configBase, expectedBaseRootID string) (*fsq.DeliveryRoot, error) {
+	configIdentity, err := fsq.SnapshotDeliveryRoot(configBase)
+	if err != nil {
+		return nil, err
+	}
+	if expectedBaseRootID != "" &&
+		verifyTreeIdentityInfo(configIdentity.FileInfo(), expectedBaseRootID) != TreeRelationSame {
+		return nil, ContextMismatchError("authorized base root identity changed before config capability open")
+	}
+	return fsq.OpenDeliveryRoot(configBase, configIdentity)
 }
 
 // localMailboxConfigAuthority resolves configuration authority for a local

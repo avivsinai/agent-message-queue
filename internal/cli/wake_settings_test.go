@@ -73,7 +73,10 @@ func TestWakeSettingsStartupMerge(t *testing.T) {
 // #1014 machine layer: each key comes from the agent file, else the machine
 // file, else the built-in default.
 func TestWakeSettingsMachineLayer(t *testing.T) {
-	machine, err := decodeWakeSettingsDoc([]byte(`{"schema":1,"settings":{"hold_normal":"5m","hold_low":"30m"}}`))
+	if got := defaultWakeSettings().reRingAfter; got != 3*time.Minute {
+		t.Fatalf("default re-ring delay = %v, want 3m", got)
+	}
+	machine, err := decodeWakeSettingsDoc([]byte(`{"schema":1,"settings":{"hold_normal":"5m","hold_low":"30m","re_ring_after":"2m"}}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,13 +88,14 @@ func TestWakeSettingsMachineLayer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if settings.holdNormal != time.Minute || settings.holdLow != 30*time.Minute || settings.debounce != defaultWakeDebounce {
-		t.Fatalf("settings = %+v, want agent hold_normal, machine hold_low, default debounce", settings)
+	if settings.holdNormal != time.Minute || settings.holdLow != 30*time.Minute || settings.debounce != defaultWakeDebounce || settings.reRingAfter != 2*time.Minute {
+		t.Fatalf("settings = %+v, want agent hold_normal, machine hold_low and re-ring delay, default debounce", settings)
 	}
 	want := map[string]string{
-		"hold_normal": wakeSettingsSourceFile,
-		"hold_low":    wakeSettingsSourceMachine,
-		"debounce":    wakeSettingsSourceDefault,
+		"hold_normal":   wakeSettingsSourceFile,
+		"hold_low":      wakeSettingsSourceMachine,
+		"debounce":      wakeSettingsSourceDefault,
+		"re_ring_after": wakeSettingsSourceMachine,
 	}
 	for key, source := range want {
 		if sources[key] != source {

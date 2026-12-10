@@ -117,8 +117,8 @@ func LoadSettings(path, home string) (Settings, error) {
 		}
 	}
 	for harness, list := range u.Homes {
-		if harness != Claude && harness != Codex && harness != Pi {
-			return st, fmt.Errorf("%s: usage.homes: unknown harness %q (want claude, codex or pi)", path, harness)
+		if harness != Claude && harness != Codex && harness != Pi && harness != Agy {
+			return st, fmt.Errorf("%s: usage.homes: unknown harness %q (want claude, codex, pi or agy)", path, harness)
 		}
 		for _, h := range list {
 			p, err := expandHome(h, home)

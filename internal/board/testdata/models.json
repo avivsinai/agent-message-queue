@@ -10,7 +10,7 @@
       "size": "all",
       "confirmed_n": 20,
       "declared_unconfirmed_n": 4,
-      "tasks": {"delivered": 24, "pass_first": 14, "fix": 9, "takeover": 1, "escapes": 2, "false_done": 1},
+      "tasks": {"delivered": 24, "awaiting_review": 0, "pass_first": 14, "fix": 9, "takeover": 1, "escapes": 2, "false_done": 1},
       "rates": {"first_pass": 0.583, "rework_rounds_mean": 1.6, "takeover": 0.042, "escape": 0.083, "false_done": 0.042},
       "cost_per_accepted": {"status": "partial", "usd": 1.85},
       "tagged": [
@@ -29,7 +29,7 @@
       "size": "all",
       "confirmed_n": 3,
       "declared_unconfirmed_n": 0,
-      "tasks": {"delivered": 3, "pass_first": 3, "fix": 0, "takeover": 0, "escapes": 0, "false_done": 0},
+      "tasks": {"delivered": 3, "awaiting_review": 0, "pass_first": 3, "fix": 0, "takeover": 0, "escapes": 0, "false_done": 0},
       "rates": {"first_pass": 1.0, "rework_rounds_mean": 1.0, "takeover": 0.0, "escape": 0.0, "false_done": 0.0},
       "cost_per_accepted": {"status": "ok", "usd": 0.42},
       "tagged": []
@@ -40,7 +40,7 @@
       "size": "all",
       "confirmed_n": 0,
       "declared_unconfirmed_n": 0,
-      "tasks": {"delivered": 0, "pass_first": 0, "fix": 0, "takeover": 0, "escapes": 0, "false_done": 0},
+      "tasks": {"delivered": 0, "awaiting_review": 0, "pass_first": 0, "fix": 0, "takeover": 0, "escapes": 0, "false_done": 0},
       "rates": {"first_pass": null, "rework_rounds_mean": null, "takeover": null, "escape": null, "false_done": null},
       "cost_per_accepted": {"status": "unavailable", "usd": null},
       "tagged": []

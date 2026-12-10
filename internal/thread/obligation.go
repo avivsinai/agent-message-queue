@@ -834,6 +834,15 @@ func ClosingReply(openerKind string) (kind string, labels []string) {
 	}
 }
 
+// CompletionNotify keeps a result-bearing done completion wake-eligible.
+// Other recipes leave notification unspecified, preserving their current default.
+func CompletionNotify(labels []string) string {
+	if slices.Contains(labels, "done") {
+		return format.NotifyWake
+	}
+	return ""
+}
+
 // Destination is the route back to an obligation's requester.
 type Destination struct {
 	Handle  string `json:"handle"`

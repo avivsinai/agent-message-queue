@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -59,20 +60,21 @@ type Card struct {
 }
 type Tracker interface {
 	Resolve(item string) (*Card, error)
-	Assign(id, seat string) error
-	Move(id, from, to string) error
+	Assign(id, status, assignee, seat string) error
+	Move(id, status, assignee, to string) error
 	Close(id, reason string) error
 }
 
 type Services struct {
-	claimPull    func() (bool, error)
-	resumePull   bool
-	CheckLanding func(source.DispatchPR) error
-	Merge        func(source.DispatchPR) error
-	Sync         func(source.DispatchPR) error
-	Tracker      Tracker
-	PullRequest  func(item, externalRef string, number int) (source.DispatchPR, error)
-	Send         func(threadID string, msg Message) (string, error)
+	claimPull        func() (bool, error)
+	resumePull       bool
+	LoadReviewModels func() (*board.Snapshot, error)
+	CheckLanding     func(source.DispatchPR) error
+	Merge            func(source.DispatchPR) error
+	Sync             func(source.DispatchPR) error
+	Tracker          Tracker
+	PullRequest      func(item, externalRef string, number int) (source.DispatchPR, error)
+	Send             func(threadID string, msg Message) (string, error)
 }
 
 type history struct {
@@ -102,6 +104,13 @@ func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
 			continue
 		}
 		ref, ok, err := format.ParseTaskRef(ob.Opener.Context)
+		foreign := err == nil && ob.Opener.ContextError == "" && (!ok || ref != item)
+		if ob.Closed && foreign {
+			continue
+		}
+		if foreign && ob.Open() {
+			return h, exitcode.ActionRequiredError("conflicting request %s in reserved thread %s; requester %s closes it with amq reply --me %s --id %s --kind status --labels closed --body '<reason>'", ob.Opener.ID, threadID, ob.Requester.Handle, ob.Requester.Handle, ob.Opener.ID)
+		}
 		if err != nil || !ok || ref != item || ob.Opener.ContextError != "" || len(ob.Opener.To) != 1 ||
 			ob.Owner.Session != root.Session || ob.Owner.Project != "" || ob.Requester.Session != root.Session || ob.Requester.Project != "" {
 			return h, exitcode.ActionRequiredError("conflicting request %s in reserved thread %s", ob.Opener.ID, threadID)
@@ -223,10 +232,10 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 			if o.card.Assignee != "" && o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
 				err = exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, o.moveFrom, r.To)
 			} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
-				err = svc.Tracker.Move(o.card.ID, o.moveFrom, r.To)
+				err = svc.Tracker.Move(o.card.ID, o.card.Status, o.card.Assignee, r.To)
 			}
 		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
-			err = svc.Tracker.Assign(o.card.ID, r.To)
+			err = svc.Tracker.Assign(o.card.ID, o.card.Status, o.card.Assignee, r.To)
 		}
 		if err != nil {
 			result.FailedLeg = "tracker"
@@ -452,8 +461,7 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		return exitcode.UsageError("a disposition requires the original requester or user")
 	}
 	var pr source.DispatchPR
-	if o.Disposition == "" || o.Disposition == "done" {
-		var err error
+	if o.Disposition == "" {
 		pr, err = o.assignmentPR(finishRequester)
 		if err != nil {
 			return err
@@ -461,15 +469,10 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		if landed != nil && (!sameLandingPR(*landed, pr) || pr.State != "MERGED" || pr.Commit != landed.Commit) {
 			return fmt.Errorf("PR changed before finish")
 		}
-		if o.Disposition == "done" && pr.Number != 0 {
-			return exitcode.UsageError("a linked PR exists; use the merged PR or an abandonment disposition")
+		if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) {
+			return fmt.Errorf("finish requires a verified merged PR and merge commit")
 		}
-		if o.Disposition == "" {
-			if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) {
-				return fmt.Errorf("finish requires a verified merged PR and merge commit")
-			}
-			o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
-		}
+		o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
 	}
 	o.Result.Opener = current.Opener.ID
 	o.Result.Assignee = seat

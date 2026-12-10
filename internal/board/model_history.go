@@ -92,6 +92,7 @@ type ModelTask struct {
 	FirstVerdict *string    `json:"first_verdict"`
 	Rounds       int        `json:"rounds"`
 	FinalVerdict *string    `json:"final_verdict"`
+	SettledAt    *time.Time `json:"settled_at"`
 	Escaped      *bool      `json:"escaped"`
 	FalseDone    bool       `json:"false_done"`
 	Cost         ModelCost  `json:"cost"`
@@ -99,6 +100,10 @@ type ModelTask struct {
 	// fix and takeover retain any review cycle, not only the final verdict,
 	// for aggregation. They are internal evidence, not additional JSON fields.
 	fix, takeover bool
+}
+
+func modelTaskSettled(task ModelTask) bool {
+	return task.FinalVerdict != nil && (*task.FinalVerdict == "pass" || *task.FinalVerdict == "takeover")
 }
 
 // ModelFinding is a typed model-quality tag on a reviewed task. Model and

@@ -7,8 +7,11 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
+
+const auditWorktreeConcurrency = 8
 
 // WorktreeAudit is a read-only report of repository worktrees against origin's
 // default branch. It never fetches, mutates repository state, or removes a
@@ -42,12 +45,18 @@ func (e WorktreeAuditEntry) Removable() bool {
 	return !e.Primary && !e.Bare && !e.Prunable && !e.Locked && e.Err == "" && e.Merged && !e.Dirty
 }
 
-// RemoveCommandArgv returns the non-force git command to remove a worktree.
-func RemoveCommandArgv(repoRoot, path string) []string {
-	if repoRoot != "" {
-		return []string{"git", "-C", repoRoot, "worktree", "remove", path}
+// RemoveCommandArgv returns the non-force command to run from projectDir.
+// An explicit project-relative path prevents Git's worktree suffix matching.
+func RemoveCommandArgv(projectDir, path string) []string {
+	base := filepath.Clean(projectDir)
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
 	}
-	return []string{"git", "worktree", "remove", path}
+	target, err := filepath.Rel(base, path)
+	if err != nil || target == "." {
+		return nil
+	}
+	return []string{"git", "worktree", "remove", "--", "./" + filepath.ToSlash(target)}
 }
 
 // AuditWorktrees inspects every worktree registered in projectRoot's Git
@@ -73,9 +82,9 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 		RepoRoot:   repoRoot,
 		BaseRef:    baseRef,
 		BaseCommit: baseCommit,
-		Worktrees:  make([]WorktreeAuditEntry, 0, len(records)),
+		Worktrees:  make([]WorktreeAuditEntry, len(records)),
 	}
-	for i, record := range records {
+	auditWorktreeRecord := func(i int, record gitWorktreeRecord) WorktreeAuditEntry {
 		entryPath := canonicalAuditPath(record.Path)
 		entry := WorktreeAuditEntry{
 			Path:       entryPath,
@@ -88,33 +97,65 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 			Prunable:   record.Prunable,
 		}
 		if entry.Bare || entry.Prunable {
-			audit.Worktrees = append(audit.Worktrees, entry)
-			continue
+			return entry
 		}
 		info, statErr := os.Stat(entryPath)
 		if statErr != nil || !info.IsDir() {
 			entry.Prunable = true
-			audit.Worktrees = append(audit.Worktrees, entry)
-			continue
+			return entry
 		}
 		facts, obsErr := observeAuditWorktree(ctx, record, entryPath)
 		if obsErr != nil {
 			entry.Err = obsErr.Error()
-			audit.Worktrees = append(audit.Worktrees, entry)
-			continue
+			return entry
 		}
 		entry.Commit = facts.Commit
 		entry.Branch = facts.Branch
 		entry.Dirty = facts.Dirty
-		if baseCommit != "" {
-			merged, mergeErr := commitReachableFrom(ctx, repoRoot, facts.Commit, baseCommit)
-			if mergeErr != nil {
-				entry.Err = mergeErr.Error()
-			} else {
-				entry.Merged = merged
+		return entry
+	}
+	runBoundedAudit(len(records), auditWorktreeConcurrency, func(i int) {
+		audit.Worktrees[i] = auditWorktreeRecord(i, records[i])
+	})
+	if baseCommit != "" {
+		type reachability struct {
+			merged bool
+			err    error
+		}
+		uniqueCommits := make([]string, 0, len(audit.Worktrees))
+		commitIndex := make(map[string]int, len(audit.Worktrees))
+		for i := range audit.Worktrees {
+			entry := &audit.Worktrees[i]
+			if entry.Bare || entry.Prunable || entry.Err != "" || entry.Commit == "" {
+				continue
+			}
+			if entry.Commit == baseCommit && ctx.Err() == nil {
+				entry.Merged = true
+				continue
+			}
+			if _, seen := commitIndex[entry.Commit]; !seen {
+				commitIndex[entry.Commit] = len(uniqueCommits)
+				uniqueCommits = append(uniqueCommits, entry.Commit)
 			}
 		}
-		audit.Worktrees = append(audit.Worktrees, entry)
+		results := make([]reachability, len(uniqueCommits))
+		runBoundedAudit(len(uniqueCommits), auditWorktreeConcurrency, func(i int) {
+			merged, mergeErr := commitReachableFrom(ctx, repoRoot, uniqueCommits[i], baseCommit)
+			results[i] = reachability{merged: merged, err: mergeErr}
+		})
+		for i := range audit.Worktrees {
+			entry := &audit.Worktrees[i]
+			idx, ok := commitIndex[entry.Commit]
+			if !ok || entry.Bare || entry.Prunable || entry.Err != "" {
+				continue
+			}
+			res := results[idx]
+			if res.err != nil {
+				entry.Err = res.err.Error()
+			} else {
+				entry.Merged = res.merged
+			}
+		}
 	}
 	// Keep the primary checkout first and order linked worktrees deterministically.
 	if len(audit.Worktrees) > 2 {
@@ -123,6 +164,35 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 		})
 	}
 	return audit, nil
+}
+
+func runBoundedAudit(total, maxWorkers int, fn func(int)) {
+	if total <= 0 {
+		return
+	}
+	workers := min(total, maxWorkers)
+	if workers <= 1 {
+		for i := range total {
+			fn(i)
+		}
+		return
+	}
+	jobs := make(chan int, total)
+	for i := range total {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				fn(idx)
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 // observeAuditWorktree uses --ignore-submodules=none so dirty submodules block

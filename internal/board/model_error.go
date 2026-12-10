@@ -53,7 +53,7 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 				if p := work.progress; p != nil && validMessageID(p.MessageID) {
 					ids += "," + p.MessageID
 				}
-				work.inspect = Quote([]string{"amq", "thread", "--root", c.Root, "--agents", work.Owner.Handle, "--id", msg.Thread, "--message-ids", ids, "--include-body"})
+				work.inspect = projectCommand(work.root, work.Owner.Session, "", []string{"amq", "thread", "--agents", work.Owner.Handle, "--id", msg.Thread, "--message-ids", ids, "--include-body"})
 			}
 			break
 		}
@@ -66,14 +66,14 @@ func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
 	work := openWorkForSeat(m, st)
 	summary := fmt.Sprintf("Open requests: %d", len(work))
 	if cmd := modelErrorInspectCommand(m, st, work); cmd != "" {
-		summary += "; inspect: " + cmd
+		summary += "; inspect: " + cmd + " (" + projectFolderHint + ")"
 	}
 	if st.Session != "" && validHandle(st.Handle) {
 		handback := modelErrorHandBackCommands(work, st)
 		if handback != "" {
 			handback += "\n"
 		}
-		swap := fmt.Sprintf("Model swap: %s\n", Quote([]string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"}))
+		swap := fmt.Sprintf("Model swap: %s\n", projectCommandIsolated(filepath.Join(m.BaseRoot, st.Session), st.Session, "", []string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"}))
 		return clean(stopLine) + "\n" + swap + handback + summary
 	}
 	return clean(stopLine) + "\n" + summary
@@ -94,10 +94,12 @@ func modelErrorHandBackCommands(work []openWorkAsk, st Station) string {
 		if !validHandle(requester) || !validHandle(st.Handle) || st.Session == "" {
 			continue
 		}
-		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", ask.BeadID, "--me", requester, "--to", "<replacement-seat>", "--reason", "model outage"})))
+		// ask.root is the message copy's exact session root. Pass the session
+		// separately for identity verification without joining it twice.
+		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), projectCommand(ask.root, st.Session, requester, []string{"amq", "dispatch", "move", ask.BeadID, "--me", requester, "--to", "<replacement-seat>", "--reason", "model outage"})))
 	}
 	if len(seen) > len(commands) {
-		commands = append(commands, fmt.Sprintf("+%d more: amq-board check --json", len(seen)-len(commands)))
+		commands = append(commands, fmt.Sprintf("+%d more: %s", len(seen)-len(commands), projectCommand(filepath.Dir(work[0].root), "", "", []string{"amq-board", "check", "--json"})))
 	}
 	return strings.Join(commands, "\n")
 }
@@ -119,14 +121,10 @@ func modelErrorInspectCommand(m Model, st Station, work []openWorkAsk) string {
 			}
 		}
 		if unique && root != "" {
-			return Quote([]string{"amq", "thread", "open", "--root", root, "--owed-by", st.Handle})
+			return projectCommand(root, st.Session, "", []string{"amq", "thread", "open", "--owed-by", st.Handle})
 		}
 	}
-	cmd := Quote([]string{"amq-board", "check", "--json"})
-	if filepath.IsAbs(m.Dir) && !hasControl(m.Dir) {
-		return fmt.Sprintf("(cd %s && %s)", Quote([]string{m.Dir}), cmd)
-	}
-	return cmd
+	return projectCommand(m.BaseRoot, "", "", []string{"amq-board", "check", "--json"})
 }
 
 func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
@@ -142,7 +140,7 @@ func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
 			}
 		}
 		if ask.inspect != "" {
-			fmt.Fprintf(&b, ", inspect: %s", ask.inspect)
+			fmt.Fprintf(&b, ", inspect: %s (%s)", ask.inspect, projectFolderHint)
 		} else {
 			b.WriteString(", request inspection unavailable")
 		}
@@ -164,7 +162,7 @@ func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
 		}
 		fmt.Fprintf(&b, " · Assigned card %s (%s)", clean(id), cleanTitle(c.Title))
 		if id != "" && !hasControl(id) && filepath.IsAbs(m.Dir) && !hasControl(m.Dir) {
-			fmt.Fprintf(&b, ", inspect: (cd %s && %s)", Quote([]string{m.Dir}), Quote([]string{"amq-board", "catalogue", "--task", id}))
+			fmt.Fprintf(&b, ", inspect: %s (%s)", projectCommand(m.BaseRoot, "", "", []string{"amq-board", "catalogue", "--task", id}), projectFolderHint)
 		}
 	}
 	var gaps []string

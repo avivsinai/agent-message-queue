@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 const (
@@ -109,6 +111,9 @@ var canonicalSessionPattern = regexp.MustCompile(`^[a-z0-9_][a-z0-9_-]*$`)
 // .amq/launch.json of a project, and resolves each seat's role before the
 // seats are validated, so a plan built from the result is the resolved plan.
 func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, error) {
+	if err := format.RejectDuplicateJSONKeysFold(data, "$"); err != nil {
+		return ProjectConfig{}, fmt.Errorf("decode launch config: %w", err)
+	}
 	var cfg ProjectConfig
 	if err := decodeStrictJSON(data, &cfg); err != nil {
 		return ProjectConfig{}, fmt.Errorf("decode launch config: %w", err)

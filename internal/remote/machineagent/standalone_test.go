@@ -245,7 +245,7 @@ func TestStandaloneOwnerMirrorOffIsAcknowledgedOnce(t *testing.T) {
 
 	waitClosed(t, f.s.Owner(in))
 	waitClosed(t, f.s.Owner(in))
-	if dir, err := mirror.DirFor("alpha"); err != nil || !mirror.Off(dir) {
+	if dir, err := mirror.DirFor("alpha"); err != nil || mirror.ModeOf(dir) != mirror.ModeOff {
 		t.Fatalf("the mirror is not off (err %v)", err)
 	}
 	if n := f.posts(machineChanA, mirrorOffReply); n != 1 {

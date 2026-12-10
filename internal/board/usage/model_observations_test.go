@@ -58,9 +58,10 @@ func TestModelObservationsSkipSubagentsAndSortBeforeDeduplication(t *testing.T) 
 	}
 }
 
-func TestModelObservationsDoNotSelectFromPartialReads(t *testing.T) {
+func TestModelObservationsDoNotSelectFromPartialSession(t *testing.T) {
 	report := Report{Accounts: []Account{{Files: 2, Read: 1, Sessions: []Session{{
-		Harness: "native-harness", ID: "conversation-one", events: []event{{at: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), model: "model-a"}},
+		Harness: "native-harness", ID: "conversation-one", CoveragePartial: true,
+		events: []event{{at: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC), model: "model-a"}},
 	}}}}}
 	mapping := Mapping{SessionRef{Harness: "native-harness", ID: "conversation-one"}: {Session: "team", Handle: "worker-one"}}
 	if rows := report.ModelObservations(mapping); rows != nil {

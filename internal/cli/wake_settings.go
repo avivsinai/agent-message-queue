@@ -20,6 +20,7 @@ import (
 // default; the amq wake flags use the same values.
 const (
 	defaultWakeDebounce          = 250 * time.Millisecond
+	defaultWakeReRingAfter       = 3 * time.Minute
 	defaultWakePreviewLen        = 48
 	defaultWakeDeferWhileInput   = true
 	defaultWakeInputGuard        = false
@@ -61,6 +62,7 @@ const (
 // not settings: they are bound into the lock and fixed for the process life.
 type wakeSettings struct {
 	debounce          time.Duration
+	reRingAfter       time.Duration
 	holdNormal        time.Duration
 	holdLow           time.Duration
 	previewLen        int
@@ -86,6 +88,7 @@ type wakeSettings struct {
 func defaultWakeSettings() wakeSettings {
 	return wakeSettings{
 		debounce:          defaultWakeDebounce,
+		reRingAfter:       defaultWakeReRingAfter,
 		previewLen:        defaultWakePreviewLen,
 		deferWhileInput:   defaultWakeDeferWhileInput,
 		inputGuard:        defaultWakeInputGuard,
@@ -121,6 +124,8 @@ func (s wakeSettings) validate() (wakeSettings, error) {
 		return s, errors.New("--preview-len must be >= 0")
 	case s.debounce < 0:
 		return s, errors.New("--debounce must be >= 0")
+	case s.reRingAfter < 0:
+		return s, errors.New("--re-ring-after must be >= 0")
 	case s.holdNormal < 0:
 		return s, errors.New("--hold-normal must be >= 0")
 	case s.holdLow < 0:
@@ -160,6 +165,8 @@ type wakeSettingDef struct {
 var wakeSettingDefs = []wakeSettingDef{
 	{"debounce", "debounce", "Debounce window for batching messages",
 		func(s *wakeSettings) any { return &s.debounce }},
+	{"re_ring_after", "re-ring-after", "Re-ring an undrained bridgeless Pi terminal doorbell once after this delay (0 = never)",
+		func(s *wakeSettings) any { return &s.reRingAfter }},
 	{"hold_normal", "hold-normal", "Hold the first doorbell for normal-priority mail up to this long (0 = no priority hold)",
 		func(s *wakeSettings) any { return &s.holdNormal }},
 	{"hold_low", "hold-low", "Hold the first doorbell for low-priority mail up to this long (0 = no priority hold)",
@@ -829,8 +836,8 @@ func (cfg *wakeConfig) machineSettingsName() string {
 // either file's bytes changed, lays them again and replaces cfg.settings. It
 // reports whether the settings changed. A refused agent file keeps the last
 // good agent layer and a refused machine file the last good machine layer;
-// each is logged once per distinct observation. A hold-policy change sets
-// cfg.holdPolicyChanged for the next inbox scan. It runs only on the loop
+// each is logged once per distinct observation. Hold-policy and re-ring
+// changes set their scan flags. It runs only on the loop
 // goroutine and is a no-op without a settings source.
 func (cfg *wakeConfig) reloadSettings() bool {
 	if cfg.settingsSource == nil {
@@ -915,6 +922,9 @@ func (cfg *wakeConfig) reloadSettings() bool {
 		changed = changedWakeSettingsKeys(cfg.settings, next)
 	}
 	if len(changed) > 0 {
+		if next.reRingAfter != cfg.settings.reRingAfter {
+			cfg.reRingChanged = true
+		}
 		if cfg.settings.holdPolicy() != next.holdPolicy() {
 			cfg.holdPolicyChanged = true
 		}

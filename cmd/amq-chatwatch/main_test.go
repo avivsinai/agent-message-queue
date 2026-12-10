@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -21,6 +22,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/chatwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/update"
+	"github.com/avivsinai/agent-message-queue/internal/usagetransport/command"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
 func TestAddFlagsPreserveSenderAndCursorFilters(t *testing.T) {
@@ -462,8 +465,7 @@ func TestChatWatchEndToEnd(t *testing.T) {
 	if !bytes.Contains(presence, []byte("chat reply watcher stopped")) {
 		t.Fatalf("stopped companion did not report idle presence: %s", presence)
 	}
-	// A hung reader must not leave a descendant holding the output pipe when
-	// the bounded subprocess is cancelled.
+	// The ordinary deadline classification stays independent of readiness.
 	setMode("hang")
 	reader := chatwatch.Reader{Command: []string{readerBin, "--profile", "scratch"}, Timeout: 50 * time.Millisecond}
 	start := time.Now()
@@ -472,13 +474,57 @@ func TestChatWatchEndToEnd(t *testing.T) {
 	if !errors.As(err, &readErr) || readErr.Kind != "read_timeout" || time.Since(start) > 3*time.Second {
 		t.Fatalf("reader deadline was not enforced: %v (%s)", err, time.Since(start))
 	}
+	// A hung reader must not leave a descendant holding the output pipe when
+	// cancelled. Wait for the fixture's real stdout readiness record before
+	// cancelling; no PID assertion can precede child.Start and WriteFile.
+	_ = os.Remove(filepath.Join(bin, "provider_child.pid"))
+	ctx, cancelRead := context.WithCancel(context.Background())
+	ready := make(chan struct{})
+	readerDone := make(chan error, 1)
+	go func() {
+		reader := chatwatch.Reader{Command: []string{readerBin, "--profile", "scratch"}, Run: func(ctx context.Context, cmd edge.Command) edge.CommandReply {
+			var once sync.Once
+			cmd.Done = func(stdout []byte) bool {
+				if bytes.Contains(stdout, []byte("fake-reader: hung reader ready\n")) {
+					once.Do(func() { close(ready) })
+				}
+				return false
+			}
+			return command.Run(ctx, cmd)
+		}}
+		_, err := reader.Read(ctx, "C123456", "", "0.000000")
+		readerDone <- err
+	}()
+	select {
+	case <-ready:
+	case err := <-readerDone:
+		t.Fatalf("reader ended before fixture readiness: %v", err)
+	case <-time.After(3 * time.Second):
+		cancelRead()
+		<-readerDone
+		t.Fatal("hung reader did not publish readiness")
+	}
 	pidData, err := os.ReadFile(filepath.Join(bin, "provider_child.pid"))
 	if err != nil {
+		cancelRead()
+		<-readerDone
 		t.Fatal(err)
 	}
 	pid, err := strconv.Atoi(string(pidData))
 	if err != nil {
+		cancelRead()
+		<-readerDone
 		t.Fatal(err)
+	}
+	start = time.Now()
+	cancelRead()
+	select {
+	case err = <-readerDone:
+		if !errors.As(err, &readErr) || readErr.Kind != "read_timeout" || time.Since(start) > 3*time.Second {
+			t.Fatalf("reader cancellation was not enforced: %v (%s)", err, time.Since(start))
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("reader did not return after cancellation")
 	}
 	deadline := time.Now().Add(2 * time.Second)
 	for syscall.Kill(pid, 0) == nil && time.Now().Before(deadline) {

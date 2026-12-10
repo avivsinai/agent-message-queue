@@ -23,6 +23,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzevent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 )
 
 // The machine agent mirrors every harness dialog of the sessions it serves.
@@ -845,7 +846,7 @@ type decision struct {
 	ask  askReply
 	// A mirror switch of binding name, signed at at.
 	name string
-	on   bool
+	mode mirror.Mode
 	at   time.Time
 	// A slash command.
 	cmd ownerCommand
@@ -862,8 +863,8 @@ func (s *Agent) decideOwner(m ownerMsg) (d decision, ok bool) {
 	if d, ok := s.askReplyOf(m); ok {
 		return d, true
 	}
-	if name, on, at, ok := s.mirrorSwitchOf(m); ok {
-		return decision{kind: decidedMirror, name: name, on: on, at: at}, true
+	if name, mode, at, ok := s.mirrorSwitchOf(m); ok {
+		return decision{kind: decidedMirror, name: name, mode: mode, at: at}, true
 	}
 	// The owner's slash command is typed into the terminal; while a dialog
 	// is open it waits, so it is never taken as an answer.
@@ -883,7 +884,7 @@ func (s *Agent) act(channel string, d decision) (string, error) {
 	case decidedAsk:
 		return d.ask.deliver()
 	case decidedMirror:
-		return setMirror(d.name, d.on, d.at), nil
+		return setMirror(d.name, d.mode, d.at), nil
 	case decidedCommand:
 		return s.commandReply(channel, d.cmd), nil
 	}

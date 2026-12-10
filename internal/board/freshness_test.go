@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"strings"
@@ -90,4 +91,68 @@ func TestSnapshotAgingReachesTextJSONPaneAndHTML(t *testing.T) {
 	if !strings.Contains(page.String(), `id="freshness-window"> 1800 </script>`) {
 		t.Fatalf("the browser freshness bound is not seconds")
 	}
+}
+
+func TestUnknownPublicationHTMLKeepsUnknownMastAndAlert(t *testing.T) {
+	model := Model{Generation: 1, Config: DefaultConfig(), GeneratedAt: time.Now(), Stale: true}
+	page := buildPage(model, "")
+	if page.Generated != "" || page.Confirmed != "" || page.Clock != "unknown time" {
+		t.Fatalf("unknown publication mast = Generated %q, Confirmed %q, Clock %q", page.Generated, page.Confirmed, page.Clock)
+	}
+	var html bytes.Buffer
+	if err := WriteHTML(&html, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), "STALE: published at an unknown time. Every number below is from then. Run amq-board sync.") {
+		t.Fatalf("unknown publication alert is missing")
+	}
+	if !strings.Contains(html.String(), `<p class="mast-gen">Snapshot <time>unknown time</time>`) {
+		t.Fatalf("mast invents a publication timestamp")
+	}
+	if strings.Contains(html.String(), "STALE: published 0s ago") {
+		t.Fatalf("unknown publication became a zero-second age")
+	}
+}
+
+func TestUnknownPublicationBrowserTickKeepsUnknownAlert(t *testing.T) {
+	model := Model{Generation: 1, Config: DefaultConfig(), GeneratedAt: time.Now(), Stale: true}
+	page := buildPage(model, "")
+	block := pageScriptBlock(t, "  var timeNode =", "  if (!live) { return; }")
+	harness := `
+const vm = require("vm");
+let timer;
+let classChanges = 0;
+const alertText = ALERT;
+const staleNode = {hidden: false, textContent: alertText};
+const timeNode = {dateTime: PUBLISHED, dataset: {confirmed: CONFIRMED}};
+const ageNode = {textContent: ""};
+const freshnessNode = {textContent: "1800"};
+const root = {style: {setProperty: function () {}}};
+const document = {
+  documentElement: {classList: {toggle: function () { classChanges++; }}},
+  querySelector: function (selector) {
+    if (selector === ".mast-gen time") { return timeNode; }
+    if (selector === ".snapshot-stale") { return staleNode; }
+    return null;
+  },
+  getElementById: function (id) {
+    if (id === "page-age") { return ageNode; }
+    if (id === "freshness-window") { return freshnessNode; }
+    return null;
+  }
+};
+const window = {setInterval: function (fn) { timer = fn; }};
+const context = {document, window, root};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+if (typeof timer !== "function") { throw new Error("tick timer was not installed"); }
+timer();
+if (staleNode.textContent !== alertText) { throw new Error("tick changed the unknown alert to: " + staleNode.textContent); }
+if (ageNode.textContent !== "") { throw new Error("tick invented an age: " + ageNode.textContent); }
+if (classChanges !== 0) { throw new Error("tick changed snapshot freshness without a publication timestamp"); }
+`
+	harness = strings.Replace(harness, "ALERT", strconv.Quote(StalenessText(model)), 1)
+	harness = strings.Replace(harness, "PUBLISHED", strconv.Quote(page.Generated), 1)
+	harness = strings.Replace(harness, "CONFIRMED", strconv.Quote(page.Confirmed), 1)
+	runPageScript(t, harness, block)
 }

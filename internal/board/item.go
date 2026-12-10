@@ -84,6 +84,27 @@ type Item struct {
 	BeadCards *BeadCards `json:"bead_cards,omitempty"`
 }
 
+// DispatchCardHeld reports the tracker state that prevents a seat from
+// pulling another dispatch card. The board's active state represents the
+// tracker's in_progress status; no other work stage makes the seat idle.
+// Both dispatch's ActiveFor validation and the floor's idle check use this
+// rule so they cannot disagree about held work.
+func DispatchCardHeld(status, assignee, seat string) bool {
+	return status == "in_progress" && assignee == seat && seat != ""
+}
+
+// TrackerItemHeld applies DispatchCardHeld to a source-shaped tracker item.
+func TrackerItemHeld(item Item, seat string) bool {
+	if item.Source != "beads" || item.Ref.Kind != RefBead || item.Owner.Kind != OwnerAgent {
+		return false
+	}
+	status := evidenceValue(item, "status")
+	if status == "" && item.State == StateActive {
+		status = "in_progress"
+	}
+	return DispatchCardHeld(status, item.Owner.Handle, seat)
+}
+
 // Ref is a canonical identity; build it only with the constructors in ref.go.
 type Ref struct {
 	Kind string `json:"kind"`
@@ -282,6 +303,10 @@ type RosterEntry struct {
 	// JSON; zero when no record exists. It is fixed at start and never
 	// refreshed by a wake, so it is a fact, though not work.
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// LaunchIdentityConflict records disagreeing who/doctor launch
+	// incarnations. It suppresses model confirmation without erasing an
+	// independent team declaration or inventing a lower time bound.
+	LaunchIdentityConflict bool `json:"launch_identity_conflict,omitempty"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`

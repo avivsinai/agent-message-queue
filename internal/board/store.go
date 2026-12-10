@@ -400,7 +400,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	if reused {
 		return held, nil
 	}
-	doc, err := raw.document(content)
+	doc, err := raw.document(content, false)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
@@ -416,6 +416,8 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 // document is the published state as readers reconstruct it: the base
 // snapshot with the journal replayed over it.
 type document struct {
+	state        Snapshot
+	reuseState   bool
 	data         []byte
 	base         publicationHeader
 	content      publicationContent
@@ -426,7 +428,47 @@ type document struct {
 	generation uint64
 }
 
-func (raw rawPublication) document(content publicationContent) (document, error) {
+func (raw rawPublication) document(content publicationContent, needData bool) (document, error) {
+	var records []journalRecord
+	var lastGeneration uint64
+	if raw.journal != nil {
+		for rest := raw.journal; len(rest) > 0; {
+			i := bytes.IndexByte(rest, '\n')
+			if i < 0 {
+				return document{}, errors.New("board journal ends in a partial record")
+			}
+			var r journalRecord
+			if err := json.Unmarshal(rest[:i], &r); err != nil {
+				return document{}, fmt.Errorf("board journal record unreadable: %w", err)
+			}
+			records = append(records, r)
+			lastGeneration = r.Generation
+			rest = rest[i+1:]
+		}
+	}
+	if raw.journal == nil || (!needData && len(records) == 0) {
+		var state Snapshot
+		if err := json.Unmarshal(raw.base, &state); err != nil {
+			return document{}, err
+		}
+		head := publicationHeader{Schema: state.Schema, BaseRoot: state.BaseRoot, BaseRootID: state.BaseRootID, HostID: state.HostID, ProjectID: state.ProjectID, Generation: state.Generation}
+		return document{
+			state: state, reuseState: true, data: raw.base, base: head, content: content, generation: head.Generation,
+			baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
+		}, nil
+	}
+	if !needData {
+		head, state, fallback, err := replayJournalSnapshot(raw.base, records, snapshotLimit)
+		if err != nil {
+			return document{}, err
+		}
+		if !fallback {
+			return document{
+				state: state, reuseState: true, base: head, content: content, generation: lastGeneration,
+				baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
+			}, nil
+		}
+	}
 	var head publicationHeader
 	if err := json.Unmarshal(raw.base, &head); err != nil {
 		return document{}, err
@@ -434,24 +476,6 @@ func (raw rawPublication) document(content publicationContent) (document, error)
 	doc := document{
 		data: raw.base, base: head, content: content, generation: head.Generation,
 		baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
-	}
-	if raw.journal == nil {
-		return doc, nil
-	}
-	var records []journalRecord
-	var lastGeneration uint64
-	for rest := raw.journal; len(rest) > 0; {
-		i := bytes.IndexByte(rest, '\n')
-		if i < 0 {
-			return document{}, errors.New("board journal ends in a partial record")
-		}
-		var r journalRecord
-		if err := json.Unmarshal(rest[:i], &r); err != nil {
-			return document{}, fmt.Errorf("board journal record unreadable: %w", err)
-		}
-		records = append(records, r)
-		lastGeneration = r.Generation
-		rest = rest[i+1:]
 	}
 	if len(records) > 0 {
 		doc.generation = lastGeneration
@@ -462,6 +486,13 @@ func (raw rawPublication) document(content publicationContent) (document, error)
 	}
 	if len(doc.data) > snapshotLimit {
 		return document{}, errors.New("board snapshot bound exceeded")
+	}
+	if !needData && head.Schema != legacySnapshotSchema {
+		if err := json.Unmarshal(doc.data, &doc.state); err != nil {
+			return document{}, err
+		}
+		doc.reuseState = true
+		doc.data = nil
 	}
 	return doc, nil
 }
@@ -503,7 +534,7 @@ func (s Store) readPendingDocument() (document, error) {
 	if err != nil {
 		return document{}, err
 	}
-	doc, err := raw.document(raw.content())
+	doc, err := raw.document(raw.content(), true)
 	if err != nil {
 		return document{}, fmt.Errorf("board snapshot recovery required: %w", err)
 	}
@@ -513,12 +544,15 @@ func (s Store) readPendingDocument() (document, error) {
 // readParsed decodes and validates the document a reader already holds.
 // The caller supplies the publication lock and verification policy.
 func (s Store) readParsed(ctx context.Context, doc document, verified map[string]Message, verify bool) (Snapshot, error) {
-	var state Snapshot
+	state := doc.state
 	if err := s.safeDirectory(); err != nil {
 		return state, err
 	}
-	if err := json.Unmarshal(doc.data, &state); err != nil {
-		return state, fmt.Errorf("board snapshot recovery required: %w", err)
+	if !doc.reuseState {
+		state = Snapshot{}
+		if err := json.Unmarshal(doc.data, &state); err != nil {
+			return state, fmt.Errorf("board snapshot recovery required: %w", err)
+		}
 	}
 	if err := readContextError(ctx, "decoding the published snapshot"); err != nil {
 		return state, err
@@ -1653,6 +1687,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.
 	m.Usage = s.Usage
+	m.usageMeasuredAt = s.Input.Now
 	m.UsageState = s.UsageState
 	attachUsage(&m)
 	m.Generation = s.Generation
@@ -1939,7 +1974,7 @@ func messageActions(message Message) []Action {
 	if !validThread(message.Thread) || !validMessageID(message.ID) || hasControl(message.Root) || hasControl(message.Key) {
 		return nil
 	}
-	return []Action{newAction("Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json", "--root", message.Root)}
+	return []Action{newProjectAction(message.Root, message.Session, "", "Read exact thread", "amq", "thread", "--id", message.Thread, "--include-body", "--json")}
 }
 
 // CheckDecisionUsable reports why the owner cannot answer or overrule m:
@@ -2052,20 +2087,79 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot, verified map
 
 // A view shares verified messages only within one projection. A writer
 // holds hydrated messages and never installs a view accessor on its snapshot.
+const evidenceReadWorkers = 32
+
+type messageRead struct {
+	value Message
+	err   error
+}
+
 type messageSource struct {
 	ctx    context.Context
 	store  Store
 	values map[string]Message
+	reads  map[string]messageRead
 	err    error
 }
 
 func newMessageSource(ctx context.Context, store Store) *messageSource {
-	return &messageSource{ctx: ctx, store: store, values: make(map[string]Message)}
+	return &messageSource{ctx: ctx, store: store, values: make(map[string]Message), reads: make(map[string]messageRead)}
 }
 
 func (s Snapshot) verifiedMessage(key string) Message {
 	value, _ := s.verifiedMessageStatus(key)
 	return value
+}
+
+// preload reads distinct messages concurrently. It only populates a cache;
+// the existing render traversal consumes each result and chooses the first
+// visible error, preserving the same order as serial verification.
+func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
+	pending := make([]string, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if _, ok := s.values[key]; !ok {
+			if _, read := s.reads[key]; !read {
+				pending = append(pending, key)
+			}
+		}
+	}
+	results := make([]messageRead, len(pending))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range evidenceReadWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				key := pending[i]
+				results[i].value, results[i].err = s.store.verifyMessage(s.ctx, snapshot.Messages, key, nil)
+			}
+		}()
+	}
+	for i := range pending {
+		select {
+		case jobs <- i:
+		case <-s.ctx.Done():
+			close(jobs)
+			wg.Wait()
+			return readContextError(s.ctx, "reading message evidence")
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	for i, result := range results {
+		if result.err == nil {
+			s.values[pending[i]] = result.value
+		} else {
+			s.reads[pending[i]] = result
+		}
+	}
+	return readContextError(s.ctx, "projecting the published board")
 }
 
 // verifiedMessageStatus distinguishes a legitimately empty body from a body
@@ -2080,6 +2174,10 @@ func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 		return value, true
 	}
 	if source.err != nil {
+		return Message{}, false
+	}
+	if result, ok := source.reads[key]; ok {
+		source.err = result.err
 		return Message{}, false
 	}
 	value, err := source.store.verifyMessage(source.ctx, s.Messages, key, nil)

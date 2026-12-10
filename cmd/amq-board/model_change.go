@@ -1,0 +1,267 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+func submitOwnerModelChange(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
+	return runOwnerAction(ctx, store, env, state, q, ownerModelChangeSpec(), versionMatches)
+}
+
+// modelMessagePlan uses only checked team facts and a fixed action marker.
+// The marker lets a pending retry find a committed first question without
+// executing a second declaration change or guessing whether a message exists.
+func modelMessagePlan(base, session, handle, lead, current, target, actionID string) ownerActionPlan {
+	if current == "" {
+		current = "not set"
+	}
+	threadID := ownerSendRequestThread(board.AnswerRequest{Handle: lead})
+	subject := fmt.Sprintf("Change model for %s to %s", handle, target)
+	body := fmt.Sprintf("Change model for %s in team %s.\n\nRequested model alias: %s\nCurrent declared model alias: %s\nThe board has recorded the declaration change, not restarted a seat.\nUse your team's normal in-session model-change procedure.\nIf unavailable, use your trusted replacement path.\nCheck the declared alias and reported model ID after changing.\n\nAMQ-Model-Change-ID: %s\n", handle, board.SessionLabel(session), target, current, actionID)
+	argv := []string{"amq", "send", "--me", thread.HumanHandle, "--to", lead, "--kind", "question", "--subject", subject, "--body", "-", "--json", "--thread", threadID}
+	return ownerActionPlan{root: filepath.Join(base, session), session: session, thread: threadID, recipient: lead, stdin: body, argv: argv}
+}
+
+// planOwnerModelChange uses only a declared coder, a unique declared team
+// lead, and alternate aliases declared by that exact team. Browser fields can
+// request a choice; they cannot supply a route, a recipient or an argv value.
+func planOwnerModelChange(base string, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
+	if !board.ValidateModelChange(q) || model.Coders == nil {
+		return ownerMessage{}, errors.New("invalid coder model request")
+	}
+	var row *board.CoderRow
+	for i := range model.Coders.Rows {
+		candidate := &model.Coders.Rows[i]
+		if candidate.Session != q.Session || candidate.Handle != q.Handle {
+			continue
+		}
+		if row != nil {
+			return ownerMessage{}, errors.New("coder is not unique")
+		}
+		row = candidate
+	}
+	if row == nil || !row.CanChangeModel() || row.ModelAlias != q.CurrentModel || q.Model == row.ModelAlias || !slices.Contains(row.ModelChoices, q.Model) {
+		return ownerMessage{}, errors.New("coder, team lead or model declaration changed")
+	}
+	command := modelMessagePlan(base, row.Session, row.Handle, row.TeamLead, q.CurrentModel, q.Model, q.ActionID)
+	return ownerMessage{root: command.root, session: command.session, thread: command.thread, recipient: command.recipient, body: command.stdin, argv: command.argv}, nil
+}
+
+func ownerModelChangeSpec() ownerActionSpec {
+	return ownerActionSpec{
+		validate: func(q board.AnswerRequest) string {
+			if !board.ValidateModelChange(q) {
+				return "invalid model change request"
+			}
+			return ""
+		},
+		checkThread: func(_ board.Store, q board.AnswerRequest, saved board.OwnerActionRecord) string {
+			if saved.ModelChange == nil {
+				return ""
+			}
+			return ownerSendRequestThread(board.AnswerRequest{Handle: saved.ModelChange.Lead})
+		},
+		replay: func(q board.AnswerRequest, saved board.OwnerActionRecord) (board.AnswerResult, bool) {
+			if saved.State == board.OwnerActionRefused && saved.Terminal && saved.Result.Reason != "" {
+				result := saved.Result
+				result.Replayed = true
+				return result, true
+			}
+			if saved.State != board.OwnerSendSent || saved.ModelChange == nil {
+				return board.AnswerResult{}, false
+			}
+			scope := saved.ModelChange
+			if saved.Result.ID == "" || saved.Result.Thread != ownerSendRequestThread(board.AnswerRequest{Handle: scope.Lead}) || saved.Result.Recipient != scope.Lead {
+				return board.AnswerResult{}, false
+			}
+			res := saved.Result
+			res.Replayed = true
+			return res, true
+		},
+		indeterminateText: "model change is indeterminate; inspect the team declaration and thread before retrying",
+		expiredText:       "action id is older than the retention window; inspect the team declaration and thread before retrying",
+		recover: func(store board.Store, q board.AnswerRequest, saved board.OwnerActionRecord, projection board.Model) (ownerActionPlan, bool) {
+			if saved.ModelChange == nil {
+				return ownerActionPlan{}, false
+			}
+			plan := modelMessagePlan(store.BaseRoot, q.Session, q.Handle, saved.ModelChange.Lead, q.CurrentModel, q.Model, q.ActionID)
+			_, applied, err := inspectModelChange(store.BaseRoot, plan, q)
+			if err != nil || !applied {
+				return ownerActionPlan{}, false
+			}
+			plan.resume, plan.teamUsable = true, teamSendBinding(&projection, q.Session, plan.recipient)
+			return plan, true
+		},
+		plan: func(store board.Store, q board.AnswerRequest, projection board.Model) (ownerActionPlan, string) {
+			delivery, err := planOwnerModelChange(store.BaseRoot, projection, q)
+			if err != nil {
+				return ownerActionPlan{}, "coder, team lead, current model or declared model choices changed; refresh first"
+			}
+			plan := ownerActionPlan{root: delivery.root, session: delivery.session, recipient: delivery.recipient, thread: delivery.thread, argv: delivery.argv, stdin: delivery.body}
+			plan.teamUsable = teamSendBinding(&projection, q.Session, plan.recipient)
+			return plan, ""
+		},
+		preReserve: func(_ context.Context, store board.Store, _ board.Model, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
+			declarations := roster.For(plan.root, store.BaseRoot)
+			if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
+				return "coder is not in the live roster"
+			}
+			if !declarations.Declares(plan.recipient) {
+				return "team lead is not in the live roster"
+			}
+			if !liveTeamLeadMatches(plan.root, declarations, plan.recipient) || !plan.teamUsable {
+				return "the team is closed or its lead changed"
+			}
+			_, applied, err := inspectModelChange(store.BaseRoot, plan, q)
+			if err != nil {
+				return err.Error()
+			}
+			if applied && !plan.resume {
+				return "the seat's current model changed; refresh first"
+			}
+			return ""
+		},
+		reserve: func(store board.Store, q board.AnswerRequest, plan ownerActionPlan) (board.OwnerActionRecord, bool, error) {
+			if plan.resume {
+				return store.ResumeOwnerModelChange(q, plan.recipient)
+			}
+			return store.ReserveOwnerSend(q, plan.recipient)
+		},
+		execute: func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
+			if err := recordModelChange(storeBaseRoot(plan), plan, q); err != nil {
+				return ownerActionOutcome{state: board.OwnerActionRefused, terminal: true, commit: true,
+					result: board.AnswerResult{ActionID: q.ActionID, Reason: "could not update the team model declaration: " + err.Error()}}
+			}
+			existing, found, err := findModelChangeMessage(plan, q.ActionID)
+			if err != nil {
+				return ownerActionOutcome{result: board.AnswerResult{ActionID: q.ActionID, Indeterminate: true, Reason: "could not verify the earlier question: " + err.Error()}}
+			}
+			if found {
+				return ownerActionOutcome{state: board.OwnerSendSent, commit: true,
+					result: board.AnswerResult{ActionID: q.ActionID, ID: existing.ID, Thread: existing.Thread, Recipient: plan.recipient, Replayed: true}}
+			}
+			request := q
+			request.Handle = plan.recipient
+			return executeOwnerMessage(ctx, pinned, request, plan, execCmd)
+		},
+		interpret: func(q board.AnswerRequest, plan ownerActionPlan, raw []byte, sendErr error) ownerActionOutcome {
+			request := q
+			request.Handle = plan.recipient
+			return ownerSendSpec().interpret(request, plan, raw, sendErr)
+		},
+	}
+}
+
+func storeBaseRoot(plan ownerActionPlan) string {
+	if plan.session == "" {
+		return plan.root
+	}
+	return filepath.Dir(plan.root)
+}
+
+// inspectModelChange checks the live team before the journal reservation.
+// "applied" means the latest history entry already supplies this change, after
+// which only an explicitly reserved pending retry may recover the notify step.
+func inspectModelChange(base string, plan ownerActionPlan, q board.AnswerRequest) (team.Record, bool, error) {
+	listing, err := team.ReadAll(base)
+	if err != nil {
+		return team.Record{}, false, err
+	}
+	for _, skipped := range listing.Skipped {
+		if skipped.Name == q.Session+".json" {
+			return team.Record{}, false, errors.New("the team record is unreadable")
+		}
+	}
+	var record *team.Record
+	for i := range listing.Teams {
+		candidate := &listing.Teams[i]
+		if candidate.Session != q.Session || candidate.State != "open" {
+			continue
+		}
+		if record != nil {
+			return team.Record{}, false, errors.New("the team declaration is ambiguous")
+		}
+		record = candidate
+	}
+	if record == nil || record.Lead.Handle != plan.recipient {
+		return team.Record{}, false, errors.New("the team declaration or team lead changed")
+	}
+	for i := range record.Coders {
+		seat := &record.Coders[i]
+		if seat.Handle != q.Handle {
+			continue
+		}
+		if len(seat.Models) > 0 && seat.Models[len(seat.Models)-1].Model == q.Model {
+			return *record, true, nil
+		}
+		if seat.Model != q.CurrentModel || seat.Model == q.Model {
+			return team.Record{}, false, errors.New("the seat's current model changed")
+		}
+		return *record, false, nil
+	}
+	return team.Record{}, false, errors.New("the coder is no longer declared by the team")
+}
+
+// recordModelChange is the only board writer of a seat's current model. The
+// team package appends the event atomically and rejects unrelated changes.
+func recordModelChange(base string, plan ownerActionPlan, q board.AnswerRequest) error {
+	record, applied, err := inspectModelChange(base, plan, q)
+	if err != nil {
+		return err
+	}
+	if applied {
+		if !plan.resume {
+			return errors.New("the seat's model changed before its action was reserved")
+		}
+		return nil
+	}
+	for i := range record.Coders {
+		if record.Coders[i].Handle == q.Handle {
+			record.Coders[i].Model = q.Model
+			return team.EnsureRecord(base, record)
+		}
+	}
+	return errors.New("the coder is no longer declared by the team")
+}
+
+func findModelChangeMessage(plan ownerActionPlan, actionID string) (thread.Entry, bool, error) {
+	marker := "\nAMQ-Model-Change-ID: " + actionID + "\n"
+	scan, err := thread.CollectAll([]thread.ScanRoot{{Session: plan.session, Root: plan.root}}, time.Time{}, nil,
+		func(_ string, err error) error { return err })
+	if err != nil {
+		return thread.Entry{}, false, err
+	}
+	var found thread.Entry
+	for _, entry := range scan.Entries {
+		if entry.Thread != plan.thread || entry.Kind != format.KindQuestion || entry.From != thread.HumanHandle || !slices.Equal(entry.To, []string{plan.recipient}) {
+			continue
+		}
+		for _, occurrence := range entry.Occurrences {
+			raw, err := fsq.ReadRegularNoFollowBounded(occurrence.Path, 1<<20)
+			if err != nil {
+				return thread.Entry{}, false, err
+			}
+			if !strings.Contains(string(raw), marker) {
+				continue
+			}
+			if found.ID != "" && found.ID != entry.ID {
+				return thread.Entry{}, false, errors.New("the action matches more than one question")
+			}
+			found = entry
+		}
+	}
+	return found, found.ID != "", nil
+}

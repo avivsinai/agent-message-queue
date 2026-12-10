@@ -25,10 +25,13 @@ type owedRequest struct {
 func turnOwed(root *fsq.DeliveryRoot, me, session string, now time.Time) ([]owedRequest, error) {
 	scope := thread.ScanRoot{Root: root.Base(), Session: session}
 	cutoff := now.UTC().Add(-thread.DefaultObligationMaxAge)
-	_, red, err := thread.ScanObligations([]thread.ScanRoot{scope}, cutoff, func(string, error) error { return nil })
+	cache := loadTurnOwedHeaderCache(root, scope.Root, session, me)
+	scan, err := thread.CollectAllCached([]thread.ScanRoot{scope}, cutoff, cache, func(string, error) error { return nil })
 	if err != nil {
 		return nil, err
 	}
+	red := thread.ReduceObligations([]thread.ScanRoot{scope}, scan.Entries, cutoff, nil)
+	cache.Store(scan)
 	owed := []owedRequest{}
 	for _, ob := range red.Obligations {
 		if !ob.Open() || ob.Owner != (thread.Participant{Session: scope.Session, Handle: me}) {

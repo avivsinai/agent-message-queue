@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/rand"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -19,6 +20,8 @@ func runSync(args []string) error {
 	peerName := fs.String("peer", "", "peer host")
 	all := fs.Bool("all", false, "sync every pinned peer")
 	stdio := fs.Bool("stdio", false, "use stdin/stdout as the pipe")
+	dial := fs.Bool("dial", false, "dial the configured transport command")
+	timeout := fs.Duration("timeout", 0, "dial exchange timeout override (default: configured value)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -34,8 +37,8 @@ func runSync(args []string) error {
 	if !*all && strings.TrimSpace(*peerName) == "" {
 		return usageError("--peer or --all is required")
 	}
-	if !*stdio {
-		return fmt.Errorf("sync needs --stdio until a pipe command is configured")
+	if *stdio == *dial {
+		return usageError("sync needs exactly one of --stdio or --dial")
 	}
 	if *all {
 		peers, err := xferv3.ListPeers(*root)
@@ -43,9 +46,34 @@ func runSync(args []string) error {
 			return err
 		}
 		if len(peers) != 1 {
-			return fmt.Errorf("stdio sync --all needs exactly one peer")
+			return fmt.Errorf("single-peer sync --all needs exactly one peer")
 		}
 		*peerName = peers[0].Host().String()
+	}
+	host, err := xferv3.ParseHost(*peerName)
+	if err != nil {
+		return err
+	}
+	if _, err := xferv3.LoadPeer(*root, host); err != nil {
+		return err
+	}
+	lock, err := acquireExchangeLock(*root, *peerName)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if *dial {
+		cfg, err := bridge.LoadDialConfig(*root, *peerName)
+		if errors.Is(err, bridge.ErrDialNotConfigured) {
+			return commandError{code: 3, err: err}
+		}
+		if err != nil {
+			return err
+		}
+		if *timeout > 0 {
+			cfg.Timeout = *timeout
+		}
+		return runDialExchange(*root, *peerName, cfg)
 	}
 	return syncStdio(*root, *peerName, true, os.Stdin, os.Stdout)
 }
@@ -56,6 +84,7 @@ func runListen(args []string) error {
 	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
 	peerName := fs.String("peer", "", "expected peer host")
 	stdio := fs.Bool("stdio", false, "use stdin/stdout as the pipe")
+	timeout := fs.Duration("timeout", 0, "idle input timeout (0 disables it)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -71,7 +100,38 @@ func runListen(args []string) error {
 	if !*stdio {
 		return fmt.Errorf("listen needs --stdio until a pipe command is configured")
 	}
-	return syncStdio(*root, *peerName, false, os.Stdin, os.Stdout)
+	if *timeout < 0 {
+		return usageError("--timeout cannot be negative")
+	}
+	host, err := xferv3.ParseHost(*peerName)
+	if err != nil {
+		return err
+	}
+	if _, err := xferv3.LoadPeer(*root, host); err != nil {
+		return err
+	}
+	lock, err := acquireExchangeLock(*root, *peerName)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if *timeout == 0 {
+		return syncStdio(*root, *peerName, false, os.Stdin, os.Stdout)
+	}
+	return listenWithIdleTimeout(*root, *peerName, *timeout)
+}
+
+type idleResetReader struct {
+	reader io.Reader
+	reset  func()
+}
+
+func (r *idleResetReader) Read(buf []byte) (int, error) {
+	n, err := r.reader.Read(buf)
+	if n > 0 {
+		r.reset()
+	}
+	return n, err
 }
 
 func syncStdio(root, peerName string, initiator bool, in io.Reader, out io.Writer) error {
