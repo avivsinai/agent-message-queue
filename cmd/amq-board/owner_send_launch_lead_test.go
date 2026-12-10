@@ -102,6 +102,34 @@ func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
 	}
 }
 
+func TestOwnerSendRequiresPublishedLeadThatMatchesLiveTeam(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
+	publishFixtureLaunchRole(t, f, "user", "lead")
+	publishFixtureLaunchRole(t, f, "worker", "lead")
+	state := refreshFixtureLaunchSnapshot(t, f)
+	if _, err := board.SelectView(t.Context(), "team", state, &f.model, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := board.PublishedLeadHandle(f.model, "source"); got != "" {
+		t.Fatalf("published lead = %q, want an ambiguous published roster", got)
+	}
+	// Team excludes the human lead from its binding. Keep the published
+	// snapshot, then let worker become the only live lead.
+	if !teamSendBinding(&f.model, "source", "worker") {
+		t.Fatalf("fixture did not bind the live team to worker: %+v", f.model.TeamPage)
+	}
+	declareOwnerTestRole(t, f.rootDir, "user", "coder")
+
+	before := len(ownerChildSends(t, f, f.rootDir, "worker"))
+	w := f.serve(f.request(ownerSessionSendBody("A-001122334455", "source", "worker", "Do not route around the published lead")))
+	if w.Code != 409 || !strings.Contains(w.Body.String(), "recipient is not the unique published lead of this session") {
+		t.Fatalf("send = HTTP %d: %s", w.Code, w.Body.String())
+	}
+	if entries := ownerChildSends(t, f, f.rootDir, "worker"); len(entries) != before {
+		t.Fatalf("refusal delivered: before=%d after=%d", before, len(entries))
+	}
+}
+
 func TestOwnerSendLeadDeclaredOnlyInNamedSession(t *testing.T) {
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "session_only_roster")
 	publishFixtureLaunchRole(t, f, "worker", "lead")
