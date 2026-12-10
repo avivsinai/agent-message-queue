@@ -48,6 +48,20 @@ func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
 			t.Fatalf("control path acquired an executable public command %q", command)
 		}
 	}
+	if command, ok := removeWorktreeCommand(t.TempDir(), filepath.Join(home, "worktrees", "prefix\\"+nativeID)); ok || command != "" {
+		t.Fatalf("backslash-native worktree acquired an executable public command %q", command)
+	}
+	outside := filepath.Join(t.TempDir(), "ev\x1bil")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(home, "linked-worktree")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+	if command, ok := removeWorktreeCommand(t.TempDir(), link); ok || command != "" || hasControl(command) {
+		t.Fatalf("symlink control path acquired an executable public command %q", command)
+	}
 }
 
 func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {

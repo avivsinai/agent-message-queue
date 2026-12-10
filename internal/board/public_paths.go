@@ -34,7 +34,7 @@ func publicSourceAlias(project, alias string) string {
 }
 
 func publicItemPaths(project string, item Item) Item {
-	if item.Source == "beads" || item.Ref.Kind == RefBead {
+	if (item.Source == "beads" || item.Ref.Kind == RefBead) && filepath.IsAbs(item.Namespace) {
 		item.Namespace = projectLabel(project, item.Namespace)
 	}
 	return item
@@ -137,6 +137,9 @@ func publicPathModel(m Model) Model {
 	m.RemovableWorktrees = append([]RemovableWorktree(nil), m.RemovableWorktrees...)
 	for i := range m.RemovableWorktrees {
 		m.RemovableWorktrees[i].Label = publicWorktreeLabel(m.RemovableWorktrees[i])
+		if hasControl(m.RemovableWorktrees[i].RemoveCommand) {
+			m.RemovableWorktrees[i].RemoveCommand = ""
+		}
 		if worktreePathHasNativeID(m.RemovableWorktrees[i].Path) {
 			m.RemovableWorktrees[i].RemoveCommand = ""
 			if m.RemovableWorktrees[i].RemoveReason == "" {

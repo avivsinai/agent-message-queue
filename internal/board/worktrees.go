@@ -97,7 +97,7 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 }
 
 func worktreePathHasNativeID(path string) bool {
-	for _, segment := range strings.Split(filepath.ToSlash(filepath.Clean(path)), "/") {
+	for _, segment := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
 		if ValidHarnessID(segment) {
 			return true
 		}
@@ -110,10 +110,13 @@ func removeWorktreeCommand(projectDir, path string) (string, bool) {
 		return "", false
 	}
 	path = canonicalWorktreePath(path)
-	if worktreePathHasNativeID(path) {
+	if hasControl(path) || worktreePathHasNativeID(path) {
 		return "", false
 	}
 	projectRoot := canonicalWorktreePath(projectDir)
+	if hasControl(projectRoot) {
+		return "", false
+	}
 	if projectRoot != "" {
 		if rel, err := filepath.Rel(projectRoot, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			if hasControl(rel) || worktreePathHasNativeID(rel) {
@@ -121,12 +124,20 @@ func removeWorktreeCommand(projectDir, path string) (string, bool) {
 			}
 			argv := workspace.RemoveCommandArgv(projectDir, path)
 			if argv != nil {
+				for _, arg := range argv {
+					if hasControl(arg) {
+						return "", false
+					}
+				}
 				return Quote(argv), true
 			}
 		}
 	}
 	home, _ := os.UserHomeDir()
 	home = canonicalWorktreePath(home)
+	if hasControl(home) {
+		return "", false
+	}
 	if home != "" {
 		if rel, err := filepath.Rel(home, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			if hasControl(rel) || worktreePathHasNativeID(rel) {
@@ -138,6 +149,11 @@ func removeWorktreeCommand(projectDir, path string) (string, bool) {
 	argv := workspace.RemoveCommandArgv(projectDir, path)
 	if argv == nil {
 		return "", false
+	}
+	for _, arg := range argv {
+		if hasControl(arg) {
+			return "", false
+		}
 	}
 	return Quote(argv), true
 }

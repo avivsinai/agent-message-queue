@@ -6,11 +6,14 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
 func TestPublicFacesHideBeadAndWorktreePaths(t *testing.T) {
@@ -155,35 +158,106 @@ func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
 	}
 }
 
-func TestPublicPathModelIdempotentForUnnamedProject(t *testing.T) {
+func TestPublicProjectionIdempotent(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "repo")
-	alias := "beads:" + filepath.Join(root, ".beads") + ":task-1"
+	namespace := filepath.Join(root, ".beads", "beads.db")
+	alias := "beads:" + namespace + ":task-1"
+	rawKey := filepath.Join(root, ".agent-mail") + "#msg-1"
+	claudeNamespace := ClaudeListKey(filepath.Join(root, ".claude"), "private-list")
 	const nativeID = "aaaaaaaa-0000-4000-8000-000000000003"
-	nativePath := filepath.Join(root, "sessions", nativeID, "worktree")
-	model := Model{
-		Dir:                root,
-		Catalogue:          []TaskCatalogueEntry{{ID: "task-1", Authority: alias, Aliases: []string{alias}}},
-		RemovableWorktrees: []RemovableWorktree{{Path: nativePath, RemoveCommand: "remove " + nativeID}},
+	item := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "task-1"}, Namespace: namespace}
+	claudeItem := Item{Source: claudeTasksSource, Ref: Ref{Kind: "claude-task", ID: "task-1"}, Namespace: claudeNamespace, Container: "private-list"}
+	fact := AliasFact{Alias: alias, Fact: item}
+	card := Card{
+		ID: "task-1", Authority: alias, Aliases: []string{alias, claudeTasksSource + ":" + claudeNamespace + ":task-1"},
+		Items: []Item{item, claudeItem}, SourceFacts: []AliasFact{fact},
+		Actions:          []Action{{Argv: []string{"amq", "reply", "--message", rawKey}}},
+		ModelAttachments: []ModelAttachment{{Unit: EvidenceUnit{MessageKey: rawKey}}},
+		Related:          []Token{{Ref: Ref{Kind: RefAMQMessage, ID: rawKey}}},
 	}
-	once := publicPathModel(model)
-	twice := publicPathModel(once)
-	onceJSON, err := json.Marshal(once)
-	if err != nil {
-		t.Fatal(err)
+	worktrees := []RemovableWorktree{
+		{Path: filepath.Join(root, ".worktrees", "kit"), RemoveCommand: "git worktree remove -- ./.worktrees/kit"},
+		{Path: filepath.Join(root, "sessions", nativeID, "worktree"), RemoveCommand: "remove " + nativeID},
+		{Path: filepath.Join(root, ".worktrees", "control"), RemoveCommand: "bad\x1bcommand"},
 	}
-	twiceJSON, err := json.Marshal(twice)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(onceJSON, twiceJSON) {
-		t.Fatalf("second projection changed the public model:\n%s\n%s", onceJSON, twiceJSON)
-	}
-	if once.Catalogue[0].Authority != "beads:.beads:task-1" || once.RemovableWorktrees[0].RemoveCommand != "" || once.RemovableWorktrees[0].RemoveReason != privateWorktreeIDReason || bytes.Contains(onceJSON, []byte(nativeID)) {
-		t.Fatalf("unsafe or non-public projection: %s", onceJSON)
-	}
-	binding := PublicClaudeBindingKey(ClaudeListKey(filepath.Join(root, ".claude"), "private-list"))
-	if got := PublicClaudeBindingKey(binding); got != binding {
-		t.Fatalf("second binding projection changed %q to %q", binding, got)
+	labelRemovableWorktrees(worktrees)
+	for _, test := range []struct {
+		name, project, dir, namespace string
+	}{
+		{name: "named", project: "fleet", dir: root, namespace: "fleet"},
+		{name: "unnamed", dir: root, namespace: "beads.db"},
+		{name: "empty", namespace: "beads.db"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			activity := &presence.HookActivity{State: "running", SessionID: "native-session", SourceGeneration: "native-generation"}
+			model := Model{
+				Dir: test.dir, Project: test.project, Config: DefaultConfig(),
+				Columns: []ColumnView{{ID: ColumnInFlight, Cards: []Card{card}}}, Historical: []Card{card}, Forge: []Card{card},
+				Catalogue:          []TaskCatalogueEntry{{ID: "task-1", Authority: alias, Aliases: []string{alias}, AdmissionAnchors: []string{alias, rawKey}, Facts: []AliasFact{fact}, Attachments: []string{rawKey}}},
+				RemovableWorktrees: worktrees,
+				Asks:               []Ask{{Key: rawKey}}, Orders: []StandingOrder{{Key: rawKey}},
+				Requests: RequestView{Recent: []Request{{Message: Message{Namespace: filepath.Join(root, ".agent-mail"), Key: rawKey, Root: filepath.Join(root, ".agent-mail"), ID: "msg-1"}}}},
+				Inbox:    Inbox{Items: []OwnerItem{{ID: rawKey}}},
+				Stations: []Station{{Session: "seat", HookActivity: activity, ModelStop: ModelStop{SessionID: "native-session", Model: "private-model"}}},
+				Usage: &UsageView{
+					ModelStops: map[string]boardusage.PiModelStop{"native-session": {}}, ListedIDs: map[string][]string{"claude": {"native-session"}},
+					Fleet: []Usage{{Window: "7d", In: 7}}, FleetModels: []ModelUsage{{Model: "model", Harness: "claude", Usage: []Usage{{Window: "7d", In: 7}}}},
+					Accounts: []AccountUsage{{Key: "claude:private", ActiveHomes: []string{root}, Workers: []WorkerUsage{{Session: "seat", Sessions: []string{"native-session"}}}}},
+				},
+			}
+			raw, err := json.Marshal(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			projected, err := json.Marshal(publicPathModel(model))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(raw, projected) {
+				t.Fatalf("second projection changed public JSON:\n%s\n%s", raw, projected)
+			}
+			once := publicPathModel(model)
+			for name, got := range map[string]string{
+				"column item":     once.Columns[0].Cards[0].Items[0].Namespace,
+				"historical item": once.Historical[0].Items[0].Namespace,
+				"forge item":      once.Forge[0].Items[0].Namespace,
+				"source fact":     once.Columns[0].Cards[0].SourceFacts[0].Fact.Namespace,
+				"catalogue fact":  once.Catalogue[0].Facts[0].Fact.Namespace,
+			} {
+				if got != test.namespace {
+					t.Errorf("%s namespace = %q, want %q", name, got, test.namespace)
+				}
+			}
+			wantAlias := "beads:" + test.namespace + ":task-1"
+			if once.Columns[0].Cards[0].Authority != wantAlias || once.Historical[0].Authority != wantAlias || once.Forge[0].Authority != wantAlias || once.Catalogue[0].Authority != wantAlias {
+				t.Errorf("first-pass aliases are not public: %s", raw)
+			}
+			if once.Inbox.Items[0].ID != publicMessageKey(rawKey) || once.Requests.Recent[0].Message.Key != publicMessageKey(rawKey) {
+				t.Errorf("first-pass message keys are not public: %s", raw)
+			}
+			for _, worktree := range once.RemovableWorktrees {
+				if hasControl(worktree.RemoveCommand) || strings.Contains(worktree.RemoveCommand, nativeID) {
+					t.Errorf("unsafe worktree command: %+v", worktree)
+				}
+			}
+			for _, private := range []string{nativeID, "native-session", "native-generation", "private-model"} {
+				if bytes.Contains(raw, []byte(private)) {
+					t.Errorf("public JSON contains %q: %s", private, raw)
+				}
+			}
+			binding := PublicClaudeBindingKey(ClaudeListKey(filepath.Join(root, ".claude"), "private-list"))
+			if got := PublicClaudeBindingKey(binding); got != binding {
+				t.Errorf("second binding projection changed %q to %q", binding, got)
+			}
+			publicActivity := publicHookActivity(activity)
+			if publicActivity.SessionID != "" || publicActivity.SourceGeneration != "" || !reflect.DeepEqual(publicHookActivity(publicActivity), publicActivity) {
+				t.Errorf("hook activity projection is not public and idempotent: %+v", publicActivity)
+			}
+			publicUsage := publicUsageView(model.Usage)
+			if len(publicUsage.ModelStops) != 0 || len(publicUsage.ListedIDs) != 0 || len(publicUsage.Accounts[0].Workers[0].Sessions) != 0 || !reflect.DeepEqual(publicUsageView(publicUsage), publicUsage) {
+				t.Errorf("usage projection is not public and idempotent: %+v", publicUsage)
+			}
+		})
 	}
 }
 
