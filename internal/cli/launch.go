@@ -290,7 +290,8 @@ func trustPlanWithRoles(plan launch.Plan, cfg launch.ProjectConfig) trustPlanVie
 
 func projectPlacement(cfg launch.ProjectConfig) *launch.Placement {
 	if cfg.HasConsultants() {
-		return &launch.Placement{Layout: launch.PlacementLayoutMain, Consultant: true, ConsultantNs: cfg.ConsultantNs()}
+		return &launch.Placement{Layout: launch.PlacementLayoutMain, Consultant: true,
+			ConsultantLegacy: cfg.HasLegacyConsultant() && len(cfg.ConsultantNs()) > 0, ConsultantNs: cfg.ConsultantNs()}
 	}
 	if cfg.Layout.Type != launch.LayoutMain {
 		return nil

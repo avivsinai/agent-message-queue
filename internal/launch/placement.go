@@ -27,24 +27,23 @@ const (
 // Placement is the internal complete-tuple form of public PlacementV1.
 // Backends consume this type directly.
 type Placement struct {
-	Target       string `json:"target"`
-	Layout       string `json:"layout"`
-	StaggerMS    int    `json:"stagger_ms,omitempty"`
-	LauncherPane string `json:"launcher_pane,omitempty"`
-	Consultant   bool   `json:"consultant,omitempty"`
-	ConsultantNs []int  `json:"consultant_ns,omitempty"`
+	Target           string `json:"target"`
+	Layout           string `json:"layout"`
+	StaggerMS        int    `json:"stagger_ms,omitempty"`
+	LauncherPane     string `json:"launcher_pane,omitempty"`
+	Consultant       bool   `json:"consultant,omitempty"`
+	ConsultantLegacy bool   `json:"consultant_legacy,omitempty"`
+	ConsultantNs     []int  `json:"consultant_ns,omitempty"`
 }
 
 // ConsultantCount derives layout shape from config-carried identities. A
 // legacy placement has one consultant and no numbered identity list.
 func (p Placement) ConsultantCount() int {
-	if len(p.ConsultantNs) > 0 {
-		return len(p.ConsultantNs)
+	count := len(p.ConsultantNs)
+	if p.ConsultantLegacy || count == 0 && p.Consultant {
+		count++
 	}
-	if p.Consultant {
-		return 1
-	}
-	return 0
+	return count
 }
 
 // PlacementPreview reports what the caller requested and what the backend will

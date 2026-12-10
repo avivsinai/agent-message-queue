@@ -115,6 +115,8 @@ type ReconcileRequest struct {
 	ValidatePlan func(Plan) error
 	// Placement is the caller-requested tuple. Nil preserves v0.61 Create.
 	Placement *Placement
+	// consultantHighWater is derived from binding+journal+config for this apply.
+	consultantHighWater int
 	// OnLive is the per-handle live-seat policy. Missing keys are refuse.
 	OnLive        map[string]string
 	CallerContext map[string]string
@@ -237,6 +239,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		placement.Layout = PlacementLayoutMain
 		placement.Consultant = true
 		placement.ConsultantNs = request.Config.ConsultantNs()
+		placement.ConsultantLegacy = request.Config.HasLegacyConsultant() && len(placement.ConsultantNs) > 0
 		request.Placement = placement
 	}
 	for _, agent := range request.Config.Agents {
@@ -273,6 +276,21 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if err != nil {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_unreadable"
 		return result, nil
+	}
+	if len(request.Config.ConsultantNs()) > 0 {
+		var binding *BindingRecord
+		if current, present, loadErr := loadOptionalBinding(request.Root); loadErr != nil {
+			return result, loadErr
+		} else if present {
+			binding = &current
+		}
+		var interrupted *LaunchJournal
+		if hasJournal {
+			interrupted = &journal
+		}
+		if _, err := reconcileConsultantHighWater(request.Config, binding, interrupted); err != nil {
+			return result, err
+		}
 	}
 	if request.RebootGeneration != "" && hasJournal {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_present"
@@ -480,6 +498,18 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		markPlannedAgents(&result, planned, 6, "binding_unreadable")
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, err.Error()
 		return result, nil
+	}
+	var historyBinding *BindingRecord
+	if hasBinding {
+		historyBinding = &binding
+	}
+	var historyJournal *LaunchJournal
+	if hasJournal {
+		historyJournal = &journal
+	}
+	request.consultantHighWater, err = reconcileConsultantHighWater(request.Config, historyBinding, historyJournal)
+	if err != nil {
+		return result, err
 	}
 	if hasBinding && binding.Backend == LauncherTMux {
 		if pendingHandle, pendingErr := unresolvedFreshSeatReplace(request.Root, binding, ""); pendingErr != nil {
@@ -792,6 +822,12 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if err := callCrashHook(request.CrashHook, "backend_created"); err != nil {
 			return result, err
 		}
+	}
+	if create.Outcome == OutcomeCreated {
+		create.Binding.ConsultantHighWater = request.consultantHighWater
+		create.Binding.Placement.Effective.Consultant = request.Config.HasConsultants()
+		create.Binding.Placement.Effective.ConsultantNs = request.Config.ConsultantNs()
+		create.Binding.Placement.Effective.ConsultantLegacy = request.Config.HasLegacyConsultant() && len(create.Binding.Placement.Effective.ConsultantNs) > 0
 	}
 	result.Outcome, result.Commands = create.Outcome, create.Commands
 	if create.Outcome == OutcomeUnsupported {

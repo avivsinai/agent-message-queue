@@ -64,9 +64,10 @@ type LaunchJournal struct {
 	JoinDeltas       []JoinDelta            `json:"join_deltas,omitempty"`
 	// JoinKept lists, sorted, the seats a join left untouched; a replay never
 	// rewrites their conversation record or execution ticket.
-	JoinKept      []string          `json:"join_kept,omitempty"`
-	Placement     PlacementPreview  `json:"placement,omitempty"`
-	CallerContext map[string]string `json:"caller_context,omitempty"`
+	JoinKept            []string          `json:"join_kept,omitempty"`
+	Placement           PlacementPreview  `json:"placement,omitempty"`
+	ConsultantHighWater int               `json:"consultant_high_water,omitempty"`
+	CallerContext       map[string]string `json:"caller_context,omitempty"`
 	// CandidateBinding is an immutable backend marker for an exact resource
 	// discovered before reconciliation can publish the created phase.
 	CandidateBinding *BindingRecord     `json:"candidate_binding,omitempty"`
@@ -274,6 +275,9 @@ type JoinDelta struct {
 }
 
 func (record LaunchJournal) Validate() error {
+	if record.ConsultantHighWater < 0 {
+		return fmt.Errorf("consultant high-water mark must not be negative")
+	}
 	if record.Version != JournalVersion {
 		return fmt.Errorf("unsupported launch journal version %d", record.Version)
 	}
@@ -484,8 +488,9 @@ func NewLaunchJournal(request ReconcileRequest, backend string, detect DetectRes
 		InstanceIdentity: detect.InstanceIdentity, RosterDigest: rosterDigest,
 		PlanDigest: planDigest, LaunchNonce: nonce, CreatedAt: now.UTC(), Plan: plan,
 		Agents: slices.Clone(agents), Conversations: slices.Clone(conversations),
-		Placement:     preview,
-		CallerContext: cloneCallerContext(request.CallerContext),
+		Placement:           preview,
+		ConsultantHighWater: request.consultantHighWater,
+		CallerContext:       cloneCallerContext(request.CallerContext),
 	}
 	record.ProjectPhysical, err = stableTreeIdentity(projectIdentity)
 	if err != nil {

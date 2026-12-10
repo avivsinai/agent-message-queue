@@ -277,19 +277,23 @@ func (cfg ProjectConfig) Validate() error {
 	}
 	declarations := cfg.consultantDeclarations()
 	seenConsultantNs := make(map[int]struct{}, len(declarations))
+	legacyConsultant := false
 	for i, consultant := range declarations {
-		if consultant.N < 0 || len(declarations) > 1 && consultant.N == 0 {
-			if consultant.N < 0 {
-				return fmt.Errorf("consultants[%d]: invalid consultant n %d", i, consultant.N)
-			}
-			return fmt.Errorf("consultants[%d]: n is required with multiple consultants", i)
+		if consultant.N < 0 {
+			return fmt.Errorf("consultants[%d]: invalid consultant n %d", i, consultant.N)
 		}
-		if consultant.N > 0 {
-			if _, exists := seenConsultantNs[consultant.N]; exists {
-				return fmt.Errorf("duplicate consultant n %d", consultant.N)
+		n := consultant.N
+		if n == 0 {
+			if legacyConsultant {
+				return fmt.Errorf("consultants list allows at most one legacy consultant")
 			}
-			seenConsultantNs[consultant.N] = struct{}{}
+			legacyConsultant = true
+			n = 1
 		}
+		if _, exists := seenConsultantNs[n]; exists {
+			return fmt.Errorf("duplicate consultant n %d", n)
+		}
+		seenConsultantNs[n] = struct{}{}
 		if err := ValidSeatModel(consultant.Program, consultant.Model); err != nil {
 			return fmt.Errorf("consultants[%d]: %w", i, err)
 		}
@@ -414,6 +418,14 @@ func (cfg ProjectConfig) consultantDeclarations() []ProjectConsultantConfig {
 // HasConsultants reports declaration authority, never a seat's handle.
 func (cfg ProjectConfig) HasConsultants() bool {
 	return len(cfg.consultantDeclarations()) != 0
+}
+
+// HasLegacyConsultant reports the one no-n declaration, whose handle remains
+// stable even when numbered consultants coexist with it.
+func (cfg ProjectConfig) HasLegacyConsultant() bool {
+	return slices.ContainsFunc(cfg.consultantDeclarations(), func(consultant ProjectConsultantConfig) bool {
+		return consultant.N == 0
+	})
 }
 
 // ConsultantNs returns the explicit identities declared for this launch.

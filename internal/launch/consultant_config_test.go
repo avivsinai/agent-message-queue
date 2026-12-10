@@ -87,6 +87,24 @@ func TestProjectConfigOneEntryConsultantsListKeepsLegacyHandle(t *testing.T) {
 	}
 }
 
+func TestProjectConfigLegacyAndNumberedConsultants(t *testing.T) {
+	parsed, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultants":[{"program":"codex","model":"gpt-astra"},{"n":2,"program":"agy","model":"neon"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Agents) != 3 || parsed.Agents[1].Handle != "collab-consultant" || parsed.Agents[2].Handle != "collab-consultant-2" {
+		t.Fatalf("mixed legacy launch agents = %#v", parsed.Agents)
+	}
+	declared, err := MarshalProjectConfig(parsed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reparsed, err := ParseProjectConfig(".amq/launch.json", declared)
+	if err != nil || !reflect.DeepEqual(reparsed, parsed) {
+		t.Fatalf("mixed legacy round trip = %#v, %v", reparsed, err)
+	}
+}
+
 func TestProjectConfigRejectsInvalidConsultantIdentities(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -94,7 +112,8 @@ func TestProjectConfigRejectsInvalidConsultantIdentities(t *testing.T) {
 		want string
 	}{
 		{name: "duplicate n", raw: `"consultants":[{"n":2,"program":"codex","model":"gpt-astra"},{"n":2,"program":"agy","model":"neon"}]`, want: "duplicate consultant n"},
-		{name: "missing n with multiple", raw: `"consultants":[{"program":"codex","model":"gpt-astra"},{"n":2,"program":"agy","model":"neon"}]`, want: "n is required"},
+		{name: "two legacy entries", raw: `"consultants":[{"program":"codex","model":"gpt-astra"},{"program":"agy","model":"neon"}]`, want: "at most one legacy consultant"},
+		{name: "legacy and explicit one", raw: `"consultants":[{"program":"codex","model":"gpt-astra"},{"n":1,"program":"agy","model":"neon"}]`, want: "duplicate consultant n 1"},
 		{name: "negative n", raw: `"consultants":[{"n":-1,"program":"codex","model":"gpt-astra"}]`, want: "invalid consultant n"},
 		{name: "both declarations", raw: `"consultant":{"program":"codex","model":"gpt-astra"},"consultants":[{"n":2,"program":"agy","model":"neon"}]`, want: "mutually exclusive"},
 	} {
