@@ -242,6 +242,8 @@ func TestProjectConfigRejectsDuplicateConsultantKeys(t *testing.T) {
 	}{
 		{name: "declaration", raw: `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultant":{"program":"codex","model":"a"},"consultant":{"program":"agy","model":"b"}}`},
 		{name: "field", raw: `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultant":{"program":"codex","program":"agy","model":"b"}}`},
+		{name: "list declaration", raw: `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultants":[{"n":1,"program":"codex","model":"a"}],"consultants":[{"n":2,"program":"agy","model":"b"}]}`},
+		{name: "list field", raw: `{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"consultants":[{"n":1,"n":2,"program":"codex","model":"a"}]}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			if _, err := ParseProjectConfig(".amq/launch.json", []byte(test.raw)); err == nil || !strings.Contains(err.Error(), "duplicate") {

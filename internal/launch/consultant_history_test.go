@@ -134,11 +134,12 @@ func TestReconcileConsultantAddRemoveKeepsIdentity(t *testing.T) {
 	if binding.ConsultantHighWater != 2 || !reflect.DeepEqual(binding.Placement.Effective.ConsultantNs, []int{2}) {
 		t.Fatalf("removal consultant history = %#v", binding)
 	}
-	if next := NextConsultantN(removed, &binding, nil); next != 3 {
+	next := NextConsultantN(removed, &binding, nil)
+	if next != 3 {
 		t.Fatalf("next consultant n = %d, want 3", next)
 	}
 
-	added := parse(`{"n":2,"program":"codex","model":"gpt-astra"},{"n":3,"program":"codex","model":"gpt-astra"}`)
+	added := parse(fmt.Sprintf(`{"n":2,"program":"codex","model":"gpt-astra"},{"n":%d,"program":"codex","model":"gpt-astra"}`, next))
 	result, err = run(added)
 	if err != nil || result.AggregateCode != 0 {
 		t.Fatalf("addition reconcile = %#v, %v", result, err)
