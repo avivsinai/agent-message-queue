@@ -573,6 +573,70 @@
         form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
       }
     });
+    function removeCoderKey(button) { return storageKey + ":remove-coder:" + (button.dataset.session || "") + "/" + button.dataset.handle; }
+    document.querySelectorAll("[data-coder-remove]").forEach(function (button) {
+      try {
+        var saved = window.sessionStorage.getItem(removeCoderKey(button)) || "";
+        if (validActionId(saved)) { button.dataset.actionId = saved; }
+      } catch (_) { /* storage is optional */ }
+    });
+    document.addEventListener("click", async function (event) {
+      var button = event.target.closest("[data-coder-remove]");
+      if (!button || button.dataset.busy) { return; }
+      event.preventDefault();
+      var area = button.closest(".team-agent").querySelector("[data-coder-remove-area]");
+      var output = area.querySelector("[data-coder-remove-result]");
+      var threadButton = area.querySelector("[data-coder-remove-thread]");
+      function report(message, error) {
+        output.hidden = !message;
+        output.textContent = message;
+        output.classList.toggle("is-error", error);
+        say(message);
+      }
+      function showThread(thread) {
+        threadButton.hidden = !thread;
+        if (!thread) { return; }
+        var command = "amq thread --id " + thread;
+        if (button.dataset.session) { command += " --session " + button.dataset.session; }
+        threadButton.dataset.command = command;
+      }
+      var savedAttempt = validActionId(button.dataset.actionId);
+      if (!savedAttempt && Date.now() - confirmedAt > freshnessWindow * 1000) {
+        report("Update the published board before asking.", true);
+        return;
+      }
+      button.dataset.actionId = button.dataset.actionId || newActionId();
+      try { window.sessionStorage.setItem(removeCoderKey(button), button.dataset.actionId); } catch (_) { /* storage is optional */ }
+      button.dataset.busy = "true";
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      var payload = {action: "team.coder.remove.request", action_id: button.dataset.actionId, handle: button.dataset.handle, kind: "question"};
+      if (button.dataset.session) { payload.session = button.dataset.session; }
+      report("Asking the team lead…", false);
+      showThread("");
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json().catch(function () { return null; });
+        if (response.ok && reply && reply.id && reply.recipient) {
+          report("Asked " + reply.recipient + " to remove " + button.dataset.handle + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ".", false);
+          showThread(reply.thread);
+          delete button.dataset.actionId;
+          try { window.sessionStorage.removeItem(removeCoderKey(button)); } catch (_) { /* storage is optional */ }
+        } else if (reply && reply.indeterminate) {
+          report("Result unknown. Inspect the thread before retrying the same request.", true);
+          showThread(reply.thread);
+        } else {
+          report((reply && reply.reason) || "No response. Retry the same request; the board prevents a duplicate send.", true);
+          if (reply) { showThread(reply.thread); }
+        }
+      } catch (_) {
+        report("No response. Retry with the same action id; the board prevents a duplicate send.", true);
+      } finally {
+        delete button.dataset.busy;
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+      }
+    });
     document.addEventListener("submit", async function (event) {
       var form = event.target.closest("[data-owner-send-form]");
       if (!form) { return; }
