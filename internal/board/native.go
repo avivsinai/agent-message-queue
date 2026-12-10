@@ -46,7 +46,10 @@ func canonicalClaudeHome(home string) (string, error) {
 	return filepath.Abs(real)
 }
 
-const claudeTasksSource = "claude-tasks"
+const (
+	claudeTasksSource   = "claude-tasks"
+	claudeHomeRefSource = "claude-home"
+)
 
 // opaqueContainerRef publishes a stable identifier for a non-empty native
 // container. The ref kind, source kind and NUL separators make the hash input
@@ -56,6 +59,14 @@ func opaqueContainerRef(source, raw string) Ref {
 	const kind = "container"
 	sum := sha256.Sum256([]byte(kind + "\x00" + source + "\x00" + raw))
 	return Ref{Kind: kind, ID: hex.EncodeToString(sum[:6])}
+}
+
+func claudeBindingRef(source, raw string) string {
+	if claudeContainerRef.MatchString(raw) {
+		return raw
+	}
+	ref := opaqueContainerRef(source, raw)
+	return ref.Kind + ":" + ref.ID
 }
 
 func isOpaqueContainerID(raw string) bool {

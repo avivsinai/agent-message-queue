@@ -1217,18 +1217,20 @@ custom lists need an explicit project-local snapshot binding:
 
 ```sh
 amq-board bind-claude-list --home /absolute/claude-home --list native-list
-amq-board bind-claude-list --home /absolute/claude-home --list container:0123456789ab
+amq-board bind-claude-list --home container:0123456789ab --list container:0123456789ab
 amq-board unbind-claude-list --home /absolute/claude-home --list native-list
 amq-board unbind-claude-list --binding-key '<printed-public-key>'
 ```
 
-An unbound-list remedy prints the opaque reference. The bind command resolves
-it to the exact raw list ID only from the private snapshot and refuses an
-unknown reference. Binding changes share the serialized owner path. Bind and
-unbind print a public key with a home label and opaque list reference.
-`--binding-key` accepts that printed key or the exact stored key. An ambiguous
-public key changes nothing. Revocation accepts the exact stored key even when
-the native home or its path alias has disappeared. Acquisition with a removed
+An unbound-list remedy prints opaque home and list references. Its
+project-routed bind command resolves both to exact raw values only from the
+private snapshot and refuses an unknown, ambiguous or foreign reference.
+Neither the native UUID nor its home enters public coverage text or the copy
+command. Binding changes share the serialized owner path. Bind and unbind
+print a public key with a home label and opaque list reference. `--binding-key`
+accepts that printed key or the exact stored key. An ambiguous public key
+changes nothing. Revocation accepts the exact stored key even when the native
+home or its path alias has disappeared. Acquisition with a removed
 or replaced binding cannot admit tasks at commit. Native task owners remain
 separate from AMQ container attribution. The source reads filesystem task
 lists and states that storageV5 is not read as its scope. A list with no task

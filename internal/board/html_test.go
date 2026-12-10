@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"html"
 	"reflect"
 	"strings"
 	"testing"
@@ -205,6 +206,12 @@ func TestHTMLCardShowsSummaryAndPrefixChip(t *testing.T) {
 func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	sources := `<p><a href="#view-sources">Sources</a> says why.</p></div></details>`
+	bindStep := func(home, list string) string {
+		homeRef := claudeBindingRef(claudeHomeRefSource, home)
+		listRef := claudeBindingRef(claudeTasksSource, list)
+		command := projectCommand("", "", "", []string{"amq-board", "bind-claude-list", "--home", homeRef, "--list", listRef})
+		return `<label class="cmd-label">Bind Claude task list ` + listRef + ` in ` + homeRef + ` (` + projectFolderHint + `)<textarea readonly rows="2" spellcheck="false">` + html.EscapeString(command) + `</textarea>`
+	}
 	rows := []struct {
 		name   string
 		result Result
@@ -213,11 +220,11 @@ func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 		{"beads", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 238, Detail: "238 mentioned bead ids over the lookup cap"}},
 			`<span class="gap"><span class="gap-name">beads</span> partly read</span></summary><div class="coverage-body"><div class="coverage-gap"><p><span class="gap-name">beads</span> partly read: 238 mentioned bead ids over the lookup cap.</p></div><p>Nothing for you to do.</p>` + sources},
 		{"claude-tasks", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap("/h/.claude", "team-a")}},
-			`<label class="cmd-label">Bind the Claude task list<textarea readonly rows="2" spellcheck="false">amq-board bind-claude-list --home /h/.claude --list container:` + opaqueContainerRef(claudeTasksSource, "team-a").ID + `</textarea>`},
-		// Review of the polish pass: a home holding a separator gave a wrong
-		// copy-ready command; it gets none and its opaque gap still shows.
+			bindStep("/h/.claude", "team-a")},
+		// Opaque fields keep a home containing the old text separator from
+		// corrupting the copy-ready command.
 		{"claude-tasks", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap("/h in alias", "team-a")}},
-			`partly read: unbound native task list container:` + opaqueContainerRef(claudeTasksSource, "team-a").ID + ` in /h in alias.</p></div>` + sources},
+			bindStep("/h in alias", "team-a")},
 		{"codex-goals", Result{Status: StatusUnavailable, Detail: SQLite3Missing},
 			`<p><span class="gap-name">codex-goals</span> unavailable.</p><p>Install sqlite3.</p></div>` + sources},
 		{"github", Result{Status: StatusDegraded, Detail: "gh api graphql failed: HTTP 401"},

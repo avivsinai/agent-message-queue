@@ -12,34 +12,44 @@ import (
 // BindClaudeList grants or removes project-local admission for an exact native
 // home/list or an opaque container reference. It shares the serialized owner path.
 func (s Store) BindClaudeList(ctx context.Context, home, list string, remove bool) (string, error) {
-	reference := strings.HasPrefix(list, "container:")
-	if reference && !claudeContainerRef.MatchString(list) {
+	homeReference := strings.HasPrefix(home, "container:")
+	listReference := strings.HasPrefix(list, "container:")
+	if homeReference && !claudeContainerRef.MatchString(home) || listReference && !claudeContainerRef.MatchString(list) {
 		return "", errors.New("invalid Claude container reference")
 	}
-	if !reference && (!nativeName.MatchString(list) || len(list) > 256) {
+	if !listReference && (!nativeName.MatchString(list) || len(list) > 256) {
 		return "", errors.New("invalid Claude list ID")
 	}
-	real, err := canonicalClaudeHome(home)
-	if err != nil && remove {
-		real, err = canonicalMissingHome(home)
-	}
-	if err != nil {
-		return "", err
+	real := home
+	var err error
+	if !homeReference {
+		real, err = canonicalClaudeHome(home)
+		if err != nil && remove {
+			real, err = canonicalMissingHome(home)
+		}
+		if err != nil {
+			return "", err
+		}
 	}
 	key := ""
-	if !reference {
-		key = ClaudeListKey(real, list)
-	}
 	err = s.update(ctx, func(state *Snapshot) error {
+		resolvedHome := real
 		resolvedList := list
-		if reference {
+		if homeReference {
 			var err error
-			resolvedList, err = resolveClaudeListContainer(*state, real, list)
+			resolvedHome, err = resolveClaudeHomeContainer(*state, home)
 			if err != nil {
 				return err
 			}
-			key = ClaudeListKey(real, resolvedList)
 		}
+		if listReference {
+			var err error
+			resolvedList, err = resolveClaudeListContainer(*state, resolvedHome, list)
+			if err != nil {
+				return err
+			}
+		}
+		key = ClaudeListKey(resolvedHome, resolvedList)
 		if state.ClaudeLists == nil {
 			state.ClaudeLists = map[string]ClaudeListBinding{}
 		}
@@ -57,10 +67,33 @@ func (s Store) BindClaudeList(ctx context.Context, home, list string, remove boo
 		if err != nil {
 			return err
 		}
-		state.ClaudeLists[key] = ClaudeListBinding{Home: real, List: resolvedList, Revision: revision}
+		state.ClaudeLists[key] = ClaudeListBinding{Home: resolvedHome, List: resolvedList, Revision: revision}
 		return nil
 	})
 	return key, err
+}
+
+func resolveClaudeHomeContainer(state Snapshot, ref string) (string, error) {
+	resolved := ""
+	for _, result := range state.Input.Results {
+		if result.Name != claudeTasksSource {
+			continue
+		}
+		for namespace := range result.Result.NativeScopes {
+			var key [2]string
+			if json.Unmarshal([]byte(namespace), &key) != nil || claudeBindingRef(claudeHomeRefSource, key[0]) != ref {
+				continue
+			}
+			if resolved != "" && resolved != key[0] {
+				return "", errors.New("ambiguous Claude home reference")
+			}
+			resolved = key[0]
+		}
+	}
+	if resolved == "" {
+		return "", errors.New("unknown Claude home reference")
+	}
+	return resolved, nil
 }
 
 // resolveClaudeListContainer resolves only against raw private native scopes.

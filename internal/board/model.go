@@ -218,6 +218,7 @@ type SourceView struct {
 	Coverage   Coverage  `json:"coverage"`
 	ObservedAt time.Time `json:"observed_at"`
 	Version    string    `json:"version,omitempty"`
+	baseRoot   string
 }
 
 // ColumnView is one attention column.

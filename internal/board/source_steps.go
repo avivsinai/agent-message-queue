@@ -13,11 +13,10 @@ const (
 )
 
 // UnboundClaudeListGap is the coverage gap of a Claude task list that has
-// tasks and no owner binding. It names only the opaque list reference and
-// its home so the board can print the bind command without leaking the list ID.
+// tasks and no owner binding. Opaque references let the owner bind the exact
+// private home and list without publishing either machine-local value.
 func UnboundClaudeListGap(home, list string) string {
-	ref := opaqueContainerRef(claudeTasksSource, list)
-	return unboundClaudeListPrefix + ref.Kind + ":" + ref.ID + " in " + home
+	return unboundClaudeListPrefix + claudeBindingRef(claudeTasksSource, list) + " in " + claudeBindingRef(claudeHomeRefSource, home)
 }
 
 // ownerStep is one owner step: a command the owner can copy, or words when
@@ -41,6 +40,8 @@ func ownerSteps(s SourceView) (steps []ownerStep, noStep bool) {
 			// The gap is joined text: a home or list that holds a separator
 			// cannot be read back exactly, so it gets no command.
 			if action, ok := BindClaudeList(home, list); ok && unambiguousGapField(home) && unambiguousGapField(list) {
+				action.Command = projectCommand(s.baseRoot, "", "", action.Argv)
+				action.project = true
 				steps = append(steps, ownerStep{Command: &action})
 			} else {
 				// An unbound list needs the owner even when no safe command can name it.
