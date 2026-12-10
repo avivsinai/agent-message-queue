@@ -100,8 +100,9 @@ serialized declaration retains only the `consultant` object, not a duplicate
 agent entry.
 
 On tmux, the consultant takes 30% of the lead's row beside the lead, which
-retains 70%. The first coder split spans the full width below that row; the
-remaining coder plan is unchanged. Configuring a consultant selects this
+retains 70%. The first coder split spans the full width below that row. The
+coder row stays flat and evenly sized, as in the existing tmux main layout.
+Configuring a consultant selects this
 lead-row layout. Backends without this ratio plan refuse it clearly instead
 of silently using another layout. Omitting `consultant` preserves the
 existing declaration, placement, and split plan.

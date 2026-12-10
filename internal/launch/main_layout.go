@@ -31,17 +31,14 @@ func mainSplitPlan(seats int, consultant bool) []MainSplit {
 	if seats < 2 {
 		return nil
 	}
-	base := mainSplitPlan(seats-1, false)
 	plan := make([]MainSplit, 0, seats-1)
 	plan = append(plan, MainSplit{Parent: 0, Direction: "right", Percentage: 30})
-	for i, split := range base {
-		if split.Parent > 0 {
-			split.Parent++
+	for i := 1; i < seats-1; i++ {
+		if i == 1 {
+			plan = append(plan, MainSplit{Parent: 0, Direction: "down", Full: true})
+			continue
 		}
-		if i == 0 {
-			split.Full = true
-		}
-		plan = append(plan, split)
+		plan = append(plan, MainSplit{Parent: i, Direction: "right"})
 	}
 	return plan
 }

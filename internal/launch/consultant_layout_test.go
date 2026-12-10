@@ -11,7 +11,7 @@ func TestConsultantMainSplitPlanUsesLeadRowRatio(t *testing.T) {
 	want := []MainSplit{
 		{Parent: 0, Direction: "right", Percentage: 30},
 		{Parent: 0, Direction: "down", Full: true},
-		{Parent: 2, Direction: "down"},
+		{Parent: 2, Direction: "right"},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("consultant split plan = %#v, want %#v", got, want)

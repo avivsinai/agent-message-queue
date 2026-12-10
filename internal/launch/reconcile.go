@@ -225,6 +225,15 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if err := request.Config.Validate(); err != nil {
 		return result, err
 	}
+	if request.Config.Consultant != nil {
+		placement := clonePlacement(request.Placement)
+		if placement == nil {
+			placement = &Placement{}
+		}
+		placement.Layout = PlacementLayoutMain
+		placement.Consultant = true
+		request.Placement = placement
+	}
 	for _, agent := range request.Config.Agents {
 		if agent.AdoptConversation == "" {
 			continue

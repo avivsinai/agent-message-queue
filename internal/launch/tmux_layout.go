@@ -393,6 +393,14 @@ func (b *TmuxBackend) createConsultantPanes(ctx context.Context, req CreateReque
 		paneIDs = append(paneIDs, paneID)
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
 	}
+	if coderCount := len(paneIDs) - 2; coderCount > 1 {
+		width := strconv.Itoa(100/coderCount) + "%"
+		for _, paneID := range paneIDs[2:] {
+			if _, err := b.run(ctx, b.args("resize-pane", "-x", width, "-t", paneID)...); err != nil {
+				return CreateResult{}, fmt.Errorf("equalize tmux coder row: %w", err)
+			}
+		}
+	}
 	resources := append([]ResourceIdentity{container}, panes...)
 	if issues := tmuxAgentInventoryIssues(resources, req.Plan, 1); len(issues) != 0 {
 		return CreateResult{}, fmt.Errorf("created tmux inventory differs from plan: %s", strings.Join(issues, ","))

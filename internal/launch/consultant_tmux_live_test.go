@@ -23,7 +23,7 @@ func TestTmuxConsultantPaneAcceptsWakeInput(t *testing.T) {
 	}
 	testenv.LeaveCallerTmux(t)
 	project := t.TempDir()
-	root := tmuxTestRoot(t, "collab-lead", "collab-consultant", "collab-1")
+	root := tmuxTestRoot(t, "collab-lead", "collab-consultant", "collab-1", "collab-2")
 	backend := NewTmuxBackend("tmux")
 	backend.socketName = fmt.Sprintf("amq-consultant-%d-%d", os.Getpid(), time.Now().UnixNano())
 	t.Cleanup(func() { stopTmuxTestServer(t, backend) })
@@ -40,10 +40,11 @@ func TestTmuxConsultantPaneAcceptsWakeInput(t *testing.T) {
 	lead := writeSeat("lead", "#!/bin/sh\nexec /bin/sleep 60\n")
 	consultant := writeSeat("consultant", "#!/bin/sh\nIFS= read -r line\nprintf '%s\\n' \"$line\" > "+shellQuote(marker)+"\nexec /bin/sleep 60\n")
 	coder := writeSeat("coder", "#!/bin/sh\nexec /bin/sleep 60\n")
+	coder2 := writeSeat("coder-2", "#!/bin/sh\nexec /bin/sleep 60\n")
 	passthrough := writeSeat("amq", "#!/bin/sh\nwhile [ \"$#\" -gt 1 ]; do shift; done\nexec \"$1\"\n")
 	nonce := "019c5a10-75d8-7eef-8db7-5ee77f70e7a5"
-	agents := make([]AgentPlan, 0, 3)
-	for i, seat := range []struct{ handle, argv string }{{"collab-lead", lead}, {"collab-consultant", consultant}, {"collab-1", coder}} {
+	agents := make([]AgentPlan, 0, 4)
+	for i, seat := range []struct{ handle, argv string }{{"collab-lead", lead}, {"collab-consultant", consultant}, {"collab-1", coder}, {"collab-2", coder2}} {
 		agents = append(agents, AgentPlan{
 			Handle: seat.handle, Argv: []string{seat.argv}, Cwd: project,
 			AdapterMode: AdapterModeMint, ResumePolicy: ResumeFresh,
@@ -86,8 +87,12 @@ func TestTmuxConsultantPaneAcceptsWakeInput(t *testing.T) {
 		return result
 	}
 	leadBox, consultantBox, coderBox := geometry("collab-lead"), geometry("collab-consultant"), geometry("collab-1")
-	if consultantBox[0] <= leadBox[0] || consultantBox[1] != leadBox[1] || coderBox[1] <= leadBox[1] {
-		t.Fatalf("consultant is not beside lead above coder row: lead=%v consultant=%v coder=%v", leadBox, consultantBox, coderBox)
+	coder2Box := geometry("collab-2")
+	if consultantBox[0] <= leadBox[0] || consultantBox[1] != leadBox[1] || coderBox[1] <= leadBox[1] || coder2Box[1] != coderBox[1] {
+		t.Fatalf("consultant is not beside lead above one coder row: lead=%v consultant=%v coders=%v,%v", leadBox, consultantBox, coderBox, coder2Box)
+	}
+	if widthDelta := coderBox[2] - coder2Box[2]; widthDelta < -2 || widthDelta > 2 {
+		t.Fatalf("coder widths are not equal: %v and %v", coderBox, coder2Box)
 	}
 	if ratio := leadBox[2] * 100 / (leadBox[2] + consultantBox[2]); ratio < 65 || ratio > 75 {
 		t.Fatalf("lead width ratio = %d%%, lead=%v consultant=%v", ratio, leadBox, consultantBox)
