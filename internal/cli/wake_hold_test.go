@@ -189,6 +189,114 @@ func TestWakePiNoBridgeReRingDisabled(t *testing.T) {
 	}
 }
 
+func TestWakePiNoBridgeAdditionAfterReRingDoesNotReRingAgain(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.useSettingsFile(`{"schema":1,"settings":{"defer_while_input":false}}`)
+	if !h.cfg.reloadSettings() {
+		t.Fatal("initial settings not applied")
+	}
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial writes = %d, want 1", got)
+	}
+	var rings []time.Duration
+	for elapsed := 10 * time.Second; elapsed <= 15*time.Minute; elapsed += 10 * time.Second {
+		if elapsed == 4*time.Minute {
+			h.send("addition", format.PriorityNormal)
+		}
+		h.advance(10 * time.Second)
+		h.scan(h.cfg)
+		if h.rings() > 0 {
+			rings = append(rings, elapsed)
+		}
+	}
+	want := []time.Duration{3 * time.Minute, 4 * time.Minute}
+	if !reflect.DeepEqual(rings, want) {
+		t.Fatalf("write times after the first = %v, want %v", rings, want)
+	}
+}
+
+func TestWakePiNoBridgeDialogCloseKeepsAdditionDeadline(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.useSettingsFile(`{"schema":1,"settings":{"defer_while_input":false}}`)
+	if !h.cfg.reloadSettings() {
+		t.Fatal("initial settings not applied")
+	}
+	open := false
+	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) {
+		if open {
+			return wakeDialogOpen, nil
+		}
+		return wakeDialogClosed, nil
+	}
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial writes = %d, want 1", got)
+	}
+	var rings []time.Duration
+	for elapsed := 10 * time.Second; elapsed <= 6*time.Minute; elapsed += 10 * time.Second {
+		switch elapsed {
+		case time.Minute:
+			open = true
+			h.send("addition", format.PriorityUrgent)
+		case time.Minute + 10*time.Second:
+			open = false
+		}
+		h.advance(10 * time.Second)
+		h.scan(h.cfg)
+		if h.rings() > 0 {
+			rings = append(rings, elapsed)
+		}
+	}
+	want := []time.Duration{time.Minute + 10*time.Second}
+	if !reflect.DeepEqual(rings, want) {
+		t.Fatalf("write times after the first = %v, want %v", rings, want)
+	}
+}
+
+func TestWakePiNoBridgeDisableAfterReRingDoesNotRestoreCohort(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.useSettingsFile(`{"schema":1,"settings":{"defer_while_input":false}}`)
+	if !h.cfg.reloadSettings() {
+		t.Fatal("initial settings not applied")
+	}
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial writes = %d, want 1", got)
+	}
+	var rings []time.Duration
+	for elapsed := 10 * time.Second; elapsed <= 15*time.Minute; elapsed += 10 * time.Second {
+		if elapsed == 4*time.Minute {
+			h.useSettingsFile(`{"schema":1,"settings":{"defer_while_input":false,"re_ring_after":"0s"}}`)
+		}
+		h.advance(10 * time.Second)
+		if elapsed == 4*time.Minute {
+			runSettingsTicks(t, h, 1)
+		} else {
+			h.scan(h.cfg)
+		}
+		if h.rings() > 0 {
+			rings = append(rings, elapsed)
+		}
+	}
+	want := []time.Duration{3 * time.Minute}
+	if !reflect.DeepEqual(rings, want) {
+		t.Fatalf("write times after the first = %v, want %v", rings, want)
+	}
+}
+
 func TestWakePiNoBridgeReRingDelayHotReloads(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	h.cfg.harness = harness.Pi

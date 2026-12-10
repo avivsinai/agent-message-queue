@@ -341,8 +341,8 @@ func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
 // scheduleUndrainedReRing allows one full doorbell after a terminal write
 // that reached the transport but left its message undrained. The next
 // attempt consumes the remaining budget and parks the cohort again.
-// SHORTCUT: a coop restart drops the pending delay and uses its normal
-// fresh-start ring. Persist the pending delay if restarts must preserve it.
+// SHORTCUT: a coop restart drops the pending re-ring. Persist the pending
+// delay if restarts must preserve it.
 func (state *wakeDoorbellState) scheduleUndrainedReRing(now time.Time, after time.Duration) {
 	if after <= 0 {
 		state.parkCurrentCohort(now)
