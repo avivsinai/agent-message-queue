@@ -202,6 +202,17 @@ func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
 	return p, true
 }
 
+func seatHoldsTrackerCard(cards map[string]*Card, seat string) bool {
+	for _, card := range cards {
+		for _, item := range card.Items {
+			if TrackerItemHeld(item, seat) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 	return check(m, cfg, cfg.ReadyGrace, now, false)
 }
@@ -303,7 +314,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			// A free seat has no card in progress. A seat whose work is not
 			// measured never reads as neglecting ready work; its unread-mail
 			// stall, above, is evidence by itself.
-			hasStarted := false
+			hasStarted := seatHoldsTrackerCard(cards, st.Handle)
 			hasReady := false
 			for _, id := range st.Now {
 				if card, ok := cards[id]; ok {
