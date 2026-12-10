@@ -441,6 +441,7 @@ func TestClaudeFoldSetsPersonOrigin(t *testing.T) {
 		name, prompt string
 		want         bool
 	}{
+		{name: "typed teammate label", prompt: causeTeammate, want: true},
 		{name: "typed continued", prompt: "continued", want: true},
 		{name: "typed Buzz", prompt: "Buzz", want: true},
 		{name: "teammate", prompt: "<teammate-message>hello</teammate-message>"},
@@ -478,7 +479,7 @@ func TestPersonStarted(t *testing.T) {
 	}{
 		{name: "person", turn: Turn{Person: true}, want: true},
 		{name: "not person or old state", turn: Turn{Cause: "fix the parser"}},
-		{name: "answered person", turn: Turn{Person: true, Answered: true}},
+		{name: "answered person keeps its origin", turn: Turn{Person: true, Answered: true}, want: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

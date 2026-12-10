@@ -129,16 +129,23 @@ func TestFoldCodexRendersFinishedTurns(t *testing.T) {
 
 func TestCodexFoldSetsPersonOrigin(t *testing.T) {
 	for _, tt := range []struct {
-		trigger string
-		want    bool
+		name, trigger, text string
+		content             []any
+		want                bool
 	}{
-		{trigger: "goal"},
-		{trigger: "daemon_recovery"},
+		{name: "typed teammate label", trigger: "user", text: causeTeammate, want: true},
+		{name: "image only", trigger: "user", content: []any{map[string]any{"type": "input_image"}}, want: true},
+		{name: "goal", trigger: "goal", text: "run"},
+		{name: "daemon recovery", trigger: "daemon_recovery", text: "run"},
 	} {
-		t.Run(tt.trigger, func(t *testing.T) {
+		t.Run(tt.name, func(t *testing.T) {
+			var extra map[string]any
+			if tt.content != nil {
+				extra = map[string]any{"content": tt.content}
+			}
 			lines := []string{
 				rollout(0, map[string]any{"type": "task_started", "turn_id": "t1", "turn_attribution": map[string]any{"turn_id": "t1", "turn_trigger": tt.trigger}}),
-				codexPrompt(0, "run", nil),
+				codexPrompt(0, tt.text, extra),
 				codexItem(1, "t1", map[string]any{"type": "AgentMessage", "id": "a1", "phase": "final_answer", "content": []any{map[string]any{"type": "Text", "text": "done"}}}),
 				rollout(2, map[string]any{"type": "task_complete", "turn_id": "t1", "last_agent_message": "done", "error": nil}),
 			}

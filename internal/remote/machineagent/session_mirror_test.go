@@ -599,6 +599,31 @@ func TestMirrorPeopleEndsAnExistingPostThatAnsweredBuzz(t *testing.T) {
 	}
 }
 
+// A person turn that opens, absorbs Buzz and ends in one tick still ends its
+// post. Filtering must not keep Opened while dropping the matching Ended.
+func TestMirrorPeopleEndsSameTickPostThatAnsweredBuzz(t *testing.T) {
+	f := newMirrorFixture(t)
+	if err := mirror.SetMode("alpha", mirror.ModePeople); err != nil {
+		t.Fatal(err)
+	}
+	const carried = "6f1d2c3b-0000-5000-8000-000000000001"
+	if err := mirror.RecordCarried("alpha", carried); err != nil {
+		t.Fatal(err)
+	}
+	f.add(f.userLine("person", "p-person", 0, "ship", nil),
+		f.assistantLine("m-person-1", 1, "tool_use", toolBlock("Bash")),
+		map[string]any{"type": "attachment", "uuid": "buzz-frame", "timestamp": f.ts(2), "attachment": map[string]any{"type": "queued_command", "prompt": "owner", "origin": map[string]any{"kind": "peer", "msg_id": carried}}},
+		f.assistantLine("m-person-2", 3, "end_turn", textBlock("Replied.")))
+	if got, want := f.tick(3), []string{"post: ▶ ship\n✓ 1 tool (Bash) · 3s"}; !slices.Equal(got, want) {
+		t.Fatalf("same-tick post = %q; want %q", got, want)
+	}
+	dir, _ := mirror.DirFor("alpha")
+	claim, _ := readMirrorClaim(filepath.Join(dir, "posted", "person.json"))
+	if claim.Running {
+		t.Fatal("the post still shows running after its same-tick turn ended")
+	}
+}
+
 // People mode shows and edits person-started turns, discards every
 // agent-started turn, and never posts the discarded turns after switching on.
 func TestMirrorPeoplePostsOnlyPersonTurns(t *testing.T) {

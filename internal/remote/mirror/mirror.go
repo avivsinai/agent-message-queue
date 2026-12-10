@@ -409,7 +409,7 @@ func (st *State) user(l claude.TranscriptLine, carried Carried, out []Event) []E
 		t.Cause = "scheduled task"
 	default:
 		t.Cause = promptCause(text)
-		t.Person = t.Cause != causeTeammate
+		t.Person = !teammatePrompt(text)
 	}
 	return out
 }
@@ -466,9 +466,10 @@ const (
 // a Buzz message: its cause does not name the message it answered.
 func BuzzReplaces(cause string) bool { return cause == CauseMail || cause == CauseTask }
 
-// PersonStarted reports whether a person typed the turn into the session.
+// PersonStarted reports whether the turn originated from a person typing
+// into the session. Answering Buzz later does not change that origin.
 // State saved before Person was recorded counts as not person-started.
-func (t Turn) PersonStarted() bool { return t.Person && !t.Answered }
+func (t Turn) PersonStarted() bool { return t.Person }
 
 // AnsweredBuzz records that t answered a Buzz message: a frame the carrier
 // sent reached it, or it replied to a Buzz message. Its cause becomes Buzz
@@ -489,13 +490,19 @@ var (
 )
 
 // markupCauses name a prompt that starts with harness markup.
-const causeTeammate = "message from a teammate"
+const (
+	causeTeammate  = "message from a teammate"
+	teammatePrefix = "<teammate-message"
+)
 
 var markupCauses = []struct{ prefix, cause string }{
 	{"[Image", "image"},
 	{"<pasted_content", "pasted text"},
-	{"<teammate-message", causeTeammate},
+	{teammatePrefix, causeTeammate},
 }
+
+// teammatePrompt checks raw harness markup, not the label shown in a post.
+func teammatePrompt(text string) bool { return strings.HasPrefix(text, teammatePrefix) }
 
 // promptCause is a typed prompt as the post shows it: a slash command's
 // name; a name for an image, pasted text or a teammate's message; else the
