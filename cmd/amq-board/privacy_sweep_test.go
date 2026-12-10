@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -20,6 +21,8 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -27,10 +30,14 @@ import (
 // identifiers occupy valid native roles so joins place them in the ordinary
 // text, machine and page outputs. Private paths are not command arguments.
 type privacySweep struct {
-	exe, dir string
-	env      []string
-	markers  map[string]string
-	model    board.Model
+	exe, dir   string
+	env        []string
+	markers    map[string]string
+	model      board.Model
+	catalogue  []board.TaskCatalogueEntry
+	store      board.Store
+	key        string
+	claudeHome string
 }
 
 var (
@@ -78,13 +85,23 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if _, err := f.store.BindClaudeList(t.Context(), claudeHome, claudeList, false); err != nil {
 		t.Fatal(err)
 	}
+	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Publish weekly digest", "--thread", "standing-orders", "--labels", "standing-order")
+	history, messages, evidence, receipts := source.ReadHistory(t.Context(), f.env, f.store.BaseRoot, nil, nil)
+	if history.Status != board.StatusOK {
+		t.Fatalf("standing-order history: %+v", history)
+	}
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	binding := state.ClaudeLists[board.ClaudeListKey(claudeHome, claudeList)]
 	claudeNS := board.ClaudeListKey(claudeHome, claudeList)
-	acquisition := board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input}
+	acquisition := board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input, Messages: messages, Evidence: evidence, AnswerReceipts: receipts}
+	for i := range acquisition.Input.Results {
+		if acquisition.Input.Results[i].Name == "amq-history" {
+			acquisition.Input.Results[i].Result = history
+		}
+	}
 	for i := range acquisition.Input.Results {
 		nr := &acquisition.Input.Results[i]
 		if nr.Name == "amq" {
@@ -109,6 +126,49 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		}
 	}
 	now := time.Now()
+	for i := range acquisition.Input.Results {
+		nr := &acquisition.Input.Results[i]
+		if nr.Name == "beads" {
+			nr.Result.Items = append(nr.Result.Items, board.Item{Source: "beads", Ref: board.Ref{Kind: board.RefBead, ID: "done-123"}, Title: "Completed task", State: board.StateDone, Structural: true, UpdatedAt: now})
+		}
+	}
+	price := 1.25
+	row := board.Usage{Window: boardusage.Window7d, WindowFrom: now.Add(-time.Hour), WindowTo: now, In: 20, Out: 10, ListPriceUSD: &price, ListPriceKind: "table", AsOf: now}
+	models := []board.ModelUsage{{Model: "privacy-model", Harness: "pi", Usage: []board.Usage{row}}}
+	acquisition.Usage = &board.UsageView{
+		ModelStops: map[string]boardusage.PiModelStop{
+			filepath.Join(privateHome, nativeSession+".jsonl"): {SessionID: nativeSession, Detail: "Retry this model", Retry: true, At: now},
+		},
+		ListedIDs: map[string][]string{"pi": {nativeSession}},
+		Fleet:     []board.Usage{row}, FleetModels: models, SeatTurns: []board.SeatTurns{{Session: "owner", Handle: "worker", DoorbellTurns: 1, OwnerTurns: 1}},
+		Accounts: []board.AccountUsage{{
+			Harness: "pi", Models: models, ActiveHomes: []string{privateHome}, ListedIDs: []string{nativeSession},
+			Workers: []board.WorkerUsage{{Session: "owner", Handle: "worker", Usage: []board.Usage{row}, Sessions: []string{nativeSession}}},
+		}},
+	}
+	lead := "owner"
+	record := board.ProjectRecord{
+		SchemaVersion: 1, Key: "privacy-demo", Title: "Publish privacy checks", Status: "active", Lead: &lead, Recorded: true, UpdatedAt: now.UTC().Format(time.RFC3339),
+		Areas:  []board.ProjectArea{{Key: "core", Title: "Core checks"}},
+		Pieces: []board.ProjectPiece{{N: 1, Area: "core", Title: "Publish privacy checks", State: "being_built", PRs: []board.ProjectPR{}, Waits: []board.ProjectWait{}}},
+	}
+	recordData, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectsDir := filepath.Join(f.store.BaseRoot, board.ProjectDirectory)
+	if err := os.MkdirAll(projectsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for name, data := range map[string][]byte{
+		"manifest.json":     []byte(`{"schema_version":1,"layer":"projects","owns":["extensions/projects/*.json"]}`),
+		"_teams.json":       []byte(`{"schema_version":1,"teams":[]}`),
+		"privacy-demo.json": recordData,
+	} {
+		if err := os.WriteFile(filepath.Join(projectsDir, name), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	acquisition.Input.Now = now
 	acquisition.Input.Results = append(acquisition.Input.Results,
 		board.NamedResult{Name: "codex-goals", Result: board.Result{
@@ -152,7 +212,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + f.rootDir,
 		"AM_ME=user", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "SystemRoot=" + os.Getenv("SystemRoot")}
-	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, markers: map[string]string{
+	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: model.Catalogue, store: f.store, key: f.key, claudeHome: claudeHome, markers: map[string]string{
 		"claude-list": claudeList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome,
 	}}

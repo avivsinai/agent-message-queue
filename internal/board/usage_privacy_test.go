@@ -333,6 +333,21 @@ func TestLaunchSessionPathStaysOutOfEveryPublicFace(t *testing.T) {
 	}
 }
 
+func TestPublicUsageUsesHomeLabelsWithoutChangingPrivatePaths(t *testing.T) {
+	view := fixtureUsageWithNativeIDs()
+	view.Accounts[0].ActiveHomes = []string{"/fixture/owner/worktrees"}
+	data, err := json.Marshal(Model{Usage: view})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("/fixture/owner")) || !bytes.Contains(data, []byte("worktrees")) {
+		t.Fatalf("active homes = %s", data)
+	}
+	if view.Accounts[0].ActiveHomes[0] != "/fixture/owner/worktrees" {
+		t.Fatal("public usage projection changed private account facts")
+	}
+}
+
 func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
