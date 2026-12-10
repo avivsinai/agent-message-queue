@@ -34,6 +34,7 @@ const (
 	teamSetupApplied    = "setup-applied"
 	teamSetupApplying   = "setup-apply"
 	teamLaunchPrepared  = "launch-prepared"
+	teamLaunchAborting  = "launch-aborting"
 	teamLaunchApplying  = "launch-apply"
 	teamApplied         = "applied"
 	teamMissionSending  = "mission-sending"
@@ -547,7 +548,7 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 	if record.State == teamSessionCreated || record.State == teamSetupPreview || record.State == teamSetupApplied {
 		return runTeamSetup(ctx, store, env, record, q, plan, operations)
 	}
-	if record.State == teamLaunchPrepared {
+	if record.State == teamLaunchPrepared || record.State == teamLaunchAborting {
 		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
 	}
 	if record.State == teamApplied || record.State == teamMissionSent {
@@ -838,6 +839,10 @@ func teamRosterMatches(plan teamCreatePlan, roster launchapi.RosterDriftV1) bool
 
 func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	if record.State == teamLaunchAborting && q.Option != string(launchapi.DecisionAbort) {
+		result.Reason = "This launch is being aborted. Retry Abort."
+		return result
+	}
 	if record.State == teamSetupApplied && (q.Item != "" || q.Option != "") {
 		result.Reason = "a launch choice requires a previously prepared action"
 		return result
@@ -862,7 +867,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		return result
 	}
 	decisions := initialDecisions
-	if record.State == teamLaunchPrepared && plan.SubjectDigest != prepared.SubjectDigest {
+	if (record.State == teamLaunchPrepared || record.State == teamLaunchAborting) && plan.SubjectDigest != prepared.SubjectDigest {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the prepared launch subject changed; the previous choice cannot authorize it", nil)
 	}
 	if len(choices) != 0 {
@@ -890,7 +895,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			}
 		}
 	}
-	if len(choices) == 0 && record.State == teamLaunchPrepared && (q.Item != "" || q.Option != "") {
+	if len(choices) == 0 && (record.State == teamLaunchPrepared || record.State == teamLaunchAborting) && (q.Item != "" || q.Option != "") {
 		result.Reason = "the saved launch action does not accept a choice"
 		return result
 	}
@@ -910,10 +915,10 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			next := teamRefused
 			if rollback.Retry {
 				result.Indeterminate = true
-				result.LogStep, result.LogCause = teamLaunchPrepared, "declaration rollback needs retry"
-				next = teamLaunchPrepared
+				result.LogStep, result.LogCause = record.State, "declaration rollback needs retry"
+				next = teamLaunchAborting
 			}
-			if err := teamSaveProgress(store, q, teamLaunchPrepared, next, result, plan); err != nil {
+			if err := teamSaveProgress(store, q, record.State, next, result, plan); err != nil {
 				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch refusal could not be saved", err)
 			}
 			return result

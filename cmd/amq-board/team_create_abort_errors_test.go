@@ -62,8 +62,15 @@ func TestTeamCreateAbortRetriesPermissionErrors(t *testing.T) {
 		t.Fatalf("transient Abort was final: %+v", result)
 	}
 	saved, found, err := f.store.LookupOwnerAction(q)
-	if err != nil || !found || saved.Terminal || saved.State != teamLaunchPrepared {
+	if err != nil || !found || saved.Terminal || saved.State != teamLaunchAborting {
 		t.Fatalf("transient Abort state = %+v, found=%t, error=%v", saved, found, err)
+	}
+	applyCalls := 0
+	q.Item = choice.Choices[0].ActionID
+	q.Option = "accept_degraded"
+	blocked := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, newTeamTestOperations(t, f.base, true, &applyCalls), func(context.Context) bool { return true })
+	if blocked.Reason != "This launch is being aborted. Retry Abort." || applyCalls != 0 {
+		t.Fatalf("choice during Abort = %+v, apply calls=%d", blocked, applyCalls)
 	}
 	if err := os.Chmod(directory, 0o700); err != nil {
 		t.Fatal(err)
@@ -80,6 +87,40 @@ func TestTeamCreateAbortRetriesPermissionErrors(t *testing.T) {
 	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, q, newTeamTestOperations(t, f.base, false, new(int)), func(context.Context) bool { return true })
 	if result.ID == "" || result.Recipient != "delta-lead" {
 		t.Fatalf("Start after permission retry = %+v", result)
+	}
+}
+
+// Regression for review B1: unrecoverable cleanup states end with explicit keeps.
+func TestTeamCreateAbortPermanentFailuresAreFinal(t *testing.T) {
+	for _, kind := range []string{"missing-repository", "file-at-declaration-directory"} {
+		t.Run(kind, func(t *testing.T) {
+			f, q, _, _ := realTeamRecoveryFixture(t)
+			choice := startRealTeamChoices(t, f, q, newTeamTestOperations(t, f.base, true, new(int)))
+			project := f.projects["example"]
+			want := "repository is gone"
+			if kind == "missing-repository" {
+				if err := os.RemoveAll(project); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				want = ".amq is not a directory"
+				if err := os.RemoveAll(filepath.Join(project, ".amq")); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(project, ".amq"), []byte("keep me"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			result := finishRealTeamAbort(t, f, q, choice)
+			saved, found, err := f.store.LookupOwnerAction(q)
+			if result.Indeterminate || !strings.Contains(result.Reason, want) || err != nil || !found || !saved.Terminal || saved.State != teamRefused {
+				t.Fatalf("permanent Abort = %+v, saved=%+v, found=%t, error=%v", result, saved, found, err)
+			}
+			replayed := finishRealTeamAbort(t, f, q, choice)
+			if !replayed.Replayed || replayed.Reason != result.Reason {
+				t.Fatalf("permanent Abort replay = %+v, first=%+v", replayed, result)
+			}
+		})
 	}
 }
 

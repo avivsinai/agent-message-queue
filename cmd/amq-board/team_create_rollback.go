@@ -130,7 +130,20 @@ func teamDeclarationDirectoryEscapes(root *os.Root) bool {
 	return filepath.IsAbs(target) || clean == ".." || strings.HasPrefix(clean, ".."+string(os.PathSeparator))
 }
 
+func teamDeclarationDirectoryIsFile(root *os.Root) bool {
+	info, err := root.Lstat(".amq")
+	return err == nil && info.Mode().IsRegular()
+}
+
 func (result *teamRollbackResult) keep(root *os.Root, path string, err error, removing bool) {
+	if root == nil && errors.Is(err, os.ErrNotExist) {
+		result.Kept = append(result.Kept, path+" (repository is gone)")
+		return
+	}
+	if root != nil && strings.HasPrefix(path, ".amq/") && teamDeclarationDirectoryIsFile(root) {
+		result.Kept = append(result.Kept, path+" (.amq is not a directory)")
+		return
+	}
 	if errors.Is(err, errTeamDeclarationShape) || root != nil && strings.HasPrefix(path, ".amq/") && teamDeclarationDirectoryEscapes(root) {
 		result.Kept = append(result.Kept, path)
 		return
@@ -192,8 +205,12 @@ func rollbackTeamDeclaration(plan teamCreatePlan) teamRollbackResult {
 		directoryKept = directoryKept || strings.HasPrefix(path, ".amq/")
 	}
 	if !plan.DeclarationDirCreated || directoryKept {
-		if _, statErr := root.Lstat(".amq"); statErr == nil {
-			result.Kept = append(result.Kept, ".amq/")
+		if info, statErr := root.Lstat(".amq"); statErr == nil {
+			if info.Mode().IsRegular() {
+				result.Kept = append(result.Kept, ".amq/ (not a directory)")
+			} else {
+				result.Kept = append(result.Kept, ".amq/")
+			}
 		} else if !errors.Is(statErr, os.ErrNotExist) {
 			result.keep(root, ".amq/", statErr, false)
 		}
