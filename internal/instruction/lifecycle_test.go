@@ -748,6 +748,24 @@ func TestLifecycleSenderPathFailuresStayScopedToOneRecord(t *testing.T) {
 	}
 }
 
+func TestRevalidationKeepsAnotherMessagesConflict(t *testing.T) {
+	for _, order := range [][]string{{"valid", "conflicting"}, {"conflicting", "valid"}} {
+		t.Run(order[0]+"-first", func(t *testing.T) {
+			history := instructionHistory{byID: map[string]ownerMessage{}, messageErrors: map[string]error{}, recordIDs: map[string]bool{}, requiredIDs: map[string]bool{}}
+			for _, id := range order {
+				history.byID[id] = ownerMessage{message: format.Message{Header: format.Header{ID: id, Refs: []string{"instruction"}}}, senderOutbox: true}
+			}
+			history.messageErrors["conflicting"] = ErrConflict
+			for i := 0; i < 200; i++ {
+				revalidateLifecycleSenders(nil, &history)
+				if !errors.Is(history.recordErrors["instruction"], ErrConflict) {
+					t.Fatalf("conflict was cleared on iteration %d: %v", i, history.recordErrors)
+				}
+			}
+		})
+	}
+}
+
 func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
 	root, input, _, current := promotedFixture(t, "lead", "coder")
 	done := newTestAction(ActionResolve, "coder", input.EventID)
@@ -814,6 +832,47 @@ func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
 	record, lifecycle, err := Project(root, "", input.EventID)
 	if err != nil || record.MessageID != input.EventID || lifecycle.State != StateDone || lifecycle.Actor != "coder" {
 		t.Fatalf("raced projection = %#v, %#v, %v", record, lifecycle, err)
+	}
+}
+
+func TestOutboxOnlyActionCountsOnceAfterIdenticalReplay(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	done := newTestAction(ActionResolve, "coder", input.EventID)
+	done.ExpectedID, done.State = current.CurrentID, StateDone
+	message, err := actionMessage(done)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := root.EnsureAgentDirsSynced("coder"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", "coder", "outbox", "sent"), done.MessageID+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, before, err := Project(root, "", input.EventID)
+	if err != nil || before.State != StateOpen {
+		t.Fatalf("outbox-only action changed state = %#v, %v", before, err)
+	}
+	_, after, err := Apply(root, done)
+	if err != nil || after.State != StateDone || after.ResolutionID != done.MessageID {
+		t.Fatalf("replay = %#v, %v", after, err)
+	}
+	history, err := readOwnerMessages(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	copies := 0
+	for _, stored := range history {
+		if stored.message.Header.ID == done.MessageID {
+			copies++
+		}
+	}
+	if copies != 1 {
+		t.Fatalf("replay projected %d copies", copies)
 	}
 }
 

@@ -315,6 +315,7 @@ type instructionHistory struct {
 	recordIDs     map[string]bool
 	requiredIDs   map[string]bool
 	recordErrors  map[string]error
+	messageErrors map[string]error
 	byID          map[string]ownerMessage
 	files         map[string]bool
 	dirtyMessages bool
@@ -327,7 +328,7 @@ func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
 
 func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) {
 	history := instructionHistory{recordIDs: map[string]bool{}, requiredIDs: map[string]bool{},
-		recordErrors: map[string]error{}, byID: map[string]ownerMessage{}, files: map[string]bool{}}
+		recordErrors: map[string]error{}, messageErrors: map[string]error{}, byID: map[string]ownerMessage{}, files: map[string]bool{}}
 	if err := refreshInstructionHistory(root, &history); err != nil {
 		return instructionHistory{}, err
 	}
@@ -360,6 +361,7 @@ func refreshInstructionHistory(root *fsq.DeliveryRoot, history *instructionHisto
 		}
 	}
 	rebuildInstructionMessages(history)
+	rebuildInstructionErrors(history)
 	return nil
 }
 
@@ -382,6 +384,23 @@ func rebuildInstructionMessages(history *instructionHistory) {
 	history.dirtyMessages = false
 }
 
+func rebuildInstructionErrors(history *instructionHistory) {
+	history.recordErrors = map[string]error{}
+	ids := make([]string, 0, len(history.messageErrors))
+	for id := range history.messageErrors {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	for _, id := range ids {
+		refs := history.byID[id].message.Header.Refs
+		if len(refs) == 0 {
+			continue
+		}
+		target := refs[0]
+		history.recordErrors[target] = errors.Join(history.recordErrors[target], history.messageErrors[id])
+	}
+}
+
 func revalidateLifecycleSenders(root *fsq.DeliveryRoot, history *instructionHistory) {
 	for id, stored := range history.byID {
 		h := stored.message.Header
@@ -401,13 +420,14 @@ func revalidateLifecycleSenders(root *fsq.DeliveryRoot, history *instructionHist
 				history.dirtyMessages = true
 			}
 		}
-		if err != nil && len(h.Refs) > 0 {
-			history.recordErrors[h.Refs[0]] = err
-		} else if stored.senderOutbox && len(h.Refs) > 0 {
-			delete(history.recordErrors, h.Refs[0])
+		if err != nil {
+			history.messageErrors[id] = err
+		} else if stored.senderOutbox {
+			delete(history.messageErrors, id)
 		}
 	}
 	rebuildInstructionMessages(history)
+	rebuildInstructionErrors(history)
 }
 
 func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq.MailboxLeaf, name string) error {
@@ -451,8 +471,8 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 				current.senderOutbox = true
 			}
 		}
-		if err != nil && len(message.Header.Refs) > 0 {
-			history.recordErrors[message.Header.Refs[0]] = err
+		if err != nil {
+			history.messageErrors[message.Header.ID] = err
 		}
 	}
 	history.byID[message.Header.ID] = current

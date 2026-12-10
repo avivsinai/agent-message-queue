@@ -9,6 +9,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -32,7 +33,7 @@ func actorInstructionFlags(common *commonFlags) error {
 }
 
 func guardUnpinnedOwnerInstructionTerminal() error {
-	if strings.TrimSpace(os.Getenv(envClaudeSession)) != "" || strings.TrimSpace(os.Getenv("CODEX_THREAD_ID")) != "" {
+	if sessionguard.InAgentSession() {
 		return ContextMismatchError("instruction owner mutations require an unpinned owner terminal outside an agent session")
 	}
 	return nil

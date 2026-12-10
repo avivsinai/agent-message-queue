@@ -124,9 +124,10 @@ unreadable, or divergent history.
 
 Promotion, resolution, and supersession are `event` messages with low priority,
 passive notification, structured `context.instruction_lifecycle`, and immutable
-`refs` links. An owner-inbox copy protects referenced evidence. Projection uses
-only the acting sender's matching outbox copy, so agent work is not credited to
-`user`. The channel field is an unpinned-terminal convention, not a signature.
+`refs` links. Owner-inbox delivery is the commit point and protects referenced
+evidence. An outbox-only copy after a crash has no lifecycle effect until an
+identical re-apply, which then counts it once. Projection uses only the acting
+sender's matching outbox copy, so agent work is not credited to `user`. The channel field is an unpinned-terminal convention, not a signature.
 No lifecycle record grants approval or execution permission.
 
 For a batch view, `instruction.ProjectAll(root)` returns `[]Projection` over one

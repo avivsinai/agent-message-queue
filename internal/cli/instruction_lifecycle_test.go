@@ -53,6 +53,7 @@ type instructionCLIResult struct {
 
 func TestInstructionLifecycleCLI(t *testing.T) {
 	t.Setenv(envClaudeSession, "")
+	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
@@ -127,6 +128,7 @@ func TestInstructionOwnerMutationRequiresIdentityAndPlainTerminal(t *testing.T) 
 	root := t.TempDir()
 	t.Setenv("AM_ME", "")
 	t.Setenv(envClaudeSession, "")
+	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "")
 	if err := runInstruction([]string{"resolve", "id", "--root", root, "--state", "done", "--expected", "current", "--json"}); err == nil || !strings.Contains(err.Error(), "--me is required") {
 		t.Fatalf("missing identity error = %v", err)
@@ -136,9 +138,16 @@ func TestInstructionOwnerMutationRequiresIdentityAndPlainTerminal(t *testing.T) 
 		t.Fatalf("owner pin override error = %v", err)
 	}
 	t.Setenv("AM_ME", "user")
-	t.Setenv(envClaudeSession, "session-in-agent")
-	if err := runInstruction([]string{"supersede", "old", "--root", root, "--expected", "current", "--body-sha256", strings.Repeat("a", 64), "--successor", "new", "--json"}); err == nil || !strings.Contains(err.Error(), "outside an agent session") {
-		t.Fatalf("agent-session owner error = %v", err)
+	for _, name := range []string{envClaudeSession, "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(envClaudeSession, "")
+			t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
+			t.Setenv("CODEX_THREAD_ID", "")
+			t.Setenv(name, "session-in-agent")
+			if err := runInstruction([]string{"supersede", "old", "--root", root, "--expected", "current", "--body-sha256", strings.Repeat("a", 64), "--successor", "new", "--json"}); err == nil || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent-session owner error = %v", err)
+			}
+		})
 	}
 }
 
