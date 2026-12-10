@@ -32,6 +32,7 @@ func init() {
 		{
 			Name: "team", Summary: "Record existing and managed teams", Handler: runTeam,
 			Children: []CommandInfo{
+				{Name: "declare", Summary: "Declare an existing fleet's seats and models"},
 				{Name: "close", Summary: "Close a declared team record without touching agents"},
 			},
 		},

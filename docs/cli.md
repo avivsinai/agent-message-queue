@@ -46,6 +46,7 @@ options not repeated here.
 - [amq launch close](#amq-launch-close)
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
+- [amq team declare](#amq-team-declare)
 - [amq team close](#amq-team-close)
 - [amq instruction show](#amq-instruction-show)
 - [amq instruction answer](#amq-instruction-answer)
@@ -299,7 +300,8 @@ $ amq team --help
 amq team - Record existing and managed teams
 
 Subcommands:
-  close  Close a declared team record without touching agents
+  declare  Declare an existing fleet's seats and models
+  close    Close a declared team record without touching agents
 
 Use "amq team <subcommand> --help" for details.
 ```
@@ -1520,6 +1522,40 @@ Live seats are refused; exit the seat first (use --stop to retire a leftover wak
 Subcommands:
   replace  Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation.
   remove   Remove one exited, undeclared seat (tmux, rex, ghostty, or cmux) from the running layout.
+```
+
+## amq team declare
+
+```text
+$ amq team declare --help
+Usage:
+  amq team declare [options] <session>
+
+Declare the lead, coders, programs, worktrees, and exact models of an existing fleet.
+Handles must belong to the live session or base roster. Identity records supply observed facts; input may fill only missing facts and must not conflict.
+Models are validated by their provider's launch rule and stored exactly as supplied. History starts at declaration, never before it.
+
+Options:
+  -coder value
+        Coder as HANDLE=MODEL; repeat for each coder
+  -file string
+        Read the declaration from a JSON file
+  -json
+        Emit JSON output
+  -lead value
+        Team lead as HANDLE=MODEL (required unless --file)
+  -me string
+        Agent handle (or AM_ME)
+  -program value
+        Observed-program fallback as HANDLE=PROGRAM
+  -repo string
+        Repository root when it cannot be derived from the lead's worktree
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -worktree value
+        Working-directory fallback as HANDLE=PATH
 ```
 
 ## amq team close

@@ -29,6 +29,22 @@ func readNamedRecord(root *fsq.DeliveryRoot, name string) (Record, error) {
 	return record, nil
 }
 
+// ReadRecord reads one named record without creating or repairing files.
+func ReadRecord(rootPath, name string) (Record, error) {
+	if err := validName(name); err != nil {
+		return Record{}, err
+	}
+	root, err := openBaseRoot(rootPath)
+	if err != nil {
+		return Record{}, err
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := root.ReadRegularNoFollow("meta/config.json"); err != nil {
+		return Record{}, fmt.Errorf("team root is not initialized: %w", err)
+	}
+	return readNamedRecord(root, name)
+}
+
 // CheckLaunchAllowed refuses declared sessions before a launch caller creates
 // a worktree, reserves an action, or starts a harness. An intended profile base
 // may not exist yet, which is safe because it cannot contain a declared record.

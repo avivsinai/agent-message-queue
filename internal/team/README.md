@@ -19,6 +19,51 @@ Origin cannot change. Records are `open` or `closed`, with canonical UTC RFC3339
 A closed record retains its seat declarations. The file does not contain
 message text or a separate confirmation count.
 
+## Declare an existing fleet
+
+Declare a session whose agents already exist without starting or restarting them:
+
+```sh
+amq team declare --lead captain=opus --coder builder=gpt-astra collab
+```
+
+Every handle must be in the session or base roster. `agentidentity` supplies the
+observed program and working directory. Use repeated `--program HANDLE=PROGRAM`
+and `--worktree HANDLE=PATH` only to fill missing facts. Input that conflicts
+with a live identity is refused. Known live roles must agree with the declared
+lead/coder role, and coordinators cannot be declared as lead or coder. A missing
+identity record needs all program and worktree facts in the input; no provider
+or path is inferred.
+
+The repository is the lead worktree's Git top level. Use `--repo PATH` when Git
+cannot derive it. Each model must pass its program's launch-layer validation.
+The exact supplied model string is stored; declaration does not normalize it.
+
+`--file team.json` accepts the same record shape instead of seat flags:
+
+```json
+{
+  "schema": 1,
+  "name": "collab",
+  "session": "collab",
+  "lead": {"handle": "captain", "model": "opus"},
+  "coders": [{"handle": "builder", "model": "gpt-astra"}]
+}
+```
+
+The file may also supply `repo` and per-seat `program` and `worktree` facts.
+It cannot supply timestamps, model history, or a subject digest. The command
+refuses `--file` combined with seat flags.
+
+History starts at the record's declaration time and has no value before it.
+An identical replay preserves the original timestamp and bytes. A later model
+change appends history at that later change. Unmanaged fleets have no launch
+binding, so task confirmation remains `declared_unconfirmed`; conversation and
+usage evidence determine the displayed `k of n confirmed` count. Declaration
+does not launch, adopt, or remap a seat.
+
+## Construction and lifecycle
+
 `NewRecord(Declaration)` validates an open declaration without writing it.
 `EnsureRecord` refuses an open declaration when its child session has
 `meta/launch/binding.json`, returning `ErrLaunchBindingExists` without

@@ -16,6 +16,8 @@ func runTeam(args []string) error {
 		return printGroupUsage(findCommand("team"))
 	}
 	switch args[0] {
+	case "declare":
+		return runTeamDeclare(args[1:])
 	case "close":
 		return runTeamClose(args[1:])
 	default:
