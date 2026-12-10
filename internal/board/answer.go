@@ -365,7 +365,9 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	case "withdraw-order":
 		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.Disposition == "" && standardFieldsEmpty
 	case "answer":
-		if q.Item == "" || !standardFieldsEmpty {
+		// Disposition has its own audit-decline validation below.
+		answerFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Reason == "" && q.PR == "" && q.Expect == ""
+		if q.Item == "" || !answerFieldsEmpty {
 			return AnswerRequest{}, false
 		}
 		if q.Disposition != "" {

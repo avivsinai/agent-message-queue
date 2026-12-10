@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,6 +83,18 @@ func TestRetroOwnerAuditGateAndBatchCLI(t *testing.T) {
 	}
 	if len(document.Batch.Findings) != 2 || document.Batch.Findings[1].Index != 1 || document.QuestionText == "" {
 		t.Fatalf("batch = %#v", document)
+	}
+}
+
+func TestOwnerAuditGateRejectsRetroReviewsFlag(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_BASE_ROOT", root)
+	t.Setenv("AM_SESSION", "")
+	code := 0
+	stderr := captureTestStderr(t, func() { code = runRetro([]string{"--gate", "owner-audit", "--reviews", "--json"}) })
+	if code != exitUsage || !strings.Contains(stderr, "owner-audit gates accept only") {
+		t.Fatalf("owner-audit reviews flag exit=%d stderr=%q", code, stderr)
 	}
 }
 

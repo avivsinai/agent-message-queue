@@ -37,13 +37,13 @@ func runRetro(args []string) int {
 		return exitUsage
 	}
 	if *gate != "" || *auditBatch {
-		if (*gate != "" && *gate != "owner-audit") || (*auditBatch && (*gate != "" || !*asJSON)) || *assign != "" || *compare || *since != "14d" || *target != "" || *owner != "" || *seat != "" || *window != "14d" {
+		if (*gate != "" && *gate != "owner-audit") || (*auditBatch && (*gate != "" || !*asJSON)) || *assign != "" || *compare || *reviews || *since != "14d" || *target != "" || *owner != "" || *seat != "" || *window != "14d" {
 			fmt.Fprintln(os.Stderr, "amq-board retro: owner-audit gates accept only --json with the default window")
 			return exitUsage
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		state, cfg, fresh, err := readPublishedSnapshot(ctx)
+		state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 			return exitGeneral
