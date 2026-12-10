@@ -19,6 +19,7 @@ type ModelTask struct {
 	Team         string     `json:"team"`
 	Seat         string     `json:"seat"`
 	Lead         *string    `json:"lead"`
+	RepoLabel    string     `json:"repo_label"`
 	Size         *string    `json:"size"`
 	Repo         *string    `json:"repo"`
 	SHA          *string    `json:"sha"`
@@ -27,6 +28,8 @@ type ModelTask struct {
 	Rounds       int        `json:"rounds"`
 	FinalVerdict *string    `json:"final_verdict"`
 	Escaped      *bool      `json:"escaped"`
+	FalseDone    bool       `json:"false_done"`
+	Cost         ModelCost  `json:"cost"`
 	Audited      bool       `json:"audited"`
 }
 
@@ -36,5 +39,10 @@ type ModelFinding struct {
 	Task       string     `json:"task"`
 	Model      string     `json:"model"`
 	Miss       string     `json:"miss"`
+	MsgID      string     `json:"msg_id"`
+	Round      int        `json:"round"`
+	Severity   string     `json:"sev"`
+	InBrief    *bool      `json:"in_brief"`
+	Lead       string     `json:"lead"`
 	ReviewedAt *time.Time `json:"reviewed_at"`
 }

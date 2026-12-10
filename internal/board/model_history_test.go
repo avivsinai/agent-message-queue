@@ -1,12 +1,15 @@
 package board
 
 import (
+	"bytes"
 	"encoding/json"
+	"strings"
 	"testing"
+	"time"
 )
 
 func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
-	data, err := json.Marshal(ModelTask{})
+	data, err := json.Marshal(ModelTask{Cost: ModelCost{Status: "unavailable"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -15,9 +18,9 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	fields := []string{
-		"task", "model", "team", "seat", "lead", "size", "repo", "sha",
+		"task", "model", "team", "seat", "lead", "repo_label", "size", "repo", "sha",
 		"delivered_at", "first_verdict", "rounds", "final_verdict",
-		"escaped", "audited",
+		"escaped", "false_done", "cost", "audited",
 	}
 	if len(got) != len(fields) {
 		t.Fatalf("task fields = %d, want %d", len(got), len(fields))
@@ -38,8 +41,13 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 	if string(got["rounds"]) != "0" {
 		t.Errorf("zero-value rounds = %s, want 0", got["rounds"])
 	}
-	if string(got["audited"]) != "false" {
-		t.Errorf("zero-value audited = %s, want false", got["audited"])
+	for _, field := range []string{"false_done", "audited"} {
+		if string(got[field]) != "false" {
+			t.Errorf("zero-value %s = %s, want false", field, got[field])
+		}
+	}
+	if string(got["cost"]) != `{"status":"unavailable","usd":null}` {
+		t.Errorf("unavailable cost = %s", got["cost"])
 	}
 }
 
@@ -52,15 +60,44 @@ func TestModelFindingJSONHasRequiredMeasurementFields(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"task", "model", "miss", "reviewed_at"} {
+	for _, field := range []string{"task", "model", "miss", "msg_id", "round", "sev", "in_brief", "lead", "reviewed_at"} {
 		if _, ok := got[field]; !ok {
 			t.Errorf("missing finding field %q", field)
 		}
 	}
-	if len(got) != 4 {
-		t.Fatalf("finding fields = %d, want 4", len(got))
+	if len(got) != 9 {
+		t.Fatalf("finding fields = %d, want 9", len(got))
 	}
-	if string(got["reviewed_at"]) != "null" {
-		t.Fatalf("unknown reviewed_at = %s, want null", got["reviewed_at"])
+	for _, field := range []string{"in_brief", "reviewed_at"} {
+		if string(got[field]) != "null" {
+			t.Errorf("unknown %s = %s, want null", field, got[field])
+		}
+	}
+}
+
+func TestModelTaskRepoPathAndBoardRepoLabel(t *testing.T) {
+	path := "/private/task/repository"
+	label := "labelled-repository"
+	task := ModelTask{Repo: &path, RepoLabel: label}
+	encoded, err := json.Marshal(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(encoded, []byte(path)) {
+		t.Fatal("task JSON omits the repo path")
+	}
+	report := ModelsReport{
+		Schema:    1,
+		Generated: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC),
+		Models: []ModelQuality{{Model: "example-model", Tagged: []ModelMiss{{
+			Miss: "X1", Count: 1, Examples: []ModelExample{{Repo: &task.RepoLabel}},
+		}}}},
+	}
+	var text strings.Builder
+	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text.String(), path) || !strings.Contains(text.String(), label) {
+		t.Fatalf("model text must contain only the repo label: %s", text.String())
 	}
 }
