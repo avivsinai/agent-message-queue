@@ -131,15 +131,17 @@ type Model struct {
 	Requests RequestView     `json:"requests"`
 	// Projects is optional companion data attached by a bound store after
 	// the pure snapshot projection. It is never inferred from queue messages.
-	Projects    *ProjectSet  `json:"projects,omitempty"`
-	GeneratedAt time.Time    `json:"generated_at"`
-	Version     string       `json:"version"`
-	Dir         string       `json:"dir"`
-	Project     string       `json:"project,omitempty"`
-	Sessions    []string     `json:"sessions"`
-	Sources     []SourceView `json:"sources"`
-	Columns     []ColumnView `json:"columns"`
-	Next        []NextAction `json:"next"`
+	Projects    *ProjectSet `json:"projects,omitempty"`
+	GeneratedAt time.Time   `json:"generated_at"`
+	Version     string      `json:"version"`
+	Dir         string      `json:"dir"`
+	Project     string      `json:"project,omitempty"`
+	Sessions    []string    `json:"sessions"`
+	// LaunchSessions carries managed launch facts for team actions.
+	LaunchSessions []SessionInfo `json:"launch_sessions,omitempty"`
+	Sources        []SourceView  `json:"sources"`
+	Columns        []ColumnView  `json:"columns"`
+	Next           []NextAction  `json:"next"`
 	// Unreleased is one summary per repository, shared by Next and Flow.
 	Unreleased []UnreleasedSummary `json:"unreleased,omitempty"`
 	Gates      []Gate              `json:"operator_gates"`
@@ -343,6 +345,42 @@ func (a RosterAgent) MarshalJSON() ([]byte, error) {
 
 var titlePriority = map[string]int{"beads": 0, "github": 1, "amq": 2}
 
+func hasLiveSessionSeat(roster []RosterEntry, cfg Config, session string, readTime time.Time, closedAt *time.Time) bool {
+	for _, seat := range roster {
+		if seat.Session != session || seat.Human {
+			continue
+		}
+		if seat.PresenceSource == "notifier_live" {
+			return true
+		}
+		// Activity before the close belongs to the closed generation. Later
+		// activity proves that this unbound session is still in use.
+		activityAt := seat.PresenceAt
+		if activityAt.IsZero() {
+			activityAt = readTime.Add(-time.Duration(seat.PresenceAgeSeconds * float64(time.Second)))
+		}
+		if closedAt != nil && !activityAt.After(*closedAt) {
+			continue
+		}
+		if seat.PresenceStatus != "" && seat.PresenceStatus != "unknown" && seat.PresenceAgeSeconds < cfg.LivenessWindow.Seconds() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLaunchEvidence(session SessionInfo, conversations []Conversation) bool {
+	if session.Reboot != nil && session.Reboot.Status == "eligible" && session.Reboot.Generation != "" {
+		return true
+	}
+	for _, conversation := range conversations {
+		if conversation.Session == session.Name && conversation.Source == "launch" && conversation.ID != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Build turns source results into the board model.
 func Build(in Input) Model {
 	m := Model{
@@ -383,9 +421,22 @@ func Build(in Input) Model {
 
 	sessionPaths, peers := amqRoutes(amqCtx)
 	if amqCtx != nil {
+		readTime := observed["amq"]
+		if readTime.IsZero() {
+			readTime = in.Now
+		}
 		m.Project = amqCtx.Project
 		for _, s := range amqCtx.Sessions {
 			m.Sessions = append(m.Sessions, s.Name)
+			if s.Close != nil && s.Close.Outcome == "already_closed" && s.Close.Binding == "absent" &&
+				(hasLiveSessionSeat(roster, in.Config, s.Name, readTime, s.Close.ClosedAt) || !hasLaunchEvidence(s, amqCtx.Conversations)) {
+				continue
+			}
+			if s.Close != nil || s.Reboot != nil {
+				// Path is private routing state in the AMQ source context.
+				s.Path = ""
+				m.LaunchSessions = append(m.LaunchSessions, s)
+			}
 		}
 		for _, gate := range amqCtx.Gates {
 			gate.OldestAgeSeconds = ageFromTime(in.Now, gate.OldestAt, gate.OldestAgeSeconds)

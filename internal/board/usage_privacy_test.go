@@ -114,7 +114,10 @@ func fixtureNativeSnapshot() Snapshot {
 			},
 		}},
 		AMQ: &AMQContext{
-			BaseRoot: "/fixture/queue", Sessions: []SessionInfo{{Name: "fixture-coop", Path: "/fixture/queue/coop"}},
+			BaseRoot: "/fixture/queue", Sessions: []SessionInfo{{
+				Name: "fixture-coop", Path: "/fixture/queue/coop",
+				Close: &LaunchCloseState{Outcome: "would_close", Generation: "fixture-generation"},
+			}},
 			Conversations: []Conversation{{
 				Session: "fixture-coop", Handle: "fixture-seat", Provider: usage.Pi,
 				ID: fixtureNativeSessionID, State: "ready", Source: "fixture",
@@ -181,6 +184,24 @@ func addNativeModelHistoryFaces(t *testing.T, snapshot Snapshot, faces map[strin
 
 // Regresses the additional transcript, model-stop and hook-activity leaks
 // found by the full-face privacy review.
+func TestLaunchSessionPathStaysOutOfEveryPublicFace(t *testing.T) {
+	snapshot := fixtureNativeSnapshot()
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if len(model.LaunchSessions) != 1 {
+		t.Fatalf("launch sessions = %+v, want the managed fixture", model.LaunchSessions)
+	}
+	const privatePath = "/fixture/queue/coop"
+	for name, face := range nativeFaceRenderers(model) {
+		data, err := face()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		if bytes.Contains(data, []byte(privatePath)) {
+			t.Errorf("%s exposed the private session path", name)
+		}
+	}
+}
+
 func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
