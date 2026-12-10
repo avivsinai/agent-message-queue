@@ -2,8 +2,12 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -113,7 +117,10 @@ func fixtureNativeSnapshot() Snapshot {
 			},
 		}},
 		AMQ: &AMQContext{
-			BaseRoot: "/fixture/queue", Sessions: []SessionInfo{{Name: "fixture-coop", Path: "/fixture/queue/coop"}},
+			BaseRoot: "/fixture/queue", Sessions: []SessionInfo{{
+				Name: "fixture-coop", Path: "/fixture/queue/coop",
+				Close: &LaunchCloseState{Outcome: "would_close", Generation: "fixture-generation"},
+			}},
 			Conversations: []Conversation{{
 				Session: "fixture-coop", Handle: "fixture-seat", Provider: usage.Pi,
 				ID: fixtureNativeSessionID, State: "ready", Source: "fixture",
@@ -125,9 +132,27 @@ func fixtureNativeSnapshot() Snapshot {
 		Schema: SnapshotSchema, BaseRoot: "/fixture/queue", BaseRootID: "fixture-root",
 		ProjectID: "fixture-project", HostID: "fixture-host", Generation: 1, PublishedAt: at,
 		Usage: fixtureUsageWithNativeIDs(),
-		Input: Input{Now: at, Results: []NamedResult{{Name: "amq", Result: result}}},
-		Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{},
-		Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{},
+		ModelObservations: []usage.ModelObservation{{
+			Session: "fixture-coop", Handle: "fixture-seat", Harness: usage.Pi,
+			ConversationID: fixtureNativeSessionID, At: at.Add(-10 * time.Minute), Model: "fixture-model",
+		}},
+		HistoryBaseline: at.Add(-time.Hour),
+		Input:           Input{Now: at, Results: []NamedResult{{Name: "amq", Result: result}}},
+		Tasks:           map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{},
+		Messages: map[string]Message{
+			"history-fixture": {
+				Key: "history-fixture", ID: "fixture-model-delivery", Session: "fixture-coop",
+				From: "fixture-seat", To: []string{"fixture-coop-lead"},
+				Thread: "p2p/fixture-coop-lead__fixture-seat", Kind: "delivered",
+				Created: at.Add(-10 * time.Minute).Format(time.RFC3339Nano),
+				Labels:  []string{"task:privacy-model-task"},
+				Context: map[string]any{
+					"event": "delivered", "task": "privacy-model-task",
+					"sha": strings.Repeat("a", 40), "size": "S",
+				},
+			},
+		},
+		Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{},
 		Withdrawals: map[string]string{}, Facts: map[string]AliasFact{},
 	}
 }
@@ -150,8 +175,85 @@ func prepareNativeTeam(t *testing.T, snapshot Snapshot, model *Model) {
 	}
 }
 
+func addNativeModelHistoryFaces(t *testing.T, snapshot Snapshot, faces map[string]func() ([]byte, error)) ModelHistory {
+	t.Helper()
+	history, err := snapshot.ModelHistory(snapshot.PublishedAt.Add(-time.Hour), snapshot.PublishedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	faces["model-history/json"] = func() ([]byte, error) { return json.Marshal(history) }
+	return history
+}
+
+func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[string]func() ([]byte, error), marked map[string]bool) {
+	t.Helper()
+	history := addNativeModelHistoryFaces(t, snapshot, faces)
+	if len(history.Tasks) != 1 {
+		t.Fatalf("history privacy fixture projected %d tasks, want one", len(history.Tasks))
+	}
+	// The full repository path is approved only for task-detail JSON.
+	repo := "/fixture/native/model-task-repository"
+	history.Tasks[0].Repo = &repo
+	changed := markNativeStrings(reflect.ValueOf(history), "ModelHistory", marked).Interface().(ModelHistory)
+	faces["model-history/json"] = func() ([]byte, error) { return json.Marshal(changed) }
+}
+
+// The actual server exposes the model report and registered Models page, not
+// the private snapshot used to build them.
+func TestServedModelsExcludeNativeConversationIDs(t *testing.T) {
+	snapshot := fixtureNativeSnapshot()
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if len(snapshot.ModelObservations) != 1 || model.Models == nil {
+		t.Fatal("served privacy fixture lacks private observations and a model report")
+	}
+	live := &Live{
+		Load:  func() (FileConfig, []string) { return DefaultFileConfig(), nil },
+		Build: func(context.Context, FileConfig, bool) Model { return model },
+		Now:   func() time.Time { return snapshot.PublishedAt },
+		Logf:  func(string, ...any) {}, Ctx: t.Context(),
+	}
+	live.Refresh(t.Context(), false)
+	const token, host = "fixture-model-privacy-token", "127.0.0.1:4100"
+	handler := live.Handler(token, host)
+	for _, face := range []struct{ path, want string }{
+		{path: "model.json", want: `"schema": 1`},
+		{path: "", want: `class="view view-models"`},
+	} {
+		recorder := httptest.NewRecorder()
+		handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+"/"+face.path, nil))
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d", face.path, recorder.Code)
+		}
+		body := recorder.Body.String()
+		if strings.Contains(body, fixtureNativeSessionID) {
+			t.Errorf("served %s exposed a native conversation ID", face.path)
+		}
+		if !strings.Contains(body, face.want) {
+			t.Errorf("served %s did not render the Models face", face.path)
+		}
+	}
+}
+
 // Regresses the additional transcript, model-stop and hook-activity leaks
 // found by the full-face privacy review.
+func TestLaunchSessionPathStaysOutOfEveryPublicFace(t *testing.T) {
+	snapshot := fixtureNativeSnapshot()
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if len(model.LaunchSessions) != 1 {
+		t.Fatalf("launch sessions = %+v, want the managed fixture", model.LaunchSessions)
+	}
+	const privatePath = "/fixture/queue/coop"
+	for name, face := range nativeFaceRenderers(model) {
+		data, err := face()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		if bytes.Contains(data, []byte(privatePath)) {
+			t.Errorf("%s exposed the private session path", name)
+		}
+	}
+}
+
 func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
@@ -167,6 +269,18 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 		t.Fatalf("Team hook state = %q, want %q", got, want)
 	}
 	faces := nativeFaceRenderers(model)
+	history := addNativeModelHistoryFaces(t, snapshot, faces)
+	if len(snapshot.ModelObservations) != 1 || snapshot.ModelObservations[0].ConversationID != fixtureNativeSessionID {
+		t.Fatal("privacy fixture did not retain its native observation")
+	}
+	if len(history.Tasks) != 1 {
+		t.Fatal("privacy fixture did not project its typed model event")
+	}
+	for _, name := range []string{"models/html", "models/json", "models/text"} {
+		if faces[name] == nil {
+			t.Fatalf("missing models privacy face %q", name)
+		}
+	}
 	for name, face := range faces {
 		data, err := face()
 		if err != nil {

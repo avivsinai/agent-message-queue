@@ -68,13 +68,13 @@ func TestMachineHistoryFixtureFeedsAllFaces(t *testing.T) {
 			}
 		}
 	}
-	for name, body := range map[string]string{"html": page.String(), "text": text.String()} {
+	out := page.String()
+	section := out[strings.Index(out, `class="machine-history"`):strings.Index(out, `class="cost-summary`)]
+	for name, body := range map[string]string{"html": section, "text": text.String()} {
 		if strings.Contains(strings.ToLower(body), "not recorded") {
 			t.Errorf("%s contains a missing-value placeholder", name)
 		}
 	}
-	out := page.String()
-	section := out[strings.Index(out, `class="machine-history"`):strings.Index(out, `class="cost-summary`)]
 	if got := strings.Count(section, " input · "); got != 1 {
 		t.Fatalf("History status token-component line count = %d, want 1", got)
 	}

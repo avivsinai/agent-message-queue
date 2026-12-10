@@ -40,8 +40,13 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 A lead may add the optional `task:<id>` label and reviewed context to its existing review response or dispatch/finish message, never a separate metadata message. See the [task-tag schemas](references/task-tags.md); add `--labels fix-of:<id>` when an existing message assigns a fix for an escaped defect.
 
 ```sh
-amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false}],"false_done":true|false}' --body "..."
+amq reply --id <review-request-id> --kind review_response --labels task:<id> --context '{"event":"reviewed","task":"<id>","verdict":"pass|fix|takeover","round":N,"findings":[{"sev":"high|med|low","miss":"X1..X8","in_brief":true|false,"summary":"The error path is untested."}],"false_done":true|false}' --body "..."
 ```
+
+A finding's optional `summary` uses the task-tag reference: one plain-text
+line of at most 120 Unicode code points. Do not include file paths, code,
+backtick markup, control characters, or bidi formatting characters. Omit it if you
+cannot give a useful summary; older findings do not need it.
 
 - **Independent review:** No person reads the code; a builder never reviews its own work (nor do you review what you built). Review by the `amq-reviewer` method.
 
@@ -53,6 +58,27 @@ amq reply --id <review-request-id> --kind review_response --labels task:<id> --c
 - **Merge authority:** When the project explicitly delegates landing to its exact-head reviewer, that reviewer merges fleet and contributor PRs after GO on the unchanged head with green required checks (`amq dispatch land <item> --pr <number> --head <full-commit> --json` for dispatched items; a checkout sync failure is reported and finish still runs). Otherwise return the verdict to the named merger. Any changed head returns to review; disagreement or owner-visible risk returns to the lead; release PRs follow release policy. A general "go" is never a merge order.
 - **Acting against owner words:** write the decision record first, then act.
 - **Done = user path verified**, not merely a passing test. Close merged items with `amq dispatch finish` (or `--disposition done --reason <text>` without a PR; if `bus_closed: false`, requester or owner runs `finish` to close the open request).
+
+## Measure a template quality change
+
+After the owner approves a coder-template edit and it is applied, track exactly one open todo labelled `quality-change` across the fleet. Copy the baseline from the model report. Times are RFC 3339; `baseline_rate` is the miss count divided by `baseline_n` delivered tasks.
+
+```sh
+amq send --to alice --kind todo --labels quality-change \
+  --subject "Measure the X1 template change" \
+  --context '{"event":"quality-change","model":"example/large","miss":"X1","template":"templates/coder.md","edit":"Require a failing test before the fix.","baseline_rate":0.75,"baseline_n":40,"baseline_since":"2026-11-24T12:00:00Z","baseline_until":"2026-12-01T12:00:00Z","started":"2026-12-01T12:00:00Z","window_seconds":604800}' \
+  --body "Compare X1 after the template edit; close with keep or rollback after 30 tasks or 14 days."
+```
+
+`amq-board models` compares the baseline with the equal-length window beginning at `started`; unlike retro's calendar-aligned cohorts, it does not skip a period. The baseline ends exactly at `started`, and `window_seconds` stores the duration. The current rate is unknown until that full window has complete history and at least one delivered task. After 30 post-change tasks or 14 days, decide whether to keep or roll back; the command never applies or reverts the edit.
+
+Close the todo normally and put the result in the closing reply context. Use `rolled_back` when reverting the edit.
+
+```sh
+amq reply --id <todo-id> --kind status --labels done \
+  --context '{"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}' \
+  --body "Kept: X1 fell from 0.75 to 0.10 over 30 delivered tasks."
+```
 
 ## Owner decisions (`user`)
 
