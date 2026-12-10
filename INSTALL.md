@@ -13,7 +13,7 @@ brew install avivsinai/tap/amq
 ```
 
 The formula installs `amq` and the companions `amq-acp`, `amq-remote`,
-`amq-owner-sign`, `amq-bridge`, and `amq-board`.
+`amq-owner-sign`, `amq-bridge`, `amq-board`, and `amq-chatwatch`.
 
 ### Installer script (macOS and Linux)
 
@@ -255,7 +255,7 @@ git clone https://github.com/avivsinai/agent-message-queue.git
 cd agent-message-queue
 make build
 mkdir -p ~/.local/bin
-install -m 0755 amq amq-board amq-remote amq-owner-sign ~/.local/bin/
+install -m 0755 amq amq-board amq-chatwatch amq-remote amq-owner-sign ~/.local/bin/
 ```
 
 ## Skills
@@ -297,7 +297,7 @@ Restart the agent after installing a skill.
 ## Companion binaries
 
 Homebrew installs `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-bridge`,
-and `amq-board` with `amq`. Each is also a release asset for `linux` and `darwin` on `amd64`
+`amq-board`, and `amq-chatwatch` with `amq`. Each is also a release asset for `linux` and `darwin` on `amd64`
 and `arm64`. `amq-keepalive` is only a release asset.
 
 | Companion | Purpose |
@@ -307,6 +307,7 @@ and `arm64`. `amq-keepalive` is only a release asset.
 | `amq-acp` | ACP v2 companion: `amq-acp host`, and the ACP v2 stdio server for the mailbox and remote modes. See [amq-acp](cmd/amq-acp/README.md). |
 | `amq-remote` | Remote-session companion. See [amq-remote](cmd/amq-remote/README.md). |
 | `amq-board` | Shows a published fleet snapshot. Sync and explicit operator commands write project-local board state. The board reads its upstream sources. See [the board guide](cmd/amq-board/README.md). |
+| `amq-chatwatch` | Watches conversations through an operator-configured, read-only reader and sends bounded matching replies to AMQ. It never starts a browser or owns provider credentials. See [the chat watch guide](docs/chat-watch.md). |
 | `amq-owner-sign` | The owner's signer for a strict relay share or the machine agent's grant; the owner key stays in its process. See [the strict share](cmd/amq-remote/README.md#strict-share-in-one-owner-step). |
 
 One machine agent per machine runs inside `amq-remote serve`; set it up
@@ -356,8 +357,8 @@ is not run there; the broader suite has known failures
 `amq wake`, `coop exec`, `coop join`, and terminal supervision are not native
 Windows contracts. Direct submitted injection via `amq-keepalive.exe` is the supported
 injection path. Use WSL with a Linux asset for the complete co-op workflow.
-`amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, and `amq-board` are
-published for Linux and macOS, not Windows.
+`amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-board`, and
+`amq-chatwatch` are published for Linux and macOS, not Windows.
 On macOS and Linux, `amq-board service install` writes a per-store login
 service (a launchd user agent or a systemd user unit) that publishes the
 board with `sync --watch` at each login; see [the board guide](cmd/amq-board/README.md).
@@ -371,7 +372,7 @@ amq upgrade        # direct installs
 ```
 
 `amq upgrade --all` also upgrades directly installed `amq-keepalive`,
-`amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, and `amq-board` when their targets
+`amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-board`, and `amq-chatwatch` when their targets
 are unambiguous and match the release build identity. A running `amq-remote`
 keeps its old image until restarted. Package-managed installs are delegated
 to their package manager. On Windows, `--all` upgrades only
