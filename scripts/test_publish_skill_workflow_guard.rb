@@ -2,6 +2,7 @@
 # Execute the workflow's real first-step ref guard against dispatch inputs.
 
 require "open3"
+require "tmpdir"
 require "yaml"
 
 workflow = YAML.safe_load(File.read(ARGV.fetch(0)), permitted_classes: [], aliases: false)
@@ -44,9 +45,14 @@ abort "tag validation does not precede credentials" unless first_credential && f
   ["invalid", "typo", 1, nil],
   ["injection", "v0.251.0; echo injected", 1, nil],
 ].each do |name, tag, expected, output|
-  env = {"INPUT_TAG" => tag, "PATH" => "/usr/bin:/bin", "GITHUB_OUTPUT" => "/dev/null"}
-  stdout, stderr, status = Open3.capture3(env, "bash", "-euo", "pipefail", "-c", version.fetch("run"))
-  abort "#{name} tag returned #{status.exitstatus}, want #{expected}: #{stderr}" unless status.exitstatus == expected
-  abort "#{name} tag did not name the input error" if expected == 1 && !stderr.include?("ERROR: tag must be vX.Y.Z")
-  abort "#{name} tag resolved the wrong version" if output && stdout != "version=#{output}\n"
+  Dir.mktmpdir("skill-tag-") do |dir|
+    output_path = File.join(dir, "github-output")
+    env = {"INPUT_TAG" => tag, "PATH" => "/usr/bin:/bin", "GITHUB_OUTPUT" => output_path}
+    _stdout, stderr, status = Open3.capture3(env, "bash", "-euo", "pipefail", "-c", version.fetch("run"))
+    abort "#{name} tag returned #{status.exitstatus}, want #{expected}: #{stderr}" unless status.exitstatus == expected
+    abort "#{name} tag did not name the input error" if expected == 1 && !stderr.include?("ERROR: tag must be vX.Y.Z")
+    expected_output = output ? "version=#{output}\n" : ""
+    actual_output = File.exist?(output_path) ? File.read(output_path) : ""
+    abort "#{name} tag wrote #{actual_output.inspect}, want #{expected_output.inspect}" unless actual_output == expected_output
+  end
 end
