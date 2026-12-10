@@ -382,6 +382,7 @@ func (s *eventScheduler) closeWatch() {
 	}
 	s.watcher, s.events, s.watchErr = nil, nil, nil
 	s.watchPaths, s.mailboxes, s.mailboxFacts = nil, nil, nil
+	s.validated = nil
 }
 
 func (s *eventScheduler) readAllMailboxFacts() map[string]mailboxFacts {
@@ -407,48 +408,42 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		s.closeWatch()
 		return err
 	}
-	if partialAMQRead(state) && s.validated != nil && !sameWatchRoot(s.validated.root, root, state) {
-		s.closeWatch()
-		return errors.New("AMQ session membership root or identity changed during a partial read")
+	if partialAMQRead(state) {
+		if s.validated == nil || s.watcher == nil {
+			s.closeWatch()
+			return errors.New("AMQ session membership has not been validated for this root and identity")
+		}
+		if !sameWatchRoot(s.validated.root, root, state) {
+			s.closeWatch()
+			return errors.New("AMQ session membership root or identity changed during a partial read")
+		}
+		// A partial AMQ pass cannot validate or invalidate membership. Keep
+		// only the currently open, previously validated watcher. The caller's
+		// uncertainty error schedules a full pass every minute.
+		s.mailboxes = s.validated.dirs.Mailboxes
+		return errWatchMembershipUncertain
 	}
 	dirs, err := WatchDirectories(state, root, s.run.store.Dir)
-	if partialAMQRead(state) && s.validated == nil {
-		s.closeWatch()
-		if err != nil {
-			return err
-		}
-		return errors.New("AMQ session membership has not been validated for this root and identity")
-	}
-	if err != nil && partialAMQRead(state) && s.validated != nil && sameWatchRoot(s.validated.root, root, state) {
-		// A partial AMQ pass cannot invalidate membership it did not read.
-		// Retain only the exact previously validated set; the caller still
-		// schedules a full pass every minute until a complete read succeeds.
-		dirs, err = s.validated.dirs, errWatchMembershipUncertain
-	}
-	if err != nil && !errors.Is(err, errWatchMembershipUncertain) {
+	if err != nil {
 		s.closeWatch()
 		return err
 	}
 	if s.watcher != nil && sameWatchDirectories(s.watchPaths, dirs.Paths) && maps.Equal(s.mailboxes, dirs.Mailboxes) {
 		s.lastCause = ""
 		s.mailboxes = dirs.Mailboxes
-		if err == nil {
-			s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
-		}
-		return err
+		s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
+		return nil
 	}
 	s.closeWatch()
-	watcher, openErr := s.open(dirs.Paths)
-	if openErr != nil {
-		return openErr
+	watcher, err := s.open(dirs.Paths)
+	if err != nil {
+		return err
 	}
 	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
 	s.watchPaths, s.mailboxes = dirs.Paths, dirs.Mailboxes
 	s.lastCause = ""
-	if err == nil {
-		s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
-	}
-	return err
+	s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
+	return nil
 }
 
 func partialAMQRead(state board.Snapshot) bool {

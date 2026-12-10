@@ -36,7 +36,7 @@ func TestPartialAMQReadRetainsValidatedWatchAndFullReconciliation(t *testing.T) 
 	watcher := s.watcher
 	partial := state
 	partial.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
-		ReadFailed: true, AMQ: state.Input.Results[0].Result.AMQ, Roster: state.Input.Results[0].Result.Roster,
+		ReadFailed: true, AMQ: &board.AMQContext{},
 	}}}
 	if err := s.rebuild(partial); !errors.Is(err, errWatchMembershipUncertain) {
 		t.Fatalf("partial read did not retain membership with bounded reconciliation: %v", err)
@@ -77,6 +77,9 @@ func TestPartialAMQReadColdStartAndIdentityMismatchFailClosed(t *testing.T) {
 			if err := s.rebuild(state); err == nil {
 				t.Fatal("uncertain membership retained a watch")
 			}
+			if s.watcher != nil || s.validated != nil {
+				t.Fatal("failed partial membership retained watcher or validation")
+			}
 		})
 	}
 }
@@ -101,5 +104,26 @@ func TestCompleteAMQReadStillRefusesNonCanonicalSession(t *testing.T) {
 	}}}
 	if err := s.rebuild(state); err == nil || !strings.Contains(err.Error(), "non-canonical") {
 		t.Fatalf("non-canonical session accepted: %v", err)
+	}
+}
+
+func TestPartialAMQReadCannotReopenAfterWatchClosure(t *testing.T) {
+	s, state := newWatchFixture(t, nil)
+	state.BaseRootID = "root-id"
+	s.root = func() (boardContext, error) {
+		return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot, RootID: "root-id", BaseRootID: "root-id"}, nil
+	}
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Path: state.BaseRoot}}}}}}
+	if err := s.rebuild(state); err != nil {
+		t.Fatal(err)
+	}
+	s.closeWatch()
+	state.Input.Results[0].Result.ReadFailed = true
+	s.lastCause = "existing uncertainty"
+	if err := s.rebuild(state); err == nil {
+		t.Fatal("closed watcher reopened from cached partial paths")
+	}
+	if s.watcher != nil || s.validated != nil || s.lastCause != "existing uncertainty" {
+		t.Fatalf("partial closure state changed: watcher=%v validated=%v cause=%q", s.watcher != nil, s.validated != nil, s.lastCause)
 	}
 }
