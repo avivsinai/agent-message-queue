@@ -72,10 +72,13 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 			t.Fatalf("standing order missing from rendered view")
 		}
 	}
-	if len(m.Orders) != 1 || m.Orders[0].Key != key || m.Orders[0].Sender != "user" || m.Orders[0].Created == "" {
+	if len(m.Orders) != 1 || m.Orders[0].Key == key || strings.Contains(m.Orders[0].Key, f.store.BaseRoot) || !strings.HasSuffix(m.Orders[0].Key, "#"+id) || m.Orders[0].Sender != "user" || m.Orders[0].Created == "" {
 		t.Fatal(m.Orders)
 	}
-	withdrawn := post(map[string]string{"action": "withdraw-order", "item": key})
+	if strings.Contains(string(jsonFace), f.store.BaseRoot) {
+		t.Fatal("standing-order JSON published its queue root")
+	}
+	withdrawn := post(map[string]string{"action": "withdraw-order", "item": m.Orders[0].Key})
 	s = publish()
 	withdraw := s.Messages[f.store.BaseRoot+"#"+withdrawn]
 	if withdraw.Kind != "decision" || withdraw.From != "user" || !slices.Contains(withdraw.Labels, board.WithdrawOrderLabel) || !slices.Contains(withdraw.Refs, id) {
