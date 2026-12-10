@@ -59,6 +59,44 @@ func retroCommandFixture() board.Snapshot {
 	}
 }
 
+// retroReviewCommandFixture adds one typed delivery-and-pass cycle to each
+// comparison cohort. Its native-looking evidence must stay out of output.
+func retroReviewCommandFixture() board.Snapshot {
+	state := retroCommandFixture()
+	window := 14 * 24 * time.Hour
+	for _, cycle := range []struct {
+		name string
+		at   time.Time
+	}{
+		{name: "previous", at: state.PublishedAt.Add(-2 * window).Add(time.Hour)},
+		{name: "current", at: state.PublishedAt.Add(-window).Add(time.Hour)},
+	} {
+		task := "task-" + cycle.name
+		delivery := retroCommandMessage("delivery-"+cycle.name, "handoff", "delivery-"+cycle.name, "worker", []string{"coordinator"}, "s1", cycle.at)
+		delivery.Context = map[string]any{"event": "delivered", "task": task, "sha": strings.Repeat("a", 40), "size": "S"}
+		delivery.Labels = []string{"task:" + task}
+		delivery.Body = "unstructured private delivery text"
+		review := retroCommandMessage("review-"+cycle.name, "review_response", "private-thread-"+cycle.name, "reviewer", []string{"coordinator"}, "s1", cycle.at.Add(time.Minute))
+		review.Context = map[string]any{"event": "reviewed", "task": task, "verdict": "pass", "round": 1, "false_done": false, "findings": []any{}}
+		review.Body = "unstructured private review text"
+		for _, message := range []board.Message{delivery, review} {
+			state.Messages[message.Key] = message
+		}
+	}
+	return state
+}
+
+func requireRetroCommandReview(report board.RetroReviewReport, since, until time.Time) error {
+	if !report.Window.Covered || !report.Window.Since.Equal(since) || !report.Window.Until.Equal(until) || len(report.Seats) != 1 {
+		return fmt.Errorf("review report = %+v, want covered [%s, %s)", report, since, until)
+	}
+	row := report.Seats[0]
+	if row.Session != "s1" || row.Handle != "reviewer" || row.Go != 1 || row.N != 1 || row.Commits != 1 || row.ChangesRequested != 0 || row.Hold != 0 || row.VerdictConflicts != 0 || row.Unknown != 1 || row.LeadModelStatus != board.ModelUnknown || row.LeadModelReason == "" {
+		return fmt.Errorf("review row = %+v", row)
+	}
+	return nil
+}
+
 func retroCommandDelta(t *testing.T, comparison board.RetroComparison, handle string) board.RetroSeatDelta {
 	t.Helper()
 	for _, seat := range comparison.Seats {
@@ -72,7 +110,7 @@ func retroCommandDelta(t *testing.T, comparison board.RetroComparison, handle st
 
 func TestRetroComparisonPublishedTextAndJSON(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	fixture := retroCommandFixture()
+	fixture := retroReviewCommandFixture()
 	cfg := board.FileConfig{Board: fixture.Input.Config}
 	code := 0
 	output := captureTestStdout(t, func() {
@@ -90,6 +128,18 @@ func TestRetroComparisonPublishedTextAndJSON(t *testing.T) {
 	}
 	if payload.Schema != board.RetroComparisonSchema {
 		t.Fatalf("schema = %q", payload.Schema)
+	}
+	var defaultFields struct {
+		Current  map[string]json.RawMessage `json:"current"`
+		Previous map[string]json.RawMessage `json:"previous"`
+	}
+	if err := json.Unmarshal([]byte(output), &defaultFields); err != nil {
+		t.Fatal(err)
+	}
+	for name, window := range map[string]map[string]json.RawMessage{"current": defaultFields.Current, "previous": defaultFields.Previous} {
+		if _, present := window["reviews"]; present {
+			t.Errorf("default %s window emits reviews", name)
+		}
 	}
 	comparison := payload.RetroComparison
 	if !comparison.Current.Covered || !comparison.Previous.Covered || !comparison.Current.Since.Equal(now.Add(-14*24*time.Hour)) || !comparison.Previous.Since.Equal(now.Add(-28*24*time.Hour)) || !comparison.Previous.Until.Equal(comparison.Current.Since) || !comparison.Current.Until.Equal(now) {
@@ -121,7 +171,9 @@ func TestRetroComparisonPublishedTextAndJSON(t *testing.T) {
 			t.Errorf("text output lacks %q:\n%s", want, text)
 		}
 	}
-	fmt.Print("RETRO_TEXT_START\n" + text + "RETRO_TEXT_END\n")
+	if strings.Contains(text, "Review verdicts by seat") {
+		t.Errorf("default comparison text emits review data:\n%s", text)
+	}
 }
 
 func TestRetroComparisonWithholdsPartialHistory(t *testing.T) {
@@ -157,7 +209,7 @@ func TestRetroComparisonWithholdsPartialHistory(t *testing.T) {
 
 func TestRetroDefaultStaysUnchanged(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	fixture := retroCommandFixture()
+	fixture := retroReviewCommandFixture()
 	code := 0
 	text := captureTestStdout(t, func() {
 		code = retroPublished(fixture, board.FileConfig{Board: fixture.Input.Config}, "14d", false, now)
@@ -178,6 +230,118 @@ func TestRetroDefaultStaysUnchanged(t *testing.T) {
 	}
 	if code != 0 || head.Schema != board.RetroSchema || head.Requests != 3 || head.Current != nil {
 		t.Fatalf("default JSON changed: exit=%d head=%+v", code, head)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(output), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if _, present := fields["reviews"]; present || strings.Contains(text, "Review verdicts by seat") {
+		t.Fatalf("default output gained review data: %s\n%s", output, text)
+	}
+}
+
+func TestRetroReviewsPublishedTextJSONAndComparison(t *testing.T) {
+	fixture := retroReviewCommandFixture()
+	cfg := board.FileConfig{Board: fixture.Input.Config}
+	now := fixture.PublishedAt
+	since := now.Add(-14 * 24 * time.Hour)
+	previous := since.Add(-14 * 24 * time.Hour)
+	code := 0
+	output := captureTestStdout(t, func() {
+		code = retroPublishedAtReviews(fixture, cfg, "14d", true, false, true, board.Freshness{}, now)
+	})
+	if code != 0 {
+		t.Fatalf("review JSON exit = %d", code)
+	}
+	var got struct {
+		Reviews *board.RetroReviewReport `json:"reviews"`
+	}
+	if err := json.Unmarshal([]byte(output), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Reviews == nil {
+		t.Fatal("opt-in output omitted reviews")
+	}
+	if err := requireRetroCommandReview(*got.Reviews, since, now); err != nil {
+		t.Fatal(err)
+	}
+	text := captureTestStdout(t, func() {
+		code = retroPublishedAtReviews(fixture, cfg, "14d", false, false, true, board.Freshness{}, now)
+	})
+	if code != 0 || !strings.Contains(text, "Review verdicts by seat") || !strings.Contains(text, "s1/reviewer") || !strings.Contains(text, "pass = go, fix = changes_requested, takeover = hold") {
+		t.Fatalf("review text exit=%d output=%s", code, text)
+	}
+	comparisonJSON := captureTestStdout(t, func() {
+		code = retroPublishedAtReviews(fixture, cfg, "14d", true, true, true, board.Freshness{}, now)
+	})
+	if code != 0 {
+		t.Fatalf("comparison reviews JSON exit = %d", code)
+	}
+	var comparison struct {
+		Current  board.RetroWindow `json:"current"`
+		Previous board.RetroWindow `json:"previous"`
+	}
+	if err := json.Unmarshal([]byte(comparisonJSON), &comparison); err != nil {
+		t.Fatal(err)
+	}
+	if comparison.Current.Reviews == nil || comparison.Previous.Reviews == nil {
+		t.Fatal("comparison output omitted a window's reviews")
+	}
+	if err := requireRetroCommandReview(*comparison.Current.Reviews, since, now); err != nil {
+		t.Fatalf("current cohort: %v", err)
+	}
+	if err := requireRetroCommandReview(*comparison.Previous.Reviews, previous, since); err != nil {
+		t.Fatalf("previous cohort: %v", err)
+	}
+	comparisonText := captureTestStdout(t, func() {
+		code = retroPublishedAtReviews(fixture, cfg, "14d", false, true, true, board.Freshness{}, now)
+	})
+	if code != 0 || strings.Count(comparisonText, "Review verdicts by seat") != 2 {
+		t.Fatalf("comparison review text exit=%d output=%s", code, comparisonText)
+	}
+	for _, private := range []string{"private-thread", "unstructured private delivery text", "unstructured private review text"} {
+		for name, face := range map[string]string{"json": output, "text": text, "comparison JSON": comparisonJSON, "comparison text": comparisonText} {
+			if strings.Contains(face, private) {
+				t.Errorf("%s exposes %q", name, private)
+			}
+		}
+	}
+}
+
+func TestRetroReviewsKeepUncoveredHistoryUnknown(t *testing.T) {
+	fixture := retroReviewCommandFixture()
+	bad := retroCommandMessage("bad-model-time", "status", "model-events", "other", []string{"coordinator"}, "s1", fixture.PublishedAt)
+	bad.Created = "fixture-invalid-time"
+	fixture.Messages[bad.Key] = bad
+	code := 0
+	output := captureTestStdout(t, func() {
+		code = retroPublishedAtReviews(fixture, board.FileConfig{Board: fixture.Input.Config}, "14d", true, true, true, board.Freshness{}, fixture.PublishedAt)
+	})
+	if code != 0 {
+		t.Fatalf("uncovered history exit = %d", code)
+	}
+	var got struct {
+		Current  board.RetroWindow `json:"current"`
+		Previous board.RetroWindow `json:"previous"`
+	}
+	if err := json.Unmarshal([]byte(output), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Current.Reviews == nil || got.Previous.Reviews == nil {
+		t.Fatal("uncovered windows must retain a nullable report")
+	}
+	if got.Current.Reviews.Seats != nil || got.Previous.Reviews.Seats != nil ||
+		got.Current.Reviews.Window.Covered || got.Previous.Reviews.Window.Covered ||
+		got.Current.Reviews.Window.UnknownCode != "history_incomplete" || got.Previous.Reviews.Window.UnknownCode != "history_incomplete" {
+		t.Fatalf("uncovered history became measured: %+v", got)
+	}
+}
+
+func TestRetroReviewsRefuseAssignedFixMetric(t *testing.T) {
+	code := 0
+	stderr := captureTestStderr(t, func() { code = runRetro([]string{"--assign", "closed", "--reviews"}) })
+	if code != exitUsage || !strings.Contains(stderr, "--assign does not accept --reviews") {
+		t.Fatalf("assigned review metric exit=%d stderr=%q", code, stderr)
 	}
 }
 

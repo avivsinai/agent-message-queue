@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
@@ -157,6 +158,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			now = plan.Now()
 		}
 		canPrune := !stale
+		if !stale && migrateLegacyModelErrorDeliveries(delivered, report.Problems, plan.Session) {
+			if err := plan.Store.writeDelivered(delivered); err != nil {
+				return err
+			}
+		}
 		active := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
 			if err := plan.Store.writeDelivered(delivered); err != nil {
@@ -253,6 +259,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			switch problem.Kind {
 			case ProblemSeatAtLimit:
 				problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
+				fallthrough
+			case ProblemSeatWaitsOnDialog, ProblemSeatStalled, ProblemNotWorked:
+				localSeat := !problem.ambiguousSession && problem.Session == plan.Session
+				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
+					recipients = append(slices.Clone(recipients), reservedHuman)
+				}
 			case ProblemPRCIFailed:
 				// An external contributor's unmapped login is not a mailbox.
 				// The normal recipient check falls back to the configured lead.
@@ -323,6 +335,27 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		if !stale {
+			// The owner deadline is independent of the lead's configured dialog wait.
+			for _, st := range report.Model.Stations {
+				if st.Session != plan.Session || st.Dialog == nil || st.Dialog.OpenedAt.IsZero() || now.Sub(st.Dialog.OpenedAt) < 15*time.Minute {
+					continue
+				}
+				problem, ok := st.waitingDialogProblem(now)
+				if !ok {
+					continue
+				}
+				incident := problem.Incident()
+				if active[incident] && (slices.Contains(plan.Recipients, reservedHuman) || slices.Contains(plan.Recipients, st.Handle)) {
+					// The ordinary recipient loop already attempted the owner this pass.
+					continue
+				}
+				active[incident] = true
+				if _, sent := delivered[plan.deliveredPair(incident, reservedHuman)]; !sent {
+					if err := deliver(problem, reservedHuman, false); err != nil {
+						failures = append(failures, err)
+					}
+				}
+			}
 			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
 		}
 		if canPrune {
@@ -335,7 +368,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if entry.Session != plan.Session {
 					continue
 				}
-				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
 					delete(delivered, entry)
 					changed = true
 				}
@@ -478,6 +511,9 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	text := problem.Text
 	if problem.noticeText != "" {
 		text = problem.noticeText
+	}
+	if recipient == reservedHuman {
+		text += dialogguard.Bracket(problem.dialogWhat)
 	}
 	if seatTargeted {
 		switch problem.Kind {

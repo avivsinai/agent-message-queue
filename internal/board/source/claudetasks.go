@@ -70,6 +70,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			// No Claude home on this machine: the source is not present,
 			// not a failed read. Any other home error stays a failed read.
 			result.Status = board.StatusUnavailable
+			result.HomeAbsent = true
 			result.Detail = "Claude home " + absolute + " is absent"
 			result.Coverage.Unresolved++
 			return result
@@ -359,6 +360,7 @@ func (source ClaudeTasks) Read(ctx context.Context, env board.Env) board.Result 
 		result.Coverage.Skipped += next.Coverage.Skipped
 		result.Coverage.Unresolved += next.Coverage.Unresolved
 		result.Coverage.Truncated += next.Coverage.Truncated
+		result.HomeAbsent = result.HomeAbsent || next.HomeAbsent
 		if next.Status == board.StatusUnavailable {
 			// An absent home is not a failed read: readHome already counted
 			// its absence as the coverage gap, so an available home keeps

@@ -59,16 +59,16 @@ func (s Snapshot) fillTeam(m *Model) {
 			}
 		}
 		repo := teamRepoLabel(m.Project, s.BaseRoot)
-		if hasRecord {
+		if hasRecord && !record.unreadable {
 			repo = record.repo
 		}
 		page := TeamSessionPage{
 			Session: group.Session, ID: teamSessionID(group.Session), Name: SessionLabel(group.Session),
-			Repo: repo, Created: record.created,
+			Repo: repo, Created: record.created, RecordReadError: record.unreadable,
 			Agents: agents, Mission: conversation.Mission, Conversation: conversation,
 		}
 		fillTeamReadErrors(&page, m.Sources, conversation.BodyReadError, s.BaseRoot, home)
-		if conversation.LeadCount == 1 {
+		if !record.unreadable && conversation.LeadCount == 1 {
 			for i := range page.Agents {
 				if page.Agents[i].Role == "lead" && page.Agents[i].Handle == conversation.Lead {
 					page.LeadSession = &page.Agents[i]

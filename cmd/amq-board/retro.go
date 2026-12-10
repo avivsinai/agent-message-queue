@@ -17,6 +17,7 @@ func runRetro(args []string) int {
 	flags := flag.NewFlagSet("amq-board retro", flag.ContinueOnError)
 	since := flags.String("since", "14d", "measure requests opened in this duration")
 	compare := flags.Bool("compare", false, "compare with the preceding equal-length window")
+	reviews := flags.Bool("reviews", false, "include typed reviewer verdict cycles")
 	asJSON := flags.Bool("json", false, "print request history as JSON")
 	assign := flags.String("assign", "", "assign a typed fix metric: closed, seat_done_median, seat_done_max, owner_wait_total, owner_wait_max")
 	target := flags.String("target", "", "numerical target for --assign")
@@ -34,6 +35,10 @@ func runRetro(args []string) int {
 		return exitUsage
 	}
 	if *assign != "" {
+		if *reviews {
+			fmt.Fprintln(os.Stderr, "amq-board retro: --assign does not accept --reviews")
+			return exitUsage
+		}
 		if *asJSON || *compare {
 			fmt.Fprintln(os.Stderr, "amq-board retro: --assign does not accept --json or --compare")
 			return exitUsage
@@ -60,7 +65,7 @@ func runRetro(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
 	}
-	return retroPublishedAt(state, cfg, *since, *asJSON, *compare, fresh, time.Now())
+	return retroPublishedAtReviews(state, cfg, *since, *asJSON, *compare, *reviews, fresh, time.Now())
 }
 
 func retroPublished(state board.Snapshot, cfg board.FileConfig, since string, asJSON bool, now time.Time) int {
@@ -68,6 +73,10 @@ func retroPublished(state board.Snapshot, cfg board.FileConfig, since string, as
 }
 
 func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, asJSON, compare bool, fresh board.Freshness, now time.Time) int {
+	return retroPublishedAtReviews(state, cfg, since, asJSON, compare, false, fresh, now)
+}
+
+func retroPublishedAtReviews(state board.Snapshot, cfg board.FileConfig, since string, asJSON, compare, reviews bool, fresh board.Freshness, now time.Time) int {
 	period, _ := board.ParseDuration(since)
 	// Retro reports measured history, not a deliberately historical view:
 	// over-age input refuses through check's binding.
@@ -80,11 +89,28 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 		return exitGeneral
 	}
 	var err error
+	reviewFor := func(since, until time.Time) (board.RetroReviewReport, bool) {
+		report, reportErr := state.RetroReviewReport(since, until)
+		if reportErr != nil {
+			fmt.Fprintln(os.Stderr, "amq-board retro:", reportErr)
+			return report, false
+		}
+		return report, true
+	}
 	if compare {
 		comparison := state.RetroComparison(now.Add(-period), now, cfg.Board)
 		if asJSON {
 			enc := json.NewEncoder(os.Stdout)
 			enc.SetIndent("", "  ")
+			if reviews {
+				current, currentOK := reviewFor(comparison.Current.Since, comparison.Current.Until)
+				previous, previousOK := reviewFor(comparison.Previous.Since, comparison.Previous.Until)
+				if !currentOK || !previousOK {
+					return exitGeneral
+				}
+				comparison.Current.Reviews = &current
+				comparison.Previous.Reviews = &previous
+			}
 			err = enc.Encode(struct {
 				Schema      string    `json:"schema"`
 				GeneratedAt time.Time `json:"generated_at"`
@@ -93,6 +119,16 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 			}{board.RetroComparisonSchema, now, state.SourceObservedAt(fresh), comparison})
 		} else {
 			err = state.WriteRetroComparison(os.Stdout, comparison, since)
+			if reviews && err == nil {
+				current, currentOK := reviewFor(comparison.Current.Since, comparison.Current.Until)
+				previous, previousOK := reviewFor(comparison.Previous.Since, comparison.Previous.Until)
+				if !currentOK || !previousOK {
+					return exitGeneral
+				}
+				if err = board.WriteRetroReviewText(os.Stdout, current); err == nil {
+					err = board.WriteRetroReviewText(os.Stdout, previous)
+				}
+			}
 		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board retro:", err)
@@ -102,6 +138,14 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 	}
 	view := state.Retro(now.Add(-period), now, cfg.Board)
 	if asJSON {
+		view.OwnerAudits = state.ProjectOwnerAudits()
+		if reviews {
+			report, ok := reviewFor(view.Since, now)
+			if !ok {
+				return exitGeneral
+			}
+			view.Reviews = &report
+		}
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		err = enc.Encode(struct {
@@ -114,6 +158,13 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 		err = state.WriteRetroText(os.Stdout, view, since)
 		if err == nil {
 			err = board.WriteRetroFixReports(os.Stdout, state.RetroFixReports(view.Since, now, cfg.Board, now))
+		}
+		if reviews && err == nil {
+			report, ok := reviewFor(view.Since, now)
+			if !ok {
+				return exitGeneral
+			}
+			err = board.WriteRetroReviewText(os.Stdout, report)
 		}
 	}
 	if err != nil {

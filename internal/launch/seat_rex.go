@@ -587,11 +587,12 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		r.refuse("ticket_changed", err.Error())
 		return r
 	}
-	reloadedCfg, targetPlanned, reloadedAMQ, authReason, authErr := reloadAndVerifySeatAuth(req, seatNonce, freshDigest, authSnapshot)
+	reloadedCfg, targetPlanned, reloadedAMQ, authReason, authErr := reloadAndVerifySeatAuth(req, seatNonce, freshDigest, authSnapshot, &r)
 	if authErr != nil {
 		r.refuse(authReason, authErr.Error())
 		return r
 	}
+	r.SeatGeneration = seatNonce
 
 	// Re-verify Rex server generation, tab inventory, and target pane vacancy under lease.
 	inv, windowID, ctxErr = verifyRexSeatContext(req.Context, rexBackend, binding)
