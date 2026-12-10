@@ -693,8 +693,9 @@ a partial cost is marked as a lower bound.
 Task evidence joins only within its native session root and actual message
 copies. Equal task and message IDs in another session stay separate. An
 unmatched review retains its reviewer evidence but verifies no commit.
-A `fix-of` resolves only when its original already has a delivery in the
-same scope. A missing original creates no placeholder row. Session roots
+A `fix-of` resolves only within its own scope. If the original has no
+earlier delivery there, a scoped placeholder retains the escape and
+`original_delivery_missing`; it never changes another session. Session roots
 and reviewer owner roots never enter public JSON.
 
 Use `amq-board --view models` for the same data as text or add `--json` for

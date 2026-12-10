@@ -191,10 +191,13 @@ func TestModelHistoryLateFixReviewRejectsOtherLineage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	found := false
+	found, scopedOriginal := false, false
 	for _, task := range history.Tasks {
 		if task.Task == "t-lineage-original" && task.key.root == "/session-roots/beta" {
-			t.Fatalf("cross-session fix created an original-task placeholder: %+v", task)
+			scopedOriginal = true
+			if task.ModelReason != "original_delivery_missing" || task.Escaped == nil || !*task.Escaped {
+				t.Fatalf("beta lost its scoped missing-original diagnosis: %+v", task)
+			}
 		}
 		if task.Task != "t-lineage-fix" || task.Seat != "beta-1" {
 			continue
@@ -206,6 +209,9 @@ func TestModelHistoryLateFixReviewRejectsOtherLineage(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("beta fix delivery is missing: %+v", history.Tasks)
+	}
+	if !scopedOriginal {
+		t.Fatalf("beta missing-original diagnosis is absent: %+v", history.Tasks)
 	}
 }
 
@@ -306,6 +312,97 @@ func TestModelHistoryOrdersSameTaskBySessionRoot(t *testing.T) {
 		if len(history.Tasks) != 2 || history.Tasks[0].key.root != "/session-roots/alpha" || history.Tasks[1].key.root != "/session-roots/zeta" {
 			t.Fatalf("run %d did not order equal tasks by root: %+v", i, history.Tasks)
 		}
+	}
+}
+
+func TestModelHistoryMissingOriginalKeepsScopedDiagnosis(t *testing.T) {
+	for _, test := range []struct {
+		name          string
+		original, fix int
+		wantReason    string
+		wantDelivered bool
+	}{
+		{name: "missing original", original: 0, fix: 40, wantReason: "original_delivery_missing"},
+		{name: "fix before original", original: 40, fix: 30, wantReason: "original_delivery_missing"},
+		{name: "normal order", original: 30, fix: 40, wantDelivered: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			if test.original != 0 {
+				modelHistoryEvent(t, &state, created, "d-diagnosis-original", "alpha", "alpha-1", "handoff", test.original, modelHistoryDelivery("t-diagnosis-original", strings.Repeat("a", 40), "S"), "task:t-diagnosis-original")
+				modelHistorySetScope(t, &state, state.BaseRoot+"#d-diagnosis-original", "/session-roots/alpha", "alpha")
+			}
+			fixed := modelHistoryDelivery("t-diagnosis-fix", strings.Repeat("b", 40), "M")
+			fixed["fix-of"] = "t-diagnosis-original"
+			modelHistoryEvent(t, &state, created, "d-diagnosis-fix", "alpha", "alpha-1", "handoff", test.fix, fixed, "task:t-diagnosis-fix", "task:fix-of:t-diagnosis-original")
+			modelHistorySetScope(t, &state, state.BaseRoot+"#d-diagnosis-fix", "/session-roots/alpha", "alpha")
+			if test.name == "normal order" {
+				modelHistoryEvent(t, &state, created, "r-diagnosis-original", "alpha", "alpha-lead", "review_response", 50, modelHistoryReview("t-diagnosis-original", "pass", 1, false), "task:t-diagnosis-original")
+				modelHistorySetScope(t, &state, state.BaseRoot+"#r-diagnosis-original", "/session-roots/alpha", "alpha")
+			}
+			history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			found := false
+			for _, task := range history.Tasks {
+				if task.Task != "t-diagnosis-original" || task.key.root != "/session-roots/alpha" {
+					continue
+				}
+				found = true
+				if task.ModelReason != test.wantReason || task.Escaped == nil || !*task.Escaped || (task.DeliveredAt != nil) != test.wantDelivered {
+					t.Fatalf("missing-original diagnosis = %+v, want reason %q delivered=%v", task, test.wantReason, test.wantDelivered)
+				}
+			}
+			if !found {
+				t.Fatalf("scoped original diagnosis is missing: %+v", history.Tasks)
+			}
+			if test.name == "normal order" {
+				escapes := 0
+				for _, model := range history.Report.Models {
+					escapes += model.Tasks.Escapes
+				}
+				if escapes != 1 {
+					t.Fatalf("normal escape count = %d, want one", escapes)
+				}
+			}
+		})
+	}
+}
+
+func TestModelHistoryCopySortUsesRootBeforeSession(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		reverse bool
+	}{{name: "root order"}, {name: "reversed copies", reverse: true}} {
+		t.Run(test.name, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			modelHistoryEvent(t, &state, created, "d-copy-sort-zeta", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-copy-sort", strings.Repeat("a", 40), "S"), "task:t-copy-sort")
+			modelHistoryEvent(t, &state, created, "d-copy-sort-alpha", "beta", "beta-1", "handoff", 30, modelHistoryDelivery("t-copy-sort", strings.Repeat("b", 40), "S"), "task:t-copy-sort")
+			modelHistoryEvent(t, &state, created, "r-copy-sort", "gamma", "alpha-lead", "review_response", 31, modelHistoryReview("t-copy-sort", "pass", 1, false), "task:t-copy-sort")
+			modelHistorySetScope(t, &state, state.BaseRoot+"#d-copy-sort-zeta", "/session-roots/zeta", "alpha")
+			modelHistorySetScope(t, &state, state.BaseRoot+"#d-copy-sort-alpha", "/session-roots/alpha", "zeta")
+			review := modelHistorySetScope(t, &state, state.BaseRoot+"#r-copy-sort", "/session-roots/gamma", "gamma")
+			copies := []MessageCopy{{Root: "/session-roots/alpha", Session: "zeta"}, {Root: "/session-roots/zeta", Session: "alpha"}}
+			if test.reverse {
+				copies[0], copies[1] = copies[1], copies[0]
+			}
+			review.Copies = copies
+			state.Messages[review.Key] = review
+			history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var seats []string
+			for _, task := range history.Tasks {
+				if task.Task == "t-copy-sort" && task.FinalVerdict != nil {
+					seats = append(seats, task.Seat)
+				}
+			}
+			if len(seats) != 1 || seats[0] != "beta-1" {
+				t.Fatalf("root ordering did not select the alpha root: %v", seats)
+			}
+		})
 	}
 }
 

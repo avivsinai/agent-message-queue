@@ -353,12 +353,7 @@ func (s Snapshot) noteModelEscape(byID map[modelTaskKey]*modelTaskProjection, ev
 	if event.fixOf == "" {
 		return
 	}
-	original := byID[event.keyForTask(event.fixOf)]
-	if original == nil {
-		// The fix retains its private lineage, but an original in another
-		// session is not evidence for a new placeholder task in this one.
-		return
-	}
+	original := ensureModelTaskProjection(byID, event.keyForTask(event.fixOf))
 	original.escaped = true
 	if len(original.deliveries) == 0 || !original.deliveries[0].event.at.Before(event.at) {
 		original.markOrderUnknown("original_delivery_missing")
