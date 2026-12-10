@@ -76,6 +76,36 @@ vocabulary before they prepare a request, for example `current-window` to
 `current_window`, `vertical` to `columns`, and `horizontal` to `rows`. These
 are client mappings, not decoder aliases.
 
+## Optional consultant seat
+
+A project declaration can add one consultant beside the lead. It is off by
+default. `program` selects a built-in launch provider and `model` is checked
+by that provider's committed launch rule; an unknown program or invalid model
+is refused before launch side effects.
+
+```json
+{
+  "schema": 1,
+  "default_session": "collab",
+  "agents": [{"handle": "collab-lead", "command": ["claude"]}],
+  "layout": {"type": "main"},
+  "consultant": {"program": "codex", "model": "gpt-astra"}
+}
+```
+
+The derived launch handle is `<default_session>-consultant`. Supported
+programs are `claude`, `codex`, `agy`, `pi`, `cursor`, and `grok`. The
+consultant joins the ordinary launch roster and trust plan, but the
+serialized declaration retains only the `consultant` object, not a duplicate
+agent entry.
+
+On tmux, the consultant takes 30% of the lead's row beside the lead, which
+retains 70%. The first coder split spans the full width below that row; the
+remaining coder plan is unchanged. Configuring a consultant selects this
+lead-row layout. Backends without this ratio plan refuse it clearly instead
+of silently using another layout. Omitting `consultant` preserves the
+existing declaration, placement, and split plan.
+
 ## Providers
 
 `PreviewV1.capabilities` reports the static adapter grammar of the selected

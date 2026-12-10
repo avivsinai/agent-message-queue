@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -194,6 +195,21 @@ func (b *TmuxBackend) stagger(ctx context.Context, req CreateRequest, index int)
 	return b.sleep(ctx, time.Duration(req.Placement.StaggerMS)*time.Millisecond)
 }
 
+func tmuxMainSplitArgs(split MainSplit) []string {
+	direction := "-v"
+	if split.Direction == "right" {
+		direction = "-h"
+	}
+	args := []string{"split-window", direction}
+	if split.Full {
+		args = append(args, "-f")
+	}
+	if split.Percentage > 0 {
+		args = append(args, "-p", strconv.Itoa(split.Percentage))
+	}
+	return args
+}
+
 func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult, preview PlacementPreview) (CreateResult, error) {
 	name, err := tmuxSessionName(req.ProjectRoot, req.Session)
 	if err != nil {
@@ -223,6 +239,9 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
+	if req.Placement.Consultant {
+		return b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxSessionResource(sessionID, name)}, panes, paneID)
+	}
 	for i, agent := range req.Plan.Agents[1:] {
 		if err := b.stagger(ctx, req, i+1); err != nil {
 			return CreateResult{}, err
@@ -278,6 +297,9 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
+	if req.Placement.Consultant {
+		return b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxWindowResource(windowID)}, panes, paneID)
+	}
 	for i, agent := range req.Plan.Agents[1:] {
 		if err := b.stagger(ctx, req, i+1); err != nil {
 			return CreateResult{}, err
@@ -346,6 +368,36 @@ func (b *TmuxBackend) createCurrentWindowLayout(req CreateRequest, detect Detect
 		return CreateResult{}, fmt.Errorf("create moved or destroyed launcher pane %s", launcher)
 	}
 	return b.createdBinding(detect, req.Plan.Agents[0].LaunchNonce, panes, preview)
+}
+
+func (b *TmuxBackend) createConsultantPanes(ctx context.Context, req CreateRequest, detect DetectResult, preview PlacementPreview, container ResourceIdentity, panes []ResourceIdentity, leadPane string) (CreateResult, error) {
+	paneIDs := []string{leadPane}
+	plan := mainSplitPlan(len(req.Plan.Agents), true)
+	for i, agent := range req.Plan.Agents[1:] {
+		if err := b.stagger(ctx, req, i+1); err != nil {
+			return CreateResult{}, err
+		}
+		split := plan[i]
+		args := append(tmuxMainSplitArgs(split), "-t", paneIDs[split.Parent], "-P", "-F", "#{pane_id}", agentCommand(req, agent))
+		out, err := b.run(ctx, b.args(args...)...)
+		if err != nil {
+			return CreateResult{}, fmt.Errorf("create tmux pane for %s: %w", agent.Handle, err)
+		}
+		paneID := strings.TrimSpace(out)
+		if !tmuxPaneID(paneID) {
+			return CreateResult{}, fmt.Errorf("tmux returned no pane identity for %s", agent.Handle)
+		}
+		if err := b.markPane(ctx, paneID, agent, agent.LaunchNonce, req.Plan.RecoverExitedSeats); err != nil {
+			return CreateResult{}, err
+		}
+		paneIDs = append(paneIDs, paneID)
+		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
+	}
+	resources := append([]ResourceIdentity{container}, panes...)
+	if issues := tmuxAgentInventoryIssues(resources, req.Plan, 1); len(issues) != 0 {
+		return CreateResult{}, fmt.Errorf("created tmux inventory differs from plan: %s", strings.Join(issues, ","))
+	}
+	return b.createdBinding(detect, req.Plan.Agents[0].LaunchNonce, resources, preview)
 }
 
 func (b *TmuxBackend) applyMainLayout(ctx context.Context, target, layout string) error {
