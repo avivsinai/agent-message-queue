@@ -182,3 +182,74 @@ func TestSendDeliversOwnerReviewDisposition(t *testing.T) {
 		t.Fatalf("owner decision = %+v", message.Header)
 	}
 }
+
+func TestReviewDispositionCLIRefusesAgentsAndOtherKinds(t *testing.T) {
+	t.Setenv(envMe, "")
+	root := t.TempDir()
+	for _, agent := range []string{"user", "lead"} {
+		if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configureSendTestRoot(t, root, "user", "lead")
+	opener := runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--kind", "todo", "--body", "Review task", "--json")["id"].(string)
+	context := `{"event":"review_disposition","version":1,"task":"demo-1","reviewed_event":"2026-01-02T03-04-05.006Z_pid123_abcd1234","dispositions":[{"index":0,"disposition":"agree"}]}`
+	for _, tc := range []struct {
+		name string
+		run  func() error
+	}{
+		{"send agent", func() error {
+			return runSend([]string{"--root", root, "--me", "lead", "--to", "user", "--kind", "decision", "--context", context, "--body", "Agent copy"})
+		}},
+		{"send other kind", func() error {
+			return runSend([]string{"--root", root, "--me", "user", "--to", "lead", "--kind", "answer", "--context", context, "--body", "Not a decision"})
+		}},
+		{"reply agent", func() error {
+			return runReply([]string{"--root", root, "--me", "lead", "--id", opener, "--kind", "decision", "--context", context, "--body", "Agent copy"})
+		}},
+		{"reply other kind", func() error {
+			return runReply([]string{"--root", root, "--me", "user", "--id", opener, "--kind", "answer", "--context", context, "--body", "Not a decision"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := tc.run(); GetExitCode(err) != ExitUsage {
+				t.Fatalf("error = %v (exit %d), want usage refusal", err, GetExitCode(err))
+			}
+			assertNoOwnerOutboxMessages(t, root)
+		})
+	}
+}
+
+func TestReviewDispositionRequiresOwnerTerminalForSendAndReply(t *testing.T) {
+	for _, marker := range []string{"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID"} {
+		t.Run(marker, func(t *testing.T) {
+			t.Setenv(envMe, "")
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+			t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
+			t.Setenv("CODEX_THREAD_ID", "")
+			t.Setenv(marker, "agent-session")
+			root := t.TempDir()
+			for _, agent := range []string{"user", "lead"} {
+				if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			configureSendTestRoot(t, root, "user", "lead")
+			opener := runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--kind", "todo", "--body", "Review task", "--json")["id"].(string)
+			context := `{"event":"review_disposition","version":1,"task":"demo-1","reviewed_event":"2026-01-02T03-04-05.006Z_pid123_abcd1234","dispositions":[{"index":0,"disposition":"agree"}]}`
+			for _, run := range []func() error{
+				func() error {
+					return runSend([]string{"--root", root, "--me", "user", "--to", "lead", "--kind", "decision", "--context", context, "--body", "Owner decision"})
+				},
+				func() error {
+					return runReply([]string{"--root", root, "--me", "user", "--id", opener, "--kind", "decision", "--context", context, "--body", "Owner decision"})
+				},
+			} {
+				if err := run(); GetExitCode(err) != ExitContextMismatch {
+					t.Fatalf("agent-session error = %v (exit %d), want context mismatch", err, GetExitCode(err))
+				}
+				assertNoOwnerOutboxMessages(t, root)
+			}
+		})
+	}
+}

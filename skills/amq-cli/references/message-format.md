@@ -178,13 +178,19 @@ no `task:<id>` label. Its flat context is:
 Send it from an unpinned owner terminal with `--me user --kind decision`.
 `send` and `reply` validate the schema before delivery. Dispositions are
 `agree`, `false_alarm`, or `not_worth_it`; one decision has no duplicate index.
+They also require an owner terminal outside a Claude or Codex agent session.
+The shared session-marker check stops a confused agent, not a hostile process
+with filesystem access: a hand-written file in `user/outbox/sent` still
+satisfies the current ledger proof.
 The read side also requires an exact reviewed-event ID, a matching task, and
 an index that exists in that immutable event's `findings` list.
 
 Only the exact record in `user/outbox/sent`, with `from: user` and no
-`from_project`, establishes owner origin. An inbox copy, a cross-project
-sender, or an agent-sent copy does not qualify. Missing or ambiguous
-references and conflicting decisions stay unknown.
+`from_project`, establishes owner origin. The read side binds that exact
+record's kind, thread, and context to its board copy and stays within the same
+queue namespace. An inbox copy, a cross-project sender, or an agent-sent copy
+does not qualify. Missing or ambiguous references and conflicting decisions
+stay unknown.
 
 `amq-board retro --json` exposes these decisions under `owner_audits`. Each
 entry names `reviewed_event`, `index`, and either `disposition` plus

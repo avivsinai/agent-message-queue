@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -73,7 +74,7 @@ func (f *ownerAuditFixture) decision(id, reviewedEvent, task, from string, dispo
 	if _, err := f.files.WriteFileAtomic(directory, id+".md", data, 0o600); err != nil {
 		f.t.Fatal(err)
 	}
-	stored := Message{Namespace: f.root, Root: f.root, Key: f.root + "#" + id, ID: id, Kind: format.KindDecision, From: from, Context: context, Body: message.Body}
+	stored := Message{Namespace: f.root, Root: f.root, Key: f.root + "#" + id, ID: id, Kind: format.KindDecision, Thread: "owner-audit", From: from, Context: context, Body: message.Body}
 	f.state.Messages[stored.Key] = stored
 }
 
@@ -117,6 +118,26 @@ func TestProjectOwnerAuditsUnknownReasons(t *testing.T) {
 	}{
 		{"agent copy", "not_owner", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
 			f.decision(decision, reviewed, "demo", "agent", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		}},
+		{"owner header without sent record", "not_owner", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+			if err := os.Remove(f.root + "/agents/user/outbox/sent/" + decision + ".md"); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		{"forged board context", "not_owner", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+			key := f.root + "#" + decision
+			message := f.state.Messages[key]
+			message.Context = map[string]any{"event": reviewaudit.DecisionEvent, "version": float64(1), "task": "demo", "reviewed_event": reviewed, "dispositions": []any{map[string]any{"index": float64(0), "disposition": reviewaudit.FalseAlarm}}}
+			f.state.Messages[key] = message
+		}},
+		{"other namespace", "missing_ref", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+			key := f.root + "#" + decision
+			message := f.state.Messages[key]
+			message.Namespace = "/other/namespace"
+			f.state.Messages[key] = message
 		}},
 		{"duplicate", "duplicate", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
 			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})

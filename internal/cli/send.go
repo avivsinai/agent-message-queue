@@ -469,7 +469,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		return UsageError("%v", err)
 	}
 	if err := validateOwnerReviewDisposition(context, kind, common.Me); err != nil {
-		return UsageError("%v", err)
+		return err
 	}
 	if err := validateDecisionContext(context); err != nil {
 		return err

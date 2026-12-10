@@ -2,6 +2,7 @@ package board
 
 import (
 	"cmp"
+	"encoding/json"
 	"slices"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -22,8 +23,14 @@ type OwnerAudit struct {
 }
 
 type ownerAuditRef struct {
+	namespace     string
 	reviewedEvent string
 	index         int
+}
+
+type reviewedEventRef struct {
+	namespace     string
+	reviewedEvent string
 }
 
 type reviewedFindings struct {
@@ -41,7 +48,7 @@ type ownerAuditCandidate struct {
 // ProjectOwnerAudits resolves owner decisions against retained reviewed
 // events. Only immutable decisions in the owner's outbox/sent qualify.
 func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
-	origins := map[string]reviewedFindings{}
+	origins := map[reviewedEventRef]reviewedFindings{}
 	messages := make([]Message, 0, len(s.Messages))
 	for _, message := range s.Messages {
 		messages = append(messages, message)
@@ -52,9 +59,10 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 		if !ok {
 			continue
 		}
-		origin, exists := origins[message.ID]
+		event := reviewedEventRef{namespace: message.Namespace, reviewedEvent: message.ID}
+		origin, exists := origins[event]
 		if !exists {
-			origins[message.ID] = reviewedFindings{task: task, findings: count, evidenceHash: message.EvidenceHash}
+			origins[event] = reviewedFindings{task: task, findings: count, evidenceHash: message.EvidenceHash}
 			continue
 		}
 		if origin.task != task {
@@ -68,14 +76,14 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 		if origin.evidenceHash != message.EvidenceHash {
 			origin.conflicted = true
 		}
-		origins[message.ID] = origin
+		origins[event] = origin
 	}
 
 	rows := map[ownerAuditRef][]ownerAuditCandidate{}
-	for id, origin := range origins {
+	for event, origin := range origins {
 		for index := 0; index < origin.findings; index++ {
-			ref := ownerAuditRef{reviewedEvent: id, index: index}
-			audit := OwnerAudit{ReviewedEvent: id, Index: index, ReasonCode: "unaudited"}
+			ref := ownerAuditRef{namespace: event.namespace, reviewedEvent: event.reviewedEvent, index: index}
+			audit := OwnerAudit{ReviewedEvent: event.reviewedEvent, Index: index, ReasonCode: "unaudited"}
 			if origin.conflicted {
 				audit.ReasonCode = "conflict"
 			}
@@ -102,13 +110,15 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 			}
 			owner = root != nil
 			if owner {
-				_, err := instruction.LookupSent(root.files, message.Root, message.ID)
-				owner = err == nil
+				sent, err := instruction.LookupSentEntry(root.files, message.Root, message.ID)
+				boardContext, boardErr := json.Marshal(message.Context)
+				sentContext, sentErr := json.Marshal(sent.Context)
+				owner = err == nil && boardErr == nil && sentErr == nil && message.Kind == sent.Kind && message.Thread == sent.Thread && string(boardContext) == string(sentContext)
 			}
 		}
 		decision, err := reviewaudit.ParseDecision(message.Context)
 		if err != nil {
-			for _, ref := range rawDecisionRefs(message.Context) {
+			for _, ref := range rawDecisionRefs(message.Context, message.Namespace) {
 				reason := "missing_ref"
 				if rawDecisionHasDuplicate(message.Context) {
 					reason = "duplicate"
@@ -122,9 +132,9 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 			continue
 		}
 		for _, item := range decision.Dispositions {
-			ref := ownerAuditRef{reviewedEvent: decision.ReviewedEvent, index: item.Index}
+			ref := ownerAuditRef{namespace: message.Namespace, reviewedEvent: decision.ReviewedEvent, index: item.Index}
 			candidate := ownerAuditCandidate{audit: OwnerAudit{ReviewedEvent: ref.reviewedEvent, Index: item.Index, Disposition: item.Disposition}, valid: owner}
-			origin, ok := origins[ref.reviewedEvent]
+			origin, ok := origins[reviewedEventRef{namespace: ref.namespace, reviewedEvent: ref.reviewedEvent}]
 			candidate.audit.DecisionMessageID = message.ID
 			switch {
 			case !owner:
@@ -206,7 +216,7 @@ func reviewedEventFindings(message Message) (string, int, bool) {
 	return task, len(findings), true
 }
 
-func rawDecisionRefs(context map[string]any) []ownerAuditRef {
+func rawDecisionRefs(context map[string]any, namespace string) []ownerAuditRef {
 	reviewedEvent, _ := context["reviewed_event"].(string)
 	if fsq.ValidateMessageFilename(reviewedEvent+".md") != nil {
 		return nil
@@ -222,14 +232,14 @@ func rawDecisionRefs(context map[string]any) []ownerAuditRef {
 		if reviewedEvent == "" || !ok || index < 0 || index != float64(int(index)) {
 			continue
 		}
-		refs = append(refs, ownerAuditRef{reviewedEvent: reviewedEvent, index: int(index)})
+		refs = append(refs, ownerAuditRef{namespace: namespace, reviewedEvent: reviewedEvent, index: int(index)})
 	}
 	return refs
 }
 
 func rawDecisionHasDuplicate(context map[string]any) bool {
 	seen := map[ownerAuditRef]bool{}
-	for _, ref := range rawDecisionRefs(context) {
+	for _, ref := range rawDecisionRefs(context, "") {
 		if seen[ref] {
 			return true
 		}

@@ -96,49 +96,18 @@ func LookupSent(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 	return lookup(root, namespace, id, true)
 }
 
+// LookupSentEntry returns the exact sent owner message, including its full
+// immutable header context, for callers that must bind a projection to it.
+func LookupSentEntry(root *fsq.DeliveryRoot, namespace, id string) (thread.Entry, error) {
+	return lookupEntry(root, namespace, id, true)
+}
+
 func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (Record, error) {
-	base := filepath.Clean(root.Base())
-	if namespace != "" && filepath.Clean(namespace) != base {
-		return Record{}, fmt.Errorf("instruction namespace %q does not match the pinned root", namespace)
-	}
-	if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
-		return Record{}, fmt.Errorf("invalid owner message ID: %w", err)
-	}
-	var header format.Header
-	found := false
-	leaves := []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew}
-	if sentOnly {
-		leaves = []fsq.MailboxLeaf{fsq.MailboxOutboxSent}
-	}
-	for _, leaf := range leaves {
-		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
-		h, err := format.ReadHeaderFileRoot(root, path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return Record{}, fmt.Errorf("read owner message: %w", err)
-		}
-		if h.ID != id {
-			return Record{}, fmt.Errorf("owner message ID changed while being read")
-		}
-		header, found = h, true
-		break
-	}
-	if !found {
-		return Record{}, fmt.Errorf("%w: %s", ErrNotFound, id)
-	}
-	messages, err := thread.CollectNamedRoot(root, header.Thread, []string{thread.HumanHandle}, []string{id}, true)
+	message, err := lookupEntry(root, namespace, id, sentOnly)
 	if err != nil {
-		return Record{}, fmt.Errorf("read owner message copies: %w", err)
+		return Record{}, err
 	}
-	if len(messages) != 1 {
-		return Record{}, fmt.Errorf("%w: got %d records", ErrNotFound, len(messages))
-	}
-	message := messages[0]
-	if message.From != thread.HumanHandle || message.FromProject != "" {
-		return Record{}, fmt.Errorf("%w: %s", ErrNotOwner, id)
-	}
+	base := filepath.Clean(root.Base())
 	kind, err := classify(message)
 	if err != nil {
 		return Record{}, err
@@ -153,6 +122,55 @@ func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (Record
 		out.Capture = &c
 	}
 	return out, nil
+}
+
+func lookupEntry(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (thread.Entry, error) {
+	base := filepath.Clean(root.Base())
+	if namespace != "" && filepath.Clean(namespace) != base {
+		return thread.Entry{}, fmt.Errorf("instruction namespace %q does not match the pinned root", namespace)
+	}
+	if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
+		return thread.Entry{}, fmt.Errorf("invalid owner message ID: %w", err)
+	}
+	var header format.Header
+	found := false
+	leaves := []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew}
+	if sentOnly {
+		leaves = []fsq.MailboxLeaf{fsq.MailboxOutboxSent}
+	}
+	for _, leaf := range leaves {
+		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
+		h, err := format.ReadHeaderFileRoot(root, path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return thread.Entry{}, fmt.Errorf("read owner message: %w", err)
+		}
+		if h.ID != id {
+			return thread.Entry{}, fmt.Errorf("owner message ID changed while being read")
+		}
+		header, found = h, true
+		break
+	}
+	if !found {
+		return thread.Entry{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	messages, err := thread.CollectNamedRoot(root, header.Thread, []string{thread.HumanHandle}, []string{id}, true)
+	if err != nil {
+		return thread.Entry{}, fmt.Errorf("read owner message copies: %w", err)
+	}
+	if len(messages) != 1 {
+		return thread.Entry{}, fmt.Errorf("%w: got %d records", ErrNotFound, len(messages))
+	}
+	message := messages[0]
+	if message.From != thread.HumanHandle || message.FromProject != "" {
+		return thread.Entry{}, fmt.Errorf("%w: %s", ErrNotOwner, id)
+	}
+	if message.ContextError != "" {
+		return thread.Entry{}, fmt.Errorf("%w: repeated context key %q", ErrInvalidProof, message.ContextError)
+	}
+	return message, nil
 }
 
 func classify(m thread.Entry) (string, error) {
