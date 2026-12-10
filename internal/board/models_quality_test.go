@@ -138,7 +138,7 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	if report.QualityChange.Current.Rate != nil || !report.QualityChange.reviewsExpired || !strings.Contains(text.String(), "unknown (1 tasks never reviewed)") {
+	if report.QualityChange.Current.Rate != nil || !report.QualityChange.reviewsExpired || !strings.Contains(text.String(), "unknown (1 tasks not settled)") {
 		t.Fatalf("expired quality evaluation = %+v, text = %s", report.QualityChange, text.String())
 	}
 	encoded, err := json.Marshal(report.QualityChange)

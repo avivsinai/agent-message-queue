@@ -420,7 +420,7 @@ func writeModelsText(b *strings.Builder, m Model) {
 		fmt.Fprintf(b, "  Template %s · %s\n", change.Change.Template, change.Change.Edit)
 		switch {
 		case change.PendingReviews > 0 && change.reviewsExpired:
-			fmt.Fprintf(b, "  unknown (%d tasks never reviewed).\n", change.PendingReviews)
+			fmt.Fprintf(b, "  unknown (%d tasks not settled).\n", change.PendingReviews)
 		case change.PendingReviews > 0:
 			fmt.Fprintf(b, "  in progress (waiting for %d reviews).\n", change.PendingReviews)
 		case change.ReviewDue && change.Baseline.Rate != nil && change.Current.Rate != nil:
