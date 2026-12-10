@@ -303,6 +303,33 @@ func TestDispatchOwnerMovesLeadAssignedItemAndRetriesIdempotently(t *testing.T) 
 	_ = assigned
 }
 
+// A review found that finish could select another repository's PR and tracker.
+func TestDispatchFinishRefusesAnotherProject(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	project, other := t.TempDir(), t.TempDir()
+	runGitForTest(t, project, "init", "-q")
+	runGitForTest(t, other, "init", "-q")
+	writeProjectAmqrc(t, project)
+	root := filepath.Join(project, ".agent-mail")
+	configureSendTestRoot(t, root, "lead", "seat")
+	t.Chdir(project)
+	dispatchResult(t, root, dispatchTool, "assign", "work-123", "--me", "lead", "--to", "seat", "--body", "Build", "--tracker", "none")
+
+	t.Chdir(other)
+	run := func(args []string) ([]byte, error) {
+		t.Fatalf("finish called %v from another project", args)
+		return nil, nil
+	}
+	err := dispatchWithTools([]string{"finish", "work-123", "--root", root, "--me", "lead", "--pr", "7", "--tracker", "beads"}, run, syncSharedPR)
+	if err == nil || !strings.Contains(err.Error(), "current repository differs from the assignment queue project") {
+		t.Fatalf("finish error = %v", err)
+	}
+	messages, err := os.ReadDir(fsq.AgentInboxNew(root, "seat"))
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("expected only the original assignment, got %v, %v", messages, err)
+	}
+}
+
 func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead", "seat", "reviewer")
 	const oid = "1111111111111111111111111111111111111111"
