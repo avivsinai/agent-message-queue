@@ -64,7 +64,13 @@ func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 	}
 	evt, ch, id := in.Event, in.Channel, in.Event.ID.Hex()
 	path := filepath.Join(s.eventDir(), id+".json")
-	if c, found := readClaim(path); found {
+	c, found, err := readClaim(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: mailbox event %s: %v\n", id, err)
+		close(done)
+		return done
+	}
+	if found {
 		if c == nil || c.Decided != "" || !s.ownsClaim(*c) {
 			close(done)
 			return done
@@ -109,16 +115,19 @@ func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 
 // readClaim reads the event claim at path. found is false when there is
 // none; c is nil when one exists but cannot be read.
-func readClaim(path string) (c *eventClaim, found bool) {
+func readClaim(path string) (c *eventClaim, found bool, err error) {
 	raw, err := readSmallRegular(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, false
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, true, fmt.Errorf("read mailbox claim %s: %w", path, err)
 	}
 	var claim eventClaim
-	if err != nil || json.Unmarshal(raw, &claim) != nil {
-		return nil, true
+	if err := json.Unmarshal(raw, &claim); err != nil {
+		return nil, true, fmt.Errorf("decode mailbox claim %s: %w", path, err)
 	}
-	return &claim, true
+	return &claim, true, nil
 }
 
 // writeClaim creates the event claim c at path; won is false when a claim

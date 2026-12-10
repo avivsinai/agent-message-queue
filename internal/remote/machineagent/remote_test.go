@@ -3,6 +3,8 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +23,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
+
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 )
 
 // remoteEndpoint runs a real endpoint socket with att and returns the AMQ
@@ -327,5 +331,63 @@ func TestRecoveredBusyRefusalDoesNotHideTheAnswer(t *testing.T) {
 	deliver(4 * time.Second)
 	if got := f.posts(machineChanA, "the answer"); got != 1 {
 		t.Fatalf("answer posted %d times, want once", got)
+	}
+}
+
+// Regression: macOS CI run 48478368272 dropped a mailbox claim read error.
+func TestMailboxClaimReadErrorIsReturned(t *testing.T) {
+	saved := readSmallRegular
+	t.Cleanup(func() { readSmallRegular = saved })
+	readSmallRegular = func(string) ([]byte, error) { return nil, errors.New("too many open files") }
+	path := filepath.Join(t.TempDir(), "event.json")
+	_, found, err := readClaim(path)
+	if !found || err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "too many open files") {
+		t.Fatalf("readClaim found=%v err=%v", found, err)
+	}
+}
+
+type failingPosts struct{ posts }
+
+func (failingPosts) Send(context.Context, buzzop.Message) buzzop.Result {
+	return buzzop.Result{Outcome: buzzop.NotSent, Reason: "too many open files"}
+}
+
+// Regression: macOS CI run 48478368272 dropped a mailbox status post error.
+func TestMailboxStatusPostErrorIsReturnedAndLogged(t *testing.T) {
+	s := &Agent{stateDir: t.TempDir(), posts: failingPosts{}}
+	eventID := strings.Repeat("a", 64)
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	t.Cleanup(func() {
+		os.Stderr = old
+		_ = r.Close()
+		_ = w.Close()
+	})
+	var result string
+	func() {
+		defer func() { os.Stderr = old }()
+		result = s.postOnce(eventID, postStatus, []byte("x\n"), machineChanA, "No final reply yet")
+	}()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result, "too many open files") {
+		t.Fatalf("postOnce result = %q", result)
+	}
+	for _, want := range []string{eventID, "channel " + machineChanA, "too many open files"} {
+		if !strings.Contains(string(logged), want) {
+			t.Errorf("status post log lacks %q: %s", want, logged)
+		}
 	}
 }
