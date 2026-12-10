@@ -609,7 +609,8 @@ Empty lists remain `[]`. The HTML view uses the report attached by the
 model-quality collector and states when a snapshot has no report.
 
 `amq-board models --json` emits the report itself (schema `1`). Add `--tasks`
-to emit the history's report, tasks, and findings. Only this task face includes
+to emit the history's report, tasks, and findings; empty findings are `[]`. Only this
+task face includes
 the machine-local repository path for the audit worker; board and report faces
 use the repository label. Tasks are filtered to the report window. Add
 `--sample N` for a deterministic, duplicate-free sample of at least 20 tasks,
@@ -620,7 +621,9 @@ duration. Tasks and audit gates measure the last complete period, aligned
 with `time.Duration.Truncate` in UTC. Their sample seed and audit completion
 stay fixed throughout that period. Reports and tuner gates use the current
 trailing duration. An invalid flag combination exits 2; an unavailable history
-or insufficient valid sample exits 1. `models --gate tuner`
+or insufficient valid sample exits 1. If a report has unknown code
+`invalid_event`, stderr names at most three malformed message IDs. These IDs
+are diagnostic only; stdout remains valid JSON when requested. `models --gate tuner`
 exits 0 when a model has at least 30 findings of one miss type and no template
 change is in flight, otherwise it exits 3. The output names the highest-count
 model and miss, preserving report order on a tie. An open `quality-change`

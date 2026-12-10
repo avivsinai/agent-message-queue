@@ -121,8 +121,12 @@ func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileC
 		return exitGeneral
 	}
 	report := history.Report
+	printModelHistoryIssues(history)
 	if opts.tasks {
 		history.Tasks = modelsTasksInWindow(history.Tasks, report.Window)
+		if history.Findings == nil {
+			history.Findings = []board.ModelFinding{}
+		}
 		if opts.sample != 0 {
 			selected, err := board.SampleTasks(history.Tasks, opts.sample, report.Window, opts.auditor)
 			if err != nil {
@@ -187,6 +191,26 @@ func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileC
 		return exitGeneral
 	}
 	return 0
+}
+
+func printModelHistoryIssues(history board.ModelHistory) {
+	if history.Report.Window.UnknownCode != "invalid_event" {
+		return
+	}
+	ids := make([]string, 0, min(3, len(history.Issues)))
+	for _, issue := range history.Issues {
+		id, _, _ := strings.Cut(issue, ":")
+		if id == "" {
+			continue
+		}
+		ids = append(ids, id)
+		if len(ids) == 3 {
+			break
+		}
+	}
+	if len(ids) > 0 {
+		fmt.Fprintf(os.Stderr, "amq-board models: invalid model events: %s\n", strings.Join(ids, ", "))
+	}
 }
 
 func modelsTasksInWindow(tasks []board.ModelTask, window board.ModelsWindow) []board.ModelTask {

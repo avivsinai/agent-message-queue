@@ -180,7 +180,7 @@ func TestModelsGateSuppressesTunerButNotAudit(t *testing.T) {
 func TestModelsTasksJSONIsOnlyFaceWithLocalRepoPath(t *testing.T) {
 	report := modelsCommandCompleteReport(t)
 	report.Models[0].ConfirmedN = &report.Models[0].Tasks.Delivered
-	history := board.ModelHistory{Report: report, Tasks: modelsCommandTasks(report, 20), Findings: []board.ModelFinding{}}
+	history := board.ModelHistory{Report: report, Tasks: modelsCommandTasks(report, 20), Findings: nil}
 	path := "/private/projects/example-repo"
 	history.Tasks[0].Repo = &path
 	outside := report.Window.Since.Add(-time.Hour)
@@ -194,7 +194,7 @@ func TestModelsTasksJSONIsOnlyFaceWithLocalRepoPath(t *testing.T) {
 		t.Fatalf("task JSON = %s", output)
 	}
 	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(output), &fields); err != nil || fields["tasks"] == nil || fields["report"] == nil || fields["findings"] == nil {
+	if err := json.Unmarshal([]byte(output), &fields); err != nil || fields["tasks"] == nil || fields["report"] == nil || string(fields["findings"]) != "[]" {
 		t.Fatalf("task JSON must use snake_case history fields: %s", output)
 	}
 	for _, opts := range []modelsOptions{
@@ -203,6 +203,24 @@ func TestModelsTasksJSONIsOnlyFaceWithLocalRepoPath(t *testing.T) {
 		if output := modelsCommandOutput(t, opts, history); strings.Contains(output, path) {
 			t.Fatalf("non-task face exposed local repo path: %s", output)
 		}
+	}
+}
+
+func TestModelsInvalidEventDiagnosticsNameOnlyMessageIDs(t *testing.T) {
+	history := board.ModelHistory{Report: modelsCommandReport(t), Tasks: []board.ModelTask{}, Findings: []board.ModelFinding{}, Issues: []string{"bad-delivery: missing context", "bad-review: test detail", "third: another detail", "fourth: excluded"}}
+	history.Report.Window.Covered = false
+	history.Report.Window.UnknownCode = "invalid_event"
+	output, stderr := captureTestOutput(t, func() {
+		if code := modelsPublishedAt(modelsOptions{since: "7d", json: true}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, history.Report.Window.Until, modelsCommandHistorySource(t, history)); code != 0 {
+			t.Fatalf("invalid history report exit = %d", code)
+		}
+	})
+	if !strings.Contains(stderr, "invalid model events: bad-delivery, bad-review, third") || strings.Contains(stderr, "test detail") || strings.Contains(stderr, "excluded") {
+		t.Fatalf("invalid history diagnostics = %q", stderr)
+	}
+	var report board.ModelsReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil || report.Window.UnknownCode != "invalid_event" || strings.Contains(output, "bad-delivery") {
+		t.Fatalf("diagnostics contaminated JSON: %s, err = %v", output, err)
 	}
 }
 
