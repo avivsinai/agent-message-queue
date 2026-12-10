@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -41,8 +42,11 @@ func (o *operation) land() error {
 		if err != nil {
 			return err
 		}
-		if pr.Number != o.PR || pr.State != "OPEN" || pr.Head != o.Head {
-			return fmt.Errorf("PR #%d is not open at %s", o.PR, o.Head)
+		if pr.Number != o.PR || pr.Head != o.Head || (pr.State != "OPEN" && pr.State != "MERGED") {
+			return fmt.Errorf("PR #%d is not open or merged at %s", o.PR, o.Head)
+		}
+		if reviewed.Number != 0 && !sameLandingPR(pr, reviewed) {
+			return fmt.Errorf("PR identity changed during landing")
 		}
 		if err := o.CheckLanding(pr); err != nil {
 			return err
@@ -59,8 +63,11 @@ func (o *operation) land() error {
 		if current.Opener.ID != assignment.Opener.ID {
 			return fmt.Errorf("assignment changed during landing")
 		}
-		if current.Closed && (current.ClosedBy == nil || current.ClosedBy.From != current.Owner.Handle || !slices.Contains(current.ClosedBy.Labels, "done")) {
-			return fmt.Errorf("cannot land a settled or withdrawn assignment")
+		if current.Closed {
+			builderDone := current.ClosedBy != nil && current.ClosedBy.From == current.Owner.Handle && slices.Contains(current.ClosedBy.Labels, "done")
+			if !builderDone && (pr.State != "MERGED" || !o.recordedFinish(current)) {
+				return fmt.Errorf("cannot land a settled or withdrawn assignment")
+			}
 		}
 		steps.Review, err = o.h.approval(o.Result.Thread, o.Item, o.Head, assignment)
 		if err != nil {
@@ -71,21 +78,29 @@ func (o *operation) land() error {
 		return nil
 	}
 	merge := func() error {
+		if reviewed.State == "MERGED" {
+			return nil
+		}
 		o.Result.FailedLeg = "merge"
 		return o.Merge(reviewed)
 	}
-	if err := mergeWithBaseRetry(verify, merge, time.Sleep); err != nil {
-		return err
+	mergeErr := mergeWithBaseRetry(verify, merge, time.Sleep)
+	if mergeErr != nil && o.Result.FailedLeg != "merge" {
+		return mergeErr
 	}
-	steps.Merged = true
-	o.Result.FailedLeg = "verify_merge"
+	// A lost acknowledgement and a queued merge both require a fresh read.
+	// Only a confirmed merge permits sync and completion.
+	if mergeErr == nil {
+		o.Result.FailedLeg = "verify_merge"
+	}
 	pr, err := o.assignmentPR(assignment.Requester.Handle)
 	if err != nil {
-		return err
+		return errors.Join(mergeErr, err)
 	}
-	if pr.Repo != reviewed.Repo || pr.Base != reviewed.Base || pr.Origin != reviewed.Origin || pr.Number != o.PR || pr.State != "MERGED" || pr.Head != o.Head || !format.IsValidCommitOID(pr.Commit) {
-		return fmt.Errorf("cannot verify exact landed merge")
+	if !sameLandingPR(pr, reviewed) || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) || (reviewed.State == "MERGED" && reviewed.Commit != pr.Commit) {
+		return errors.Join(mergeErr, fmt.Errorf("cannot verify exact landed merge"))
 	}
+	steps.Merged = true
 	steps.Commit = pr.Commit
 	if err := o.Sync(pr); err != nil {
 		steps.SyncError = err.Error()
@@ -93,11 +108,15 @@ func (o *operation) land() error {
 		steps.Synced = true
 	}
 	o.Result.FailedLeg = "finish"
-	if err := o.finish(); err != nil {
+	if err := o.finish(&pr); err != nil {
 		return err
 	}
 	o.Result.FailedLeg = ""
 	return nil
+}
+
+func sameLandingPR(a, b source.DispatchPR) bool {
+	return a.Origin == b.Origin && a.Repo == b.Repo && a.Number == b.Number && a.Base == b.Base && a.Head == b.Head
 }
 
 func mergeWithBaseRetry(verify, merge func() error, wait func(time.Duration)) error {
