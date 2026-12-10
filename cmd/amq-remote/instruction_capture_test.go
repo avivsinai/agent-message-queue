@@ -144,6 +144,100 @@ func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
 	}
 }
 
+func TestOwnerPromptCaptureWaitsForEvidenceLock(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead",
+		RootNamespace: path, Harness: "claude", NativeSession: "sess-lock", TargetID: "cc-lock",
+		Instance: "inst-lock", MaxRecords: instruction.DefaultMaxRecords,
+		MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	unlock := func() { close(release) }
+	defer func() {
+		select {
+		case <-release:
+		default:
+			unlock()
+		}
+	}()
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- instruction.WithOwnerEvidenceLock(root, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("evidence lock was not acquired")
+	}
+
+	words := "owner words survive a busy lifecycle commit"
+	req := ipc.PromptRequest{TargetID: cfg.TargetID, Instance: cfg.Instance,
+		NativeSession: cfg.NativeSession, Mode: "default", Words: words,
+		EventID: "input-lock-wait-004", ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words)}
+	verified := make(chan struct{})
+	var warnings bytes.Buffer
+	capture := captureOwnerPrompt(func(core.PromptReport) bool {
+		close(verified)
+		return true
+	}, path, cfg.Seat, &warnings)
+	done := make(chan struct{})
+	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply {
+		return ipc.PromptReply{Text: "unchanged"}
+	}, func(req ipc.PromptRequest) {
+		defer close(done)
+		capture(req)
+	})
+	if reply := handler(req); reply.Text != "unchanged" {
+		t.Fatalf("prompt reply changed: %#v", reply)
+	}
+	select {
+	case <-verified:
+	case <-time.After(time.Second):
+		t.Fatal("capture did not verify its terminal")
+	}
+	// Stay above the legacy 750 ms wait and below the two-second capture bound.
+	// The verifier signal proves that capture started before this interval.
+	select {
+	case <-done:
+		t.Fatalf("capture ended while the evidence lock was held: %q", warnings.String())
+	case <-time.After(1200 * time.Millisecond):
+	}
+	unlock()
+	if err := <-lockDone; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("capture did not finish after the lock was released")
+	}
+	record, err := instruction.Lookup(root, "", req.EventID)
+	if err != nil || record.Words != words || !record.Verify().OwnerVerified {
+		t.Fatalf("delayed capture = %#v, verification = %#v, %v; warnings = %q", record, record.Verify(), err, warnings.String())
+	}
+}
+
 func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})

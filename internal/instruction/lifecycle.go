@@ -410,7 +410,7 @@ func revalidateLifecycleSenders(root *fsq.DeliveryRoot, history *instructionHist
 		if _, lifecycle := h.Context[LifecycleContext]; !lifecycle {
 			continue
 		}
-		senderMessage, found, err := readLifecycleSenderOutbox(root, h.From, id+".md")
+		senderMessage, found, err := lifecycleSenderOutboxReader(root, h.From, id+".md")
 		if err == nil && found {
 			if !reflect.DeepEqual(senderMessage, stored.message) {
 				err = fmt.Errorf("%w: sender outbox differs for %s", ErrConflict, id)
@@ -463,7 +463,7 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 	}
 	current.message = message
 	if lifecycle && fsq.ValidateHandle(message.Header.From) == nil {
-		senderMessage, found, err := readLifecycleSenderOutbox(root, message.Header.From, name)
+		senderMessage, found, err := lifecycleSenderOutboxReader(root, message.Header.From, name)
 		if err == nil && found {
 			if !reflect.DeepEqual(senderMessage, message) {
 				err = fmt.Errorf("%w: sender outbox differs for %s", ErrConflict, message.Header.ID)
@@ -478,6 +478,10 @@ func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq
 	history.byID[message.Header.ID] = current
 	return nil
 }
+
+// Tests can hold this read boundary at a missing sender copy while keeping
+// the production lookup attached to the authorized delivery root.
+var lifecycleSenderOutboxReader = readLifecycleSenderOutbox
 
 func readLifecycleSenderOutbox(root *fsq.DeliveryRoot, handle, name string) (format.Message, bool, error) {
 	agents, err := root.OpenDirectChild("agents")

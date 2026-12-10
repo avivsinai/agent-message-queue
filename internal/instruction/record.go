@@ -90,23 +90,25 @@ type Verification struct {
 // Other owner records may be read from inbox copies, but native owner_input
 // evidence is accepted only from the owner's outbox/sent.
 func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
-	return lookup(root, namespace, id, false)
+	return lookup(root, namespace, id, false, thread.CollectNamedRoot)
 }
 
 // LookupSent accepts only the immutable record in the owner's outbox/sent.
 // Inbox copies cannot establish that the owner originated the message.
 func LookupSent(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
-	return lookup(root, namespace, id, true)
+	return lookup(root, namespace, id, true, thread.CollectNamedRoot)
 }
 
 // LookupSentEntry returns the exact sent owner message, including its full
 // immutable header context, for callers that must bind a projection to it.
 func LookupSentEntry(root *fsq.DeliveryRoot, namespace, id string) (thread.Entry, error) {
-	return lookupEntry(root, namespace, id, true)
+	return lookupEntry(root, namespace, id, true, thread.CollectNamedRoot)
 }
 
-func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (Record, error) {
-	message, err := lookupEntry(root, namespace, id, sentOnly)
+type namedRootCollector func(*fsq.DeliveryRoot, string, []string, []string, bool) ([]thread.Entry, error)
+
+func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool, collect namedRootCollector) (Record, error) {
+	message, err := lookupEntry(root, namespace, id, sentOnly, collect)
 	if err != nil {
 		return Record{}, err
 	}
@@ -127,7 +129,7 @@ func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (Record
 	return out, nil
 }
 
-func lookupEntry(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (thread.Entry, error) {
+func lookupEntry(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool, collect namedRootCollector) (thread.Entry, error) {
 	base := filepath.Clean(root.Base())
 	if namespace != "" && filepath.Clean(namespace) != base {
 		return thread.Entry{}, fmt.Errorf("instruction namespace %q does not match the pinned root", namespace)
@@ -159,7 +161,7 @@ func lookupEntry(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (t
 	if !found {
 		return thread.Entry{}, fmt.Errorf("%w: %s", ErrNotFound, id)
 	}
-	messages, err := thread.CollectNamedRoot(root, header.Thread, []string{thread.HumanHandle}, []string{id}, true)
+	messages, err := collect(root, header.Thread, []string{thread.HumanHandle}, []string{id}, true)
 	if err != nil {
 		return thread.Entry{}, fmt.Errorf("read owner message copies: %w", err)
 	}

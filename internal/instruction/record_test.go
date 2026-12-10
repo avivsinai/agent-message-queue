@@ -262,6 +262,59 @@ func TestLookupGeneralRejectsNativeEvidenceFromInboxCopies(t *testing.T) {
 	}
 }
 
+func TestLookupRejectsCopyChangedAfterHeaderSelection(t *testing.T) {
+	f := newOwnerFixture(t, format.KindEvent, "outbox owner words\n")
+	f.capture(t)
+	sent := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")
+	original, err := f.root.ReadRegularNoFollow(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := format.ParseMessage(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged.Body = "forged inbox words\n"
+	var proof Capture
+	if err := decodeCapture(forged.Header.Context, &proof); err != nil {
+		t.Fatal(err)
+	}
+	proof.BodySHA256 = Digest(forged.Body)
+	proof.Source.Instance = "forged-inbox-instance"
+	forged.Header.Context = map[string]any{CaptureContext: proof}
+	forgedBytes, err := forged.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The first header read selected the original outbox message. Model an
+	// inbox-only collection followed by restoration of that outbox message.
+	// Each copy has self-consistent proof, so only their comparison distinguishes them.
+	collect := func(root *fsq.DeliveryRoot, threadID string, agents, ids []string, includeBody bool) ([]thread.Entry, error) {
+		if err := root.EnsureAgentDir(thread.HumanHandle, fsq.MailboxInboxNew); err != nil {
+			return nil, err
+		}
+		if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, testMessageID+".md", forgedBytes); err != nil {
+			return nil, err
+		}
+		if err := os.Remove(filepath.Join(f.path, sent)); err != nil {
+			return nil, err
+		}
+		entries, err := thread.CollectNamedRoot(root, threadID, agents, ids, includeBody)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := root.WriteFileAtomic(filepath.Dir(sent), filepath.Base(sent), original, 0o600); err != nil {
+			return nil, err
+		}
+		return entries, nil
+	}
+	record, err := lookup(f.root, "", testMessageID, false, collect)
+	if !errors.Is(err, ErrInvalidProof) || !strings.Contains(err.Error(), "native evidence differs from owner outbox/sent") {
+		t.Fatalf("changed collected copy = %#v, verification = %#v, %v", record, record.Verify(), err)
+	}
+}
+
 func TestParseID(t *testing.T) {
 	ns, id, err := ParseID("/queue/root#message-1")
 	if err != nil || ns != "/queue/root" || id != "message-1" {

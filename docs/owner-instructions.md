@@ -221,9 +221,11 @@ owner evidence and its linked records.
 A writer that commits lifecycle references protecting raw evidence must use
 `instruction.WithOwnerEvidenceLock(root, commit)` with the authorized delivery
 root. Publishing the reference and changing evidence therefore use one shared
-serialization boundary. Lock acquisition has a bounded wait. Failure to acquire
-or commit is returned to the caller; uncertain history is not treated as
-permission or completion.
+serialization boundary. Lock acquisition has a bounded wait. Terminal capture
+waits up to two seconds on its asynchronous observation path, below the Pi
+receiver's four-second command timeout. Other evidence writers keep the short
+default. Failure to acquire or commit is returned to the caller; uncertain
+history is not treated as permission or completion.
 
 The lock coordinates storage operations only. It does not promote a raw event,
 modify message text, create an approval, or permit execution. Read-only lookup

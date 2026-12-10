@@ -228,6 +228,10 @@ func withCapturePath(root *fsq.DeliveryRoot, create bool, visit func(*fsq.Delive
 	return visit(current)
 }
 
+// Capture waits longer than lifecycle commits because its observer is
+// asynchronous. The bound remains below the Pi receiver's four-second timeout.
+const captureLockWait = 2 * time.Second
+
 // CaptureTerminal writes a raw terminal observation, not an instruction. The
 // input's observation time supplies both the evidence and message timestamps.
 func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult, error) {
@@ -251,7 +255,7 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 	if input.SourceBodySHA256 == "" {
 		input.SourceBodySHA256 = Digest(input.Words)
 	}
-	err = WithOwnerEvidenceLock(root, func() error {
+	err = withOwnerEvidenceLock(root, captureLockWait, func() error {
 		// Reload while serialized: a disable or rebinding won by the owner since
 		// the first read prevents this write. Disabled never creates an outbox.
 		cfg, err = ReadCaptureConfig(root, input.Seat)
