@@ -179,10 +179,8 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 	}
 	return runSendStep(authorization, nil, func(auth outgoingMessage) error {
 		r.Root = threadOpenScanRoot(absPath(auth.deliveryRoot))
-		if action == "land" {
-			if err := checkLandingProject(auth.deliveryRoot); err != nil {
-				return err
-			}
+		if err := checkAssignmentProject(auth.deliveryRoot); err != nil {
+			return err
 		}
 		if body != "" {
 			r.Body, err = readBody(body, false)
@@ -220,7 +218,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 
 // A managed queue can be pinned while the seat changes directory. Bind the
 // tracker and GitHub origin selected by cwd to the queue's configured project.
-func checkLandingProject(root string) error {
+func checkAssignmentProject(root string) error {
 	rc, err := findAmqrcForRoot(root)
 	if errors.Is(err, errAmqrcNotFound) {
 		return nil
