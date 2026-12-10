@@ -452,15 +452,15 @@ func statusBoardPublisher(m Model) string {
 	if !ok || len(current.Prerelease) != 0 {
 		return ""
 	}
-	for _, row := range m.Unreleased {
-		if row.Repo != "avivsinai/agent-message-queue" {
+	for _, pr := range radarPRs(m) {
+		if pr.repo != "avivsinai/agent-message-queue" || pr.release == "" || pr.releaseAt.IsZero() {
 			continue
 		}
-		latest, ok := semver.Parse(row.Release)
+		latest, ok := semver.Parse(pr.release)
 		if !ok || len(latest.Prerelease) != 0 || semver.CompareCore(current, latest) >= 0 {
 			continue
 		}
-		return fmt.Sprintf("board publisher v%s; latest AMQ release %s", strings.TrimPrefix(strings.TrimSpace(m.Version), "v"), row.Release)
+		return fmt.Sprintf("board publisher v%s; latest AMQ release %s", strings.TrimPrefix(strings.TrimSpace(m.Version), "v"), pr.release)
 	}
 	return ""
 }

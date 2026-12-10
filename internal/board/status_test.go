@@ -80,6 +80,11 @@ func TestStatusShowsUnreleasedWorkAndOnlyAMQPublisherLag(t *testing.T) {
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	m := statusFixture(now)
 	m.Version = "0.249.0"
+	m.Historical = []Card{{Items: []Item{{Source: "github", Ref: Ref{Kind: RefForge, ID: "avivsinai/agent-message-queue#2163"}, Evidence: []Evidence{
+		{Field: "type", Value: ForgePullRequest},
+		{Field: "mergedAt", Value: now.Add(-time.Hour).Format(time.RFC3339)},
+		{Field: "latest_release", Value: "v0.250.0@" + now.Add(-30*time.Minute).Format(time.RFC3339)},
+	}}}}}
 	m.Unreleased = []UnreleasedSummary{{Repo: "avivsinai/agent-message-queue", Count: 8, Oldest: now.Add(-time.Hour), Release: "v0.250.0", ReleaseAt: now.Add(-30 * time.Minute)}}
 	v := StatusFromModel(m, nil)
 	if len(v.Unreleased) != 1 || v.BoardPublisher != "board publisher v0.249.0; latest AMQ release v0.250.0" {
@@ -106,8 +111,16 @@ func TestStatusShowsUnreleasedWorkAndOnlyAMQPublisherLag(t *testing.T) {
 	}
 	m.Version = "0.249.0"
 	m.Unreleased[0].Repo = "example/other"
+	m.Historical[0].Items[0].Ref.ID = "example/other#1"
 	if got := StatusFromModel(m, nil).BoardPublisher; got != "" {
 		t.Fatalf("unrelated repository release claimed AMQ publisher lag: %q", got)
+	}
+
+	// Release evidence remains on merged PRs after Unreleased becomes empty.
+	m.Unreleased = nil
+	m.Historical[0].Items[0].Ref.ID = "avivsinai/agent-message-queue#2163"
+	if got := StatusFromModel(m, nil).BoardPublisher; got != "board publisher v0.249.0; latest AMQ release v0.250.0" {
+		t.Fatalf("just-released AMQ version did not show publisher lag: %q", got)
 	}
 }
 
