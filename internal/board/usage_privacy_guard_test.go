@@ -56,6 +56,13 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 	return faces
 }
 
+func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
+	audit := markNativeStrings(reflect.ValueOf(OwnerAudit{}), "OwnerAudit", marked).Interface().(OwnerAudit)
+	return map[string]func() ([]byte, error){
+		"retro-owner-audits/json": func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+	}
+}
+
 // markNativeStrings clones every reachable value while planting a unique
 // marker in strings, string slices and string map keys. A future exported
 // string field is marked without editing the fixture. Binary and time values
@@ -176,6 +183,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	// Collect typed evidence before markers invalidate its metadata, then mark
 	// the public history like the Team page above.
 	markNativeModelHistoryFace(t, snapshot, faces, marked)
+	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
+		faces[name] = render
+	}
 	for name, render := range faces {
 		data, err := render()
 		if err != nil {
