@@ -19,6 +19,7 @@ import (
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
@@ -91,9 +92,18 @@ func buildAMQTestBinary() {
 	})
 }
 
+// Owner-action tests start with the environment of a plain owner terminal.
+// Individual tests add a named harness marker when that is the case under test.
+func clearOwnerActionTestEnvironment() {
+	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+		_ = os.Unsetenv(name)
+	}
+}
+
 // TestMain doubles as a command that floods stdout, so the runner is tested
 // against a real child process.
 func TestMain(m *testing.M) {
+	clearOwnerActionTestEnvironment()
 	boardRunFromStore = func(string) error { return nil }
 	if amq := os.Getenv("AMQ_BOARD_TEST_FORWARD_TO"); amq != "" {
 		if notify := os.Getenv("AMQ_BOARD_TEST_REPLY_STARTED"); notify != "" && os.Args[1] == "reply" {

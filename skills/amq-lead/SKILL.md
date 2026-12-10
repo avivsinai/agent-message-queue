@@ -116,9 +116,10 @@ Every quality-loop owner question carries the `quality-loop` label. The
 existing `quality-proposal` label also marks a tuner question. Open audit or
 quality-loop questions suppress a new batch; an answered one does not. An
 open or declined batch also retains the seven-day cooldown. Do not bypass a
-not-due reason. A board carrying a harness session marker refuses owner
-actions with `Restart the board from the service or an owner terminal`; do
-not strip that marker.
+not-due reason. A board carrying a harness session marker refuses only
+owner-proof audit decisions and declines with `Restart the board from the
+service or an owner terminal`. Plain answers, sends, dispatch, and retro fixes
+keep their normal behavior. Do not strip the marker.
 
 ## Completion check
 

@@ -20,9 +20,6 @@ const amqChanged = "installed amq changed or is unavailable; restart the board"
 const answerTimeout = 90 * time.Second
 
 func ownerAnswerNotice(env board.Env) string {
-	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
-		return "Restart the board from the service or an owner terminal"
-	}
 	actor := env.Run.(execRunner).initialActor
 	if actor == "" || actor == thread.HumanHandle {
 		return ""
@@ -67,6 +64,11 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
+	}
+	// Only owner-proof dispositions need this confused-agent guard. Ordinary
+	// answers, sends, dispatch, and retro fixes retain their existing behavior.
+	if q.Action == "answer" && (q.Disposition == "declined" || len(q.Context) > 0) && sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+		return refuse("Restart the board from the service or an owner terminal")
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {

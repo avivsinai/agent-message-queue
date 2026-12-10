@@ -165,8 +165,8 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 		runner := f.env.Run.(execRunner)
 		runner.amqEnv = append(slices.Clone(runner.amqEnv), marker+"=agent-session")
 		f.env.Run = runner
-		if got := ownerAnswerNotice(f.env); got != refusal {
-			t.Fatalf("%s notice = %q", marker, got)
+		if got := ownerAnswerNotice(f.env); got != "" {
+			t.Fatalf("%s blocked ordinary owner actions: %q", marker, got)
 		}
 		for _, request := range []board.AnswerRequest{
 			{Action: "answer", Item: f.key, Context: json.RawMessage(`{"note":"should not reach AMQ"}`)},
@@ -182,6 +182,20 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 		if entry.Kind == format.KindDecision || slices.Contains(entry.Labels, board.OwnerAuditDeclinedLabel) {
 			t.Fatalf("agent-shell attempt delivered: %+v", entry)
 		}
+	}
+
+	plain := newAnswerFixture(t, buildAnswerCLI(t), "")
+	state, err = plain.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner := plain.env.Run.(execRunner)
+	runner.amqEnv = append(runner.amqEnv, "CLAUDE_CODE_SESSION_ID=agent-session")
+	plain.env.Run = runner
+	result := submitAnswer(t.Context(), plain.store, plain.env, state,
+		board.AnswerRequest{Action: "answer", Item: plain.key, Option: "Later"}, func(context.Context) bool { return true })
+	if result.Reason != "" || result.ID == "" || len(plain.answers(t)) != 1 {
+		t.Fatalf("marked board blocked a plain answer: %+v", result)
 	}
 }
 

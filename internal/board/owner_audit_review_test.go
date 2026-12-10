@@ -69,7 +69,7 @@ func TestOwnerAuditHistoryIncompleteIsNotDue(t *testing.T) {
 
 func TestOwnerAuditReviewPageEscapesBodyAndPreservesLines(t *testing.T) {
 	var page strings.Builder
-	if err := writeOwnerAuditReviewPage(&page, Message{Subject: "A fix <script>alert(1)</script>", Body: "First <script>alert(2)</script>\nSecond line"}); err != nil {
+	if err := writeOwnerAuditReviewPage(&page, Message{Subject: "A fix <script>alert(1)</script>", Created: "2026-12-10T03:48:06.553609Z", Body: "First <script>alert(2)</script>\nSecond line"}); err != nil {
 		t.Fatal(err)
 	}
 	text := page.String()
@@ -80,5 +80,12 @@ func TestOwnerAuditReviewPageEscapesBodyAndPreservesLines(t *testing.T) {
 	}
 	if !strings.Contains(text, "First &lt;script&gt;alert(2)&lt;/script&gt;\nSecond line") || !strings.Contains(text, `href="./#view-inbox"`) {
 		t.Fatalf("review page lost text or navigation: %s", text)
+	}
+	at, err := time.Parse(time.RFC3339Nano, "2026-12-10T03:48:06.553609Z")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(text, ">2026-12-10T03:48:06.553609Z</time>") || !strings.Contains(text, ">"+clockWords(at)+"</time>") {
+		t.Fatalf("review page shows an unformatted timestamp: %s", text)
 	}
 }

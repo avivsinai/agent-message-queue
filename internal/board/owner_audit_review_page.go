@@ -11,12 +11,12 @@ var ownerAuditReviewTemplate = template.Must(template.New("owner-audit-review").
 <title>{{.Subject}}</title><style>{{.CSS}}</style></head><body>
 <main class="review-sheet">
 <nav class="review-nav" aria-label="Board"><a href="./#view-inbox">Back to Inbox</a></nav>
-<article><h1>{{.Subject}}</h1><p class="review-meta">{{if .From}}From {{.From}} · {{end}}{{if .Kind}}{{.Kind}}{{end}}{{if .Created}} <time datetime="{{.Created}}">{{.Created}}</time>{{end}}</p>
+<article><h1>{{.Subject}}</h1><p class="review-meta">{{if .From}}From {{.From}} · {{end}}{{if .Kind}}{{.Kind}}{{end}}{{if .Created}} <time datetime="{{.CreatedAt}}">{{.Created}}</time>{{end}}</p>
 <pre id="review-body" class="review-body">{{.Body}}</pre></article></main></body></html>`))
 
 type ownerAuditReviewPage struct {
-	Subject, From, Kind, Created, Body string
-	CSS                                template.CSS
+	Subject, From, Kind, Created, CreatedAt, Body string
+	CSS                                           template.CSS
 }
 
 func writeOwnerAuditReviewPage(w io.Writer, message Message) error {
@@ -24,9 +24,13 @@ func writeOwnerAuditReviewPage(w io.Writer, message Message) error {
 	if subject == "" {
 		subject = "Review findings"
 	}
+	created := ""
+	if at, ok := messageTime(message); ok {
+		created = clockWords(at)
+	}
 	return ownerAuditReviewTemplate.Execute(w, ownerAuditReviewPage{
 		Subject: subject, From: clean(message.From), Kind: kindWord(message.Kind, false),
-		Created: clean(message.Created), Body: message.Body, CSS: template.CSS(pageCSS),
+		Created: created, CreatedAt: clean(message.Created), Body: message.Body, CSS: template.CSS(pageCSS),
 	})
 }
 
