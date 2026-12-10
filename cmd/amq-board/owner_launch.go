@@ -307,6 +307,9 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	if !slices.Contains(model.Sessions, q.Session) {
 		return refuse("session is not in the published project")
 	}
+	if !slices.ContainsFunc(model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == q.Session }) {
+		return refuse("session is not a published managed launch")
+	}
 	root := filepath.Join(store.BaseRoot, q.Session)
 	selection := boardSelection{session: q.Session, me: thread.HumanHandle}
 	target, pinned, err := resolveBoardSelection(ctx, env, selection)

@@ -2,13 +2,94 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
+
+func TestSubmitOwnerLaunchRefusesLiveUnboundSessionBeforeRunner(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "single_launch_worker", func(f *answerFixture) { f.useAMQRead = true })
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range state.Input.Results {
+		result := &state.Input.Results[i]
+		if result.Name != "amq" || result.Result.AMQ == nil {
+			continue
+		}
+		context := result.Result.AMQ
+		for i := range context.Sessions {
+			if context.Sessions[i].Name == "source" {
+				context.Sessions[i].Agents = []string{"user", "worker"}
+				context.Sessions[i].Close = &board.LaunchCloseState{Outcome: "already_closed", Binding: "absent"}
+			}
+		}
+		for i := range result.Result.Roster {
+			if result.Result.Roster[i].Session == "source" && result.Result.Roster[i].Handle == "worker" {
+				result.Result.Roster[i].PresenceSource = "notifier_live"
+				result.Result.Roster[i].PresenceStatus = "active"
+			}
+		}
+		context.Conversations = []board.Conversation{{Session: "source", Handle: "worker", ID: "saved-worker", State: "ready", Source: "launch"}}
+	}
+	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-000000000021", "")
+	q.Session = "source"
+	marker := filepath.Join(t.TempDir(), "resume-executed")
+	runner := f.env.Run.(execRunner)
+	runner.amqExe = recordingLaunchCLI(t, runner.amqExe, marker)
+	f.env.Run = runner
+	result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(context.Context) bool { return true })
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("live unbound session executed resume: %v", err)
+	}
+	if !strings.Contains(result.Reason, "managed launch") || result.Indeterminate {
+		t.Fatalf("live unbound resume preflight = %+v", result)
+	}
+}
+
+func recordingLaunchCLI(t *testing.T, realCLI, marker string) string {
+	t.Helper()
+	dir := t.TempDir()
+	source := fmt.Sprintf(`package main
+import (
+ "fmt"
+ "os"
+ "os/exec"
+)
+func main() {
+ if len(os.Args) >= 3 && os.Args[1] == "session" && os.Args[2] == "list" {
+  fmt.Print(%q)
+  return
+ }
+ if len(os.Args) >= 3 && os.Args[1] == "session" && os.Args[2] == "resume" {
+  if err := os.WriteFile(%q, []byte("called"), 0600); err != nil { panic(err) }
+  fmt.Print(%q)
+  return
+ }
+ cmd := exec.Command(%q, os.Args[1:]...)
+ cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+ if err := cmd.Run(); err != nil {
+  if ee, ok := err.(*exec.ExitError); ok { os.Exit(ee.ExitCode()) }
+  panic(err)
+ }
+}
+`, `{"sessions":[{"name":"source","kind":"canonical","agents":["user","worker"],"conversations":[{"handle":"worker","id":"saved-worker","state":"ready","source":"launch"}]}]}`, marker, `{"session":"source","outcome":"created","aggregate_code":0,"agents":[{"code":0,"conversation_disposition":"resumed"}]}`, realCLI)
+	sourcePath := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(sourcePath, []byte(source), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	executable := filepath.Join(dir, "amq-recorder.exe")
+	if output, err := exec.Command("go", "build", "-o", executable, sourcePath).CombinedOutput(); err != nil {
+		t.Fatalf("build recording CLI: %v: %s", err, output)
+	}
+	return executable
+}
 
 func TestSubmitOwnerLaunchChecksOwnerPrivilegesAndPinnedSession(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.useAMQRead = true })
