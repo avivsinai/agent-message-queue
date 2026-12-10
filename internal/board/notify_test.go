@@ -940,6 +940,32 @@ func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
 	}
 }
 
+// During a provider outage, seats remained idle after a peer completed a turn
+// because their next retry was still on the thirty-minute backoff.
+func TestModelRetryUsesPeerCompletionDuringBackoff(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	sent := time.Date(2026, 12, 10, 7, 5, 0, 0, time.UTC)
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	prior := modelRetry{modelRetryKey: key, Attempts: 4, SentAt: sent, ErrorAt: sent.Add(-time.Minute), Retry: true, Submitted: true}
+	if err := plan.Store.writeModelRetries(map[modelRetryKey]modelRetry{key: prior}); err != nil {
+		t.Fatal(err)
+	}
+	stop := ModelStop{SessionID: "seat", Model: "example", Detail: "HTTP 503", Retry: true, At: sent.Add(time.Second)}
+	peer := ModelStop{SessionID: "peer", Model: "example", Completed: true, At: sent.Add(7 * time.Minute)}
+	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: stop}, {Session: "s1", Handle: "peer", ModelStop: peer}}}
+	problems := []Problem{{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: stop}}
+	plan.Now = func() time.Time { return sent.Add(10 * time.Minute) }
+	for range 2 {
+		if errs := retryModelErrors(context.Background(), plan, model, problems, nil); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+	}
+	if len(runner.calls) != 1 || runner.calls[0].argv[5] != "worker" {
+		t.Fatalf("want one early retry for the stopped seat, got %+v", runner.calls)
+	}
+}
+
 // p9dr review: intermediate rows and unavailable/in-flight evidence must
 // not restart the same conversation's retry schedule at two minutes.
 func TestNotifyModelRetryInFlightKeepsBackoff(t *testing.T) {

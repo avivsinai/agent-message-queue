@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // p9dr review: arbitrary request ids and quota/credential terms in a
@@ -56,7 +57,7 @@ func TestPiModelStopRequiresAffirmativeCompletion(t *testing.T) {
 		complete bool
 		present  bool
 	}{
-		{"completed", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"assistant","stopReason":"stop"}}`, true, true},
+		{"completed", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"assistant","model":"example","stopReason":"stop"}}`, true, true},
 		{"intermediate user", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"user","content":[]}}`, false, false},
 		{"tool use", `{"type":"message","timestamp":"2026-10-22T11:00:01Z","message":{"role":"assistant","stopReason":"toolUse"}}`, false, false},
 	} {
@@ -71,6 +72,9 @@ func TestPiModelStopRequiresAffirmativeCompletion(t *testing.T) {
 			stop, ok := report.PiModelStops[path]
 			if ok != test.present || stop.Completed != test.complete || stop.Retry {
 				t.Fatalf("stop = %#v, ok=%v, want completed=%v present=%v", stop, ok, test.complete, test.present)
+			}
+			if test.complete && (stop.Model != "example" || stop.At.Format(time.RFC3339) != "2026-10-22T11:00:01Z") {
+				t.Fatalf("completion model or time missing: %+v", stop)
 			}
 		})
 	}
