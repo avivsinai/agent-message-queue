@@ -98,6 +98,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		codexGoal      = "31111111-2222-4333-8444-555555555555"
 		nativeSession  = "41111111-2222-4333-8444-555555555555"
 		conversationID = "51111111-2222-4333-8444-555555555555"
+		unboundList    = "61111111-2222-4333-8444-555555555555"
 	)
 	claudeHome := filepath.Join(home, "claude")
 	codexHome := filepath.Join(home, "codex")
@@ -214,9 +215,10 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			NativeScopes: map[string]board.NativeScope{codexHome: {Complete: true}},
 		}},
 		board.NamedResult{Name: "claude-tasks", Result: board.Result{
-			Status: board.StatusOK, ObservedAt: now,
+			Status: board.StatusDegraded, ObservedAt: now,
+			Coverage:     board.Coverage{Unresolved: 1, Detail: board.UnboundClaudeListGap(claudeHome, unboundList)},
 			Items:        []board.Item{{Source: "claude-tasks", Ref: board.Ref{Kind: "claude-task", ID: "1"}, Namespace: claudeNS, BindingRevision: binding.Revision, Title: "Native task", State: board.StateActive, Structural: true, UpdatedAt: now}},
-			NativeScopes: map[string]board.NativeScope{claudeNS: {Complete: true, BindingRevision: binding.Revision}},
+			NativeScopes: map[string]board.NativeScope{claudeNS: {Complete: false, BindingRevision: binding.Revision}},
 		}},
 	)
 	state, err = f.store.CommitStateFrom(t.Context(), acquisition, state)
@@ -250,7 +252,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + f.rootDir,
 		"AM_ME=user", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "SystemRoot=" + os.Getenv("SystemRoot")}
 	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: model.Catalogue, store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{
-		"claude-list": claudeList, "codex-thread": codexThread, "native-session": nativeSession,
+		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
 		"actual-home": home,
 	}}
@@ -315,6 +317,8 @@ func privacyLeakLocations(output []byte, marker, class string) []string {
 			fields = append(fields, "field:Service.PlanPath")
 		case strings.HasPrefix(trimmed, "Board route is the base session of "):
 			fields = append(fields, "field:Service.Route")
+		case strings.Contains(line, "unbound native task list "):
+			fields = append(fields, "field:ClaudeListCoverage.Detail")
 		case strings.Contains(line, "enumerated message body missing in "):
 			if strings.Contains(line, "requests may be missing") {
 				fields = append(fields, "field:RequestCoverage.Detail")
@@ -340,10 +344,13 @@ func privacyLeakFace(name string) string {
 }
 
 func privacyLeakFollowUp(face, field, class string) string {
+	lower := strings.ToLower(field)
+	if strings.Contains(lower, "coverage") && (class == "actual-home" || class == "unbound-list") {
+		return "t-leak-claude-gap"
+	}
 	if class == "home" || class == "actual-home" && !strings.HasPrefix(face, "service_") && !strings.Contains(face, "claude-list") {
 		return "#2137"
 	}
-	lower := strings.ToLower(field)
 	if strings.Contains(lower, "coverage") || field == "$.columns[].empty" {
 		return "t-leak-history-coverage"
 	}

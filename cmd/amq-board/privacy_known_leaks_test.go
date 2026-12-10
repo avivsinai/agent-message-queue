@@ -2,7 +2,7 @@ package main
 
 // knownPrivacyLeaks is a shrink-only ratchet. Each exact face, field,
 // and planted class names its follow-up. Fixing a leak requires deleting its entry.
-const knownPrivacyLeakEntries = 187
+const knownPrivacyLeakEntries = 203
 
 var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "bind-claude-list", field: "$[]", class: "actual-home", followUp: "t-leak-plan-paths"},
@@ -192,4 +192,20 @@ var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "served_routes/model.json", field: "$.requests.coverage.detail", class: "project-dir", followUp: "t-leak-history-coverage"},
 	{face: "served_routes/model.json", field: "$.sources[].coverage.detail", class: "project-dir", followUp: "t-leak-history-coverage"},
 	{face: "retro", field: "field:SourceCoverage.Detail", class: "project-dir", followUp: "t-leak-history-coverage"},
+	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "actual-home", followUp: "t-leak-claude-gap"},
+	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "unbound-list", followUp: "t-leak-claude-gap"},
+	{face: "root_and_views/sources/json", field: "$.sources[].coverage.detail", class: "actual-home", followUp: "t-leak-claude-gap"},
+	{face: "root_and_views/sources/json", field: "$.sources[].coverage.detail", class: "unbound-list", followUp: "t-leak-claude-gap"},
+	{face: "root_and_views/sources/text", field: "field:ClaudeListCoverage.Detail", class: "actual-home", followUp: "t-leak-claude-gap"},
+	{face: "root_and_views/sources/text", field: "field:ClaudeListCoverage.Detail", class: "unbound-list", followUp: "t-leak-claude-gap"},
+	{face: "root_and_views/root/html", field: "field:Action.Command", class: "actual-home", followUp: "#2137"},
+	{face: "root_and_views/root/html", field: "field:Action.Command", class: "unbound-list", followUp: "t-leak-argv-root"},
+	{face: "root_and_views/root/html", field: "field:ClaudeListCoverage.Detail", class: "actual-home", followUp: "t-leak-claude-gap"},
+	{face: "root_and_views/root/html", field: "field:ClaudeListCoverage.Detail", class: "unbound-list", followUp: "t-leak-claude-gap"},
+	{face: "served_routes/#00", field: "field:Action.Command", class: "actual-home", followUp: "#2137"},
+	{face: "served_routes/#00", field: "field:Action.Command", class: "unbound-list", followUp: "t-leak-argv-root"},
+	{face: "served_routes/#00", field: "field:ClaudeListCoverage.Detail", class: "actual-home", followUp: "t-leak-claude-gap"},
+	{face: "served_routes/#00", field: "field:ClaudeListCoverage.Detail", class: "unbound-list", followUp: "t-leak-claude-gap"},
+	{face: "served_routes/model.json", field: "$.sources[].coverage.detail", class: "actual-home", followUp: "t-leak-claude-gap"},
+	{face: "served_routes/model.json", field: "$.sources[].coverage.detail", class: "unbound-list", followUp: "t-leak-claude-gap"},
 }
