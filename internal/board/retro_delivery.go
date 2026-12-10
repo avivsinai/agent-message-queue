@@ -77,10 +77,12 @@ type retroDeliveryRepoKey struct {
 }
 
 type retroDeliveryReviewState struct {
-	joinable    bool
-	ambiguous   bool
-	latestRound int
-	rounds      map[int]*retroDeliveryReviewRound
+	joinable          bool
+	ambiguous         bool
+	ambiguousDelivery bool
+	deliveredAt       time.Time
+	latestRound       int
+	rounds            map[int]*retroDeliveryReviewRound
 }
 
 type retroDeliveryReviewRound struct {
@@ -114,6 +116,8 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	ci := newRetroDeliveryCIIndex(s.Input.Results)
 	repos := map[retroDeliveryRepoKey]retroDeliveryRepo{}
 	current := map[retroDeliveryTaskKey]int{}
+	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
+	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
 	reviews := map[int]*retroDeliveryReviewState{}
 	seats := map[string]*RetroDeliverySeat{}
 	events := append(append([]modelEvent(nil), history.events...), history.deliveryAttempts...)
@@ -137,6 +141,17 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		key := retroDeliveryTaskKey{namespace: event.namespace, task: event.task}
 		switch event.kind {
 		case modelEventDelivered:
+			if previous, ok := lastDeliveries[key]; ok {
+				if !previous.at.Equal(event.at) {
+					ambiguousDeliveries[key] = false
+				} else if previous.sha != event.sha || previous.seat != event.seat {
+					ambiguousDeliveries[key] = true
+					if index := current[key]; index >= 0 {
+						reviews[index].ambiguousDelivery = true
+					}
+				}
+			}
+			lastDeliveries[key] = event
 			current[key] = -1
 			if event.at.Before(since) || !event.at.Before(until) {
 				continue
@@ -180,7 +195,10 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				row.CI = result.ci
 				row.Reasons = append(row.Reasons, result.reasons...)
 			}
-			reviews[len(report.Rows)] = &retroDeliveryReviewState{joinable: joinable, rounds: map[int]*retroDeliveryReviewRound{}}
+			reviews[len(report.Rows)] = &retroDeliveryReviewState{
+				joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
+				rounds: map[int]*retroDeliveryReviewRound{},
+			}
 			report.Rows = append(report.Rows, row)
 		case modelEventReviewed:
 			index, ok := current[key]
@@ -194,6 +212,8 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		row := &report.Rows[i]
 		review := reviews[i]
 		switch {
+		case review.ambiguousDelivery:
+			row.Reasons = append(row.Reasons, "ambiguous_delivery")
 		case review.ambiguous:
 			row.Reasons = append(row.Reasons, "ambiguous_review")
 		case review.latestRound > 0:
@@ -268,6 +288,9 @@ func canonicalRetroRepository(repository string) bool {
 }
 
 func (r *retroDeliveryReviewState) add(event modelEvent) {
+	if !event.at.After(r.deliveredAt) {
+		return
+	}
 	cycle := r.rounds[event.round]
 	if cycle == nil {
 		cycle = &retroDeliveryReviewRound{ids: []string{}}

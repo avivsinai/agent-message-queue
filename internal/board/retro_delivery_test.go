@@ -222,6 +222,45 @@ func TestRetroDeliveryClosedCohortRetainsLaterEvidence(t *testing.T) {
 	}
 }
 
+func TestRetroDeliveryReviewMustPostdateDelivery(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-same-time", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-same-time", sha, "S"), "task:t-same-time")
+	modelHistoryEvent(t, &state, created, "r-same-time", "alpha", "alpha-lead", "review_response", 30, modelHistoryReview("t-same-time", "pass", 1, false), "task:t-same-time")
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	if row := retroDeliveryRow(t, report, "d-same-time"); row.Review != nil {
+		t.Fatalf("same-instant review joined its delivery: %+v", row.Review)
+	}
+}
+
+func TestRetroDeliveryRefusesAmbiguousSameTimeDeliveries(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	shaA, shaB := strings.Repeat("a", 40), strings.Repeat("b", 40)
+	for _, claim := range []struct{ id, sha string }{{"d-claim-a", shaA}, {"d-claim-b", shaB}} {
+		modelHistoryEvent(t, &state, created, claim.id, "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-claim", claim.sha, "S"), "task:t-claim")
+	}
+	modelHistoryEvent(t, &state, created, "r-claim", "alpha", "alpha-lead", "review_response", 31, modelHistoryReview("t-claim", "pass", 1, false), "task:t-claim")
+	retroDeliveryAddGitHub(t, &state, created, []CommitChecks{
+		{Repository: "octo-org/demo", SHA: shaA, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}},
+		{Repository: "octo-org/demo", SHA: shaB, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 2, Name: "test", Conclusion: "SUCCESS"}}},
+	})
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	if len(report.Rows) != 2 {
+		t.Fatalf("same-time claims produced %d rows, want two", len(report.Rows))
+	}
+	for _, id := range []string{"d-claim-a", "d-claim-b"} {
+		row := retroDeliveryRow(t, report, id)
+		if row.CI == nil || row.Review != nil || !slices.Contains(row.Reasons, "ambiguous_delivery") {
+			t.Errorf("%s CI/review/reasons = %+v/%+v/%v", id, row.CI, row.Review, row.Reasons)
+		}
+	}
+	if len(report.Seats) != 1 || report.Seats[0].Reviews != (RetroDeliveryCoverage{Matched: 0, Total: 2}) {
+		t.Fatalf("ambiguous review coverage = %+v", report.Seats)
+	}
+}
+
 func TestRetroDeliveryMarksTruncatedHistory(t *testing.T) {
 	state, created, complete := retroDeliveryFixture(t)
 	if !complete.HistoryCovered {
