@@ -533,7 +533,7 @@ func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool
 // not proof the prompt closed, and its item leaves at the same age at which
 // an unanswered obligation leaves. A seat with no dialog object (an older
 // amq binary) or with state none or not_assessed gives no item.
-func dialogOwnerItem(baseRoot string, a RosterAgent, now time.Time, cfg Config) *OwnerItem {
+func dialogOwnerItem(sessionRoot string, a RosterAgent, now time.Time, cfg Config) *OwnerItem {
 	d := a.Dialog
 	if d == nil || (d.State != "open" && d.State != "unconfirmed") {
 		return nil
@@ -572,7 +572,7 @@ func dialogOwnerItem(baseRoot string, a RosterAgent, now time.Time, cfg Config) 
 		Since:    since,
 		Blocking: blocking,
 	}
-	if check, ok := WakeCheck(baseRoot, a.Session, a.Handle); ok {
+	if check, ok := WakeCheck(sessionRoot, a.Session, a.Handle); ok {
 		it.Read = &check
 	}
 	return &it
