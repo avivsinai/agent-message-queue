@@ -415,6 +415,10 @@ and still runs finish. For an already merged PR, a seat other than the assignee 
 or `user`, both commands require the card's `external_ref` to name the PR
 (`gh-<number>`) or the PR body to contain a `Bead: <item>` trailer. The requester
 or `user` can supply the PR number when neither link exists.
+When several PRs name the item, pass the merged PR number to finish. For example,
+pass the repair PR number when both the original and its repair name the item.
+The requester or `user` can also finish with `--disposition done --reason "<reason>"`
+without looking up a PR.
 After an owner move, the original requester keeps finish authority for the
 moved assignment. When that requester finishes it, the owner receives a
 notice on the item thread. If the result says `bus_closed: false`, the
