@@ -195,12 +195,25 @@ exec /bin/sleep 60
 		t.Fatalf("board close = %+v", result)
 	}
 	state = refreshFixtureLaunchSnapshot(t, f)
+	rawClose, closeErr := f.env.Run.Run(t.Context(), project, []string{"amq", "launch", "close", "--session", "source", "--dry-run", "--json"})
+	t.Logf("post-close raw close preview: %s (error %v)", rawClose, closeErr)
 	for _, result := range state.Input.Results {
 		if result.Name != "amq" || result.Result.AMQ == nil {
 			continue
 		}
 		for _, session := range result.Result.AMQ.Sessions {
-			if session.Name == "source" && (session.Close == nil || session.Close.Outcome != "already_closed" || session.Close.Binding != "absent") {
+			if session.Name != "source" {
+				continue
+			}
+			closeState, rebootState := board.LaunchCloseState{}, board.LaunchRebootState{}
+			if session.Close != nil {
+				closeState = *session.Close
+			}
+			if session.Reboot != nil {
+				rebootState = *session.Reboot
+			}
+			t.Logf("post-close publication: close=%+v reboot=%+v", closeState, rebootState)
+			if closeState.Outcome != "already_closed" || closeState.Binding != "absent" {
 				t.Fatalf("post-close publication = %+v", session)
 			}
 		}
