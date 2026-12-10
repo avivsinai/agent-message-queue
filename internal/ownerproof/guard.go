@@ -1,4 +1,5 @@
-// Package ownerproof authenticates writes that carry owner authority.
+// Package ownerproof binds owner-proof writes to the caller's exact identity
+// and queue root.
 package ownerproof
 
 import (
@@ -9,19 +10,17 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
-	"github.com/avivsinai/agent-message-queue/internal/sessionpin"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-const envMe = sessionpin.EnvMe
-
-// GuardWrite binds an owner-proof writer to the shell's exact identity and
+// GuardWrite binds every owner-proof writer to the shell's exact identity and
 // root. A flag may narrow those pins, never replace or widen them. An unset
-// AM_ME is the plain-terminal path only outside a marked agent session.
-// These markers stop confusion, not a hostile process that scrubs its env.
+// AM_ME is the documented plain-terminal path only outside a marked agent
+// session. This confused-agent guard is not a boundary against a process that
+// deliberately strips its markers and pins.
 func GuardWrite(root, me string) error {
 	actor, actorErr := route.NormalizeHandle(me)
-	raw, pinned := os.LookupEnv(envMe)
+	raw, pinned := os.LookupEnv("AM_ME")
 	if pinned {
 		seat, err := route.NormalizeHandle(raw)
 		if err != nil || seat != raw {
@@ -37,19 +36,19 @@ func GuardWrite(root, me string) error {
 			return exitcode.ContextMismatchError("instruction owner evidence actor %q does not match AM_ME pin %q; use an unpinned owner terminal", me, seat)
 		}
 	}
-	managedPins := strings.TrimSpace(os.Getenv(sessionpin.EnvBaseRoot)) != "" || strings.TrimSpace(os.Getenv(sessionpin.EnvRootID)) != "" || strings.TrimSpace(os.Getenv(sessionpin.EnvBaseRootID)) != ""
+	managedPins := strings.TrimSpace(os.Getenv(sessionguard.EnvBaseRoot)) != "" || strings.TrimSpace(os.Getenv(sessionguard.EnvRootID)) != "" || strings.TrimSpace(os.Getenv(sessionguard.EnvBaseRootID)) != ""
 	if !pinned && managedPins {
 		return exitcode.ContextMismatchError("owner-proof writes with managed session pins require AM_ME; use an unpinned owner terminal")
 	}
 	if sessionguard.InAgentSession() && (!pinned || actor == thread.HumanHandle) {
 		return exitcode.ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session")
 	}
-	if rawRoot, rootPinned := os.LookupEnv(sessionpin.EnvRoot); rootPinned {
+	if rawRoot, rootPinned := os.LookupEnv(sessionguard.EnvRoot); rootPinned {
 		if strings.TrimSpace(rawRoot) == "" || strings.TrimSpace(root) == "" {
 			return exitcode.ContextMismatchError("owner-proof writes require nonempty AM_ROOT and --root values")
 		}
 		walker := route.Walker{}
-		target, source := absPath(walker.ResolveRoot(root)), absPath(walker.ResolveRoot(rawRoot))
+		target, source := absolutePath(walker.ResolveRoot(root)), absolutePath(walker.ResolveRoot(rawRoot))
 		// A base pin covers its direct child sessions. A session pin does
 		// not cover a sibling; the final routed root is checked as well.
 		baseChild := walker.SameTreeIdentity(filepath.Dir(target), source)
@@ -60,7 +59,7 @@ func GuardWrite(root, me string) error {
 	return nil
 }
 
-func absPath(path string) string {
+func absolutePath(path string) string {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return path
