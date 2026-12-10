@@ -227,6 +227,11 @@ receiver's four-second command timeout. Other evidence writers keep the short
 default. Failure to acquire or commit is returned to the caller; uncertain
 history is not treated as permission or completion.
 
+A shell pinned with `AM_ME` cannot use `--me` to act as another seat for
+native capture, lifecycle mutations, or destructive capture cleanup. A
+malformed or mismatched pin fails with a context mismatch. An unset pin remains
+the explicit unpinned-owner-terminal path.
+
 The lock coordinates storage operations only. It does not promote a raw event,
 modify message text, create an approval, or permit execution. Read-only lookup
 does not need the lock and does not create it merely to read records.

@@ -29,7 +29,28 @@ func actorInstructionFlags(common *commonFlags) error {
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
-	return guardReservedOwnerHandle(me)
+	return guardInstructionActorPin(me)
+}
+
+// guardInstructionActorPin prevents --me from widening an AM_ME-pinned
+// shell's identity. An unset pin remains the explicit unpinned-terminal path.
+func guardInstructionActorPin(me string) error {
+	raw := os.Getenv(envMe)
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	pinned, err := normalizeHandle(raw)
+	if err != nil {
+		return ContextMismatchError("instruction owner evidence requires a valid AM_ME pin: %v; use an unpinned owner terminal", err)
+	}
+	actor, err := normalizeHandle(me)
+	if err != nil {
+		return ContextMismatchError("instruction owner evidence actor is invalid: %v", err)
+	}
+	if actor != pinned {
+		return ContextMismatchError("instruction owner evidence actor %q does not match AM_ME pin %q; use an unpinned owner terminal", actor, pinned)
+	}
+	return nil
 }
 
 func guardUnpinnedOwnerInstructionTerminal() error {

@@ -159,6 +159,9 @@ func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 	if wire.StubID != "" {
 		return writeJSON(os.Stdout, instruction.CaptureResult{Reason: "amq_granted_stub"})
 	}
+	if err := guardInstructionActorPin(wire.Seat); err != nil {
+		return err
+	}
 	if common.Me != "" {
 		me, err := normalizeHandle(common.Me)
 		if err != nil {

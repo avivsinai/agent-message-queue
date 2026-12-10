@@ -65,6 +65,7 @@ func TestInstructionLifecycleSurvivesHistoryCleanupAndMatchesPreview(t *testing.
 		filepath.Join(fsq.AgentInboxCur(root, thread.HumanHandle), promoted.ActionID+".md")); err != nil {
 		t.Fatal(err)
 	}
+	t.Setenv("AM_ME", "coder")
 	if err := json.Unmarshal(command("resolve", "--me", "coder", "--root", root, "--state", "done",
 		"--expected", promoted.ActionID, input.EventID, "--json"), &resolved); err != nil {
 		t.Fatal(err)

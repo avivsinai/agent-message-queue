@@ -351,6 +351,11 @@ func runCleanup(args []string) error {
 		return nil
 	}
 
+	if historySelected && !*dryRunFlag {
+		if err := guardInstructionActorPin(common.Me); err != nil {
+			return err
+		}
+	}
 	if !*yesFlag {
 		ok, err := confirmPrompt(fmt.Sprintf("Delete %d cleanup artifact(s)?", len(candidates)))
 		if err != nil {
