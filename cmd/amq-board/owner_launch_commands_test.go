@@ -189,13 +189,24 @@ exec /bin/sleep 60
 	if err != nil || closePreview.Outcome != "would_close" || closePreview.Generation == nil || *closePreview.Generation == "" {
 		t.Fatalf("close preview = %+v, %v", closePreview, err)
 	}
-	state, err := f.store.ReadContext(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
+	state := refreshFixtureLaunchSnapshot(t, f)
 	q := board.AnswerRequest{Action: board.ActionCloseSession, ActionID: ownerSendTestID("A-000000000031"), Session: "source", Generation: *closePreview.Generation}
 	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "closed" {
 		t.Fatalf("board close = %+v", result)
+	}
+	state = refreshFixtureLaunchSnapshot(t, f)
+	for _, result := range state.Input.Results {
+		if result.Name != "amq" || result.Result.AMQ == nil {
+			continue
+		}
+		for _, session := range result.Result.AMQ.Sessions {
+			if session.Name == "source" && (session.Close == nil || session.Close.Outcome != "already_closed" || session.Close.Binding != "absent") {
+				t.Fatalf("post-close publication = %+v", session)
+			}
+		}
+	}
+	if !slices.ContainsFunc(f.model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == "source" }) {
+		t.Fatalf("closed team with saved launch conversations is not a managed launch: %+v", f.model.LaunchSessions)
 	}
 	resumePlan, err := adapter.PlanResume(launch.ResumeRequest{PlanRequest: launch.PlanRequest{Handle: "worker", ProjectRoot: project, Session: "source", Cwd: project, LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e8a2", ResumePolicy: launch.ResumeEnabled}, Conversation: launch.ConversationIdentity{Provider: launch.ClaudeProvider, ID: conversation.ID}})
 	if err != nil {

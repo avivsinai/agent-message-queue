@@ -31,9 +31,14 @@ func publishFixtureLaunchRole(t *testing.T, f *answerFixture, handle, role strin
 	if err := agentidentity.Publish(root, record); err != nil {
 		t.Fatal(err)
 	}
+	refreshFixtureLaunchSnapshot(t, f)
+}
+
+func refreshFixtureLaunchSnapshot(t *testing.T, f *answerFixture) board.Snapshot {
+	t.Helper()
 	result := (source.AMQ{}).Read(t.Context(), f.env)
 	if result.Status != board.StatusOK {
-		t.Fatalf("role publication did not read: %+v", result)
+		t.Fatalf("launch facts did not read: %+v", result)
 	}
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -58,6 +63,7 @@ func publishFixtureLaunchRole(t *testing.T, f *answerFixture, handle, role strin
 		t.Fatal(err)
 	}
 	f.model = updated.Project(board.DefaultConfig(), time.Now(), "test")
+	return updated
 }
 
 func TestOwnerSendNamedSessionRequiresUniquePublishedLead(t *testing.T) {
