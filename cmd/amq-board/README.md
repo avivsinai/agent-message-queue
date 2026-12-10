@@ -731,15 +731,25 @@ miss, and count when due.
 One open todo labelled `quality-change` tracks the approved template edit. Its
 flat context carries `event`, `model`, `miss`, `template`, `edit`,
 `baseline_rate`, `baseline_n`, `baseline_since`, `baseline_until`, `started`
-and `window_seconds`. The baseline ends exactly at `started`, and the current
-measurement uses `[started, started+window_seconds)`, with no skipped period
-as in retro's calendar-aligned cohorts. The report's `quality_change` shows
-the baseline and current miss rate. Each rate uses the settled delivery
-cohort and all its review rounds; `baseline_n` is the settled task count from
-the report. Current is unknown until that whole window has complete history
-and at least one settled task. The keep-or-rollback
-cue appears after 30 post-change settled tasks or 14 days, whichever comes first.
-The lead decides and closes the todo; the board never edits the template.
+and `window_seconds`. The baseline ends exactly at `started`; `window_seconds`
+records the baseline duration. The current measurement covers
+`[started, started+window_seconds)`, so it has the same length as the baseline.
+Thirty settled tasks or `started+14d` makes `review_due` true; neither closes
+the fixed window. Record a rate only when `current.verified` is true, with
+`n = current.n` settled tasks. The report's `quality_change` shows the baseline
+and current miss rate. At verification time the baseline is recomputed over
+`[baseline_since, baseline_until)` from observed history. The todo's original
+values are shown only as the recorded baseline; missing baseline history makes
+the recomputed baseline unknown. Baseline and current rates use settled tasks,
+whose last verdict is `pass` or `takeover`, and all findings from every round
+on those tasks. A later review still joins its task's delivery cohort. Both
+sides use one review rule: until 72 hours after that side's window closes,
+unsettled tasks leave its rate in progress. After 72 hours, at most 10% of its
+delivered tasks may be excluded as unsettled; text shows the settled count and
+the excluded count. More than 10% makes that side unknown. While the current
+window is open, text shows settled-task progress and `unknown`. `pending_reviews`
+counts selected tasks that have not settled. The lead decides and closes the todo.
+The board never edits the template.
 
 ## Check the floor
 
@@ -769,7 +779,8 @@ The lead decides and closes the todo; the board never edits the template.
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
   without a drain. A local request for a closed Beads card no longer counts
-  as active work.
+  as active work. Each open request has its own incident and owner-only
+  `amq thread settle --me user ...` remedy.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
@@ -807,6 +818,23 @@ The lead decides and closes the todo; the board never edits the template.
   agy permission and question dialogs, the Codex permission requests,
   the pi prompts, and the coop exec Startup markers of Claude Code,
   Codex and Cursor.
+
+The Floor and plain-text `amq-board check` group `seat_silent_on_work`
+incidents into one bounded dormant summary when the obligation itself and the
+seat's newest mail, usage, presence, or recorded start are all more than 48
+hours old and no wake is live. It omits an unconfirmed prompt marker only
+when that marker itself is more than 48 hours old. Confirmed `state=open`
+dialogs, recent or undated unconfirmed markers, and live or recently active
+seats stay active. Dormancy also requires a fresh complete AMQ read and a
+fresh, complete, non-held usage read mapped to the seat; missing, partial,
+stale, disabled, or unlisted measurements stay active. A missing live wake
+alone never proves dormancy. `amq-board check --json` is the complete
+drill-down: it retains every known open obligation, owning session, and
+owner-only withdrawal remedy. Both text and JSON exit 6 when any underlying
+problem exists. Plain check, the Floor, the health count, and notification
+routing share one active row per live session/handle: its first silent-work
+request. JSON still contains every request. Dormant incidents are not re-sent,
+but their notification history is retained until the incident resolves.
 - `reply_overdue`: an overdue agent reply, owner question or ruling
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered
@@ -1225,7 +1253,7 @@ the named `nav-new-team` or `nav-teams` template hooks; these templates
 render nothing until such a view is registered.
 
 Codex plan limits use its installed app-server interface and the
-existing bounded collector cache; Claude Code and pi publish no
+existing bounded collector cache; Claude Code, pi and agy publish no
 pre-limit figures. `amq presence set` and `amq presence list` read
 freshness but never write a source-pinned fact. `usage.homes` adds a
 harness home for a harness that writes no record; for example

@@ -810,3 +810,42 @@ func TestBoardAcceptsBaseRootRenumberedByReboot(t *testing.T) {
 		t.Fatalf("published base_root_id = %q, want %q (%v)", published.BaseRootID, identity, err)
 	}
 }
+
+// Board snapshot read overhead: an empty journal must not decode the same
+// base document once for its header and again for its state.
+func TestEmptyJournalReadReusesDecodedBase(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := store.readPendingDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.state.Generation == 0 || doc.journalBytes != 0 || !doc.reuseState {
+		t.Fatalf("document state/journal/reuse = %d/%d/%v", doc.state.Generation, doc.journalBytes, doc.reuseState)
+	}
+	for _, presentEmpty := range []bool{false, true} {
+		if presentEmpty {
+			if err = os.WriteFile(filepath.Join(store.Dir, journalName), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		state, err := store.Read()
+		if err != nil {
+			t.Fatalf("Read present-empty=%v: %v", presentEmpty, err)
+		}
+		if state.Generation != doc.state.Generation || state.Schema != doc.state.Schema || state.BaseRootID != doc.state.BaseRootID {
+			t.Fatalf("Read present-empty=%v changed decoded base", presentEmpty)
+		}
+	}
+}

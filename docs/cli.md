@@ -1048,6 +1048,8 @@ Options:
         Disable automatic replacement by a newer installed AMQ image
   -preview-len int
         Max subject preview length (default 48)
+  -re-ring-after duration
+        Re-ring an undrained bridgeless Pi terminal doorbell once after this delay (0 = never) (default 3m0s)
   -retry-until string
         Doorbell acknowledgement: drained or injected (default "drained")
   -root string
@@ -1909,7 +1911,7 @@ Finish requires a verified merged PR or a requester/owner disposition and reason
 
 Options:
   -head string
-        Full reviewed commit ID
+        Full reviewed commit ID. When dispatch.require_different_review_model is enabled in base-root meta/config.json, a bound GO must confirm a different model.
   -json
         Emit JSON output
   -me string
@@ -2174,6 +2176,8 @@ Options:
         Agent handle (or AM_ME)
   -preview-len int
         Max subject preview length (default 48)
+  -re-ring-after duration
+        Re-ring an undrained bridgeless Pi terminal doorbell once after this delay (0 = never) (default 3m0s)
   -reset
         Replace the settings file with exactly the given setting flags (none = no overrides)
   -root string

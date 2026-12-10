@@ -14,7 +14,7 @@ import (
 // launch. A failure only warns: the harness still starts.
 func recordExecIdentity(binaryPath string, env []string) {
 	provider := launch.ProviderForExecutable(binaryPath)
-	if provider != launch.ClaudeProvider && provider != launch.CodexProvider {
+	if provider != launch.ClaudeProvider && provider != launch.CodexProvider && provider != launch.AgyProvider {
 		return
 	}
 	if err := publishExecIdentity(provider, env); err != nil {

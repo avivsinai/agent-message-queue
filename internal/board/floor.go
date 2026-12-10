@@ -823,7 +823,7 @@ func harnessNotMeasuredWhy(a RosterAgent, u *UsageView) string {
 // readersCover says whether the usage readers cover the harness.
 func readersCover(h string) bool {
 	switch h {
-	case usage.Claude, usage.Codex, usage.Pi:
+	case usage.Claude, usage.Codex, usage.Pi, usage.Agy:
 		return true
 	}
 	return false
@@ -877,10 +877,10 @@ func lastActivity(a RosterAgent, observed time.Time) (at time.Time, source strin
 // with any usage record, including a zero-token one, is measured.
 func workNotMeasuredWhy(a RosterAgent) string {
 	switch a.Harness {
-	case usage.Claude, usage.Codex, usage.Pi:
+	case usage.Claude, usage.Codex, usage.Pi, usage.Agy:
 		return "no usage record maps to this seat; add the harness home under usage.homes in the board configuration"
 	}
-	return "the usage readers cover claude, codex and pi only; this harness has no work evidence"
+	return "the usage readers cover claude, codex, pi and agy only; this harness has no work evidence"
 }
 
 // workObserved reports whether the seat has evidence that it works, not

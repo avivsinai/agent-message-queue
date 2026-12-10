@@ -50,7 +50,7 @@ func loadPageTemplate() *template.Template {
 		"roadmapColumns": roadmapColumns,
 		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
 		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
-		"dispatchWorkArgs": dispatchWorkArgs,
+		"dispatchWorkArgs": dispatchWorkArgs, "observedModelText": observedModelText,
 	}
 	for name, fn := range teamPageFuncs {
 		funcs[name] = fn
@@ -401,8 +401,11 @@ func buildPage(m Model, regenerate string) pageData {
 	m.Stale = m.Stale || CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 	now := m.GeneratedAt
 	published := m.PublishedAt
-	if published.IsZero() {
-		published = now
+	generated, confirmed, clock := "", "", "unknown time"
+	if !published.IsZero() {
+		generated = published.Format(time.RFC3339)
+		confirmed = confirmationTime(m).Format(time.RFC3339)
+		clock = published.Local().Format("Jan 2, 15:04 MST")
 	}
 	project := m.Project
 	if project == "" {
@@ -422,9 +425,9 @@ func buildPage(m Model, regenerate string) pageData {
 		CSP:             pageCSP,
 		Project:         clean(project),
 		Health:          HealthLine(m, now),
-		Generated:       published.Format(time.RFC3339),
-		Confirmed:       confirmationTime(m).Format(time.RFC3339),
-		Clock:           published.Local().Format("Jan 2, 15:04 MST"),
+		Generated:       generated,
+		Confirmed:       confirmed,
+		Clock:           clock,
 		Sessions:        pluralize(len(m.Sessions), "session"),
 		RosterNote:      clean(m.RosterNote),
 		Regenerate:      regenerate,

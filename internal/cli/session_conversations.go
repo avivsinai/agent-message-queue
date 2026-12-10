@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agyidentity"
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
 	"github.com/avivsinai/agent-message-queue/internal/execidentity"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -55,6 +56,7 @@ var claudeSessionIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-
 type conversationSources struct {
 	now       time.Time
 	codex     []codexidentity.Binding
+	agy       []agyidentity.Binding
 	execs     []execidentity.Entry
 	bindings  []binding.Binding
 	claudeDir string
@@ -65,6 +67,7 @@ type conversationSources struct {
 func loadConversationSources(now time.Time) conversationSources {
 	sources := conversationSources{now: now}
 	sources.codex, _ = codexidentity.Bindings()
+	sources.agy, _ = agyidentity.Bindings()
 	sources.execs, _ = execidentity.List()
 	sources.bindings, _ = binding.List()
 	sources.claudeDir = claudeConfigDir()
@@ -86,6 +89,17 @@ func (sources conversationSources) forSession(sessionRoot string, agents []strin
 	seen := map[[3]string]int{}
 	for i, conv := range out {
 		seen[[3]string{conv.Handle, conv.Provider, conv.ID}] = i
+	}
+	if rootID, err := resolveTreeIdentityToken(sessionRoot); err == nil {
+		for _, conv := range sources.agyConversations(sessionRoot, rootID) {
+			key := [3]string{conv.Handle, conv.Provider, conv.ID}
+			if idx, exists := seen[key]; !exists {
+				seen[key] = len(out)
+				out = append(out, conv)
+			} else if out[idx].SessionFile == "" && conv.SessionFile != "" {
+				out[idx].SessionFile = conv.SessionFile
+			}
+		}
 	}
 	for _, handle := range agents {
 		_, sessionID, _, ok := pi.LiveBridge(sessionRoot, handle, sources.now)
@@ -170,6 +184,31 @@ func (sources conversationSources) codexConversations(rootID string) []sessionCo
 			continue
 		}
 		out = append(out, sessionConversation{Handle: b.Me, Provider: launch.CodexProvider, ID: b.Thread, State: state, Source: "codex-thread"})
+	}
+	return out
+}
+
+func (sources conversationSources) agyConversations(sessionRoot, rootID string) []sessionConversation {
+	canonicalRoot := canonicalExistingPath(sessionRoot)
+	var out []sessionConversation
+	for _, b := range sources.agy {
+		// fsq.SamePersistedTreeIdentity requires the canonical path to match first
+		// because file IDs can repeat across volumes.
+		if canonicalExistingPath(b.Root) != canonicalRoot || !fsq.SamePersistedTreeIdentity(b.RootID, rootID) {
+			continue
+		}
+		state, ok := bindingState(b.Revoked, b.Uncertain, sources.now)
+		if !ok {
+			continue
+		}
+		out = append(out, sessionConversation{
+			Handle:      b.Me,
+			Provider:    launch.AgyProvider,
+			ID:          b.ConversationID,
+			State:       state,
+			Source:      "agy-env",
+			SessionFile: b.SessionFile,
+		})
 	}
 	return out
 }

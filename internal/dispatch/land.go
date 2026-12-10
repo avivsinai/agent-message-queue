@@ -1,6 +1,7 @@
 package dispatch
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,6 +15,7 @@ import (
 
 type LandingResult struct {
 	Head      string `json:"head"`
+	Reason    string `json:"reason,omitempty"`
 	Review    string `json:"review_id,omitempty"`
 	Evidence  bool   `json:"evidence_verified"`
 	Merged    bool   `json:"merged"`
@@ -69,7 +71,15 @@ func (o *operation) land() error {
 				return fmt.Errorf("cannot land a settled or withdrawn assignment")
 			}
 		}
-		steps.Review, err = o.h.approval(o.Result.Thread, o.Item, o.Head, assignment)
+		reviews, err := o.h.approvals(o.Result.Thread, o.Item, o.Head, assignment)
+		if err != nil {
+			return err
+		}
+		steps.Review, err = o.selectReview(reviews)
+		var refusal *ModelRefusal
+		if errors.As(err, &refusal) {
+			steps.Reason = refusal.Reason
+		}
 		if err != nil {
 			return err
 		}
@@ -134,9 +144,14 @@ func mergeWithBaseRetry(verify, merge func() error, wait func(time.Duration)) er
 
 // A handoff may use the builder/reviewer thread instead of the item thread.
 // Bind its response to its addressed reviewer, current assignment and exact head.
-func (h history) approval(itemThread, item, head string, assignment *thread.Obligation) (string, error) {
+type approval struct {
+	handoff  thread.Entry
+	response thread.Entry
+}
+
+func (h history) approvals(itemThread, item, head string, assignment *thread.Obligation) ([]approval, error) {
 	requests := map[string]thread.Entry{}
-	verdicts := map[string]string{}
+	verdicts := map[string]approval{}
 	for _, e := range h.reviews {
 		if e.RawTime.Before(assignment.Opener.RawTime) || e.ContextError != "" || e.FromProject != "" || e.ReplyProject != "" || e.ReplyTo != "" {
 			continue
@@ -151,6 +166,7 @@ func (h history) approval(itemThread, item, head string, assignment *thread.Obli
 		if e.From == assignment.Owner.Handle {
 			continue
 		}
+		var handoff thread.Entry
 		bound := false
 		if len(e.Refs) > 0 {
 			req, ok := requests[e.Refs[len(e.Refs)-1]]
@@ -160,6 +176,9 @@ func (h history) approval(itemThread, item, head string, assignment *thread.Obli
 					continue
 				}
 				bound = present
+				if bound {
+					handoff = req
+				}
 			} else if e.Thread != itemThread {
 				continue
 			}
@@ -168,44 +187,43 @@ func (h history) approval(itemThread, item, head string, assignment *thread.Obli
 		}
 		verdict, present, err := format.ParseReviewVerdict(e.Context)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		if present {
 			if verdict.Commit != head {
 				continue
 			}
 			if verdict.Verdict == format.ReviewVerdictGo {
-				verdicts[e.From] = e.ID
+				verdicts[e.From] = approval{handoff: handoff, response: e}
 			} else {
-				verdicts[e.From] = ""
+				verdicts[e.From] = approval{}
 			}
 			continue
 		}
 		body, err := originalBody(&e)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
 		first, _, _ := strings.Cut(strings.TrimSpace(body), "\n")
 		first = strings.TrimSpace(first)
 		labelled := slices.ContainsFunc(e.Labels, func(s string) bool { return strings.EqualFold(s, "go") })
 		goHead := first == "GO "+head || first == "GO on "+head || first == "GO: "+head
 		if goHead || (labelled && (first == head || bound)) || (bound && first == "GO") {
-			verdicts[e.From] = e.ID
+			verdicts[e.From] = approval{handoff: handoff, response: e}
 		} else if bound || strings.Contains(first, head) {
-			verdicts[e.From] = ""
+			verdicts[e.From] = approval{}
 		}
 	}
-	approval := ""
-	for _, id := range verdicts {
-		if id == "" {
-			return "", fmt.Errorf("outstanding reviewer disagreement on %s", head)
+	var reviews []approval
+	for _, candidate := range verdicts {
+		if candidate.response.ID == "" {
+			return nil, fmt.Errorf("outstanding reviewer disagreement on %s", head)
 		}
-		if id > approval {
-			approval = id
-		}
+		reviews = append(reviews, candidate)
 	}
-	if approval == "" {
-		return "", fmt.Errorf("missing independent GO review for %s on %s", item, head)
+	if len(reviews) == 0 {
+		return nil, fmt.Errorf("missing independent GO review for %s on %s", item, head)
 	}
-	return approval, nil
+	slices.SortFunc(reviews, func(a, b approval) int { return cmp.Compare(b.response.ID, a.response.ID) })
+	return reviews, nil
 }

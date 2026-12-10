@@ -289,6 +289,7 @@ func wakeRepairLifecycleGoStackDiagnostic(
 
 func newWakeRepairLifecycleFixture(t *testing.T) wakeRepairLifecycleFixture {
 	t.Helper()
+	requireInjectViaFixtureHome(t)
 	t.Setenv(cliHelperEnv, "1")
 	t.Setenv("AMQ_NO_UPDATE_CHECK", "1")
 

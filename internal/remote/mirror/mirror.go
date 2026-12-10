@@ -74,8 +74,10 @@ type Turn struct {
 	// ID is the opener's uuid; PromptID the opener's promptId.
 	ID       string `json:"id"`
 	PromptID string `json:"prompt_id,omitempty"`
-	// Cause is what started the turn, as the post shows it.
+	// Cause is what started the turn, as the post shows it. Person records
+	// whether a person typed it; old saved state has false.
 	Cause      string      `json:"cause"`
+	Person     bool        `json:"person,omitempty"`
 	MessageIDs []string    `json:"message_ids,omitempty"`
 	Tools      []ToolCount `json:"tools,omitempty"`
 	// Text is the answer, trimmed, bounded by bound. For Claude it joins the
@@ -362,7 +364,7 @@ func (st *State) user(l claude.TranscriptLine, carried Carried, out []Event) []E
 	case o == nil && strings.HasPrefix(text, "<bash-input>"):
 		// A shell command typed with no turn open starts one, which posts
 		// only if the model answers it. The command itself is never shown.
-		st.open(l, "shell command")
+		st.open(l, "shell command").Person = true
 		return out
 	case hasPrefix(text, localPrefixes...):
 		return out
@@ -407,6 +409,7 @@ func (st *State) user(l claude.TranscriptLine, carried Carried, out []Event) []E
 		t.Cause = "scheduled task"
 	default:
 		t.Cause = promptCause(text)
+		t.Person = !teammatePrompt(text)
 	}
 	return out
 }
@@ -463,6 +466,11 @@ const (
 // a Buzz message: its cause does not name the message it answered.
 func BuzzReplaces(cause string) bool { return cause == CauseMail || cause == CauseTask }
 
+// PersonStarted reports whether the turn originated from a person typing
+// into the session. Answering Buzz later does not change that origin.
+// State saved before Person was recorded counts as not person-started.
+func (t Turn) PersonStarted() bool { return t.Person }
+
 // AnsweredBuzz records that t answered a Buzz message: a frame the carrier
 // sent reached it, or it replied to a Buzz message. Its cause becomes Buzz
 // where BuzzReplaces it, so the owner finds the answer by that label.
@@ -482,10 +490,21 @@ var (
 )
 
 // markupCauses name a prompt that starts with harness markup.
+const (
+	causeTeammate  = "message from a teammate"
+	teammatePrefix = "<teammate-message"
+)
+
 var markupCauses = []struct{ prefix, cause string }{
 	{"[Image", "image"},
 	{"<pasted_content", "pasted text"},
-	{"<teammate-message", "message from a teammate"},
+	{teammatePrefix, causeTeammate},
+}
+
+// teammatePrompt checks raw harness markup, not the label shown in a post,
+// with the same leading-space rule as promptCause.
+func teammatePrompt(text string) bool {
+	return strings.HasPrefix(strings.TrimSpace(text), teammatePrefix)
 }
 
 // promptCause is a typed prompt as the post shows it: a slash command's
@@ -611,6 +630,32 @@ func Unmention(s string) string {
 	return b.String()
 }
 
+// openFence returns the length of an unclosed backtick fence. A fence starts
+// after at most three spaces and its info string has no backtick; its closing
+// line has only whitespace after it.
+func openFence(s string) int {
+	fence := 0
+	for line := range strings.Lines(s) {
+		start := 0
+		for start < len(line) && line[start] == ' ' {
+			start++
+		}
+		end := start
+		for end < len(line) && line[end] == '`' {
+			end++
+		}
+		n := end - start
+		switch {
+		case start > 3 || n < 3:
+		case fence == 0 && !strings.Contains(line[end:], "`"):
+			fence = n
+		case n >= fence && strings.TrimSpace(line[end:]) == "":
+			fence = 0
+		}
+	}
+	return fence
+}
+
 func endMark(kind string) string {
 	switch kind {
 	case "":
@@ -644,20 +689,31 @@ func bound(text string) string {
 	return text[:end]
 }
 
-// cut bounds text at TextMax bytes, at a line end where one falls inside
-// the bound.
-func cut(text string) string {
-	if len(text) <= TextMax {
+// cut bounds an answer at TextMax bytes (CutAt).
+func cut(text string) string { return CutAt(text, TextMax) }
+
+// CutAt bounds text at limit bytes, at a line end where one falls inside the
+// bound, closes an open code fence, and ends it with the cut note. Text
+// within limit is returned as is; a limit of zero leaves the note alone.
+func CutAt(text string, limit int) string {
+	if len(text) <= limit {
 		return text
 	}
-	end := TextMax
+	end := max(limit, 0)
 	for end > 0 && !utf8.RuneStart(text[end]) {
 		end--
 	}
 	if i := strings.LastIndexByte(text[:end], '\n'); i > 0 {
 		end = i
 	}
-	return strings.TrimRight(text[:end], "\n") + "\n" + cutNote
+	kept := strings.TrimRight(text[:end], "\n")
+	if fence := openFence(kept); fence > 0 {
+		kept += "\n" + strings.Repeat("`", fence)
+	}
+	if kept == "" {
+		return cutNote
+	}
+	return kept + "\n" + cutNote
 }
 
 // Root is the mirror's state directory, beside the binding file:
@@ -670,14 +726,36 @@ func Root() (string, error) {
 	return filepath.Join(filepath.Dir(path), "mirror"), nil
 }
 
-// offFile is present in a binding's mirror directory while the owner has
-// the mirror off.
-const offFile = "off"
+// Mode selects which turns the mirror posts.
+type Mode string
 
-// Off reports whether the mirror of the binding whose mirror directory is
-// dir is off.
-func Off(dir string) bool {
-	fi, err := os.Lstat(filepath.Join(dir, offFile))
+const (
+	ModeOn     Mode = "on"
+	ModeOff    Mode = "off"
+	ModePeople Mode = "people"
+)
+
+// The off and people markers select a mode; neither means on.
+const (
+	offFile    = "off"
+	peopleFile = "people"
+)
+
+// ModeOf reports the mirror mode of the binding whose mirror directory is dir.
+// Off wins if a crash left both markers.
+func ModeOf(dir string) Mode {
+	switch {
+	case marker(dir, offFile):
+		return ModeOff
+	case marker(dir, peopleFile):
+		return ModePeople
+	default:
+		return ModeOn
+	}
+}
+
+func marker(dir, name string) bool {
+	fi, err := os.Lstat(filepath.Join(dir, name))
 	return err == nil && fi.Mode().IsRegular()
 }
 
@@ -686,31 +764,33 @@ func Off(dir string) bool {
 // decision was made.
 const switchedFile = "switched"
 
-// SetOff turns the mirror of binding name off or on from this machine's
-// terminal: it always applies, as a decision made now. The machine agent
-// reads the switch on every tick: while it is off the fold still runs and
-// nothing is queued, so turning it on posts no turn from the off time.
-func SetOff(name string, off bool) error {
-	_, err := setSwitch(name, off, time.Time{})
+// SetMode sets the mirror mode from this machine's terminal, as a decision now.
+// The machine agent reads it every tick: off still folds but queues nothing,
+// so turning on posts no turn from the off time.
+func SetMode(name string, mode Mode) error {
+	_, err := setSwitch(name, mode, time.Time{})
 	return err
 }
 
-// Switch turns the mirror of binding name off or on by the owner's decision
-// made at at. It applies only when at is after the decision that set the
-// current switch, so a replayed or delayed older decision never undoes a
-// newer one; applied is false then.
-func Switch(name string, off bool, at time.Time) (applied bool, err error) {
+// SwitchMode applies an owner's mode decision made at at, unless a later
+// decision already set the mode. A zero time applies nothing.
+func SwitchMode(name string, mode Mode, at time.Time) (applied bool, err error) {
 	if at.IsZero() {
 		return false, nil
 	}
-	return setSwitch(name, off, at)
+	return setSwitch(name, mode, at)
 }
 
 // setSwitch records the decision time and then the switch, under the
 // switch lock. A zero at is a terminal decision: made now, and never before
 // the current one; it applies over an unreadable decision time and replaces
 // it. An owner decision is refused while that time is unreadable.
-func setSwitch(name string, off bool, at time.Time) (applied bool, err error) {
+func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
+	switch mode {
+	case ModeOn, ModeOff, ModePeople:
+	default:
+		return false, fmt.Errorf("invalid mirror mode %q", mode)
+	}
 	dir, err := DirFor(name)
 	if err != nil {
 		return false, err
@@ -739,7 +819,7 @@ func setSwitch(name string, off bool, at time.Time) (applied bool, err error) {
 			return err
 		}
 		applied = true
-		return writeOff(dir, off)
+		return writeMode(dir, mode)
 	})
 	return applied, err
 }
@@ -766,10 +846,31 @@ func switchedAt(dir string) (time.Time, error) {
 	return at, nil
 }
 
-// writeOff creates or removes the off marker in dir.
-func writeOff(dir string, off bool) error {
-	path := filepath.Join(dir, offFile)
-	if !off {
+func writeMode(dir string, mode Mode) error {
+	// Create the target exclusion first: a failure between marker writes must
+	// never expose on. For on, removing people first keeps off as the fallback.
+	switch mode {
+	case ModeOff:
+		if err := writeMarker(dir, offFile, true); err != nil {
+			return err
+		}
+		return writeMarker(dir, peopleFile, false)
+	case ModePeople:
+		if err := writeMarker(dir, peopleFile, true); err != nil {
+			return err
+		}
+		return writeMarker(dir, offFile, false)
+	default:
+		if err := writeMarker(dir, peopleFile, false); err != nil {
+			return err
+		}
+		return writeMarker(dir, offFile, false)
+	}
+}
+
+func writeMarker(dir, file string, present bool) error {
+	path := filepath.Join(dir, file)
+	if !present {
 		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
@@ -777,6 +878,13 @@ func writeOff(dir string, off bool) error {
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, os.ErrExist) {
+		fi, statErr := os.Lstat(path)
+		if statErr != nil {
+			return statErr
+		}
+		if !fi.Mode().IsRegular() {
+			return fmt.Errorf("mirror marker %s is not a regular file", path)
+		}
 		return nil
 	}
 	if err != nil {

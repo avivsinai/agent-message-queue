@@ -1,11 +1,15 @@
 {
-  "version": 1,
   "paths": {
     "ModelHistory.Report.Models[0].CostPerAccepted.Status": true,
     "ModelHistory.Report.Models[0].Model": true,
     "ModelHistory.Report.Models[0].Seat": true,
     "ModelHistory.Report.Models[0].Size": true,
     "ModelHistory.Report.Models[0].Team": true,
+    "ModelHistory.Report.QualityChange.Change.Edit": true,
+    "ModelHistory.Report.QualityChange.Change.MessageID": true,
+    "ModelHistory.Report.QualityChange.Change.Miss": true,
+    "ModelHistory.Report.QualityChange.Change.Model": true,
+    "ModelHistory.Report.QualityChange.Change.Template": true,
     "ModelHistory.Report.Notes[0]": true,
     "ModelHistory.Report.Notes[1]": true,
     "ModelHistory.Report.Unattributed.Reasons.mapKey[\"seat_not_declared\"]": true,
@@ -529,6 +533,7 @@
     "Snapshot.ProjectID": false,
     "Snapshot.ProjectsDigest": false,
     "Snapshot.Schema": false,
+    "Snapshot.Status.BoardPublisher": true,
     "Snapshot.Status.Coverage[0].Coverage.Detail": false,
     "Snapshot.Status.Coverage[0].Coverage.Scope": false,
     "Snapshot.Status.Coverage[0].Coverage.Window": false,
@@ -639,6 +644,10 @@
     "Snapshot.Status.TurnsNote": true,
     "Snapshot.Status.TurnsUnavailable": false,
     "Snapshot.Status.Unavailable": false,
+    "Snapshot.Status.Unreleased[0].Release": true,
+    "Snapshot.Status.Unreleased[0].Repo": true,
+    "Snapshot.Status.Unreleased[1].Release": true,
+    "Snapshot.Status.Unreleased[1].Repo": true,
     "Snapshot.Suggestions.Attempt.Detail": false,
     "Snapshot.Suggestions.Attempt.Fingerprint": false,
     "Snapshot.Suggestions.Attempt.MessageKey": false,
@@ -925,5 +934,6 @@
     "Snapshot.Usage.SeatTurns[0].UnmeasuredHarness": true,
     "Snapshot.Usage.TurnCoverage[0]": true,
     "Snapshot.UsageState": true
-  }
+  },
+  "version": 1
 }

@@ -36,7 +36,10 @@ func (historyDecoder) Fingerprint(harness string) string {
 
 func (historyDecoder) Paths(harness, home string, wall time.Duration) ([]string, bool) {
 	b := &budget{deadline: time.Now().Add(wall), bytes: math.MaxInt64, clock: time.Now}
-	files, incomplete := sessionFiles(harness, home, time.Time{}, func(string) bool { return false }, b)
+	// Discovery must name the same canonical files that the safe open checks.
+	// A configured home alias is resolved once; symlink/path ownership checks
+	// on every discovered file remain unchanged.
+	files, incomplete := sessionFiles(harness, CanonicalHome(home), time.Time{}, func(string) bool { return false }, b)
 	out := make([]string, len(files))
 	for i, file := range files {
 		out[i] = file.path

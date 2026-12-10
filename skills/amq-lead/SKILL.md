@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.250.0 # x-release-please-version
+version: 0.253.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -55,6 +55,7 @@ cannot give a useful summary; older findings do not need it.
 - **Identity invariants (every peer review):** verify every agent lookup uses the `(root, session, handle)` triple and every fact stays bound to its exact source message (never widened to a thread, question, or handle).
 - **Risky areas:** changes in risky areas (delivery/wake, bridge, launch/recovery, message format, board acquisition/write routes, security checks, CI) require a gate reviewer who did not build them. Unknown class = risky.
 - **Two-round cap:** Round 2 reviews only the fix diff. Never start a third round — decide between shipping with a named known limit, cutting scope, or escalating by the door rule. **Never weaken a requirement to make a fix pass.**
+- To require different builder and reviewer models, set `dispatch.require_different_review_model` to `true` in the base root’s `meta/config.json`. It defaults to off. Confirm the fleet has team declarations and native model observations before enabling it. Child sessions inherit the policy.
 - **Merge authority:** When the project explicitly delegates landing to its exact-head reviewer, that reviewer merges fleet and contributor PRs after GO on the unchanged head with green required checks (`amq dispatch land <item> --pr <number> --head <full-commit> --json` for dispatched items; a checkout sync failure is reported and finish still runs). Otherwise return the verdict to the named merger. Any changed head returns to review; disagreement or owner-visible risk returns to the lead; release PRs follow release policy. A general "go" is never a merge order.
 - **Acting against owner words:** write the decision record first, then act.
 - **Done = user path verified**, not merely a passing test. Close merged items with `amq dispatch finish` (or `--disposition done --reason <text>` without a PR; if `bus_closed: false`, requester or owner runs `finish` to close the open request).
@@ -67,17 +68,17 @@ After the owner approves a coder-template edit and it is applied, track exactly 
 amq send --to alice --kind todo --labels quality-change \
   --subject "Measure the X1 template change" \
   --context '{"event":"quality-change","model":"example/large","miss":"X1","template":"templates/coder.md","edit":"Require a failing test before the fix.","baseline_rate":0.75,"baseline_n":40,"baseline_since":"2026-11-24T12:00:00Z","baseline_until":"2026-12-01T12:00:00Z","started":"2026-12-01T12:00:00Z","window_seconds":604800}' \
-  --body "Compare X1 after the template edit; close with keep or rollback after 30 tasks or 14 days."
+  --body "Compare X1 over the fixed window; review after 30 settled tasks or 14 days."
 ```
 
-`amq-board models` compares the baseline with the equal-length window beginning at `started`; unlike retro's calendar-aligned cohorts, it does not skip a period. The baseline ends exactly at `started`, and `window_seconds` stores the duration. The current rate is unknown until that full window has complete history and at least one delivered task. After 30 post-change tasks or 14 days, decide whether to keep or roll back; the command never applies or reverts the edit.
+`amq-board models` measures `[started, started+window_seconds)`, fixed at the baseline duration. Thirty settled tasks or `started+14d` makes `review_due` true; neither closes the fixed window. Record a rate only when `current.verified` is true, with `n = current.n` settled tasks. At verification time the command recomputes the baseline over `[baseline_since, baseline_until)` from observed history; the todo's values remain only the recorded baseline, and incomplete baseline history makes the recomputed value unknown. Baseline and current rates use settled tasks, whose last verdict is `pass` or `takeover`, with all findings from every round. Later reviews still join the task's delivery cohort. Both sides use one review rule: until 72 hours after that side's window closes, unsettled tasks leave its rate in progress. After 72 hours, at most 10% of its delivered tasks may be excluded as unsettled; text shows the settled and excluded counts. More than 10% makes that side unknown. While the current comparison is open, the report shows settled-task progress and an unknown current rate. `pending_reviews` counts selected tasks that have not settled. Decide whether to keep or roll back; the command never applies or reverts the edit.
 
 Close the todo normally and put the result in the closing reply context. Use `rolled_back` when reverting the edit.
 
 ```sh
 amq reply --id <todo-id> --kind status --labels done \
   --context '{"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}' \
-  --body "Kept: X1 fell from 0.75 to 0.10 over 30 delivered tasks."
+  --body "Kept: X1 fell from 0.75 to 0.10 over 30 settled tasks."
 ```
 
 ## Owner decisions (`user`)
