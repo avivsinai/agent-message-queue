@@ -41,6 +41,9 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"thread settle",
 		}},
 		{ownerProof: false, paths: []string{
+			"__codex-notify",
+			"__launch-exec",
+			"__terminal-relay",
 			"completion",
 			"coop",
 			"coop exec",
@@ -49,6 +52,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"coop install-hooks",
 			"coop join",
 			"coop leave",
+			"coop named-inject",
 			"coop parent-start",
 			"coop uninstall-hooks",
 			"dispatch",
@@ -69,7 +73,9 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"gate check",
 			"gate status",
 			"handoff",
+			"help",
 			"init",
+			"integration",
 			"instruction",
 			"instruction show",
 			"launch",
@@ -129,10 +135,8 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			classified[path] = group.ownerProof
 		}
 	}
-	registered := map[string]bool{
-		"__instruction-capture": true, // Private dispatch in Run, before help.
-		"thread settle":         true, // runThread dispatch; retained in docs/cli.md.
-	}
+	registered := discoverOwnerProofDispatchPaths(t, commands)
+	registrySeen := map[string]bool{}
 	var walk func(string, []CommandInfo)
 	walk = func(parent string, commands []CommandInfo) {
 		for _, command := range commands {
@@ -140,9 +144,10 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			if parent != "" {
 				path = parent + " " + path
 			}
-			if registered[path] {
+			if registrySeen[path] {
 				t.Fatalf("command %q is registered more than once", path)
 			}
+			registrySeen[path] = true
 			registered[path] = true
 			walk(path, command.Children)
 		}
@@ -156,6 +161,18 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 	for path := range classified {
 		if !registered[path] {
 			t.Errorf("owner-proof classification names unknown command %q", path)
+		}
+	}
+	writers := map[string]int{}
+	for _, writer := range ownerProofWriterCases(nil, nil) {
+		writers[writer.path]++
+		if ownerProof, ok := classified[writer.path]; !ok || !ownerProof {
+			t.Errorf("writer %q is not classified ownerProof:true", writer.path)
+		}
+	}
+	for path, ownerProof := range classified {
+		if ownerProof && writers[path] == 0 {
+			t.Errorf("owner-proof command %q has no writer probe", path)
 		}
 	}
 }

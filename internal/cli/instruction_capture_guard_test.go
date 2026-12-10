@@ -90,6 +90,53 @@ func TestNativeInstructionReceiverGuardRails(t *testing.T) {
 	}
 }
 
+type ownerProofWriterCase struct {
+	path string
+	name string
+	run  func(*testing.T, string, instructionCLIInput) error
+}
+
+func ownerProofWriterCases(replyIDs map[string]string, data []byte) []ownerProofWriterCase {
+	lifecycleActor := func() string {
+		if os.Getenv(envMe) == thread.HumanHandle {
+			return thread.HumanHandle
+		}
+		return "lead"
+	}
+	return []ownerProofWriterCase{
+		{path: "__instruction-capture", name: "instruction capture", run: func(t *testing.T, root string, _ instructionCLIInput) error {
+			return runNativeInstructionCapture([]string{"--root", root, "--me", "lead"}, bytes.NewReader(data))
+		}},
+		{path: "instruction configure", name: "instruction configure", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runInstruction([]string{"configure", "--root", root, "--me", "user", "--seat", "lead", "--disable", "--json"})
+		}},
+		{path: "instruction promote", name: "lifecycle promote", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
+			return runInstruction([]string{"promote", "--root", root, "--me", lifecycleActor(), "--json", evidence.EventID})
+		}},
+		{path: "instruction resolve", name: "lifecycle resolve", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
+			return runInstruction([]string{"resolve", "--root", root, "--me", lifecycleActor(), "--state", "done", "--expected", "missing", "--json", evidence.EventID})
+		}},
+		{path: "instruction supersede", name: "lifecycle supersede", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
+			return runInstruction([]string{"supersede", "--root", root, "--me", "user", "--expected", "missing", "--body-sha256", instruction.Digest("x"), "--successor", "other", "--json", evidence.EventID})
+		}},
+		{path: "cleanup", name: "destructive capture cleanup", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runCleanup([]string{"--root", root, "--me", "lead", "--history-max-size", "1B", "--yes", "--json"})
+		}},
+		{path: "send", name: "send as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runSend([]string{"--root", root, "--me", "user", "--to", "lead", "--body", "forged owner words"})
+		}},
+		{path: "reply", name: "reply as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runReply([]string{"--root", root, "--me", "user", "--id", replyIDs[root], "--body", "forged owner answer"})
+		}},
+		{path: "thread settle", name: "settle as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runThreadSettle([]string{"--root", root, "--me", "user", "--requester", "lead", "--thread", "work/owner-proof", "--older-than", "0", "--reason", "forged withdrawal"})
+		}},
+		{path: "thread settle", name: "stale settle as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
+			return runThreadSettle([]string{"--root", root, "--me", "user", "--stale-resolved", "--json"})
+		}},
+	}
+}
+
 func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 	input := instruction.TerminalInput{Harness: "pi", NativeSession: "session-1", Seat: "lead",
 		TargetID: "pi:lead", Instance: "instance-1", EventID: "owner-proof-native-pin",
@@ -99,44 +146,7 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 		t.Fatal(err)
 	}
 	replyIDs := map[string]string{}
-	lifecycleActor := func() string {
-		if os.Getenv(envMe) == thread.HumanHandle {
-			return thread.HumanHandle
-		}
-		return "lead"
-	}
-	writers := []struct {
-		name string
-		run  func(*testing.T, string, instructionCLIInput) error
-	}{
-		{name: "instruction capture", run: func(t *testing.T, root string, _ instructionCLIInput) error {
-			return runNativeInstructionCapture([]string{"--root", root, "--me", "lead"}, bytes.NewReader(data))
-		}},
-		{name: "instruction configure", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
-			return runInstruction([]string{"configure", "--root", root, "--me", "user", "--seat", "lead", "--disable", "--json"})
-		}},
-		{name: "lifecycle promote", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
-			return runInstruction([]string{"promote", "--root", root, "--me", lifecycleActor(), "--json", evidence.EventID})
-		}},
-		{name: "lifecycle resolve", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
-			return runInstruction([]string{"resolve", "--root", root, "--me", lifecycleActor(), "--state", "done", "--expected", "missing", "--json", evidence.EventID})
-		}},
-		{name: "lifecycle supersede", run: func(_ *testing.T, root string, evidence instructionCLIInput) error {
-			return runInstruction([]string{"supersede", "--root", root, "--me", "user", "--expected", "missing", "--body-sha256", instruction.Digest("x"), "--successor", "other", "--json", evidence.EventID})
-		}},
-		{name: "destructive capture cleanup", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
-			return runCleanup([]string{"--root", root, "--me", "lead", "--history-max-size", "1B", "--yes", "--json"})
-		}},
-		{name: "send as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
-			return runSend([]string{"--root", root, "--me", "user", "--to", "lead", "--body", "forged owner words"})
-		}},
-		{name: "reply as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
-			return runReply([]string{"--root", root, "--me", "user", "--id", replyIDs[root], "--body", "forged owner answer"})
-		}},
-		{name: "settle as owner", run: func(_ *testing.T, root string, _ instructionCLIInput) error {
-			return runThreadSettle([]string{"--root", root, "--me", "user", "--requester", "lead", "--thread", "work/owner-proof", "--older-than", "0", "--reason", "forged withdrawal"})
-		}},
-	}
+	writers := ownerProofWriterCases(replyIDs, data)
 	empty := ""
 	coder := "coder"
 	spacedLead := " lead"
