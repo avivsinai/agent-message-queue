@@ -24,12 +24,15 @@ func actorInstructionFlags(common *commonFlags) error {
 	if err := requireMe(common.Me); err != nil {
 		return err
 	}
+	if err := guardInstructionActorPin(common.Me); err != nil {
+		return err
+	}
 	me, err := normalizeHandle(common.Me)
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
 	common.Me = me
-	return guardInstructionActorPin(me)
+	return nil
 }
 
 // guardInstructionActorPin prevents --me from widening an AM_ME-pinned

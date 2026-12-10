@@ -143,3 +143,20 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 		})
 	}
 }
+
+func TestLifecycleRejectsMalformedAMME(t *testing.T) {
+	t.Setenv("AM_ME", "coder/")
+	clearInstructionAgentMarkers(t)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	evidence := writeInstructionCLICapture(t, root, "owner-proof-malformed-pin", "preserve owner evidence\n", time.Now().UTC())
+	err := runInstruction([]string{"promote", "--root", root, "--json", evidence.EventID})
+	if err == nil || GetExitCode(err) != ExitContextMismatch {
+		t.Fatalf("malformed AM_ME error = %v, want context mismatch", err)
+	}
+	if _, err := os.Stat(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), evidence.EventID+".md")); err != nil {
+		t.Fatalf("malformed AM_ME changed owner evidence: %v", err)
+	}
+}
