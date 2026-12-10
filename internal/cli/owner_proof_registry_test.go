@@ -238,7 +238,9 @@ func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
 		t.Fatal(err)
 	}
 	graph := boardOwnerGraph{direct: map[string]bool{}, transitive: map[string]bool{}, present: map[string]bool{}}
-	functions := map[string]*ast.FuncDecl{}
+	// Nodes are top-level functions, methods and package-level var values.
+	bodies := map[string][]ast.Node{}
+	topLevel := map[*ast.ValueSpec]bool{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
@@ -251,48 +253,75 @@ func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
 			graph.main = file
 		}
 		for _, declaration := range file.Decls {
-			fn, ok := declaration.(*ast.FuncDecl)
-			if !ok || fn.Body == nil {
-				continue
-			}
-			functions[fn.Name.Name] = fn
-			graph.present[fn.Name.Name] = true
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				if call, ok := node.(*ast.CallExpr); ok {
-					if boardOwnerDirectStoreWrite(call) {
-						graph.direct[fn.Name.Name] = true
-						graph.transitive[fn.Name.Name] = true
+			switch declaration := declaration.(type) {
+			case *ast.FuncDecl:
+				if declaration.Body == nil {
+					continue
+				}
+				// Methods live in their own namespace: "." + name.
+				key := declaration.Name.Name
+				if declaration.Recv != nil {
+					key = "." + key
+				}
+				bodies[key] = append(bodies[key], declaration.Body)
+				graph.present[key] = true
+			case *ast.GenDecl:
+				for _, spec := range declaration.Specs {
+					value, ok := spec.(*ast.ValueSpec)
+					if !ok {
+						continue
 					}
-					if boardOwnerExternalWriteCall(call) {
-						graph.transitive[fn.Name.Name] = true
+					topLevel[value] = true
+					for i, name := range value.Names {
+						if i < len(value.Values) {
+							bodies[name.Name] = append(bodies[name.Name], value.Values[i])
+							graph.present[name.Name] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	// Leaves: any reference (call or value) to a write primitive.
+	for name, nodes := range bodies {
+		for _, node := range nodes {
+			ast.Inspect(node, func(node ast.Node) bool {
+				switch node := node.(type) {
+				case *ast.SelectorExpr:
+					if boardOwnerStorePrimitive(node.Sel.Name) {
+						graph.direct[name] = true
+						graph.transitive[name] = true
+					}
+					if boardOwnerExternalPrimitive(node.Sel.Name) {
+						graph.transitive[name] = true
+					}
+				case *ast.CompositeLit:
+					if boardOwnerWriteArgv(node) {
+						graph.transitive[name] = true
+					}
+				case *ast.BasicLit:
+					if node.Value == `"--apply"` {
+						graph.transitive[name] = true
 					}
 				}
 				return true
 			})
 		}
 	}
-	for name := range functions {
-		if boardOwnerExternalWriter(name) {
-			graph.transitive[name] = true
-		}
-	}
+	// Edges: any reference to a writer, not only a direct call by name.
 	for changed := true; changed; {
 		changed = false
-		for name, fn := range functions {
+		for name, nodes := range bodies {
 			if graph.transitive[name] {
 				continue
 			}
-			ast.Inspect(fn.Body, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
-				}
-				if callee, ok := call.Fun.(*ast.Ident); ok && graph.transitive[callee.Name] {
+			for _, node := range nodes {
+				if boardOwnerReferencesWriter(node, graph.transitive, topLevel) {
 					graph.transitive[name] = true
 					changed = true
+					break
 				}
-				return true
-			})
+			}
 		}
 	}
 	if graph.main == nil {
@@ -301,13 +330,85 @@ func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
 	return graph
 }
 
+func boardOwnerReferencesWriter(root ast.Node, writers map[string]bool, topLevel map[*ast.ValueSpec]bool) bool {
+	found := false
+	var visit func(ast.Node) bool
+	visit = func(node ast.Node) bool {
+		if found || node == nil {
+			return false
+		}
+		switch node := node.(type) {
+		case *ast.SelectorExpr:
+			if writers["."+node.Sel.Name] {
+				found = true
+				return false
+			}
+			ast.Inspect(node.X, visit)
+			return false
+		case *ast.KeyValueExpr:
+			if _, field := node.Key.(*ast.Ident); !field {
+				ast.Inspect(node.Key, visit)
+			}
+			ast.Inspect(node.Value, visit)
+			return false
+		case *ast.Ident:
+			if !writers[node.Name] {
+				return true
+			}
+			// Unresolved names are package-level declarations in another file.
+			if node.Obj == nil || node.Obj.Kind == ast.Fun {
+				found = true
+			} else if spec, ok := node.Obj.Decl.(*ast.ValueSpec); ok && node.Obj.Kind == ast.Var && topLevel[spec] {
+				found = true
+			}
+		}
+		return true
+	}
+	ast.Inspect(root, visit)
+	return found
+}
+
+func boardOwnerStorePrimitive(name string) bool {
+	switch name {
+	case "Apply", "BindClaudeList", "UnbindClaudeListKey", "ReserveOwnerAction", "CommitOwnerAction", "WithAnswerSnapshot":
+		return true
+	}
+	return false
+}
+
+// External owner writes: the team record, the typed launch apply seam, and
+// amq argv that creates a session or runs setup.
+func boardOwnerExternalPrimitive(name string) bool {
+	return name == "EnsureRecord" || name == "apply"
+}
+
+func boardOwnerWriteArgv(literal *ast.CompositeLit) bool {
+	var words []string
+	for _, element := range literal.Elts {
+		word := ""
+		if basic, ok := element.(*ast.BasicLit); ok && basic.Kind == token.STRING {
+			word, _ = strconv.Unquote(basic.Value)
+		}
+		words = append(words, word)
+	}
+	for i := 0; i+1 < len(words); i++ {
+		if words[i] == "amq" && (words[i+1] == "setup" || i+2 < len(words) && words[i+1] == "session" && words[i+2] == "create") {
+			return true
+		}
+	}
+	return false
+}
+
 func assertBoardOwnerWriterSets(t *testing.T, graph boardOwnerGraph) {
 	t.Helper()
 	direct := []string{"assignRetroFix", "dispatchOwnerLaunch", "ownerAnswer", "runOwner", "runOwnerActionWithExec"}
 	transitive := []string{"assignRetroFix", "dispatchOwnerLaunch", "main", "ownerAnswer", "run", "runOwner", "runOwnerAction", "runOwnerActionWithExec", "runRetro", "runRetroAssign", "runServe", "runWithIO", "submitAnswer", "submitOwnerDispatch", "submitOwnerLaunch", "submitOwnerSend"}
 	if graph.present["submitTeamCreate"] {
-		direct = append(direct, "submitTeamCreate", "teamSaveProgress")
-		transitive = append(transitive, "continueTeamCreate", "createTeamSession", "runTeamLaunch", "runTeamMission", "runTeamSetup", "submitTeamCreate", "teamSaveProgress", "teamSetupPreflight")
+		direct = append(direct, "submitAnswer", "submitTeamCreate", "teamSaveProgress")
+		transitive = append(transitive, "continueTeamCreate", "createTeamSession", "prepareTeamSetup", "runTeamLaunch", "runTeamMission", "runTeamSetup", "submitTeamCreate", "teamSaveProgress", "teamSetupArgs", "teamSetupPreflight")
+	}
+	if graph.present["submitOwnerModelChange"] {
+		transitive = append(transitive, "ownerModelChangeSpec", "recordModelChange", "submitOwnerModelChange")
 	}
 	for _, check := range []struct {
 		name string
@@ -421,17 +522,9 @@ func boardOwnerDirectStoreWrite(call *ast.CallExpr) bool {
 	return false
 }
 
-func boardOwnerExternalWriter(name string) bool {
-	switch name {
-	case "createTeamSession", "teamSetupPreflight", "runTeamSetup", "runTeamLaunch":
-		return true
-	}
-	return false
-}
-
 func boardOwnerExternalWriteCall(call *ast.CallExpr) bool {
 	selector, ok := call.Fun.(*ast.SelectorExpr)
-	return ok && selector.Sel.Name == "EnsureRecord"
+	return ok && boardOwnerExternalPrimitive(selector.Sel.Name)
 }
 
 func boardOwnerWriteCall(call *ast.CallExpr, writers map[string]bool) bool {

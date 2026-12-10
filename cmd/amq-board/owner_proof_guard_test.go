@@ -192,6 +192,59 @@ func TestBoardOwnerHTTPActionsEnforceOwnerProofIdentity(t *testing.T) {
 	}
 }
 
+func TestBoardOwnerSavedActionReplayEnforcesOwnerProofIdentity(t *testing.T) {
+	fixture := newAnswerFixture(t, buildAnswerCLI(t), "")
+	sendID := ownerSendTestID("A-0000000000aa")
+	if response := fixture.serve(fixture.request(ownerSendBody(sendID, "owner saved request"))); response.Code != 200 {
+		t.Fatalf("seed owner send: HTTP %d: %s", response.Code, response.Body.String())
+	}
+	closeQuery := ownerLaunchTestQuestion(board.ActionCloseSession, "A-0000000000ab", "generation-1")
+	closeQuery.Session = "source"
+	if _, found, err := fixture.store.ReserveOwnerAction(closeQuery, board.OwnerActionPending); err != nil || found {
+		t.Fatalf("reserve owner close: found=%v err=%v", found, err)
+	}
+	closeResult := board.AnswerResult{ActionID: closeQuery.ActionID, ID: closeQuery.ActionID, Recipient: closeQuery.Session, Outcome: "closed", OK: true}
+	if err := fixture.store.CommitOwnerAction(closeQuery, board.OwnerActionPending, board.OwnerLaunchDone, closeResult, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	closeBody, err := json.Marshal(map[string]string{
+		"action": closeQuery.Action, "action_id": closeQuery.ActionID,
+		"session": closeQuery.Session, "generation": closeQuery.Generation,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	replays := []struct {
+		name string
+		body string
+	}{
+		{name: "send.handle", body: ownerSendBody(sendID, "owner saved request")},
+		{name: "close.session", body: string(closeBody)},
+	}
+	for _, identity := range boardOwnerIdentities(fixture.store.BaseRoot) {
+		for _, replay := range replays {
+			t.Run(identity.name+"/"+replay.name, func(t *testing.T) {
+				clearBoardOwnerIdentity(t)
+				t.Setenv("AM_ROOT", fixture.store.BaseRoot)
+				for _, env := range identity.env {
+					key, value, _ := strings.Cut(env, "=")
+					t.Setenv(key, value)
+				}
+				before := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+				response := fixture.serve(fixture.request(replay.body))
+				after := boardOwnerTreeDigest(t, fixture.store.BaseRoot)
+				var result board.AnswerResult
+				if err := json.NewDecoder(response.Body).Decode(&result); err != nil {
+					t.Fatal(err)
+				}
+				if response.Code != 403 || result.Reason != boardOwnerIdentityRefusal || strings.Contains(result.Reason, fixture.store.BaseRoot) || before != after {
+					t.Fatalf("HTTP=%d changed=%v result=%+v", response.Code, before != after, result)
+				}
+			})
+		}
+	}
+}
+
 func TestBoardOwnerProofUsesPreRoutingRootForNamedSession(t *testing.T) {
 	fixture := newAnswerFixtureMode(t, buildAnswerCLI(t), "", true, false, "named_session")
 	t.Setenv("AM_ROOT", fixture.store.BaseRoot)
