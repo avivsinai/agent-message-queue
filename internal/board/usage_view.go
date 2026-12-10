@@ -244,6 +244,24 @@ func publicModelUsages(rows []ModelUsage) []ModelUsage {
 	return out
 }
 
+func publicLimits(rows []usage.Limit) []usage.Limit {
+	if rows == nil {
+		return nil
+	}
+	out := make([]usage.Limit, len(rows))
+	for i, row := range rows {
+		out[i] = usage.Limit{
+			Kind: row.Kind, Name: row.Name, Balance: row.Balance,
+			ResetsAt: row.ResetsAt, AsOf: row.AsOf, Source: row.Source, Reason: row.Reason,
+			Bucket: row.Bucket, UsedPercent: row.UsedPercent, WindowMinutes: row.WindowMinutes,
+			Unlimited: row.Unlimited, Used: row.Used, Cap: row.Cap,
+			RemainingPercent: row.RemainingPercent, Status: row.Status, Past: row.Past,
+			ProjectedRunout: row.ProjectedRunout,
+		}
+	}
+	return out
+}
+
 func publicSeatTurn(row SeatTurns) SeatTurns {
 	return SeatTurns{
 		Session: row.Session, Handle: row.Handle,
@@ -281,7 +299,7 @@ func publicUsageView(view *UsageView) *UsageView {
 	}
 	for _, account := range view.Accounts {
 		outAccount := AccountUsage{
-			Key: account.Key, Harness: account.Harness, Limits: account.Limits,
+			Key: account.Key, Harness: account.Harness, Limits: publicLimits(account.Limits),
 			Other: publicUsages(account.Other), OtherSessions: account.OtherSessions,
 			Models: publicModelUsages(account.Models), Partial: account.Partial, Detail: account.Detail,
 			Kind: account.Kind, KindSource: account.KindSource, Plan: account.Plan, RemoteKey: account.RemoteKey,

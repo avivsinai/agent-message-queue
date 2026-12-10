@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -29,6 +28,13 @@ func fixtureUsageWithNativeIDs() *UsageView {
 		LastContextTokens: 17, LastAt: at,
 	}}
 	models := []ModelUsage{{Model: "fixture-model", Harness: usage.Pi, Usage: rows}}
+	percent := 50.0
+	limits := []usage.Limit{{
+		Kind: "reached", Name: "fixture window", Balance: "12", ResetsAt: &at, AsOf: at,
+		Source: "fixture source", Reason: "fixture reason", Bucket: "fixture bucket",
+		UsedPercent: &percent, WindowMinutes: 300, Used: "50", Cap: "100",
+		RemainingPercent: &percent, Status: "stale", Past: true, ProjectedRunout: &at,
+	}}
 	turns := []SeatTurns{{
 		Session: "fixture-coop", Handle: "fixture-seat", DoorbellTurns: 1, OwnerTurns: 2,
 		DoorbellCost: &price, OwnerCost: &price, DoorbellMedian: &price,
@@ -46,7 +52,7 @@ func fixtureUsageWithNativeIDs() *UsageView {
 		SeatTurns: turns, TurnCoverage: []string{usage.Pi}, FleetModels: models,
 		PricesAsOf: "2026-12-10", HeldSince: at,
 		Accounts: []AccountUsage{{
-			Key: "pi:fixture-home", Harness: usage.Pi, Listed: true, Unlisted: true,
+			Key: "pi:fixture-home", Harness: usage.Pi, Listed: true, Unlisted: true, Limits: limits,
 			ListedIDs: []string{fixtureNativeSessionID},
 			Other:     rows, OtherSessions: 18, Models: models, Partial: true, Detail: "fixture detail",
 			Kind: usage.KindSubscription, KindSource: "fixture", Plan: "fixture plan", RemoteKey: "fixture hash",
@@ -138,32 +144,7 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 		model.Stations[0].HookActivity == nil || model.Stations[0].HookActivity.SessionID != fixtureNativeSessionID {
 		t.Fatalf("fixture did not retain private station IDs: %+v", model.Stations)
 	}
-	faces := map[string]func() ([]byte, error){
-		"model/json": func() ([]byte, error) { return json.Marshal(model) },
-		"page-model": func() ([]byte, error) { return json.Marshal(buildPageModel(model)) },
-		"html": func() ([]byte, error) {
-			var out strings.Builder
-			err := WriteHTML(&out, model, "fixture")
-			return []byte(out.String()), err
-		},
-		"pane": func() ([]byte, error) { return PaneJSON(model) },
-		"check": func() ([]byte, error) {
-			problems, err := Check(model, DefaultConfig(), snapshot.PublishedAt)
-			if err != nil {
-				return nil, err
-			}
-			return json.Marshal(problems)
-		},
-	}
-	for _, view := range boardViews {
-		view := view
-		faces[view.ID+"/json"] = func() ([]byte, error) { return json.Marshal(view.JSONFields(model)) }
-		faces[view.ID+"/text"] = func() ([]byte, error) {
-			var out strings.Builder
-			err := view.WriteText(&out, model)
-			return []byte(out.String()), err
-		}
-	}
+	faces := nativeFaceRenderers(model)
 	for name, face := range faces {
 		data, err := face()
 		if err != nil {
