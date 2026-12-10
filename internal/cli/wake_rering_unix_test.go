@@ -85,6 +85,40 @@ func TestWakePiNoBridgeReRingEditDoesNotDelayDialogAddition(t *testing.T) {
 	}
 }
 
+func TestWakePiNoBridgeUrgentAdditionParksCombinedCohortAfterEdit(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.useSettingsFile(`{"schema":1,"settings":{"re_ring_after":"3m","defer_while_input":false}}`)
+	if !h.cfg.reloadSettings() {
+		t.Fatal("initial re-ring setting was not applied")
+	}
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial writes = %d, want 1", got)
+	}
+	h.advance(time.Minute)
+	h.send("second", format.PriorityUrgent)
+	h.useSettingsFile(`{"schema":1,"settings":{"re_ring_after":"10m","defer_while_input":false}}`)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("urgent addition writes after the live edit = %d, want 1", got)
+	}
+	if len(h.cfg.doorbell.cohort) != 2 || h.cfg.doorbell.cohort["first.md"] == nil || h.cfg.doorbell.cohort["second.md"] == nil {
+		t.Fatalf("combined cohort = %+v, want first.md and second.md", h.cfg.doorbell.cohort)
+	}
+	if h.cfg.doorbell.phase != wakeDoorbellParked || h.cfg.doorbell.reRingPending() {
+		t.Fatalf("combined cohort did not park without a pending re-ring: %+v", h.cfg.doorbell)
+	}
+	h.advance(10 * time.Minute)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("parked combined cohort wrote again = %d, want 0", got)
+	}
+}
+
 func TestWakePiNoBridgeReRingDelayHotReloads(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	h.cfg.harness = harness.Pi

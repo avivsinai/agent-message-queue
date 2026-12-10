@@ -121,6 +121,7 @@ func (state *wakeDoorbellState) planHeld(
 		switch {
 		case state.phase == wakeDoorbellParked && urgent:
 			state.reviveParkedCohortForUrgent(current)
+			state.supersedeUndrainedReRing()
 			state.nextAttempt = now
 		case state.phase == wakeDoorbellParked:
 			parked := state.cohort
