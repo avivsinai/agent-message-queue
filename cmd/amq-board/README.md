@@ -750,6 +750,9 @@ listed recipients are distinct and validated live before the first send.
 If a listed recipient is itself the affected seat in the routed session, the
 owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
 `seat_at_limit`, and `in_progress_not_worked` notices once per incident.
+When a prompt in the routed session has waited 15 minutes, the owner receives
+one notice for that prompt, including its recorded tool or prompt name when
+available. The configured `dialog_wait` still controls notices to the listed recipients.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
 notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
