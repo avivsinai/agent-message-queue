@@ -143,3 +143,32 @@ func TestPiAdoptionRefusesFinalAssistantWithoutStop(t *testing.T) {
 		t.Fatalf("missing-stop refusal = %v", err)
 	}
 }
+
+func TestPiProcessScanReturnsConfirmedPiBeforeEarlierUncertainty(t *testing.T) {
+	inspection := piProcessInspection{
+		executable: func(pid int) (string, error) {
+			if pid == 1 {
+				return "", errors.New("unknown identity")
+			}
+			return "/usr/local/bin/pi", nil
+		},
+		gone:   func(int) bool { return false },
+		kernel: func(int) (bool, error) { return false, nil },
+	}
+	processes, err := scanPiProcesses("1\n2\n", 99, inspection)
+	if err != nil || len(processes) != 1 || processes[0].PID != 2 {
+		t.Fatalf("processes=%+v err=%v", processes, err)
+	}
+}
+
+func TestPiProcessScanExcludesCollectorAndProvenExit(t *testing.T) {
+	inspection := piProcessInspection{
+		executable: func(pid int) (string, error) { return "", errors.New("no executable") },
+		gone:       func(pid int) bool { return pid == 2 },
+		kernel:     func(int) (bool, error) { return false, nil },
+	}
+	processes, err := scanPiProcesses("1\n2\n", 1, inspection)
+	if err != nil || len(processes) != 0 {
+		t.Fatalf("processes=%+v err=%v", processes, err)
+	}
+}

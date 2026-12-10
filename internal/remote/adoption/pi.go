@@ -127,83 +127,97 @@ func listPiProcesses(ctx context.Context) ([]piProcess, error) {
 	if err := cmd.Wait(); err != nil {
 		return nil, err
 	}
-	var processes []piProcess
-	fail := func(err error) ([]piProcess, error) {
-		if len(processes) != 0 {
-			return processes, nil
+	return scanPiProcesses(stdout.String(), collectorPID, piProcessInspection{
+		executable: launch.ProcessExecutable,
+		args:       launch.ProcessArgs,
+		gone:       processGone,
+		kernel:     processKernelOnly,
+	})
+}
+
+type piProcessInspection struct {
+	executable func(int) (string, error)
+	args       func(int) ([]string, error)
+	gone       func(int) bool
+	kernel     func(int) (bool, error)
+}
+
+func scanPiProcesses(output string, collectorPID int, inspect piProcessInspection) ([]piProcess, error) {
+	var uncertainty error
+	uncertain := func(err error) {
+		if uncertainty == nil {
+			uncertainty = err
 		}
-		return nil, err
 	}
-	for _, line := range strings.Split(stdout.String(), "\n") {
+	for _, line := range strings.Split(output, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) == 0 {
 			continue
 		}
 		if len(fields) != 1 {
-			return fail(fmt.Errorf("unreadable process row %q", line))
+			uncertain(fmt.Errorf("unreadable process row %q", line))
+			continue
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil || pid <= 0 {
-			return fail(fmt.Errorf("unreadable process row %q", line))
+			uncertain(fmt.Errorf("unreadable process row %q", line))
+			continue
 		}
 		if pid == collectorPID {
 			continue
 		}
-		executable, err := launch.ProcessExecutable(pid)
+		executable, err := inspect.executable(pid)
 		if err != nil {
-			if processGone(pid) {
+			if inspect.gone(pid) {
 				continue
 			}
-			args, argsErr := launch.ProcessArgs(pid)
-			if argsErr == nil && len(args) != 0 && filepath.IsAbs(args[0]) {
-				executable = args[0]
-			} else {
-				kernelOnly, kernelErr := processKernelOnly(pid)
-				if kernelErr != nil {
-					return fail(fmt.Errorf("inspect process %d kernel identity: %w", pid, kernelErr))
-				}
-				if kernelOnly {
-					continue
-				}
-				return fail(fmt.Errorf("inspect process %d executable: %w", pid, err))
+			kernelOnly, kernelErr := inspect.kernel(pid)
+			if kernelErr != nil {
+				uncertain(fmt.Errorf("inspect process %d kernel identity: %w", pid, kernelErr))
+				continue
 			}
+			if kernelOnly {
+				continue
+			}
+			uncertain(fmt.Errorf("inspect process %d executable: %w", pid, err))
+			continue
 		}
 		provider, err := launch.ManagedProvider(executable)
 		if err != nil {
-			return fail(fmt.Errorf("identify process %d provider: %w", pid, err))
+			uncertain(fmt.Errorf("identify process %d provider: %w", pid, err))
+			continue
 		}
 		if provider == launch.PiProvider {
-			processes = append(processes, piProcess{PID: pid})
-			continue
+			return []piProcess{{PID: pid}}, nil
 		}
 		base := strings.TrimSuffix(strings.ToLower(filepath.Base(executable)), ".exe")
 		if base != "node" && base != "nodejs" && base != "bun" && base != "deno" {
 			continue
 		}
-		args, err := launch.ProcessArgs(pid)
+		args, err := inspect.args(pid)
 		if err != nil {
-			if processGone(pid) {
+			if inspect.gone(pid) {
 				continue
 			}
-			return fail(fmt.Errorf("inspect interpreter process %d arguments: %w", pid, err))
+			uncertain(fmt.Errorf("inspect interpreter process %d arguments: %w", pid, err))
+			continue
 		}
-		identified := false
 		for _, arg := range args[1:] {
 			provider, err := launch.ManagedProvider(arg)
 			if err != nil {
-				return fail(fmt.Errorf("identify interpreter process %d argument provider: %w", pid, err))
+				uncertain(fmt.Errorf("identify interpreter process %d argument provider: %w", pid, err))
+				continue
 			}
 			if provider == launch.PiProvider {
-				processes = append(processes, piProcess{PID: pid})
-				identified = true
-				break
+				return []piProcess{{PID: pid}}, nil
 			}
 		}
-		if !identified {
-			return fail(fmt.Errorf("interpreter process %d provider identity is unknown", pid))
-		}
+		uncertain(fmt.Errorf("interpreter process %d provider identity is unknown", pid))
 	}
-	return processes, nil
+	if uncertainty != nil {
+		return nil, uncertainty
+	}
+	return nil, nil
 }
 
 type piSessionHeader struct {
