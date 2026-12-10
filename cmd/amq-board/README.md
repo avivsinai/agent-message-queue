@@ -731,15 +731,25 @@ miss, and count when due.
 One open todo labelled `quality-change` tracks the approved template edit. Its
 flat context carries `event`, `model`, `miss`, `template`, `edit`,
 `baseline_rate`, `baseline_n`, `baseline_since`, `baseline_until`, `started`
-and `window_seconds`. The baseline ends exactly at `started`, and the current
-measurement uses `[started, started+window_seconds)`, with no skipped period
-as in retro's calendar-aligned cohorts. The report's `quality_change` shows
-the baseline and current miss rate. Each rate uses the settled delivery
-cohort and all its review rounds; `baseline_n` is the settled task count from
-the report. Current is unknown until that whole window has complete history
-and at least one settled task. The keep-or-rollback
-cue appears after 30 post-change settled tasks or 14 days, whichever comes first.
-The lead decides and closes the todo; the board never edits the template.
+and `window_seconds`. The baseline ends exactly at `started`; `window_seconds`
+records the baseline duration. The current measurement covers
+`[started, started+window_seconds)`, so it has the same length as the baseline.
+Thirty settled tasks or `started+14d` makes `review_due` true; neither closes
+the fixed window. Record a rate only when `current.verified` is true, with
+`n = current.n` settled tasks. The report's `quality_change` shows the baseline
+and current miss rate. At verification time the baseline is recomputed over
+`[baseline_since, baseline_until)` from observed history. The todo's original
+values are shown only as the recorded baseline; missing baseline history makes
+the recomputed baseline unknown. Baseline and current rates use settled tasks,
+whose last verdict is `pass` or `takeover`, and all findings from every round
+on those tasks. A later review still joins its task's delivery cohort. Both
+sides use one review rule: until 72 hours after that side's window closes,
+unsettled tasks leave its rate in progress. After 72 hours, at most 10% of its
+delivered tasks may be excluded as unsettled; text shows the settled count and
+the excluded count. More than 10% makes that side unknown. While the current
+window is open, text shows settled-task progress and `unknown`. `pending_reviews`
+counts selected tasks that have not settled. The lead decides and closes the todo.
+The board never edits the template.
 
 ## Check the floor
 

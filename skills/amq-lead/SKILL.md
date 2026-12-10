@@ -68,17 +68,17 @@ After the owner approves a coder-template edit and it is applied, track exactly 
 amq send --to alice --kind todo --labels quality-change \
   --subject "Measure the X1 template change" \
   --context '{"event":"quality-change","model":"example/large","miss":"X1","template":"templates/coder.md","edit":"Require a failing test before the fix.","baseline_rate":0.75,"baseline_n":40,"baseline_since":"2026-11-24T12:00:00Z","baseline_until":"2026-12-01T12:00:00Z","started":"2026-12-01T12:00:00Z","window_seconds":604800}' \
-  --body "Compare X1 after the template edit; close with keep or rollback after 30 tasks or 14 days."
+  --body "Compare X1 over the fixed window; review after 30 settled tasks or 14 days."
 ```
 
-`amq-board models` compares the baseline with the equal-length window beginning at `started`; unlike retro's calendar-aligned cohorts, it does not skip a period. The baseline ends exactly at `started`, and `window_seconds` stores the duration. The current rate is unknown until that full window has complete history and at least one delivered task. After 30 post-change tasks or 14 days, decide whether to keep or roll back; the command never applies or reverts the edit.
+`amq-board models` measures `[started, started+window_seconds)`, fixed at the baseline duration. Thirty settled tasks or `started+14d` makes `review_due` true; neither closes the fixed window. Record a rate only when `current.verified` is true, with `n = current.n` settled tasks. At verification time the command recomputes the baseline over `[baseline_since, baseline_until)` from observed history; the todo's values remain only the recorded baseline, and incomplete baseline history makes the recomputed value unknown. Baseline and current rates use settled tasks, whose last verdict is `pass` or `takeover`, with all findings from every round. Later reviews still join the task's delivery cohort. Both sides use one review rule: until 72 hours after that side's window closes, unsettled tasks leave its rate in progress. After 72 hours, at most 10% of its delivered tasks may be excluded as unsettled; text shows the settled and excluded counts. More than 10% makes that side unknown. While the current comparison is open, the report shows settled-task progress and an unknown current rate. `pending_reviews` counts selected tasks that have not settled. Decide whether to keep or roll back; the command never applies or reverts the edit.
 
 Close the todo normally and put the result in the closing reply context. Use `rolled_back` when reverting the edit.
 
 ```sh
 amq reply --id <todo-id> --kind status --labels done \
   --context '{"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}' \
-  --body "Kept: X1 fell from 0.75 to 0.10 over 30 delivered tasks."
+  --body "Kept: X1 fell from 0.75 to 0.10 over 30 settled tasks."
 ```
 
 ## Owner decisions (`user`)

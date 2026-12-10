@@ -265,8 +265,14 @@ func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[strin
 	// The full repository path is approved only for task-detail JSON.
 	repo := "/fixture/native/model-task-repository"
 	history.Tasks[0].Repo = &repo
+	history.Report.QualityChange = &QualityChangeEvaluation{Change: QualityChange{MessageID: "change", Model: "model-a", Miss: "X1", Template: "templates/coder.md", Edit: "Require a failing test."}}
 	changed := markNativeStrings(reflect.ValueOf(history), "ModelHistory", marked).Interface().(ModelHistory)
 	faces["model-history/json"] = func() ([]byte, error) { return json.Marshal(changed) }
+	faces["models-change/text"] = func() ([]byte, error) {
+		var out strings.Builder
+		err := WriteModelsText(&out, Model{Models: &changed.Report})
+		return []byte(out.String()), err
+	}
 }
 
 // The actual server exposes the model report and registered Models page, not

@@ -1,16 +1,22 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func modelsCommandReport(t *testing.T) board.ModelsReport {
@@ -118,6 +124,33 @@ func modelsCommandHistorySource(t *testing.T, history board.ModelHistory) models
 	}
 }
 
+func TestModelsPublishedUsesWallClockOnlyForFreshness(t *testing.T) {
+	report := modelsCommandReport(t)
+	state := modelsCommandSnapshot()
+	wallNow := state.PublishedAt.Add(time.Minute)
+	var got board.ModelsReport
+	output := captureTestStdout(t, func() {
+		if code := modelsPublishedAt(modelsOptions{since: "7d", json: true}, state, board.DefaultFileConfig(), board.Freshness{}, wallNow, modelsCommandSource(t, report)); code != 0 {
+			t.Fatalf("fresh models exit = %d", code)
+		}
+	})
+	if err := json.Unmarshal([]byte(output), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.Generated.Equal(state.PublishedAt) {
+		t.Fatalf("report clock = %s, published = %s", got.Generated, state.PublishedAt)
+	}
+
+	state.PublishedAt = time.Now().Add(-72 * time.Hour)
+	source := func(board.Snapshot, time.Time, time.Time) (board.ModelHistory, error) {
+		t.Fatal("stale snapshot read model history")
+		return board.ModelHistory{}, nil
+	}
+	if code := modelsPublishedAt(modelsOptions{since: "7d", json: true}, state, board.DefaultFileConfig(), board.Freshness{}, time.Now(), source); code != 1 {
+		t.Fatalf("stale models exit = %d", code)
+	}
+}
+
 func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 	report := modelsCommandReport(t)
 	state := modelsCommandSnapshot(modelsCommandChange(report))
@@ -128,7 +161,7 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 			t.Fatalf("models text exit = %d", code)
 		}
 	})
-	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · 75% (30 findings / 40 settled tasks) -> 29.2% (7 findings / 24 settled tasks)", "verified true"} {
+	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · unknown -> unknown", "Recorded baseline: 75% (30 findings / 40 settled tasks)", "Comparison unknown."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("models text lacks %q:\n%s", want, text)
 		}
@@ -144,8 +177,106 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Schema != 1 || got.QualityChange == nil || got.QualityChange.Current.Rate == nil || *got.QualityChange.Current.Rate != 7.0/24.0 {
+	if got.Schema != 1 || got.QualityChange == nil || got.QualityChange.Current.Rate != nil || got.QualityChange.Current.N != 0 || got.QualityChange.ReviewDue {
 		t.Fatalf("models JSON = %s", output)
+	}
+}
+
+func modelsCommandEntry(message board.Message) thread.Entry {
+	return thread.Entry{ID: message.ID, Thread: message.Thread, From: message.From, To: message.To, Subject: message.Subject,
+		Kind: message.Kind, Labels: message.Labels, Refs: message.Refs, Context: message.Context, Created: message.Created}
+}
+
+func TestModelsCommandReadsPublishedHistory(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	fixture := newAnswerFixtureMode(t, exe, "", false, true, "")
+	testenv.ClearSessionRouting()
+	t.Setenv("AM_ME", thread.HumanHandle)
+	t.Setenv("AMQ_NO_UPDATE_CHECK", "1")
+	bin := t.TempDir()
+	if err := os.Symlink(exe, filepath.Join(bin, "amq")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	initial, err := fixture.store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := time.Now().UTC().Add(-14*24*time.Hour - 2*time.Hour).Truncate(time.Second)
+	observed := started.Add(14*24*time.Hour + 2*time.Hour)
+	if err := team.EnsureRecord(fixture.store.BaseRoot, team.Record{
+		Schema: 1, Name: "example", Repo: fixture.projectDir, Session: "example", State: "open",
+		SubjectDigest: "sha256:" + strings.Repeat("b", 64),
+		Lead:          team.Seat{Handle: "example-lead", Program: "native-harness", Model: "review-model", Worktree: fixture.projectDir},
+		Coders:        []team.Seat{{Handle: "example-1", Program: "native-harness", Model: "model-a", Worktree: fixture.projectDir}},
+		CreatedUTC:    started.Add(-time.Hour).Format(time.RFC3339),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	change := modelsCommandChange(board.ModelsReport{Window: board.ModelsWindow{Since: started}})
+	change.Context["model"] = "model-a"
+	entries := []thread.Entry{
+		{ID: "delivery", Thread: "work/example", From: "example-1", To: []string{"example-lead"}, Kind: "handoff", Created: started.Add(10 * time.Minute).Format(time.RFC3339Nano),
+			Labels: []string{"task:t-example"}, Context: map[string]any{"event": "delivered", "task": "t-example", "sha": strings.Repeat("a", 40), "size": "S"}},
+		{ID: "review", Thread: "work/example", From: "example-lead", To: []string{"example-1"}, Kind: "review_response", Created: started.Add(20 * time.Minute).Format(time.RFC3339Nano),
+			Labels: []string{"task:t-example"}, Context: map[string]any{"event": "reviewed", "task": "t-example", "verdict": "fix", "round": 1, "false_done": false,
+				"findings": []any{map[string]any{"sev": "high", "miss": "X1", "in_brief": true}}}},
+		{ID: "final-review", Thread: "work/example", From: "example-lead", To: []string{"example-1"}, Kind: "review_response", Created: started.Add(30 * time.Minute).Format(time.RFC3339Nano),
+			Labels: []string{"task:t-example"}, Context: map[string]any{"event": "reviewed", "task": "t-example", "verdict": "pass", "round": 2, "false_done": false, "findings": []any{}}},
+		{ID: "after-window", Thread: "work/after", From: "example-1", To: []string{"example-lead"}, Kind: "handoff", Created: started.Add(14*24*time.Hour + 30*time.Minute).Format(time.RFC3339Nano),
+			Labels: []string{"task:t-after"}, Context: map[string]any{"event": "delivered", "task": "t-after", "sha": strings.Repeat("b", 40), "size": "S"}},
+		modelsCommandEntry(change),
+	}
+	acquisition := board.Acquisition{
+		ProjectID: initial.ProjectID,
+		Input: board.Input{Dir: fixture.projectDir, Now: observed, Results: []board.NamedResult{
+			{Name: "amq", Result: board.Result{Status: board.StatusOK, Roster: []board.RosterEntry{{Session: "example", Handle: "example-1", StartedAt: started.Add(-time.Hour)}}, ObservedAt: observed}},
+			{Name: "amq-history", Result: board.Result{Status: board.StatusOK, ObservedAt: observed}},
+		}},
+	}
+	for _, entry := range entries {
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		digest := sha256.Sum256(raw)
+		hash := hex.EncodeToString(digest[:])
+		acquisition.Messages = append(acquisition.Messages, board.MessageFromEntry(fixture.store.BaseRoot, filepath.Join(fixture.store.BaseRoot, "example"), "example", entry, hash))
+		acquisition.Evidence = append(acquisition.Evidence, raw)
+	}
+	if _, err := fixture.store.CommitState(t.Context(), acquisition); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(fixture.projectDir)
+	code := 0
+	output := captureTestStdout(t, func() {
+		code = run([]string{"models", "--json"})
+	})
+	if code != 0 {
+		t.Fatalf("models command = %d: %s", code, output)
+	}
+	var report board.ModelsReport
+	if err := json.Unmarshal([]byte(output), &report); err != nil {
+		t.Fatal(err)
+	}
+	changeReport := report.QualityChange
+	if report.Schema != 1 || changeReport == nil || !changeReport.Current.Verified || changeReport.Current.Rate == nil ||
+		*changeReport.Current.Rate != 1 || changeReport.Current.N != 1 || changeReport.TasksSinceStart != 1 || !changeReport.ReviewDue || !changeReport.Current.Until.Equal(started.Add(7*24*time.Hour)) {
+		t.Fatalf("models command report = %s", output)
+	}
+
+	if err := os.MkdirAll(filepath.Join(fixture.projectDir, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture.projectDir, ".amq", board.ConfigFile), []byte(`{"liveness_window":"1ns"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code = 0
+	stderr := captureTestStderr(t, func() {
+		code = runModels([]string{"--json"})
+	})
+	if code != 1 || !strings.Contains(stderr, "board snapshot is") {
+		t.Fatalf("stale runModels = %d, stderr = %q", code, stderr)
 	}
 }
 
@@ -168,6 +299,7 @@ func TestModelsGateSuppressesTunerButNotAudit(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			output := captureTestStdout(t, func() {
 				opts := modelsOptions{since: "7d", gate: test.gate}
+				test.state.PublishedAt = modelsCommandAt(report, opts)
 				if code := modelsPublishedAt(opts, test.state, cfg, board.Freshness{}, modelsCommandAt(report, opts), modelsCommandSourceAtOptions(t, report, opts)); code != test.want {
 					t.Fatalf("gate exit = %d, want %d", code, test.want)
 				}
@@ -264,8 +396,10 @@ func TestModelsAuditGateHonorsAuditedFlags(t *testing.T) {
 		history.Tasks[i].Audited = true
 	}
 	code := 0
+	state := modelsCommandSnapshot()
+	state.PublishedAt = report.Window.Until.Add(time.Second)
 	output = captureTestStdout(t, func() {
-		code = modelsPublishedAt(modelsOptions{since: "7d", gate: "audit", json: true}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, report.Window.Until.Add(time.Second), modelsCommandHistorySource(t, history))
+		code = modelsPublishedAt(modelsOptions{since: "7d", gate: "audit", json: true}, state, board.DefaultFileConfig(), board.Freshness{}, report.Window.Until.Add(time.Second), modelsCommandHistorySource(t, history))
 	})
 	if code != 3 || !strings.Contains(output, `"reason":"window_audited"`) {
 		t.Fatalf("audited window exit = %d, output = %s", code, output)
@@ -279,7 +413,9 @@ func TestModelsCompleteWindowStabilizesSampleAndAudit(t *testing.T) {
 	at := report.Window.Until.Add(time.Second)
 	sampleAt := func(now time.Time) string {
 		return captureTestStdout(t, func() {
-			if code := modelsPublishedAt(sampleOpts, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, now, modelsCommandHistorySource(t, history)); code != 0 {
+			state := modelsCommandSnapshot()
+			state.PublishedAt = now
+			if code := modelsPublishedAt(sampleOpts, state, board.DefaultFileConfig(), board.Freshness{}, now, modelsCommandHistorySource(t, history)); code != 0 {
 				t.Fatalf("sample exit = %d", code)
 			}
 		})
@@ -292,8 +428,10 @@ func TestModelsCompleteWindowStabilizesSampleAndAudit(t *testing.T) {
 	}
 	for _, now := range []time.Time{at, at.Add(5 * time.Second)} {
 		code := 0
+		state := modelsCommandSnapshot()
+		state.PublishedAt = now
 		output := captureTestStdout(t, func() {
-			code = modelsPublishedAt(modelsOptions{since: "7d", gate: "audit", json: true}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, now, modelsCommandHistorySource(t, history))
+			code = modelsPublishedAt(modelsOptions{since: "7d", gate: "audit", json: true}, state, board.DefaultFileConfig(), board.Freshness{}, now, modelsCommandHistorySource(t, history))
 		})
 		if code != 3 || !strings.Contains(output, `"reason":"window_audited"`) {
 			t.Fatalf("audited fixed period exit = %d, output = %s", code, output)
@@ -315,8 +453,10 @@ func TestModelsNilHistorySourceFails(t *testing.T) {
 func TestModelsSampleErrorExitOne(t *testing.T) {
 	report := modelsCommandCompleteReport(t)
 	history := board.ModelHistory{Report: report, Tasks: modelsCommandTasks(report, 19), Findings: []board.ModelFinding{}}
+	state := modelsCommandSnapshot()
+	state.PublishedAt = report.Window.Until.Add(time.Second)
 	stderr := captureTestStderr(t, func() {
-		if code := modelsPublishedAt(modelsOptions{since: "7d", tasks: true, sample: 20, json: true}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, report.Window.Until.Add(time.Second), modelsCommandHistorySource(t, history)); code != 1 {
+		if code := modelsPublishedAt(modelsOptions{since: "7d", tasks: true, sample: 20, json: true}, state, board.DefaultFileConfig(), board.Freshness{}, report.Window.Until.Add(time.Second), modelsCommandHistorySource(t, history)); code != 1 {
 			t.Fatalf("insufficient sample exit = %d", code)
 		}
 	})
@@ -332,8 +472,10 @@ func TestModelsAuditGateExcludesAuditorModel(t *testing.T) {
 		history.Tasks[i].Model = "claude-opus-5-5"
 	}
 	code := 0
+	state := modelsCommandSnapshot()
+	state.PublishedAt = report.Window.Until.Add(time.Second)
 	output := captureTestStdout(t, func() {
-		code = modelsPublishedAt(modelsOptions{since: "7d", gate: "audit", auditor: "opus", json: true}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, report.Window.Until.Add(time.Second), modelsCommandHistorySource(t, history))
+		code = modelsPublishedAt(modelsOptions{since: "7d", gate: "audit", auditor: "opus", json: true}, state, board.DefaultFileConfig(), board.Freshness{}, report.Window.Until.Add(time.Second), modelsCommandHistorySource(t, history))
 	})
 	if code != 3 || !strings.Contains(output, `"reason":"insufficient_tasks"`) {
 		t.Fatalf("self-audit gate exit = %d, output = %s", code, output)
@@ -364,8 +506,10 @@ func TestModelsOldBinaryRejectsPositionalModels(t *testing.T) {
 func modelsCommandOutput(t *testing.T, opts modelsOptions, history board.ModelHistory) string {
 	t.Helper()
 	now := modelsCommandAt(history.Report, opts)
+	state := modelsCommandSnapshot()
+	state.PublishedAt = now
 	return captureTestStdout(t, func() {
-		if code := modelsPublishedAt(opts, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, now, modelsCommandHistorySource(t, history)); code != 0 {
+		if code := modelsPublishedAt(opts, state, board.DefaultFileConfig(), board.Freshness{}, now, modelsCommandHistorySource(t, history)); code != 0 {
 			t.Fatalf("models command exit = %d", code)
 		}
 	})
