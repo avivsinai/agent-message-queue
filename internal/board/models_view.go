@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -53,12 +54,13 @@ type ModelQuality struct {
 }
 
 type ModelTaskCounts struct {
-	Delivered int `json:"delivered"`
-	PassFirst int `json:"pass_first"`
-	Fix       int `json:"fix"`
-	Takeover  int `json:"takeover"`
-	Escapes   int `json:"escapes"`
-	FalseDone int `json:"false_done"`
+	Delivered      int `json:"delivered"`
+	AwaitingReview int `json:"awaiting_review"`
+	PassFirst      int `json:"pass_first"`
+	Fix            int `json:"fix"`
+	Takeover       int `json:"takeover"`
+	Escapes        int `json:"escapes"`
+	FalseDone      int `json:"false_done"`
 }
 
 type ModelRates struct {
@@ -209,11 +211,11 @@ func modelsViewPage(m Model) modelsPage {
 		row := modelQualityRow{
 			Name: model.Model, Team: model.Team, Size: model.Size, Delivered: n,
 			Attribution: modelsAttribution(model),
-			FirstPass:   modelsRate(model.Rates.FirstPass, n, fmt.Sprintf("%d passed first", model.Tasks.PassFirst)),
-			Rework:      modelsRework(model.Rates.ReworkRoundsMean, n),
-			Takeover:    modelsRate(model.Rates.Takeover, n, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
-			Escapes:     modelsRate(model.Rates.Escape, n, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
-			FalseDone:   modelsRate(model.Rates.FalseDone, n, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
+			FirstPass:   modelsRate(model.Rates.FirstPass, model.Tasks, fmt.Sprintf("%d passed first", model.Tasks.PassFirst)),
+			Rework:      modelsRework(model.Rates.ReworkRoundsMean, model.Tasks),
+			Takeover:    modelsRate(model.Rates.Takeover, model.Tasks, fmt.Sprintf("%d takeover", model.Tasks.Takeover)),
+			Escapes:     modelsRate(model.Rates.Escape, model.Tasks, fmt.Sprintf("%d escapes", model.Tasks.Escapes)),
+			FalseDone:   modelsRate(model.Rates.FalseDone, model.Tasks, fmt.Sprintf("%d false done", model.Tasks.FalseDone)),
 			Cost:        modelsCost(model.CostPerAccepted),
 			Misses:      make([]modelMissView, 0, len(model.Tagged)),
 		}
@@ -267,16 +269,16 @@ func modelsAttribution(model ModelQuality) modelMetric {
 	}
 }
 
-func modelsRate(rate *float64, n int, detail string) modelMetric {
-	metric := modelMetric{Value: modelsPercent(rate), Detail: fmt.Sprintf("n=%d", n)}
+func modelsRate(rate *float64, tasks ModelTaskCounts, detail string) modelMetric {
+	metric := modelMetric{Value: modelsPercent(rate), Detail: modelsTaskDenominator(tasks)}
 	if rate != nil {
 		metric.Detail += " · " + detail
 	}
 	return metric
 }
 
-func modelsRework(rounds *float64, n int) modelMetric {
-	metric := modelMetric{Value: "unavailable", Detail: fmt.Sprintf("n=%d", n)}
+func modelsRework(rounds *float64, tasks ModelTaskCounts) modelMetric {
+	metric := modelMetric{Value: "unavailable", Detail: modelsTaskDenominator(tasks)}
 	if rounds == nil {
 		return metric
 	}
@@ -288,12 +290,22 @@ func modelsRework(rounds *float64, n int) modelMetric {
 	return metric
 }
 
+func modelsTaskDenominator(tasks ModelTaskCounts) string {
+	return fmt.Sprintf("n=%d (%d awaiting review)", tasks.Delivered, tasks.AwaitingReview)
+}
+
 func modelsPercent(rate *float64) string {
 	if rate == nil {
 		return "unavailable"
 	}
 	value := strconv.FormatFloat(*rate*100, 'f', 1, 64)
 	return strings.TrimSuffix(value, ".0") + "%"
+}
+
+func modelsMissRate(rate *float64, settled int) string {
+	findings := int(math.Round(*rate * float64(settled)))
+	return fmt.Sprintf("%s (%d %s / %d %s)", modelsPercent(rate), findings,
+		modelHistoryPlural(findings, "finding"), settled, modelHistoryPlural(settled, "settled task"))
 }
 
 func modelsCost(cost ModelCost) modelMetric {
@@ -397,10 +409,10 @@ func writeModelsText(b *strings.Builder, m Model) {
 	if change := m.Models.QualityChange; change != nil {
 		current := "unknown"
 		if change.Current.Rate != nil {
-			current = modelsPercent(change.Current.Rate)
+			current = modelsMissRate(change.Current.Rate, change.Current.N)
 		}
-		fmt.Fprintf(b, "Quality change: %s %s · %s (n=%d) -> %s (n=%d)\n", change.Change.Model, change.Change.Miss,
-			modelsPercent(&change.Change.BaselineRate), change.Change.BaselineN, current, change.Current.N)
+		fmt.Fprintf(b, "Quality change: %s %s · %s -> %s\n", change.Change.Model, change.Change.Miss,
+			modelsMissRate(&change.Change.BaselineRate, change.Change.BaselineN), current)
 		fmt.Fprintf(b, "  Verification window: %s – %s · verified %t\n", modelsTime(change.Current.Since), modelsTime(change.Current.Until), change.Current.Verified)
 		fmt.Fprintf(b, "  Template %s · %s\n", change.Change.Template, change.Change.Edit)
 		if change.ReviewDue {

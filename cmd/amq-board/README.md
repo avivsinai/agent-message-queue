@@ -313,6 +313,11 @@ named-session send accepts only the selected team's uniquely declared lead.
 It rechecks the Team projection, shared records, and the live identity
 records in the current rosters. A closed team, a session that is not a team,
 or a recipient who is not the sole live lead returns HTTP 409 without sending.
+With live owner write authority, each non-lead coder row in Agents also offers
+`Change model`. Its label pairs the declared alias with any exactly reported
+model ids. Lead, coordinator and unknown-role rows have no model control.
+Static HTML and seat-pinned boards have no model control either. The action
+and its recovery contract are described under Coders below.
 A saved result still replays by its original action id. Base-root sends keep
 their existing recipient checks.
 
@@ -373,6 +378,59 @@ Read failures use their own sources: `Questions: <detail>.` for owner asks,
 are unknown: <detail>.` for presence failures. An unavailable tool raises no
 warning. Hook activity has no separate source status, so no fourth failure
 line is printed.
+
+## Coders
+
+Coders uses the shared Team seat projection. The declared launch alias and
+reported per-seat model IDs stay separate from each other and from request
+outcomes. Last-message history uses already-loaded messages and exports only
+a subject and timestamp, never a body. The columns are Coder, Model, Team,
+State and Last message to its team lead. Coders is read-only. Configured Team
+or Floor links stay inside the same page.
+
+With authenticated browser write authority, a coder's row in Team → Agents
+offers `Change model`. Unknown roles, coordinators, leads and teams without one
+declared lead have no controls. The narrow-card layout stacks the selector and
+its `Ask to set the model` button without dropping access on a phone.
+
+The Models list omits aliases declared only by a coordinator. Other declared
+aliases remain listed when no coder declares them.
+
+The selector pairs each alias with any exactly reported model IDs and offers
+only aliases declared in the same team. Owner prose and arbitrary metadata
+are refused. If there is no alternate, the panel points to the team's launch
+declaration. Another model alias can be added to the declaration in the
+project's `.amq/launch.json`. The action rechecks the exact
+coder, session, current alias and one declared lead, then rechecks both coder
+and lead in the exact queue root's live roster and identity records before reserving
+an action. An open team record supplies the displayed current alias through
+`team.ModelAt`; launch identity aliases remain the fallback when no record
+applies. A missing, closed or changed declaration refuses with HTTP 409 before
+a journal reservation exists.
+
+The action updates only that seat's `Seat.Model` through `team.EnsureRecord`,
+which appends the change to `team.ModelAt` history. The old model remains in
+force before the change time. Clearing a model is not offered. A known local
+write failure saves a terminal refusal, not an indeterminate delivery. The
+action then sends one lead question with literal stdin and a fixed action-ID
+marker. It does not restart the seat or change the running provider.
+
+A matching saved outbox report shows `Requested <alias> from <lead>`; a replay
+does not send another question. If the declaration is already in history but
+the journal is pending, an identical retry reads the exact local thread. The
+matching action marker completes the saved result without a new history entry
+or message. If its history ends at the target and no matching marker exists,
+retry sends only the missing notification. Other pending states remain unknown;
+there is no blind duplicate execution. A declaration change is not proof that
+the provider's reported model IDs changed.
+
+The owner's durable journal preserves the request fingerprint and checked
+scope, never owner prose. Changed reuse of an action ID is refused.
+Pending or ambiguous delivery shows `Result unknown; inspect saved thread`.
+Its saved status shows `Answer arrives in thread <thread>` with only the AMQ
+thread ID, never a local command or base-root path. Corrupt journal state
+disables new requests and reports that model requests were not read. Static
+HTML has no model-change forms or execution authority.
 
 ## Cost
 
@@ -619,7 +677,15 @@ read-only.
 Open **More → Models** to compare delivered-task quality and cost by model,
 team and task size for the report's window. The table shows first-pass rate,
 mean rework rounds, takeover rate, escapes, false done, and cost per accepted
-task. Every rate carries its delivered-task count. Each model's top miss types
+task. `tasks.delivered` is the delivery cohort; `tasks.awaiting_review` counts
+its tasks whose last verdict is absent or fix. Text shows these counts as
+`n=<delivered> (<k> awaiting review)`. Only settled tasks, whose last verdict
+is pass or takeover, enter rates and miss counts. All findings from all their
+review rounds count, including reviews recorded after the report window.
+A miss rate is findings divided by settled tasks, not the percentage of tasks
+with findings. It can exceed 100%: 31 findings over 30 settled tasks is 103.3%.
+Text shows the finding and settled-task counts beside each quality-change rate.
+Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.
 Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
@@ -670,9 +736,11 @@ flat context carries `event`, `model`, `miss`, `template`, `edit`,
 and `window_seconds`. The baseline ends exactly at `started`, and the current
 measurement uses `[started, started+window_seconds)`, with no skipped period
 as in retro's calendar-aligned cohorts. The report's `quality_change` shows
-the baseline and current miss rate. Current is unknown until that whole window
-has complete history and at least one delivered task. The keep-or-rollback
-cue appears after 30 post-change tasks or 14 days, whichever comes first.
+the baseline and current miss rate. Each rate uses the settled delivery
+cohort and all its review rounds; `baseline_n` is the settled task count from
+the report. Current is unknown until that whole window has complete history
+and at least one settled task. The keep-or-rollback
+cue appears after 30 post-change settled tasks or 14 days, whichever comes first.
 The lead decides and closes the todo; the board never edits the template.
 
 ## Check the floor
@@ -709,7 +777,9 @@ The lead decides and closes the todo; the board never edits the template.
   weekly-or-longer current window shows 90 percent or more used. The newest
   fact for each cap/window decides before the threshold: an older 95-percent
   reading beside a newer half-used one raises nothing. A future reset keeps
-  that reading current. A rolling plan window needs its reset; a cap without
+  that reading current. Each recipient gets one notice for that account until
+  its known reset, even if the account disappears from an intermediate read.
+  Accounts with different keys keep separate notices. A rolling plan window needs its reset; a cap without
   one uses the 15-minute limit bound. Retained inactive identities do not
   raise rolling-window alerts; legacy cap snapshots keep their cap rule.
   Claude Code reads percent-left windows from the owner-wired terminal status line;

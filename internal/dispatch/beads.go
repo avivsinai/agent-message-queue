@@ -71,7 +71,7 @@ func (b Beads) ActiveFor(seat string) ([]Card, error) {
 		return nil, err
 	}
 	for _, c := range rows {
-		if c.Assignee != seat || c.Status != "in_progress" {
+		if !board.DispatchCardHeld(c.Status, c.Assignee, seat) {
 			return nil, fmt.Errorf("Beads returned card %s outside the active work for %s", c.ID, seat)
 		}
 	}

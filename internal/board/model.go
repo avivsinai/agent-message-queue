@@ -185,6 +185,7 @@ type Model struct {
 	// mailbox is counted in Dormant.
 	Stations []Station          `json:"stations"`
 	Dormant  []DormantMailboxes `json:"dormant_mailboxes"`
+	Coders   *CodersView        `json:"coders,omitempty"`
 	// RemovableWorktrees lists linked worktrees whose HEAD is reachable from
 	// origin's default branch and that have no modified or untracked files.
 	RemovableWorktrees []RemovableWorktree `json:"removable_worktrees,omitempty"`
