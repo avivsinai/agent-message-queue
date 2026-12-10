@@ -306,6 +306,16 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 	if _, err := SelectView(t.Context(), "status", snapshot, &valid, false); err != nil {
 		t.Fatalf("prepare Status privacy fixture: %v", err)
 	}
+	valid.Unreleased = []UnreleasedSummary{
+		{Repo: "fixture/public-repo", Count: 1, Release: "v1.2.3"},
+		{Repo: "avivsinai/agent-message-queue", Count: 1, Release: "v1.2.3"},
+	}
+	valid.Historical = []Card{{Items: []Item{{Source: "github", Ref: Ref{Kind: RefForge, ID: "avivsinai/agent-message-queue#1"}, Evidence: []Evidence{
+		{Field: "type", Value: ForgePullRequest},
+		{Field: "mergedAt", Value: valid.GeneratedAt.Add(-time.Hour).Format(time.RFC3339)},
+		{Field: "latest_release", Value: "v1.2.3@" + valid.GeneratedAt.Add(-time.Minute).Format(time.RFC3339)},
+	}}}}}
+	valid.Version = "0.1.0"
 	status := statusForModel(valid)
 	if len(status.Teams) != 1 || len(status.Teams[0].Agents) != 2 || status.Teams[0].Agents[0].Activity == nil || status.Teams[0].Agents[1].Activity == nil || len(status.Seats) == 0 || len(status.LeadTurns) == 0 {
 		t.Fatalf("Status fixture is not populated: %+v", status)

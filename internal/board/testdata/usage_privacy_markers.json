@@ -1,5 +1,4 @@
 {
-  "version": 1,
   "paths": {
     "ModelHistory.Report.Models[0].CostPerAccepted.Status": true,
     "ModelHistory.Report.Models[0].Model": true,
@@ -495,6 +494,7 @@
     "Snapshot.ProjectID": false,
     "Snapshot.ProjectsDigest": false,
     "Snapshot.Schema": false,
+    "Snapshot.Status.BoardPublisher": true,
     "Snapshot.Status.Coverage[0].Coverage.Detail": false,
     "Snapshot.Status.Coverage[0].Coverage.Scope": false,
     "Snapshot.Status.Coverage[0].Coverage.Window": false,
@@ -605,6 +605,10 @@
     "Snapshot.Status.TurnsNote": true,
     "Snapshot.Status.TurnsUnavailable": false,
     "Snapshot.Status.Unavailable": false,
+    "Snapshot.Status.Unreleased[0].Release": true,
+    "Snapshot.Status.Unreleased[0].Repo": true,
+    "Snapshot.Status.Unreleased[1].Release": true,
+    "Snapshot.Status.Unreleased[1].Repo": true,
     "Snapshot.Suggestions.Attempt.Detail": false,
     "Snapshot.Suggestions.Attempt.Fingerprint": false,
     "Snapshot.Suggestions.Attempt.MessageKey": false,
@@ -819,5 +823,6 @@
     "Snapshot.Usage.SeatTurns[0].UnmeasuredHarness": true,
     "Snapshot.Usage.TurnCoverage[0]": true,
     "Snapshot.UsageState": true
-  }
+  },
+  "version": 1
 }
