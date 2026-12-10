@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strconv"
@@ -694,12 +695,12 @@ func buildTurnRow(u *UsageView, st SeatTurns, totals map[string]float64) pageTur
 	row.Cost = costOrNone(doorbell)
 	// A figure is a lower bound when a turn had no priced response
 	// or a session of the seat was not measured.
-	row.OrMore = (st.DoorbellTurns > 0 && doorbell == nil) || st.Unmeasured > 0 || unpriced > 0
+	row.OrMore = (st.DoorbellTurns > 0 && doorbell == nil) || st.Unmeasured > 0 || st.TruncatedPrompts > 0 || unpriced > 0
 	k := string(kind) + "\x00" + st.Session + "\x00" + st.Handle
-	if unpriced == 0 && st.Unmeasured == 0 && doorbell != nil && totals[k] > 0 {
+	if unpriced == 0 && st.Unmeasured == 0 && st.TruncatedPrompts == 0 && doorbell != nil && totals[k] > 0 {
 		row.Share = shareWords(100 * *doorbell / totals[k])
 	}
-	if median != nil {
+	if median != nil && st.TruncatedPrompts == 0 {
 		row.Median = dollars(*median)
 	}
 	row.Owner = strconv.Itoa(st.OwnerTurns)
@@ -712,7 +713,7 @@ func buildTurnRow(u *UsageView, st SeatTurns, totals map[string]float64) pageTur
 		if kind == usage.KindSubscription && row.Cost != "none" {
 			row.Cost = "estimate · " + row.Cost
 		}
-		if unpriced > 0 || st.Unmeasured > 0 {
+		if unpriced > 0 || st.Unmeasured > 0 || st.TruncatedPrompts > 0 {
 			if row.Cost != "none" {
 				row.Cost += " (lower bound)"
 			}
@@ -722,7 +723,7 @@ func buildTurnRow(u *UsageView, st SeatTurns, totals map[string]float64) pageTur
 			if kind == usage.KindSubscription {
 				row.Owner += " (estimate)"
 			}
-			if unpriced > 0 || st.Unmeasured > 0 {
+			if unpriced > 0 || st.Unmeasured > 0 || st.TruncatedPrompts > 0 {
 				row.Owner += " (lower bound)"
 			}
 		}
@@ -780,6 +781,11 @@ func buildTurnsTable(p *pageCost, u *UsageView) {
 			names = append(names, harnessLabel(h))
 		}
 		note = append(note, "Not measured: sessions of no listed seat whose records hold no prompt rows ("+strings.Join(names, ", ")+").")
+	}
+	for _, st := range u.SeatTurns {
+		if st.TruncatedPrompts > 0 {
+			note = append(note, fmt.Sprintf("Turn costs and counts for %s are lower bounds; shares and medians are omitted for the retained sample: %d prompts over the %d-prompt session cap.", st.Handle, st.TruncatedPrompts, usage.TurnPromptLimit))
+		}
 	}
 	if u.Fleet[len(u.Fleet)-1].Partial {
 		note = append(note, "Figures marked \u201cor more\u201d count only the files this snapshot read.")
