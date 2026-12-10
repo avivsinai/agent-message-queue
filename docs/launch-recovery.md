@@ -52,9 +52,13 @@ Creation does not fetch missing promised objects. Require a local object set bef
 The journal is a private, mode-0600 recovery transaction. It binds the canonical
 project and session-root paths, session name, backend profile, host and backend
 instance identities, roster digest, semantic plan digest, launch nonce, and
-creation time. It can also retain the validated candidate binding and final
-conversation records needed to finish an interrupted commit. It contains no
-message data and is never a launcher binding.
+creation time. For numbered consultants, it also carries the highest consultant
+number ever issued. The persistent binding owns that high-water mark after the
+journal clears; an interrupted commit takes the maximum of both records, so a
+crash cannot lower it or issue the same number twice. The journal can also
+retain the validated candidate binding and final conversation records needed to
+finish an interrupted commit. It contains no message data and is never a
+launcher binding.
 
 For a managed tmux join, the journal also records the authorized session
 binding and one identity-checked delta per added window. Each delta carries

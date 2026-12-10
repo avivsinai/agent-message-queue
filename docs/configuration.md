@@ -16,6 +16,44 @@ root: a root on shared storage meets each host's own user scope.
 A launch seat's role resolves from the project's `.amq/roles/` first, then
 from `~/.amq/roles/`; see [Roles](launch-api.md#roles).
 
+## Consultant launch seats
+
+`.amq/launch.json` accepts a `consultants` list. Each entry declares `program`,
+`model`, and optional `effort`. An explicit positive `n` gives the seat the
+stable handle `<default_session>-consultant-<n>`:
+
+```json
+{
+  "schema": 1,
+  "default_session": "collab",
+  "agents": [
+    {"handle": "collab-lead", "command": ["claude"]}
+  ],
+  "layout": {"type": "main"},
+  "consultants": [
+    {"n": 2, "program": "codex", "model": "gpt-astra"},
+    {"n": 3, "program": "agy", "model": "neon", "effort": "xhigh"}
+  ]
+}
+```
+
+At most one entry may omit `n`. That legacy seat keeps the handle
+`<default_session>-consultant` and counts as number 1 for allocation. The older
+single `consultant` object has the same meaning and cannot be combined with the
+list. A duplicate number, including explicit `n: 1` beside the legacy seat, is
+refused. An empty list has no consultant and keeps the ordinary layout.
+
+A tool that adds a consultant writes the next number explicitly. The persistent
+launch binding records the highest number ever issued, and the recovery journal
+carries that mark during an interrupted launch. Removing a seat never lowers
+the mark or permits its number to be reused. Setup retains every declaration
+and provisions every consultant mailbox on each idempotent rerun.
+
+With consultants, tmux uses the main layout: the lead keeps 70% of the top row
+and all consultants share the remaining 30% equally. Coders share the row below.
+The one-consultant layout is unchanged. Other backends refuse this ratio
+layout rather than approximating it.
+
 ## Renamed harness executables
 
 Declare a direct executable’s harness in `~/.amq/harnesses.json`:
