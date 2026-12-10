@@ -82,6 +82,12 @@ func TestWakePiBridgeUrgentSteerFromRealHeaders(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); !os.IsNotExist(err) {
 		t.Fatalf("owner proof loss published a steer: %v", err)
 	}
+	h.ownerDead = true
+	h.cfg.maybePublishPiUrgentSteer(accepted, h.now)
+	if _, err := os.Stat(filepath.Join(steerDir, cohort+".json")); !os.IsNotExist(err) {
+		t.Fatalf("exited owner published a steer: %v", err)
+	}
+	h.ownerDead = false
 	h.proofErr = nil
 	resultPath := filepath.Join(h.root, "agents", "codex", "extensions", "pi-bridge", "doorbell", attempt+".result.json")
 	resultEvidence, err := json.Marshal(map[string]any{"protocol": wakePiBridgeProtocol, "attempt": attempt, "accepted": true})

@@ -103,7 +103,8 @@ func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResu
 		cfg.piBridgeUrgentHoldOnce = true
 		_ = writeWakeDiagnostic(cfg, "amq wake: urgent steer unavailable: bridge revision %d\n", live.BridgeRevision)
 	}
-	if bridge.outcome != wakePiBridgePresented || bridge.attemptID == "" || !facts.OwnerBound || live.State != piBridgeLivenessLive || live.Generation == "" {
+	if bridge.outcome != wakePiBridgePresented || bridge.attemptID == "" || !facts.OwnerBound || live.State != piBridgeLivenessLive || live.Generation == "" ||
+		facts.ProcessStatus != piBridgeProcessAlive || facts.OwnerProofErr != nil {
 		return
 	}
 	if live.QueuedDoorbell == nil || live.QueuedDoorbell.Attempt != bridge.attemptID || live.BridgeRevision < wakePiBridgeUrgentSteerRevision {
