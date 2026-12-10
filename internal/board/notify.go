@@ -155,6 +155,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		canPrune := !stale
 		active := map[string]bool{}
+		retainedSilence := map[string]bool{}
+		if migrateLegacySilentRequestDeliveries(delivered, report.Problems, plan.Session) {
+			if err := plan.Store.writeDelivered(delivered); err != nil {
+				return err
+			}
+		}
 		var failures []error
 		deliver := func(problem Problem, recipient string, seatTargeted bool) error {
 			if err := notifySend(ctx, plan, recipient, problem, seatTargeted); err != nil {
@@ -217,6 +223,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
 			active[incident] = true
+			if problem.Kind == ProblemSeatSilentOnWork && problem.Request != "" {
+				retainedSilence[incident] = true
+				legacy := problem
+				legacy.Request = ""
+				retainedSilence[legacy.Incident()] = true
+			}
 			if plan.AfterServiceGap {
 				switch problem.Kind {
 				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed:
@@ -321,7 +333,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			githubIncomplete := githubSourceIncomplete(report.Model)
 
 			for entry := range delivered {
-				if entry.Session == plan.Session && !active[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || entry.Session == plan.Session && !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
 					delete(delivered, entry)
 					changed = true
 				}
@@ -491,6 +503,51 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 
 func (plan NotifyPlan) deliveredPair(incident, recipient string) deliveredEntry {
 	return deliveredEntry{Incident: incident, To: recipient, Session: plan.Session}
+}
+
+// A pre-request-key seat reservation is evidence for the request it was sent
+// for when it is still the only matching silent request. Preserve its original
+// time rather than immediately replaying a reminder after a board upgrade.
+func migrateLegacySilentRequestDeliveries(delivered map[deliveredEntry]time.Time, problems []Problem, routedSession string) bool {
+	changed := false
+	for entry, sentAt := range delivered {
+		if entry.Session != routedSession {
+			continue
+		}
+		for _, problem := range problems {
+			if problem.Kind != ProblemSeatSilentOnWork || problem.Request == "" || problem.Session != entry.Session {
+				continue
+			}
+			legacy := problem
+			legacy.Request = ""
+			if entry.Incident != legacy.Incident() {
+				continue
+			}
+			current := deliveredEntry{Incident: problem.Incident(), To: entry.To, Session: entry.Session}
+			if _, exists := delivered[current]; !exists {
+				delivered[current] = sentAt
+			}
+			delete(delivered, entry)
+			changed = true
+			break
+		}
+	}
+	return changed
+}
+
+// Drain is an observed action, not a timer or completion claim. A drain later
+// than this request's recorded send permits a later genuine silence reminder.
+func drainClearsSilentRequest(entry deliveredEntry, delivered time.Time, stations []Station) bool {
+	var parts []string
+	if err := json.Unmarshal([]byte(entry.Incident), &parts); err != nil || len(parts) != 4 || ProblemKind(parts[0]) != ProblemSeatSilentOnWork {
+		return false
+	}
+	for _, station := range stations {
+		if station.Session == parts[1] && station.Handle == parts[3] && station.lastReadAt.After(delivered) {
+			return true
+		}
+	}
+	return false
 }
 
 func notifySortedKeys(set map[string]bool) []string {

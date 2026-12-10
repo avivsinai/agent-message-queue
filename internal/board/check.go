@@ -67,8 +67,14 @@ func (p Problem) Incident() string {
 	switch p.Kind {
 	case ProblemSeatModelError:
 		parts = append(parts, p.Session, p.Handle, p.modelStop.SessionID, p.modelStop.Detail)
-	case ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
+	case ProblemSeatStalled, ProblemSeatAtLimit:
 		parts = append(parts, p.Session, p.Handle)
+	case ProblemSeatSilentOnWork:
+		if p.Request != "" {
+			parts = append(parts, p.Session, p.Request, p.Handle)
+		} else {
+			parts = append(parts, p.Session, p.Handle, p.CardID)
+		}
 	case ProblemAccountNearCap:
 		// A provider's reset timestamp can move by a second inside one
 		// period. A below-cap pass clears the delivered record instead.
