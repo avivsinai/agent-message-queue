@@ -46,6 +46,7 @@ const (
 	ProblemPRReadyToMerge       ProblemKind = "pr_ready_to_merge"
 	ProblemPRGreenNeedsApproval ProblemKind = "pr_green_needs_approval"
 	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"
+	ProblemMergedPROpenBead     ProblemKind = "merged_pr_open_bead"
 	// ProblemCardUnblocked and ProblemStackBaseMerged deliver each recorded transition to its assigned builder.
 	ProblemCardUnblocked   ProblemKind = "card_unblocked"
 	ProblemStackBaseMerged ProblemKind = "stack_base_merged"
@@ -88,7 +89,7 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed, ProblemCardUnblocked, ProblemStackBaseMerged:
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed, ProblemMergedPROpenBead, ProblemCardUnblocked, ProblemStackBaseMerged:
 		parts = append(parts, p.CardID)
 	case ProblemPRUnreviewed:
 		parts = append(parts, p.CardID)
@@ -473,6 +474,15 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		}
 		problems = append(problems, problem)
 	}
+	if reconciliationSourcesReady(m, cfg, now) {
+		for _, col := range m.Columns {
+			for _, card := range col.Cards {
+				if problem, ok := mergedPROpenBead(card, now); ok {
+					problems = append(problems, problem)
+				}
+			}
+		}
+	}
 	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
 		return cmp.Compare(problemSeverity(a.Kind), problemSeverity(b.Kind))
@@ -515,7 +525,7 @@ func problemSeverity(k ProblemKind) int {
 		return 14
 	case ProblemReplyOverdue:
 		return 15
-	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval:
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemMergedPROpenBead:
 		return 16
 	case ProblemNewsOverdue:
 		return 17
@@ -908,4 +918,64 @@ func idleSeatParticipants(seats []Station) []Participant {
 		out = append(out, Participant{Session: seat.Session, Handle: seat.Handle})
 	}
 	return out
+}
+
+// A fresh board publication may still contain an old cached GitHub read.
+func reconciliationSourcesReady(m Model, cfg Config, now time.Time) bool {
+	var github, beads bool
+	for _, src := range m.Sources {
+		if src.Name != "github" && src.Name != "beads" {
+			continue
+		}
+		if src.Status != StatusOK || src.Partial || src.ReadFailed || src.ObservedAt.IsZero() ||
+			src.ObservedAt.After(now) || now.Sub(src.ObservedAt) > FreshnessWindow(cfg) {
+			return false
+		}
+		if src.Name == "github" {
+			github = true
+		} else {
+			beads = true
+		}
+	}
+	return github && beads
+}
+
+// Flow already joined the linked PRs. A closed issue or a merge into a stack
+// branch can also place a card in Shipped, so require the actual merge facts.
+func mergedPROpenBead(card Card, now time.Time) (Problem, bool) {
+	if len(card.Items) == 0 {
+		return Problem{}, false
+	}
+	bead := card.Items[0]
+	if bead.Ref.Kind != RefBead || bead.Source != "beads" || evidenceValue(bead, "status") != "in_progress" {
+		return Problem{}, false
+	}
+	var candidates []string
+	number := ""
+	pastGrace := false
+	for _, it := range card.Items {
+		if it.Source != "github" || ForgeType(it) != ForgePullRequest {
+			continue
+		}
+		if it.State != StateDone {
+			return Problem{}, false
+		}
+		pr, ok := radarFromItem(it)
+		if !ok || pr.mergedAt.IsZero() || evidenceValue(it, "default_base_merge") != "true" {
+			continue
+		}
+		number = fmt.Sprint(pr.number)
+		candidates = append(candidates, pr.repo+"#"+number)
+		pastGrace = pastGrace || now.Sub(pr.mergedAt) > 10*time.Minute
+	}
+	if !pastGrace {
+		return Problem{}, false
+	}
+	if len(candidates) > 1 {
+		slices.Sort(candidates)
+		number = "<accepted-PR-number>"
+	}
+	return Problem{Kind: ProblemMergedPROpenBead, CardID: card.ID, Text: fmt.Sprintf(
+		"%s (%s) is still in progress after a default-branch merge: %s. Verify any pending live acceptance, run `amq dispatch finish %s --pr %s` for the accepted PR, or track a follow-up repair PR.",
+		bead.Ref.ID, cleanTitle(card.Title), strings.Join(candidates, ", "), bead.Ref.ID, number)}, true
 }

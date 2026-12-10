@@ -378,9 +378,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			retainedSilence := openSilentRequests(report.Model)
 			openHeads := openPRHeads(report.Model)
 			githubIncomplete := githubSourceIncomplete(report.Model)
+			reconciliationUnknown := !reconciliationSourcesReady(report.Model, plan.Config, now)
 
 			for entry := range delivered {
 				if entry.Session != plan.Session {
+					continue
+				}
+				if reconciliationUnknown && strings.HasPrefix(entry.Incident, `["`+string(ProblemMergedPROpenBead)+`",`) {
 					continue
 				}
 				if !entry.ResetsAt.IsZero() {

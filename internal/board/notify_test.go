@@ -1599,3 +1599,65 @@ func TestModelErrorNoticeUsesDispatchWorkAndSessionQualifiedMoveCommands(t *test
 		t.Fatalf("unsafe command for unscoped seat: %s", body)
 	}
 }
+
+// A default-branch merge left its linked bead in progress until the lead
+// found it by hand. A later repair PR can make the accepted merge ambiguous.
+func TestNotifyMergedPRWithInProgressBead(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	now := radarNow
+	plan.Now = func() time.Time { return now }
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-task"}, State: StateActive, Structural: true,
+		Evidence: []Evidence{{Field: "status", Value: "in_progress"}}}
+	merged := Item{Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#12"}, State: StateDone,
+		Relations: []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}},
+		Reason:    Reason{Field: "mergedAt", Since: now.Add(-8 * time.Minute)},
+		Evidence:  []Evidence{{Field: "type", Value: ForgePullRequest}, {Field: "default_base_merge", Value: "true"}}}
+	repair := merged
+	repair.Ref.ID = "github.com/demo/project#15"
+	repair.Reason.Since = now.Add(-5 * time.Minute)
+	s := Snapshot{Generation: 1, PublishedAt: now, Input: Input{Results: []NamedResult{
+		{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{merged, repair}}},
+	}}}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		s.Tasks = map[string]Task{"task": {ID: "task", Title: "Repair", Authority: "beads", Fact: bead}}
+		return s.ProjectCheck(plan.Config, at, Freshness{})
+	}
+	check := func(wantActive bool, wantSent int) {
+		t.Helper()
+		report := Notify(t.Context(), plan)
+		active := slices.ContainsFunc(report.Problems, func(p Problem) bool { return p.Kind == "merged_pr_open_bead" })
+		if report.Err != nil || report.NoticeErr != nil || active != wantActive || len(runner.calls) != wantSent {
+			t.Fatalf("active=%t, sent=%d, want %t/%d; problems=%+v errors=%v/%v", active, len(runner.calls), wantActive, wantSent, report.Problems, report.Err, report.NoticeErr)
+		}
+	}
+	check(false, 0)
+	now = now.Add(3 * time.Minute)
+	check(true, 1)
+	for _, detail := range []string{"demo/project#12", "demo/project#15", "amq dispatch finish demo-task --pr"} {
+		if !strings.Contains(runner.calls[0].body, detail) {
+			t.Fatalf("missing %q in %q", detail, runner.calls[0].body)
+		}
+	}
+	github := &s.Input.Results[1].Result
+	github.ObservedAt = now.Add(-time.Hour)
+	check(false, 1)
+	github.ObservedAt = now
+	github.Coverage.Truncated = 1
+	check(false, 1)
+	github.Coverage.Truncated = 0
+	check(true, 1)
+	github.Items[1].State = StateActive
+	github.Items[1].Reason = Reason{}
+	github.Items[1].Evidence = []Evidence{{Field: "type", Value: ForgePullRequest}}
+	check(false, 1)
+	github.Items = github.Items[:1]
+	check(true, 2)
+	if !strings.Contains(runner.calls[1].body, "amq dispatch finish demo-task --pr 12") {
+		t.Fatal(runner.calls[1].body)
+	}
+	bead.Evidence[0].Value = "closed"
+	bead.State = StateDone
+	check(false, 2)
+}
