@@ -47,8 +47,12 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	if err != nil {
 		return err
 	}
+	baselineHistory, err := s.ModelHistory(change.BaselineSince, now)
+	if err != nil {
+		return err
+	}
 	exact := report.Window.Since.Equal(change.Started) && report.Window.Until.Equal(now)
-	tasksSinceStart := qualityChangeReportMetrics(observed.Report, *change).WindowTasks
+	tasksSinceStart := qualityChangeDeliveryCount(observed.Tasks, ModelsWindow{Since: change.Started, Until: now}, *change)
 	if exact {
 		tasksSinceStart = qualityChangeReportMetrics(*report, *change).WindowTasks
 	}
@@ -77,10 +81,22 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	metrics.TasksSinceStart = tasksSinceStart
 	metrics.WindowUntil = until
 	evaluation := change.Evaluate(metrics, now)
+	baselineMetrics := qualityChangeHistoryMetrics(baselineHistory, ModelsWindow{Since: change.BaselineSince, Until: change.BaselineUntil, Covered: baselineHistory.Report.Window.Covered}, *change)
+	evaluation.Baseline = QualityMeasurement{
+		N: baselineMetrics.WindowTasks, Since: change.BaselineSince, Until: change.BaselineUntil,
+		Complete: baselineMetrics.WindowComplete,
+		Verified: baselineMetrics.WindowComplete && baselineMetrics.WindowTasks > 0,
+	}
+	if evaluation.Baseline.Verified {
+		rate := float64(baselineMetrics.WindowFindings) / float64(baselineMetrics.WindowTasks)
+		evaluation.Baseline.Rate = &rate
+	}
 	report.QualityChange = &evaluation
 	return nil
 }
 
+// qualityChangeHistoryMetrics selects only settled tasks (pass or takeover).
+// aggregateModelQuality then retains every review round on those tasks.
 func qualityChangeHistoryMetrics(history ModelHistory, window ModelsWindow, change QualityChange) QualityChangeMetrics {
 	tasks := make([]ModelTask, 0, len(history.Tasks))
 	pending := 0
@@ -88,10 +104,11 @@ func qualityChangeHistoryMetrics(history ModelHistory, window ModelsWindow, chan
 		if task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, window) || !sameQualityModel(task.Model, change.Model) || !ModelAttributionUsable(task.Model, task.ModelStatus) {
 			continue
 		}
-		tasks = append(tasks, task)
-		if task.FirstVerdict == nil {
+		if task.FinalVerdict == nil || (*task.FinalVerdict != "pass" && *task.FinalVerdict != "takeover") {
 			pending++
+			continue
 		}
+		tasks = append(tasks, task)
 	}
 	history.Tasks = tasks
 	history.Report.Window = window
@@ -120,6 +137,16 @@ func qualityChangeReportMetrics(report ModelsReport, change QualityChange) Quali
 func sameQualityModel(a, b string) bool {
 	a, b = NormalizeModelID(a), NormalizeModelID(b)
 	return a != "" && a == b
+}
+
+func qualityChangeDeliveryCount(tasks []ModelTask, window ModelsWindow, change QualityChange) int {
+	count := 0
+	for _, task := range tasks {
+		if task.DeliveredAt != nil && modelTimeInWindow(*task.DeliveredAt, window) && sameQualityModel(task.Model, change.Model) && ModelAttributionUsable(task.Model, task.ModelStatus) {
+			count++
+		}
+	}
+	return count
 }
 
 func qualityChangeThirtiethDelivery(tasks []ModelTask, change QualityChange) *time.Time {

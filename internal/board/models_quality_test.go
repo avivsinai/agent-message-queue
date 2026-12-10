@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -33,7 +34,7 @@ func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Quality change: example/large X1 · 75% (n=40) -> unknown (n=24)", "verified false", "in progress (24 of 30, ends 16 Dec 2026 21:00 UTC)"} {
+	for _, want := range []string{"Quality change: example/large X1 · unknown (n=0) -> unknown (n=24)", "Recorded baseline: 75% (n=40)", "verified false", "in progress (24 of 30, ends 16 Dec 2026 21:00 UTC)"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("Models text lacks %q:\n%s", want, text.String())
 		}
@@ -69,6 +70,8 @@ func TestAttachQualityChangeReadsItsOwnHistoryWindow(t *testing.T) {
 		modelHistoryDelivery("t-example", strings.Repeat("a", 40), "S"), "task:t-example")
 	modelHistoryEvent(t, &state, created, "review", "alpha", "alpha-lead", "review_response", 31,
 		modelHistoryReview("t-example", "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:t-example")
+	modelHistoryEvent(t, &state, created, "review-final", "alpha", "alpha-lead", "review_response", 32,
+		modelHistoryReview("t-example", "pass", 2, false, modelHistoryTag("X1", "high", true)), "task:t-example")
 	modelHistoryEvent(t, &state, created, "after-window", "alpha", "alpha-1", "handoff", 10+14*24*60+30,
 		modelHistoryDelivery("t-after", strings.Repeat("b", 40), "S"), "task:t-after")
 	change := qualityChangeMessage("change", started)
@@ -91,7 +94,7 @@ func TestAttachQualityChangeReadsItsOwnHistoryWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 1 || got.TasksSinceStart != 2 {
+	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 2 || got.Current.N != 1 || got.TasksSinceStart != 2 {
 		t.Fatalf("quality evaluation = %+v", got)
 	}
 }
@@ -105,6 +108,8 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 		if i < 30 {
 			modelHistoryEvent(t, &state, started, fmt.Sprintf("r-%02d", i), "alpha", "alpha-lead", "review_response", 4*i+5,
 				modelHistoryReview(task, "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:"+task)
+			modelHistoryEvent(t, &state, started, fmt.Sprintf("f-%02d", i), "alpha", "alpha-lead", "review_response", 4*i+6,
+				modelHistoryReview(task, "pass", 2, false), "task:"+task)
 		}
 	}
 	change := qualityChangeMessage("change", started)
@@ -112,11 +117,11 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 	state.Messages[change.Key] = change
 	cutoff := started.Add(2 * time.Hour)
 	report := ModelsReport{}
-	if err := state.AttachQualityChange(&report, cutoff.Add(2*time.Minute)); err != nil {
+	if err := state.AttachQualityChange(&report, cutoff.Add(3*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 30 || got.TasksSinceStart != 30 || !got.ReviewDue || got.pendingReviews != 1 || !got.Current.Until.Equal(cutoff) {
+	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 29 || got.TasksSinceStart != 30 || !got.ReviewDue || got.PendingReviews != 1 || !got.Current.Until.Equal(cutoff) {
 		t.Fatalf("waiting quality evaluation = %+v", got)
 	}
 	var text strings.Builder
@@ -136,15 +141,83 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 	if report.QualityChange.Current.Rate != nil || !report.QualityChange.reviewsExpired || !strings.Contains(text.String(), "unknown (1 tasks never reviewed)") {
 		t.Fatalf("expired quality evaluation = %+v, text = %s", report.QualityChange, text.String())
 	}
+	encoded, err := json.Marshal(report.QualityChange)
+	if err != nil || !strings.Contains(string(encoded), `"pending_reviews":1`) {
+		t.Fatalf("pending reviews JSON = %s, err = %v", encoded, err)
+	}
 	modelHistoryEvent(t, &state, started, "r-30", "alpha", "alpha-lead", "review_response", 125,
 		modelHistoryReview("t-30", "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:t-30")
+	modelHistoryEvent(t, &state, started, "f-30", "alpha", "alpha-lead", "review_response", 126,
+		modelHistoryReview("t-30", "pass", 2, false), "task:t-30")
 	report = ModelsReport{}
-	if err := state.AttachQualityChange(&report, cutoff.Add(6*time.Minute)); err != nil {
+	if err := state.AttachQualityChange(&report, cutoff.Add(7*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got = report.QualityChange
 	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 30 || got.TasksSinceStart != 31 || !got.ReviewDue || !got.Current.Until.Equal(cutoff) {
 		t.Fatalf("completed quality evaluation = %+v", got)
+	}
+}
+
+func TestAttachQualityChangeRecomputesSettledBaseline(t *testing.T) {
+	state, baselineSince := modelHistoryFixture(t)
+	started := baselineSince.Add(90 * time.Minute)
+	for i := 1; i <= 10; i++ {
+		task := fmt.Sprintf("baseline-%02d", i)
+		modelHistoryEvent(t, &state, baselineSince, fmt.Sprintf("bd-%02d", i), "alpha", "alpha-1", "handoff", i,
+			modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
+		reviewAt, finalAt := 100+i, 110+i
+		if i <= 7 {
+			reviewAt, finalAt = 20+i, 30+i
+		}
+		modelHistoryEvent(t, &state, baselineSince, fmt.Sprintf("br-%02d", i), "alpha", "alpha-lead", "review_response", reviewAt,
+			modelHistoryReview(task, "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:"+task)
+		modelHistoryEvent(t, &state, baselineSince, fmt.Sprintf("bf-%02d", i), "alpha", "alpha-lead", "review_response", finalAt,
+			modelHistoryReview(task, "pass", 2, false), "task:"+task)
+	}
+	modelHistoryEvent(t, &state, baselineSince, "current-delivery", "alpha", "alpha-1", "handoff", 130,
+		modelHistoryDelivery("current", strings.Repeat("b", 40), "S"), "task:current")
+	modelHistoryEvent(t, &state, baselineSince, "current-review", "alpha", "alpha-lead", "review_response", 131,
+		modelHistoryReview("current", "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:current")
+	modelHistoryEvent(t, &state, baselineSince, "current-final", "alpha", "alpha-lead", "review_response", 132,
+		modelHistoryReview("current", "pass", 2, false), "task:current")
+	change := qualityChangeMessage("change", started)
+	change.Context["model"] = "model-a"
+	change.Context["baseline_since"] = baselineSince.Format(time.RFC3339Nano)
+	change.Context["baseline_rate"] = 0.7
+	change.Context["baseline_n"] = 10.0
+	change.Context["window_seconds"] = 5400.0
+	state.Messages[change.Key] = change
+	report := ModelsReport{}
+	if err := state.AttachQualityChange(&report, started.Add(QualityChangeMaxAge+time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got := report.QualityChange
+	if got == nil || !got.Baseline.Verified || got.Baseline.Rate == nil || *got.Baseline.Rate != 1 || got.Baseline.N != 10 ||
+		!got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 1 || got.PendingReviews != 0 {
+		t.Fatalf("recomputed quality evaluation = %+v", got)
+	}
+	var text strings.Builder
+	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"100% (n=10) -> 100% (n=1)", "Recorded baseline: 70% (n=10)"} {
+		if !strings.Contains(text.String(), want) {
+			t.Fatalf("baseline text lacks %q: %s", want, text.String())
+		}
+	}
+	state.HistoryBaseline = baselineSince.Add(time.Minute)
+	report = ModelsReport{}
+	if err := state.AttachQualityChange(&report, started.Add(QualityChangeMaxAge+time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	text.Reset()
+	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
+		t.Fatal(err)
+	}
+	if report.QualityChange.Baseline.Verified || report.QualityChange.Baseline.Rate != nil || report.QualityChange.Baseline.Complete ||
+		!strings.Contains(text.String(), "unknown (n=10) -> 100% (n=1)") || !strings.Contains(text.String(), "Comparison unknown") {
+		t.Fatalf("incomplete baseline = %+v, text = %s", report.QualityChange.Baseline, text.String())
 	}
 }
 

@@ -44,9 +44,9 @@ type QualityChangeMetrics struct {
 	pendingReviews  int
 }
 
-// QualityMeasurement is a miss rate over N delivered tasks. Rate is nil until
-// the comparison window closes with complete coverage and every selected task
-// has its first review.
+// QualityMeasurement is a miss rate over N settled tasks. Current Rate is nil
+// until the comparison window closes with complete coverage and every selected
+// task has settled with a last verdict of pass or takeover.
 type QualityMeasurement struct {
 	Rate     *float64  `json:"rate"`
 	N        int       `json:"n"`
@@ -59,10 +59,11 @@ type QualityMeasurement struct {
 // QualityChangeEvaluation adds the current measurement and review cue.
 type QualityChangeEvaluation struct {
 	Change          QualityChange      `json:"change"`
+	Baseline        QualityMeasurement `json:"baseline"`
 	Current         QualityMeasurement `json:"current"`
 	TasksSinceStart int                `json:"tasks_since_start"`
+	PendingReviews  int                `json:"pending_reviews"`
 	ReviewDue       bool               `json:"review_due"`
-	pendingReviews  int
 	reviewsExpired  bool
 }
 
@@ -160,7 +161,7 @@ func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) Qua
 	}
 	return QualityChangeEvaluation{
 		Change: c, Current: current, TasksSinceStart: metrics.TasksSinceStart, ReviewDue: due,
-		pendingReviews: metrics.pendingReviews,
+		PendingReviews: metrics.pendingReviews,
 		reviewsExpired: due && metrics.pendingReviews > 0 && !now.Before(until.Add(qualityChangeReviewGrace)),
 	}
 }

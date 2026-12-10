@@ -161,7 +161,7 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 			t.Fatalf("models text exit = %d", code)
 		}
 	})
-	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · 75% (n=40) -> unknown (n=24)", "in progress (24 of 30, ends 16 Dec 2026 21:00 UTC)"} {
+	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · unknown (n=0) -> unknown (n=24)", "Recorded baseline: 75% (n=40)", "in progress (24 of 30, ends 16 Dec 2026 21:00 UTC)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("models text lacks %q:\n%s", want, text)
 		}
@@ -221,6 +221,8 @@ func TestModelsCommandReadsPublishedHistory(t *testing.T) {
 		{ID: "review", Thread: "work/example", From: "example-lead", To: []string{"example-1"}, Kind: "review_response", Created: started.Add(20 * time.Minute).Format(time.RFC3339Nano),
 			Labels: []string{"task:t-example"}, Context: map[string]any{"event": "reviewed", "task": "t-example", "verdict": "fix", "round": 1, "false_done": false,
 				"findings": []any{map[string]any{"sev": "high", "miss": "X1", "in_brief": true}}}},
+		{ID: "final-review", Thread: "work/example", From: "example-lead", To: []string{"example-1"}, Kind: "review_response", Created: started.Add(30 * time.Minute).Format(time.RFC3339Nano),
+			Labels: []string{"task:t-example"}, Context: map[string]any{"event": "reviewed", "task": "t-example", "verdict": "pass", "round": 2, "false_done": false, "findings": []any{}}},
 		{ID: "after-window", Thread: "work/after", From: "example-1", To: []string{"example-lead"}, Kind: "handoff", Created: started.Add(14*24*time.Hour + 30*time.Minute).Format(time.RFC3339Nano),
 			Labels: []string{"task:t-after"}, Context: map[string]any{"event": "delivered", "task": "t-after", "sha": strings.Repeat("b", 40), "size": "S"}},
 		modelsCommandEntry(change),
@@ -261,6 +263,20 @@ func TestModelsCommandReadsPublishedHistory(t *testing.T) {
 	if report.Schema != 1 || changeReport == nil || !changeReport.Current.Verified || changeReport.Current.Rate == nil ||
 		*changeReport.Current.Rate != 1 || changeReport.Current.N != 1 || changeReport.TasksSinceStart != 2 || !changeReport.ReviewDue || !changeReport.Current.Until.Equal(started.Add(14*24*time.Hour)) {
 		t.Fatalf("models command report = %s", output)
+	}
+
+	if err := os.MkdirAll(filepath.Join(fixture.projectDir, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fixture.projectDir, ".amq", board.ConfigFile), []byte(`{"liveness_window":"1ns"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code = 0
+	stderr := captureTestStderr(t, func() {
+		code = runModels([]string{"--json"})
+	})
+	if code != 1 || !strings.Contains(stderr, "board snapshot is") {
+		t.Fatalf("stale runModels = %d, stderr = %q", code, stderr)
 	}
 }
 
