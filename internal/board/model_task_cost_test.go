@@ -539,6 +539,22 @@ func TestModelTaskCostDispatchMoveSeparatesSeatTimelines(t *testing.T) {
 	}
 }
 
+func TestModelTaskCostRequiresExplicitDeliveryTask(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	key := f.state.BaseRoot + "#t-cost-delivery"
+	message := f.state.Messages[key]
+	message.Context = map[string]any{"event": "delivered", "sha": strings.Repeat("a", 40), "size": "S"}
+	message.Labels = []string{"done", "task:t-cost"}
+	f.state.Messages[key] = message
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+	if cost.Status != taskcost.StatusPartial || cost.Reason != "end_unknown" || cost.USD != nil || cost.AcceptedRows != 0 {
+		t.Fatalf("label-only delivery closed the interval: %#v", cost)
+	}
+}
+
 func TestModelTaskCostScopesIdenticalIDsBySessionRoot(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	f.task("t-cost", "beta", "alpha-1", "alpha-lead", 20, 25, 27)

@@ -387,6 +387,11 @@ func modelCostEvent(m Message) (taskcost.TaskEvent, usage.RosterKey, modelCostEv
 	if !hasTask {
 		contextTask = taskRef
 	}
+	if kind == modelCostRecordDelivers && !hasTask && !hasRef {
+		// A task label can select model-quality history, but it is not an
+		// explicit delivery binding and cannot close a cost interval.
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
 	if !hasTask && !hasRef && firstTaskLabel(m.Labels) == "" {
 		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
 	}

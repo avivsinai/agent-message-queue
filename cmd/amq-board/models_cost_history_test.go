@@ -212,7 +212,7 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 		t.Fatalf("server model quality = %#v", model.Models)
 	}
 	cost := model.Models.Models[0].CostPerAccepted
-	if cost.USD == nil || *cost.USD != 1.25 || cost.Status != "ok" || cost.AcceptedTasks != 1 || cost.CoveredTasks != 1 {
+	if cost.USD == nil || *cost.USD != 1.25 || cost.Status != "partial" || cost.Reason != "lead_final_review_unmeasured" || cost.AcceptedTasks != 1 || cost.CoveredTasks != 1 {
 		t.Fatalf("server exact cost = %#v", cost)
 	}
 	var html strings.Builder
