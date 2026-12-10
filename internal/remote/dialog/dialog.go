@@ -125,11 +125,14 @@ type Answer struct {
 	By     string    `json:"by"`               // "buzz", "link", ...
 	At     time.Time `json:"at"`
 	// DocumentDigest and Credential name the signed answer document a
-	// link's answer took; "" on a Buzz or terminal answer.
+	// link's answer took. On board decisions they hold a request-bound
+	// operation digest and a non-secret authenticated-action receipt.
+	// They are empty on Buzz or terminal answers.
 	DocumentDigest string `json:"document_digest,omitempty"`
 	Credential     string `json:"credential,omitempty"`
-	// Event is the signed owner message that typed this answer; "" for a
-	// reaction. One message answers at most one dialog (BindEvent).
+	// Event is the signed owner message or verified board operation that
+	// typed this answer; "" for a reaction. One event answers at most one
+	// dialog (BindEvent).
 	Event string `json:"event,omitempty"`
 }
 
@@ -148,6 +151,10 @@ const (
 	// (the passkey-signed answer record). Set on resolutions, not answers:
 	// an answer the owner typed still says by.
 	ByLink = "link"
+	// ByBoard records an owner decision made through an already-authenticated
+	// board owner-action handler. The actiongate binds its receipt to the
+	// exact pending request and tool call; this string alone is not evidence.
+	ByBoard = "board"
 )
 
 // Resolved records how a dialog ended.

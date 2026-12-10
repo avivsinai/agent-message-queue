@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
@@ -15,9 +16,11 @@ import (
 
 const maxGateHookInput = 1 << 20
 
-// RunGateHook classifies a PreToolUse call. Allow means no gate decision,
-// so Claude keeps its ordinary permission flow. Ask forces Claude's own
-// dialog, which can then use the existing PermissionRequest/Buzz path.
+// RunGateHook classifies a PreToolUse call and reserves approval state.
+// PostToolUse spends success; PostToolUseFailure records a proven started
+// failure. An ordinary allow keeps Claude's permission flow. Ask uses its own
+// dialog, which follows the existing PermissionRequest/Buzz path. Only a
+// recorded approval can allow a failed retry of the exact same action.
 func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 	data, err := io.ReadAll(io.LimitReader(stdin, maxGateHookInput+1))
 	if err == nil && len(data) > maxGateHookInput {
@@ -26,6 +29,9 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 	var in permissionInput
 	if err == nil {
 		err = json.Unmarshal(data, &in)
+	}
+	if err == nil && (in.HookEventName == gatePostHookType || in.HookEventName == gateFailureHookType) {
+		return runGateCompletion(home, in, err)
 	}
 	if in.HookEventName != "" && in.HookEventName != gateHookType {
 		return 0
@@ -43,25 +49,81 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 	if !policy.Enabled {
 		return 0
 	}
+	scope, err := openGateScope(home, in.SessionID)
+	if err != nil {
+		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "gate scope: " + err.Error()})
+	}
+	defer scope.Close()
+	if scope.readErr != nil {
+		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	facts := gate.Facts{
+		Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
+		// The channel comes from the hook, never from tool_input.
+		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput,
+	}
 	repository, err := gatefacts.Discover(ctx, in.Cwd)
 	if err != nil {
 		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()})
 	}
-	result, _ := gate.Decide(policy, gate.Facts{
-		Session: in.SessionID, Harness: harnessClaude, Cwd: in.Cwd,
-		// Claude's own terminal dialog is the owner channel. Buzz, when
-		// available, mirrors that dialog; neither reads agent approval text.
-		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput, Repository: repository,
-	})
+	scope.refresh()
+	if scope.readErr != nil {
+		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
+	}
+	if scope.policy.Enabled && scope.policyRoot != "" && !scope.queue {
+		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "gate root has no authenticated queue scope"})
+	}
+	facts.Repository = repository
+	result, _ := gate.Decide(scope.policy, facts)
 	if result.Decision == gate.Allow {
 		return 0
 	}
-	return writeGateDecision(stdout, result)
+	auth, authErr := actiongate.NewEngine(scope.Store(), scope.actor).Authorize(actiongate.Call{
+		Policy: scope.policy, Facts: facts, Match: result, ToolCallID: in.ToolUseID,
+		PermissionMode: gate.CanonicalPermissionMode(in.PermissionMode),
+	}, time.Now())
+	if authErr != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gate approval state: %v\n", authErr)
+	}
+	if auth.Decision != gate.Allow && auth.Decision != gate.Ask {
+		auth.Decision = gate.Deny
+	}
+	if auth.Decision == gate.Allow && auth.RequestID == "" {
+		return 0
+	}
+	if auth.Decision == gate.Ask && !gate.PermissionModeAsks(in.PermissionMode) {
+		return writeGateDecision(stdout, denyNoPromptGate(scope, in, auth, time.Now()))
+	}
+	reason := auth.Reason
+	if auth.Decision == gate.Ask && result.Reason != "" {
+		reason = result.Reason
+	}
+	if reason == "" {
+		if auth.Decision == gate.Ask {
+			reason = "one-way owner approval required"
+		} else {
+			reason = "approval state unavailable"
+		}
+	}
+	return writeGateDecision(stdout, gate.Result{Decision: auth.Decision, Action: auth.Action, Target: auth.Target, Reason: reason})
+}
+
+// denyNoPromptGate closes a request when the session cannot show an owner
+// permission dialog. It creates no external dialog and no retry approval.
+func denyNoPromptGate(scope *gateScope, in permissionInput, auth actiongate.Authorization, now time.Time) gate.Result {
+	result := gate.Result{Decision: gate.Deny, Action: auth.Action, Target: auth.Target,
+		Reason: "one-way action blocked: this session runs without permission prompts; run it from a session in default or acceptEdits mode"}
+	if err := scope.Store().DenyTool(auth.RequestID, in.ToolUseID, result.Reason, now); err != nil {
+		result.Reason = "approval state unavailable"
+	}
+	return result
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {
+	result.Target = gate.Redact(result.Target)
+	result.Reason = gate.Redact(result.Reason)
 	var output struct {
 		HookSpecificOutput struct {
 			HookEventName string `json:"hookEventName"`

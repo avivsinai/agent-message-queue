@@ -502,7 +502,7 @@ async function approvalDialogLayout(text: string, title: string): Promise<"too_l
 	return undefined;
 }
 
-type ActionGateDecision = { decision?: unknown; reason?: unknown };
+type ActionGateDecision = { decision?: unknown; reason?: unknown; display_input?: unknown };
 const actionGateUnavailable = "AMQ could not classify this call for one-way-action approval. The call was denied.";
 const actionGateDenied = "The owner did not approve this one-way action.";
 const actionGateHelperFailed = "AMQ gate check failed, timed out, or was cancelled. The call was denied.";
@@ -652,9 +652,12 @@ async function actionGate(event: ToolCall, ctx: ExtensionContext, identity: AmqI
 		if (toolCallId === "") return deny("AMQ requires a tool_call_id for one-way-action gate evidence.");
 		const title = "AMQ one-way action";
 		const reason = typeof decision.reason === "string" && decision.reason.trim() ? visible(decision.reason) : "This one-way action requires owner approval.";
-		// Show the immutable input snapshot sent to the helper.
-		const text = callText(JSON.parse(request).tool_input);
-		if (text === undefined || text.length > gateTextLimit) return deny(actionGateTooLong);
+		// The helper owns redaction. Never fall back to raw tool input: a
+		// missing display field hides the input instead of exposing credentials.
+		const text = typeof decision.display_input === "string"
+			? decision.display_input.split("\n").map(visible).join("\n")
+			: "input hidden";
+		if (text.length > gateTextLimit) return deny(actionGateTooLong);
 		const body = `${reason}\n\n${text}\n\nTool call ${visible(toolCallId)}. This answer applies only to that call and the exact input sent to AMQ.`;
 		if (terminal) {
 			const failure = await approvalDialogLayout(text, body);
