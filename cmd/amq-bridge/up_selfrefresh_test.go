@@ -190,6 +190,41 @@ func TestUpIdleRefreshTickerChecksWithoutStatusTick(t *testing.T) {
 	}
 }
 
+func TestUpIdleRefreshNeverChecksAfterCancel(t *testing.T) {
+	originalFactory := newUpWatcher
+	newUpWatcher = func() (*upWatcher, error) {
+		return &upWatcher{events: make(chan fsnotify.Event), errors: make(chan error), add: func(string) error { return nil }, close: func() error { return nil }}, nil
+	}
+	t.Cleanup(func() { newUpWatcher = originalFactory })
+	// Regression for the macOS CI select race: many rounds make a ready
+	// refresh tick and cancellation repeatedly race at the same select.
+	for round := range 200 {
+		root := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(root, "bridge", "tx"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		ctrl := &fakeUpRefreshController{}
+		ctrl.onCheck = func() {
+			if ctrl.checks == 1 {
+				cancel()
+				// Keep this Check in flight until the next tick is also ready.
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		now := time.Now()
+		driver := &upRefreshDriver{ctrl: ctrl, settled: true, now: func() time.Time {
+			now = now.Add(31 * time.Second)
+			return now
+		}, logf: func(string, ...any) {}}
+		replaced, err := watchUpPass(ctx, root, time.Hour, driver, time.Millisecond)
+		cancel()
+		if err != nil || replaced || ctrl.checks != 1 {
+			t.Fatalf("round %d: replaced=%v err=%v checks=%d; want no Check after cancel", round, replaced, err, ctrl.checks)
+		}
+	}
+}
+
 func TestUpRefreshRetriesSettleBeforeCheckOrArm(t *testing.T) {
 	ctrl := &fakeUpRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady}, settleErr: []error{errors.New("record failed")}}
 	driver := &upRefreshDriver{ctrl: ctrl, now: time.Now, logf: func(string, ...any) {}}
