@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,7 +19,7 @@ import (
 const ownerAuditSummaryForHTML = "The <unsafe> case & initial errors are not tested."
 
 func ownerAuditTestDocument() board.OwnerAuditQuestion {
-	return board.NewOwnerAuditQuestion(board.OwnerAuditBatch{Version: 1, Task: "demo-1", ReviewedEvent: "2026-01-02T03-04-05.006Z_pid123_abcd1234", Findings: []board.OwnerAuditBatchFinding{
+	return board.NewOwnerAuditQuestion(board.OwnerAuditBatch{Version: 1, Task: "demo-1", ReviewedEvent: "2026-01-02T03-04-05.006Z_pid123_abcd1234", Session: "owner", Findings: []board.OwnerAuditBatchFinding{
 		{Index: 0, Severity: "high", Miss: "X1", InBrief: true, Summary: ownerAuditSummaryForHTML},
 		{Index: 1, Severity: "med", Miss: "X2", InBrief: false},
 	}})
@@ -262,5 +263,64 @@ func TestOwnerAuditRejectsDuplicateFindingKeys(t *testing.T) {
 	raw := `{"action":"answer","item":"$ITEM","context":{"event":"review_disposition","version":1,"task":"job","reviewed_event":"event","dispositions":[{"index":0,"index":1,"disposition":"agree"},{"index":1,"disposition":"false_alarm"}]}}`
 	if got := f.serve(f.request(raw)); got.Code != http.StatusBadRequest {
 		t.Fatalf("duplicate finding key response = %d, want 400", got.Code)
+	}
+}
+
+// Review #2168: a question cannot link or answer a review from another session.
+func TestOwnerAuditRefusesCrossSessionReview(t *testing.T) {
+	var crossKey, foreignID string
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit", func(f *answerFixture) {
+		f.run("session", "create", "foreign")
+		reviewContext := `{"event":"reviewed","task":"demo-1","verdict":"fix","round":1,"findings":[{"sev":"high","miss":"X1","in_brief":true,"summary":"` + ownerAuditSummaryForHTML + `"},{"sev":"med","miss":"X2","in_brief":false}],"false_done":false}`
+		raw := f.run("send", "--from-session", "foreign", "--session", "foreign", "--me", "asker", "--to", "worker", "--kind", "review_response", "--thread", "review-foreign", "--labels", "task:demo-1", "--body", "Foreign review text.", "--context", reviewContext, "--json")
+		var review struct{ ID string }
+		if err := json.Unmarshal(raw, &review); err != nil {
+			t.Fatal(err)
+		}
+		foreignID = review.ID
+		document := ownerAuditTestDocument()
+		document.Batch.ReviewedEvent = foreignID
+		document = board.NewOwnerAuditQuestion(document.Batch)
+		contextJSON, _ := json.Marshal(document.Context)
+		raw = f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--labels", board.OwnerAuditLabel, "--subject", "Cross-session audit", "--body", document.QuestionText, "--thread", "publish", "--context", string(contextJSON), "--json")
+		var sent struct{ ID string }
+		if err := json.Unmarshal(raw, &sent); err != nil {
+			t.Fatal(err)
+		}
+		crossKey = filepath.Dir(f.rootDir) + "#" + sent.ID
+	})
+	page := httptest.NewRecorder()
+	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
+	body := page.Body.String()
+	if !strings.Contains(body, "Cross-session audit") || strings.Count(body, "data-owner-audit data-reviewed-event") != 1 {
+		t.Errorf("cross-session review rendered as an audit: title=%t cards=%d", strings.Contains(body, "Cross-session audit"), strings.Count(body, "data-owner-audit data-reviewed-event"))
+	}
+	decision := f.ownerAuditDecisionContext()
+	decision["reviewed_event"] = foreignID
+	payload, _ := json.Marshal(map[string]any{"action": "answer", "item": crossKey, "context": decision})
+	if got := f.serve(f.request(string(payload))); got.Code != http.StatusConflict {
+		t.Errorf("cross-session answer response = %d, want %d: %s", got.Code, http.StatusConflict, got.Body.String())
+	}
+	for _, entry := range auditEntries(t, f, f.rootDir, "asker") {
+		if entry.Kind == format.KindDecision && entry.Context["event"] == reviewaudit.DecisionEvent {
+			t.Errorf("cross-session answer was recorded: %+v", entry)
+		}
+	}
+}
+
+// Review #2168: audit context without its label stays an ordinary question.
+func TestOwnerAuditContextRequiresLabel(t *testing.T) {
+	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit", func(f *answerFixture) {
+		document := ownerAuditTestDocument()
+		document.Batch.ReviewedEvent = f.reviewedEvent
+		document = board.NewOwnerAuditQuestion(document.Batch)
+		contextJSON, _ := json.Marshal(document.Context)
+		f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", "Unlabeled audit context", "--body", "Answer as a plain question.", "--thread", "publish", "--context", string(contextJSON), "--json")
+	})
+	page := httptest.NewRecorder()
+	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
+	body := page.Body.String()
+	if !strings.Contains(body, "Unlabeled audit context") || strings.Count(body, "data-owner-audit data-reviewed-event") != 1 {
+		t.Fatalf("unlabeled context rendered as an audit: title=%t cards=%d", strings.Contains(body, "Unlabeled audit context"), strings.Count(body, "data-owner-audit data-reviewed-event"))
 	}
 }

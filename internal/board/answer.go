@@ -108,6 +108,9 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 // selectReviewAudit requires one complete a1 batch decision or an explicit
 // decline. Client text and alternate options cannot change the reply's shape.
 func (q AnswerRequest) selectReviewAudit(item OwnerItem) (QuestionPlan, string, error) {
+	if item.Audit == nil || item.Audit.review == nil {
+		return QuestionPlan{}, "", errors.New("audit review is unavailable in this session")
+	}
 	if q.Disposition == "declined" {
 		if q.Option != "" || q.Text != "" || len(q.Context) != 0 {
 			return QuestionPlan{}, "", errors.New("decline accepts no other answer")

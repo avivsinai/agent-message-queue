@@ -8,7 +8,8 @@ import "strings"
 func (s Snapshot) reviewForAudit(batch OwnerAuditBatch) *Message {
 	var match *Message
 	for _, candidate := range s.Messages {
-		if candidate.ID != batch.ReviewedEvent || strings.TrimSpace(candidate.Body) == "" {
+		root, rootOK := ownerAuditRootForSession(candidate, batch.Session)
+		if !rootOK || root != batch.root || candidate.ID != batch.ReviewedEvent || strings.TrimSpace(candidate.Body) == "" {
 			continue
 		}
 		event, ok := candidateOwnerAuditEvent(candidate)
@@ -19,6 +20,7 @@ func (s Snapshot) reviewForAudit(batch OwnerAuditBatch) *Message {
 			return nil
 		}
 		message := candidate
+		message.Root, message.Session = root, batch.Session
 		match = &message
 	}
 	return match
@@ -27,7 +29,8 @@ func (s Snapshot) reviewForAudit(batch OwnerAuditBatch) *Message {
 func (s Snapshot) ownerAuditReviewVerdict(batch OwnerAuditBatch) string {
 	verdict := ""
 	for _, candidate := range s.Messages {
-		if candidate.ID != batch.ReviewedEvent {
+		root, rootOK := ownerAuditRootForSession(candidate, batch.Session)
+		if !rootOK || root != batch.root || candidate.ID != batch.ReviewedEvent {
 			continue
 		}
 		event, ok := candidateOwnerAuditEvent(candidate)

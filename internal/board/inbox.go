@@ -180,9 +180,14 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		}
 		message := s.messageEnvelope(a.Key)
 		it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
-		if batch, ok := ParseOwnerAuditBatch(message.Context); ok {
-			batch.review = s.reviewForAudit(batch)
-			it.Audit = &batch
+		if isOwnerAuditQuestion(message) {
+			batch, _ := parseOwnerAuditQuestion(message)
+			if review := s.reviewForAudit(batch); review != nil {
+				batch.review = review
+				it.Audit = &batch
+			} else {
+				it.NoAnswer = "The retained review is unavailable in this session."
+			}
 		}
 		if it.Title == "" {
 			it.Title = a.Kind + " from " + it.From

@@ -15,7 +15,8 @@ import (
 // OwnerAudit is one immutable finding reference and its owner disposition.
 // ReasonCode is empty for a decided finding; unknown rows never contain text.
 type OwnerAudit struct {
-	namespace         string
+	root              string
+	evidenceHash      string
 	ReviewedEvent     string `json:"reviewed_event"`
 	Index             int    `json:"index"`
 	Disposition       string `json:"disposition,omitempty"`
@@ -24,13 +25,13 @@ type OwnerAudit struct {
 }
 
 type ownerAuditRef struct {
-	namespace     string
+	root          string
 	reviewedEvent string
 	index         int
 }
 
 type reviewedEventRef struct {
-	namespace     string
+	root          string
 	reviewedEvent string
 }
 
@@ -60,31 +61,33 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 		if !ok {
 			continue
 		}
-		event := reviewedEventRef{namespace: message.Namespace, reviewedEvent: message.ID}
-		origin, exists := origins[event]
-		if !exists {
-			origins[event] = reviewedFindings{task: task, findings: count, evidenceHash: message.EvidenceHash}
-			continue
+		for _, root := range ownerAuditSessionRoots(message) {
+			event := reviewedEventRef{root: root, reviewedEvent: message.ID}
+			origin, exists := origins[event]
+			if !exists {
+				origins[event] = reviewedFindings{task: task, findings: count, evidenceHash: message.EvidenceHash}
+				continue
+			}
+			if origin.task != task {
+				origin.task = ""
+				origin.conflicted = true
+			}
+			if origin.findings != count {
+				origin.conflicted = true
+				origin.findings = max(origin.findings, count)
+			}
+			if origin.evidenceHash != message.EvidenceHash {
+				origin.conflicted = true
+			}
+			origins[event] = origin
 		}
-		if origin.task != task {
-			origin.task = ""
-			origin.conflicted = true
-		}
-		if origin.findings != count {
-			origin.conflicted = true
-			origin.findings = max(origin.findings, count)
-		}
-		if origin.evidenceHash != message.EvidenceHash {
-			origin.conflicted = true
-		}
-		origins[event] = origin
 	}
 
 	rows := map[ownerAuditRef][]ownerAuditCandidate{}
 	for event, origin := range origins {
 		for index := 0; index < origin.findings; index++ {
-			ref := ownerAuditRef{namespace: event.namespace, reviewedEvent: event.reviewedEvent, index: index}
-			audit := OwnerAudit{namespace: event.namespace, ReviewedEvent: event.reviewedEvent, Index: index, ReasonCode: "unaudited"}
+			ref := ownerAuditRef{root: event.root, reviewedEvent: event.reviewedEvent, index: index}
+			audit := OwnerAudit{root: event.root, evidenceHash: origin.evidenceHash, ReviewedEvent: event.reviewedEvent, Index: index, ReasonCode: "unaudited"}
 			if origin.conflicted {
 				audit.ReasonCode = "conflict"
 			}
@@ -103,23 +106,17 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 			continue
 		}
 		owner := message.From == thread.HumanHandle && message.FromProject == ""
+		decisionRoot := ownerAuditSessionRoot(message)
 		if owner {
-			root, ok := readers[message.Root]
-			if !ok && message.Root != "" {
-				root, _ = openProjectReader(message.Root)
-				readers[message.Root] = root
-			}
-			owner = root != nil
-			if owner {
-				sent, err := instruction.LookupSentEntry(root.files, message.Root, message.ID)
-				boardContext, boardErr := json.Marshal(message.Context)
-				sentContext, sentErr := json.Marshal(sent.Context)
-				owner = err == nil && boardErr == nil && sentErr == nil && message.Kind == sent.Kind && message.Thread == sent.Thread && string(boardContext) == string(sentContext)
+			proofRoot, proved := ownerDecisionProofRoot(message, readers)
+			owner = proved
+			if proved {
+				decisionRoot = proofRoot
 			}
 		}
 		decision, err := reviewaudit.ParseDecision(message.Context)
 		if err != nil {
-			for _, ref := range rawDecisionRefs(message.Context, message.Namespace) {
+			for _, ref := range rawDecisionRefs(message.Context, decisionRoot) {
 				reason := "missing_ref"
 				if rawDecisionHasDuplicate(message.Context) {
 					reason = "duplicate"
@@ -127,16 +124,19 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 				if !owner {
 					reason = "not_owner"
 				}
-				candidate := ownerAuditCandidate{audit: OwnerAudit{namespace: ref.namespace, ReviewedEvent: ref.reviewedEvent, Index: ref.index, ReasonCode: reason}}
+				candidate := ownerAuditCandidate{audit: OwnerAudit{root: ref.root, ReviewedEvent: ref.reviewedEvent, Index: ref.index, ReasonCode: reason}}
 				rows[ref] = append(rows[ref], candidate)
 			}
 			continue
 		}
 		for _, item := range decision.Dispositions {
-			ref := ownerAuditRef{namespace: message.Namespace, reviewedEvent: decision.ReviewedEvent, index: item.Index}
-			candidate := ownerAuditCandidate{audit: OwnerAudit{namespace: ref.namespace, ReviewedEvent: ref.reviewedEvent, Index: item.Index, Disposition: item.Disposition}, valid: owner}
-			origin, ok := origins[reviewedEventRef{namespace: ref.namespace, reviewedEvent: ref.reviewedEvent}]
+			ref := ownerAuditRef{root: decisionRoot, reviewedEvent: decision.ReviewedEvent, index: item.Index}
+			candidate := ownerAuditCandidate{audit: OwnerAudit{root: ref.root, ReviewedEvent: ref.reviewedEvent, Index: item.Index, Disposition: item.Disposition}, valid: owner}
+			origin, ok := origins[reviewedEventRef{root: ref.root, reviewedEvent: ref.reviewedEvent}]
 			candidate.audit.DecisionMessageID = message.ID
+			if ok {
+				candidate.audit.evidenceHash = origin.evidenceHash
+			}
 			switch {
 			case !owner:
 				candidate.valid = false
@@ -189,7 +189,7 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 		audits = append(audits, current)
 	}
 	slices.SortFunc(audits, func(a, b OwnerAudit) int {
-		return cmp.Or(cmp.Compare(a.ReviewedEvent, b.ReviewedEvent), cmp.Compare(a.Index, b.Index))
+		return cmp.Or(cmp.Compare(a.ReviewedEvent, b.ReviewedEvent), cmp.Compare(a.Index, b.Index), cmp.Compare(a.root, b.root))
 	})
 	return audits
 }
@@ -217,7 +217,36 @@ func reviewedEventFindings(message Message) (string, int, bool) {
 	return task, len(findings), true
 }
 
-func rawDecisionRefs(context map[string]any, namespace string) []ownerAuditRef {
+// ownerDecisionProofRoot accepts only one exact owner sent record. Inbox
+// copies cannot prove ownership, and the proved root is the decision join key.
+func ownerDecisionProofRoot(message Message, readers map[string]*projectReader) (string, bool) {
+	proofRoot := ""
+	for _, sessionRoot := range ownerAuditSessionRoots(message) {
+		reader, ok := readers[sessionRoot]
+		if !ok && sessionRoot != "" {
+			reader, _ = openProjectReader(sessionRoot)
+			if reader != nil {
+				readers[sessionRoot] = reader
+			}
+		}
+		if reader == nil {
+			continue
+		}
+		sent, err := instruction.LookupSentEntry(reader.files, sessionRoot, message.ID)
+		boardContext, boardErr := json.Marshal(message.Context)
+		sentContext, sentErr := json.Marshal(sent.Context)
+		if err != nil || boardErr != nil || sentErr != nil || message.Kind != sent.Kind || message.Thread != sent.Thread || string(boardContext) != string(sentContext) {
+			continue
+		}
+		if proofRoot != "" {
+			return "", false
+		}
+		proofRoot = sessionRoot
+	}
+	return proofRoot, proofRoot != ""
+}
+
+func rawDecisionRefs(context map[string]any, root string) []ownerAuditRef {
 	reviewedEvent, _ := context["reviewed_event"].(string)
 	if fsq.ValidateMessageFilename(reviewedEvent+".md") != nil {
 		return nil
@@ -233,7 +262,7 @@ func rawDecisionRefs(context map[string]any, namespace string) []ownerAuditRef {
 		if reviewedEvent == "" || !ok || index < 0 || index != float64(int(index)) {
 			continue
 		}
-		refs = append(refs, ownerAuditRef{namespace: namespace, reviewedEvent: reviewedEvent, index: int(index)})
+		refs = append(refs, ownerAuditRef{root: root, reviewedEvent: reviewedEvent, index: int(index)})
 	}
 	return refs
 }

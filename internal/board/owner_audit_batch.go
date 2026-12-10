@@ -35,7 +35,9 @@ type OwnerAuditBatch struct {
 	Version       int                      `json:"version"`
 	Task          string                   `json:"task"`
 	ReviewedEvent string                   `json:"reviewed_event"`
+	Session       string                   `json:"session"`
 	Findings      []OwnerAuditBatchFinding `json:"findings"`
+	root          string
 	review        *Message
 }
 
@@ -46,6 +48,62 @@ type OwnerAuditQuestion struct {
 	Batch        OwnerAuditBatch `json:"batch"`
 	Context      map[string]any  `json:"context"`
 	QuestionText string          `json:"question_text"`
+}
+
+// ownerAuditSessionRoot joins records within one session. Namespace is the
+// shared base root and is only the fallback for a base-root message.
+func ownerAuditSessionRoot(message Message) string {
+	if message.Root != "" {
+		return message.Root
+	}
+	return message.Namespace
+}
+
+// ownerAuditSessionRoots identifies every retained session copy. A decision
+// still resolves only its own sent root, never another root in this list.
+func ownerAuditSessionRoots(message Message) []string {
+	seen := map[string]bool{}
+	roots := []string{}
+	add := func(root string) {
+		if root != "" && !seen[root] {
+			seen[root] = true
+			roots = append(roots, root)
+		}
+	}
+	add(ownerAuditSessionRoot(message))
+	for _, copy := range message.Copies {
+		add(copy.Root)
+	}
+	slices.Sort(roots)
+	return roots
+}
+
+func ownerAuditRootForSession(message Message, session string) (string, bool) {
+	for _, copy := range message.Copies {
+		if copy.Session == session && copy.Root != "" {
+			return copy.Root, true
+		}
+	}
+	if message.Session == session && message.Root != "" {
+		return message.Root, true
+	}
+	if session == "" && message.Session == "" && message.Root == "" && message.Namespace != "" {
+		return message.Namespace, true
+	}
+	return "", false
+}
+
+type ownerAuditSampleRef struct {
+	identity      string
+	reviewedEvent string
+	index         int
+}
+
+func ownerAuditSampleIdentity(root, evidenceHash string) string {
+	if evidenceHash != "" {
+		return "hash:" + evidenceHash
+	}
+	return "root:" + root
 }
 
 type ownerAuditEvent struct {
@@ -66,11 +124,19 @@ func (s Snapshot) selectOwnerAuditBatch(maxFindings int, preferredVerdict string
 	if maxFindings <= 0 {
 		return OwnerAuditBatch{}, false
 	}
-	unaudited := map[ownerAuditRef]bool{}
+	unaudited := map[ownerAuditSampleRef]bool{}
+	decided := map[ownerAuditSampleRef]bool{}
 	for _, audit := range s.ProjectOwnerAudits() {
+		ref := ownerAuditSampleRef{identity: ownerAuditSampleIdentity(audit.root, audit.evidenceHash), reviewedEvent: audit.ReviewedEvent, index: audit.Index}
 		if audit.ReasonCode == "unaudited" {
-			unaudited[ownerAuditRef{namespace: audit.namespace, reviewedEvent: audit.ReviewedEvent, index: audit.Index}] = true
+			unaudited[ref] = true
 		}
+		if audit.Disposition != "" {
+			decided[ref] = true
+		}
+	}
+	for ref := range decided {
+		delete(unaudited, ref)
 	}
 	events := []ownerAuditEvent{}
 	for _, message := range s.Messages {
@@ -79,7 +145,7 @@ func (s Snapshot) selectOwnerAuditBatch(maxFindings int, preferredVerdict string
 			continue
 		}
 		event.findings = slices.DeleteFunc(event.findings, func(finding OwnerAuditBatchFinding) bool {
-			return !unaudited[ownerAuditRef{namespace: message.Namespace, reviewedEvent: message.ID, index: finding.Index}]
+			return !unaudited[ownerAuditSampleRef{identity: ownerAuditSampleIdentity(ownerAuditSessionRoot(message), message.EvidenceHash), reviewedEvent: message.ID, index: finding.Index}]
 		})
 		if len(event.findings) > 0 {
 			events = append(events, event)
@@ -105,10 +171,10 @@ func (s Snapshot) selectOwnerAuditBatch(maxFindings int, preferredVerdict string
 				return 1
 			}
 		}
-		return cmp.Or(b.created.Compare(a.created), cmp.Compare(a.message.ID, b.message.ID), cmp.Compare(a.message.Namespace, b.message.Namespace))
+		return cmp.Or(b.created.Compare(a.created), cmp.Compare(a.message.ID, b.message.ID), cmp.Compare(ownerAuditSessionRoot(a.message), ownerAuditSessionRoot(b.message)))
 	})
 	selected := events[0]
-	batch := OwnerAuditBatch{Version: 1, Task: selected.task, ReviewedEvent: selected.message.ID, Findings: slices.Clone(selected.findings)}
+	batch := OwnerAuditBatch{Version: 1, Task: selected.task, ReviewedEvent: selected.message.ID, Session: selected.message.Session, Findings: slices.Clone(selected.findings), root: ownerAuditSessionRoot(selected.message)}
 	if len(batch.Findings) > maxFindings {
 		batch.Findings = batch.Findings[:maxFindings]
 	}
@@ -127,9 +193,13 @@ func ownerAuditFindingSummary(finding map[string]any) (string, bool) {
 	return summary, true
 }
 
-func ownerAuditSummaryFields(raw any) bool {
+func ownerAuditFields(raw any) bool {
 	batch, ok := raw.(map[string]any)
 	if !ok {
+		return false
+	}
+	session, ok := batch["session"].(string)
+	if !ok || len(session) > 128 || session != strings.TrimSpace(session) || strings.ContainsFunc(session, format.IsControl) {
 		return false
 	}
 	findings, ok := batch["findings"].([]any)
@@ -191,7 +261,7 @@ func ParseOwnerAuditBatch(context map[string]any) (OwnerAuditBatch, bool) {
 		return batch, false
 	}
 	data, err := json.Marshal(raw)
-	if err != nil || !ownerAuditSummaryFields(raw) || json.Unmarshal(data, &batch) != nil || batch.Version != 1 || fsq.ValidateMessageFilename(batch.ReviewedEvent+".md") != nil {
+	if err != nil || !ownerAuditFields(raw) || json.Unmarshal(data, &batch) != nil || batch.Version != 1 || fsq.ValidateMessageFilename(batch.ReviewedEvent+".md") != nil {
 		return OwnerAuditBatch{}, false
 	}
 	if _, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: batch.Task}); err != nil || len(batch.Findings) == 0 || len(batch.Findings) > 10 {
@@ -205,6 +275,30 @@ func ParseOwnerAuditBatch(context map[string]any) (OwnerAuditBatch, bool) {
 		seen[finding.Index] = true
 	}
 	return batch, true
+}
+
+// parseOwnerAuditQuestion binds public batch metadata to one retained session
+// copy. The filesystem root stays private and never enters batch JSON.
+func parseOwnerAuditQuestion(message Message) (OwnerAuditBatch, bool) {
+	batch, ok := ParseOwnerAuditBatch(message.Context)
+	if !ok {
+		return OwnerAuditBatch{}, false
+	}
+	root, ok := ownerAuditRootForSession(message, batch.Session)
+	if !ok {
+		return OwnerAuditBatch{}, false
+	}
+	batch.root = root
+	return batch, true
+}
+
+// isOwnerAuditQuestion is the only Inbox and gate recognition rule.
+func isOwnerAuditQuestion(message Message) bool {
+	if message.Kind != format.KindQuestion || !slices.Contains(message.Labels, OwnerAuditLabel) {
+		return false
+	}
+	_, ok := parseOwnerAuditQuestion(message)
+	return ok
 }
 
 // NewOwnerAuditQuestion prepares exact text. It performs no delivery.
@@ -226,7 +320,7 @@ func (batch OwnerAuditBatch) Context() map[string]any {
 		findings = append(findings, value)
 	}
 	return map[string]any{"owner_audit": map[string]any{
-		"version": batch.Version, "task": batch.Task, "reviewed_event": batch.ReviewedEvent, "findings": findings,
+		"version": batch.Version, "task": batch.Task, "reviewed_event": batch.ReviewedEvent, "session": batch.Session, "findings": findings,
 	}}
 }
 

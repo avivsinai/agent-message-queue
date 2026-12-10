@@ -946,8 +946,10 @@ Retro JSON also has an `owner_audits` list. Each row identifies a retained
 review finding by `reviewed_event` and zero-based `index`. A decided row has
 `disposition` and `decision_message_id`; an unknown row has `reason_code`:
 `unaudited`, `missing_ref`, `duplicate`, `not_owner`, or `conflict`. Only the
-owner's exact `user/outbox/sent` decision qualifies. A matching reviewed event
-and task are required, and multiple conflicting decisions stay unknown. The
+owner's exact `user/outbox/sent` decision qualifies. Review and decision IDs
+join only within the decision's proved session root, including when one base
+root contains identical IDs from two sessions. A matching reviewed event and
+task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
 
 ### Propose an owner review audit
@@ -970,9 +972,20 @@ selects unaudited findings from one reviewed event and emits its
 `amq/board-owner-audit-batch/v1` batch, subject, context, and exact question text.
 The first batch prefers pass reviews; later batches alternate preference
 using the previous batch's reviewed verdict. It includes finding metadata,
-not review prose. These commands only read the published board; `sync`
-never proposes or sends a batch. The lead sends the subject, context, and question text through
-`amq send --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>'`.
+not review prose. Its public `session` and `context.owner_audit.session`
+carry the same session handle, empty for the base root and never a filesystem
+path. These commands only read the published board; `sync` never proposes
+or sends a batch. The lead sends from that session to the session containing
+`user`, preserving the subject, context, and exact question text through
+`amq send --from-session '<batch session>' --session '<owner session>' --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>'`.
+Omit `--from-session` for the base root, and `--session` for a base-root owner.
+
+An audit question requires the `owner-audit` label, valid batch context, and
+a retained question and review copy for the emitted session. Context alone
+does not create audit controls. A missing or foreign-session review fails
+closed. Owner decisions and ledger rows bind to the exact session root of
+the proved owner sent record; a shared base root does not join equal IDs
+from different sessions.
 
 Inbox numbers findings from 1 and shows each finding's severity and the
 miss name from the task-tag reference, not the bare miss code. A finding's

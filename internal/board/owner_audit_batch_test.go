@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
@@ -23,6 +24,11 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	f := newOwnerAuditFixture(t)
 	pass, fix := ownerAuditMessageID(1), ownerAuditMessageID(2)
 	f.reviewedVerdict(pass, "pass-task", "pass", "2026-01-01T00:00:00Z", 3)
+	source := f.state.Messages[f.root+"#"+pass]
+	source.Session = "source"
+	source.EvidenceHash = "pass-evidence"
+	source.Copies = []MessageCopy{{Root: f.root + "/owner", Session: "owner"}}
+	f.state.Messages[source.Key] = source
 	passFindings := f.state.Messages[f.root+"#"+pass].Context["findings"].([]any)
 	passFindings[0].(map[string]any)["summary"] = "The failed read path is untested."
 	passFindings[1].(map[string]any)["in_brief"] = false
@@ -47,6 +53,32 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	if !ok || !reflect.DeepEqual(parsed.Findings, batch.Findings) {
 		t.Fatalf("summary round trip = %#v, %v; want %#v", parsed.Findings, ok, batch.Findings)
 	}
+	questionMessage := Message{Namespace: "base", Root: batch.root, Session: batch.Session, Kind: format.KindQuestion, Labels: []string{OwnerAuditLabel}, Context: question.Context}
+	bound, ok := parseOwnerAuditQuestion(questionMessage)
+	if !ok || bound.root != batch.root || !isOwnerAuditQuestion(questionMessage) {
+		t.Fatalf("valid owner question did not bind its session: %#v, %t", bound, ok)
+	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Message)
+	}{
+		{name: "unlabeled", mutate: func(message *Message) { message.Labels = nil }},
+		{name: "wrong kind", mutate: func(message *Message) { message.Kind = format.KindStatus }},
+		{name: "wrong session", mutate: func(message *Message) { message.Session = "other" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			message := questionMessage
+			tc.mutate(&message)
+			if isOwnerAuditQuestion(message) {
+				t.Fatal("invalid owner-audit question was recognized")
+			}
+		})
+	}
+	withoutSession := batch.Context()
+	delete(withoutSession["owner_audit"].(map[string]any), "session")
+	if _, ok := ParseOwnerAuditBatch(withoutSession); ok {
+		t.Fatal("a batch without its source session was accepted")
+	}
 	fields := question.Context["owner_audit"].(map[string]any)["findings"].([]any)
 	if fields[0].(map[string]any)["summary"] != "The failed read path is untested." {
 		t.Fatalf("summary not retained in question context: %#v", fields[0])
@@ -69,6 +101,9 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	}
 	if got := published["subject"]; got != "Audit 2 review findings for pass-task" {
 		t.Errorf("published subject = %v; want Audit 2 review findings for pass-task", got)
+	}
+	if got := published["batch"].(map[string]any)["session"]; got != "source" {
+		t.Errorf("published session = %v; want source", got)
 	}
 	if strings.Contains(string(data), "private") || strings.Contains(string(data), f.root) {
 		t.Fatalf("question contains body or root paths: %s", data)

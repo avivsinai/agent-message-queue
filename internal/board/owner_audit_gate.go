@@ -37,7 +37,8 @@ func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecis
 			if ob.Owner.Handle != thread.HumanHandle || ob.Opener.Kind != "question" {
 				continue
 			}
-			if slices.Contains(ob.Opener.Labels, OwnerAuditLabel) {
+			opener, found := s.ownerAuditOpener(ob)
+			if found && isOwnerAuditQuestion(opener) {
 				if ob.Open() {
 					openBatch = true
 				}
@@ -46,10 +47,8 @@ func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecis
 					latestAt = ob.Opener.RawTime
 					latestKey = key
 					latestDeclined = ob.ClosedBy != nil && slices.Contains(ob.ClosedBy.Labels, OwnerAuditDeclinedLabel)
-					latestVerdict = ""
-					if batch, ok := ParseOwnerAuditBatch(ob.Opener.Context); ok {
-						latestVerdict = s.ownerAuditReviewVerdict(batch)
-					}
+					batch, _ := parseOwnerAuditQuestion(opener)
+					latestVerdict = s.ownerAuditReviewVerdict(batch)
 				}
 				continue
 			}
@@ -91,6 +90,22 @@ func (s Snapshot) ownerAuditHistoryComplete() bool {
 		}
 	}
 	return false
+}
+
+// ownerAuditOpener resolves the copy in the session that owes the answer,
+// not an obligation/thread key. A missing or duplicate local opener fails closed.
+func (s Snapshot) ownerAuditOpener(ob *thread.Obligation) (Message, bool) {
+	var found Message
+	for _, message := range s.Messages {
+		if message.ID != ob.Opener.ID || message.Session != ob.Owner.Session || message.Thread != ob.Opener.Thread || message.From != ob.Opener.From {
+			continue
+		}
+		if found.ID != "" {
+			return Message{}, false
+		}
+		found = message
+	}
+	return found, found.ID != ""
 }
 
 // ownerQualityQuestion recognizes typed quality-loop markers only. Body text

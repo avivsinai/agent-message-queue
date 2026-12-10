@@ -39,12 +39,32 @@ func TestOwnerAuditReviewMatchesOnlyTheExactEvent(t *testing.T) {
 	if f.state.reviewForAudit(wrongSummary) != nil {
 		t.Fatal("mismatched summary linked a review")
 	}
-	duplicate := f.state.Messages[f.root+"#"+eventID]
-	duplicate.Namespace = "another-root"
-	duplicate.Key = duplicate.Namespace + "#" + eventID
+	source := f.state.Messages[f.root+"#"+eventID]
+	source.Root = f.root + "/alpha"
+	source.Session = "alpha"
+	f.state.Messages[source.Key] = source
+	batch.root, batch.Session = source.Root, source.Session
+	foreign := batch
+	foreign.root = f.root + "/beta"
+	foreign.Session = "beta"
+	if f.state.reviewForAudit(foreign) != nil || f.state.ownerAuditReviewVerdict(foreign) != "" {
+		t.Fatal("a question session root linked a review or verdict from another session")
+	}
+	duplicate := source
+	duplicate.Root = f.root + "/beta"
+	duplicate.Session = "beta"
+	duplicate.Key = duplicate.Root + "#" + eventID
+	duplicate.Body = "beta review"
 	f.state.Messages[duplicate.Key] = duplicate
+	alphaReview, betaReview := f.state.reviewForAudit(batch), f.state.reviewForAudit(foreign)
+	if alphaReview == nil || alphaReview.Root != batch.root || betaReview == nil || betaReview.Root != foreign.root || betaReview.Body != "beta review" {
+		t.Fatal("identical IDs in alpha and beta crossed session roots")
+	}
+	sameSessionDuplicate := source
+	sameSessionDuplicate.Key = source.Root + "#duplicate-" + eventID
+	f.state.Messages[sameSessionDuplicate.Key] = sameSessionDuplicate
 	if f.state.reviewForAudit(batch) != nil {
-		t.Fatal("a duplicate reviewed ID must fail closed")
+		t.Fatal("a duplicate reviewed ID in one session must fail closed")
 	}
 }
 

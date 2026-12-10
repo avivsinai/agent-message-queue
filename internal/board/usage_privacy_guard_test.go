@@ -82,9 +82,10 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
 	audit := markNativeStrings(reflect.ValueOf(OwnerAudit{}), "OwnerAudit", marked).Interface().(OwnerAudit)
 	batch := OwnerAuditBatch{
-		Version: 1, Task: "demo-1", ReviewedEvent: ownerAuditMessageID(1),
+		Version: 1, Task: "demo-1", ReviewedEvent: ownerAuditMessageID(1), Session: "owner",
 		Findings: []OwnerAuditBatchFinding{{Index: 0, Severity: "med", Miss: "X2", InBrief: true, Summary: "The failed read path is untested."}},
-		review:   &Message{Root: "/fixture/base", Namespace: "/fixture/base", Subject: "private review title", Body: "private review prose " + fixtureNativeSessionID},
+		root:     "/fixture/base/owner",
+		review:   &Message{Root: "/fixture/base/owner", Namespace: "/fixture/base", Subject: "private review title", Body: "private review prose " + fixtureNativeSessionID},
 	}
 	batch = markNativeStrings(reflect.ValueOf(batch), "OwnerAuditBatch", marked).Interface().(OwnerAuditBatch)
 	question := markNativeStrings(reflect.ValueOf(NewOwnerAuditQuestion(batch)), "OwnerAuditQuestion", marked).Interface().(OwnerAuditQuestion)

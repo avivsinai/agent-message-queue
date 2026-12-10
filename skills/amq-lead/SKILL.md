@@ -102,8 +102,17 @@ means not due, and 1 means error. When due, obtain the batch once with
 `context`, and `question_text`:
 
 ```sh
-amq send --me lead --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>' --context '<context JSON>' --body '<exact question_text>'
+amq send --from-session '<batch session>' --session '<owner session>' --me lead --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>' --context '<context JSON>' --body '<exact question_text>'
 ```
+
+The emitted `session` and `context.owner_audit.session` are the same public
+session handle; an empty handle means the base root. Send from that session
+to the session containing `user`. Omit `--from-session` for an empty handle,
+and omit `--session` when the owner is in the base root. Never replace the
+handle with a filesystem path or edit the emitted context. The `owner-audit`
+label is required. The board accepts only a retained question and review
+copy for that session. Owner decisions resolve only in the session containing
+their exact owner sent record; identical message IDs in two sessions do not join.
 
 Do not add finding prose. Each Inbox finding shows its task-tag miss name and
 severity, starts at 1, and links to the exact retained review text. The

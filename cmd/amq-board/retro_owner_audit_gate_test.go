@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -33,8 +34,14 @@ func ownerAuditCommandMessage(state *board.Snapshot, id, thread, kind string, at
 	if kind != format.KindQuestion {
 		from, to = to, from
 	}
-	state.Messages["fleet#"+id] = board.Message{Namespace: "fleet", Root: "fleet", Key: "fleet#" + id, ID: id, Thread: thread,
+	message := board.Message{Namespace: "fleet", Root: "fleet", Key: "fleet#" + id, ID: id, Thread: thread,
 		Kind: kind, From: from, To: []string{to}, Created: at.Format(time.RFC3339), Labels: labels, Refs: refs}
+	if slices.Contains(labels, board.OwnerAuditLabel) {
+		if batch, ok := state.SelectOwnerAuditBatch(1); ok {
+			message.Context = batch.Context()
+		}
+	}
+	state.Messages["fleet#"+id] = message
 }
 
 func runOwnerAuditCommand(t *testing.T, state board.Snapshot, cfg board.FileConfig, batch bool) (int, string) {
@@ -127,6 +134,46 @@ func TestOwnerAuditCooldownExpiresAfterSevenDays(t *testing.T) {
 		if !decision.Due || batch.ReviewedEvent == "" {
 			t.Fatalf("declined=%v: gate = %+v, batch=%#v; want due after seven days", declined, decision, batch)
 		}
+	}
+}
+
+func TestOwnerAuditGateRequiresLabeledValidContext(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		labels []string
+		mutate func(*board.Message)
+	}{
+		{name: "unlabeled context"},
+		{name: "invalid context", labels: []string{board.OwnerAuditLabel}, mutate: func(message *board.Message) {
+			message.Context = map[string]any{"owner_audit": map[string]any{}}
+		}},
+		{name: "wrong session", labels: []string{board.OwnerAuditLabel}, mutate: func(message *board.Message) {
+			message.Session = "other"
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := board.DefaultFileConfig()
+			cfg.Board.OwnerAudit.Enabled = true
+			state := ownerAuditCommandState()
+			ownerAuditCommandReview(&state, "2026-01-02T03-04-05.006Z_pid123_abcd1234", 1)
+			ownerAuditCommandMessage(&state, "batch", "audit", format.KindQuestion, ownerAuditCommandNow.Add(-time.Hour), tc.labels)
+			message := state.Messages["fleet#batch"]
+			if message.Context == nil {
+				batch, ok := state.SelectOwnerAuditBatch(1)
+				if !ok {
+					t.Fatal("fixture has no owner-audit batch")
+				}
+				message.Context = batch.Context()
+			}
+			if tc.mutate != nil {
+				tc.mutate(&message)
+			}
+			state.Messages["fleet#batch"] = message
+			decision, batch := state.OwnerAuditGate(cfg.Board, ownerAuditCommandNow)
+			if !decision.Due || batch.ReviewedEvent == "" {
+				t.Fatalf("invalid audit question suppressed a valid batch: %+v, %#v", decision, batch)
+			}
+		})
 	}
 }
 

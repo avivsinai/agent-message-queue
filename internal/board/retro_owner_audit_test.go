@@ -78,6 +78,61 @@ func (f *ownerAuditFixture) decision(id, reviewedEvent, task, from string, dispo
 	f.state.Messages[stored.Key] = stored
 }
 
+func TestProjectOwnerAuditsJoinsBySessionRoot(t *testing.T) {
+	shareBase := func(states ...*Snapshot) {
+		for _, state := range states {
+			for key, message := range state.Messages {
+				message.Namespace = "shared-base"
+				state.Messages[key] = message
+			}
+		}
+	}
+	t.Run("foreign decision stays missing", func(t *testing.T) {
+		alpha, beta := newOwnerAuditFixture(t), newOwnerAuditFixture(t)
+		reviewed := ownerAuditMessageID(1)
+		alpha.decision(ownerAuditMessageID(2), reviewed, "demo-1", thread.HumanHandle, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		beta.reviewed(reviewed, "", "demo-1", 1)
+		shareBase(&alpha.state, &beta.state)
+		for key, message := range beta.state.Messages {
+			alpha.state.Messages[key] = message
+		}
+		var foreignMissing, betaUnaudited bool
+		for _, audit := range alpha.state.ProjectOwnerAudits() {
+			if audit.Disposition != "" {
+				t.Fatalf("a decision crossed session roots: %+v", audit)
+			}
+			foreignMissing = foreignMissing || audit.root == alpha.root && audit.ReasonCode == "missing_ref"
+			betaUnaudited = betaUnaudited || audit.root == beta.root && audit.ReasonCode == "unaudited"
+		}
+		if !foreignMissing || !betaUnaudited {
+			t.Fatalf("foreign decision or local unaudited row was lost: missing=%t unaudited=%t", foreignMissing, betaUnaudited)
+		}
+	})
+	t.Run("same id stays session local", func(t *testing.T) {
+		alpha, beta := newOwnerAuditFixture(t), newOwnerAuditFixture(t)
+		reviewed := ownerAuditMessageID(1)
+		alpha.reviewed(reviewed, "", "demo-1", 1)
+		beta.reviewed(reviewed, "", "demo-1", 1)
+		beta.decision(ownerAuditMessageID(2), reviewed, "demo-1", thread.HumanHandle, reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+		shareBase(&alpha.state, &beta.state)
+		for key, message := range beta.state.Messages {
+			alpha.state.Messages[key] = message
+		}
+		var alphaUnaudited, betaDecided bool
+		var decided int
+		for _, audit := range alpha.state.ProjectOwnerAudits() {
+			alphaUnaudited = alphaUnaudited || audit.root == alpha.root && audit.ReasonCode == "unaudited"
+			betaDecided = betaDecided || audit.root == beta.root && audit.Disposition == reviewaudit.Agree
+			if audit.Disposition != "" {
+				decided++
+			}
+		}
+		if !alphaUnaudited || !betaDecided || decided != 1 {
+			t.Fatalf("same-ID rows crossed: alpha unaudited=%t beta decided=%t decided=%d", alphaUnaudited, betaDecided, decided)
+		}
+	})
+}
+
 func TestProjectOwnerAuditsMixedVerdictsAndUnaudited(t *testing.T) {
 	f := newOwnerAuditFixture(t)
 	reviewed := ownerAuditMessageID(1)
@@ -91,7 +146,8 @@ func TestProjectOwnerAuditsMixedVerdictsAndUnaudited(t *testing.T) {
 		reviewaudit.Disposition{Index: 2, Disposition: reviewaudit.NotWorthIt})
 	got := f.state.ProjectOwnerAudits()
 	for i := range got {
-		got[i].namespace = ""
+		got[i].root = ""
+		got[i].evidenceHash = ""
 	}
 	want := []OwnerAudit{
 		{ReviewedEvent: reviewed, Index: 0, Disposition: reviewaudit.Agree, DecisionMessageID: decision},
@@ -158,12 +214,12 @@ func TestProjectOwnerAuditsUnknownReasons(t *testing.T) {
 			message.Context = map[string]any{"event": reviewaudit.DecisionEvent, "version": float64(1), "task": "demo", "reviewed_event": reviewed, "dispositions": []any{map[string]any{"index": float64(0), "disposition": reviewaudit.FalseAlarm}}}
 			f.state.Messages[key] = message
 		}},
-		{"other namespace", "missing_ref", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
-			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
-			key := f.root + "#" + decision
-			message := f.state.Messages[key]
-			message.Namespace = "/other/namespace"
-			f.state.Messages[key] = message
+		{"other session root", "missing_ref", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			other := newOwnerAuditFixture(t)
+			other.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+			message := other.state.Messages[other.root+"#"+decision]
+			message.Namespace = f.root
+			f.state.Messages[f.root+"#"+decision] = message
 		}},
 		{"duplicate", "duplicate", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
 			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
