@@ -658,7 +658,6 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 	}
 	// Only after the canonical check: a change is in force for this scan.
 	cfg.reloadSettings()
-	cfg.reRingChanged = false
 
 	var entries []os.DirEntry
 	var err error
@@ -810,6 +809,10 @@ func notifyNewMessages(cfg *wakeConfig) (result error) {
 		// before planHeld reads the deadline.
 		cfg.doorbell.reholdForPolicy(currentPending, holds)
 		cfg.holdPolicyChanged = false
+	}
+	if cfg.reRingChanged {
+		cfg.doorbell.retimeUndrainedReRing(scanTime, cfg.settings.reRingAfter)
+		cfg.reRingChanged = false
 	}
 	if cfg.attendedChanged {
 		// A live attended change reset the cohort: this scan delivers one
@@ -1349,7 +1352,6 @@ func deliverNewMessageNotification(
 	}
 	now := cfg.wakeDoorbellNow()
 	previousCohort := cfg.doorbell.cohort
-	cfg.doorbell.retimeUndrainedReRing(now, cfg.settings.reRingAfter)
 	plan := cfg.doorbell.planHeld(now, currentPending, cfg.holds)
 	if plan.progress && cfg.startupReleaseAttempted && wakeCohortDrained(previousCohort, pending.physical) {
 		cfg.startupInputProven = true
@@ -1540,7 +1542,7 @@ func deliverNewMessageNotification(
 				// A guarded reminder is a second full doorbell, and a busy
 				// agent takes it as one more message. One recovers a first
 				// doorbell the editor did not take; more would only repeat it.
-				if cfg.lastPiBridgeBypassDetail != "" && cfg.doorbell.reminderAttempts == 1 {
+				if cfg.lastPiBridgeBypassDetail != "" && !cfg.doorbell.reRingUsed {
 					// A bridgeless Pi terminal write may precede the editor. Allow
 					// one delayed full re-ring while the message stays undrained,
 					// then park the cohort instead of repeating without a bound.

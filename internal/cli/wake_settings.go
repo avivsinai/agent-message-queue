@@ -165,7 +165,7 @@ type wakeSettingDef struct {
 var wakeSettingDefs = []wakeSettingDef{
 	{"debounce", "debounce", "Debounce window for batching messages",
 		func(s *wakeSettings) any { return &s.debounce }},
-	{"re_ring_after", "re-ring-after", "Re-ring an undrained terminal doorbell once after this delay (0 = never)",
+	{"re_ring_after", "re-ring-after", "Re-ring an undrained bridgeless Pi terminal doorbell once after this delay (0 = never)",
 		func(s *wakeSettings) any { return &s.reRingAfter }},
 	{"hold_normal", "hold-normal", "Hold the first doorbell for normal-priority mail up to this long (0 = no priority hold)",
 		func(s *wakeSettings) any { return &s.holdNormal }},

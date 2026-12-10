@@ -58,7 +58,11 @@ type wakeDoorbellState struct {
 	holdSkip map[string]*wakeFileIdentity
 	// reRingBase is the first terminal attempt's time while one delayed
 	// undrained re-ring is pending. Zero means no pending re-ring.
-	reRingBase time.Time
+	reRingBase   time.Time
+	reRingCohort map[string]*wakeFileIdentity
+	// SHORTCUT: the once-only cap is process-local. Persist reRingUsed per
+	// cohort if duplicate re-rings after a wake restart become a problem.
+	reRingUsed bool
 }
 
 type wakeDoorbellPlan struct {
@@ -202,7 +206,6 @@ func (state *wakeDoorbellState) holdsAddition(added, now time.Time) bool {
 
 func (state *wakeDoorbellState) arm(current map[string]os.FileInfo) {
 	state.phase = wakeDoorbellRetrying
-	state.reRingBase = time.Time{}
 	state.cohort = snapshotWakeFileIdentities(current)
 	state.presentationConfirmed = false
 	if state.attemptBudget == 0 {
@@ -330,6 +333,7 @@ func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
 func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
 	state.phase = wakeDoorbellParked
 	state.reRingBase = time.Time{}
+	state.reRingCohort = nil
 	state.nextAttempt = time.Time{}
 	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
 }
@@ -337,12 +341,16 @@ func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
 // scheduleUndrainedReRing allows one full doorbell after a terminal write
 // that reached the transport but left its message undrained. The next
 // attempt consumes the remaining budget and parks the cohort again.
+// SHORTCUT: a coop restart drops the pending delay and uses its normal
+// fresh-start ring. Persist the pending delay if restarts must preserve it.
 func (state *wakeDoorbellState) scheduleUndrainedReRing(now time.Time, after time.Duration) {
 	if after <= 0 {
 		state.parkCurrentCohort(now)
 		return
 	}
 	state.reRingBase = now
+	state.reRingCohort = state.cohort
+	state.reRingUsed = true
 	state.attemptBudget = state.reminderAttempts + 1
 	state.nextAttempt = now.Add(after)
 	state.nextParkedOffer = time.Time{}
@@ -355,6 +363,7 @@ func (state *wakeDoorbellState) retimeUndrainedReRing(now time.Time, after time.
 		return
 	}
 	if after <= 0 {
+		state.cohort = state.reRingCohort
 		state.parkCurrentCohort(now)
 		return
 	}
