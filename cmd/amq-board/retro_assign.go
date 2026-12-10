@@ -151,9 +151,6 @@ func runRetroAssign(ctx context.Context, metric, target, owner, seat, window str
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitUsage
 	}
-	if code := runSync(nil); code != 0 {
-		return code
-	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return exitGeneral
@@ -162,6 +159,13 @@ func runRetroAssign(ctx context.Context, metric, target, owner, seat, window str
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitcode.GetExitCode(err)
+	}
+	if err := guardBoardOwnerWrite(store); err != nil {
+		fmt.Fprintln(os.Stderr, "amq-board:", err)
+		return exitcode.GetExitCode(err)
+	}
+	if code := runSync(nil); code != 0 {
+		return code
 	}
 	state, err := store.ReadView(ctx)
 	if err != nil {

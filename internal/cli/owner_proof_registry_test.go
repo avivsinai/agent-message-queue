@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -51,6 +52,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"board detach",
 			"board dismiss",
 			"board reopen",
+			"board retro",
 			"board unbind-claude-list",
 		}},
 		{ownerProof: false, paths: []string{
@@ -175,7 +177,9 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 		t.Fatal(err)
 	}
 	boardDir := filepath.Join(repoRoot, "cmd", "amq-board")
-	for _, path := range boardOwnerDispatchPaths(t, boardDir) {
+	graph := loadBoardOwnerGraph(t, boardDir)
+	assertBoardOwnerWriterSets(t, graph)
+	for _, path := range boardOwnerDispatchPaths(t, graph) {
 		if registered[path] {
 			t.Fatalf("command %q is registered more than once", path)
 		}
@@ -187,8 +191,9 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 		{"answer.go", "submitAnswer"},
 		{"owner_action.go", "runOwnerActionWithExec"},
 		{"owner_launch.go", "submitOwnerLaunch"},
+		{"retro_assign.go", "runRetroAssign"},
 	} {
-		checkBoardOwnerGuardOrder(t, filepath.Join(boardDir, seam.file), seam.function)
+		checkBoardOwnerGuardOrder(t, filepath.Join(boardDir, seam.file), seam.function, graph.transitive)
 	}
 	for path := range registered {
 		if _, ok := classified[path]; !ok {
@@ -207,21 +212,32 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			t.Errorf("writer %q is not classified ownerProof:true", writer.path)
 		}
 	}
+	boardProbes := map[string]bool{
+		"board attach": true, "board bind-claude-list": true, "board cancel": true,
+		"board detach": true, "board dismiss": true, "board reopen": true,
+		"board retro": true, "board unbind-claude-list": true,
+	}
 	for path, ownerProof := range classified {
-		if ownerProof && writers[path] == 0 && !strings.HasPrefix(path, "board ") {
+		if ownerProof && writers[path] == 0 && !boardProbes[path] {
 			t.Errorf("owner-proof command %q has no writer probe", path)
 		}
 	}
 }
 
-func boardOwnerDispatchPaths(t *testing.T, dir string) []string {
+type boardOwnerGraph struct {
+	direct     map[string]bool
+	transitive map[string]bool
+	main       *ast.File
+}
+
+func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
 	t.Helper()
 	paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	writers := map[string]bool{}
-	var main *ast.File
+	graph := boardOwnerGraph{direct: map[string]bool{}, transitive: map[string]bool{}}
+	functions := map[string]*ast.FuncDecl{}
 	for _, path := range paths {
 		if strings.HasSuffix(path, "_test.go") {
 			continue
@@ -231,26 +247,73 @@ func boardOwnerDispatchPaths(t *testing.T, dir string) []string {
 			t.Fatal(err)
 		}
 		if filepath.Base(path) == "main.go" {
-			main = file
+			graph.main = file
 		}
 		for _, declaration := range file.Decls {
 			fn, ok := declaration.(*ast.FuncDecl)
-			if !ok {
+			if !ok || fn.Body == nil {
 				continue
 			}
+			functions[fn.Name.Name] = fn
 			ast.Inspect(fn.Body, func(node ast.Node) bool {
 				if call, ok := node.(*ast.CallExpr); ok && boardOwnerDirectStoreWrite(call) {
-					writers[fn.Name.Name] = true
+					graph.direct[fn.Name.Name] = true
+					graph.transitive[fn.Name.Name] = true
 				}
 				return true
 			})
 		}
 	}
-	if main == nil {
+	for changed := true; changed; {
+		changed = false
+		for name, fn := range functions {
+			if graph.transitive[name] {
+				continue
+			}
+			ast.Inspect(fn.Body, func(node ast.Node) bool {
+				call, ok := node.(*ast.CallExpr)
+				if !ok {
+					return true
+				}
+				if callee, ok := call.Fun.(*ast.Ident); ok && graph.transitive[callee.Name] {
+					graph.transitive[name] = true
+					changed = true
+				}
+				return true
+			})
+		}
+	}
+	if graph.main == nil {
 		t.Fatal("board main.go not found")
 	}
+	return graph
+}
+
+func assertBoardOwnerWriterSets(t *testing.T, graph boardOwnerGraph) {
+	t.Helper()
+	for _, check := range []struct {
+		name string
+		got  map[string]bool
+		want []string
+	}{
+		{name: "direct", got: graph.direct, want: []string{"assignRetroFix", "dispatchOwnerLaunch", "ownerAnswer", "runOwner", "runOwnerActionWithExec"}},
+		{name: "transitive", got: graph.transitive, want: []string{"assignRetroFix", "dispatchOwnerLaunch", "main", "ownerAnswer", "run", "runOwner", "runOwnerAction", "runOwnerActionWithExec", "runRetro", "runRetroAssign", "runServe", "runWithIO", "submitAnswer", "submitOwnerDispatch", "submitOwnerLaunch", "submitOwnerSend"}},
+	} {
+		var got []string
+		for name := range check.got {
+			got = append(got, name)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, check.want) {
+			t.Errorf("%s board writers changed: got %v want %v; register and guard each new writer", check.name, got, check.want)
+		}
+	}
+}
+
+func boardOwnerDispatchPaths(t *testing.T, graph boardOwnerGraph) []string {
+	t.Helper()
 	var commands []string
-	ast.Inspect(main, func(node ast.Node) bool {
+	ast.Inspect(graph.main, func(node ast.Node) bool {
 		clause, ok := node.(*ast.CaseClause)
 		if !ok {
 			return true
@@ -261,7 +324,7 @@ func boardOwnerDispatchPaths(t *testing.T, dir string) []string {
 			if !ok {
 				return true
 			}
-			if name, ok := call.Fun.(*ast.Ident); ok && writers[name.Name] {
+			if name, ok := call.Fun.(*ast.Ident); ok && graph.transitive[name.Name] {
 				owner = true
 			}
 			return true
@@ -290,7 +353,7 @@ func boardOwnerDispatchPaths(t *testing.T, dir string) []string {
 	return commands
 }
 
-func checkBoardOwnerGuardOrder(t *testing.T, path, function string) {
+func checkBoardOwnerGuardOrder(t *testing.T, path, function string, writers map[string]bool) {
 	t.Helper()
 	file, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
 	if err != nil {
@@ -315,7 +378,7 @@ func checkBoardOwnerGuardOrder(t *testing.T, path, function string) {
 		if name, ok := call.Fun.(*ast.Ident); ok && name.Name == "guardBoardOwnerWrite" && !guard.IsValid() {
 			guard = call.Pos()
 		}
-		if !write.IsValid() && boardOwnerWriteCall(call) {
+		if !write.IsValid() && boardOwnerWriteCall(call, writers) {
 			write = call.Pos()
 		}
 		return true
@@ -343,17 +406,10 @@ func boardOwnerDirectStoreWrite(call *ast.CallExpr) bool {
 	return false
 }
 
-func boardOwnerWriteCall(call *ast.CallExpr) bool {
+func boardOwnerWriteCall(call *ast.CallExpr, writers map[string]bool) bool {
 	if boardOwnerDirectStoreWrite(call) {
 		return true
 	}
 	name, ok := call.Fun.(*ast.Ident)
-	if !ok {
-		return false
-	}
-	switch name.Name {
-	case "submitOwnerSend", "submitOwnerLaunch", "submitOwnerDispatch", "dispatchOwnerLaunch":
-		return true
-	}
-	return false
+	return ok && writers[name.Name]
 }

@@ -61,6 +61,7 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		{name: "reopen", args: []string{"reopen", "--scope", "action", "--message", fixture.key}},
 		{name: "bind-claude-list", args: []string{"bind-claude-list", "--home", home, "--list", "fixture-list"}},
 		{name: "unbind-claude-list", args: []string{"unbind-claude-list", "--binding-key", "fixture-binding"}},
+		{name: "retro assign", args: []string{"retro", "--assign", "closed", "--target", "2", "--owner", "worker"}},
 	}
 	identities := boardOwnerIdentities(base)
 	run := func(env []string, args []string) (int, string) {

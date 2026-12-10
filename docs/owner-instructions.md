@@ -87,8 +87,8 @@ agent sessions for owner-only actions. It binds `AM_ROOT` to the exact
 physical queue tree. There is no force path.
 
 `amq-board` applies the guard to dismiss, attach, detach, cancel, reopen,
-Claude list binding changes, browser answers, owner actions, and owner session
-launches. It checks the board store's base root before session routing. The
+retro assignment, Claude list binding changes, browser answers, owner actions,
+and owner session launches. It checks the board store's base root before session routing. The
 session router owns the child root after that check. Read-only `catalogue` and
 snapshot reads remain available to agent sessions.
 
