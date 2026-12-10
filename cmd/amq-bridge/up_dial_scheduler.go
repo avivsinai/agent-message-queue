@@ -190,7 +190,7 @@ var newUpDialer = func(root string) (*upDialScheduler, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newUpDialScheduler(upDialSchedulerConfig{root: root, peers: peers, records: records, dial: runDialExchangeContext}), nil
+	return newUpDialScheduler(upDialSchedulerConfig{root: root, peers: peers, records: records, dial: runScheduledDialExchange}), nil
 }
 
 func configuredUpDialPeers(root string) ([]string, map[string]bridge.DialConfig, error) {
@@ -218,4 +218,20 @@ func upDialPeerName(eventPath, root string) string {
 	}
 	peer, _, _ := strings.Cut(rel, string(filepath.Separator))
 	return peer
+}
+
+func runScheduledDialExchange(ctx context.Context, root, peerName string, cfg bridge.DialConfig) error {
+	host, err := xferv3.ParseHost(peerName)
+	if err != nil {
+		return err
+	}
+	if _, err := xferv3.LoadPeer(root, host); err != nil {
+		return err
+	}
+	lock, err := acquireExchangeLock(root, peerName)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	return runDialExchangeContext(ctx, root, peerName, cfg)
 }
