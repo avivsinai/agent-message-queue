@@ -170,7 +170,7 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			(call.PermissionMode == "bypassPermissions" || call.PermissionMode == "dontAsk" || selected.PermissionMode != call.PermissionMode) {
 			// The live hook mode, not a mode stored in the approval row, decides
 			// whether P2 has a legal approval path. A mode switch also refuses reuse.
-			auth = Authorization{Decision: gate.Deny, Reason: "no-prompt approval state is invalid", Action: selected.Action, Target: selected.Target,
+			auth = Authorization{Decision: gate.Deny, Reason: "approval not valid in the current permission mode", Action: selected.Action, Target: selected.Target,
 				RequestID: selected.ID, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
 			return nil
 		}
