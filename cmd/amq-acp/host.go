@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/acp"
 	"github.com/avivsinai/agent-message-queue/internal/acp/host"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // exitActionRequired is the repository's exit code for a refusal the
@@ -305,9 +306,10 @@ func hostExit(err error) int {
 
 // childEnv is the host's environment without any AM_*, AMQ_* or BUZZ_*
 // variable, so the agent does not inherit the host's queue context or a
-// Buzz identity. It runs as the same user, so it can still name the root and
-// the host's handle explicitly: this is not an isolation boundary. The host
-// keeps its own environment.
+// Buzz identity. AMQ_MANAGED_SESSION=1 is then set explicitly because every
+// ACP child is a managed agent, including one started outside coop exec.
+// The child can still name the root and host handle explicitly: this is not
+// an isolation boundary. The host keeps its own environment.
 func childEnv(environ []string) []string {
 	out := make([]string, 0, len(environ))
 	for _, entry := range environ {
@@ -317,7 +319,7 @@ func childEnv(environ []string) []string {
 		}
 		out = append(out, entry)
 	}
-	return out
+	return append(out, sessionguard.ManagedSessionEnv+"=1")
 }
 
 const hostUsage = `amq-acp host runs an Agent Client Protocol agent as an AMQ participant.
@@ -336,7 +338,8 @@ Example:
 ` + host.AutonomyNotice + `
 
 The agent runs without a shell, in --cwd, with every AM_*, AMQ_* and BUZZ_*
-variable removed from its environment.
+variable removed from its environment. AMQ_MANAGED_SESSION=1 is then set
+explicitly to mark the ACP child as a managed agent.
 
 A restarted host resumes the ACP session it recorded when the agent
 advertises loadSession; otherwise it opens a new session and says so.

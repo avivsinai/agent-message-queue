@@ -276,7 +276,7 @@ func TestOwnerProofWritersEnforceAMRoot(t *testing.T) {
 
 func TestOwnerProofInstructionSessionCannotWidenAMRoot(t *testing.T) {
 	for _, marker := range []string{"", sessionguard.PiSessionEnv} {
-		for _, operation := range []string{"promote", "resolve"} {
+		for _, operation := range []string{"promote", "resolve", "configure"} {
 			t.Run(marker+"/"+operation, func(t *testing.T) {
 				clearInstructionAgentMarkers(t)
 				for _, name := range []string{envRoot, envBaseRoot, envRootID, envBaseRootID, envSession} {
@@ -314,10 +314,13 @@ func TestOwnerProofInstructionSessionCannotWidenAMRoot(t *testing.T) {
 				before, _ := filepath.Glob(filepath.Join(fsq.AgentOutboxSent(beta, thread.HumanHandle), "*.md"))
 				var callErr error
 				_, _ = captureOutput(t, func() error {
-					if operation == "promote" {
+					switch operation {
+					case "promote":
 						callErr = runInstruction([]string{"promote", "--me", "lead", "--session", "beta", "--json", evidence.EventID})
-					} else {
+					case "resolve":
 						callErr = runInstruction([]string{"resolve", "--me", "lead", "--session", "beta", "--state", "done", "--expected", expected, "--json", evidence.EventID})
+					case "configure":
+						callErr = runInstruction([]string{"configure", "--me", "user", "--session", "beta", "--seat", "lead", "--disable", "--json"})
 					}
 					return nil
 				})
@@ -327,6 +330,10 @@ func TestOwnerProofInstructionSessionCannotWidenAMRoot(t *testing.T) {
 				after, _ := filepath.Glob(filepath.Join(fsq.AgentOutboxSent(beta, thread.HumanHandle), "*.md"))
 				if len(after) != len(before) {
 					t.Fatalf("refused %s added beta evidence: before=%d after=%d", operation, len(before), len(after))
+				}
+				settings := filepath.Join(beta, "agents", "lead", "extensions", "instructions", "capture.json")
+				if _, err := os.Stat(settings); !os.IsNotExist(err) {
+					t.Fatalf("refused %s wrote beta capture settings: %v", operation, err)
 				}
 			})
 		}

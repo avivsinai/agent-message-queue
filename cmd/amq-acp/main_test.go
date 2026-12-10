@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const (
@@ -112,6 +113,7 @@ func cleanEnv() []string {
 		}
 		switch name {
 		case "AM_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT", "AM_BASE_ROOT_ID", "AM_SESSION", "AM_ME",
+			"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION",
 			"AMQ_ACP_TO", "AMQ_ACP_STATE_DIR", "AMQ_ACP_TURN_TIMEOUT",
 			"AMQ_ACP_POLL_INTERVAL", "AMQ_ACP_HEARTBEAT_INTERVAL", "AMQ_GLOBAL_ROOT", "AMQ_WAKE_OWNER":
 			continue
@@ -351,6 +353,49 @@ func deliverReply(t *testing.T, root, from, to, thread, body string, refs ...str
 	defer func() { _ = deliveryRoot.Close() }()
 	if _, err := fsq.DeliverToInboxes(deliveryRoot, []string{to}, id+".md", data); err != nil {
 		t.Fatalf("deliver reply: %v", err)
+	}
+}
+
+func TestACPChildEnvMarksManagedSession(t *testing.T) {
+	env := childEnv([]string{"PATH=/bin", "AM_ROOT=/queue", "AM_ME=user", "AMQ_WAKE_OWNER=owner", "BUZZ_TOKEN=secret"})
+	for _, entry := range env {
+		if entry == sessionguard.ManagedSessionEnv+"=1" {
+			return
+		}
+	}
+	t.Fatalf("ACP child environment has no managed-session marker: %v", env)
+}
+
+func TestACPChildEnvRefusesOwnerProofWrites(t *testing.T) {
+	if testing.Short() {
+		t.Skip("real binary end-to-end")
+	}
+	amq, _ := binaries(t)
+	for _, ownerPin := range []bool{true, false} {
+		t.Run(map[bool]string{true: "AM_ME user", false: "no identity pin"}[ownerPin], func(t *testing.T) {
+			root := initQueue(t, amq)
+			if err := fsq.EnsureAgentDirs(root, "user"); err != nil {
+				t.Fatal(err)
+			}
+			env := append(childEnv(cleanEnv()), "AM_ROOT="+root, "AMQ_NO_UPDATE_CHECK=1")
+			if ownerPin {
+				env = append(env, "AM_ME=user")
+			}
+			cmd := exec.Command(amq, "send", "--root", root, "--me", "user", "--to", testTo, "--body", "forged owner words", "--json")
+			cmd.Env = env
+			output, err := cmd.CombinedOutput()
+			var exitErr *exec.ExitError
+			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 5 {
+				t.Fatalf("ACP child owner write error = %v, output = %s", err, output)
+			}
+			entries, readErr := os.ReadDir(fsq.AgentOutboxSent(root, "user"))
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("ACP child wrote %d owner messages", len(entries))
+			}
+		})
 	}
 }
 

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -19,6 +20,7 @@ import (
 // decider receives: from the owner, in the record's thread, referencing the
 // record, asking for the option that was not taken.
 func TestOverruleCommandDeliversToTheDecider(t *testing.T) {
+	testenv.ClearSessionRouting()
 	exe := buildAnswerCLI(t)
 	f := newDecisionRecordFixture(t, exe)
 	rec := f.model.Inbox.Decided

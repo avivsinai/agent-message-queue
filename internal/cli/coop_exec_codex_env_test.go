@@ -73,10 +73,10 @@ func TestCodexSeatRefusesArgsThatDropItsIdentity(t *testing.T) {
 // #1176 review (live G2 run): a recorded seat's TUI started the shared
 // Codex daemon with its own AM_ME and AM_ROOT, so every later seat on that
 // daemon ran tool commands and hooks as the first seat.
-func TestCodexDaemonSeatStartsWithoutAMQVariables(t *testing.T) {
-	env := []string{"PATH=/bin", "AM_ROOT=/q/s1", "AM_ME=codex", "AM_ROOT_ID=x", "AMQ_WAKE_OWNER={}", "HOME=/h"}
+func TestCodexDaemonSeatKeepsOnlyManagedMarker(t *testing.T) {
+	env := []string{"PATH=/bin", "AM_ROOT=/q/s1", "AM_ME=codex", "AM_ROOT_ID=x", "AMQ_WAKE_OWNER={}", "AMQ_MANAGED_SESSION=1", "HOME=/h"}
 	got := codexDaemonSeatEnv("/usr/local/bin/codex", env, true)
-	if want := []string{"PATH=/bin", "HOME=/h"}; !slices.Equal(got, want) {
+	if want := []string{"PATH=/bin", "AMQ_MANAGED_SESSION=1", "HOME=/h"}; !slices.Equal(got, want) {
 		t.Fatalf("daemon seat env = %q, want %q", got, want)
 	}
 }
