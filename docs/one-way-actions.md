@@ -121,7 +121,11 @@ as `echo $HOME` and `gofmt -l $f` do not by themselves ask. Literal arguments
 to data-only commands, including grep patterns, stay data. Unknown wrappers
 whose payloads contain a gated program ask. `env -S` and `--split-string`
 re-parse their bounded argument before wrapper handling; ambiguous split
-forms ask. More than 64 parenthesized command substitutions in one simple command asks as unverified syntax. Plain interpreter script
+forms ask. Operand program names are limited to bare names, absolute paths,
+and explicit `./`, `../`, or `~/` paths; ordinary directory paths stay data.
+Without an explicit code option, an interpreter, `source`, or `.` with no
+literal leading script operand, or with a stream operand, asks. `node --test`
+keeps its native test-runner handling. More than 64 parenthesized command substitutions in one simple command asks as unverified syntax. Plain interpreter script
 files are not inspected. Inline interpreter code goes through the same command
 splitter, with at most four nesting levels. Shell `-c` supports combined short
 flags such as `-lc` and `-ec`. Python `-c`, JavaScript `-e`/`--print`, Ruby and

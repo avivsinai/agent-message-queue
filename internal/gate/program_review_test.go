@@ -40,11 +40,36 @@ func TestUnknownWrappersCannotHideGatedPrograms(t *testing.T) {
 	}
 }
 
+func TestInterpretedInputCannotBypassTheGate(t *testing.T) {
+	for _, command := range []string{
+		"echo 'gh pr merge 1' | sh",
+		"printf 'gh pr merge 1' | bash",
+		"echo \"import os; os.system('gh pr merge 1')\" | python3",
+		"bash <(echo 'gh pr merge 1')",
+		"source <(echo 'gh pr merge 1')",
+		". <(printf 'gh pr merge 1')",
+		"sh < <(echo 'gh pr merge 1')",
+		"printf 'gh pr merge 1' | python3 -",
+	} {
+		result, err := Decide(Policy{Enabled: true}, actionFacts(command))
+		if err != nil || result.Decision != Ask {
+			t.Errorf("%q = %+v, %v; want approval", command, result, err)
+		}
+	}
+	for _, command := range []string{"bash x.sh", "source x.sh", ". x.sh"} {
+		result, err := Decide(Policy{Enabled: true}, actionFacts(command))
+		if err != nil || result.Decision != Allow {
+			t.Errorf("%q = %+v, %v; want documented script-file handling", command, result, err)
+		}
+	}
+}
+
 func TestOrdinaryArgumentExpansionsStayQuiet(t *testing.T) {
 	for _, command := range []string{
 		"echo $HOME",
 		"for f in *.go; do gofmt -l $f; done",
 		"env -S 'echo $HOME'",
+		"make -C internal/git test",
 	} {
 		result, err := Decide(Policy{Enabled: true}, actionFacts(command))
 		if err != nil || result.Decision != Allow {

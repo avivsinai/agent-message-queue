@@ -155,11 +155,14 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				}
 			}
 			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts)...)
-		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun":
+		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun", "source", ".":
 			if parameterExpansion(part[1:]) {
 				out = append(out, match{"unverified_shell", part[0]})
 			}
 			payloads, hasCode := inlineScripts(part)
+			if !hasCode && nonFileCodeInput(part) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
 			var nested []match
 			for _, script := range payloads {
 				nested = append(nested, classifyInline(script, part[0], depth, policy, facts)...)
@@ -896,11 +899,48 @@ func parameterExpansion(words []string) bool {
 	return false
 }
 
+func programOperand(word string) bool {
+	word = strings.ReplaceAll(word, "\\", "/")
+	if !strings.Contains(word, "/") {
+		return true
+	}
+	return filepath.IsAbs(word) || strings.HasPrefix(word, "./") || strings.HasPrefix(word, "../") ||
+		strings.HasPrefix(word, "~/") || len(word) >= 3 && word[1] == ':' && word[2] == '/'
+}
+
+// nonFileCodeInput recognizes streamed code and an interpreter/source call
+// without a literal leading script operand. A plain script-file operand
+// retains the documented file-code limit.
+func nonFileCodeInput(words []string) bool {
+	if len(words) < 2 {
+		return true
+	}
+	// Node's test runner discovers ordinary test files instead of reading
+	// code from stdin. Stream and descriptor operands still ask below.
+	testRunner := words[0] == "node" && words[1] == "--test"
+	if !testRunner && (words[1] == "" || strings.HasPrefix(words[1], "-")) {
+		return true
+	}
+	for _, operand := range words[1:] {
+		if strings.Contains(operand, opaqueArgument) {
+			return true
+		}
+		switch filepath.Clean(operand) {
+		case "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0":
+			return true
+		}
+	}
+	return false
+}
+
 func containsGatedProgram(words []string) bool {
 	for _, word := range words {
 		for _, token := range strings.FieldsFunc(word, func(char rune) bool {
 			return unicode.IsSpace(char) || unicode.IsControl(char) || strings.ContainsRune(";|&(){}<>=", char)
 		}) {
+			if !programOperand(token) {
+				continue
+			}
 			switch program(token) {
 			case "gh", "glab", "git", "rm", "unlink", "curl", "wget", "eval",
 				"sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun":
