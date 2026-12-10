@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -125,9 +126,27 @@ func fixtureNativeSnapshot() Snapshot {
 		Schema: SnapshotSchema, BaseRoot: "/fixture/queue", BaseRootID: "fixture-root",
 		ProjectID: "fixture-project", HostID: "fixture-host", Generation: 1, PublishedAt: at,
 		Usage: fixtureUsageWithNativeIDs(),
-		Input: Input{Now: at, Results: []NamedResult{{Name: "amq", Result: result}}},
-		Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{},
-		Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{},
+		ModelObservations: []usage.ModelObservation{{
+			Session: "fixture-coop", Handle: "fixture-seat", Harness: usage.Pi,
+			ConversationID: fixtureNativeSessionID, At: at.Add(-10 * time.Minute), Model: "fixture-model",
+		}},
+		HistoryBaseline: at.Add(-time.Hour),
+		Input:           Input{Now: at, Results: []NamedResult{{Name: "amq", Result: result}}},
+		Tasks:           map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{},
+		Messages: map[string]Message{
+			"history-fixture": {
+				Key: "history-fixture", ID: "fixture-model-delivery", Session: "fixture-coop",
+				From: "fixture-seat", To: []string{"fixture-coop-lead"},
+				Thread: "p2p/fixture-coop-lead__fixture-seat", Kind: "delivered",
+				Created: at.Add(-10 * time.Minute).Format(time.RFC3339Nano),
+				Labels:  []string{"task:privacy-model-task"},
+				Context: map[string]any{
+					"event": "delivered", "task": "privacy-model-task",
+					"sha": strings.Repeat("a", 40), "size": "S",
+				},
+			},
+		},
+		Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{},
 		Withdrawals: map[string]string{}, Facts: map[string]AliasFact{},
 	}
 }
@@ -150,6 +169,16 @@ func prepareNativeTeam(t *testing.T, snapshot Snapshot, model *Model) {
 	}
 }
 
+func addNativeModelHistoryFaces(t *testing.T, snapshot Snapshot, faces map[string]func() ([]byte, error)) ModelHistory {
+	t.Helper()
+	history, err := snapshot.ModelHistory(snapshot.PublishedAt.Add(-time.Hour), snapshot.PublishedAt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	faces["model-history/json"] = func() ([]byte, error) { return json.Marshal(history) }
+	return history
+}
+
 // Regresses the additional transcript, model-stop and hook-activity leaks
 // found by the full-face privacy review.
 func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
@@ -167,6 +196,18 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 		t.Fatalf("Team hook state = %q, want %q", got, want)
 	}
 	faces := nativeFaceRenderers(model)
+	history := addNativeModelHistoryFaces(t, snapshot, faces)
+	if len(snapshot.ModelObservations) != 1 || snapshot.ModelObservations[0].ConversationID != fixtureNativeSessionID {
+		t.Fatal("privacy fixture did not retain its native observation")
+	}
+	if len(history.Tasks) != 1 {
+		t.Fatal("privacy fixture did not project its typed model event")
+	}
+	for _, name := range []string{"models/html", "models/json", "models/text"} {
+		if faces[name] == nil {
+			t.Fatalf("missing models privacy face %q", name)
+		}
+	}
 	for name, face := range faces {
 		data, err := face()
 		if err != nil {

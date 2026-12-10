@@ -40,6 +40,13 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 			err := view.WriteText(&out, model)
 			return []byte(out.String()), err
 		}
+		if view.ID == "models" {
+			faces["models/html"] = func() ([]byte, error) {
+				var out strings.Builder
+				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate)
+				return []byte(out.String()), err
+			}
+		}
 	}
 	return faces
 }
@@ -152,7 +159,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	seen := map[string][]string{}
-	for name, render := range nativeFaceRenderers(model) {
+	faces := nativeFaceRenderers(model)
+	addNativeModelHistoryFaces(t, changed.Interface().(Snapshot), faces)
+	for name, render := range faces {
 		data, err := render()
 		if err != nil {
 			t.Fatalf("render %s: %v", name, err)
