@@ -249,8 +249,11 @@ func publicMessageRequest(request *Request) {
 	// SettleCommand is an exact amq reply route. Its --root argument must
 	// remain executable, like the exact-thread command built by messageActions.
 	if request.ReplacedBy != nil {
-		request.ReplacedBy.ID = publicMessageKey(request.ReplacedBy.ID)
+		replaced := *request.ReplacedBy
+		replaced.ID = publicMessageKey(replaced.ID)
+		request.ReplacedBy = &replaced
 	}
+	request.Recipients = slices.Clone(request.Recipients)
 	for i := range request.Recipients {
 		request.Recipients[i].DirectReplies = publicMessageKeys(request.Recipients[i].DirectReplies)
 	}
@@ -259,6 +262,15 @@ func publicMessageRequest(request *Request) {
 // publicMessageReferences runs after private message and task joins. Private
 // snapshots and exact evidence keys are never rewritten.
 func publicMessageReferences(model *Model) {
+	model.Inbox.Items = slices.Clone(model.Inbox.Items)
+	model.Inbox.Answered = slices.Clone(model.Inbox.Answered)
+	model.Inbox.Decided = slices.Clone(model.Inbox.Decided)
+	model.Decisions.Records = slices.Clone(model.Decisions.Records)
+	model.Asks = slices.Clone(model.Asks)
+	model.Orders = slices.Clone(model.Orders)
+	model.Requests.Recent = slices.Clone(model.Requests.Recent)
+	model.Requests.Older = slices.Clone(model.Requests.Older)
+	model.Requests.Undated = slices.Clone(model.Requests.Undated)
 	for i := range model.Columns {
 		for j := range model.Columns[i].Cards {
 			publicMessageCard(&model.Columns[i].Cards[j])

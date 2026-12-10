@@ -5,6 +5,35 @@ import (
 	"testing"
 )
 
+func TestPublicPathModelDoesNotMutateInput(t *testing.T) {
+	const key = "/base#request"
+	model := Model{
+		Inbox: Inbox{
+			Items:    []OwnerItem{{ID: key}},
+			Answered: []AnsweredItem{{ID: key}},
+			Decided:  []DecidedRecord{{ID: key}},
+		},
+		Decisions: DecisionView{Records: []DecisionRecord{{DecidedRecord: DecidedRecord{ID: key}}}},
+		Asks:      []Ask{{Key: key}},
+		Orders:    []StandingOrder{{Key: key}},
+		Requests: RequestView{Recent: []Request{{
+			Message:    Message{Key: key},
+			ReplacedBy: &RequestRef{ID: key},
+			Recipients: []RequestRecipient{{DirectReplies: []string{key}}},
+		}}},
+	}
+	public := publicPathModel(model)
+	if public.Inbox.Items[0].ID != publicMessageKey(key) || public.Requests.Recent[0].ReplacedBy.ID != publicMessageKey(key) || public.Requests.Recent[0].Recipients[0].DirectReplies[0] != publicMessageKey(key) {
+		t.Fatalf("public projection did not redact references: %+v", public)
+	}
+	if model.Inbox.Items[0].ID != key || model.Inbox.Answered[0].ID != key || model.Inbox.Decided[0].ID != key ||
+		model.Decisions.Records[0].ID != key || model.Asks[0].Key != key || model.Orders[0].Key != key ||
+		model.Requests.Recent[0].Message.Key != key || model.Requests.Recent[0].ReplacedBy.ID != key ||
+		model.Requests.Recent[0].Recipients[0].DirectReplies[0] != key {
+		t.Fatalf("public projection mutated its input: %+v", model)
+	}
+}
+
 func TestPublicMessageKeysHideRootsAndResolveExactly(t *testing.T) {
 	first := requestMessage("shared", "todo", "work-one", "lead", []string{"worker"}, "one", requestNow)
 	first.Copies = append(first.Copies, MessageCopy{Root: "/base/two", Session: "two", Agents: []string{"worker"}})
