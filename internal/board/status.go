@@ -73,6 +73,14 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 		if len(group.Agents) == 0 {
 			continue
 		}
+		// Count only actual team members here too, not a coordinator-only
+		// group filtered out at the shared seat-projection boundary.
+		hasTeamMembers := slices.ContainsFunc(group.Agents, func(seat TeamSeat) bool {
+			return seat.Role == "lead" || teamCoder(seat.Role)
+		})
+		if !hasTeamMembers {
+			continue
+		}
 		hasTeam = true
 		v.TeamsTotal++
 		teamWorking, teamUnknown := false, false
@@ -529,31 +537,38 @@ func statusSeatState(state StationState) string {
 
 func writeStatus(b *strings.Builder, m Model) {
 	v := statusForModel(m)
-	fmt.Fprintf(b, "Needs you: %d\n", len(v.NeedsYou))
-	if v.TeamsWorking == nil {
-		reason := "no declared team roles"
-		if v.TeamsTotal > 0 {
-			reason = "measurement incomplete"
+	if v.Unavailable != "" {
+		b.WriteString("Needs you: check unavailable\n")
+		b.WriteString("Teams working: check unavailable\n")
+		b.WriteString("Coders working: check unavailable\n")
+		b.WriteString("Open requests: check unavailable\n")
+	} else {
+		fmt.Fprintf(b, "Needs you: %d\n", len(v.NeedsYou))
+		if v.TeamsWorking == nil {
+			reason := "no declared team roles"
+			if v.TeamsTotal > 0 {
+				reason = "measurement incomplete"
+			}
+			fmt.Fprintf(b, "Teams working: not measured (%s)\n", reason)
+		} else {
+			fmt.Fprintf(b, "Teams working: %d of %d teams\n", *v.TeamsWorking, v.TeamsTotal)
 		}
-		fmt.Fprintf(b, "Teams working: not measured (%s)\n", reason)
-	} else {
-		fmt.Fprintf(b, "Teams working: %d of %d teams\n", *v.TeamsWorking, v.TeamsTotal)
-	}
-	if v.CodersWorking == nil {
-		reason := "no declared coder roles"
-		if v.CodersTotal > 0 {
-			reason = "measurement incomplete"
+		if v.CodersWorking == nil {
+			reason := "no declared coder roles"
+			if v.CodersTotal > 0 {
+				reason = "measurement incomplete"
+			}
+			fmt.Fprintf(b, "Coders working: not measured (%s)\n", reason)
+		} else {
+			fmt.Fprintf(b, "Coders working: %d of %s\n", *v.CodersWorking, pluralize(v.CodersTotal, "coder"))
 		}
-		fmt.Fprintf(b, "Coders working: not measured (%s)\n", reason)
-	} else {
-		fmt.Fprintf(b, "Coders working: %d of %s\n", *v.CodersWorking, pluralize(v.CodersTotal, "coder"))
-	}
-	if v.OpenRequests == nil {
-		fmt.Fprintln(b, "Open requests: not measured (check unavailable)")
-	} else if v.OpenRequestsPartial {
-		fmt.Fprintf(b, "Open requests: at least %d open\n", *v.OpenRequests)
-	} else {
-		fmt.Fprintf(b, "Open requests: %d open\n", *v.OpenRequests)
+		if v.OpenRequests == nil {
+			fmt.Fprintln(b, "Open requests: not measured (check unavailable)")
+		} else if v.OpenRequestsPartial {
+			fmt.Fprintf(b, "Open requests: at least %d open\n", *v.OpenRequests)
+		} else {
+			fmt.Fprintf(b, "Open requests: %d open\n", *v.OpenRequests)
+		}
 	}
 	problemCount, problemNote := statusProblemSummary(v)
 	fmt.Fprintf(b, "Problems: %s (%s)\n", problemCount, problemNote)

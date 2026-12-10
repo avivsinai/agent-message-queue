@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	stdhtml "html"
 	"regexp"
 	"strings"
@@ -130,7 +131,9 @@ func declaredStatusAgent(session, handle, role string) RosterAgent {
 }
 
 func TestStatusWithholdsWorkingCountsWithUnmeasuredSeat(t *testing.T) {
+	now := time.Now()
 	m := Model{
+		Config: DefaultConfig(), Generation: 1, GeneratedAt: now, PublishedAt: now,
 		Roster:   []RosterSession{{Session: "alpha", Agents: []RosterAgent{declaredStatusAgent("alpha", "lead", "lead"), declaredStatusAgent("alpha", "worker", "implementer")}}},
 		Stations: []Station{{Session: "alpha", Handle: "lead", State: StationQuiet}, {Session: "alpha", Handle: "worker", State: StationNotMeasured}},
 	}
@@ -167,6 +170,18 @@ func TestStatusWithholdsAllTilesOnStalePublication(t *testing.T) {
 	}
 	if page.Age != "board 1 h old" {
 		t.Fatalf("section snapshot age = %q", page.Age)
+	}
+	for _, tile := range page.Tiles[:5] {
+		if tile.Note != "check unavailable" {
+			t.Errorf("stale %s note = %q, want check unavailable", tile.Label, tile.Note)
+		}
+	}
+	var text strings.Builder
+	writeStatus(&text, m)
+	for _, line := range []string{"Needs you: check unavailable\n", "Teams working: check unavailable\n", "Coders working: check unavailable\n", "Open requests: check unavailable\n"} {
+		if !strings.Contains(text.String(), line) {
+			t.Errorf("stale Status text lacks %q:\n%s", line, text.String())
+		}
 	}
 	spec, err := boardViews.lookup("status")
 	if err != nil {
@@ -232,6 +247,41 @@ func TestStatusUsesDeclaredNonLeadRolesAndExactSession(t *testing.T) {
 	single := Model{GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, Roster: []RosterSession{{Session: "alpha", Agents: []RosterAgent{declaredStatusAgent("alpha", "worker", "implementer")}}}, Stations: []Station{{Session: "alpha", Handle: "worker", State: StationQuiet}}}
 	if got := statusViewPage(&pageData{}, single).(statusPage).Tiles[2].Note; got != "of 1 coder" {
 		t.Fatalf("singular coder note = %q", got)
+	}
+}
+
+func TestStatusCoordinatorOnlySessionIsNotATeam(t *testing.T) {
+	now := time.Now()
+	for _, human := range []bool{false, true} {
+		t.Run(fmt.Sprintf("human=%t", human), func(t *testing.T) {
+			seat := declaredStatusAgent("fleet", "coordinator", "coordinator")
+			seat.Human = human
+			m := Model{
+				GeneratedAt: now, PublishedAt: now,
+				Roster:   []RosterSession{{Session: "fleet", Agents: []RosterAgent{seat}}},
+				Stations: []Station{{Session: "fleet", Handle: "coordinator", State: StationWorking}},
+			}
+			v := StatusFromModel(m, nil)
+			if v.TeamsTotal != 0 || v.TeamsWorking != nil {
+				t.Fatalf("coordinator-only session counted as a team: %+v", v)
+			}
+			missing := false
+			for _, code := range v.Missing {
+				missing = missing || code == statusMissingTeamRoles
+			}
+			if !missing {
+				t.Fatalf("coordinator-only session hid missing team roles: %v", v.Missing)
+			}
+			page := statusViewPage(&pageData{}, m).(statusPage)
+			if page.Tiles[1].Note != "no declared team roles" {
+				t.Fatalf("coordinator-only HTML count = %+v", page.Tiles[1])
+			}
+			var text strings.Builder
+			writeStatus(&text, m)
+			if !strings.Contains(text.String(), "Teams working: not measured (no declared team roles)") {
+				t.Fatalf("coordinator-only text count = %s", text.String())
+			}
+		})
 	}
 }
 
