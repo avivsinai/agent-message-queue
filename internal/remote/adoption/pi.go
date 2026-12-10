@@ -185,7 +185,7 @@ func readPiTranscriptProof(ctx context.Context, path, nativeID string) (struct {
 	if err != nil {
 		return empty, refuse(launch.NativeAdoptionSourceUnreadable, err)
 	}
-	defer file.Close()
+	defer func() { _ = file.Close() }()
 	identity, err := fsq.StableFileIdentityInfo(info)
 	if err != nil {
 		return empty, refuse(launch.NativeAdoptionSourceUnreadable, err)
