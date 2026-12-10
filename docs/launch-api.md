@@ -466,7 +466,9 @@ modified before the current OS boot. The inspector refuses same-boot files and
 any running pi process, then rechecks those facts before the launch claim
 commits. Stop every pi process before adopting; process-specific exclusion is
 not supported because the native all-projects selector can change a process's
-active conversation without changing its argv or cwd.
+active conversation without changing its argv or cwd. On Linux the inspector
+also requires the initial PID namespace, an unrestricted procfs, and the
+capabilities needed to establish that visibility; otherwise adoption refuses.
 
 ### Claude native source proof
 

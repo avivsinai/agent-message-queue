@@ -117,6 +117,9 @@ func (i *piInspector) excludeLivePiProcesses(ctx context.Context, _ string, _ la
 }
 
 func listPiProcesses(ctx context.Context) ([]piProcess, error) {
+	if err := fullHostProcessVisibility(); err != nil {
+		return nil, err
+	}
 	cmd := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=")
 	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
@@ -202,15 +205,18 @@ func scanPiProcesses(output string, collectorPID int, inspect piProcessInspectio
 			uncertain(fmt.Errorf("inspect interpreter process %d arguments: %w", pid, err))
 			continue
 		}
-		for _, arg := range args[1:] {
-			provider, err := launch.ManagedProvider(arg)
-			if err != nil {
-				uncertain(fmt.Errorf("identify interpreter process %d argument provider: %w", pid, err))
-				continue
-			}
-			if provider == launch.PiProvider {
-				return []piProcess{{PID: pid}}, nil
-			}
+		entrypoint, ok := interpreterEntrypoint(base, args)
+		if !ok {
+			uncertain(fmt.Errorf("interpreter process %d entrypoint is ambiguous", pid))
+			continue
+		}
+		provider, err = launch.ManagedProvider(entrypoint)
+		if err != nil {
+			uncertain(fmt.Errorf("identify interpreter process %d entrypoint provider: %w", pid, err))
+			continue
+		}
+		if provider == launch.PiProvider {
+			return []piProcess{{PID: pid}}, nil
 		}
 		uncertain(fmt.Errorf("interpreter process %d provider identity is unknown", pid))
 	}
@@ -218,6 +224,24 @@ func scanPiProcesses(output string, collectorPID int, inspect piProcessInspectio
 		return nil, uncertainty
 	}
 	return nil, nil
+}
+
+func interpreterEntrypoint(runtime string, args []string) (string, bool) {
+	if len(args) < 2 {
+		return "", false
+	}
+	index := 1
+	if runtime == "deno" {
+		if args[1] != "run" || len(args) < 3 {
+			return "", false
+		}
+		index = 2
+	}
+	entrypoint := args[index]
+	if !filepath.IsAbs(entrypoint) || strings.HasPrefix(entrypoint, "-") {
+		return "", false
+	}
+	return entrypoint, true
 }
 
 type piSessionHeader struct {

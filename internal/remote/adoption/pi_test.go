@@ -172,3 +172,24 @@ func TestPiProcessScanExcludesCollectorAndProvenExit(t *testing.T) {
 		t.Fatalf("processes=%+v err=%v", processes, err)
 	}
 }
+
+func TestPiProcessScanDoesNotTreatDataArgumentAsEntrypoint(t *testing.T) {
+	inspection := piProcessInspection{
+		executable: func(int) (string, error) { return "/usr/bin/node", nil },
+		args:       func(int) ([]string, error) { return []string{"node", "/srv/app.js", "pi"}, nil },
+		gone:       func(int) bool { return false }, kernel: func(int) (bool, error) { return false, nil },
+	}
+	processes, err := scanPiProcesses("2\n", 1, inspection)
+	if err == nil || len(processes) != 0 {
+		t.Fatalf("processes=%+v err=%v", processes, err)
+	}
+}
+
+func TestInterpreterEntrypointRequiresUnambiguousAbsolutePath(t *testing.T) {
+	if got, ok := interpreterEntrypoint("node", []string{"node", "--import", "x", "/tmp/pi"}); ok || got != "" {
+		t.Fatalf("ambiguous entrypoint=%q ok=%v", got, ok)
+	}
+	if got, ok := interpreterEntrypoint("node", []string{"node", "/tmp/pi", "data"}); !ok || got != "/tmp/pi" {
+		t.Fatalf("entrypoint=%q ok=%v", got, ok)
+	}
+}
