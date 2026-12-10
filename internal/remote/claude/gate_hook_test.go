@@ -31,7 +31,7 @@ func enableGateForTest(t *testing.T, home string) {
 }
 
 func gatePayload(cwd, command string) string {
-	return `{"hook_event_name":"PreToolUse","session_id":"fixture-session","cwd":` + mustJSON(cwd) + `,"tool_name":"Bash","tool_input":{"command":` + mustJSON(command) + `}}`
+	return `{"hook_event_name":"PreToolUse","session_id":"fixture-session","cwd":` + mustJSON(cwd) + `,"tool_use_id":"toolu_fixture","tool_name":"Bash","tool_input":{"command":` + mustJSON(command) + `}}`
 }
 
 func mustJSON(value string) string {
@@ -54,7 +54,7 @@ func gateResponse(t *testing.T, output string) (event, decision, reason string) 
 	return raw.HookSpecificOutput.Event, raw.HookSpecificOutput.Decision, raw.HookSpecificOutput.Reason
 }
 
-func TestGateHookUsesClaudePromptWithoutRecording(t *testing.T) {
+func TestGateHookCreatesNoOwnerDecisionBeforeApproval(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
 	var output bytes.Buffer
@@ -65,12 +65,9 @@ func TestGateHookUsesClaudePromptWithoutRecording(t *testing.T) {
 	if event != "PreToolUse" || decision != "ask" || !strings.Contains(reason, "gh pr merge 42") {
 		t.Fatalf("response = %q, %q, %q", event, decision, reason)
 	}
-	files, err := os.ReadDir(filepath.Join(home, ".amq"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(files) != 1 || files[0].Name() != "one-way-actions.json" {
-		t.Fatalf("hook wrote state: %+v", files)
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].EvidenceChannel != "" || requests[0].DecidedAt != nil {
+		t.Fatalf("hook recorded an owner decision: %+v", requests)
 	}
 }
 

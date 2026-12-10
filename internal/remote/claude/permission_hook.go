@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -41,8 +42,10 @@ const permissionHookType = "PermissionRequest"
 // A gate ask forces Claude's ordinary prompt, which then follows the
 // PermissionRequest hook below and the owner's terminal decision.
 const (
-	gateHookMarker = "AMQ_GATE_HOOK=1 "
-	gateHookType   = "PreToolUse"
+	gateHookMarker      = "AMQ_GATE_HOOK=1 "
+	gateHookType        = "PreToolUse"
+	gatePostHookType    = "PostToolUse"
+	gateFailureHookType = "PostToolUseFailure"
 )
 
 // harnessClaude names the harness in the request.
@@ -60,6 +63,7 @@ type permissionInput struct {
 	TranscriptPath string            `json:"transcript_path"`
 	HookEventName  string            `json:"hook_event_name"`
 	ToolName       string            `json:"tool_name"`
+	ToolUseID      string            `json:"tool_use_id"`
 	ToolInput      json.RawMessage   `json:"tool_input"`
 	Suggestions    []json.RawMessage `json:"permission_suggestions"`
 	// AgentID names the subagent whose call asks; absent on the main
@@ -251,7 +255,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	}
 	// Claude signals no terminal approve: the transcript that records the
 	// call is the proof, so the watch starts before the request is visible.
-	watch := newToolWatch(in.callTranscript, in.AgentID != "", in.ToolName, in.ToolInput)
+	watch := newToolWatch(in.callTranscript, in.AgentID != "", in.ToolName, in.ToolInput, in.ToolUseID)
 	// A stop flag the asking subagent's meta already holds as the dialog
 	// opens proves nothing about this dialog: only a later change to it does.
 	var atOpen subagentMeta
@@ -261,6 +265,29 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	}
 	if dialog.Open(dir, req) != nil {
 		return 0
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gate user home: %v\n", err)
+		_ = writeDecision(stdout, valueDeny, nil, nil, "one-way approval state is unavailable")
+		return 0
+	}
+	approval, err := openGateApproval(home, in, name, req, opened)
+	if err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gate permission: %v\n", err)
+		_ = writeDecision(stdout, valueDeny, nil, nil, "one-way approval could not be verified")
+		return 0
+	}
+	if approval != nil {
+		defer approval.Close()
+		// PermissionRequest omits tool_use_id. The unique pre-tool reservation
+		// supplies the exact transcript identity for subsequent results.
+		watch = newToolWatch(in.callTranscript, in.AgentID != "", in.ToolName, in.ToolInput, approval.identity.ToolCallID)
+	}
+	denyPending := func(reason string) {
+		if approval != nil && !watch.completed {
+			approval.deny(reason, h.now())
+		}
 	}
 	deadline := opened.Add(permissionHookTimeout * time.Second)
 	reason := "" // why the deadline expires, when it is not the installed timeout
@@ -286,11 +313,50 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		resolve(dialog.OutcomeExpired, why, dialog.ByTimeout)
 	}
 	for {
-		phase, _, a, _, _ := dialog.Lookup(dir, req.ID)
+		phase, _, a, resolved, _ := dialog.Lookup(dir, req.ID)
 		if phase == dialog.PhaseResolved {
+			if approval == nil {
+				return 0
+			}
+			// A trusted owner callback is already resolved. This covers a
+			// board writer or a hook that resumes after its peer answered;
+			// ResolveOwner verifies the bound owner evidence again.
+			if resolved.By != dialog.ByBuzz && resolved.By != dialog.ByBoard && resolved.By != dialog.ByLink {
+				denyPending("owner dialog ended without a harness tool result")
+				return 0
+			}
+			var opt dialog.Option
+			matched := false
+			if a != nil {
+				if candidate, ok := chosen(options, a.Option); ok && candidate.Label == resolved.Label && candidate.Deny == (resolved.Outcome == dialog.OutcomeDenied) {
+					opt, matched = candidate, true
+				}
+			} else {
+				for _, candidate := range options {
+					if candidate.Label == resolved.Label && candidate.Deny == (resolved.Outcome == dialog.OutcomeDenied) {
+						opt, matched = candidate, true
+						break
+					}
+				}
+			}
+			if !matched || resolved.Outcome != dialog.OutcomeAllowed && resolved.Outcome != dialog.OutcomeDenied {
+				denyPending("owner dialog decision does not match the pending tool")
+				return 0
+			}
+			handled, allowed, reason := approval.answer(opt, h.now())
+			if handled {
+				value := valueDeny
+				if allowed {
+					value = valueAllow
+				}
+				_ = writeDecision(stdout, value, sessionRules, nil, reason)
+			}
 			return 0
 		}
-		if phase == dialog.PhaseAnswered {
+		// RecordBoardOwner writes its verified answer before the final
+		// resolution marker. A gated callback must not race that writer by
+		// resolving the dialog itself or treating a partial answer as proof.
+		if phase == dialog.PhaseAnswered && (approval == nil || a == nil || a.By != dialog.ByBoard) {
 			opt, ok := chosen(options, a.Option)
 			switch {
 			case isQuestion && (ok || strings.TrimSpace(a.Text) != ""):
@@ -304,7 +370,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 					break
 				}
 				if resolve(dialog.OutcomeAnswered, answer, answerBy(a)) {
-					_ = writeDecision(stdout, valueAllow, nil, updated)
+					_ = writeDecision(stdout, valueAllow, nil, updated, "")
 				}
 				return 0
 			case !ok:
@@ -318,12 +384,26 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 				}
 				// The first resolution decides: print only after winning it.
 				if resolve(outcome, opt.Label, answerBy(a)) {
-					_ = writeDecision(stdout, opt.Value, sessionRules, nil)
+					handled, allowed, reason := false, false, ""
+					if approval != nil {
+						handled, allowed, reason = approval.answer(opt, h.now())
+					}
+					value := opt.Value
+					if handled {
+						value = valueDeny
+						if allowed {
+							value = valueAllow
+						}
+					}
+					_ = writeDecision(stdout, value, sessionRules, nil, reason)
 				}
 				return 0
 			}
 		}
 		if watch.answered() {
+			if approval != nil && watch.completed {
+				approval.nativeResult(!watch.failed, h.now())
+			}
 			resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
 			return 0
 		}
@@ -335,21 +415,25 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 				}
 				if m.ended() && metaAtOpen && !atOpen.ended() {
 					expire("the asking agent ended")
+					denyPending("owner dialog ended without a harness tool result")
 					return 0
 				}
 			}
 		}
 		if h.parentGone != nil && h.parentGone() {
 			expire("")
+			denyPending("owner dialog ended without a harness tool result")
 			return 0
 		}
 		if !h.now().Before(deadline) {
 			expire(reason)
+			denyPending("one-way approval timed out; retry the tool")
 			return 0
 		}
 		select {
 		case <-done:
 			resolve(dialog.OutcomeTerminal, "", dialog.ByTerminal)
+			denyPending("owner dialog closed without a harness tool result")
 			return 0
 		case <-timer.C:
 		}
@@ -887,7 +971,7 @@ func truncateRunes(s string, n int) string {
 // writeDecision prints the hook's decision: allow (with the session updates for valueAllowSession,
 // or with the tool's updated input for an answered question), or deny with
 // a message and no interrupt, so the turn continues.
-func writeDecision(stdout io.Writer, value string, sessionRules []json.RawMessage, updatedInput json.RawMessage) error {
+func writeDecision(stdout io.Writer, value string, sessionRules []json.RawMessage, updatedInput json.RawMessage, reason string) error {
 	type decision struct {
 		Behavior           string            `json:"behavior"`
 		Message            string            `json:"message,omitempty"`
@@ -907,7 +991,10 @@ func writeDecision(stdout io.Writer, value string, sessionRules []json.RawMessag
 	case valueAllowSession:
 		out.HookSpecificOutput.Decision = decision{Behavior: "allow", UpdatedPermissions: sessionRules}
 	default:
-		out.HookSpecificOutput.Decision = decision{Behavior: "deny", Message: "Denied from Buzz"}
+		if reason == "" {
+			reason = "Denied from Buzz"
+		}
+		out.HookSpecificOutput.Decision = decision{Behavior: "deny", Message: reason}
 	}
 	raw, err := json.Marshal(out)
 	if err != nil {
@@ -926,11 +1013,10 @@ func writeDecision(stdout io.Writer, value string, sessionRules []json.RawMessag
 
 // toolWatch follows the transcript of the chain that asks (the main thread,
 // or a subagent in its own transcript) for proof that the dialog is gone:
-//   - the call's tool_result: a tool_use of the chain with the same name
-//     and input that had no result when the dialog opened, and that is the
-//     only call with that name and input in its assistant message (its
-//     batch). The hook gets no tool_use_id, so with two identical calls in
-//     one batch the result of one proves nothing about the other's dialog;
+//   - the call's tool_result: with a tool_use_id, the exact result. Without
+//     one, a tool_use of the chain with the same name and input that had no
+//     result when the dialog opened must be the only matching call in its
+//     assistant message, so one result cannot resolve an identical sibling;
 //     only the proofs below close it. No later batch can hold an identical
 //     call while this dialog blocks the current one;
 //   - the chain moved on: an assistant message the chain had not written
@@ -961,6 +1047,9 @@ type toolWatch struct {
 	armed, opened bool
 	seen          map[string]bool
 	last          string
+	callID        string
+	completed     bool
+	failed        bool
 	// off is the next byte to read; skip drops the first line of a tail
 	// read, which may start mid-line.
 	off  int64
@@ -975,8 +1064,8 @@ type toolWatch struct {
 // tool_use is among the newest lines.
 const transcriptTail = 4 << 20
 
-func newToolWatch(locate func() (string, error), ownChain bool, name string, input json.RawMessage) *toolWatch {
-	w := &toolWatch{locate: locate, ownChain: ownChain, name: name, pending: map[string]string{}, batch: map[string]int{}, seen: map[string]bool{}}
+func newToolWatch(locate func() (string, error), ownChain bool, name string, input json.RawMessage, toolCallID string) *toolWatch {
+	w := &toolWatch{locate: locate, ownChain: ownChain, name: name, callID: toolCallID, pending: map[string]string{}, batch: map[string]int{}, seen: map[string]bool{}}
 	if hash, ok := actionHash(name, input); ok {
 		w.hash = hash
 	}
@@ -1020,7 +1109,7 @@ func (w *toolWatch) found() bool {
 
 // answered reads the lines written since the last read and reports whether
 // they prove the dialog gone.
-func (w *toolWatch) answered() bool { return w.found() && w.read() }
+func (w *toolWatch) answered() bool { return w.completed || w.found() && w.read() }
 
 func (w *toolWatch) read() bool {
 	f, err := os.Open(w.path)
@@ -1054,6 +1143,9 @@ func (w *toolWatch) read() bool {
 		}
 		answered = answered || w.armed && e.Type == "user" && interrupted(e)
 		for _, u := range e.ToolUses {
+			if w.callID != "" && u.ID != w.callID {
+				continue
+			}
 			if w.hash != "" && u.Name == w.name && u.Hash == w.hash {
 				w.pending[u.ID] = e.MessageID
 				w.batch[e.MessageID]++
@@ -1065,7 +1157,15 @@ func (w *toolWatch) read() bool {
 		for _, id := range e.ToolResults {
 			if msg, ok := w.pending[id]; ok {
 				delete(w.pending, id)
-				answered = answered || w.armed && msg != "" && w.batch[msg] == 1
+				if w.callID == id {
+					w.completed = true
+					for _, block := range e.Blocks {
+						if block.Type == "tool_result" && block.ID == id {
+							w.failed = block.Failed
+						}
+					}
+				}
+				answered = answered || w.completed || w.armed && msg != "" && w.batch[msg] == 1
 			}
 		}
 	}

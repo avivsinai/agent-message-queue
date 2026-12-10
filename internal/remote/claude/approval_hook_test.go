@@ -1,0 +1,336 @@
+package claude
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+)
+
+func pendingGateRequests(t *testing.T, home string) []actiongate.Request {
+	t.Helper()
+	scope, err := openGateScope(home, "fixture-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scope.Close()
+	requests, err := scope.Store().List(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return requests
+}
+
+func TestGateHookBindsPendingApprovalToExactToolCall(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	_, decision, _ := gateResponse(t, output.String())
+	if decision != "ask" {
+		t.Fatalf("decision = %q", decision)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 {
+		t.Fatalf("requests = %d, want 1", len(requests))
+	}
+	r := requests[0]
+	if r.ToolCallID != "toolu_fixture" || r.Status != actiongate.Pending ||
+		r.Actor != actiongate.NativeActor || r.BaseRoot != "" || r.QueueSession != "" {
+		t.Fatalf("pending request = %+v", r)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".amq", "extensions", "actiongate", "state.json")); err != nil {
+		t.Fatalf("persistent approval state: %v", err)
+	}
+}
+
+func TestGateHookCannotUseMissingToolCallIdentity(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	input := strings.Replace(gatePayload(cwd, "gh pr merge 42"), `"tool_use_id":"toolu_fixture",`, "", 1)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(input), &output); code != 0 {
+		t.Fatalf("exit = %d", code)
+	}
+	_, decision, _ := gateResponse(t, output.String())
+	if decision != "deny" {
+		t.Fatalf("decision = %q, want deny", decision)
+	}
+}
+
+func TestGateHookRefusesAnotherCallWhileOwnerDecisionIsPending(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &bytes.Buffer{}); code != 0 {
+		t.Fatalf("first call exit = %d", code)
+	}
+	other := strings.Replace(gatePayload(cwd, "gh pr merge 42"), "toolu_fixture", "toolu_other", 1)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(other), &output); code != 0 {
+		t.Fatalf("second call exit = %d", code)
+	}
+	_, decision, reason := gateResponse(t, output.String())
+	if decision != "deny" || !strings.Contains(reason, "owner decision pending") {
+		t.Fatalf("second response = %q", output.String())
+	}
+}
+
+func approvalFixture(t *testing.T, cwd, command string) (string, string, string, string) {
+	t.Helper()
+	boundHookEnv(t)
+	home := os.Getenv("HOME")
+	enableGateForTest(t, home)
+	if err := binding.WriteNamed(binding.Binding{Name: "gate-native", Carrier: binding.CarrierNative, Harness: harnessClaude, Root: t.TempDir(), Target: "fixture-target",
+		NativeSession: "fixture-session", BoundAt: "2026-12-10T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := dialog.DirFor("gate-native")
+	if err != nil {
+		t.Fatal(err)
+	}
+	transcript := filepath.Join(t.TempDir(), "session.jsonl")
+	if err := os.WriteFile(transcript, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input, err := json.Marshal(map[string]any{
+		"hook_event_name": permissionHookType, "session_id": "fixture-session", "cwd": cwd,
+		"transcript_path": transcript, "tool_name": "Bash",
+		"tool_input": map[string]any{"command": command},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, command)), &bytes.Buffer{}); code != 0 {
+		t.Fatalf("pre-tool exit = %d", code)
+	}
+	return home, dir, transcript, string(input)
+}
+
+func TestGatePermissionAcceptsOnlyExactAllowOnceEvidence(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	decision := decisionOf(t, wait())
+	if decision["behavior"] != "allow" || decision["updatedPermissions"] != nil {
+		t.Fatalf("owner decision = %v", decision)
+	}
+	records := pendingGateRequests(t, home)
+	if len(records) != 1 || records[0].Status != actiongate.Approved || records[0].EvidenceChannel != "buzz" ||
+		records[0].ActiveAttempt == "" || records[0].DialogID != request.ID {
+		t.Fatalf("approved request = %+v", records)
+	}
+}
+
+func TestGatePermissionDeniesCallWithoutAReservation(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	input = strings.Replace(input, "gh pr merge 42", "gh pr merge 43", 1)
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("unreserved call decision = %v", decision)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Status != actiongate.Pending || requests[0].DialogID != "" {
+		t.Fatalf("unreserved call consumed another reservation: %+v", requests)
+	}
+}
+
+func TestGateTranscriptFailureDoesNotReleaseApproval(t *testing.T) {
+	cwd := t.TempDir()
+	home, dir, _, _ := approvalFixture(t, cwd, "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := openGateScope(home, "fixture-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scope.Close()
+	input := []byte(`{"command":"gh pr merge 42"}`)
+	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
+		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: input}
+	text, complete := dialogText("Bash", cwd, input)
+	options, _ := dialogOptions(permissionInput{ToolName: "Bash", ToolInput: input})
+	now := time.Now().UTC()
+	request := dialog.Request{ID: dialog.NewID(), Harness: harnessClaude, Session: "fixture-session", Tool: "Bash",
+		Text: text, Complete: complete, Options: options, OpenedAt: now, PID: os.Getpid()}
+	if err := dialog.Open(dir, request); err != nil {
+		t.Fatal(err)
+	}
+	bound, err := scope.Store().BindTool(identity, "gate-native", request, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: request.ID, Outcome: dialog.OutcomeAllowed,
+		Label: request.Options[0].Label, By: dialog.ByBuzz, At: now.Add(time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	if auth, err := scope.Store().ResolveOwner(bound.ID, identity.ToolCallID, now.Add(time.Second)); err != nil || auth.Decision != "allow" {
+		t.Fatalf("owner proof = %+v, %v", auth, err)
+	}
+	g := gateApproval{scope: scope, identity: identity}
+	g.nativeResult(false, now.Add(2*time.Second))
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Status != actiongate.Approved || requests[0].ActiveAttempt == "" {
+		t.Fatalf("transcript error released an unresolved approval: %+v", requests)
+	}
+	retry := strings.Replace(gatePayload(cwd, "gh pr merge 42"), "toolu_fixture", "toolu_retry", 1)
+	var next bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(retry), &next); code != 0 {
+		t.Fatal(code)
+	}
+	_, decision, _ := gateResponse(t, next.String())
+	if decision != "deny" {
+		t.Fatalf("transcript error created retry approval: %q", next.String())
+	}
+}
+
+func TestGatePermissionDeniesAmbiguousPendingCalls(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	other := strings.Replace(gatePayload(t.TempDir(), "gh pr merge 42"), "toolu_fixture", "toolu_other", 1)
+	if code := RunGateHook(home, strings.NewReader(other), &bytes.Buffer{}); code != 0 {
+		t.Fatalf("second pre-tool exit = %d", code)
+	}
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("ambiguous call decision = %v", decision)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 2 || requests[0].DialogID != "" || requests[1].DialogID != "" {
+		t.Fatalf("ambiguous call bound an approval: %+v", requests)
+	}
+}
+
+func TestGatePermissionRefusesPolicyChangedWhileOwnerWaits(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	changed := []byte(`{"enabled":true,"owned_push_urls":["https://example.invalid/owner/repo.git"]}`)
+	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+		t.Fatalf("changed-policy decision = %v", decision)
+	}
+	records := pendingGateRequests(t, home)
+	if len(records) != 1 || records[0].Status != actiongate.Denied || records[0].EvidenceChannel != "" {
+		t.Fatalf("changed-policy record = %+v", records)
+	}
+}
+
+func TestGatePermissionCannotApplySessionGrant(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal([]byte(input), &fields); err != nil {
+		t.Fatal(err)
+	}
+	fields["permission_suggestions"] = []any{map[string]any{
+		"type": "setMode", "mode": "acceptEdits", "destination": "session",
+	}}
+	encoded, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wait := runHook(t, string(encoded))
+	request := openRequest(t, dir)
+	if len(request.Options) != 3 || request.Options[1].Scope != dialog.ScopeSession {
+		t.Fatalf("session choice is not in the fixture: %+v", request.Options)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 2, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	decision := decisionOf(t, wait())
+	if decision["behavior"] != "deny" || decision["updatedPermissions"] != nil {
+		t.Fatalf("session-scoped decision = %v", decision)
+	}
+	records := pendingGateRequests(t, home)
+	if len(records) != 1 || records[0].Status != actiongate.Denied || records[0].EvidenceChannel != "" {
+		t.Fatalf("session-scoped record = %+v", records)
+	}
+}
+
+func TestToolWatchSeesExactResultAlreadyInTranscript(t *testing.T) {
+	transcript := filepath.Join(t.TempDir(), "session.jsonl")
+	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":{"command":"gh pr merge 42"}}]}}` + "\n" +
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"done"}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	locate := func() (string, error) { return transcript, nil }
+	watch := newToolWatch(locate, false, "Bash", json.RawMessage(`{"command":"gh pr merge 42"}`), "toolu_fixture")
+	if !watch.completed || !watch.answered() {
+		t.Fatalf("initial result was lost: %+v", watch)
+	}
+	other := newToolWatch(locate, false, "Bash", json.RawMessage(`{"command":"gh pr merge 42"}`), "toolu_other")
+	if other.completed || other.answered() {
+		t.Fatalf("different tool call completed this watch: %+v", other)
+	}
+}
+
+func TestGateNativeResultSpendsOnlyOnce(t *testing.T) {
+	cwd := t.TempDir()
+	home, dir, transcript, input := approvalFixture(t, cwd, "gh pr merge 42")
+	wait := runHook(t, input)
+	_ = openRequest(t, dir)
+	lines := `{"type":"assistant","message":{"id":"fixture-message","content":[{"type":"tool_use","id":"toolu_fixture","name":"Bash","input":{"command":"gh pr merge 42"}}]}}` + "\n" +
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"toolu_fixture","content":"done"}]}}` + "\n"
+	if err := os.WriteFile(transcript, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if output := wait(); output != "" {
+		t.Fatalf("terminal decision output = %q", output)
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Status != actiongate.Spent || requests[0].EvidenceChannel != "terminal" {
+		t.Fatalf("native result = %+v", requests)
+	}
+	var output bytes.Buffer
+	retry := strings.Replace(gatePayload(cwd, "gh pr merge 42"), "toolu_fixture", "toolu_retry", 1)
+	if code := RunGateHook(home, strings.NewReader(retry), &output); code != 0 {
+		t.Fatal(code)
+	}
+	_, decision, _ := gateResponse(t, output.String())
+	if decision != "ask" {
+		t.Fatalf("same-step retry decision = %q", decision)
+	}
+}

@@ -22,12 +22,12 @@ func TestHookFormsDistinguishLegacyUngatedAndMalformedCommands(t *testing.T) {
 			for _, tc := range []struct {
 				name, command, want string
 			}{
-				{"legacy ungated", row.spec.Marker + "'/opt/amq-remote' claude " + program, HookFormUngated},
-				{"malformed", row.spec.Marker + "unbalanced command '", HookFormStale},
+				{"legacy ungated", row.specs[0].Marker + "'/opt/amq-remote' claude " + program, HookFormUngated},
+				{"malformed", row.specs[0].Marker + "unbalanced command '", HookFormStale},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					entry := hookfile.CommandEntry(hookfile.CommandHook{Command: tc.command, Timeout: 10})
-					if _, err := hookfile.Replace(settings, row.spec, entry); err != nil {
+					if _, err := hookfile.Replace(settings, row.specs[0], entry); err != nil {
 						t.Fatal(err)
 					}
 					form, err := kindForm(home, settings, kind)

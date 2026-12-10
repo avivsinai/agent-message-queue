@@ -1,0 +1,411 @@
+package actiongate
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
+
+const (
+	stateSchema  = 2
+	statePath    = "extensions/actiongate/state.json"
+	maxStateSize = 4 << 20
+	maxAttempts  = 4096
+)
+
+// Status is the persisted lifecycle of one request. An approved request is
+// reusable only after a failed execution and before its expiry. Spending it
+// on success is permanent.
+type Status string
+
+const (
+	Pending  Status = "pending"
+	Approved Status = "approved"
+	Denied   Status = "denied"
+	Expired  Status = "expired"
+	Spent    Status = "spent"
+)
+
+// Request links one exact action fingerprint to its owner evidence and active
+// execution attempt. Digest fields prevent raw tool input from entering the
+// approval store or the fork used by the board.
+type Request struct {
+	ID             string     `json:"id"`
+	Fingerprint    string     `json:"fingerprint"`
+	ToolDigest     string     `json:"tool_digest"`
+	PolicyRevision string     `json:"policy_revision"`
+	Actor          string     `json:"actor"`
+	BaseRoot       string     `json:"base_root,omitempty"`
+	QueueSession   string     `json:"queue_session,omitempty"`
+	HarnessSession string     `json:"harness_session"`
+	Harness        string     `json:"harness"`
+	Action         string     `json:"action"`
+	Target         string     `json:"target"`
+	RequestedAt    time.Time  `json:"requested_at"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	DecidedAt      *time.Time `json:"decided_at,omitempty"`
+	SpentAt        *time.Time `json:"spent_at,omitempty"`
+	Status         Status     `json:"status"`
+	// ToolCallID is the original owner-dialog call. A retry keeps that
+	// identity and writes its different call ID only into its new Attempt.
+	ToolCallID       string `json:"tool_call_id"`
+	Attempt          string `json:"attempt_id"`
+	ActiveAttempt    string `json:"active_attempt_id,omitempty"`
+	RequestedChannel string `json:"requested_channel,omitempty"`
+	EvidenceChannel  string `json:"evidence_channel,omitempty"`
+	DialogBinding    string `json:"dialog_binding,omitempty"`
+	DialogID         string `json:"dialog_id,omitempty"`
+}
+
+// Attempt is the audit record for one execution attempt. It never contains
+// command text, tool input, owner prose, or a claimed owner handle.
+type Attempt struct {
+	ID             string     `json:"id"`
+	Request        string     `json:"request_id"`
+	ToolCall       string     `json:"tool_call_id"`
+	Actor          string     `json:"actor"`
+	BaseRoot       string     `json:"base_root,omitempty"`
+	QueueSession   string     `json:"queue_session,omitempty"`
+	HarnessSession string     `json:"harness_session"`
+	Harness        string     `json:"harness"`
+	Action         string     `json:"action"`
+	Target         string     `json:"target"`
+	Decision       string     `json:"decision"`
+	Channel        string     `json:"evidence_channel,omitempty"`
+	Fingerprint    string     `json:"fingerprint"`
+	ExpiresAt      time.Time  `json:"expires_at"`
+	Started        time.Time  `json:"started_at"`
+	Outcome        string     `json:"outcome,omitempty"`
+	Finished       *time.Time `json:"finished_at,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+}
+
+// State is kept in one atomic file so setting spent and its audit entry can
+// never diverge. Attempts older than each transaction's cutoff are discarded.
+type State struct {
+	Schema   int                `json:"schema"`
+	Requests map[string]Request `json:"requests"`
+	Attempts []Attempt          `json:"attempts"`
+}
+
+func emptyState() State {
+	return State{Schema: stateSchema, Requests: map[string]Request{}, Attempts: []Attempt{}}
+}
+
+func newID() (string, error) { return newGeneratedID("g-") }
+
+func newAttemptID() (string, error) { return newGeneratedID("a-") }
+
+func newGeneratedID(prefix string) (string, error) {
+	var id [16]byte
+	if _, err := io.ReadFull(rand.Reader, id[:]); err != nil {
+		return "", fmt.Errorf("approval id: %w", err)
+	}
+	return prefix + hex.EncodeToString(id[:]), nil
+}
+
+func validGeneratedID(id, prefix string) bool {
+	if len(id) != 34 || !strings.HasPrefix(id, prefix) {
+		return false
+	}
+	digits := strings.TrimPrefix(id, prefix)
+	if digits != strings.ToLower(digits) {
+		return false
+	}
+	_, err := hex.DecodeString(digits)
+	return err == nil
+}
+
+func validID(id string) bool {
+	if len(id) == 0 || len(id) > 512 || !utf8.ValidString(id) || strings.TrimSpace(id) != id {
+		return false
+	}
+	for _, r := range id {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+func digest(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(s)
+	return err == nil && s == strings.ToLower(s)
+}
+
+func at(t time.Time) *time.Time {
+	t = t.UTC()
+	return &t
+}
+
+// StatusAt derives an expired view without releasing an active attempt. The
+// approval TTL limits new execution; it is not a claim that a running tool
+// has stopped. An active attempt with no post-tool result stays approved and
+// active, because marking it spent or reusable would guess its outcome.
+func (r Request) StatusAt(now time.Time) Status {
+	if (r.Status == Pending || r.Status == Approved) && r.ActiveAttempt == "" && !now.Before(r.ExpiresAt) {
+		return Expired
+	}
+	return r.Status
+}
+
+func load(root *fsq.DeliveryRoot) (State, error) {
+	f, _, err := root.OpenRegularNoFollow(statePath)
+	if errors.Is(err, os.ErrNotExist) {
+		return emptyState(), nil
+	}
+	if err != nil {
+		return State{}, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return State{}, err
+	}
+	if info.Mode().Perm() != 0o600 || info.Size() > maxStateSize {
+		return State{}, fmt.Errorf("approval state is not a private bounded file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxStateSize+1))
+	if err != nil {
+		return State{}, err
+	}
+	if len(data) > maxStateSize {
+		return State{}, fmt.Errorf("approval state exceeds %d bytes", maxStateSize)
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var s State
+	if err := dec.Decode(&s); err != nil {
+		return State{}, fmt.Errorf("decode approval state: %w", err)
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		return State{}, fmt.Errorf("trailing approval state")
+	}
+	if err := s.Validate(); err != nil {
+		return State{}, err
+	}
+	return s, nil
+}
+
+func (s *State) expire(now time.Time) {
+	for id, r := range s.Requests {
+		r.Status = r.StatusAt(now)
+		s.Requests[id] = r
+	}
+}
+
+func (s *State) trim(cutoff time.Time) {
+	// A request and all of its attempts retire together. Active attempts and
+	// unknown native outcomes stay linked instead of losing their proof.
+	latest := make(map[string]time.Time, len(s.Requests))
+	for id, r := range s.Requests {
+		latest[id] = r.RequestedAt
+	}
+	counts := make(map[string]int, len(s.Requests))
+	for _, attempt := range s.Attempts {
+		counts[attempt.Request]++
+		if attempt.Started.After(latest[attempt.Request]) {
+			latest[attempt.Request] = attempt.Started
+		}
+		if attempt.Finished != nil && attempt.Finished.After(latest[attempt.Request]) {
+			latest[attempt.Request] = *attempt.Finished
+		}
+	}
+	type retirement struct {
+		id       string
+		activity time.Time
+		attempts int
+	}
+	var candidates []retirement
+	for id, r := range s.Requests {
+		if r.ActiveAttempt != "" || r.DecidedAt == nil && r.EvidenceChannel == "" {
+			continue
+		}
+		switch r.StatusAt(cutoff) {
+		case Denied, Expired, Spent:
+			candidates = append(candidates, retirement{id: id, activity: latest[id], attempts: counts[id]})
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].activity.Equal(candidates[j].activity) {
+			return candidates[i].id < candidates[j].id
+		}
+		return candidates[i].activity.Before(candidates[j].activity)
+	})
+	removeCount := max(0, len(s.Attempts)-maxAttempts)
+	retired := make(map[string]bool)
+	for _, candidate := range candidates {
+		if removeCount <= 0 && !candidate.activity.Before(cutoff) {
+			break
+		}
+		retired[candidate.id] = true
+		removeCount -= candidate.attempts
+		delete(s.Requests, candidate.id)
+	}
+	kept := s.Attempts[:0]
+	for _, attempt := range s.Attempts {
+		if !retired[attempt.Request] {
+			kept = append(kept, attempt)
+		}
+	}
+	s.Attempts = kept
+}
+
+func (s *State) save(root *fsq.DeliveryRoot) error {
+	if err := s.Validate(); err != nil {
+		return err
+	}
+	data, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	if len(data) > maxStateSize {
+		return fmt.Errorf("bounded approval state is full")
+	}
+	if _, err := writeStateAtomic(root, statePath, data); err != nil {
+		return err
+	}
+	return nil
+}
+
+// Validate rejects a missing, inconsistent, or ambiguous approval instead of
+// selecting one. Raw tool input is never involved in these checks.
+func validEvidenceChannel(channel string) bool {
+	return channel == "terminal" || channel == "buzz" || channel == "board"
+}
+
+func (s State) Validate() error {
+	if s.Schema != stateSchema || s.Requests == nil || s.Attempts == nil || len(s.Attempts) > maxAttempts {
+		return fmt.Errorf("invalid approval state schema or bounds")
+	}
+	ids := make(map[string]Attempt, len(s.Attempts))
+	for _, a := range s.Attempts {
+		if !validGeneratedID(a.ID, "a-") || !digest(a.Fingerprint) || a.ExpiresAt.IsZero() || a.Started.IsZero() ||
+			!validID(a.ToolCall) || !validID(a.Actor) || !validSummary(a.Target) ||
+			!validID(a.HarnessSession) || !validID(a.Harness) || len(a.Reason) > 128 ||
+			!validOwnerTuple(a.Actor, RootScope{BaseRoot: a.BaseRoot, QueueSession: a.QueueSession}) ||
+			(a.Decision != "ask" && a.Decision != "allow" && a.Decision != "deny") ||
+			(a.Outcome != "" && a.Outcome != "failed" && a.Outcome != "spent" && a.Outcome != outcomeNoResult) ||
+			(a.Finished == nil) != (a.Outcome == "") || a.Finished != nil && a.Finished.Before(a.Started) {
+			return fmt.Errorf("invalid approval audit entry")
+		}
+		if len(a.ID) > 40 || utf8.RuneCountInString(a.Action) > maxSummary ||
+			utf8.RuneCountInString(a.Reason) > 128 || a.Channel != "" && !validEvidenceChannel(a.Channel) {
+			return fmt.Errorf("invalid bounded approval audit entry")
+		}
+		if _, exists := ids[a.ID]; exists {
+			return fmt.Errorf("duplicate approval audit entry")
+		}
+		ids[a.ID] = a
+		if a.ExpiresAt.Before(a.Started) {
+			return fmt.Errorf("approval audit expiry precedes the attempt")
+		}
+	}
+	reservations := make(map[string]int)
+	for _, attempt := range s.Attempts {
+		if attempt.Decision == "allow" {
+			reservations[attempt.Request]++
+		}
+	}
+	open := make(map[string]bool)
+	active := make(map[string]bool)
+	for id, r := range s.Requests {
+		if id != r.ID || !validGeneratedID(id, "g-") || !digest(r.Fingerprint) ||
+			!digest(r.PolicyRevision) || !digest(r.ToolDigest) || !validID(r.Actor) || !validID(r.HarnessSession) || !validID(r.Harness) ||
+			!validOwnerTuple(r.Actor, RootScope{BaseRoot: r.BaseRoot, QueueSession: r.QueueSession}) ||
+			!validID(r.ToolCallID) || r.RequestedAt.IsZero() || !r.ExpiresAt.After(r.RequestedAt) ||
+			r.Action == "" || len(r.Action) > maxSummary || !validSummary(r.Target) {
+			return fmt.Errorf("invalid approval request %q", id)
+		}
+		current, ok := ids[r.Attempt]
+		// Only a retry after recorded owner approval may give the current
+		// audit attempt a tool-call ID different from the original dialog call.
+		if !ok || current.Request != r.ID || current.ToolCall != r.ToolCallID && (r.DecidedAt == nil || !validEvidenceChannel(r.EvidenceChannel)) || current.Actor != r.Actor ||
+			current.BaseRoot != r.BaseRoot || current.QueueSession != r.QueueSession || current.Harness != r.Harness || current.HarnessSession != r.HarnessSession || current.Fingerprint != r.Fingerprint {
+			return fmt.Errorf("current audit attempt does not match the request")
+		}
+		if r.DecidedAt != nil && r.DecidedAt.Before(r.RequestedAt) {
+			return fmt.Errorf("owner decision predates the request")
+		}
+		if r.Status == Approved || r.Status == Spent {
+			if (r.EvidenceChannel == "buzz" || r.EvidenceChannel == "board") && (!validID(r.DialogBinding) || !validID(r.DialogID)) {
+				return fmt.Errorf("owner approval has no bound owner dialog")
+			}
+			if (r.DialogBinding == "") != (r.DialogID == "") {
+				return fmt.Errorf("terminal dialog reference is incomplete")
+			}
+			if r.DialogBinding != "" && (!validID(r.DialogBinding) || !validID(r.DialogID)) {
+				return fmt.Errorf("terminal dialog reference is invalid")
+			}
+		}
+		switch r.Status {
+		case Pending:
+			if r.DecidedAt != nil || r.SpentAt != nil || r.ActiveAttempt != "" || r.EvidenceChannel != "" {
+				return fmt.Errorf("pending request has a decision or execution")
+			}
+		case Approved:
+			if r.DecidedAt == nil || r.SpentAt != nil || !validEvidenceChannel(r.EvidenceChannel) {
+				return fmt.Errorf("approved request lacks owner evidence")
+			}
+		case Denied, Expired:
+			if r.ActiveAttempt != "" || r.SpentAt != nil {
+				return fmt.Errorf("inactive request has an execution attempt")
+			}
+			if r.Status == Expired && r.DecidedAt != nil && !validEvidenceChannel(r.EvidenceChannel) {
+				return fmt.Errorf("expired request has invalid evidence")
+			}
+			if r.Status == Denied && r.DecidedAt != nil && r.EvidenceChannel != "" && !validEvidenceChannel(r.EvidenceChannel) {
+				return fmt.Errorf("denied request has invalid evidence")
+			}
+		case Spent:
+			if r.DecidedAt == nil || r.SpentAt == nil || r.ActiveAttempt != "" ||
+				!validEvidenceChannel(r.EvidenceChannel) {
+				return fmt.Errorf("spent request lacks owner evidence or has an execution")
+			}
+		default:
+			return fmt.Errorf("unknown approval status")
+		}
+		if r.DecidedAt != nil && r.SpentAt != nil && r.SpentAt.Before(*r.DecidedAt) {
+			return fmt.Errorf("approval timestamps are inconsistent")
+		}
+		if r.ActiveAttempt != "" {
+			if r.Status != Approved || r.ActiveAttempt != r.Attempt {
+				return fmt.Errorf("invalid active execution attempt")
+			}
+			a, exists := ids[r.ActiveAttempt]
+			if !exists || a.Reason != "" || a.Decision != "allow" || a.Outcome != "" || active[r.Fingerprint] {
+				return fmt.Errorf("active execution lacks its unique audit entry")
+			}
+			active[r.Fingerprint] = true
+		}
+		if (r.Status == Pending || r.Status == Approved) && reservations[r.ID] > maxExecutionsPerApproval {
+			return fmt.Errorf("approval exceeds its execution reservation limit")
+		}
+		key := r.PolicyRevision + "\x00" + r.Fingerprint
+		reusable := (r.Status == Pending || r.Status == Approved) && reservations[r.ID] < maxExecutionsPerApproval
+		if reusable && open[key] {
+			return fmt.Errorf("two reusable approvals exist for one fingerprint")
+		}
+		if reusable {
+			open[key] = true
+		}
+	}
+	return nil
+}

@@ -1,0 +1,110 @@
+package claude
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+)
+
+func gateCallPayload(cwd, callID, event, command string) string {
+	raw := gatePayload(cwd, command)
+	raw = strings.Replace(raw, `"hook_event_name":"PreToolUse"`, `"hook_event_name":`+mustJSON(event), 1)
+	return strings.Replace(raw, "toolu_fixture", callID, 1)
+}
+
+func runGateCall(t *testing.T, home, cwd, callID, event, command, want string) string {
+	t.Helper()
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(gateCallPayload(cwd, callID, event, command)), &output); code != 0 {
+		t.Fatalf("%s exit = %d", event, code)
+	}
+	if event != gateHookType && output.Len() != 0 {
+		t.Fatalf("%s printed a permission decision: %q", event, output.String())
+	}
+	if event != gateHookType && want == "" {
+		return output.String()
+	}
+	_, decision, _ := gateResponse(t, output.String())
+	if decision != want {
+		t.Fatalf("%s output = %q, want %s", event, output.String(), want)
+	}
+	return output.String()
+}
+
+func TestGatePostToolUseSpendsOnlyTheExactCall(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	runGateCall(t, home, cwd, "toolu_fixture", gateHookType, "gh pr merge 42", "ask")
+	for _, test := range []struct{ callID, event, command string }{
+		{callID: "toolu_other", event: gatePostHookType, command: "gh pr merge 42"},
+		{callID: "toolu_fixture", event: gatePostHookType, command: "git push origin HEAD"},
+		{callID: "toolu_fixture", event: permissionHookType, command: "gh pr merge 42"},
+	} {
+		runGateCall(t, home, cwd, test.callID, test.event, test.command, "")
+		requests := pendingGateRequests(t, home)
+		if len(requests) != 1 || requests[0].Status != actiongate.Pending {
+			t.Fatalf("unrelated completion changed the reservation: %+v", requests)
+		}
+	}
+	for range 2 {
+		runGateCall(t, home, cwd, "toolu_fixture", gatePostHookType, "gh pr merge 42", "")
+		requests := pendingGateRequests(t, home)
+		if len(requests) != 1 || requests[0].Status != actiongate.Spent || requests[0].ActiveAttempt != "" || requests[0].EvidenceChannel != "terminal" {
+			t.Fatalf("exact success was not spent once: %+v", requests)
+		}
+	}
+	runGateCall(t, home, cwd, "toolu_next", gateHookType, "gh pr merge 42", "ask")
+}
+
+func TestGateStartedFailureAllowsThreeExecutionsPerApproval(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	var requestID, previousAttempt string
+	for execution := 1; execution <= 3; execution++ {
+		callID := fmt.Sprintf("toolu_%d", execution)
+		want := "allow"
+		if execution == 1 {
+			want = "ask"
+		}
+		runGateCall(t, home, cwd, callID, gateHookType, "gh pr merge 42", want)
+		runGateCall(t, home, cwd, callID, gateFailureHookType, "gh pr merge 42", "")
+		requests := pendingGateRequests(t, home)
+		if len(requests) != 1 || requests[0].Status != actiongate.Approved || requests[0].ActiveAttempt != "" {
+			t.Fatalf("started failure %d = %+v", execution, requests)
+		}
+		requestID = requests[0].ID
+		if execution > 1 && requests[0].Attempt == previousAttempt {
+			t.Fatalf("execution %d reused audit attempt %q", execution, previousAttempt)
+		}
+		previousAttempt = requests[0].Attempt
+	}
+	runGateCall(t, home, cwd, "toolu_4", gateHookType, "gh pr merge 42", "ask")
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 2 {
+		t.Fatalf("fourth execution did not create a fresh approval: %+v", requests)
+	}
+	for _, request := range requests {
+		if request.ID == requestID && request.Status != actiongate.Approved {
+			t.Fatalf("capped approval was reopened: %+v", requests)
+		}
+	}
+}
+
+func TestGateCompletionSurvivesPolicyDisabledAfterReservation(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	runGateCall(t, home, cwd, "toolu_fixture", gateHookType, "gh pr merge 42", "ask")
+	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{\"enabled\":false}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGateCall(t, home, cwd, "toolu_fixture", gatePostHookType, "gh pr merge 42", "")
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Status != actiongate.Spent {
+		t.Fatalf("policy edit orphaned the completed call: %+v", requests)
+	}
+}

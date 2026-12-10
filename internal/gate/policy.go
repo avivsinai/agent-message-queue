@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 )
 
 const (
@@ -24,11 +25,12 @@ type Rule struct {
 
 // Policy lives under one_way_actions in root config. A missing policy is off.
 type Policy struct {
-	Enabled           bool     `json:"enabled"`
-	UseDefaultRules   *bool    `json:"use_default_rules,omitempty"`
-	Rules             []Rule   `json:"rules,omitempty"`
-	OwnedPushURLs     []string `json:"owned_push_urls,omitempty"`
-	ProtectedBranches []string `json:"protected_branches,omitempty"`
+	Enabled            bool     `json:"enabled"`
+	ApprovalTTLSeconds int64    `json:"approval_ttl_seconds,omitempty"`
+	UseDefaultRules    *bool    `json:"use_default_rules,omitempty"`
+	Rules              []Rule   `json:"rules,omitempty"`
+	OwnedPushURLs      []string `json:"owned_push_urls,omitempty"`
+	ProtectedBranches  []string `json:"protected_branches,omitempty"`
 }
 
 // PushTarget is the remote and branch selected by Git for a bare push.
@@ -71,6 +73,12 @@ type Result struct {
 
 // Normalize validates configuration without reading or changing its source.
 func (p Policy) Normalize() (Policy, error) {
+	if p.ApprovalTTLSeconds < 0 || p.ApprovalTTLSeconds > (1<<63-1)/int64(time.Second) {
+		return Policy{}, errors.New("approval TTL must be a supported nonnegative number of seconds")
+	}
+	if p.ApprovalTTLSeconds == 0 {
+		p.ApprovalTTLSeconds = 3600
+	}
 	if len(p.Rules) > 256 || len(p.OwnedPushURLs) > 64 || len(p.ProtectedBranches) > 64 {
 		return Policy{}, errors.New("too many one-way action rules")
 	}

@@ -1,0 +1,202 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+)
+
+func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
+	home, cwd := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("AM_ROOT", "")
+	t.Setenv("AM_ME", "")
+	for _, name := range []string{"AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(binding.EnvPath, "")
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{\"enabled\":true}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := binding.WriteNamed(binding.Binding{Name: "gate-e2e", Carrier: binding.CarrierNative, Harness: "claude",
+		Root: t.TempDir(), Target: "fixture-target", NativeSession: "gate-session", BoundAt: "2026-12-10T00:00:00Z"}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := dialog.DirFor("gate-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	call := func(callID, event string) string {
+		raw, err := json.Marshal(map[string]any{
+			"hook_event_name": event, "session_id": "gate-session", "cwd": cwd,
+			"tool_use_id": callID, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var stdout bytes.Buffer
+		if code := claudeSubcommand([]string{"gate-hook"}, strings.NewReader(string(raw)), &stdout); code != 0 {
+			t.Fatalf("%s exit = %d", event, code)
+		}
+		return stdout.String()
+	}
+	decision := func(callID string) string {
+		out := call(callID, "PreToolUse")
+		var response struct {
+			HookSpecificOutput struct {
+				Decision string `json:"permissionDecision"`
+			} `json:"hookSpecificOutput"`
+		}
+		if err := json.Unmarshal([]byte(out), &response); err != nil {
+			t.Fatalf("pre-tool output = %q: %v", out, err)
+		}
+		return response.HookSpecificOutput.Decision
+	}
+	if got := decision("toolu_1"); got != "ask" {
+		t.Fatalf("first decision = %q", got)
+	}
+
+	// PermissionRequest has no tool_use_id. Only the reservation's actor,
+	// session, harness, and exact tool digest can bind this owner answer.
+	permission, err := json.Marshal(map[string]any{
+		"hook_event_name": "PermissionRequest", "session_id": "gate-session", "cwd": cwd,
+		"transcript_path": filepath.Join(t.TempDir(), "session.jsonl"),
+		"tool_name":       "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var permissionOut bytes.Buffer
+	ended := make(chan int, 1)
+	go func() {
+		ended <- claudeSubcommand([]string{"permission-hook"}, strings.NewReader(string(permission)), &permissionOut)
+	}()
+	var request dialog.Request
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		requests, err := dialog.Requests(dir)
+		if err == nil && len(requests) == 1 {
+			request = requests[0]
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no permission dialog: %v", err)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case code := <-ended:
+		if code != 0 {
+			t.Fatalf("permission exit = %d", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("permission hook did not end")
+	}
+	var answer struct {
+		HookSpecificOutput struct {
+			Event    string `json:"hookEventName"`
+			Decision struct {
+				Behavior           string          `json:"behavior"`
+				UpdatedPermissions json.RawMessage `json:"updatedPermissions"`
+			} `json:"decision"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal(permissionOut.Bytes(), &answer); err != nil ||
+		answer.HookSpecificOutput.Event != "PermissionRequest" || answer.HookSpecificOutput.Decision.Behavior != "allow" ||
+		answer.HookSpecificOutput.Decision.UpdatedPermissions != nil {
+		t.Fatalf("owner decision = %q, %v", permissionOut.String(), err)
+	}
+
+	var retryRequest, previousAttempt string
+	for _, test := range []struct {
+		callID string
+		before string
+		event  string
+		after  actiongate.Status
+	}{
+		{callID: "toolu_1", event: "PostToolUse", after: actiongate.Spent},
+		{callID: "toolu_2", before: "ask", event: "PostToolUseFailure", after: actiongate.Approved},
+		{callID: "toolu_3", before: "allow", event: "PostToolUse", after: actiongate.Spent},
+	} {
+		if test.before != "" {
+			if got := decision(test.callID); got != test.before {
+				t.Fatalf("%s decision = %q, want %s", test.callID, got, test.before)
+			}
+		}
+		if out := call(test.callID, test.event); out != "" {
+			t.Fatalf("%s output = %q", test.event, out)
+		}
+		wantRequest := ""
+		if test.before == "allow" {
+			wantRequest = retryRequest
+		}
+		found := false
+		for _, request := range gateRequests(t, home) {
+			if wantRequest != "" {
+				if request.ID != wantRequest {
+					continue
+				}
+			} else if request.ToolCallID != test.callID {
+				continue
+			}
+			found = true
+			if request.Status != test.after {
+				t.Fatalf("%s state = %+v, want %s", test.event, request, test.after)
+			}
+			if test.event == "PostToolUseFailure" {
+				retryRequest, previousAttempt = request.ID, request.Attempt
+			}
+			if wantRequest != "" && request.Attempt == previousAttempt {
+				t.Fatalf("retry reused audit attempt %q", previousAttempt)
+			}
+		}
+		if !found || test.before == "allow" && retryRequest == "" {
+			t.Fatalf("%s did not resolve its approval", test.callID)
+		}
+	}
+	if got := decision("toolu_4"); got != "ask" {
+		t.Fatalf("spent retry decision = %q, want ask", got)
+	}
+	raw, err := os.ReadFile(filepath.Join(home, ".amq", "extensions", "actiongate", "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte("gh pr merge 42")) {
+		t.Fatal("raw command entered approval audit state")
+	}
+}
+
+func gateRequests(t *testing.T, home string) []actiongate.Request {
+	t.Helper()
+	root, err := gateconfig.OpenNativeRoot(amqhome.Under(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	requests, err := actiongate.NewStore(root, actiongate.RootScope{}).List(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return requests
+}

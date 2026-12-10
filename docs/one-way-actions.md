@@ -1,9 +1,10 @@
 # One-way action gate
 
 AMQ can make a harness ask the owner before selected one-way tool calls. It is
-local policy evaluation, not a second permission system. It stores no
-fingerprint, approval, cooldown, or audit record. The harness's dialog decides
-every individual call, and a changed call asks again.
+local policy evaluation, not a second permission system. The existing harness,
+terminal and Buzz paths supply owner evidence. Claude approval is bound to the
+exact call, spent on success, and retained for a limited retry only after proven
+started failure. AMQ stores a bounded, sanitized approval and audit record.
 
 ## Enable Claude
 
@@ -45,6 +46,12 @@ mirror that dialog to Buzz. A match without an available owner channel is
 denied. Agent text claiming that the owner approved does not count as a
 decision or a channel.
 
+With that approval hook installed, a terminal denial or cancellation closes
+its gate reservation promptly. Without it, some cancellations emit no tool
+result or post-tool event. The reuse deadline then closes the unresolved
+reservation on its next pre-tool check and the new call asks again. This never
+turns a denial or cancellation into approval.
+
 ## Enable Pi
 
 Load the matching `amq-remote pi bridge-path` extension. The Pi `tool_call`
@@ -68,22 +75,80 @@ policy needs a matching helper, and its failures deny.
 
 ## Missing `amq` with Claude
 
-The installed Claude hook sets `onFailure: block`. Its ten-second harness timeout
+One installation writes `PreToolUse`, `PostToolUse` and `PostToolUseFailure`
+in one atomic settings edit. All three run `amq-remote claude gate-hook`.
+Upgrade restores missing completion entries. Uninstall removes only AMQ's
+marked entries and leaves unrelated harness hooks intact. Do not install the
+pre-tool hook alone: a call without its completion result cannot reuse its
+approval safely.
+
+The installed hooks set `onFailure: block`. Their ten-second harness timeout
 contains a three-second local Git discovery budget. A crash, timeout, or
 nonzero exit cannot silently permit the call. If the installed executable is
 missing, a selected queue root or a present native policy file produces an
 `ask` through the normal terminal flow; otherwise the guard stays quiet. This
-native fallback tests file presence, not the policy's `enabled` value. Repair
-the installation rather than treating that fallback as gate state.
+native fallback tests file presence, not the policy's `enabled` value. A
+missing completion executable reports an error and cannot settle approval
+state. Repair the installation rather than treating either fallback as gate
+state.
 
 Hook-form inspection keeps a recognizable older ungated command ungated.
 Stop, PermissionRequest, and prompt hooks use the `|| exec` guard. The gate
 hook uses its own `if`/`else` guard. An unidentifiable or malformed command
 is stale, not ungated.
 
+## Claude approval lifetime and records
+
+An approval covers one normalized policy, actor and harness session, verified
+queue root scope, repository state, tool name, canonical tool input, and
+destination. Policy or repository changes while the owner decides deny a stale
+request. A changed call requires a new request. Only an exact allow-once owner
+choice activates it. A session-scoped or broader choice cannot supply approve-
+once state.
+
+A real Claude `PermissionRequest` has no `tool_use_id`. AMQ binds it only when
+exactly one pending reservation matches the actor, session, harness, and tool
+digest. Zero or multiple matching reservations deny. Check `amq gate status`
+for adapters outside Claude.
+
+Success spends the approval. `PostToolUseFailure` is the harness evidence that
+an exact reserved execution started and then failed, so the same fingerprint
+may reserve another execution before expiry. An approval permits at most three
+execution reservations; the fourth asks again. This is a fixed retry cap.
+Policy configuration can be added if real workloads need it. Repeated harness
+events are idempotent and do not increase the cap.
+
+A terminal-dialog outcome alone is not owner approval. The harness's exact tool
+result or post-tool event settles the call. A transcript error, timeout, or
+permission denial is ambiguous and does not create failed-retry approval. A
+verified owner denial is never replaced by a later result. Unrelated completion
+events, changed tool input, and mismatched tool-call IDs are ignored.
+
+The reuse deadline defaults to one hour after the request. Before it, an
+unresolved active execution prevents another execution. On the next pre-tool
+check after it, AMQ closes an unresolved request as `no_result` and asks again.
+Closing does not prove that the original execution did not start, and does not
+stop a running tool. A later exact result settles its original request without
+approving another execution.
+
+Queue-root state and the native user-home state both use
+`extensions/actiongate/state.json`. State and audit transitions share one
+atomic write under the authorized root's lock. Records include the owner tuple,
+policy and tool digests, request and attempt IDs, type and destination, status,
+expiry, and outcomes. They exclude raw commands, tool input, transcripts, owner
+prose, public keys, credentials, and claimed sender handles. Userinfo in URLs,
+`Authorization` header values, `--password` and `--token` values, and
+`GH_TOKEN`/`GITHUB_TOKEN` assignments are masked before summary truncation.
+Closed requests and their audit entries use a seven-day retention cutoff. There are at most
+4,096 attempts. Unresolved executions and unresolved native outcomes retain
+their linked evidence. Read storage errors are errors, not empty approval
+lists. Do not edit the state file directly.
+
 ## Policy fields
 
 - `enabled`: enable the installed adapter.
+- `approval_ttl_seconds`: approval reuse window, default `3600`. Zero also
+  selects the default. It does not stop a running tool.
 - `use_default_rules`: defaults to `true`. Set it to `false` only to replace
   the defaults with explicit ask rules.
 - `rules`: at most 256 ask-only rules with `tool`, optional `command_prefix`
@@ -180,12 +245,13 @@ JSON
 ```
 
 The result is `allow`, `ask`, or `deny`, with an action and bounded reason.
-This command does not grant permission or execute the call. With no root, use
+This command does not grant permission, execute the call, create an approval,
+or spend an existing approval. With no root, use
 the shared native policy above. `--owner-channel` accepts `terminal` or
 `buzz` only when the caller really has that channel. An empty value expresses
 no channel. Board owner actions are not an evidence channel yet. `--cwd` supplies a working directory when the input
 has none; the process working directory is the final fallback.
 
-`amq gate status [--json]` reports adapter support. Claude uses PreToolUse.
-Pi uses `tool_call`. Codex and agy are ungated because they have no pre-tool
-hook.
+`amq gate status [--json]` reports adapter support. Claude uses PreToolUse for
+classification and PostToolUse/PostToolUseFailure for completion. Pi uses
+`tool_call`. Codex and agy are ungated because they have no pre-tool hook.

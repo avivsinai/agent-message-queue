@@ -425,7 +425,7 @@ func TestToolWatchDoesNotTakeTheLateAskingMessageForAnAnswer(t *testing.T) {
 		}
 	}
 	write(earlier)
-	w := newToolWatch(func() (string, error) { return transcript, nil }, false, "Bash", json.RawMessage(`{"command":"make"}`))
+	w := newToolWatch(func() (string, error) { return transcript, nil }, false, "Bash", json.RawMessage(`{"command":"make"}`), "")
 	write(earlier + asking)
 	if w.answered() {
 		t.Fatal("the asking message itself was read as the terminal's answer")

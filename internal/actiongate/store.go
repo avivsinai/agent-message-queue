@@ -1,0 +1,465 @@
+package actiongate
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+)
+
+// Call is a classified, fixed tool-call attempt. Facts and Match come from the
+// pure gate helpers; ToolCallID comes from the harness, not from tool input.
+type Call struct {
+	Actor      string
+	Policy     gate.Policy
+	Facts      gate.Facts
+	Match      gate.Result
+	ToolCallID string
+}
+
+// Authorization reports a request and its current attempt. A non-nil error
+// never licenses execution: Decision is deny and Reason is a bounded category
+// suitable for the harness decision object.
+type Authorization struct {
+	Decision    string    `json:"decision"`
+	Action      string    `json:"action,omitempty"`
+	Target      string    `json:"target,omitempty"`
+	Reason      string    `json:"reason"`
+	RequestID   string    `json:"request_id,omitempty"`
+	Fingerprint string    `json:"fingerprint,omitempty"`
+	AttemptID   string    `json:"attempt_id,omitempty"`
+	ExpiresAt   time.Time `json:"expires_at,omitempty"`
+}
+
+func denied(reason string) (Authorization, error) {
+	auth := Authorization{Decision: gate.Deny, Reason: reason}
+	if reason == "" {
+		auth.Reason = "approval state unavailable"
+	}
+	return auth, errors.New(auth.Reason)
+}
+
+// Store is bound to an already authorized delivery root. It never resolves a
+// path from message data and it never creates a delivery root implicitly.
+type Store struct {
+	root     *fsq.DeliveryRoot
+	scope    RootScope
+	scopeErr error
+}
+
+// NewStore binds one already-authenticated root to its explicit queue scope.
+// Native policy uses a zero RootScope; the native home is not queue membership.
+func NewStore(root *fsq.DeliveryRoot, scope RootScope) *Store {
+	s := &Store{root: root, scope: scope}
+	s.scopeErr = s.validateRoot()
+	return s
+}
+
+func channelAvailable(channel string) bool {
+	return channel == "terminal" || channel == "buzz"
+}
+
+func requestFor(call Call, scope RootScope, revision, fp, toolDigest string) Request {
+	return Request{
+		Fingerprint: fp, ToolDigest: toolDigest, PolicyRevision: revision,
+		Actor: call.Actor, BaseRoot: scope.BaseRoot, QueueSession: scope.QueueSession,
+		HarnessSession: call.Facts.Session, Harness: call.Facts.Harness,
+		Action: call.Match.Action, Target: boundedSummary(call.Match.Target),
+		ToolCallID: call.ToolCallID,
+	}
+}
+
+// SHORTCUT: fixed cap of 3; make it configurable if real retries need more.
+const maxExecutionsPerApproval = 3
+
+const outcomeNoResult = "no_result"
+
+var errReadOnly = errors.New("read-only approval check")
+
+// The transaction expiry and retention clocks are the caller's transaction
+// clock. This also ensures a board view and a live hook see the same TTL.
+func (s *Store) transaction(now time.Time, apply func(*State) error) error {
+	if s == nil || s.root == nil {
+		return fmt.Errorf("approval root is unavailable")
+	}
+	if s.scopeErr != nil {
+		return fmt.Errorf("approval root scope is invalid: %w", s.scopeErr)
+	}
+	return s.root.WithConfigLock(func(root *fsq.DeliveryRoot) error {
+		state, err := load(s.root)
+		if err != nil {
+			return err
+		}
+		state.expire(now)
+		applyErr := apply(&state)
+		if errors.Is(applyErr, errReadOnly) {
+			return nil
+		}
+		state.trim(now.Add(-7 * 24 * time.Hour))
+		saveErr := state.save(s.root)
+		return errors.Join(applyErr, saveErr)
+	})
+}
+
+// Prepare validates the exact-step digest and reserves at most one execution
+// per fingerprint. New requests ask, valid failed retries reuse their owner
+// approval, and no new execution is allowed while another one is active.
+func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
+	if s == nil || now.IsZero() || !validID(call.ToolCallID) {
+		return denied("invalid tool-call metadata")
+	}
+	revision, fp, toolDigest, err := fingerprintParts(call.Policy, call.Actor, s.scope, call.Facts)
+	if err != nil {
+		return denied("invalid approval fingerprint")
+	}
+	policy, _ := call.Policy.Normalize()
+	if call.Match.Action == "" || call.Match.Decision != gate.Ask && call.Match.Decision != gate.Deny {
+		return denied("no one-way action was classified")
+	}
+	var auth Authorization
+	if err := s.transaction(now, func(state *State) error {
+		for _, r := range state.Requests {
+			if r.Fingerprint != fp {
+				continue
+			}
+			policyExpired := r.ActiveAttempt == "" && (r.Status == Pending || r.Status == Approved) && r.PolicyRevision != revision
+			timeExpired := (r.Status == Pending || r.Status == Approved ||
+				r.Status == Expired && r.DecidedAt == nil && r.EvidenceChannel == "") && !r.ExpiresAt.After(now)
+			if !policyExpired && !timeExpired {
+				continue
+			}
+			if err := expireAtDeadline(state, r, now); err != nil {
+				return err
+			}
+		}
+		var selected *Request
+		for _, r := range state.Requests {
+			if r.PolicyRevision != revision || r.Fingerprint != fp || (r.Status != Pending && r.Status != Approved) {
+				continue
+			}
+			if r.Status == Approved && r.ActiveAttempt == "" {
+				executions := 0
+				for _, attempt := range state.Attempts {
+					if attempt.Request == r.ID && attempt.Decision == gate.Allow {
+						executions++
+					}
+				}
+				if executions >= maxExecutionsPerApproval {
+					continue
+				}
+			}
+			if r.Actor != call.Actor || r.HarnessSession != call.Facts.Session || r.Harness != call.Facts.Harness {
+				return fmt.Errorf("approval identity mismatch")
+			}
+			selected = &r
+			break
+		}
+		if selected != nil && selected.Status == Pending && selected.ToolCallID != call.ToolCallID {
+			id, err := newAttemptID()
+			if err != nil {
+				return err
+			}
+			a := appendAttempt(state, *selected, call.ToolCallID, now, gate.Deny, "owner decision pending on another call", "", id)
+			auth = Authorization{Decision: gate.Deny, Reason: "owner decision pending on another call", Action: selected.Action, Target: selected.Target,
+				RequestID: selected.ID, AttemptID: a.ID, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
+			return nil
+		}
+		if selected != nil && selected.ActiveAttempt != "" {
+			active := state.attempt(selected.ActiveAttempt)
+			if active == nil {
+				return fmt.Errorf("active approval has no audit attempt")
+			}
+			if active.ToolCall != call.ToolCallID {
+				id, err := newAttemptID()
+				if err != nil {
+					return err
+				}
+				a := appendAttempt(state, *selected, call.ToolCallID, now, gate.Deny, "execution already active", "", id)
+				auth = Authorization{Decision: gate.Deny, Reason: "execution already active", Action: selected.Action, Target: selected.Target,
+					RequestID: selected.ID, AttemptID: a.ID, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
+				return nil
+			}
+			auth = Authorization{Decision: gate.Allow, Reason: "owner approval already reserved for this exact call", Action: selected.Action, Target: selected.Target,
+				RequestID: selected.ID, AttemptID: selected.ActiveAttempt, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
+			return nil
+		}
+		if selected == nil && !channelAvailable(call.Facts.OwnerChannel) {
+			r := requestFor(call, s.scope, revision, fp, toolDigest)
+			id, err := newID()
+			if err != nil {
+				return err
+			}
+			r.ID, r.Status = id, Denied
+			r.RequestedAt, r.ExpiresAt, r.DecidedAt = now.UTC(), now.Add(time.Duration(policy.ApprovalTTLSeconds)*time.Second).UTC(), at(now)
+			r.Attempt, err = newAttemptID()
+			if err != nil {
+				return err
+			}
+			state.Requests[id] = r
+			a := appendAttempt(state, r, call.ToolCallID, now, gate.Deny, "owner channel unavailable", "", r.Attempt)
+			auth = Authorization{Decision: gate.Deny, Reason: "owner channel unavailable", Action: r.Action, Target: r.Target,
+				RequestID: id, AttemptID: a.ID, Fingerprint: fp, ExpiresAt: r.ExpiresAt}
+			return nil
+		}
+		if selected == nil {
+			r := requestFor(call, s.scope, revision, fp, toolDigest)
+			id, err := newID()
+			if err != nil {
+				return err
+			}
+			r.ID, r.Status = id, Pending
+			r.Attempt, err = newAttemptID()
+			if err != nil {
+				return err
+			}
+			r.RequestedAt, r.ExpiresAt = now.UTC(), now.Add(time.Duration(policy.ApprovalTTLSeconds)*time.Second).UTC()
+			r.RequestedChannel = call.Facts.OwnerChannel
+			state.Requests[id] = r
+			selected = &r
+			appendAttempt(state, r, call.ToolCallID, now, gate.Ask, "", "", r.Attempt)
+		}
+		r := *selected
+		r.Actor, r.BaseRoot, r.QueueSession = call.Actor, s.scope.BaseRoot, s.scope.QueueSession
+		r.HarnessSession, r.Harness = call.Facts.Session, call.Facts.Harness
+		if r.Status == Pending {
+			r.ToolCallID = call.ToolCallID
+		}
+		r.Action, r.Target = call.Match.Action, boundedSummary(call.Match.Target)
+		if r.Status == Pending {
+			state.Requests[r.ID] = r
+			attempt := state.attempt(r.Attempt)
+			if attempt == nil {
+				return fmt.Errorf("pending request has no audit entry")
+			}
+			auth = Authorization{Decision: gate.Ask, Reason: "one-way owner approval required", Action: r.Action, Target: r.Target,
+				RequestID: r.ID, AttemptID: attempt.ID, Fingerprint: fp, ExpiresAt: r.ExpiresAt}
+			return nil
+		}
+		id, err := newAttemptID()
+		if err != nil {
+			return err
+		}
+		r.Attempt, r.ActiveAttempt = id, id
+		state.Requests[r.ID] = r
+		attempt := appendAttempt(state, r, call.ToolCallID, now, gate.Allow, "", r.EvidenceChannel, id)
+		auth = Authorization{Decision: gate.Allow, Reason: "cached owner approval after failed execution", Action: r.Action, Target: r.Target,
+			RequestID: r.ID, AttemptID: attempt.ID, Fingerprint: fp, ExpiresAt: r.ExpiresAt}
+		return nil
+	}); err != nil {
+		auth, _ := denied("approval state unavailable")
+		return auth, fmt.Errorf("approval state unavailable: %w", err)
+	}
+	return auth, nil
+}
+
+func (s *State) attempt(id string) *Attempt {
+	for i := range s.Attempts {
+		if s.Attempts[i].ID == id {
+			return &s.Attempts[i]
+		}
+	}
+	return nil
+}
+
+func appendAttempt(state *State, r Request, toolCallID string, now time.Time, decision, reason, channel, id string) *Attempt {
+	expires := r.ExpiresAt
+	if now.After(expires) {
+		expires = now.UTC()
+	}
+	if a := state.attempt(id); a != nil {
+		a.Decision, a.Reason, a.Channel = decision, reason, channel
+		return a
+	}
+	state.Attempts = append(state.Attempts, Attempt{
+		ID: id, Request: r.ID, ToolCall: toolCallID,
+		Actor: r.Actor, BaseRoot: r.BaseRoot, QueueSession: r.QueueSession,
+		HarnessSession: r.HarnessSession, Harness: r.Harness,
+		Action: r.Action, Target: r.Target, Decision: decision, Channel: channel,
+		Fingerprint: r.Fingerprint, ExpiresAt: expires, Started: now.UTC(), Reason: reason,
+	})
+	return &state.Attempts[len(state.Attempts)-1]
+}
+
+// BindDialog attaches a freshly opened trusted dialog to the pending request.
+// It supplies no decision. The dialog reader verifies that the opened request
+// exactly matches the supplied receiver request before storing its identity.
+func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog.Request, input json.RawMessage, now time.Time) error {
+	if now.IsZero() || !validID(toolCallID) {
+		return fmt.Errorf("invalid dialog binding")
+	}
+	return s.transaction(now, func(state *State) error {
+		r, ok := state.Requests[requestID]
+		if !ok || r.ToolCallID != toolCallID || r.Status != Pending {
+			return fmt.Errorf("pending approval and tool call do not match")
+		}
+		if r.HarnessSession != req.Session || r.Harness != req.Harness || req.Tool == "" {
+			return fmt.Errorf("dialog session or tool is missing")
+		}
+		toolDigest, err := toolDigestFor(req.Tool, input)
+		if err != nil || toolDigest != r.ToolDigest {
+			return fmt.Errorf("dialog tool input differs from the classified call")
+		}
+		if r.DialogID != "" || r.DialogBinding != "" {
+			if r.DialogID != req.ID || r.DialogBinding != bindingName {
+				return fmt.Errorf("request already has a different dialog")
+			}
+			return nil
+		}
+		dir, err := dialog.DirRead(bindingName)
+		if err != nil {
+			return err
+		}
+		_, stored, _, _, err := dialog.Lookup(dir, req.ID)
+		if err != nil {
+			return err
+		}
+		if stored.ID != req.ID || stored.Harness != req.Harness || stored.Session != req.Session || stored.Tool != req.Tool {
+			return fmt.Errorf("dialog does not match the original receiver request")
+		}
+		r.DialogID, r.DialogBinding = req.ID, bindingName
+		state.Requests[requestID] = r
+		return nil
+	})
+}
+
+// ResolveOwner consumes a trusted receiver's owner decision and, on approval,
+// reserves this harness tool call in the same state transaction.
+// A timeout, missing answer, wrong channel, or wrong tool call is a denial.
+func (s *Store) ResolveOwner(requestID, toolCallID string, now time.Time) (Authorization, error) {
+	if now.IsZero() || !validID(toolCallID) {
+		return denied("invalid tool-call metadata")
+	}
+	var auth Authorization
+	if err := s.transaction(now, func(state *State) error {
+		r, ok := state.Requests[requestID]
+		if !ok || r.ToolCallID != toolCallID || r.Status != Pending && r.Status != Approved && r.Status != Denied {
+			return fmt.Errorf("approval and tool call do not match")
+		}
+		var err error
+		auth, err = s.resolveOwnerState(state, r, now)
+		return err
+	}); err != nil {
+		return denied("owner decision could not be recorded: " + err.Error())
+	}
+	return auth, nil
+}
+
+// resolveOwnerState records a new resolution once. An identical replay of an
+// already-applied board decision returns the active reservation without
+// adding an execution or an audit entry.
+func (s *Store) resolveOwnerState(state *State, r Request, now time.Time) (Authorization, error) {
+	proof, err := readOwnerDecision(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID)
+	if err != nil {
+		return Authorization{}, err
+	}
+	decision, reason := gate.Deny, "owner denied one-way action"
+	if proof.Approved {
+		decision, reason = gate.Allow, "owner approved exact action"
+	}
+	if r.Status == Approved && proof.Approved && r.ActiveAttempt != "" || r.Status == Denied && !proof.Approved {
+		return Authorization{Decision: decision, Reason: reason, Action: r.Action, Target: r.Target,
+			RequestID: r.ID, AttemptID: r.Attempt, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}, nil
+	}
+	if r.Status != Pending {
+		return Authorization{}, fmt.Errorf("approval state conflicts with the dialog resolution")
+	}
+	r.DecidedAt, r.EvidenceChannel = at(proof.At), proof.Channel
+	r.Status = Denied
+	if proof.Approved {
+		r.Status, r.ActiveAttempt = Approved, r.Attempt
+	}
+	state.Requests[r.ID] = r
+	auditReason := ""
+	if decision == gate.Deny {
+		auditReason = reason
+	}
+	a := appendAttempt(state, r, r.ToolCallID, now, decision, auditReason, proof.Channel, r.Attempt)
+	return Authorization{Decision: decision, Reason: reason, Action: r.Action, Target: r.Target,
+		RequestID: r.ID, AttemptID: a.ID, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}, nil
+}
+
+// Finish spends an approved active attempt on success or releases it for a
+// failed retry within its TTL. Replaying the already-recorded identical result
+// is idempotent; any other mutation of spent state is refused.
+func (s *Store) Finish(requestID, toolCallID string, succeeded bool, now time.Time) error {
+	if now.IsZero() || !validID(toolCallID) {
+		return fmt.Errorf("invalid completion metadata")
+	}
+	return s.transaction(now, func(state *State) error {
+		r, ok := state.Requests[requestID]
+		if !ok {
+			return fmt.Errorf("approval not found")
+		}
+		id := r.Attempt
+		a := state.attempt(id)
+		if a == nil {
+			return fmt.Errorf("audit attempt not found")
+		}
+		if a.ToolCall != toolCallID {
+			return fmt.Errorf("completion tool call does not match the current attempt")
+		}
+		outcome := "failed"
+		if succeeded {
+			outcome = "spent"
+		}
+		if unresolvedExpiredAttempt(state, r) {
+			// The old request is already expired and non-reusable. An exact
+			// late result settles it without opening another execution.
+			if r.EvidenceChannel == "" {
+				r.DecidedAt, r.EvidenceChannel = at(now), "terminal"
+			}
+			a.Outcome, a.Finished, a.Reason = outcome, at(now), ""
+			if succeeded {
+				r.Status, r.SpentAt = Spent, at(now)
+			} else {
+				r.Status = r.StatusAt(now)
+			}
+			state.Requests[r.ID] = r
+			return nil
+		}
+		if r.Status == Spent || a.Outcome != "" {
+			if r.Status == Spent && a.Outcome == outcome && r.ActiveAttempt == "" && succeeded {
+				return nil
+			}
+			if r.Status == Approved && a.Outcome == outcome && r.ActiveAttempt == "" && !succeeded {
+				return nil
+			}
+			return fmt.Errorf("approval has already recorded a different completion")
+		}
+		if r.Status != Approved || r.ActiveAttempt != id {
+			return fmt.Errorf("approval is not active for this tool call")
+		}
+		a.Outcome, a.Finished = outcome, at(now)
+		r.ActiveAttempt = ""
+		if succeeded {
+			r.Status, r.SpentAt = Spent, at(now)
+		} else {
+			r.Status = r.StatusAt(now)
+		}
+		state.Requests[requestID] = r
+		return nil
+	})
+}
+
+// View returns the TTL-aware status of one request under the root lock. It
+// does not create or extend an approval. Expiry is persisted on the next
+// mutation so a board read remains a read.
+func (s *Store) View(requestID string, now time.Time) (Request, error) {
+	var result Request
+	if now.IsZero() {
+		return result, fmt.Errorf("invalid view time")
+	}
+	err := s.transaction(now, func(state *State) error {
+		r, ok := state.Requests[requestID]
+		if !ok {
+			return fmt.Errorf("approval not found")
+		}
+		result = r
+		return errReadOnly
+	})
+	return result, err
+}
