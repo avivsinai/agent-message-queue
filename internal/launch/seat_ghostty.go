@@ -354,9 +354,9 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 	}
 
 	// Acquire session lease and sorted handle locks across all bound handles.
-	lease, err := AcquireLease(req.Root, seatNonce)
+	lease, err := acquireLeaseWithPreflight(req.Root, seatNonce, req.Preflight)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), err.Error())
 		return r
 	}
 	leaseReleased := false
@@ -1422,9 +1422,9 @@ func resumeGhosttySeatReplace(req SeatReplaceRequest, journal LaunchJournal, r S
 
 func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *GhosttyBackend, journal LaunchJournal, windowID string, boundTerms, siblingTerms []string, oldTermID string, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.SeatNonce)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), err.Error())
 		return r
 	}
 	defer func() {
@@ -1482,9 +1482,9 @@ func rollbackGhosttyIntentUnderLease(req SeatReplaceRequest, ghosttyBackend *Gho
 
 func enterGhosttySettlingAbsentFromMutated(req SeatReplaceRequest, ghosttyBackend *GhosttyBackend, journal LaunchJournal, disposition string, stopPlan StopSeatPlan, stopTargets []LayoutCloseTarget, r SeatReplaceResult) SeatReplaceResult {
 	op := journal.SeatOp
-	lease, err := AcquireLease(req.Root, op.SeatNonce)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), err.Error())
 		return r
 	}
 	defer func() {
@@ -1688,9 +1688,9 @@ func resumeGhosttySettlingAbsentSeatOp(req SeatReplaceRequest, journal LaunchJou
 		return r
 	}
 
-	lease, err := AcquireLease(req.Root, op.SeatNonce)
+	lease, err := acquireLeaseWithPreflight(req.Root, op.SeatNonce, req.Preflight)
 	if err != nil {
-		r.refuse("lease_unavailable", err.Error())
+		r.refuse(seatLeaseErrorReason(err), err.Error())
 		return r
 	}
 	defer func() {

@@ -53,6 +53,13 @@ func TestReconcilePreflightRunsUnderLeaseBeforeCreation(t *testing.T) {
 	if _, err := LoadBinding(request.Root); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("preflight refusal wrote a binding: %v", err)
 	}
+	lease, err := AcquireLease(request.Root, "after-preflight-refusal")
+	if err != nil {
+		t.Fatalf("Reconcile retained the lease after preflight refusal: %v", err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func TestApplyPreflightRunsBeforeSessionPublication(t *testing.T) {
@@ -107,5 +114,12 @@ func TestReplaceSeatPreflightRunsUnderLeaseBeforeMutation(t *testing.T) {
 	after, err := LoadBinding(fixture.req.Root)
 	if err != nil || !reflect.DeepEqual(fixture.binding, after) || len(fixture.respawned) != 0 {
 		t.Fatalf("seat preflight mutated launch state: binding=%+v respawned=%v error=%v", after, fixture.respawned, err)
+	}
+	lease, err := AcquireLease(fixture.req.Root, "after-seat-preflight-refusal")
+	if err != nil {
+		t.Fatalf("seat replacement retained the lease after preflight refusal: %v", err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
 	}
 }
