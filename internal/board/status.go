@@ -52,8 +52,7 @@ const (
 	statusMissingAskLink    = "ask_opener_id_unavailable"
 )
 
-// StatusFromModel is the one pure Status projection shared by all faces.
-// problems must come from healthProblems for this same Model and time.
+// SHORTCUT: remove when claude-gap (public source text for native lists) merges.
 func publicStatusSource(src SourceView) SourceView {
 	redact := func(detail string) string {
 		parts := strings.Split(detail, "; ")
@@ -72,6 +71,8 @@ func publicStatusSource(src SourceView) SourceView {
 	return src
 }
 
+// StatusFromModel is the one pure Status projection shared by all faces.
+// problems must come from healthProblems for this same Model and time.
 func StatusFromModel(m Model, problems []Problem) StatusView {
 	openRequests := openRequestCount(m)
 	teamView := readTeam(m.Roster, m.Stations, m.Usage)
@@ -94,9 +95,6 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 		OpenRequests: &openRequests, OpenRequestsPartial: !m.Requests.Coverage.Complete,
 		Unreleased:     append([]UnreleasedSummary{}, m.Unreleased...),
 		BoardPublisher: statusBoardPublisher(m),
-	}
-	for i := range v.Problems {
-		v.Problems[i].Request = publicMessageKey(v.Problems[i].Request)
 	}
 	// A coordinator heads the fleet, not a team. A named non-lead is a
 	// coder; an empty role stays unknown and never becomes one from a handle.
