@@ -811,8 +811,17 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	if r.calls[0].argv[5] != "builder" || r.calls[0].body != "run amq dispatch next" {
 		t.Fatalf("seat nudge = to=%q body=%q", r.calls[0].argv[5], r.calls[0].body)
 	}
-	// After ReadyGrace with no claim, escalate once to the lead.
+	// An unreadable live queue must not masquerade as an empty queue and
+	// escalate to the lead. Preserve the seat delivery for the next healthy pass.
 	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
+	pullErr := errors.New("bd ready timed out")
+	plan.PullWork = func(context.Context) (string, string, error) { return "", "", pullErr }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || !errors.Is(report.NoticeErr, pullErr) || len(r.calls) != 1 {
+		t.Fatalf("unreadable queue: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	// After ReadyGrace with no claim, escalate once to the lead.
+	plan.PullWork = func(context.Context) (string, string, error) { return "lead", "demo-r2", nil }
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
 		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
