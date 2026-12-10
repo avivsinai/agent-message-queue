@@ -438,7 +438,10 @@ func TestReconcileTrustConfirmationUnavailable(t *testing.T) {
 
 func reconcileFixture(t *testing.T, backend Backend) ReconcileRequest {
 	t.Helper()
-	project := t.TempDir()
+	project, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, root := harnessRoot(t)
 	store, err := OpenTrustStore(t.TempDir(), project)
 	if err != nil {
