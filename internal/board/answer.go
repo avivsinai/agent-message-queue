@@ -34,6 +34,7 @@ type AnswerRequest struct {
 	ActionID, Session, Handle, Kind, Generation string
 	Model, CurrentModel                         string
 	Reason, Disposition, PR, Expect             string
+	AudienceRole, AudienceSession               string
 	Context                                     json.RawMessage `json:",omitempty"`
 	Labels                                      []string        `json:",omitempty"`
 }
@@ -240,7 +241,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect", "audience_role", "audience_session":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -250,7 +251,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 			return AnswerRequest{}, false
 		}
 		fields[key] = value
-		emptyOptional = emptyOptional || strings.TrimSpace(value) == ""
+		emptyOptional = emptyOptional || (strings.TrimSpace(value) == "")
 	}
 	if t, err := d.Token(); err != nil || t != json.Delim('}') {
 		return AnswerRequest{}, false
@@ -261,7 +262,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"],
 		Model: fields["model"], CurrentModel: fields["current_model"],
-		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"]}
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"],
+		AudienceRole: fields["audience_role"], AudienceSession: fields["audience_session"]}
 	// Empty text and current alias are meaningful only to a model request.
 	// Every legacy request keeps its original non-empty field validation.
 	if q.Action != ActionChangeModel && emptyOptional {
@@ -269,7 +271,10 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
-		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
+		return q, q.Item == "" && q.Option == "" && q.Text != "" && (q.AudienceRole == "" || q.AudienceSession == "") && validOrderAudience(q.AudienceRole) && validOrderAudience(q.AudienceSession) && standardFieldsEmpty
+	}
+	if q.AudienceRole != "" || q.AudienceSession != "" {
+		return AnswerRequest{}, false
 	}
 	switch q.Action {
 	case "withdraw-order":
