@@ -3,8 +3,10 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -270,5 +272,75 @@ func TestUpDialerPinsTransportAndReloadsOnlyTiming(t *testing.T) {
 	third := <-dialed
 	if third.Timeout != 2*time.Second || third.Interval != 2*time.Hour || third.Argv[0] != "original" {
 		t.Fatalf("refused edit did not retain last good config: %+v", third)
+	}
+}
+
+func TestUpDialerRetryTriggersBeforePullInterval(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	attempts := 0
+	dialed := make(chan struct{}, 2)
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{
+		peers: []string{"linux"}, now: func() time.Time { return now },
+		load: func(string, string) (bridge.DialConfig, error) {
+			return bridge.DialConfig{Interval: time.Minute, Timeout: time.Second}, nil
+		},
+		dial: func(context.Context, string, string, bridge.DialConfig) error {
+			attempts++
+			dialed <- struct{}{}
+			if attempts == 1 {
+				return context.DeadlineExceeded
+			}
+			return nil
+		},
+		logf: func(string, ...any) {},
+	})
+	defer scheduler.close()
+	scheduler.tick(now)
+	<-dialed
+	waitUpDialIdle(t, scheduler, "linux")
+	scheduler.tick(now.Add(time.Second))
+	select {
+	case <-dialed:
+	case <-time.After(time.Second):
+		t.Fatal("expired retry did not trigger before pull interval")
+	}
+	waitUpDialIdle(t, scheduler, "linux")
+	if !scheduler.peers["linux"].retryAt.IsZero() {
+		t.Fatal("successful retry left retry trigger armed")
+	}
+}
+
+func TestUpDialerConfigDiagnosticsFollowStateChanges(t *testing.T) {
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	bad := false
+	var logs []string
+	dialed := make(chan struct{}, 3)
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{
+		peers: []string{"linux"}, now: func() time.Time { return now },
+		load: func(string, string) (bridge.DialConfig, error) {
+			if bad {
+				return bridge.DialConfig{}, errors.New("refused")
+			}
+			return bridge.DialConfig{Interval: time.Hour, Timeout: time.Second}, nil
+		},
+		dial: func(context.Context, string, string, bridge.DialConfig) error {
+			dialed <- struct{}{}
+			return nil
+		},
+		logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+	})
+	defer scheduler.close()
+	bad = true
+	for i := range 3 {
+		if i == 2 {
+			bad = false
+		}
+		scheduler.txChanged("linux")
+		scheduler.tick(now.Add(time.Duration(i+1) * time.Second))
+		<-dialed
+		waitUpDialIdle(t, scheduler, "linux")
+	}
+	if len(logs) != 2 || !strings.Contains(logs[0], "refused") || !strings.Contains(logs[1], "recovered") {
+		t.Fatalf("config logs = %v, want refusal then recovery only", logs)
 	}
 }

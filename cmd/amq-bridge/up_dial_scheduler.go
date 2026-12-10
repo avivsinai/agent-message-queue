@@ -22,6 +22,7 @@ const (
 type upDialSchedulerConfig struct {
 	root     string
 	peers    []string
+	records  map[string]bridge.DialConfig
 	debounce time.Duration
 	now      func() time.Time
 	load     func(string, string) (bridge.DialConfig, error)
@@ -32,6 +33,7 @@ type upDialSchedulerConfig struct {
 type upDialPeer struct {
 	transport bridge.DialConfig
 	timing    bridge.DialConfig
+	configBad bool
 	pullAt    time.Time
 	retryAt   time.Time
 	txAt      time.Time
@@ -68,9 +70,13 @@ func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
 	}
 	s := &upDialScheduler{root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf}
 	for _, peer := range cfg.peers {
-		transport, err := cfg.load(cfg.root, peer)
-		if err != nil {
-			continue
+		transport, ok := cfg.records[peer]
+		if !ok {
+			var err error
+			transport, err = cfg.load(cfg.root, peer)
+			if err != nil {
+				continue
+			}
 		}
 		s.peers[peer] = &upDialPeer{transport: transport, timing: transport}
 	}
@@ -97,8 +103,9 @@ func (s *upDialScheduler) tick(now time.Time) {
 			continue
 		}
 		txDue := !peer.txAt.IsZero() && !now.Before(peer.txAt)
+		retryDue := !peer.retryAt.IsZero() && !now.Before(peer.retryAt)
 		pullDue := !now.Before(peer.pullAt)
-		if !txDue && !pullDue {
+		if !txDue && !retryDue && !pullDue {
 			continue
 		}
 		cfg := peer.transport
@@ -107,8 +114,15 @@ func (s *upDialScheduler) tick(now time.Time) {
 			peer.timing.Timeout, peer.timing.Interval = latest.Timeout, latest.Interval
 		}
 		cfg.Timeout, cfg.Interval = peer.timing.Timeout, peer.timing.Interval
-		if err != nil && !errors.Is(err, bridge.ErrDialNotConfigured) {
+		configBad := err != nil && !errors.Is(err, bridge.ErrDialNotConfigured)
+		if configBad && !peer.configBad {
 			s.logf("dial peer=%s config refused; keeping last good timing: %v", name, err)
+		}
+		if configBad != peer.configBad {
+			if !configBad {
+				s.logf("dial peer=%s config recovered", name)
+			}
+			peer.configBad = configBad
 		}
 		peer.txAt = time.Time{}
 		peer.pullAt = now.Add(cfg.Interval)
@@ -149,6 +163,7 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 			s.logf("dial peer=%s recovered", name)
 		}
 		peer.backoff = 0
+		peer.retryAt = time.Time{}
 	}
 	s.mu.Unlock()
 }
@@ -171,27 +186,29 @@ func (s *upDialScheduler) close() {
 }
 
 var newUpDialer = func(root string) (*upDialScheduler, error) {
-	peers, err := configuredUpDialPeers(root)
+	peers, records, err := configuredUpDialPeers(root)
 	if err != nil {
 		return nil, err
 	}
-	return newUpDialScheduler(upDialSchedulerConfig{root: root, peers: peers, dial: runDialExchangeContext}), nil
+	return newUpDialScheduler(upDialSchedulerConfig{root: root, peers: peers, records: records, dial: runDialExchangeContext}), nil
 }
 
-func configuredUpDialPeers(root string) ([]string, error) {
+func configuredUpDialPeers(root string) ([]string, map[string]bridge.DialConfig, error) {
 	peers, err := xferv3.ListPeers(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	names := make([]string, 0, len(peers))
+	records := map[string]bridge.DialConfig{}
 	for _, peer := range peers {
-		if _, err := bridge.LoadDialConfig(root, peer.Host().String()); err == nil {
+		if cfg, err := bridge.LoadDialConfig(root, peer.Host().String()); err == nil {
 			names = append(names, peer.Host().String())
+			records[peer.Host().String()] = cfg
 		} else if !errors.Is(err, bridge.ErrDialNotConfigured) {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	return names, nil
+	return names, records, nil
 }
 
 func upDialPeerName(eventPath, root string) string {
