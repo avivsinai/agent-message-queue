@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -74,6 +75,10 @@ func runCleanup(args []string) error {
 		"and their direct referrers stay until removed by hand.",
 		"A size bound can remove an image an agent has not opened",
 		"yet when no unread or open message names it. --history-older-than also",
+		"Raw native-capture evidence follows its enabled seat policy. Ordinary",
+		"history deletion does not remove it. Only proven, unreferenced raw captures",
+		"are pruned, during capture or an approved history cleanup; unknown or",
+		"unreadable records and all referenced evidence remain available.",
 		"removes unparsable follow-up timers set aside as follow-ups/*.bad; an",
 		"armed follow-up timer is never removed.",
 		"--mailbox uses --root as given and removes <root>/agents/<handle>, with its",
@@ -223,6 +228,22 @@ func runCleanup(args []string) error {
 		if err != nil {
 			return err
 		}
+		identity, err := fsq.SnapshotDeliveryRoot(absPath(root))
+		if err != nil {
+			return err
+		}
+		delivery, err := fsq.OpenDeliveryRoot(absPath(root), identity)
+		if err != nil {
+			return err
+		}
+		keptCaptures, err := instruction.CaptureHistoryIDs(delivery)
+		_ = delivery.Close()
+		if err != nil {
+			return err
+		}
+		for id := range keptCaptures {
+			open[id] = true
+		}
 		protected := map[string]bool{}
 		for _, entry := range scan.Entries {
 			if slices.ContainsFunc(entry.Labels, func(label string) bool {
@@ -266,7 +287,23 @@ func runCleanup(args []string) error {
 			historyCandidates = append(historyCandidates, bad...)
 		}
 	}
+	var captureCandidates []string
+	if historySelected {
+		var err error
+		captureCandidates, err = pruneInstructionHistory(absPath(root), now, true)
+		if err != nil {
+			return err
+		}
+	}
 	candidates := append([]string{}, tmpCandidates...)
+	candidates = append(candidates, captureCandidates...)
+	for _, path := range captureCandidates {
+		if info, err := os.Stat(path); err == nil {
+			historyBytes += info.Size()
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+	}
 	for _, candidate := range wakeQuarantineCandidates {
 		candidates = append(candidates, candidate.Path)
 	}
@@ -346,6 +383,13 @@ func runCleanup(args []string) error {
 		}
 		removed++
 	}
+	if historySelected {
+		pruned, err := pruneInstructionHistory(absPath(root), now, false)
+		if err != nil {
+			return err
+		}
+		removed += len(pruned)
+	}
 
 	if common.JSON {
 		return writeJSON(os.Stdout, map[string]any{
@@ -357,6 +401,21 @@ func runCleanup(args []string) error {
 		return err
 	}
 	return nil
+}
+
+// pruneInstructionHistory uses the same pinned-root reader as instruction
+// lookup. Planning is read-only; the approved pass revalidates all evidence.
+func pruneInstructionHistory(root string, now time.Time, dryRun bool) ([]string, error) {
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return nil, err
+	}
+	delivery, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = delivery.Close() }()
+	return instruction.PruneCaptures(delivery, now, dryRun)
 }
 
 type launchJournalCleanupReport struct {

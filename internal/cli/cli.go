@@ -1,6 +1,10 @@
 package cli
 
-import "github.com/avivsinai/agent-message-queue/internal/route"
+import (
+	"os"
+
+	"github.com/avivsinai/agent-message-queue/internal/route"
+)
 
 // cli.go defines the top-level command dispatcher and usage text.
 
@@ -25,6 +29,9 @@ func Run(args []string, version string) error {
 	// intentionally dispatched before help, registry, and update handling.
 	if len(args) > 0 && args[0] == "__launch-exec" {
 		return runLaunchExec(args[1:])
+	}
+	if len(args) > 0 && args[0] == "__instruction-capture" {
+		return runNativeInstructionCapture(args[1:], os.Stdin)
 	}
 	if len(args) > 0 && args[0] == "__terminal-relay" {
 		return runTerminalRelayHelper(args[1:])

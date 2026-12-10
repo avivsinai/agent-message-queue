@@ -125,6 +125,35 @@ func TestLookupVerifiesNativePromptAgainstExactBody(t *testing.T) {
 	}
 }
 
+func TestLookupRejectsIncompleteTerminalProvenance(t *testing.T) {
+	// OI-F4: native-channel, method, non-owner seat, and session are independently mandatory.
+	f := newOwnerFixture(t, format.KindEvent, "exact owner words\n")
+	f.capture(t)
+	r, err := Lookup(f.root, f.path, testMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Source)
+	}{
+		{name: "non-terminal channel", change: func(s *Source) { s.Channel = "relay" }},
+		{name: "absent method", change: func(s *Source) { s.Method = "" }},
+		{name: "reserved owner as terminal seat", change: func(s *Source) { s.Seat = thread.HumanHandle }},
+		{name: "absent native session", change: func(s *Source) { s.NativeSession = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := r.Capture.Source
+			tc.change(&r.Capture.Source)
+			defer func() { r.Capture.Source = original }()
+			proof := r.Verify()
+			if proof.OwnerVerified || proof.State != "invalid_provenance" {
+				t.Fatalf("verification = %#v", proof)
+			}
+		})
+	}
+}
+
 // F1 staged review: timestamp verification must not tolerate sub-millisecond drift.
 func TestLookupRejectsShiftedCaptureTimestamp(t *testing.T) {
 	f := newOwnerFixture(t, format.KindEvent, "exact timestamp\n")

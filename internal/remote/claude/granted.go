@@ -1,7 +1,9 @@
 package claude
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"path/filepath"
 	"slices"
@@ -357,12 +359,20 @@ func (a *Attachment) GrantTextLimit() int { return GrantedTextLimit }
 
 // maxPromptHookInputBytes bounds the prompt hook's stdin. A prompt longer
 // than this is no stub, and its report is not needed.
+// maxPromptHookInputBytes bounds raw-text evidence accepted by the hook.
+// A rejected oversized report is not native source proof.
 const maxPromptHookInputBytes = 4 << 20
 
 // PromptHookInput is what the prompt hook reads from its input.
 type PromptHookInput struct {
 	SessionID string
 	Mode      string
+	// Words are the unmodified native prompt. They are evidence only when the
+	// endpoint also verifies the live terminal described by the same report.
+	Words            string
+	EventID          string
+	ObservedAt       string
+	SourceBodySHA256 string
 	// StubID is the message id of the granted stub the prompt is, or "".
 	StubID string
 }
@@ -385,7 +395,8 @@ func ParsePromptHookInput(r io.Reader) (PromptHookInput, bool) {
 		return PromptHookInput{}, false
 	}
 	id, _ := StubMsgID(in.Prompt)
-	return PromptHookInput{SessionID: in.SessionID, Mode: in.PermissionMode, StubID: id}, true
+	return PromptHookInput{SessionID: in.SessionID, Mode: in.PermissionMode, Words: in.Prompt,
+		SourceBodySHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(in.Prompt))), StubID: id}, true
 }
 
 // PromptHookOutput is the hook output that gives the model the text of the

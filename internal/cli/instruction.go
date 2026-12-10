@@ -53,6 +53,8 @@ func runInstruction(args []string) error {
 		return printGroupUsage(findCommand("instruction"))
 	}
 	switch args[0] {
+	case "configure":
+		return runInstructionConfigure(args[1:])
 	case "show":
 		return runInstructionShow(args[1:])
 	case "promote":
@@ -180,5 +182,11 @@ func runInstructionShow(args []string) error {
 	} else {
 		result.Verification.State = "not_checked"
 	}
-	return writeJSON(os.Stdout, result)
+	if err := writeJSON(os.Stdout, result); err != nil {
+		return err
+	}
+	if *verify && result.Verification.OwnerVerified == false {
+		return ActionRequiredError("owner verification is %s, not verified_terminal", result.Verification.State)
+	}
+	return nil
 }

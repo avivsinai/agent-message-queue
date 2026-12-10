@@ -1,0 +1,140 @@
+package main
+
+import (
+	"bytes"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/remote/core"
+	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+func TestOwnerPromptCaptureRequiresNativeBinding(t *testing.T) {
+	path := t.TempDir()
+	if err := fsq.EnsureRootDirs(path); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.SnapshotDeliveryRoot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := fsq.OpenDeliveryRoot(path, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	cfg := instruction.CaptureConfig{Schema: instruction.CaptureSchema, Enabled: true, Seat: "lead",
+		RootNamespace: path, Harness: "claude", NativeSession: "sess-abc", TargetID: "cc-lead",
+		Instance: "inst-abc", MaxRecords: instruction.DefaultMaxRecords,
+		MaxAgeSeconds: int64(instruction.DefaultMaxAge / time.Second)}
+	if err := instruction.WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	words := "todo: change the example plan\nsecond line without a final newline"
+	at := time.Now().UTC().Truncate(time.Millisecond)
+	req := ipc.PromptRequest{TargetID: cfg.TargetID, Instance: cfg.Instance,
+		NativeSession: cfg.NativeSession, Mode: "default", Words: words,
+		EventID: "input-native-001", ObservedAt: at.Format(time.RFC3339Nano),
+		SourceBodySHA256: instruction.Digest(words)}
+	checked := 0
+	verify := func(actual core.PromptReport) bool {
+		checked++
+		return actual.TargetID == cfg.TargetID && actual.Instance == cfg.Instance && actual.Prompt.NativeSession == cfg.NativeSession
+	}
+	var warnings bytes.Buffer
+	record := captureOwnerPrompt(verify, path, "lead", &warnings)
+	record(req)
+	if checked != 1 {
+		t.Fatalf("native attachment checks = %d, want 1", checked)
+	}
+	got, err := instruction.Lookup(root, "", req.EventID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Words != words || got.Kind != format.KindEvent || !got.Verify().OwnerVerified {
+		t.Fatalf("captured record = %#v, verification = %#v", got, got.Verify())
+	}
+	if !strings.Contains(warnings.String(), "saved evidence "+got.ID) {
+		t.Fatalf("successful capture does not name its record ID: %q", warnings.String())
+	}
+	raw, err := root.ReadRegularNoFollow(fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent) + "/" + req.EventID + ".md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasSuffix(raw, []byte(words)) || bytes.HasSuffix(raw, []byte(words+"\n")) {
+		t.Fatal("captured prompt bytes gained or lost a final newline")
+	}
+
+	// OI-F4: a granted stub never reaches the terminal verifier or the evidence store.
+	stub := req
+	stub.EventID = "input-stub-002"
+	stub.StubID = "granted-1"
+	checked = 0
+	record(stub)
+	if checked != 0 {
+		t.Fatal("grant stub reached terminal verification")
+	}
+	if _, err := instruction.Lookup(root, "", stub.EventID); err == nil {
+		t.Fatal("grant stub became owner evidence")
+	}
+
+	// OI-F1: an injected cross-session message is skipped without an owner warning.
+	injected := req
+	injected.EventID = "input-injected-003"
+	injected.Words = "<cross-session-message channel=\"submit\">agent answer</cross-session-message>"
+	injected.SourceBodySHA256 = instruction.Digest(injected.Words)
+	warningsBefore := warnings.Len()
+	record(injected)
+	if warnings.Len() != warningsBefore {
+		t.Fatalf("injected input emitted an owner warning: %q", warnings.String()[warningsBefore:])
+	}
+	if _, err := instruction.Lookup(root, "", injected.EventID); err == nil {
+		t.Fatal("injected text became owner evidence")
+	}
+
+	// A quote in prompt text does not override a false attachment check.
+	req.EventID = "input-unverified-002"
+	checked = 0
+	record = captureOwnerPrompt(func(core.PromptReport) bool { checked++; return false }, path, "lead", &warnings)
+	record(req)
+	if checked != 1 {
+		t.Fatalf("refused attachment checks = %d, want 1", checked)
+	}
+	if !strings.Contains(warnings.String(), "unverified terminal binding") || strings.Contains(warnings.String(), words) {
+		t.Fatalf("refusal warning does not name its reason or copies prompt text: %q", warnings.String())
+	}
+	if _, err := instruction.Lookup(root, "", req.EventID); err == nil {
+		t.Fatal("unverified quote was recorded as owner evidence")
+	}
+}
+
+func TestPromptOwnerCaptureDoesNotBlockReply(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	handler := withOwnerCapture(func(ipc.PromptRequest) ipc.PromptReply { return ipc.PromptReply{Text: "unchanged"} }, func(ipc.PromptRequest) {
+		close(started)
+		<-release
+	})
+	reply := make(chan ipc.PromptReply, 1)
+	go func() { reply <- handler(ipc.PromptRequest{Words: "typed owner input"}) }()
+	select {
+	case got := <-reply:
+		if got.Text != "unchanged" {
+			t.Fatalf("prompt reply changed: %#v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("prompt reply waited for owner capture")
+	}
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("capture did not start")
+	}
+}

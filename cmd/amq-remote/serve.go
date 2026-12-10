@@ -242,7 +242,7 @@ func runServe(args []string, stdout, stderr io.Writer) serveRunResult {
 	server.SetActivityHandler(activity.MirrorHandler(ep))
 	// A Claude Code session's prompt hook reports each prompt here and takes
 	// the text of the granted request whose stub raised it.
-	server.SetPromptHandler(promptHandler(ep))
+	server.SetPromptHandler(promptHandlerWithOwnerCapture(ep, c.root, *me, stderr))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	say(stdout, "amq-remote %s serving root=%s handle=%s socket=%s targets=%d", version, c.root, *me, server.Path(), len(ep.Targets()))
@@ -582,13 +582,32 @@ const promptWaitMax = 2 * time.Second
 func promptHandler(ep *core.Endpoint) ipc.PromptHandler {
 	return func(r ipc.PromptRequest) ipc.PromptReply {
 		wait := min(time.Duration(r.WaitMS)*time.Millisecond, promptWaitMax)
-		return ipc.PromptReply{Text: ep.GrantedPrompt(core.PromptReport{
-			TargetID: r.TargetID,
-			Instance: r.Instance,
-			Prompt:   core.Prompt{NativeSession: r.NativeSession, Mode: r.Mode},
-			StubID:   r.StubID,
-			Wait:     wait,
-		})}
+		report := promptReport(r)
+		report.Wait = wait
+		return ipc.PromptReply{Text: ep.GrantedPrompt(report)}
+	}
+}
+
+// promptHandlerWithOwnerCapture preserves promptHandler's reply even when
+// observation is disabled, refused, or fails. The report has already proved
+// its terminal to the endpoint before any owner evidence can be stored.
+func promptHandlerWithOwnerCapture(ep *core.Endpoint, root, seat string, stderr io.Writer) ipc.PromptHandler {
+	capture := captureOwnerPrompt(ep.NativePromptLocatorValid, root, seat, stderr)
+	return withOwnerCapture(promptHandler(ep), capture)
+}
+
+// withOwnerCapture keeps observation out of the grant decision. Older reports
+// and granted stubs retain the original path. Interactive evidence still
+// validates the native binding in the capture task before writing anything.
+func withOwnerCapture(handler ipc.PromptHandler, capture func(ipc.PromptRequest)) ipc.PromptHandler {
+	return func(r ipc.PromptRequest) ipc.PromptReply {
+		if r.Words == "" || r.StubID != "" {
+			return handler(r)
+		}
+		// SHORTCUT: interactive prompts bound task creation. Use a bounded
+		// worker queue if an automated source can burst beyond that rate.
+		go capture(r)
+		return handler(r)
 	}
 }
 

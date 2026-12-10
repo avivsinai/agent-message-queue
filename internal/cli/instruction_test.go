@@ -74,9 +74,15 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 		t.Fatal(err)
 	}
 	// PR #2108 review: flags must work both before and after the documented ID.
+	var callErr error
 	stdout, stderr := captureOutput(t, func() error {
-		return runInstruction([]string{"show", "--root", root, msg.Header.ID, "--json", "--verify-owner"})
+		callErr = runInstruction([]string{"show", "--root", root, msg.Header.ID, "--json", "--verify-owner"})
+		return nil
 	})
+	// OI-F6: the JSON is available, but missing proof must also fail the exit status.
+	if callErr == nil || GetExitCode(callErr) != ExitActionRequired {
+		t.Fatalf("verification exit = %v, stderr = %q", callErr, stderr)
+	}
 	var out struct {
 		Record       instruction.Record       `json:"record"`
 		Verification instruction.Verification `json:"verification"`

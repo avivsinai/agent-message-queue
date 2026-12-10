@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
@@ -116,7 +117,7 @@ func claudeSubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 		say(stdout, "one-way action hook removed\n")
 		return 0
 	case "prompt-hook":
-		return promptHook(home, stdin, stdout)
+		return promptHook(home, stdin, stdout, format.NewMessageID)
 	case "install-prompt-hook":
 		bin, err := hookExecutable()
 		if err == nil {

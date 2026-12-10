@@ -53,15 +53,12 @@ func (e *Endpoint) GrantedPrompt(req PromptReport) string {
 	}
 	defer e.releaseInFlight()
 	e.mu.Lock()
-	t, ok := e.targets[req.TargetID]
-	var h PromptHandover
-	if ok {
-		h, ok = t.att.(PromptHandover)
-	}
-	if !ok || req.Instance == "" || h.PromptInstance() != req.Instance {
+	h := e.promptHandoverLocked(req.TargetID)
+	if h == nil || req.Instance == "" || h.PromptInstance() != req.Instance {
 		e.mu.Unlock()
 		return ""
 	}
+	t := e.targets[req.TargetID]
 	e.mu.Unlock()
 	h.ObservePrompt(req.Prompt, e.now())
 	if req.StubID == "" {

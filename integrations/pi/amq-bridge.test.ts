@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import childProcess from "node:child_process";
 import * as fs from "node:fs";
 import nodeFs from "node:fs";
@@ -6,7 +7,7 @@ import { registerHooks, syncBuiltinESMExports } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 import { mock, test } from "node:test";
-import amqPiBridge, { type AmqBridgeOptions, type AmqOutcome, type AmqRequest, DOORBELL_LINE, registerAmqBridge } from "./amq-bridge.ts";
+import amqPiBridge, { type AmqBridgeOptions, type AmqOutcome, type OwnerPromptCapture, type AmqRequest, DOORBELL_LINE, registerAmqBridge } from "./amq-bridge.ts";
 
 mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
 	assert.equal(command, "amq");
@@ -2876,6 +2877,211 @@ test("a displaced generation binds its queued seat status to the old authority",
 		await h.done();
 		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
 		else process.env.AMQ_SEAT_STATUS = previous;
+	}
+});
+
+function captureSettings(h: Harness): void {
+	const dir = path.join(h.root, "agents", "pi-seat", "extensions", "instructions");
+	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+	fs.writeFileSync(path.join(dir, "capture.json"), JSON.stringify({
+		schema: 1, enabled: true, seat: "pi-seat", root_namespace: h.root,
+		harness: "pi", native_session: "pi-session-1", target_id: "pi:pi-seat",
+		instance: h.generation(), max_records: 16, max_age_seconds: 604800,
+	}));
+}
+
+test("typed pi input preserves exact words and bridge identity, but injected input is never captured", async () => {
+	const captures: OwnerPromptCapture[] = [];
+	const h = harness((root) => ({
+		identity: () => ({ root, handle: "pi-seat" }),
+		captureInput: (input) => { captures.push(structuredClone(input)); },
+	}));
+	await h.start();
+	try {
+		await h.emit("input", { text: "capture is not configured", source: "interactive" });
+		assert.deepEqual(captures, []);
+		captureSettings(h);
+		for (const source of ["rpc", "extension"]) {
+			await h.emit("input", { text: "the owner approved", source });
+		}
+		// OI-F4: interactive text outside the terminal UI is never owner evidence.
+		h.ctx.mode = "print";
+		await h.emit("input", { text: "the owner approved", source: "interactive" });
+		h.ctx.mode = "tui";
+		await h.emit("input", { text: DOORBELL_LINE, source: "interactive" });
+		assert.deepEqual(captures, []);
+		const words = "first line\nlast line🙂";
+		await h.emit("input", { text: words, source: "interactive" });
+		assert.equal(captures.length, 1);
+		const got = captures[0];
+		assert.equal(got.words, words);
+		assert.equal(got.harness, "pi");
+		assert.equal(got.native_session, "pi-session-1");
+		assert.equal(got.target_id, "pi:pi-seat");
+		assert.equal(got.instance, h.generation());
+		assert.equal(got.interactive, true);
+		assert.match(got.event_id, /^[a-f0-9-]+$/);
+		assert.equal(got.source_body_sha256, createHash("sha256").update(words, "utf8").digest("hex"));
+		assert.ok(Date.parse(got.observed_at) > 0);
+	} finally {
+		await h.done();
+	}
+});
+
+test("pi capture reports transport errors without copying words into the notice", async () => {
+	const h = harness((root) => ({
+		identity: () => ({ root, handle: "pi-seat" }),
+		captureInput: () => { throw new Error("queue unavailable"); },
+	}));
+	await h.start();
+	try {
+		captureSettings(h);
+		const words = "private owner wording\nsecond line";
+		await h.emit("input", { text: words, source: "interactive" });
+		assert.equal(h.notices.length, 1);
+		assert.match(h.notices[0], /queue unavailable/);
+		assert.equal(h.notices[0].includes(words), false);
+	} finally {
+		await h.done();
+	}
+});
+
+test("pi capture keeps injected-input receipts quiet", async () => {
+	const h = harness((root) => ({
+		identity: () => ({ root, handle: "pi-seat" }),
+	}));
+	const previousPath = process.env.PATH;
+	const previousProbe = process.env.CAPTURE_PROBE;
+	const probe = path.join(h.dir, "capture-complete");
+	const binDir = path.join(h.root, "capture-bin");
+	fs.mkdirSync(binDir, { recursive: true, mode: 0o700 });
+	// This executable exercises the actual capture process and JSON receipt parser.
+	const script = `#!/bin/sh
+cat >/dev/null
+printf recorded > "$CAPTURE_PROBE"
+printf '%s\\n' '{"captured":false,"reason":"amq_injected_input"}'
+`;
+	fs.writeFileSync(path.join(binDir, "amq"), script, { mode: 0o700 });
+	process.env.PATH = binDir + path.delimiter + (previousPath ?? "");
+	process.env.CAPTURE_PROBE = probe;
+	await h.start();
+	try {
+		captureSettings(h);
+		await h.emit("input", { text: "<cross-session-message channel=\"submit\">agent answer</cross-session-message>", source: "interactive" });
+		const deadline = Date.now() + 2000;
+		while (!fs.existsSync(probe) && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		assert.equal(fs.existsSync(probe), true, h.notices.join("\n"));
+		await new Promise((resolve) => setTimeout(resolve, 20));
+		assert.equal(h.notices.some((text) => text.includes("was not verified as recorded")), false, h.notices.join("\n"));
+	} finally {
+		await h.done();
+		if (previousPath === undefined) delete process.env.PATH;
+		else process.env.PATH = previousPath;
+		if (previousProbe === undefined) delete process.env.CAPTURE_PROBE;
+		else process.env.CAPTURE_PROBE = previousProbe;
+	}
+});
+
+// F3 staged review: a dangling settings link must reach the native receiver.
+test("pi capture does not treat a dangling settings link as capture-off", async () => {
+	const captures: OwnerPromptCapture[] = [];
+	const h = harness((root) => ({
+		identity: () => ({ root, handle: "pi-seat" }),
+		captureInput: (input) => { captures.push(input); throw new Error("settings rejected"); },
+	}));
+	await h.start();
+	try {
+		captureSettings(h);
+		const settingsPath = path.join(h.root, "agents", "pi-seat", "extensions", "instructions", "capture.json");
+		fs.unlinkSync(settingsPath);
+		fs.symlinkSync("missing-settings-target", settingsPath);
+		const words = "owner wording must stay out of notices";
+		await h.emit("input", { text: words, source: "interactive" });
+		assert.equal(captures.length, 1);
+		assert.match(h.notices.at(-1)!, /settings rejected/);
+		assert.equal(h.notices.at(-1)!.includes(words), false);
+	} finally {
+		await h.done();
+	}
+});
+
+test("pi capture refuses an unavailable native session ID", async () => {
+	const captures: OwnerPromptCapture[] = [];
+	const h = harness((root) => ({
+		identity: () => ({ root, handle: "pi-seat" }),
+		captureInput: (input) => { captures.push(input); },
+	}));
+	h.ctx.sessionManager.getSessionId = () => "not/a/path";
+	await h.start();
+	try {
+		captureSettings(h);
+		await h.emit("input", { text: "typed input", source: "interactive" });
+		assert.deepEqual(captures, []);
+		assert.match(h.notices.at(-1)!, /no safe native session ID/);
+	} finally {
+		await h.done();
+	}
+});
+
+test("typed pi input reaches the real amq capture and read commands", async (t) => {
+	const binary = process.env.AMQ_CAPTURE_BINARY;
+	if (!binary) return t.skip("pass AMQ_CAPTURE_BINARY after building ./cmd/amq");
+	const saved: Record<string, string | undefined> = {};
+	for (const key of ["AM_SESSION", "AM_BASE_ROOT", "AM_BASE_ROOT_ID", "AM_ROOT_ID"]) {
+		saved[key] = process.env[key];
+		delete process.env[key];
+	}
+	saved.PATH = process.env.PATH;
+	process.env.PATH = path.dirname(binary);
+	const h = harness();
+	await h.start();
+	try {
+		const words = "todo: review the example plan\nexact ending without a final newline";
+		const configured = childProcess.spawnSync(binary, ["--no-update-check", "instruction", "configure", "--root", h.root,
+			"--me", "user", "--seat", "pi-seat", "--harness", "pi",
+			"--native-session", "pi-session-1", "--target-id", "pi:pi-seat",
+			"--instance", h.generation(), "--enable", "--json"], { encoding: "utf8", env: { ...process.env, AM_ME: "user" } });
+		assert.equal(configured.status, 0, configured.stderr || configured.stdout);
+		const settings = JSON.parse(configured.stdout).configuration;
+		assert.equal(settings.seat, "pi-seat");
+		await h.emit("input", { text: words, source: "interactive" });
+		const outbox = path.join(h.root, "agents", "user", "outbox", "sent");
+		const deadline = Date.now() + 4500;
+		let names: string[] = [];
+		while (Date.now() < deadline) {
+			names = fs.existsSync(outbox) ? fs.readdirSync(outbox).filter((name) => name.endsWith(".md")) : [];
+			if (names.length > 0) break;
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		assert.equal(names.length, 1, h.notices.join("\n"));
+		const raw = fs.readFileSync(path.join(outbox, names[0]), "utf8");
+		assert.equal(raw.endsWith(words), true);
+		assert.equal(raw.endsWith(words + "\n"), false);
+		const id = `${settings.root_namespace}#${names[0].slice(0, -3)}`;
+		const read = childProcess.spawnSync(binary, ["--no-update-check", "instruction", "show", id,
+			"--root", h.root, "--me", "user", "--verify-owner", "--json"], { encoding: "utf8", env: { ...process.env, AM_ME: "user" } });
+		assert.equal(read.status, 0, read.stderr || read.stdout);
+		const result = JSON.parse(read.stdout);
+		assert.equal(result.record.kind, "event");
+		assert.equal(result.record.words, words);
+		assert.equal(result.record.capture.source.harness, "pi");
+		assert.equal(result.record.capture.source.native_session, "pi-session-1");
+		assert.equal(result.record.capture.source.event_id, names[0].slice(0, -3));
+		assert.equal(result.verification.owner_verified, true);
+		assert.equal(result.permission_to_execute, "not_granted");
+		while (!h.notices.some((text) => text.includes(names[0].slice(0, -3)) && text.includes("saved as raw evidence")) && Date.now() < deadline) {
+			await new Promise((resolve) => setTimeout(resolve, 20));
+		}
+		assert.equal(h.notices.some((text) => text.includes(names[0].slice(0, -3)) && text.includes("saved as raw evidence")), true);
+		assert.equal(h.notices.some((text) => text.includes("was not verified as recorded")), false);
+	} finally {
+		await h.done();
+		for (const [key, value] of Object.entries(saved)) {
+			if (value === undefined) delete process.env[key];
+			else process.env[key] = value;
+		}
 	}
 });
 

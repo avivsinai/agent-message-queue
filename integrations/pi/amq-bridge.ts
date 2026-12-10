@@ -4,7 +4,7 @@
 // receipts/, events/, and bridge.liveness.
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import childProcess from "node:child_process";
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -90,6 +90,23 @@ type EventFields = { event: string; text?: string; error?: string; reason?: stri
 // handle pi runs as.
 export type AmqIdentity = { root: string; handle: string };
 
+// OwnerPromptCapture is one typed pi event plus the bridge generation and
+// queue identity it occurred under. The transport receives no authority;
+// it records evidence and keeps these source facts with the exact words.
+export type OwnerPromptCapture = {
+	root: string;
+	seat: string;
+	harness: "pi";
+	native_session: string;
+	target_id: string;
+	instance: string;
+	event_id: string;
+	interactive: true;
+	words: string;
+	observed_at: string;
+	source_body_sha256: string;
+};
+
 // AmqRequest is a request the bridge admitted and hands to a host's
 // delivery. origin is present only when the request carries a valid one
 // (docs/pi-bridge-protocol.md, requests); it is display text, never
@@ -131,6 +148,10 @@ export type AmqBridgeOptions = {
 	// session only. It never changes the manual status, note or last_seen
 	// heartbeat. In another mode it reports nothing. Default: false.
 	seatStatus?: boolean;
+	// captureInput receives only typed TUI input on the serving bridge.
+	// Default: the amq private native-input receiver over stdin. A host that
+	// embeds the bridge may provide its transport; an error is reported in pi.
+	captureInput?: (input: OwnerPromptCapture) => void | Promise<void>;
 };
 
 // AmqDialog is a prompt an extension shows in its own terminal UI and also
@@ -781,6 +802,57 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		const h = id ? holderOf(bridgeDir(id)) : null;
 		return !h || h.stale;
 	};
+
+	// Native input capture is opt-in and gated by the serving bridge below.
+	pi.on("input", (event, ctx) => {
+		const b = bridge;
+		if (event.source !== "interactive" || ctx.mode !== "tui" || !b || b.ctx !== ctx || !serving()) return undefined;
+		if (event.text === DOORBELL_LINE || event.text === ": AMQ doorbell run amq drain --include-body then act on it" ||
+			event.text === "AMQ messages may be pending; run amq drain --include-body" ||
+			event.text === ": AMQ messages may be pending; run amq drain --include-body") return undefined;
+		if (b.sessionId === "") {
+			notify(ctx, "Owner input was not recorded: pi has no safe native session ID", "warning");
+			return undefined;
+		}
+		if (!path.isAbsolute(b.identity.root)) {
+			notify(ctx, "Owner input was not recorded: the AMQ root is not absolute", "warning");
+			return undefined;
+		}
+		// Presence only skips work when the feature is off or unconfigured.
+		// The private receiver parses the actual settings on every input, so
+		// turning capture off never requires a reload or drops older evidence.
+		const captureSettingsPath = path.join(b.identity.root, "agents", b.identity.handle, "extensions", "instructions", "capture.json");
+		try {
+			fs.lstatSync(captureSettingsPath);
+		} catch (err: unknown) {
+			if ((err as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+			notify(ctx, "Owner input was not recorded: capture settings cannot be inspected", "warning");
+			return undefined;
+		}
+		const eventID = randomUUID();
+		const input: OwnerPromptCapture = {
+			root: b.identity.root,
+			seat: b.identity.handle,
+			harness: "pi",
+			native_session: b.sessionId,
+			target_id: "pi:" + b.identity.handle,
+			instance: b.generation,
+			event_id: eventID,
+			interactive: true,
+			words: event.text,
+			observed_at: new Date().toISOString(),
+			source_body_sha256: createHash("sha256").update(event.text, "utf8").digest("hex"),
+		};
+		const capture = options.captureInput ?? ((value: OwnerPromptCapture) => captureThroughCLI(value, (id) => {
+			notify(ctx, `Owner input ${id} saved as raw evidence. No instruction or execution permission was created.`, "info");
+		}));
+		void Promise.resolve()
+			.then(() => capture(input))
+			.catch((err: unknown) => {
+				notify(ctx, `Owner input ${eventID} was not verified as recorded: ${err instanceof Error ? err.message : String(err)}`, "warning");
+			});
+		return undefined;
+	});
 
 	// The doorbell must never answer a pi prompt. pi counts nested
 	// extension prompts itself: ui_prompt_start fires when it starts waiting
@@ -2532,9 +2604,64 @@ function winnerOf(dir: string, id: string, options: DialogOption[]): AmqDialogAn
 	return opt ? { by: "buzz", index: opt.n - 1 } : undefined;
 }
 
-function notify(ctx: ExtensionContext, message: string): void {
+// captureThroughCLI is the standard native receiver. JSON on stdin preserves
+// exact words; argv contains only validated routing facts. Errors are returned
+// to the event handler, which reports them without altering the prompt.
+function captureThroughCLI(input: OwnerPromptCapture, onRecorded: (id: string) => void): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const { root, ...payload } = input;
+		const child = childProcess.spawn("amq", ["__instruction-capture", "--root", root, "--me", input.seat],
+			{ stdio: ["pipe", "pipe", "pipe"] });
+		let errors = "";
+		let response = "";
+		let timedOut = false;
+		let done = false;
+		const finish = (err?: Error): void => {
+			if (done) return;
+			done = true;
+			clearTimeout(timer);
+			err ? reject(err) : resolve();
+		};
+		const timer = setTimeout(() => {
+			timedOut = true;
+			child.kill();
+		}, 4000);
+		timer.unref();
+		child.stdout.setEncoding("utf8");
+		child.stdout.on("data", (part: string) => {
+			if (response.length < 16 * 1024) response += part;
+		});
+		child.stderr.setEncoding("utf8");
+		child.stderr.on("data", (part: string) => {
+			if (errors.length < 16 * 1024) errors += part;
+		});
+		child.once("error", (err) => finish(new Error(`cannot start AMQ capture: ${err.message}`)));
+		child.once("close", () => {
+			if (timedOut) return finish(new Error("AMQ capture timed out; the recorded state is unknown"));
+			if (child.exitCode !== 0) return finish(new Error(`AMQ capture refused the event: ${errors.trim()}`));
+			try {
+				const receipt = JSON.parse(response) as { captured?: unknown; id?: unknown; reason?: unknown };
+				if (receipt.captured !== true) {
+					if (["capture_disabled", "amq_injected_input", "amq_granted_stub", "amq_wake_notice", "empty_prompt"].includes(String(receipt.reason))) return finish();
+					return finish(new Error(`AMQ capture returned no verified record: ${String(receipt.reason ?? "unknown")}`));
+				}
+				if (typeof receipt.id !== "string" || !receipt.id.endsWith("#" + input.event_id)) {
+					return finish(new Error("AMQ capture returned the wrong source event ID"));
+				}
+				onRecorded(receipt.id);
+				finish();
+			} catch (err) {
+				finish(new Error(`AMQ capture returned an unreadable receipt: ${String(err)}`));
+			}
+		});
+		child.stdin.once("error", (err) => finish(new Error(`cannot write AMQ capture: ${err.message}`)));
+		child.stdin.end(JSON.stringify(payload));
+	});
+}
+
+function notify(ctx: ExtensionContext, message: string, level: "info" | "warning" | "error" = "info"): void {
 	try {
-		ctx.ui.notify(message, "info");
+		ctx.ui.notify(message, level);
 	} catch {
 		console.error(message);
 	}
