@@ -22,12 +22,14 @@ var (
 	viewTemplates embed.FS
 	//go:embed web/page.css
 	basePageCSS string
+	//go:embed web/coders.css
+	codersCSS string
 	//go:embed web/page.js
 	basePageJS string
 )
 
 var (
-	pageCSS = basePageCSS + "\n" + teamCSS
+	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + codersCSS
 	pageJS  = basePageJS + "\n" + teamJS
 )
 
@@ -80,8 +82,10 @@ func stripArgs(bay string, s pageStrip) stripCall {
 
 // pageCSP allows only the page's own stylesheet and script, by hash, so no
 // markup that reached the page could run or restyle it.
+var boardPageCSS = pageCSS
+
 var pageCSP = "default-src 'none'; script-src 'sha256-" + sha256Base64(pageJS) +
-	"'; style-src 'sha256-" + sha256Base64(pageCSS) +
+	"'; style-src 'sha256-" + sha256Base64(boardPageCSS) +
 	"'; img-src data:; base-uri 'none'; form-action 'none'"
 
 // liveCSP is pageCSP plus fetches back to the serving origin, which the live
@@ -413,7 +417,7 @@ func buildPage(m Model, regenerate string) pageData {
 		// the page timer derives.
 		StaleText:       staleText(m),
 		FreshnessWindow: int64(FreshnessWindow(m.Config) / time.Second),
-		CSS:             template.CSS(pageCSS),
+		CSS:             template.CSS(boardPageCSS),
 		JS:              template.JS(pageJS),
 		CSP:             pageCSP,
 		Project:         clean(project),

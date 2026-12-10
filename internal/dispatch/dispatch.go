@@ -102,6 +102,13 @@ func loadHistory(root thread.ScanRoot, threadID, item string) (history, error) {
 			continue
 		}
 		ref, ok, err := format.ParseTaskRef(ob.Opener.Context)
+		foreign := err == nil && ob.Opener.ContextError == "" && (!ok || ref != item)
+		if ob.Closed && foreign {
+			continue
+		}
+		if foreign && ob.Open() {
+			return h, exitcode.ActionRequiredError("conflicting request %s in reserved thread %s; requester %s closes it with amq reply --me %s --id %s --kind status --labels closed --body '<reason>'", ob.Opener.ID, threadID, ob.Requester.Handle, ob.Requester.Handle, ob.Opener.ID)
+		}
 		if err != nil || !ok || ref != item || ob.Opener.ContextError != "" || len(ob.Opener.To) != 1 ||
 			ob.Owner.Session != root.Session || ob.Owner.Project != "" || ob.Requester.Session != root.Session || ob.Requester.Project != "" {
 			return h, exitcode.ActionRequiredError("conflicting request %s in reserved thread %s", ob.Opener.ID, threadID)

@@ -62,6 +62,11 @@ func (s Snapshot) FillModel(ctx context.Context, m *Model, bodies bool) error {
 			}
 		}
 	}
+	// Links are a presentation concern. Resolve them after preparation from
+	// the views this publication renders.
+	if m.Coders != nil {
+		linkCoders(m.Coders, viewsForConfig(m.Config).HasView)
+	}
 	if s.evidence == nil {
 		return nil
 	}

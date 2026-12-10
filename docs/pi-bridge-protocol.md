@@ -638,7 +638,9 @@ runs with.
   for weaker unconfirmed claims without matching `queued_doorbell` (including
   idle submissions before `message_start` and older bridges), and
   `turn_running` (`doorbell turn running`) while a matching
-  `doorbell/<attempt>.turn.json` attestation is running. A displaced
+  `doorbell/<attempt>.turn.json` attestation is running. Its age comes from the acceptance time (`started`)
+  or, when that time is unavailable, the last valid turn update (`turn_updated`).
+  A displaced
   generation, dropped follow-up, stale heartbeat, or unrelated cohort never
   keeps a positive queue indication.
 - **Mailbox and owner.** An ownerless wake asks the live bridge serving its

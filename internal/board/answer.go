@@ -20,6 +20,7 @@ import (
 
 const (
 	ActionSendHandle     = "send.handle"
+	ActionChangeModel    = "model.change.request"
 	ActionCloseSession   = "close.session"
 	ActionResumeSession  = "resume.session"
 	ActionDispatchAssign = "dispatch.assign"
@@ -31,6 +32,7 @@ const (
 type AnswerRequest struct {
 	Action, Item, Option, Text                  string
 	ActionID, Session, Handle, Kind, Generation string
+	Model, CurrentModel                         string
 	Reason, Disposition, PR, Expect             string
 	Context                                     json.RawMessage `json:",omitempty"`
 	Labels                                      []string        `json:",omitempty"`
@@ -177,10 +179,17 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		case ActionDispatchAssign, ActionDispatchReopen:
 			what = "the brief"
 		}
+		if request.Action == ActionChangeModel {
+			what = "the note"
+		}
 		write(http.StatusBadRequest, AnswerResult{Reason: fmt.Sprintf("%s is %d bytes; the limit is %s", what, len(request.Text), answerTextLimit())})
 		return
 	}
 	result := l.Submit(r.Context(), request)
+	if request.Action == ActionChangeModel && result.Indeterminate && l.Logf != nil {
+		// The question body and its command error never enter this diagnostic.
+		l.Logf("model-change action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
+	}
 	if request.Action == ActionSendHandle && result.Indeterminate && l.Logf != nil {
 		// Do not log text or command errors: a failed delivery needs a durable
 		// owner-visible decision without copying the message into server logs.
@@ -212,6 +221,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	fields := map[string]string{}
+	emptyOptional := false
 	for d.More() {
 		k, err := d.Token()
 		if err != nil {
@@ -226,16 +236,17 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "generation", "reason", "disposition", "pr", "expect":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect":
 		default:
 			return AnswerRequest{}, false
 		}
 		v, err := d.Token()
 		value, ok := v.(string)
-		if err != nil || !ok || strings.TrimSpace(value) == "" {
+		if err != nil || !ok || (strings.TrimSpace(value) == "" && key != "text" && key != "current_model") {
 			return AnswerRequest{}, false
 		}
 		fields[key] = value
+		emptyOptional = emptyOptional || strings.TrimSpace(value) == ""
 	}
 	if t, err := d.Token(); err != nil || t != json.Delim('}') {
 		return AnswerRequest{}, false
@@ -245,8 +256,14 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"],
+		Model: fields["model"], CurrentModel: fields["current_model"],
 		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"]}
-	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	// Empty text and current alias are meaningful only to a model request.
+	// Every legacy request keeps its original non-empty field validation.
+	if q.Action != ActionChangeModel && emptyOptional {
+		return AnswerRequest{}, false
+	}
+	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
 	}
@@ -259,6 +276,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, q.Item != "" && standardFieldsEmpty && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
+	case ActionChangeModel:
+		return q, validModelChangeShape(q)
 	case ActionCloseSession, ActionResumeSession:
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
