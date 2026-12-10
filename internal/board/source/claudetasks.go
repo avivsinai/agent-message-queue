@@ -127,6 +127,8 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			continue // no task to attribute: nothing is missing
 		}
 		if !bound && !claudeDefaultList(ctx, home, list, worktrees, budget) {
+			// Keep the raw key private so an opaque remedy can resolve the list.
+			result.NativeScopes[key] = board.NativeScope{Complete: false}
 			gap(board.UnboundClaudeListGap(home, list))
 			continue
 		}

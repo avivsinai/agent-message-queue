@@ -67,6 +67,30 @@ func TestClaudeNativeTasksUseHomeListAndTaskIdentity(t *testing.T) {
 	checkClaudeAggregateBudget(t, env)
 }
 
+func TestClaudeUnboundListKeepsOnlyPrivateNativeIdentity(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const list = "7d8a830d-73af-48ed-9ff0-27ee71ea9826"
+	if err = os.MkdirAll(filepath.Join(home, "tasks", list), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte(`{"id":"1","subject":"A task","description":"Body","status":"in_progress","blocks":[],"blockedBy":[]}`)
+	if err = os.WriteFile(filepath.Join(home, "tasks", list, "1.json"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + home + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
+	result := (ClaudeTasks{Home: home}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
+	if strings.Contains(result.Coverage.Detail, list) || !strings.Contains(result.Coverage.Detail, "container:") {
+		t.Fatalf("unbound gap exposes the native list or lacks its ref: %q", result.Coverage.Detail)
+	}
+	scope, ok := result.NativeScopes[board.ClaudeListKey(home, list)]
+	if !ok || scope.Complete {
+		t.Fatalf("private scope does not retain the unbound list for resolution: %+v", result.NativeScopes)
+	}
+}
+
 // amq-board showed claude-tasks degraded on the owner's Mac (2026-10-29):
 // 106 native task lists under ~/.claude/tasks held no task file, and each
 // was reported as an unbound list. An empty list hides no task.

@@ -18,7 +18,10 @@ type ClaudeListBinding struct {
 	Revision string `json:"revision"`
 }
 
-var nativeName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+var (
+	nativeName         = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	claudeContainerRef = regexp.MustCompile(`^container:[0-9a-f]{12}$`)
+)
 
 func ClaudeListKey(home, list string) string {
 	b, _ := json.Marshal([]string{home, list})
@@ -28,15 +31,19 @@ func CanonicalClaudeList(home, list string) (string, string, error) {
 	if !nativeName.MatchString(list) || len(list) > 256 {
 		return "", "", errors.New("list ID must use the native sanitized filename alphabet")
 	}
-	real, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		return "", "", err
-	}
-	real, err = filepath.Abs(real)
+	real, err := canonicalClaudeHome(home)
 	if err != nil {
 		return "", "", err
 	}
 	return real, ClaudeListKey(real, list), nil
+}
+
+func canonicalClaudeHome(home string) (string, error) {
+	real, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Abs(real)
 }
 
 const claudeTasksSource = "claude-tasks"
