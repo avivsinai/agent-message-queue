@@ -333,7 +333,10 @@ func hasLiveSessionSeat(roster []RosterEntry, cfg Config, session string, readTi
 		}
 		// Activity before the close belongs to the closed generation. Later
 		// activity proves that this unbound session is still in use.
-		activityAt := readTime.Add(-time.Duration(seat.PresenceAgeSeconds * float64(time.Second)))
+		activityAt := seat.PresenceAt
+		if activityAt.IsZero() {
+			activityAt = readTime.Add(-time.Duration(seat.PresenceAgeSeconds * float64(time.Second)))
+		}
 		if closedAt != nil && !activityAt.After(*closedAt) {
 			continue
 		}

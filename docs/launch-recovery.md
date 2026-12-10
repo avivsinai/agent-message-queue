@@ -166,7 +166,8 @@ Before removing the binding, it atomically writes mode-0600
 `meta/launch/last-close.json` with the generation and UTC `closed_at`. A later
 `already_closed` dry run returns that same `closed_at`. A close from an older
 version without this record omits the field; an unreadable record is refused
-rather than treated as a legacy close. After a partial close,
+rather than treated as a legacy close. Other operations that unlink a binding
+without closing a layout discard this record first. After a partial close,
 inspect the reported targets and retry against the same generation. A session
 with no binding or recovery journal reports `already_closed`, including on a
 retry with its old generation. The session keeps its mail and conversations.

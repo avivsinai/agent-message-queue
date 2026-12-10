@@ -36,10 +36,11 @@ func TestLiveSessionWithoutLaunchBindingIsNotClosedLaunch(t *testing.T) {
 func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
 	now := time.Now().UTC()
 	oneSecondBeforeClose := now.Add(-time.Second)
+	oneHourAfterClose := now.Add(time.Hour)
 	for _, test := range []struct {
 		name, presenceSource, presenceStatus string
 		ageSeconds                           float64
-		closedAt                             *time.Time
+		closedAt, presenceAt, observedAt     *time.Time
 		wantReopen                           bool
 	}{
 		{name: "live seat", presenceSource: "notifier_live", presenceStatus: "active"},
@@ -47,18 +48,27 @@ func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
 		{name: "presence at close", presenceSource: "recent_activity", presenceStatus: "active", closedAt: &now, wantReopen: true},
 		{name: "presence older than close", presenceSource: "recent_activity", presenceStatus: "active", ageSeconds: 2, closedAt: &oneSecondBeforeClose, wantReopen: true},
 		{name: "presence newer than close", presenceSource: "recent_activity", presenceStatus: "active", closedAt: &oneSecondBeforeClose},
+		{name: "presence file older than close with delayed read", presenceSource: "recent_activity", presenceStatus: "active", closedAt: &now, presenceAt: &oneSecondBeforeClose, observedAt: &oneHourAfterClose, wantReopen: true},
 		{name: "recent presence without close timestamp", presenceSource: "recent_activity", presenceStatus: "active"},
 		{name: "finished presence without close timestamp", presenceSource: "recent_activity", presenceStatus: "finished"},
 		{name: "live notifier at close", presenceSource: "notifier_live", presenceStatus: "active", closedAt: &now},
 	} {
 		t.Run(test.name, func(t *testing.T) {
+			readAt := now
+			if test.observedAt != nil {
+				readAt = *test.observedAt
+			}
+			var presenceAt time.Time
+			if test.presenceAt != nil {
+				presenceAt = *test.presenceAt
+			}
 			model := Build(Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{{Name: "amq", Result: Result{
-				Status: StatusOK, ObservedAt: now,
+				Status: StatusOK, ObservedAt: readAt,
 				AMQ: &AMQContext{
 					Sessions:      []SessionInfo{{Name: "ordinary", Agents: []string{"worker", "user"}, Close: &LaunchCloseState{Outcome: "already_closed", Binding: "absent", ClosedAt: test.closedAt}}},
 					Conversations: []Conversation{{Session: "ordinary", Handle: "worker", ID: "saved-worker", Source: "launch", State: "ready"}},
 				},
-				Roster: []RosterEntry{{Session: "ordinary", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: test.presenceSource, PresenceStatus: test.presenceStatus, PresenceAgeSeconds: test.ageSeconds}},
+				Roster: []RosterEntry{{Session: "ordinary", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: test.presenceSource, PresenceStatus: test.presenceStatus, PresenceAgeSeconds: test.ageSeconds, PresenceAt: presenceAt}},
 			}}}})
 			var managed *SessionInfo
 			for i := range model.LaunchSessions {

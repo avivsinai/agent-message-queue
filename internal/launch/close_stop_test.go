@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -152,6 +153,66 @@ func TestCloseLayoutStopPreflightAndApply(t *testing.T) {
 	if err != nil || record.Generation != req.Generation || !record.ClosedAt.Equal(closedAt) {
 		t.Fatalf("saved close record = %+v, %v", record, err)
 	}
+}
+
+func newVacantRexCloseRequest(t *testing.T) LayoutCloseRequest {
+	t.Helper()
+	b, f := newFakeRexBackend(t)
+	create := rexCreateRequest(t)
+	created, err := b.Create(create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lease := mustAcquireLease(t, create.Root)
+	if err := WriteBinding(create.Root, lease, created.Binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	for i := range f.launched().Panes {
+		f.exitShell(&f.launched().Panes[i])
+	}
+	return LayoutCloseRequest{
+		Root: create.Root, Session: create.Session, Generation: created.Binding.EffectiveGeneration(),
+		Backends: map[string]Backend{LauncherRex: b},
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) {
+			return "", "", nil
+		},
+	}
+}
+
+func TestCloseLayoutRefusesUnreadableCloseRecord(t *testing.T) {
+	t.Run("record_write_precedes_binding_removal", func(t *testing.T) {
+		req := newVacantRexCloseRequest(t)
+		path := filepath.Join(req.Root.Base(), bindingDirectory, lastCloseFilename)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := CloseLayout(req); got.ExitCode != 6 || got.Reason != "close_record_write_failed" {
+			t.Fatalf("close with unreadable record destination = %+v", got)
+		}
+		if _, err := LoadBinding(req.Root); err != nil {
+			t.Fatalf("binding removed before the close record write: %v", err)
+		}
+	})
+	t.Run("unreadable_record_is_not_legacy", func(t *testing.T) {
+		req := newVacantRexCloseRequest(t)
+		if got := CloseLayout(req); got.ExitCode != 0 || got.Outcome != "closed" {
+			t.Fatalf("initial close = %+v", got)
+		}
+		path := filepath.Join(req.Root.Base(), bindingDirectory, lastCloseFilename)
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		req.DryRun = true
+		if got := CloseLayout(req); got.ExitCode != 6 || got.Reason != "close_record_unreadable" {
+			t.Fatalf("unreadable close record = %+v", got)
+		}
+	})
 }
 
 func TestCloseLayoutStopRefusesLiveSeatsByProvider(t *testing.T) {
