@@ -63,18 +63,20 @@ type TerminalInput struct {
 // Comparison never changes the body or digest of an accepted prompt.
 func HasInjectedWakeLine(words string) bool {
 	wakeText := nativeInputComparisonText(words)
-	if harness.IsDoorbell(wakeText) || wakeText == harness.FallbackDoorbell || wakeText == ": "+harness.FallbackDoorbell {
+	if harness.IsDoorbell(wakeText) || wakeText == harness.FallbackDoorbell || wakeText == ": "+harness.FallbackDoorbell || wakeText == harness.UrgentSteerLine {
 		return false
 	}
 	wakePrefix := harness.StartsWithDoorbell(wakeText) ||
 		strings.HasPrefix(wakeText, harness.FallbackDoorbell) ||
-		strings.HasPrefix(wakeText, ": "+harness.FallbackDoorbell)
+		strings.HasPrefix(wakeText, ": "+harness.FallbackDoorbell) ||
+		strings.HasPrefix(wakeText, harness.UrgentSteerLine)
 	if harness.WakeTurnClass(wakeText) == harness.Doorbell && !wakePrefix {
 		return false
 	}
 	return wakePrefix ||
 		slices.ContainsFunc(strings.Split(wakeText, "\n"), harness.IsDoorbell) ||
-		strings.HasSuffix(words, "\r\n"+harness.Doorbell)
+		strings.HasSuffix(words, "\r\n"+harness.Doorbell) ||
+		strings.Contains(wakeText, "\n"+harness.UrgentSteerLine)
 }
 
 // nativeInputComparisonText removes whitespace and BOM to a fixed point in
@@ -280,7 +282,7 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		// wake comparison; source bytes and their digest are never normalized.
 		wakeText := sourceText
 		injectedWake := HasInjectedWakeLine(input.Words)
-		if harness.WakeTurnClass(wakeText) == harness.Doorbell && !injectedWake {
+		if (harness.WakeTurnClass(wakeText) == harness.Doorbell && !injectedWake) || wakeText == harness.UrgentSteerLine {
 			out.Reason = "amq_wake_notice"
 			return nil
 		}

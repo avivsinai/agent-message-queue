@@ -63,12 +63,12 @@ AMQ never records injected input as owner words. Text beginning with
 `<cross-session-message` is skipped as `amq_injected_input`. This covers native
 wake messages, text submitted through `amq-remote` including Buzz answers, and
 injected continuations received after a cleared stub. Native adapters skip this
-receipt quietly. Capturing or the configured seat alone does not promote these
-words to instructions, approvals, or permission.
+receipt and the fixed Pi urgent-steer line quietly. Capturing or the configured
+seat alone does not promote these words to instructions, approvals, or permission.
 
 Leading whitespace and BOM markers are ignored only for the injection-class
-comparison. A wake line inside other typed input is still dropped and gets a
-reason-only `amq_injected_input` capture-log notice. Capture rejects a future
+comparison. A wake or urgent-steer line inside other typed input is still dropped
+and gets a reason-only `amq_injected_input` capture-log notice. Capture rejects a future
 observation timestamp before writing any evidence file. Native `owner_input`
 proof is accepted only from the reserved owner's `outbox/sent`, never from an
 inbox copy alone.

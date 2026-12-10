@@ -214,6 +214,30 @@ func TestHasInjectedWakeLineKeepsExactWakeQuiet(t *testing.T) {
 	}
 }
 
+// Main added the fixed Pi urgent-steer line; it is transport text, not an owner prompt.
+func TestCaptureSkipsUrgentSteerInput(t *testing.T) {
+	for _, test := range []struct {
+		name, words, reason string
+	}{
+		{name: "exact", words: harness.UrgentSteerLine, reason: "amq_wake_notice"},
+		{name: "then owner text", words: harness.UrgentSteerLine + "\nowner words", reason: "amq_injected_input"},
+		{name: "after owner text", words: "owner words\r\n" + harness.UrgentSteerLine, reason: "amq_injected_input"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			root, _, _, input := captureFixture(t)
+			input.Words = test.words
+			input.SourceBodySHA256 = Digest(input.Words)
+			captured, err := CaptureTerminal(root, input)
+			if err != nil || captured.Captured || captured.Reason != test.reason {
+				t.Fatalf("urgent steer capture = %#v, %v", captured, err)
+			}
+			if _, err := Lookup(root, "", input.EventID); !errors.Is(err, ErrNotFound) {
+				t.Fatalf("urgent steer text created owner evidence: %v", err)
+			}
+		})
+	}
+}
+
 func TestCaptureRejectsPrefixedSubmitEnvelopes(t *testing.T) {
 	const envelope = "<cross-session-message from=\"peer\">\nagent words\n</cross-session-message>"
 	for _, prefix := range []string{" ", "\r\n", "\ufeff", "\ufeff "} {

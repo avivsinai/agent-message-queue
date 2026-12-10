@@ -1,0 +1,473 @@
+package board
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+)
+
+type machineWindowChoice struct {
+	Value, Label, Link string
+	Selected           bool
+}
+
+type pageMachineRow struct {
+	Name, Tokens, Cost string
+	NoPrice            bool
+}
+
+type pageMachineMoney struct {
+	Amount, NoPrice, Missing string
+}
+
+type pageMachineTeamSeat struct {
+	ID, Handle, Role, Program string
+	Cost, Subagent            pageMachineMoney
+}
+
+type pageMachineTeam struct {
+	ID, Name, Meta, SeatCount string
+	Cost                      pageMachineMoney
+	Seats                     []pageMachineTeamSeat
+}
+
+type pageMachineProject struct {
+	ID, Name, Tokens, Cost, CostBasis string
+}
+
+type pageMachineOther struct {
+	Meta, Cost string
+	Projects   []pageMachineProject
+}
+
+type pageMachineHistory struct {
+	Visible, Enabled, ShowTotals                    bool
+	Total, Unpriced, Tokens, CostBasis, Components  string
+	Source, Status, Note, Pass, WindowLabel, Prices string
+	Age, Publication, PublicationAttempt            string
+	ProjectCost                                     pageMachineMoney
+	Choices                                         []machineWindowChoice
+	Models                                          []pageMachineRow
+	Teams                                           []pageMachineTeam
+	Other                                           pageMachineOther
+	Projects                                        []pageMachineProject
+	FullLabel                                       string
+}
+
+func machineWindowLabel(window string) string {
+	switch window {
+	case "5h":
+		return "Last 5 h"
+	case "30d":
+		return "Last 30 d"
+	case "all":
+		return "All history"
+	default:
+		return "Last 7 d"
+	}
+}
+
+func machineAge(seconds int64) string {
+	if seconds < 0 {
+		seconds = 0
+	}
+	switch {
+	case seconds < 90:
+		return strconv.FormatInt(seconds, 10) + " s"
+	case seconds < 90*60:
+		return strconv.FormatInt(int64(math.Round(float64(seconds)/60)), 10) + " min"
+	default:
+		return strconv.FormatInt(int64(math.Round(float64(seconds)/3600)), 10) + " h"
+	}
+}
+
+func machineKindLabel(kind string) string {
+	switch kind {
+	case "list_price_equivalent":
+		return "list-price equivalent"
+	case "unpriced":
+		return "unpriced"
+	default:
+		return "list-price equivalent"
+	}
+}
+
+func machineMoney(cost *float64) string {
+	if cost == nil {
+		return "No price"
+	}
+	return dollars(*cost)
+}
+
+func machineTokens(n int64) string {
+	switch {
+	case n >= 1e9:
+		return strconv.FormatFloat(float64(n)/1e9, 'f', 1, 64) + "B"
+	case n >= 1e6:
+		return strconv.FormatFloat(float64(n)/1e6, 'f', 1, 64) + "M"
+	case n >= 1e3:
+		return strconv.FormatInt(int64(math.Round(float64(n)/1e3)), 10) + "k"
+	default:
+		return strconv.FormatInt(n, 10)
+	}
+}
+
+func machineMoneyWithUnpriced(cost *float64, unpriced int64) string {
+	if cost == nil && unpriced > 0 {
+		return machineTokens(unpriced) + " tokens with no price"
+	}
+	value := machineMoney(cost)
+	if cost != nil && unpriced > 0 {
+		value += " + " + machineTokens(unpriced) + " tokens with no price"
+	}
+	return value
+}
+
+func machineModelRows(rows []MachineHistoryModel) []pageMachineRow {
+	out := make([]pageMachineRow, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, pageMachineRow{Name: clean(row.Model), Tokens: machineTokens(row.Tokens.Total),
+			Cost: machineMoneyWithUnpriced(row.CostUSD, row.Unpriced), NoPrice: row.CostUSD == nil && row.Tokens.Total > 0})
+	}
+	return out
+}
+
+func machinePartCost(part MachineHistoryPart) string {
+	if !part.Recorded || part.Tokens == nil || part.Unpriced == nil {
+		return "No usage in this window."
+	}
+	return machineMoneyWithUnpriced(part.CostUSD, *part.Unpriced)
+}
+
+func machinePageMoney(part MachineHistoryPart) pageMachineMoney {
+	if !part.Recorded || part.Unpriced == nil {
+		return pageMachineMoney{Missing: "No usage in this window."}
+	}
+	money := pageMachineMoney{Amount: machineMoney(part.CostUSD)}
+	if part.CostUSD == nil {
+		money.Amount = ""
+		money.Missing = "No price"
+	}
+	if *part.Unpriced > 0 {
+		money.NoPrice = machineTokens(*part.Unpriced) + " tokens with no price"
+		money.Missing = ""
+	}
+	return money
+}
+
+func machineSubagentMoney(part MachineHistoryPart) pageMachineMoney {
+	if !part.Recorded || part.Unpriced == nil {
+		// The transcript window has no counted subagent share. This is a
+		// real zero, distinct from a missing whole-seat or machine total.
+		return pageMachineMoney{Amount: "$0.00"}
+	}
+	return machinePageMoney(part)
+}
+
+func machineNonTeamProjectMoney(part MachineHistoryPart) pageMachineMoney {
+	if !part.Recorded {
+		// No counted current-project usage is a true group zero. The JSON
+		// projection still keeps the unrecorded group's counters null.
+		return pageMachineMoney{Amount: "$0.00"}
+	}
+	return machinePageMoney(part)
+}
+
+func machineNonTeamProjectCost(part MachineHistoryPart) string {
+	if !part.Recorded {
+		// No counted current-project usage is a true group zero. The JSON
+		// projection still keeps the unrecorded group's counters null.
+		return "$0.00"
+	}
+	return machinePartCost(part)
+}
+
+func machineTeamStates(roster []RosterSession, stations []Station) map[string]string {
+	out := map[string]string{}
+	for _, team := range readTeam(roster, stations, nil).Sessions {
+	stateLoop:
+		for _, wanted := range StationStates {
+			for _, seat := range team.Agents {
+				if seat.State == wanted {
+					out[team.Session] = string(wanted)
+					break stateLoop
+				}
+			}
+		}
+	}
+	return out
+}
+
+func machineTeamPages(groups []MachineHistoryTeam, roster []RosterSession, stations []Station) []pageMachineTeam {
+	out := make([]pageMachineTeam, 0, len(groups))
+	states := machineTeamStates(roster, stations)
+	for _, group := range groups {
+		page := pageMachineTeam{ID: group.ID, Name: group.Name, Meta: states[group.Name], SeatCount: pluralize(group.SeatCount, "seat"), Cost: machinePageMoney(group.Usage), Seats: []pageMachineTeamSeat{}}
+		for _, seat := range group.Seats {
+			page.Seats = append(page.Seats, pageMachineTeamSeat{ID: seat.ID, Handle: seat.Handle, Role: seat.Role, Program: seat.Program,
+				Cost: machinePageMoney(seat.Usage), Subagent: machineSubagentMoney(seat.Subagent)})
+		}
+		out = append(out, page)
+	}
+	return out
+}
+
+func machineProjectPages(rows []MachineHistoryProject) []pageMachineProject {
+	out := make([]pageMachineProject, 0, len(rows))
+	for _, project := range rows {
+		out = append(out, pageMachineProject{ID: project.ID, Name: project.Label, Tokens: machineTokens(project.Tokens.Total) + " tokens",
+			Cost: machineMoneyWithUnpriced(project.CostUSD, project.Unpriced), CostBasis: machineKindLabel(project.CostKind)})
+	}
+	return out
+}
+
+func machineHistoryFailureNote(history MachineHistory) string {
+	var note strings.Builder
+	if history.Stale && history.PublicationErrorCode == "" {
+		note.WriteString("History publication is overdue.")
+	} else {
+		note.WriteString("The newest history publication failed.")
+	}
+	if history.MergeHasData() {
+		note.WriteString(" Showing the last valid history.")
+	} else {
+		note.WriteString(" No verified history is available.")
+	}
+	codes := append([]string{}, history.ErrorCodes...)
+	if history.PublicationErrorCode != "" {
+		codes = append(codes, history.PublicationErrorCode)
+	}
+	if codes = machineHistoryErrorCodes(codes); len(codes) > 0 {
+		note.WriteString(" Errors: " + strings.Join(codes, ", ") + ".")
+	}
+	return note.String()
+}
+
+func buildMachineHistoryPage(m Model) pageMachineHistory {
+	history := machineHistoryFields(m)
+	selectedWindow := historyWindowInput(history.Window)
+	costBasis := machineKindLabel(history.CostKind)
+	page := pageMachineHistory{
+		Visible: m.MachineHistory != nil || m.UsageState == UsageOff, Enabled: history.Enabled, WindowLabel: machineWindowLabel(selectedWindow),
+		Total: "No price", Status: history.State, CostBasis: strings.ToUpper(costBasis[:1]) + costBasis[1:],
+		Note: "Retained local history from configured harnesses.", ShowTotals: history.Enabled && history.MergeHasData(),
+	}
+	page.Models = machineModelRows(history.Models)
+	page.Teams = machineTeamPages(history.Teams, m.Roster, m.Stations)
+	page.ProjectCost = machineNonTeamProjectMoney(history.ProjectNotOnTeam)
+	page.Other = pageMachineOther{Cost: machinePartCost(history.OtherOnMachine.Usage), Projects: machineProjectPages(history.OtherOnMachine.Projects)}
+	if history.OtherOnMachine.Sessions != nil {
+		page.Other.Meta = pluralize(*history.OtherOnMachine.Sessions, "session")
+	}
+	for _, choice := range []struct{ value, label string }{{"5h", "5 h"}, {"7d", "7 d"}, {"30d", "30 d"}, {"all", "All"}} {
+		page.Choices = append(page.Choices, machineWindowChoice{Value: choice.value, Label: choice.label, Selected: choice.value == selectedWindow,
+			Link: "?view=cost&history_window=" + choice.value + "#view-cost"})
+	}
+	if history.MergeHasData() {
+		page.Total = machineMoney(history.CostUSD)
+		if *history.UnpricedTokens > 0 {
+			page.Unpriced = machineTokens(*history.UnpricedTokens) + " tokens with no price"
+		}
+		page.Tokens = fmt.Sprintf("%s tokens", machineTokens(history.TokenTotal.Total))
+		page.Components = fmt.Sprintf("%s input · %s output · %s cache reads · %s cache writes · %s fresh tokens.", machineTokens(history.TokenTotal.Input), machineTokens(history.TokenTotal.Output), machineTokens(history.TokenTotal.CacheRead), machineTokens(history.TokenTotal.CacheWrite), machineTokens(history.TokenTotal.Fresh))
+	} else {
+		page.ShowTotals = false
+		page.CostBasis = ""
+	}
+	if history.Enabled {
+		priceDate := clean(history.PricesAsOf)
+		if priceDate == "" {
+			priceDate = "unknown"
+		}
+		page.Prices = "Prices as of " + priceDate + "."
+	}
+	switch {
+	case !history.Enabled:
+		page.Total, page.Prices = "History disabled", ""
+		page.CostBasis = ""
+		page.Note = "History is disabled in board usage settings."
+	case history.State == "reading":
+		page.Total = "Reading history"
+	case (history.State == "failed" || history.State == "stale") && !history.MergeHasData():
+		page.Total = "History unavailable"
+	case history.State == "last complete" && !history.MergeHasData():
+		page.Total = "No history"
+	}
+	switch history.State {
+	case "reading":
+		page.Note = "History is being collected. Existing project usage remains available."
+	case "failed", "stale":
+		page.Note = machineHistoryFailureNote(history)
+	case "pending":
+		page.Total = "History pending"
+		page.Note = "The history index has no complete merged result yet."
+	case "partial":
+		page.Note += " Partial coverage: figures may be lower bounds."
+	}
+	if history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
+		page.Age = "Usage " + machineAge(*history.PublishedAgeSeconds) + " old"
+		if history.Stale {
+			page.Age += ", STALE"
+		}
+		page.Age += "."
+	}
+	if history.SourceTime != nil {
+		page.Source = "History data from " + history.SourceTime.UTC().Format(time.RFC3339) + "."
+	}
+	if history.PublishedAt != nil {
+		page.PublicationAttempt = "Last publication attempt: " + history.PublishedAt.UTC().Format(time.RFC3339) + "."
+	}
+	if history.Pass.FinishedAt != nil {
+		page.Pass += fmt.Sprintf(" Last pass: %s files discovered, %s read, %s reused, %s bytes read.",
+			machineTokens(int64(history.Pass.FilesDiscovered)), machineTokens(int64(history.Pass.FilesRead)), machineTokens(int64(history.Pass.FilesReused)), machineTokens(history.Pass.BytesRead))
+		page.Pass += fmt.Sprintf(" Last-pass unknown versions: %s responses; malformed rows: %s; read errors: %s; oversized records: %s.",
+			machineTokens(int64(history.Pass.UnknownVersionResponses)), machineTokens(int64(history.Pass.MalformedRows)), machineTokens(int64(history.Pass.ReadErrors)), machineTokens(int64(history.Pass.OversizeRecords)))
+	}
+	if history.Pass.StartedAt != nil {
+		page.Pass = "Started " + history.Pass.StartedAt.UTC().Format(time.RFC3339) + ". " + page.Pass
+	}
+	if len(history.Hourly) > 0 && history.Hourly[len(history.Hourly)-1].Partial {
+		page.Pass += " The current hour is partial."
+	}
+	if history.Full {
+		page.FullLabel = "History index full: new sessions are not counted."
+		page.Pass += fmt.Sprintf(" %s files are not indexed.", machineTokens(int64(history.UnindexedFiles)))
+	}
+	if history.Pass.FinishedAt != nil {
+		page.Pass += " Finished " + history.Pass.FinishedAt.UTC().Format(time.RFC3339) + "."
+	}
+	if history.Stale || history.PublicationErrorCode != "" {
+		reason := "History publication is overdue. No attempt arrived within twice the publication cadence."
+		switch history.PublicationErrorCode {
+		case "history_write":
+			reason = "History document write failed (history_write). The last verified history is shown when available."
+		case "cache_read":
+			reason = "The latest history document or publication status could not be read (cache_read)."
+		default:
+			if history.PublicationErrorCode != "" {
+				reason = "The newest history publication failed (" + history.PublicationErrorCode + ")."
+			}
+		}
+		if history.PublishedAt != nil {
+			reason += " Last publication attempt: " + history.PublishedAt.UTC().Format(time.RFC3339) + "."
+		}
+		page.Publication = reason
+	}
+	page.Projects = machineProjectPages(history.Projects)
+	return page
+}
+
+// MergeHasData says a failed publication still has a usable retained result.
+func (m MachineHistory) MergeHasData() bool {
+	return m.TokenTotal != nil
+}
+
+func writeMachineHistory(b *strings.Builder, history MachineHistory) {
+	if !history.Enabled {
+		b.WriteString("Whole machine: history disabled\n")
+		return
+	}
+	if !history.MergeHasData() {
+		fmt.Fprintf(b, "Whole machine, %s: no totals recorded; %s\n", machineWindowLabel(history.Window), history.State)
+		writeMachinePublication(b, history)
+		writeMachineFullWarning(b, history)
+		return
+	}
+	fmt.Fprintf(b, "Whole machine, %s: %s tokens; %s (%s); %s\n", machineWindowLabel(history.Window), machineTokens(history.TokenTotal.Total), machineMoneyWithUnpriced(history.CostUSD, *history.UnpricedTokens), machineKindLabel(history.CostKind), history.State)
+	priceDate := history.PricesAsOf
+	if priceDate == "" {
+		priceDate = "unknown"
+	}
+	fmt.Fprintf(b, "  Prices as of %s; list-price equivalent, not billed\n", priceDate)
+	b.WriteString("  Teams and sessions:\n")
+	for _, team := range history.Teams {
+		fmt.Fprintf(b, "    %s (%s): %s\n", team.Name, pluralize(team.SeatCount, "seat"), machinePartCost(team.Usage))
+		if len(team.Seats) == 0 {
+			b.WriteString("      No seats reported for this team.\n")
+		}
+		for _, seat := range team.Seats {
+			metadata := []string{}
+			if seat.Role != "" {
+				metadata = append(metadata, seat.Role)
+			}
+			if seat.Program != "" {
+				metadata = append(metadata, seat.Program)
+			}
+			subagent := ""
+			if seat.Subagent.Recorded {
+				subagent = "; subagent " + machineMoneyWithUnpriced(seat.Subagent.CostUSD, *seat.Subagent.Unpriced) + " of this seat (included)"
+			}
+			fmt.Fprintf(b, "      %s (%s): %s%s\n", seat.Handle, strings.Join(metadata, ", "), machinePartCost(seat.Usage), subagent)
+		}
+	}
+	fmt.Fprintf(b, "    This project, not a team seat: %s\n", machineNonTeamProjectCost(history.ProjectNotOnTeam))
+	sessions := ""
+	if history.OtherOnMachine.Sessions != nil {
+		sessions = " (" + pluralize(*history.OtherOnMachine.Sessions, "session") + ")"
+	}
+	fmt.Fprintf(b, "    Other on this machine%s: %s\n", sessions, machinePartCost(history.OtherOnMachine.Usage))
+	for _, project := range history.OtherOnMachine.Projects {
+		fmt.Fprintf(b, "      %s: %s tokens; %s\n", project.Label, machineTokens(project.Tokens.Total), machineMoneyWithUnpriced(project.CostUSD, project.Unpriced))
+	}
+	b.WriteString("  By model:\n")
+	if len(history.Models) == 0 {
+		b.WriteString("    No model usage in this window.\n")
+	}
+	writeMachineModelRows(b, history.Models)
+	if len(history.Projects) > 0 {
+		b.WriteString("  By project:\n")
+		for _, project := range history.Projects {
+			fmt.Fprintf(b, "    %s: %s tokens; %s\n", project.Label, machineTokens(project.Tokens.Total), machineMoneyWithUnpriced(project.CostUSD, project.Unpriced))
+		}
+	}
+	b.WriteString("  History status:\n")
+	fmt.Fprintf(b, "    input %s; output %s; cache reads %s; cache writes %s; fresh %s; unpriced %s\n",
+		machineTokens(history.TokenTotal.Input), machineTokens(history.TokenTotal.Output), machineTokens(history.TokenTotal.CacheRead), machineTokens(history.TokenTotal.CacheWrite), machineTokens(history.TokenTotal.Fresh), machineTokens(*history.UnpricedTokens))
+	fmt.Fprintf(b, "    pass: discovered %d; read %d; reused %d; bytes %d; unknown versions %d; malformed %d; read errors %d; oversized records %d\n",
+		history.Pass.FilesDiscovered, history.Pass.FilesRead, history.Pass.FilesReused, history.Pass.BytesRead,
+		history.Pass.UnknownVersionResponses, history.Pass.MalformedRows, history.Pass.ReadErrors, history.Pass.OversizeRecords)
+	if history.Pass.FinishedAt != nil {
+		fmt.Fprintf(b, "    pass finished: %s\n", history.Pass.FinishedAt.UTC().Format(time.RFC3339))
+	}
+	writeMachinePublication(b, history)
+	writeMachineFullWarning(b, history)
+}
+
+func writeMachinePublication(b *strings.Builder, history MachineHistory) {
+	if history.PublishedAt != nil && history.PublishedAgeSeconds != nil {
+		status := ""
+		if history.Stale {
+			status = ", STALE"
+		}
+		fmt.Fprintf(b, "  Usage %s old%s\n", machineAge(*history.PublishedAgeSeconds), status)
+	}
+	switch history.PublicationErrorCode {
+	case "history_write":
+		b.WriteString("  publication error: history_write: history document write failed\n")
+	case "cache_read":
+		b.WriteString("  publication error: cache_read: history document or status unreadable\n")
+	default:
+		if history.Stale {
+			b.WriteString("  publication overdue: no attempt within twice the publication cadence\n")
+		}
+	}
+}
+
+func writeMachineFullWarning(b *strings.Builder, history MachineHistory) {
+	if history.Full {
+		b.WriteString("  History index full: new sessions are not counted.\n")
+	}
+}
+
+func writeMachineModelRows(b *strings.Builder, rows []MachineHistoryModel) {
+	for _, row := range rows {
+		noPrice := ""
+		if row.CostUSD == nil && row.Tokens.Total > 0 {
+			noPrice = " [No price]"
+		}
+		fmt.Fprintf(b, "    %s (%s)%s: %s tokens; cached %s; %s; unpriced %s\n",
+			row.Model, row.Harness, noPrice, machineTokens(row.Tokens.Total), machineTokens(row.Tokens.CacheRead), machineMoneyWithUnpriced(row.CostUSD, row.Unpriced), machineTokens(row.Unpriced))
+	}
+}

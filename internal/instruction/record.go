@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io/fs"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -86,46 +87,30 @@ type Verification struct {
 
 // Lookup reads exactly one owner message. namespace identifies its physical
 // queue root; an empty namespace accepts the pinned root and returns it.
+// Other owner records may be read from inbox copies, but native owner_input
+// evidence is accepted only from the owner's outbox/sent.
 func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
-	base := filepath.Clean(root.Base())
-	if namespace != "" && filepath.Clean(namespace) != base {
-		return Record{}, fmt.Errorf("instruction namespace %q does not match the pinned root", namespace)
-	}
-	if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
-		return Record{}, fmt.Errorf("invalid owner message ID: %w", err)
-	}
-	var header format.Header
-	var sourceLeaf fsq.MailboxLeaf
-	found := false
-	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew} {
-		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
-		h, err := format.ReadHeaderFileRoot(root, path)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return Record{}, fmt.Errorf("read owner message: %w", err)
-		}
-		if h.ID != id {
-			return Record{}, fmt.Errorf("owner message ID changed while being read")
-		}
-		header, sourceLeaf, found = h, leaf, true
-		break
-	}
-	if !found {
-		return Record{}, fmt.Errorf("%w: %s", ErrNotFound, id)
-	}
-	messages, err := thread.CollectNamedRoot(root, header.Thread, []string{thread.HumanHandle}, []string{id}, true)
+	return lookup(root, namespace, id, false)
+}
+
+// LookupSent accepts only the immutable record in the owner's outbox/sent.
+// Inbox copies cannot establish that the owner originated the message.
+func LookupSent(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
+	return lookup(root, namespace, id, true)
+}
+
+// LookupSentEntry returns the exact sent owner message, including its full
+// immutable header context, for callers that must bind a projection to it.
+func LookupSentEntry(root *fsq.DeliveryRoot, namespace, id string) (thread.Entry, error) {
+	return lookupEntry(root, namespace, id, true)
+}
+
+func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (Record, error) {
+	message, err := lookupEntry(root, namespace, id, sentOnly)
 	if err != nil {
-		return Record{}, fmt.Errorf("read owner message copies: %w", err)
+		return Record{}, err
 	}
-	if len(messages) != 1 {
-		return Record{}, fmt.Errorf("%w: got %d records", ErrNotFound, len(messages))
-	}
-	message := messages[0]
-	if message.From != thread.HumanHandle || message.FromProject != "" {
-		return Record{}, fmt.Errorf("%w: %s", ErrNotOwner, id)
-	}
+	base := filepath.Clean(root.Base())
 	kind, err := classify(message)
 	if err != nil {
 		return Record{}, err
@@ -133,9 +118,6 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 	out := Record{ID: base + "#" + id, MessageID: id, Namespace: base,
 		Type: kind, Words: message.Body, Created: message.Created, Kind: message.Kind, BodySHA256: Digest(message.Body)}
 	if message.Kind == format.KindEvent {
-		if _, claimed := message.Context[CaptureContext]; claimed && sourceLeaf != fsq.MailboxOutboxSent {
-			return Record{}, fmt.Errorf("%w: native evidence is outside owner outbox/sent", ErrInvalidProof)
-		}
 		var c Capture
 		if err := decodeCapture(message.Context, &c); err != nil {
 			return Record{}, fmt.Errorf("%w: %v", ErrInvalidProof, err)
@@ -143,6 +125,71 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 		out.Capture = &c
 	}
 	return out, nil
+}
+
+func lookupEntry(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (thread.Entry, error) {
+	base := filepath.Clean(root.Base())
+	if namespace != "" && filepath.Clean(namespace) != base {
+		return thread.Entry{}, fmt.Errorf("instruction namespace %q does not match the pinned root", namespace)
+	}
+	if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
+		return thread.Entry{}, fmt.Errorf("invalid owner message ID: %w", err)
+	}
+	var header format.Header
+	found := false
+	leaves := []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew}
+	if sentOnly {
+		leaves = []fsq.MailboxLeaf{fsq.MailboxOutboxSent}
+	}
+	for _, leaf := range leaves {
+		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
+		h, err := format.ReadHeaderFileRoot(root, path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return thread.Entry{}, fmt.Errorf("read owner message: %w", err)
+		}
+		if h.ID != id {
+			return thread.Entry{}, fmt.Errorf("owner message ID changed while being read")
+		}
+		header, found = h, true
+		break
+	}
+	if !found {
+		return thread.Entry{}, fmt.Errorf("%w: %s", ErrNotFound, id)
+	}
+	messages, err := thread.CollectNamedRoot(root, header.Thread, []string{thread.HumanHandle}, []string{id}, true)
+	if err != nil {
+		return thread.Entry{}, fmt.Errorf("read owner message copies: %w", err)
+	}
+	if len(messages) != 1 {
+		return thread.Entry{}, fmt.Errorf("%w: got %d records", ErrNotFound, len(messages))
+	}
+	message := messages[0]
+	if message.From != thread.HumanHandle || message.FromProject != "" {
+		return thread.Entry{}, fmt.Errorf("%w: %s", ErrNotOwner, id)
+	}
+	if message.ContextError != "" {
+		return thread.Entry{}, fmt.Errorf("%w: repeated context key %q", ErrInvalidProof, message.ContextError)
+	}
+	if _, claimed := message.Context[CaptureContext]; claimed {
+		// Header selection and copy collection are separate reads. Bind native
+		// evidence to a complete outbox/sent copy, not to an earlier path.
+		sent, err := format.ReadMessageFileRoot(root, filepath.Join("agents", thread.HumanHandle, string(fsq.MailboxOutboxSent), id+".md"))
+		if errors.Is(err, fs.ErrNotExist) {
+			return thread.Entry{}, fmt.Errorf("%w: native evidence is outside owner outbox/sent", ErrInvalidProof)
+		}
+		if err != nil {
+			return thread.Entry{}, fmt.Errorf("%w: native evidence cannot be read: %v", ErrInvalidProof, err)
+		}
+		evidence := thread.EntryFromHeader(sent.Header)
+		evidence.Body = sent.Body
+		if !reflect.DeepEqual(message, evidence) {
+			return thread.Entry{}, fmt.Errorf("%w: native evidence differs from owner outbox/sent", ErrInvalidProof)
+		}
+	}
+	return message, nil
 }
 
 func classify(m thread.Entry) (string, error) {

@@ -637,6 +637,10 @@ so it can activate an approval dialog. See
 [Wake operations](docs/wake-operations.md#plain-doorbell-and-the-opt-in-dialog-guard)
 for the opt-in dialog guards, attended seats and the macOS input guard. `amq coop exec`
 prints which dialog guard a seat uses; choose `none` when no synthetic input
+
+A revision-10 pi bridge steers only the wake's urgent mail at pi's next tool
+boundary; it never interrupts a running command or grants task authority.
+See [pi bridge protocol](docs/pi-bridge-protocol.md#bridge-revision-10-urgent-wake-steering).
 is permitted. On an attended seat the person reads the notice and mentions
 the mail at the next prompt; nothing is typed into the terminal. Only the harness's documented, version-checked guard can reduce dialog
 collisions. A wake binary that knows the `attended` key honours it and reports

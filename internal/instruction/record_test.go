@@ -205,6 +205,63 @@ func (f ownerFixture) captureCopyConflict(t *testing.T) {
 	}
 }
 
+func TestLookupSentRequiresOwnerOutboxOrigin(t *testing.T) {
+	f := newOwnerFixture(t, format.KindDecision, "owner decision")
+	if _, err := LookupSent(f.root, "", testMessageID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.path, "agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.root.EnsureAgentDir(thread.HumanHandle, fsq.MailboxInboxCur); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join("agents", thread.HumanHandle, "inbox", "cur"), f.data)
+	if _, err := LookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("inbox-only sent lookup error = %v", err)
+	}
+	if _, err := Lookup(f.root, "", testMessageID); err != nil {
+		t.Fatalf("general lookup must still read the owner inbox: %v", err)
+	}
+
+	f = newOwnerFixture(t, format.KindDecision, "agent-spoofed decision")
+	f.msg.Header.From = "agent"
+	data, err := f.msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), data)
+	if _, err := LookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("agent-sent copy error = %v", err)
+	}
+}
+
+// #2147 introduced general inbox lookup; #2141 must not let it upgrade owner evidence.
+func TestLookupGeneralRejectsNativeEvidenceFromInboxCopies(t *testing.T) {
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxCur, fsq.MailboxInboxNew} {
+		t.Run(string(leaf), func(t *testing.T) {
+			f := newOwnerFixture(t, format.KindEvent, "typed owner words\n")
+			f.capture(t) // The outbox positive control has complete, valid proof.
+			sent := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")
+			capturedBytes, err := f.root.ReadRegularNoFollow(sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(f.path, sent)); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.root.EnsureAgentDir(thread.HumanHandle, leaf); err != nil {
+				t.Fatal(err)
+			}
+			f.write(t, filepath.Join("agents", thread.HumanHandle, string(leaf)), capturedBytes)
+			_, err = Lookup(f.root, "", testMessageID)
+			if !errors.Is(err, ErrInvalidProof) || !strings.Contains(err.Error(), "native evidence is outside owner outbox/sent") {
+				t.Fatalf("general lookup accepted %s owner evidence: %v", leaf, err)
+			}
+		})
+	}
+}
+
 func TestParseID(t *testing.T) {
 	ns, id, err := ParseID("/queue/root#message-1")
 	if err != nil || ns != "/queue/root" || id != "message-1" {

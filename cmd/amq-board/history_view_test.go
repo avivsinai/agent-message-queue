@@ -71,11 +71,13 @@ const (
 )
 
 type historyViewHTTPTest struct {
-	cache   *serveSnapshot
-	store   *historyViewReadCounter
-	handler http.Handler
-	path    string
-	view    boardusage.HistoryViewSnapshot
+	cache    *serveSnapshot
+	store    *historyViewReadCounter
+	handler  http.Handler
+	path     string
+	view     boardusage.HistoryViewSnapshot
+	clock    *time.Time
+	decorate func(board.Model) board.Model
 }
 
 func newHistoryViewHTTPTest(t *testing.T, open func(edge.HistoryViewPersistence) (edge.HistoryViewPersistence, error)) *historyViewHTTPTest {
@@ -117,14 +119,30 @@ func newHistoryViewHTTPTest(t *testing.T, open func(edge.HistoryViewPersistence)
 	if err := store.SaveHistoryView(data); err != nil {
 		t.Fatal(err)
 	}
-	now := func() time.Time { return time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC) }
+	clock := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	now := func() time.Time { return clock }
 	cache := &serveSnapshot{store: &facts, now: now, generation: initial.Generation, state: initial,
 		history: func() (edge.HistoryViewPersistence, error) { return open(store) }}
+	test := &historyViewHTTPTest{cache: cache, store: store, path: filepath.Join(base, "usage", "history-v1", "view.json"), view: view, clock: &clock}
 	live := board.Live{Load: func() (board.FileConfig, []string) { return board.DefaultFileConfig(), nil }, Now: now, Ctx: ctx,
-		Logf: func(string, ...any) {}, Build: serveBuilder(cache, now, t.Logf, func() { t.Error("unexpected stop") }), ReadyBytes: cache.ready}
+		Logf: func(string, ...any) {}, Build: func(ctx context.Context, cfg board.FileConfig, force bool) board.Model {
+			model := serveBuilder(cache, now, t.Logf, func() { t.Error("unexpected stop") })(ctx, cfg, force)
+			if test.decorate == nil {
+				return model
+			}
+			window := "7d"
+			if model.MachineHistory != nil {
+				window = model.MachineHistory.Window
+			}
+			return board.WithMachineHistoryWindow(test.decorate(model), window)
+		}, ReadyBytes: cache.ready}
 	live.ReadRequests()
-	return &historyViewHTTPTest{cache: cache, store: store, handler: live.Handler("token", "host"),
-		path: filepath.Join(base, "usage", "history-v1", "view.json"), view: view}
+	test.handler = live.Handler("token", "host")
+	return test
+}
+
+func (f *historyViewHTTPTest) advance(d time.Duration) {
+	*f.clock = f.clock.Add(d)
 }
 
 func (f *historyViewHTTPTest) read(t *testing.T) (*boardusage.HistoryViewSnapshot, bool, string) {
