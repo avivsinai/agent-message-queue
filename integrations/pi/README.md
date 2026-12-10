@@ -168,8 +168,9 @@ answer does. Helper errors, dialog failures and cancellation remain denials.
 
 The linked-task arm gate stays independent, and either gate's denial stops the
 call. Approvals apply only to the current call and exact input. The dialog
-shows the complete escaped input; an input that cannot be shown whole is
-denied. An approval dialog requires the current Pi tool-call ID. An ordinary
+shows only the helper's complete sanitized `display_input` JSON, never raw
+tool input. A missing display field shows `input hidden`; an input that cannot
+be shown whole is denied. An approval dialog requires the current Pi tool-call ID. An ordinary
 call with a missing or disabled policy does not. An agent's text cannot approve
 itself or redirect the approval to another binding.
 

@@ -854,9 +854,9 @@ func dialogText(tool string, cwd string, input json.RawMessage) (text string, co
 		}
 		b.WriteString("\n" + in.NewSource)
 	case tool == "WebFetch" && in.URL != "":
-		b.WriteString(in.URL)
+		b.WriteString(gate.Redact(in.URL))
 		if in.Prompt != "" {
-			b.WriteString("\n" + in.Prompt)
+			b.WriteString("\n" + gate.Redact(in.Prompt))
 		}
 	case tool == toolAskUserQuestion:
 		var in askedQuestions
@@ -883,12 +883,7 @@ func dialogText(tool string, cwd string, input json.RawMessage) (text string, co
 				b.WriteString(server + "/" + name + "\n")
 			}
 		}
-		var pretty bytes.Buffer
-		if json.Indent(&pretty, input, "", "  ") == nil {
-			b.Write(pretty.Bytes())
-		} else {
-			b.Write(input)
-		}
+		b.WriteString(gate.DisplayToolInput(input))
 	}
 	raw := b.String()
 	text = strings.TrimRight(raw, "\n")

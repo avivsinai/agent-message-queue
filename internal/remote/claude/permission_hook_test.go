@@ -92,6 +92,23 @@ func decisionOf(t *testing.T, out string) map[string]any {
 	return got.HookSpecificOutput.Decision
 }
 
+func TestDialogTextRedactsNonBashInput(t *testing.T) {
+	for _, test := range []struct {
+		name, tool, input string
+	}{
+		{name: "generic MCP environment credential", tool: "mcp__github__add_issue_comment", input: `{"body":"GH_TOKEN=fixture-face-secret","owner":"o"}`},
+		{name: "generic MCP URL credential", tool: "mcp__slack__send_message", input: `{"text":"see https://u:fixture-face-secret@host/x"}`},
+		{name: "web URL credentials", tool: "WebFetch", input: `{"url":"https://u:fixture-face-secret@host/x?access_token=fixture-query-secret&mode=full","prompt":"p"}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			text, _ := dialogText(test.tool, "/tmp", json.RawMessage(test.input))
+			if strings.Contains(text, "fixture-face-secret") || strings.Contains(text, "fixture-query-secret") {
+				t.Fatalf("dialog exposed a credential: %q", text)
+			}
+		})
+	}
+}
+
 func TestSessionScopeRedactsCommandCredentials(t *testing.T) {
 	label := sessionScope([]json.RawMessage{json.RawMessage(`{"type":"addRules","rules":[{"toolName":"Bash","ruleContent":"GH_TOKEN=fixture-dialog-secret gh pr merge 42"}]}`)})
 	if strings.Contains(label, "fixture-dialog-secret") || !strings.Contains(label, "GH_TOKEN=***") {

@@ -151,7 +151,9 @@ The same redactor covers hook reasons, dialog text and session labels, Pi's
 input is retained only for authorization fingerprints and is never shown as a
 fallback.
 Closed requests and their audit entries use a seven-day retention cutoff.
-There are at most 4,096 attempts. Active attempts and unresolved native
+There are at most 4,096 attempts. A flood of denied attempts within one
+live TTL can fill that bound and deny new calls until the requests expire;
+this is deliberate fail-closed behavior. Active attempts and unresolved native
 outcomes keep their linked evidence until expiry and that cutoff. Expired
 undecided requests also retire after the cutoff or when the attempt bound
 requires space, so old requests cannot wedge new approvals. Read storage

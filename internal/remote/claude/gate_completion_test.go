@@ -72,6 +72,29 @@ func TestGateTranscriptErrorDoesNotReleaseApprovedExecution(t *testing.T) {
 	}
 }
 
+func TestGatePendingTranscriptErrorDoesNotCreateRetryApproval(t *testing.T) {
+	cwd := t.TempDir()
+	home, _, _, _ := approvalFixture(t, cwd, "gh pr merge 42")
+	scope, err := openGateScope(home, "fixture-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scope.Close()
+	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
+		ToolName: "Bash", ToolCallID: "toolu_fixture", Input: json.RawMessage(`{"command":"gh pr merge 42"}`)}
+	if err := completeHarnessTool(scope.Store(), identity, false, false, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	retry := strings.Replace(gatePayload(cwd, "gh pr merge 42"), "toolu_fixture", "toolu_retry", 1)
+	var output bytes.Buffer
+	if code := RunGateHook(home, strings.NewReader(retry), &output); code != 0 {
+		t.Fatalf("retry exit = %d", code)
+	}
+	if _, decision, _ := gateResponse(t, output.String()); decision == "allow" {
+		t.Fatalf("pending transcript error became reusable approval: %q", output.String())
+	}
+}
+
 func TestGatePostToolUseSpendsOnlyTheExactCall(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)

@@ -16,6 +16,7 @@ var redactions = []struct {
 	replacement string
 }{
 	{regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://)[^/@\s]+@`), `${1}***@`},
+	{regexp.MustCompile(`(?i)([?&](?:access_token|refresh_token|id_token|api_key|apikey|token|password|passwd|secret|client_secret|signature|sig|key|auth|authorization|credential|code|jwt|session)=)[^&#\s]*`), `${1}***`},
 	{regexp.MustCompile(`(?i)(-H(?:=|\s+)|--header(?:=|\s+))(['"]?)Authorization:\s*([^'"]*)(['"]?)`), `${1}${2}Authorization: ***${4}`},
 	{regexp.MustCompile(`(?i)(--(?:password|token)(?:=|\s+))('[^']*'|"[^"]*"|[^\s]+)`), `${1}***`},
 	{regexp.MustCompile(`(?i)\b(GH_TOKEN|GITHUB_TOKEN)=('[^']*'|"[^"]*"|[^\s]+)`), `${1}=***`},

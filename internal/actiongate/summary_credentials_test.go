@@ -15,6 +15,7 @@ func TestBoundedSummaryRedactsCredentialsIdempotently(t *testing.T) {
 		name, input, want string
 	}{
 		{name: "URL credentials", input: "git push https://user:fixture-secret@host/o/r.git", want: "git push https://***@host/o/r.git"},
+		{name: "URL query token", input: "https://host/x?access_token=fixture-secret&mode=full", want: "https://host/x?access_token=***&mode=full"},
 		{name: "authorization short flag", input: `gh api -H 'Authorization: Bearer fixture-secret' --repo owner/repo`, want: `gh api -H 'Authorization: ***' --repo owner/repo`},
 		{name: "authorization long flag", input: `gh api --header="Authorization: Bearer fixture-secret" --repo owner/repo`, want: `gh api --header="Authorization: ***" --repo owner/repo`},
 		{name: "password flag", input: "tool --password fixture-secret", want: "tool --password ***"},
