@@ -82,6 +82,9 @@ type Occurrence struct {
 	Agent   string          // agent handle that owns the mailbox
 	Dir     fsq.MailboxLeaf // inbox/new, inbox/cur, or outbox/sent
 	Path    string
+	// Version is the settled file identity observed before the first copy
+	// was read. Later duplicate copies do not read the file and have no version.
+	Version fsq.FileVersion
 }
 
 // ScanRoot names one queue root for CollectAll and ReadByID. Session is
@@ -272,9 +275,16 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 					rel, _ := filepath.Rel(scanRoot.Root, path)
 					if k, ok := known[filenameID]; ok && file.Type().IsRegular() {
 						header = format.Header{ID: k.ID, Thread: k.Thread, Created: k.Created}
-					} else if cached, ok := cachedHeader(cache, rel, path); ok {
+					} else if cached, ok := cachedHeader(cache, rel, path); ok && file.Type().IsRegular() {
 						header = cached.Header
+						// The cache hit was validated against the current settled
+						// version by cachedHeader; retain it for persistence.
+						occurrence.Version = cached.Version
 					} else {
+						version, stable, versionErr := fsq.LstatVersion(path, time.Now())
+						if stable && versionErr == nil && file.Type().IsRegular() {
+							occurrence.Version = version
+						}
 						header, err = format.ReadHeaderFile(path)
 					}
 					if err != nil {

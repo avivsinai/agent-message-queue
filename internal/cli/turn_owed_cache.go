@@ -6,7 +6,6 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -29,9 +28,9 @@ type turnOwedCacheDocument struct {
 }
 
 type turnOwedCacheRecord struct {
-	Header  format.Header         `json:"header"`
-	Version fsq.FileVersionFields `json:"version"`
-	Mailbox fsq.FileVersionFields `json:"mailbox"`
+	Header       format.Header         `json:"header"`
+	ContextError string                `json:"context_error,omitempty"`
+	Version      fsq.FileVersionFields `json:"version"`
 }
 
 type turnOwedHeaderCache struct {
@@ -77,9 +76,11 @@ func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle s
 		return cache
 	}
 	for path, record := range document.Records {
-		if !validTurnOwedCachePath(path) || record.Header.ID == "" || record.Header.ID != strings.TrimSuffix(filepath.Base(path), ".md") || !record.Version.Complete() || !record.Mailbox.Complete() || !record.Version.Exists || !record.Mailbox.Exists {
+		if !validTurnOwedCachePath(path) || record.Header.ID == "" || record.Header.ID != strings.TrimSuffix(filepath.Base(path), ".md") || !record.Version.Complete() || !record.Version.Exists {
 			return cache
 		}
+		record.Header.ContextError = record.ContextError
+		document.Records[path] = record
 	}
 	cache.records = document.Records
 	return cache
@@ -98,14 +99,12 @@ func (c *turnOwedHeaderCache) Header(path string) (thread.CachedHeader, bool) {
 	if !ok {
 		return thread.CachedHeader{}, false
 	}
-	mailboxPath := filepath.Dir(path)
-	version, stable, err := fsq.LstatVersion(filepath.Join(c.rootPath, filepath.FromSlash(mailboxPath)), time.Now())
-	cachedMailbox, mailboxOK := fsq.FileVersionFromFields(record.Mailbox)
-	cachedVersion, versionOK := fsq.FileVersionFromFields(record.Version)
-	if err != nil || !stable || !mailboxOK || !versionOK || cachedMailbox != version {
+	version, ok := fsq.FileVersionFromFields(record.Version)
+	if !ok {
 		return thread.CachedHeader{}, false
 	}
-	return thread.CachedHeader{Header: record.Header, Version: cachedVersion}, true
+	record.Header.ContextError = record.ContextError
+	return thread.CachedHeader{Header: record.Header, Version: version}, true
 }
 
 func (c *turnOwedHeaderCache) Store(scan thread.ScanResult) {
@@ -113,34 +112,40 @@ func (c *turnOwedHeaderCache) Store(scan thread.ScanResult) {
 		return
 	}
 	records := make(map[string]turnOwedCacheRecord, len(scan.Entries))
+	changed := false
 	for _, entry := range scan.Entries {
-		for index, occurrence := range entry.Occurrences {
-			// Only the first occurrence supplies the decoded entry. Later
-			// copies retain CollectAll's no-open duplicate shortcut.
-			if index > 0 || occurrence.Session != c.session {
-				continue
-			}
-			rel, err := filepath.Rel(c.rootPath, occurrence.Path)
-			if err != nil {
-				continue
-			}
-			path := filepath.ToSlash(rel)
-			if !validTurnOwedCachePath(path) || filepath.Base(path) != entry.ID+".md" {
-				continue
-			}
-			version, stable, err := fsq.LstatVersion(occurrence.Path, time.Now())
-			if err != nil || !stable {
-				continue
-			}
-			mailboxPath := filepath.Dir(path)
-			mailbox, mailboxStable, err := fsq.LstatVersion(filepath.Join(c.rootPath, filepath.FromSlash(mailboxPath)), time.Now())
-			if err != nil || !mailboxStable {
-				continue
-			}
-			records[path] = turnOwedCacheRecord{Header: headerFromEntry(entry), Version: version.Fields(), Mailbox: mailbox.Fields()}
+		if len(entry.Occurrences) == 0 {
+			continue
 		}
+		occurrence := entry.Occurrences[0]
+		if occurrence.Session != c.session {
+			continue
+		}
+		rel, err := filepath.Rel(c.rootPath, occurrence.Path)
+		if err != nil {
+			continue
+		}
+		path := filepath.ToSlash(rel)
+		if !validTurnOwedCachePath(path) || filepath.Base(path) != entry.ID+".md" {
+			continue
+		}
+		if !occurrence.Version.Fields().Complete() || !occurrence.Version.Fields().Exists {
+			continue
+		}
+		previous, existed := c.records[path]
+		previousVersion, previousVersionOK := fsq.FileVersionFromFields(previous.Version)
+		if !existed || previous.Header.ID != entry.ID || previous.ContextError != entry.ContextError || !previousVersionOK || previousVersion != occurrence.Version {
+			changed = true
+		}
+		records[path] = turnOwedCacheRecord{Header: headerFromEntry(entry), ContextError: entry.ContextError, Version: occurrence.Version.Fields()}
 	}
 	if len(records) == 0 || len(records) > turnOwedCacheMaxRecords {
+		return
+	}
+	if len(records) != len(c.records) {
+		changed = true
+	}
+	if !changed {
 		return
 	}
 	document := turnOwedCacheDocument{Version: turnOwedCacheVersion, Root: c.rootPath, RootID: c.rootID, Session: c.session, Handle: c.handle, Records: records}
@@ -155,7 +160,7 @@ func (c *turnOwedHeaderCache) Store(scan thread.ScanResult) {
 }
 
 func headerFromEntry(entry thread.Entry) format.Header {
-	return format.Header{ID: entry.ID, From: entry.From, To: entry.To, Thread: entry.Thread, Subject: entry.Subject, Created: entry.Created, Priority: entry.Priority, Kind: entry.Kind, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, Notify: entry.Notify, ContextError: entry.ContextError}
+	return format.Header{ID: entry.ID, From: entry.From, To: entry.To, Thread: entry.Thread, Subject: entry.Subject, Created: entry.Created, Priority: entry.Priority, Kind: entry.Kind, Labels: entry.Labels, Refs: entry.Refs, ReplyTo: entry.ReplyTo, ReplyProject: entry.ReplyProject, FromProject: entry.FromProject, ReplyBy: entry.ReplyBy, NewsBy: entry.NewsBy, Context: entry.Context, Notify: entry.Notify}
 }
 
 var _ thread.HeaderCache = (*turnOwedHeaderCache)(nil)
