@@ -608,6 +608,12 @@ the typed report nested under `models`, with the report schema preserved.
 Empty lists remain `[]`. The HTML view uses the report attached by the
 model-quality collector and states when a snapshot has no report.
 
+The report's `unattributed` object counts delivered tasks without usable
+attribution in `delivered_tasks` and groups their reason codes in `reasons`.
+Text and HTML also state this count, so missing model declarations do not look
+like no work. Prior missing declarations remain unknown while no record
+producer has landed; no model is inferred.
+
 `amq-board models --json` emits the report itself (schema `1`). Add `--tasks`
 to emit the history's report, tasks, and findings; empty findings are `[]`. Only this
 task face includes
