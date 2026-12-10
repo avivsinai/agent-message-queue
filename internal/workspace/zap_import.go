@@ -194,7 +194,7 @@ func zapFetchBundle(ctx context.Context, repoRoot string, bundle []byte, manifes
 	if err := os.WriteFile(bundlePath, bundle, 0o600); err != nil {
 		return zapRefuse("IMPORT_FAILED", "cannot stage the bundle: %v", err)
 	}
-	defer os.Remove(bundlePath)
+	defer zapCleanupRemove(bundlePath)
 	if _, err := runZapGit(ctx, repoRoot, "bundle", "verify", bundlePath); err != nil {
 		return zapRefuse("ARTIFACT_CORRUPT", "the Git bundle is not valid: %v", err)
 	}

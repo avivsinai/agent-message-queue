@@ -260,7 +260,7 @@ func zapSnapshotWorktree(ctx context.Context, repoRoot, worktree, tx string) (*Z
 	if err != nil {
 		return nil, zapRefuse("INDEX_UNREADABLE", "cannot read the index of %s: %v", worktree, err)
 	}
-	defer os.Remove(indexCopy)
+	defer zapCleanupRemove(indexCopy)
 	indexTree, err := runZapGitEnv(ctx, worktree, map[string]string{"GIT_INDEX_FILE": indexCopy}, "write-tree")
 	if err != nil {
 		return nil, zapRefuse("INDEX_UNREADABLE", "cannot snapshot the index of %s: %v", worktree, err)
@@ -625,7 +625,7 @@ func zapCreateBundle(ctx context.Context, repoRoot, tx string, entries []ZapWork
 		return nil, err
 	}
 	bundlePath := filepath.Join(repoRoot, ".git", "amq-zap-"+tx+".bundle")
-	defer os.Remove(bundlePath)
+	defer zapCleanupRemove(bundlePath)
 	if _, err := runZapGit(ctx, repoRoot, append([]string{"bundle", "create", bundlePath}, refs...)...); err != nil {
 		return nil, zapRefuse("BUNDLE_FAILED", "cannot create the Git bundle: %v", err)
 	}
