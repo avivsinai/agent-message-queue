@@ -59,7 +59,7 @@ func TestModelsTextShowsMissRateAboveOneHundredPercent(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Count(text.String(), "103.3% (31 findings / 30 settled tasks)"); got != 3 {
+	if got := strings.Count(text.String(), "103.3% (31 findings / 30 settled tasks)"); got != 2 {
 		t.Fatalf("miss-rate counts = %d, want baseline and current:\n%s", got, text.String())
 	}
 }
