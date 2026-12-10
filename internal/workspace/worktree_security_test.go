@@ -63,6 +63,32 @@ func TestWorktreeRefusesReplacedForeignRepository(t *testing.T) {
 	}
 }
 
+// A replacement linked checkout has the same common repository but must not
+// inherit the stale registry entry's branch or launch ownership.
+func TestWorktreeRefusesReplacedLinkedCheckout(t *testing.T) {
+	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "project"))
+	path := filepath.Join(repo.Dir, "seat")
+	other := filepath.Join(repo.Dir, "other-seat")
+	repo.Run(t, "worktree", "add", "--detach", path, "HEAD")
+	repo.Run(t, "worktree", "add", "--detach", other, "HEAD")
+	if err := os.Rename(path, path+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, path); err != nil {
+		t.Fatal(err)
+	}
+	common := repo.Run(t, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	replacedCommon := repo.Run(t, "-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if common != replacedCommon {
+		t.Fatal("fixture did not retain one repository with two linked checkouts")
+	}
+
+	_, err := Prepare(context.Background(), repo.Dir, &WorktreeDeclaration{Path: "seat"})
+	if ErrorCode(err) != "worktree_foreign_path" {
+		t.Fatalf("replacement linked checkout accepted without its registered identity: %v", err)
+	}
+}
+
 func TestWorktreeDoesNotRunRepositoryGitExtensions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX process fixtures")
