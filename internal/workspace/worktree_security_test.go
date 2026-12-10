@@ -35,6 +35,34 @@ func TestWorktreeRefusesForeignInheritedGitRepository(t *testing.T) {
 	}
 }
 
+// Replacing a registered path with an unrelated repository used to pass reuse
+// validation by combining the stale registry with the replacement's clean HEAD.
+func TestWorktreeRefusesReplacedForeignRepository(t *testing.T) {
+	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "project"))
+	path := filepath.Join(repo.Dir, "seat")
+	repo.Run(t, "worktree", "add", "--detach", path, "HEAD")
+	if err := os.Rename(path, path+"-original"); err != nil {
+		t.Fatal(err)
+	}
+	other := newWorktreeTestRepo(t, path)
+	if err := os.WriteFile(filepath.Join(path, "foreign.txt"), []byte("foreign\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other.Run(t, "add", "foreign.txt")
+	other.Run(t, "commit", "--quiet", "-m", "foreign repository state")
+	otherCommit := other.Run(t, "rev-parse", "HEAD")
+	projectCommon := repo.Run(t, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	otherCommon := other.Run(t, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if projectCommon == otherCommon {
+		t.Fatal("fixture did not create a foreign Git administrative identity")
+	}
+
+	prepared, err := Prepare(context.Background(), repo.Dir, &WorktreeDeclaration{Path: "seat"})
+	if ErrorCode(err) != "worktree_foreign_path" {
+		t.Fatalf("foreign replacement accepted as %s at commit %q: %v", prepared.Action, otherCommit, err)
+	}
+}
+
 func TestWorktreeDoesNotRunRepositoryGitExtensions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX process fixtures")
@@ -296,7 +324,7 @@ func TestWorktreeStatusDoesNotRunSubmoduleFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	facts, err := observeWorktree(context.Background(), gitWorktreeRecord{Path: repo.Dir}, repo.Dir)
+	facts, err := observeWorktree(context.Background(), repo.Dir, gitWorktreeRecord{Path: repo.Dir}, repo.Dir)
 	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("status executed a submodule filter; facts = %+v", facts)
 	}
