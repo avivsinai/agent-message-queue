@@ -65,7 +65,7 @@ func (o *operation) land() error {
 		}
 		if current.Closed {
 			builderDone := current.ClosedBy != nil && current.ClosedBy.From == current.Owner.Handle && slices.Contains(current.ClosedBy.Labels, "done")
-			if !builderDone && !(pr.State == "MERGED" && o.recordedFinish(current)) {
+			if !builderDone && (pr.State != "MERGED" || !o.recordedFinish(current)) {
 				return fmt.Errorf("cannot land a settled or withdrawn assignment")
 			}
 		}
