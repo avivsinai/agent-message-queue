@@ -31,6 +31,7 @@ type ModelsWindow struct {
 type ModelQuality struct {
 	Model           string          `json:"model"`
 	Team            string          `json:"team"`
+	Seat            string          `json:"seat"`
 	Size            string          `json:"size"`
 	Tasks           ModelTaskCounts `json:"tasks"`
 	Rates           ModelRates      `json:"rates"`
