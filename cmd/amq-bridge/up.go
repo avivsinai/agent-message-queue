@@ -244,6 +244,9 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 		case <-pass.Done():
 			return false, nil
 		}
+		if pass.Err() != nil {
+			return false, nil
+		}
 		if refresh == nil {
 			continue
 		}
