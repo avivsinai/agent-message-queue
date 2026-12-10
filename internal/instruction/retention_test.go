@@ -28,11 +28,19 @@ func TestCaptureHistoryDoesNotProtectAgentShapedMessages(t *testing.T) {
 			t.Fatal(err)
 		}
 		dir := fsq.MailboxRootRelativePath(msg.Header.From, fsq.MailboxOutboxSent)
+		if msg.Header.From != thread.HumanHandle {
+			// Exercise the real owner inbox/history scope, not a second
+			// outbox that never claims the reserved sender's history.
+			if err := fsq.EnsureAgentDirs(root.Base(), thread.HumanHandle); err != nil {
+				t.Fatal(err)
+			}
+			dir = fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxInboxCur)
+		}
 		if _, err := root.WriteFileAtomic(dir, msg.Header.ID+".md", data, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	keep, err := CaptureHistoryIDs(root)
+	keep, _, err := CaptureHistoryIDs(root)
 	if err != nil {
 		t.Fatal(err)
 	}

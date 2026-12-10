@@ -246,7 +246,12 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 			out.Reason = "empty_prompt"
 			return nil
 		}
-		if input.Words == harness.Doorbell || input.Words == harness.LegacyDoorbell || input.Words == harness.FallbackDoorbell || input.Words == ": "+harness.FallbackDoorbell {
+		// Reuse the cross-harness wake grammar. BOM handling is confined to
+		// wake comparison; source bytes and their digest are never normalized.
+		wakeText := strings.Trim(strings.TrimSpace(input.Words), "\ufeff")
+		if harness.WakeTurnClass(wakeText) == harness.Doorbell ||
+			slices.ContainsFunc(strings.Split(wakeText, "\n"), harness.IsDoorbell) ||
+			strings.HasSuffix(input.Words, "\r\n"+harness.Doorbell) {
 			out.Reason = "amq_wake_notice"
 			return nil
 		}
@@ -298,7 +303,7 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 			!reflect.DeepEqual(decoded, proof) {
 			return errors.New("capture round-trip changed owner words or evidence")
 		}
-		pruned, err := pruneEvidence(root, cfg, input.ObservedAt, input.EventID, false)
+		pruned, err := pruneEvidence(root, cfg, input.ObservedAt, input.EventID, false, nil)
 		if err != nil {
 			return err
 		}
@@ -322,9 +327,24 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 	return out, err
 }
 
+// unchangedEvidenceFile compares the complete record and the file identity
+// after the original stat and read. A replacement retaining size or mtime does
+// not pass. History cleanup calls this immediately before its remove decision.
+func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHeader format.Header, expectedBody string, original os.FileInfo) error {
+	msg, err := format.ReadMessageFileRoot(directory, name)
+	if err != nil || !reflect.DeepEqual(msg.Header, expectedHeader) || msg.Body != expectedBody {
+		return fmt.Errorf("retention evidence changed before removal")
+	}
+	check, err := directory.Stat(name)
+	if err != nil || !os.SameFile(original, check) {
+		return fmt.Errorf("retention evidence file changed before removal")
+	}
+	return nil
+}
+
 // pruneEvidence removes only proven terminal evidence with no reference from
 // another owner message. Unknown records are retained, never assumed disposable.
-func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, dryRun bool) ([]string, error) {
+func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, dryRun bool, approved map[string]bool) ([]string, error) {
 	type fileEvidence struct {
 		id, path string
 		header   format.Header
@@ -433,7 +453,7 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 	}
 	paths := []string{}
 	for _, f := range all {
-		if f.id == newID || !removeIDs[f.id] {
+		if f.id == newID || !removeIDs[f.id] || approved != nil && !approved[f.path] {
 			continue
 		}
 		name := filepath.Base(f.path)
@@ -442,13 +462,8 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 			if err != nil {
 				return err
 			}
-			msg, err := format.ReadMessageFileRoot(directory, name)
-			if err != nil || !reflect.DeepEqual(msg.Header, f.header) || msg.Body != candidatesByID[f.id].Words {
-				return fmt.Errorf("retention evidence changed before removal")
-			}
-			check, err := directory.Stat(name)
-			if err != nil || !os.SameFile(info, check) {
-				return fmt.Errorf("retention evidence file changed before removal")
+			if err := unchangedEvidenceFile(directory, name, f.header, candidatesByID[f.id].Words, info); err != nil {
+				return err
 			}
 			if dryRun {
 				return nil

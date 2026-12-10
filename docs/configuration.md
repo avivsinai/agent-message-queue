@@ -86,12 +86,17 @@ alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).
 For owner-terminal capture, `amq-remote serve` reads the enabled
 seat's `extensions/instructions/capture.json` on each native prompt report.
-The pi bridge invokes the same receiver for eligible typed input. Changing
-`enabled`, the exact native binding, or retention limits takes effect on the
+The Pi bridge invokes the private receiver for eligible typed input; agent
+sessions and other harnesses are refused there. Claude Code uses only the
+live endpoint's prompt handler. Changing `enabled`, the exact native binding,
+or retention limits takes effect on the
 next attempt. A malformed or unknown setting produces a reported capture
 error, not silent capture-off or a new authority. Settings and the owner outbox
 are traversed through direct, non-symlink child directories of the pinned
 root. Disabling does not delete existing records or the other settings.
+Configuration is an owner-terminal operation and refuses an agent session.
+Lifecycle actions are retained by filename and message ID, and history
+cleanup's real prune accepts only its previewed evidence paths.
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
 to refresh the granted tool profiles and the default profile.

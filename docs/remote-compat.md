@@ -108,8 +108,9 @@ observed on Claude Code 2.1.278. The adapter is `internal/remote/claude`.
 An owner terminal can also use that prompt hook for explicit,
 channel-bound raw evidence capture. `amq-remote serve` requires the live
 target, instance and native session, plus the enabled exact binding. The
-receiver stores the unchanged prompt as a low-priority `event` in the owner's
-outbox. It does not promote the text or change the grant reply. See
+in-process prompt handler stores the unchanged prompt as a low-priority
+`event` in the owner's outbox. The generic CLI receiver never accepts Claude
+evidence. The prompt handler does not promote the text or change the grant reply. See
 [Owner instruction evidence](owner-instructions.md).
 
 Input beginning with `<cross-session-message` is never recorded as native

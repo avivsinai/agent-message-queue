@@ -46,6 +46,13 @@ conflicting, unknown, or unreadable settings are not silently treated as off.
 The setting is re-read for each native input. `--disable` stops new evidence at
 the next input without changing the saved binding or retention settings.
 
+The private `__instruction-capture` receiver accepts only structured requests
+from the Pi extension. It refuses an agent session, even one passing
+`--me user`. Claude Code prompts use only the live endpoint's in-process
+`UserPromptSubmit` handler; the generic receiver cannot mint Claude evidence.
+Configuration also requires the unpinned owner terminal, not an agent
+asserting the reserved `user` identity.
+
 A configured Pi terminal accepts only `input` events with `source=interactive`
 in `ctx.mode=tui`, from the serving bridge and known native session. A Claude
 terminal must match its live target, instance, native session, and
@@ -71,8 +78,10 @@ and accepts 1–256. `--max-age` defaults to 168h and accepts whole seconds from
 1s to one year. Capture and approved history cleanup can remove only complete,
 re-checked, verified, unpromoted, unreferenced raw evidence. References linked
 by lifecycle messages protect evidence. Unknown, unreadable, unverified,
-conflicting, or referenced records remain. Agent-authored messages on the
-owner-instructions thread retain ordinary history bounds even when they contain
+conflicting, or referenced records remain. Every lifecycle action is also
+protected by its message ID and filename. Real history deletion is restricted
+to the paths selected by its preview. Agent-authored messages without
+lifecycle context retain ordinary history bounds even when they contain
 owner-input-shaped metadata.
 
 Unrelated history is header-scanned. Full record lookup is limited to candidate

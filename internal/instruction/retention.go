@@ -18,6 +18,21 @@ import (
 // retention policy. With dryRun it only reads a snapshot; otherwise one shared
 // owner lock revalidates settings and the complete files before each removal.
 func PruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool) ([]string, error) {
+	return pruneCaptures(root, now, dryRun, nil)
+}
+
+// PruneSelectedCaptures revalidates and removes only a caller's approved
+// absolute paths. Settings and references are read again under the evidence
+// lock; a changed plan, protected record, or replacement file is not removed.
+func PruneSelectedCaptures(root *fsq.DeliveryRoot, now time.Time, approved []string) ([]string, error) {
+	paths := make(map[string]bool, len(approved))
+	for _, path := range approved {
+		paths[filepath.Clean(path)] = true
+	}
+	return pruneCaptures(root, now, false, paths)
+}
+
+func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool) ([]string, error) {
 	entries, err := root.ReadDir("agents")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -48,7 +63,7 @@ func PruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool) ([]string
 			if !cfg.Enabled && cfg.Harness == "" {
 				return nil
 			}
-			paths, err = pruneEvidence(root, cfg, now, "", dryRun)
+			paths, err = pruneEvidence(root, cfg, now, "", dryRun, approved)
 			return err
 		}
 		if dryRun {
@@ -68,9 +83,10 @@ func PruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool) ([]string
 
 // CaptureHistoryIDs protects raw evidence and its other retained copies from
 // the ordinary history sweeper. An unreadable owner copy protects its filename
-// too. The flag never proves authorship; it only prevents an unsafe deletion.
-func CaptureHistoryIDs(root *fsq.DeliveryRoot) (map[string]bool, error) {
-	keep := map[string]bool{}
+// too, and every lifecycle message protects both its filename and its ID.
+// The flag never proves authorship; it only prevents an unsafe deletion.
+func CaptureHistoryIDs(root *fsq.DeliveryRoot) (map[string]bool, map[string]bool, error) {
+	keepIDs, keepFiles := map[string]bool{}, map[string]bool{}
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
 		entries, err := root.ReadDir(dir)
@@ -78,7 +94,7 @@ func CaptureHistoryIDs(root *fsq.DeliveryRoot) (map[string]bool, error) {
 			continue
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, entry := range entries {
 			name := entry.Name()
@@ -88,15 +104,19 @@ func CaptureHistoryIDs(root *fsq.DeliveryRoot) (map[string]bool, error) {
 			fileID := strings.TrimSuffix(name, ".md")
 			msg, err := format.ReadMessageFileRoot(root, filepath.Join(dir, name))
 			if err != nil {
-				keep[fileID] = true
+				keepIDs[fileID], keepFiles[fileID+".md"] = true, true
 				continue
 			}
 			_, flagged := msg.Header.Context[CaptureContext]
+			_, lifecycle := msg.Header.Context[LifecycleContext]
+			if lifecycle {
+				keepFiles[fileID+".md"] = true
+				keepIDs[msg.Header.ID] = true
+			}
 			if msg.Header.From == thread.HumanHandle && flagged {
-				keep[fileID] = true
-				keep[msg.Header.ID] = true
+				keepIDs[fileID], keepIDs[msg.Header.ID] = true, true
 			}
 		}
 	}
-	return keep, nil
+	return keepIDs, keepFiles, nil
 }

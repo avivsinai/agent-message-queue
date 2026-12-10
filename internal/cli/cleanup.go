@@ -236,7 +236,7 @@ func runCleanup(args []string) error {
 		if err != nil {
 			return err
 		}
-		keptCaptures, err := instruction.CaptureHistoryIDs(delivery)
+		keptCaptures, keptHistoryFiles, err := instruction.CaptureHistoryIDs(delivery)
 		_ = delivery.Close()
 		if err != nil {
 			return err
@@ -276,6 +276,9 @@ func runCleanup(args []string) error {
 		if historyCandidates, err = fsq.FindHistoryFiles(root, cutoff, historyMax, open, images); err != nil {
 			return err
 		}
+		historyCandidates = slices.DeleteFunc(historyCandidates, func(candidate fsq.HistoryFile) bool {
+			return keptHistoryFiles[filepath.Base(candidate.Path)]
+		})
 		if historyCandidates, err = keepClosersOfKeptOpeners(root, historyCandidates, closers, historyIDs(scan)); err != nil {
 			return err
 		}
@@ -290,7 +293,7 @@ func runCleanup(args []string) error {
 	var captureCandidates []string
 	if historySelected {
 		var err error
-		captureCandidates, err = pruneInstructionHistory(absPath(root), now, true)
+		captureCandidates, err = pruneInstructionHistory(absPath(root), now, true, nil)
 		if err != nil {
 			return err
 		}
@@ -384,7 +387,7 @@ func runCleanup(args []string) error {
 		removed++
 	}
 	if historySelected {
-		pruned, err := pruneInstructionHistory(absPath(root), now, false)
+		pruned, err := pruneInstructionHistory(absPath(root), now, false, captureCandidates)
 		if err != nil {
 			return err
 		}
@@ -405,7 +408,7 @@ func runCleanup(args []string) error {
 
 // pruneInstructionHistory uses the same pinned-root reader as instruction
 // lookup. Planning is read-only; the approved pass revalidates all evidence.
-func pruneInstructionHistory(root string, now time.Time, dryRun bool) ([]string, error) {
+func pruneInstructionHistory(root string, now time.Time, dryRun bool, approved []string) ([]string, error) {
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		return nil, err
@@ -415,7 +418,10 @@ func pruneInstructionHistory(root string, now time.Time, dryRun bool) ([]string,
 		return nil, err
 	}
 	defer func() { _ = delivery.Close() }()
-	return instruction.PruneCaptures(delivery, now, dryRun)
+	if dryRun {
+		return instruction.PruneCaptures(delivery, now, true)
+	}
+	return instruction.PruneSelectedCaptures(delivery, now, approved)
 }
 
 type launchJournalCleanupReport struct {

@@ -10,6 +10,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
@@ -72,6 +73,9 @@ func runInstructionConfigure(args []string) error {
 	if !common.JSON {
 		return UsageError("instruction configure requires --json")
 	}
+	if err := guardUnpinnedOwnerInstructionTerminal(); err != nil {
+		return err
+	}
 	_, root, err := openInstructionRoot(common, "instruction configure", *sessionFlag, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
@@ -112,6 +116,11 @@ func runInstructionConfigure(args []string) error {
 // receiver. It always leaves prompt routing untouched; any result is a notice
 // to the native adapter, never permission for an agent to act as the owner.
 func runNativeInstructionCapture(args []string, stdin io.Reader) error {
+	// Claude Code capture is local to its live amq-remote endpoint. The generic
+	// receiver accepts only the Pi extension, and never an agent's terminal.
+	if err := guardUnpinnedOwnerInstructionTerminal(); err != nil {
+		return err
+	}
 	fs := flag.NewFlagSet("__instruction-capture", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	usage := usageWithFlags(fs, "amq __instruction-capture < native-input.json")
@@ -143,6 +152,9 @@ func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 	var trailing any
 	if err := dec.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return fmt.Errorf("native input has trailing data")
+	}
+	if wire.Harness != harness.Pi {
+		return fmt.Errorf("unsupported native capture harness %q: Claude Code uses the in-process amq-remote prompt handler", wire.Harness)
 	}
 	if wire.StubID != "" {
 		return writeJSON(os.Stdout, instruction.CaptureResult{Reason: "amq_granted_stub"})
