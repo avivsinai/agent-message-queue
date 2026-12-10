@@ -65,6 +65,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
+| `--view team` | Declared session teams, derived Mission and Repo facts, shared seat facts and a bounded direct conversation. |
 | `--view cost` | Account limits and fleet, model and seat usage at list prices. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
@@ -87,9 +88,11 @@ commands.
 
 The HTML starts with one navigation bar and a closed More menu. The
 `Navigation` control beside Appearance opts into a desktop sidebar at 960 px
-and above, retaining the same navigation DOM and a browser-local choice. Every
-face keeps the Floor and Cost names. Print removes navigation and gives every
-view a full-width column.
+and above, retaining the same navigation DOM and a browser-local choice.
+Every face keeps the Floor and Cost names. Teams sits beside Floor in the
+main navigation. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
+page. No tokenless path redirects to a token-bearing address. Print removes
+navigation and gives every view a full-width column.
 
 ## The card
 
@@ -269,6 +272,96 @@ generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
 action for named sessions; an otherwise quiet seat with a proven `queued` or
 `turn_running` doorbell is not offered for idle work, while dialog,
 model-error, and limit states retain their precedence.
+
+## Team
+
+Team reuses the same seat projection as Coders. A session is a team only when
+it has at least one declared non-coordinator role. Other observed seats stay
+under `Not on a team`. Every non-human declared role except `lead` and
+`coordinator` is coder-class. A roleless member displays `Unknown`. The session
+need not have a lead. The coordinator is routing evidence, not a member card.
+Each page retains launch facts, Floor state, opt-in hook activity, and seven-day
+seat usage. Home prefixes are replaced with `~`; an absolute path outside the
+known home contributes only its folder name. Harness and handle never supply a
+missing model or role. Cost stays unpriced when the usage record cannot price
+it, and hook activity does not change the Floor state.
+
+The session's unique declared `lead` is its team lead. No declared lead displays
+`no team lead declared`; more than one displays `ambiguous team lead`. Exactly
+one declared `coordinator` across the published roster is the general lead.
+Human mailboxes are not agent seats. These rules never infer identity from a
+handle or presence claim.
+
+The shared team record `<base-root>/extensions/amq-team/teams/<session>.json`
+is read through the shared `internal/team` record reader.
+Its `repo` supplies the header's repository folder name without exposing the
+path, and its RFC 3339 `created_utc` supplies `open since`. Closed teams are
+not listed. The roster still supplies declared membership; the record does not
+supply Mission text. The unnamed base roster has no team record. A new
+named-session send accepts only the selected team's uniquely declared lead.
+It rechecks the Team projection, shared records, and the live identity
+records in the current rosters. A closed team, a session that is not a team,
+or a recipient who is not the sole live lead returns HTTP 409 without sending.
+A saved result still replays by its original action id. Base-root sends keep
+their existing recipient checks.
+
+Without a matching record, an absent record omits `open since`, and Repo is the
+declared `.amqrc` project name or pinned base-root folder name. File timestamps
+do not replace the recorded creation time.
+Mission always says `Not in the team record`, then quotes the earliest
+verified direct message to the declared team lead from the declared
+coordinator or the owner, whichever came first. The respective labels are
+`The first message from the lead,` and `The first message from you,`. If the
+retained window may exclude earlier messages, it adds `among the newest
+read`. Subject is preferred; otherwise the first 160 Unicode characters of
+the body are used. Owner mission candidates are canonical p2p messages in
+the team session, use the same 50-row bound and verified text, and do not
+change the direct-message or thread counts. With neither message, it says
+`The lead has sent the team lead no message yet.` Neither fact depends on an
+optional record.
+
+With live owner write authority and exactly one declared lead, a rounded
+message card stays open below the conversation, with its `To: lead` pill
+inside the card. The placeholder is `Message <team>. The lead records it,
+then passes it on.` There is no message-kind selector; the lead classifies
+messages. It uses the existing `send.handle` action with the selected session
+and live declared lead. Static pages, seat-pinned boards, and teams without one
+declared lead do not offer the form.
+This view does not add/remove coders, change models, or close teams.
+
+Conversation contains only canonical p2p messages with one recipient, between
+the declared team members and the general lead, with evidence observed in the
+current session. Seat facts and usage match both session and handle.
+Custom threads, broadcasts, unrelated sessions and inferred roles are excluded.
+At most six connections and the newest 50 messages per connection are read.
+Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
+text is masked and full hexadecimal commit hashes keep nine characters. A
+closed long message keeps a visible eight-line preview outside its disclosure.
+Native `Show all` / `Show less` expands the bounded text without another read.
+Unreadable evidence leaves metadata visible but withholds its text explicitly.
+Existing owner-question asks also join the timeline by time. Their sender's
+session and handle must match a declared team lead or coder. They show the
+question id, subject (bounded to 200 characters), state, and creation time,
+without another history read. `owner_replied` displays Answered, a ruling
+without a reply displays Accepted by default. A latest direct owner reply
+labelled `discuss` displays Marked to discuss and still waits. Other open
+questions wait for the owner. At most 50 questions per member are retained; a
+cut window says older questions are omitted. A waiting
+row links to Inbox only when that view is rendered. These rows do not change
+the direct-message or thread counts.
+`teams[]` in Team JSON carries these records and raw facts without display
+labels or record paths.
+
+The view orders header facts, Mission, latest direct team-lead report to the
+general lead, Agents, and conversation like the reference Team page. It has no
+forms or write handlers. The Inbox link is ordinary navigation. Its own
+script only retains chat reading positions. One selected team is visible.
+
+Read failures use their own sources: `Questions: <detail>.` for owner asks,
+`Some messages were not read: <detail>.` for message failures, and `On and off
+are unknown: <detail>.` for presence failures. An unavailable tool raises no
+warning. Hook activity has no separate source status, so no fourth failure
+line is printed.
 
 ## Cost
 
@@ -954,7 +1047,11 @@ no publication is lost.
 A base-roster seat's Floor plate also has a Message form. Message sends
 `todo`; Request sends `question`, with text limited to 64 KiB. The server
 revalidates the recipient in the current roster and always dispatches
-`amq send` as `user` from the authenticated base root. It requires an
+`amq send` as `user`. A Floor message keeps the authenticated base root; a
+Team message resolves its selected child session by name through the
+authenticated pinned-root selection, validates that session in the published
+roster, and validates the recipient in the child roster. The command supplies
+the canonical direct thread and reads literal text on stdin. It requires an
 owner-unpinned serve process, under the same guard as browser answers.
 Named-session plates keep
 their copy-only send commands; no session field can turn

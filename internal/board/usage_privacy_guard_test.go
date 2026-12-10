@@ -47,22 +47,23 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 // markNativeStrings clones every reachable value while planting a unique
 // marker in strings, string slices and string map keys. A future exported
 // string field is marked without editing the fixture. Binary and time values
-// remain bytes rather than being treated as identifiers.
-func markNativeStrings(value reflect.Value, path string, marked map[string]bool) reflect.Value {
+// remain bytes rather than being treated as identifiers. With keepEmpty,
+// redacted empty strings stay empty so their visibility is tested correctly.
+func markNativeStrings(value reflect.Value, path string, marked map[string]bool, keepEmpty ...bool) reflect.Value {
 	switch value.Kind() {
 	case reflect.Pointer:
 		if value.IsNil() {
 			return value
 		}
 		out := reflect.New(value.Type().Elem())
-		out.Elem().Set(markNativeStrings(value.Elem(), path, marked))
+		out.Elem().Set(markNativeStrings(value.Elem(), path, marked, keepEmpty...))
 		return out
 	case reflect.Interface:
 		if value.IsNil() {
 			return value
 		}
 		out := reflect.New(value.Type()).Elem()
-		out.Set(markNativeStrings(value.Elem(), path, marked))
+		out.Set(markNativeStrings(value.Elem(), path, marked, keepEmpty...))
 		return out
 	case reflect.Struct:
 		if value.Type() == reflect.TypeOf(time.Time{}) {
@@ -75,11 +76,14 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool)
 			if !field.CanSet() {
 				continue
 			}
-			field.Set(markNativeStrings(field, path+"."+value.Type().Field(i).Name, marked))
+			field.Set(markNativeStrings(field, path+"."+value.Type().Field(i).Name, marked, keepEmpty...))
 		}
 		return out
 	case reflect.String:
 		marked[path] = true
+		if len(keepEmpty) == 1 && keepEmpty[0] && value.String() == "" {
+			return value
+		}
 		out := reflect.New(value.Type()).Elem()
 		out.SetString(path + nativeMarkerSuffix)
 		return out
@@ -89,13 +93,13 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool)
 		}
 		out := reflect.MakeSlice(value.Type(), value.Len(), value.Len())
 		for i := range value.Len() {
-			out.Index(i).Set(markNativeStrings(value.Index(i), fmt.Sprintf("%s[%d]", path, i), marked))
+			out.Index(i).Set(markNativeStrings(value.Index(i), fmt.Sprintf("%s[%d]", path, i), marked, keepEmpty...))
 		}
 		return out
 	case reflect.Array:
 		out := reflect.New(value.Type()).Elem()
 		for i := range value.Len() {
-			out.Index(i).Set(markNativeStrings(value.Index(i), fmt.Sprintf("%s[%d]", path, i), marked))
+			out.Index(i).Set(markNativeStrings(value.Index(i), fmt.Sprintf("%s[%d]", path, i), marked, keepEmpty...))
 		}
 		return out
 	case reflect.Map:
@@ -115,8 +119,8 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool)
 				valuePath = fmt.Sprintf("%s.value[%v]", path, key.Interface())
 			}
 			out.SetMapIndex(
-				markNativeStrings(key, keyPath, marked),
-				markNativeStrings(iter.Value(), valuePath, marked),
+				markNativeStrings(key, keyPath, marked, keepEmpty...),
+				markNativeStrings(iter.Value(), valuePath, marked, keepEmpty...),
 			)
 		}
 		return out
@@ -134,13 +138,19 @@ type nativeMarkerGolden struct {
 }
 
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
-	snapshot := fixtureNativeSnapshot()
+	snapshot := fixtureNativeTeamSnapshot(t)
 	marked := map[string]bool{}
 	changed := markNativeStrings(reflect.ValueOf(&snapshot).Elem(), "Snapshot", marked)
 	if !changed.CanInterface() {
 		t.Fatal("root marker value is not addressable")
 	}
 	model := changed.Interface().(Snapshot).Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	// Global string markers invalidate source facts used during projection.
+	// Build Team from a valid model first, then marker it without turning empty
+	// redacted fields back into values. A raw session ID would become a marker.
+	teamModel := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	prepareNativeTeam(t, snapshot, &teamModel)
+	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	seen := map[string][]string{}
 	for name, render := range nativeFaceRenderers(model) {
 		data, err := render()
