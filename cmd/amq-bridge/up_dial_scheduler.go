@@ -34,14 +34,14 @@ type upDialSchedulerConfig struct {
 }
 
 type upDialPeer struct {
-	lastErr     string
-	lastRefusal string
-	pullAt      time.Time
-	retryAt     time.Time
-	txAt        time.Time
-	backoff     time.Duration
-	running     bool
-	cancel      context.CancelFunc
+	lastErr    string
+	lastRecord string
+	pullAt     time.Time
+	retryAt    time.Time
+	txAt       time.Time
+	backoff    time.Duration
+	running    bool
+	cancel     context.CancelFunc
 }
 
 type upDialScheduler struct {
@@ -125,15 +125,30 @@ func (s *upDialScheduler) tick(now time.Time) {
 			continue
 		}
 		if err != nil {
-			if text := err.Error(); text != peer.lastRefusal {
+			// Refuse and drop: the rescan re-reads the record every 5 s
+			// at most, and the refusal line repeats only on a state
+			// change (refusal text or recovery). The dedupe map
+			// outlives the dropped peer.
+			text := err.Error()
+			if text != s.lastRefusals[name] {
 				s.logf("dial peer=%s config refused; not dialing: %v", name, err)
-				peer.lastRefusal = text
+				s.lastRefusals[name] = text
 			}
+			delete(s.peers, name)
+			setChanged = true
 			continue
 		}
-		if peer.lastRefusal != "" {
+		if s.lastRefusals[name] != "" {
 			s.logf("dial peer=%s config recovered", name)
-			peer.lastRefusal = ""
+			delete(s.lastRefusals, name)
+		}
+		// One line per record change, as the README promises: the next
+		// attempt already dials what the record says now.
+		if fingerprint := dialRecordFingerprint(cfg); fingerprint != peer.lastRecord {
+			if peer.lastRecord != "" {
+				s.logf("dial peer=%s record changed; applying on this attempt", name)
+			}
+			peer.lastRecord = fingerprint
 		}
 		peer.txAt = time.Time{}
 		peer.pullAt = now.Add(cfg.Interval)
@@ -314,4 +329,10 @@ func runScheduledDialExchange(ctx context.Context, root, peerName string, cfg br
 	}
 	defer lock.Close()
 	return runDialExchangeContext(ctx, root, peerName, cfg)
+}
+
+// dialRecordFingerprint summarizes the parts of a record the dialer acts
+// on, so a changed record can log exactly once.
+func dialRecordFingerprint(cfg bridge.DialConfig) string {
+	return strings.Join([]string{cfg.RemoteRoot, cfg.RemoteBin, cfg.Path, strings.Join(cfg.Argv, "\x00")}, "\x00")
 }

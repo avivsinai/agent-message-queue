@@ -224,6 +224,11 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 	cleanTick()
 	timer := time.NewTimer(jitter(interval))
 	defer timer.Stop()
+	// The rescan cadence is independent of the tx cleanup interval and of
+	// tx traffic: one readdir every 5 s is the only cost with no records,
+	// and a new, changed, or refused record is re-read at that rescan.
+	rescanTicker := time.NewTicker(5 * time.Second)
+	defer rescanTicker.Stop()
 	refreshTicker := time.NewTicker(refreshInterval)
 	defer refreshTicker.Stop()
 	for {
@@ -248,9 +253,10 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			resetTimer(timer, interval)
 		case <-timer.C:
 			_ = watchTxTree(watcher, tx)
-			dialer.rescan()
 			cleanTick()
 			resetTimer(timer, interval)
+		case <-rescanTicker.C:
+			dialer.rescan()
 		case err := <-watcher.errors:
 			if err != nil {
 				return false, err

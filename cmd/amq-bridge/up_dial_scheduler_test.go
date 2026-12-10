@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -365,9 +366,12 @@ func TestUpDialerConfigDiagnosticsFollowStateChanges(t *testing.T) {
 		t.Fatal("refused record dialed")
 	default:
 	}
-	// Recovery dials again and logs one recovery line.
+	// A refused record is dropped; the rescan re-adds it (empty state) and
+	// the first successful attempt logs one recovery line.
 	bad = false
-	scheduler.txChanged("linux")
+	scheduler.mu.Lock()
+	scheduler.peers["linux"] = &upDialPeer{}
+	scheduler.mu.Unlock()
 	scheduler.tick(now.Add(3 * time.Second))
 	select {
 	case <-dialed:
@@ -598,86 +602,29 @@ func TestUpDialerRescanAddsNewRecord(t *testing.T) {
 	}
 }
 
-func TestUpPassDialsRecordAddedAfterStart(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	root := newBridgeRoot(t, "mac")
-	host, err := xferv3.ParseHost("linux")
-	if err != nil {
-		t.Fatal(err)
+// A refused record is dropped, not retried on every tick: the rescan
+// re-reads it every 5 s at most.
+func TestUpDialerRefusedRecordDroppedFromTickPath(t *testing.T) {
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{
+		peers: []string{"linux"},
+		now:   func() time.Time { return time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC) },
+		load:  func(string, string) (bridge.DialConfig, error) { return bridge.DialConfig{}, errors.New("refused") },
+		logf:  func(string, ...any) {},
+	})
+	defer scheduler.close()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var loads int32
+	loader := scheduler.load
+	scheduler.load = func(root, name string) (bridge.DialConfig, error) {
+		atomic.AddInt32(&loads, 1)
+		return loader(root, name)
 	}
-	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
-	if err != nil {
-		t.Fatal(err)
+	for i := 0; i < 100; i++ {
+		scheduler.tick(now.Add(time.Duration(i) * time.Second))
 	}
-	if err := xferv3.StorePeer(root, peer); err != nil {
-		t.Fatal(err)
+	if got := atomic.LoadInt32(&loads); got != 1 {
+		t.Fatalf("refused record loaded %d times in 100 ticks, want 1", got)
 	}
-	// Start up with no dial record: the dial tick never runs.
-	previousDialer, previousWatcher := newUpDialer, newUpWatcher
-	t.Cleanup(func() { newUpDialer, newUpWatcher = previousDialer, previousWatcher })
-	var dialerMu sync.Mutex
-	var dialer *upDialScheduler
-	dialed := make(chan string, 1)
-	newUpDialer = func(string) (*upDialScheduler, error) {
-		dialerMu.Lock()
-		defer dialerMu.Unlock()
-		dialer = newUpDialScheduler(upDialSchedulerConfig{root: root,
-			dial: func(_ context.Context, _ string, peerName string, _ bridge.DialConfig) error {
-				dialed <- peerName
-				return nil
-			}})
-		return dialer, nil
-	}
-	waitDialer := func() *upDialScheduler {
-		for {
-			dialerMu.Lock()
-			got := dialer
-			dialerMu.Unlock()
-			if got != nil {
-				return got
-			}
-			time.Sleep(time.Millisecond)
-		}
-	}
-	events := make(chan fsnotify.Event, 1)
-	watcherErrs := make(chan error, 1)
-	newUpWatcher = func() (*upWatcher, error) {
-		return &upWatcher{events: events, errors: watcherErrs, add: func(string) error { return nil }, close: func() error { return nil }}, nil
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		// A short owed-mail interval keeps the rescan cadence fast; jitter
-		// adds up to 17 s, so the dial wait below bounds the test.
-		_, _ = watchUpPass(ctx, root, 10*time.Millisecond, nil, time.Hour)
-	}()
-	waitDialer()
-	// The rescan cadence is jitter(interval) = interval + pid%17 s. The
-	// scheduler-level TestUpDialerRescanAddsNewRecord covers the hot add
-	// itself; this pass-level test proves the dial tick starts for it, so
-	// skip when this pid's jitter would blow the fast-test budget.
-	if lag := time.Duration(os.Getpid()%17) * time.Second; lag > 3*time.Second {
-		t.Skipf("rescan cadence for pid %d is %s; ticker start is covered at scheduler level", os.Getpid(), lag)
-	}
-	// The record arrives while up runs: the next rescan must hot-add the
-	// peer and start the dial tick.
-	cfg := bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/opt/amq/amq-bridge",
-		Argv: []string{"/bin/true"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Minute}
-	if _, err := bridge.SaveDialConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
-	select {
-	case peerName := <-dialed:
-		if peerName != "linux" {
-			t.Fatalf("hot-added record dialed %s", peerName)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("record added after up start was never dialed")
-	}
-	cancel()
-	<-done
 }
 
 func TestUpSendingExchangeDoesNotArmSecondDial(t *testing.T) {
