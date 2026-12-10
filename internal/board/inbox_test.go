@@ -315,6 +315,7 @@ func TestInboxMailSplitUsesTheObligationRuleUnits(t *testing.T) {
 		{Session: "s1", OpenCount: 2, OldestAgeSeconds: 3599},
 		{Session: "s2", OpenCount: 2, OldestAgeSeconds: 3601},
 	}
+	s.Input.Results[0].Result.AMQ.Sessions = []SessionInfo{{Name: "s1", Path: "/base/s1"}, {Name: "s2", Path: "/base/s2"}}
 	in := s.Project(cfg, requestNow, "test").Inbox
 	if len(in.Mail) != 1 || in.Mail[0].Session != "s1" {
 		t.Fatalf("mail rows = %+v, want only s1 (3599s)", in.Mail)

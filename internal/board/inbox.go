@@ -153,6 +153,13 @@ type Inbox struct {
 // closed history, not another obligation.
 func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration) {
 	inbox := Inbox{Items: []OwnerItem{}}
+	sessionRoot := func(session string) string {
+		root := sessionPaths[session]
+		if root == "" && filepath.IsAbs(m.BaseRoot) {
+			root = filepath.Join(m.BaseRoot, session)
+		}
+		return root
+	}
 	messages := s.Messages
 	seenTasks := m.SeenTasks
 	if seenTasks == nil {
@@ -228,7 +235,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	inbox.MaxAge = obligationMaxAgeString(cfg)
 	for _, g := range m.Gates {
 		mail := OwnerMail{Session: g.Session, Unread: g.OpenCount, OldestAgeSeconds: g.OldestAgeSeconds}
-		if read, ok := ReadOwnerMail(sessionPaths[g.Session], g.Session, g.OpenCount); ok {
+		if read, ok := ReadOwnerMail(sessionRoot(g.Session), g.Session, g.OpenCount); ok {
 			mail.Read = &read
 		}
 		inbox.Mail = append(inbox.Mail, mail)
@@ -236,7 +243,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	foldOldMail(&inbox, cfg)
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
-			if d := dialogOwnerItem(sessionPaths[a.Session], a, now, cfg); d != nil {
+			if d := dialogOwnerItem(sessionRoot(a.Session), a, now, cfg); d != nil {
 				inbox.Items = append(inbox.Items, *d)
 			}
 		}
