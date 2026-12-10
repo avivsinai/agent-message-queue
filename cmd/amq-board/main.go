@@ -44,7 +44,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service install [--session NAME] [--notify HANDLES --as OBSERVER] [--serve[=<bool>]] [--json]
        amq-board service status [--json]
        amq-board service uninstall [--json]
-       amq-board retro [--since DUR] [--json]
+       amq-board retro [--since DUR] [--compare] [--reviews] [--json]
        amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
        amq-board statusline
        amq-board attach|detach --task ID --message KEY
@@ -61,6 +61,7 @@ snapshot and exits 6 when there is one; it refuses a snapshot older than the
 liveness window.
 retro prints, per seat, the measured history of requests since DUR (default 14d):
 time to first reply, time to done, follow-up notices and rework rounds.
+--reviews adds typed review-verdict totals without scanning message prose.
 First initialization is explicit; an existing or interrupted store needs
 recovery and is never replaced. Native Beads and admitted AMQ outcomes
 have permanent task IDs. The configured trackers carry task facts.

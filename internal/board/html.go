@@ -277,7 +277,7 @@ func sourceGap(s SourceView) pageGap {
 			parts = append(parts, s.Detail)
 		}
 	}
-	if s.Partial && s.Coverage.Detail != "" {
+	if s.Partial && s.Coverage.Detail != "" && s.Coverage.Detail != s.Detail {
 		parts = append(parts, s.Coverage.Detail)
 	}
 	if len(parts) == 0 {

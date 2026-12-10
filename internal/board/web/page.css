@@ -941,3 +941,57 @@ a.projects-chip:hover { box-shadow: inset 0 0 0 1px currentColor; }
 @media (max-width: 959px) { .snapshot-stale { padding-inline: 1rem; } }
 
 .order-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Status shares the dashboard reading order, not a client-built health model. */
+.status-updated, .status-tile-note, .status-row-meta, .status-seat-activity { color: var(--muted); font-size: .875rem; }
+.status-updated { margin-top: .5rem; }
+.status-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); gap: .75rem; }
+.status-tile { padding: .875rem 1rem; border: 1px solid var(--divider); border-radius: .75rem; background: var(--surface); min-width: 0; color: var(--ink); text-decoration: none; }
+.status-tile-label { color: var(--muted); font-size: .875rem; }
+.status-tile-value { margin-block: .125rem; font-size: 2rem; font-weight: 500; line-height: 1.2; }
+.status-tile.hot .status-tile-value { color: var(--error); }
+.status-h .status-age { float: right; font-size: .8125rem; font-weight: 400; }
+.status-missing { margin-top: .75rem; }
+.status-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); align-items: start; gap: 2rem; margin-top: 1.5rem; }
+.status-cols > section { min-width: 0; }
+.status-h { margin: 1.5rem 0 .5rem; color: var(--muted); font-size: .875rem; }
+.status-cols > section > .status-h:first-child { margin-top: 0; }
+.status-rows { border-top: 1px solid var(--divider); }
+.status-row { display: block; padding: .625rem 0; border-bottom: 1px solid var(--divider); color: var(--ink); overflow-wrap: anywhere; }
+.status-row-text { overflow-wrap: anywhere; }
+.status-row-meta { display: block; }
+.status-none { padding: .625rem 0; border-top: 1px solid var(--divider); color: var(--muted); }
+.status-table-wrap { overflow-x: auto; }
+.status-table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.status-table th { color: var(--muted); font-weight: 500; text-align: left; }
+.status-table th, .status-table td { padding: .5rem .5rem .5rem 0; vertical-align: top; }
+.status-table tbody > * { border-top: 1px solid var(--divider); }
+.status-table .status-team { color: var(--ink); font-weight: 600; white-space: nowrap; }
+.status-seat { overflow-wrap: anywhere; margin-bottom: .375rem; }
+.status-dot { display: inline-block; width: .5rem; height: .5rem; margin-right: .375rem; border-radius: 50%; background: var(--control); }
+.status-seat.is-working .status-dot { background: var(--accent); }
+.status-seat.is-alert .status-dot { background: var(--error); }
+.status-seat.is-alert .status-seat-state { color: var(--error); }
+.status-seat-state { margin-left: .375rem; color: var(--muted); }
+.status-seat-activity { display: block; margin-left: 1rem; }
+.status-seat-name { display: inline-flex; align-items: baseline; max-width: 100%; vertical-align: top; }
+.status-seat-name > span:not(.status-dot) { min-width: 0; overflow-wrap: anywhere; }
+.status-seat-role { margin-left: .375rem; color: var(--muted); font-size: .8125rem; }
+.status-self-report { color: var(--muted); }
+.status-wait { overflow-wrap: anywhere; }
+.status-machine { display: flex; justify-content: space-between; gap: .75rem; padding: .5rem 0; border-top: 1px solid var(--divider); }
+.status-machine-what { min-width: 0; overflow-wrap: anywhere; }
+.status-machine-detail { display: block; color: var(--muted); font-size: .8125rem; }
+.status-machine-state { flex: none; color: var(--accent); font-weight: 600; text-align: right; }
+.status-machine.is-warn .status-machine-state { color: var(--warning); }
+.status-machine.is-bad .status-machine-state { color: var(--error); }
+.status-machine.is-muted .status-machine-state { color: var(--muted); font-weight: 500; }
+.status-turn + .status-turn { margin-top: 1rem; }
+.status-text { font-size: .875rem; }
+.status-turn-share { display: block; width: 100%; height: .625rem; margin-top: .375rem; border-radius: .25rem; overflow: hidden; }
+.status-turn-share .owner, .status-key .owner { fill: var(--ink); }
+.status-turn-share .mail, .status-key .mail { fill: var(--accent); }
+.status-key { display: flex; flex-wrap: wrap; gap: .25rem 1rem; color: var(--muted); font-size: .8125rem; }
+.status-key i { display: inline-block; width: .5rem; height: .5rem; margin-right: .375rem; }
+.status-key i.owner { background: var(--ink); }
+.status-key i.mail { background: var(--accent); }
