@@ -425,10 +425,11 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				t.Parallel()
 				method, status := http.MethodGet, http.StatusOK
 				var body io.Reader
-				if route == "actions" {
+				switch route {
+				case "actions":
 					method, status = http.MethodPost, http.StatusOK
 					body = strings.NewReader(`{"action":"send.handle","action_id":"A-12345678-abcdefabcdef","session":"owner","kind":"todo","handle":"worker","text":"safe response"}`)
-				} else if route == "refresh" {
+				case "refresh":
 					status = http.StatusAccepted
 				}
 				request := httptest.NewRequest(method, "http://board.test/privacy-route/"+route, body)
