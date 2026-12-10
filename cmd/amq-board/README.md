@@ -1156,9 +1156,9 @@ Owner attach, detach, dismiss, cancel, reopen, answer, overrule and
 standing-order withdrawal actions resolve these public keys against the
 private exact keys; legacy raw keys still work. Source anchors use their own
 source path's basename, such as `beads:.beads:task-1`, and resolve through
-`--task`. The `amq thread --root` copy command and exact-settlement
-`amq reply --root` command keep the actual roots required for routing;
-they are built before public message projection.
+`--task`. Printed thread and settlement commands route through the
+project session rather than a raw queue root; they are built from private
+facts before public message projection.
 
 To move a retained attachment, use `detach` on its source and `attach` on
 its destination. Stored redirects, aliases, attachments and the read-only
@@ -1172,11 +1172,11 @@ and native task admissions remain owned by the configured binding. To end a
 tracked outcome, update the owning tracker, not the board.
 
 ```sh
-amq-board attach --task task-ID --message 'container:0123456789ab'
-amq-board detach --task task-ID --message 'container:0123456789ab'
-amq-board dismiss --message 'container:0123456789ab'
-amq-board cancel --scope action --message 'container:0123456789ab'
-amq-board reopen --scope action --message 'container:0123456789ab'
+amq-board attach --task task-ID --message '0123456789ab#message-id'
+amq-board detach --task task-ID --message '0123456789ab#message-id'
+amq-board dismiss --message '0123456789ab#message-id'
+amq-board cancel --scope action --message '0123456789ab#message-id'
+amq-board reopen --scope action --message '0123456789ab#message-id'
 ```
 
 Attach adds that exact message to the named task without changing other bindings.
