@@ -279,6 +279,14 @@ Prepare is read-only. For a missing path it resolves the base to an immutable co
 
 Worktree Git commands use a native executable outside the project. They drop every inherited `GIT_*` variable and SSH askpass setting, then supply only the null global config, disabled system config and attributes, disabled lazy fetch, disabled terminal prompts, and disabled optional locks. Local hooks, fsmonitor, the untracked cache and commit-signature checks are disabled. Status does not enter submodules, and locally configured checkout filters become byte-preserving conversions; filter discovery accepts at most 64 drivers. A missing promised object is never fetched during creation: AMQ returns `worktree_fetch_required` and leaves any partial checkout for inspection. Materialize the objects outside AMQ and prepare again.
 
+The selected repository's local transport configuration is still trusted.
+Shared-checkout fetches can read its remote URL, SSH command, proxy or credential
+helper configuration and included files, including executable paths. These are
+not inherited-environment overrides and are not blocked by the stable
+environment. Configure them only for the same owner and repository boundary as
+the launch; AMQ isolates inherited overrides rather than treating an untrusted
+repository's transport commands as safe to run.
+
 Session trust binds the declared path and optional declared base. The move from create to reuse, a moving resolved base, and later seat commits do not invalidate it. The prepared subject still binds the exact commit required for that creation, and Apply rechecks it before creating Git state. A tree that appears between Prepare and Apply must match that commit or remain untouched with a typed refusal.
 
 An existing, Git-registered worktree of the same repository at the exact declared path reports `action: reuse`. Its branch, current commit and dirty state are observations. Branches, agent commits, dirty files and untracked files are preserved: AMQ never resets, pulls, prunes, force-deletes, creates a branch, or switches the seat back to the main checkout. A branch also checked out in another worktree is refused. The initial base is not imposed on reuse.

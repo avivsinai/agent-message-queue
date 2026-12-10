@@ -53,6 +53,18 @@ After a base change, landing waits ten seconds and checks the evidence again
 before its single retry. After verifying the merge, `land` attempts to
 fast-forward the shared checkout. If the sync fails, `land` records the
 reason in `landing.sync_error` and still runs finish.
+It verifies the resulting branch and HEAD again. If another actor switched the
+branch between validation and the fast-forward, the landing reports the
+identity mismatch; it does not roll back the completed forward.
+
+Workspace Git commands scrub inherited Git selection and transport overrides
+and disable hooks, filters and other ordinary repository-execution channels.
+They do **not** scrub all local transport configuration: the selected
+repository's configured remote URL, SSH command, proxy or credential helpers,
+include-files and their executable paths are trusted inputs and can run during
+a fetch or push. Keep those settings within the same owner and repository
+trust boundary as launch. AMQ does not make an untrusted repository's local
+transport configuration safe to execute.
 
 ## Workspace boundary for launch
 

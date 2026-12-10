@@ -6,9 +6,14 @@ import (
 )
 
 // StableGitEnvironment removes every inherited Git override. Each command
-// selects its repository explicitly, and local Git configuration cannot turn
-// repository selection, transport, or a helper into an execution channel.
-// Ordinary process settings and fixture home overrides remain available.
+// selects its repository explicitly. Local repository configuration remains
+// in scope, including selected transport settings and helpers. Inherited
+// GIT_SSH_COMMAND, GIT_SSH, proxy/remote helpers and askpass settings are
+// removed; they must not override the selected repository's configuration.
+// This is execution isolation, not denial of repository-owned code. A
+// repository's configured SSH command or helper remains trusted to execute
+// when the selected transport needs it. Ordinary process settings and fixture
+// home overrides remain available.
 // pushRoutingGitEnvironment retains the configuration inputs that can select
 // a real push destination. Repository aliases, executable overrides, and
 // transport overrides stay excluded. The remaining keys are read only by the
