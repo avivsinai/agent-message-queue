@@ -180,8 +180,8 @@ func TestClaudeAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	}
 	env := board.Env{Dir: project, Now: time.Now, Run: captureRunner{"git worktree list --porcelain -z": []byte("worktree " + project + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}}
 	result := (ClaudeTasks{Home: filepath.Join(project, "no-such-claude-home")}).Read(context.Background(), env)
-	if result.Status != board.StatusUnavailable || result.ReadFailed {
-		t.Fatalf("absent home: status=%s readFailed=%v detail=%q", result.Status, result.ReadFailed, result.Detail)
+	if result.Status != board.StatusUnavailable || result.ReadFailed || !result.HomeAbsent {
+		t.Fatalf("absent home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
 	locked, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -192,7 +192,7 @@ func TestClaudeAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	result = (ClaudeTasks{Home: locked}).Read(context.Background(), env)
-	if result.Status == board.StatusUnavailable || !result.ReadFailed {
-		t.Fatalf("unreadable home: status=%s readFailed=%v", result.Status, result.ReadFailed)
+	if result.Status == board.StatusUnavailable || !result.ReadFailed || result.HomeAbsent {
+		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v", result.Status, result.ReadFailed, result.HomeAbsent)
 	}
 }

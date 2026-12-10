@@ -96,6 +96,13 @@ var boardViews = viewRegistry{
 		},
 	},
 	{
+		ID: "status", Title: "Status", nav: primaryNav,
+		page: statusViewPage, text: writeStatus, prepare: prepareStatus,
+		fields: func(m Model) map[string]any {
+			return map[string]any{"status": statusForModel(m)}
+		},
+	},
+	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
 		page:   func(_ *pageData, m Model) any { return buildRequestsPage(m, m.GeneratedAt) },
 		text:   func(b *strings.Builder, m Model) { writeRequests(b, m, m.GeneratedAt) },

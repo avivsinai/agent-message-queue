@@ -492,6 +492,19 @@ setting) and reads only appended lines while the file identity, header and last
 complete line match; otherwise it rereads the transcript within the usage
 window.
 
+## Status
+
+`amq-board --view status` joins one publication's check problems, declared team
+and coder activity, source coverage, open requests and lead-turn shares. Text,
+HTML and selected JSON share the same projection. Exact sessions and seats join
+role and problem evidence; an unset session does not absorb an ambiguous owner.
+
+Missing readings, optional absent tool homes and unmeasured checks stay distinct.
+Unavailable totals are withheld rather than printed as zero. Partial request
+history reads `at least N open`, and costs or lower bounds follow the same usage
+records as Cost. Status does not infer provider or local-process health, running
+models, or facts outside the publication.
+
 ## Requests
 
 Every recorded `question`, `review_request` and `todo` in AMQ history

@@ -382,6 +382,9 @@ type Result struct {
 	// from an earlier pass or absent. A healthy partial or unavailable
 	// source is false.
 	ReadFailed bool `json:"read_failed,omitempty"`
+	// HomeAbsent records a not-installed native tool home. It is a typed
+	// fact distinct from a present unreadable home or a failed source read.
+	HomeAbsent bool `json:"home_absent,omitempty"`
 	Detail     string
 	Coverage   Coverage
 	ObservedAt time.Time
