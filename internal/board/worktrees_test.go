@@ -304,3 +304,165 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		}
 	}
 }
+
+// Regression test for PR #2188: AttachRemovableWorktrees skips
+// dispatch-thread evidence reads for candidates already resolved by launch
+// journals, and worktreeSeatsFromDispatch matches multiple candidates in one
+// pass while leaving conflicting multi-seat claims unknown.
+func TestAttachRemovableWorktreesSkipsResolvedDispatchEvidenceAndMatchesCandidates(t *testing.T) {
+	ctx := t.Context()
+	tmp := t.TempDir()
+	if real, err := filepath.EvalSymlinks(tmp); err == nil {
+		tmp = real
+	}
+	origin := filepath.Join(tmp, "origin.git")
+	repo := filepath.Join(tmp, "repo")
+	wtA := filepath.Join(tmp, "wt-a")
+	wtB := filepath.Join(tmp, "wt-b")
+	wtZ := filepath.Join(tmp, "wt-z")
+	wtConflict := filepath.Join(tmp, "wt-conflict")
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v in %s failed: %v\n%s", args, dir, err, out)
+		}
+	}
+
+	runGit(tmp, "init", "--bare", "-b", "main", origin)
+	runGit(tmp, "clone", origin, repo)
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "add", "README.md")
+	runGit(repo, "commit", "-m", "initial")
+	if err := os.WriteFile(filepath.Join(repo, "README.md"), []byte("hello v2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "add", "README.md")
+	runGit(repo, "commit", "-m", "second")
+	runGit(repo, "push", "-u", "origin", "main")
+	runGit(repo, "remote", "set-head", "origin", "main")
+	// Add wtZ before wtB on the shared older commit HEAD~1, and wtA on origin/main,
+	// exercising both unique-commit reachability deduplication and deterministic ordering.
+	runGit(repo, "worktree", "add", "--detach", wtZ, "HEAD~1")
+	runGit(repo, "worktree", "add", "--detach", wtB, "HEAD~1")
+	runGit(repo, "worktree", "add", "--detach", wtA, "origin/main")
+
+	baseRoot := filepath.Join(tmp, "amq-root")
+	journalDir := filepath.Join(baseRoot, "meta", "launch")
+	if err := os.MkdirAll(journalDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	journalData, err := json.Marshal(map[string]any{
+		"plan": map[string]any{
+			"agents": []map[string]any{
+				{"handle": "agy", "cwd": wtA, "worktree": map[string]any{"path": wtA, "action": "create"}},
+				{"handle": "codex", "cwd": wtB, "worktree": map[string]any{"path": wtB, "action": "create"}},
+				{"handle": "claude", "cwd": wtZ, "worktree": map[string]any{"path": wtZ, "action": "create"}},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(journalDir, "journal.json"), journalData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// With wtA already attributed by launch_journal, AttachRemovableWorktrees
+	// must not touch lazy dispatch evidence files.
+	evidence := &messageSource{
+		ctx:    ctx,
+		store:  Store{Dir: filepath.Join(tmp, "missing-evidence-store")},
+		values: map[string]Message{},
+	}
+	state := Snapshot{
+		BaseRoot: baseRoot,
+		Messages: map[string]Message{
+			"w1": {
+				Key:          "w1",
+				Thread:       "work/sample",
+				Kind:         "status",
+				From:         "codex",
+				EvidenceHash: "deadbeef",
+				Created:      "2026-12-10T10:00:00Z",
+			},
+		},
+		evidence: evidence,
+	}
+	model := Model{Dir: repo, GeneratedAt: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
+	state.AttachRemovableWorktrees(ctx, &model)
+	if err := state.EvidenceError(); err != nil {
+		t.Fatalf("AttachRemovableWorktrees read dispatch evidence for launch-resolved candidate: %v", err)
+	}
+	if len(model.RemovableWorktrees) != 3 ||
+		model.RemovableWorktrees[0].Path != wtA || model.RemovableWorktrees[0].Seat != "agy" ||
+		model.RemovableWorktrees[1].Path != wtB || model.RemovableWorktrees[1].Seat != "codex" ||
+		model.RemovableWorktrees[2].Path != wtZ || model.RemovableWorktrees[2].Seat != "claude" {
+		t.Fatalf("RemovableWorktrees = %+v, want sorted [wtA=agy, wtB=codex, wtZ=claude]", model.RemovableWorktrees)
+	}
+
+	// Single-pass candidate matching across context and worktree= lines,
+	// preserving unknown attribution when two seats claim the same worktree.
+	dispatchState := Snapshot{
+		BaseRoot: baseRoot,
+		Messages: map[string]Message{
+			"m1": {
+				Key:     "m1",
+				Thread:  "work/one",
+				Kind:    "status",
+				From:    "codex",
+				Context: map[string]any{"worktree_created": wtA},
+				Created: "2026-12-10T10:00:00Z",
+			},
+			"m2": {
+				Key:     "m2",
+				Thread:  "work/two",
+				Kind:    "status",
+				From:    "claude",
+				Body:    "created\n  worktree=" + wtB + "\n",
+				Created: "2026-12-10T10:01:00Z",
+			},
+			"m3": {
+				Key:     "m3",
+				Thread:  "work/three",
+				Kind:    "status",
+				From:    "codex",
+				Body:    "worktree=" + wtConflict + "\n",
+				Created: "2026-12-10T10:02:00Z",
+			},
+			"m4": {
+				Key:     "m4",
+				Thread:  "work/four",
+				Kind:    "status",
+				From:    "claude",
+				Context: map[string]any{"worktree_created": wtConflict},
+				Created: "2026-12-10T10:03:00Z",
+			},
+		},
+	}
+	candidates := []workspace.WorktreeAuditEntry{
+		{Path: wtA},
+		{Path: wtB},
+		{Path: wtConflict},
+	}
+	matches := dispatchState.worktreeSeatsFromDispatch(candidates, &model)
+	if seat, ok := singleSeat(matches[wtA]); !ok || seat != "codex" {
+		t.Fatalf("wtA match = %v, want codex", matches[wtA])
+	}
+	if seat, ok := singleSeat(matches[wtB]); !ok || seat != "claude" {
+		t.Fatalf("wtB match = %v, want claude", matches[wtB])
+	}
+	if seat, ok := singleSeat(matches[wtConflict]); ok {
+		t.Fatalf("wtConflict matched single seat %q, want ambiguous/unknown", seat)
+	}
+}
