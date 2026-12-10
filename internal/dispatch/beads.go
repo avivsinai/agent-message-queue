@@ -147,14 +147,22 @@ func claimLost(item string, err error) bool {
 // Assign updates only the card generation dispatch read. Another queue may
 // hold its own item lock, so the tracker precondition is the shared commit.
 func (b Beads) Assign(item, status, assignee, seat string) error {
-	_, err := b.Run([]string{"bd", "update", item, "--assignee", seat, "--status", "in_progress", "--if-status", status, "--if-assignee", assignee})
-	return trackerPreconditionError(item, err)
+	return b.updateGeneration(item, status, assignee, seat, false)
 }
 
 // Move transfers only the holder generation dispatch read. The caller
 // authorizes the move while holding its queue-local item lock.
-func (b Beads) Move(item, from, seat string) error {
-	_, err := b.Run([]string{"bd", "update", item, "--assignee", seat, "--status", "in_progress", "--force", "--if-assignee", from})
+func (b Beads) Move(item, status, assignee, seat string) error {
+	return b.updateGeneration(item, status, assignee, seat, true)
+}
+
+func (b Beads) updateGeneration(item, status, assignee, seat string, force bool) error {
+	argv := []string{"bd", "update", item, "--assignee", seat, "--status", "in_progress"}
+	if force {
+		argv = append(argv, "--force")
+	}
+	argv = append(argv, "--if-status", status, "--if-assignee", assignee)
+	_, err := b.Run(argv)
 	return trackerPreconditionError(item, err)
 }
 
