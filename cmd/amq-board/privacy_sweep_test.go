@@ -250,8 +250,6 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				args := []string{name}
 				if child != "" {
 					args = append(args, child)
-				} else if name == "service" {
-					// The service usage error is also a live CLI boundary.
 				}
 				if name == "serve" {
 					args = append(args, "--help")
