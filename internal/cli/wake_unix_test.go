@@ -411,6 +411,7 @@ func liveWakeOwnerObservationForTest() wakeOwnerObservation {
 
 func writeExecutableForTest(t *testing.T, name string) string {
 	t.Helper()
+	requireInjectViaFixtureHome(t)
 	return writeExecutableScriptForTest(t, name, "#!/bin/sh\nexit 0\n")
 }
 
@@ -2309,6 +2310,7 @@ func TestRunWakeWithLoopPersistsInjectViaWakeOwnerFromEnv(t *testing.T) {
 }
 
 func TestRunWakeWithLoopPersistsResolvedLeafSymlinkInjectViaPath(t *testing.T) {
+	requireInjectViaFixtureHome(t)
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatalf("EnsureRootDirs: %v", err)
@@ -3584,6 +3586,7 @@ func TestWakeInjectionPreconditionCheckSurfacesLegacyCapabilityChangeWithoutInje
 // A failed interrupt-key injector is terminal for an unchanged cohort; a new
 // message is a new cohort (audit 2026-11-10).
 func TestNotifyNewMessagesFailedInterruptKeyInjectorRunsOncePerCohort(t *testing.T) {
+	requireInjectViaFixtureHome(t)
 	root := secureTempDirForTest(t)
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
