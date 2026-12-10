@@ -754,7 +754,22 @@ func TestUpSendingExchangeDoesNotArmSecondDial(t *testing.T) {
 		time.Sleep(time.Millisecond)
 	}
 	// The armed dial runs and settles; the record stays, so the interval
-	// pull would dial again only after a minute.
+	// pull would dial again only after a minute. Wait for the dial to
+	// actually start (pullAt is stamped at start) before waiting for it
+	// to settle: running is false before the start tick too.
+	deadline = time.Now().Add(time.Second)
+	for {
+		scheduler.mu.Lock()
+		started := !scheduler.peers["linux"].pullAt.IsZero()
+		scheduler.mu.Unlock()
+		if started {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("armed dial never started")
+		}
+		time.Sleep(time.Millisecond)
+	}
 	waitUpDialIdle(t, scheduler, "linux")
 	// A sending exchange writes its transfer file through a tmp rename.
 	// That is this host's own exchange output: it must not arm a second
