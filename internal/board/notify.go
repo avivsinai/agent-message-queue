@@ -158,6 +158,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			now = plan.Now()
 		}
 		canPrune := !stale
+		if !stale && migrateLegacyModelErrorDeliveries(delivered, report.Problems, plan.Session) {
+			if err := plan.Store.writeDelivered(delivered); err != nil {
+				return err
+			}
+		}
 		active := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
 			if err := plan.Store.writeDelivered(delivered); err != nil {
@@ -363,7 +368,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if entry.Session != plan.Session {
 					continue
 				}
-				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
 					delete(delivered, entry)
 					changed = true
 				}
