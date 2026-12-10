@@ -972,13 +972,15 @@ row count without printing message evidence. Incomplete history prints
 
 Each row has the native task ID, delivery event ID, session and seat,
 repository label, canonical `owner/repo` when known, full SHA, size, delivery
-time, and reason codes. A delivery and review must have the same native
-namespace, equal `task:<id>` label and `context.task`, and a strictly later
-review timestamp. A later delivery starts a new review cohort. Identical
-claims at one timestamp, seat, and SHA count once; conflicting same-time SHAs
-or review verdicts stay unknown. Missing or malformed verdicts never become
-passes. Message bodies, native task namespaces, and checkout paths are not
-included.
+time, and reason codes. A review must have the same base namespace and an
+actual copy in the delivery's session root. Session names must also match
+when both records provide them. Equal `task:<id>` labels and `context.task`
+and a strictly later review timestamp are required. One copied review joins
+only one delivery: canonical scope first, then copies in root/session order.
+A later delivery starts a new review cohort. Identical claims at one
+timestamp, seat, and SHA count once; conflicting same-time SHAs or review
+verdicts stay unknown. Missing or malformed verdicts never become passes.
+Message bodies, native task namespaces, and checkout paths are not included.
 
 `ci` comes only from the published GitHub projection at the same canonical
 repository and full SHA. `SUCCESS`, `FAILURE`, `ERROR`, and `PENDING` remain

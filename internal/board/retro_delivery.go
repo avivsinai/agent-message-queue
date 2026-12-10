@@ -69,7 +69,7 @@ type RetroDeliveryCoverage struct {
 	Reasons map[string]int `json:"reasons"`
 }
 
-type retroDeliveryTaskKey struct{ namespace, task string }
+type retroDeliveryTaskKey = modelTaskKey
 
 type retroDeliveryClaimKey struct {
 	task retroDeliveryTaskKey
@@ -156,7 +156,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		if !event.at.Before(through) {
 			continue
 		}
-		key := retroDeliveryTaskKey{namespace: event.namespace, task: event.task}
+		key := event.taskKey()
 		switch event.kind {
 		case modelEventDelivered:
 			claim := retroDeliveryClaimKey{task: key, at: event.at, seat: event.seat, sha: event.sha}
@@ -224,11 +224,26 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			}
 			report.Rows = append(report.Rows, row)
 		case modelEventReviewed:
-			index, ok := current[key]
-			if !ok || index < 0 || !event.taskLink || event.namespace == "" {
+			if !event.taskLink || event.namespace == "" {
 				continue
 			}
-			reviews[index].add(event)
+			scopes := event.scopes
+			if len(scopes) == 0 {
+				root := event.root
+				if root == "" {
+					root = event.namespace
+				}
+				scopes = []modelEventScope{{root: root}}
+			}
+			for _, scope := range scopes {
+				scopeKey := retroDeliveryTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
+				index, ok := current[scopeKey]
+				if !ok || index < 0 {
+					continue
+				}
+				reviews[index].add(event)
+				break
+			}
 		}
 	}
 	for i := range report.Rows {

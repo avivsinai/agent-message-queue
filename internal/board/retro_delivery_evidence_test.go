@@ -154,6 +154,74 @@ func TestRetroDeliveryDoesNotReadEvidenceAfterCallerClock(t *testing.T) {
 	}
 }
 
+func TestRetroDeliveryReviewDoesNotCrossSession(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-session-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-session", strings.Repeat("a", 40), "S"), "task:t-session")
+	modelHistoryEvent(t, &state, created, "r-session-b", "beta", "beta-lead", "review_response", 31, modelHistoryReview("t-session", "pass", 1, false), "task:t-session")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-session-a")
+	if row.Review != nil || !slices.Contains(row.Reasons, "not_reviewed") {
+		t.Fatalf("beta review joined alpha delivery: %+v", row)
+	}
+}
+
+func TestRetroDeliveryLaterSessionDoesNotStealReview(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-owner-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-owner", strings.Repeat("a", 40), "S"), "task:t-owner")
+	modelHistoryEvent(t, &state, created, "d-owner-b", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-owner", strings.Repeat("b", 40), "M"), "task:t-owner")
+	modelHistoryEvent(t, &state, created, "r-owner-a", "alpha", "alpha-lead", "review_response", 32, modelHistoryReview("t-owner", "fix", 1, false), "task:t-owner")
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	a, b := retroDeliveryRow(t, report, "d-owner-a"), retroDeliveryRow(t, report, "d-owner-b")
+	if a.Review == nil || a.Review.Verdict != "fix" {
+		t.Fatalf("alpha lost its own review: %+v", a)
+	}
+	if b.Review != nil {
+		t.Fatalf("alpha review moved to beta delivery: %+v", b)
+	}
+}
+
+func TestRetroDeliveryCopiedReviewSettlesOneDeliveryInStableOrder(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		copies []string
+	}{{name: "alpha first", copies: []string{"gamma", "alpha", "beta"}}, {name: "beta first", copies: []string{"beta", "gamma", "alpha"}}} {
+		t.Run(test.name, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			modelHistoryEvent(t, &state, created, "d-copy-alpha", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-copy", strings.Repeat("a", 40), "S"), "task:t-copy")
+			modelHistoryEvent(t, &state, created, "d-copy-beta", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-copy", strings.Repeat("b", 40), "M"), "task:t-copy")
+			modelHistoryEvent(t, &state, created, "r-copy", "gamma", "alpha-lead", "review_response", 32, modelHistoryReview("t-copy", "pass", 1, false), "task:t-copy")
+			review := state.Messages[state.BaseRoot+"#r-copy"]
+			for _, session := range test.copies {
+				review.Copies = append(review.Copies, MessageCopy{Root: state.BaseRoot, Session: session})
+			}
+			state.Messages[review.Key] = review
+			until := created.Add(90 * time.Minute)
+			report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+			joined := 0
+			for _, row := range report.Rows {
+				if row.Review != nil {
+					joined++
+				}
+			}
+			if joined != 1 || retroDeliveryRow(t, report, "d-copy-alpha").Review == nil || retroDeliveryRow(t, report, "d-copy-beta").Review != nil {
+				t.Fatalf("copied review join is not stable and singular: %+v", report.Rows)
+			}
+		})
+	}
+}
+
+func TestRetroDeliveryIncompleteSHAKeepsSessionScope(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-incomplete-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-incomplete", "short", "S"), "task:t-incomplete")
+	modelHistoryEvent(t, &state, created, "r-incomplete-b", "beta", "beta-lead", "review_response", 31, modelHistoryReview("t-incomplete", "pass", 1, false), "task:t-incomplete")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-incomplete-a")
+	if row.SHA != nil || row.Review != nil || !slices.Contains(row.Reasons, "sha_unavailable") || !slices.Contains(row.Reasons, "not_reviewed") {
+		t.Fatalf("invalid-SHA delivery crossed sessions: %+v", row)
+	}
+}
+
 func TestRetroDeliverySameMessageIDAcrossNamespaces(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	modelHistoryEvent(t, &state, created, "shared-delivery", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("task-shared-a", strings.Repeat("a", 40), "S"), "task:task-shared-a")
