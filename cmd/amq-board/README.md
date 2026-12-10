@@ -1155,11 +1155,11 @@ and native task admissions remain owned by the configured binding. To end a
 tracked outcome, update the owning tracker, not the board.
 
 ```sh
-amq-board attach --task task-ID --message '/canonical/base#message-id'
-amq-board detach --task task-ID --message '/canonical/base#message-id'
-amq-board dismiss --message '/canonical/base#message-id'
-amq-board cancel --scope action --message '/canonical/base#message-id'
-amq-board reopen --scope action --message '/canonical/base#message-id'
+amq-board attach --task task-ID --message '0123456789ab#message-id'
+amq-board detach --task task-ID --message '0123456789ab#message-id'
+amq-board dismiss --message '0123456789ab#message-id'
+amq-board cancel --scope action --message '0123456789ab#message-id'
+amq-board reopen --scope action --message '0123456789ab#message-id'
 ```
 
 Attach adds that exact message to the named task without changing other bindings.
