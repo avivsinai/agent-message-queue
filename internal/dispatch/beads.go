@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
@@ -143,16 +144,29 @@ func claimLost(item string, err error) bool {
 		strings.HasPrefix(reason, "issue not claimable: status ")
 }
 
-func (b Beads) Assign(item, seat string) error {
-	_, err := b.Run([]string{"bd", "update", item, "--assignee", seat, "--status", "in_progress"})
-	return err
+// Assign updates only the card generation dispatch read. Another queue may
+// hold its own item lock, so the tracker precondition is the shared commit.
+func (b Beads) Assign(item, status, assignee, seat string) error {
+	return b.updateGeneration(item, status, assignee, seat)
 }
 
-// Move transfers a card the authorized predecessor already holds. bd's
-// holder guard requires --force; the caller compares the current holder
-// while holding the item lock rather than using --if-assignee with --force.
-func (b Beads) Move(item, _, seat string) error {
-	_, err := b.Run([]string{"bd", "update", item, "--assignee", seat, "--status", "in_progress", "--force"})
+// Move transfers only the holder generation dispatch read. The caller
+// authorizes the move while holding its queue-local item lock.
+func (b Beads) Move(item, status, assignee, seat string) error {
+	return b.updateGeneration(item, status, assignee, seat)
+}
+
+func (b Beads) updateGeneration(item, status, assignee, seat string) error {
+	argv := []string{"bd", "update", item, "--assignee", seat, "--status", "in_progress", "--if-status", status, "--if-assignee", assignee}
+	_, err := b.Run(argv)
+	return trackerPreconditionError(item, err)
+}
+
+func trackerPreconditionError(item string, err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 13 {
+		return exitcode.ActionRequiredError("card %s changed after dispatch read it; another queue assigned it first", item)
+	}
 	return err
 }
 func (b Beads) Close(item, reason string) error {

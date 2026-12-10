@@ -1225,12 +1225,12 @@ Use "amq session <subcommand> --help" for details.
 $ amq peer --help
 amq peer - Operator-only pairing
 
-amq peer pair execs amq-bridge peer add and prints the local pairing line.
-It writes nothing until --confirm-fingerprint matches the peer line.
+amq peer pair pins a peer line, or pairs both ends through an operator dial record.
+Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints.
 Agents do not run peer pair, peer add, or peer remove.
 
 Subcommands:
-  pair  Pin a peer line and print the local line
+  pair  Pin a peer line or pair both ends over dial
 
 Examples:
   amq peer pair --confirm-fingerprint abcdefghijklmnopqrstuvwxyz --allow-in codex 'amq1:box:...'
@@ -3085,16 +3085,26 @@ Options:
         comma-separated local handles that this peer may deliver to
   -confirm-fingerprint string
         26-character fingerprint that must match before the pin is written
+  -dial string
+        peer host in the operator dial record
   -from-line string
         pairing line from amq-bridge peer line
   -json
         Emit JSON output
   -me string
         Agent handle (or AM_ME)
+  -remote-allow-in string
+        remote handles this host may deliver to
+  -remote-bin string
+        absolute remote amq-bridge path for first-time pairing
+  -remote-root string
+        remote AMQ root for first-time pairing
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+  -timeout duration
+        remote command timeout (default 1m0s)
 ```
 
 ## amq route explain

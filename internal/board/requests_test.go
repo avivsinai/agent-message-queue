@@ -2,6 +2,7 @@ package board
 
 import (
 	"html"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -188,24 +189,30 @@ func renderedOwnerPanels(t *testing.T, m Model) []string {
 		t.Fatal("missing Inbox text section")
 	}
 	section, _, _ = strings.Cut(section, "\n== ")
-	_, panel, found := strings.Cut(html, `id="needs-you"`)
+	_, panel, found := strings.Cut(html, `<div class="inbox-decisions">`)
 	if !found {
-		t.Fatal("missing Needs you HTML panel")
+		t.Fatal("missing Inbox decisions panel")
 	}
-	panel, _, _ = strings.Cut(panel, "</section>")
+	panel, _, _ = strings.Cut(panel, `<details class="inbox-answered`)
 	return []string{section, panel}
 }
 
-// The first real project run of 0.154.0 showed 13 owner requests from two to
-// four months ago that the ordinary workflow could no longer close.
-func TestExpiredOwnerQuestionLeavesNeedsYouAndHeadline(t *testing.T) {
+// Expired requests stay out of the current count, but unresolved owner
+// questions remain answerable in the folded older-obligation group.
+func TestExpiredOwnerQuestionStaysInOlderObligationsWithoutCurrentCount(t *testing.T) {
 	q := requestMessage("expired", "question", "work", "lead", []string{reservedHuman}, "s1", requestNow.Add(-60*24*time.Hour))
 	m := requestSnapshot(q).Project(DefaultConfig(), requestNow, "test")
 	m.PublishedAt = requestNow
 	m.Stale = false
+	if m.Inbox.Older == nil || len(m.Inbox.Older.Owner) != 1 || len(m.Inbox.Older.Owner[0].Answer) == 0 {
+		t.Fatalf("expired owner question lost its answer: %+v", m.Inbox.Older)
+	}
 	for _, panel := range renderedOwnerPanels(t, m) {
-		if strings.Contains(panel, q.Subject) {
-			t.Errorf("expired owner question visible: %s", panel)
+		if !strings.Contains(panel, q.Subject) {
+			t.Errorf("older owner question not visible: %s", panel)
+		}
+		if strings.Contains(panel, "1 wait") {
+			t.Errorf("older owner question became current: %s", panel)
 		}
 	}
 	var text strings.Builder
@@ -254,6 +261,108 @@ func TestRequestResolvedTaskRefDoesNotLoseOwners(t *testing.T) {
 // The reduced obligation, not "no reply observed", selects the exact command.
 // Field: obligations for a closed bead or merged PR were triaged by hand.
 // The reduced obligation and evidence, not prose, produce a one-request command.
+func TestExpiredResolvedRequestUsesExistingSettlementSelection(t *testing.T) {
+	routed := requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-60*24*time.Hour))
+	s := requestSnapshot(routed)
+	s.Tasks["bead-x"] = Task{ID: "bead-x", Attachments: []string{routed.Key}, Fact: Item{State: StateDone}}
+	view := s.RequestView(requestNow)
+	r := view.Older[0]
+	if r.Open || !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "reviewer" || r.Settlement == nil || r.Settlement.RequestID != routed.ID {
+		t.Fatalf("older resolved request = %+v", r)
+	}
+	selected := SettledRequests(view, "reviewer", "s1", "/base/s1", nil)
+	if len(selected) != 1 || selected[0].NotYours || selected[0].Settlement == nil {
+		t.Fatalf("exact local settlement selection = %+v", selected)
+	}
+	if got := SettledRequests(view, "reviewer", "", "/base/s1", nil); len(got) != 1 || !got[0].NotYours || got[0].Settlement == nil {
+		t.Fatalf("base seat inherited child authority: %+v", got)
+	}
+	done := requestMessage("done", "status", routed.Thread, "reviewer", []string{"builder"}, "s1", requestNow, routed.ID)
+	done.Labels = []string{"done"}
+	done.Notify = format.NotifyPassive
+	after := requestSnapshot(routed, done)
+	after.Tasks = s.Tasks
+	closed := after.RequestView(requestNow)
+	if len(closed.Older) != 1 || closed.Older[0].Open || closed.Older[0].StaleResolved || closed.Older[0].Settlement != nil || closed.Older[0].ObligationState != ObligationClosed {
+		t.Fatalf("precise reply did not close only the older request: %+v", closed.Older)
+	}
+}
+
+// The answered fixture keeps the decision column open through both history
+// groups; Mail is the sibling column, not a child of a prematurely closed row.
+func TestAnsweredAndMailStayInsideInboxColumns(t *testing.T) {
+	now := requestNow
+	m := Model{GeneratedAt: now, Inbox: Inbox{
+		Answered: []AnsweredItem{{ID: "answered", Title: "Answered"}},
+		Decided:  []DecidedRecord{{ID: "decision", Title: "Decision", Since: now}},
+		Mail:     []OwnerMail{{Session: "s1", Unread: 1, OldestAgeSeconds: 60}},
+	}}
+	data := buildPage(m, "")
+	data.WriteToken = "live-token"
+	var out strings.Builder
+	if err := writePage(&out, m, data, boardViews, loadPageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	if !hasHTMLParentClass(out.String(), "inbox-answered", "inbox-decisions") ||
+		!hasHTMLParentClass(out.String(), "inbox-decided", "inbox-decisions") ||
+		!hasHTMLParentClass(out.String(), "inbox-mail", "inbox-layout") {
+		t.Fatal("answered, decided, or mail escaped its inbox column")
+	}
+}
+
+// hasHTMLParentClass tracks the template's three container element types;
+// void elements and inline markup never change the container stack.
+func hasHTMLParentClass(document, childClass, parentClass string) bool {
+	start := strings.Index(document, `class="inbox-layout"`)
+	if start < 0 {
+		return false
+	}
+	body := document[strings.LastIndex(document[:start], "<"):]
+	type element struct {
+		name    string
+		classes []string
+	}
+	var stack []element
+	for pos := 0; ; {
+		start := strings.Index(body[pos:], "<")
+		if start < 0 {
+			return false
+		}
+		start += pos
+		end := strings.Index(body[start:], ">")
+		if end < 0 {
+			return false
+		}
+		end += start
+		tag := body[start+1 : end]
+		pos = end + 1
+		closing := strings.HasPrefix(tag, "/")
+		name := strings.Fields(strings.TrimPrefix(tag, "/"))[0]
+		if name != "div" && name != "section" && name != "details" {
+			continue
+		}
+		if closing {
+			for i := len(stack) - 1; i >= 0; i-- {
+				if stack[i].name == name {
+					stack = stack[:i]
+					break
+				}
+			}
+			continue
+		}
+		var classes []string
+		if at := strings.Index(tag, `class="`); at >= 0 {
+			rest := tag[at+len(`class="`):]
+			value, _, _ := strings.Cut(rest, `"`)
+			classes = strings.Fields(value)
+		}
+		if slices.Contains(classes, childClass) && len(stack) > 0 && slices.Contains(stack[len(stack)-1].classes, parentClass) {
+			return true
+		}
+		stack = append(stack, element{name: name, classes: classes})
+	}
+}
+
 func TestRequestResolvedTaskCarriesAnExactSettleCommand(t *testing.T) {
 	routed := requestMessage("review", "review_request", "p2p/builder__reviewer", "builder", []string{"reviewer"}, "s1", requestNow.Add(-time.Hour))
 	s := requestSnapshot(routed)
@@ -414,8 +523,8 @@ func TestRequestShowsLatestPartialHandbackBesideBoundTaskAndObligation(t *testin
 	if strings.Contains(expPage, "obligation closed") || strings.Contains(expText, "obligation closed") {
 		t.Fatalf("expired partial request falsely claimed obligation closed:\n%s", expText)
 	}
-	if !strings.Contains(expPage, "obligation out of window") || !strings.Contains(expText, "obligation out of window") {
-		t.Fatalf("expired partial request did not report out of window:\n%s", expText)
+	if !strings.Contains(expPage, "open before the obligation window") || !strings.Contains(expText, "open before the obligation window") {
+		t.Fatalf("out of window now reports open before the obligation window:\n%s", expText)
 	}
 
 	// Review finding (agent-message-queue-4x4f): an empty-body status whose

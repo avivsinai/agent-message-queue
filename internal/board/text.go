@@ -309,6 +309,23 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 			fmt.Fprintf(b, "    read: %s\n", mail.Read.commandWithHint())
 		}
 	}
+	if older := inbox.Older; older != nil {
+		fmt.Fprintf(b, "\n  Open before the %s obligation window: %d · %d for you · %d for live agent seats · %d for off or dormant seats · %d for unknown seats\n", formatConfiguredDuration(older.Window), older.Total, len(older.Owner), older.Live, older.OffOrDormant, older.Unknown)
+		fmt.Fprintln(b, "    Not current waiting items, Floor alerts, or owed mail. Off or dormant does not claim retirement; unknown means station evidence is missing or unreadable.")
+		for _, it := range older.Owner {
+			fmt.Fprintf(b, "    %s · from %s · %s\n", cleanTitle(it.Title), clean(it.From), age(now.Sub(it.Since)))
+			for _, action := range it.Answer {
+				fmt.Fprintf(b, "      %s: %s\n", action.Label, action.Command)
+			}
+			if it.Read != nil {
+				fmt.Fprintf(b, "      read: %s\n", it.Read.Command)
+			}
+		}
+		for _, agent := range older.Agents {
+			state := strings.ReplaceAll(string(agent.State), "_", " ")
+			fmt.Fprintf(b, "    %s: %d · %s\n", participantLabel(agent.Participant), agent.Count, state)
+		}
+	}
 	if om := inbox.OldMail; om != nil {
 		fmt.Fprintf(b, "  mail older than the obligation age: %d unread in %d sessions, oldest %s\n", om.Unread, om.Sessions, age(seconds(om.OldestAgeSeconds)))
 	}
