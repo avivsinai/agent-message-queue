@@ -17,6 +17,7 @@ const Schema = "amq/board/v3"
 // retained in the private snapshot for Floor evidence.
 func (m Model) MarshalJSON() ([]byte, error) {
 	m.Usage = publicUsageView(m.Usage)
+	m.Project = projectLabel(m.Project, m.Dir)
 	type publicModel Model
 	return json.Marshal(publicModel(m))
 }
@@ -141,9 +142,10 @@ type Model struct {
 	Projects    *ProjectSet `json:"projects,omitempty"`
 	GeneratedAt time.Time   `json:"generated_at"`
 	Version     string      `json:"version"`
-	Dir         string      `json:"dir"`
-	Project     string      `json:"project,omitempty"`
-	Sessions    []string    `json:"sessions"`
+	// Dir is private routing evidence. Public faces use projectLabel instead.
+	Dir      string   `json:"-"`
+	Project  string   `json:"project,omitempty"`
+	Sessions []string `json:"sessions"`
 	// LaunchSessions carries managed launch facts for team actions.
 	LaunchSessions []SessionInfo `json:"launch_sessions,omitempty"`
 	Sources        []SourceView  `json:"sources"`

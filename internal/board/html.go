@@ -212,7 +212,7 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: m.Dir, GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}}
+	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true
@@ -407,10 +407,7 @@ func buildPage(m Model, regenerate string) pageData {
 		confirmed = confirmationTime(m).Format(time.RFC3339)
 		clock = published.Local().Format("Jan 2, 15:04 MST")
 	}
-	project := m.Project
-	if project == "" {
-		project = m.Dir
-	}
+	project := projectLabel(m.Project, m.Dir)
 	p := pageData{
 		AnswerLimit:       answerTextLimit(),
 		OwnerSendMaxBytes: answerTextMaxBytes,
@@ -432,7 +429,7 @@ func buildPage(m Model, regenerate string) pageData {
 		RosterNote:      clean(m.RosterNote),
 		Regenerate:      regenerate,
 		Version:         clean(m.Version),
-		Dir:             clean(m.Dir),
+		Dir:             project,
 	}
 	if hasControl(regenerate) {
 		// A line with a control character would not paste as one command.

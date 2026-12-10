@@ -343,10 +343,7 @@ func writeHeader(b *strings.Builder, m Model, counts []string, overview bool, no
 		b.WriteString(StalenessText(m) + "\n")
 	}
 
-	project := m.Project
-	if project == "" {
-		project = m.Dir
-	}
+	project := projectLabel(m.Project, m.Dir)
 	if health := HealthLine(m, m.GeneratedAt); health != "" {
 		if overview {
 			counts = append([]string{health}, counts...)

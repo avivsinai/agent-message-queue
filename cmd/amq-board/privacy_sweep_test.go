@@ -15,7 +15,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -30,7 +32,8 @@ import (
 
 // privacySweep exercises the real command and HTTP boundaries. Synthetic
 // identifiers occupy valid native roles so joins place them in the ordinary
-// text, machine and page outputs. Private paths are not command arguments.
+// text, machine and page outputs. Roster and usage paths are not command
+// arguments. Root and service-home arguments have separate tracked debts.
 type privacySweep struct {
 	exe, dir   string
 	env        []string
@@ -40,6 +43,8 @@ type privacySweep struct {
 	store      board.Store
 	key        string
 	claudeHome string
+	knownHits  map[knownPrivacyLeak]int
+	knownMu    *sync.Mutex
 }
 
 var (
@@ -223,17 +228,123 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + f.rootDir,
 		"AM_ME=user", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "SystemRoot=" + os.Getenv("SystemRoot")}
-	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: model.Catalogue, store: f.store, key: f.key, claudeHome: claudeHome, markers: map[string]string{
+	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: model.Catalogue, store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{
 		"claude-list": claudeList, "codex-thread": codexThread, "native-session": nativeSession,
-		"conversation-id": conversationID, "home": privateHome,
+		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
+		"actual-home": home,
 	}}
+}
+
+type knownPrivacyLeak struct {
+	face, field, class, followUp string
+}
+
+func privacyLeakLocations(output []byte, marker, class string) []string {
+	var value any
+	if json.Unmarshal(output, &value) == nil {
+		var fields []string
+		var walk func(any, string)
+		walk = func(v any, path string) {
+			switch v := v.(type) {
+			case map[string]any:
+				keys := make([]string, 0, len(v))
+				for key := range v {
+					keys = append(keys, key)
+				}
+				sort.Strings(keys)
+				for _, key := range keys {
+					walk(v[key], path+"."+key)
+				}
+			case []any:
+				for i, child := range v {
+					walk(child, fmt.Sprintf("%s[%d]", path, i))
+				}
+			case string:
+				if strings.Contains(v, marker) {
+					fields = append(fields, path)
+				}
+			}
+		}
+		walk(value, "$")
+		for i := range fields {
+			fields[i] = privacyArrayIndex.ReplaceAllString(fields[i], "[]")
+		}
+		return fields
+	}
+	var fields []string
+	messageKey := regexp.MustCompile(regexp.QuoteMeta(marker) + `[^"'\s<]*#`)
+	for _, line := range strings.Split(string(output), "\n") {
+		if !strings.Contains(line, marker) {
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		switch {
+		case strings.Contains(line, "--root "+marker), strings.Contains(line, "--root="+marker):
+			fields = append(fields, "arg:--root")
+		case messageKey.MatchString(line):
+			fields = append(fields, "field:Message.Key")
+		case strings.Contains(line, "<summary>Related records</summary>"):
+			fields = append(fields, "field:SourceFact.Alias")
+		case strings.Contains(line, `class="cmd"`), strings.Contains(line, `class="item-action"`),
+			strings.HasPrefix(trimmed, "show bead:"), strings.HasPrefix(trimmed, "copy command:"), strings.HasPrefix(trimmed, "claim bead:"):
+			fields = append(fields, "field:Action.Command")
+		case strings.HasPrefix(trimmed, "source "):
+			fields = append(fields, "field:Item.Namespace")
+		case strings.Contains(line, ".plist"):
+			fields = append(fields, "field:Service.PlanPath")
+		case strings.HasPrefix(trimmed, "Board route is the base session of "):
+			fields = append(fields, "field:Service.Route")
+		default:
+			fields = append(fields, "line:"+strings.TrimSpace(strings.ReplaceAll(line, marker, "<"+class+">")))
+		}
+	}
+	return fields
+}
+
+var privacyArrayIndex = regexp.MustCompile(`\[\d+\]`)
+
+func privacyLeakFace(name string) string {
+	face := strings.TrimPrefix(name, "TestEveryPublicOutputHidesPrivateHarnessIdentifiers/")
+	parts := strings.Split(face, "/")
+	if len(parts) == 3 && parts[0] == "selected_cards" {
+		return "selected_cards/" + parts[2]
+	}
+	return face
+}
+
+func privacyLeakFollowUp(face, field, class string) string {
+	if class == "home" || class == "actual-home" && !strings.HasPrefix(face, "service_") && !strings.Contains(face, "claude-list") {
+		return "#2137"
+	}
+	lower := strings.ToLower(field)
+	if strings.Contains(lower, "key") || strings.HasSuffix(lower, ".id") || strings.HasSuffix(lower, ".root") ||
+		strings.Contains(lower, ".message.namespace") || strings.Contains(lower, "admission_anchors") {
+		return "t-leak-message-key"
+	}
+	if strings.Contains(lower, "command") || strings.Contains(lower, ".argv") || strings.Contains(field, "arg:--root") {
+		return "t-leak-argv-root"
+	}
+	return "t-leak-plan-paths"
 }
 
 func (p privacySweep) check(t *testing.T, label string, output []byte) {
 	t.Helper()
-	for name, marker := range p.markers {
-		if bytes.Contains(output, []byte(marker)) {
-			t.Errorf("%s leaks %s %q", label, name, marker)
+	face := privacyLeakFace(t.Name())
+	for class, marker := range p.markers {
+		fields := privacyLeakLocations(output, marker, class)
+		if len(fields) == 0 && bytes.Contains(output, []byte(marker)) {
+			fields = []string{"unparsed"}
+		}
+		for _, field := range fields {
+			leak := knownPrivacyLeak{face: face, field: field, class: class, followUp: privacyLeakFollowUp(face, field, class)}
+			if slices.Contains(knownPrivacyLeaks, leak) {
+				p.knownMu.Lock()
+				p.knownHits[leak]++
+				p.knownMu.Unlock()
+				continue
+			}
+			t.Logf("LEAK face=%q class=%q field=%q followUp=%q", face, class, field, privacyLeakFollowUp(face, field, class))
+			t.Errorf("%s leaks %s %q", label, class, marker)
 		}
 	}
 }
@@ -419,7 +530,17 @@ func checkCommandRegistry(t *testing.T) {
 
 func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 	checkCommandRegistry(t)
+	if len(knownPrivacyLeaks) != knownPrivacyLeakEntries {
+		t.Fatalf("known privacy leak count = %d, want %d; shrink the list and its count together", len(knownPrivacyLeaks), knownPrivacyLeakEntries)
+	}
 	sweep := newPrivacySweep(t)
+	t.Cleanup(func() {
+		for _, leak := range knownPrivacyLeaks {
+			if sweep.knownHits[leak] == 0 {
+				t.Errorf("stale known privacy leak; delete this ratchet entry: %+v", leak)
+			}
+		}
+	})
 	t.Run("root and views", func(t *testing.T) {
 		expectedByView := map[string]string{
 			"inbox": "When?", "home": "question from asker in source", "decisions": "Concise",
@@ -478,13 +599,18 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				t.Fatalf("invalid catalogue fixture: %+v", entry)
 			}
 			for _, format := range [][]string{nil, {"--json"}} {
-				t.Run(entry.ID+"/"+privacyFormat(format), func(t *testing.T) {
-					t.Parallel()
-					out := sweep.run(t, append([]string{"--task", entry.ID}, format...)...)
-					expectPublicContent(t, "selected card "+entry.ID, out, entry.Title, false)
-					out = sweep.run(t, "catalogue", "--task", entry.ID)
-					expectPublicContent(t, "selected catalogue card "+entry.ID, out, entry.Title, false)
-				})
+				for _, command := range []string{"task", "catalogue"} {
+					t.Run(entry.ID+"/"+command+"-"+privacyFormat(format), func(t *testing.T) {
+						t.Parallel()
+						var out []byte
+						if command == "task" {
+							out = sweep.run(t, append([]string{"--task", entry.ID}, format...)...)
+						} else {
+							out = sweep.run(t, "catalogue", "--task", entry.ID)
+						}
+						expectPublicContent(t, "selected "+command+" card "+entry.ID, out, entry.Title, false)
+					})
+				}
 			}
 		}
 	})

@@ -442,6 +442,60 @@ func TestLaunchWorkingDirectoryStaysOutOfEveryPublicFace(t *testing.T) {
 	}
 }
 
+func TestPublicProjectFacesHideRawDirectory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "private-project")
+	now := time.Now()
+	m := Model{Dir: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(root)) || bytes.Contains(data, []byte(`"dir":`)) {
+		t.Fatalf("model JSON exposes raw directory: %s", data)
+	}
+	pane := ProjectPane(m)
+	if pane.Dir != "private-project" || pane.Project != "private-project" {
+		t.Fatalf("pane labels = %q, %q", pane.Dir, pane.Project)
+	}
+	var text, html strings.Builder
+	if err := WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"text": text.String(), "html": html.String()} {
+		if strings.Contains(out, root) || !strings.Contains(out, "private-project") {
+			t.Fatalf("%s exposes directory or lacks project label", name)
+		}
+	}
+	for name, render := range nativeFaceRenderers(m) {
+		data, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte(root)) {
+			t.Fatalf("%s exposes raw directory", name)
+		}
+	}
+}
+
+func TestProjectLabelHomeAndNativeDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "owner")
+	t.Setenv("HOME", home)
+	if got := projectLabel("", home); got != "Home" {
+		t.Fatalf("home label = %q", got)
+	}
+	id := "aaaaaaaa-0000-4000-8000-000000000001"
+	native := filepath.Join(t.TempDir(), id)
+	if got, want := projectLabel("", native), opaqueContainerRef("cwd", id).String(); got != want {
+		t.Fatalf("native label = %q, want %q", got, want)
+	}
+	if got := projectLabel("declared", native); got != "declared" {
+		t.Fatalf("declared label = %q", got)
+	}
+}
+
 func TestPrivateSnapshotRetainsNativeSessionIDsForFloor(t *testing.T) {
 	data, err := snapshotBytes(&Snapshot{Usage: fixtureUsageWithNativeIDs()})
 	if err != nil {

@@ -281,6 +281,12 @@ reset time shows only when it was read. The board records managed launch `role`,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
+Project names come from the configured project, then the root folder name.
+An exact home directory is `Home`; a native-ID folder uses its opaque reference.
+The raw `Model.Dir` remains private routing evidence and is absent from model
+JSON. The pane JSON `dir` field keeps its name but carries this project label,
+not a filesystem path.
+
 The raw launch working directory stays private. Where a seat needs a folder
 label, Team and Coders show its basename, or `Home` for the home directory.
 A native-ID folder becomes an opaque `container:` reference. Usage home labels
