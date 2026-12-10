@@ -65,6 +65,17 @@ func runDialExchangeContext(parent context.Context, root, peer string, cfg bridg
 		return fmt.Errorf("start dial transport: %w", err)
 	}
 	_ = stderrWriter.Close()
+	cancelDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = killDialProcessGroup(cmd)
+			_ = stdin.Close()
+			_ = stdout.Close()
+		case <-cancelDone:
+		}
+	}()
+	defer close(cancelDone)
 	rw := struct {
 		io.Reader
 		io.Writer
