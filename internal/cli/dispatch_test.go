@@ -355,7 +355,7 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 				case slices.Contains(argv, "list"):
 					return []byte(`[{"number":7,"body":"Bead: work-123"},{"number":8,"body":"Bead: work-123"}]`), nil
 				case slices.Contains(argv, "view") && (argv[3] == "7" || argv[3] == "8"):
-					return []byte(fmt.Sprintf(`{"number":%s,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q},"mergedAt":"2026-12-10T23:59:59Z"}`, argv[3], oid)), nil
+					return []byte(fmt.Sprintf(`{"number":%s,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q},"mergedAt":%q}`, argv[3], oid, time.Now().UTC().Format(time.RFC3339))), nil
 				default:
 					return nil, fmt.Errorf("unexpected command %v", argv)
 				}
@@ -399,7 +399,7 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 		case argv[0] == "gh" && slices.Contains(argv, "list"):
 			return []byte(`[]`), nil
 		case argv[0] == "gh" && slices.Contains(argv, "view"):
-			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":%q,"mergeCommit":{"oid":%q},"mergedAt":"2026-12-10T23:59:59Z"}`, body, oid)), nil
+			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":%q,"mergeCommit":{"oid":%q},"mergedAt":%q}`, body, oid, time.Now().UTC().Format(time.RFC3339))), nil
 		case slices.Contains(argv, "where"):
 			return []byte(`{}`), nil
 		case slices.Contains(argv, "list"):
@@ -508,7 +508,7 @@ func (f *landingTestForge) run(args []string) ([]byte, error) {
 		if f.state == "MERGED" && f.readUnavailable {
 			return nil, fmt.Errorf("PR read unavailable")
 		}
-		return []byte(`{"number":7,"state":"` + f.state + `","headRefOid":"` + landingTestHead + `","baseRefName":"main","mergeCommit":{"oid":"` + landingTestMerge + `"},"mergedAt":"2026-12-10T23:59:59Z"}`), nil
+		return []byte(`{"number":7,"state":"` + f.state + `","headRefOid":"` + landingTestHead + `","baseRefName":"main","mergeCommit":{"oid":"` + landingTestMerge + `"},"mergedAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}`), nil
 	case slices.Equal(args, []string{"gh", "pr", "merge", "7", "--repo", "example/project", "--squash", "--match-head-commit", landingTestHead}):
 		f.state = "MERGED"
 		f.steps = append(f.steps, "merge")
@@ -564,12 +564,12 @@ func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, ret
 	}
 }
 
-// Regression: after a reopen, a third-party finish must not reuse the previous
+// Regression (agent-message-queue-6pot): after a reopen, a third-party finish must not reuse the previous
 // assignment's merge; a merge belonging to the new assignment still finishes.
 func TestDispatchFinishRejectsPreviousAssignmentMerge(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer")
 	const oid = "1111111111111111111111111111111111111111"
-	mergedAt := "2026-01-01T00:00:00Z"
+	mergedAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
 	run := func(argv []string) ([]byte, error) {
 		switch {
 		case argv[0] == "git":
