@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
@@ -57,7 +58,32 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 			}
 		}
 	}
+	// The Usage view is registered as cost. Render each selector window in
+	// both CLI faces; HTML already includes the complete Cost face above.
+	for _, window := range []string{"5h", "7d", "30d", "all"} {
+		window := window
+		faces["cost/"+window+"/json"] = func() ([]byte, error) {
+			return json.Marshal(costViewFields(WithMachineHistoryWindow(model, window)))
+		}
+		faces["cost/"+window+"/text"] = func() ([]byte, error) {
+			var out strings.Builder
+			writeUsage(&out, WithMachineHistoryWindow(model, window))
+			return []byte(out.String()), nil
+		}
+		faces["cost/"+window+"/html"] = func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, WithMachineHistoryWindow(model, window), "fixture")
+			return []byte(out.String()), err
+		}
+	}
 	return faces
+}
+
+func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
+	audit := markNativeStrings(reflect.ValueOf(OwnerAudit{}), "OwnerAudit", marked).Interface().(OwnerAudit)
+	return map[string]func() ([]byte, error){
+		"retro-owner-audits/json": func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+	}
 }
 
 // markNativeStrings clones every reachable value while planting a unique
@@ -196,7 +222,7 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 		"status/html": func() ([]byte, error) { return []byte(html.String()), nil },
 	}
 	const token, host = "fixture-route-token", "board.fixture:4444"
-	handler := (&Live{model: valid, page: []byte(html.String()), paneJSON: pane}).Handler(token, host)
+	handler := (&Live{model: valid, page: []byte(html.String()), paneJSON: pane, windowViews: map[string]liveView{}}).Handler(token, host)
 	for _, path := range []string{"/", "/model.json", "/pane.json"} {
 		path := path
 		faces["serve"+path] = func() ([]byte, error) {
@@ -219,6 +245,25 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 		t.Fatal("root marker value is not addressable")
 	}
 	model := changed.Interface().(Snapshot).Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	// Start from a fully populated retained-history fixture. Plant a native
+	// session ID, then mark every source string before the public projection.
+	historyModel, historyView := machineHistoryFixtureModel(t)
+	historyView.Merge.Buckets[0].Session = fixtureNativeSessionID
+	historyView.Merge.Buckets[0].Cwd = "/fixture/private/history"
+	history := markNativeStrings(reflect.ValueOf(&historyView).Elem(),
+		"Snapshot.MachineHistoryData", marked).Interface().(usage.HistoryViewSnapshot)
+	// A native directory basename must stay an opaque container reference.
+	// The field-shaped suffix lets the reflection golden identify its source.
+	for i := range history.Merge.Buckets {
+		field := fmt.Sprintf("Snapshot.MachineHistoryData.Merge.Buckets[%d].Cwd", i)
+		history.Merge.Buckets[i].Cwd = "/fixture/019f0000-0000-7000-8000-000000000001-" + field + nativeMarkerSuffix
+	}
+	model.Roster = historyModel.Roster
+	model = WithMachineHistorySnapshot(model, &history)
+	// Mark the complete public projection too. Window renders below still
+	// project it from the marked raw document, so both paths are exercised.
+	model.MachineHistory = markNativeStrings(reflect.ValueOf(model.MachineHistory),
+		"Snapshot.MachineHistory", marked).Interface().(*MachineHistory)
 	// Global string markers invalidate source facts used during projection.
 	// Build Team from a valid model first, then marker it without turning empty
 	// redacted fields back into values. A raw session ID would become a marker.
@@ -233,6 +278,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	// Collect typed evidence before markers invalidate its metadata, then mark
 	// the public history like the Team page above.
 	markNativeModelHistoryFace(t, snapshot, faces, marked)
+	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
+		faces[name] = render
+	}
 	for name, render := range faces {
 		data, err := render()
 		if err != nil {

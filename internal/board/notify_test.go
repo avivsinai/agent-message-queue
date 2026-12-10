@@ -140,6 +140,29 @@ func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
 	}
 }
 
+// A lead waiting on a terminal prompt was the only recipient of its own alert.
+func TestNotifyCopiesLeadDialogToOwnerOnce(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: plan.Session, Handle: reservedHuman, ValidHandle: true})
+	opened := time.Now().UTC().Add(-time.Hour)
+	plan.Projected = func(_ Snapshot, now time.Time) Model {
+		return Model{Schema: Schema, Generation: 1, GeneratedAt: now, PublishedAt: now,
+			Stations: []Station{{Session: plan.Session, Handle: "lead", State: StationDialog,
+				Dialog: &SeatDialog{State: "open", OpenedAt: opened}}},
+		}
+	}
+	for range 2 {
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+		}
+	}
+	if len(runner.calls) != 2 || runner.calls[0].argv[5] != "lead" || runner.calls[1].argv[5] != reservedHuman || runner.calls[1].body != runner.calls[0].body {
+		t.Fatalf("want the same dialog notice once for lead and user, got %+v", runner.calls)
+	}
+}
+
 func TestNotifyReadyWorkIncidents(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
@@ -914,6 +937,32 @@ func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
 	Notify(context.Background(), plan)
 	if len(r.calls) != before+2 || r.calls[len(r.calls)-2].argv[5] != "alt" || r.calls[len(r.calls)-1].argv[5] != "worker" {
 		t.Fatalf("replacement conversation did not start the lead notice and its own retry lifecycle: %#v", r.calls[before:])
+	}
+}
+
+// During a provider outage, seats remained idle after a peer completed a turn
+// because their next retry was still on the thirty-minute backoff.
+func TestModelRetryUsesPeerCompletionDuringBackoff(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	sent := time.Date(2026, 12, 10, 7, 5, 0, 0, time.UTC)
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	prior := modelRetry{modelRetryKey: key, Attempts: 4, SentAt: sent, ErrorAt: sent.Add(-time.Minute), Retry: true, Submitted: true}
+	if err := plan.Store.writeModelRetries(map[modelRetryKey]modelRetry{key: prior}); err != nil {
+		t.Fatal(err)
+	}
+	stop := ModelStop{SessionID: "seat", Model: "example", Detail: "HTTP 503", Retry: true, At: sent.Add(time.Second)}
+	peer := ModelStop{SessionID: "peer", Model: "example", Completed: true, At: sent.Add(7 * time.Minute)}
+	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: stop}, {Session: "s1", Handle: "peer", ModelStop: peer}}}
+	problems := []Problem{{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: stop}}
+	plan.Now = func() time.Time { return sent.Add(10 * time.Minute) }
+	for range 2 {
+		if errs := retryModelErrors(context.Background(), plan, model, problems, nil); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+	}
+	if len(runner.calls) != 1 || runner.calls[0].argv[5] != "worker" {
+		t.Fatalf("want one early retry for the stopped seat, got %+v", runner.calls)
 	}
 }
 

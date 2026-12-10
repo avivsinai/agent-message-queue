@@ -733,6 +733,49 @@ The adapter's epoch rules:
    maps the refusal to `stale_epoch` and drops its pin for a request it
    submitted; the next delivered request's receipt pins the live generation.
 
+## Bridge revision 10: urgent wake steering
+
+The wake handles unread urgent headers separately from ordinary `amq-remote`
+requests. After its presented doorbell is claimed and the same attempt has
+positive `queued_doorbell` evidence, it creates
+`urgent-steer/<generation>/<cohort>.json`. `cohort` hashes only the sorted
+urgent message IDs. The request has `protocol`, `op: "urgent_steer"`,
+`generation`, `doorbell_attempt`, `message_ids`, `created_at`, `held_reason`,
+and `bridge_revision: 10`. It contains no message body. A request and its
+result belong to one generation. A revision below 10 keeps the existing
+busy-doorbell behavior and the wake logs `urgent steer unavailable: bridge
+revision N` once.
+
+The reference bridge advertises `urgent_steer: 10` in `bridge.liveness` when
+it owns ordinary `sendUserMessage` delivery. A host `deliver` embedding does
+not advertise this capability and is not silently given a fallback. The
+bridge permits at most one active urgent call, and submits only the fixed text:
+
+```text
+AMQ urgent mail arrived during this turn. Run `amq drain --for-turn` now and act on the urgent mail. Do not abandon or repeat the current task.
+```
+
+It calls `sendUserMessage(text, { deliverAs: "steer" })`. Pi schedules this
+message after the current assistant message's tool-call batch finishes and
+before the next model call. It does not interrupt a command that is already
+running. The agent must drain in its tool loop; the wake cannot guarantee
+when that loop reaches a tool boundary. This exchange never aborts a tool,
+preempts current work, or grants task authority. Normal mail stays on the
+ordinary doorbell and ordinary `amq-remote` requests keep their final `busy`
+refusal.
+
+Before calling pi, the bridge creates `<cohort>.result.json` with
+`submitted_at`, using create-new semantics. A synchronous throw without a
+result never sends; otherwise `sendUserMessage` returning without a
+matching `message_start` is uncertain and is not retried. Only a user
+`message_start` whose content is the exact fixed line permits
+`<cohort>.observed.json` with `observed_at`. Return from the call alone is
+not evidence of session admission. Crash, timeout, unobserved delivery, or a
+session change leaves the durable request pending and does not justify a
+retry. A new generation has its own namespace. The wake records the result
+once; an unreadable result remains pending and is never treated as success.
+The normal doorbell and the operator's manual drain remain available.
+
 ## Extension processing rules
 
 The extension polls `requests/` often enough that a receipt lands well inside

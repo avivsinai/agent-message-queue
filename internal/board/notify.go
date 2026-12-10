@@ -253,6 +253,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			switch problem.Kind {
 			case ProblemSeatAtLimit:
 				problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
+				fallthrough
+			case ProblemSeatWaitsOnDialog, ProblemSeatStalled, ProblemNotWorked:
+				localSeat := !problem.ambiguousSession && problem.Session == plan.Session
+				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
+					recipients = append(slices.Clone(recipients), reservedHuman)
+				}
 			case ProblemPRCIFailed:
 				// An external contributor's unmapped login is not a mailbox.
 				// The normal recipient check falls back to the configured lead.

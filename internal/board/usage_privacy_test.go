@@ -49,7 +49,7 @@ func fixtureUsageWithNativeIDs() *UsageView {
 	}}
 	return &UsageView{
 		ModelStops: map[string]usage.PiModelStop{
-			fixtureNativeTranscriptPath(): {SessionID: fixtureNativeSessionID, Detail: "HTTP 503: retry", At: at, Class: "connection", Retry: true},
+			fixtureNativeTranscriptPath(): {SessionID: fixtureNativeSessionID, Model: "fixture-model", Detail: "HTTP 503: retry", At: at, Class: "connection", Retry: true},
 		},
 		ListedIDs: map[string][]string{usage.Pi: {fixtureNativeSessionID}},
 		Fleet:     rows, FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: rows, Models: models}},
