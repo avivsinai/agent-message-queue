@@ -75,6 +75,18 @@ func TestExclusiveIntervals(t *testing.T) {
 	}
 }
 
+func TestExclusiveIntervalsKeepsFirstOpen(t *testing.T) {
+	start := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
+	got := ExclusiveIntervals([]TaskEvent{
+		{ID: "task-a", At: start},
+		{ID: "task-a", At: start.Add(30 * time.Minute)},
+		{ID: "task-a", At: start.Add(time.Hour), Delivered: true},
+	}, "task-a")
+	if !got.Valid || len(got.Spans) != 1 || !got.Spans[0].Start.Equal(start) || !got.Spans[0].End.Equal(start.Add(time.Hour)) {
+		t.Fatalf("later opener moved the interval start: %+v", got)
+	}
+}
+
 func TestExclusiveIntervalsDoesNotReorderInput(t *testing.T) {
 	start := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
 	events := []TaskEvent{

@@ -211,6 +211,44 @@ func TestModelTaskCostExcludesLeadReviewFromNextTask(t *testing.T) {
 	}
 }
 
+func TestModelTaskCostOpenReviewWindow(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("x-assign", "alpha", "alpha-lead", "status", 5, map[string]any{"event": "assigned", "task": "t-x"}, "alpha-1")
+	f.event("x-done", "alpha", "alpha-1", "handoff", 10, modelHistoryDelivery("t-x", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.task("t-y", "alpha", "alpha-2", "alpha-lead", 11, 20, 22)
+	f.conversation("alpha", "alpha-1", "native-w1")
+	f.conversation("alpha", "alpha-2", "native-w2")
+	f.conversation("alpha", "alpha-lead", "native-lead")
+	f.row("native-w2", 12, modelTaskCostPrice(2))
+	f.row("native-lead", 13, modelTaskCostPrice(100))
+	history, _ := f.history(t, false)
+	y := modelHistoryTasksByID(history.Tasks)["t-y"].Cost
+	requireModelTaskCostUSD(t, y, 2)
+	if y.AcceptedRows != 1 {
+		t.Fatalf("open review leaked into the next task: %#v", y)
+	}
+}
+
+func TestModelTaskCostReviewStartsAtFirstDelivery(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("x-assign", "alpha", "alpha-lead", "status", 5, map[string]any{"event": "assigned", "task": "t-x"}, "alpha-1")
+	f.event("x-done-1", "alpha", "alpha-1", "handoff", 10, modelHistoryDelivery("t-x", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("x-reopen", "alpha", "alpha-lead", "todo", 16, map[string]any{"task_ref": "t-x"}, "alpha-1")
+	f.event("x-done-2", "alpha", "alpha-1", "handoff", 17, modelHistoryDelivery("t-x", strings.Repeat("b", 40), "S"), "alpha-lead")
+	f.task("t-y", "alpha", "alpha-2", "alpha-lead", 11, 14, 16)
+	f.conversation("alpha", "alpha-1", "native-w1")
+	f.conversation("alpha", "alpha-2", "native-w2")
+	f.conversation("alpha", "alpha-lead", "native-lead")
+	f.row("native-w2", 12, modelTaskCostPrice(2))
+	f.row("native-lead", 13, modelTaskCostPrice(100))
+	history, _ := f.history(t, false)
+	y := modelHistoryTasksByID(history.Tasks)["t-y"].Cost
+	requireModelTaskCostUSD(t, y, 2)
+	if y.AcceptedRows != 1 {
+		t.Fatalf("later delivery restarted the review window: %#v", y)
+	}
+}
+
 func TestModelTaskCostDoesNotChargeThirdReviewer(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	f.event("third-review", "alpha", "alpha-2", "review_response", 11, modelHistoryReview("t-cost", "pass", 1, false), "alpha-1")
@@ -613,6 +651,46 @@ func TestModelTaskCostAttributesDispatchPullLead(t *testing.T) {
 	lead := modelCostSeatKey{root: taskKey.root, seat: usage.RosterKey{Session: "alpha", Handle: "alpha-lead"}}
 	if !index.leads[taskKey][lead] {
 		t.Fatal("dispatch pull requester was not retained as lead")
+	}
+}
+
+func TestModelTaskCostDeliveryRecipientIsLead(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("recipient-open", "alpha", "dispatcher", "status", 5, map[string]any{"event": "assigned", "task": "t-cost"}, "alpha-1")
+	f.event("recipient-delivery", "alpha", "alpha-1", "handoff", 10, modelHistoryDelivery("t-cost", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("recipient-review", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-cost", "pass", 1, false), "alpha-1")
+	f.conversation("alpha", "alpha-1", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+	requireModelTaskCostUSD(t, cost, 3)
+	if cost.AcceptedRows != 2 {
+		t.Fatalf("delivery recipient lost lead cost: %#v", cost)
+	}
+}
+
+func TestModelTaskCostDispatchCloseAllowsReassignment(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("close-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-cost"}, "alpha-1")
+	f.event("close-settlement", "alpha", "alpha-lead", "decision", 6, map[string]any{"superseded_by": "next-assignment"}, "alpha-1")
+	settlement := f.state.Messages[f.state.BaseRoot+"#close-settlement"]
+	settlement.Refs = []string{"close-open"}
+	settlement.Labels = []string{"settled-through"}
+	f.state.Messages[f.state.BaseRoot+"#close-settlement"] = settlement
+	f.event("next-assignment", "alpha", "alpha-lead", "status", 7, map[string]any{"event": "assigned", "task": "t-cost"}, "alpha-2")
+	f.event("next-delivery", "alpha", "alpha-2", "handoff", 10, modelHistoryDelivery("t-cost", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("next-review", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-cost", "pass", 1, false), "alpha-2")
+	f.conversation("alpha", "alpha-2", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.row("native-worker-private", 8, modelTaskCostPrice(2))
+	f.row("native-lead-private", 8, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+	requireModelTaskCostUSD(t, cost, 3)
+	if cost.Reason != "lead_final_review_unmeasured" {
+		t.Fatalf("settlement blocked reassignment: %#v", cost)
 	}
 }
 

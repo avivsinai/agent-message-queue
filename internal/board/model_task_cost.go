@@ -291,7 +291,7 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 					}
 				}
 			}
-			if reviewers[taskKey][seat] {
+			if reviewers[taskKey][seat] || leadParticipants[taskKey][seat] {
 				index.events[seat] = append(index.events[seat], reviewEvents[taskKey]...)
 			}
 		}
