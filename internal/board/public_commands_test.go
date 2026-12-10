@@ -46,6 +46,7 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 		{name: "question answer", argv: answer.Argv, command: answer.Command},
 		{name: "base message", argv: messageAction.Argv, command: messageAction.Command},
 		{name: "show thread", argv: threadAction.Argv, command: threadAction.Command},
+		{name: "model-change thread", command: ownerThreadCheck(root, "s1", "p2p/lead__user")},
 		{name: "message action", argv: exact[0].Argv, command: exact[0].Command},
 		{name: "answered question", argv: items[0].Read.Argv, command: items[0].Read.Command},
 		{name: "model-error requests", command: modelErrorInspectCommand(Model{}, Station{Handle: "worker"}, []openWorkAsk{{root: root}})},

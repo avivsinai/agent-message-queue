@@ -27,16 +27,10 @@ func ownerSendRequestThread(q board.AnswerRequest) string {
 }
 
 func ownerSendActionPlan(root, session, handle, kind, body string) ownerActionPlan {
-	plan := ownerActionPlan{root: filepath.Clean(root), session: session, thread: ownerSendRequestThread(board.AnswerRequest{Handle: handle}), stdin: body}
-	plan.argv = []string{"amq", "send"}
-	if session != "" {
-		plan.argv = append(plan.argv, "--root", plan.root, "--session", session)
-	}
-	plan.argv = append(plan.argv, "--me", thread.HumanHandle, "--to", handle, "--kind", kind, "--body", "-", "--json")
-	if session != "" {
-		// Keep the direct thread used by the Team conversation evidence.
-		plan.argv = append(plan.argv, "--thread", plan.thread)
-	}
+	plan := ownerActionPlan{root: filepath.Clean(root), session: session, recipient: handle, thread: ownerSendRequestThread(board.AnswerRequest{Handle: handle}), stdin: body}
+	// The route validation has already pinned the selected root and human
+	// identity. A second root or session selector would change that identity.
+	plan.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", handle, "--kind", kind, "--body", "-", "--thread", plan.thread, "--json"}
 	return plan
 }
 
@@ -54,41 +48,16 @@ func submitOwnerSend(ctx context.Context, store board.Store, env board.Env, stat
 }
 
 func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
-	var outcome ownerActionOutcome
-	if execCmd == nil {
-		var sent board.AnswerResult
-		if len(q.Context) != 0 {
-			sent = deliverOwnerMessagePlan(ctx, pinned, q, plan)
-		} else {
-			sent = deliverOwnerMessage(ctx, pinned, plan.root, plan.session, q.Handle, q.Kind, q.Text)
-		}
-		outcome = ownerActionOutcome{result: sent, state: board.OwnerSendSent, commit: sent.ID != ""}
-	} else {
-		raw, sendErr := execCmd(ctx, pinned, pinned.Dir, plan.argv, strings.NewReader(plan.stdin))
-		outcome = ownerSendSpec().interpret(q, plan, raw, sendErr)
+	if plan.recipient != "" {
+		q.Handle = plan.recipient
 	}
+	if execCmd == nil {
+		execCmd = execPinnedOwnerAMQ
+	}
+	raw, sendErr := execCmd(ctx, pinned, pinned.Dir, plan.argv, strings.NewReader(plan.stdin))
+	outcome := ownerSendSpec().interpret(q, plan, raw, sendErr)
 	outcome.result.ActionID = q.ActionID
 	return outcome
-}
-
-// deliverOwnerMessage only dispatches a message through the existing pinned
-// AMQ CLI. The caller resolves env to the authenticated, server-selected
-// childRoot before checking its real roster. A caller-owned action journal can
-// use this stage without reserving a nested send.handle action. Any nonempty
-// Reason means delivery failed or is indeterminate and must not be retried.
-func deliverOwnerMessage(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string) board.AnswerResult {
-	q := board.AnswerRequest{Action: board.ActionSendHandle, Session: session, Handle: handle, Kind: kind, Text: body}
-	plan := ownerSendActionPlan(childRoot, session, handle, kind, body)
-	return deliverOwnerMessagePlan(ctx, env, q, plan)
-}
-
-func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerRequest, plan ownerActionPlan) board.AnswerResult {
-	raw, sendErr := execPinnedOwnerAMQ(ctx, env, env.Dir, plan.argv, strings.NewReader(plan.stdin))
-	outcome := ownerSendSpec().interpret(q, plan, raw, sendErr)
-	if outcome.result.Indeterminate {
-		outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.session, plan.thread)
-	}
-	return outcome.result
 }
 
 func liveTeamLeadMatches(root string, declarations roster.Declarations, recipient string) bool {
@@ -133,18 +102,14 @@ func ownerSendSpec() ownerActionSpec {
 			}
 			return ""
 		},
-		checkThread: func(_ string, q board.AnswerRequest) string {
+		checkThread: func(_ board.Store, q board.AnswerRequest, _ board.OwnerActionRecord) string {
 			return ownerSendRequestThread(q)
 		},
 		replay:            ownerSendReplay,
 		indeterminateText: "delivery is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before a new send",
-		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
-			root := store.BaseRoot
-			if q.Session != "" {
-				root = filepath.Join(store.BaseRoot, q.Session)
-			}
-			plan := ownerSendActionPlan(root, q.Session, q.Handle, q.Kind, q.Text)
+		plan: func(store board.Store, q board.AnswerRequest, _ board.Model) (ownerActionPlan, string) {
+			plan := ownerSendActionPlan(filepath.Join(store.BaseRoot, q.Session), q.Session, q.Handle, q.Kind, q.Text)
 			if len(q.Context) != 0 {
 				plan.argv = append(plan.argv, "--context", string(q.Context), "--labels", strings.Join(q.Labels, ","))
 			}
@@ -172,18 +137,11 @@ func ownerSendSpec() ownerActionSpec {
 			}
 			decodeErr := json.Unmarshal(raw, &report)
 			if sendErr == nil && decodeErr == nil && report.ID != "" && report.Thread == plan.thread && report.Outbox.Written && slices.Equal(report.To, []string{q.Handle}) {
-				// send.handle's legacy terminal marker is its "sent" state. Keep
-				// terminal=false so its record stays readable by the previous release.
+				// Keep the legacy send.handle terminal representation readable.
 				return ownerActionOutcome{
-					result: board.AnswerResult{
-						ActionID:  q.ActionID,
-						ID:        report.ID,
-						Thread:    report.Thread,
-						Recipient: q.Handle,
-					},
-					state:    board.OwnerSendSent,
-					terminal: false,
-					commit:   true,
+					result: board.AnswerResult{ActionID: q.ActionID, ID: report.ID, Thread: report.Thread, Recipient: q.Handle},
+					state:  board.OwnerSendSent,
+					commit: true,
 				}
 			}
 			reason := "delivery is indeterminate; inspect the thread before retrying"
@@ -191,15 +149,9 @@ func ownerSendSpec() ownerActionSpec {
 				reason = "the returned message has an unexpected thread; inspect the expected thread before retrying"
 			}
 			if sendErr != nil {
-				reason += ": " + sendErr.Error() // No command error is proof that no inbox committed.
+				reason += ": " + sendErr.Error() // No command error proves no earlier commit.
 			}
-			return ownerActionOutcome{
-				result: board.AnswerResult{
-					ActionID:      q.ActionID,
-					Reason:        reason,
-					Indeterminate: true,
-				},
-			}
+			return ownerActionOutcome{result: board.AnswerResult{ActionID: q.ActionID, Reason: reason, Indeterminate: true}}
 		},
 	}
 }

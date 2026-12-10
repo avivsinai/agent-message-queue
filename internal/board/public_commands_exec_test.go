@@ -94,6 +94,12 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		if err != nil || !strings.Contains(string(out), "Parser is ready.") || strings.Contains(string(out), "Wrong session work") {
 			t.Fatalf("model-error thread inspection: %v\n%s", err, out)
 		}
+		modelChange := ownerThreadCheck(p.base, "s1", "work")
+		out, err = p.runPrinted(t, modelChange, "s2", "")
+		if err != nil || !strings.Contains(string(out), "Parser is ready.") || strings.Contains(string(out), "Wrong session work") {
+			t.Fatalf("model-change thread inspection: %v\n%s", err, out)
+		}
+
 		open := printedInspectCommand(t, problem.noticeText, "Open requests: 1; inspect: ")
 		out, err = p.runPrinted(t, open, "s2", "")
 		if err != nil || !strings.Contains(string(out), "Inspect the parser") || strings.Contains(string(out), "Wrong session work") {
