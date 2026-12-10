@@ -9,31 +9,34 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/semver"
 )
 
 // StatusView answers what Check and the published sources say needs action.
 // It does not repeat Floor's state rules. Missing readings are distinct from
 // zero problems, zero turns, or no cost.
 type StatusView struct {
-	Problems            []Problem     `json:"problems"`
-	Seats               []StatusSeat  `json:"seats"`
-	Teams               []TeamSession `json:"teams"`
-	NotOnTeam           []TeamSeat    `json:"not_on_team"`
-	Coverage            []SourceView  `json:"coverage"`
-	NeedsYou            []OwnerItem   `json:"needs_you"`
-	LeadTurns           []SeatTurns   `json:"lead_turns"`
-	TeamsWorking        *int          `json:"teams_working,omitempty"`
-	TeamsTotal          int           `json:"teams_total"`
-	CodersWorking       *int          `json:"coders_working,omitempty"`
-	CodersTotal         int           `json:"coders_total"`
-	OpenRequests        *int          `json:"open_requests,omitempty"`
-	OpenRequestsPartial bool          `json:"open_requests_partial,omitempty"`
-	TurnCoverage        []string      `json:"turn_coverage"`
-	TurnsUnavailable    string        `json:"turns_unavailable,omitempty"`
-	TurnsNote           string        `json:"turns_note,omitempty"`
-	Missing             []string      `json:"missing"`
-	CoverageIncomplete  bool          `json:"coverage_incomplete"`
-	Unavailable         string        `json:"unavailable,omitempty"`
+	Problems            []Problem           `json:"problems"`
+	Seats               []StatusSeat        `json:"seats"`
+	Teams               []TeamSession       `json:"teams"`
+	NotOnTeam           []TeamSeat          `json:"not_on_team"`
+	Coverage            []SourceView        `json:"coverage"`
+	NeedsYou            []OwnerItem         `json:"needs_you"`
+	LeadTurns           []SeatTurns         `json:"lead_turns"`
+	TeamsWorking        *int                `json:"teams_working,omitempty"`
+	TeamsTotal          int                 `json:"teams_total"`
+	CodersWorking       *int                `json:"coders_working,omitempty"`
+	CodersTotal         int                 `json:"coders_total"`
+	OpenRequests        *int                `json:"open_requests,omitempty"`
+	OpenRequestsPartial bool                `json:"open_requests_partial,omitempty"`
+	TurnCoverage        []string            `json:"turn_coverage"`
+	TurnsUnavailable    string              `json:"turns_unavailable,omitempty"`
+	TurnsNote           string              `json:"turns_note,omitempty"`
+	Missing             []string            `json:"missing"`
+	CoverageIncomplete  bool                `json:"coverage_incomplete"`
+	Unavailable         string              `json:"unavailable,omitempty"`
+	Unreleased          []UnreleasedSummary `json:"unreleased,omitempty"`
+	BoardPublisher      string              `json:"board_publisher,omitempty"`
 }
 
 // StatusSeat joins only exact problem/requester identities to a Station.
@@ -65,6 +68,8 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 		TeamsWorking: new(int), CodersWorking: new(int),
 		Missing:      []string{},
 		OpenRequests: &openRequests, OpenRequestsPartial: !m.Requests.Coverage.Complete,
+		Unreleased:     append([]UnreleasedSummary{}, m.Unreleased...),
+		BoardPublisher: statusBoardPublisher(m),
 	}
 	// A coordinator heads the fleet, not a team. A named non-lead is a
 	// coder; an empty role stays unknown and never becomes one from a handle.
@@ -229,21 +234,23 @@ type statusTurn struct {
 type statusMissingFact struct{ Code, Detail string }
 
 type statusPage struct {
-	Unavailable string
-	Age         string
-	Board       statusSource
-	Wake        statusSource
-	Sources     []statusSource
-	Tiles       []statusTile
-	Missing     []statusMissingFact
-	Needs       []statusOwnerItem
-	MoreNeeds   int
-	Problems    []pageProblem
-	Empty       string
-	Teams       []statusTeam
-	Turns       []statusTurn
-	TurnsEmpty  string
-	TurnsNote   string
+	Unavailable    string
+	Age            string
+	Board          statusSource
+	Wake           statusSource
+	Sources        []statusSource
+	Tiles          []statusTile
+	Missing        []statusMissingFact
+	Needs          []statusOwnerItem
+	MoreNeeds      int
+	Problems       []pageProblem
+	Empty          string
+	Teams          []statusTeam
+	Turns          []statusTurn
+	TurnsEmpty     string
+	TurnsNote      string
+	Releases       []UnreleasedSummary
+	BoardPublisher string
 }
 
 type statusOwnerItem struct {
@@ -435,7 +442,27 @@ func statusViewPage(page *pageData, m Model) any {
 		p.TurnsEmpty = "The board has no turn counts yet."
 	}
 	p.TurnsNote = v.TurnsNote
+	p.Releases = v.Unreleased
+	p.BoardPublisher = v.BoardPublisher
 	return p
+}
+
+func statusBoardPublisher(m Model) string {
+	current, ok := semver.Parse(m.Version)
+	if !ok || len(current.Prerelease) != 0 {
+		return ""
+	}
+	for _, row := range m.Unreleased {
+		if row.Repo != "avivsinai/agent-message-queue" {
+			continue
+		}
+		latest, ok := semver.Parse(row.Release)
+		if !ok || len(latest.Prerelease) != 0 || semver.CompareCore(current, latest) >= 0 {
+			continue
+		}
+		return fmt.Sprintf("board publisher v%s; latest AMQ release %s", strings.TrimPrefix(strings.TrimSpace(m.Version), "v"), row.Release)
+	}
+	return ""
 }
 
 func statusTurnRows(u *UsageView, now time.Time) []statusTurn {
@@ -537,6 +564,12 @@ func statusSeatState(state StationState) string {
 
 func writeStatus(b *strings.Builder, m Model) {
 	v := statusForModel(m)
+	for _, row := range v.Unreleased {
+		fmt.Fprintf(b, "Unreleased %s: %s\n", clean(row.Repo), row.description(m.GeneratedAt))
+	}
+	if v.BoardPublisher != "" {
+		fmt.Fprintf(b, "%s\n", v.BoardPublisher)
+	}
 	if v.Unavailable != "" {
 		b.WriteString("Needs you: check unavailable\n")
 		b.WriteString("Teams working: check unavailable\n")
