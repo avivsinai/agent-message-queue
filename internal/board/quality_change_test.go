@@ -70,6 +70,9 @@ func TestQualityChangeEvaluation(t *testing.T) {
 	}{
 		{name: "in progress", now: started.Add(2 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(14 * 24 * time.Hour), WindowTasks: 24, WindowFindings: 6, WindowComplete: true, TasksSinceStart: 24}},
 		{name: "thirty tasks closes the window", now: started.Add(2 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(2 * time.Hour), WindowTasks: 30, WindowFindings: 6, WindowComplete: true, TasksSinceStart: 30}, verified: true, rate: 0.2, due: true},
+		{name: "unsettled tasks wait", now: started.Add(2 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(2 * time.Hour), WindowTasks: 29, WindowFindings: 29, WindowComplete: true, TasksSinceStart: 30, pendingReviews: 1}, due: true},
+		{name: "one unsettled task is excluded after grace", now: started.Add(74 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(2 * time.Hour), WindowTasks: 29, WindowFindings: 29, WindowComplete: true, TasksSinceStart: 30, pendingReviews: 1}, verified: true, rate: 1, due: true},
+		{name: "four unsettled tasks stay unknown", now: started.Add(74 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(2 * time.Hour), WindowTasks: 26, WindowFindings: 26, WindowComplete: true, TasksSinceStart: 30, pendingReviews: 4}, due: true},
 		{name: "incomplete coverage", now: started.Add(2 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(2 * time.Hour), WindowTasks: 30, WindowFindings: 6, TasksSinceStart: 30}, due: true},
 		{name: "fourteen days closes the window", now: started.Add(14 * 24 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(14 * 24 * time.Hour), WindowTasks: 4, WindowFindings: 1, WindowComplete: true, TasksSinceStart: 4}, verified: true, rate: 0.25, due: true},
 		{name: "no measured tasks", now: started.Add(14 * 24 * time.Hour), metrics: QualityChangeMetrics{WindowUntil: started.Add(14 * 24 * time.Hour), WindowComplete: true}, due: true},
@@ -89,6 +92,9 @@ func TestQualityChangeEvaluation(t *testing.T) {
 			}
 			if !test.verified && got.Current.Rate != nil {
 				t.Fatalf("unverified current rate = %v", *got.Current.Rate)
+			}
+			if test.metrics.pendingReviews == 4 && qualityReviewStatus(got.Current, false) != "unknown (4 tasks not settled)" {
+				t.Fatalf("excess unsettled status = %q", qualityReviewStatus(got.Current, false))
 			}
 		})
 	}

@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -18,7 +19,7 @@ func qualityChangeAtWindow(message Message, window ModelsWindow) Message {
 	return message
 }
 
-func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
+func TestAttachQualityChangeDoesNotUseExactReportRows(t *testing.T) {
 	model := modelsFixture(t)
 	report := *model.Models
 	change := qualityChangeAtWindow(qualityChangeMessage("change", report.Window.Since), report.Window)
@@ -27,14 +28,14 @@ func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 24 || got.TasksSinceStart != 24 || got.ReviewDue {
+	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 0 || got.TasksSinceStart != 0 || got.ReviewDue {
 		t.Fatalf("quality evaluation = %+v", got)
 	}
 	var text strings.Builder
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Quality change: example/large X1 · unknown (n=0) -> unknown (n=24)", "Recorded baseline: 75% (n=40)", "verified false", "in progress (24 of 30, ends 16 Dec 2026 21:00 UTC)"} {
+	for _, want := range []string{"Quality change: example/large X1 · unknown (n=0) -> unknown (n=0)", "Recorded baseline: 75% (n=40)", "verified false", "in progress (0 of 30, ends 16 Dec 2026 21:00 UTC)"} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("Models text lacks %q:\n%s", want, text.String())
 		}
@@ -43,7 +44,7 @@ func TestAttachQualityChangeUsesFrozenModelsWindow(t *testing.T) {
 	if err := state.AttachQualityChange(&report, report.Window.Until); err != nil {
 		t.Fatal(err)
 	}
-	if got := report.QualityChange; got == nil || got.Current.N != 20 || got.TasksSinceStart != 20 || got.Current.Rate != nil || got.Current.Verified || got.ReviewDue {
+	if got := report.QualityChange; got == nil || got.Current.N != 0 || got.TasksSinceStart != 0 || got.Current.Rate != nil || got.Current.Verified || got.ReviewDue {
 		t.Fatalf("quality change included awaiting-review tasks: %+v", got)
 	}
 }
@@ -124,6 +125,17 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 29 || got.TasksSinceStart != 30 || !got.ReviewDue || got.PendingReviews != 1 || !got.Current.Until.Equal(cutoff) {
 		t.Fatalf("waiting quality evaluation = %+v", got)
 	}
+	exactHistory, err := state.ModelHistory(started, cutoff.Add(3*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exactReport := exactHistory.Report
+	if err := state.AttachQualityChange(&exactReport, cutoff.Add(3*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(exactReport.QualityChange, got) {
+		t.Fatalf("exact report changed quality evaluation: report = %+v, history = %+v", exactReport.QualityChange, got)
+	}
 	var text strings.Builder
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
@@ -138,8 +150,8 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	if report.QualityChange.Current.Rate != nil || !report.QualityChange.reviewsExpired || !strings.Contains(text.String(), "unknown (1 tasks not settled)") {
-		t.Fatalf("expired quality evaluation = %+v, text = %s", report.QualityChange, text.String())
+	if !report.QualityChange.Current.Verified || report.QualityChange.Current.Rate == nil || *report.QualityChange.Current.Rate != 1 || !strings.Contains(text.String(), "n=29 (1 not settled)") {
+		t.Fatalf("tolerated unsettled task = %+v, text = %s", report.QualityChange, text.String())
 	}
 	encoded, err := json.Marshal(report.QualityChange)
 	if err != nil || !strings.Contains(string(encoded), `"pending_reviews":1`) {
@@ -166,6 +178,9 @@ func TestAttachQualityChangeRecomputesSettledBaseline(t *testing.T) {
 		task := fmt.Sprintf("baseline-%02d", i)
 		modelHistoryEvent(t, &state, baselineSince, fmt.Sprintf("bd-%02d", i), "alpha", "alpha-1", "handoff", i,
 			modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
+		if i == 10 {
+			continue
+		}
 		reviewAt, finalAt := 100+i, 110+i
 		if i <= 7 {
 			reviewAt, finalAt = 20+i, 30+i
@@ -188,12 +203,26 @@ func TestAttachQualityChangeRecomputesSettledBaseline(t *testing.T) {
 	change.Context["baseline_n"] = 10.0
 	change.Context["window_seconds"] = 5400.0
 	state.Messages[change.Key] = change
+	early := ModelsReport{}
+	if err := state.AttachQualityChange(&early, started.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if early.QualityChange.Baseline.Rate != nil || early.QualityChange.Baseline.Verified || !early.QualityChange.Baseline.waitingReviews || early.QualityChange.Baseline.pendingReviews != 1 {
+		t.Fatalf("baseline did not wait for its unsettled task: %+v", early.QualityChange.Baseline)
+	}
+	var earlyText strings.Builder
+	if err := WriteModelsText(&earlyText, Model{Models: &early}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(earlyText.String(), "Baseline in progress (waiting for 1 reviews)") {
+		t.Fatalf("baseline waiting text = %s", earlyText.String())
+	}
 	report := ModelsReport{}
 	if err := state.AttachQualityChange(&report, started.Add(QualityChangeMaxAge+time.Hour)); err != nil {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || !got.Baseline.Verified || got.Baseline.Rate == nil || *got.Baseline.Rate != 1 || got.Baseline.N != 10 ||
+	if got == nil || !got.Baseline.Verified || got.Baseline.Rate == nil || *got.Baseline.Rate != 1 || got.Baseline.N != 9 ||
 		!got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 1 || got.PendingReviews != 0 {
 		t.Fatalf("recomputed quality evaluation = %+v", got)
 	}
@@ -201,7 +230,7 @@ func TestAttachQualityChangeRecomputesSettledBaseline(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"100% (n=10) -> 100% (n=1)", "Recorded baseline: 70% (n=10)"} {
+	for _, want := range []string{"100% (n=9 (1 not settled)) -> 100% (n=1)", "Recorded baseline: 70% (n=10)"} {
 		if !strings.Contains(text.String(), want) {
 			t.Fatalf("baseline text lacks %q: %s", want, text.String())
 		}
@@ -216,7 +245,7 @@ func TestAttachQualityChangeRecomputesSettledBaseline(t *testing.T) {
 		t.Fatal(err)
 	}
 	if report.QualityChange.Baseline.Verified || report.QualityChange.Baseline.Rate != nil || report.QualityChange.Baseline.Complete ||
-		!strings.Contains(text.String(), "unknown (n=10) -> 100% (n=1)") || !strings.Contains(text.String(), "Comparison unknown") {
+		!strings.Contains(text.String(), "unknown (n=9) -> 100% (n=1)") || !strings.Contains(text.String(), "Comparison unknown") {
 		t.Fatalf("incomplete baseline = %+v, text = %s", report.QualityChange.Baseline, text.String())
 	}
 }

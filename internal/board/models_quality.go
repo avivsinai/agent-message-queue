@@ -51,11 +51,7 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	if err != nil {
 		return err
 	}
-	exact := report.Window.Since.Equal(change.Started) && report.Window.Until.Equal(now)
 	tasksSinceStart := qualityChangeDeliveryCount(observed.Tasks, ModelsWindow{Since: change.Started, Until: now}, *change)
-	if exact {
-		tasksSinceStart = qualityChangeReportMetrics(*report, *change).WindowTasks
-	}
 	until, historyUntil := latest, latest
 	if cutoff := qualityChangeThirtiethDelivery(observed.Tasks, *change); cutoff != nil && cutoff.Before(latest) {
 		until = *cutoff
@@ -64,9 +60,6 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 		historyUntil = now
 	}
 	historyReport := observed.Report
-	if exact {
-		historyReport = *report
-	}
 	if !historyUntil.Equal(now) {
 		history, err := s.ModelHistory(change.Started, historyUntil)
 		if err != nil {
@@ -75,22 +68,11 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 		historyReport = history.Report
 	}
 	metrics := qualityChangeHistoryMetrics(observed, ModelsWindow{Since: change.Started, Until: historyUntil, Covered: historyReport.Window.Covered && observed.Report.Window.Covered}, *change)
-	if exact && tasksSinceStart < QualityChangeTaskThreshold && now.Before(latest) {
-		metrics = qualityChangeReportMetrics(*report, *change)
-	}
 	metrics.TasksSinceStart = tasksSinceStart
 	metrics.WindowUntil = until
 	evaluation := change.Evaluate(metrics, now)
 	baselineMetrics := qualityChangeHistoryMetrics(baselineHistory, ModelsWindow{Since: change.BaselineSince, Until: change.BaselineUntil, Covered: baselineHistory.Report.Window.Covered}, *change)
-	evaluation.Baseline = QualityMeasurement{
-		N: baselineMetrics.WindowTasks, Since: change.BaselineSince, Until: change.BaselineUntil,
-		Complete: baselineMetrics.WindowComplete,
-		Verified: baselineMetrics.WindowComplete && baselineMetrics.WindowTasks > 0,
-	}
-	if evaluation.Baseline.Verified {
-		rate := float64(baselineMetrics.WindowFindings) / float64(baselineMetrics.WindowTasks)
-		evaluation.Baseline.Rate = &rate
-	}
+	evaluation.Baseline = qualityMeasurement(change.BaselineSince, change.BaselineUntil, baselineMetrics, now, false)
 	report.QualityChange = &evaluation
 	return nil
 }

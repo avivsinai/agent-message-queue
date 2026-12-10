@@ -161,7 +161,7 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 			t.Fatalf("models text exit = %d", code)
 		}
 	})
-	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · unknown (n=0) -> unknown (n=24)", "Recorded baseline: 75% (n=40)", "in progress (24 of 30, ends 16 Dec 2026 21:00 UTC)"} {
+	for _, want := range []string{"example/large (team alpha, size all)", "Quality change: example/large X1 · unknown (n=0) -> unknown (n=0)", "Recorded baseline: 75% (n=40)", "in progress (0 of 30, ends 16 Dec 2026 21:00 UTC)"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("models text lacks %q:\n%s", want, text)
 		}
@@ -177,7 +177,7 @@ func TestModelsPublishedTextAndJSONIncludeQualityChange(t *testing.T) {
 	if err := json.Unmarshal([]byte(output), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Schema != 1 || got.QualityChange == nil || got.QualityChange.Current.Rate != nil || got.QualityChange.Current.N != 24 || got.QualityChange.ReviewDue {
+	if got.Schema != 1 || got.QualityChange == nil || got.QualityChange.Current.Rate != nil || got.QualityChange.Current.N != 0 || got.QualityChange.ReviewDue {
 		t.Fatalf("models JSON = %s", output)
 	}
 }

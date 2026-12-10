@@ -740,13 +740,15 @@ current miss rate. At verification time the baseline is recomputed over
 values are shown only as the recorded baseline; missing baseline history makes
 the recomputed baseline unknown. Baseline and current rates use settled tasks,
 whose last verdict is `pass` or `takeover`, and all findings from every round
-on those tasks. A later review still joins its task's delivery cohort. While
-the comparison window is open, text shows progress and `unknown`. After it
-closes, `pending_reviews` counts selected tasks that have not settled. Text
-waits for those reviews. If any are still unsettled 72 hours after the window
-closes, it reports how many tasks never settled and the rate stays unknown.
-`review_due` marks the window closing event; the lead decides and closes the
-todo. The board never edits the template.
+on those tasks. A later review still joins its task's delivery cohort. Both
+sides use one review rule: until 72 hours after that side's window closes,
+unsettled tasks leave its rate in progress. After 72 hours, at most 10% of its
+delivered tasks may be excluded as unsettled; text shows the settled count and
+the excluded count. More than 10% makes that side unknown. While the current
+window is open, text shows delivery progress and `unknown`; after it closes,
+`pending_reviews` counts selected tasks that have not settled. `review_due`
+marks the current window closing event; the lead decides and closes the todo.
+The board never edits the template.
 
 ## Check the floor
 

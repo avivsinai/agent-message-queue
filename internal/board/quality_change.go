@@ -44,16 +44,18 @@ type QualityChangeMetrics struct {
 	pendingReviews  int
 }
 
-// QualityMeasurement is a miss rate over N settled tasks. Current Rate is nil
-// until the comparison window closes with complete coverage and every selected
-// task has settled with a last verdict of pass or takeover.
+// QualityMeasurement is a miss rate over N settled tasks. Unsettled tasks
+// wait for 72 hours after the window closes. After that, at most 10% may be
+// excluded; more than 10% leaves the measurement unknown.
 type QualityMeasurement struct {
-	Rate     *float64  `json:"rate"`
-	N        int       `json:"n"`
-	Since    time.Time `json:"since"`
-	Until    time.Time `json:"until"`
-	Complete bool      `json:"complete"`
-	Verified bool      `json:"verified"`
+	Rate           *float64  `json:"rate"`
+	N              int       `json:"n"`
+	Since          time.Time `json:"since"`
+	Until          time.Time `json:"until"`
+	Complete       bool      `json:"complete"`
+	Verified       bool      `json:"verified"`
+	pendingReviews int
+	waitingReviews bool
 }
 
 // QualityChangeEvaluation adds the current measurement and review cue.
@@ -64,7 +66,6 @@ type QualityChangeEvaluation struct {
 	TasksSinceStart int                `json:"tasks_since_start"`
 	PendingReviews  int                `json:"pending_reviews"`
 	ReviewDue       bool               `json:"review_due"`
-	reviewsExpired  bool
 }
 
 // OpenQualityChange returns the fleet's one open quality-change todo. Two open
@@ -143,6 +144,27 @@ func validQualityMiss(miss string) bool {
 	return len(miss) == 2 && miss[0] == 'X' && miss[1] >= '1' && miss[1] <= '8'
 }
 
+func qualityMeasurement(since, until time.Time, metrics QualityChangeMetrics, now time.Time, open bool) QualityMeasurement {
+	measurement := QualityMeasurement{
+		N: metrics.WindowTasks, Since: since, Until: until,
+		Complete: metrics.WindowComplete, pendingReviews: metrics.pendingReviews,
+	}
+	delivered := metrics.WindowTasks + metrics.pendingReviews
+	switch {
+	case open:
+	case metrics.pendingReviews > 0 && now.Before(until.Add(qualityChangeReviewGrace)):
+		measurement.waitingReviews = true
+	case metrics.pendingReviews*10 > delivered:
+	default:
+		measurement.Verified = metrics.WindowComplete && metrics.WindowTasks > 0
+	}
+	if measurement.Verified {
+		rate := float64(metrics.WindowFindings) / float64(metrics.WindowTasks)
+		measurement.Rate = &rate
+	}
+	return measurement
+}
+
 // Evaluate reports the current measurement through one comparison window.
 func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) QualityChangeEvaluation {
 	until := metrics.WindowUntil
@@ -150,18 +172,9 @@ func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) Qua
 		until = c.Started.Add(QualityChangeMaxAge)
 	}
 	due := metrics.TasksSinceStart >= QualityChangeTaskThreshold || !now.Before(c.Started.Add(QualityChangeMaxAge))
-	current := QualityMeasurement{
-		N: metrics.WindowTasks, Since: c.Started, Until: until,
-		Complete: metrics.WindowComplete,
-		Verified: due && metrics.WindowComplete && metrics.WindowTasks > 0 && metrics.pendingReviews == 0,
-	}
-	if current.Verified {
-		rate := float64(metrics.WindowFindings) / float64(metrics.WindowTasks)
-		current.Rate = &rate
-	}
+	current := qualityMeasurement(c.Started, until, metrics, now, !due)
 	return QualityChangeEvaluation{
 		Change: c, Current: current, TasksSinceStart: metrics.TasksSinceStart, ReviewDue: due,
 		PendingReviews: metrics.pendingReviews,
-		reviewsExpired: due && metrics.pendingReviews > 0 && !now.Before(until.Add(qualityChangeReviewGrace)),
 	}
 }

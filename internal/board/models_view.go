@@ -351,6 +351,30 @@ func modelRepoName(repo *string) string {
 	return label
 }
 
+func qualityMeasurementRate(measurement QualityMeasurement) string {
+	if measurement.Rate == nil {
+		return "unknown"
+	}
+	text := modelsMissRate(measurement.Rate, measurement.N)
+	if measurement.Verified && measurement.pendingReviews > 0 {
+		text += fmt.Sprintf(" (%d not settled)", measurement.pendingReviews)
+	}
+	return text
+}
+
+func qualityReviewStatus(measurement QualityMeasurement, open bool) string {
+	switch {
+	case open:
+		return ""
+	case measurement.waitingReviews:
+		return fmt.Sprintf("in progress (waiting for %d reviews)", measurement.pendingReviews)
+	case measurement.pendingReviews > 0 && !measurement.Verified:
+		return fmt.Sprintf("unknown (%d tasks not settled)", measurement.pendingReviews)
+	default:
+		return ""
+	}
+}
+
 // WriteModelsText renders the same report as the board's Models view.
 func WriteModelsText(w io.Writer, m Model) error {
 	var text strings.Builder
@@ -407,22 +431,22 @@ func writeModelsText(b *strings.Builder, m Model) {
 		}
 	}
 	if change := m.Models.QualityChange; change != nil {
-		baseline, current := "unknown", "unknown"
-		if change.Baseline.Rate != nil {
-			baseline = modelsMissRate(change.Baseline.Rate, change.Baseline.N)
-		}
-		if change.Current.Rate != nil {
-			current = modelsMissRate(change.Current.Rate, change.Current.N)
-		}
+		baseline := qualityMeasurementRate(change.Baseline)
+		current := qualityMeasurementRate(change.Current)
 		fmt.Fprintf(b, "Quality change: %s %s · %s -> %s\n", change.Change.Model, change.Change.Miss, baseline, current)
 		fmt.Fprintf(b, "  Recorded baseline: %s.\n", modelsMissRate(&change.Change.BaselineRate, change.Change.BaselineN))
 		fmt.Fprintf(b, "  Verification window: %s – %s · verified %t\n", modelsTime(change.Current.Since), modelsTime(change.Current.Until), change.Current.Verified)
 		fmt.Fprintf(b, "  Template %s · %s\n", change.Change.Template, change.Change.Edit)
+		baselineStatus := qualityReviewStatus(change.Baseline, false)
+		currentStatus := qualityReviewStatus(change.Current, !change.ReviewDue)
+		if baselineStatus != "" {
+			fmt.Fprintf(b, "  Baseline %s.\n", baselineStatus)
+		}
+		if currentStatus != "" {
+			fmt.Fprintf(b, "  Current %s.\n", currentStatus)
+		}
 		switch {
-		case change.PendingReviews > 0 && change.reviewsExpired:
-			fmt.Fprintf(b, "  unknown (%d tasks not settled).\n", change.PendingReviews)
-		case change.PendingReviews > 0:
-			fmt.Fprintf(b, "  in progress (waiting for %d reviews).\n", change.PendingReviews)
+		case change.ReviewDue && (change.Baseline.waitingReviews || change.Current.waitingReviews):
 		case change.ReviewDue && change.Baseline.Rate != nil && change.Current.Rate != nil:
 			b.WriteString("  Keep or roll back now.\n")
 		case change.ReviewDue:
