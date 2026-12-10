@@ -50,6 +50,7 @@ const (
 // the post proves. Only a post the transport did not send is unsent, and
 // the late-reply sweep may make it again (resendFinal) under the same key.
 func (s *Agent) publishFinal(eventID, channel, text string) string {
+	text = buzzText(text)
 	s.stopWorking(channel)
 	result, err := s.post(finalKey(eventID), channel, text)
 	if eventID == "" || channel == "" || strings.TrimSpace(text) == "" {
@@ -62,9 +63,10 @@ func (s *Agent) publishFinal(eventID, channel, text string) string {
 // the relay client's frame limit; 1 KiB is kept for the event's other fields.
 const frameBudget = relay.DefaultMaxOutbound - 1024
 
-// buzzText is text as Buzz takes it: no textual mentions, and short enough
-// for the relay frame, cut by mirror.CutAt where it is not. Unmention runs
-// first because its word joiners count toward the bound.
+// buzzText is a session's reply text as Buzz takes it: no textual mentions,
+// and short enough for the relay frame, cut by mirror.CutAt where it is not.
+// Unmention runs first because its word joiners count toward the bound. The
+// machine agent's own texts (channel names, notes) do not pass through it.
 func buzzText(text string) string {
 	text = mirror.Unmention(text)
 	fits := func(text string) bool {
@@ -109,7 +111,6 @@ func (s *Agent) post(key buzzop.Key, channel, text string) (string, error) {
 	if channel == "" || strings.TrimSpace(text) == "" {
 		return "", nil
 	}
-	text = buzzText(text)
 	var err error
 	if s.posts == nil {
 		err = resultError(buzzop.Result{Outcome: buzzop.NotSent, Reason: "this server has no Buzz transport"})

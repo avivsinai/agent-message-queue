@@ -334,7 +334,7 @@ func (s *Agent) mailboxClaim(eventID, threadID, channel string, deadline time.Ti
 func (s *Agent) postProgress(eventID, channel, text string) {
 	_ = s.withPostLock(eventID, func() error {
 		if _, final := s.mailboxAnswered(eventID); !final {
-			s.publish(channel, text)
+			s.publish(channel, buzzText(text))
 		}
 		return nil
 	})
