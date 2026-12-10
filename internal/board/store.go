@@ -1857,13 +1857,23 @@ func publicContainerReferences(m *Model) {
 	rewriteCards := func(cards []Card) {
 		for i := range cards {
 			card := &cards[i]
+			card.Authority = opaqueContainerAlias(card.Authority)
+			card.Aliases = publicContainerAliases(card.Aliases)
+			references := map[string]Ref{}
 			for j := range card.Items {
+				if item := card.Items[j]; item.Container != "" {
+					references[item.Container] = opaqueContainerRef(item.Source, item.Container)
+				}
 				card.Items[j] = publicContainerItem(card.Items[j])
 			}
 			card.SourceFacts = publicContainerFacts(card.SourceFacts)
 			for j := range card.Related {
 				if card.Related[j].Ref.Kind == "container" && card.Related[j].Ref.ID != "" {
-					card.Related[j].Ref = opaqueContainerRef(card.Related[j].Ref.ID)
+					ref, ok := references[card.Related[j].Ref.ID]
+					if !ok {
+						ref = opaqueContainerRef("", card.Related[j].Ref.ID)
+					}
+					card.Related[j].Ref = ref
 				}
 			}
 		}
@@ -1874,13 +1884,20 @@ func publicContainerReferences(m *Model) {
 	rewriteCards(m.Historical)
 	rewriteCards(m.Forge)
 	for i := range m.Catalogue {
-		m.Catalogue[i].Facts = publicContainerFacts(m.Catalogue[i].Facts)
+		entry := &m.Catalogue[i]
+		entry.Authority = opaqueContainerAlias(entry.Authority)
+		entry.Aliases = publicContainerAliases(entry.Aliases)
+		entry.AdmissionAnchors = publicContainerAliases(entry.AdmissionAnchors)
+		entry.Facts = publicContainerFacts(entry.Facts)
 	}
 }
 
 func publicContainerItem(item Item) Item {
 	if item.Container != "" {
-		item.Container = opaqueContainerRef(item.Container).ID
+		item.Container = opaqueContainerRef(item.Source, item.Container).ID
+	}
+	if item.Source == claudeTasksSource {
+		item.Namespace, _ = opaqueClaudeNamespace(item.Namespace)
 	}
 	copiedRelations := false
 	for i := range item.Relations {
@@ -1891,7 +1908,7 @@ func publicContainerItem(item Item) Item {
 			item.Relations = slices.Clone(item.Relations)
 			copiedRelations = true
 		}
-		item.Relations[i].To = opaqueContainerRef(item.Relations[i].To.ID)
+		item.Relations[i].To = opaqueContainerRef(item.Source, item.Relations[i].To.ID)
 	}
 	return item
 }
@@ -1903,7 +1920,21 @@ func publicContainerFacts(facts []AliasFact) []AliasFact {
 	out := make([]AliasFact, len(facts))
 	for i, fact := range facts {
 		out[i] = fact
+		out[i].Alias = opaqueContainerAlias(fact.Alias)
 		out[i].Fact = publicContainerItem(fact.Fact)
+	}
+	return out
+}
+
+// Task aliases share their backing arrays with public cards and catalogue
+// entries. Clone before rewriting, or redaction would destroy private joins.
+func publicContainerAliases(aliases []string) []string {
+	if aliases == nil {
+		return nil
+	}
+	out := make([]string, len(aliases))
+	for i, alias := range aliases {
+		out[i] = opaqueContainerAlias(alias)
 	}
 	return out
 }

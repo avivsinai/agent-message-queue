@@ -895,9 +895,11 @@ CLI-only IDs. These faces redact native session IDs used by usage, hooks and ret
 transcript paths, per-file model stops and usage-listing IDs; the private board
 snapshot retains the evidence needed for Floor attribution and retry decisions.
 Native container IDs in items, source facts, catalogue facts and related records
-are `container:<12 hex>` references, derived from SHA-256 of the reference kind
-plus the raw ID. The same reference joins every public copy. The work-item ID
-itself is unchanged. Without these keys, the
+are `container:<12 hex>` references. The hash input is `container`, the source
+kind and the raw ID, separated by NUL bytes. Claude list-key namespaces,
+authorities, aliases and admission anchors use the same opaque ID. Alias slices
+are copied before projection; private task joins and source evidence stay raw.
+The work-item ID itself is unchanged. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the

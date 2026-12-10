@@ -39,14 +39,47 @@ func CanonicalClaudeList(home, list string) (string, string, error) {
 	return real, ClaudeListKey(real, list), nil
 }
 
+const claudeTasksSource = "claude-tasks"
+
 // opaqueContainerRef publishes a stable identifier for a non-empty native
-// container without exposing its Codex thread or Claude task-list ID. The
-// kind and raw value determine the same first 12 hexadecimal hash characters
-// in every public representation of the source item.
-func opaqueContainerRef(raw string) Ref {
+// container. The ref kind, source kind and NUL separators make the hash input
+// unambiguous. The same raw container keeps the same first 12 hexadecimal
+// characters in every public representation.
+func opaqueContainerRef(source, raw string) Ref {
 	const kind = "container"
-	sum := sha256.Sum256([]byte(kind + raw))
+	sum := sha256.Sum256([]byte(kind + "\x00" + source + "\x00" + raw))
 	return Ref{Kind: kind, ID: hex.EncodeToString(sum[:6])}
+}
+
+// opaqueClaudeNamespace rewrites the list part of the source's two-value
+// key. It preserves the home part already present in public source facts.
+// This is pure projection: no path lookup or native acquisition is repeated.
+func opaqueClaudeNamespace(namespace string) (string, bool) {
+	var key [2]string
+	if json.Unmarshal([]byte(namespace), &key) != nil || !nativeName.MatchString(key[1]) || len(key[1]) > 256 {
+		return namespace, false
+	}
+	key[1] = opaqueContainerRef(claudeTasksSource, key[1]).ID
+	return ClaudeListKey(key[0], key[1]), true
+}
+
+// opaqueContainerAlias rewrites the exact claude-tasks:<list-key>:<task-id>
+// form produced by nativeAlias. Unrelated and unrecognized aliases are left
+// unchanged instead of being interpreted as a native identity.
+func opaqueContainerAlias(alias string) string {
+	source, rest, ok := strings.Cut(alias, ":")
+	if !ok || source != claudeTasksSource {
+		return alias
+	}
+	separator := strings.LastIndexByte(rest, ':')
+	if separator < 0 || !nativeName.MatchString(rest[separator+1:]) || len(rest[separator+1:]) > 256 {
+		return alias
+	}
+	namespace, ok := opaqueClaudeNamespace(rest[:separator])
+	if !ok {
+		return alias
+	}
+	return source + ":" + namespace + rest[separator:]
 }
 
 func nativeAlias(source string, item Item) (string, bool) {
@@ -62,7 +95,7 @@ func nativeAlias(source string, item Item) (string, bool) {
 		if item.Ref.Kind != "codex-goal" || !ValidHarnessID(item.Ref.ID) || !ValidHarnessID(item.Container) {
 			return "", false
 		}
-	case "claude-tasks":
+	case claudeTasksSource:
 		if item.Ref.Kind != "claude-task" || !nativeName.MatchString(item.Ref.ID) {
 			return "", false
 		}

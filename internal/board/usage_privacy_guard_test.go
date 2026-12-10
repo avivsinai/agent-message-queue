@@ -128,14 +128,32 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool)
 // The golden file is the reviewed public/private classification of every
 // planted marker. The valid evidence-flow regression remains separate: this
 // forward-looking guard also rejects an unclassified field that is dropped.
+// All-string markers can invalidate source joins and states, so valid native
+// source shapes get their own planted-ID projection test as well.
 type nativeMarkerGolden struct {
 	Version int             `json:"version"`
 	Paths   map[string]bool `json:"paths"`
 }
 
+// addNativeMarkerTaskContainers is the synthetic field-enumeration fixture.
+// All-string marking invalidates its joins. Valid source-shaped records and
+// planted native IDs are checked separately by the container projection test.
+func addNativeMarkerTaskContainers(t *testing.T, snapshot *Snapshot) {
+	t.Helper()
+	items := []Item{
+		{Namespace: "/fixture/codex", Source: "codex-goals", Ref: Ref{Kind: "codex-goal", ID: "119f0000-0000-4000-8000-000000000001"}, Container: "019f0000-0000-7000-8000-000000000001", Title: "fixture Codex goal", State: StateActive, Structural: true},
+		{Namespace: "/fixture/claude", Source: "claude-tasks", Ref: Ref{Kind: "claude-task", ID: "1"}, Container: "fixture-private-list-7598", Title: "fixture Claude task", State: StateActive, Structural: true},
+	}
+	for _, item := range items {
+		alias := item.Source + ":" + item.Namespace + ":" + item.Ref.ID
+		snapshot.Tasks[alias] = Task{ID: alias, Title: item.Title, Fact: item, Authority: alias, Aliases: []string{alias}}
+		snapshot.Facts[alias] = AliasFact{Alias: alias, Fact: item, ObservedAt: snapshot.PublishedAt}
+	}
+}
+
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	snapshot := fixtureNativeSnapshot()
-	addNativeTaskContainers(t, &snapshot)
+	addNativeMarkerTaskContainers(t, &snapshot)
 	marked := map[string]bool{}
 	changed := markNativeStrings(reflect.ValueOf(&snapshot).Elem(), "Snapshot", marked)
 	if !changed.CanInterface() {

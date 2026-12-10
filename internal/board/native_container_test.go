@@ -4,34 +4,47 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
 
-// addNativeTaskContainers puts real source-shaped native tasks into a
-// snapshot. It returns each task ID and its private Codex/Claude container ID.
+const (
+	fixtureClaudeHome = "/fixture/claude/home"
+	fixtureClaudeList = "7d8a830d-73af-48ed-9ff0-27ee71ea9826"
+)
+
+// addNativeTaskContainers adds native facts with the same split as admission:
+// an opaque task ID, a raw source alias, and the source-shaped namespace.
 func addNativeTaskContainers(t *testing.T, snapshot *Snapshot) map[string]string {
 	t.Helper()
 	items := []Item{
 		{Namespace: "/fixture/codex", Source: "codex-goals", Ref: Ref{Kind: "codex-goal", ID: "119f0000-0000-4000-8000-000000000001"}, Container: "019f0000-0000-7000-8000-000000000001", Title: "fixture Codex goal", State: StateActive, Structural: true},
-		{Namespace: "/fixture/claude", Source: "claude-tasks", Ref: Ref{Kind: "claude-task", ID: "1"}, Container: "fixture-private-list-7598", Title: "fixture Claude task", State: StateActive, Structural: true},
+		{Namespace: ClaudeListKey(fixtureClaudeHome, fixtureClaudeList), Source: claudeTasksSource, Ref: Ref{Kind: "claude-task", ID: "1"}, Container: fixtureClaudeList, Title: "fixture Claude task", State: StateActive, Structural: true},
 	}
 	byID := map[string]string{}
-	for _, item := range items {
-		id, ok := nativeAlias(item.Source, item)
+	for i, item := range items {
+		alias, ok := nativeAlias(item.Source, item)
 		if !ok {
 			t.Fatalf("invalid native fixture: %+v", item)
 		}
-		snapshot.Tasks[id] = Task{ID: id, Title: item.Title, Fact: item, Authority: id, Aliases: []string{id}}
-		snapshot.Facts[id] = AliasFact{Alias: id, Fact: item, ObservedAt: snapshot.PublishedAt}
-		byID[id] = item.Container
+		id := fmt.Sprintf("task-%032x", i+1)
+		snapshot.Tasks[id] = Task{ID: id, Title: item.Title, Fact: item, Authority: alias, Aliases: []string{alias}, AdmissionAnchors: []string{alias}}
+		snapshot.Facts[alias] = AliasFact{Alias: alias, Fact: item, ObservedAt: snapshot.PublishedAt}
+		snapshot.Anchors[alias] = id
+		snapshot.Aliases[alias] = id
+		snapshot.Input.Results = append(snapshot.Input.Results, NamedResult{Name: item.Source, Result: Result{
+			Status: StatusOK, ObservedAt: snapshot.PublishedAt,
+			NativeScopes: map[string]NativeScope{item.Namespace: {Complete: true}},
+		}})
+		byID[alias] = item.Container
 	}
 	return byID
 }
 
-func expectedContainerID(raw string) string {
-	sum := sha256.Sum256([]byte("container" + raw))
+func expectedContainerID(source, raw string) string {
+	sum := sha256.Sum256([]byte("container\x00" + source + "\x00" + raw))
 	return hex.EncodeToString(sum[:6])
 }
 
@@ -42,36 +55,38 @@ func TestPublicContainerReferencesAreStableAndJoined(t *testing.T) {
 	if len(ids) != 2 {
 		t.Fatalf("native fixtures = %d, want 2", len(ids))
 	}
-	for id, raw := range ids {
-		want := expectedContainerID(raw)
+	for alias, raw := range ids {
+		taskID := snapshot.Aliases[alias]
+		source := snapshot.Facts[alias].Fact.Source
+		want := expectedContainerID(source, raw)
 		var card *Card
 		for i := range model.Columns {
 			for j := range model.Columns[i].Cards {
-				if model.Columns[i].Cards[j].ID == id {
+				if model.Columns[i].Cards[j].ID == taskID {
 					card = &model.Columns[i].Cards[j]
 				}
 			}
 		}
 		if card == nil || len(card.Items) != 1 || len(card.SourceFacts) != 1 || len(card.Related) != 1 {
-			t.Fatalf("card %s did not project its native facts: %+v", id, card)
+			t.Fatalf("card %s did not project its native facts: %+v", taskID, card)
 		}
 		if card.Related[0].Ref.Kind != "container" || len(card.Related[0].Ref.ID) != 12 {
-			t.Fatalf("card %s has an invalid opaque reference: %+v", id, card.Related[0])
+			t.Fatalf("card %s has an invalid opaque reference: %+v", taskID, card.Related[0])
 		}
 		if card.Related[0].Ref.ID != want || card.Items[0].Container != want || card.SourceFacts[0].Fact.Container != want {
-			t.Errorf("card %s does not join its opaque item, source fact and related reference", id)
+			t.Errorf("card %s does not join its opaque item, source fact and related reference", taskID)
 		}
-		if snapshot.Tasks[id].Fact.Container != raw || snapshot.Facts[id].Fact.Container != raw {
-			t.Errorf("projection changed the private source container for %s", id)
+		if snapshot.Tasks[taskID].Fact.Container != raw || snapshot.Facts[alias].Fact.Container != raw {
+			t.Errorf("projection changed the private source container for %s", taskID)
 		}
 	}
 
 	var catalogue []AliasFact
 	for _, entry := range model.Catalogue {
 		for _, fact := range entry.Facts {
-			for id, raw := range ids {
-				if entry.ID == id && len(entry.Facts) == 1 && fact.Fact.Container != expectedContainerID(raw) {
-					t.Errorf("catalogue %s leaked a native container", id)
+			for alias, raw := range ids {
+				if entry.ID == snapshot.Aliases[alias] && len(entry.Facts) == 1 && fact.Fact.Container != expectedContainerID(fact.Fact.Source, raw) {
+					t.Errorf("catalogue %s leaked a native container", snapshot.Aliases[alias])
 				}
 			}
 		}
@@ -96,15 +111,20 @@ func TestPublicContainerReferencesAreStableAndJoined(t *testing.T) {
 	if err := WriteHTML(&page, model, "fixture"); err != nil {
 		t.Fatal(err)
 	}
-	for _, raw := range ids {
-		if !strings.Contains(page.String(), "container:"+expectedContainerID(raw)) {
+	for alias, raw := range ids {
+		source := snapshot.Facts[alias].Fact.Source
+		if !strings.Contains(page.String(), "container:"+expectedContainerID(source, raw)) {
 			t.Fatal("the rendered related reference is not visible")
 		}
 	}
 	second := snapshot.Project(DefaultConfig(), snapshot.PublishedAt.Add(time.Hour), "fixture")
 	for _, column := range second.Columns {
 		for _, card := range column.Cards {
-			if got := card.Related[0].Ref.ID; got != expectedContainerID(ids[card.ID]) {
+			if len(card.Items) != 1 || len(card.Related) != 1 {
+				t.Fatalf("unexpected fixture card on repeated projection: %+v", card)
+			}
+			raw := snapshot.Tasks[card.ID].Fact.Container
+			if got := card.Related[0].Ref.ID; got != expectedContainerID(card.Items[0].Source, raw) {
 				t.Errorf("reference for %s changed across projections: %s", card.ID, got)
 			}
 		}
@@ -118,7 +138,7 @@ func TestPublicContainerItemPreservesPrivateRelations(t *testing.T) {
 		{Kind: RelationRelated, To: Ref{Kind: "container", ID: raw}},
 	}}
 	got := publicContainerItem(item)
-	want := expectedContainerID(raw)
+	want := expectedContainerID(item.Source, raw)
 	if got.Container != want || got.Relations[1].To.ID != want {
 		t.Fatalf("native item references differ: %+v", got)
 	}
@@ -127,5 +147,116 @@ func TestPublicContainerItemPreservesPrivateRelations(t *testing.T) {
 	}
 	if got.Relations[0].To.ID != "public-work" {
 		t.Fatalf("unrelated link changed: %+v", got.Relations[0])
+	}
+}
+
+// All-string markers intentionally invalidate native state and join keys.
+// These valid source-shaped records exercise the actual alias path and prove
+// that the private list ID cannot escape through that valid projection.
+func TestPublicClaudeListReferencesUseValidSourceShape(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		historical bool
+	}{{"current", false}, {"historical", true}} {
+		t.Run(test.name, func(t *testing.T) {
+			snapshot := fixtureNativeSnapshot()
+			ids := addNativeTaskContainers(t, &snapshot)
+			alias := ""
+			for id, raw := range ids {
+				if raw == fixtureClaudeList {
+					alias = id
+				}
+			}
+			if alias == "" {
+				t.Fatal("Claude fixture was not admitted")
+			}
+			taskID := snapshot.Aliases[alias]
+			if test.historical {
+				fact := snapshot.Facts[alias]
+				fact.Missing = true
+				snapshot.Facts[alias] = fact
+			}
+			before, err := snapshotBytes(&snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+			after, err := snapshotBytes(&snapshot)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(before, after) {
+				t.Fatal("public projection changed private snapshot bytes")
+			}
+			var cards []Card
+			if test.historical {
+				cards = model.Historical
+			} else {
+				for _, column := range model.Columns {
+					cards = append(cards, column.Cards...)
+				}
+			}
+			var card *Card
+			for i := range cards {
+				if cards[i].ID == taskID {
+					card = &cards[i]
+				}
+			}
+			wantID := expectedContainerID(claudeTasksSource, fixtureClaudeList)
+			wantNamespace := ClaudeListKey(fixtureClaudeHome, wantID)
+			wantAlias := claudeTasksSource + ":" + wantNamespace + ":1"
+			if card == nil || card.Authority != wantAlias {
+				t.Fatalf("Claude card did not project the opaque alias: %+v", card)
+			}
+			if got := card.Aliases; len(got) != 1 || got[0] != wantAlias {
+				t.Fatalf("Claude aliases = %q, want %q", got, wantAlias)
+			}
+			if len(card.Items) != 1 || len(card.SourceFacts) != 1 ||
+				card.Items[0].Namespace != wantNamespace || card.SourceFacts[0].Fact.Namespace != wantNamespace ||
+				card.SourceFacts[0].Alias != wantAlias {
+				t.Fatalf("Claude namespace or fact still uses its private list: %+v", card)
+			}
+			var entry *TaskCatalogueEntry
+			for i := range model.Catalogue {
+				if model.Catalogue[i].ID == taskID {
+					entry = &model.Catalogue[i]
+				}
+			}
+			if entry == nil || entry.Authority != wantAlias {
+				t.Fatalf("catalogue did not project the opaque authority: %+v", entry)
+			}
+			if got := entry.Aliases; len(got) != 1 || got[0] != wantAlias {
+				t.Fatalf("catalogue aliases = %q, want %q", got, wantAlias)
+			}
+			if got := entry.AdmissionAnchors; len(got) != 1 || got[0] != wantAlias {
+				t.Fatalf("catalogue admission anchors = %q, want %q", got, wantAlias)
+			}
+			private := snapshot.Tasks[taskID]
+			if private.Authority != alias || private.Aliases[0] != alias || private.AdmissionAnchors[0] != alias ||
+				snapshot.Facts[alias].Fact.Namespace != ClaudeListKey(fixtureClaudeHome, fixtureClaudeList) {
+				t.Fatal("public projection modified the private task or source fact")
+			}
+			for name, render := range nativeFaceRenderers(model) {
+				data, err := render()
+				if err != nil {
+					t.Fatalf("render %s: %v", name, err)
+				}
+				if bytes.Contains(data, []byte(fixtureClaudeList)) {
+					t.Errorf("%s published a native Claude list UUID", name)
+				}
+			}
+		})
+	}
+}
+
+func TestOpaqueContainerRefIncludesSourceKind(t *testing.T) {
+	codex := opaqueContainerRef("codex-goals", fixtureClaudeList).ID
+	claude := opaqueContainerRef(claudeTasksSource, fixtureClaudeList).ID
+	if codex == claude {
+		t.Fatalf("same raw ID collided across source kinds: %q", codex)
+	}
+	if codex != expectedContainerID("codex-goals", fixtureClaudeList) ||
+		claude != expectedContainerID(claudeTasksSource, fixtureClaudeList) {
+		t.Fatal("opaque reference does not use the source-qualified hash")
 	}
 }
