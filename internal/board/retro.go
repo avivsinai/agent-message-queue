@@ -47,10 +47,11 @@ type RetroOwnerWait struct {
 
 // RetroView is the measured request history since a time.
 type RetroView struct {
-	Since     time.Time       `json:"since"`
-	Requests  int             `json:"requests"`
-	Seats     []RetroSeat     `json:"seats"`
-	OwnerWait *RetroOwnerWait `json:"owner_wait,omitempty"`
+	Since     time.Time          `json:"since"`
+	Requests  int                `json:"requests"`
+	Seats     []RetroSeat        `json:"seats"`
+	Escapes   RetroEscapeSummary `json:"escapes"`
+	OwnerWait *RetroOwnerWait    `json:"owner_wait,omitempty"`
 }
 
 type retroSamples struct {
@@ -69,7 +70,11 @@ func (s Snapshot) Retro(since, now time.Time, cfg Config) RetroView {
 // still uses now as its own end. Closing times after a cohort's end remain
 // attached to that opening-time cohort.
 func (s Snapshot) retroRange(since, now, until time.Time, cfg Config) RetroView {
-	view := RetroView{Since: since, Seats: []RetroSeat{}}
+	escapeUntil := now
+	if !until.IsZero() {
+		escapeUntil = until
+	}
+	view := RetroView{Since: since, Seats: []RetroSeat{}, Escapes: s.RetroEscapes(since, escapeUntil)}
 	type seatKey struct{ session, handle string }
 	seats := map[seatKey]*retroSamples{}
 	for _, ns := range s.requestNamespaces() {
@@ -255,6 +260,9 @@ func (s Snapshot) ownerWait(since, until, now time.Time, cfg Config) *RetroOwner
 // WriteRetroText renders the seat measurements and any gap in history coverage.
 func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) error {
 	if _, err := fmt.Fprintf(w, "Retro since %s (%s) · %d requests\n", view.Since.Format(time.RFC3339), clean(period), view.Requests); err != nil {
+		return err
+	}
+	if err := WriteRetroEscapes(w, view.Escapes); err != nil {
 		return err
 	}
 	if view.Requests == 0 {
