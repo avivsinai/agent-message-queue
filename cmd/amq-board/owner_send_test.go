@@ -110,8 +110,8 @@ func TestOwnerSendNamedSessionRequiresPublishedLead(t *testing.T) {
 	}
 	body = `{"action":"send.handle","action_id":"` + q.ActionID + `","session":"source","handle":"worker","kind":"todo","text":"Inspect named root"}`
 	w = f.serve(f.request(body))
-	if w.Code != 502 || !strings.Contains(w.Body.String(), f.rootDir) || !strings.Contains(w.Body.String(), "p2p/user__worker") {
-		t.Fatalf("named inspection points at the wrong root: HTTP %d: %s", w.Code, w.Body.String())
+	if w.Code != 502 || strings.Contains(w.Body.String(), f.rootDir) || !strings.Contains(w.Body.String(), "--session source") || !strings.Contains(w.Body.String(), "p2p/user__worker") {
+		t.Fatalf("named inspection lost its session route: HTTP %d: %s", w.Code, w.Body.String())
 	}
 }
 

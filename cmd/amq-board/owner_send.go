@@ -15,8 +15,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-func ownerSendThreadCommand(root, threadID string) string {
-	action, _ := board.ShowThread(root, threadID)
+func ownerSendThreadCommand(root, session, threadID string) string {
+	action, _ := board.ShowThread(root, session, threadID)
 	return action.Command
 }
 
@@ -86,7 +86,7 @@ func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerR
 	raw, sendErr := execPinnedOwnerAMQ(ctx, env, env.Dir, plan.argv, strings.NewReader(plan.stdin))
 	outcome := ownerSendSpec().interpret(q, plan, raw, sendErr)
 	if outcome.result.Indeterminate {
-		outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.thread)
+		outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.session, plan.thread)
 	}
 	return outcome.result
 }

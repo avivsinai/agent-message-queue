@@ -18,7 +18,7 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 	if !ok {
 		t.Fatal("base message action was refused")
 	}
-	threadAction, ok := ShowThread(root+"/s1", "p2p/lead__user")
+	threadAction, ok := ShowThread(root+"/s1", "s1", "p2p/lead__user")
 	if !ok {
 		t.Fatal("thread action was refused")
 	}

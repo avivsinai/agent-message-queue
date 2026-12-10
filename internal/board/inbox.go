@@ -210,7 +210,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 					}
 				}
 			}
-			if read, ok := ShowThread(root, a.answer.Thread); ok {
+			if read, ok := ShowThread(root, a.answer.OwnerSession, a.answer.Thread); ok {
 				it.Read = &read
 			}
 			// A not-valid decision block leaves no answer to click: the

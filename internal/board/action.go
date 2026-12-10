@@ -263,11 +263,16 @@ func ReadOwnerMail(session string, unread int) (Action, bool) {
 }
 
 // ShowThread builds the read-only thread inspection command.
-func ShowThread(sessionRoot, thread string) (Action, bool) {
-	if sessionRoot == "" || hasControl(sessionRoot) || !validThread(thread) {
+func ShowThread(sessionRoot, session, thread string) (Action, bool) {
+	if sessionRoot == "" || hasControl(sessionRoot) || session != "" && !validHandle(session) || !validThread(thread) {
 		return Action{}, false
 	}
-	return newProjectAction("show thread", "amq", "thread", "--id", thread, "--include-body"), true
+	argv := []string{"amq", "thread"}
+	if session != "" {
+		argv = append(argv, "--session", session)
+	}
+	argv = append(argv, "--id", thread, "--include-body")
+	return newProjectAction("show thread", argv...), true
 }
 
 // WakeCheck builds the read-only wake inspection for one seat: its dialog
