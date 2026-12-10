@@ -89,6 +89,14 @@ func (s Snapshot) fillTeam(m *Model) {
 			modelUsage, requests, requestErr != nil)
 		out.Sessions = append(out.Sessions, page)
 	}
+	for i := range out.Sessions {
+		for j := range out.Sessions[i].Agents {
+			key := usage.RosterKey{Session: out.Sessions[i].Session, Handle: out.Sessions[i].Agents[j].Handle}
+			if observed, ok := s.ObservedModel(key, m.GeneratedAt); ok {
+				out.Sessions[i].Agents[j].ObservedModel = &observed
+			}
+		}
+	}
 	m.TeamPage = out
 }
 
@@ -116,7 +124,8 @@ func attachTeamModelChanges(page *TeamSessionPage, choices []string, catalogue [
 	}
 	for i := range page.Agents {
 		agent := &page.Agents[i]
-		agent.ModelIDs = reportedCoderModels(modelUsage[usage.RosterKey{Session: page.Session, Handle: agent.Handle}])
+		key := usage.RosterKey{Session: page.Session, Handle: agent.Handle}
+		agent.ModelIDs = reportedCoderModels(modelUsage[key])
 		if unavailable || !teamCoder(agent.Role) || page.OwnerSendHandle == "" {
 			continue
 		}
