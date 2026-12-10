@@ -34,7 +34,7 @@ Run:
 amq-board models --json > "$scratch/models.json"
 ```
 
-Keep `tuner-gate.json`, `models.json`, `proposal.md`, `decision.json`, and `change.json` in this scratch directory, not the current folder. Read `model`, `miss`, and `count` from `tuner-gate.json`; the gate already skipped held keys and chose among qualifying rows. Use that exact model and miss to find their tagged entries and three examples in the schema `1` report. Do not select another model or miss from the JSON. Confirm that the gate count is at least 30 and that the selected entries have three examples. If those facts are absent, the report is incomplete: report that to the host and send no owner question.
+Keep `tuner-gate.json`, `models.json`, `proposal.md`, `decision.json`, and `change.json` in this scratch directory, not the current folder. Read `model`, `miss`, and `count` from `tuner-gate.json`; the gate already skipped held keys and chose among qualifying rows. Use that exact model and miss to find their tagged entries and three examples in the schema `1` report. Because the gate count is summed across teams, collect the three examples across all rows for that model and miss, newest first, not from one row. Do not select another model or miss from the JSON. Confirm that the gate count is at least 30 and that the selected entries have three examples. If those facts are absent, the report is incomplete: report that to the host and send no owner question.
 
 Read all three examples, newest first as supplied by the report. Each example carries `task`, `msg_id`, `sha`, `repo`, `team`, `lead_verdict`, `sev`, and `in_brief`. Use `amq trace <msg_id>` to find its thread, then read the bodies without changing inbox state:
 
