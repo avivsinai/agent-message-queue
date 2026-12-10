@@ -90,6 +90,9 @@ func TestProjectOwnerAuditsMixedVerdictsAndUnaudited(t *testing.T) {
 		reviewaudit.Disposition{Index: 1, Disposition: reviewaudit.FalseAlarm},
 		reviewaudit.Disposition{Index: 2, Disposition: reviewaudit.NotWorthIt})
 	got := f.state.ProjectOwnerAudits()
+	for i := range got {
+		got[i].namespace = ""
+	}
 	want := []OwnerAudit{
 		{ReviewedEvent: reviewed, Index: 0, Disposition: reviewaudit.Agree, DecisionMessageID: decision},
 		{ReviewedEvent: reviewed, Index: 1, Disposition: reviewaudit.FalseAlarm, DecisionMessageID: decision},

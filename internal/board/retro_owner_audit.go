@@ -15,6 +15,7 @@ import (
 // OwnerAudit is one immutable finding reference and its owner disposition.
 // ReasonCode is empty for a decided finding; unknown rows never contain text.
 type OwnerAudit struct {
+	namespace         string
 	ReviewedEvent     string `json:"reviewed_event"`
 	Index             int    `json:"index"`
 	Disposition       string `json:"disposition,omitempty"`
@@ -83,7 +84,7 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 	for event, origin := range origins {
 		for index := 0; index < origin.findings; index++ {
 			ref := ownerAuditRef{namespace: event.namespace, reviewedEvent: event.reviewedEvent, index: index}
-			audit := OwnerAudit{ReviewedEvent: event.reviewedEvent, Index: index, ReasonCode: "unaudited"}
+			audit := OwnerAudit{namespace: event.namespace, ReviewedEvent: event.reviewedEvent, Index: index, ReasonCode: "unaudited"}
 			if origin.conflicted {
 				audit.ReasonCode = "conflict"
 			}
@@ -126,14 +127,14 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 				if !owner {
 					reason = "not_owner"
 				}
-				candidate := ownerAuditCandidate{audit: OwnerAudit{ReviewedEvent: ref.reviewedEvent, Index: ref.index, ReasonCode: reason}}
+				candidate := ownerAuditCandidate{audit: OwnerAudit{namespace: ref.namespace, ReviewedEvent: ref.reviewedEvent, Index: ref.index, ReasonCode: reason}}
 				rows[ref] = append(rows[ref], candidate)
 			}
 			continue
 		}
 		for _, item := range decision.Dispositions {
 			ref := ownerAuditRef{namespace: message.Namespace, reviewedEvent: decision.ReviewedEvent, index: item.Index}
-			candidate := ownerAuditCandidate{audit: OwnerAudit{ReviewedEvent: ref.reviewedEvent, Index: item.Index, Disposition: item.Disposition}, valid: owner}
+			candidate := ownerAuditCandidate{audit: OwnerAudit{namespace: ref.namespace, ReviewedEvent: ref.reviewedEvent, Index: item.Index, Disposition: item.Disposition}, valid: owner}
 			origin, ok := origins[reviewedEventRef{namespace: ref.namespace, reviewedEvent: ref.reviewedEvent}]
 			candidate.audit.DecisionMessageID = message.ID
 			switch {
