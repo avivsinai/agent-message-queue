@@ -1,0 +1,575 @@
+package board
+
+import (
+	"errors"
+	"fmt"
+	"sort"
+	"time"
+)
+
+const modelHistoryIssueLimit = 3
+
+// ModelHistory builds model-quality history from the published messages.
+// Report.Window is [since, until). Tasks and Findings also retain older events
+// needed to join a task correctly; consumers filter delivered_at for task
+// metrics and reviewed_at for review evidence, using their own closed window.
+// The caller supplies the clock. No native usage source is read again.
+func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
+	history := ModelHistory{
+		Report: ModelsReport{
+			Schema: 1, Generated: until.UTC(), Models: []ModelQuality{},
+			Window: ModelsWindow{Since: since.UTC(), Until: until.UTC()},
+		},
+		Tasks: []ModelTask{}, Findings: []ModelFinding{},
+	}
+	if since.IsZero() || until.IsZero() || !since.Before(until) {
+		return history, errors.New("model history requires since < until")
+	}
+	baseline, covered := s.modelHistoryBaseline(since)
+	if !covered {
+		history.Report.Window.UnknownCode = "history_incomplete"
+	}
+	var events []modelEvent
+	seenMessages := map[string]bool{}
+	seen, unmatched := 0, 0
+	keys := make([]string, 0, len(s.Messages))
+	for key := range s.Messages {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		message := s.Messages[key]
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			covered = false
+			if modelEventCandidate(message) {
+				history.InvalidEvents++
+				history.addModelHistoryIssue(message.ID, "invalid creation timestamp")
+			}
+			continue
+		}
+		// A pre-window event can be needed for task lineage, but is not a
+		// source-event after the caller's clock or part of window health.
+		if !at.Before(until) {
+			continue
+		}
+		if !modelEventCandidate(message) || seenMessages[message.ID] {
+			continue
+		}
+		seenMessages[message.ID] = true
+		inWindow := !at.Before(since)
+		if inWindow {
+			seen++
+		}
+		event, err := parseModelEvent(message)
+		if err != nil || !knownModelEventKind(event.kind) {
+			if inWindow {
+				unmatched++
+			}
+			if err != nil && typedModelEvent(message) {
+				covered = false
+				history.InvalidEvents++
+				history.addModelHistoryIssue(message.ID, err.Error())
+			}
+			continue
+		}
+		events = append(events, event)
+	}
+	if len(s.Messages) == 0 && baseline.IsZero() && s.modelHistorySourceComplete() {
+		baseline = since
+	}
+	if baseline.IsZero() || since.Before(baseline) {
+		covered = false
+	}
+	history.Report.Window.Covered = covered
+	if !covered && history.Report.Window.UnknownCode == "" {
+		history.Report.Window.UnknownCode = "history_incomplete"
+	}
+	if seen > 0 {
+		history.Report.UnmatchedRate = float64(unmatched) / float64(seen)
+	}
+	sort.Slice(events, func(i, j int) bool {
+		a, b := events[i], events[j]
+		if !a.at.Equal(b.at) {
+			return a.at.Before(b.at)
+		}
+		if a.kind != b.kind {
+			return a.kind < b.kind
+		}
+		if a.messageID != b.messageID {
+			return a.messageID < b.messageID
+		}
+		return a.task < b.task
+	})
+	tasks, findings := s.projectModelEvents(events, covered)
+	history.Tasks, history.Findings = tasks, findings
+	history.Report.Models = aggregateModelQuality(history)
+	return history, nil
+}
+
+func (h *ModelHistory) addModelHistoryIssue(id, reason string) {
+	if h.Report.Window.Covered {
+		h.Report.Window.Covered = false
+	}
+	if h.Report.Window.UnknownCode == "" {
+		h.Report.Window.UnknownCode = "invalid_event"
+	}
+	if id == "" {
+		id = "unknown-message-id"
+	}
+	if len(h.Issues) < modelHistoryIssueLimit {
+		h.Issues = append(h.Issues, id+": "+reason)
+	}
+}
+
+func knownModelEventKind(kind modelEventKind) bool {
+	return kind == modelEventDelivered || kind == modelEventReviewed || kind == modelEventAudited || kind == modelEventFixOf
+}
+
+func typedModelEvent(message Message) bool {
+	if value, present := message.Context["event"]; present && value != nil {
+		name, ok := value.(string)
+		return !ok || knownModelEvent(name)
+	}
+	if _, present := message.Context["fix-of"]; present {
+		return true
+	}
+	return !legacyModelEventKind(message.Kind) && firstFixOfLabel(message.Labels) != ""
+}
+
+func (s Snapshot) modelHistorySourceComplete() bool {
+	found := false
+	for _, input := range s.Input.Results {
+		if input.Name != "amq-history" {
+			continue
+		}
+		found = true
+		if input.Result.ReadFailed || input.Result.Status != StatusOK {
+			return false
+		}
+	}
+	return found || !s.HistoryBaseline.IsZero()
+}
+
+func (s Snapshot) modelHistoryBaseline(since time.Time) (time.Time, bool) {
+	if !s.modelHistorySourceComplete() {
+		return time.Time{}, false
+	}
+	baseline := s.HistoryBaseline
+	for _, message := range s.Messages {
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			return time.Time{}, false
+		}
+		if baseline.IsZero() || at.Before(baseline) {
+			baseline = at
+		}
+	}
+	if baseline.IsZero() {
+		return time.Time{}, true
+	}
+	if !s.PrunedBefore.IsZero() && (baseline.IsZero() || s.PrunedBefore.Before(baseline)) {
+		baseline = s.PrunedBefore
+	}
+	return baseline, !since.Before(baseline)
+}
+
+type modelDelivery struct {
+	event modelEvent
+}
+
+type modelReviewCycle struct {
+	round    int
+	delivery int
+}
+
+type modelReview struct {
+	event    modelEvent
+	cycle    modelReviewCycle
+	reviewer ModelAttribution
+}
+
+type modelTaskProjection struct {
+	task                ModelTask
+	attribution         ModelAttribution
+	deliveries          []modelDelivery
+	claimKeys           map[string]bool
+	reviews             []modelReview
+	cycles              map[modelReviewCycle]string
+	escaped             bool
+	orderUnknown        bool
+	orderReason         string
+	sizeConflict        bool
+	verdictConflict     bool
+	hadFix, hadTakeover bool
+}
+
+func newModelTaskProjection(id string) *modelTaskProjection {
+	return &modelTaskProjection{
+		task:        ModelTask{Task: id, ModelStatus: ModelUnknown, ModelReason: "delivery_missing", Cost: ModelCost{Status: "unavailable"}},
+		attribution: ModelAttribution{Status: ModelUnknown, Reason: "delivery_missing"},
+		claimKeys:   map[string]bool{}, cycles: map[modelReviewCycle]string{},
+	}
+}
+
+func (s Snapshot) projectModelEvents(events []modelEvent, covered bool) ([]ModelTask, []ModelFinding) {
+	byID := map[string]*modelTaskProjection{}
+	for _, event := range events {
+		if event.kind == modelEventFixOf {
+			s.noteModelEscape(byID, event)
+			continue
+		}
+		projection := byID[event.task]
+		if projection == nil {
+			projection = newModelTaskProjection(event.task)
+			byID[event.task] = projection
+		}
+		switch event.kind {
+		case modelEventAudited:
+			if projection.task.SHA != nil && event.sha == *projection.task.SHA {
+				projection.task.Audited = true
+			}
+		case modelEventDelivered:
+			s.noteModelDelivery(byID, projection, event)
+		case modelEventReviewed:
+			projection.noteModelReview(s, event)
+		}
+	}
+	projections := make([]*modelTaskProjection, 0, len(byID))
+	for _, projection := range byID {
+		projection.finish(covered)
+		projections = append(projections, projection)
+	}
+	sort.Slice(projections, func(i, j int) bool {
+		a, b := projections[i].task.DeliveredAt, projections[j].task.DeliveredAt
+		if a == nil && b != nil {
+			return false
+		}
+		if a != nil && b == nil {
+			return true
+		}
+		if a != nil && b != nil && !a.Equal(*b) {
+			return a.Before(*b)
+		}
+		return projections[i].task.Task < projections[j].task.Task
+	})
+	tasks := make([]ModelTask, 0, len(projections))
+	var findings []ModelFinding
+	for _, projection := range projections {
+		tasks = append(tasks, projection.task)
+		for _, review := range projection.reviews {
+			for _, tag := range review.event.findings {
+				at := review.event.at
+				inBrief := tag.inBrief
+				findings = append(findings, ModelFinding{
+					Task: projection.task.Task, Model: projection.task.Model, ModelStatus: projection.task.ModelStatus,
+					ModelReason: projection.task.ModelReason, LeadModel: review.reviewer.Model, LeadModelStatus: review.reviewer.Status,
+					Miss: tag.miss, MsgID: review.event.messageID, Round: review.event.round, Severity: tag.severity,
+					InBrief: &inBrief, Lead: review.event.seat.Handle, ReviewedAt: &at,
+					delivery: review.cycle.delivery, verdict: review.event.verdict,
+				})
+			}
+		}
+	}
+	sort.SliceStable(findings, func(i, j int) bool {
+		if findings[i].ReviewedAt.Equal(*findings[j].ReviewedAt) {
+			return findings[i].MsgID < findings[j].MsgID
+		}
+		return findings[i].ReviewedAt.Before(*findings[j].ReviewedAt)
+	})
+	return tasks, findings
+}
+
+func (s Snapshot) noteModelEscape(byID map[string]*modelTaskProjection, event modelEvent) {
+	if event.fixOf == "" {
+		return
+	}
+	original := byID[event.fixOf]
+	if original == nil {
+		original = newModelTaskProjection(event.fixOf)
+		byID[event.fixOf] = original
+	}
+	original.escaped = true
+	if len(original.deliveries) == 0 || !original.deliveries[0].event.at.Before(event.at) {
+		original.markOrderUnknown("original_delivery_missing")
+	}
+}
+
+func (s Snapshot) noteModelDelivery(byID map[string]*modelTaskProjection, projection *modelTaskProjection, event modelEvent) {
+	if event.fixOf != "" {
+		s.noteModelEscape(byID, event)
+	}
+	key := event.at.Format(time.RFC3339Nano) + "\x00" + event.seat.Session + "\x00" + event.seat.Handle + "\x00" + event.sha
+	if projection.claimKeys[key] {
+		return
+	}
+	projection.claimKeys[key] = true
+	if len(projection.deliveries) == 0 {
+		at := event.at
+		projection.task.DeliveredAt = &at
+		projection.task.SHA = modelStringPointer(event.sha)
+		projection.task.Size = event.size
+		projection.task.Seat = event.seat.Handle
+		projection.attribution = s.ModelAt(event.seat, event.at)
+		projection.claimAttribution()
+	} else if event.at.Equal(projection.deliveries[0].event.at) {
+		first := projection.deliveries[0].event
+		if event.seat != first.seat || event.sha != first.sha {
+			projection.markOrderUnknown("conflicting_deliveries")
+		}
+		if !sameModelSize(first.size, event.size) {
+			projection.sizeConflict = true
+		}
+	}
+	projection.deliveries = append(projection.deliveries, modelDelivery{event: event})
+}
+
+func sameModelSize(a, b *string) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
+func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEvent) {
+	review := modelReview{event: event, reviewer: s.ModelAt(event.seat, event.at)}
+	if len(projection.deliveries) == 0 {
+		projection.markOrderUnknown("review_before_delivery")
+	} else {
+		review.cycle = modelReviewCycle{round: event.round, delivery: len(projection.deliveries)}
+		if event.verdict == "fix" {
+			projection.hadFix = true
+		} else if event.verdict == "takeover" {
+			projection.hadTakeover = true
+		}
+		previous, seen := projection.cycles[review.cycle]
+		if seen && previous != event.verdict {
+			projection.verdictConflict = true
+			last := projection.reviews[len(projection.reviews)-1]
+			if last.event.at.Equal(event.at) {
+				projection.markOrderUnknown("conflicting_review_times")
+			}
+		}
+		if !seen {
+			if projection.task.FirstVerdict == nil {
+				projection.task.FirstVerdict = modelStringPointer(event.verdict)
+				projection.task.Lead = modelStringPointer(event.seat.Handle)
+			}
+			projection.cycles[review.cycle] = event.verdict
+		}
+		if seen || len(projection.cycles) == 1 {
+			// A duplicate verdict does not add a round. A later verdict in the
+			// same cycle can supersede a provisional lead decision.
+			projection.cycles[review.cycle] = event.verdict
+		}
+		if !projection.verdictConflict {
+			projection.task.FinalVerdict = modelStringPointer(event.verdict)
+		}
+	}
+	if event.falseDone {
+		projection.task.FalseDone = true
+	}
+	projection.reviews = append(projection.reviews, review)
+}
+
+func (projection *modelTaskProjection) markOrderUnknown(reason string) {
+	if projection.orderReason == "" {
+		projection.orderReason = reason
+	}
+	projection.orderUnknown = true
+}
+
+func (projection *modelTaskProjection) claimAttribution() {
+	a := projection.attribution
+	projection.task.Model = a.Model
+	projection.task.ModelStatus = a.Status
+	projection.task.ModelReason = a.Reason
+	projection.task.Team = a.Team
+	projection.task.RepoLabel = a.RepoLabel
+	projection.task.Repo = nil
+	if a.Repo != nil {
+		projection.task.Repo = modelStringPointer(*a.Repo)
+	}
+}
+
+func (projection *modelTaskProjection) finish(covered bool) {
+	if projection.orderUnknown {
+		projection.attribution = ModelAttribution{Status: ModelUnknown, Reason: projection.orderReason}
+		projection.claimAttribution()
+		projection.task.Seat, projection.task.Size = "", nil
+		projection.task.DeliveredAt, projection.task.SHA = nil, nil
+	} else if projection.sizeConflict {
+		projection.task.Size = nil
+	}
+	task := &projection.task
+	task.fix, task.takeover = projection.hadFix, projection.hadTakeover
+	if len(projection.deliveries) > 0 {
+		escaped := false
+		if projection.escaped {
+			escaped = true
+		} else if !covered {
+			task.Escaped = nil
+		}
+		if task.Escaped == nil && (projection.escaped || covered) {
+			task.Escaped = &escaped
+		}
+		task.Rounds = len(projection.cycles)
+	}
+	if projection.verdictConflict {
+		task.FinalVerdict = nil
+	}
+	if projection.orderUnknown {
+		task.Escaped = nil
+		if projection.escaped {
+			task.Escaped = modelBoolPointer(true)
+		}
+	}
+	if task.Cost.Status == "" {
+		task.Cost = ModelCost{Status: "unavailable"}
+	}
+}
+
+func modelStringPointer(value string) *string {
+	copy := value
+	return &copy
+}
+
+func modelBoolPointer(value bool) *bool { return &value }
+
+type modelQualityAggregate struct {
+	row            ModelQuality
+	rounds         int
+	unknownEscapes bool
+	misses         map[string]*ModelMiss
+	missOrder      []string
+	seenFindings   map[string]bool
+}
+
+func aggregateModelQuality(history ModelHistory) []ModelQuality {
+	groups := map[string]*modelQualityAggregate{}
+	var order []string
+	for _, task := range history.Tasks {
+		if task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, history.Report.Window) || !ModelAttributionUsable(task.Model, task.ModelStatus) {
+			continue
+		}
+		key := NormalizeModelID(task.Model) + "\x00" + task.Team
+		group := groups[key]
+		if group == nil {
+			confirmed, unconfirmed := 0, 0
+			group = &modelQualityAggregate{
+				row:    ModelQuality{Model: task.Model, Team: task.Team, Size: "all", ConfirmedN: &confirmed, DeclaredUnconfirmedN: &unconfirmed, CostPerAccepted: ModelCost{Status: "unavailable"}, Tagged: []ModelMiss{}},
+				misses: map[string]*ModelMiss{}, seenFindings: map[string]bool{},
+			}
+			groups[key] = group
+			order = append(order, key)
+		}
+		group.addTask(task)
+	}
+	for _, finding := range history.Findings {
+		if finding.ReviewedAt == nil || !modelTimeInWindow(*finding.ReviewedAt, history.Report.Window) || finding.Round <= 0 || !ModelAttributionUsable(finding.Model, finding.ModelStatus) {
+			continue
+		}
+		if finding.InBrief == nil {
+			continue
+		}
+		for _, task := range history.Tasks {
+			if task.Task != finding.Task || task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, history.Report.Window) || task.Model != finding.Model || task.ModelStatus != finding.ModelStatus {
+				continue
+			}
+			key := NormalizeModelID(task.Model) + "\x00" + task.Team
+			if group := groups[key]; group != nil {
+				group.addFinding(finding, task)
+			}
+			break
+		}
+	}
+	rows := make([]ModelQuality, 0, len(order))
+	for _, key := range order {
+		group := groups[key]
+		group.finish()
+		rows = append(rows, group.row)
+	}
+	return rows
+}
+
+func (group *modelQualityAggregate) addTask(task ModelTask) {
+	group.row.Tasks.Delivered++
+	if task.ModelStatus == ModelConfirmed {
+		(*group.row.ConfirmedN)++
+	} else if task.ModelStatus == ModelDeclaredUnconfirmed {
+		(*group.row.DeclaredUnconfirmedN)++
+	}
+	if task.FirstVerdict != nil && *task.FirstVerdict == "pass" {
+		group.row.Tasks.PassFirst++
+	}
+	if task.fix {
+		group.row.Tasks.Fix++
+	}
+	if task.takeover {
+		group.row.Tasks.Takeover++
+	}
+	if task.Escaped == nil {
+		group.unknownEscapes = true
+	} else if *task.Escaped {
+		group.row.Tasks.Escapes++
+	}
+	if task.FalseDone {
+		group.row.Tasks.FalseDone++
+	}
+	group.rounds += task.Rounds
+}
+
+func (group *modelQualityAggregate) addFinding(finding ModelFinding, task ModelTask) {
+	key := fmt.Sprintf("%s\x00%d\x00%d\x00%s", finding.Task, finding.delivery, finding.Round, finding.Miss)
+	if group.seenFindings[key] {
+		return
+	}
+	group.seenFindings[key] = true
+	miss := group.misses[finding.Miss]
+	if miss == nil {
+		miss = &ModelMiss{Miss: finding.Miss, Examples: []ModelExample{}}
+		group.misses[finding.Miss] = miss
+		group.missOrder = append(group.missOrder, finding.Miss)
+	}
+	miss.Count++
+	example := ModelExample{Task: task.Task, MsgID: finding.MsgID, Team: task.Team, LeadVerdict: finding.verdict, Severity: finding.Severity, InBrief: *finding.InBrief}
+	if task.RepoLabel != "" {
+		example.Repo = modelStringPointer(task.RepoLabel)
+	}
+	if task.SHA != nil {
+		example.SHA = *task.SHA
+	}
+	if len(miss.Examples) < 3 {
+		miss.Examples = append([]ModelExample{example}, miss.Examples...)
+	}
+}
+
+func (group *modelQualityAggregate) finish() {
+	tasks := &group.row.Tasks
+	n := tasks.Delivered
+	group.row.Rates.FirstPass = modelRateValue(tasks.PassFirst, n)
+	group.row.Rates.Takeover = modelRateValue(tasks.Takeover, n)
+	if !group.unknownEscapes {
+		group.row.Rates.Escape = modelRateValue(tasks.Escapes, n)
+	}
+	group.row.Rates.FalseDone = modelRateValue(tasks.FalseDone, n)
+	if n > 0 {
+		value := float64(group.rounds) / float64(n)
+		group.row.Rates.ReworkRoundsMean = &value
+	}
+	for _, code := range group.missOrder {
+		group.row.Tagged = append(group.row.Tagged, *group.misses[code])
+	}
+	sort.SliceStable(group.row.Tagged, func(i, j int) bool { return group.row.Tagged[i].Count > group.row.Tagged[j].Count })
+	// PR2 has no exact task-cost interval. Never treat missing cost as zero.
+	group.row.CostPerAccepted = ModelCost{Status: "unavailable"}
+}
+
+func modelRateValue(count, total int) *float64 {
+	if total == 0 {
+		return nil
+	}
+	value := float64(count) / float64(total)
+	return &value
+}
+
+func modelTimeInWindow(at time.Time, window ModelsWindow) bool {
+	return !at.Before(window.Since) && at.Before(window.Until)
+}

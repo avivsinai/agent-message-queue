@@ -52,6 +52,10 @@ type ModelHistory struct {
 	Report   ModelsReport
 	Tasks    []ModelTask
 	Findings []ModelFinding
+	// Issues names the first malformed event IDs for diagnosis. These remain
+	// outside the frozen report and task JSON envelopes.
+	Issues        []string `json:"-"`
+	InvalidEvents int      `json:"-"`
 }
 
 // ModelTask is one delivered task. Pointers preserve unavailable evidence.
@@ -77,6 +81,9 @@ type ModelTask struct {
 	FalseDone    bool       `json:"false_done"`
 	Cost         ModelCost  `json:"cost"`
 	Audited      bool       `json:"audited"`
+	// fix and takeover retain any review cycle, not only the final verdict,
+	// for aggregation. They are internal evidence, not additional JSON fields.
+	fix, takeover bool
 }
 
 // ModelFinding is a typed model-quality tag on a reviewed task. Model and
@@ -98,4 +105,8 @@ type ModelFinding struct {
 	InBrief         *bool      `json:"in_brief"`
 	Lead            string     `json:"lead"`
 	ReviewedAt      *time.Time `json:"reviewed_at"`
+	// delivery distinguishes a repeated round before and after a new delivery;
+	// verdict supplies its exact source for aggregate miss examples.
+	delivery int
+	verdict  string
 }
