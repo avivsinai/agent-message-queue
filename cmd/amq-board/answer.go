@@ -169,7 +169,7 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		if q.AudienceSession != "" {
 			context[board.OrderAudienceSessionKey] = q.AudienceSession
 		}
-		if len(context) != 0 {
+		if q.Action == "add-order" && len(context) != 0 {
 			raw, err := json.Marshal(context)
 			if err != nil {
 				return ownerMessage{}, err

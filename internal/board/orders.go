@@ -17,6 +17,26 @@ const (
 	OrdersThread            = "standing-orders"
 )
 
+const orderAudienceMaxBytes = 128
+
+func validOrderAudience(value string) bool {
+	return value == "" || (len(value) <= orderAudienceMaxBytes && strings.TrimSpace(value) == value &&
+		!strings.ContainsFunc(value, format.IsControl) && !strings.ContainsFunc(value, format.IsBidiControl))
+}
+
+func normalizeOrderAudience(value string) string {
+	value = strings.TrimSpace(value)
+	if len(value) > orderAudienceMaxBytes {
+		return ""
+	}
+	return strings.Map(func(r rune) rune {
+		if format.IsControl(r) || format.IsBidiControl(r) {
+			return '�'
+		}
+		return r
+	}, value)
+}
+
 type StandingOrder struct {
 	Key             string `json:"key"`
 	ID              string `json:"id"`
@@ -48,7 +68,12 @@ func (s Snapshot) standingOrders() []StandingOrder {
 			}
 		case slices.Contains(m.Labels, StandingOrderLabel):
 			role, _ := m.Context[OrderAudienceRoleKey].(string)
+			role = normalizeOrderAudience(role)
 			session, _ := m.Context[OrderAudienceSessionKey].(string)
+			session = normalizeOrderAudience(session)
+			if role != "" {
+				session = ""
+			}
 			audience := "All seats in this project"
 			if role != "" {
 				audience = "Role: " + role

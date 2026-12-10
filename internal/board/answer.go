@@ -243,11 +243,11 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		v, err := d.Token()
 		value, ok := v.(string)
-		if err != nil || !ok || (strings.TrimSpace(value) == "" && key != "text" && key != "current_model" && key != "audience_role" && key != "audience_session") {
+		if err != nil || !ok || (strings.TrimSpace(value) == "" && key != "text" && key != "current_model") {
 			return AnswerRequest{}, false
 		}
 		fields[key] = value
-		emptyOptional = emptyOptional || (strings.TrimSpace(value) == "" && key != "audience_role" && key != "audience_session")
+		emptyOptional = emptyOptional || (strings.TrimSpace(value) == "")
 	}
 	if t, err := d.Token(); err != nil || t != json.Delim('}') {
 		return AnswerRequest{}, false
@@ -267,7 +267,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
-		return q, q.Item == "" && q.Option == "" && q.Text != "" && (q.AudienceRole == "" || q.AudienceSession == "") && standardFieldsEmpty
+		return q, q.Item == "" && q.Option == "" && q.Text != "" && (q.AudienceRole == "" || q.AudienceSession == "") && validOrderAudience(q.AudienceRole) && validOrderAudience(q.AudienceSession) && standardFieldsEmpty
 	}
 	if q.AudienceRole != "" || q.AudienceSession != "" {
 		return AnswerRequest{}, false

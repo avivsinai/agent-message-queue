@@ -370,8 +370,14 @@
       var add = form.hasAttribute("data-add-order");
       var payload = add ? {action: "add-order", text: form.elements.text.value} :
         {action: "withdraw-order", item: form.dataset.withdrawOrder};
-      if (add && form.elements.audience_kind.value && form.elements.audience_name.value.trim()) {
-        payload[form.elements.audience_kind.value === "role" ? "audience_role" : "audience_session"] = form.elements.audience_name.value.trim();
+      if (add) {
+        var kind = form.elements.audience_kind.value;
+        var name = form.elements.audience_name.value;
+        if ((kind && !name.trim()) || (!kind && name.trim())) {
+          status.textContent = "Choose an audience type and enter its name, or leave both empty for all project seats.";
+          return;
+        }
+        if (kind) { payload[kind === "role" ? "audience_role" : "audience_session"] = name; }
       }
       button.disabled = true;
       status.textContent = "Sending…";
