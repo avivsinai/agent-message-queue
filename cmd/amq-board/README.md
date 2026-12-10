@@ -900,6 +900,11 @@ The close-team handoff uses the same authenticated route to a declared lead
 in the pinned named session. Other named-session plates keep their copy-only
 send commands; no session field can select a cross-project or fanout send.
 
+A close preview with `binding: absent` does not alone make a session a
+closed managed launch. The Floor withholds launch controls when such a
+session has a live seat, or has neither reboot eligibility nor a saved
+launch conversation.
+
 For a managed launch, the Floor offers Close only for a vacant or exited
 team, then runs `amq launch close --session NAME --if-generation GENERATION
 --json` after confirmation. This preserves mail and conversation records. It

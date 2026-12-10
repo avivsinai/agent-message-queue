@@ -3,6 +3,7 @@ package source_test
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -209,6 +210,10 @@ func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
 	}}, true)
 	if len(m.LaunchSessions) != 2 || m.LaunchSessions[0].Close == nil || m.LaunchSessions[0].Close.Generation != "launch-s1" || m.LaunchSessions[0].Close.Outcome != "would_close" || m.LaunchSessions[0].Reboot == nil || m.LaunchSessions[0].Reboot.Status != "eligible" {
 		t.Fatalf("managed launch facts missing: %+v", m.LaunchSessions)
+	}
+	encodedClose, err := json.Marshal(m.LaunchSessions[0].Close)
+	if err != nil || !bytes.Contains(encodedClose, []byte(`"binding":"retained"`)) {
+		t.Fatalf("managed launch binding was not retained: %s (%v)", encodedClose, err)
 	}
 	if m.LaunchSessions[1].Close == nil || m.LaunchSessions[1].Close.Reason != "seat_live_or_unverified" || m.LaunchSessions[1].Reboot == nil || m.LaunchSessions[1].Reboot.Status != "skipped" {
 		t.Fatalf("live or closed launch facts missing: %+v, close %+v, reboot %+v", m.LaunchSessions[1], *m.LaunchSessions[1].Close, *m.LaunchSessions[1].Reboot)

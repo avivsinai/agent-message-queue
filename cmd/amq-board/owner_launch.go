@@ -18,6 +18,7 @@ type ownerLaunchCloseReport struct {
 	Generation *string `json:"generation"`
 	DryRun     bool    `json:"dry_run"`
 	Outcome    string  `json:"outcome"`
+	Binding    string  `json:"binding"`
 	ExitCode   int     `json:"exit_code"`
 	Reason     string  `json:"reason"`
 	Remedy     *string `json:"remedy"`

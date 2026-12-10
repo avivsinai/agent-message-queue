@@ -325,6 +325,7 @@ type LaunchCloseState struct {
 	Outcome    string `json:"outcome"`
 	Generation string `json:"generation,omitempty"`
 	Reason     string `json:"reason,omitempty"`
+	Binding    string `json:"binding,omitempty"`
 }
 
 // LaunchRebootState is the reboot eligibility published by session list.

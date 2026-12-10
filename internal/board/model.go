@@ -323,6 +323,30 @@ type RosterAgent struct {
 
 var titlePriority = map[string]int{"beads": 0, "github": 1, "amq": 2}
 
+func hasLiveSessionSeat(roster []RosterEntry, cfg Config, session string) bool {
+	for _, seat := range roster {
+		if seat.Session != session || seat.Human {
+			continue
+		}
+		if seat.PresenceSource == "notifier_live" || seat.PresenceStatus != "" && seat.PresenceStatus != "unknown" && seat.PresenceAgeSeconds < cfg.LivenessWindow.Seconds() {
+			return true
+		}
+	}
+	return false
+}
+
+func hasLaunchEvidence(session SessionInfo, conversations []Conversation) bool {
+	if session.Reboot != nil && session.Reboot.Status == "eligible" && session.Reboot.Generation != "" {
+		return true
+	}
+	for _, conversation := range conversations {
+		if conversation.Session == session.Name && conversation.Source == "launch" && conversation.ID != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // Build turns source results into the board model.
 func Build(in Input) Model {
 	m := Model{
@@ -366,6 +390,10 @@ func Build(in Input) Model {
 		m.Project = amqCtx.Project
 		for _, s := range amqCtx.Sessions {
 			m.Sessions = append(m.Sessions, s.Name)
+			if s.Close != nil && s.Close.Outcome == "already_closed" && s.Close.Binding == "absent" &&
+				(hasLiveSessionSeat(roster, in.Config, s.Name) || !hasLaunchEvidence(s, amqCtx.Conversations)) {
+				continue
+			}
 			if s.Close != nil || s.Reboot != nil {
 				m.LaunchSessions = append(m.LaunchSessions, s)
 			}

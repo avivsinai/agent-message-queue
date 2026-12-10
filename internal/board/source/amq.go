@@ -285,8 +285,8 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 
 func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState, error) {
 	var report struct {
-		Schema, Session, Generation, Outcome, Reason string
-		DryRun                                       bool `json:"dry_run"`
+		Schema, Session, Generation, Outcome, Reason, Binding string
+		DryRun                                                bool `json:"dry_run"`
 	}
 	result := board.LaunchCloseState{}
 	if err := json.Unmarshal(data, &report); err != nil {
@@ -295,7 +295,7 @@ func parseLaunchCloseState(session string, data []byte) (board.LaunchCloseState,
 	if report.Schema != "amq/launch-close/v1" || report.Session != session || !report.DryRun {
 		return result, fmt.Errorf("invalid launch close preview for %s", session)
 	}
-	result.Outcome, result.Generation, result.Reason = report.Outcome, report.Generation, report.Reason
+	result.Outcome, result.Generation, result.Reason, result.Binding = report.Outcome, report.Generation, report.Reason, report.Binding
 	return result, nil
 }
 

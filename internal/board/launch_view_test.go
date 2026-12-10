@@ -1,10 +1,37 @@
 package board
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestLiveSessionWithoutLaunchBindingIsNotClosedLaunch(t *testing.T) {
+	var session SessionInfo
+	if err := json.Unmarshal([]byte(`{"name":"ordinary","path":"/fixture/.agent-mail/ordinary","agents":["worker","user"],"close":{"outcome":"already_closed","binding":"absent"}}`), &session); err != nil {
+		t.Fatal(err)
+	}
+	model := Build(Input{
+		Config: DefaultConfig(),
+		Now:    time.Now(),
+		Results: []NamedResult{{Name: "amq", Result: Result{
+			Status: StatusOK,
+			AMQ:    &AMQContext{Sessions: []SessionInfo{session}},
+			Roster: []RosterEntry{{Session: "ordinary", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", PresenceStatus: "active"}},
+		}}},
+	})
+	for _, launch := range model.LaunchSessions {
+		if launch.Name == "ordinary" {
+			t.Fatalf("a live session without a launch binding became a managed launch: %+v", launch)
+		}
+	}
+	for _, session := range buildFloorPage(model, time.Now()).Sessions {
+		if session.Session == "ordinary" && (session.LaunchState == "Closed" || session.ResumeAction != nil) {
+			t.Fatalf("ordinary session advertised close state: %+v", session)
+		}
+	}
+}
 
 func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
 	model := Model{
