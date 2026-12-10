@@ -67,8 +67,14 @@ func (p Problem) Incident() string {
 	switch p.Kind {
 	case ProblemSeatModelError:
 		parts = append(parts, p.Session, p.Handle, p.modelStop.SessionID, p.modelStop.Detail)
-	case ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatSilentOnWork:
+	case ProblemSeatStalled, ProblemSeatAtLimit:
 		parts = append(parts, p.Session, p.Handle)
+	case ProblemSeatSilentOnWork:
+		if p.Request != "" {
+			parts = append(parts, "request", p.Session, p.Request, p.Handle)
+		} else {
+			parts = append(parts, "card", p.Session, p.Handle, p.CardID)
+		}
 	case ProblemAccountNearCap:
 		// A provider's reset timestamp can move by a second inside one
 		// period. A below-cap pass clears the delivered record instead.
@@ -168,12 +174,20 @@ func requesterUnreachable(ask Ask, unreachable []UnreachableRequester) bool {
 }
 
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
-	return check(m, cfg, cfg.ReadyGrace, now)
+	return check(m, cfg, cfg.ReadyGrace, now, false)
+}
+
+// CheckDispatch is Check with the project's dispatch lead explicitly resolved
+// by the command layer. The command never enters a public serialization
+// struct or the pure projection. Other check behavior and incident keys stay
+// the same; only the idle-seat remedy selects the supported pull operation.
+func CheckDispatch(m Model, cfg Config, now time.Time, dispatchNext bool) ([]Problem, error) {
+	return check(m, cfg, cfg.ReadyGrace, now, dispatchNext)
 }
 
 // check evaluates readiness at a supplied grace without changing Check's
 // public threshold. Unexported routing fields never enter Problem's JSON.
-func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Problem, error) {
+func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatchNext bool) ([]Problem, error) {
 	if err := CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, cfg, now, m.freshness); err != nil {
 		return nil, err
 	}
@@ -269,6 +283,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 					title = card.Title
 				}
 				add(st, ProblemSeatAtLimit, first, fmt.Sprintf("%s is at its plan limit and owns %d current card(s), first: %s", seat, len(st.Now), title))
+			} else if owed := len(openWorkForSeat(m, st)); owed > 0 {
+				add(st, ProblemSeatAtLimit, "", fmt.Sprintf("%s is at its plan limit and owes %d open request(s)", seat, owed))
 			}
 		case StationQuiet, StationOff, StationNotMeasured:
 			// A free seat has no card in progress. A seat whose work is not
@@ -334,8 +350,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 				if st.HandleSessions == 0 && st.Session != "" {
 					seat = st.Session + "/" + seat
 				}
-				claimCmd := claimCommandForSeat(top, st.Handle)
-				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), claimCmd))
+				remedy := claimCommandForSeat(top, st.Handle)
+				if dispatchNext {
+					remedy = "Run `amq dispatch next`"
+				}
+				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), remedy))
 			}
 		} else if beadsSourceHealthy(m.Sources) {
 			slices.Sort(idleLabels)

@@ -358,8 +358,8 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 	if !strings.Contains(bar, `id="appearance"`) {
 		t.Error("Appearance is not in the More menu")
 	}
-	if strings.Count(bar, `class="nav-icon"`) != 4 || strings.Count(bar, `aria-hidden="true"`) != 4 || strings.Contains(bar, "<image") {
-		t.Error("the four decorative navigation icons must be direct inline SVG")
+	if strings.Count(bar, `class="nav-icon"`) != 5 || strings.Count(bar, `aria-hidden="true"`) != 5 || strings.Contains(bar, "<image") {
+		t.Error("the five decorative navigation icons must be direct inline SVG")
 	}
 	if !strings.Contains(html[:navStart], `<rect width="16" height="16" rx="3"`) {
 		t.Error("the brand mark is not a direct inline SVG")
@@ -399,7 +399,7 @@ func TestHTMLNavigationChoiceAndLayout(t *testing.T) {
 	if !strings.Contains(brand, `class="brand"`) || !strings.Contains(brand, `<rect width="16" height="16" rx="3"`) {
 		t.Error("one direct inline SVG brand must remain in the mast")
 	}
-	for _, want := range []struct{ id, label string }{{"floor", "Floor"}, {"cost", "Cost"}} {
+	for _, want := range []struct{ id, label string }{{"floor", "Floor"}, {"cost", "Usage"}} {
 		_, link, ok := strings.Cut(html, `data-view-link="`+want.id+`"`)
 		if !ok {
 			t.Errorf("the canonical navigation lacks %q", want.id)
@@ -412,7 +412,7 @@ func TestHTMLNavigationChoiceAndLayout(t *testing.T) {
 	}
 	for _, want := range []string{
 		`<h1 id="heading-floor">Floor</h1>`,
-		`<h1 id="heading-cost">Cost</h1>`,
+		`<h1 id="heading-cost">Usage</h1>`,
 		`<label class="search">Search Floor`,
 		`dialog_wait is not a Floor threshold:`,
 		`data-view-link="orders"`,

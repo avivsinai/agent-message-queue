@@ -45,6 +45,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--json]
+       amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
        amq-board statusline
        amq-board attach|detach --task ID --message KEY
        amq-board dismiss --message KEY
@@ -92,6 +93,8 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 2
 		case "retro":
 			return runRetro(args[1:])
+		case "models":
+			return runModels(args[1:])
 		case "check":
 			return runCheck(args[1:])
 		case "sync":
@@ -318,7 +321,13 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 		Timeout:                  opt.githubTimeout,
 		Account:                  opt.ghAccount,
 	}
-	sources := []board.Source{source.AMQ{MaxAge: cfg.Board.ObligationMaxAge}}
+	sources := []board.Source{source.AMQ{
+		MaxAge: cfg.Board.ObligationMaxAge,
+		SessionEnv: func(ctx context.Context, env board.Env, session string) (board.Env, error) {
+			_, pinned, err := resolveBoardSession(ctx, env, session)
+			return pinned, err
+		},
+	}}
 	if cfg.SourceBeads {
 		beads := source.Beads{Humans: cfg.BeadsAssignees}
 		// A bead's external_ref gh-<n> names a PR only when exactly one
@@ -368,7 +377,8 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 	} else {
 		m = withUsage(ctx, m, env, cfg.Usage, limits, opt.usageRead)
 	}
-	return board.Acquisition{Input: input, Usage: m.Usage, UsageState: state}
+	return board.Acquisition{Input: input, Usage: m.Usage,
+		ModelObservations: m.Usage.ModelObservations(), UsageState: state}
 }
 
 // writePage writes the static page to stdout, or to out through a temporary
@@ -532,7 +542,7 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 			}
 			return stdout.buf, message
 		}
-		return nil, fmt.Errorf("%s: %w", argv[0], err)
+		return stdout.buf, fmt.Errorf("%s: %w", argv[0], err)
 	}
 	return stdout.buf, nil
 }

@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -97,6 +98,9 @@ type Snapshot struct {
 	PublishedAt       time.Time                    `json:"published_at"`
 	Input             Input                        `json:"input"`
 	Usage             *UsageView                   `json:"usage,omitempty"`
+	// ModelObservations are internal native evidence. The public Model copies
+	// UsageView, not this snapshot; these observations must not ride that view.
+	ModelObservations []usage.ModelObservation `json:"model_observations,omitzero"`
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; it is the only stored word. The not-measured reasons read
 	// the usage view itself, per provider.
@@ -208,6 +212,8 @@ type Message struct {
 // generation so an owner correction made during acquisition is retained.
 type Acquisition struct {
 	ProjectID string
+	// ModelObservations persists native evidence in the private Snapshot only.
+	ModelObservations []usage.ModelObservation `json:"-"`
 	// NotifierHandle is the observer handle a watch sends floor notices
 	// from; empty when this run sends none. It is stored so projections
 	// keep the seat off the Floor.
@@ -1310,6 +1316,11 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		// generation as the freshness bound's clock.
 		confirmedAt := held.SourceObservedAt(s.Freshness())
 		state.Usage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+		// Observations belong to the same read as the selected usage view. A
+		// held read keeps its confirmations; a deliberate clear drops both.
+		if state.Usage == a.Usage {
+			state.ModelObservations = a.ModelObservations
+		}
 		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
@@ -1845,6 +1856,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	s.attachStoppedSeatUpdates(&m, memo)
 	if !checkOnly {
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
+		s.attachModelHistoryReport(&m, now)
 	}
 	return m
 }
@@ -2052,23 +2064,31 @@ func newMessageSource(ctx context.Context, store Store) *messageSource {
 }
 
 func (s Snapshot) verifiedMessage(key string) Message {
+	value, _ := s.verifiedMessageStatus(key)
+	return value
+}
+
+// verifiedMessageStatus distinguishes a legitimately empty body from a body
+// that could not be verified. Views can retain already-validated metadata
+// while withholding text whose evidence could not be read.
+func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 	source := s.evidence
 	if source == nil {
-		return s.Messages[key]
+		return s.Messages[key], true
 	}
 	if value, ok := source.values[key]; ok {
-		return value
+		return value, true
 	}
 	if source.err != nil {
-		return Message{}
+		return Message{}, false
 	}
 	value, err := source.store.verifyMessage(source.ctx, s.Messages, key, nil)
 	if err != nil {
 		source.err = err
-		return Message{}
+		return Message{}, false
 	}
 	source.values[key] = value
-	return value
+	return value, true
 }
 
 func (s Snapshot) EvidenceError() error {

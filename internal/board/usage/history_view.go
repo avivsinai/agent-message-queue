@@ -9,7 +9,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
-const HistoryViewSchema = 1
+const (
+	HistoryViewSchema = 1
+	// HistoryPublishInterval is the idle watch's history publication cadence.
+	HistoryPublishInterval = 10 * time.Minute
+)
 
 // HistoryViewSnapshot is the derived local document shared by watch and
 // serve processes. It is not a project snapshot or plan-facts payload.

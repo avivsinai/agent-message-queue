@@ -141,6 +141,29 @@ func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
 	}
 }
 
+// A lead waiting on a terminal prompt was the only recipient of its own alert.
+func TestNotifyCopiesLeadDialogToOwnerOnce(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: plan.Session, Handle: reservedHuman, ValidHandle: true})
+	opened := time.Now().UTC().Add(-time.Hour)
+	plan.Projected = func(_ Snapshot, now time.Time) Model {
+		return Model{Schema: Schema, Generation: 1, GeneratedAt: now, PublishedAt: now,
+			Stations: []Station{{Session: plan.Session, Handle: "lead", State: StationDialog,
+				Dialog: &SeatDialog{State: "open", OpenedAt: opened}}},
+		}
+	}
+	for range 2 {
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+		}
+	}
+	if len(runner.calls) != 2 || runner.calls[0].argv[5] != "lead" || runner.calls[1].argv[5] != reservedHuman || runner.calls[1].body != runner.calls[0].body {
+		t.Fatalf("want the same dialog notice once for lead and user, got %+v", runner.calls)
+	}
+}
+
 func TestNotifyReadyWorkIncidents(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
@@ -715,6 +738,62 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
 		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
 	}
+	if !strings.Contains(r.calls[1].body, "`amq dispatch next`") || strings.Contains(r.calls[1].body, "--claim") {
+		t.Fatalf("configured lead escalation body = %q", r.calls[1].body)
+	}
+}
+
+func TestNotifyIdleSeatReadyWorkUsesDispatchWithoutPull(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.DispatchNext = true
+	plan.Recipients = []string{"lead"}
+	// Lead configured, but not eligible for a direct pull under this roster:
+	// the lead-facing raw Check remedy must still select coordinated dispatch.
+	plan.PullWork = func(context.Context) (string, string, error) { return "", "", nil }
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
+	dbPath := "/tmp/demo-beads/beads.db"
+	claim, _ := ClaimBeadDB("demo-r2", dbPath, map[string]string{"demo-r2": "open"})
+	card := Card{
+		ID:      "bead:demo-r2",
+		Title:   "Ship pull loop",
+		Column:  ColumnUnclaimed,
+		Stage:   StageBacklog,
+		Items:   []Item{{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-r2"}, State: StateOpenUnowned}},
+		Actions: []Action{claim},
+	}
+	model := Model{
+		Schema:  Schema,
+		Sources: []SourceView{{Name: "beads", Status: StatusOK}},
+		Columns: []ColumnView{{ID: ColumnUnclaimed, Cards: []Card{card}}},
+		Stations: []Station{
+			{Session: "s1", Handle: "lead", State: StationWorking, WorkMeasured: true, EvidenceAt: now, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "builder", State: StationQuiet, Wake: StationWake{Live: true}},
+		},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
+		t.Fatalf("first pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	if len(report.Problems) != 1 || r.calls[0].argv[5] != "lead" || !strings.Contains(report.Problems[0].Text, "Run `amq dispatch next`") || strings.Contains(report.Problems[0].Text, "--claim") || strings.Contains(report.Problems[0].Text, dbPath) {
+		t.Fatalf("configured non-pullable remedy = to=%q body=%q problems=%+v", r.calls[0].argv[5], r.calls[0].body, report.Problems)
+	}
+	// After ReadyGrace without a successful pull, the same configured incident
+	// must not repeat the lead's supported remedy.
+	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
+		t.Fatalf("non-pullable escalation must not repeat: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	if !strings.Contains(r.calls[0].body, "`amq dispatch next`") || strings.Contains(r.calls[0].body, "--claim") || strings.Contains(r.calls[0].body, dbPath) {
+		t.Fatalf("lead notice leaked a local tracker claim: %q", r.calls[0].body)
+	}
 }
 
 func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
@@ -859,6 +938,32 @@ func TestNotifyRetriesModelConnectionErrorUntilNextTurn(t *testing.T) {
 	Notify(context.Background(), plan)
 	if len(r.calls) != before+2 || r.calls[len(r.calls)-2].argv[5] != "alt" || r.calls[len(r.calls)-1].argv[5] != "worker" {
 		t.Fatalf("replacement conversation did not start the lead notice and its own retry lifecycle: %#v", r.calls[before:])
+	}
+}
+
+// During a provider outage, seats remained idle after a peer completed a turn
+// because their next retry was still on the thirty-minute backoff.
+func TestModelRetryUsesPeerCompletionDuringBackoff(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	sent := time.Date(2026, 12, 10, 7, 5, 0, 0, time.UTC)
+	key := modelRetryKey{Session: "s1", Handle: "worker", Conversation: "seat"}
+	prior := modelRetry{modelRetryKey: key, Attempts: 4, SentAt: sent, ErrorAt: sent.Add(-time.Minute), Retry: true, Submitted: true}
+	if err := plan.Store.writeModelRetries(map[modelRetryKey]modelRetry{key: prior}); err != nil {
+		t.Fatal(err)
+	}
+	stop := ModelStop{SessionID: "seat", Model: "example", Detail: "HTTP 503", Retry: true, At: sent.Add(time.Second)}
+	peer := ModelStop{SessionID: "peer", Model: "example", Completed: true, At: sent.Add(7 * time.Minute)}
+	model := Model{Stations: []Station{{Session: "s1", Handle: "worker", ModelStop: stop}, {Session: "s1", Handle: "peer", ModelStop: peer}}}
+	problems := []Problem{{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: stop}}
+	plan.Now = func() time.Time { return sent.Add(10 * time.Minute) }
+	for range 2 {
+		if errs := retryModelErrors(context.Background(), plan, model, problems, nil); len(errs) > 0 {
+			t.Fatal(errs)
+		}
+	}
+	if len(runner.calls) != 1 || runner.calls[0].argv[5] != "worker" {
+		t.Fatalf("want one early retry for the stopped seat, got %+v", runner.calls)
 	}
 }
 

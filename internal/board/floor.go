@@ -3,6 +3,7 @@ package board
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"slices"
 	"sort"
 	"strconv"
@@ -103,6 +104,7 @@ type Station struct {
 	Session  string       `json:"session"`
 	Handle   string       `json:"handle"`
 	Harness  string       `json:"harness,omitempty"`
+	Role     string       `json:"role,omitempty"`
 	State    StationState `json:"state"`
 	StateWhy string       `json:"state_why"`
 	// Now names the current cards the handle owns, most advanced stage
@@ -190,6 +192,25 @@ type Station struct {
 	// wake-eligible unread timestamps for silence checks without changing JSON.
 	lastReadAt      time.Time
 	eligibleArrived time.Time
+}
+
+func publicHookActivity(activity *presence.HookActivity) *presence.HookActivity {
+	if activity == nil {
+		return nil
+	}
+	out := *activity
+	out.SessionID = ""
+	return &out
+}
+
+// MarshalJSON retains native session IDs in memory for retry and evidence,
+// while publishing only their derived state, class and human-readable detail.
+func (s Station) MarshalJSON() ([]byte, error) {
+	s.ModelStop.SessionID = ""
+	s.ModelStop.Model = ""
+	s.HookActivity = publicHookActivity(s.HookActivity)
+	type publicStation Station
+	return json.Marshal(publicStation(s))
 }
 
 // SeatDialog is one seat's waiting prompt, as doctor --ops dated it.
@@ -402,7 +423,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	// rule has a real eligible count and age, matching the live doctor read.
 	eligibleCount, passiveCount, oldestEligibleAge, _ := a.splitUnread()
 	st := Station{
-		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Now: []string{},
+		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Role: a.Role, Now: []string{},
 		Says: modelPresenceNote(a, now, cfg), Counted: a.Counted, CountError: a.CountError,
 		Unread: a.UnreadCount, Eligible: eligibleCount, Passive: passiveCount,
 		Wake:      StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked, PiBridge: a.PiBridge},

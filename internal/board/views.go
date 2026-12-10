@@ -79,14 +79,21 @@ var boardViews = viewRegistry{
 		},
 	},
 	{
-		ID: "cost", Title: "Cost", nav: primaryNav, page: costViewPage, text: writeUsage,
-		fields: func(m Model) map[string]any {
-			out := map[string]any{}
-			if m.Usage != nil {
-				out["usage"] = m.Usage
-			}
-			return out
-		},
+		ID: "team", Title: "Teams", nav: primaryNav,
+		prepare: func(_ context.Context, s Snapshot, m *Model, _ bool) error { s.fillTeam(m); return nil },
+		page:    func(_ *pageData, m Model) any { return m.TeamPage },
+		text:    func(b *strings.Builder, m Model) { writeTeam(b, m.TeamPage) },
+		fields:  teamViewFields,
+	},
+	{
+		ID: "cost", Title: "Usage", nav: primaryNav, page: costViewPage, text: writeUsage,
+		fields: costViewFields,
+	},
+	{
+		ID: "models", Title: "Models", nav: secondaryNav,
+		page:   func(_ *pageData, m Model) any { return modelsViewPage(m) },
+		text:   writeModelsText,
+		fields: modelsViewFields,
 	},
 	{
 		ID: "requests", Title: "Requests", nav: secondaryNav,
@@ -245,12 +252,18 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		case "teams":
 			p.TeamsHook = true
 		}
+		if v.nav == primaryNav && p.DefaultView == "" {
+			p.DefaultView = v.ID
+		}
+		if v.navHook != "" {
+			continue
+		}
 		link := viewLink{ID: v.ID, Title: v.Title, Waiting: v.ID == "inbox", PageSet: p.PageSet}
 		if len(m.Config.Pages) > 0 {
 			link.Icon = true
 		} else {
 			switch v.ID {
-			case "inbox", "flow", "floor", "cost":
+			case "inbox", "flow", "floor", "cost", "team":
 				link.Icon = true
 			}
 		}
@@ -258,9 +271,6 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 			link.Count = v.badge(m)
 		}
 		if v.nav == primaryNav {
-			if len(p.PrimaryNav) == 0 {
-				p.DefaultView = v.ID
-			}
 			p.PrimaryNav = append(p.PrimaryNav, link)
 		} else {
 			p.SecondaryNav = append(p.SecondaryNav, link)
@@ -273,15 +283,27 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 	if len(m.Config.Pages) > 0 || !p.views[p.BrandView] {
 		p.BrandView = p.DefaultView
 	}
-	if err := t.ExecuteTemplate(w, "page-start", p); err != nil {
-		return err
-	}
+	sections := make([]viewSection, 0, len(views))
 	for _, v := range views {
 		if v.nav == cliOnly {
 			continue
 		}
 		section := viewSection{pageData: &p, ID: v.ID, Title: v.Title, Data: v.page(&p, m)}
-		if err := t.ExecuteTemplate(w, v.ID+".html", section); err != nil {
+		if v.ID == "team" {
+			page, _ := section.Data.(TeamViewPage)
+			p.TeamLinks = make([]teamNavigationLink, 0, len(page.Sessions))
+			for _, session := range page.Sessions {
+				p.TeamLinks = append(p.TeamLinks, teamNavigationLink{ID: session.ID, Name: session.Name})
+			}
+			p.TeamsHook = len(p.TeamLinks) > 0
+		}
+		sections = append(sections, section)
+	}
+	if err := t.ExecuteTemplate(w, "page-start", p); err != nil {
+		return err
+	}
+	for _, section := range sections {
+		if err := t.ExecuteTemplate(w, section.ID+".html", section); err != nil {
 			return err
 		}
 	}

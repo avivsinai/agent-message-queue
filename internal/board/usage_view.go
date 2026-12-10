@@ -56,6 +56,9 @@ type Usage struct {
 // harness account, its limits, its mapped workers and its other sessions in
 // this project.
 type UsageView struct {
+	// modelObservations stays out of the public model. The acquisition moves
+	// it to the internal Snapshot before this view is serialized.
+	modelObservations []usage.ModelObservation
 	// ModelStops are current Pi transcript facts for ready conversations.
 	// A final error or affirmative final completion is concrete evidence.
 	ModelStops map[string]usage.PiModelStop `json:"model_stops,omitempty"`
@@ -197,13 +200,136 @@ type AccountUsage struct {
 	Listed bool `json:"listed,omitempty"`
 }
 
-// WorkerUsage is one worker's spend on one account and the harness session
-// ids it was counted from.
+// WorkerUsage is one worker's spend on one account. Sessions are private
+// snapshot facts, never native identifiers in a public JSON face.
 type WorkerUsage struct {
 	Session  string   `json:"session"`
 	Handle   string   `json:"handle"`
 	Usage    []Usage  `json:"usage"`
-	Sessions []string `json:"harness_sessions"`
+	Sessions []string `json:"harness_sessions,omitempty"`
+}
+
+// Public usage types are allow-listed. The private snapshot retains native
+// session IDs, transcript paths and model stops for evidence and retry; none
+// belongs on the owner's JSON faces. A new field needs an explicit public
+// projection instead of becoming public by default.
+func publicUsage(row Usage) Usage {
+	return Usage{
+		Window: row.Window, WindowFrom: row.WindowFrom, WindowTo: row.WindowTo,
+		Label: row.Label, In: row.In, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
+		Out: row.Out, Fresh: row.Fresh, CostUSD: row.CostUSD, CostKind: row.CostKind,
+		ListPriceUSD: row.ListPriceUSD, ListPriceKind: row.ListPriceKind,
+		Unpriced: row.Unpriced, ListPriceUnpriced: row.ListPriceUnpriced,
+		AsOf: row.AsOf, Partial: row.Partial, Unknown: row.Unknown,
+		LastContextTokens: row.LastContextTokens, LastAt: row.LastAt,
+	}
+}
+
+func publicUsages(rows []Usage) []Usage {
+	if rows == nil {
+		return nil
+	}
+	out := make([]Usage, len(rows))
+	for i, row := range rows {
+		out[i] = publicUsage(row)
+	}
+	return out
+}
+
+func publicModelUsages(rows []ModelUsage) []ModelUsage {
+	if rows == nil {
+		return nil
+	}
+	out := make([]ModelUsage, len(rows))
+	for i, row := range rows {
+		out[i] = ModelUsage{Model: row.Model, Harness: row.Harness, Usage: publicUsages(row.Usage)}
+	}
+	return out
+}
+
+func publicLimits(rows []usage.Limit) []usage.Limit {
+	if rows == nil {
+		return nil
+	}
+	out := make([]usage.Limit, len(rows))
+	for i, row := range rows {
+		out[i] = usage.Limit{
+			Kind: row.Kind, Name: row.Name, Balance: row.Balance,
+			ResetsAt: row.ResetsAt, AsOf: row.AsOf, Source: row.Source, Reason: row.Reason,
+			Bucket: row.Bucket, UsedPercent: row.UsedPercent, WindowMinutes: row.WindowMinutes,
+			Unlimited: row.Unlimited, Used: row.Used, Cap: row.Cap,
+			RemainingPercent: row.RemainingPercent, Status: row.Status, Past: row.Past,
+			ProjectedRunout: row.ProjectedRunout,
+		}
+	}
+	return out
+}
+
+func publicSeatTurn(row SeatTurns) SeatTurns {
+	return SeatTurns{
+		Session: row.Session, Handle: row.Handle,
+		DoorbellTurns: row.DoorbellTurns, OwnerTurns: row.OwnerTurns,
+		DoorbellCost: row.DoorbellCost, OwnerCost: row.OwnerCost,
+		DoorbellMedian:        row.DoorbellMedian,
+		DoorbellListPriceCost: row.DoorbellListPriceCost, OwnerListPriceCost: row.OwnerListPriceCost,
+		DoorbellListPriceMedian: row.DoorbellListPriceMedian, PromptsSince: row.PromptsSince,
+		Unmeasured: row.Unmeasured, UnmeasuredHarness: row.UnmeasuredHarness,
+		DoorbellUnpriced: row.DoorbellUnpriced, OwnerUnpriced: row.OwnerUnpriced,
+		DoorbellListPriceUnpriced: row.DoorbellListPriceUnpriced,
+		OwnerListPriceUnpriced:    row.OwnerListPriceUnpriced,
+	}
+}
+
+func publicUsageView(view *UsageView) *UsageView {
+	if view == nil {
+		return nil
+	}
+	out := &UsageView{
+		Fleet: publicUsages(view.Fleet), TurnCoverage: append([]string(nil), view.TurnCoverage...),
+		FleetModels: publicModelUsages(view.FleetModels), PricesAsOf: view.PricesAsOf,
+		HeldSince: view.HeldSince,
+	}
+	if view.Accounts != nil {
+		out.Accounts = make([]AccountUsage, 0, len(view.Accounts))
+	}
+	for _, row := range view.FleetByKind {
+		out.FleetByKind = append(out.FleetByKind, FleetKind{
+			Kind: row.Kind, Usage: publicUsages(row.Usage), Models: publicModelUsages(row.Models),
+		})
+	}
+	for _, row := range view.SeatTurns {
+		out.SeatTurns = append(out.SeatTurns, publicSeatTurn(row))
+	}
+	for _, account := range view.Accounts {
+		outAccount := AccountUsage{
+			Key: account.Key, Harness: account.Harness, Limits: publicLimits(account.Limits),
+			Other: publicUsages(account.Other), OtherSessions: account.OtherSessions,
+			Models: publicModelUsages(account.Models), Partial: account.Partial, Detail: account.Detail,
+			Kind: account.Kind, KindSource: account.KindSource, Plan: account.Plan, RemoteKey: account.RemoteKey,
+			Provider: account.Provider, Label: account.Label, Active: account.Active,
+			ActiveHomes: account.ActiveHomes, Unattributed: account.Unattributed,
+			Unlisted: account.Unlisted, Listed: account.Listed,
+		}
+		if account.Workers != nil {
+			outAccount.Workers = make([]WorkerUsage, 0, len(account.Workers))
+		}
+		for _, worker := range account.Workers {
+			outAccount.Workers = append(outAccount.Workers, WorkerUsage{
+				Session: worker.Session, Handle: worker.Handle, Usage: publicUsages(worker.Usage),
+			})
+		}
+		out.Accounts = append(out.Accounts, outAccount)
+	}
+	return out
+}
+
+// ModelObservations exposes private acquisition facts without making them
+// part of the public model or any rendered usage face.
+func (v *UsageView) ModelObservations() []usage.ModelObservation {
+	if v == nil {
+		return nil
+	}
+	return slices.Clone(v.modelObservations)
 }
 
 // UsageMapping maps each harness session an AMQ record ties to a worker.
@@ -258,7 +384,8 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 // the fleet sums every session over the trailing windows instead: a sum
 // never mixes window definitions. It is pure; r.Now dates the windows.
 func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
-	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf}
+	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf,
+		modelObservations: r.ModelObservations(mapping)}
 	for _, c := range m.Conversations {
 		stop, ok := r.PiModelStops[c.SessionFile]
 		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {

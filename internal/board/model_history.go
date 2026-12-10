@@ -1,0 +1,124 @@
+package board
+
+import (
+	"strings"
+	"time"
+)
+
+// NormalizeModelID trims outer whitespace and lowercases an ID, removes one
+// trailing context tag, and removes a known provider prefix. It does not
+// translate an ID into a different model version.
+func NormalizeModelID(model string) string {
+	model = strings.ToLower(strings.TrimSpace(model))
+	if open := strings.LastIndex(model, "["); open > 0 && strings.HasSuffix(model, "]") {
+		tag := model[open+1 : len(model)-1]
+		if tag != "" && !strings.ContainsAny(tag, "[]") {
+			model = strings.TrimSpace(model[:open])
+		}
+	}
+	// SHORTCUT: small provider-prefix table, one line per new provider.
+	for _, prefix := range []string{"anthropic/", "openai/"} {
+		model = strings.TrimPrefix(model, prefix)
+	}
+	return model
+}
+
+// SameModel compares normalized model IDs. A declared Claude alias and a
+// native full ID in its family describe the same model; other IDs compare
+// exactly. Two full IDs never collapse into a family or prefix match.
+func SameModel(a, b string) bool {
+	a, b = NormalizeModelID(a), NormalizeModelID(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	// SHORTCUT: fixed alias family table; a new family needs one line.
+	switch a {
+	case "opus", "sonnet", "haiku", "fable":
+		return strings.HasPrefix(b, "claude-"+a+"-")
+	}
+	switch b {
+	case "opus", "sonnet", "haiku", "fable":
+		return strings.HasPrefix(a, "claude-"+b+"-")
+	}
+	return false
+}
+
+const (
+	ModelConfirmed           = "confirmed"
+	ModelDeclaredUnconfirmed = "declared_unconfirmed"
+	ModelUnknown             = "unknown"
+)
+
+// ModelAttributionUsable limits rate denominators to known model evidence.
+// Unknown, mismatch, and empty-model rows never enter these metrics.
+func ModelAttributionUsable(model, status string) bool {
+	return NormalizeModelID(model) != "" && (status == ModelConfirmed || status == ModelDeclaredUnconfirmed)
+}
+
+// ModelHistory carries the report and its per-task evidence. Only typed
+// message timestamps populate the times; a nil time or verdict stays unknown.
+type ModelHistory struct {
+	Report   ModelsReport   `json:"report"`
+	Tasks    []ModelTask    `json:"tasks"`
+	Findings []ModelFinding `json:"findings"`
+	// Issues names the first malformed event IDs for diagnosis. These remain
+	// outside the frozen report and task JSON envelopes.
+	Issues        []string `json:"-"`
+	InvalidEvents int      `json:"-"`
+}
+
+// ModelTask is one delivered task. Pointers preserve unavailable evidence.
+// Empty model, team, and seat strings are unknown identities, not shared
+// identities that a collector may populate from another seat or message.
+type ModelTask struct {
+	Task         string     `json:"task"`
+	Model        string     `json:"model"`
+	ModelStatus  string     `json:"model_status,omitempty"`
+	ModelReason  string     `json:"model_reason"`
+	Team         string     `json:"team"`
+	Seat         string     `json:"seat"`
+	Lead         *string    `json:"lead"`
+	RepoLabel    string     `json:"repo_label"`
+	Size         *string    `json:"size"`
+	Repo         *string    `json:"repo"`
+	SHA          *string    `json:"sha"`
+	DeliveredAt  *time.Time `json:"delivered_at"`
+	FirstVerdict *string    `json:"first_verdict"`
+	Rounds       int        `json:"rounds"`
+	FinalVerdict *string    `json:"final_verdict"`
+	Escaped      *bool      `json:"escaped"`
+	FalseDone    bool       `json:"false_done"`
+	Cost         ModelCost  `json:"cost"`
+	Audited      bool       `json:"audited"`
+	// fix and takeover retain any review cycle, not only the final verdict,
+	// for aggregation. They are internal evidence, not additional JSON fields.
+	fix, takeover bool
+}
+
+// ModelFinding is a typed model-quality tag on a reviewed task. Model and
+// ModelStatus are the worker attribution shared with ModelTask by exact task
+// ID. LeadModel and LeadModelStatus describe only the reviewer at review time;
+// report rates and gates never group by the reviewer model. A finding without
+// a real review timestamp cannot enter a clock-bounded measurement.
+type ModelFinding struct {
+	Task            string     `json:"task"`
+	Model           string     `json:"model"`
+	ModelStatus     string     `json:"model_status,omitempty"`
+	ModelReason     string     `json:"model_reason"`
+	LeadModel       string     `json:"lead_model,omitempty"`
+	LeadModelStatus string     `json:"lead_model_status,omitempty"`
+	Miss            string     `json:"miss"`
+	MsgID           string     `json:"msg_id"`
+	Round           int        `json:"round"`
+	Severity        string     `json:"sev"`
+	InBrief         *bool      `json:"in_brief"`
+	Lead            string     `json:"lead"`
+	ReviewedAt      *time.Time `json:"reviewed_at"`
+	// delivery distinguishes a repeated round before and after a new delivery;
+	// verdict supplies its exact source for aggregate miss examples.
+	delivery int
+	verdict  string
+}

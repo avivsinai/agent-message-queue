@@ -32,14 +32,22 @@ func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 }
 
 func TestParseDoctorOpsReadsHookActivity(t *testing.T) {
+	// The board never reads the native hook session ID, so intake drops it.
 	data := []byte(`{"ops":{"agents":[{"handle":"worker","presence_status":"finished","hook_activity":{"state":"running","observed_at":"2026-11-28T11:59:00Z","background_active":true,"session_id":"session-1"}}]}}`)
 	entries, _, err := parseDoctorOps("s1", data, time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
 	if err != nil || len(entries) != 1 {
 		t.Fatalf("entries = %+v, err=%v", entries, err)
 	}
 	a := entries[0].HookActivity
-	if entries[0].PresenceStatus != "finished" || a == nil || a.State != "running" || a.ObservedAt != "2026-11-28T11:59:00Z" || !a.BackgroundActive || a.SessionID != "session-1" {
+	if entries[0].PresenceStatus != "finished" || a == nil || a.State != "running" || a.ObservedAt != "2026-11-28T11:59:00Z" || !a.BackgroundActive || a.SessionID != "" {
 		t.Fatalf("hook activity = %+v, manual status = %q", a, entries[0].PresenceStatus)
+	}
+}
+
+func TestParseDoctorOpsPreservesQueueError(t *testing.T) {
+	_, _, err := parseDoctorOps("s1", []byte(`{"error":"queue permission denied"}`), time.Now())
+	if err == nil || err.Error() != "queue permission denied" {
+		t.Fatalf("error = %v, want the per-queue doctor error", err)
 	}
 }
 

@@ -50,7 +50,7 @@ Full release, signing, secret, and recovery procedures live in
 ## Build and Development Commands
 
 ```bash
-make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board
+make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch
 make test           # go test ./...
 make fmt            # gofmt -w
 make vet            # go vet
@@ -80,7 +80,7 @@ checks production imports across build targets.
 
 | Layer | Responsibility and packages |
 | --- | --- |
-| Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity}`. Imports stay within the bus. |
+| Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity,reviewaudit}`. Imports stay within the bus. |
 | Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
 | Factory | Fleet projection in `internal/board/...`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
@@ -165,8 +165,10 @@ Mailbox layout:
   [remote control](docs/adr-remote-control.md),
   [remote compat](docs/remote-compat.md),
   [amq-remote](cmd/amq-remote/README.md),
-  [amq-acp](cmd/amq-acp/README.md), and
-  [amq-board](cmd/amq-board/README.md), [team records](internal/team/README.md).
+  [amq-acp](cmd/amq-acp/README.md),
+  [amq-board](cmd/amq-board/README.md),
+  [team records](internal/team/README.md), and
+  [amq-chatwatch](cmd/amq-chatwatch/README.md).
 
 ## Configuration
 
@@ -304,7 +306,7 @@ review. See docs/release.md.
   present tense; put a known limitation as one sentence beside an issue link;
   no historical narration; plans and frozen specs belong in issues, PRs, or the
   AMQ spec workflow).
-- Skills: canonical directories live in `skills/{amq-board,amq-builder,amq-cli,amq-lead,amq-remote,amq-reviewer,amq-spec}/`
+- Skills: canonical directories live in `skills/{amq-board,amq-builder,amq-cli,amq-lead,amq-quality-audit,amq-remote,amq-reviewer,amq-spec}/`
   (`.claude/skills/`, `.agents/skills/`, `.grok/skills/` are symlinks). Edit
   canonical directories only, do not create divergent copies, and run
   `make check-skills`; project skills take precedence over user installations.

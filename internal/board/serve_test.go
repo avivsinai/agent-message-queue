@@ -138,6 +138,27 @@ func TestLiveReloadsPageSelectionAndKeepsLastGood(t *testing.T) {
 	}
 }
 
+func TestTokenlessRequestsNeverReceiveBoardToken(t *testing.T) {
+	const token, host = "read-only-test-token", "example.test"
+	h := (&Live{page: []byte("page body"), paneJSON: []byte("{}")}).Handler(token, host)
+	paths := []string{
+		"/", "/pane.json", "/model.json", "/refresh", "/actions", "/not-a-route", "/wrong-token/team",
+		"/team", "/team/", "/Team", "/TEAM", "//team", "/team?x",
+		"/%2Fteam", "/team%2F", "/%2fteam", "/team%2f", "/x/../team", "/teams",
+	}
+	for _, method := range []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut} {
+		for _, path := range paths {
+			t.Run(method+path, func(t *testing.T) {
+				response := httptest.NewRecorder()
+				h.ServeHTTP(response, httptest.NewRequest(method, "http://"+host+path, nil))
+				if response.Code != http.StatusNotFound || response.Header().Get("Location") != "" || strings.Contains(response.Body.String(), token) {
+					t.Fatalf("anonymous response exposed %q: status=%d location=%q body=%q", token, response.Code, response.Header().Get("Location"), response.Body.String())
+				}
+			})
+		}
+	}
+}
+
 // Design 8 route contract (finding 15): every route needs the token; without
 // it model.json and refresh are 404 and a refresh is never started.
 func TestLiveRoutesNeedTheToken(t *testing.T) {
@@ -158,6 +179,7 @@ func TestLiveRoutesNeedTheToken(t *testing.T) {
 		{"/refresh", http.StatusNotFound},
 		{"/0123456789abcdef0123456789abcdee/model.json", http.StatusNotFound},
 		{"/0123456789abcdef0123456789abcdee/refresh", http.StatusNotFound},
+		{"/" + token + "/team", http.StatusNotFound},
 		{"/" + token + "/model.json", http.StatusOK},
 		{"/" + token + "/pane.json", http.StatusOK},
 	} {

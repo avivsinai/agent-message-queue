@@ -871,15 +871,26 @@ func ReplyDestination(ob *Obligation) (*Destination, error) {
 	return &Destination{Handle: requester, Session: ob.Owner.Session, Source: "local"}, nil
 }
 
-// OwnerCloses reports whether the recipient's response closes this kind of request.
-func OwnerCloses(openerKind, kind string, labels []string) bool {
+// OwnerClosingLabels returns the labels an addressed seat can use to close
+// this opener kind. The printed command and reduction must share this table;
+// settled-through/withdrawn are requester-only and are absent deliberately.
+func OwnerClosingLabels(openerKind string) []string {
 	switch openerKind {
 	case format.KindReviewRequest:
-		return kind == format.KindReviewResponse || hasClosingLabel(labels, "done", "merged", "closed")
+		return []string{"done", "merged", "closed"}
 	case format.KindQuestion:
-		return kind == format.KindAnswer || hasClosingLabel(labels, "done", "closed")
+		return []string{"done", "closed"}
 	case format.KindTodo:
-		return hasClosingLabel(labels, "done", "merged", "closed", "wontfix")
+		return []string{"done", "merged", "closed", "wontfix"}
+	default:
+		return nil
 	}
-	return false
+}
+
+// OwnerCloses reports whether the recipient's response closes this kind of request.
+func OwnerCloses(openerKind, kind string, labels []string) bool {
+	if openerKind == format.KindReviewRequest && kind == format.KindReviewResponse || openerKind == format.KindQuestion && kind == format.KindAnswer {
+		return true
+	}
+	return hasClosingLabel(labels, OwnerClosingLabels(openerKind)...)
 }

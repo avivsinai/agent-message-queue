@@ -204,13 +204,19 @@ type pageRemovableWorktree struct {
 
 type pageFloorSession struct {
 	Name, Count string
+	Session     string
 	// Anchor is the group heading's id and the section's aria-labelledby.
 	// A session name is a valid fragment already; an empty one is not, and
 	// the unnamed base-root group must never collide with a session called
 	// "base". A leading '-' is not a valid session name, so floor--base is
 	// reserved.
-	Anchor   string
-	Stations []pageStation
+	Anchor       string
+	Stations     []pageStation
+	LaunchState  string
+	CloseOutcome string
+	LeadHandle   string
+	CloseAction  *pageSessionAction
+	ResumeAction *pageSessionAction
 }
 
 type pageStation struct {
@@ -370,7 +376,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	cards := m.FlowCards()
 	for _, st := range m.Stations {
 		if n := len(f.Sessions); n == 0 || f.Sessions[n-1].Name != clean(sessionLabel(st.Session)) {
-			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(sessionLabel(st.Session)), Anchor: floorSessionAnchor(st.Session)})
+			f.Sessions = append(f.Sessions, pageFloorSession{Name: clean(sessionLabel(st.Session)), Session: st.Session, Anchor: floorSessionAnchor(st.Session)})
 		}
 		sum := summarizeStation(st, cards, m.Config, now)
 		key := st.Session + "/" + st.Handle
@@ -431,12 +437,52 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	for i := range f.Sessions {
 		f.Sessions[i].Count = pluralize(len(f.Sessions[i].Stations), "seat")
 	}
+	addLaunchSessions(&f, m)
 	f.Coverage = coverageGaps(m.Sources, func(source SourceView) bool { return source.Name == "amq" })
 	return f
 }
 
+func projectFactsSourceNote(localModels bool) string {
+	if localModels {
+		return "Lower seat costs use account facts and status lines; By model uses local history."
+	}
+	return "Without local-history totals, lower seat/model costs use account facts and status lines."
+}
+
+// withoutProjectModelFacts is only for faces already showing local-history
+// models. It leaves the published usage facts and their JSON projection intact.
+func withoutProjectModelFacts(u *UsageView) *UsageView {
+	if u == nil {
+		return nil
+	}
+	v := *u
+	v.FleetModels = nil
+	v.Accounts = make([]AccountUsage, len(u.Accounts))
+	for i, account := range u.Accounts {
+		account.Models = nil
+		v.Accounts[i] = account
+	}
+	return &v
+}
+
 func costViewPage(p *pageData, m Model) any {
-	cost := buildCostPage(m.Usage, m.GeneratedAt)
+	window := m.historyWindow
+	if window == "" && m.MachineHistory != nil && m.MachineHistory.Enabled {
+		window = m.MachineHistory.Window
+	}
+	usage, notice := costViewUsage(m.Usage, window)
+	cost := buildCostPage(usage, m.GeneratedAt)
+	if window != "" && usage != nil {
+		cost.Quotas = quotaItems(usage.Accounts, m.GeneratedAt)
+	}
+	cost.WindowNotice = notice
+	cost.Machine = buildMachineHistoryPage(m)
+	if window != "" && m.MachineHistory != nil && m.MachineHistory.Enabled {
+		cost.ProjectSource = projectFactsSourceNote(cost.Machine.ShowTotals)
+	}
+	if notice != "" {
+		cost.Headline = ""
+	}
 	// Limit and fleet disclosures belong under their Cost table, not Floor.
 	cost.Fleet = p.Fleet
 	// The Limits table holds each account limit once. This disclosure keeps

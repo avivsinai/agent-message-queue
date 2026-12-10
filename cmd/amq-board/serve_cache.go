@@ -31,13 +31,16 @@ type serveSnapshot struct {
 	model      board.Model
 	fresh      board.Freshness
 
-	history            func() (edge.HistoryViewPersistence, error)
-	historyStore       edge.HistoryViewPersistence
-	historyChecked     bool
-	historyStamp       historyViewStamp
-	historySnapshot    *boardusage.HistoryViewSnapshot
-	historyUnavailable bool
-	historyProblem     string
+	history              func() (edge.HistoryViewPersistence, error)
+	historyStore         edge.HistoryViewPersistence
+	historyChecked       bool
+	historyStamp         historyViewStamp
+	historyJournalStamp  historyViewStamp
+	historyDocumentValid bool
+	historyPublication   *edge.HistoryPublishAttempt
+	historySnapshot      *boardusage.HistoryViewSnapshot
+	historyUnavailable   bool
+	historyProblem       string
 }
 
 type historyViewStamp struct {
@@ -70,12 +73,45 @@ func (c *serveSnapshot) currentHistoryView() (edge.HistoryViewPersistence, histo
 	return store, historyViewStamp{present: true, size: size, mtime: mtime}, nil
 }
 
+func historyPublicationStamp(store edge.HistoryViewPersistence) (historyViewStamp, error) {
+	if store == nil {
+		return historyViewStamp{}, nil
+	}
+	size, mtime, err := store.StatHistoryJournal()
+	if errors.Is(err, os.ErrNotExist) {
+		return historyViewStamp{}, nil
+	}
+	if err != nil {
+		return historyViewStamp{}, err
+	}
+	return historyViewStamp{present: true, size: size, mtime: mtime}, nil
+}
+
+func readHistoryPublication(store edge.HistoryViewPersistence) (*edge.HistoryPublishAttempt, error) {
+	if store == nil {
+		return nil, nil
+	}
+	journal, err := store.LoadJournal()
+	if err != nil {
+		return nil, err
+	}
+	if journal.HistoryPublish == nil {
+		return nil, nil
+	}
+	status := *journal.HistoryPublish
+	return &status, nil
+}
+
 func (c *serveSnapshot) historyMatches() bool {
 	if c.history == nil {
 		return true
 	}
-	_, current, err := c.currentHistoryView()
-	return err == nil && c.historyChecked && c.historyStamp == current
+	store, current, err := c.currentHistoryView()
+	if err != nil {
+		return false
+	}
+	publication, err := historyPublicationStamp(store)
+	return err == nil && c.historyChecked && c.historyStamp == current && c.historyJournalStamp == publication
 }
 
 func (c *serveSnapshot) reportHistoryProblem(logf func(string, ...any), err error) {
@@ -163,17 +199,40 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	if c.history != nil {
 		store, stamp, historyErr := c.currentHistoryView()
 		var snapshot *boardusage.HistoryViewSnapshot
-		if historyErr == nil {
+		if historyErr == nil && c.historyChecked && c.historyDocumentValid && stamp == c.historyStamp {
+			snapshot = c.historySnapshot
+		} else if historyErr == nil {
 			snapshot, historyErr = loadHistoryView(store)
 		}
+		c.historyDocumentValid = historyErr == nil && store != nil
 		// Keep the last verified document when a later read fails. A missing
 		// document without an error remains a distinct, empty reading state.
 		if historyErr == nil {
 			c.historySnapshot = snapshot
 		}
+		if historyErr != nil && snapshot == nil {
+			snapshot = c.historySnapshot
+			if snapshot == nil {
+				snapshot = c.model.MachineHistoryData
+			}
+		}
+		publication, publicationErr := readHistoryPublication(store)
+		if publicationErr == nil && store != nil {
+			c.historyPublication = publication
+		} else if publication == nil {
+			publication = c.historyPublication
+		}
+		historyErr = errors.Join(historyErr, publicationErr)
 		c.historyUnavailable = historyErr != nil
+		model = applyHistoryView(model, snapshot, historyErr)
+		if publication != nil {
+			model = board.WithMachineHistoryPublication(model, publication.At, publication.ErrorCode)
+		} else {
+			model = board.WithMachineHistoryPublication(model, time.Time{}, "")
+		}
 		c.historyChecked = store != nil
 		c.historyStamp = stamp
+		c.historyJournalStamp, _ = historyPublicationStamp(store)
 		c.reportHistoryProblem(logf, historyErr)
 	}
 	if err != nil {

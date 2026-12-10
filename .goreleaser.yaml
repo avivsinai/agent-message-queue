@@ -125,12 +125,29 @@ builds:
       post:
         - '{{ envOrDefault "AMQ_CODESIGN_SCRIPT" "./scripts/codesign-macos.sh" }} "{{ .Path }}" "io.github.avivsinai.amq-board" "{{ .Os }}"'
 
+  - id: amq-chatwatch
+    main: ./cmd/amq-chatwatch
+    binary: amq-chatwatch
+    env:
+      - CGO_ENABLED=0
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    hooks:
+      post:
+        - '{{ envOrDefault "AMQ_CODESIGN_SCRIPT" "./scripts/codesign-macos.sh" }} "{{ .Path }}" "io.github.avivsinai.amq-chatwatch" "{{ .Os }}"'
+
 archives:
   - id: amq
-    ids: [amq, amq-acp, amq-remote, amq-owner-sign, amq-bridge, amq-board]
-    # amq-acp, amq-remote, amq-owner-sign, amq-bridge and amq-board are not
-    # built for Windows, so the Windows zip holds only amq; the Homebrew
-    # formula (macOS and Linux) gets all six.
+    ids: [amq, amq-acp, amq-remote, amq-owner-sign, amq-bridge, amq-board, amq-chatwatch]
+    # All companions except amq-keepalive are absent on Windows, so the
+    # Windows zip holds only amq; Homebrew on macOS and Linux gets all
+    # companions except amq-keepalive.
     allow_different_binary_count: true
     formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
@@ -184,6 +201,11 @@ archives:
     name_template: "amq-board_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
     files: *board_files
 
+  - id: amq-chatwatch
+    ids: [amq-chatwatch]
+    formats: [tar.gz]
+    name_template: "amq-chatwatch_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+
 checksum:
   name_template: "checksums.txt"
 
@@ -209,6 +231,7 @@ brews:
       bin.install "amq-owner-sign"
       bin.install "amq-bridge"
       bin.install "amq-board"
+      bin.install "amq-chatwatch"
     test: |
       system "#{bin}/amq", "--version"
       system "#{bin}/amq-acp", "--version"
@@ -216,6 +239,7 @@ brews:
       system "#{bin}/amq-owner-sign", "--version"
       system "#{bin}/amq-bridge", "--version"
       system "#{bin}/amq-board", "--version"
+      system "#{bin}/amq-chatwatch", "--version"
 
 scoops:
   - name: amq

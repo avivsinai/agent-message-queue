@@ -4,9 +4,22 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
+
+func validateOwnerReviewDisposition(context map[string]any, kind, from string) error {
+	if err := reviewaudit.ValidateEnvelope(context, kind, from); err != nil {
+		return UsageError("%v", err)
+	}
+	if context["event"] == reviewaudit.DecisionEvent && sessionguard.InAgentSession() {
+		return ContextMismatchError("owner review dispositions require an unpinned owner terminal outside an agent session")
+	}
+	return nil
+}
 
 var taskEventFields = map[string][]string{
 	"delivered": {"event", "task", "sha", "size"},
@@ -127,6 +140,60 @@ func validateTaskEventFindings(context map[string]any) error {
 		if _, ok := finding["in_brief"].(bool); !ok {
 			return fmt.Errorf("%s.in_brief: want true or false", path)
 		}
+		if context["event"] == "reviewed" {
+			if err := validateReviewFindingSummary(path, finding); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
+}
+
+const reviewFindingSummaryMax = 120
+
+func validateReviewFindingSummary(path string, finding map[string]any) error {
+	raw, present := finding["summary"]
+	if !present {
+		return nil
+	}
+	summary, ok := raw.(string)
+	if !ok || strings.TrimSpace(summary) == "" {
+		return fmt.Errorf("%s.summary: want non-blank plain text", path)
+	}
+	if summary != strings.TrimSpace(summary) {
+		return fmt.Errorf("%s.summary: starts or ends with white space", path)
+	}
+	if !utf8.ValidString(summary) {
+		return fmt.Errorf("%s.summary: want valid UTF-8", path)
+	}
+	if utf8.RuneCountInString(summary) > reviewFindingSummaryMax {
+		return fmt.Errorf("%s.summary: longer than %d code points", path, reviewFindingSummaryMax)
+	}
+	if strings.ContainsFunc(summary, format.IsControl) {
+		return fmt.Errorf("%s.summary: contains a control character", path)
+	}
+	if strings.ContainsFunc(summary, format.IsBidiControl) {
+		return fmt.Errorf("%s.summary: contains a bidi character", path)
+	}
+	if strings.Contains(summary, "`") {
+		return fmt.Errorf("%s.summary: use plain text, not code markup", path)
+	}
+	for _, token := range strings.Fields(summary) {
+		token = strings.Trim(token, "([{\"'")
+		token = strings.TrimRight(token, ",.;:)]}")
+		if isAbsolutePathToken(token) {
+			return fmt.Errorf("%s.summary: contains an absolute file path", path)
+		}
+	}
+	return nil
+}
+
+func isAbsolutePathToken(token string) bool {
+	if len(token) >= 3 && token[1] == ':' && (token[2] == '\\' || token[2] == '/') {
+		if token[0] >= 'A' && token[0] <= 'Z' || token[0] >= 'a' && token[0] <= 'z' {
+			return true
+		}
+	}
+	return strings.HasPrefix(token, "/") && strings.Contains(token[1:], "/") ||
+		strings.HasPrefix(token, "~/") && strings.Contains(token[2:], "/")
 }

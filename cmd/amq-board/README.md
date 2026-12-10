@@ -24,6 +24,7 @@ amq-board serve                     # live view on 127.0.0.1
 amq-board check                     # one line per floor problem (exit 6 when any)
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--json]  # request history per seat
+amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 ```
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
@@ -59,19 +60,28 @@ recovery does not resend notices for ongoing incidents.
 | Selector | Answer |
 | --- | --- |
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
-| `--json` | Every field: History, full Roster, request bodies. |
+| `--json` | Every public field: History, full Roster, request bodies. Native session IDs used by usage, hooks and retry, transcript paths, per-file model stops and usage-listing IDs stay private. |
 | `--view inbox` | Items that wait on the owner. |
 | `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
 | `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
 | `--view flow` | Every stage of current work (In review, Blocked, In progress, Ready, Backlog, and Shipped). Shipped lists the newest twelve and counts the rest. |
 | `--view floor` | Seats, observed state, dormant mailbox counts. |
-| `--view cost` | Account limits and fleet, model and seat usage at list prices. |
+| `--view team` | Declared session teams, derived Mission and Repo facts, shared seat facts and a bounded direct conversation. |
+| `--view cost` | Account limits and fleet, model and seat usage at list prices, plus locally retained machine-wide usage when history is enabled. |
 | `--view requests` | Counts and coverage; up to five recent requests per addressee, unreplied first. |
 | `--view orders` | Active standing orders from the owner, newest first, with the full text. |
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
 | `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
+
+The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
+
+The page-header links select one local-history window for machine-wide totals, teams/models and By project. They also select the matching 5 h or 7 d project/fleet presentation. For 30 d and All, plan limits remain visible and the page explains that the board has no matching project/fleet window. Model JSON keeps the full project source facts; window selection does not recollect them. The lower project/fleet card reports its separate account and status-line sources, with native or list-price estimates, so its seat figures can differ from local history. The combined page keeps one Plan limits card and one visible By model table. Local-history models take precedence; account-facts models remain when machine totals are unavailable. Standalone Cost keeps its existing account and limits presentation. The project/fleet money line, when shown, precedes the price date and limit bars.
+
+Native history session IDs and paths do not enter the public machine projection. An ordinary project uses its folder name. The exact home directory uses the label `Home`. A folder name containing a native transcript UUID uses its opaque project reference.
+
+History has a separate publication age from the project facts. JSON exposes `published_at`, `published_age_seconds`, `stale` and any normalized publication error code. The page shows `Usage N old, STALE` when an attempt is older than twice the ten-minute publication cadence or a document write/read failed. After a failed write or document read, that age is the retained document's age, not the failed attempt's age; the attempt time remains visible separately. An overdue publication is described as overdue, not failed. A failed write retains the last verified figures when available and exposes `history_write`; the cause stays under History status. A later healthy publication clears that state.
 
 Home JSON keeps bounded raw records, integer totals and allocated empty arrays.
 `decided[].reply_disposition` is `recorded` or `not_recorded` from the published
@@ -87,9 +97,11 @@ commands.
 
 The HTML starts with one navigation bar and a closed More menu. The
 `Navigation` control beside Appearance opts into a desktop sidebar at 960 px
-and above, retaining the same navigation DOM and a browser-local choice. Every
-face keeps the Floor and Cost names. Print removes navigation and gives every
-view a full-width column.
+and above, retaining the same navigation DOM and a browser-local choice.
+Every face keeps the Floor and Cost names. Teams sits beside Floor in the
+main navigation. More also lists each declared team by session. `/<token>/#team/<session>` selects one team on the protected
+page. No tokenless path redirects to a token-bearing address. Print removes
+navigation and gives every view a full-width column.
 
 ## The card
 
@@ -269,6 +281,96 @@ generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
 action for named sessions; an otherwise quiet seat with a proven `queued` or
 `turn_running` doorbell is not offered for idle work, while dialog,
 model-error, and limit states retain their precedence.
+
+## Team
+
+Team reuses the same seat projection as Coders. A session is a team only when
+it has at least one declared non-coordinator role. Other observed seats stay
+under `Not on a team`. Every non-human declared role except `lead` and
+`coordinator` is coder-class. A roleless member displays `Unknown`. The session
+need not have a lead. The coordinator is routing evidence, not a member card.
+Each page retains launch facts, Floor state, opt-in hook activity, and seven-day
+seat usage. Home prefixes are replaced with `~`; an absolute path outside the
+known home contributes only its folder name. Harness and handle never supply a
+missing model or role. Cost stays unpriced when the usage record cannot price
+it, and hook activity does not change the Floor state.
+
+The session's unique declared `lead` is its team lead. No declared lead displays
+`no team lead declared`; more than one displays `ambiguous team lead`. Exactly
+one declared `coordinator` across the published roster is the general lead.
+Human mailboxes are not agent seats. These rules never infer identity from a
+handle or presence claim.
+
+The shared team record `<base-root>/extensions/amq-team/teams/<session>.json`
+is read through the shared `internal/team` record reader.
+Its `repo` supplies the header's repository folder name without exposing the
+path, and its RFC 3339 `created_utc` supplies `open since`. Closed teams are
+not listed. The roster still supplies declared membership; the record does not
+supply Mission text. The unnamed base roster has no team record. A new
+named-session send accepts only the selected team's uniquely declared lead.
+It rechecks the Team projection, shared records, and the live identity
+records in the current rosters. A closed team, a session that is not a team,
+or a recipient who is not the sole live lead returns HTTP 409 without sending.
+A saved result still replays by its original action id. Base-root sends keep
+their existing recipient checks.
+
+Without a matching record, an absent record omits `open since`, and Repo is the
+declared `.amqrc` project name or pinned base-root folder name. File timestamps
+do not replace the recorded creation time.
+Mission always says `Not in the team record`, then quotes the earliest
+verified direct message to the declared team lead from the declared
+coordinator or the owner, whichever came first. The respective labels are
+`The first message from the lead,` and `The first message from you,`. If the
+retained window may exclude earlier messages, it adds `among the newest
+read`. Subject is preferred; otherwise the first 160 Unicode characters of
+the body are used. Owner mission candidates are canonical p2p messages in
+the team session, use the same 50-row bound and verified text, and do not
+change the direct-message or thread counts. With neither message, it says
+`The lead has sent the team lead no message yet.` Neither fact depends on an
+optional record.
+
+With live owner write authority and exactly one declared lead, a rounded
+message card stays open below the conversation, with its `To: lead` pill
+inside the card. The placeholder is `Message <team>. The lead records it,
+then passes it on.` There is no message-kind selector; the lead classifies
+messages. It uses the existing `send.handle` action with the selected session
+and live declared lead. Static pages, seat-pinned boards, and teams without one
+declared lead do not offer the form.
+This view does not add/remove coders, change models, or close teams.
+
+Conversation contains only canonical p2p messages with one recipient, between
+the declared team members and the general lead, with evidence observed in the
+current session. Seat facts and usage match both session and handle.
+Custom threads, broadcasts, unrelated sessions and inferred roles are excluded.
+At most six connections and the newest 50 messages per connection are read.
+Each displayed message is bounded to 4,096 Unicode code points. Secret-shaped
+text is masked and full hexadecimal commit hashes keep nine characters. A
+closed long message keeps a visible eight-line preview outside its disclosure.
+Native `Show all` / `Show less` expands the bounded text without another read.
+Unreadable evidence leaves metadata visible but withholds its text explicitly.
+Existing owner-question asks also join the timeline by time. Their sender's
+session and handle must match a declared team lead or coder. They show the
+question id, subject (bounded to 200 characters), state, and creation time,
+without another history read. `owner_replied` displays Answered, a ruling
+without a reply displays Accepted by default. A latest direct owner reply
+labelled `discuss` displays Marked to discuss and still waits. Other open
+questions wait for the owner. At most 50 questions per member are retained; a
+cut window says older questions are omitted. A waiting
+row links to Inbox only when that view is rendered. These rows do not change
+the direct-message or thread counts.
+`teams[]` in Team JSON carries these records and raw facts without display
+labels or record paths.
+
+The view orders header facts, Mission, latest direct team-lead report to the
+general lead, Agents, and conversation like the reference Team page. It has no
+forms or write handlers. The Inbox link is ordinary navigation. Its own
+script only retains chat reading positions. One selected team is visible.
+
+Read failures use their own sources: `Questions: <detail>.` for owner asks,
+`Some messages were not read: <detail>.` for message failures, and `On and off
+are unknown: <detail>.` for presence failures. An unavailable tool raises no
+warning. Hook activity has no separate source status, so no fourth failure
+line is printed.
 
 ## Cost
 
@@ -497,6 +599,67 @@ the shared owner-action runner and displays any typed refusal verbatim. AMQ's
 `dispatch` authority rules remain the sole authority; static exports stay
 read-only.
 
+## Models
+
+Open **More → Models** to compare delivered-task quality and cost by model,
+team and task size for the report's window. The table shows first-pass rate,
+mean rework rounds, takeover rate, escapes, false done, and cost per accepted
+task. Every rate carries its delivered-task count. Each model's top miss types
+open inline with task, commit, verdict, severity, and brief-coverage examples.
+Repository examples show only the directory label, never a machine-local path.
+The window's coverage and the unmatched-message rate stay visible above the
+table. A null rate or unavailable cost displays **unavailable**, never zero;
+a partial cost is marked as a lower bound.
+
+Use `amq-board --view models` for the same data as text or add `--json` for
+the typed report nested under `models`, with the report schema preserved.
+Empty lists remain `[]`. The HTML view uses the report attached by the
+model-quality collector and states when a snapshot has no report.
+
+The report's `unattributed` object counts delivered tasks without usable
+attribution in `delivered_tasks` and groups their reason codes in `reasons`.
+Text and HTML also state this count, so missing model declarations do not look
+like no work. Prior missing declarations remain unknown while no record
+producer has landed; no model is inferred.
+
+`amq-board models --json` emits the report itself (schema `1`). Add `--tasks`
+to emit the history's report, tasks, and findings; empty findings are `[]`. Only this
+task face includes
+the machine-local repository path for the audit worker; board and report faces
+use the repository label. Tasks are filtered to the report window. Add
+`--sample N` for a deterministic, duplicate-free sample of at least 20 tasks,
+preserving audited flags and evenly spreading pass/fix and size rows. An
+`--auditor MODEL` excludes the auditor's own model, including its approved
+alias/native ID pair. The default window is 7 days; `--since` selects another
+duration. Tasks and audit gates measure the last complete period, aligned
+with `time.Duration.Truncate` in UTC. Their sample seed and audit completion
+stay fixed throughout that period. Reports and tuner gates use the current
+trailing duration. An invalid flag combination exits 2; an unavailable history
+or insufficient valid sample exits 1. If a report has unknown code
+`invalid_event`, stderr names at most three malformed message IDs. These IDs
+are diagnostic only; stdout remains valid JSON when requested. `models --gate tuner`
+exits 0 when a model has at least 30 findings of one miss type and no template
+change is in flight, otherwise it exits 3. The output names the highest-count
+model and miss, preserving report order on a tie. An open `quality-change`
+todo or `quality-proposal` question holds the gate. A `Leave unchanged` answer
+holds the same model and miss for 14 days. `models --gate audit` uses the same fixed-window deterministic sample. It
+exits 0 while an eligible sampled task remains unaudited, or 3 after all 20
+are audited. `--gate audit --auditor MODEL` applies the same self-audit
+exclusion. An incomplete history or fewer than 20 eligible tasks leaves the
+gate not due. Gate JSON includes the decision and reason, plus tuner model,
+miss, and count when due.
+
+One open todo labelled `quality-change` tracks the approved template edit. Its
+flat context carries `event`, `model`, `miss`, `template`, `edit`,
+`baseline_rate`, `baseline_n`, `baseline_since`, `baseline_until`, `started`
+and `window_seconds`. The baseline ends exactly at `started`, and the current
+measurement uses `[started, started+window_seconds)`, with no skipped period
+as in retro's calendar-aligned cohorts. The report's `quality_change` shows
+the baseline and current miss rate. Current is unknown until that whole window
+has complete history and at least one delivered task. The keep-or-rollback
+cue appears after 30 post-change tasks or 14 days, whichever comes first.
+The lead decides and closes the todo; the board never edits the template.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
@@ -583,7 +746,10 @@ snapshot, `2` bad invocation. `--json` returns `amq/board-check/v1`.
 status message with label `floor` for each new incident to each listed
 recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
-recipients are distinct and validated live before the first send.
+listed recipients are distinct and validated live before the first send.
+If a listed recipient is itself the affected seat in the routed session, the
+owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
+`seat_at_limit`, and `in_progress_not_worked` notices once per incident.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
 notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
@@ -603,6 +769,9 @@ initial two-minute delay. A successful `amq send` proves inbox submission,
 not wake acknowledgment. Intermediate user/tool rows and missing or
 in-flight evidence retain the schedule; only affirmative completion,
 a terminal error, or a concrete conversation replacement clears it.
+A later completed turn on the same model from another seat in the same
+session makes a waiting retry due on the next floor check. The floor
+uses the model and timestamp from the completed assistant message.
 An uncertain `send` result retries at bounded 6, 12, and 24 minute slots
 after the previous reservation, with at most three reconciliation attempts. A later observed
 mailbox drain resolves that possible submission without another injection.
@@ -685,9 +854,31 @@ not how well an agent worked. The owner-wait line reports how long
 your own requests waited on you, blocking ones apart, and what still
 waits now.
 
+Retro JSON also has an `owner_audits` list. Each row identifies a retained
+review finding by `reviewed_event` and zero-based `index`. A decided row has
+`disposition` and `decision_message_id`; an unknown row has `reason_code`:
+`unaudited`, `missing_ref`, `duplicate`, `not_owner`, or `conflict`. Only the
+owner's exact `user/outbox/sent` decision qualifies. A matching reviewed event
+and task are required, and multiple conflicting decisions stay unknown. The
+list contains no message bodies. Text retro does not add these rows.
+
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
+
+### Escaped-fix lineage
+
+The `escapes` JSON object counts unique `fix-of:<task>` tasks, not messages.
+A fix joins a lead only when its message namespace and task ID resolve to one
+accepted `reviewed` event with verdict `pass`. That review's `[since, until)`
+cohort owns the escape, including a later fix. Repeated fix messages do not
+inflate the count. In a `fix-of` chain, each fix is attributed once to the lead
+who accepted the fix it repairs. `leads` contains each matched lead and their source event
+IDs. `unresolved` keeps missing, non-pass, ambiguous, conflicting, and
+time-unknown origins outside lead totals with reason codes. `matched`,
+`total`, and `unknown` expose the coverage; no message bodies are included.
+Text prints one fleet-wide matched/unknown coverage line, then one line per
+lead and the unresolved reason codes.
 
 ### Compare two periods
 
@@ -877,7 +1068,10 @@ links to unrendered sections. `pages` is a display and navigation filter,
 not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
 full snapshot. The HTML selection does not limit `--view`, selected text, or
 selected JSON; those machine faces keep every registered view, including
-CLI-only IDs. Without these keys, the
+CLI-only IDs. These faces redact native session IDs used by usage, hooks and retry,
+transcript paths, per-file model stops and usage-listing IDs; the private board
+snapshot retains the evidence needed for Floor attribution and retry decisions.
+Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
@@ -903,7 +1097,7 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions,
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions, Models,
 Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from
@@ -934,14 +1128,86 @@ commit leave the failing command printing
 `another writer published during this commit; run the command again`;
 no publication is lost.
 
+The served history windows are `5h`, `7d`, `30d` and `all`; an omitted or
+invalid `history_window` selects `7d`. The header uses ordinary document
+links and marks the selected window with `aria-current`; it needs neither
+JavaScript nor a form. Each completed HTML, model and pane
+render retains its own window variant, bounded to those four windows for the
+current publication. A request receives a copy of its selected render, so
+another reader cannot replace it. Refreshes use one completion signal per
+refresh; successive readers cannot reuse a wait group that is still waking.
+
+The machine card follows the reference order: total, Teams and sessions,
+then By model. Its figures and their sources are:
+
+| Field | Source and meaning |
+| --- | --- |
+| List-price dollars and tokens | The selected window of the locally merged transcript history. Dollars are a list-price equivalent, not billed spend; priced zero stays zero, unknown price stays unknown, and unpriced tokens remain visible. |
+| Prices as of | The existing `UsageView.PricesAsOf`, not the history collection clock. The cost basis does not change by billing provider. |
+| Team, seat, role and program | The shared `TeamSeat` metadata for an exact session/handle. Role underscores become spaces; program is its harness. No role is inferred from a transcript. Team and seat rows sort by descending known cost, then name. |
+| This project, not a team seat | Buckets outside declared teams whose CWD is the loaded project directory or its descendant. These are lexical comparisons against the loaded model; rendering resolves or reads no paths. |
+| Other on this machine | The other buckets, including other unmapped sessions. A count and up to ten cost-sorted safe project IDs are shown; the total still includes every selected other bucket. |
+| Subagent cost | The labelled share of matching subagent rows inside the inclusive seat and team costs. It is never added a second time. |
+| Models and no-price labels | Token totals by model/harness. `No price` means tokens exist without a current price. It never means `$0.00`. |
+
+Team and group totals are nullable when no bucket was recorded; metadata-only
+seats don't acquire zero usage. Publication age and normalized failures use
+the history journal as described for collection. Component counters, scan
+limits and capacity diagnostics stay under the closed History status details.
+Raw transcript paths and native history IDs don't enter HTML, text or JSON;
+project labels and the other-session IDs are safe labels and deterministic
+opaque IDs.
+
 A base-roster seat's Floor plate also has a Message form. Message sends
 `todo`; Request sends `question`, with text limited to 64 KiB. The server
 revalidates the recipient in the current roster and always dispatches
-`amq send` as `user` from the authenticated base root. It requires an
+`amq send` as `user`. A Floor message keeps the authenticated base root; a
+Team message resolves its selected child session by name through the
+authenticated pinned-root selection, validates that session in the published
+roster, and validates the recipient in the child roster. The command supplies
+the canonical direct thread and reads literal text on stdin. It requires an
 owner-unpinned serve process, under the same guard as browser answers.
-Named-session plates keep
-their copy-only send commands; no session field can turn
-the form into a cross-session or fanout send.
+The close-team handoff uses the same authenticated route to a declared lead
+in the pinned named session. Other named-session plates keep their copy-only
+send commands; no session field can select a cross-project or fanout send.
+
+Every Close/Reopen preview and command resolves and validates the selected
+session's authenticated context. The board's base identity cannot substitute
+for that session.
+
+A close preview with `binding: absent` does not alone make a session a
+closed managed launch. The Floor withholds launch controls when such a
+session has a live seat, or has neither reboot eligibility nor a saved
+launch conversation. When the launch has a durable `closed_at`, presence
+activity at or before it does not count as live; later activity does. A live
+notifier still blocks Reopen. Closes without that timestamp retain the usual
+presence-age rule. The action route requires the same published managed
+launch classification before permitting Close or Reopen.
+
+For a managed launch, the Floor offers Close only for a vacant or exited
+team, then runs `amq launch close --session NAME --if-generation GENERATION
+--json` after confirmation. This preserves mail and conversation records. It
+does not pass `--stop` or signal a live seat. If the team is live or cannot be
+verified, the page waits for the team to exit. Exactly one published `lead`
+identity enables "Ask the lead to close"; its handoff asks the lead to let
+every coder exit, confirm their exits, exit itself, and report back. Zero or
+multiple published leads disable the handoff; the board does not guess.
+Confirmed Close and Reopen, or a publication outside the waiting state, clear
+the stored close-request wait before the next team generation.
+
+Reopen uses `amq session resume NAME --json` for a closed session only after
+every configured non-human seat has a ready saved launch conversation, and
+requires every returned conversation disposition to be `resumed`. An eligible
+previous-boot launch instead uses `amq launch resume --session NAME
+--if-generation GENERATION --json`. Both paths execute only for the selected
+session and never silently start fresh conversations. Stale or unavailable
+previews disable the action. A failed reboot-resume preview is a refusal even
+when its decoded row says `eligible`; a typed ineligible row supplies its
+reason. Before dispatch, a fresh preview checks the
+saved state and exact generation. An execution whose result cannot be
+confirmed is indeterminate, logged by action id and session, and never
+retried automatically; the page tells the owner to inspect the selected
+session's state.
 
 Each owner-action attempt (`send.handle` on Floor, and `dispatch.assign`, `dispatch.reopen`,
 `dispatch.move`, `dispatch.finish` on Roadmap and Projects) carries an

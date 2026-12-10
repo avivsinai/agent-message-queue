@@ -23,8 +23,8 @@ const ServeEvery = 60 * time.Second
 const ManualEvery = 60 * time.Second
 
 // buildKey identifies what the retained bytes depend on: the published
-// facts, the configuration, and the minute bucket that ages clock-bound
-// values. An unchanged key means a request reuses the bytes as they are.
+// facts, the configuration, the history window, and the minute bucket that
+// ages clock-bound values. An unchanged key means a request reuses the bytes as they are.
 // Force is not part of it: a press of refresh always re-encodes, because
 // only a forced run re-reads the configuration into a forced model. The
 // clock bucket moves within a minute of facts, as ServeEvery names it.
@@ -32,6 +32,7 @@ type buildKey struct {
 	generation uint64
 	bucket     int64
 	config     Config
+	window     string
 }
 
 // Live is the state of `amq-board serve`: the last built model, its JSON and
@@ -42,6 +43,23 @@ type buildKey struct {
 // Each refresh re-reads the configuration. A valid change applies to that
 // refresh. A refused edit (a warning that the last accepted load did not
 // have) keeps the last good configuration and is reported once.
+// liveView is one completed window's immutable render. Each request receives
+// a copy of its bytes, so another reader's window cannot replace its response.
+type liveView struct {
+	model     Model
+	modelJSON []byte
+	paneJSON  []byte
+	page      []byte
+	seq       uint64
+}
+
+func (v liveView) copy() liveView {
+	v.modelJSON = bytes.Clone(v.modelJSON)
+	v.paneJSON = bytes.Clone(v.paneJSON)
+	v.page = bytes.Clone(v.page)
+	return v
+}
+
 type Live struct {
 	WriteToken   string
 	AnswerNotice string
@@ -65,18 +83,19 @@ type Live struct {
 	// it, so its reads end when the view ends.
 	Ctx context.Context
 
-	active    sync.WaitGroup // refreshes running
-	mu        sync.Mutex
-	running   bool
-	lastForce time.Time
-	model     Model
-	modelJSON []byte
-	modelSeq  uint64
-	paneJSON  []byte
-	page      []byte
-	key       buildKey
-	haveKey   bool
-	onRequest bool
+	mu          sync.Mutex
+	running     bool
+	refreshDone chan struct{} // closed by the refresh that owns running
+	lastForce   time.Time
+	model       Model
+	modelJSON   []byte
+	modelSeq    uint64
+	paneJSON    []byte
+	page        []byte
+	windowViews map[string]liveView
+	key         buildKey
+	haveKey     bool
+	onRequest   bool
 
 	// Touched only by the one running refresh.
 	started              bool
@@ -89,10 +108,14 @@ type Live struct {
 // Refresh runs one refresh now and returns true, or returns false at once
 // when one is already running.
 func (l *Live) Refresh(ctx context.Context, force bool) bool {
+	return l.refresh(ctx, force, "")
+}
+
+func (l *Live) refresh(ctx context.Context, force bool, window string) bool {
 	if !l.begin(force) {
 		return false
 	}
-	l.run(ctx, force)
+	_ = l.runWindow(ctx, force, window)
 	return true
 }
 
@@ -117,7 +140,7 @@ func (l *Live) Request() string {
 		return "coalesced"
 	}
 	l.running, l.lastForce = true, l.Now()
-	l.active.Add(1)
+	l.refreshDone = make(chan struct{})
 	l.mu.Unlock()
 	if l.RequestAcquire != nil {
 		if err := l.RequestAcquire(m); err != nil {
@@ -131,7 +154,18 @@ func (l *Live) Request() string {
 // Wait returns when no refresh runs. After Ctx ends, a serve that waits here
 // has reaped every command its refreshes started.
 func (l *Live) Wait() {
-	l.active.Wait()
+	if done := l.refreshSignal(); done != nil {
+		<-done
+	}
+}
+
+func (l *Live) refreshSignal() <-chan struct{} {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.running {
+		return nil
+	}
+	return l.refreshDone
 }
 
 // WaitTimeout returns false if page work outlives its stop budget. The
@@ -139,7 +173,7 @@ func (l *Live) Wait() {
 func (l *Live) WaitTimeout(timeout time.Duration) bool {
 	done := make(chan struct{})
 	go func() {
-		l.active.Wait()
+		l.Wait()
 		close(done)
 	}()
 	timer := time.NewTimer(timeout)
@@ -165,7 +199,7 @@ func (l *Live) begin(force bool) bool {
 		return false
 	}
 	l.running = true
-	l.active.Add(1)
+	l.refreshDone = make(chan struct{})
 	if force {
 		l.lastForce = l.Now()
 	}
@@ -187,63 +221,155 @@ func (l *Live) ReadRequests() {
 
 // beforeRead rebuilds for a request when ReadRequests is on. It runs before
 // any route's readiness checks, so no byte of a stale page can be served.
-func (l *Live) beforeRead() {
+func (l *Live) beforeRead(window string) liveView {
+	window = historyWindowInput(window)
 	l.mu.Lock()
 	drive := l.onRequest
 	l.mu.Unlock()
 	if !drive {
-		return
+		return l.currentView()
 	}
-	if !l.Refresh(l.Ctx, false) {
+	// The completed render belongs to this reader even if another window
+	// replaces the retained view before the HTTP response is written.
+	for {
+		if l.Ctx.Err() != nil {
+			return l.currentView()
+		}
+		if l.begin(false) {
+			return l.runWindow(l.Ctx, false, window)
+		}
 		l.Wait()
 	}
 }
-func (l *Live) run(ctx context.Context, force bool) {
+
+// teamRecordsReady checks records outside the immutable publication. A team
+// writer can atomically rename a record after a queue commit without changing
+// its generation, so the publication check alone is insufficient.
+// Compare the shared record facts even when queue inputs are unchanged. A
+// closed, replaced or unreadable record invalidates the matching page.
+func (l *Live) teamRecordsReady() bool {
+	l.mu.Lock()
+	baseRoot, project, roster, page := l.model.BaseRoot, l.model.Project, l.model.Roster, l.model.TeamPage
+	l.mu.Unlock()
+	if baseRoot == "" {
+		return !page.RecordReadError && len(page.Sessions) == 0
+	}
+	records, err := readTeamRecords(baseRoot)
+	if err != nil || page.RecordReadError {
+		return false
+	}
+	// Group eligibility depends only on declared roles, so station and usage
+	// readings cannot change which session names this record check expects.
+	expected := make(map[string]bool)
+	for _, group := range readTeam(roster, nil, nil).Sessions {
+		if record := records[group.Session]; record.closed {
+			continue
+		}
+		expected[group.Session] = true
+	}
+	if len(expected) != len(page.Sessions) {
+		return false
+	}
+	for _, session := range page.Sessions {
+		if !expected[session.Session] {
+			return false
+		}
+		repo, created := teamRepoLabel(project, baseRoot), ""
+		if record, ok := records[session.Session]; ok {
+			repo, created = record.repo, record.created
+		}
+		if session.Repo != repo || session.Created != created || session.RecordReadError != records[session.Session].unreadable {
+			return false
+		}
+	}
+	return true
+}
+
+func (l *Live) currentView() liveView {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return liveView{model: l.model, modelJSON: l.modelJSON, paneJSON: l.paneJSON, page: l.page, seq: l.modelSeq}.copy()
+}
+
+func (l *Live) viewForWindow(window string) (liveView, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	view, ok := l.windowViews[window]
+	if !ok || view.seq != l.modelSeq {
+		return liveView{}, false
+	}
+	return view.copy(), true
+}
+
+func historyWindowInput(window string) string {
+	if window = NormalizeHistoryWindow(window); window != "" {
+		return window
+	}
+	return defaultHistoryWindow
+}
+
+func (l *Live) run(ctx context.Context, force bool) { _ = l.runWindow(ctx, force, "") }
+
+func (l *Live) runWindow(ctx context.Context, force bool, window string) liveView {
 	defer func() {
 		l.mu.Lock()
 		l.running = false
+		close(l.refreshDone)
+		l.refreshDone = nil
 		l.mu.Unlock()
-		l.active.Done()
 	}()
 	start := time.Now()
+	window = historyWindowInput(window)
 	cfg := l.ReloadConfig()
 	if !force && l.onRequest && l.ReadyBytes != nil {
 		l.mu.Lock()
 		key := l.key
 		l.mu.Unlock()
-		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) {
-			return
+		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) && l.teamRecordsReady() {
+			if key.window == window {
+				if view, ok := l.viewForWindow(window); ok {
+					return view
+				}
+			}
 		}
 	}
 	m := l.Build(ctx, cfg, force)
 	if ctx.Err() != nil {
 		// The view is ending; a model of cancelled reads is not kept.
-		return
+		return l.currentView()
 	}
+	m = WithMachineHistoryWindow(m, window)
 	// Stale reflects it on the live view's own clock. A page asks only for
 	// this bounded model and pane; the full JSON is encoded by its own route.
 	MarkStale(&m)
 	paneData, err := PaneJSON(m)
 	if err != nil {
 		l.Logf("refresh: pane not encoded: %v", err)
-		return
+		return l.currentView()
 	}
 	var page bytes.Buffer
 	if err := writeLiveHTML(&page, m, l.WriteToken, l.AnswerNotice); err != nil {
 		l.Logf("refresh: page not rendered: %v", err)
-		return
+		return l.currentView()
 	}
 	l.mu.Lock()
-	l.model, l.modelJSON, l.paneJSON, l.page = m, nil, paneData, page.Bytes()
 	l.modelSeq++
-	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), config: cfg.Board}
+	view := liveView{model: m, paneJSON: paneData, page: page.Bytes(), seq: l.modelSeq}
+	if l.windowViews == nil {
+		l.windowViews = make(map[string]liveView, 4)
+	}
+	l.windowViews[window] = view
+	l.model, l.modelJSON, l.paneJSON, l.page = m, nil, paneData, page.Bytes()
+	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), config: cfg.Board, window: window}
 	l.haveKey = true
 	l.mu.Unlock()
+	result := view.copy()
 	how := "refresh"
 	if force {
 		how = "forced refresh"
 	}
 	l.Logf("%s took %s", how, time.Since(start).Round(time.Millisecond))
+	return result
 }
 
 // ReloadConfig applies valid live edits and keeps the last accepted configuration.
@@ -313,7 +439,7 @@ func set(xs []string) map[string]bool {
 // path without the exact token is 404, a Host other than host (the address
 // the view listens on) is refused against DNS rebinding. An authenticated
 // action rechecks its published authority. The one direct-recipient exception
-// is send.handle: only a base-roster handle, todo or question, with literal
+// is send.handle: only a base or published child-session roster handle, todo or question, with literal
 // text on stdin from the verified owner. With
 // ReadRequests each of the three read routes rebuilds first.
 func (l *Live) Handler(token, host string) http.Handler {
@@ -340,7 +466,8 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		l.beforeRead()
+		window := historyWindowInput(r.URL.Query().Get("history_window"))
+		view := l.beforeRead(window)
 		if r.Context().Err() != nil {
 			return
 		}
@@ -352,25 +479,17 @@ func (l *Live) Handler(token, host string) http.Handler {
 		}
 		switch rest {
 		case "":
-			l.mu.Lock()
-			page := l.page
-			l.mu.Unlock()
 			h.Set("Content-Security-Policy", liveCSP+"; frame-ancestors 'none'")
 			h.Set("Content-Type", "text/html; charset=utf-8")
-			_, _ = w.Write(page)
+			_, _ = w.Write(view.page)
 		case "pane.json":
-			l.mu.Lock()
-			data := l.paneJSON
-			l.mu.Unlock()
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 			h.Set("Content-Type", "application/json")
-			_, _ = w.Write(data)
+			_, _ = w.Write(view.paneJSON)
 		case "model.json":
-			l.mu.Lock()
-			data, model, seq := l.modelJSON, l.model, l.modelSeq
-			l.mu.Unlock()
+			data, seq := view.modelJSON, view.seq
 			if data == nil {
-				encoded, err := json.MarshalIndent(model, "", "  ")
+				encoded, err := json.MarshalIndent(view.model, "", "  ")
 				if err != nil {
 					http.Error(w, "model not encoded", http.StatusInternalServerError)
 					return
@@ -380,7 +499,11 @@ func (l *Live) Handler(token, host string) http.Handler {
 				// the current generation; concurrent encodes are harmless.
 				l.mu.Lock()
 				if l.modelSeq == seq {
-					l.modelJSON = data
+					l.modelJSON = bytes.Clone(data)
+					if retained := l.windowViews[window]; retained.seq == seq {
+						retained.modelJSON = bytes.Clone(data)
+						l.windowViews[window] = retained
+					}
 				}
 				l.mu.Unlock()
 			}

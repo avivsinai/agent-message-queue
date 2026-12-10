@@ -55,7 +55,7 @@ func runRetro(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	state, cfg, fresh, err := readPublishedSnapshot(ctx)
+	state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)
 		return exitGeneral
@@ -102,6 +102,7 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 	}
 	view := state.Retro(now.Add(-period), now, cfg.Board)
 	if asJSON {
+		view.OwnerAudits = state.ProjectOwnerAudits()
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		err = enc.Encode(struct {

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -21,7 +22,7 @@ import (
 const (
 	watchDebounce     = 5 * time.Second
 	watchEventGap     = time.Minute
-	watchSlowPass     = 10 * time.Minute
+	watchSlowPass     = boardusage.HistoryPublishInterval
 	watchFloorGap     = time.Minute
 	watchRetryGap     = time.Minute
 	refreshRequestDir = "refresh-requests"

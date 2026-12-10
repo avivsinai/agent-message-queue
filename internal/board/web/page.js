@@ -79,14 +79,18 @@
   function selectView(focus) {
     var requested = window.location.hash.replace(/^#view-/, "");
     var target = hashTarget();
-    var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested; });
+    var teamRequested = false;
+    try { teamRequested = decodeURIComponent(window.location.hash).indexOf("#team/") === 0; } catch (e) {}
+    var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested || (teamRequested && view.dataset.view === "team"); });
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === saved.view; }); }
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === document.body.dataset.defaultView; }) || views[0]; }
     if (!chosen) { return; }
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
     views.forEach(function (view) { view.hidden = view !== chosen; });
+    if (current === "team" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
+      if (current === "team" && link.dataset.viewLink === "team") { return; }
       if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
@@ -100,6 +104,9 @@
     window.scrollTo(0, 0);
     if (target) {
       keyboardNav = false;
+      // A selected Team article starts below its shared title. Scroll the
+      // view so a Projects, Roadmap, or Teams link never cuts off that title.
+      if (target.matches(".team-session")) { target = target.closest(".view"); }
       if (target.matches(".card-sheet")) { target.open = true; }
       var disclosure = target.closest("details");
       if (disclosure) { disclosure.open = true; }
@@ -386,12 +393,15 @@
   // Drafts survive Update. An id stays paired with its exact text and kind,
   // even while the visible draft changes, so edit-back is the same attempt.
   if (writeAuthority) {
+    function validActionId(id) { return typeof id === "string" && /^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(id); }
+    function newActionId() {
+      return "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+    }
     function sendKey(form) { return storageKey + ":send:" + form.dataset.session + "/" + form.dataset.handle; }
     function signature(form) { return form.querySelector("[data-owner-send-kind]").value + "\n" + form.querySelector("[data-owner-send-text]").value; }
     function readSend(form) {
       try { return JSON.parse(window.sessionStorage.getItem(sendKey(form)) || "{}"); } catch (e) { return {}; }
     }
-    function validActionId(id) { return typeof id === "string" && /^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(id); }
     function persistSend(form, reserve) {
       var previous = readSend(form), draft = signature(form);
       if (!reserve && validActionId(previous.id) && previous.draft && previous.draft !== draft) {
@@ -434,7 +444,7 @@
       var check = form.querySelector(".check-thread");
       function report(message, error) { output.textContent = message; output.classList.toggle("is-error", error); say(message); }
       function uncertain(command) {
-        report("Delivery unconfirmed. Check the thread:", true);
+        report("Result unknown. Check the thread:", true);
         if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; check.hidden = false; }
       }
       if (form.dataset.draft !== undefined && signature(form) !== form.dataset.draft) { delete form.dataset.actionId; }
@@ -445,7 +455,7 @@
       // The server still enforces freshness before a new delivery.
       if (!savedAttempt && Date.now() - confirmedAt > freshnessWindow * 1000) { report("Update the published board before sending. Your draft and action id are preserved.", true); return; }
       form.dataset.busy = "true";
-      form.dataset.actionId = form.dataset.actionId || "A-" + Math.floor(Date.now() / 60000).toString(16).padStart(8, "0") + "-" + Array.from(crypto.getRandomValues(new Uint8Array(6))).map(function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+      form.dataset.actionId = form.dataset.actionId || newActionId();
       form.dataset.draft = signature(form);
       persistSend(form, true);
       check.hidden = true;
@@ -467,6 +477,93 @@
       finally {
         delete form.dataset.busy; button.removeAttribute("aria-busy");
         form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
+      }
+    });
+    document.querySelectorAll(".session-launch").forEach(function (row) {
+      var output = row.querySelector(".session-launch-result");
+      if (!output) { return; }
+      var key = storageKey + ":close-ask:" + row.dataset.session;
+      function report(message, error) { output.textContent = message; output.classList.toggle("is-error", error); say(message); }
+      function buttons() { return Array.from(row.querySelectorAll("button")); }
+      function busy(value) { buttons().forEach(function (button) { button.disabled = value; }); }
+      function stale() { return Date.now() - confirmedAt > freshnessWindow * 1000; }
+      async function dispatch(button, payload) {
+        if (row.dataset.busy) { return; }
+        row.dataset.busy = "true"; busy(true); button.setAttribute("aria-busy", "true");
+        try {
+          var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+          var reply = await response.json().catch(function () { return null; });
+          if (response.ok && reply && reply.id) {
+            if (payload.action === "close.session" || payload.action === "resume.session") {
+              // The previous close-request wait ended even when this view has no Ask button.
+              try { window.sessionStorage.removeItem(key); } catch (_) { /* storage is optional */ }
+            }
+            if (payload.action === "send.handle") {
+              try { window.sessionStorage.setItem(key, payload.action_id); } catch (_) { /* storage is optional */ }
+              row.dataset.waiting = "true";
+              report("Waiting for the team to exit. Close becomes available when every seat is vacant.", false);
+              return;
+            }
+            report((payload.action === "resume.session" ? "Reopen" : "Close") + " confirmed by AMQ. Updating the board…", false);
+            try {
+              var refreshed = await fetch("refresh", {cache: "no-store"});
+              if (refreshed.ok) { window.location.reload(); return; }
+            } catch (_) { /* the confirmed state will arrive at the next publication */ }
+            report("AMQ confirmed the action. Click Refresh to read the new state.", false);
+            return;
+          }
+          if (reply && reply.indeterminate) {
+            row.dataset.blocked = "true";
+            report("State is unconfirmed. Inspect the session before another attempt: " + (reply.check_thread || "amq session list --json"), true);
+            return;
+          }
+          report("Not changed: " + ((reply && reply.reason) || "the board did not answer"), true);
+        } catch (_) {
+          report("No response. Retry with the same action id; the board prevents a duplicate action.", true);
+        } finally {
+          delete row.dataset.busy; button.removeAttribute("aria-busy");
+          if (!row.dataset.blocked && !row.dataset.waiting) { busy(false); }
+        }
+      }
+      row.querySelectorAll("[data-launch-start]").forEach(function (button) {
+        button.addEventListener("click", function () {
+          if (button.disabled || row.dataset.busy) { return; }
+          if (stale()) { report("Update the published board before changing a session.", true); return; }
+          if (!button.dataset.confirmed) {
+            button.dataset.confirmed = "true";
+            button.textContent = "Confirm " + button.textContent.toLowerCase();
+            report("This changes only launch state. Mail and conversations stay. Confirm to continue.", false);
+            return;
+          }
+          button.dataset.actionId = validActionId(button.dataset.actionId) ? button.dataset.actionId : newActionId();
+          var payload = {action: button.dataset.launchStart, action_id: button.dataset.actionId, session: button.dataset.session};
+          if (button.dataset.generation) { payload.generation = button.dataset.generation; }
+          return dispatch(button, payload);
+        });
+      });
+      // Only a live or unverified team can still represent the close handoff wait.
+      if (row.dataset.closeOutcome !== "action_required") {
+        try { window.sessionStorage.removeItem(key); } catch (_) { /* storage is optional */ }
+      }
+      var ask = row.querySelector("[data-ask-close]");
+      if (ask) {
+        try {
+          var saved = window.sessionStorage.getItem(key);
+          if (saved && validActionId(saved)) {
+            ask.dataset.actionId = saved;
+            row.dataset.waiting = "true";
+            ask.disabled = true;
+            report("Waiting for the team to exit. Close becomes available when every seat is vacant.", false);
+          }
+        } catch (_) { /* storage is optional */ }
+        ask.addEventListener("click", function () {
+          if (ask.disabled || row.dataset.busy) { return; }
+          if (stale()) { report("Update the published board before asking the lead.", true); return; }
+          ask.dataset.actionId = validActionId(ask.dataset.actionId) ? ask.dataset.actionId : newActionId();
+          var session = ask.dataset.session;
+          var text = "Close this team safely, in this order:\n1. Tell every coder to exit gracefully.\n2. Confirm every coder has exited.\n3. Exit the lead seat yourself.\n4. Tell user that every seat is vacant and the owner can close the session from the board.\nDo not kill a live or uncertain seat.";
+          return dispatch(ask, {action: "send.handle", action_id: ask.dataset.actionId, session: session, handle: ask.dataset.lead, kind: "todo", text: text});
+        });
       }
     });
     function dispatchPayload(form) {

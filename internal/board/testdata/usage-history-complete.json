@@ -1,0 +1,70 @@
+{
+  "schema": 1,
+  "merge": {
+    "Buckets": [
+      {
+        "Time": "2026-12-15T13:00:00Z",
+        "Model": "claude-sonnet-4-6",
+        "Cwd": "/work/red",
+        "Session": "native-red",
+        "Harness": "claude",
+        "Subagent": false,
+        "Prompt": 8500,
+        "Counts": {"In": 5000, "Out": 1000, "CacheRead": 40000, "CacheWrite": 2500, "CacheWrite1h": 1000, "Cost": 0.12, "CostKind": "list-price equivalent"},
+        "CostKind": "list-price equivalent"
+      },
+      {
+        "Time": "2026-12-15T13:00:00Z",
+        "Model": "claude-sonnet-4-6",
+        "Cwd": "/work/red",
+        "Session": "native-red",
+        "Harness": "claude",
+        "Subagent": true,
+        "Prompt": 41000,
+        "Counts": {"In": 10000, "Out": 2000, "CacheRead": 30000, "CacheWrite": 4000, "CacheWrite1h": 1500, "Cost": 0.50, "CostKind": "list-price equivalent"},
+        "CostKind": "list-price equivalent"
+      },
+      {
+        "Time": "2026-12-15T11:00:00Z",
+        "Model": "unknown-remote-model",
+        "Cwd": "/work/blue",
+        "Session": "native-blue",
+        "Harness": "pi",
+        "Subagent": false,
+        "Prompt": 20600,
+        "Counts": {"In": 5000, "Out": 200, "CacheRead": 15000, "CacheWrite": 600, "CacheWrite1h": 100, "Cost": null, "Unpriced": 20800},
+        "CostKind": ""
+      },
+      {
+        "Time": "2026-12-15T11:00:00Z",
+        "Model": "local-demo",
+        "Cwd": "/work/blue",
+        "Session": "native-blue",
+        "Harness": "pi",
+        "Subagent": false,
+        "Prompt": 5830,
+        "Counts": {"In": 1800, "Out": 30, "CacheRead": 4000, "CacheWrite": 0, "CacheWrite1h": 0, "Cost": 0, "CostKind": "list-price equivalent"},
+        "CostKind": "list-price equivalent"
+      },
+      {
+        "Time": "2026-12-15T12:00:00Z",
+        "Model": "claude-opus-4-6",
+        "Cwd": "/work/orange",
+        "Session": "native-unmapped",
+        "Harness": "claude",
+        "Subagent": false,
+        "Prompt": 7500,
+        "Counts": {"In": 2000, "Out": 200, "CacheRead": 5000, "CacheWrite": 500, "CacheWrite1h": 200, "Cost": 0.24, "CostKind": "list-price equivalent"},
+        "CostKind": "list-price equivalent"
+      }
+    ],
+    "Stats": {"Elapsed": 32000000, "CacheHit": true, "Rows": 5, "Revision": 42, "More": false, "Full": false, "UnindexedFiles": 0}
+  },
+  "pass": {
+    "state": "complete", "files_discovered": 48, "files_read": 2, "files_reused": 46,
+    "bytes_read": 96000, "more": false, "unknown_version_responses": 0,
+    "malformed_rows": 0, "started_at": "2026-12-15T14:29:55Z", "finished_at": "2026-12-15T14:30:00Z", "error_codes": []
+  },
+  "source_time": "2026-12-15T14:30:00Z",
+  "error_codes": []
+}

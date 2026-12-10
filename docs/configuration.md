@@ -80,7 +80,10 @@ the enrolled machine agent credential (see
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
 `amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh.
+each refresh. `amq-chatwatch run` reads subscriptions and configuration on
+each pass. Subscription changes take effect on that pass; reader command,
+alert route and rooted identity changes still need a restart. A refused
+configuration keeps the last good value. See [Chat watch](chat-watch.md).
 
 Each time a link connects, `amq-remote serve` rereads the server's link info
 to refresh the granted tool profiles and the default profile.
@@ -208,8 +211,9 @@ remote snapshot. Transcript history lives under `history-v1/`:
   machine-local document after publication and retains its last valid copy
   when a changed document cannot be read. A failed open returns its error and
   can be retried by a later HTTP probe. The view uses its size and nanosecond
-  modification time to avoid unchanged reads and repeated directory opens. It never reads
-  transcripts, history indexes, prices, or provider processes for this view.
+  modification time to avoid unchanged reads and repeated directory opens.
+  It never reads transcripts, history indexes, prices, or provider processes
+  for this view.
   The derived document is not a plan-facts result, project snapshot, or
   sync/remote payload.
 - The independent history journal records `history_publish.at` for each
@@ -218,6 +222,16 @@ remote snapshot. Transcript history lives under `history-v1/`:
   write and empty after a successful attempt. A failed document write retains
   the last good document and last-pass summary. Journal validation admits only
   those outcomes; an unreadable or unwritable journal is not replaced.
+  Serving also detects journal changes through a size/nanosecond timestamp
+  probe and reads the bounded metadata when needed. A validated document whose
+  stamp is unchanged is reused, not decoded again. The rendered view carries
+  publication age and error state. An attempt older than twice the ten-minute
+  publication cadence is overdue, while a failed write/read reports its
+  normalized error code. After a failed write or document read, the displayed
+  age comes from the retained document's `source_time`; the journal attempt
+  time remains separate. Either marks retained figures STALE and records the
+  cause in History status. These history-local states never change plan-facts
+  results.
 - To clear derived history, stop usage collectors and remove `history-v1/`.
   The next watch pass rebuilds it from surviving source transcripts, capped as
   above. This reset permanently discards retained history for deleted

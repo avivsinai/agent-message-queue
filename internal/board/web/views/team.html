@@ -1,0 +1,73 @@
+{{with .Data}}
+<section class="view view-team" id="view-{{$.ID}}" data-view="{{$.ID}}" aria-labelledby="heading-{{$.ID}}"{{if .RecordReadError}} data-team-record-error{{end}}>
+  <div class="team-head"><div class="team-head-main"><div class="team-title"><h1 id="heading-{{$.ID}}" data-team-title>{{if .Sessions}}{{(index .Sessions 0).Name}}{{else}}{{$.Title}}{{end}}</h1>
+    {{range $index, $team := .Sessions}}{{with teamState $team}}<span class="station-word station-{{.State}}" data-team-state="{{$team.ID}}"{{if $index}} hidden{{end}}><span aria-hidden="true">{{.Glyph}}</span> {{.StateWord}}</span>{{end}}{{end}}
+  </div></div></div>
+  <p class="team-nothing" data-team-empty{{if .Sessions}} hidden{{end}}>{{if .RecordReadError}}Team records could not be read.{{else if not .Sessions}}This is not a team name. Pick a team in the sidebar.{{end}}</p>
+  {{range $index, $team := .Sessions}}
+  <article class="team-session" id="{{$team.ID}}" data-team-name="{{$team.Name}}"{{if $index}} hidden{{end}}>
+    <p class="team-facts">{{teamFacts $team}}</p>
+    {{if $team.RecordReadError}}<p class="read-error" data-team-record-error>record unreadable.</p>{{end}}
+    {{range $team.QuestionErrors}}<p class="read-error">Questions: {{.}}.</p>{{end}}
+    {{range $team.ThreadErrors}}<p class="org-warn">Some messages were not read: {{.}}.</p>{{end}}
+    {{range $team.PresenceErrors}}<p class="org-warn">On and off are unknown: {{.}}.</p>{{end}}
+    <div class="team-body">
+      <aside class="team-card" aria-label="Team">
+        <section class="team-section"><h2>Mission</h2>
+          <p>Not in the team record.</p>
+          {{with $team.Mission}}<p class="team-small">{{$team.Conversation.MissionLabel}} <time datetime="{{.Message.Created}}">{{.Message.When}}</time></p><p class="team-quote">{{.Text}}</p>
+          {{else}}<p class="team-small">The lead has sent the team lead no message yet.</p>{{end}}
+        </section>
+        <section class="team-section"><h2>Last report to the lead</h2>
+          {{with $team.Conversation.LastReport}}<p class="team-small">From {{.Message.From}}, <time datetime="{{.Message.Created}}">{{.Message.When}}</time></p><p class="team-quote">{{.Text}}</p>
+          {{else}}<p class="team-small">No report yet.</p>{{end}}
+        </section>
+        <section class="team-section"><h2>Agents</h2>
+          {{range $team.Agents}}<div class="team-agent"><div class="team-agent-line">
+            <div class="team-agent-who"><span class="team-agent-name">{{.Handle}}</span><span class="team-model">{{teamRole .}}</span>
+              {{if and (ne .Role "lead") (ne .RoleLabel "Coder") .Model}}<span class="team-model">{{.Model}}</span>{{end}}
+              {{if teamAskLine .Waiting}}<span class="team-ask-line">{{teamAskLine .Waiting}}</span>{{end}}
+              {{if and (eq .State "unknown") .Why}}<span class="team-model">{{.Why}}</span>{{end}}
+            </div>
+            <div class="team-agent-side"><span class="station-word station-{{if .Waiting}}waits{{else}}{{.State}}{{end}}"><span aria-hidden="true">{{if .Waiting}}●{{else}}{{.Glyph}}{{end}}</span> {{teamAgentState .}}</span></div>
+          </div></div>{{end}}
+          {{if eq (teamCoderCount $team.Agents) 0}}<p class="team-small team-no-coders">No coders yet.</p>{{end}}
+        </section>
+      </aside>
+      <section class="team-thread" aria-label="Conversation">
+        <div class="team-chat" aria-label="Messages" tabindex="0" data-team-chat="{{$team.ID}}">
+          <div class="team-stream">
+            <p class="team-intro">{{if $team.Conversation.Messages}}{{teamMessages (len $team.Conversation.Messages)}} from {{teamThreads (len $team.Conversation.Threads)}}, oldest first.{{else}}No messages yet for this team.{{end}}</p>
+            {{range $team.Conversation.Threads}}{{if .Cut}}<p class="team-intro">Only the newest {{.Read}} messages between {{index .Between 0}} and {{index .Between 1}} are shown.</p>{{end}}{{end}}
+            {{range teamTimeline $team.Conversation}}
+            {{with .Message}}<article class="team-msg">
+              <span class="team-badge r-{{.BadgeClass}}" aria-hidden="true">{{.Badge}}</span>
+              <div class="team-msg-body"><div class="team-msg-head"><span class="team-who">{{.From}}</span> to {{range $i, $handle := .To}}{{if $i}}, {{end}}{{$handle}}{{else}}no one{{end}}{{if .KindLabel}} · {{.KindLabel}}{{end}} · <time datetime="{{.Created}}">{{.When}}</time></div>
+                {{if .Subject}}<div class="team-subject">{{.Subject}}</div>{{end}}
+                {{if .BodyReadError}}<p class="team-note">Message body unavailable.</p>{{end}}
+                {{if and .Body .Long}}<div class="team-text clamped">{{.Body}}</div><details class="team-more"><summary><span class="team-closed-label">Show all</span><span class="team-open-label">Show less</span></summary></details>
+                {{else if .Body}}<div class="team-text">{{.Body}}</div>{{end}}
+                {{if .BodyCut}}<p class="team-note">The message is longer. This shows its first 4 KB.</p>{{end}}
+              </div>
+            </article>{{else}}{{with .Question}}<article class="team-question{{if .Waiting}} waits{{end}}">
+              <div class="team-q-head">{{.ID}} · {{.By}} asked in the Inbox · <time datetime="{{.Created}}">{{.When}}</time></div>
+              <div class="team-q-title">{{.Title}}</div>
+              <div class="team-q-state">{{.StateLabel}}{{if and .Waiting ($.HasView "inbox")}} · <a href="#view-inbox">Answer in the Inbox</a>{{end}}</div>
+            </article>{{end}}{{end}}{{end}}
+          </div>
+        </div>
+        {{if and $.WriteToken $team.OwnerSendSession $team.OwnerSendHandle}}<section class="team-compose owner-send" aria-label="Message {{$team.Name}}">
+          <form class="composer" data-owner-send-form data-session="{{$team.OwnerSendSession}}" data-handle="{{$team.OwnerSendHandle}}" data-owner-send-max-bytes="{{$.OwnerSendMaxBytes}}" data-owner-send-limit="{{$.AnswerLimit}}">
+            <label class="sr-only" for="team-message-text-{{$team.OwnerSendSession}}">Message to the team lead</label><textarea id="team-message-text-{{$team.OwnerSendSession}}" class="composer-text" rows="1" required data-owner-send-text placeholder="Message {{$team.Name}}. The lead records it, then passes it on."></textarea>
+            <div class="composer-row"><span class="team-pill">To: lead</span><input type="hidden" data-owner-send-kind value="todo"><button class="composer-send" type="submit">Send</button></div>
+            <p class="owner-send-result" role="status" aria-live="polite"></p><div class="check-thread" hidden><label>Thread command<input readonly></label> <button type="button" class="copy">Copy thread command</button></div>
+          </form>
+        </section>{{end}}
+      </section>
+    </div>
+  </article>
+  {{end}}
+</section>
+{{end}}
+
+{{define "nav-teams"}}<div class="nav-teams" data-nav-hook="teams"><span class="nav-teams-title">Teams</span><ul>{{range .TeamLinks}}<li><a href="#{{.ID}}" data-view-link="team"><span class="nav-label">{{template "nav-icon" "team"}}{{.Name}}</span></a></li>{{end}}</ul></div>{{end}}
