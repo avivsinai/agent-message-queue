@@ -73,7 +73,7 @@ func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
 		if handback != "" {
 			handback += "\n"
 		}
-		swap := fmt.Sprintf("Model swap: %s\n", projectCommand(filepath.Join(m.BaseRoot, st.Session), st.Session, "", []string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"}))
+		swap := fmt.Sprintf("Model swap: %s\n", projectCommandIsolated(filepath.Join(m.BaseRoot, st.Session), st.Session, "", []string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"}))
 		return clean(stopLine) + "\n" + swap + handback + summary
 	}
 	return clean(stopLine) + "\n" + summary

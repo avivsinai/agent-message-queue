@@ -164,6 +164,49 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		}
 	})
 
+	t.Run("model swap does not inherit the target session", func(t *testing.T) {
+		p := newPublicExecProject(t, exe, "s1", "s2")
+		body := modelErrorNoticeBody("worker stopped", Model{BaseRoot: p.base}, Station{Session: "s1", Handle: "worker"})
+		_, rest, ok := strings.Cut(body, "Model swap: ")
+		command, _, ok := strings.Cut(rest, "\n")
+		if !ok || command == "" {
+			t.Fatalf("model-swap command is missing: %q", body)
+		}
+		out, err := p.runPrinted(t, command, "s2", "")
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 6 || strings.Contains(string(out), "caller_in_target_session") {
+			t.Fatalf("model swap inherited AM_SESSION: %v\n%s", err, out)
+		}
+		foreign := newPublicExecProject(t, exe, "s1")
+		out, err = p.runPrintedAt(t, command, foreign.dir, "s2", "")
+		if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(string(out), "run this from the project folder, or the board is stale: refresh it") {
+			t.Fatalf("foreign-project model swap: %v\n%s", err, out)
+		}
+	})
+
+	t.Run("named session message", func(t *testing.T) {
+		p := newPublicExecProject(t, exe, "s1", "s2")
+		action, ok := MessageAgent(p.base, "s1", "worker")
+		if !ok {
+			t.Fatal("message action is unavailable")
+		}
+		out, err := p.runPrinted(t, action.Command, "s2", "Named session mail")
+		if err != nil {
+			t.Fatalf("named-session message: %v\n%s", err, out)
+		}
+		for session, want := range map[string]int{"s1": 1, "s2": 0} {
+			raw := p.amq(t, "list", "--root", filepath.Join(p.base, session), "--me", "worker", "--new", "--json")
+			start := strings.Index(string(raw), "[")
+			if start < 0 {
+				t.Fatalf("%s worker mail has no JSON: %s", session, raw)
+			}
+			var entries []json.RawMessage
+			if err := json.Unmarshal(raw[start:], &entries); err != nil || len(entries) != want {
+				t.Fatalf("%s worker mail = %s, want %d; error %v", session, raw, want, err)
+			}
+		}
+	})
+
 	t.Run("drain and wake check", func(t *testing.T) {
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		p.send(t, "s1", "lead", "user", "todo", "owner-mail", "Owner session mail")
@@ -188,7 +231,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		foreign := newPublicExecProject(t, exe, "s1")
 		out, err = p.runPrintedAt(t, drain.Command, foreign.dir, "s2", "")
 		var exit *exec.ExitError
-		if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(string(out), "run this from the project folder") {
+		if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(string(out), "run this from the project folder, or the board is stale: refresh it") {
 			t.Fatalf("foreign-project drain: %v\n%s", err, out)
 		}
 		for name, project := range map[string]publicExecProject{"origin": p, "foreign": foreign} {

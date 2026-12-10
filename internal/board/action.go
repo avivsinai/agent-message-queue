@@ -88,6 +88,10 @@ func projectIdentityToken(sessionRoot, session string) string {
 }
 
 func wrapProjectCommand(sessionRoot, session, me, command string) string {
+	return wrapProjectCommandMode(sessionRoot, session, me, command, false)
+}
+
+func wrapProjectCommandMode(sessionRoot, session, me, command string, isolated bool) string {
 	envArgv := []string{"amq", "env"}
 	if session != "" {
 		envArgv = append(envArgv, "--session", session)
@@ -97,12 +101,23 @@ func wrapProjectCommand(sessionRoot, session, me, command string) string {
 	}
 	envArgv = append(envArgv, "--shell", "sh")
 	identity := Quote([]string{projectIdentityToken(sessionRoot, session)})
-	check := `{ [ "$AM_BASE_ROOT_ID" = ` + identity + ` ] || { printf '%s\n' 'run this from the project folder' >&2; exit 3; }; }`
+	failure := `{ printf '%s\n' 'run this from the project folder, or the board is stale: refresh it' >&2; exit 3; }`
+	if isolated {
+		check := `{ (eval "$amq_context" && [ "$AM_BASE_ROOT_ID" = ` + identity + ` ]) || ` + failure + `; }`
+		return `(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID AMQ_GLOBAL_ROOT; amq_context="$(` + Quote(envArgv) + `)" && ` + check + ` && ` + command + ")"
+	}
+	check := `{ [ "$AM_BASE_ROOT_ID" = ` + identity + ` ] || ` + failure + `; }`
 	return `(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID AMQ_GLOBAL_ROOT; amq_context="$(` + Quote(envArgv) + `)" && eval "$amq_context" && ` + check + ` && ` + command + ")"
 }
 
 func projectCommand(sessionRoot, session, me string, argv []string) string {
 	return wrapProjectCommand(sessionRoot, session, me, Quote(argv))
+}
+
+// projectCommandIsolated verifies the project in a nested shell. Commands
+// that refuse to run inside their target session must not inherit its route.
+func projectCommandIsolated(sessionRoot, session, me string, argv []string) string {
+	return wrapProjectCommandMode(sessionRoot, session, me, Quote(argv), true)
 }
 
 // Quote renders argv as one POSIX shell line. Elements outside a safe
