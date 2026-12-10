@@ -413,11 +413,24 @@ func TestLaunchWorkingDirectoryStaysOutOfEveryPublicFace(t *testing.T) {
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	prepareNativeTeam(t, snapshot, &model)
 	cwd := snapshot.Input.Results[0].Result.Roster[0].Cwd
-	if model.Roster[0].Agents[0].Cwd != cwd {
-		t.Fatal("public projection destroyed private routing evidence")
+	modelCwd, directory := "", ""
+	for _, group := range model.Roster {
+		for _, agent := range group.Agents {
+			if agent.Handle == "fixture-coop-lead" {
+				modelCwd = agent.Cwd
+			}
+		}
 	}
-	if got := model.TeamPage.Sessions[0].Agents[0].Directory; got != opaqueContainerRef("cwd", "aaaaaaaa-0000-4000-8000-000000000001").String() {
-		t.Fatalf("working-directory label = %q", got)
+	for _, agent := range model.TeamPage.Sessions[0].Agents {
+		if agent.Handle == "fixture-coop-lead" {
+			directory = agent.Directory
+		}
+	}
+	if modelCwd != cwd {
+		t.Fatalf("public projection destroyed private routing evidence: got %q, want %q", modelCwd, cwd)
+	}
+	if directory != opaqueContainerRef("cwd", "aaaaaaaa-0000-4000-8000-000000000001").String() {
+		t.Fatalf("working-directory label = %q", directory)
 	}
 	if got := teamCwd("/fixture/owner", "/fixture/owner"); got != "Home" {
 		t.Fatalf("home label = %q", got)
