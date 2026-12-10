@@ -90,6 +90,7 @@
     "Snapshot.Status.Seats[0].Station.ModelStop.Class": true,
     "Snapshot.Status.Seats[0].Station.ModelStop.Detail": true,
     "Snapshot.Status.Seats[0].Station.ModelStop.SessionID": false,
+    "Snapshot.Status.Seats[0].Station.Role": true,
     "Snapshot.Status.Seats[0].Station.Says": false,
     "Snapshot.Status.Seats[0].Station.Session": true,
     "Snapshot.Status.Seats[0].Station.State": true,
