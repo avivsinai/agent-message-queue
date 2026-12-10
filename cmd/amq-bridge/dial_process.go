@@ -20,8 +20,12 @@ var errDialTimeout = errors.New("bridge dial timed out")
 func runDialExchange(root, peer string, cfg bridge.DialConfig) error {
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
 	defer cancel()
+	localHost, err := bridge.LoadHostID(root)
+	if err != nil {
+		return err
+	}
 	args := append([]string(nil), cfg.Argv[1:]...)
-	args = append(args, cfg.RemoteBin, "listen", "--root", cfg.RemoteRoot, "--peer", peer, "--stdio", "--timeout", cfg.Timeout.String())
+	args = append(args, cfg.RemoteBin, "listen", "--root", cfg.RemoteRoot, "--peer", localHost, "--stdio", "--timeout", cfg.Timeout.String())
 	cmd := exec.CommandContext(ctx, cfg.Argv[0], args...)
 	cmd.Env = append([]string{"PATH=" + cfg.Path}, nonPathEnvironment()...)
 	setDialProcessGroup(cmd)
@@ -64,8 +68,24 @@ func runDialExchange(root, peer string, cfg bridge.DialConfig) error {
 	exchangeErr := syncStdio(root, peer, true, rw, rw)
 	_ = stdin.Close()
 	_ = stdout.Close()
+	// A transport may exit while leaving a descendant with the protocol or
+	// stderr pipe. Kill an unsuccessful or expired exchange's group before
+	// final waits. A successful direct child is allowed to exit normally.
+	var cleanupErr error
+	if exchangeErr != nil || ctx.Err() != nil {
+		cleanupErr = killDialProcessGroup(cmd)
+	}
 	waitErr := cmd.Wait()
-	<-stderrDone
+	select {
+	case <-stderrDone:
+	case <-time.After(200 * time.Millisecond):
+		_ = killDialProcessGroup(cmd)
+		_ = stderrReader.Close()
+		<-stderrDone
+	}
+	if cleanupErr != nil && exchangeErr == nil && waitErr == nil {
+		return fmt.Errorf("dial descendant cleanup: %w", cleanupErr)
+	}
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		if line := stderr.String(); line != "" {
 			return commandError{code: 4, err: fmt.Errorf("%w: %s", errDialTimeout, line)}
@@ -119,8 +139,8 @@ func (l *lastLine) Write(p []byte) (int, error) {
 func (l *lastLine) String() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.line != "" {
-		return l.line
+	if partial := strings.TrimSpace(string(l.partial)); partial != "" {
+		return partial
 	}
-	return strings.TrimSpace(string(l.partial))
+	return l.line
 }

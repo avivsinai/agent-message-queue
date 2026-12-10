@@ -105,6 +105,13 @@ func runListen(args []string) error {
 	if *timeout < 0 {
 		return usageError("--timeout cannot be negative")
 	}
+	host, err := xferv3.ParseHost(*peerName)
+	if err != nil {
+		return err
+	}
+	if _, err := xferv3.LoadPeer(*root, host); err != nil {
+		return err
+	}
 	lock, err := acquireExchangeLock(*root, *peerName)
 	if err != nil {
 		return err
@@ -123,11 +130,25 @@ func listenWithIdleTimeout(root, peer string, input *os.File, timeout time.Durat
 		_ = input.Close()
 	})
 	defer timer.Stop()
-	err := syncStdio(root, peer, false, input, os.Stdout)
+	reader := &idleResetReader{reader: input, reset: func() { timer.Reset(timeout) }}
+	err := syncStdio(root, peer, false, reader, os.Stdout)
 	if err != nil && expired.Load() {
 		return commandError{code: 4, err: fmt.Errorf("bridge listen idle timeout: %w", err)}
 	}
 	return err
+}
+
+type idleResetReader struct {
+	reader io.Reader
+	reset  func()
+}
+
+func (r *idleResetReader) Read(buf []byte) (int, error) {
+	n, err := r.reader.Read(buf)
+	if n > 0 {
+		r.reset()
+	}
+	return n, err
 }
 
 func syncStdio(root, peerName string, initiator bool, in io.Reader, out io.Writer) error {

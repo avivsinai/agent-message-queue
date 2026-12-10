@@ -10,6 +10,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	lockpkg "github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func TestDialSetShowClearAndExchangeBusy(t *testing.T) {
@@ -43,20 +44,22 @@ func TestDialSetShowClearAndExchangeBusy(t *testing.T) {
 	if err := runBridge([]string{"dial", "show", "--root", root, "--peer", "linux"}); err != nil {
 		t.Fatal(err)
 	}
-	lock, err := acquireExchangeLock(root, "linux")
+	var exit exitError
+	held, err := acquireExchangeLock(root, "linux")
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := acquireExchangeLock(root, "linux")
-	if second != nil || !errors.Is(err, errExchangeBusy) {
-		t.Fatalf("second exchange = %+v, %v", lock, err)
+	if lockpkg.AdvisoryLockAvailable() {
+		second, err := acquireExchangeLock(root, "linux")
+		if second != nil || !errors.Is(err, errExchangeBusy) {
+			t.Fatalf("second exchange = %+v, %v", held, err)
+		}
+		err = runBridge([]string{"listen", "--root", root, "--peer", "linux", "--stdio", "--timeout", "1s"})
+		if !errors.As(err, &exit) || exit.code != 1 {
+			t.Fatalf("busy CLI error = %v, want exit 1", err)
+		}
 	}
-	err = runBridge([]string{"listen", "--root", root, "--peer", "linux", "--stdio", "--timeout", "1s"})
-	var exit exitError
-	if !errors.As(err, &exit) || exit.code != 1 {
-		t.Fatalf("busy CLI error = %v, want exit 1", err)
-	}
-	lock.Close()
+	held.Close()
 	released, err := acquireExchangeLock(root, "linux")
 	if err != nil {
 		t.Fatal(err)
