@@ -32,14 +32,17 @@ func TestNewTeamLaunchDecisionLabelsAndStartHover(t *testing.T) {
 	} {
 		choices = append(choices, TeamCreateChoice{ActionID: string(kind), Kind: string(kind), ReasonCode: "untrusted_config_digest", AllowedDecisions: []string{"abort"}})
 	}
-	choices = append(choices, TeamCreateChoice{ActionID: "future", Kind: "future_launch_kind", ReasonCode: "future_reason", AllowedDecisions: []string{"abort"}})
+	for _, reason := range []string{"stale_conversation", "rebind_confirmation_required", "foreign_binding"} {
+		choices = append(choices, TeamCreateChoice{ActionID: reason, Kind: string(launchapi.RequiredActionRebindConfirmation), ReasonCode: reason, AllowedDecisions: []string{"abort"}})
+	}
+	choices = append(choices, TeamCreateChoice{ActionID: "future", Kind: "future_launch_kind", ReasonCode: "future_reason", AllowedDecisions: []string{"future_decision_z"}})
 	raw, err := json.Marshal(choices)
 	if err != nil {
 		t.Fatal(err)
 	}
 	program := `
 var pendingChoice={choices:` + string(raw) + `};
-var panel={hidden:true},note={textContent:""};
+var panel={hidden:true},note={children:[],textContent:"",replaceChildren:function(){this.children=[];},appendChild:function(node){this.children.push(node);}};
 var list={children:[],replaceChildren:function(){this.children=[];},appendChild:function(node){this.children.push(node);}};
 var page={querySelector:function(selector){
   if (selector === ".newteam-decisions") return panel;
@@ -50,7 +53,8 @@ var page={querySelector:function(selector){
 var document={createElement:function(){return {dataset:{}};}};
 ` + newTeamJSFunction(t, pageJS, "renderChoices", "    function presentChoices") + `
 renderChoices();
-var text=note.textContent+" "+list.children.map(function(node){return node.textContent;}).join(" ");
+var text=note.children.map(function(node){return node.textContent;}).join(" ")+" "+list.children.map(function(node){return node.textContent;}).join(" ");
+if (note.children.length !== pendingChoice.choices.length) throw new Error("launch reasons are not one per line");
 ` + strings.Join(func() []string {
 		checks := []string{}
 		for _, choice := range choices {
@@ -58,10 +62,10 @@ var text=note.textContent+" "+list.children.map(function(node){return node.textC
 		}
 		return checks
 	}(), "\n") + `
-for (const expected of ["Launch trust","Previous conversation","Existing launch","Unsupported capability","Launch decision","Confirm the exact launch configuration before trusting it."]) {
+for (const expected of ["Launch trust","Previous conversation","Existing launch","Unsupported capability","Launch decision","Confirm the exact launch configuration before trusting it.","The previous conversation is stale. Choose whether to start fresh or keep it.","Confirm the existing launch before rebinding it.","The existing launch belongs to another queue or project. Choose an offered action.","A launch choice this board does not know. Update AMQ, or abort."]) {
   if (!text.includes(expected)) throw new Error("missing plain launch words: "+expected+" in "+text);
 }
-if (text.includes("future_reason") || text.includes("_")) throw new Error("unmapped code was shown: "+text);
+if (text.includes("future_reason") || text.includes("future_decision_z") || text.includes("_") || text.includes("board log")) throw new Error("unmapped code or a missing log was shown: "+text);
 `
 	harness := `
 const vm = require("vm");

@@ -525,6 +525,7 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .newteam-decisions { display: grid; gap: .625rem; padding: 1rem; border: 1px solid var(--line); border-radius: .75rem; background: var(--subtle); }
 .newteam-decisions[hidden] { display: none; }
 .newteam-decisions h2 { font: 500 1.125rem/1.4445 var(--font-ui); }
+.newteam-decision-reasons { margin: 0; padding-inline-start: 1.25rem; }
 .newteam-decision-buttons { display: flex; flex-wrap: wrap; gap: .625rem; }
 .newteam-cancel-choice { color: var(--error); }
 .newteam-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .625rem 1rem; }

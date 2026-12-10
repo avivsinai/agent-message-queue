@@ -579,7 +579,7 @@ func TestTeamCreateChoiceAndAbort(t *testing.T) {
 		t.Fatal(err)
 	}
 	result = runTeamLaunch(t.Context(), f.store, f.env, record, answer, plan, ops)
-	if !strings.Contains(result.Reason, "aborted team alpha declared; close it first") || f.applyCall != 0 {
+	if !strings.Contains(result.Reason, "aborted team alpha declared; run 'amq launch close --session alpha'") || f.applyCall != 0 {
 		t.Fatalf("abort = %+v, apply calls = %d", result, f.applyCall)
 	}
 	saved, _, _ = f.store.LookupOwnerAction(answer)

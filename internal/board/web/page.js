@@ -494,13 +494,20 @@
       if (!panel) { return; }
       var list = page.querySelector("[data-new-team-choices]");
       var kinds = {trust_confirmation:"Launch trust", stale_conversation_decision:"Previous conversation", rebind_confirmation:"Existing launch", unsupported_capability_ack:"Unsupported capability"};
-      var reasons = {provider_capability_missing:"The provider does not support this launch.", trust_confirmation_required:"Confirm this exact launch before it starts.", untrusted_config_digest:"Confirm the exact launch configuration before trusting it."};
-      function words(value) { return value.replace(/_/g, " "); }
+      var reasons = {provider_capability_missing:"The provider does not support this launch.", trust_confirmation_required:"Confirm this exact launch before it starts.", untrusted_config_digest:"Confirm the exact launch configuration before trusting it.", stale_conversation:"The previous conversation is stale. Choose whether to start fresh or keep it.", rebind_confirmation_required:"Confirm the existing launch before rebinding it.", foreign_binding:"The existing launch belongs to another queue or project. Choose an offered action."};
       function kind(choice) { return kinds[choice.kind] || "Launch decision"; }
-      function reason(choice) { return reasons[choice.reason_code] || "Review the launch reason in the board log."; }
+      function reason(choice) { return reasons[choice.reason_code] || "This launch needs a choice this board does not know. Update AMQ, or abort."; }
       panel.hidden = !pendingChoice;
       list.replaceChildren();
-      page.querySelector("[data-new-team-decision-note]").textContent = pendingChoice ? pendingChoice.choices.map(function (choice) { return kind(choice) + ": " + reason(choice); }).join(" · ") : "";
+      var notes = page.querySelector("[data-new-team-decision-note]");
+      notes.replaceChildren();
+      if (pendingChoice) {
+        pendingChoice.choices.forEach(function (choice) {
+          var item = document.createElement("li");
+          item.textContent = kind(choice) + ": " + reason(choice);
+          notes.appendChild(item);
+        });
+      }
       if (!pendingChoice) { return; }
       pendingChoice.choices.forEach(function (choice, index) {
         choice.allowed_decisions.forEach(function (decision) {
@@ -510,7 +517,7 @@
           button.dataset.newTeamDecision = decision;
           var labels = {trust_exact_subject:"Trust this exact launch", deny:"Deny this launch", fresh_once:"Start fresh once", abort:"Abort launch", close_old:"Close the old layout", leave_old:"Keep the old layout", accept_degraded:"Continue with reduced capability"};
           if (decision === "abort" || decision === "deny") { button.className = "newteam-cancel-choice"; }
-          button.textContent = kind(choice) + ": " + (labels[decision] || words(decision));
+          button.textContent = kind(choice) + ": " + (labels[decision] || "A launch choice this board does not know. Update AMQ, or abort.");
           list.appendChild(button);
         });
       });

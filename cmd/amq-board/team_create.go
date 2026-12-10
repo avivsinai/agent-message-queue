@@ -314,14 +314,14 @@ func teamSaveProgress(store board.Store, q board.AnswerRequest, from, to string,
 	return store.CommitOwnerAction(q, from, to, result, payload, to == teamComplete || to == teamRefused)
 }
 
-var teamAbsoluteLogPath = regexp.MustCompile(`"(?:[A-Za-z]:[\\/]|/)[^"]+"|'(?:[A-Za-z]:[\\/]|/)[^']+'|(?:[A-Za-z]:[\\/]|/)[^\s"']+`)
+var teamAbsoluteLogPath = regexp.MustCompile(`(?m)"(?:[A-Za-z]:[\\/]|/|\\\\)[^"]+"|'(?:[A-Za-z]:[\\/]|/|\\\\)[^']+'|(?:[A-Za-z]:[\\/]|/|\\\\)[^\n]*?(:[ ]|$)`)
 
 func teamCreateLogCause(cause error, fallback string) string {
 	text := fallback
 	if cause != nil {
 		text = cause.Error()
 	}
-	text = teamAbsoluteLogPath.ReplaceAllString(text, "<path>")
+	text = teamAbsoluteLogPath.ReplaceAllString(text, "<path>$1")
 	if text == "" {
 		return "unspecified"
 	}
@@ -338,7 +338,7 @@ func teamCreatePathFreeError(cause error, paths ...string) error {
 			text = strings.ReplaceAll(text, path, "<path>")
 		}
 	}
-	return errors.New(teamAbsoluteLogPath.ReplaceAllString(text, "<path>"))
+	return errors.New(teamAbsoluteLogPath.ReplaceAllString(text, "<path>$1"))
 }
 
 func teamCreateFailure(result board.AnswerResult, step, reason string, cause error) board.AnswerResult {
@@ -888,7 +888,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
 		}
 		if refused {
-			result.Reason = fmt.Sprintf("this repository still has the aborted team %s declared; close it first", plan.Request.Name)
+			result.Reason = fmt.Sprintf("this repository still has the aborted team %s declared; run 'amq launch close --session %s', then remove the declaration before starting again", plan.Request.Name, plan.Request.Name)
 			if err := teamSaveProgress(store, q, teamLaunchPrepared, teamRefused, result, plan); err != nil {
 				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch refusal could not be saved", err)
 			}
