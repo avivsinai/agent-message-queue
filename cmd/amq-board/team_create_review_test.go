@@ -96,7 +96,7 @@ func TestTeamCreatePreflightLogsSanitizedCause(t *testing.T) {
 }
 
 func TestTeamCreateLogCauseScrubsQuotedPathsWithSpaces(t *testing.T) {
-	for _, path := range []string{"/Users/John Smith/acme-repo/.amqrc", `C:\Users\John Smith\acme-repo\.amqrc`} {
+	for _, path := range []string{"/home/John Smith/acme-repo/.amqrc", `C:\Users\John Smith\acme-repo\.amqrc`} {
 		cause := fmt.Errorf("setup refused '%s'", path)
 		got := teamCreateLogCause(cause, "")
 		if strings.Contains(got, "John Smith") || strings.Contains(got, "acme-repo") || !strings.Contains(got, "<path>") {
