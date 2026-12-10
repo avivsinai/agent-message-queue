@@ -127,11 +127,8 @@ type auditCandidate struct {
 
 func selectAuditTasks(tasks []ModelTask, n int, window ModelsWindow, auditor string) []ModelTask {
 	byID := map[string]auditCandidate{}
-	auditor = NormalizeModelID(auditor)
 	for _, task := range tasks {
-		model := NormalizeModelID(task.Model)
-		status := task.ModelStatus
-		if model == "" || model == auditor || status != ModelConfirmed && status != ModelDeclaredUnconfirmed || strings.TrimSpace(task.Task) == "" || task.DeliveredAt == nil || task.FirstVerdict == nil {
+		if !ModelAttributionUsable(task.Model, task.ModelStatus) || SameModel(task.Model, auditor) || strings.TrimSpace(task.Task) == "" || task.DeliveredAt == nil || task.FirstVerdict == nil {
 			continue
 		}
 		verdict := *task.FirstVerdict

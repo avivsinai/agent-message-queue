@@ -347,6 +347,12 @@ func TestSampleTasksNormalizesAttributionAndAuditor(t *testing.T) {
 	if _, err := SampleTasks(tasks, 20, pureGateWindow, " example/large "); !errors.Is(err, ErrModelSampleInsufficient) {
 		t.Fatalf("normalized worker model could audit itself: %v", err)
 	}
+	for i := range tasks {
+		tasks[i].Model, tasks[i].ModelStatus = "claude-opus-5-5", ModelConfirmed
+	}
+	if _, err := SampleTasks(tasks, 20, pureGateWindow, "opus"); !errors.Is(err, ErrModelSampleInsufficient) {
+		t.Fatalf("alias-identified worker model could audit its native-ID work: %v", err)
+	}
 }
 
 func TestSampleTasksRefusesSmallSamples(t *testing.T) {
