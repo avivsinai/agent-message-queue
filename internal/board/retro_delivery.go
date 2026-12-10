@@ -25,6 +25,7 @@ type RetroDeliveryReport struct {
 type RetroDeliveryRow struct {
 	Task            string               `json:"task"`
 	DeliveryEventID string               `json:"delivery_event_id"`
+	Session         string               `json:"session,omitempty"`
 	Seat            string               `json:"seat"`
 	RepoLabel       *string              `json:"repo_label"`
 	Repository      *string              `json:"repository"`
@@ -54,15 +55,18 @@ type RetroDeliveryReview struct {
 
 // RetroDeliverySeat separates CI coverage from review coverage for one seat.
 type RetroDeliverySeat struct {
-	Seat    string                `json:"seat"`
-	CI      RetroDeliveryCoverage `json:"ci"`
-	Reviews RetroDeliveryCoverage `json:"reviews"`
+	Session       string                `json:"session,omitempty"`
+	Seat          string                `json:"seat"`
+	HistoryReason string                `json:"history_reason,omitempty"`
+	CI            RetroDeliveryCoverage `json:"ci"`
+	Reviews       RetroDeliveryCoverage `json:"reviews"`
 }
 
 // RetroDeliveryCoverage counts exact matches against all cohort deliveries.
 type RetroDeliveryCoverage struct {
-	Matched int `json:"matched"`
-	Total   int `json:"total"`
+	Matched int            `json:"matched"`
+	Total   int            `json:"total"`
+	Reasons map[string]int `json:"reasons"`
 }
 
 type retroDeliveryTaskKey struct{ namespace, task string }
@@ -120,7 +124,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
 	reviews := map[int]*retroDeliveryReviewState{}
-	seats := map[string]*RetroDeliverySeat{}
+	seats := map[usage.RosterKey]*RetroDeliverySeat{}
 	events := append(append([]modelEvent(nil), history.events...), history.deliveryAttempts...)
 	sort.Slice(events, func(i, j int) bool {
 		a, b := events[i], events[j]
@@ -158,7 +162,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				continue
 			}
 			row := RetroDeliveryRow{
-				Task: event.task, DeliveryEventID: event.messageID, Seat: event.seat.Handle,
+				Task: event.task, DeliveryEventID: event.messageID, Session: event.seat.Session, Seat: event.seat.Handle,
 				Size: event.size, DeliveredAt: event.at, Reasons: []string{},
 			}
 			joinable := event.taskLink && event.namespace != ""
@@ -223,27 +227,30 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			row.Reasons = append(row.Reasons, "not_reviewed")
 		}
 		sort.Strings(row.Reasons)
-		seat := seats[row.Seat]
+		key := usage.RosterKey{Session: row.Session, Handle: row.Seat}
+		seat := seats[key]
 		if seat == nil {
-			seat = &RetroDeliverySeat{Seat: row.Seat}
-			seats[row.Seat] = seat
+			seat = &RetroDeliverySeat{Session: key.Session, Seat: key.Handle}
+			seats[key] = seat
 		}
-		seat.CI.Total++
-		seat.Reviews.Total++
-		if row.CI != nil {
-			seat.CI.Matched++
-		}
-		if row.Review != nil {
-			seat.Reviews.Matched++
-		}
+		seat.add(*row)
 	}
-	handles := make([]string, 0, len(seats))
-	for handle := range seats {
-		handles = append(handles, handle)
+	keys := make([]usage.RosterKey, 0, len(seats))
+	for key := range seats {
+		keys = append(keys, key)
 	}
-	sort.Strings(handles)
-	for _, handle := range handles {
-		report.Seats = append(report.Seats, *seats[handle])
+	sort.Slice(keys, func(i, j int) bool {
+		if keys[i].Session != keys[j].Session {
+			return keys[i].Session < keys[j].Session
+		}
+		return keys[i].Handle < keys[j].Handle
+	})
+	for _, key := range keys {
+		seat := seats[key]
+		if !report.HistoryCovered {
+			seat.HistoryReason = report.HistoryReason
+		}
+		report.Seats = append(report.Seats, *seat)
 	}
 	return report
 }
@@ -290,6 +297,32 @@ func canonicalRetroRepository(repository string) (string, bool) {
 		return "", false
 	}
 	return normalized[0], true
+}
+
+func (s *RetroDeliverySeat) add(row RetroDeliveryRow) {
+	s.CI.Total++
+	s.Reviews.Total++
+	if row.CI != nil {
+		s.CI.Matched++
+	}
+	if row.Review != nil {
+		s.Reviews.Matched++
+	}
+	if s.CI.Reasons == nil {
+		s.CI.Reasons = map[string]int{}
+	}
+	if s.Reviews.Reasons == nil {
+		s.Reviews.Reasons = map[string]int{}
+	}
+	for _, reason := range row.Reasons {
+		switch reason {
+		case "repo_unavailable", "repo_ambiguous", "repo_not_tracked", "sha_unavailable", "sha_not_observed",
+			"no_checks", "checks_truncated", "check_run_id_unavailable", "ci_unavailable", "ci_stale", "ambiguous_checks":
+			s.CI.Reasons[reason]++
+		case "task_link_unavailable", "task_namespace_unavailable", "ambiguous_delivery", "ambiguous_review", "not_reviewed":
+			s.Reviews.Reasons[reason]++
+		}
+	}
 }
 
 func (r *retroDeliveryReviewState) add(event modelEvent) {

@@ -88,11 +88,15 @@ func TestRetroDeliveryJoinsPerDeliveryCIAndReviews(t *testing.T) {
 	if gamma.CI != nil || !slices.Contains(gamma.Reasons, "repo_not_tracked") || gamma.Review == nil {
 		t.Fatalf("untracked delivery = %+v", gamma)
 	}
-	if len(report.Seats) != 2 || report.Seats[0].CI != (RetroDeliveryCoverage{Matched: 3, Total: 3}) || report.Seats[0].Reviews != (RetroDeliveryCoverage{Matched: 3, Total: 3}) {
-		t.Fatalf("alpha coverage = %+v", report.Seats)
+	if len(report.Seats) != 2 {
+		t.Fatalf("seat coverage = %+v", report.Seats)
 	}
-	if report.Seats[1].CI != (RetroDeliveryCoverage{Matched: 0, Total: 1}) || report.Seats[1].Reviews != (RetroDeliveryCoverage{Matched: 1, Total: 1}) {
-		t.Fatalf("beta coverage = %+v", report.Seats[1])
+	alphaSeat, betaSeat := report.Seats[0], report.Seats[1]
+	if alphaSeat.CI.Matched != 3 || alphaSeat.CI.Total != 3 || alphaSeat.Reviews.Matched != 3 || alphaSeat.Reviews.Total != 3 || len(alphaSeat.CI.Reasons) != 0 || len(alphaSeat.Reviews.Reasons) != 0 {
+		t.Fatalf("alpha coverage = %+v", alphaSeat)
+	}
+	if betaSeat.CI.Matched != 0 || betaSeat.CI.Total != 1 || betaSeat.Reviews.Matched != 1 || betaSeat.Reviews.Total != 1 || betaSeat.CI.Reasons["repo_not_tracked"] != 1 {
+		t.Fatalf("beta coverage = %+v", betaSeat)
 	}
 	data, err := json.Marshal(report)
 	if err != nil {
@@ -156,6 +160,12 @@ func TestRetroDeliveryRejectsWrongTaskNamespaceAndAmbiguousReviews(t *testing.T)
 	if report.HistoryCovered || report.HistoryReason != "invalid_event" {
 		t.Fatalf("missing verdict did not remain an invalid event: %+v", report)
 	}
+	if len(report.Seats) != 1 || report.Seats[0].Reviews.Reasons["not_reviewed"] != 2 || report.Seats[0].Reviews.Reasons["ambiguous_review"] != 1 || report.Seats[0].Reviews.Reasons["task_link_unavailable"] != 1 {
+		t.Fatalf("review reason coverage = %+v", report.Seats)
+	}
+	if report.Seats[0].HistoryReason != "invalid_event" || report.Seats[0].CI.Reasons["repo_not_tracked"] != 4 {
+		t.Fatalf("seat history/CI reason coverage = %+v", report.Seats[0])
+	}
 }
 
 func TestRetroDeliveryCanonicalizesRepositoryCase(t *testing.T) {
@@ -171,6 +181,20 @@ func TestRetroDeliveryCanonicalizesRepositoryCase(t *testing.T) {
 	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-case")
 	if row.CI == nil || row.Repository == nil || *row.Repository != "octo-org/demo" {
 		t.Fatalf("mixed-case repository did not join canonical CI: %+v", row)
+	}
+}
+
+func TestRetroDeliverySeatsIncludeSession(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-session-a", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-session-a", strings.Repeat("a", 40), "S"), "task:t-session-a")
+	modelHistoryEvent(t, &state, created, "d-session-b", "beta", "alpha-1", "handoff", 31, modelHistoryDelivery("t-session-b", strings.Repeat("b", 40), "S"), "task:t-session-b")
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	if len(report.Seats) != 2 || report.Seats[0].Session != "alpha" || report.Seats[1].Session != "beta" {
+		t.Fatalf("same handle in two sessions merged: %+v", report.Seats)
+	}
+	if report.Rows[0].Session != "alpha" || report.Rows[1].Session != "beta" {
+		t.Fatalf("delivery rows lost session identity: %+v", report.Rows)
 	}
 }
 
@@ -272,7 +296,7 @@ func TestRetroDeliveryRefusesAmbiguousSameTimeDeliveries(t *testing.T) {
 			t.Errorf("%s CI/review/reasons = %+v/%+v/%v", id, row.CI, row.Review, row.Reasons)
 		}
 	}
-	if len(report.Seats) != 1 || report.Seats[0].Reviews != (RetroDeliveryCoverage{Matched: 0, Total: 2}) {
+	if len(report.Seats) != 1 || report.Seats[0].Reviews.Matched != 0 || report.Seats[0].Reviews.Total != 2 || report.Seats[0].Reviews.Reasons["ambiguous_delivery"] != 2 {
 		t.Fatalf("ambiguous review coverage = %+v", report.Seats)
 	}
 }
@@ -288,9 +312,17 @@ func TestRetroDeliveryMarksTruncatedHistory(t *testing.T) {
 	if report.HistoryCovered || report.HistoryReason != "history_incomplete" || len(report.Rows) != 4 {
 		t.Fatalf("truncated history report = %+v", report)
 	}
+	for _, seat := range report.Seats {
+		if seat.HistoryReason != "history_incomplete" || seat.CI.Reasons == nil || seat.Reviews.Reasons == nil {
+			t.Errorf("seat hides truncated history: %+v", seat)
+		}
+	}
+	if len(report.Seats) == 2 && report.Seats[1].CI.Reasons["repo_not_tracked"] != 1 {
+		t.Fatalf("seat CI reason counts = %+v", report.Seats[1])
+	}
 }
 
-func TestRetroDeliveryMarksCachedCIStaleAndNewSHAAvailableUnknown(t *testing.T) {
+func TestRetroDeliveryStaleCacheHitAndMiss(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	cachedSHA, newSHA := strings.Repeat("e", 40), strings.Repeat("a", 40)
 	modelHistoryEvent(t, &state, created, "d-cached", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-cached", cachedSHA, "S"), "task:t-cached")
@@ -309,6 +341,9 @@ func TestRetroDeliveryMarksCachedCIStaleAndNewSHAAvailableUnknown(t *testing.T) 
 	missing := retroDeliveryRow(t, report, "d-new-sha")
 	if missing.CI != nil || !slices.Contains(missing.Reasons, "ci_unavailable") {
 		t.Fatalf("new SHA used stale cache as a current observation: %+v", missing)
+	}
+	if len(report.Seats) != 1 || report.Seats[0].CI.Matched != 1 || report.Seats[0].CI.Total != 2 || report.Seats[0].CI.Reasons["ci_stale"] != 1 || report.Seats[0].CI.Reasons["ci_unavailable"] != 1 {
+		t.Fatalf("stale CI seat coverage = %+v", report.Seats)
 	}
 }
 
