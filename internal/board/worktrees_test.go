@@ -119,7 +119,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantCmd := Quote([]string{"git", "worktree", "remove", "--", relativeTarget})
+	wantCmd := Quote([]string{"git", "worktree", "remove", "--", "./" + relativeTarget})
 	if len(model.RemovableWorktrees) != 1 {
 		t.Fatalf("RemovableWorktrees = %+v, want 1 entry", model.RemovableWorktrees)
 	}
@@ -336,7 +336,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondCommand := Quote([]string{"git", "worktree", "remove", "--", secondTarget})
+	secondCommand := Quote([]string{"git", "worktree", "remove", "--", "./" + secondTarget})
 	if first.RemoveCommand != wantCmd || second.RemoveCommand != secondCommand {
 		t.Fatalf("same-named remove commands = %q and %q", first.RemoveCommand, second.RemoveCommand)
 	}
@@ -360,6 +360,45 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	}
 	if info, err := os.Stat(wtMergedClean); err != nil || !info.IsDir() {
 		t.Fatalf("printed command removed the wrong worktree: %v", err)
+	}
+
+	// Review of t-leak-argv-root: git -C changes the base for a relative
+	// worktree path, and git also accepts a bare path by its suffix. Run from
+	// the project subfolder with ./ so only the row's exact worktree matches.
+	project := filepath.Join(repo, "app")
+	wrong := filepath.Join(repo, "wts", "one")
+	right := filepath.Join(project, "wts", "one")
+	if err := os.MkdirAll(filepath.Dir(right), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(wrong), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runGit(repo, "worktree", "add", "--detach", wrong, "origin/main")
+	runGit(repo, "worktree", "add", "--detach", right, "origin/main")
+	subfolderModel := Model{Dir: project, GeneratedAt: now}
+	if _, err := SelectView(ctx, "floor", state, &subfolderModel, false); err != nil {
+		t.Fatal(err)
+	}
+	var rightCommand string
+	for _, worktree := range subfolderModel.RemovableWorktrees {
+		if worktree.Path == right {
+			rightCommand = worktree.RemoveCommand
+		}
+	}
+	if rightCommand != "git worktree remove -- ./wts/one" {
+		t.Fatalf("subfolder remove command = %q", rightCommand)
+	}
+	remove = exec.Command("/bin/sh", "-c", rightCommand)
+	remove.Dir = project
+	if out, err := remove.CombinedOutput(); err != nil {
+		t.Fatalf("subfolder remove command: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(right); !os.IsNotExist(err) {
+		t.Fatalf("subfolder command did not remove its exact worktree: %v", err)
+	}
+	if info, err := os.Stat(wrong); err != nil || !info.IsDir() {
+		t.Fatalf("subfolder command removed the suffix-matching worktree: %v", err)
 	}
 }
 

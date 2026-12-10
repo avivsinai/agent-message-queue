@@ -53,7 +53,7 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 		if hasControl(audit.RepoRoot) || hasControl(entry.Path) {
 			continue
 		}
-		removeCommand, ok := removeWorktreeCommand(m.Dir, audit.RepoRoot, entry.Path)
+		removeCommand, ok := removeWorktreeCommand(m.Dir, entry.Path)
 		if !ok {
 			continue
 		}
@@ -78,25 +78,16 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 	}
 }
 
-func removeWorktreeCommand(projectDir, repoRoot, path string) (string, bool) {
+func removeWorktreeCommand(projectDir, path string) (string, bool) {
 	base := filepath.Clean(projectDir)
 	if resolved, err := filepath.EvalSymlinks(base); err == nil {
 		base = resolved
-	}
-	repo, err := filepath.Rel(base, repoRoot)
-	if err != nil {
-		return "", false
 	}
 	target, err := filepath.Rel(base, path)
 	if err != nil || target == "." {
 		return "", false
 	}
-	if repo == "." {
-		repo = ""
-	}
-	argv := workspace.RemoveCommandArgv(repo, target)
-	argv = append(argv[:len(argv)-1], "--", target)
-	return Quote(argv), true
+	return Quote([]string{"git", "worktree", "remove", "--", "./" + target}), true
 }
 
 func labelRemovableWorktrees(worktrees []RemovableWorktree) {
