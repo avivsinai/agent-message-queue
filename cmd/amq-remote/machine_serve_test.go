@@ -90,22 +90,56 @@ func enrolledMachine(t *testing.T) *enrolledAgent {
 	return f
 }
 
-// serve starts a machine set and waits until its status says serving with
-// the relay authenticated.
-func (f *enrolledAgent) serve(t *testing.T) (*machineSet, *bytes.Buffer) {
+// serveAndBind starts the enrolled agent, attaches a session and waits for
+// its signed channel create to reach the authenticated test relay.
+func (f *enrolledAgent) serveAndBind(t *testing.T, name string) (*machineSet, *bytes.Buffer, string) {
 	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
+	created := make(chan nostr.Event, 1)
+	f.relay.Accepted = func(evt nostr.Event) {
+		if evt.Kind == 9007 {
+			select {
+			case created <- evt:
+			default:
+			}
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	var log bytes.Buffer
 	ms := newMachineSet(ctx, &log)
 	t.Cleanup(ms.close)
-	statusPath := filepath.Join(f.home, "remote", "machine", f.agent, machineStatusFile)
-	var st machineStatus
-	await(t, ms, "the status to say serving with the relay authenticated", func() bool {
-		raw, err := os.ReadFile(statusPath)
-		return err == nil && json.Unmarshal(raw, &st) == nil && st.State == "serving" && st.RelayState == string(relay.StateAuthenticated)
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
+	await(t, ms, "the enrolled machine agent to start", func() bool {
+		return ms.run != nil && ms.run.started
 	}, &log)
-	return ms, &log
+	root := f.bind(t, name)
+	select {
+	case evt := <-created:
+		if evt.PubKey.Hex() != f.agent || !evt.VerifySignature() {
+			t.Fatal("channel create was not signed by the enrolled agent")
+		}
+	case <-deadline.C:
+		t.Fatalf("no channel create at the relay; client status: %+v", ms.run.client.Status())
+	}
+
+	// A loaded macOS runner timed out polling the throttled status file.
+	// The accepted create establishes authentication. Publish the next
+	// eligible status using the clock supplied to the normal serve tick.
+	ms.tick(ms.writtenAt.Add(machineStatusEvery))
+	statusPath := filepath.Join(f.home, "remote", "machine", f.agent, machineStatusFile)
+	raw, err := os.ReadFile(statusPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var st machineStatus
+	if err := json.Unmarshal(raw, &st); err != nil {
+		t.Fatal(err)
+	}
+	if st.State != "serving" || st.RelayState != string(relay.StateAuthenticated) {
+		t.Fatalf("machine status after authenticated create = %+v", st)
+	}
+	return ms, &log, root
 }
 
 // bind attaches a mailbox session named name with handle "agent" and
@@ -160,16 +194,7 @@ func (f *enrolledAgent) answerGroupState(filters []nostr.Filter) {
 // the agent key.
 func TestServeRunsTheEnrolledMachineAgent(t *testing.T) {
 	f := enrolledMachine(t)
-	ms, log := f.serve(t)
-	f.bind(t, "alpha")
-	await(t, ms, "the relay to hold the channel create signed by the agent key", func() bool {
-		for _, evt := range f.relay.Events() {
-			if evt.Kind == 9007 && evt.PubKey.Hex() == f.agent && evt.VerifySignature() {
-				return true
-			}
-		}
-		return false
-	}, log)
+	f.serveAndBind(t, "alpha")
 }
 
 // A machine off its relay's network reported a missing self key when the
@@ -221,8 +246,7 @@ func TestServeHandsTheOwnersChannelMessageToTheSession(t *testing.T) {
 			}
 		}
 	}
-	ms, log := f.serve(t)
-	root := f.bind(t, "alpha")
+	ms, log, root := f.serveAndBind(t, "alpha")
 
 	var prompt format.Message
 	inbox := fsq.AgentInboxNew(root, "agent")
@@ -278,8 +302,7 @@ func TestServeHandsTheOwnersChannelMessageToTheSession(t *testing.T) {
 func TestServeDropsAChannelMessageThatTheOwnerDidNotSign(t *testing.T) {
 	f := enrolledMachine(t)
 	f.relay.BeforeReq = f.answerGroupState
-	ms, log := f.serve(t)
-	root := f.bind(t, "alpha")
+	ms, log, root := f.serveAndBind(t, "alpha")
 	var routes []string
 	await(t, ms, "the session's channel to be a route", func() bool {
 		routes = ms.run.srv.Routes()

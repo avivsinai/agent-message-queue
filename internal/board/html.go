@@ -22,12 +22,14 @@ var (
 	viewTemplates embed.FS
 	//go:embed web/page.css
 	basePageCSS string
+	//go:embed web/coders.css
+	codersCSS string
 	//go:embed web/page.js
 	basePageJS string
 )
 
 var (
-	pageCSS = basePageCSS + "\n" + teamCSS
+	pageCSS = basePageCSS + "\n" + teamCSS + "\n" + codersCSS
 	pageJS  = basePageJS + "\n" + teamJS
 )
 
@@ -80,8 +82,10 @@ func stripArgs(bay string, s pageStrip) stripCall {
 
 // pageCSP allows only the page's own stylesheet and script, by hash, so no
 // markup that reached the page could run or restyle it.
+var boardPageCSS = pageCSS
+
 var pageCSP = "default-src 'none'; script-src 'sha256-" + sha256Base64(pageJS) +
-	"'; style-src 'sha256-" + sha256Base64(pageCSS) +
+	"'; style-src 'sha256-" + sha256Base64(boardPageCSS) +
 	"'; img-src data:; base-uri 'none'; form-action 'none'"
 
 // liveCSP is pageCSP plus fetches back to the serving origin, which the live
@@ -277,7 +281,7 @@ func sourceGap(s SourceView) pageGap {
 			parts = append(parts, s.Detail)
 		}
 	}
-	if s.Partial && s.Coverage.Detail != "" {
+	if s.Partial && s.Coverage.Detail != "" && s.Coverage.Detail != s.Detail {
 		parts = append(parts, s.Coverage.Detail)
 	}
 	if len(parts) == 0 {
@@ -397,8 +401,11 @@ func buildPage(m Model, regenerate string) pageData {
 	m.Stale = m.Stale || CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 	now := m.GeneratedAt
 	published := m.PublishedAt
-	if published.IsZero() {
-		published = now
+	generated, confirmed, clock := "", "", "unknown time"
+	if !published.IsZero() {
+		generated = published.Format(time.RFC3339)
+		confirmed = confirmationTime(m).Format(time.RFC3339)
+		clock = published.Local().Format("Jan 2, 15:04 MST")
 	}
 	project := m.Project
 	if project == "" {
@@ -413,14 +420,14 @@ func buildPage(m Model, regenerate string) pageData {
 		// the page timer derives.
 		StaleText:       staleText(m),
 		FreshnessWindow: int64(FreshnessWindow(m.Config) / time.Second),
-		CSS:             template.CSS(pageCSS),
+		CSS:             template.CSS(boardPageCSS),
 		JS:              template.JS(pageJS),
 		CSP:             pageCSP,
 		Project:         clean(project),
 		Health:          HealthLine(m, now),
-		Generated:       published.Format(time.RFC3339),
-		Confirmed:       confirmationTime(m).Format(time.RFC3339),
-		Clock:           published.Local().Format("Jan 2, 15:04 MST"),
+		Generated:       generated,
+		Confirmed:       confirmed,
+		Clock:           clock,
 		Sessions:        pluralize(len(m.Sessions), "session"),
 		RosterNote:      clean(m.RosterNote),
 		Regenerate:      regenerate,

@@ -68,6 +68,9 @@ type ModelHistory struct {
 	// outside the frozen report and task JSON envelopes.
 	Issues        []string `json:"-"`
 	InvalidEvents int      `json:"-"`
+	// reviewCycles is internal evidence for the optional retro review report.
+	// Findings has tagged finding-level rows and cannot represent an empty pass.
+	reviewCycles []retroReviewCycle
 }
 
 // ModelTask is one delivered task. Pointers preserve unavailable evidence.
@@ -89,6 +92,7 @@ type ModelTask struct {
 	FirstVerdict *string    `json:"first_verdict"`
 	Rounds       int        `json:"rounds"`
 	FinalVerdict *string    `json:"final_verdict"`
+	SettledAt    *time.Time `json:"settled_at"`
 	Escaped      *bool      `json:"escaped"`
 	FalseDone    bool       `json:"false_done"`
 	Cost         ModelCost  `json:"cost"`
@@ -96,6 +100,10 @@ type ModelTask struct {
 	// fix and takeover retain any review cycle, not only the final verdict,
 	// for aggregation. They are internal evidence, not additional JSON fields.
 	fix, takeover bool
+}
+
+func modelTaskSettled(task ModelTask) bool {
+	return task.FinalVerdict != nil && (*task.FinalVerdict == "pass" || *task.FinalVerdict == "takeover")
 }
 
 // ModelFinding is a typed model-quality tag on a reviewed task. Model and

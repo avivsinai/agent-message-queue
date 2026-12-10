@@ -1206,6 +1206,10 @@ func (s Session) Last() (Counts, time.Time) {
 	return last.Counts, last.at
 }
 
+// TurnPromptLimit bounds the prompts aggregated for one session and window.
+// Totals and ByModel are not truncated.
+const TurnPromptLimit = 10000
+
 // Turns is what the session's typed prompts and the responses between them
 // spent, from: doorbell turns and their cost, owner turns and their cost,
 // and the median cost of one turn of each class. A turn is one prompt and
@@ -1222,6 +1226,15 @@ func (s Session) Turns(from, to time.Time) *Turns {
 	}
 	out := &Turns{}
 	sort.SliceStable(s.prompts, func(i, j int) bool { return s.prompts[i].at.Before(s.prompts[j].at) })
+	start := sort.Search(len(s.prompts), func(i int) bool { return !s.prompts[i].at.Before(from) })
+	end := sort.Search(len(s.prompts), func(i int) bool { return s.prompts[i].at.After(to) })
+	if n := end - start; n > TurnPromptLimit {
+		out.Truncated = n - TurnPromptLimit
+		start = end - TurnPromptLimit
+	}
+	if start >= end {
+		return nil
+	}
 	oldest := time.Time{}
 	if s.turnEvents != nil {
 		s.events = s.turnEvents
@@ -1229,11 +1242,9 @@ func (s Session) Turns(from, to time.Time) *Turns {
 	// Sort events once: they arrive in file order, which is timestamp
 	// order in practice, and the single walk needs it.
 	sort.SliceStable(s.events, func(i, j int) bool { return s.events[i].at.Before(s.events[j].at) })
-	ei := 0
-	for i, p := range s.prompts {
-		if p.at.Before(from) || p.at.After(to) {
-			continue
-		}
+	ei := sort.Search(len(s.events), func(i int) bool { return !s.events[i].at.Before(s.prompts[start].at) })
+	for i := start; i < end; i++ {
+		p := s.prompts[i]
 		// From names what the two counted columns cover: an other row
 		// bounds turns but starts no figure, so it moves From no more
 		// than an uncounted response would.
@@ -1270,10 +1281,12 @@ func (s Session) Turns(from, to time.Time) *Turns {
 			out.OwnerTurns = append(out.OwnerTurns, turn)
 		}
 	}
-	if oldest.IsZero() {
+	if oldest.IsZero() && out.Truncated == 0 {
 		return nil
 	}
-	out.From = oldest.UTC()
+	if !oldest.IsZero() {
+		out.From = oldest.UTC()
+	}
 	return out
 }
 
@@ -1297,6 +1310,9 @@ type Turns struct {
 	Owner    TurnClass
 	// OtherTurns is the count of other turn-starting rows in the window.
 	OtherTurns int
+	// Truncated is the number of older prompts omitted at the per-session
+	// bound. These figures cover only the retained newest prompts.
+	Truncated int
 	// DoorbellTurns and OwnerTurns hold one entry per turn, its cost or
 	// nil where no response in the turn had a price, for the medians.
 	DoorbellTurns []Turn

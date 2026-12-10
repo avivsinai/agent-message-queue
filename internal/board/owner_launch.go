@@ -12,7 +12,7 @@ func validOwnerLaunchShape(q AnswerRequest) bool {
 	if q.Action != ActionCloseSession && q.Action != ActionResumeSession {
 		return false
 	}
-	if !validOwnerActionID(q.ActionID) || !validHandle(q.Session) || q.Item != "" || q.Option != "" || q.Text != "" || q.Handle != "" || q.Kind != "" {
+	if !validOwnerActionID(q.ActionID) || !validHandle(q.Session) || q.Item != "" || q.Option != "" || q.Text != "" || q.Handle != "" || q.Kind != "" || q.Model != "" || q.CurrentModel != "" {
 		return false
 	}
 	if q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" {

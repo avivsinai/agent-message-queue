@@ -47,7 +47,7 @@ func TestReadTeamPreservesSafeSeatFactsAndSessionIsolation(t *testing.T) {
 	if alpha.Cwd != "~/work/repo" || beta.Cwd != "worktree" {
 		t.Fatalf("safe paths: alpha=%q beta=%q", alpha.Cwd, beta.Cwd)
 	}
-	if alpha.Activity == nil || alpha.Activity.State != "idle" || !alpha.Activity.BackgroundActive || alpha.Activity.SessionID != "" || alpha.Activity.SourceGeneration != "generation-a" {
+	if alpha.Activity == nil || alpha.Activity.State != "idle" || !alpha.Activity.BackgroundActive || alpha.Activity.SessionID != "" || alpha.Activity.SourceGeneration != "" || stations[0].HookActivity.SourceGeneration != "generation-a" {
 		t.Fatalf("alpha activity = %+v", alpha.Activity)
 	}
 	if beta.Activity == nil || beta.Activity.State != "running" || beta.Activity.SessionID != "" {

@@ -23,6 +23,8 @@ type RetroWindow struct {
 	Covered     bool       `json:"covered"`
 	Retro       *RetroView `json:"retro,omitempty"`
 	UnknownCode string     `json:"unknown_code,omitempty"`
+	// Reviews is nil by default, so comparison JSON keeps its existing shape.
+	Reviews *RetroReviewReport `json:"reviews,omitempty"`
 }
 
 // RetroSeatDelta compares one seat's measurements. A null delta means the

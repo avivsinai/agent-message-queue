@@ -62,6 +62,7 @@ type deliveredEntry struct {
 	To       string    `json:"to"`
 	Session  string    `json:"session"`
 	SentAt   time.Time `json:"sent_at,omitzero"`
+	ResetsAt time.Time `json:"resets_at,omitzero"`
 }
 
 type deliveredSet struct {
@@ -164,36 +165,50 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		active := map[string]bool{}
+		seenActiveSilentSeat := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
 			if err := plan.Store.writeDelivered(delivered); err != nil {
 				return err
 			}
 		}
 		var failures []error
-		deliver := func(problem Problem, recipient string, seatTargeted bool) error {
-			if err := notifySend(ctx, plan, recipient, problem, seatTargeted); err != nil {
+		deliver := func(problem Problem, pair deliveredEntry, seatTargeted bool) error {
+			if err := notifySend(ctx, plan, pair.To, problem, seatTargeted); err != nil {
 				return err
 			}
 			sentAt := time.Now()
 			if plan.Now != nil {
 				sentAt = plan.Now()
 			}
-			delivered[plan.deliveredPair(problem.Incident(), recipient)] = sentAt
+			delivered[pair] = sentAt
 			return plan.Store.writeDelivered(delivered)
 		}
-		pullWork := sync.OnceValues(func() (string, string) {
+		type pullResult struct {
+			lead string
+			item string
+			err  error
+		}
+		pullWork := sync.OnceValue(func() pullResult {
 			if plan.PullWork == nil {
-				return "", ""
+				return pullResult{}
 			}
 			lead, item, err := plan.PullWork(ctx)
 			if err != nil {
 				failures = append(failures, err)
 				canPrune = false
-				return "", ""
 			}
-			return lead, item
+			return pullResult{lead: lead, item: item, err: err}
 		})
 		for _, problem := range problems {
+			if !stale && dormantProblem(report.Model, problem, now) {
+				// Dormancy suppresses delivery, not incident identity or ledger
+				// retention. Check keeps every obligation and its owner remedy.
+				active[problem.Incident()] = true
+				continue
+			}
+			if !stale && !activeProblemVisible(problem, seenActiveSilentSeat) {
+				continue
+			}
 			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
 				// This lead has no idle seat to load. The global floor check
 				// still reports other sessions' idle seats.
@@ -218,7 +233,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				if _, eligible := plan.readySeatRecipients(problem); eligible && beadsSourceHealthy(report.Model.Sources) {
-					lead, item := pullWork()
+					pulled := pullWork()
+					if pulled.err != nil {
+						continue
+					}
+					lead, item := pulled.lead, pulled.item
 					if item != "" && lead != "" && lead != problem.Handle {
 						problem.CardID = "bead:" + item
 						problem.Text = fmt.Sprintf("%s is idle while fleet work is ready: %s. Run `amq dispatch next`", participantLabel(Participant{Session: problem.Session, Handle: problem.Handle}), item)
@@ -313,10 +332,24 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			for _, recipient := range recipients {
 				pair := plan.deliveredPair(incident, recipient)
+				if problem.Kind == ProblemAccountNearCap && problem.ResetsAt != nil {
+					period := pair
+					period.ResetsAt = problem.ResetsAt.UTC()
+					// Older deliveries lack a reset. Bind the existing notice to
+					// the observed window on first sight, without sending it again.
+					if sentAt, old := delivered[pair]; old {
+						delete(delivered, pair)
+						delivered[period] = sentAt
+						if err := plan.Store.writeDelivered(delivered); err != nil {
+							return err
+						}
+					}
+					pair = nearCapDelivery(delivered, period)
+				}
 				if _, sent := delivered[pair]; sent {
 					continue
 				}
-				if err := deliver(problem, recipient, seatTargeted); err != nil {
+				if err := deliver(problem, pair, seatTargeted); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -328,7 +361,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					if _, sent := delivered[pair]; sent {
 						continue
 					}
-					if err := deliver(problem, recipient, false); err != nil {
+					if err := deliver(problem, pair, false); err != nil {
 						failures = append(failures, err)
 					}
 				}
@@ -345,13 +378,17 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				incident := problem.Incident()
+				if dormantProblem(report.Model, problem, now) {
+					active[incident] = true
+					continue
+				}
 				if active[incident] && (slices.Contains(plan.Recipients, reservedHuman) || slices.Contains(plan.Recipients, st.Handle)) {
 					// The ordinary recipient loop already attempted the owner this pass.
 					continue
 				}
 				active[incident] = true
 				if _, sent := delivered[plan.deliveredPair(incident, reservedHuman)]; !sent {
-					if err := deliver(problem, reservedHuman, false); err != nil {
+					if err := deliver(problem, plan.deliveredPair(incident, reservedHuman), false); err != nil {
 						failures = append(failures, err)
 					}
 				}
@@ -363,9 +400,20 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			retainedSilence := openSilentRequests(report.Model)
 			openHeads := openPRHeads(report.Model)
 			githubIncomplete := githubSourceIncomplete(report.Model)
+			reconciliationUnknown := !reconciliationSourcesReady(report.Model, plan.Config, now)
 
 			for entry := range delivered {
 				if entry.Session != plan.Session {
+					continue
+				}
+				if reconciliationUnknown && strings.HasPrefix(entry.Incident, `["`+string(ProblemMergedPROpenBead)+`",`) {
+					continue
+				}
+				if !entry.ResetsAt.IsZero() {
+					if !entry.ResetsAt.Add(capResetDrift).After(now) {
+						delete(delivered, entry)
+						changed = true
+					}
 					continue
 				}
 				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
@@ -651,6 +699,7 @@ func (s Store) readDelivered() (map[deliveredEntry]time.Time, error) {
 		}
 		sentAt := pair.SentAt
 		pair.SentAt = time.Time{}
+		pair.ResetsAt = pair.ResetsAt.UTC()
 		set[pair] = sentAt
 	}
 	return set, nil

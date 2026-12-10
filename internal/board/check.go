@@ -46,6 +46,7 @@ const (
 	ProblemPRReadyToMerge       ProblemKind = "pr_ready_to_merge"
 	ProblemPRGreenNeedsApproval ProblemKind = "pr_green_needs_approval"
 	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"
+	ProblemMergedPROpenBead     ProblemKind = "merged_pr_open_bead"
 	// ProblemCardUnblocked and ProblemStackBaseMerged deliver each recorded transition to its assigned builder.
 	ProblemCardUnblocked   ProblemKind = "card_unblocked"
 	ProblemStackBaseMerged ProblemKind = "stack_base_merged"
@@ -76,8 +77,7 @@ func (p Problem) Incident() string {
 			parts = append(parts, "card", p.Session, p.Handle, p.CardID)
 		}
 	case ProblemAccountNearCap:
-		// A provider's reset timestamp can move by a second inside one
-		// period. A below-cap pass clears the delivered record instead.
+		// Delivery tracks the reset window separately from this account identity.
 		parts = append(parts, p.Account)
 	case ProblemSourceFailed:
 		parts = append(parts, p.Source)
@@ -89,7 +89,7 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.Session, p.Handle, p.CardID)
 	case ProblemReadyNotBegun, ProblemNotWorked, ProblemDecisionWithoutOptions, ProblemDoorWithoutGo, ProblemIdleSeatReadyWork:
 		parts = append(parts, p.Session, p.Handle, p.CardID)
-	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed, ProblemCardUnblocked, ProblemStackBaseMerged:
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemPRCIFailed, ProblemMergedPROpenBead, ProblemCardUnblocked, ProblemStackBaseMerged:
 		parts = append(parts, p.CardID)
 	case ProblemPRUnreviewed:
 		parts = append(parts, p.CardID)
@@ -202,6 +202,17 @@ func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
 	return p, true
 }
 
+func seatHoldsTrackerCard(cards map[string]*Card, seat string) bool {
+	for _, card := range cards {
+		for _, item := range card.Items {
+			if TrackerItemHeld(item, seat) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func Check(m Model, cfg Config, now time.Time) ([]Problem, error) {
 	return check(m, cfg, cfg.ReadyGrace, now, false)
 }
@@ -287,7 +298,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				modelStop:  st.ModelStop,
 			})
 		case StationStalled:
-			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))
+			text := fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy)
+			if doorbell := doorbellDeliverySummary(st.DoorbellDelivery, now); doorbell != "" {
+				text += " · " + doorbell
+			}
+			add(st, ProblemSeatStalled, "", text)
 		case StationLimit:
 			if len(st.Now) > 0 {
 				first := st.Now[0]
@@ -303,7 +318,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			// A free seat has no card in progress. A seat whose work is not
 			// measured never reads as neglecting ready work; its unread-mail
 			// stall, above, is evidence by itself.
-			hasStarted := false
+			hasStarted := seatHoldsTrackerCard(cards, st.Handle)
 			hasReady := false
 			for _, id := range st.Now {
 				if card, ok := cards[id]; ok {
@@ -336,7 +351,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 					}
 				}
 			}
-			if st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) && !st.hasProvenDoorbellWork() {
+			availableBuilder := st.Role != "lead" && st.Role != "coordinator" && st.Role != "reviewer"
+			if availableBuilder && st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) && !st.hasProvenDoorbellWork() {
 				idleSeats = append(idleSeats, st)
 				if !seenIdleLabel[seat] {
 					seenIdleLabel[seat] = true
@@ -344,7 +360,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				}
 			}
 		}
-		if silent, ok := checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now); ok {
+		for _, silent := range checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now) {
 			silent.Text += ownerWithdrawalAction(silent.Request, st, m.openWork)
 			if silent.CardID != "" && silent.Request == "" {
 				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
@@ -436,7 +452,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 			problems = append(problems, Problem{
 				Kind: ProblemDecisionWithoutOptions, CardID: card.ID, Handle: handle, Session: session,
-				Text: fmt.Sprintf("%s waits on a decision, and no question carries its options: the owner cannot answer it", cleanTitle(card.Title)),
+				ambiguousSession: len(card.Owners) > 0 && ownerSessionUnresolved(m, card.Owners[0]),
+				Text:             fmt.Sprintf("%s waits on a decision, and no question carries its options: the owner cannot answer it", cleanTitle(card.Title)),
 			})
 		}
 	}
@@ -461,6 +478,15 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			problem.Handle, problem.Session = ask.Owner.Handle, ask.Owner.Session
 		}
 		problems = append(problems, problem)
+	}
+	if reconciliationSourcesReady(m, cfg, now) {
+		for _, col := range m.Columns {
+			for _, card := range col.Cards {
+				if problem, ok := mergedPROpenBead(card, now); ok {
+					problems = append(problems, problem)
+				}
+			}
+		}
 	}
 	problems = append(problems, radarProblems(m, cfg, now)...)
 	slices.SortStableFunc(problems, func(a, b Problem) int {
@@ -504,7 +530,7 @@ func problemSeverity(k ProblemKind) int {
 		return 14
 	case ProblemReplyOverdue:
 		return 15
-	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval:
+	case ProblemPRReadyToMerge, ProblemPRGreenNeedsApproval, ProblemMergedPROpenBead:
 		return 16
 	case ProblemNewsOverdue:
 		return 17
@@ -528,6 +554,31 @@ func beadsSourceHealthy(sources []SourceView) bool {
 
 func participantMatchesSeat(p Participant, st Station) bool {
 	return p.Project == "" && p.Handle == st.Handle && p.Session == st.Session
+}
+
+// ownerSessionUnresolved preserves an unqualified owner that the roster
+// cannot map to exactly one session. An empty Session can still name a
+// unique base-root mailbox; multiple or no matches remain ambiguous.
+func ownerSessionUnresolved(m Model, owner Owner) bool {
+	if owner.Handle == "" || owner.Session != "" {
+		return false
+	}
+	sessions := map[string]bool{}
+	for _, roster := range m.Roster {
+		for _, agents := range [][]RosterAgent{roster.Agents, roster.Quiet} {
+			for _, agent := range agents {
+				if agent.Handle == owner.Handle {
+					sessions[agent.Session] = true
+				}
+			}
+		}
+	}
+	if len(sessions) > 0 {
+		return len(sessions) != 1
+	}
+	return !slices.ContainsFunc(m.Stations, func(st Station) bool {
+		return st.Session == "" && st.Handle == owner.Handle && st.HandleSessions == 1
+	})
 }
 
 func openWorkForSeat(m Model, st Station) []openWorkAsk {
@@ -683,13 +734,13 @@ func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) string {
 	return ""
 }
 
-func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) (Problem, bool) {
+func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) []Problem {
 	switch st.State {
 	case StationDialog, StationModelError, StationLimit, StationStalled:
-		return Problem{}, false
+		return nil
 	case StationUnknown:
 		if !st.Counted {
-			return Problem{}, false
+			return nil
 		}
 	}
 	workAsks := openWorkForSeat(m, st)
@@ -698,7 +749,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 		expiredCard, leaseExp = nil, time.Time{}
 	}
 	if len(workAsks) == 0 && expiredCard == nil {
-		return Problem{}, false
+		return nil
 	}
 	// A seat that stays in one turn past liveness_window without draining
 	// wake-eligible unread mail stays Working (or NotMeasured/Unknown) and
@@ -707,40 +758,44 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 		if oldestEligible, undrained := seatUndrainedMail(st, cfg, now); undrained {
 			unread := unreadLine(st.Eligible, oldestEligible, st.Passive)
 			if len(workAsks) > 0 {
-				ask := workAsks[0]
-				kind := workKindLabel(ask.Kind)
-				subject := cleanTitle(ask.Subject)
-				return Problem{
-					Kind:      ProblemSeatSilentOnWork,
-					Session:   st.Session,
-					Handle:    st.Handle,
-					Request:   ask.Key,
-					Text:      fmt.Sprintf("%s holds open %s %q with %s undrained (no drain since mail arrived)", dialogSeat, kind, subject, unread),
-					seatNudge: fmt.Sprintf("Open %s %q: %s undrained. Run `amq drain --for-turn`, then reply with status.", kind, subject, unread),
-				}, true
+				var out []Problem
+				for _, ask := range workAsks {
+					kind := workKindLabel(ask.Kind)
+					subject := cleanTitle(ask.Subject)
+					out = append(out, Problem{
+						Kind:      ProblemSeatSilentOnWork,
+						Session:   st.Session,
+						Handle:    st.Handle,
+						Request:   ask.Key,
+						Text:      fmt.Sprintf("%s holds open %s %q with %s undrained (no drain since mail arrived)", dialogSeat, kind, subject, unread),
+						seatNudge: fmt.Sprintf("Open %s %q: %s undrained. Run `amq drain --for-turn`, then reply with status.", kind, subject, unread),
+					})
+				}
+				return out
 			}
 			title := cleanTitle(expiredCard.Title)
-			return Problem{
+			return []Problem{{
 				Kind:      ProblemSeatSilentOnWork,
 				Session:   st.Session,
 				Handle:    st.Handle,
 				CardID:    expiredCard.ID,
 				Text:      fmt.Sprintf("%s holds %s (bead lease expired %s ago) with %s undrained (no drain since mail arrived)", seat, title, age(now.Sub(leaseExp)), unread),
 				seatNudge: fmt.Sprintf("Bead lease for %s expired %s ago; %s undrained. Finish or pause the turn, run `amq drain --for-turn`, and post status.", title, age(now.Sub(leaseExp)), unread),
-			}, true
+			}}
 		}
 	}
 	if st.State == StationWorking {
-		return Problem{}, false
+		return nil
 	}
 	latest := seatLatestEvidence(st)
 	if !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
-		return Problem{}, false
+		return nil
 	}
 	silenceClause := "with no activity observed"
 	if !latest.IsZero() {
 		silenceClause = "and shows no mail or usage for " + age(now.Sub(latest))
 	}
+	var out []Problem
 	for _, ask := range workAsks {
 		if ask.Opened.IsZero() || now.Sub(ask.Opened) <= cfg.LivenessWindow {
 			continue
@@ -748,28 +803,31 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 		kind := workKindLabel(ask.Kind)
 		subject := cleanTitle(ask.Subject)
 		openedAge := age(now.Sub(ask.Opened))
-		return Problem{
+		out = append(out, Problem{
 			Kind:      ProblemSeatSilentOnWork,
 			Session:   st.Session,
 			Handle:    st.Handle,
 			Request:   ask.Key,
 			Text:      fmt.Sprintf("%s holds open %s %q (%s) %s", dialogSeat, kind, subject, openedAge, silenceClause),
 			seatNudge: fmt.Sprintf("Open %s %q, opened %s ago. Run `amq drain --for-turn`, post status, or report a blocker.", kind, subject, openedAge),
-		}, true
+		})
+	}
+	if len(out) > 0 {
+		return out
 	}
 	if expiredCard != nil {
 		title := cleanTitle(expiredCard.Title)
 		expiredAge := age(now.Sub(leaseExp))
-		return Problem{
+		return []Problem{{
 			Kind:      ProblemSeatSilentOnWork,
 			Session:   st.Session,
 			Handle:    st.Handle,
 			CardID:    expiredCard.ID,
 			Text:      fmt.Sprintf("%s holds %s with bead lease expired %s ago %s", seat, title, expiredAge, silenceClause),
 			seatNudge: fmt.Sprintf("Bead lease for %s expired %s ago, inactive. Heartbeat or post status, or unclaim if stopped.", title, expiredAge),
-		}, true
+		}}
 	}
-	return Problem{}, false
+	return nil
 }
 
 func claimBeadCommand(card Card) string {
@@ -872,4 +930,64 @@ func idleSeatParticipants(seats []Station) []Participant {
 		out = append(out, Participant{Session: seat.Session, Handle: seat.Handle})
 	}
 	return out
+}
+
+// A fresh board publication may still contain an old cached GitHub read.
+func reconciliationSourcesReady(m Model, cfg Config, now time.Time) bool {
+	var github, beads bool
+	for _, src := range m.Sources {
+		if src.Name != "github" && src.Name != "beads" {
+			continue
+		}
+		if src.Status != StatusOK || src.Partial || src.ReadFailed || src.ObservedAt.IsZero() ||
+			src.ObservedAt.After(now) || now.Sub(src.ObservedAt) > FreshnessWindow(cfg) {
+			return false
+		}
+		if src.Name == "github" {
+			github = true
+		} else {
+			beads = true
+		}
+	}
+	return github && beads
+}
+
+// Flow already joined the linked PRs. A closed issue or a merge into a stack
+// branch can also place a card in Shipped, so require the actual merge facts.
+func mergedPROpenBead(card Card, now time.Time) (Problem, bool) {
+	if len(card.Items) == 0 {
+		return Problem{}, false
+	}
+	bead := card.Items[0]
+	if bead.Ref.Kind != RefBead || bead.Source != "beads" || evidenceValue(bead, "status") != "in_progress" {
+		return Problem{}, false
+	}
+	var candidates []string
+	number := ""
+	pastGrace := false
+	for _, it := range card.Items {
+		if it.Source != "github" || ForgeType(it) != ForgePullRequest {
+			continue
+		}
+		if it.State != StateDone {
+			return Problem{}, false
+		}
+		pr, ok := radarFromItem(it)
+		if !ok || pr.mergedAt.IsZero() || evidenceValue(it, "default_base_merge") != "true" {
+			continue
+		}
+		number = fmt.Sprint(pr.number)
+		candidates = append(candidates, pr.repo+"#"+number)
+		pastGrace = pastGrace || now.Sub(pr.mergedAt) > 10*time.Minute
+	}
+	if !pastGrace {
+		return Problem{}, false
+	}
+	if len(candidates) > 1 {
+		slices.Sort(candidates)
+		number = "<accepted-PR-number>"
+	}
+	return Problem{Kind: ProblemMergedPROpenBead, CardID: card.ID, Text: fmt.Sprintf(
+		"%s (%s) is still in progress after a default-branch merge: %s. Verify any pending live acceptance, run `amq dispatch finish %s --pr %s` for the accepted PR, or track a follow-up repair PR.",
+		bead.Ref.ID, cleanTitle(card.Title), strings.Join(candidates, ", "), bead.Ref.ID, number)}, true
 }
