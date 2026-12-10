@@ -24,15 +24,38 @@ func resolveDeclaredSeatFacts(record *team.Record, base string) error {
 		return ActionRequiredError("open declared session %s: %v", record.Session, err)
 	}
 	defer func() { _ = root.Close() }()
-	declarations := roster.Declarations{roster.Read(base), roster.ReadDeliveryRoot(root)}
+	baseIdentity, err := fsq.SnapshotDeliveryRoot(base)
+	if err != nil {
+		return ActionRequiredError("open base roster identities: %v", err)
+	}
+	baseRoot, err := fsq.OpenDeliveryRoot(base, baseIdentity)
+	if err != nil {
+		return ActionRequiredError("open base roster identities: %v", err)
+	}
+	defer func() { _ = baseRoot.Close() }()
+	baseRoster := roster.Read(base)
+	sessionRoster := roster.ReadDeliveryRoot(root)
+	declarations := roster.Declarations{baseRoster, sessionRoster}
 	if err := declarations.Err(); err != nil {
 		return ActionRequiredError("read the live roster: %v", err)
 	}
 	resolve := func(seat *team.Seat, lead bool) error {
-		if !declarations.Declares(seat.Handle) {
+		if err := fsq.ValidateHandle(seat.Handle); err != nil {
+			return UsageError("handle %q: %v", seat.Handle, err)
+		}
+		if seat.Handle == reservedHumanHandle {
+			return UsageError("handle %s is reserved for the owner and cannot be a declared seat", seat.Handle)
+		}
+		identityRoot := root
+		switch {
+		case (roster.Declarations{sessionRoster}).Declares(seat.Handle):
+			// Session handles use session identity records.
+		case (roster.Declarations{baseRoster}).Declares(seat.Handle):
+			identityRoot = baseRoot
+		default:
 			return UsageError("handle %s is not in the live session or base roster", seat.Handle)
 		}
-		observed, readErr := agentidentity.ReadPinned(root, seat.Handle)
+		observed, readErr := agentidentity.ReadPinned(identityRoot, seat.Handle)
 		live := readErr == nil
 		if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 			return ActionRequiredError("identity for handle %s: %v", seat.Handle, readErr)
@@ -47,10 +70,20 @@ func resolveDeclaredSeatFacts(record *team.Record, base string) error {
 				if role == "coordinator" || lead && role != "" && role != "lead" || !lead && role == "lead" {
 					return UsageError("role for handle %s conflicts with its live identity role %q", seat.Handle, role)
 				}
-				if seat.Worktree != "" && observed.Launch.Cwd != "" && filepath.Clean(seat.Worktree) != filepath.Clean(observed.Launch.Cwd) {
-					return UsageError("worktree for handle %s conflicts with its live identity", seat.Handle)
-				}
-				if seat.Worktree == "" {
+				if seat.Worktree != "" && observed.Launch.Cwd != "" {
+					suppliedWorktree, err := cleanTeamDirectory(seat.Handle, "worktree", seat.Worktree)
+					if err != nil {
+						return err
+					}
+					observedWorktree, err := cleanTeamDirectory(seat.Handle, "worktree", observed.Launch.Cwd)
+					if err != nil {
+						return err
+					}
+					if suppliedWorktree != observedWorktree {
+						return UsageError("worktree for handle %s conflicts with its live identity", seat.Handle)
+					}
+					seat.Worktree = suppliedWorktree
+				} else if seat.Worktree == "" {
 					seat.Worktree = observed.Launch.Cwd
 				}
 			}
@@ -77,10 +110,16 @@ func resolveDeclaredSeatFacts(record *team.Record, base string) error {
 	if err := resolve(&record.Lead, true); err != nil {
 		return err
 	}
+	coderWorktrees := make(map[string]string, len(record.Coders))
 	for i := range record.Coders {
 		if err := resolve(&record.Coders[i], false); err != nil {
 			return err
 		}
+		worktree := record.Coders[i].Worktree
+		if other, exists := coderWorktrees[worktree]; exists {
+			return UsageError("worktree for handle %s is already used by coder %s; coders must have distinct worktrees", record.Coders[i].Handle, other)
+		}
+		coderWorktrees[worktree] = record.Coders[i].Handle
 	}
 	if record.Repo != "" {
 		repo, err := cleanTeamDirectory(record.Lead.Handle, "repo", record.Repo)
@@ -89,17 +128,34 @@ func resolveDeclaredSeatFacts(record *team.Record, base string) error {
 		}
 		record.Repo = repo
 	}
-	top, err := workspace.TopLevel(record.Lead.Worktree)
+	repo, err := declaredMainWorktree(record.Lead.Worktree)
 	if err == nil {
-		top = filepath.Clean(top)
-		if record.Repo != "" && record.Repo != top {
-			return UsageError("repo for handle %s conflicts with the lead worktree's Git root %q", record.Lead.Handle, top)
+		if record.Repo != "" && record.Repo != repo {
+			return UsageError("repo for handle %s conflicts with the lead repository's main worktree %q", record.Lead.Handle, repo)
 		}
-		record.Repo = top
+		record.Repo = repo
 	} else if record.Repo == "" {
 		return UsageError("repo for handle %s cannot be derived from %q: %v; use --repo", record.Lead.Handle, record.Lead.Worktree, err)
 	}
 	return nil
+}
+
+func declaredMainWorktree(leadWorktree string) (string, error) {
+	if _, err := workspace.TopLevel(leadWorktree); err != nil {
+		return "", err
+	}
+	worktrees, err := workspace.List(leadWorktree)
+	if err != nil {
+		return "", err
+	}
+	if len(worktrees) == 0 {
+		return "", errors.New("Git returned no worktrees")
+	}
+	main, err := filepath.EvalSymlinks(worktrees[0])
+	if err != nil {
+		return "", err
+	}
+	return filepath.Clean(main), nil
 }
 
 func cleanTeamDirectory(handle, field, path string) (string, error) {
@@ -107,7 +163,7 @@ func cleanTeamDirectory(handle, field, path string) (string, error) {
 		return "", UsageError("%s for handle %s is required; no live identity value is available", field, handle)
 	}
 	if !filepath.IsAbs(path) || filepath.Clean(path) != path {
-		return "", UsageError("%s for handle %s must be a clean absolute path", field, handle)
+		return "", UsageError("%s for handle %s must be an absolute path", field, handle)
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -116,5 +172,18 @@ func cleanTeamDirectory(handle, field, path string) (string, error) {
 	if !info.IsDir() {
 		return "", UsageError("%s for handle %s is not a directory", field, handle)
 	}
-	return path, nil
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", UsageError("%s for handle %s: %v", field, handle, err)
+	}
+	if field == "worktree" {
+		home, homeErr := os.UserHomeDir()
+		if resolvedHome, err := filepath.EvalSymlinks(home); homeErr == nil && err == nil {
+			home = resolvedHome
+		}
+		if resolved == string(filepath.Separator) || homeErr == nil && filepath.Clean(home) != "" && resolved == filepath.Clean(home) {
+			return "", UsageError("worktree for handle %s must not be the filesystem root or home folder", handle)
+		}
+	}
+	return filepath.Clean(resolved), nil
 }

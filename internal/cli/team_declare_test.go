@@ -61,14 +61,19 @@ func newTeamDeclareFixture(t *testing.T) *teamDeclareFixture {
 
 func (f *teamDeclareFixture) publish(t *testing.T, handle, program, role, model, cwd string) {
 	t.Helper()
-	if err := fsq.EnsureAgentDirs(f.root, handle); err != nil {
+	publishDeclaredIdentity(t, f.root, handle, program, role, model, cwd)
+}
+
+func publishDeclaredIdentity(t *testing.T, rootPath, handle, program, role, model, cwd string) {
+	t.Helper()
+	if err := fsq.EnsureAgentDirs(rootPath, handle); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := fsq.SnapshotDeliveryRoot(f.root)
+	identity, err := fsq.SnapshotDeliveryRoot(rootPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, err := fsq.OpenDeliveryRoot(f.root, identity)
+	root, err := fsq.OpenDeliveryRoot(rootPath, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,6 +206,20 @@ func TestTeamDeclareRefusesIdentityConflicts(t *testing.T) {
 	})
 }
 
+func TestTeamDeclareRefusesCoderRoleConflicts(t *testing.T) {
+	for _, role := range []string{"coordinator", "lead"} {
+		t.Run(role, func(t *testing.T) {
+			fixture := newTeamDeclareFixture(t)
+			fixture.publish(t, "writer", "codex", role, "gpt-astra", fixture.repo)
+			_, err := runDeclaredTeam(t, fixture.args())
+			if err == nil || !strings.Contains(err.Error(), "role") || !strings.Contains(err.Error(), "writer") {
+				t.Fatalf("coder role conflict = %v", err)
+			}
+			fixture.requireNoRecord(t)
+		})
+	}
+}
+
 func TestTeamDeclareRefusesInvalidRosterProgramAndModel(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -221,7 +240,7 @@ func TestTeamDeclareRefusesInvalidRosterProgramAndModel(t *testing.T) {
 		}, want: "duplicate declared seat handle"},
 		{name: "repo conflict", args: func(f *teamDeclareFixture) []string {
 			return []string{"--lead", "director=opus", "--repo", filepath.Dir(f.repo), "alpha"}
-		}, want: "conflicts with the lead worktree"},
+		}, want: "main worktree"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			fixture := newTeamDeclareFixture(t)
@@ -255,6 +274,11 @@ func TestTeamDeclareRejectsInvalidFileMetadata(t *testing.T) {
 		name, data, want string
 	}{
 		{name: "caller timestamp", data: `{"created_utc":"2020-01-01T00:00:00Z"}`, want: "timestamps"},
+		{name: "caller close timestamp", data: `{"closed_utc":"2020-01-01T00:00:00Z"}`, want: "timestamps"},
+		{name: "caller subject digest", data: `{"subject_digest":"sha256:abc"}`, want: "subject digest"},
+		{name: "duplicate key", data: `{"lead":{"handle":"director","model":"opus","model":"sonnet"}}`, want: "duplicate_json_key"},
+		{name: "case variant duplicate key", data: `{"lead":{"handle":"director","model":"opus","Model":"sonnet"}}`, want: "duplicate_json_key"},
+		{name: "invalid UTF-8", data: "{\xff}", want: "UTF-8"},
 		{name: "launched origin", data: `{"origin":"launched"}`, want: "origin"},
 		{name: "unknown field", data: `{"unknown":true}`, want: "unknown field"},
 		{name: "trailing JSON", data: `{} {}`, want: "trailing JSON"},
@@ -288,6 +312,33 @@ func TestTeamDeclareRejectsFileCombinedWithSeatFlags(t *testing.T) {
 	fixture.requireNoRecord(t)
 }
 
+func TestTeamDeclareRejectsUnknownAndDuplicateFactFlags(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		args func(*teamDeclareFixture) []string
+		want string
+	}{
+		{name: "duplicate program", args: func(f *teamDeclareFixture) []string {
+			return []string{"--lead", "other=opus", "--program", "other=claude", "--program", "other=claude", "--worktree", "other=" + f.repo, "alpha"}
+		}, want: "duplicate program"},
+		{name: "duplicate worktree", args: func(f *teamDeclareFixture) []string {
+			return []string{"--lead", "other=opus", "--program", "other=claude", "--worktree", "other=" + f.repo, "--worktree", "other=" + f.repo, "alpha"}
+		}, want: "duplicate worktree"},
+		{name: "fact for unknown seat", args: func(f *teamDeclareFixture) []string {
+			return []string{"--lead", "director=opus", "--program", "stranger=claude", "alpha"}
+		}, want: "undeclared handle stranger"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamDeclareFixture(t)
+			_, err := runDeclaredTeam(t, test.args(fixture))
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("fact flag error = %v, want %q", err, test.want)
+			}
+			fixture.requireNoRecord(t)
+		})
+	}
+}
+
 func TestTeamDeclareReplayAndModelChangePreserveHistory(t *testing.T) {
 	fixture := newTeamDeclareFixture(t)
 	if _, err := runDeclaredTeam(t, fixture.args()); err != nil {
@@ -297,8 +348,16 @@ func TestTeamDeclareReplayAndModelChangePreserveHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := runDeclaredTeam(t, fixture.args()); err != nil {
+	out, err := runDeclaredTeam(t, append([]string{"--json"}, fixture.args()...))
+	if err != nil {
 		t.Fatalf("identical replay = %v", err)
+	}
+	var stored, replay map[string]any
+	if err := json.Unmarshal(before, &stored); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(out), &replay); err != nil || replay["created_utc"] != stored["created_utc"] {
+		t.Fatalf("replay changed the reported declaration time: stored=%s replay=%s, error=%v", before, out, err)
 	}
 	after, err := os.ReadFile(fixture.recordPath())
 	if err != nil || !bytes.Equal(before, after) {
@@ -346,6 +405,27 @@ func TestTeamDeclareRefusesExistingLaunchedAndDifferentRecords(t *testing.T) {
 			t.Fatalf("launched record changed: %v", err)
 		}
 	})
+	t.Run("closed declared", func(t *testing.T) {
+		fixture := newTeamDeclareFixture(t)
+		if _, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "alpha"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := team.CloseDeclaredRecord(fixture.base, "alpha"); err != nil {
+			t.Fatal(err)
+		}
+		before, err := os.ReadFile(fixture.recordPath())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = runDeclaredTeam(t, []string{"--lead", "other=opus", "alpha"})
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "cannot be declared again") {
+			t.Fatalf("closed declaration error = %v, code=%d", err, GetExitCode(err))
+		}
+		after, err := os.ReadFile(fixture.recordPath())
+		if err != nil || !bytes.Equal(before, after) {
+			t.Fatalf("closed declaration changed bytes: %v", err)
+		}
+	})
 	t.Run("different declared seats", func(t *testing.T) {
 		fixture := newTeamDeclareFixture(t)
 		if _, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "alpha"}); err != nil {
@@ -356,7 +436,7 @@ func TestTeamDeclareRefusesExistingLaunchedAndDifferentRecords(t *testing.T) {
 			t.Fatal(err)
 		}
 		_, err = runDeclaredTeam(t, []string{"--lead", "other=opus", "--program", "other=claude", "--worktree", "other=" + fixture.repo, "alpha"})
-		if GetExitCode(err) != ExitActionRequired {
+		if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "close this team record and declare a new session") {
 			t.Fatalf("different declaration error = %v, code=%d", err, GetExitCode(err))
 		}
 		after, err := os.ReadFile(fixture.recordPath())
@@ -381,15 +461,23 @@ func TestTeamDeclareRefusesLiveBindingAndAgentOwnerOverride(t *testing.T) {
 		}
 		fixture.requireNoRecord(t)
 	})
-	t.Run("agent owner override", func(t *testing.T) {
-		fixture := newTeamDeclareFixture(t)
-		t.Setenv(envMe, "worker")
-		_, err := runDeclaredTeam(t, append([]string{"--me", reservedHumanHandle}, fixture.args()...))
-		if GetExitCode(err) != ExitContextMismatch {
-			t.Fatalf("owner override error = %v, code=%d", err, GetExitCode(err))
-		}
-		fixture.requireNoRecord(t)
-	})
+	for _, test := range []struct {
+		name  string
+		actor string
+	}{
+		{name: "agent owner override", actor: reservedHumanHandle},
+		{name: "empty agent owner override", actor: ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamDeclareFixture(t)
+			t.Setenv(envMe, "worker")
+			_, err := runDeclaredTeam(t, append([]string{"--me", test.actor}, fixture.args()...))
+			if GetExitCode(err) != ExitContextMismatch {
+				t.Fatalf("owner override error = %v, code=%d", err, GetExitCode(err))
+			}
+			fixture.requireNoRecord(t)
+		})
+	}
 }
 
 func TestTeamDeclareRepoFallbackRequiresExplicitRepo(t *testing.T) {
@@ -403,8 +491,133 @@ func TestTeamDeclareRepoFallbackRequiresExplicitRepo(t *testing.T) {
 	if _, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "--repo", plain, "alpha"}); err != nil {
 		t.Fatalf("explicit repo fallback = %v", err)
 	}
+	wantRepo, err := filepath.EvalSymlinks(plain)
+	if err != nil {
+		t.Fatal(err)
+	}
 	record, err := team.ReadRecord(fixture.base, "alpha")
-	if err != nil || record.Repo != plain {
+	if err != nil || record.Repo != wantRepo {
 		t.Fatalf("explicit repo = %+v, error=%v", record, err)
 	}
+}
+
+func TestTeamDeclareReadsBaseRosterIdentityFromBaseRoot(t *testing.T) {
+	t.Run("valid base seat", func(t *testing.T) {
+		fixture := newTeamDeclareFixture(t)
+		publishDeclaredIdentity(t, fixture.base, "hub", "claude", "coder", "opus", fixture.repo)
+		if _, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "--coder", "hub=opus", "alpha"}); err != nil {
+			t.Fatal(err)
+		}
+		record, err := team.ReadRecord(fixture.base, "alpha")
+		if err != nil || len(record.Coders) != 1 || record.Coders[0].Program != "claude" || record.Coders[0].Worktree != fixture.repo {
+			t.Fatalf("base identity declaration = %+v, error=%v", record, err)
+		}
+	})
+	t.Run("conflicting base seat", func(t *testing.T) {
+		fixture := newTeamDeclareFixture(t)
+		publishDeclaredIdentity(t, fixture.base, "hub", "claude", "coordinator", "sonnet", fixture.repo)
+		_, err := runDeclaredTeam(t, []string{
+			"--lead", "director=opus", "--coder", "hub=gpt-5.5",
+			"--program", "hub=codex", "--worktree", "hub=" + fixture.repo, "alpha",
+		})
+		if err == nil || !strings.Contains(err.Error(), "program") || !strings.Contains(err.Error(), "hub") {
+			t.Fatalf("base identity conflict = %v", err)
+		}
+		fixture.requireNoRecord(t)
+	})
+}
+
+func TestTeamDeclareUsesMainRepositoryForLinkedWorktree(t *testing.T) {
+	fixture := newTeamDeclareFixture(t)
+	commit := exec.Command("git", "-C", fixture.repo,
+		"-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+		"commit", "--allow-empty", "-m", "fixture")
+	if output, err := commit.CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v: %s", err, output)
+	}
+	linked := filepath.Join(t.TempDir(), "linked")
+	if output, err := exec.Command("git", "-C", fixture.repo, "worktree", "add", "--detach", linked, "HEAD").CombinedOutput(); err != nil {
+		t.Fatalf("git worktree add: %v: %s", err, output)
+	}
+	linked, err := filepath.EvalSymlinks(linked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.publish(t, "director", "claude", "lead", "opus", linked)
+	if _, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "--repo", fixture.repo, "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := team.ReadRecord(fixture.base, "alpha")
+	if err != nil || record.Repo != fixture.repo || record.Lead.Worktree != linked {
+		t.Fatalf("linked worktree declaration = %+v, error=%v", record, err)
+	}
+}
+
+func TestTeamDeclareResolvesSymlinkedWorktree(t *testing.T) {
+	fixture := newTeamDeclareFixture(t)
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(fixture.repo, alias); err != nil {
+		t.Fatal(err)
+	}
+	fixture.publish(t, "director", "claude", "lead", "opus", alias)
+	if _, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "alpha"}); err != nil {
+		t.Fatal(err)
+	}
+	record, err := team.ReadRecord(fixture.base, "alpha")
+	if err != nil || record.Lead.Worktree != fixture.repo {
+		t.Fatalf("symlinked worktree = %+v, error=%v", record.Lead, err)
+	}
+	fixture.publish(t, "director", "claude", "lead", "opus", fixture.repo)
+	if _, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "--worktree", "director=" + alias, "alpha"}); err != nil {
+		t.Fatalf("equivalent symlink and resolved worktrees conflicted: %v", err)
+	}
+}
+
+func TestTeamDeclareRefusesUnsafeOrSharedWorktrees(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		path func(*testing.T) string
+	}{
+		{name: "filesystem root", path: func(*testing.T) string { return string(filepath.Separator) }},
+		{name: "home folder", path: func(t *testing.T) string {
+			home, err := os.UserHomeDir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			return home
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fixture := newTeamDeclareFixture(t)
+			fixture.publish(t, "director", "claude", "lead", "opus", test.path(t))
+			_, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "alpha"})
+			if err == nil || !strings.Contains(err.Error(), "must not be the filesystem root or home folder") {
+				t.Fatalf("unsafe worktree error = %v", err)
+			}
+			fixture.requireNoRecord(t)
+		})
+	}
+	t.Run("two coders share", func(t *testing.T) {
+		fixture := newTeamDeclareFixture(t)
+		_, err := runDeclaredTeam(t, []string{
+			"--lead", "director=opus", "--coder", "writer=gpt-astra", "--coder", "other=gpt-astra",
+			"--program", "other=codex", "--worktree", "other=" + fixture.repo, "alpha",
+		})
+		if err == nil || !strings.Contains(err.Error(), "coders must have distinct worktrees") {
+			t.Fatalf("shared coder worktree error = %v", err)
+		}
+		fixture.requireNoRecord(t)
+	})
+}
+
+func TestTeamDeclareNamesReservedHumanSeatHandle(t *testing.T) {
+	fixture := newTeamDeclareFixture(t)
+	_, err := runDeclaredTeam(t, []string{
+		"--lead", reservedHumanHandle + "=opus", "--program", reservedHumanHandle + "=claude",
+		"--worktree", reservedHumanHandle + "=" + fixture.repo, "alpha",
+	})
+	if err == nil || !strings.Contains(err.Error(), "handle "+reservedHumanHandle) || strings.Contains(err.Error(), "invalid seat 0") {
+		t.Fatalf("reserved handle error = %v", err)
+	}
+	fixture.requireNoRecord(t)
 }

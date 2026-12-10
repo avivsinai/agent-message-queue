@@ -12,9 +12,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/launchapi"
 )
 
 const maxTeamDeclarationFileBytes = 256 << 10
@@ -57,7 +59,7 @@ func runTeamDeclare(args []string) error {
 	flags.Var(&programs, "program", "Observed-program fallback as HANDLE=PROGRAM")
 	flags.Var(&worktrees, "worktree", "Working-directory fallback as HANDLE=PATH")
 	file := flags.String("file", "", "Read the declaration from a JSON file")
-	repo := flags.String("repo", "", "Repository root when it cannot be derived from the lead's worktree")
+	repo := flags.String("repo", "", "Repository main worktree when Git cannot derive it")
 	usage := usageWithFlags(flags, "amq team declare [options] <session>",
 		"Declare the lead, coders, programs, worktrees, and exact models of an existing fleet.",
 		"Handles must belong to the live session or base roster. Identity records supply observed facts; input may fill only missing facts and must not conflict.",
@@ -68,7 +70,7 @@ func runTeamDeclare(args []string) error {
 	if flags.NArg() != 1 || strings.TrimSpace(flags.Arg(0)) == "" {
 		return UsageError("amq team declare requires exactly one session name")
 	}
-	if err := guardTeamRecordOwner(common.Me); err != nil {
+	if err := guardTeamRecordOwner(common.Root, common.Me); err != nil {
 		return err
 	}
 	session := flags.Arg(0)
@@ -103,6 +105,9 @@ func runTeamDeclare(args []string) error {
 		return UsageError("%v", err)
 	}
 	if err := team.EnsureRecord(base, record); err != nil {
+		if errors.Is(err, team.ErrRecordExists) && existing.Origin == team.OriginDeclared {
+			return ActionRequiredError("%v; close this team record and declare a new session", err)
+		}
 		if errors.Is(err, team.ErrRecordExists) || errors.Is(err, team.ErrRecordUnreadable) || errors.Is(err, team.ErrLaunchBindingExists) {
 			return ActionRequiredError("%v", err)
 		}
@@ -127,6 +132,12 @@ func teamDeclarationInput(session, file, repo string, lead, coders, programs, wo
 		data, err := fsq.ReadRegularNoFollowBounded(file, maxTeamDeclarationFileBytes)
 		if err != nil {
 			return record, UsageError("read team declaration file: %v", err)
+		}
+		if !utf8.Valid(data) {
+			return record, UsageError("invalid team declaration file: input is not valid UTF-8")
+		}
+		if err := launchapi.RejectDuplicateJSONKeys(json.NewDecoder(bytes.NewReader(data))); err != nil {
+			return record, UsageError("invalid team declaration file: %v", err)
 		}
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		decoder.DisallowUnknownFields()

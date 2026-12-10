@@ -28,16 +28,20 @@ amq team declare --lead captain=opus --coder builder=gpt-astra collab
 ```
 
 Every handle must be in the session or base roster. `agentidentity` supplies the
-observed program and working directory. Use repeated `--program HANDLE=PROGRAM`
-and `--worktree HANDLE=PATH` only to fill missing facts. Input that conflicts
-with a live identity is refused. Known live roles must agree with the declared
-lead/coder role, and coordinators cannot be declared as lead or coder. A missing
-identity record needs all program and worktree facts in the input; no provider
-or path is inferred.
+observed program and working directory from the roster root that declares the
+handle. Use repeated `--program HANDLE=PROGRAM` and `--worktree HANDLE=PATH`
+only to fill missing facts. Input that conflicts with a live identity is
+refused. Known live roles must agree with the declared lead/coder role, and
+coordinators cannot be declared as lead or coder. A missing identity record
+needs all program and worktree facts in the input; no provider or path is
+inferred.
 
-The repository is the lead worktree's Git top level. Use `--repo PATH` when Git
-cannot derive it. Each model must pass its program's launch-layer validation.
-The exact supplied model string is stored; declaration does not normalize it.
+Worktree symlinks are resolved. Dirty worktrees are valid, but the filesystem
+root and home folder are refused. Each coder needs a distinct worktree. The
+repository is the main worktree of the lead's Git repository, including when
+the lead uses a linked worktree. Use `--repo PATH` when Git cannot derive it.
+Each model must pass its program's launch-layer validation. The exact supplied
+model string is stored; declaration does not normalize it.
 
 `--file team.json` accepts the same record shape instead of seat flags:
 
@@ -53,7 +57,8 @@ The exact supplied model string is stored; declaration does not normalize it.
 
 The file may also supply `repo` and per-seat `program` and `worktree` facts.
 It cannot supply timestamps, model history, or a subject digest. The command
-refuses `--file` combined with seat flags.
+refuses `--file` combined with seat flags. JSON must be valid UTF-8 and cannot
+contain duplicate object keys, including case variants.
 
 History starts at the record's declaration time and has no value before it.
 An identical replay preserves the original timestamp and bytes. A later model

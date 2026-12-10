@@ -110,9 +110,11 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 	for _, test := range []struct {
 		name, me, marker string
 		asOwner          bool
+		emptyActor       bool
 	}{
 		{name: "agent mailbox", me: "worker"},
 		{name: "explicit owner override", me: "worker", asOwner: true},
+		{name: "empty actor override", me: "worker", emptyActor: true},
 		{name: "agent harness marker", me: reservedHumanHandle, marker: "native-session"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -123,6 +125,9 @@ func TestTeamCloseRefusesLaunchedRecordsAndAgentShells(t *testing.T) {
 			args := []string{"alpha"}
 			if test.asOwner {
 				args = []string{"--me", reservedHumanHandle, "alpha"}
+			}
+			if test.emptyActor {
+				args = []string{"--me", "", "alpha"}
 			}
 			err := runTeamClose(args)
 			if exitCode := GetExitCode(err); exitCode != ExitContextMismatch {

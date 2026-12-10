@@ -1549,7 +1549,7 @@ Options:
   -program value
         Observed-program fallback as HANDLE=PROGRAM
   -repo string
-        Repository root when it cannot be derived from the lead's worktree
+        Repository main worktree when Git cannot derive it
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict

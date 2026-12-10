@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const (
@@ -487,6 +489,9 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	if !reflect.DeepEqual(fresh.Argv, []string{executable, "--model", "provider/model:high", "--session-id", fresh.ConversationID}) || fresh.ConversationID != "cbecbfce-48c3-8589-a6db-a9201a42f9f6" {
 		t.Fatalf("fresh plan = %#v", fresh)
 	}
+	if fresh.EnvOverlay[sessionguard.PiSessionEnv] != fresh.ConversationID {
+		t.Fatalf("fresh Pi agent marker = %#v", fresh.EnvOverlay)
+	}
 	for _, model := range []string{"", "-x"} {
 		invalid := request
 		invalid.CommittedArgs = []string{"--model", model}
@@ -521,6 +526,9 @@ func TestPiPlansMintAndResumeExactSessionID(t *testing.T) {
 	}
 	if !reflect.DeepEqual(resume.Argv, []string{executable, "--model", "provider/model:high", "--session-id", testConversationID}) || resume.DynamicArgv[0].Kind != DynamicArgConversationID {
 		t.Fatalf("resume plan = %#v", resume)
+	}
+	if resume.EnvOverlay[sessionguard.PiSessionEnv] != testConversationID {
+		t.Fatalf("resume Pi agent marker = %#v", resume.EnvOverlay)
 	}
 	withResumeInput := request
 	withResumeInput.ResumeInput = &InitialInputRequest{Kind: InitialInputArgument, Value: "continue the seat", SHA256: initialInputDigest("continue the seat")}

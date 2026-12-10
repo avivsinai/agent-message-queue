@@ -7,7 +7,6 @@ import (
 	"os"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -32,12 +31,9 @@ func guardDeclaredTeamLaunch(base, session string) error {
 	return nil
 }
 
-func guardTeamRecordOwner(me string) error {
-	if err := guardReservedOwnerHandle(me); err != nil {
+func guardTeamRecordOwner(root, me string) error {
+	if err := guardOwnerProofWrite(root, me); err != nil {
 		return err
-	}
-	if sessionguard.InAgentSession() {
-		return ContextMismatchError("team records must be changed from the owner shell, not inside an agent session")
 	}
 	if me != "" && me != reservedHumanHandle {
 		return ContextMismatchError("team records must be changed by %q or an unpinned owner shell", reservedHumanHandle)
@@ -79,7 +75,7 @@ func runTeamClose(args []string) error {
 		return UsageError("amq team close requires exactly one session name")
 	}
 	session := fs.Arg(0)
-	if err := guardTeamRecordOwner(common.Me); err != nil {
+	if err := guardTeamRecordOwner(common.Root, common.Me); err != nil {
 		return err
 	}
 	_, base, err := resolveTeamSession(common, session)

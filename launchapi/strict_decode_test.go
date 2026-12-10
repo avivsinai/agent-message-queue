@@ -8,14 +8,23 @@ import (
 )
 
 func TestStrictJSONDuplicateKeyReturnsTypedCode(t *testing.T) {
-	var decoded map[string]int
-	err := decodeStrictJSON([]byte(`{"outer":{"Key":1,"Key":2}}`), &decoded)
-	var strictErr *StrictJSONError
-	if !errors.As(err, &strictErr) || strictErr.Code != StrictJSONDuplicateKey {
-		t.Fatalf("duplicate error = %v, typed=%#v; want code %q", err, strictErr, StrictJSONDuplicateKey)
-	}
-	if strictErr.Path != "$.outer" || strictErr.Key != "Key" {
-		t.Fatalf("duplicate location = %#v; want $.outer/Key", strictErr)
+	for _, test := range []struct {
+		name, input, wantKey string
+	}{
+		{name: "exact", input: `{"outer":{"Key":1,"Key":2}}`, wantKey: "Key"},
+		{name: "case variant", input: `{"outer":{"Key":1,"key":2}}`, wantKey: "key"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var decoded map[string]int
+			err := decodeStrictJSON([]byte(test.input), &decoded)
+			var strictErr *StrictJSONError
+			if !errors.As(err, &strictErr) || strictErr.Code != StrictJSONDuplicateKey {
+				t.Fatalf("duplicate error = %v, typed=%#v; want code %q", err, strictErr, StrictJSONDuplicateKey)
+			}
+			if strictErr.Path != "$.outer" || strictErr.Key != test.wantKey {
+				t.Fatalf("duplicate location = %#v; want $.outer/%s", strictErr, test.wantKey)
+			}
+		})
 	}
 }
 
