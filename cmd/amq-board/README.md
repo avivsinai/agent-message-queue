@@ -126,7 +126,7 @@ lead worktree.
 Configure at least one launcher per repository. Setup picks the first
 configured available managed launcher. `commands` alone is refused. Up to six
 coders are admitted. Name and Mission are required; Mission is limited to 4000
-UTF-8 bytes. The browser sends only these owner choices and model aliases,
+characters. The browser sends only these owner choices and model aliases,
 never project paths, worktree paths, a roster, arbitrary harness arguments,
 or trust digests. It uses the existing authenticated `/actions` endpoint.
 
@@ -176,6 +176,25 @@ not re-executed automatically. A terminal replay returns the saved result
 without creating seats or resending Mission. Inspect the exact session, setup,
 launch journal, outbox, and owner-action record before recovering an
 indeterminate action.
+
+Continue a saved, non-inflight stage by sending the exact original payload with
+the same action ID. A new ID does not continue the attempt: once
+`<hub>/<team>` exists, it is refused as an existing team. Before Mission starts,
+the result names the failed step but has no lead-thread command because that
+thread does not exist yet. `check_thread` appears only for `mission-sending` and
+later stages.
+
+For an abandoned attempt, first prove that launch Apply and Mission did not
+commit. Then remove the child `<hub>/<team>` (which includes
+`extensions/teams/fleet.json`), the action record
+`<hub>/extensions/board/owner-actions/<action-id>.json`, and only the
+`.amqrc` and `.amq/launch.json` files that this action created in the selected
+project. Preserve the hub's `meta/config.json` and every pre-existing project
+declaration. After launch Apply or Mission, do not use this cleanup path and do
+not start another team with the same name. Inspect the child launch journal,
+Mission outbox, owner-action record, and
+`<hub>/extensions/amq-team/teams/<team>.json` if present; use their typed
+recovery path instead.
 
 ## The card
 

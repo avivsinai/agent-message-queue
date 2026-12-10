@@ -363,6 +363,7 @@
     if (!config || !config.available) { return; }
     var nameField = document.getElementById("newteam-name");
     var missionField = document.getElementById("newteam-mission");
+    var missionCount = page.querySelector("[data-new-team-mission-count]");
     var repoField = document.getElementById("newteam-repo");
     var rows = page.querySelector("[data-new-team-coders]");
     var add = page.querySelector(".newteam-add");
@@ -451,11 +452,11 @@
     function signature(value) {
       return JSON.stringify({schema_version:1, name:value.name, repository:value.repository, mission:value.mission, coders:value.coders.map(function (alias) { return {model:alias}; })});
     }
-    function issue(value, bytes) {
+    function issue(value, characters) {
       if (!/^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/.test(value.name) || value.name === "collab") { return value.name === "collab" ? "Choose a name other than collab, the shared root default." : "Name must use 1–40 lowercase letters, digits, or internal hyphens."; }
       if (!repository(value.repository)) { return "Choose a configured repository."; }
       if (!value.mission) { return "Mission is required."; }
-      if (bytes > config.mission_max_bytes) { return "Mission exceeds " + config.mission_max_bytes + " bytes."; }
+      if (characters > config.mission_max_characters) { return "Mission exceeds " + config.mission_max_characters + " characters."; }
       if (value.coders.length > config.max_coders) { return "At most " + config.max_coders + " coders are allowed."; }
       var repo = repository(value.repository);
       if (value.coders.some(function (alias) { return !repo.models.some(function (model) { return model.alias === alias; }); })) { return "Choose a configured model for every coder."; }
@@ -492,9 +493,14 @@
       var panel = page.querySelector(".newteam-decisions");
       if (!panel) { return; }
       var list = page.querySelector("[data-new-team-choices]");
+      var kinds = {trust_confirmation:"Launch trust", stale_conversation:"Previous conversation", rebind_confirmation:"Existing launch", unsupported_capability:"Unsupported capability"};
+      var reasons = {provider_capability_missing:"The provider does not support this launch.", trust_confirmation_required:"Confirm this exact launch before it starts."};
+      function words(value) { return value.replace(/_/g, " "); }
+      function kind(choice) { return kinds[choice.kind] || words(choice.kind); }
+      function reason(choice) { return reasons[choice.reason_code] || words(choice.reason_code); }
       panel.hidden = !pendingChoice;
       list.replaceChildren();
-      page.querySelector("[data-new-team-decision-note]").textContent = pendingChoice ? pendingChoice.choices.map(function (choice) { return choice.kind + " · " + choice.reason_code; }).join(" · ") : "";
+      page.querySelector("[data-new-team-decision-note]").textContent = pendingChoice ? pendingChoice.choices.map(function (choice) { return kind(choice) + ": " + reason(choice); }).join(" · ") : "";
       if (!pendingChoice) { return; }
       pendingChoice.choices.forEach(function (choice, index) {
         choice.allowed_decisions.forEach(function (decision) {
@@ -504,7 +510,7 @@
           button.dataset.newTeamDecision = decision;
           var labels = {trust_exact_subject:"Trust this exact launch", deny:"Deny this launch", fresh_once:"Start fresh once", abort:"Abort launch", close_old:"Close the old layout", leave_old:"Keep the old layout", accept_degraded:"Continue with reduced capability"};
           if (decision === "abort" || decision === "deny") { button.className = "newteam-cancel-choice"; }
-          button.textContent = choice.kind + ": " + (labels[decision] || decision);
+          button.textContent = kind(choice) + ": " + (labels[decision] || words(decision));
           list.appendChild(button);
         });
       });
@@ -550,7 +556,7 @@
       if (outcome.ok && reply.recipient === value.name + "-lead" && reply.id) {
         saveAttempt(value, id, false);
         pendingChoice = null; renderChoices();
-        showResult(reply.id + ": team created. The lead has your words and your Mission.", false);
+        showResult(reply.id + ": the lead has your ask. It stays on Requests until the lead closes it.", false);
         nameField.value = ""; missionField.value = "";
         renderRows(repository(repoField.value), repository(repoField.value).default_coders || []);
         return;
@@ -575,9 +581,10 @@
       }
     }
     function update(clearResult) {
-      var value = draft(), bytes = new TextEncoder().encode(value.mission).length;
-      var problem = issue(value, bytes), prior = attempt(value);
-      if (start) { start.hidden = !!pendingChoice; start.disabled = !!problem || pending || !!pendingChoice || !!(prior && prior.uncertain) || !live || !page.dataset.writeToken; start.title = prior && prior.uncertain ? "Inspect this saved action before retrying." : problem; }
+      var value = draft(), characters = Array.from(value.mission).length;
+      var problem = issue(value, characters), prior = attempt(value);
+      if (missionCount) { missionCount.textContent = characters + " / " + config.mission_max_characters + " characters"; }
+      if (start) { start.hidden = !!pendingChoice; start.disabled = pending || !!pendingChoice || !!(prior && prior.uncertain) || !live || !page.dataset.writeToken; start.title = prior && prior.uncertain ? "Inspect this saved action before retrying." : ""; }
       if (clearResult && result) { result.textContent = ""; result.classList.remove("is-error"); }
       var store = readStore(); writeStore(value, store.attempts);
     }
@@ -606,8 +613,9 @@
     });
     if (start) {
       start.addEventListener("click", async function () {
-        var value = draft(), problem = issue(value, new TextEncoder().encode(value.mission).length), prior = attempt(value);
-        if (problem || pending || pendingChoice || !live || !page.dataset.writeToken) { update(false); return; }
+        var value = draft(), problem = issue(value, Array.from(value.mission).length), prior = attempt(value);
+        if (problem) { showResult(problem, true); update(false); return; }
+        if (pending || pendingChoice || !live || !page.dataset.writeToken) { update(false); return; }
         if (prior && prior.uncertain) {
           showResult("Inspect the saved action before retrying: " + prior.id, true); return;
         }

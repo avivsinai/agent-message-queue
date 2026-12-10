@@ -31,10 +31,20 @@ func TestTeamCreatePlanFieldsClassifiedPrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	typeOfPlan := reflect.TypeOf(teamCreatePlan{})
+	jsonNames := map[string]string{
+		"Version": "version", "Request": "request", "Repository": "repository", "Coordinator": "coordinator",
+		"SessionRoot": "session_root", "SessionRootID": "session_root_id", "HubConfigSHA256": "hub_config_sha256",
+		"Fleet": "-", "FleetData": "fleet_data", "FleetPath": "fleet_path", "Launcher": "launcher", "Created": "created",
+		"SetupDigest": "setup_digest", "SubjectDigest": "subject_digest", "Choices": "choices", "Mission": "mission",
+	}
 	for i := 0; i < typeOfPlan.NumField(); i++ {
 		field := typeOfPlan.Field(i)
 		if field.PkgPath != "" {
 			continue
+		}
+		jsonName, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		if jsonName != jsonNames[field.Name] {
+			t.Errorf("teamCreatePlan.%s JSON key = %q, want %q", field.Name, jsonName, jsonNames[field.Name])
 		}
 		public, classified := reviewed.TeamCreatePlan[field.Name]
 		if !classified {

@@ -69,6 +69,7 @@ var pending=false,pendingChoice=null,live=true;
 var savedUncertain=false,lastText="",lastError=false,presented=null;
 var nameField={value:"original"},missionField={value:"original"},repoField={value:"example"};
 var start={disabled:false,hidden:false,title:""},page={dataset:{writeToken:"fixture-writer"}};
+var missionCount={textContent:""},config={mission_max_characters:4000};
 function renderChoices() {}
 function repository() { return {default_coders:[]}; }
 function renderRows() {}

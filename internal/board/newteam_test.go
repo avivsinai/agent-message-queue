@@ -53,7 +53,7 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 		}
 		at = next
 	}
-	for _, want := range []string{"Your words go to the team lead. Start launches the team lead and its coders.", "It names the team and its coders.", "Coder 1", "Model of coder 1", "claude-sonnet-example", "No coordinator is published."} {
+	for _, want := range []string{"Your words go to the team lead. Start launches the team lead and its coders.", "It names the team and its coders.", "Coder 1", "Model of coder 1", "claude-sonnet-example", "No coordinator is published.", "0 / 4000 characters", "the lead has your ask. It stays on Requests until the lead closes it.", "The provider does not support this launch."} {
 		if !strings.Contains(section+pageJS, want) {
 			t.Errorf("New team is missing %q", want)
 		}
@@ -74,8 +74,26 @@ func TestNewTeamFacesKeepChoicesAndOrder(t *testing.T) {
 			t.Fatalf("%s exposed a repository path", name)
 		}
 	}
-	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(string(fields), `"lead_model":"claude-opus-5-5"`) {
+	if !strings.Contains(text.String(), "haiku: claude-haiku-example") || !strings.Contains(string(fields), `"lead_model":"claude-opus-5-5"`) || !strings.Contains(string(fields), `"mission_max_characters":4000`) {
 		t.Fatalf("text/JSON faces disagree: %s / %s", text.String(), fields)
+	}
+}
+
+func TestNewTeamLeadsPrimaryNavigationWithoutChangingLanding(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.TeamRoots = newTeamTestRepositories()
+	var out strings.Builder
+	if err := writeLiveHTML(&out, Model{Config: cfg}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	html := out.String()
+	newTeamLink := strings.Index(html, `data-view-link="newteam"`)
+	inboxLink := strings.Index(html, `data-view-link="inbox"`)
+	if newTeamLink < 0 || inboxLink < newTeamLink || strings.Count(html, `data-view-link="newteam"`) != 1 {
+		t.Fatal("New team is not the first and only primary navigation link")
+	}
+	if !strings.Contains(html, `data-default-view="inbox"`) {
+		t.Fatal("New team changed the landing view")
 	}
 }
 

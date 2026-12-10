@@ -18,7 +18,8 @@ const (
 )
 
 // ViewSpec binds a board selection to its three faces. Web views use the
-// partial named after their ID. The first primary view is the landing page.
+// partial named after their ID. The first primary work view is the landing page;
+// New team leads navigation without becoming the landing page.
 type ViewSpec struct {
 	ID, Title       string
 	nav             navPlacement
@@ -34,6 +35,10 @@ type ViewSpec struct {
 type viewRegistry []ViewSpec
 
 var boardViews = viewRegistry{
+	{
+		ID: "newteam", Title: "New team", nav: primaryNav,
+		page: newTeamViewPage, text: writeNewTeam, fields: newTeamFields,
+	},
 	{
 		ID: "inbox", Title: "Inbox", nav: primaryNav,
 		prepare: func(_ context.Context, s Snapshot, m *Model, bounded bool) error {
@@ -113,10 +118,6 @@ var boardViews = viewRegistry{
 		fields: func(m Model) map[string]any {
 			return map[string]any{"status": statusForModel(m)}
 		},
-	},
-	{
-		ID: "newteam", Title: "New team", nav: secondaryNav,
-		page: newTeamViewPage, text: writeNewTeam, fields: newTeamFields,
 	},
 	{
 		ID: "models", Title: "Models", nav: secondaryNav,
@@ -290,7 +291,7 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		case "teams":
 			p.TeamsHook = true
 		}
-		if v.nav == primaryNav && p.DefaultView == "" {
+		if v.nav == primaryNav && v.ID != "newteam" && p.DefaultView == "" {
 			p.DefaultView = v.ID
 		}
 		if v.navHook != "" {

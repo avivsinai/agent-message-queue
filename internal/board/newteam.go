@@ -11,10 +11,10 @@ import (
 )
 
 const (
-	newTeamMaxCoders     = 6
-	newTeamMissionBytes  = 4000
-	newTeamNameMaxBytes  = 40
-	newTeamClaudeModelID = "claude-opus-5-5"
+	newTeamMaxCoders         = 6
+	newTeamMissionCharacters = 4000
+	newTeamNameMaxBytes      = 40
+	newTeamClaudeModelID     = "claude-opus-5-5"
 )
 
 var (
@@ -59,14 +59,14 @@ type TeamCoordinator struct {
 // NewTeamView is the shared projection. A repository is a configured choice,
 // not evidence that its provider or launcher is available.
 type NewTeamView struct {
-	Coordinator      *TeamCoordinator    `json:"coordinator,omitempty"`
-	CoordinatorCount int                 `json:"coordinator_count"`
-	Available        bool                `json:"available"`
-	Reason           string              `json:"reason,omitempty"`
-	MaxCoders        int                 `json:"max_coders"`
-	MissionBytes     int                 `json:"mission_max_bytes"`
-	NameBytes        int                 `json:"name_max_bytes"`
-	Repositories     []newTeamRepository `json:"repositories"`
+	Coordinator       *TeamCoordinator    `json:"coordinator,omitempty"`
+	CoordinatorCount  int                 `json:"coordinator_count"`
+	Available         bool                `json:"available"`
+	Reason            string              `json:"reason,omitempty"`
+	MaxCoders         int                 `json:"max_coders"`
+	MissionCharacters int                 `json:"mission_max_characters"`
+	NameBytes         int                 `json:"name_max_bytes"`
+	Repositories      []newTeamRepository `json:"repositories"`
 }
 
 // newTeamRepository is a public choice. Repository paths and launch
@@ -159,7 +159,7 @@ func TeamCoordinatorFromRoster(roster []RosterSession) (TeamCoordinator, int) {
 func newTeam(repositories []TeamRepository, roster []RosterSession) NewTeamView {
 	view := NewTeamView{
 		Available: len(repositories) > 0, MaxCoders: newTeamMaxCoders,
-		MissionBytes: newTeamMissionBytes, NameBytes: newTeamNameMaxBytes,
+		MissionCharacters: newTeamMissionCharacters, NameBytes: newTeamNameMaxBytes,
 		Repositories: []newTeamRepository{},
 	}
 	if coordinator, count := TeamCoordinatorFromRoster(roster); count == 1 && coordinator.Session != "" {
@@ -219,7 +219,7 @@ func writeNewTeam(b *strings.Builder, m Model) {
 		return
 	}
 	fmt.Fprintf(b, "Team name: 1-%d lowercase letters, digits, or internal hyphens.\n", view.NameBytes)
-	fmt.Fprintf(b, "Mission: required, up to %d bytes. Coders: at most %d.\n", view.MissionBytes, view.MaxCoders)
+	fmt.Fprintf(b, "Mission: required, up to %d characters. Coders: at most %d.\n", view.MissionCharacters, view.MaxCoders)
 	for _, repo := range view.Repositories {
 		fmt.Fprintf(b, "Repository %s · harness %s · lead model %s", repo.Name, repo.Harness, repo.LeadModel)
 		if repo.Base != "" {

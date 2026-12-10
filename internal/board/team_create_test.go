@@ -32,8 +32,11 @@ func TestTeamCreatePayloadIsStrictAndCanonical(t *testing.T) {
 			t.Fatalf("unsafe payload accepted: %s", raw)
 		}
 	}
-	if _, err := DecodeTeamCreatePayload(fmt.Sprintf(`{"schema_version":1,"name":"demo","repository":"example","mission":%q,"coders":[]}`, strings.Repeat("a", newTeamMissionBytes+1))); err == nil {
+	if _, err := DecodeTeamCreatePayload(fmt.Sprintf(`{"schema_version":1,"name":"demo","repository":"example","mission":%q,"coders":[]}`, strings.Repeat("a", newTeamMissionCharacters+1))); err == nil {
 		t.Fatal("overlong payload text was accepted")
+	}
+	if _, err := DecodeTeamCreatePayload(fmt.Sprintf(`{"schema_version":1,"name":"demo","repository":"example","mission":%q,"coders":[]}`, strings.Repeat("é", newTeamMissionCharacters))); err != nil {
+		t.Fatalf("4000 non-ASCII characters were rejected: %v", err)
 	}
 }
 
@@ -56,6 +59,19 @@ func TestTeamCreateJournalReplaysCanonicalRequestAndRejectsEdits(t *testing.T) {
 	}
 	if _, ok := decodeAnswer(withGeneration); ok {
 		t.Fatal("team.create accepted a launch generation")
+	}
+	for _, extra := range []map[string]string{{"item": "native-action"}, {"option": "abort"}} {
+		envelope := map[string]string{"action": q.Action, "action_id": q.ActionID, "payload": q.Payload}
+		for key, value := range extra {
+			envelope[key] = value
+		}
+		raw, err := json.Marshal(envelope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := decodeAnswer(raw); ok {
+			t.Fatalf("team.create accepted an unpaired launch choice: %s", raw)
+		}
 	}
 	if _, found, err := store.ReserveOwnerAction(decoded, "setup-preview"); err != nil || found {
 		t.Fatalf("reserve = %t, %v", found, err)
