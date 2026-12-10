@@ -2,7 +2,7 @@ package main
 
 // knownPrivacyLeaks is a shrink-only ratchet. Each exact face, field,
 // and planted class names its follow-up. Fixing a leak requires deleting its entry.
-const knownPrivacyLeakEntries = 203
+const knownPrivacyLeakEntries = 189
 
 var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "bind-claude-list", field: "$[]", class: "actual-home", followUp: "t-leak-plan-paths"},
@@ -178,20 +178,6 @@ var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "service_uninstall", field: "$.path", class: "actual-home", followUp: "t-leak-plan-paths"},
 	{face: "service_uninstall", field: "field:Service.PlanPath", class: "actual-home", followUp: "t-leak-plan-paths"},
 	{face: "unbind-claude-list", field: "$[]", class: "actual-home", followUp: "t-leak-plan-paths"},
-	{face: "root_and_views/sources/json", field: "$.sources[].coverage.detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "root_and_views/sources/text", field: "field:SourceCoverage.Detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "root_and_views/requests/json", field: "$.requests.coverage.detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "root_and_views/root/html", field: "field:RequestCoverage.Detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "root_and_views/root/html", field: "field:SourceCoverage.Detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "root_and_views/root/json", field: "$.columns[].empty", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "root_and_views/root/json", field: "$.requests.coverage.detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "served_routes/#00", field: "field:RequestCoverage.Detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "served_routes/#00", field: "field:SourceCoverage.Detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "served_routes/model.json", field: "$.columns[].empty", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "served_routes/model.json", field: "$.requests.coverage.detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "served_routes/model.json", field: "$.sources[].coverage.detail", class: "project-dir", followUp: "t-leak-history-coverage"},
-	{face: "retro", field: "field:SourceCoverage.Detail", class: "project-dir", followUp: "t-leak-history-coverage"},
 	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "actual-home", followUp: "t-leak-claude-gap"},
 	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "unbound-list", followUp: "t-leak-claude-gap"},
 	{face: "root_and_views/sources/json", field: "$.sources[].coverage.detail", class: "actual-home", followUp: "t-leak-claude-gap"},

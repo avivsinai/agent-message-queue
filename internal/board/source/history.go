@@ -216,7 +216,11 @@ acquire:
 			}
 			for _, id := range root.MessageIDs {
 				if !seen[id] {
-					gap("enumerated message body missing in " + root.Root + ": " + id)
+					scope := "base session"
+					if root.Session != "" {
+						scope = "session " + root.Session
+					}
+					gap("enumerated message body missing in " + scope + ": " + id)
 				}
 			}
 		}

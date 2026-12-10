@@ -33,8 +33,8 @@ func TestHistoryVerifiesEachRootAndNormalizesEvidence(t *testing.T) {
 	runner := captureRunner{"amq thread list --all-sessions --json": []byte(metadata), "amq thread --id work --agents user --message-ids ask --include-body --json --root /base": []byte(`[]`), "amq thread --id work --agents worker --message-ids ask --include-body --json --root /base/session": []byte(body)}
 	env := board.Env{Dir: "/project", Now: time.Now, Run: runner}
 	result, messages, evidence, _ := ReadHistory(context.Background(), env, "/base", nil, nil)
-	if !result.Coverage.Partial() || !strings.Contains(result.Coverage.Detail, "/base: ask") || len(messages) != 1 {
-		t.Fatalf("missing root copy hidden: %+v", result.Coverage)
+	if !result.Coverage.Partial() || result.Coverage.Detail != "enumerated message body missing in base session: ask" || strings.Contains(result.Coverage.Detail, "/base") || len(messages) != 1 {
+		t.Fatalf("missing root copy hidden or root path exposed: %+v", result.Coverage)
 	}
 	message := messages[0]
 	if message.Body != "Exact request" || len(message.Labels) != 1 || len(message.Refs) != 1 || message.ReplyTo != "user" || message.ReplyProject != "peer" || message.FromProject != "origin" || message.Context["path"] != "file.go" {

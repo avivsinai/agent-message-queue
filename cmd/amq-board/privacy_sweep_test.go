@@ -117,8 +117,8 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	historyEnv := f.env
 	historyEnv.Run = privacyMissingBodyRunner{Runner: f.env.Run}
 	history, messages, evidence, receipts := source.ReadHistory(t.Context(), historyEnv, f.store.BaseRoot, nil, nil)
-	if history.Status != board.StatusDegraded || !strings.Contains(history.Coverage.Detail, "enumerated message body missing in "+f.rootDir) {
-		t.Fatalf("missing-body history did not exercise the real root leak: %+v", history)
+	if history.Status != board.StatusDegraded || !strings.Contains(history.Coverage.Detail, "enumerated message body missing in session source: ") || strings.Contains(history.Coverage.Detail, f.rootDir) {
+		t.Fatalf("missing-body history exposed a root or lost its session: %+v", history)
 	}
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
