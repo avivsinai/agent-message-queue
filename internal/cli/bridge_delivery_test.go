@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,10 +71,17 @@ func TestHostSendAndReplyQueueBridgeMessage(t *testing.T) {
 	if _, err := deliverToInboxesForTest(t, root, []string{"alice"}, storedID, data); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := captureEnvOutput(t, func() error {
-		return runReply([]string{"--root", root, "--me", "alice", "--id", storedID, "--body", "answer"})
-	}); err != nil {
+	var replyJSON struct {
+		Root string `json:"root"`
+	}
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return runReply([]string{"--root", root, "--me", "alice", "--id", storedID, "--body", "answer", "--json"})
+	})
+	if err != nil {
 		t.Fatalf("host reply: %v", err)
+	}
+	if err := json.Unmarshal([]byte(stdout), &replyJSON); err != nil || replyJSON.Root != root {
+		t.Fatalf("host reply JSON root = %q, err = %v; output = %s", replyJSON.Root, err, stdout)
 	}
 	if len(payloads) != 2 || destinations[1] != "mac/claude" || payloads[1].Header.From != "alice" ||
 		payloads[1].Header.Thread != incoming.Header.Thread || len(payloads[1].Header.Refs) != 1 || payloads[1].Header.Refs[0] != "remote-request" {
@@ -87,6 +96,23 @@ func TestHostSendAndReplyQueueBridgeMessage(t *testing.T) {
 	if len(payloads) != 2 {
 		t.Fatalf("refused host verdict queued a transfer: %d payloads", len(payloads))
 	}
+	sentEntries, err := os.ReadDir(fsq.AgentOutboxSent(root, "alice"))
+	if err != nil || len(sentEntries) != 2 {
+		t.Fatalf("read sent replies: entries=%v err=%v", sentEntries, err)
+	}
+	for _, entry := range sentEntries {
+		sent, err := format.ReadMessageFile(filepath.Join(fsq.AgentOutboxSent(root, "alice"), entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if sent.Header.From == "alice" && len(sent.Header.To) == 1 && sent.Header.To[0] == "mac/claude" {
+			err := runReply([]string{"--root", root, "--me", "alice", "--id", entry.Name(), "--body", "self reply"})
+			if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "cannot reply to your own sent host message") {
+				t.Fatalf("own host outbox reply error = %v", err)
+			}
+			break
+		}
+	}
 }
 
 func TestHostSendRejectsLocalOnlyOptions(t *testing.T) {
@@ -99,6 +125,7 @@ func TestHostSendRejectsLocalOnlyOptions(t *testing.T) {
 	}
 	for _, option := range [][]string{
 		{"--to", "mac/claude,alice"},
+		{"--to", "mac/claude,box/bob"},
 		{"--project", "peer"},
 		{"--session", "other"},
 		{"--wait-for", "drained"},
@@ -118,5 +145,39 @@ func TestHostSendRejectsLocalOnlyOptions(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(fsq.AgentInboxNew(root, "alice")); err != nil || len(entries) != 0 {
 		t.Fatalf("refused sends wrote local inbox: entries=%v err=%v", entries, err)
+	}
+}
+
+func TestHostSendFailurePreservesUsageExitAndWritesNoOutbox(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "alice")
+	if err := os.MkdirAll(filepath.Join(root, "bridge"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bridge", "host-id"), []byte("box\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldExec := execBridgePut
+	oldLook := lookAmqBridge
+	execBridgePut = func(binary, sourceRoot, destination string, data []byte) error {
+		return WithExitCode(ExitUsage, fmt.Errorf("destination host is not pinned"))
+	}
+	lookAmqBridge = func() (string, error) { return "amq-bridge-test", nil }
+	t.Cleanup(func() { execBridgePut, lookAmqBridge = oldExec, oldLook })
+	_, _, err := captureEnvOutput(t, func() error {
+		return runSend([]string{"--root", root, "--me", "alice", "--to", "mac/claude", "--body", "must not queue"})
+	})
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("host send failure error = %v, code = %d, want usage", err, GetExitCode(err))
+	}
+	if entries, readErr := os.ReadDir(fsq.AgentOutboxSent(root, "alice")); readErr != nil || len(entries) != 0 {
+		t.Fatalf("failed host send outbox entries = %v, err = %v", entries, readErr)
+	}
+	script := filepath.Join(t.TempDir(), "amq-bridge-usage")
+	if writeErr := os.WriteFile(script, []byte("#!/bin/sh\nexit 2\n"), 0o700); writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	err = execBridgePut(script, root, "mac/claude", []byte("unused"))
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("real child exit-2 error = %v, code = %d, want usage", err, GetExitCode(err))
 	}
 }

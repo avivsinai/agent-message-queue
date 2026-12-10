@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -15,6 +16,10 @@ var execBridgePut = func(binary, root, destination string, message []byte) error
 	command.Stdin = bytes.NewReader(message)
 	command.Stderr = os.Stderr
 	if err := command.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == ExitUsage {
+			return WithExitCode(ExitUsage, fmt.Errorf("amq-bridge put: %w", err))
+		}
 		return fmt.Errorf("amq-bridge put: %w", err)
 	}
 	return nil

@@ -8,9 +8,13 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func TestRunPutWritesPinnedTransferFromPayloadSource(t *testing.T) {
+	clearPutPin(t)
+	t.Setenv("AM_ME", "codex")
 	root := newBridgeRoot(t, "codex")
 	writeHostID(t, root, "box")
 	key, err := bridge.GenerateHostKey("1")
@@ -29,7 +33,7 @@ func TestRunPutWritesPinnedTransferFromPayloadSource(t *testing.T) {
 	if err := xferv3.StorePeer(root, peer); err != nil {
 		t.Fatal(err)
 	}
-	message := testMessage(t, "put-source", "p2p/codex__claude", "codex", "remote hello")
+	message := testPutMessage(t, "put-source", "codex", "mac/claude")
 	read, write, err := os.Pipe()
 	if err != nil {
 		t.Fatal(err)
@@ -48,6 +52,8 @@ func TestRunPutWritesPinnedTransferFromPayloadSource(t *testing.T) {
 }
 
 func TestRunPutRefusesInvalidSourceOrUnpinnedHost(t *testing.T) {
+	clearPutPin(t)
+	t.Setenv("AM_ME", "codex")
 	root := newBridgeRoot(t, "codex")
 	writeHostID(t, root, "box")
 	host, _ := xferv3.ParseHost("mac")
@@ -70,7 +76,7 @@ func TestRunPutRefusesInvalidSourceOrUnpinnedHost(t *testing.T) {
 		{root, "mac/codex", "mac/claude", "local handle"},
 		{unpinnedRoot, "codex", "mac/claude", "not pinned"},
 	} {
-		message := testMessage(t, "put-refusal", "p2p/codex__claude", test.source, "must not queue")
+		message := testPutMessage(t, "put-refusal", test.source, "mac/claude")
 		read, write, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
@@ -85,4 +91,100 @@ func TestRunPutRefusesInvalidSourceOrUnpinnedHost(t *testing.T) {
 			t.Errorf("source %q: error = %v, want %q", test.source, err, test.want)
 		}
 	}
+}
+
+func TestRunPutRejectsSpoofedSourcePinnedRootEscapeAndDestinationMismatch(t *testing.T) {
+	root := newBridgeRoot(t, "codex")
+	writeHostID(t, root, "box")
+	host, _ := xferv3.ParseHost("mac")
+	handle, _ := xferv3.ParseHandle("claude")
+	peer, err := xferv3.NewPeer(host, []xferv3.Handle{handle}, [32]byte{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		name string
+		me   string
+		from string
+		to   string
+		want string
+	}{
+		{"other handle", "codex", "alice", "mac/claude", "does not match AM_ME"},
+		{"reserved owner spoof", "codex", "user", "mac/claude", "does not match AM_ME"},
+		{"destination mismatch", "codex", "codex", "alice", "message to"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			clearPutPin(t)
+			t.Setenv("AM_ME", test.me)
+			err := runPutWithMessage(t, root, testPutMessage(t, "put-forgery", test.from, test.to))
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("error = %v, want %q", err, test.want)
+			}
+		})
+	}
+	t.Run("pinned root escape", func(t *testing.T) {
+		clearPutPin(t)
+		t.Setenv("AM_ME", "codex")
+		other := newBridgeRoot(t, "codex")
+		t.Setenv("AM_BASE_ROOT", other)
+		t.Setenv("AM_ROOT", other)
+		rootID, err := fsq.StableTreeIdentity(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		otherID, err := fsq.StableTreeIdentity(other)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("AM_ROOT_ID", rootID)
+		t.Setenv("AM_BASE_ROOT_ID", otherID)
+		err = runPutWithMessage(t, root, testPutMessage(t, "put-escape", "codex", "mac/claude"))
+		if err == nil || !strings.Contains(err.Error(), "session context mismatch") {
+			t.Fatalf("error = %v, want pinned-root refusal", err)
+		}
+	})
+}
+
+func clearPutPin(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{"AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_ME"} {
+		old, present := os.LookupEnv(key)
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if present {
+				_ = os.Setenv(key, old)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+}
+
+func testPutMessage(t *testing.T, id, from, to string) []byte {
+	t.Helper()
+	data, err := (format.Message{Header: format.Header{
+		Schema: 1, ID: id, From: from, To: []string{to}, Thread: "p2p/put-test", Created: "2026-12-10T15:00:00Z",
+	}, Body: "bridge put test"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func runPutWithMessage(t *testing.T, root string, message []byte) error {
+	t.Helper()
+	read, write, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStdin := os.Stdin
+	os.Stdin = read
+	defer func() { os.Stdin = oldStdin; _ = read.Close() }()
+	go func() { _, _ = write.Write(message); _ = write.Close() }()
+	return runPut([]string{"--root", root, "--dest-alias", "mac/claude"})
 }

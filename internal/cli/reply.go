@@ -196,6 +196,13 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 
 	// Determine recipient and delivery root.
+	if originalMsg.Header.From == me && len(originalMsg.Header.To) == 1 {
+		if _, isHost, hostErr := parseBridgeRecipient(originalMsg.Header.To[0]); hostErr != nil {
+			return fmt.Errorf("invalid bridged recipient: %w", hostErr)
+		} else if isHost {
+			return UsageError("cannot reply to your own sent host message; use amq send --to %s for a follow-up", originalMsg.Header.To[0])
+		}
+	}
 	var recipient string
 	var deliveryRoot string
 	var targetSession string
@@ -256,7 +263,9 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 
 	var routePlan route.DeliveryPlan
-	if targetHost == "" {
+	if targetHost != "" {
+		deliveryRoot = root
+	} else {
 		routePlan, err = routeWalker().PlanDelivery(root, targetProject, targetSession, route.DeliveryOptions{})
 		if err != nil {
 			return routeRefusal(err)
@@ -371,20 +380,22 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			}
 			localMailboxAuthorization = authorization
 		}
-		senderQueue, closeSenderQueue, err := openLocalEndpointQueue(sourceFS, root, pin, *ignoreSessionPinFlag)
-		if err != nil {
-			return err
-		}
-		defer closeSenderQueue()
-		if err := checkEndpointRegistration(senderQueue, endpointSender, common.Strict, true, me); err != nil {
-			return err
-		}
 		recipientQueue, closeRecipientQueue, err := openLocalEndpointQueue(deliveryFS, deliveryRoot, pin, *ignoreSessionPinFlag)
 		if err != nil {
 			return err
 		}
 		defer closeRecipientQueue()
 		if err := checkEndpointRegistration(recipientQueue, endpointRecipient, common.Strict, true, recipient); err != nil {
+			return err
+		}
+	}
+	if targetProject == "" {
+		senderQueue, closeSenderQueue, err := openLocalEndpointQueue(sourceFS, root, pin, *ignoreSessionPinFlag)
+		if err != nil {
+			return err
+		}
+		defer closeSenderQueue()
+		if err := checkEndpointRegistration(senderQueue, endpointSender, common.Strict, true, me); err != nil {
 			return err
 		}
 	}

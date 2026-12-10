@@ -104,7 +104,9 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	// Host-qualified bridge routing precedes inline project/session parsing:
 	// a slash is not a local handle character.
 	targetHost := ""
-	if raw := strings.TrimSpace(*toFlag); raw != "" {
+	if raw := strings.TrimSpace(*toFlag); strings.Contains(raw, ",") && strings.Contains(raw, "/") {
+		return UsageError("a host recipient cannot be mixed with other recipients")
+	} else if raw != "" {
 		hostRecipient, isHost, hostErr := parseBridgeRecipient(raw)
 		if hostErr != nil {
 			return UsageError("--to: %v", hostErr)
