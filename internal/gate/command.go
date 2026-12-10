@@ -79,7 +79,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 	}
 	var out []match
 	for _, word := range words {
-		if strings.Contains(word, opaqueExpansion) || strings.Contains(word, opaqueBacktick) {
+		if strings.Contains(word, opaqueCommand) || strings.Contains(word, opaqueBacktick) {
 			out = append(out, match{"unverified_shell", words[0]})
 			break
 		}
@@ -93,9 +93,8 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 		if len(part) == 0 {
 			return
 		}
-		if strings.Contains(part[0], opaqueArgument) {
+		if parameterExpansion(part[:1]) || strings.Contains(part[0], opaqueArgument) {
 			out = append(out, match{"unverified_shell", part[0]})
-			return
 		}
 		switch program(part[0]) {
 		case "gh", "glab":
@@ -118,20 +117,47 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				}
 			}
 		case "rm", "unlink":
+			if parameterExpansion(part[1:]) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
 			if outside, err := deletionPaths(part[1:], facts); err != nil || outside {
 				out = append(out, match{"file_delete_outside_worktree", part[0]})
 			}
 		case "curl", "wget":
+			if parameterExpansion(part[1:]) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
 			if externalCommand(part) {
 				out = append(out, match{"external_message", part[0]})
+			}
+		case "echo", "printf", "grep":
+			// These forms consume their arguments as data. Command
+			// substitutions are still classified separately as commands.
+		case "rg":
+			for _, arg := range part[1:] {
+				if arg == "--pre" || strings.HasPrefix(arg, "--pre=") || arg == "--hostname-bin" || strings.HasPrefix(arg, "--hostname-bin=") {
+					if containsGatedProgram(part[1:]) {
+						out = append(out, match{"unverified_shell", part[0]})
+					}
+					break
+				}
 			}
 		case "cd", "pushd":
 			if len(part) > 1 && (part[1] == "-" || part[0] == "pushd" && strings.HasPrefix(part[1], "+") || outsidePath(part[1], facts)) {
 				out = append(out, match{"unverified_shell", part[0]})
 			}
 		case "eval":
+			for _, arg := range part[1:] {
+				if strings.Contains(arg, "$") || strings.Contains(arg, opaqueExpansion) {
+					out = append(out, match{"unverified_shell", part[0]})
+					break
+				}
+			}
 			out = append(out, classifyInline(strings.Join(part[1:], " "), part[0], depth, policy, facts)...)
 		case "sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun":
+			if parameterExpansion(part[1:]) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
 			payloads, hasCode := inlineScripts(part)
 			var nested []match
 			for _, script := range payloads {
@@ -139,6 +165,10 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 			}
 			out = append(out, nested...)
 			if hasCode && len(nested) == 0 && relevantText(strings.Join(payloads, "\n")) {
+				out = append(out, match{"unverified_shell", part[0]})
+			}
+		default:
+			if containsGatedProgram(part[1:]) {
 				out = append(out, match{"unverified_shell", part[0]})
 			}
 		}
@@ -282,6 +312,43 @@ func unverifiedGitContext(command gitCommand) bool {
 	return !command.globalsSafe
 }
 
+func envSplitOperands(words []string) ([]string, bool, bool) {
+	if len(words) < 2 {
+		return nil, false, true
+	}
+	flag, value, next := words[1], "", 0
+	switch {
+	case flag == "-S" || flag == "--split-string":
+		if len(words) < 3 {
+			return nil, true, false
+		}
+		value, next = words[2], 3
+	case strings.HasPrefix(flag, "-S") && len(flag) > 2:
+		value, next = flag[2:], 2
+	case strings.HasPrefix(flag, "--split-string="):
+		value = strings.TrimPrefix(flag, "--split-string=")
+		next = 2
+	default:
+		return nil, false, true
+	}
+	body := splitCommands(value)
+	// SHORTCUT: accept one command group. Preserve punctuation roles before
+	// accepting more; ambiguous groups stay unverified.
+	if len(body) != 1 || len(body[0]) == 0 {
+		return nil, true, false
+	}
+	rewritten := append([]string{}, body[0]...)
+	rewritten = append(rewritten, words[next:]...)
+	return rewritten, true, true
+}
+
+func expansionMarker(input []rune, index int) string {
+	if index+1 < len(input) && input[index+1] == '(' {
+		return opaqueCommand
+	}
+	return opaqueExpansion
+}
+
 // commandArgs skips only well-known wrapper positions. Unknown wrapper
 // syntax stays unverified; an argument that names a program is not a command.
 func commandArgs(words []string) ([]string, bool) {
@@ -310,7 +377,15 @@ func commandArgs(words []string) ([]string, bool) {
 		case "if", "then", "elif", "while", "until", "do", "else", "!":
 			words = words[1:]
 			continue
-		case "env", "sudo", "command", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
+		case "env":
+			if rewritten, found, valid := envSplitOperands(words); found {
+				if !valid {
+					return nil, false
+				}
+				words = rewritten
+				continue
+			}
+		case "sudo", "command", "nohup", "time", "exec", "timeout", "nice", "ionice", "stdbuf":
 		case "xargs":
 			return nil, false
 		default:
@@ -811,6 +886,30 @@ func deletionPaths(paths []string, facts Facts) (bool, error) {
 	return false, nil
 }
 
+func parameterExpansion(words []string) bool {
+	for _, word := range words {
+		if strings.Contains(word, opaqueExpansion) {
+			return true
+		}
+	}
+	return false
+}
+
+func containsGatedProgram(words []string) bool {
+	for _, word := range words {
+		for _, token := range strings.FieldsFunc(word, func(char rune) bool {
+			return unicode.IsSpace(char) || unicode.IsControl(char) || strings.ContainsRune(";|&(){}<>=", char)
+		}) {
+			switch program(token) {
+			case "gh", "glab", "git", "rm", "unlink", "curl", "wget", "eval",
+				"sh", "bash", "dash", "zsh", "fish", "ksh", "python", "python2", "python3", "pypy", "ruby", "perl", "node", "deno", "bun":
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func outsidePath(path string, facts Facts) bool {
 	root := facts.Repository.Worktree
 	if root == "" {
@@ -820,7 +919,7 @@ func outsidePath(path string, facts Facts) bool {
 	if cwd == "" {
 		cwd = root
 	}
-	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00*?[") || strings.HasPrefix(path, "~") {
+	if root == "" || cwd == "" || !filepath.IsAbs(root) || !filepath.IsAbs(cwd) || strings.ContainsAny(path, "\x00\x02\x03\x04*?[") || strings.HasPrefix(path, "~") {
 		return true
 	}
 	if !filepath.IsAbs(path) {
@@ -937,7 +1036,8 @@ func splitCommands(input string) [][]string {
 			words = nil
 		}
 	}
-	for _, char := range input {
+	inputRunes := []rune(input)
+	for index, char := range inputRunes {
 		if escaped {
 			if char != '\n' {
 				word.WriteRune(char)
@@ -955,7 +1055,7 @@ func splitCommands(input string) [][]string {
 				continue
 			}
 			if quote != '\'' && char == '$' {
-				word.WriteString(opaqueExpansion)
+				word.WriteString(expansionMarker(inputRunes, index))
 				continue
 			}
 			if quote != '\'' && char == '`' {
@@ -986,7 +1086,7 @@ func splitCommands(input string) [][]string {
 			continue
 		}
 		if char == '$' {
-			word.WriteString(opaqueExpansion)
+			word.WriteString(expansionMarker(inputRunes, index))
 			continue
 		}
 		if char == '<' || char == '>' {

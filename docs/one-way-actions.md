@@ -113,9 +113,14 @@ Git global options here; other global options ask because they can change
 repository selection, configuration, or executable routing. Shell wrappers,
 unusual Git context, Git environment overrides, ambiguous tags, and commands
 with relevant syntax AMQ cannot classify ask without granting permission.
-Shell parameter and command expansions outside single-quoted literal text
-ask; expanded values never become ordinary literal command arguments. More than 64 shell substitutions
-in one simple command asks as unverified syntax. Plain interpreter script
+Command substitutions (`$(...)` and backticks) ask, including inside double
+quotes. Parameter expansion in a command/subcommand position, code evaluation,
+or action path that needs resolution asks. Ordinary argument expansions such
+as `echo $HOME` and `gofmt -l $f` do not by themselves ask. Literal arguments
+to data-only commands, including grep patterns, stay data. Unknown wrappers
+whose payloads contain a gated program ask. `env -S` and `--split-string`
+re-parse their bounded argument before wrapper handling; ambiguous split
+forms ask. More than 64 parenthesized command substitutions in one simple command asks as unverified syntax. Plain interpreter script
 files are not inspected. Inline interpreter code goes through the same command
 splitter, with at most four nesting levels. Shell `-c` supports combined short
 flags such as `-lc` and `-ec`. Python `-c`, JavaScript `-e`/`--print`, Ruby and
