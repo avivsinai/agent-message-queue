@@ -334,9 +334,10 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEv
 		projection.markOrderUnknown("review_before_delivery")
 	} else {
 		review.cycle = modelReviewCycle{round: event.round, delivery: len(projection.deliveries)}
-		if event.verdict == "fix" {
+		switch event.verdict {
+		case "fix":
 			projection.hadFix = true
-		} else if event.verdict == "takeover" {
+		case "takeover":
 			projection.hadTakeover = true
 		}
 		previous, seen := projection.cycles[review.cycle]
@@ -491,9 +492,10 @@ func aggregateModelQuality(history ModelHistory) []ModelQuality {
 
 func (group *modelQualityAggregate) addTask(task ModelTask) {
 	group.row.Tasks.Delivered++
-	if task.ModelStatus == ModelConfirmed {
+	switch task.ModelStatus {
+	case ModelConfirmed:
 		(*group.row.ConfirmedN)++
-	} else if task.ModelStatus == ModelDeclaredUnconfirmed {
+	case ModelDeclaredUnconfirmed:
 		(*group.row.DeclaredUnconfirmedN)++
 	}
 	if task.FirstVerdict != nil && *task.FirstVerdict == "pass" {
