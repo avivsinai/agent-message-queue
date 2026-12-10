@@ -651,7 +651,7 @@ func seatCardState(cards map[string]*Card, st Station) (hasStarted, hasReady boo
 // readyGrace old; in_progress_not_worked keeps LivenessWindow.
 func seatIdleForPull(m Model, st Station, hasStarted, hasReady bool, cfg Config, readyGrace time.Duration, now time.Time) bool {
 	availableBuilder := st.Role != "lead" && st.Role != "coordinator" && st.Role != "reviewer"
-	if !availableBuilder || !st.Wake.Live || st.Eligible != 0 || hasStarted || hasReady || hasOpenWork(m, st) || st.hasProvenDoorbellWork() {
+	if !availableBuilder || !st.Wake.Live || !st.Counted || st.Eligible != 0 || hasStarted || hasReady || hasOpenWork(m, st) || st.hasProvenDoorbellWork() {
 		return false
 	}
 	if st.State == StationWorking {

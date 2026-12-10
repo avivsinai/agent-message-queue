@@ -1110,6 +1110,16 @@ func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
 	if problems, err := CheckDispatch(activeModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
 		t.Fatalf("18m in-progress working builder = %+v, err=%v, want none", problems, err)
 	}
+
+	// 18m silent with an uncounted, unreadable inbox: affirmative mailbox
+	// coverage is missing, so the working builder must not be declared idle.
+	uncountedSnap := makeSnap(18*time.Minute, false)
+	uncountedSnap.Input.Results[1].Result.Roster[0].Counted = false
+	uncountedSnap.Input.Results[1].Result.Roster[0].CountError = "permission denied"
+	uncountedModel := uncountedSnap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if problems, err := CheckDispatch(uncountedModel, DefaultConfig(), now, true); err != nil || len(problems) != 0 {
+		t.Fatalf("18m uncounted working builder = %+v, err=%v, want none", problems, err)
+	}
 }
 
 func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
