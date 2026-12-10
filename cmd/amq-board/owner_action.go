@@ -24,6 +24,7 @@ type ownerActionPlan struct {
 	stdin      string
 	resume     bool
 	teamUsable bool
+	coderScope board.OwnerModelChange
 }
 
 type ownerActionOutcome struct {
@@ -44,7 +45,7 @@ type ownerActionSpec struct {
 	expiredText       string
 	plan              func(store board.Store, q board.AnswerRequest, projection board.Model) (ownerActionPlan, string)
 	preReserve        func(ctx context.Context, store board.Store, model board.Model, pinned board.Env, plan ownerActionPlan, q board.AnswerRequest) string
-	beforeReserve     func(store board.Store, plan ownerActionPlan, q board.AnswerRequest) (board.AnswerResult, bool)
+	beforeReserve     func(store board.Store, plan *ownerActionPlan, q board.AnswerRequest) (board.AnswerResult, bool)
 	reserve           func(store board.Store, q board.AnswerRequest, plan ownerActionPlan) (board.OwnerActionRecord, bool, error)
 	recover           func(store board.Store, q board.AnswerRequest, saved board.OwnerActionRecord, projection board.Model) (ownerActionPlan, bool)
 	execute           func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome
@@ -246,7 +247,7 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		}
 	}
 	if spec.beforeReserve != nil {
-		if existing, handled := spec.beforeReserve(store, plan, q); handled {
+		if existing, handled := spec.beforeReserve(store, &plan, q); handled {
 			return existing
 		}
 	}

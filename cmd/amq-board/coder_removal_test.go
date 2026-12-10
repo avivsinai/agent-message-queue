@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/team"
@@ -55,6 +56,20 @@ func coderRemovalBody(id string) string {
 
 func coderRemovalRequest(id string) board.AnswerRequest {
 	return board.AnswerRequest{Action: board.ActionRemoveCoder, ActionID: id, Session: "source", Handle: "source-1", Kind: "question"}
+}
+
+func currentCoderRemovalScope(t *testing.T, f *answerFixture) board.OwnerModelChange {
+	t.Helper()
+	identity, err := agentidentity.Read(f.rootDir, "source-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, err := team.List(f.store.BaseRoot)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("read team generation: %v, %d records", err, len(records))
+	}
+	return board.OwnerModelChange{Session: "source", Handle: "source-1", Lead: "source-lead",
+		IdentityObservedAt: identity.ObservedAt, RecordCreatedUTC: records[0].CreatedUTC}
 }
 
 func requireNoCoderRemovalSideEffects(t *testing.T, f *answerFixture, id string) {
@@ -135,10 +150,10 @@ func TestOwnerCoderRemovalSendsReplaysAndPreservesTeam(t *testing.T) {
 	}
 }
 
-func TestOwnerCoderRemovalRefusesSecondPendingRequest(t *testing.T) {
+func TestOwnerCoderRemovalNewIDReplacesUndeliveredPendingRequest(t *testing.T) {
 	f := newModelChangeFixture(t)
 	first := coderRemovalRequest(modelChangeTestID("abcabcabcabc"))
-	if _, replay, err := f.store.ReserveOwnerCoderRemoval(first, "source-lead"); err != nil || replay {
+	if _, replay, err := f.store.ReserveOwnerCoderRemoval(first, currentCoderRemovalScope(t, f)); err != nil || replay {
 		t.Fatalf("reserve first request: replay %v, err %v", replay, err)
 	}
 	secondID := modelChangeTestID("defdefdefdef")
@@ -147,11 +162,23 @@ func TestOwnerCoderRemovalRefusesSecondPendingRequest(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusConflict || result.Reason != "a removal request for source-1 is in progress" ||
-		result.Thread != "p2p/source-lead__user" || result.CheckThread != "" {
-		t.Fatalf("pending second request: HTTP %d, result %+v", response.Code, result)
+	if response.Code != http.StatusOK || result.Replayed || result.ActionID != secondID || result.ID == "" || len(ownerModelInbox(t, f)) != 1 {
+		t.Fatalf("replacement request: HTTP %d, result %+v", response.Code, result)
 	}
-	requireNoCoderRemovalSideEffects(t, f, secondID)
+	raw, err := os.ReadFile(filepath.Join(f.store.Dir, "owner-actions", first.ActionID+".json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var earlier board.OwnerActionRecord
+	if err := json.Unmarshal(raw, &earlier); err != nil {
+		t.Fatal(err)
+	}
+	if earlier.State != board.OwnerActionRefused || !earlier.Terminal || earlier.Result.Reason != "superseded by "+secondID {
+		t.Fatalf("superseded pending record = %+v", earlier)
+	}
+	if got := f.serve(f.request(coderRemovalBody(first.ActionID))); got.Code != http.StatusBadGateway || len(ownerModelInbox(t, f)) != 1 {
+		t.Fatalf("superseded original ID: HTTP %d: %s", got.Code, got.Body.String())
+	}
 }
 
 func updateCoderRemovalTeamRecord(t *testing.T, f *answerFixture, update func(*team.Record)) {
@@ -297,6 +324,76 @@ func TestOwnerCoderRemovalRecoversCommittedQuestion(t *testing.T) {
 	}
 }
 
+func TestOwnerCoderRemovalNewIDRecoversPendingQuestion(t *testing.T) {
+	f := newModelChangeFixture(t)
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := coderRemovalRequest(modelChangeTestID("999999999999"))
+	crash := func(ctx context.Context, pinned board.Env, dir string, argv []string, stdin io.Reader) ([]byte, error) {
+		raw, err := execPinnedOwnerAMQ(ctx, pinned, dir, argv, stdin)
+		if err != nil {
+			return raw, err
+		}
+		return raw, errors.New("crash after delivery before journal commit")
+	}
+	if result := runOwnerActionWithExec(t.Context(), f.store, f.env, state, first, ownerCoderRemovalSpec(), crash, func(context.Context) bool { return true }); !result.Indeterminate || len(ownerModelInbox(t, f)) != 1 {
+		t.Fatalf("crash result = %+v", result)
+	}
+	secondID := modelChangeTestID("888888888888")
+	response := f.serve(f.request(coderRemovalBody(secondID)))
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	wantID := strings.TrimSuffix(ownerModelInbox(t, f)[0], ".md")
+	if response.Code != http.StatusOK || !result.Replayed || result.ID != wantID || result.ActionID != first.ActionID || len(ownerModelInbox(t, f)) != 1 {
+		t.Fatalf("pending recovery: HTTP %d, result %+v", response.Code, result)
+	}
+	if _, err := os.Lstat(filepath.Join(f.store.Dir, "owner-actions", secondID+".json")); !os.IsNotExist(err) {
+		t.Fatalf("recovery reserved a second action: %v", err)
+	}
+}
+
+func TestOwnerCoderRemovalNewGenerationSendsNewQuestion(t *testing.T) {
+	f := newModelChangeFixture(t)
+	firstID := modelChangeTestID("777777777777")
+	if response := f.serve(f.request(coderRemovalBody(firstID))); response.Code != http.StatusOK {
+		t.Fatalf("first generation: HTTP %d: %s", response.Code, response.Body.String())
+	}
+	declareOwnerTestRole(t, f.rootDir, "source-1", "coder")
+	updateCoderRemovalTeamRecord(t, f, func(record *team.Record) {
+		record.CreatedUTC = time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+		record.Lead.Models = nil
+		for i := range record.Coders {
+			record.Coders[i].Models = nil
+		}
+	})
+	secondID := modelChangeTestID("666666666666")
+	response := f.serve(f.request(coderRemovalBody(secondID)))
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusOK || result.Replayed || result.ActionID != secondID || len(ownerModelInbox(t, f)) != 2 {
+		t.Fatalf("new generation: HTTP %d, result %+v", response.Code, result)
+	}
+	first, _, err := f.store.LookupOwnerAction(coderRemovalRequest(firstID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, _, err := f.store.LookupOwnerAction(coderRemovalRequest(secondID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldScope, _ := board.CoderRemovalScope(first.Payload)
+	newScope, _ := board.CoderRemovalScope(second.Payload)
+	if oldScope.IdentityObservedAt == newScope.IdentityObservedAt || oldScope.RecordCreatedUTC == newScope.RecordCreatedUTC {
+		t.Fatalf("generation did not change: old %+v, new %+v", oldScope, newScope)
+	}
+}
+
 func TestOwnerCoderRemovalConcurrentRequests(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
@@ -385,10 +482,101 @@ func TestOwnerCoderRemovalRoutesEachSessionToItsOwnLead(t *testing.T) {
 	}
 }
 
+func mutateCoderRemovalJournal(t *testing.T, f *answerFixture, id string, mutate func(*board.OwnerActionRecord)) {
+	t.Helper()
+	q := coderRemovalRequest(id)
+	if _, replay, err := f.store.ReserveOwnerCoderRemoval(q, currentCoderRemovalScope(t, f)); err != nil || replay {
+		t.Fatalf("reserve journal fixture: replay %v, err %v", replay, err)
+	}
+	path := filepath.Join(f.store.Dir, "owner-actions", id+".json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record board.OwnerActionRecord
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	mutate(&record)
+	raw, err = json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestOwnerCoderRemovalJournalGuardFailuresRefuse(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*testing.T, *answerFixture)
+	}{
+		{name: "corrupt other action", prepare: func(t *testing.T, f *answerFixture) {
+			if err := os.MkdirAll(filepath.Join(f.store.Dir, "owner-actions"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(f.store.Dir, "owner-actions", modelChangeTestID("000000000001")+".json")
+			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "unreadable other action", prepare: func(t *testing.T, f *answerFixture) {
+			if err := os.MkdirAll(filepath.Join(f.store.Dir, "owner-actions"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(f.store.Dir, "owner-actions", modelChangeTestID("000000000002")+".json")
+			if err := os.Symlink("missing-journal", path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{name: "invalid scope", prepare: func(t *testing.T, f *answerFixture) {
+			mutateCoderRemovalJournal(t, f, modelChangeTestID("000000000003"), func(record *board.OwnerActionRecord) {
+				record.Payload = json.RawMessage(`{"session":"source","handle":"source-1","lead":"source-lead"}`)
+			})
+		}},
+		{name: "fingerprint", prepare: func(t *testing.T, f *answerFixture) {
+			mutateCoderRemovalJournal(t, f, modelChangeTestID("000000000004"), func(record *board.OwnerActionRecord) {
+				record.Fingerprint = strings.Repeat("0", 64)
+			})
+		}},
+		{name: "state", prepare: func(t *testing.T, f *answerFixture) {
+			mutateCoderRemovalJournal(t, f, modelChangeTestID("000000000005"), func(record *board.OwnerActionRecord) {
+				record.State = "unexpected"
+			})
+		}},
+		{name: "sent result", prepare: func(t *testing.T, f *answerFixture) {
+			mutateCoderRemovalJournal(t, f, modelChangeTestID("000000000006"), func(record *board.OwnerActionRecord) {
+				record.State = board.OwnerSendSent
+				record.Result = board.AnswerResult{ActionID: record.ActionID, ID: "message-1", Recipient: "source-lead", Thread: "wrong-thread"}
+			})
+		}},
+		{name: "duplicate generation", prepare: func(t *testing.T, f *answerFixture) {
+			for _, suffix := range []string{"000000000007", "000000000008"} {
+				q := coderRemovalRequest(modelChangeTestID(suffix))
+				if _, replay, err := f.store.ReserveOwnerCoderRemoval(q, currentCoderRemovalScope(t, f)); err != nil || replay {
+					t.Fatalf("reserve duplicate: replay %v, err %v", replay, err)
+				}
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newModelChangeFixture(t)
+			tc.prepare(t, f)
+			id := modelChangeTestID("eeeeeeeeeeee")
+			response := f.serve(f.request(coderRemovalBody(id)))
+			if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "could not verify earlier coder removal requests") {
+				t.Fatalf("guard failure: HTTP %d: %s", response.Code, response.Body.String())
+			}
+			requireNoCoderRemovalSideEffects(t, f, id)
+		})
+	}
+}
+
 func TestOwnerCoderRemovalCorruptJournalFailsClosed(t *testing.T) {
 	f := newModelChangeFixture(t)
 	q := coderRemovalRequest(modelChangeTestID("456745674567"))
-	if _, replay, err := f.store.ReserveOwnerCoderRemoval(q, "source-lead"); err != nil || replay {
+	if _, replay, err := f.store.ReserveOwnerCoderRemoval(q, currentCoderRemovalScope(t, f)); err != nil || replay {
 		t.Fatalf("reserve: replay %v, err %v", replay, err)
 	}
 	path := filepath.Join(f.store.Dir, "owner-actions", q.ActionID+".json")

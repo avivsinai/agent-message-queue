@@ -208,30 +208,63 @@ func ownerCoderRemovalSpec() ownerActionSpec {
 			}
 			return ""
 		},
-		beforeReserve: func(store board.Store, plan ownerActionPlan, q board.AnswerRequest) (board.AnswerResult, bool) {
+		beforeReserve: func(store board.Store, plan *ownerActionPlan, q board.AnswerRequest) (board.AnswerResult, bool) {
 			if plan.resume {
 				return board.AnswerResult{}, false
 			}
-			saved, found, err := store.FindOwnerCoderRemoval(q.Session, q.Handle)
+			identity, err := agentidentity.Read(plan.root, q.Handle)
+			if err != nil || identity.Launch == nil {
+				return board.AnswerResult{ActionID: q.ActionID, Reason: "could not verify the coder identity generation"}, true
+			}
+			record, err := inspectCoderRemoval(store.BaseRoot, *plan, q)
+			if err != nil {
+				return board.AnswerResult{ActionID: q.ActionID, Reason: err.Error()}, true
+			}
+			plan.coderScope = board.OwnerModelChange{Session: q.Session, Handle: q.Handle, Lead: plan.recipient,
+				IdentityObservedAt: identity.ObservedAt, RecordCreatedUTC: record.CreatedUTC}
+			saved, found, err := store.FindOwnerCoderRemoval(plan.coderScope)
 			if err != nil {
 				return board.AnswerResult{ActionID: q.ActionID, Reason: "could not verify earlier coder removal requests"}, true
 			}
 			if !found {
 				return board.AnswerResult{}, false
 			}
+			savedScope, _ := board.CoderRemovalScope(saved.Payload)
 			if saved.State == board.OwnerSendSent {
 				result := saved.Result
 				result.Replayed = true
 				return result, true
 			}
-			return board.AnswerResult{ActionID: q.ActionID,
-				Reason: "a removal request for " + q.Handle + " is in progress", Thread: plan.thread}, true
+			earlierRequest := q
+			earlierRequest.ActionID = saved.ActionID
+			earlierPlan := coderRemovalActionPlan(store.BaseRoot, savedScope.Session, savedScope.Handle, savedScope.Lead, saved.ActionID)
+			existing, delivered, err := findCoderRemovalMessage(earlierPlan, saved.ActionID)
+			if err != nil {
+				return board.AnswerResult{ActionID: q.ActionID, Indeterminate: true, Reason: "could not verify the earlier question: " + err.Error(),
+					Thread: earlierPlan.thread, CheckThread: ownerSendThreadCommand(earlierPlan.root, earlierPlan.thread)}, true
+			}
+			if delivered {
+				result := board.AnswerResult{ActionID: saved.ActionID, ID: existing.ID, Thread: existing.Thread, Recipient: savedScope.Lead}
+				if err := store.CommitOwnerAction(earlierRequest, board.OwnerActionPending, board.OwnerSendSent, result, nil, false); err != nil {
+					result.Indeterminate = true
+					result.Reason = "the earlier question was delivered but its result could not be saved"
+					result.CheckThread = ownerSendThreadCommand(earlierPlan.root, earlierPlan.thread)
+					return result, true
+				}
+				result.Replayed = true
+				return result, true
+			}
+			superseded := board.AnswerResult{ActionID: saved.ActionID, Thread: earlierPlan.thread, Reason: "superseded by " + q.ActionID}
+			if err := store.CommitOwnerAction(earlierRequest, board.OwnerActionPending, board.OwnerActionRefused, superseded, nil, true); err != nil {
+				return board.AnswerResult{ActionID: q.ActionID, Reason: "could not replace the earlier pending coder removal"}, true
+			}
+			return board.AnswerResult{}, false
 		},
 		reserve: func(store board.Store, q board.AnswerRequest, plan ownerActionPlan) (board.OwnerActionRecord, bool, error) {
 			if plan.resume {
 				return store.ResumeOwnerCoderRemoval(q, plan.recipient)
 			}
-			return store.ReserveOwnerCoderRemoval(q, plan.recipient)
+			return store.ReserveOwnerCoderRemoval(q, plan.coderScope)
 		},
 		execute: func(ctx context.Context, pinned board.Env, q board.AnswerRequest, plan ownerActionPlan, execCmd ownerCommandFunc) ownerActionOutcome {
 			existing, found, err := findCoderRemovalMessage(plan, q.ActionID)

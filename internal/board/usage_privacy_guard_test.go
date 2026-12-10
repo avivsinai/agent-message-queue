@@ -87,6 +87,7 @@ func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]by
 }
 
 func nativeCoderRemovalMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
+	_ = markNativeStrings(reflect.ValueOf(OwnerModelChange{}), "CoderRemovalJournal", marked)
 	evidence := markNativeStrings(reflect.ValueOf(CoderRemovalEvidence{}), "CoderRemovalEvidence", marked).Interface().(CoderRemovalEvidence)
 	return map[string]func() ([]byte, error){
 		"coder-removal-context/json": func() ([]byte, error) {

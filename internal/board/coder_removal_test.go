@@ -41,10 +41,11 @@ func TestDecodeCoderRemovalRequest(t *testing.T) {
 func TestCoderRemovalJournalPreservesCheckedScope(t *testing.T) {
 	store, _ := acquisitionTestStore(t)
 	q := AnswerRequest{Action: ActionRemoveCoder, ActionID: ownerSendStoreActionID("abc123abc123"), Session: "alpha", Handle: "worker-1", Kind: "question"}
-	if _, replay, err := store.ReserveOwnerCoderRemoval(q, "captain"); err != nil || replay {
+	scope := OwnerModelChange{Session: q.Session, Handle: q.Handle, Lead: "captain", IdentityObservedAt: "2026-12-10T12:00:00.123456789Z", RecordCreatedUTC: "2026-12-10T11:00:00Z"}
+	if _, replay, err := store.ReserveOwnerCoderRemoval(q, scope); err != nil || replay {
 		t.Fatalf("reserve: replay %v, err %v", replay, err)
 	}
-	pending, found, err := store.FindOwnerCoderRemoval(q.Session, q.Handle)
+	pending, found, err := store.FindOwnerCoderRemoval(scope)
 	if err != nil || !found || pending.State != OwnerActionPending || pending.ActionID != q.ActionID {
 		t.Fatalf("pending target lookup = %+v, found %v, err %v", pending, found, err)
 	}
@@ -60,12 +61,19 @@ func TestCoderRemovalJournalPreservesCheckedScope(t *testing.T) {
 	if !valid || scope.Session != "alpha" || scope.Handle != "worker-1" || scope.Lead != "captain" || saved.State != OwnerSendSent {
 		t.Fatalf("saved scope = %+v, state %q", scope, saved.State)
 	}
-	sent, found, err := store.FindOwnerCoderRemoval(q.Session, q.Handle)
+	sent, found, err := store.FindOwnerCoderRemoval(scope)
 	if err != nil || !found || sent.State != OwnerSendSent || sent.Result.ID != "message-1" {
 		t.Fatalf("sent target lookup = %+v, found %v, err %v", sent, found, err)
 	}
-	if _, found, err := store.FindOwnerCoderRemoval(q.Session, "other"); err != nil || found {
-		t.Fatalf("other coder target lookup: found %v, err %v", found, err)
+	for _, different := range []OwnerModelChange{
+		{Session: "beta", Handle: scope.Handle, Lead: scope.Lead, IdentityObservedAt: scope.IdentityObservedAt, RecordCreatedUTC: scope.RecordCreatedUTC},
+		{Session: scope.Session, Handle: "other", Lead: scope.Lead, IdentityObservedAt: scope.IdentityObservedAt, RecordCreatedUTC: scope.RecordCreatedUTC},
+		{Session: scope.Session, Handle: scope.Handle, Lead: scope.Lead, IdentityObservedAt: "2026-12-10T12:01:00Z", RecordCreatedUTC: scope.RecordCreatedUTC},
+		{Session: scope.Session, Handle: scope.Handle, Lead: scope.Lead, IdentityObservedAt: scope.IdentityObservedAt, RecordCreatedUTC: "2026-12-10T11:01:00Z"},
+	} {
+		if _, found, err := store.FindOwnerCoderRemoval(different); err != nil || found {
+			t.Fatalf("different generation lookup %+v: found %v, err %v", different, found, err)
+		}
 	}
 	changed := q
 	changed.Handle = "other"

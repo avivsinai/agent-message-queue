@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // CoderRemovalEvidence binds a lead question to the checked team and action.
@@ -63,6 +64,15 @@ func coderRemovalFingerprint(q AnswerRequest) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func validCoderRemovalScope(scope OwnerModelChange) bool {
+	_, identityErr := time.Parse(time.RFC3339Nano, scope.IdentityObservedAt)
+	_, recordErr := time.Parse(time.RFC3339, scope.RecordCreatedUTC)
+	return identityErr == nil && recordErr == nil && scope.Model == "" && scope.CurrentModel == "" &&
+		validHandle(scope.Lead) && scope.Lead != reservedHuman && scope.Lead != scope.Handle &&
+		validCoderRemovalShape(AnswerRequest{Action: ActionRemoveCoder, ActionID: "A-00000000-000000000000",
+			Session: scope.Session, Handle: scope.Handle, Kind: "question"})
+}
+
 // CoderRemovalScope decodes the checked team scope. The common scope type is
 // shared with model changes; model fields are forbidden for a removal.
 func CoderRemovalScope(payload json.RawMessage) (OwnerModelChange, bool) {
@@ -79,11 +89,7 @@ func CoderRemovalScope(payload json.RawMessage) (OwnerModelChange, bool) {
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return scope, false
 	}
-	valid := scope.Model == "" && scope.CurrentModel == "" &&
-		validHandle(scope.Lead) && scope.Lead != reservedHuman && scope.Lead != scope.Handle &&
-		validCoderRemovalShape(AnswerRequest{Action: ActionRemoveCoder, ActionID: "A-00000000-000000000000",
-			Session: scope.Session, Handle: scope.Handle, Kind: "question"})
-	return scope, valid
+	return scope, validCoderRemovalScope(scope)
 }
 
 func (s Store) lookupOwnerCoderRemoval(q AnswerRequest) (OwnerActionRecord, bool, error) {
@@ -111,9 +117,12 @@ func (s Store) lookupOwnerCoderRemoval(q AnswerRequest) (OwnerActionRecord, bool
 	return record, true, nil
 }
 
-// FindOwnerCoderRemoval returns the one live request for a coder. The caller
-// holds the answer lock across this lookup and the following reservation.
-func (s Store) FindOwnerCoderRemoval(session, handle string) (OwnerActionRecord, bool, error) {
+// FindOwnerCoderRemoval returns the one live request for this exact coder
+// generation. The caller holds the answer lock across lookup and reservation.
+func (s Store) FindOwnerCoderRemoval(scope OwnerModelChange) (OwnerActionRecord, bool, error) {
+	if !validCoderRemovalScope(scope) {
+		return OwnerActionRecord{}, false, errors.New("invalid owner coder-removal scope")
+	}
 	entries, err := os.ReadDir(filepath.Join(s.Dir, "owner-actions"))
 	if errors.Is(err, os.ErrNotExist) {
 		return OwnerActionRecord{}, false, nil
@@ -134,11 +143,12 @@ func (s Store) FindOwnerCoderRemoval(session, handle string) (OwnerActionRecord,
 		if !found || record.ModelChange != nil || len(record.Payload) == 0 {
 			continue
 		}
-		scope, valid := CoderRemovalScope(record.Payload)
+		savedScope, valid := CoderRemovalScope(record.Payload)
 		if !valid || record.ActionID != id || record.Version != ownerActionRecordVersion {
 			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation is invalid")
 		}
-		if scope.Session != session || scope.Handle != handle {
+		if savedScope.Session != scope.Session || savedScope.Handle != scope.Handle ||
+			savedScope.IdentityObservedAt != scope.IdentityObservedAt || savedScope.RecordCreatedUTC != scope.RecordCreatedUTC {
 			continue
 		}
 		request := AnswerRequest{Action: ActionRemoveCoder, ActionID: id, Session: scope.Session, Handle: scope.Handle, Kind: "question"}
@@ -151,8 +161,8 @@ func (s Store) FindOwnerCoderRemoval(session, handle string) (OwnerActionRecord,
 			}
 			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation state is invalid")
 		}
-		if record.State == OwnerSendSent && (record.Result.ID == "" || record.Result.Recipient != scope.Lead ||
-			record.Result.Thread != ownerRecipientThread(scope.Lead) || record.Result.Indeterminate) {
+		if record.State == OwnerSendSent && (record.Result.ID == "" || record.Result.Recipient != savedScope.Lead ||
+			record.Result.Thread != ownerRecipientThread(savedScope.Lead) || record.Result.Indeterminate) {
 			return OwnerActionRecord{}, false, errors.New("owner coder-removal sent result is invalid")
 		}
 		if match != nil {
@@ -167,9 +177,9 @@ func (s Store) FindOwnerCoderRemoval(session, handle string) (OwnerActionRecord,
 	return *match, true, nil
 }
 
-// ReserveOwnerCoderRemoval stores the server-resolved lead before delivery.
-func (s Store) ReserveOwnerCoderRemoval(q AnswerRequest, lead string) (OwnerActionRecord, bool, error) {
-	if q.Action != ActionRemoveCoder {
+// ReserveOwnerCoderRemoval stores the server-resolved lead and generation.
+func (s Store) ReserveOwnerCoderRemoval(q AnswerRequest, scope OwnerModelChange) (OwnerActionRecord, bool, error) {
+	if q.Action != ActionRemoveCoder || scope.Session != q.Session || scope.Handle != q.Handle || !validCoderRemovalScope(scope) {
 		return OwnerActionRecord{}, false, ErrOwnerActionConflict
 	}
 	record, found, err := s.lookupOwnerCoderRemoval(q)
@@ -183,10 +193,7 @@ func (s Store) ReserveOwnerCoderRemoval(q AnswerRequest, lead string) (OwnerActi
 	if found {
 		return OwnerActionRecord{}, false, ErrOwnerSendIndeterminate
 	}
-	payload, _ := json.Marshal(OwnerModelChange{Session: q.Session, Handle: q.Handle, Lead: lead})
-	if _, valid := CoderRemovalScope(payload); !valid {
-		return OwnerActionRecord{}, false, ErrOwnerActionConflict
-	}
+	payload, _ := json.Marshal(scope)
 	record = OwnerActionRecord{Version: ownerActionRecordVersion, ActionID: q.ActionID,
 		Fingerprint: coderRemovalFingerprint(q), State: OwnerActionPending, Payload: payload}
 	if err := s.writeOwnerAction(record); err != nil {
