@@ -534,6 +534,10 @@
           return dispatch(button, payload);
         });
       });
+      // Only a live or unverified team can still represent the close handoff wait.
+      if (row.dataset.closeOutcome !== "action_required") {
+        try { window.sessionStorage.removeItem(key); } catch (_) { /* storage is optional */ }
+      }
       var ask = row.querySelector("[data-ask-close]");
       if (ask) {
         try {

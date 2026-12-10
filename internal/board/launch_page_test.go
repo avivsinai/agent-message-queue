@@ -40,9 +40,10 @@ function button(data) {
 const output = {textContent:"", classList:{toggle(){}}};
 const confirm = button(), close = button({"launchStart":"close.session", session:"vacant", generation:"generation-v"}), reopen = button({"launchStart":"resume.session", session:"vacant", generation:"generation-r"}), ask = button({askClose:"", session:"vacant", lead:"leader"});
 close.textContent = "Close"; reopen.textContent = "Reopen";
+let askAvailable = false;
 const row = {
-  dataset:{session:"vacant"},
-  querySelector(selector) { return selector === ".session-launch-result" ? output : selector === "[data-ask-close]" ? ask : null; },
+  dataset:{session:"vacant", closeOutcome:"would_close"},
+  querySelector(selector) { return selector === ".session-launch-result" ? output : selector === "[data-ask-close]" && askAvailable ? ask : null; },
   querySelectorAll(selector) {
     return selector === "[data-launch-start]" ? [close, reopen] : selector === "[data-confirm-close]" ? [confirm] : selector === "button" ? [close, reopen, ask] : [];
   }
@@ -58,21 +59,31 @@ context.globalThis = context;
 vm.createContext(context);
 vm.runInContext(SCRIPT, context);
 (async function() {
+  let startRemovals = removed.length;
   stored.set("test:close-ask:vacant", "A-00000002-0123456789ab");
   context.reply = {id:"close-1", outcome:"closed"};
   await close.handlers.click();
   if (requests.length || !/Confirm to continue/.test(output.textContent) || !/^Confirm close$/.test(close.textContent)) throw new Error("Close did not request confirmation");
   await close.handlers.click();
   if (requests.length !== 1 || !/^Confirm close$/.test(close.textContent)) throw new Error("Close did not retain its confirmation while executing");
+  if (removed.length !== startRemovals + 1) throw new Error("confirmed Close did not clear the saved close request without Ask rendered");
   let body = JSON.parse(requests[0].init.body);
   if (body.action !== "close.session" || body.session !== "vacant" || body.generation !== "generation-v" || !/^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(body.action_id)) throw new Error("bad Close payload: " + JSON.stringify(body));
+  startRemovals = removed.length;
   context.reply = {id:"resume-1", outcome:"reopened"};
   await reopen.handlers.click();
   await reopen.handlers.click();
   body = JSON.parse(requests[1].init.body);
   if (body.action !== "resume.session" || body.generation !== "generation-r") throw new Error("bad Reopen payload");
   if (!/Reopen confirmed/.test(context.refreshMessage) || !/Click Refresh/.test(output.textContent)) throw new Error("Reopen result used the Close label or lost the refresh instruction");
-  if (stored.get("test:close-ask:vacant") || removed.length !== 2) throw new Error("confirmed launch actions did not clear the saved close request");
+  if (stored.get("test:close-ask:vacant") || removed.length !== startRemovals + 1) throw new Error("confirmed Reopen did not clear the saved close request without Ask rendered");
+  stored.set("test:close-ask:vacant", "A-00000003-0123456789ab");
+  row.dataset.closeOutcome = "already_closed";
+  output.textContent = "";
+  vm.runInContext(RENDER_SCRIPT, context);
+  if (stored.get("test:close-ask:vacant")) throw new Error("rendering a closed session did not clear a prior close request");
+  askAvailable = true;
+  row.dataset.closeOutcome = "action_required";
   ask.disabled = false;
   delete row.dataset.waiting;
   vm.runInContext(RENDER_SCRIPT, context);
@@ -94,7 +105,7 @@ vm.runInContext(SCRIPT, context);
   if (!/State is unconfirmed/.test(output.textContent) || !row.dataset.blocked) throw new Error("uncertain execution enabled automatic retry");
 })().catch(err => { console.error(err); process.exit(1); });
 `
-	harness = strings.Replace(harness, "RENDER_SCRIPT", strconv.Quote(script), 1)
+	harness = strings.ReplaceAll(harness, "RENDER_SCRIPT", strconv.Quote(script))
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(script), 1)
 	cmd := exec.Command(node, "-e", harness)
 	if out, err := cmd.CombinedOutput(); err != nil {

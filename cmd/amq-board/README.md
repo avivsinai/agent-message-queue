@@ -914,6 +914,8 @@ verified, the page waits for the team to exit. Exactly one published `lead`
 identity enables "Ask the lead to close"; its handoff asks the lead to let
 every coder exit, confirm their exits, exit itself, and report back. Zero or
 multiple published leads disable the handoff; the board does not guess.
+Confirmed Close and Reopen, or a publication outside the waiting state, clear
+the stored close-request wait before the next team generation.
 
 Reopen uses `amq session resume NAME --json` for a closed session only after
 every configured non-human seat has a ready saved launch conversation, and
