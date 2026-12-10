@@ -90,7 +90,7 @@ var boardViews = viewRegistry{
 		fields: func(m Model) map[string]any {
 			out := map[string]any{}
 			if m.Usage != nil {
-				out["usage"] = m.Usage
+				out["usage"] = publicUsageView(m.Usage)
 			}
 			return out
 		},

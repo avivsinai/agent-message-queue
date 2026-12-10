@@ -1,0 +1,182 @@
+package board
+
+import (
+	"bytes"
+	"encoding/json"
+	"reflect"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
+)
+
+const fixtureNativeSessionID = "fixture-private-native-session-6388de17"
+
+func fixtureNativeTranscriptPath() string {
+	return "/fixture/native/" + fixtureNativeSessionID + ".jsonl"
+}
+
+func fixtureUsageWithNativeIDs() *UsageView {
+	price := 1.5
+	at := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
+	rows := []Usage{{
+		Window: usage.Window7d, WindowFrom: at.Add(-time.Hour), WindowTo: at,
+		Label: "fixture window", In: 10, CacheRead: 11, CacheWrite: 12, Out: 13, Fresh: 14,
+		CostUSD: &price, CostKind: "measured", ListPriceUSD: &price, ListPriceKind: "table",
+		Unpriced: 15, ListPriceUnpriced: 16, AsOf: at, Partial: true, Unknown: "fixture gap",
+		LastContextTokens: 17, LastAt: at,
+	}}
+	models := []ModelUsage{{Model: "fixture-model", Harness: usage.Pi, Usage: rows}}
+	percent := 50.0
+	limits := []usage.Limit{{
+		Kind: "reached", Name: "fixture window", Balance: "12", ResetsAt: &at, AsOf: at,
+		Source: "fixture source", Reason: "fixture reason", Bucket: "fixture bucket",
+		UsedPercent: &percent, WindowMinutes: 300, Used: "50", Cap: "100",
+		RemainingPercent: &percent, Status: "stale", Past: true, ProjectedRunout: &at,
+	}}
+	turns := []SeatTurns{{
+		Session: "fixture-coop", Handle: "fixture-seat", DoorbellTurns: 1, OwnerTurns: 2,
+		DoorbellCost: &price, OwnerCost: &price, DoorbellMedian: &price,
+		DoorbellListPriceCost: &price, OwnerListPriceCost: &price, DoorbellListPriceMedian: &price,
+		PromptsSince: at, Unmeasured: 3, UnmeasuredHarness: usage.Pi,
+		DoorbellUnpriced: 4, OwnerUnpriced: 5,
+		DoorbellListPriceUnpriced: 6, OwnerListPriceUnpriced: 7,
+	}}
+	return &UsageView{
+		ModelStops: map[string]usage.PiModelStop{
+			fixtureNativeTranscriptPath(): {SessionID: fixtureNativeSessionID, Detail: "HTTP 503: retry", At: at, Class: "connection", Retry: true},
+		},
+		ListedIDs: map[string][]string{usage.Pi: {fixtureNativeSessionID}},
+		Fleet:     rows, FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: rows, Models: models}},
+		SeatTurns: turns, TurnCoverage: []string{usage.Pi}, FleetModels: models,
+		PricesAsOf: "2026-12-10", HeldSince: at,
+		Accounts: []AccountUsage{{
+			Key: "pi:fixture-home", Harness: usage.Pi, Listed: true, Unlisted: true, Limits: limits,
+			ListedIDs: []string{fixtureNativeSessionID},
+			Other:     rows, OtherSessions: 18, Models: models, Partial: true, Detail: "fixture detail",
+			Kind: usage.KindSubscription, KindSource: "fixture", Plan: "fixture plan", RemoteKey: "fixture hash",
+			Provider: "fixture provider", Label: "fixture label", Active: true, ActiveHomes: []string{"fixture home"},
+			Workers: []WorkerUsage{{
+				Session: "fixture-coop", Handle: "fixture-seat", Usage: rows, Sessions: []string{fixtureNativeSessionID},
+			}},
+		}},
+	}
+}
+
+// Regresses the native-session-ID exposure found in main's full model and Cost JSON.
+func TestPublicJSONExcludesNativeUsageSessionIDs(t *testing.T) {
+	model := Model{Usage: fixtureUsageWithNativeIDs()}
+	faces := []struct {
+		name string
+		any  any
+	}{{"model", model}}
+	for _, view := range boardViews {
+		faces = append(faces, struct {
+			name string
+			any  any
+		}{view.ID, view.JSONFields(model)})
+	}
+	for _, face := range faces {
+		data, err := json.Marshal(face.any)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", face.name, err)
+		}
+		if bytes.Contains(data, []byte(fixtureNativeSessionID)) {
+			t.Errorf("%s exposed a native session ID", face.name)
+		}
+	}
+	if got := model.Usage.Accounts[0].Workers[0].Sessions; !reflect.DeepEqual(got, []string{fixtureNativeSessionID}) {
+		t.Fatalf("public projection changed private in-memory IDs: %v", got)
+	}
+}
+
+func TestPublicUsageAllowListKeepsPublicFacts(t *testing.T) {
+	want := fixtureUsageWithNativeIDs()
+	want.ModelStops, want.ListedIDs = nil, nil
+	want.Accounts[0].ListedIDs = nil
+	want.Accounts[0].Workers[0].Sessions = nil
+	if got := publicUsageView(fixtureUsageWithNativeIDs()); !reflect.DeepEqual(got, want) {
+		t.Fatalf("public usage projection changed aggregate facts:\ngot %+v\nwant %+v", got, want)
+	}
+}
+
+func fixtureNativeSnapshot() Snapshot {
+	at := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
+	result := Result{
+		Status: StatusOK,
+		Roster: []RosterEntry{{
+			Session: "fixture-coop", Handle: "fixture-seat", Harness: usage.Pi,
+			Counted: true, ValidHandle: true, PresenceSource: "notifier_live", StartedAt: at,
+			HookActivity: &presence.HookActivity{
+				State: "running", ObservedAt: at.Format(time.RFC3339Nano), SessionID: fixtureNativeSessionID,
+			},
+		}},
+		AMQ: &AMQContext{
+			BaseRoot: "/fixture/queue", Sessions: []SessionInfo{{Name: "fixture-coop", Path: "/fixture/queue/coop"}},
+			Conversations: []Conversation{{
+				Session: "fixture-coop", Handle: "fixture-seat", Provider: usage.Pi,
+				ID: fixtureNativeSessionID, State: "ready", Source: "fixture",
+				SessionFile: fixtureNativeTranscriptPath(),
+			}},
+		},
+	}
+	return Snapshot{
+		Schema: SnapshotSchema, BaseRoot: "/fixture/queue", BaseRootID: "fixture-root",
+		ProjectID: "fixture-project", HostID: "fixture-host", Generation: 1, PublishedAt: at,
+		Usage: fixtureUsageWithNativeIDs(),
+		Input: Input{Now: at, Results: []NamedResult{{Name: "amq", Result: result}}},
+		Tasks: map[string]Task{}, Anchors: map[string]string{}, Aliases: map[string]string{},
+		Messages: map[string]Message{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{},
+		Withdrawals: map[string]string{}, Facts: map[string]AliasFact{},
+	}
+}
+
+// Regresses the additional transcript, model-stop and hook-activity leaks
+// found by the full-face privacy review.
+func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
+	snapshot := fixtureNativeSnapshot()
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if len(model.Conversations) != 1 || model.Conversations[0].ID != fixtureNativeSessionID {
+		t.Fatal("fixture did not project a native conversation")
+	}
+	if len(model.Stations) != 1 || model.Stations[0].ModelStop.SessionID != fixtureNativeSessionID ||
+		model.Stations[0].HookActivity == nil || model.Stations[0].HookActivity.SessionID != fixtureNativeSessionID {
+		t.Fatalf("fixture did not retain private station IDs: %+v", model.Stations)
+	}
+	faces := nativeFaceRenderers(model)
+	for name, face := range faces {
+		data, err := face()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		if bytes.Contains(data, []byte(fixtureNativeSessionID)) {
+			t.Errorf("%s exposed a native identifier", name)
+		}
+	}
+	if model.Stations[0].ModelStop.SessionID != fixtureNativeSessionID ||
+		model.Stations[0].HookActivity.SessionID != fixtureNativeSessionID {
+		t.Fatal("public serialization changed private in-memory facts")
+	}
+}
+
+func TestPrivateSnapshotRetainsNativeSessionIDsForFloor(t *testing.T) {
+	data, err := snapshotBytes(&Snapshot{Usage: fixtureUsageWithNativeIDs()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Snapshot
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(restored.Usage, fixtureUsageWithNativeIDs()) {
+		t.Fatalf("snapshot lost private native session IDs")
+	}
+	seat := RosterAgent{
+		RosterEntry:    RosterEntry{Harness: usage.Pi},
+		HasReadyRecord: true, ReadyProvider: usage.Pi, ReadySessionID: fixtureNativeSessionID,
+	}
+	if got := harnessNotMeasuredWhy(seat, restored.Usage); got != "Its session has no usage rows yet." {
+		t.Fatalf("Floor lost the private listing after a snapshot round trip: %q", got)
+	}
+}

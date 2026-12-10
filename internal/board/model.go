@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 	"time"
@@ -10,6 +11,14 @@ import (
 
 // Schema names the JSON face.
 const Schema = "amq/board/v3"
+
+// MarshalJSON publishes usage aggregates without the native session IDs
+// retained in the private snapshot for Floor evidence.
+func (m Model) MarshalJSON() ([]byte, error) {
+	m.Usage = publicUsageView(m.Usage)
+	type publicModel Model
+	return json.Marshal(publicModel(m))
+}
 
 // Config holds the board's display settings.
 type Config struct {
@@ -320,6 +329,14 @@ type RosterAgent struct {
 	// roster's harness name says. Empty without HasReadyRecord.
 	ReadyProvider  string `json:"-"`
 	ReadySessionID string `json:"-"`
+}
+
+// MarshalJSON leaves private harness hook facts available in memory while
+// keeping the native session ID out of the public roster.
+func (a RosterAgent) MarshalJSON() ([]byte, error) {
+	a.HookActivity = publicHookActivity(a.HookActivity)
+	type publicRosterAgent RosterAgent
+	return json.Marshal(publicRosterAgent(a))
 }
 
 var titlePriority = map[string]int{"beads": 0, "github": 1, "amq": 2}

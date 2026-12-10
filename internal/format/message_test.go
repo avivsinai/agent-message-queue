@@ -231,8 +231,24 @@ func TestParseCRLFNormalization(t *testing.T) {
 	if parsed.Header.ID != "crlf-test" {
 		t.Errorf("expected id crlf-test, got %s", parsed.Header.ID)
 	}
-	if !strings.Contains(parsed.Body, "Hello CRLF") {
-		t.Errorf("expected body to contain 'Hello CRLF', got %q", parsed.Body)
+	if parsed.Body != "Hello CRLF\r\n" {
+		t.Errorf("CRLF body changed: got %q", parsed.Body)
+	}
+}
+
+func TestMarshalPreserveBodyRoundTripsMissingFinalNewline(t *testing.T) {
+	message := Message{Header: Header{Schema: CurrentSchema, ID: "exact-body", From: "alice", To: []string{"bob"},
+		Created: "2025-01-01T00:00:00Z"}, Body: "first line\r\nlast line"}
+	data, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseMessage(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Body != message.Body {
+		t.Fatalf("exact body changed: got %q, want %q", parsed.Body, message.Body)
 	}
 }
 
