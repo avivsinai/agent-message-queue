@@ -35,6 +35,9 @@ type SeatReplaceRequest struct {
 	Backends                 map[string]Backend
 	TrustStore               *TrustStore
 	TrustAuthorityDigest     string
+	Model                    string
+	DeclarationPath          string
+	ModelEdit                *ModelDeclarationEdit
 	ConfirmTrust             func(Plan, string) (bool, error)
 	ExecutionOptions         map[string]PrepareExecutionOptions
 	CallerContext            map[string]string
@@ -66,27 +69,31 @@ type SeatReplaceTarget struct {
 }
 
 type SeatReplaceResult struct {
-	Schema             string            `json:"schema"`
-	Operation          string            `json:"operation"`
-	Session            string            `json:"session"`
-	Backend            *string           `json:"backend,omitempty"`
-	Handle             string            `json:"handle"`
-	LayoutGeneration   string            `json:"layout_generation,omitempty"`
-	PreviousGeneration string            `json:"previous_generation,omitempty"`
-	Generation         string            `json:"generation,omitempty"`
-	SeatGeneration     string            `json:"seat_generation,omitempty"`
-	TrustDigest        string            `json:"trust_digest,omitempty"`
-	DryRun             bool              `json:"dry_run"`
-	Stop               bool              `json:"stop,omitempty"`
-	WaitSeconds        float64           `json:"wait_seconds,omitempty"`
-	Outcome            string            `json:"outcome"`
-	Reason             string            `json:"reason"`
-	ExitCode           int               `json:"exit_code"`
-	ActionRequired     bool              `json:"action_required"`
-	Binding            string            `json:"binding"`
-	Target             SeatReplaceTarget `json:"target"`
-	SiblingsUntouched  []string          `json:"siblings_untouched"`
-	Remedy             *string           `json:"remedy"`
+	Schema              string            `json:"schema"`
+	Operation           string            `json:"operation"`
+	Session             string            `json:"session"`
+	Backend             *string           `json:"backend,omitempty"`
+	Handle              string            `json:"handle"`
+	LayoutGeneration    string            `json:"layout_generation,omitempty"`
+	PreviousGeneration  string            `json:"previous_generation,omitempty"`
+	Generation          string            `json:"generation,omitempty"`
+	SeatGeneration      string            `json:"seat_generation,omitempty"`
+	TrustDigest         string            `json:"trust_digest,omitempty"`
+	Model               string            `json:"model,omitempty"`
+	DeclarationPath     string            `json:"declaration_path,omitempty"`
+	DeclarationReplaced bool              `json:"declaration_replaced,omitempty"`
+	DryRun              bool              `json:"dry_run"`
+	Stop                bool              `json:"stop,omitempty"`
+	WaitSeconds         float64           `json:"wait_seconds,omitempty"`
+	Outcome             string            `json:"outcome"`
+	Reason              string            `json:"reason"`
+	ExitCode            int               `json:"exit_code"`
+	ActionRequired      bool              `json:"action_required"`
+	Binding             string            `json:"binding"`
+	Target              SeatReplaceTarget `json:"target"`
+	SiblingsUntouched   []string          `json:"siblings_untouched"`
+	Remedy              *string           `json:"remedy"`
+	declarationEdit     *ModelDeclarationEdit
 }
 
 func newSeatReplaceResult(req SeatReplaceRequest) SeatReplaceResult {
@@ -189,7 +196,31 @@ func siblingHandlesSorted(binding BindingRecord, target string) []string {
 
 // ReplaceSeat executes Slice 1 of `amq launch seat replace` for an exited
 // retained tmux pane, reusing the tmux_recover_seat.go respawn + ack pipeline.
-func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
+func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
+	r := replaceSeat(req)
+	edit := r.declarationEdit
+	if r.ExitCode == 0 || edit == nil || !edit.Written {
+		return r
+	}
+	// An acknowledged replacement owns the new declaration, even when the
+	// outer CLI is reporting a later cleanup concern.
+	if ticket, err := LoadExecutionTicket(req.Root, req.Handle); err == nil {
+		if ticket.State == ExecutionAcknowledged && ticket.LaunchNonce == r.SeatGeneration {
+			return r
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		r.refuse("declaration_rollback_unverified", fmt.Sprintf("cannot verify seat state before restoring %s: %v", edit.Path, err))
+		return r
+	}
+	if err := RollbackModelDeclaration(*edit, req.Root); err != nil {
+		r.refuse("declaration_rollback_required", err.Error())
+		return r
+	}
+	r.DeclarationReplaced = false
+	return r
+}
+
+func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	if req.Context == nil {
 		req.Context = context.Background()
 	}
@@ -197,6 +228,14 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	if req.Root == nil {
 		r.refuse("runtime_unverified", "missing pinned session root")
 		return r
+	}
+	if req.Model != "" {
+		r.Model = req.Model
+
+		if req.ModelEdit != nil {
+			r.DeclarationPath = req.ModelEdit.Path
+			r.DeclarationReplaced = req.ModelEdit.Written
+		}
 	}
 	if req.KeepConversation && req.AbandonFailed {
 		r.refuse("keep_conversation_invalid_invocation", "--keep-conversation and --abandon-failed are mutually exclusive")
@@ -489,7 +528,18 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		r.refuse("amq_executable_unverified", err.Error())
 		return r
 	}
-	allFreshPlan, targetPlanned, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, req.Config, amqExecutable, seatNonce)
+	planCfg := req.Config
+	if req.Model != "" && req.ModelEdit == nil {
+		edit, _, planErr := PlanModelDeclaration(req.DeclarationPath, req.Handle, req.Model, planCfg, true)
+		if planErr != nil {
+			r.refuse("declaration_edit_failed", planErr.Error())
+			return r
+		}
+		req.ModelEdit, planCfg = &edit, edit.Config
+		r.declarationEdit = &edit
+		r.DeclarationPath = edit.Path
+	}
+	allFreshPlan, targetPlanned, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, planCfg, amqExecutable, seatNonce)
 	if planErr != nil {
 		if planReason == "" {
 			planReason = "seat_plan_failed"
@@ -516,6 +566,17 @@ func ReplaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	if !trusted {
 		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
 		return r
+	}
+	if req.ModelEdit != nil && !req.ModelEdit.Written {
+		edit, _, err := PlanModelDeclaration(req.DeclarationPath, req.Handle, req.Model, planCfg, false)
+		if err != nil {
+			r.refuse("declaration_edit_failed", err.Error())
+			return r
+		}
+		edit.LaunchNonce = r.SeatGeneration
+		req.ModelEdit = &edit
+		r.declarationEdit = &edit
+		r.DeclarationPath, r.DeclarationReplaced = edit.Path, true
 	}
 
 	// Plan --stop (leftover wake retirement/recovery) or verify wake absent/stale.
@@ -1024,7 +1085,7 @@ func convergeExistingFreshAttempt(req SeatReplaceRequest, tmuxBackend *TmuxBacke
 
 	// Case 4: Retained pane is dead at replacement generation (v.dead && v.generation == ticket.LaunchNonce).
 	if view.dead && view.generation == ticket.LaunchNonce {
-		if ticket.State == ExecutionAcknowledged {
+		if ticket.State == ExecutionAcknowledged && ticket.LaunchNonce == r.SeatGeneration {
 			if req.AbandonFailed {
 				r.refuse("seat_replace_progressed_evidence", "replacement already acknowledged its conversation; rerun without --abandon-failed to finalize")
 				return r

@@ -48,12 +48,13 @@ func runLaunchSeatReplace(args []string) error {
 	stop := fs.Bool("stop", false, "Retire or recover a leftover wake on an already-exited seat before replacing")
 	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
 	abandonFailed := fs.Bool("abandon-failed", false, "Settle an unresolved unprogressed dead replacement pane for this handle only")
-	keepConversation := fs.Bool("keep-conversation", false, "Resume the saved conversation after a model-only declaration change")
+	model := fs.String("model", "", "Change this seat's declared --model value during replacement")
+	keepConversation := fs.Bool("keep-conversation", false, "Required with --model: resume the saved conversation after a model-only declaration change")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-seat/v1")
 	usage := usageWithFlags(fs,
-		"amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--stop] [--wait DURATION] [--keep-conversation] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]",
-		"Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation, or its saved conversation after a model-only change, without touching surviving sibling seats. Run from outside the target session.",
+		"amq launch seat replace (--session NAME | --root PATH) --handle HANDLE [--model ID --keep-conversation] [--stop] [--wait DURATION] [--abandon-failed] [--dry-run] [--if-generation TOKEN] [--json]",
+		"Replace one exited seat (tmux, rex, ghostty, or cmux) with a fresh conversation. With --model ID --keep-conversation, replace the declared model and resume the saved conversation without touching surviving sibling seats. Run from outside the target session.",
 		"Live seats are refused; exit the seat first (use --stop to retire a leftover wake on an already-exited seat).",
 		"Trust confirmation is scoped to the selected session: unchanged declarations keep other sessions trusted; after editing .amq/launch.json, each session of the project confirms the edited declaration once when it next launches or replaces a seat.")
 
@@ -110,9 +111,12 @@ func runLaunchSeatReplace(args []string) error {
 	}
 
 	emitJSON := *jsonOut || err != nil && !flagWasVisited(fs, "json") && (slices.Contains(args, "--json") || slices.Contains(args, "--json=true"))
+	if err == nil && flagWasVisited(fs, "model") != *keepConversation {
+		err = fmt.Errorf("--model and --keep-conversation must be used together")
+	}
 	if err == nil {
 		var res launch.SeatReplaceResult
-		res, err = executeLaunchSeatReplace(*session, *root, strings.TrimSpace(*handle), *nonce, *dry, *stop, *wait, *abandonFailed, *keepConversation, emitJSON)
+		res, err = executeLaunchSeatReplace(*session, *root, strings.TrimSpace(*handle), *nonce, flagWasVisited(fs, "model"), *model, *dry, *stop, *wait, *abandonFailed, *keepConversation, emitJSON)
 		if err == nil {
 			result = res
 		}
@@ -152,7 +156,7 @@ func runLaunchSeatReplace(args []string) error {
 	return nil
 }
 
-func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool) (launch.SeatReplaceResult, error) {
+func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, modelSet bool, model string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool) (launch.SeatReplaceResult, error) {
 	pinned, err := openLaunchCloseSession(session, explicitRoot)
 	if err != nil {
 		return launch.SeatReplaceResult{}, err
@@ -187,6 +191,7 @@ func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, 
 	var projectRoot string
 	var cfg launch.ProjectConfig
 	var adapters map[string]launch.HarnessAdapter
+	var originalEdit *launch.ModelDeclarationEdit
 	if present {
 		projectRoot = filepath.Dir(filepath.Dir(declPath))
 		data, readErr := os.ReadFile(declPath)
@@ -198,6 +203,14 @@ func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, 
 			cfg, err = launch.ParseProjectConfig(declPath, data)
 			if err != nil && !abandonFailed {
 				return launch.SeatReplaceResult{}, fmt.Errorf("parse %s: %w", declPath, err)
+			}
+			if err == nil && modelSet {
+				edit, _, planErr := launch.PlanModelDeclaration(declPath, handle, model, cfg, true)
+				if planErr != nil {
+					return launch.SeatReplaceResult{}, WithExitCode(ExitActionRequired, planErr)
+				}
+				originalEdit = &edit
+				cfg = edit.Config
 			}
 			if err == nil {
 				adapters, err = launchAdapters(cfg)
@@ -251,6 +264,8 @@ func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, 
 		Wait:              wait,
 		AbandonFailed:     abandonFailed,
 		KeepConversation:  keepConversation,
+		Model:             model,
+		ModelEdit:         originalEdit,
 		CheckCaller:       checkSeatReplaceCaller,
 		CheckTargetVacant: checkSeatReplaceTargetVacant,
 		PlanStopSeats:     planStopCloseSeats,
