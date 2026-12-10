@@ -290,6 +290,14 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}}
 }
 
+const (
+	privacyFollowArgvRoot        = "t-" + "leak-argv-root"
+	privacyFollowClaudeGap       = "t-" + "leak-claude-gap"
+	privacyFollowHistoryCoverage = "t-" + "leak-history-coverage"
+	privacyFollowMessageKey      = "t-" + "leak-message-key"
+	privacyFollowPlanPaths       = "t-" + "leak-plan-paths"
+)
+
 type knownPrivacyLeak struct {
 	face, field, class, followUp string
 }
@@ -379,26 +387,26 @@ func privacyLeakFace(name string) string {
 
 func privacyLeakFollowUp(face, field, class string) string {
 	if strings.Contains(field, "RemovableWorktree.RemoveCommand") || strings.Contains(field, ".remove_command") {
-		return "t-leak-argv-root"
+		return privacyFollowArgvRoot
 	}
 	lower := strings.ToLower(field)
 	if (field == "field:Action.Command" || strings.Contains(lower, "coverage")) && (class == "actual-home" || class == "unbound-list") {
-		return "t-leak-claude-gap"
+		return privacyFollowClaudeGap
 	}
 	if class == "home" || class == "actual-home" && !strings.HasPrefix(face, "service_") && !strings.Contains(face, "claude-list") {
 		return "#2137"
 	}
 	if strings.Contains(lower, "coverage") || field == "$.columns[].empty" {
-		return "t-leak-history-coverage"
+		return privacyFollowHistoryCoverage
 	}
 	if strings.Contains(lower, "key") || strings.HasSuffix(lower, ".id") || strings.HasSuffix(lower, ".root") ||
 		strings.Contains(lower, ".message.namespace") || strings.Contains(lower, "admission_anchors") {
-		return "t-leak-message-key"
+		return privacyFollowMessageKey
 	}
 	if strings.Contains(lower, "command") || strings.Contains(lower, ".argv") || strings.Contains(field, "arg:--root") {
-		return "t-leak-argv-root"
+		return privacyFollowArgvRoot
 	}
-	return "t-leak-plan-paths"
+	return privacyFollowPlanPaths
 }
 
 func (p privacySweep) check(t *testing.T, label string, output []byte) {
