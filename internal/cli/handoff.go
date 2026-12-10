@@ -175,7 +175,7 @@ func runHandoff(args []string) error {
 		return NotFoundError("root not found at %s", root)
 	}
 	scanRoot := threadOpenScanRoot(root)
-	scan, red, err := reduceObligations([]thread.ScanRoot{scanRoot}, time.Now().UTC().Add(-thread.DefaultObligationMaxAge), func(string, error) error { return nil })
+	scan, red, err := thread.ScanObligations([]thread.ScanRoot{scanRoot}, time.Now().UTC().Add(-thread.DefaultObligationMaxAge), func(string, error) error { return nil })
 	if err != nil {
 		return err
 	}
