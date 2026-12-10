@@ -458,11 +458,11 @@ func (raw rawPublication) document(content publicationContent, needData bool) (d
 		}, nil
 	}
 	if !needData {
-		head, state, legacyFallback, err := replayJournalSnapshot(raw.base, records, snapshotLimit)
+		head, state, fallback, err := replayJournalSnapshot(raw.base, records, snapshotLimit)
 		if err != nil {
 			return document{}, err
 		}
-		if !legacyFallback {
+		if !fallback {
 			return document{
 				state: state, reuseState: true, base: head, content: content, generation: lastGeneration,
 				baseBytes: int64(len(raw.base)), journalBytes: int64(len(raw.journal)),
@@ -486,6 +486,13 @@ func (raw rawPublication) document(content publicationContent, needData bool) (d
 	}
 	if len(doc.data) > snapshotLimit {
 		return document{}, errors.New("board snapshot bound exceeded")
+	}
+	if !needData && head.Schema != legacySnapshotSchema {
+		if err := json.Unmarshal(doc.data, &doc.state); err != nil {
+			return document{}, err
+		}
+		doc.reuseState = true
+		doc.data = nil
 	}
 	return doc, nil
 }

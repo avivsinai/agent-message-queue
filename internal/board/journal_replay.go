@@ -54,27 +54,33 @@ func lookupSnapshotField(key string) (snapshotFieldSpec, bool) {
 	return snapshotFieldSpec{}, false
 }
 
+var errFallbackToRaw = errors.New("fallback to raw byte replay")
+
 // replayJournalSnapshot decodes base and replays records directly into a typed
 // Snapshot without encoding the full replayed JSON document or decoding
 // untouched large map entries twice. It preserves exact raw-JSON field-presence,
 // path, delete, array, validity, and size-bound semantics.
 //
-// When base uses legacySnapshotSchema, legacyFallback is true and callers fall
-// back to raw byte replay so migrateLegacy can read doc.data.
-func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) (head publicationHeader, state Snapshot, legacyFallback bool, err error) {
+// When base uses legacySnapshotSchema, or when base or journal ops contain
+// duplicate keys or case-folded Snapshot field aliases, fallback is true and
+// callers route through the existing raw byte replay path.
+func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) (head publicationHeader, state Snapshot, fallback bool, err error) {
 	topFields := make(map[string]json.RawMessage, 40)
 	topOrder := make([]string, 0, 40)
 	if err := scanJSONObject(base, func(key string, val []byte) error {
-		if prev, exists := topFields[key]; exists {
-			if !json.Valid(prev) {
-				return errors.New("invalid json in overwritten top-level field")
-			}
-		} else {
-			topOrder = append(topOrder, key)
+		if _, exists := topFields[key]; exists {
+			return errFallbackToRaw
 		}
+		if spec, ok := lookupSnapshotField(key); ok && key != spec.name {
+			return errFallbackToRaw
+		}
+		topOrder = append(topOrder, key)
 		topFields[key] = val
 		return nil
 	}); err != nil {
+		if errors.Is(err, errFallbackToRaw) {
+			return publicationHeader{}, Snapshot{}, true, nil
+		}
 		return publicationHeader{}, Snapshot{}, false, err
 	}
 
@@ -102,6 +108,9 @@ func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) 
 				return publicationHeader{}, Snapshot{}, false, errors.New("journal op has an empty path")
 			}
 			topKey := op.Path[0]
+			if spec, ok := lookupSnapshotField(topKey); ok && topKey != spec.name {
+				return head, Snapshot{}, true, nil
+			}
 			topTouched[topKey] = true
 			if len(op.Path) == 1 {
 				topWholeTouched[topKey] = true
@@ -116,21 +125,15 @@ func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) 
 		}
 	}
 
-	// Check whether any top-level key collides case-insensitively with a
-	// selective map key; if so, route that key through the general jnode path.
 	selectiveEligible := map[string]bool{
 		"messages":             false,
 		"message_observations": false,
 		"source_facts":         false,
 		"tasks":                false,
 	}
-	foldCounts := make(map[string]int, len(topFields))
-	for k := range topFields {
-		foldCounts[strings.ToLower(k)]++
-	}
 	for k := range selectiveEligible {
 		raw, ok := topFields[k]
-		if ok && topTouched[k] && !topWholeTouched[k] && kind(raw) == '{' && foldCounts[k] == 1 {
+		if ok && topTouched[k] && !topWholeTouched[k] && kind(raw) == '{' {
 			selectiveEligible[k] = true
 		}
 	}
@@ -171,27 +174,12 @@ func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) 
 	var fieldBuf bytes.Buffer
 
 	decodeField := func(key string, raw []byte) error {
-		spec, ok := lookupSnapshotField(key)
+		spec, ok := snapshotExactFields[key]
 		if !ok {
 			if !json.Valid(raw) {
 				return fmt.Errorf("invalid json in field %q", key)
 			}
 			return nil
-		}
-		// Match encoding/json precedence: an exact key overrides a case-folded one.
-		if key != spec.name {
-			if _, hasExact := topFields[spec.name]; hasExact && !topTouched[spec.name] {
-				if !json.Valid(raw) {
-					return fmt.Errorf("invalid json in field %q", key)
-				}
-				return nil
-			}
-			if _, hasExact := generalRoot.obj[spec.name]; hasExact {
-				if !json.Valid(raw) {
-					return fmt.Errorf("invalid json in field %q", key)
-				}
-				return nil
-			}
 		}
 		return json.Unmarshal(raw, sv.FieldByIndex(spec.index).Addr().Interface())
 	}
@@ -229,6 +217,9 @@ func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) 
 			mapBytes, derr = decodeSelectiveMap(raw, mapKeyTouched[k], selectiveOps[k], &state.Tasks)
 		}
 		if derr != nil {
+			if errors.Is(derr, errFallbackToRaw) {
+				return head, Snapshot{}, true, nil
+			}
 			return publicationHeader{}, Snapshot{}, false, derr
 		}
 		totalBytes += encodedKeyLen(k) + 1 + mapBytes
@@ -302,51 +293,30 @@ func decodeSelectiveMap[V any](raw json.RawMessage, touched map[string]bool, ops
 	m := make(map[string]V, hint)
 	partial := &jnode{obj: make(map[string]*jnode, len(touched))}
 	var untouchedBytes int
-	var dupUntouched map[string]int
 
 	if err := scanJSONObject(raw, func(key string, val []byte) error {
 		if touched[key] {
-			if prev, exists := partial.obj[key]; exists && !json.Valid(prev.raw) {
-				return errors.New("invalid json in overwritten map entry")
+			if _, exists := partial.obj[key]; exists {
+				return errFallbackToRaw
 			}
 			partial.obj[key] = &jnode{raw: val}
 			return nil
 		}
+		if _, exists := m[key]; exists {
+			return errFallbackToRaw
+		}
 		var elem V
 		if err := json.Unmarshal(val, &elem); err != nil {
+			if json.Valid(val) {
+				return errFallbackToRaw
+			}
 			return err
 		}
-		entryLen := encodedEntryLen(key, val)
-		if _, exists := m[key]; exists {
-			if dupUntouched == nil {
-				dupUntouched = map[string]int{}
-			}
-			if prevLen, ok := dupUntouched[key]; ok {
-				untouchedBytes -= prevLen
-			}
-			dupUntouched[key] = entryLen
-		}
-		untouchedBytes += entryLen
+		untouchedBytes += encodedEntryLen(key, val)
 		m[key] = elem
 		return nil
 	}); err != nil {
 		return 0, err
-	}
-
-	// If duplicate untouched keys occurred, compute exact size without double
-	// counting the first occurrence; ordinary snapshots never have duplicates.
-	if dupUntouched != nil {
-		untouchedBytes = 0
-		seen := make(map[string]int, len(m))
-		_ = scanJSONObject(raw, func(key string, val []byte) error {
-			if !touched[key] {
-				seen[key] = encodedEntryLen(key, val)
-			}
-			return nil
-		})
-		for _, n := range seen {
-			untouchedBytes += n
-		}
 	}
 
 	for _, op := range ops {

@@ -358,4 +358,46 @@ func TestDirectJournalReplayMatchesRawSemantics(t *testing.T) {
 			}
 		})
 	}
+
+	// Regression (PR #2226 review): case-colliding top-level aliases (including
+	// aliases introduced by journal ops) and duplicate map entries whose
+	// superseded value has another JSON type must match raw byte replay.
+	for _, tc := range []struct {
+		name, base, journal string
+	}{
+		{
+			name:    "case variants in base",
+			base:    `{"generation":1,"MESSAGES":{"old":{"subject":"one"}},"messages":{"new":{"subject":"two"}}}`,
+			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"messages\",\"new\"],\"v\":{\"subject\":\"three\"}}]}\n",
+		},
+		{
+			name:    "case alias introduced by journal op",
+			base:    `{"generation":1,"messages":{"old":{"subject":"one"}}}`,
+			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"MESSAGES\"],\"v\":{\"extra\":{\"subject\":\"two\"}}}]}\n",
+		},
+		{
+			name:    "duplicate untouched map key with superseded scalar",
+			base:    `{"generation":1,"messages":{"old":42,"old":{"subject":"one"}}}`,
+			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"messages\",\"new\"],\"v\":{\"subject\":\"three\"}}]}\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rawPublication{base: []byte(tc.base), journal: []byte(tc.journal)}
+			rawDoc, err := r.document(r.content(), true)
+			if err != nil {
+				t.Fatalf("raw replay: %v", err)
+			}
+			var want Snapshot
+			if err := json.Unmarshal(rawDoc.data, &want); err != nil {
+				t.Fatalf("unmarshal raw replay: %v", err)
+			}
+			directDoc, err := r.document(r.content(), false)
+			if err != nil {
+				t.Fatalf("direct replay: %v", err)
+			}
+			if !directDoc.reuseState || !reflect.DeepEqual(directDoc.state, want) {
+				t.Fatalf("direct replay = reuse:%v msgs:%+v, want %+v", directDoc.reuseState, directDoc.state.Messages, want.Messages)
+			}
+		})
+	}
 }
