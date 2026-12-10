@@ -23,6 +23,13 @@ func TestConsultantMainSplitPlanUsesLeadRowRatio(t *testing.T) {
 	}
 }
 
+func TestConsultantCountIncludesLegacyAndNumberedDeclarations(t *testing.T) {
+	placement := Placement{Consultant: true, ConsultantLegacy: true, ConsultantNs: []int{2}}
+	if got := placement.ConsultantCount(); got != 2 {
+		t.Fatalf("legacy plus numbered consultant count = %d, want 2", got)
+	}
+}
+
 func TestConsultantPlacementRefusesBackendWithoutRatioPlan(t *testing.T) {
 	for _, backend := range []string{LauncherCMux, LauncherGhostty, LauncherRex, LauncherCommands} {
 		t.Run(backend, func(t *testing.T) {

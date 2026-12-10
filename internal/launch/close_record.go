@@ -19,9 +19,12 @@ const (
 // closeRecord is the last committed close of a session's managed layout.
 // Unlike the binding, this evidence survives removal of the runtime layout.
 type closeRecord struct {
-	Version    int       `json:"version"`
-	Generation string    `json:"generation"`
-	ClosedAt   time.Time `json:"closed_at"`
+	Version             int       `json:"version"`
+	Generation          string    `json:"generation"`
+	ClosedAt            time.Time `json:"closed_at"`
+	ConsultantHighWater int       `json:"consultant_high_water,omitempty"`
+	ConsultantLegacy    bool      `json:"consultant_legacy,omitempty"`
+	ConsultantNs        []int     `json:"consultant_ns,omitempty"`
 }
 
 func (r closeRecord) validate() error {
@@ -33,6 +36,9 @@ func (r closeRecord) validate() error {
 	}
 	if r.ClosedAt.IsZero() || r.ClosedAt.Location() != time.UTC {
 		return fmt.Errorf("close record requires a UTC closed_at")
+	}
+	if r.ConsultantHighWater < 0 {
+		return fmt.Errorf("close record consultant high-water cannot be negative")
 	}
 	return nil
 }
@@ -66,8 +72,14 @@ func readLastClose(dir *fsq.DeliveryRoot) (closeRecord, error) {
 	return record, nil
 }
 
-func writeLastClose(dir *fsq.DeliveryRoot, generation string) (closeRecord, error) {
+func writeLastClose(dir *fsq.DeliveryRoot, generation string, bindings ...BindingRecord) (closeRecord, error) {
 	record := closeRecord{Version: lastCloseVersion, Generation: generation, ClosedAt: time.Now().UTC()}
+	if len(bindings) > 0 {
+		binding := bindings[0]
+		record.ConsultantHighWater = binding.ConsultantHighWater
+		record.ConsultantLegacy = binding.Placement.Effective.ConsultantLegacy
+		record.ConsultantNs = append([]int(nil), binding.Placement.Effective.ConsultantNs...)
+	}
 	if err := record.validate(); err != nil {
 		return closeRecord{}, err
 	}

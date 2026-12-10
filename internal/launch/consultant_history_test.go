@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 func TestNextConsultantNHonorsLegacyAndHighWater(t *testing.T) {
@@ -17,6 +19,7 @@ func TestNextConsultantNHonorsLegacyAndHighWater(t *testing.T) {
 		cfg     ProjectConfig
 		binding *BindingRecord
 		journal *LaunchJournal
+		closed  *closeRecord
 		want    int
 	}{
 		{name: "first", want: 1},
@@ -25,10 +28,15 @@ func TestNextConsultantNHonorsLegacyAndHighWater(t *testing.T) {
 		{name: "removed legacy", binding: &BindingRecord{ConsultantHighWater: 1}, want: 2},
 		{name: "high-water", binding: &BindingRecord{ConsultantHighWater: 4}, want: 5},
 		{name: "journal above binding", binding: &BindingRecord{ConsultantHighWater: 2}, journal: &LaunchJournal{ConsultantHighWater: 3}, want: 4},
+		{name: "last close", closed: &closeRecord{ConsultantHighWater: 4}, want: 5},
 		{name: "proposed explicit above binding", cfg: ProjectConfig{Consultants: []ProjectConsultantConfig{{N: 7}}}, binding: &BindingRecord{ConsultantHighWater: 2}, want: 8},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := NextConsultantN(test.cfg, test.binding, test.journal); got != test.want {
+			var closes []closeRecord
+			if test.closed != nil {
+				closes = append(closes, *test.closed)
+			}
+			if got := NextConsultantN(test.cfg, test.binding, test.journal, closes...); got != test.want {
 				t.Fatalf("NextConsultantN = %d, want %d", got, test.want)
 			}
 		})
@@ -177,5 +185,102 @@ func TestReconcileConsultantAddRemoveKeepsIdentity(t *testing.T) {
 	}
 	if _, journalErr := LoadJournal(req.Root); !os.IsNotExist(journalErr) {
 		t.Fatalf("reuse wrote a journal: %v", journalErr)
+	}
+}
+
+func TestReconcileConsultantHighWaterUsesPreDeclarationMark(t *testing.T) {
+	cfg := ProjectConfig{Consultants: []ProjectConsultantConfig{{N: 2}, {N: 1}}}
+	highWater, err := reconcileConsultantHighWater(cfg, nil, nil, nil)
+	if err != nil || highWater != 2 {
+		t.Fatalf("reverse-order declarations: high-water %d, %v; want 2, nil", highWater, err)
+	}
+}
+
+type consultantCloseBackend struct{ Backend }
+
+func (consultantCloseBackend) Close(req CloseRequest) (CloseResult, error) {
+	closed := make([]string, 0, len(req.Binding.Resources.Resources))
+	for _, resource := range req.Binding.Resources.Resources {
+		if resource.Agent != "" {
+			closed = append(closed, strings.TrimPrefix(resource.OpaqueID, "tmux:v1:pane:"))
+		}
+	}
+	return CloseResult{Outcome: OutcomeClosed, Closed: closed}, nil
+}
+
+func TestReconcileConsultantHighWaterSurvivesClose(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-consultant-3", "collab-1")
+	req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+	config := func(ns ...int) ProjectConfig {
+		declarations := make([]string, 0, len(ns))
+		for _, n := range ns {
+			declarations = append(declarations, fmt.Sprintf(`{"n":%d,"program":"codex","model":"gpt-astra"}`, n))
+		}
+		raw := fmt.Sprintf(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]},{"handle":"collab-1","command":["claude"]}],"layout":{"type":"main"},"consultants":[%s]}`, strings.Join(declarations, ","))
+		cfg, err := ParseProjectConfig(".amq/launch.json", []byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	run := func(cfg ProjectConfig) {
+		t.Helper()
+		req.Config = cfg
+		req.Fresh = true
+		backend.resourceUp = false
+		result, err := Reconcile(req)
+		if err != nil || result.AggregateCode != 0 {
+			t.Fatalf("reconcile = %#v, %v", result, err)
+		}
+	}
+	run(config(1, 2, 3))
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding.Resources.Resources = make([]ResourceIdentity, 0, len(binding.Placement.Effective.ConsultantNs)+2)
+	for i, agent := range config(1, 2, 3).Agents {
+		binding.Resources.Resources = append(binding.Resources.Resources, ResourceIdentity{OpaqueID: fmt.Sprintf("tmux:v1:pane:%%%d", i+1), Agent: agent.Handle})
+	}
+	lease := mustAcquireLease(t, req.Root)
+	if err := WriteBinding(req.Root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	closed := CloseLayout(LayoutCloseRequest{Root: req.Root, Session: "collab", Generation: binding.EffectiveGeneration(),
+		Backends:     map[string]Backend{LauncherTMux: consultantCloseBackend{backend}},
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil }})
+	if closed.ExitCode != 0 || closed.Binding != "removed" {
+		t.Fatalf("close = %#v", closed)
+	}
+	closeHistory, err := readConsultantClose(req.Root)
+	if err != nil || closeHistory == nil || closeHistory.ConsultantHighWater != 3 {
+		t.Fatalf("close history = %#v, %v", closeHistory, err)
+	}
+	if next := NextConsultantN(config(1, 2), nil, nil, *closeHistory); next != 4 {
+		t.Fatalf("next n after close = %d, want 4", next)
+	}
+	run(config(1, 2))
+	binding, err = LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := NextConsultantN(config(1, 2), &binding, nil); next != 4 {
+		t.Fatalf("next n after relaunch = %d, want 4", next)
+	}
+	req.Config = config(1, 2, 3)
+	req.Fresh = true
+	backend.resourceUp = false
+	creates := backend.creates
+	result, err := Reconcile(req)
+	if err == nil || !strings.Contains(err.Error(), "already issued") {
+		t.Fatalf("reuse result = %#v, %v", result, err)
+	}
+	if backend.creates != creates {
+		t.Fatalf("reuse created a pane: %d -> %d", creates, backend.creates)
 	}
 }

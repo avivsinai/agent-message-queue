@@ -1,6 +1,11 @@
 package launch
 
-import "fmt"
+import (
+	"fmt"
+	"os"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+)
 
 // consultantHistory is persisted launch identity, not a handle classification.
 // Current numbers come only from placement derived from project config.
@@ -9,13 +14,23 @@ type consultantHistory struct {
 	current   map[int]struct{}
 }
 
-func readConsultantHistory(binding *BindingRecord, journal *LaunchJournal) consultantHistory {
+func readConsultantHistory(binding *BindingRecord, journal *LaunchJournal, closed *closeRecord) consultantHistory {
 	history := consultantHistory{current: make(map[int]struct{})}
 	if binding != nil {
 		history.observe(binding.Placement, binding.ConsultantHighWater)
 	}
 	if journal != nil {
 		history.observe(journal.Placement, journal.ConsultantHighWater)
+	}
+	if closed != nil {
+		if binding == nil && journal == nil {
+			history.observe(PlacementPreview{Effective: Placement{
+				Consultant:       closed.ConsultantLegacy || len(closed.ConsultantNs) > 0,
+				ConsultantLegacy: closed.ConsultantLegacy, ConsultantNs: closed.ConsultantNs,
+			}}, closed.ConsultantHighWater)
+		} else if closed.ConsultantHighWater > history.highWater {
+			history.highWater = closed.ConsultantHighWater
+		}
 	}
 	return history
 }
@@ -43,8 +58,12 @@ func (h *consultantHistory) observe(placement PlacementPreview, highWater int) {
 // an interrupted launch journal, and the proposed config. Launch never calls
 // this for an ordinary declaration; writers adding a consultant call it before
 // writing the new entry.
-func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal) int {
-	history := readConsultantHistory(binding, journal)
+func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closes ...closeRecord) int {
+	var closed *closeRecord
+	if len(closes) > 0 {
+		closed = &closes[0]
+	}
+	history := readConsultantHistory(binding, journal, closed)
 	for _, n := range cfg.ConsultantNs() {
 		if n > history.highWater {
 			history.highWater = n
@@ -58,10 +77,11 @@ func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJ
 	return history.highWater + 1
 }
 
-func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal) (int, error) {
-	history := readConsultantHistory(binding, journal)
+func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closed *closeRecord) (int, error) {
+	history := readConsultantHistory(binding, journal, closed)
+	issued := history.highWater
 	for _, n := range cfg.ConsultantNs() {
-		if n <= history.highWater {
+		if n <= issued {
 			if _, current := history.current[n]; !current {
 				return 0, fmt.Errorf("consultant n %d was already issued and is not currently bound", n)
 			}
@@ -71,4 +91,22 @@ func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, jou
 		}
 	}
 	return history.highWater, nil
+}
+
+func readConsultantClose(root *fsq.DeliveryRoot) (*closeRecord, error) {
+	dir, err := closeStateDir(root)
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	record, err := lastCloseOrLegacy(dir)
+	if err != nil {
+		return nil, err
+	}
+	if record.Generation == "" {
+		return nil, nil
+	}
+	return &record, nil
 }

@@ -185,15 +185,6 @@ func rejectDuplicateConsultantKeys(data []byte, consultant, consultants json.Raw
 	if len(consultants) == 0 || bytes.Equal(consultants, []byte("null")) {
 		return nil
 	}
-	var entries []json.RawMessage
-	if err := json.Unmarshal(consultants, &entries); err != nil {
-		return err
-	}
-	for _, entry := range entries {
-		if err := rejectDuplicateObjectKey(entry, ""); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 

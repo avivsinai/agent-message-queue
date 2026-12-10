@@ -277,21 +277,6 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_unreadable"
 		return result, nil
 	}
-	if len(request.Config.ConsultantNs()) > 0 {
-		var binding *BindingRecord
-		if current, present, loadErr := loadOptionalBinding(request.Root); loadErr != nil {
-			return result, loadErr
-		} else if present {
-			binding = &current
-		}
-		var interrupted *LaunchJournal
-		if hasJournal {
-			interrupted = &journal
-		}
-		if _, err := reconcileConsultantHighWater(request.Config, binding, interrupted); err != nil {
-			return result, err
-		}
-	}
 	if request.RebootGeneration != "" && hasJournal {
 		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "launch_journal_present"
 		return result, nil
@@ -507,7 +492,11 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if hasJournal {
 		historyJournal = &journal
 	}
-	request.consultantHighWater, err = reconcileConsultantHighWater(request.Config, historyBinding, historyJournal)
+	closed, err := readConsultantClose(request.Root)
+	if err != nil {
+		return result, fmt.Errorf("read consultant close history: %w", err)
+	}
+	request.consultantHighWater, err = reconcileConsultantHighWater(request.Config, historyBinding, historyJournal, closed)
 	if err != nil {
 		return result, err
 	}
