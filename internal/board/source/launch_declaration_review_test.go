@@ -38,6 +38,13 @@ func TestLaunchDeclarationReview(t *testing.T) {
 			t.Fatalf("19:15 attributed to model started at 19:30: %+v", got)
 		}
 	})
+	t.Run("newer_who_without_launch", func(t *testing.T) {
+		capture.Who = []byte(`[{"name":"one","agents":[{"handle":"shared","identity":{"harness":"pi","observed_at":"2026-12-08T19:30:00Z"}}]}]`)
+		res := BuildAMQ(capture)
+		if len(res.Roster) != 1 || !res.Roster[0].LaunchIdentityConflict {
+			t.Fatalf("newer nil-launch who preserved old declaration: %+v", res.Roster)
+		}
+	})
 	t.Run("unreadable_team", func(t *testing.T) {
 		dir := filepath.Join(root, "extensions", "amq-team", "teams")
 		if err := os.MkdirAll(dir, 0700); err != nil {

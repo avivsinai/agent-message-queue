@@ -169,7 +169,8 @@ func seatStartTimes(results []NamedResult) (map[usage.RosterKey]time.Time, map[u
 	for _, result := range results {
 		for _, entry := range result.Result.Roster {
 			seat := usage.RosterKey{Session: entry.Session, Handle: entry.Handle}
-			if previous, ok := started[seat]; ok && !previous.Equal(entry.StartedAt) {
+			previous, ok := started[seat]
+			if entry.LaunchIdentityConflict || ok && !previous.Equal(entry.StartedAt) {
 				conflicting[seat] = true
 			} else if !ok {
 				started[seat] = entry.StartedAt

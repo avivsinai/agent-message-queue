@@ -432,13 +432,35 @@ type identity struct {
 // Different observations across who/doctor describe uncertain incarnations;
 // erase both rather than combining a new model with an older start.
 func mergeLaunchIdentity(entry *board.RosterEntry, identity *identity, observed time.Time) {
-	if identity == nil || identity.Launch == nil {
+	if identity == nil {
 		return
 	}
 	start := startedAt(identity, observed)
-	model := identity.Launch.Model
-	if !entry.StartedAt.IsZero() && (entry.StartedAt != start || entry.Model != model) {
+	if start.IsZero() {
+		if identity.Launch != nil && entry.StartedAt.IsZero() {
+			applyIdentityFacts(entry, identity)
+		}
+		return
+	}
+	// A newer who observation with no launch declaration does not preserve
+	// an older doctor declaration. Distinct observation times are distinct
+	// incarnations even when one omits launch facts.
+	if !entry.StartedAt.IsZero() && !entry.StartedAt.Equal(start) {
 		entry.StartedAt, entry.Model = time.Time{}, ""
+		entry.LaunchIdentityConflict = true
+		return
+	}
+	if identity.Launch == nil {
+		if !entry.StartedAt.IsZero() || entry.Model != "" {
+			entry.LaunchIdentityConflict = true
+		}
+		entry.StartedAt, entry.Model = time.Time{}, ""
+		return
+	}
+	model := identity.Launch.Model
+	if !entry.StartedAt.IsZero() && entry.Model != model {
+		entry.StartedAt, entry.Model = time.Time{}, ""
+		entry.LaunchIdentityConflict = true
 		return
 	}
 	entry.StartedAt = start
