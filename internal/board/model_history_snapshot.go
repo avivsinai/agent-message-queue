@@ -63,6 +63,9 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		event, err := parseModelEvent(message)
 		if err != nil || !knownModelEventKind(event.kind) {
+			if delivery, ok := incompleteDeliveryEvent(message); ok && err != nil {
+				history.deliveryAttempts = append(history.deliveryAttempts, delivery)
+			}
 			if inWindow {
 				unmatched++
 			}
@@ -73,6 +76,8 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 			}
 			continue
 		}
+		event.namespace = message.Namespace
+		event.taskLink = exactTaskEvidence(message, event.task)
 		events = append(events, event)
 	}
 	if len(s.Messages) == 0 && baseline.IsZero() && s.modelHistorySourceComplete() {
@@ -101,6 +106,7 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		return a.task < b.task
 	})
+	history.events = events
 	tasks, findings := s.projectModelEvents(events, covered)
 	history.Tasks, history.Findings = tasks, findings
 	history.completeModelReport(events)

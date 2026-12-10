@@ -21,7 +21,9 @@ const (
 
 type modelEvent struct {
 	kind      modelEventKind
+	namespace string
 	task      string
+	taskLink  bool
 	fixOf     string
 	messageID string
 	at        time.Time
@@ -97,6 +99,60 @@ func parseModelEvent(m Message) (modelEvent, error) {
 	}
 	// A bad legacy delivery or verdict cannot cancel a valid, explicit escape.
 	return parseLegacyModelEscape(m)
+}
+
+// exactTaskEvidence requires the structured task and every ordinary task
+// label to agree. A task label alone does not establish the native task key.
+func exactTaskEvidence(m Message, task string) bool {
+	declared, ok := m.Context["task"].(string)
+	if !ok || declared != task || !validModelTaskID(task) {
+		return false
+	}
+	found := false
+	for _, label := range m.Labels {
+		if strings.HasPrefix(label, "task:fix-of:") {
+			continue
+		}
+		id, ok := strings.CutPrefix(label, "task:")
+		if !ok {
+			continue
+		}
+		if id != task {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// incompleteDeliveryEvent retains the cohort fact of a typed delivery even
+// when strict model-quality validation rejects it. A missing or invalid SHA
+// stays null downstream; this record never enters ModelHistory.Tasks.
+func incompleteDeliveryEvent(m Message) (modelEvent, bool) {
+	if m.ContextError != "" || m.Context["event"] != "delivered" || m.ID == "" || strings.TrimSpace(m.From) == "" {
+		return modelEvent{}, false
+	}
+	task, ok := m.Context["task"].(string)
+	if !ok || !validModelTaskID(task) {
+		return modelEvent{}, false
+	}
+	at, err := time.Parse(time.RFC3339Nano, m.Created)
+	if err != nil {
+		return modelEvent{}, false
+	}
+	event := modelEvent{
+		kind: modelEventDelivered, namespace: m.Namespace, task: task,
+		taskLink: exactTaskEvidence(m, task), messageID: m.ID, at: at.UTC(),
+		seat: usage.RosterKey{Session: m.Session, Handle: m.From},
+	}
+	if sha, ok := m.Context["sha"].(string); ok && validModelSHA(sha) == nil {
+		event.sha = sha
+	}
+	if size, ok := m.Context["size"].(string); ok && (size == "S" || size == "M" || size == "L") {
+		event.size = new(string)
+		*event.size = size
+	}
+	return event, true
 }
 
 func decodeModelEvent(m Message) (modelEvent, error) {
