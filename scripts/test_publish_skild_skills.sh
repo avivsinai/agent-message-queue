@@ -222,7 +222,7 @@ grep -Fq 'alias-from-skill:' "$MANUAL_WORKFLOW" ||
   fail "manual workflow does not expose explicit alias migration"
 grep -Fq "$WORKFLOW_SHA_REF" "$MANUAL_WORKFLOW" ||
   fail "manual workflow does not pin current publisher tooling"
-python3 "$REPO_ROOT/scripts/test_publish_skill_workflow_guard.py" "$MANUAL_WORKFLOW"
+ruby "$REPO_ROOT/scripts/test_publish_skill_workflow_guard.rb" "$MANUAL_WORKFLOW"
 grep -Fq 'gh workflow run publish-skill.yml --ref main -f tag=vX.Y.Z' "$REPO_ROOT/docs/release.md" ||
   fail "skill recovery does not select the current workflow independently of its tag"
 grep -Fq "$MANUAL_COMMAND" "$MANUAL_WORKFLOW" ||
