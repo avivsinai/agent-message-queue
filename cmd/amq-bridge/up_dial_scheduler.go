@@ -30,12 +30,10 @@ type upDialSchedulerConfig struct {
 
 type upDialPeer struct {
 	next       time.Time
-	interval   time.Duration
 	debounceAt time.Time
 	backoff    time.Duration
 	running    bool
 	cancel     context.CancelFunc
-	done       chan error
 }
 
 type upDialScheduler struct {
@@ -100,10 +98,8 @@ func (s *upDialScheduler) tick(now time.Time) {
 			continue
 		}
 		peer.debounceAt = time.Time{}
-		peer.interval = cfg.Interval
 		peer.next = now.Add(cfg.Interval)
 		peer.running = true
-		peer.done = make(chan error, 1)
 		ctx, cancel := context.WithCancel(context.Background())
 		peer.cancel = cancel
 		s.wg.Add(1)
@@ -114,7 +110,6 @@ func (s *upDialScheduler) tick(now time.Time) {
 func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer, cfg bridge.DialConfig) {
 	defer s.wg.Done()
 	err := s.dial(ctx, cfg.Root, name, cfg)
-	peer.done <- err
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
