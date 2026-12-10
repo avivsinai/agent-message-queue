@@ -155,6 +155,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		canPrune := !stale
 		active := map[string]bool{}
+		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
+			if err := plan.Store.writeDelivered(delivered); err != nil {
+				return err
+			}
+		}
 		var failures []error
 		deliver := func(problem Problem, recipient string, seatTargeted bool) error {
 			if err := notifySend(ctx, plan, recipient, problem, seatTargeted); err != nil {
@@ -317,11 +322,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		if canPrune {
 			changed := false
+			retainedSilence := openSilentRequests(report.Model)
 			openHeads := openPRHeads(report.Model)
 			githubIncomplete := githubSourceIncomplete(report.Model)
 
 			for entry := range delivered {
-				if entry.Session == plan.Session && !active[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
+				if entry.Session != plan.Session {
+					continue
+				}
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) {
 					delete(delivered, entry)
 					changed = true
 				}
@@ -491,6 +500,74 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 
 func (plan NotifyPlan) deliveredPair(incident, recipient string) deliveredEntry {
 	return deliveredEntry{Incident: incident, To: recipient, Session: plan.Session}
+}
+
+// openSilentRequests uses open obligations, not the currently quiet subset.
+// Fresh usage or other work may make Check healthy without changing or
+// resolving any request. The inherited seat-key form remains reserved for
+// model upgrade continuity, never deleted by another session's notifier.
+func openSilentRequests(model Model) map[string]bool {
+	open := map[string]bool{}
+	for _, ask := range model.openWork {
+		if ask.Owner.Project != "" || ask.Owner.Session == "" || ask.Key == "" {
+			continue
+		}
+		open[silentRequestIncident(ask.Owner.Session, ask.Key, ask.Owner.Handle)] = true
+		open[legacySilentSeatIncident(ask.Owner.Session, ask.Owner.Handle)] = true
+	}
+	return open
+}
+
+func silentRequestIncident(session, request, owner string) string {
+	return (Problem{Kind: ProblemSeatSilentOnWork, Session: session, Request: request, Handle: owner}).Incident()
+}
+
+func legacySilentSeatIncident(session, handle string) string {
+	parts, _ := json.Marshal([]string{string(ProblemSeatSilentOnWork), session, handle})
+	return string(parts)
+}
+
+// Legacy incident space identified only the seat. It can be transferred only
+// when one matching open request exists; two asks do not show which one was
+// observed and delivered before the upgrade. Keep ambiguous evidence intact.
+func migrateLegacySilentRequestDeliveries(delivered map[deliveredEntry]time.Time, work []openWorkAsk, routedSession string) bool {
+	changed := false
+	for entry, sentAt := range delivered {
+		if entry.Session != routedSession {
+			continue
+		}
+		var matching []openWorkAsk
+		for _, ask := range work {
+			if ask.Owner.Project == "" && ask.Key != "" && ask.Owner.Session == entry.Session && entry.Incident == legacySilentSeatIncident(entry.Session, ask.Owner.Handle) {
+				matching = append(matching, ask)
+			}
+		}
+		if len(matching) != 1 {
+			continue
+		}
+		current := deliveredEntry{Incident: silentRequestIncident(entry.Session, matching[0].Key, matching[0].Owner.Handle), To: entry.To, Session: entry.Session}
+		if _, exists := delivered[current]; !exists {
+			delivered[current] = sentAt
+		}
+		delete(delivered, entry)
+		changed = true
+	}
+	return changed
+}
+
+// Drain is an observed action, not a timer or completion claim. A drain later
+// than this request's recorded send permits a later genuine silence reminder.
+func drainClearsSilentRequest(entry deliveredEntry, deliveredTime time.Time, stations []Station) bool {
+	var parts []string
+	if err := json.Unmarshal([]byte(entry.Incident), &parts); err != nil || len(parts) != 5 || ProblemKind(parts[0]) != ProblemSeatSilentOnWork || parts[1] != "request" {
+		return false
+	}
+	for _, station := range stations {
+		if station.Session == parts[2] && station.Handle == parts[4] && station.lastReadAt.After(deliveredTime) {
+			return true
+		}
+	}
+	return false
 }
 
 func notifySortedKeys(set map[string]bool) []string {
