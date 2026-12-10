@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -68,6 +69,7 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 		}
 		removeCommand, ok := removeWorktreeCommand(m.Dir, entry.Path)
 		if !ok && !ValidHarnessID(filepath.Base(canonicalWorktreePath(entry.Path))) {
+			log.Printf("amq-board: skipping one merged clean worktree: no safe removal command")
 			continue
 		}
 		item := RemovableWorktree{
