@@ -309,12 +309,11 @@ func teamSaveProgress(store board.Store, q board.AnswerRequest, from, to string,
 	return store.CommitOwnerAction(q, from, to, result, payload, to == teamComplete || to == teamRefused)
 }
 
-func teamIndeterminate(result board.AnswerResult, store board.Store, request board.TeamCreateRequest, reason string) board.AnswerResult {
+func teamIndeterminate(result board.AnswerResult, _ board.Store, request board.TeamCreateRequest, reason string) board.AnswerResult {
 	result.Indeterminate = true
 	result.Reason = reason
 	if request.Name != "" && result.CheckThread == "" {
-		action, _ := board.ShowThread(store.BaseRoot, ownerSendRequestThread(board.AnswerRequest{Handle: request.Name + "-lead"}))
-		result.CheckThread = action.Command
+		result.CheckThread = ownerSendSessionThreadCommand(request.Name, ownerSendRequestThread(board.AnswerRequest{Handle: request.Name + "-lead"}))
 	}
 	return result
 }
@@ -1015,7 +1014,7 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 		if sent.ID == "" || sent.Thread == "" || sent.Reason != "" {
 			result.CheckThread = sent.CheckThread
 			if result.CheckThread == "" {
-				result.CheckThread = ownerSendThreadCommand(plan.SessionRoot, ownerSendRequestThread(board.AnswerRequest{Handle: lead}))
+				result.CheckThread = ownerSendSessionThreadCommand(plan.Request.Name, ownerSendRequestThread(board.AnswerRequest{Handle: lead}))
 			}
 			reason := sent.Reason
 			if reason == "" {

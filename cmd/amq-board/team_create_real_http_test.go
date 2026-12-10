@@ -42,7 +42,7 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 		t.Fatalf("production team.create dispatch = %+v", got)
 	}
 	live := board.Live{
-		WriteToken: "fixture-write-authority",
+		Ctx: t.Context(), WriteToken: "fixture-write-authority",
 		Submit: func(ctx context.Context, q board.AnswerRequest) board.AnswerResult {
 			var selection struct{ Repository string }
 			_ = json.Unmarshal([]byte(q.Payload), &selection)
@@ -81,6 +81,7 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 	}
 	client := &http.Client{Timeout: 90 * time.Second}
 	proofs := []map[string]any{}
+	actionResponses := map[string][]byte{}
 	post := func(q board.AnswerRequest, wantStatus int) board.AnswerResult {
 		t.Helper()
 		envelope := map[string]string{"action": q.Action, "action_id": q.ActionID, "payload": q.Payload}
@@ -113,6 +114,7 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 			t.Fatalf("%s %s: status=%d, body=%s", q.Action, q.ActionID, response.StatusCode, raw)
 		}
 		proofs = append(proofs, map[string]any{"action_id": q.ActionID, "status": response.StatusCode, "result": result})
+		actionResponses[fmt.Sprintf("action/%s/%d", q.ActionID, len(actionResponses))] = bytes.Clone(raw)
 		if result.ActionID != q.ActionID {
 			t.Fatalf("response action mismatch: %s, %+v", q.ActionID, result)
 		}
@@ -167,6 +169,13 @@ func realTeamCreateProof(t *testing.T, fixtureDir string) (serverURL, readToken 
 	if replay := post(choice, http.StatusConflict); !replay.Replayed || replay.Reason != aborted.Reason {
 		t.Fatalf("abort replay = %+v, first=%+v", replay, aborted)
 	}
+
+	plan, err := decodeTeamCreatePlan(firstRecord.Payload, firstRequest, f.store)
+	if err != nil {
+		t.Fatalf("decode the saved private plan: %v", err)
+	}
+	faces := collectTeamCreatePublicFaces(t, f, client, ts.URL, readToken, &live, actionResponses)
+	assertTeamCreatePublicFaces(t, plan, faces)
 
 	stored, err := team.List(f.base)
 	if err != nil || len(stored) != 1 || stored[0].Name != "alpha-real" || stored[0].Lead.Handle != "alpha-real-lead" || len(stored[0].Coders) != 1 || stored[0].Coders[0].Handle != "alpha-real-1" {

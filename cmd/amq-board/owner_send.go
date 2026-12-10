@@ -20,6 +20,14 @@ func ownerSendThreadCommand(root, threadID string) string {
 	return action.Command
 }
 
+// SHORTCUT: session-only routing avoids printing local roots; use board.ShowThread's routed form when available.
+func ownerSendSessionThreadCommand(session, threadID string) string {
+	if session == "" {
+		return ""
+	}
+	return board.Quote([]string{"amq", "thread", "--session", session, "--id", threadID, "--include-body"})
+}
+
 func ownerSendRequestThread(q board.AnswerRequest) string {
 	participants := []string{q.Handle, thread.HumanHandle}
 	slices.Sort(participants)
@@ -81,7 +89,10 @@ func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerR
 	raw, sendErr := execCmd(ctx, env, env.Dir, plan.argv, strings.NewReader(plan.stdin))
 	outcome := ownerSendSpec().interpret(q, plan, raw, sendErr)
 	if outcome.result.Indeterminate {
-		outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.thread)
+		outcome.result.CheckThread = ownerSendSessionThreadCommand(plan.session, plan.thread)
+		if outcome.result.CheckThread == "" {
+			outcome.result.CheckThread = ownerSendThreadCommand(plan.root, plan.thread)
+		}
 	}
 	return outcome.result
 }

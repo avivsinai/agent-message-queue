@@ -105,7 +105,11 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.store, err = board.NewStore(base, identity, "host-test")
+	hostID, err := boardHostID(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.store, err = board.NewStore(base, identity, hostID)
 	if err != nil {
 		t.Fatal(err)
 	}

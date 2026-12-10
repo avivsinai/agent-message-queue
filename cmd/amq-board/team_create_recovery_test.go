@@ -105,8 +105,8 @@ func TestTeamCreateUnknownSendResultNeverResends(t *testing.T) {
 	if !result.Indeterminate || calls != 1 || messageID == "" {
 		t.Fatalf("unknown Mission result = %+v, calls=%d, id=%q", result, calls, messageID)
 	}
-	if !bytes.Contains([]byte(result.CheckThread), []byte("--root "+filepath.Join(f.base, request.Name))) {
-		t.Fatalf("Mission inspection is not child-rooted: %s", result.CheckThread)
+	if !bytes.Contains([]byte(result.CheckThread), []byte("--session "+request.Name)) || bytes.Contains([]byte(result.CheckThread), []byte(f.base)) {
+		t.Fatalf("Mission inspection is not session-routed: %s", result.CheckThread)
 	}
 	saved, found, err := f.store.LookupOwnerAction(q)
 	if err != nil || !found || saved.State != teamMissionSending || saved.Terminal {
