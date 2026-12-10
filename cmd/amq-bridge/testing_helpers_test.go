@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -90,3 +91,20 @@ func testMessage(t *testing.T, id, thread, from, body string) []byte {
 
 // testSignedEnvelope builds a valid, signed envelope with a custom payload
 // and distinct message/thread ids (helper for multi-envelope poll tests).
+
+func ensurePeerAndTrust(t *testing.T, root, name string, xPublic [32]byte) error {
+	t.Helper()
+	host, err := xferv3.ParseHost(name)
+	if err != nil {
+		return err
+	}
+	peer, err := xferv3.NewPeer(host, nil, xPublic)
+	if err != nil {
+		return err
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		return err
+	}
+	ensureTrusted(t, root, name)
+	return nil
+}
