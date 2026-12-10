@@ -2053,6 +2053,8 @@ func (s Store) verifyMessages(ctx context.Context, state *Snapshot, verified map
 
 // A view shares verified messages only within one projection. A writer
 // holds hydrated messages and never installs a view accessor on its snapshot.
+const evidenceReadWorkers = 16
+
 type messageSource struct {
 	ctx    context.Context
 	store  Store
@@ -2067,6 +2069,64 @@ func newMessageSource(ctx context.Context, store Store) *messageSource {
 func (s Snapshot) verifiedMessage(key string) Message {
 	value, _ := s.verifiedMessageStatus(key)
 	return value
+}
+
+// preload verifies distinct messages concurrently. Workers own their result
+// slots; the caller publishes every value to this view before returning.
+func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
+	type result struct {
+		key   string
+		value Message
+		err   error
+	}
+	pending := make([]string, 0, len(keys))
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if _, ok := s.values[key]; !ok {
+			pending = append(pending, key)
+		}
+	}
+	results := make([]result, len(pending))
+	jobs := make(chan int)
+	var wg sync.WaitGroup
+	for range evidenceReadWorkers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				key := pending[i]
+				results[i].key = key
+				results[i].value, results[i].err = s.store.verifyMessage(s.ctx, snapshot.Messages, key, nil)
+			}
+		}()
+	}
+	for i := range pending {
+		select {
+		case jobs <- i:
+		case <-s.ctx.Done():
+			close(jobs)
+			wg.Wait()
+			return readContextError(s.ctx, "reading message evidence")
+		}
+	}
+	close(jobs)
+	wg.Wait()
+	for _, result := range results {
+		if result.err != nil && s.err == nil {
+			s.err = result.err
+		}
+		if result.err == nil {
+			s.values[result.key] = result.value
+		}
+	}
+	if s.err != nil {
+		return s.err
+	}
+	return readContextError(s.ctx, "projecting the published board")
 }
 
 // verifiedMessageStatus distinguishes a legitimately empty body from a body
