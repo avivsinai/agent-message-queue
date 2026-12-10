@@ -6,7 +6,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // piMinimumVersion is the oldest pi release whose --session-id flag uses an
@@ -149,7 +149,7 @@ func piAgentEnvironment(overlay map[string]string, sessionID string) map[string]
 	if env == nil {
 		env = map[string]string{}
 	}
-	env[harness.PiSessionEnv] = sessionID
+	env[sessionguard.PiSessionEnv] = sessionID
 	return env
 }
 

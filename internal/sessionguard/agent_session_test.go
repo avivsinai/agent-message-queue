@@ -1,15 +1,11 @@
 package sessionguard
 
-import (
-	"testing"
-
-	"github.com/avivsinai/agent-message-queue/internal/harness"
-)
+import "testing"
 
 func TestInAgentSessionRecognizesHarnessMarkers(t *testing.T) {
-	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, harness.PiSessionEnv} {
+	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, PiSessionEnv} {
 		t.Run(name, func(t *testing.T) {
-			for _, other := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, harness.PiSessionEnv} {
+			for _, other := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv, PiSessionEnv} {
 				t.Setenv(other, "")
 			}
 			if InAgentSession() {

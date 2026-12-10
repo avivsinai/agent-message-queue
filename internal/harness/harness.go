@@ -30,11 +30,6 @@ const (
 	// Other is any program not in the table. It gets generic behavior,
 	// never a guess from the handle or from argument text.
 	Other = "other"
-
-	// PiSessionEnv marks a managed Pi seat with its exact native session ID.
-	// Launch sets it after validating the committed environment; user config
-	// cannot declare or spoof it through an adapter overlay.
-	PiSessionEnv = "AMQ_PI_SESSION_ID"
 )
 
 // Doorbell is the prompt a wake types into a harness when mail arrives. A

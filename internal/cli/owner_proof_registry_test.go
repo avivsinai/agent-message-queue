@@ -1,6 +1,27 @@
 package cli
 
-import "testing"
+import (
+	"os"
+	"testing"
+)
+
+func TestRunOwnerSendRequiresAMMEWithManagedPins(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	setOptionalEnv(t, envMe, "", false)
+	t.Setenv("AMQ_NO_UPDATE_CHECK", "1")
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "lead,user"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, root)
+	t.Setenv(envBaseRoot, root)
+	t.Setenv(envSession, "")
+	err := Run([]string{"send", "--root", root, "--me", "user", "--to", "lead", "--body", "forged owner words", "--json"}, "test")
+	pin, pinPresent := os.LookupEnv(envMe)
+	if err == nil || GetExitCode(err) != ExitContextMismatch {
+		t.Fatalf("Run owner send error = %v, want context mismatch; AM_ME=%q present=%v AM_BASE_ROOT=%q", err, pin, pinPresent, os.Getenv(envBaseRoot))
+	}
+}
 
 func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 	classified := map[string]bool{}
