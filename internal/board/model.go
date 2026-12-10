@@ -146,6 +146,13 @@ type Model struct {
 	Roster     []RosterSession     `json:"roster"`
 	RosterNote string              `json:"roster_note,omitempty"`
 	Usage      *UsageView          `json:"usage,omitempty"`
+	// MachineHistoryData is local-only history. It contains source attribution
+	// and must never enter project JSON. MachineHistory is its safe projection.
+	MachineHistoryData *usage.HistoryViewSnapshot `json:"-"`
+	MachineHistory     *MachineHistory            `json:"machine_history,omitempty"`
+	historyWindow      string
+	historyPublication machineHistoryPublicationInfo
+	historyReadFailure bool
 	// UsageState is "off" when the board configuration turns the usage
 	// read off; see Snapshot.UsageState. Any other value, including the
 	// empty string an older snapshot wrote, means nothing: the reasons
