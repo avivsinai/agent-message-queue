@@ -99,10 +99,7 @@ func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageVi
 				if seat.State == "" {
 					seat.State = StationUnknown
 				}
-				if station.HookActivity != nil {
-					activity := *station.HookActivity
-					seat.Activity = &activity
-				}
+				seat.Activity = publicHookActivity(station.HookActivity)
 			}
 			setUsage(&seat, key, agent.Usage)
 			session.Agents = append(session.Agents, seat)
@@ -135,10 +132,7 @@ func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageVi
 		if seat.State == "" {
 			seat.State = StationUnknown
 		}
-		if station.HookActivity != nil {
-			activity := *station.HookActivity
-			seat.Activity = &activity
-		}
+		seat.Activity = publicHookActivity(station.HookActivity)
 		setUsage(&seat, key, nil)
 		out.NotOnTeam = append(out.NotOnTeam, seat)
 	}

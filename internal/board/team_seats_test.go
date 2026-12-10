@@ -8,7 +8,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 )
 
-func TestReadTeamPreservesExactSeatFactsAndSessionIsolation(t *testing.T) {
+func TestReadTeamPreservesSafeSeatFactsAndSessionIsolation(t *testing.T) {
 	const home = "/known/home"
 	roster := []RosterSession{
 		{
@@ -47,10 +47,10 @@ func TestReadTeamPreservesExactSeatFactsAndSessionIsolation(t *testing.T) {
 	if alpha.Cwd != "~/work/repo" || beta.Cwd != "worktree" {
 		t.Fatalf("safe paths: alpha=%q beta=%q", alpha.Cwd, beta.Cwd)
 	}
-	if alpha.Activity == nil || alpha.Activity.State != "idle" || !alpha.Activity.BackgroundActive || alpha.Activity.SessionID != "alpha-hook" || alpha.Activity.SourceGeneration != "generation-a" {
+	if alpha.Activity == nil || alpha.Activity.State != "idle" || !alpha.Activity.BackgroundActive || alpha.Activity.SessionID != "" || alpha.Activity.SourceGeneration != "generation-a" {
 		t.Fatalf("alpha activity = %+v", alpha.Activity)
 	}
-	if beta.Activity == nil || beta.Activity.State != "running" || beta.Activity.SessionID != "beta-hook" {
+	if beta.Activity == nil || beta.Activity.State != "running" || beta.Activity.SessionID != "" {
 		t.Fatalf("beta activity = %+v", beta.Activity)
 	}
 	if view.Sessions[0].Agents[0].State != StationOff || view.Sessions[0].Agents[0].Activity != nil {
