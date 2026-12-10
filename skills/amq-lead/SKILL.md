@@ -32,7 +32,7 @@ Check board freshness (`amq-board sync`) before dispatching; see `amq-board` and
 
 - **One brief, one scope:** two workers never get the same files. Cite ratified decisions so builders do not repeat settled research; name the reviewer when review is required.
 - **Bead minimum (4 fields):** owner (`human` label for owner tasks, else native `assignee`), door (`door:two-way` or `door:one-way`), `In plain words:` one-line summary, and observable acceptance criteria.
-- Idle seats pull the highest-priority eligible bead themselves under `--actor <handle>` (excluding `human`, `decision,epic,convoy`) and renew leases with `bd --actor <handle> heartbeat <id>`; use `bd reclaim` for expired leases.
+- Label work `fleet` to let idle seats pull it. Seats renew leases with `bd --actor <handle> heartbeat <id>`; use `bd reclaim` for expired leases.
 - Treat silence as acknowledgement; send non-actionable broadcasts with `--notify passive`.
 
 ## Review and done

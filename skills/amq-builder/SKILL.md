@@ -21,14 +21,7 @@ Build what the brief asks, hand the candidate to the named reviewer, and report 
 
 ## Pulling ready work
 
-When idle with no assigned brief, no in-progress bead, and no open owed request (`amq thread open --owed-by <handle>`), claim the highest-priority eligible bead under your own handle:
-
-```sh
-amq-board --view next --json            # ranked eligible cards and exact claim command
-bd --actor <handle> update <id> --claim # claim selected bead
-# Or directly from Beads (always exclude owner/structural items):
-bd --actor <handle> ready --unassigned --exclude-label human --exclude-type decision,epic,convoy --claim --json
-```
+No card and no todo: run `amq dispatch next`.
 
 Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails (reclaimed or closed), stop and check with the lead.
 

@@ -150,7 +150,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 				Subject:   m.Subject,
 				Owner:     Participant(ob.Owner),
 				Opened:    ob.Opener.RawTime.UTC(),
-				Requester: ob.Opener.From,
+				Requester: ob.Requester.Handle,
 				Thread:    ob.Opener.Thread,
 			})
 		}

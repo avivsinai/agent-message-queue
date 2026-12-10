@@ -557,6 +557,7 @@ func (red *Reduction) actWithoutRefs(rec *record) []*Obligation {
 func (red *Reduction) open(rec *record) []*Obligation {
 	msg := rec.entry
 	opened := []*Obligation{}
+	requester := requesterOf(msg)
 	routed := false
 	for _, handle := range rec.opens {
 		owner, ok := recipientOf(rec, handle)
@@ -564,7 +565,7 @@ func (red *Reduction) open(rec *record) []*Obligation {
 			routed = true
 			continue
 		}
-		if owner == rec.sender {
+		if owner == requester {
 			continue
 		}
 		session := owner.Session
@@ -575,7 +576,7 @@ func (red *Reduction) open(rec *record) []*Obligation {
 			Key:       session + "/" + msg.ID + "/" + owner.Handle,
 			Opener:    msg,
 			Owner:     owner,
-			Requester: rec.sender,
+			Requester: requester,
 			State:     StatePending,
 			Expired:   !red.cutoff.IsZero() && msg.RawTime.Before(red.cutoff),
 		}
@@ -651,7 +652,7 @@ func ownerWithdraws(ob *Obligation, rec *record, msg *Entry) (OwnerWithdrawal, b
 	if rec.parent == nil || rec.parent.entry == nil || rec.parent.entry.ID != ob.Opener.ID {
 		return OwnerWithdrawal{}, false
 	}
-	requester := senderOf(rec.parent.entry)
+	requester := requesterOf(rec.parent.entry)
 	parentOwner, parentAddressed := recipientOf(rec.parent, ob.Owner.Handle)
 	withdrawalOwner, withdrawalAddressed := recipientOf(rec, ob.Owner.Handle)
 	return withdrawal, parentAddressed && withdrawalAddressed &&
@@ -730,6 +731,25 @@ func senderOf(msg *Entry) Participant {
 		return Participant{Session: replySession, Handle: msg.From}
 	}
 	return Participant{Session: msg.Occurrences[0].Session, Handle: msg.From}
+}
+
+// requesterOf preserves the physical sender's session and project. Only a
+// self-pulled local assignment can name a different requester in that session.
+func requesterOf(msg *Entry) Participant {
+	sender := senderOf(msg)
+	if sender.Handle == msg.From {
+		sender.Handle = msg.requesterHandle()
+	}
+	return sender
+}
+
+func (msg *Entry) requesterHandle() string {
+	header := format.Header{
+		From: msg.From, To: msg.To, Kind: msg.Kind, Thread: msg.Thread, Refs: msg.Refs,
+		ReplyTo: msg.ReplyTo, ReplyProject: msg.ReplyProject, FromProject: msg.FromProject,
+		Context: msg.Context, ContextError: msg.ContextError,
+	}
+	return header.RequesterHandle()
 }
 
 // recipientOf resolves a recipient handle of a message: the session of its
@@ -813,7 +833,7 @@ type Destination struct {
 }
 
 // ReplyDestination derives the route back to the requester by the rules amq
-// reply uses: reply_project, then reply_to, then the sender in the owner's
+// reply uses: reply_project, then reply_to, then the requester in the owner's
 // session.
 func ReplyDestination(ob *Obligation) (*Destination, error) {
 	opener := ob.Opener
@@ -834,10 +854,11 @@ func ReplyDestination(ob *Obligation) (*Destination, error) {
 		}
 		return &Destination{Handle: handle, Session: session, Source: "reply_to"}, nil
 	}
-	if handle, err := route.NormalizeHandle(opener.From); err != nil || handle != opener.From {
-		return nil, fmt.Errorf("invalid sender handle %q", opener.From)
+	requester := opener.requesterHandle()
+	if handle, err := route.NormalizeHandle(requester); err != nil || handle != requester {
+		return nil, fmt.Errorf("invalid sender handle %q", requester)
 	}
-	return &Destination{Handle: opener.From, Session: ob.Owner.Session, Source: "local"}, nil
+	return &Destination{Handle: requester, Session: ob.Owner.Session, Source: "local"}, nil
 }
 
 // OwnerCloses reports whether the recipient's response closes this kind of request.

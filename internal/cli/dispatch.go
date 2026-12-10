@@ -33,7 +33,7 @@ func dispatchTool(argv []string) ([]byte, error) {
 	}
 	var exit *exec.ExitError
 	if errors.As(err, &exit) && len(exit.Stderr) > 0 {
-		return raw, fmt.Errorf("%s: %s", argv[0], sanitizeForTTY(strings.TrimSpace(string(exit.Stderr))))
+		return raw, fmt.Errorf("%s: %s: %w", argv[0], sanitizeForTTY(strings.TrimSpace(string(exit.Stderr))), exit)
 	}
 	return raw, err
 }
@@ -48,6 +48,9 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		return printGroupUsage(findCommand("dispatch"))
 	}
 	action := args[0]
+	if action == "next" {
+		return dispatchNext(args[1:], run)
+	}
 	if action != "assign" && action != "move" && action != "finish" && action != "land" {
 		return formatUnknownSubcommand("dispatch", action)
 	}
@@ -226,6 +229,10 @@ func checkAssignmentProject(root string) error {
 	if err != nil {
 		return err
 	}
+	return checkAssignmentProjectConfig(rc)
+}
+
+func checkAssignmentProjectConfig(rc amqrcResult) error {
 	if rc.Dir == "" {
 		return nil
 	}
@@ -255,6 +262,9 @@ func syncSharedPR(pr source.DispatchPR) error {
 func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.Duration, threadID string, msg dispatch.Message) (string, error) {
 	args := append([]string{}, step...)
 	args = append(args, "--to", msg.To, "--thread", threadID, "--subject", msg.Subject, "--kind", msg.Kind)
+	if msg.To == auth.me && msg.Context[format.DispatchPullRequester] != nil {
+		args = append(args, "--allow-self")
+	}
 	if msg.Ref != "" {
 		args = append(args, "--refs", msg.Ref)
 	}
