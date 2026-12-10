@@ -290,6 +290,8 @@ Usage:
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
+Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
+Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
 
 Cross-session example:
   amq send --to codex --session auth --thread xsession/auth-review --body "..."
@@ -738,6 +740,7 @@ After local delivery, held in JSON or a warning names a dialog holding the typed
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
+A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
 To follow up on a sent cross-session message, use amq send --session instead.
 A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
 

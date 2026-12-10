@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
@@ -65,6 +66,8 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		"",
 		"After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.",
 		"With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.",
+		"Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.",
+		"Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.",
 		"",
 		"Cross-session example:",
 		"  amq send --to codex --session auth --thread xsession/auth-review --body \"...\"",
@@ -98,11 +101,32 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)
 
+	// Host-qualified bridge routing precedes inline project/session parsing:
+	// a slash is not a local handle character.
+	targetHost := ""
+	if raw := strings.TrimSpace(*toFlag); strings.Contains(raw, ",") && strings.Contains(raw, "/") {
+		return UsageError("a host recipient cannot be mixed with other recipients")
+	} else if raw != "" {
+		hostRecipient, isHost, hostErr := parseBridgeRecipient(raw)
+		if hostErr != nil {
+			return UsageError("--to: %v", hostErr)
+		}
+		if isHost {
+			targetHost = hostRecipient
+		}
+	}
+
 	// Parse inline agent@project:session syntax from --to BEFORE handle validation,
 	// since normalizeHandle rejects '@' and ':'.
 	targetProject := strings.TrimSpace(*projectFlag)
 	inlineSession := ""
 	rawTo := strings.TrimSpace(*toFlag)
+	if targetHost != "" && strings.Contains(rawTo, ",") {
+		return UsageError("a host recipient cannot be mixed with other recipients")
+	}
+	if targetHost != "" {
+		rawTo = "bridge-recipient"
+	}
 	if targetProject == "" && rawTo != "" && strings.Contains(rawTo, "@") {
 		if handle, proj, sess, ok := parseInlineRecipient(rawTo); ok {
 			rawTo = handle
@@ -119,6 +143,12 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		return UsageError("--to: %v", err)
 	}
 	recipients = dedupeStrings(recipients)
+	if targetHost != "" {
+		if err := validateBridgeSendOptions(targetHost, len(recipients), targetProject, strings.TrimSpace(*sessionFlag), strings.TrimSpace(*waitForFlag), *followUpFlag > 0, *newsWithinFlag > 0); err != nil {
+			return err
+		}
+		recipients = []string{targetHost}
+	}
 	if targetProject != "" && len(recipients) > 1 {
 		return UsageError("--project supports exactly one recipient; got %d. Send one message per recipient.", len(recipients))
 	}
@@ -361,7 +391,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		peerConfigBaseRoot = peerBaseRoot
 	}
 	var mailboxAuthorization *fsq.MailboxConfigAuthorization
-	if targetProject == "" {
+	if targetProject == "" && targetHost == "" {
 		var inventory fsq.MailboxInventory
 		mailboxAuthorization, inventory, err = fsq.OpenMailboxConfigAuthorization(configFS)
 		if err != nil {
@@ -431,7 +461,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := checkEndpointRegistration(senderQueue, endpointSender, common.Strict, true, me); err != nil {
 		return err
 	}
-	if targetProject == "" {
+	if targetProject == "" && targetHost == "" {
 		recipientQueue := endpointQueueFor(deliveryFS, configFS)
 		if err := checkEndpointRegistration(recipientQueue, endpointRecipient, common.Strict, true, recipients...); err != nil {
 			return err
@@ -513,6 +543,12 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 				// Cross-session: include session names to avoid collisions.
 				senderSession := sourceSessionName(root, sourceSession)
 				threadID = "p2p/" + senderSession + ":" + common.Me + "__" + targetSession + ":" + recipients[0]
+			} else if targetHost != "" {
+				localHost, hostErr := bridge.LoadHostID(sourceRoot)
+				if hostErr != nil {
+					return fmt.Errorf("host recipient requires bridge host-id; run scripts/amq-host-bootstrap.sh: %w", hostErr)
+				}
+				threadID = canonicalP2P(localHost+"/"+common.Me, targetHost)
 			} else {
 				threadID = canonicalP2P(common.Me, recipients[0])
 			}
@@ -577,9 +613,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		sourceProject:            sourceProject,
 		targetProject:            targetProject,
 		targetSession:            targetSession,
+		targetHost:               targetHost,
 		sourceFS:                 sourceFS,
 		deliveryFS:               deliveryFS,
 		deliveryRoot:             deliveryRoot,
+		sourceRoot:               sourceRoot,
 		strict:                   common.Strict,
 		localAuthorization:       mailboxAuthorization,
 		sourceConfigFS:           sourceConfigFS,

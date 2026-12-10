@@ -78,7 +78,7 @@ Close the todo normally and put the result in the closing reply context. Use `ro
 ```sh
 amq reply --id <todo-id> --kind status --labels done \
   --context '{"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}' \
-  --body "Kept: X1 fell from 0.75 to 0.10 over 30 settled tasks."
+  --notify wake --body "Kept: X1 fell from 0.75 to 0.10 over 30 settled tasks."
 ```
 
 ## Owner decisions (`user`)

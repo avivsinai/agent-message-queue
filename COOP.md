@@ -462,7 +462,7 @@ closing reply:
 
 ```sh
 amq reply --id "$brief_id" --kind status --priority low --labels done \
-  --body @result.md
+  --notify wake --body @result.md
 ```
 
 The closing reply cancels any armed timer. The drain's `Close with:` line

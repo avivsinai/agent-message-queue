@@ -18,6 +18,7 @@ Build what the brief asks, hand the candidate to the named reviewer, and report 
 - **Verify ownership before hand-off.** Before handing off (and after delayed mail), check that the named bead still belongs to you. If reassigned, stop before handing off, preserve your branch and worktree, and report the mismatch and edited files to the lead. A missing tracker or ambiguous owner is not revocation.
 - Open the PR with `gh pr create --draft`. Run `gh pr ready <n>` when you hand the candidate to the reviewer with `amq handoff`.
 - **Independent review.** Never review your own work. Hand off to the named reviewer with `amq handoff` (see `amq handoff --help`).
+- **Pristine change.** Fix the root cause in the layer that owns it, with the smallest change. Before you write a helper or a rule, search for the one the repository has and reuse it. Change a shared rule once; do not add a special case beside it. Remove what your change leaves unused. Comments state invariants, not history.
 - **Stop after three identical failures.** If one test fails the same way a third time, stop editing; state the root cause in one line or ask your reviewer or the last builder of that file.
 
 ## Pulling ready work

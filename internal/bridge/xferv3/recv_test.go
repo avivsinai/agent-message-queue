@@ -35,6 +35,29 @@ func TestFileIdempotentAcrossRelock(t *testing.T) {
 	}
 }
 
+func TestStampFromStripsRemoteRoutingMetadata(t *testing.T) {
+	message := format.Message{Header: format.Header{
+		Schema: 1, ID: "remote", From: "claude", To: []string{"grok"},
+		Thread: "p2p/claude__grok", Created: "2026-12-10T14:00:00Z",
+		ReplyTo: "claude@foreign", ReplyProject: "foreign", FromProject: "foreign",
+	}}
+	payload, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stamped, err := stampFrom(payload, mustHost(t, "mac"), mustHandle(t, "claude"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := format.ParseMessage(stamped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Header.From != "mac/claude" || stored.Header.ReplyTo != "" || stored.Header.ReplyProject != "" || stored.Header.FromProject != "" {
+		t.Fatalf("bridge routing fields = %#v", stored.Header)
+	}
+}
+
 func TestACLRefusalWritesNoFactThenFilesOnce(t *testing.T) {
 	root, snap, localKey, signed, payload := setupRecv(t, "m-acl")
 	denied := snap
