@@ -925,11 +925,11 @@ func TestSenderB7ReapWithoutDrain(t *testing.T) {
 	root, serveOut, serveErr := startServeCaptured(t)
 	stateDir := filepath.Join(root, "extensions", "remote")
 
-	code, _, _ := cli(t, "", "submit", "fake", "--text", "reap me",
+	code, out, errOut := cli(t, "", "submit", "fake", "--text", "reap me",
 		"--root", root, "--request-id", "11111111-1111-4111-8111-1111111117b4",
 		"--epoch", "e_1", "--json")
 	if code != 0 {
-		t.Fatalf("submit exit=%d", code)
+		t.Fatalf("submit exit=%d out=%s err=%s\nserve stdout=%s\nserve stderr=%s", code, out, errOut, serveOut.String(), serveErr.String())
 	}
 	spool, err := sender.Open(stateDir)
 	if err != nil {
