@@ -77,10 +77,17 @@ repeat artifact publication through `release.yml`. Dispatch **Publish Skills**
 (`publish-skill.yml`) with the existing tag and no alias transfer:
 
 ```bash
-gh workflow run publish-skill.yml -f tag=vX.Y.Z -f alias-from-skill=''
+gh workflow run publish-skill.yml --ref main -f tag=vX.Y.Z -f alias-from-skill=''
 ```
 
-The dedicated workflow checks out the tag and the current publisher tooling.
+`--ref main` selects the current workflow; `tag` selects the immutable skill
+contents. In the Actions UI, select **main** under **Use workflow from**, then
+enter `vX.Y.Z` only in **tag**. Do not select the release tag as the workflow
+ref: it contains historical publisher tooling. Run 48528918423 selected
+`v0.251.0` both ways and failed on publisher inference; the current workflow
+refuses that selection before checkout or publication.
+
+The dedicated workflow checks out the tag and default-branch publisher tooling.
 Follow its run to canonical registry verification. It does not build or upload
 release artifacts again.
 
