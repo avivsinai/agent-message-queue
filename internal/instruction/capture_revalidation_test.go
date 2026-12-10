@@ -197,9 +197,12 @@ func TestCaptureRejectsFutureObservationBeforeWriting(t *testing.T) {
 	}
 }
 
+// Regression from CI run 48481830995: fallback wake prefixes must not
+// suppress a visible skip when typed owner text follows them.
 func TestHasInjectedWakeLineKeepsExactWakeQuiet(t *testing.T) {
 	wrapped := "<task-notification>\n" + harness.Doorbell + "\n</task-notification>"
-	for _, words := range []string{harness.Doorbell, harness.LegacyDoorbell, harness.FallbackDoorbell, ": " + harness.FallbackDoorbell, wrapped} {
+	wrappedFallback := "<task-notification>\n" + harness.FallbackDoorbell + "\n</task-notification>"
+	for _, words := range []string{harness.Doorbell, harness.LegacyDoorbell, harness.FallbackDoorbell, ": " + harness.FallbackDoorbell, wrapped, wrappedFallback} {
 		if HasInjectedWakeLine(words) {
 			t.Fatalf("ordinary wake %q was reported as typed input", words)
 		}

@@ -66,12 +66,13 @@ func HasInjectedWakeLine(words string) bool {
 	if harness.IsDoorbell(wakeText) || wakeText == harness.FallbackDoorbell || wakeText == ": "+harness.FallbackDoorbell {
 		return false
 	}
-	if harness.WakeTurnClass(wakeText) == harness.Doorbell && !harness.StartsWithDoorbell(wakeText) {
+	wakePrefix := harness.StartsWithDoorbell(wakeText) ||
+		strings.HasPrefix(wakeText, harness.FallbackDoorbell) ||
+		strings.HasPrefix(wakeText, ": "+harness.FallbackDoorbell)
+	if harness.WakeTurnClass(wakeText) == harness.Doorbell && !wakePrefix {
 		return false
 	}
-	return harness.StartsWithDoorbell(wakeText) ||
-		strings.HasPrefix(wakeText, harness.FallbackDoorbell) ||
-		strings.HasPrefix(wakeText, ": "+harness.FallbackDoorbell) ||
+	return wakePrefix ||
 		slices.ContainsFunc(strings.Split(wakeText, "\n"), harness.IsDoorbell) ||
 		strings.HasSuffix(words, "\r\n"+harness.Doorbell)
 }
