@@ -54,8 +54,10 @@ project and session-root paths, session name, backend profile, host and backend
 instance identities, roster digest, semantic plan digest, launch nonce, and
 creation time. For numbered consultants, it also carries the highest consultant
 number ever issued. The persistent binding owns that high-water mark after the
-journal clears; an interrupted commit takes the maximum of both records, so a
-crash cannot lower it or issue the same number twice. The journal can also
+journal clears. A committed close transfers that mark and the closed numbered
+identities to the mode-0600 last-close record before removing the binding.
+An interrupted commit takes the maximum of the binding and journal, so a crash
+cannot lower the mark or issue the same number twice. The journal can also
 retain the validated candidate binding and final conversation records needed to
 finish an interrupted commit. It contains no message data and is never a
 launcher binding.
