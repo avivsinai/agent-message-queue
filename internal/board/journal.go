@@ -242,6 +242,29 @@ func replayJournal(base json.RawMessage, baseGeneration uint64, records []journa
 // the already-decoded base state. Readers therefore do not decode the encoded
 // final document a second time; writers retain the raw bytes for the next diff.
 func replayJournalState(base json.RawMessage, baseGeneration uint64, records []journalRecord, state *Snapshot) (json.RawMessage, error) {
+	if state != nil && len(records) > 0 {
+		data, err := replayJournalTyped(base, baseGeneration, records, state)
+		if err == nil {
+			return data, nil
+		}
+		var reset Snapshot
+		if decodeErr := json.Unmarshal(base, &reset); decodeErr != nil {
+			return nil, err
+		}
+		*state = reset
+		data, rawErr := replayJournal(base, baseGeneration, records)
+		if rawErr != nil {
+			return nil, rawErr
+		}
+		if decodeErr := json.Unmarshal(data, state); decodeErr != nil {
+			return nil, decodeErr
+		}
+		return data, nil
+	}
+	return replayJournalTyped(base, baseGeneration, records, state)
+}
+
+func replayJournalTyped(base json.RawMessage, baseGeneration uint64, records []journalRecord, state *Snapshot) (json.RawMessage, error) {
 	if len(records) == 0 {
 		return base, nil
 	}
@@ -251,7 +274,7 @@ func replayJournalState(base json.RawMessage, baseGeneration uint64, records []j
 	}
 	var stateRoot journalValue
 	if state != nil {
-		stateRoot = reflectedJournalValue{reflect.ValueOf(state)}
+		stateRoot = reflectedJournalValue{value: reflect.ValueOf(state)}
 	}
 	for i, r := range records {
 		if r.Generation != baseGeneration+uint64(i)+1 {
@@ -298,7 +321,14 @@ type journalValue interface {
 }
 
 type reflectedJournalValue struct {
-	value reflect.Value
+	value  reflect.Value
+	commit func()
+}
+
+func (v reflectedJournalValue) flush() {
+	if v.commit != nil {
+		v.commit()
+	}
 }
 
 func (v reflectedJournalValue) indirect() reflect.Value {
@@ -323,7 +353,8 @@ func (v reflectedJournalValue) child(key string) (journalValue, error) {
 				name = field.Name
 			}
 			if name == key {
-				return reflectedJournalValue{value.Field(i)}, nil
+				field := value.Field(i)
+				return reflectedJournalValue{value: field, commit: v.flush}, nil
 			}
 		}
 		return nil, fmt.Errorf("journal path names missing key %q", key)
@@ -340,13 +371,14 @@ func (v reflectedJournalValue) child(key string) (journalValue, error) {
 		}
 		copy := reflect.New(entry.Type()).Elem()
 		copy.Set(entry)
-		return reflectedMapValue{parent: value, key: reflect.ValueOf(key).Convert(value.Type().Key()), value: copy}, nil
+		mapKey := reflect.ValueOf(key).Convert(value.Type().Key())
+		return reflectedMapValue{parent: value, key: mapKey, value: copy, commit: v.flush}, nil
 	case reflect.Slice:
 		i, err := strconv.Atoi(key)
 		if err != nil || i < 0 || i >= value.Len() {
 			return nil, fmt.Errorf("journal path names missing index %q", key)
 		}
-		return reflectedJournalValue{value.Index(i)}, nil
+		return reflectedJournalValue{value: value.Index(i), commit: v.flush}, nil
 	default:
 		return nil, errors.New("journal path crosses a scalar")
 	}
@@ -364,7 +396,16 @@ func (v reflectedJournalValue) apply(op journalOp) error {
 		}
 		parent = child
 	}
-	return parent.set(op.Path[len(op.Path)-1], op.Value, op.Delete)
+	err := parent.set(op.Path[len(op.Path)-1], op.Value, op.Delete)
+	if err == nil {
+		switch parent := parent.(type) {
+		case reflectedJournalValue:
+			parent.flush()
+		case reflectedMapValue:
+			parent.flush()
+		}
+	}
+	return err
 }
 
 func (v reflectedJournalValue) set(key string, raw json.RawMessage, delete bool) error {
@@ -431,21 +472,29 @@ type reflectedMapValue struct {
 	parent reflect.Value
 	key    reflect.Value
 	value  reflect.Value
+	commit func()
+}
+
+func (v reflectedMapValue) flush() {
+	v.parent.SetMapIndex(v.key, v.value)
+	if v.commit != nil {
+		v.commit()
+	}
 }
 
 func (v reflectedMapValue) child(key string) (journalValue, error) {
-	return reflectedJournalValue{v.value}.child(key)
+	return reflectedJournalValue{value: v.value, commit: v.flush}.child(key)
 }
 
 func (v reflectedMapValue) apply(op journalOp) error {
-	return reflectedJournalValue{v.value}.apply(op)
+	return reflectedJournalValue{value: v.value, commit: v.flush}.apply(op)
 }
 
 func (v reflectedMapValue) set(key string, raw json.RawMessage, delete bool) error {
-	if err := (reflectedJournalValue{v.value}).set(key, raw, delete); err != nil {
+	if err := (reflectedJournalValue{value: v.value}).set(key, raw, delete); err != nil {
 		return err
 	}
-	v.parent.SetMapIndex(v.key, v.value)
+	v.flush()
 	return nil
 }
 
@@ -461,6 +510,6 @@ func (v reflectedMapValue) setValue(raw json.RawMessage, delete bool) error {
 	if err := json.Unmarshal(raw, v.value.Addr().Interface()); err != nil {
 		return err
 	}
-	v.parent.SetMapIndex(v.key, v.value)
+	v.flush()
 	return nil
 }

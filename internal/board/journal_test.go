@@ -245,6 +245,41 @@ func TestReadViewMatchesRawReplay(t *testing.T) {
 		})
 	}
 
+	for _, pair := range [][2]Snapshot{
+		{{Tasks: map[string]Task{"task": {ID: "task", OwnerFact: Item{Title: "before"}}}}, {Tasks: map[string]Task{"task": {ID: "task", OwnerFact: Item{Title: "after"}}}}},
+		{{Messages: map[string]Message{"m": {ID: "m", Context: map[string]any{"nested": map[string]any{"before": true}}}}}, {Messages: map[string]Message{"m": {ID: "m", Context: map[string]any{"nested": map[string]any{"after": true}}}}}},
+	} {
+		a, err := json.Marshal(pair[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := json.Marshal(pair[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		ops, err := diffRaw(a, b, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := replayJournal(a, 0, []journalRecord{{Generation: 1, Ops: ops}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var want, got Snapshot
+		if err = json.Unmarshal(raw, &want); err != nil {
+			t.Fatal(err)
+		}
+		if err = json.Unmarshal(a, &got); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = replayJournalState(a, 0, []journalRecord{{Generation: 1, Ops: ops}}, &got); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("typed replay = %+v, raw replay = %+v", got, want)
+		}
+	}
+
 	state := Snapshot{Usage: &UsageView{}}
 	if _, err = replayJournalState(nil, 0, []journalRecord{{Generation: 1, Ops: []journalOp{{Path: []string{"usage"}, Value: json.RawMessage("null")}}}}, &state); err != nil || state.Usage != nil {
 		t.Fatalf("null pointer replacement = %+v, %v", state.Usage, err)
