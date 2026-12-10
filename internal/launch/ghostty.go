@@ -83,6 +83,34 @@ func (b *GhosttyBackend) Detect() DetectResult {
 	return result
 }
 
+type ghosttyMainSplit struct {
+	Seat      int
+	Parent    int
+	Direction string
+}
+
+// ghosttyMainSplitPlan creates the bottom row before splitting the lead. Unlike
+// tmux, Ghostty has no full-span split flag, so the first coder owns that row.
+func ghosttyMainSplitPlan(seats, consultants int) []ghosttyMainSplit {
+	plan := make([]ghosttyMainSplit, 0, seats-1)
+	if consultants == 0 {
+		for i, split := range mainSplitPlan(seats, 0) {
+			plan = append(plan, ghosttyMainSplit{Seat: i + 1, Parent: split.Parent, Direction: split.Direction})
+		}
+		return plan
+	}
+	if seats > consultants+1 {
+		plan = append(plan, ghosttyMainSplit{Seat: consultants + 1, Parent: 0, Direction: "down"})
+	}
+	for seat := 1; seat <= consultants; seat++ {
+		plan = append(plan, ghosttyMainSplit{Seat: seat, Parent: seat - 1, Direction: "right"})
+	}
+	for seat := consultants + 2; seat < seats; seat++ {
+		plan = append(plan, ghosttyMainSplit{Seat: seat, Parent: seat - 1, Direction: "right"})
+	}
+	return plan
+}
+
 func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if req.JoinBinding != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: placementError(PlacementUnsupportedReason)}
@@ -141,13 +169,16 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 	if err != nil {
 		return CreateResult{}, b.reconcileCreateFailure(before, "", false, err)
 	}
-	terminalIDs := []string{firstTerminal}
-	mainPlan := mainSplitPlan(len(req.Plan.Agents), 0)
-	for i, agent := range req.Plan.Agents[1:] {
-		parent, direction := len(terminalIDs)-1, paneSplitDirection(preview.Effective.Layout)
+	terminalIDs := make([]string, len(req.Plan.Agents))
+	terminalIDs[0] = firstTerminal
+	mainPlan := ghosttyMainSplitPlan(len(req.Plan.Agents), preview.Effective.ConsultantCount())
+	for i := 1; i < len(req.Plan.Agents); i++ {
+		split := ghosttyMainSplit{Seat: i, Parent: i - 1, Direction: paneSplitDirection(preview.Effective.Layout)}
 		if preview.Effective.Layout == PlacementLayoutMain {
-			parent, direction = mainPlan[i].Parent, mainPlan[i].Direction
+			split = mainPlan[i-1]
 		}
+		agent := req.Plan.Agents[split.Seat]
+		parent, direction := split.Parent, split.Direction
 		if err := b.staggerPlacement(preview, i+1); err != nil {
 			return CreateResult{}, err
 		}
@@ -167,7 +198,7 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 		if splitErr != nil {
 			return CreateResult{}, b.reconcileCreateFailure(splitBefore, windowID, false, fmt.Errorf("ghostty split for %s: %w", agent.Handle, splitErr))
 		}
-		terminalIDs = append(terminalIDs, terminalID)
+		terminalIDs[split.Seat] = terminalID
 	}
 	if err := b.waitHealthy(context.Background(), terminalIDs); err != nil {
 		return CreateResult{}, b.reconcileCreateFailure(before, windowID, false, err)
@@ -219,7 +250,7 @@ func (b *GhosttyBackend) Create(req CreateRequest) (CreateResult, error) {
 }
 
 func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) error {
-	if layout.Layout != PlacementLayoutMain || len(ids) < 2 {
+	if layout.Layout != PlacementLayoutMain || len(ids) < 2 || layout.ConsultantCount() > 0 {
 		return nil
 	}
 	if runtime.GOOS != "darwin" {

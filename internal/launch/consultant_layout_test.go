@@ -31,13 +31,17 @@ func TestConsultantCountIncludesLegacyAndNumberedDeclarations(t *testing.T) {
 }
 
 func TestConsultantPlacementRefusesBackendWithoutRatioPlan(t *testing.T) {
-	for _, backend := range []string{LauncherCMux, LauncherGhostty, LauncherRex, LauncherCommands} {
+	for _, backend := range []string{LauncherCMux, LauncherRex, LauncherCommands} {
 		t.Run(backend, func(t *testing.T) {
 			_, err := ResolvePlacement(backend, &Placement{Layout: PlacementLayoutMain, Consultant: true})
 			if err == nil || !strings.Contains(err.Error(), "does not support the consultant 70/30") {
 				t.Fatalf("ResolvePlacement error = %v", err)
 			}
 		})
+	}
+	ghostty, err := ResolvePlacement(LauncherGhostty, &Placement{Layout: PlacementLayoutMain, Consultant: true})
+	if err != nil || !ghostty.Supported || ghostty.Effective.Target != PlacementTargetNewWindow {
+		t.Fatalf("ghostty consultant placement = %#v, %v", ghostty, err)
 	}
 	preview, err := ResolvePlacement(LauncherTMux, &Placement{Layout: PlacementLayoutMain, Consultant: true})
 	if err != nil || !preview.Supported || preview.Effective.Target != PlacementTargetSession ||

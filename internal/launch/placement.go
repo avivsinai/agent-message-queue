@@ -159,7 +159,7 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 	if err := requested.Validate(); err != nil {
 		return PlacementPreview{}, err
 	}
-	if requested.ConsultantCount() > 0 && backend != LauncherTMux {
+	if requested.ConsultantCount() > 0 && backend != LauncherTMux && backend != LauncherGhostty {
 		return PlacementPreview{}, fmt.Errorf("backend %q does not support the consultant 70/30 lead-row ratio split", backend)
 	}
 	preview := PlacementPreview{Requested: clonePlacement(requested), Effective: *requested}
