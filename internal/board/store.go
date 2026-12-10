@@ -2139,11 +2139,11 @@ func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 	if value, ok := source.values[key]; ok {
 		return value, true
 	}
-	if result, ok := source.reads[key]; ok {
-		source.err = result.err
+	if source.err != nil {
 		return Message{}, false
 	}
-	if source.err != nil {
+	if result, ok := source.reads[key]; ok {
+		source.err = result.err
 		return Message{}, false
 	}
 	value, err := source.store.verifyMessage(source.ctx, s.Messages, key, nil)
