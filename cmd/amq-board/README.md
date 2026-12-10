@@ -281,6 +281,8 @@ reset time shows only when it was read. The board records managed launch `role`,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
+The raw launch working directory stays private. Where a seat needs a folder
+label, Team and Coders show its basename, or `Home` for the home directory.
 The Floor wake line shows `bridge not loaded` when doctor reports an
 unloaded pi bridge for new mail. When doctor reports positive,
 generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
@@ -1241,8 +1243,9 @@ not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
 full snapshot. The HTML selection does not limit `--view`, selected text, or
 selected JSON; those machine faces keep every registered view, including
 CLI-only IDs. These faces redact native session IDs used by usage, hooks and retry,
-transcript paths, per-file model stops and usage-listing IDs; the private board
-snapshot retains the evidence needed for Floor attribution and retry decisions.
+transcript paths, per-file model stops, usage-listing IDs and raw roster working
+directories; the private board snapshot retains the evidence needed for Floor
+attribution, retry decisions and launch identity joins.
 Native container IDs in items, source facts, catalogue facts and related records
 are `container:<12 hex>` references. The hash input is `container`, the source
 kind and the raw ID, separated by NUL bytes. Native namespaces become
