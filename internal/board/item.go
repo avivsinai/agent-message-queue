@@ -95,10 +95,14 @@ func DispatchCardHeld(status, assignee, seat string) bool {
 
 // TrackerItemHeld applies DispatchCardHeld to a source-shaped tracker item.
 func TrackerItemHeld(item Item, seat string) bool {
-	if item.Source != "beads" || item.Ref.Kind != RefBead || item.State != StateActive {
+	if item.Source != "beads" || item.Ref.Kind != RefBead || item.Owner.Kind != OwnerAgent {
 		return false
 	}
-	return DispatchCardHeld("in_progress", item.Owner.Handle, seat) && item.Owner.Kind == OwnerAgent && item.Owner.Session == ""
+	status := evidenceValue(item, "status")
+	if status == "" && item.State == StateActive {
+		status = "in_progress"
+	}
+	return DispatchCardHeld(status, item.Owner.Handle, seat)
 }
 
 // Ref is a canonical identity; build it only with the constructors in ref.go.
