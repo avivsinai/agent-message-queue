@@ -689,6 +689,20 @@ Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.
 
+### Escaped-fix lineage
+
+The `escapes` JSON object counts unique `fix-of:<task>` tasks, not messages.
+A fix joins a lead only when its message namespace and task ID resolve to one
+accepted `reviewed` event with verdict `pass`. That review's `[since, until)`
+cohort owns the escape, including a later fix. Repeated fix messages do not
+inflate the count. In a `fix-of` chain, each fix is attributed once to the lead
+who accepted the fix it repairs. `leads` contains each matched lead and their source event
+IDs. `unresolved` keeps missing, non-pass, ambiguous, conflicting, and
+time-unknown origins outside lead totals with reason codes. `matched`,
+`total`, and `unknown` expose the coverage; no message bodies are included.
+Text prints one fleet-wide matched/unknown coverage line, then one line per
+lead and the unresolved reason codes.
+
 ### Compare two periods
 
 ```sh
