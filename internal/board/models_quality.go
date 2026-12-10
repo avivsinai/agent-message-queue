@@ -98,23 +98,20 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 // qualityChangeHistoryMetrics selects only settled tasks (pass or takeover).
 // aggregateModelQuality then retains every review round on those tasks.
 func qualityChangeHistoryMetrics(history ModelHistory, window ModelsWindow, change QualityChange) QualityChangeMetrics {
-	tasks := make([]ModelTask, 0, len(history.Tasks))
-	pending := 0
+	cohort := make([]ModelTask, 0, len(history.Tasks))
+	delivered := 0
 	for _, task := range history.Tasks {
 		if task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, window) || !sameQualityModel(task.Model, change.Model) || !ModelAttributionUsable(task.Model, task.ModelStatus) {
 			continue
 		}
-		if task.FinalVerdict == nil || (*task.FinalVerdict != "pass" && *task.FinalVerdict != "takeover") {
-			pending++
-			continue
-		}
-		tasks = append(tasks, task)
+		delivered++
+		cohort = append(cohort, task)
 	}
-	history.Tasks = tasks
+	history.Tasks = SettledModelTasks(cohort, window)
 	history.Report.Window = window
 	history.Report.Models = aggregateModelQuality(history)
 	metrics := qualityChangeReportMetrics(history.Report, change)
-	metrics.pendingReviews = pending
+	metrics.pendingReviews = delivered - len(history.Tasks)
 	return metrics
 }
 
