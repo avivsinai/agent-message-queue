@@ -212,7 +212,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					lead, item := pullWork()
 					if item != "" && lead != "" && lead != problem.Handle {
 						problem.CardID = "bead:" + item
-						problem.Text = fmt.Sprintf("%s is idle while fleet work is ready: %s", participantLabel(Participant{Session: problem.Session, Handle: problem.Handle}), item)
+						problem.Text = fmt.Sprintf("%s is idle while fleet work is ready: %s. Run `amq dispatch next`", participantLabel(Participant{Session: problem.Session, Handle: problem.Handle}), item)
 						pullable = true
 					}
 				}

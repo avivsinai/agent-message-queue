@@ -714,6 +714,9 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
 		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
 	}
+	if !strings.Contains(r.calls[1].body, "`amq dispatch next`") || strings.Contains(r.calls[1].body, "--claim") || strings.Contains(r.calls[1].body, ".beads/beads.db") {
+		t.Fatalf("lead remedy must name the supported pull command, not a local bead claim: %q", r.calls[1].body)
+	}
 }
 
 func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
