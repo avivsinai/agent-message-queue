@@ -1,10 +1,15 @@
 package dispatch
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"os/exec"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // Beads runs in the current project. A missing card is ordinary in auto mode.
@@ -28,24 +33,114 @@ func (b Beads) Resolve(item string) (*Card, error) {
 		}
 		return nil, err
 	}
-	raw, err = b.Run([]string{"bd", "--readonly", "--sandbox", "list", "--all", "--id", item, "--limit", "0", "--json"})
+	rows, err := b.cards("bd", "--readonly", "--sandbox", "list", "--all", "--id", item, "--limit", "0", "--json")
 	if err != nil {
 		return nil, err
-	}
-	var rows []Card
-	if err = json.Unmarshal(raw, &rows); err != nil {
-		return nil, err
-	}
-	if rows == nil {
-		return nil, fmt.Errorf("unreadable Beads list response")
 	}
 	if len(rows) == 0 && !b.Required {
 		return nil, nil
 	}
-	if len(rows) != 1 || rows[0].ID != item || rows[0].Status == "" {
+	if len(rows) != 1 || rows[0].ID != item {
 		return nil, fmt.Errorf("cannot resolve exact card %s", item)
 	}
 	return &rows[0], nil
+}
+
+// ReadyFleet returns the first three candidates in Beads priority order,
+// which breaks ties by creation time and then issue ID.
+func (b Beads) ReadyFleet() ([]Card, error) {
+	rows, err := b.cards("bd", "--readonly", "--sandbox", "ready", "--unassigned", "--label", "fleet", "--sort", "priority", "--limit", "3", "--json")
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range rows {
+		if c.Assignee != "" {
+			return nil, fmt.Errorf("Beads returned assigned card %s as ready for a fleet claim", c.ID)
+		}
+	}
+	return rows, nil
+}
+
+// ActiveFor includes all work held by the seat, regardless of its labels.
+func (b Beads) ActiveFor(seat string) ([]Card, error) {
+	if err := fsq.ValidateHandle(seat); err != nil {
+		return nil, err
+	}
+	rows, err := b.cards("bd", "--readonly", "--sandbox", "list", "--status", "in_progress", "--assignee", seat, "--limit", "0", "--json")
+	if err != nil {
+		return nil, err
+	}
+	for _, c := range rows {
+		if c.Assignee != seat || c.Status != "in_progress" {
+			return nil, fmt.Errorf("Beads returned card %s outside the active work for %s", c.ID, seat)
+		}
+	}
+	return rows, nil
+}
+
+func (b Beads) cards(argv ...string) ([]Card, error) {
+	raw, err := b.Run(argv)
+	if err != nil {
+		return nil, err
+	}
+	var rows []Card
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		return nil, err
+	}
+	if rows == nil {
+		return nil, fmt.Errorf("unreadable Beads card response")
+	}
+	for _, c := range rows {
+		if _, ok := board.Bead(c.ID); !ok || c.Status == "" {
+			return nil, fmt.Errorf("invalid card in Beads response: %q", c.ID)
+		}
+	}
+	return rows, nil
+}
+
+// Claim returns false without an error only when Beads reports that the
+// candidate was claimed or became ineligible. Other failures may be partial.
+func (b Beads) Claim(item, seat string) (bool, error) {
+	if _, ok := board.Bead(item); !ok {
+		return false, fmt.Errorf("invalid bead id %q", item)
+	}
+	if err := fsq.ValidateHandle(seat); err != nil {
+		return false, err
+	}
+	rows, err := b.cards("bd", "update", item, "--actor", seat, "--claim", "--json")
+	if err != nil {
+		if claimLost(item, err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if len(rows) != 1 || rows[0].ID != item || rows[0].Assignee != seat || rows[0].Status != "in_progress" {
+		return false, fmt.Errorf("Beads did not confirm claim of %s by %s", item, seat)
+	}
+	return true, nil
+}
+
+func claimLost(item string, err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	// With --json, bd update ends stderr with a per-ID failure report.
+	// Both a refused claim and a storage failure otherwise exit 1.
+	stderr := bytes.TrimSpace(exit.Stderr)
+	line := stderr[bytes.LastIndexByte(stderr, '\n')+1:]
+	var report struct {
+		Failed []struct{ ID, Error string }
+	}
+	if json.Unmarshal(line, &report) != nil || len(report.Failed) != 1 || report.Failed[0].ID != item {
+		return false
+	}
+	reason := report.Failed[0].Error
+	// Embedded and proxied Beads use different operation prefixes.
+	reason = strings.TrimPrefix(strings.TrimPrefix(reason, "updating issue: "), "claiming issue: ")
+	return strings.HasPrefix(reason, "issue already claimed by ") ||
+		strings.HasPrefix(reason, "issue already claimed: already assigned to ") ||
+		strings.HasPrefix(reason, "issue not claimable: status ")
 }
 
 func (b Beads) Assign(item, seat string) error {

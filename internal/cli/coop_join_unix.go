@@ -19,10 +19,12 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/claudeidentity"
 	"github.com/avivsinai/agent-message-queue/internal/cli/wakemutation"
 	"github.com/avivsinai/agent-message-queue/internal/codexidentity"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	remoteadoption "github.com/avivsinai/agent-message-queue/internal/remote/adoption"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 	"github.com/avivsinai/agent-message-queue/internal/writerlock"
 )
@@ -74,6 +76,8 @@ type joinSession struct {
 	// bind binds the session to id. held is the session that holds the
 	// handle and still runs, when it refused.
 	bind func(id launch.Identity) (replaced, held string, err error)
+	// captureNative records source evidence after an existing bind succeeds.
+	captureNative func(root string, id launch.Identity) error
 	// holder returns the session of this harness that holds a handle.
 	holder func(root, rootID, me string) (string, bool, error)
 	// other returns the session of the other harness that holds a handle,
@@ -124,7 +128,7 @@ func sessionHere(verb string) (*joinSession, error) {
 
 func claudeJoinSession() (*joinSession, error) {
 	sessionID, configDir, _ := claudeSessionID()
-	record, recordOK := ancestorClaudeSessionRecord(configDir, sessionID)
+	record, source, recordOK := ancestorClaudeSession(configDir, sessionID)
 	key := sessionID
 	if recordOK {
 		key = claudeRecordKey(record)
@@ -156,6 +160,18 @@ func claudeJoinSession() (*joinSession, error) {
 				return "", held.ClaudeSession, nil
 			}
 			return replaced, "", err
+		},
+		captureNative: func(root string, id launch.Identity) error {
+			snapshot, err := fsq.SnapshotDeliveryRoot(root)
+			if err != nil {
+				return err
+			}
+			pinned, err := fsq.OpenDeliveryRoot(root, snapshot)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = pinned.Close() }()
+			return remoteadoption.RecordClaudeSource(pinned, id, configDir, record.SessionID, source)
 		},
 		holder: claudeidentity.Holder,
 		other:  codexidentity.Holder, otherKind: "Codex thread",
@@ -405,6 +421,7 @@ func runCoopJoin(args []string) error {
 	var (
 		rejoin, ownWake bool
 		rootToken       string
+		nativeProofErr  error
 		replaced, held  string
 	)
 	// Both harnesses' joins take one lock from the check of the other
@@ -442,10 +459,16 @@ func runCoopJoin(args []string) error {
 		if held != "" {
 			return ActionRequiredError("handle %s in %s is held by the running %s %s; run amq coop leave in that %s, or choose another handle with --me <handle>", handle, root, s.kind, held, s.place)
 		}
+		if s.captureNative != nil {
+			nativeProofErr = s.captureNative(root, id)
+		}
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	if nativeProofErr != nil {
+		_ = writeStderr("warning: identity binding succeeded, but native adoption proof was not recorded: %v\n", nativeProofErr)
 	}
 	// As coop exec does, record that the harness runs under the handle, so
 	// peers see it as a registered agent. A session that already held the

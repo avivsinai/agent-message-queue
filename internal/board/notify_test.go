@@ -675,6 +675,7 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
 	plan.Recipients = []string{"lead"}
+	plan.PullWork = func(context.Context) (string, string, error) { return "lead", "demo-r2", nil }
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
 	claim, _ := ClaimBead("demo-r2", map[string]string{"demo-r2": "open"})
@@ -704,7 +705,7 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
 		t.Fatalf("first pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
 	}
-	if r.calls[0].argv[5] != "builder" || !strings.Contains(r.calls[0].body, "bd --actor builder update demo-r2 --claim") || strings.Contains(r.calls[0].body, "bd ready") {
+	if r.calls[0].argv[5] != "builder" || r.calls[0].body != "run amq dispatch next" {
 		t.Fatalf("seat nudge = to=%q body=%q", r.calls[0].argv[5], r.calls[0].body)
 	}
 	// After ReadyGrace with no claim, escalate once to the lead.
@@ -1071,7 +1072,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 			t.Fatalf("notice body missing %q:\n%s", want, body)
 		}
 	}
-	for _, forbidden := range []string{"req-01", "req-18", "Known open requests", "--include-body"} {
+	for _, forbidden := range []string{"req-01", "req-18", "Requests (", "--include-body"} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("notice body leaked per-request detail %q:\n%s", forbidden, body)
 		}
@@ -1081,7 +1082,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	jsonText := string(rawJSON)
-	if !strings.Contains(jsonText, "Known open requests (18)") {
+	if !strings.Contains(jsonText, "Requests (18)") {
 		t.Fatalf("check JSON missing full open request count: %s", jsonText)
 	}
 	for i := 1; i <= 18; i++ {

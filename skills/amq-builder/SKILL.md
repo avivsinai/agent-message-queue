@@ -1,6 +1,6 @@
 ---
 name: amq-builder
-version: 0.245.0 # x-release-please-version
+version: 0.247.0 # x-release-please-version
 description: "Work as the builder seat of an AMQ fleet. Use when a seat is told to act as the builder or receives a brief to build: do the work in the brief's scope, hand the candidate to the named reviewer, and report the result. Not for leading a fleet (use amq-lead) or for AMQ command mechanics (use amq-cli)."
 metadata:
   short-description: The builder seat of an AMQ fleet
@@ -21,14 +21,7 @@ Build what the brief asks, hand the candidate to the named reviewer, and report 
 
 ## Pulling ready work
 
-When idle with no assigned brief, no in-progress bead, and no open owed request (`amq thread open --owed-by <handle>`), claim the highest-priority eligible bead under your own handle:
-
-```sh
-amq-board --view next --json            # ranked eligible cards and exact claim command
-bd --actor <handle> update <id> --claim # claim selected bead
-# Or directly from Beads (always exclude owner/structural items):
-bd --actor <handle> ready --unassigned --exclude-label human --exclude-type decision,epic,convoy --claim --json
-```
+No card and no todo: run `amq dispatch next`.
 
 Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails (reclaimed or closed), stop and check with the lead.
 

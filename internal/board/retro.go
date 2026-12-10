@@ -39,6 +39,7 @@ type RetroOwnerWait struct {
 	Seconds          float64 `json:"seconds"`
 	BlockingItems    int     `json:"blocking_items"`
 	BlockingSeconds  float64 `json:"blocking_seconds"`
+	MaxSeconds       float64 `json:"max_seconds,omitempty"`
 	WaitingNow       int     `json:"waiting_now"`
 	OldestNowSeconds float64 `json:"oldest_now_seconds,omitempty"`
 	LowerBound       bool    `json:"lower_bound,omitempty"`
@@ -84,6 +85,11 @@ func (s Snapshot) retroRange(since, now, until time.Time, cfg Config) RetroView 
 			}
 		}
 		for _, ob := range ns.obligations(s, time.Time{}) {
+			// A fix todo must not count in its own metric. It remains an
+			// ordinary request in the separate follow-through list.
+			if slices.Contains(ob.Opener.Labels, RetroFixEvent) {
+				continue
+			}
 			if ob.Opener.RawTime.IsZero() || ob.Opener.RawTime.Before(since) {
 				continue
 			}
@@ -187,6 +193,9 @@ func (s Snapshot) ownerWait(since, until, now time.Time, cfg Config) *RetroOwner
 	maxAge := cfg.obligationMaxAge()
 	for _, ns := range s.requestNamespaces() {
 		for _, ob := range ns.obligations(s, time.Time{}) {
+			if slices.Contains(ob.Opener.Labels, RetroFixEvent) {
+				continue
+			}
 			if ob.Owner.Handle != thread.HumanHandle || ob.Opener.RawTime.IsZero() {
 				continue
 			}
@@ -221,7 +230,9 @@ func (s Snapshot) ownerWait(since, until, now time.Time, cfg Config) *RetroOwner
 				continue
 			}
 			w.Items++
-			w.Seconds += end.Sub(from).Seconds()
+			clipped := end.Sub(from).Seconds()
+			w.Seconds += clipped
+			w.MaxSeconds = max(w.MaxSeconds, clipped)
 			// One board reader: a not-valid block (a repeated context key,
 			// a broken shape, an envelope that disagrees) is not counted as
 			// blocking. The opener Message carries the context_error the

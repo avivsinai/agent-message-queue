@@ -140,7 +140,8 @@ launcher built on AMQ, implements this extension contract.
 AMQ guarantees:
 
 - Core AMQ does not create files inside these directories, except under the
-  reserved `pi-bridge` layer that the `amq wake` pi bridge owns.
+  reserved `pi-bridge` layer that the `amq wake` pi bridge owns and the
+  `claude-adoption` layer where a live-bound `amq coop join` writes source proof.
 - Cleanup does not remove extension directories.
 - Doctor commands may inspect manifests, report unknown extension files, and
   warn about malformed extension metadata.
@@ -152,6 +153,12 @@ Layer guidance:
 - Use the per-agent directory for launch records, role metadata, restore state,
   and agent-local indexes.
 - Use the root or session directory for layer-wide indexes or manifests.
+
+The `claude-adoption` layer stores one schema-1 `<native-UUID>.json` source
+record per live-bound source handle, with mode `0600`. It holds source process,
+root, cwd, provider configuration and transcript identity metadata, not
+transcript text and not a native-conversation claim. Cleanup retains the proof;
+the ordinary launch journal owns the resulting claim and acknowledgement.
 
 ### Layer Security Expectations
 

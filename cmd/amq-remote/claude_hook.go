@@ -22,7 +22,7 @@ import (
 // operator, never from inside Claude Code.
 func claudeSubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) == 0 {
-		say(os.Stderr, "claude subcommand required (stop-hook | install-stop-hook | uninstall-stop-hook | permission-hook | install-approval-hook | uninstall-approval-hook | prompt-hook | install-prompt-hook | uninstall-prompt-hook)\n")
+		say(os.Stderr, "claude subcommand required (stop-hook | install-stop-hook | uninstall-stop-hook | permission-hook | install-approval-hook | uninstall-approval-hook | gate-hook | install-gate-hook | uninstall-gate-hook | prompt-hook | install-prompt-hook | uninstall-prompt-hook)\n")
 		return protocol.ExitUsage
 	}
 	home, err := os.UserHomeDir()
@@ -31,7 +31,7 @@ func claudeSubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	switch args[0] {
 	case "install-stop-hook", "uninstall-stop-hook", "install-approval-hook", "uninstall-approval-hook",
-		"install-prompt-hook", "uninstall-prompt-hook":
+		"install-gate-hook", "uninstall-gate-hook", "install-prompt-hook", "uninstall-prompt-hook":
 		// They take no options: --help or a stray argument changes nothing.
 		// Only the bare command acts; a lone -- parses clean.
 		if len(args) > 1 {
@@ -88,6 +88,32 @@ func claudeSubcommand(args []string, stdin io.Reader, stdout io.Writer) int {
 			return 1
 		}
 		say(stdout, "approval hook removed\n")
+		return 0
+	case "gate-hook":
+		return claude.RunGateHook(home, stdin, stdout)
+	case "install-gate-hook":
+		bin, err := hookExecutable()
+		var changed bool
+		if err == nil {
+			changed, err = claude.OptInGateHook(home, claude.SettingsPath(home), bin)
+		}
+		if err != nil {
+			say(os.Stderr, "install-gate-hook: %v\n", err)
+			return 1
+		}
+		if changed {
+			say(stdout, "one-way action hook installed\n")
+		} else {
+			say(stdout, "one-way action hook already current\n")
+		}
+		say(stdout, "Enable one_way_actions.enabled in root meta/config.json, or set enabled in ~/.amq/one-way-actions.json for native sessions; install-approval-hook mirrors Claude's prompts to Buzz\n")
+		return 0
+	case "uninstall-gate-hook":
+		if err := claude.OptOutHook(claude.SettingsPath(home), claude.HookGate); err != nil {
+			say(os.Stderr, "uninstall-gate-hook: %v\n", err)
+			return 1
+		}
+		say(stdout, "one-way action hook removed\n")
 		return 0
 	case "prompt-hook":
 		return promptHook(home, stdin, stdout)

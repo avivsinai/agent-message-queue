@@ -14,6 +14,41 @@ mock.method(childProcess, "execFileSync", (command: string, args: string[]) => {
 	return JSON.stringify("12345.000000000");
 });
 
+type ActionGateFixture = {
+	calls: { args: string[]; options: Record<string, unknown>; body: string }[];
+	reply: unknown;
+	error?: Error;
+};
+const actionGateFixtures = new Map<string, ActionGateFixture>();
+mock.method(childProcess, "execFile", (
+	command: string,
+	args: string[],
+	options: { cwd?: string },
+	callback: (error: Error | null, stdout: string, stderr: string) => void,
+) => {
+	assert.equal(command, "amq");
+	assert.deepEqual(args.slice(0, 4), ["--no-update-check", "gate", "check", "--json"]);
+	const fixture = actionGateFixtures.get(options.cwd ?? "") ?? { calls: [], reply: { decision: "allow" } };
+	return {
+		stdin: {
+			on() { return this; },
+			end(body: string) {
+				fixture.calls.push({ args: [...args], options, body });
+				queueMicrotask(() => callback(fixture.error ?? null, fixture.error ? "" : JSON.stringify(fixture.reply), ""));
+			},
+		},
+	} as unknown as childProcess.ChildProcess;
+});
+
+// The fixture records policy presence for the preflight check. The mocked
+// helper still supplies the decision for the unit under test.
+function writeRootGateConfig(root: string, policy?: unknown): void {
+	const config: Record<string, unknown> = { schema_version: 1 };
+	if (policy !== undefined) config.one_way_actions = policy;
+	fs.mkdirSync(path.join(root, "meta"), { mode: 0o700, recursive: true });
+	fs.writeFileSync(path.join(root, "meta", "config.json"), JSON.stringify(config), { mode: 0o600 });
+}
+
 type Handler = (event: unknown, ctx: unknown) => unknown;
 
 // The goldens under testdata/pi-bridge are the cross-language vector: the Go
@@ -79,6 +114,9 @@ const builtinTool = (name: string): Tool => ({ name, sourceInfo: { source: "buil
 // given, is the module instance to load instead of the shared one.
 function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod?: BridgeModule) {
 	const root = shared ?? fs.mkdtempSync(path.join(os.tmpdir(), "amq-pi-bridge-"));
+	const pinNames = ["AM_ROOT", "AM_ME", "AM_SESSION", "AM_BASE_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT_ID"];
+	const priorPins = new Map(pinNames.map((name) => [name, process.env[name]]));
+	for (const name of pinNames) delete process.env[name];
 	process.env.AM_ROOT = root;
 	process.env.AM_ME = "pi-seat";
 	if (host) {
@@ -98,6 +136,9 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	const armedAtSend: boolean[] = [];
 	const tools: Tool[] = ["read", "bash", "edit", "write", "grep", "find", "ls"].map(builtinTool);
 	const dialogs: { title: string; placeholder: string | undefined }[] = [];
+	const confirmations: { title: string; message: string }[] = [];
+	const gate: ActionGateFixture = { calls: [], reply: { decision: "allow" } };
+	actionGateFixtures.set(root, gate);
 	const guards = () => {
 		try {
 			return fs.readdirSync(dir).filter((n) => n.startsWith("granted-guard."));
@@ -134,6 +175,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	let answer: (title: string) => string | undefined | Promise<string | undefined> = () => undefined;
 	const ctx = {
 		mode: "tui",
+		cwd: root,
 		hasUI: true,
 		model: { provider: "test", id: "model" } as { provider: string; id: string } | undefined,
 		signal: undefined as AbortSignal | undefined,
@@ -145,6 +187,10 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 				dialogs.push({ title, placeholder });
 				if (opts?.signal?.aborted) return undefined;
 				return answer(title);
+			},
+			async confirm(title: string, message: string) {
+				confirmations.push({ title, message });
+				return (await answer(title))?.toLowerCase() === "yes";
 			},
 		},
 		isIdle: () => {
@@ -168,6 +214,8 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		root,
 		dir,
 		bridge,
+		gate,
+		confirmations,
 		sent,
 		customSent,
 		execCalls,
@@ -235,6 +283,12 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 		},
 		async done() {
 			await emit("session_shutdown", { reason: "quit" });
+			if (actionGateFixtures.get(root) === gate) actionGateFixtures.delete(root);
+			for (const name of pinNames) {
+				const previous = priorPins.get(name);
+				if (previous === undefined) delete process.env[name];
+				else process.env[name] = previous;
+			}
 			if (!shared) fs.rmSync(root, { recursive: true, force: true });
 		},
 	};
@@ -1402,6 +1456,339 @@ test("a granted task's tool calls ask the person at the terminal until the perso
 			h.events(REF).map((e) => e.event),
 			["started", "completed"],
 		);
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate denies when no owner channel or real Buzz endpoint exists", async () => {
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root, {});
+		h.ctx.mode = "json";
+		h.ctx.hasUI = false;
+		h.gate.reply = { decision: "deny", reason: "one-way action requires an owner channel: pr_merge" };
+		const input = { command: "gh pr merge 11", owner_approval: "yes" };
+		const result = await h.tool("Bash", input, { toolCallId: "call-without-owner" });
+		assert.equal(result?.block, true);
+		assert.match(result?.reason ?? "", /owner channel/);
+		assert.equal(h.confirmations.length, 0);
+		assert.equal(h.gate.calls.length, 1);
+		const call = h.gate.calls[0];
+		assert.deepEqual(call.args, ["--no-update-check", "gate", "check", "--json", "--root", h.root]);
+		assert.equal(call.options.cwd, h.root);
+		assert.deepEqual(JSON.parse(call.body), {
+			session_id: "pi-session-1", harness: "pi", cwd: h.root,
+			tool_call_id: "call-without-owner", tool_name: "Bash", tool_input: input,
+		});
+		// An invalid helper result cannot silently become permission.
+		h.gate.reply = "not a gate result";
+		assert.equal((await h.tool("read", { path: "." }))?.block, true);
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate uses only the current terminal dialog result", async () => {
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root, {});
+		h.gate.reply = { decision: "ask", reason: "one-way action requires owner approval: pr_merge" };
+		h.answer = () => "yes";
+		assert.equal(await h.tool("Bash", { command: "gh pr merge 11" }, { toolCallId: "call-terminal" }), undefined);
+		assert.deepEqual(h.gate.calls[0].args, ["--no-update-check", "gate", "check", "--json", "--root", h.root, "--owner-channel", "terminal"]);
+		assert.match(h.confirmations[0].message, /call-terminal/);
+		h.answer = () => "no";
+		assert.deepEqual(await h.tool("Bash", { command: "gh pr merge 11" }), { block: true, reason: "The owner did not approve this one-way action." });
+		assert.equal(h.confirmations.length, 2);
+		assert.equal(h.gate.calls.length, 2);
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate does not turn an RPC client into an owner terminal", async () => {
+	const h = harness();
+	try {
+		h.ctx.mode = "rpc";
+		assert.equal(h.ctx.hasUI, true);
+		writeRootGateConfig(h.root, {});
+		h.answer = () => "yes";
+		h.gate.reply = { decision: "ask", reason: "one-way action requires owner approval" };
+		const result = await h.tool("Bash", { command: "deploy" }, { toolCallId: "rpc-no-owner" });
+		assert.deepEqual(result, { block: true, reason: "The owner did not approve this one-way action." });
+		assert.equal(h.confirmations.length, 0);
+		assert.deepEqual(h.gate.calls[0].args, ["--no-update-check", "gate", "check", "--json", "--root", h.root]);
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate skips an unavailable helper when root and native policies are absent", async () => {
+	const h = harness();
+	const previous = { HOME: process.env.HOME, AM_ROOT: process.env.AM_ROOT, AM_ME: process.env.AM_ME };
+	const home = fs.mkdtempSync(path.join(os.tmpdir(), "amq-pi-gate-empty-home-"));
+	try {
+		writeRootGateConfig(h.root);
+		h.gate.error = new Error("this amq has no gate command");
+		assert.equal(await h.tool("read", { path: "." }, { toolCallId: undefined }), undefined);
+		assert.equal(h.gate.calls.length, 0);
+		assert.equal(h.confirmations.length, 0);
+
+		process.env.HOME = home;
+		delete process.env.AM_ROOT;
+		delete process.env.AM_ME;
+		assert.equal(await h.tool("read", { path: "." }, { toolCallId: undefined }), undefined);
+		assert.equal(h.gate.calls.length, 0);
+		assert.equal(h.confirmations.length, 0);
+	} finally {
+		for (const [name, value] of Object.entries(previous)) {
+			if (value === undefined) delete process.env[name];
+			else process.env[name] = value;
+		}
+		fs.rmSync(home, { recursive: true, force: true });
+		await h.done();
+	}
+});
+
+// treeToken is the POSIX identity format documented by the Go tree reader.
+function treeToken(root: string): string {
+	if (process.platform === "win32") return "unsupported";
+	const stat = fs.statSync(root, { bigint: true });
+	return `v1:${process.platform}:${stat.dev.toString(16)}:${stat.ino.toString(16)}`;
+}
+
+function pinGateEnvironment(t: Parameters<Parameters<typeof test>[1]>[0], root: string): void {
+	for (const [name, value] of Object.entries({ AM_ROOT: root, AM_BASE_ROOT: root, AM_SESSION: "", AM_ROOT_ID: treeToken(root), AM_BASE_ROOT_ID: treeToken(root) })) {
+		const previous = process.env[name];
+		process.env[name] = value;
+		t.after(() => {
+			if (previous === undefined) delete process.env[name];
+			else process.env[name] = previous;
+		});
+	}
+}
+
+test("one-way gate skips the helper for a verified pinned session with absent policy", async (t) => {
+	if (process.platform === "win32") return t.skip("POSIX tree identities only");
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root);
+		pinGateEnvironment(t, h.root);
+		h.gate.error = new Error("no helper should run");
+		assert.equal(await h.tool("read", { path: "." }), undefined, JSON.stringify({ root: h.root, resolvedRoot: fs.realpathSync(h.root), token: treeToken(h.root), pins: Object.fromEntries(["AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"].map((name) => [name, process.env[name]])) }));
+		assert.equal(h.gate.calls.length, 0);
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate sends incomplete, mismatched, or conflicting pins to the helper", async (t) => {
+	for (const [name, change] of [
+		["stripped base", () => { delete process.env.AM_BASE_ROOT; }],
+		["wrong session", () => { process.env.AM_SESSION = "different"; }],
+		["wrong root identity", () => { process.env.AM_ROOT_ID = "v1:invalid:0:0"; }],
+		["host identity disagrees with AM_ROOT", () => { process.env.AM_ROOT = "/definitely/another/root"; }],
+		["unpinned host identity disagrees with AM_ROOT", () => {
+			for (const name of ["AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_BASE_ROOT"]) delete process.env[name];
+			process.env.AM_ROOT = "/definitely/another/root";
+		}],
+	] as const) {
+		await t.test(name, async (t) => {
+			const h = harness((root) => ({ identity: () => ({ root, handle: "pi-seat" }) }));
+			try {
+				writeRootGateConfig(h.root);
+				if (process.platform !== "win32") pinGateEnvironment(t, h.root);
+				else { process.env.AM_BASE_ROOT = h.root; process.env.AM_SESSION = ""; }
+				change();
+				h.gate.reply = { decision: "deny", reason: "pin refused by helper" };
+				assert.deepEqual(await h.tool("read", { path: "." }), { block: true, reason: "pin refused by helper" });
+				assert.equal(h.gate.calls.length, 1);
+			} finally {
+				await h.done();
+			}
+		});
+	}
+});
+
+test("one-way gate sends symlinked and dangling meta directories to the helper", async (t) => {
+	for (const dangling of [false, true]) {
+		await t.test(dangling ? "dangling meta link" : "meta link", async () => {
+			const h = harness();
+			try {
+				writeRootGateConfig(h.root);
+				const meta = path.join(h.root, "meta");
+				const target = path.join(fs.realpathSync(h.root), dangling ? "missing-meta" : "config-target");
+				fs.rmSync(meta, {
+					recursive: true, force: true,
+				});
+				if (!dangling) { fs.mkdirSync(target); writeRootGateConfig(target); }
+				fs.symlinkSync(target, meta);
+				h.gate.reply = { decision: "deny", reason: "linked meta refused by helper" };
+				assert.deepEqual(await h.tool("read", { path: "." }), { block: true, reason: "linked meta refused by helper" });
+				assert.equal(h.gate.calls.length, 1);
+			} finally {
+				await h.done();
+			}
+		});
+	}
+});
+
+test("one-way gate sends an unreadable policy to the helper", async () => {
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root);
+		fs.writeFileSync(path.join(h.root, "meta", "config.json"), "{bad json", { mode: 0o600 });
+		h.gate.reply = { decision: "deny", reason: "unreadable policy state" };
+		assert.deepEqual(await h.tool("read", { path: "." }), { block: true, reason: "unreadable policy state" });
+		assert.equal(h.gate.calls.length, 1);
+		assert.equal(h.confirmations.length, 0);
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate requires a stable ID for asks, not for ordinary calls when policy is off", async () => {
+	const h = harness();
+	try {
+		// A present disabled policy goes through the helper.
+		writeRootGateConfig(h.root, { enabled: false });
+		h.gate.reply = { decision: "allow" };
+		assert.equal(await h.tool("read", { path: "." }, { toolCallId: undefined }), undefined);
+		assert.equal(h.confirmations.length, 0);
+		assert.equal(h.gate.calls.length, 1, "the policy, not the adapter, decides an unclassified call");
+		assert.equal(JSON.parse(h.gate.calls[0].body).tool_call_id, "");
+		h.answer = () => "yes";
+		h.gate.reply = { decision: "ask" };
+		const result = await h.tool("Bash", { command: "deploy" }, { toolCallId: undefined });
+		assert.equal(result?.block, true);
+		assert.match(result?.reason ?? "", /tool_call_id/);
+		assert.equal(h.confirmations.length, 0, "an uncorrelated approval cannot release a call");
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate denies helper failures before using an available dialog", async () => {
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root, {});
+		h.gate.error = new Error("helper timed out");
+		h.answer = () => "yes";
+		const result = await h.tool("read", { path: "." });
+		assert.equal(result?.block, true);
+		assert.match(result?.reason ?? "", /denied/);
+		assert.equal(h.gate.calls.length, 1);
+		assert.equal(h.confirmations.length, 0);
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate shows the whole approval input or denies the ask", async () => {
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root, {});
+		h.answer = () => "yes";
+		const command = `gh pr merge 11 ${"x".repeat(300)} --admin`;
+		h.gate.reply = { decision: "ask", reason: `one-way action requires owner approval: ${command.slice(0, 240)}...` };
+		assert.equal(await h.tool("Bash", { command }, { toolCallId: "whole-input" }), undefined);
+		assert.match(h.confirmations[0].message, / --admin/);
+		assert.ok(h.confirmations[0].message.includes(command));
+		for (const command of ["x".repeat(2001), "界".repeat(1000)]) {
+			const result = await h.tool("Bash", { command });
+			assert.match(result?.reason ?? "", /too long to show whole/);
+		}
+		assert.equal(h.confirmations.length, 1, "an unseen input has no approval dialog");
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate accepts only the owner-verified Buzz answer", async () => {
+	const h = harness(hostIdentity);
+	const store = remoteStore(h.root);
+	try {
+		writeRootGateConfig(h.root, {});
+		// Pi reports UI availability in RPC, but it is not an owner terminal.
+		h.ctx.mode = "rpc";
+		assert.equal(h.ctx.hasUI, true);
+		await h.start();
+		h.gate.reply = { decision: "ask", reason: "one-way action requires owner approval: deploy" };
+		const pending = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-buzz" });
+		const requests = path.join(store.dialogs, "requests");
+		await h.waitFor(() => fs.existsSync(requests) && fs.readdirSync(requests).some((name) => name.endsWith(".json")));
+		const [file] = fs.readdirSync(requests).filter((name) => name.endsWith(".json"));
+		const request = JSON.parse(fs.readFileSync(path.join(requests, file), "utf8"));
+		assert.match(request.text, /call-buzz/);
+		assert.deepEqual(h.gate.calls[0].args, ["--no-update-check", "gate", "check", "--json", "--root", h.root, "--owner-channel", "buzz"]);
+		fs.writeFileSync(
+			path.join(store.dialogs, "answers", file),
+			JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }),
+			{ flag: "wx" },
+		);
+		assert.deepEqual(await pending, { block: true, reason: "The owner did not approve this one-way action." });
+		assert.equal(JSON.parse(fs.readFileSync(path.join(store.dialogs, "resolved", file), "utf8")).by, "buzz");
+
+		const approved = h.tool("Bash", { command: "deploy" }, { toolCallId: "call-buzz-approved" });
+		await h.waitFor(() => fs.readdirSync(requests).filter((name) => name.endsWith(".json")).length === 2);
+		const [approvalFile] = fs.readdirSync(requests).filter((name) => name.endsWith(".json") && name !== file);
+		const approval = JSON.parse(fs.readFileSync(path.join(requests, approvalFile), "utf8"));
+		fs.writeFileSync(
+			path.join(store.dialogs, "answers", approvalFile),
+			JSON.stringify({ id: approval.id, option: 1, by: "buzz", at: new Date().toISOString() }),
+			{ flag: "wx" },
+		);
+		assert.equal(await approved, undefined);
+		assert.equal(h.confirmations.length, 0);
+	} finally {
+		store.done();
+		await h.done();
+	}
+});
+
+test("one-way gate does not treat a binding without a dialog endpoint as approval", async () => {
+	const h = harness(hostIdentity);
+	const store = remoteStore(h.root);
+	try {
+		writeRootGateConfig(h.root, {});
+		// The Buzz binding exists, but another live bridge holds this mailbox.
+		// This pi cannot offer a dialog for an action of its own here.
+		h.ctx.mode = "print";
+		h.ctx.hasUI = false;
+		fs.mkdirSync(h.dir, { recursive: true });
+		fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify({
+			protocol: "amq:pi-bridge:v1", live: true, pid: process.pid + 1, session_generation: "other-bridge-generation",
+		}));
+		await h.start();
+		h.gate.reply = { decision: "ask", reason: "one-way action requires owner approval" };
+		const result = await h.tool("Bash", { command: "deploy" });
+		assert.deepEqual(result, { block: true, reason: "The owner did not approve this one-way action." });
+		assert.equal(h.confirmations.length, 0);
+		assert.equal(fs.existsSync(store.dialogs), false);
+		assert.equal(h.gate.calls.length, 1);
+		assert.ok(h.gate.calls[0].args.includes("--owner-channel"));
+	} finally {
+		store.done();
+		await h.done();
+	}
+});
+
+test("one-way gate composes with the unchanged linked-task arm gate", async () => {
+	const h = await granted();
+	try {
+		writeRootGateConfig(h.root, {});
+		h.answer = () => "yes";
+		h.gate.reply = { decision: "deny", reason: "one-way policy denied the merge" };
+		assert.deepEqual(await h.tool("bash", { command: "gh pr merge 11" }), {
+			block: true, reason: "one-way policy denied the merge",
+		});
+		assert.equal(h.dialogs.length, 1, "the arm gate still asked in the TUI");
+		const calls = h.gate.calls.length;
+		h.ctx.mode = "rpc";
+		h.answer = () => "no";
+		assert.deepEqual(await h.tool("bash", { command: "make" }), NO_TERMINAL);
+		assert.equal(h.gate.calls.length, calls, "an arm denial retains its verdict and does not call the new gate");
 	} finally {
 		await h.done();
 	}

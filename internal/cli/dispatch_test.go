@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -303,6 +304,33 @@ func TestDispatchOwnerMovesLeadAssignedItemAndRetriesIdempotently(t *testing.T) 
 	_ = assigned
 }
 
+// A review found that finish could select another repository's PR and tracker.
+func TestDispatchFinishRefusesAnotherProject(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	project, other := t.TempDir(), t.TempDir()
+	runGitForTest(t, project, "init", "-q")
+	runGitForTest(t, other, "init", "-q")
+	writeProjectAmqrc(t, project)
+	root := filepath.Join(project, ".agent-mail")
+	configureSendTestRoot(t, root, "lead", "seat")
+	t.Chdir(project)
+	dispatchResult(t, root, dispatchTool, "assign", "work-123", "--me", "lead", "--to", "seat", "--body", "Build", "--tracker", "none")
+
+	t.Chdir(other)
+	run := func(args []string) ([]byte, error) {
+		t.Fatalf("finish called %v from another project", args)
+		return nil, nil
+	}
+	err := dispatchWithTools([]string{"finish", "work-123", "--root", root, "--me", "lead", "--pr", "7", "--tracker", "beads"}, run, syncSharedPR)
+	if err == nil || !strings.Contains(err.Error(), "current repository differs from the assignment queue project") {
+		t.Fatalf("finish error = %v", err)
+	}
+	messages, err := os.ReadDir(fsq.AgentInboxNew(root, "seat"))
+	if err != nil || len(messages) != 1 {
+		t.Fatalf("expected only the original assignment, got %v, %v", messages, err)
+	}
+}
+
 func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 	root := initializedSendMailboxRoot(t, "lead", "seat", "reviewer")
 	const oid = "1111111111111111111111111111111111111111"
@@ -388,15 +416,25 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 }
 
 func TestDispatchLandMergesReviewedHeadAndFinishesAfterSync(t *testing.T) {
-	checkDispatchLandFinish(t, nil)
+	checkDispatchLandFinish(t, nil, "", false)
 }
 
 // PR #2081 merged, but a dirty shared checkout prevented the item from finishing.
 func TestDispatchLandFinishesWhenCheckoutIsDirty(t *testing.T) {
-	checkDispatchLandFinish(t, fmt.Errorf("shared checkout is dirty"))
+	checkDispatchLandFinish(t, fmt.Errorf("shared checkout is dirty"), "", false)
 }
 
-func checkDispatchLandFinish(t *testing.T, syncErr error) {
+// A lost merge acknowledgement left an already-merged PR impossible to land.
+func TestDispatchLandRecoversLostMergeReply(t *testing.T) {
+	t.Run("merge is visible immediately", func(t *testing.T) {
+		checkDispatchLandFinish(t, nil, "lost merge reply", false)
+	})
+	t.Run("merge becomes visible on retry", func(t *testing.T) {
+		checkDispatchLandFinish(t, nil, "lost merge reply", true)
+	})
+}
+
+func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, retry bool) {
 	t.Helper()
 	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer")
 	const head = "1111111111111111111111111111111111111111"
@@ -404,18 +442,25 @@ func checkDispatchLandFinish(t *testing.T, syncErr error) {
 	assigned := dispatchResult(t, root, dispatchTool, "assign", "item", "--me", "lead", "--to", "builder", "--body", "Build", "--tracker", "none")
 	review := runSendJSONForTest(t, "--root", root, "--me", "reviewer", "--to", "builder", "--thread", assigned.Thread, "--kind", "review_response", "--body", "GO "+head, "--json")["id"]
 	state := "OPEN"
+	readUnavailable := retry
 	var steps []string
 	run := func(args []string) ([]byte, error) {
 		switch {
 		case args[0] == "git":
 			return []byte("https://github.com/example/project"), nil
 		case args[1] == "api":
-			return []byte(`{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequest":{"state":"OPEN","baseRefName":"main","headRefOid":"` + head + `","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"oid":"` + head + `","statusCheckRollup":{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"build","databaseId":1,"conclusion":"CANCELLED","isRequired":true},{"name":"build","databaseId":2,"conclusion":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+			return []byte(`{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequest":{"state":"` + state + `","baseRefName":"main","headRefOid":"` + head + `","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"oid":"` + head + `","statusCheckRollup":{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"build","databaseId":1,"conclusion":"CANCELLED","isRequired":true},{"name":"build","databaseId":2,"conclusion":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
 		case args[2] == "view":
+			if state == "MERGED" && readUnavailable {
+				return nil, fmt.Errorf("PR read unavailable")
+			}
 			return []byte(`{"number":7,"state":"` + state + `","headRefOid":"` + head + `","baseRefName":"main","mergeCommit":{"oid":"` + merged + `"}}`), nil
 		case slices.Equal(args, []string{"gh", "pr", "merge", "7", "--repo", "example/project", "--squash", "--match-head-commit", head}):
 			state = "MERGED"
 			steps = append(steps, "merge")
+			if mergeError != "" {
+				return nil, errors.New(mergeError)
+			}
 			return nil, nil
 		default:
 			return nil, fmt.Errorf("unexpected command %v", args)
@@ -428,9 +473,18 @@ func checkDispatchLandFinish(t *testing.T, syncErr error) {
 		steps = append(steps, "sync")
 		return syncErr
 	}
-	out, _, err := captureEnvOutput(t, func() error {
+	land := func() error {
 		return dispatchWithTools([]string{"land", "item", "--me", "lead", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, run, sync)
-	})
+	}
+	if retry {
+		out, _, err := captureEnvOutput(t, land)
+		var result dispatch.Result
+		if err == nil || json.Unmarshal([]byte(out), &result) != nil || result.Landing == nil || result.Landing.Merged || result.BusCommitted {
+			t.Fatalf("unconfirmed merge: %s, %v", out, err)
+		}
+		readUnavailable = false
+	}
+	out, _, err := captureEnvOutput(t, land)
 	if err != nil {
 		t.Fatalf("land: %v: %s", err, out)
 	}

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
@@ -53,11 +54,15 @@ func ownerSendSpec() ownerActionSpec {
 		indeterminateText: "delivery is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before a new send",
 		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
+			argv := []string{"amq", "send", "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json"}
+			if len(q.Context) != 0 {
+				argv = append(argv, "--context", string(q.Context), "--labels", strings.Join(q.Labels, ","))
+			}
 			return ownerActionPlan{
 				session: q.Session,
 				root:    filepath.Join(store.BaseRoot, q.Session),
 				thread:  ownerSendRequestThread(q),
-				argv:    []string{"amq", "send", "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json"},
+				argv:    argv,
 				stdin:   q.Text,
 			}, ""
 		},

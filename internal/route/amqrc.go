@@ -7,12 +7,18 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // Amqrc is the .amqrc configuration file format.
 // Root is the literal queue root directory (e.g., ".agent-mail").
 // Agent identity ('me') should be set per-terminal via AM_ME env var or --me flag.
 type Amqrc struct {
+	Dispatch *struct {
+		Lead string `json:"lead"`
+	} `json:"dispatch,omitempty"`
 	Root    string            `json:"root"`
 	Project string            `json:"project,omitempty"` // explicit project name (defaults to directory basename)
 	Peers   map[string]string `json:"peers,omitempty"`   // peer name → peer's base root path
@@ -213,6 +219,14 @@ func validateAmqrcProvenance(path string) error {
 		return err
 	}
 	return ValidateAmqrcInfo(path, info)
+}
+
+// DispatchLead returns the project-local requester for fleet pulls.
+func (f AmqrcFile) DispatchLead() (string, error) {
+	if f.Dir == "" || IsHomeDir(f.Dir) || f.Config.Dispatch == nil || fsq.ValidateHandle(f.Config.Dispatch.Lead) != nil {
+		return "", exitcode.ActionRequiredError("set dispatch.lead to a local lead handle in the project .amqrc")
+	}
+	return f.Config.Dispatch.Lead, nil
 }
 
 // Peer resolves the base root of the peer project in f's peers map.

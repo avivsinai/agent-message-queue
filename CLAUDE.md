@@ -81,10 +81,15 @@ checks production imports across build targets.
 | Layer | Responsibility and packages |
 | --- | --- |
 | Bus | Queue and protocol primitives in `internal/{fsq,format,lock,ownedfile,receipt,followup,thread,presence,roster,config,amqhome,exitcode,route,agentidentity}`. Imports stay within the bus. |
-| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, and usage reporting. Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
+| Seat runtime | One seat's launch, identity, terminal, wake, supervision, remote control, bridge, usage reporting, and owner-instruction evidence (`internal/instruction`). Includes `internal/launch` and `launchapi`. May use the bus and workspace tool. |
 | Factory | Fleet projection in `internal/board/...`, orchestration in `internal/swarm`, and durable team records in `internal/team`. The factory may use the runtime and bus. |
 | Tool leaf | `internal/workspace` owns Git worktree operations and may depend on the bus. The board's runner may issue read-only Git queries. |
 | Entry points | `cmd/*` and the AMQ command dispatcher in `internal/cli` wire the layers. Only `cmd/amq` links `internal/cli`. The remote-control packages stay independent of the ACP companion. |
+
+Harness one-way-action policy and fact discovery are part of seat runtime:
+`internal/{gate,gateconfig,gatefacts}`. The policy package stays free of
+filesystem, process, and remote-session imports. Fact discovery delegates Git
+reads to `internal/workspace`.
 
 Mailbox layout:
 
@@ -108,6 +113,11 @@ Mailbox layout:
 - **Atomic delivery & format**: writers create and sync in `tmp`, then rename
   into `new`; readers scan `new` and `cur`. Messages are JSON frontmatter,
   `---`, and Markdown body; P2P threads use `p2p/<lower>__<higher>`.
+- **Owner instruction evidence**: see [Owner instruction evidence](docs/owner-instructions.md).
+  It projects immutable owner messages without moving mail or creating receipts.
+  A raw capture is an `event`, not an instruction or permission to execute.
+  Writers use `WithOwnerEvidenceLock` to serialize references protecting raw
+  evidence. The lock itself grants no capture, promotion, or execution authority.
 - **Message kinds & handoffs**: see
   [message kinds](skills/amq-cli/references/message-format.md#message-kinds)
   and [send useful handoffs](skills/amq-cli/SKILL.md#send-useful-handoffs);
@@ -162,6 +172,9 @@ Mailbox layout:
 - Four scopes: agent (`<root>/agents/<me>/`), root (`<root>/meta/`), project
   (`.amqrc`, `.amq/launch.json`), and user (`~/.amq/` via `internal/amqhome`;
   no feature joins its own home path).
+- The one-way-action gate uses root `one_way_actions` or shared
+  `~/.amq/one-way-actions.json`; see [one-way actions](docs/one-way-actions.md).
+  Missing policy is disabled, and approval state is never cached by the gate.
 - **Hot-reload rule**: every long-running process must hot-reload its
   configuration without restart, keep the last good value on a refused edit,
   and keep identity bound into locks, targets, or resume state (`--me`,
@@ -183,7 +196,7 @@ Use [docs/cli.md](docs/cli.md) or `amq <command> --help` for exact flags.
 | Area | Commands |
 | --- | --- |
 | Onboarding & sessions | `setup`, `launch`, `session create\|list\|resume`, `env`, `who`, `shell-setup`, `completion` |
-| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor` |
+| Messaging & threads | `send`, `reply`, `handoff`, `list`, `read`, `drain`, `thread [open\|list\|settle]`, `trace`, `receipts list\|wait`, `watch`, `monitor`, `instruction show` |
 | Work items | `dispatch assign\|move\|finish\|land` |
 | Routing & presence | `route explain\|peers`, `peer pair`, `presence set\|list` |
 | Health, wake & DLQ | `doctor`, `cleanup`, `upgrade`, `wake [check\|config\|repair\|restart\|recover-owner\|retire\|dialog\|install-dialog-hook\|uninstall-dialog-hook]`, `dlq list\|read\|retry\|purge` |

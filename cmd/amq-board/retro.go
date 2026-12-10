@@ -18,6 +18,11 @@ func runRetro(args []string) int {
 	since := flags.String("since", "14d", "measure requests opened in this duration")
 	compare := flags.Bool("compare", false, "compare with the preceding equal-length window")
 	asJSON := flags.Bool("json", false, "print request history as JSON")
+	assign := flags.String("assign", "", "assign a typed fix metric: closed, seat_done_median, seat_done_max, owner_wait_total, owner_wait_max")
+	target := flags.String("target", "", "numerical target for --assign")
+	owner := flags.String("owner", "", "owner handle for the assigned fix")
+	seat := flags.String("seat", "", "optional seat scope, required for seat wait metrics")
+	window := flags.String("window", "14d", "baseline and verification duration with --assign")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -26,6 +31,17 @@ func runRetro(args []string) int {
 	}
 	if flags.NArg() != 0 {
 		fmt.Fprintf(os.Stderr, "amq-board retro: unexpected arguments: %s\n", strings.Join(flags.Args(), " "))
+		return exitUsage
+	}
+	if *assign != "" {
+		if *asJSON || *compare {
+			fmt.Fprintln(os.Stderr, "amq-board retro: --assign does not accept --json or --compare")
+			return exitUsage
+		}
+		return runRetroAssign(context.Background(), *assign, *target, *owner, *seat, *window)
+	}
+	if *target != "" || *owner != "" || *seat != "" || *window != "14d" {
+		fmt.Fprintln(os.Stderr, "amq-board retro: --target, --owner, --seat and --window require --assign")
 		return exitUsage
 	}
 	period, err := board.ParseDuration(*since)
@@ -96,6 +112,9 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 		}{board.RetroSchema, now, state.SourceObservedAt(fresh), view})
 	} else {
 		err = state.WriteRetroText(os.Stdout, view, since)
+		if err == nil {
+			err = board.WriteRetroFixReports(os.Stdout, state.RetroFixReports(view.Since, now, cfg.Board, now))
+		}
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board retro:", err)

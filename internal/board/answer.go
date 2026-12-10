@@ -32,6 +32,8 @@ type AnswerRequest struct {
 	Action, Item, Option, Text                  string
 	ActionID, Session, Handle, Kind, Generation string
 	Reason, Disposition, PR, Expect             string
+	Context                                     json.RawMessage `json:",omitempty"`
+	Labels                                      []string        `json:",omitempty"`
 }
 
 type AnswerResult struct {
@@ -219,12 +221,13 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		if !ok {
 			return AnswerRequest{}, false
 		}
+		if _, exists := fields[key]; exists {
+			return AnswerRequest{}, false
+		}
+		fields[key] = "set"
 		switch key {
 		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "generation", "reason", "disposition", "pr", "expect":
 		default:
-			return AnswerRequest{}, false
-		}
-		if _, exists := fields[key]; exists {
 			return AnswerRequest{}, false
 		}
 		v, err := d.Token()

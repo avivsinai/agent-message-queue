@@ -8,6 +8,41 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.247.0](https://github.com/avivsinai/agent-message-queue/compare/v0.246.0...v0.247.0) (2026-12-10)
+
+
+### Features
+
+* **board:** assign and verify retro fixes ([#2117](https://github.com/avivsinai/agent-message-queue/issues/2117)) ([a312bf0](https://github.com/avivsinai/agent-message-queue/commit/a312bf05ce388fd94188cd903ecdd8b9e193d818))
+* **cli:** validate task quality events ([#2106](https://github.com/avivsinai/agent-message-queue/issues/2106)) ([035cd50](https://github.com/avivsinai/agent-message-queue/commit/035cd50cf4474f962ab333d960e60de3c1c8063e))
+* **dispatch:** let idle seats claim ready fleet work ([#2118](https://github.com/avivsinai/agent-message-queue/issues/2118)) ([1e47e80](https://github.com/avivsinai/agent-message-queue/commit/1e47e80f6422dd51332e9877dcbc5b12d93fdd5b))
+* **gate:** protect one-way tool actions ([#2103](https://github.com/avivsinai/agent-message-queue/issues/2103)) ([ec41768](https://github.com/avivsinai/agent-message-queue/commit/ec417684c719f37120a13fbba1fa849f6448d56c))
+* **instructions:** add owner record lookup ([#2108](https://github.com/avivsinai/agent-message-queue/issues/2108)) ([dbcf021](https://github.com/avivsinai/agent-message-queue/commit/dbcf021176b84ccbc2193edf78c7ea7acef675d3))
+
+
+### Bug Fixes
+
+* **board:** stop silence notices for closed dispatch cards ([#2115](https://github.com/avivsinai/agent-message-queue/issues/2115)) ([6de35b7](https://github.com/avivsinai/agent-message-queue/commit/6de35b744a5e77e904a41b6563d18f559e2c372a))
+* **dispatch:** refuse assignments from a different repository ([#2113](https://github.com/avivsinai/agent-message-queue/issues/2113)) ([76dae2a](https://github.com/avivsinai/agent-message-queue/commit/76dae2afeb1eb9384f0a3b52d73b88dbf915b741))
+* **dispatch:** resume landing after a lost merge reply ([#2116](https://github.com/avivsinai/agent-message-queue/issues/2116)) ([fcc8b7c](https://github.com/avivsinai/agent-message-queue/commit/fcc8b7cfc279ad48a63c2ff6049b8c1e7377cd1e))
+
+## [0.246.0](https://github.com/avivsinai/agent-message-queue/compare/v0.245.0...v0.246.0) (2026-12-09)
+
+
+### Features
+
+* **board:** retry seats after model connection errors ([#2093](https://github.com/avivsinai/agent-message-queue/issues/2093)) ([1f0efae](https://github.com/avivsinai/agent-message-queue/commit/1f0efaefdb7418749b1e2d520543a502db9d48ec))
+* **launch:** adopt a running Claude conversation ([#2105](https://github.com/avivsinai/agent-message-queue/issues/2105)) ([77cb784](https://github.com/avivsinai/agent-message-queue/commit/77cb7840b043cb71a169a99a51ffa85670144b1b))
+* **team:** persist committed team records ([#2095](https://github.com/avivsinai/agent-message-queue/issues/2095)) ([9c3a0c9](https://github.com/avivsinai/agent-message-queue/commit/9c3a0c95611442fed8fd0a5abdeb8bd5857777c4))
+* **thread:** settle requests with resolved work ([#2088](https://github.com/avivsinai/agent-message-queue/issues/2088)) ([7f1171f](https://github.com/avivsinai/agent-message-queue/commit/7f1171f58a529c13168983053ad21304474f89f5))
+
+
+### Bug Fixes
+
+* **board:** deduplicate PR notices per head and count AMQ review responses ([#2102](https://github.com/avivsinai/agent-message-queue/issues/2102)) ([35394c2](https://github.com/avivsinai/agent-message-queue/commit/35394c2eed3a59eb77e9f25bb480f4bd98480d0e))
+* **board:** shorten recurring agent notices ([#2111](https://github.com/avivsinai/agent-message-queue/issues/2111)) ([c862875](https://github.com/avivsinai/agent-message-queue/commit/c862875ba54334937f544b553ab0a9f45348af80))
+* **trace:** show the searched queue when a message is missing ([#2109](https://github.com/avivsinai/agent-message-queue/issues/2109)) ([0ae9cd9](https://github.com/avivsinai/agent-message-queue/commit/0ae9cd9b4ebd972ec7f56d95ae829985904fd912))
+
 ## [0.245.0](https://github.com/avivsinai/agent-message-queue/compare/v0.244.0...v0.245.0) (2026-12-09)
 
 

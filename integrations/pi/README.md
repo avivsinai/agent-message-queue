@@ -153,7 +153,34 @@ the granted run settled, or pi restarts. In another mode, or embedded with a hos
 takes no grant and each task needs its signature
 ([the guard](../../docs/pi-bridge-protocol.md#bridge-revision-6-the-guard-of-granted-tasks)).
 
+## One-way action gate
+
+The Pi guard sends selected shell tool calls to the shared `amq gate check`
+policy. Read [One-way actions](../../docs/one-way-actions.md) for the policy
+file and the commands the policy selects.
+
+The guard uses Pi's confirmation dialog only with an interactive TUI
+(`ctx.mode === "tui"` and UI availability). RPC UI is not an owner terminal.
+Without a TUI it uses the existing owner-verified Buzz dialog when a live
+binding serves the session. If neither channel is available, the helper denies
+the call. A channel's presence never supplies approval; only the actual dialog
+answer does. Helper errors, dialog failures and cancellation remain denials.
+
+The linked-task arm gate stays independent, and either gate's denial stops the
+call. Approvals apply only to the current call and exact input. The dialog
+shows the complete escaped input; an input that cannot be shown whole is
+denied. An approval dialog requires the current Pi tool-call ID. An ordinary
+call with a missing or disabled policy does not. An agent's text cannot approve
+itself or redirect the approval to another binding.
+
+Pi does not invoke `amq` when root config has no `one_way_actions` key, or
+when native `~/.amq/one-way-actions.json` is absent. Configured or uncertain
+policy requires a matching `amq gate check`, and its failures deny.
+
 ## Test
+
+The end-to-end test builds and invokes the real `amq gate check` helper. Run
+`npm test` from the repository checkout with the pinned Go toolchain.
 
 ```bash
 npm ci --legacy-peer-deps --ignore-scripts

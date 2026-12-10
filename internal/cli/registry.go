@@ -33,6 +33,15 @@ func init() {
 		{Name: "list", Summary: "List inbox messages", Handler: runList},
 		{Name: "read", Summary: "Read a message by id", Handler: runRead},
 		{
+			Name: "instruction", Summary: "Read owner instructions and terminal evidence",
+			Description: "Project exact owner words and channel provenance without granting execution permission",
+			Examples:    []string{"amq instruction show <message-id> --json --verify-owner"},
+			Handler:     runInstruction,
+			Children: []CommandInfo{
+				{Name: "show", Summary: "Show one immutable owner record as JSON"},
+			},
+		},
+		{
 			Name:    "thread",
 			Summary: "View a thread",
 			Handler: runThread,
@@ -42,6 +51,12 @@ func init() {
 			},
 		},
 		{Name: "trace", Summary: "Join current evidence for a message", Handler: runTrace},
+		{
+			Name:     "gate",
+			Summary:  "Classify one-way tool calls",
+			Handler:  runGate,
+			Children: gateChildren(),
+		},
 		{
 			Name:        "presence",
 			Summary:     "Set or list presence",
@@ -69,6 +84,7 @@ func init() {
 			Description: "Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.",
 			Handler:     runDispatch,
 			Children: []CommandInfo{
+				{Name: "next", Summary: "Claim the next ready fleet item for an idle seat"},
 				{Name: "assign", Summary: "Send a brief and assign its optional tracker card"},
 				{Name: "move", Summary: "Replace an assignment and notify the former seat"},
 				{Name: "land", Summary: "Squash-merge the reviewed head and finish even if checkout sync fails"},

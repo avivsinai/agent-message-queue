@@ -45,8 +45,16 @@ func ReadLandingChecks(run func([]string) ([]byte, error), pr DispatchPR) error 
 	}
 	repoState := response.Data.Repository
 	p := repoState.PullRequest
-	if len(response.Errors) > 0 || p.IsDraft || p.State != "OPEN" || p.HeadRefOid != pr.Head || pr.Base == "" || p.BaseRefName != pr.Base || pr.Base != repoState.DefaultBranchRef.Name || len(p.Commits.Nodes) != 1 || p.Commits.Nodes[0].Commit.OID != pr.Head {
-		return fmt.Errorf("cannot verify an open pull request on the default branch at %s", pr.Head)
+	if len(response.Errors) > 0 || p.IsDraft || p.State != pr.State || p.HeadRefOid != pr.Head || pr.Base == "" || p.BaseRefName != pr.Base || pr.Base != repoState.DefaultBranchRef.Name || len(p.Commits.Nodes) != 1 || p.Commits.Nodes[0].Commit.OID != pr.Head {
+		return fmt.Errorf("cannot verify the pull request on the default branch at %s", pr.Head)
+	}
+	// A confirmed merge needs no new merge permission. GitHub can stop
+	// reporting merge readiness and required contexts once the PR is closed.
+	if pr.State == "MERGED" {
+		return nil
+	}
+	if pr.State != "OPEN" {
+		return fmt.Errorf("cannot land a pull request in state %s", pr.State)
 	}
 	// Missing required contexts can block the PR before a check run even exists.
 	switch p.MergeStateStatus {

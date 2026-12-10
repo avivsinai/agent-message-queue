@@ -21,6 +21,7 @@ type Request struct {
 	Action, Item, Actor, To   string
 	Subject, Body             string
 	Reason, Disposition, Head string
+	PullLead                  string
 	Expect                    string
 	Reopen                    bool
 	PR                        int
@@ -53,7 +54,8 @@ type Result struct {
 type Card struct {
 	ID, Title, Description string
 	Status, Assignee       string
-	ExternalRef            string `json:"external_ref"`
+	Labels                 []string `json:"labels,omitempty"`
+	ExternalRef            string   `json:"external_ref"`
 }
 type Tracker interface {
 	Resolve(item string) (*Card, error)
@@ -63,6 +65,8 @@ type Tracker interface {
 }
 
 type Services struct {
+	claimPull    func() (bool, error)
+	resumePull   bool
 	CheckLanding func(source.DispatchPR) error
 	Merge        func(source.DispatchPR) error
 	Sync         func(source.DispatchPR) error
@@ -187,12 +191,14 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 			}
 		}
 		switch r.Action {
+		case "next":
+			return o.recordPull()
 		case "assign":
 			err = o.assign()
 		case "move":
 			err = o.move()
 		case "finish":
-			err = o.finish()
+			err = o.finish(nil)
 		case "land":
 			err = o.land()
 		default:
@@ -257,6 +263,9 @@ func (o *operation) todo(predecessor string) error {
 		o.Subject = o.Item
 	}
 	ctx := map[string]any{format.TaskRefKey: o.Item}
+	if o.PullLead != "" {
+		ctx[format.DispatchPullRequester] = o.PullLead
+	}
 	if predecessor != "" {
 		ctx[format.DispatchPredecessor] = predecessor
 		ctx[format.DispatchMoveReason] = o.Reason
@@ -430,7 +439,7 @@ func (o *operation) assignmentPR(requester string) (source.DispatchPR, error) {
 	return pr, err
 }
 
-func (o *operation) finish() error {
+func (o *operation) finish(landed *source.DispatchPR) error {
 	current, err := o.finishAssignment()
 	if err != nil {
 		return err
@@ -448,6 +457,9 @@ func (o *operation) finish() error {
 		pr, err = o.assignmentPR(finishRequester)
 		if err != nil {
 			return err
+		}
+		if landed != nil && (!sameLandingPR(*landed, pr) || pr.State != "MERGED" || pr.Commit != landed.Commit) {
+			return fmt.Errorf("PR changed before finish")
 		}
 		if o.Disposition == "done" && pr.Number != 0 {
 			return exitcode.UsageError("a linked PR exists; use the merged PR or an abandonment disposition")
