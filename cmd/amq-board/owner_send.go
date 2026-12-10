@@ -68,17 +68,10 @@ func executeOwnerMessage(ctx context.Context, pinned board.Env, q board.AnswerRe
 	return outcome
 }
 
-// deliverOwnerMessage only dispatches a message through the existing pinned
-// AMQ CLI. The caller resolves env to the authenticated, server-selected
-// childRoot before checking its real roster. A caller-owned action journal can
-// use this stage without reserving a nested send.handle action. Any nonempty
-// Reason means delivery failed or is indeterminate and must not be retried.
-func deliverOwnerMessage(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string) board.AnswerResult {
-	return deliverOwnerMessageWithExec(ctx, env, childRoot, session, handle, kind, body, execPinnedOwnerAMQ)
-}
-
+// deliverOwnerMessageWithExec dispatches through the pinned AMQ CLI after the
+// caller authenticates the server-selected childRoot and checks its real roster.
 // The caller's action journal owns replay. A command failure after dispatch
-// remains indeterminate; this helper never reserves or retries a delivery.
+// remains indeterminate; this helper never reserves, retries, or nests an action.
 func deliverOwnerMessageWithExec(ctx context.Context, env board.Env, childRoot, session, handle, kind, body string, execCmd ownerCommandFunc) board.AnswerResult {
 	q := board.AnswerRequest{Action: board.ActionSendHandle, Session: session, Handle: handle, Kind: kind, Text: body}
 	plan := ownerSendActionPlan(childRoot, session, handle, kind, body)
@@ -96,6 +89,7 @@ func deliverOwnerMessagePlan(ctx context.Context, env board.Env, q board.AnswerR
 	}
 	return outcome.result
 }
+
 func liveTeamLeadMatches(root string, declarations roster.Declarations, recipient string) bool {
 	lead := ""
 	seen := make(map[string]bool)
