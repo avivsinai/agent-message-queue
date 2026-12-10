@@ -132,6 +132,47 @@ func (r *SeatReplaceResult) refuse(reason, remedy string) {
 	}
 }
 
+func (r *SeatReplaceResult) applyModelEdit(req SeatReplaceRequest) {
+	if req.ModelEdit == nil {
+		return
+	}
+	r.Model, r.DeclarationPath = req.ModelEdit.Model, req.ModelEdit.Path
+	r.DeclarationReplaced, r.declarationEdit = req.ModelEdit.Written, req.ModelEdit
+}
+
+// declarationDispatched returns true when execution has reached the backend's
+// durable dispatch marker. A refuser before that marker rolls back the edit;
+// dispatched or unreadable recovery evidence preserves it for reconciliation.
+func (r *SeatReplaceResult) declarationDispatched(req SeatReplaceRequest) bool {
+	if strings.HasSuffix(r.Reason, "_indeterminate") || strings.HasSuffix(r.Reason, "_partial") || strings.HasSuffix(r.Reason, "_unconfirmed") {
+		return true
+	}
+	if r.SeatGeneration == "" || req.Root == nil {
+		return true
+	}
+	// The retained tmux ticket predates the backend dispatch journal fields.
+	ticket, err := LoadExecutionTicket(req.Root, req.Handle)
+	if err == nil && ticket.LaunchNonce == r.SeatGeneration {
+		return ticket.State != ExecutionPending || ticket.RecoveryAttempt == nil || !ticket.RecoveryAttempt.FreshReplace
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	journal, has, err := loadOptionalJournal(req.Root)
+	if err != nil || !has || journal.SeatOp == nil {
+		return true
+	}
+	return journal.SeatOp.SeatNonce != r.SeatGeneration || journal.SeatOp.Dispatched
+}
+
+func refreshModelEditResult(r *SeatReplaceResult, edit *ModelDeclarationEdit) {
+	if edit == nil || !edit.Written {
+		return
+	}
+	r.Model, r.DeclarationPath = edit.Model, edit.Path
+	r.DeclarationReplaced, r.declarationEdit = edit.Written, edit
+}
+
 func (r *SeatReplaceResult) setBackend(name string) {
 	b := name
 	r.Backend = &b
@@ -198,23 +239,13 @@ func siblingHandlesSorted(binding BindingRecord, target string) []string {
 // retained tmux pane, reusing the tmux_recover_seat.go respawn + ack pipeline.
 func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
 	r := replaceSeat(req)
-	edit := r.declarationEdit
-	if r.ExitCode == 0 || edit == nil || !edit.Written {
+	if r.ExitCode == 0 || r.declarationEdit == nil || !r.declarationEdit.Written {
 		return r
 	}
-	// Rollback is allowed only while this invocation's freshly staged ticket
-	// proves that no provider process can have read the declaration. A missing
-	// fresh ticket is unresolved because respawn may have succeeded and its
-	// acknowledgement delayed. Recovery owns reconciliation in that state.
-	if ticket, err := LoadExecutionTicket(req.Root, req.Handle); err != nil {
-		r.refuse("seat_replace_unconfirmed", fmt.Sprintf("cannot prove the replacement did not start before restoring %s: %v; inspect the execution ticket, rerun without --model, and preserve concurrent manual fixes", edit.Path, err))
-		return r
-	} else if ticket.LaunchNonce != r.SeatGeneration || ticket.State != ExecutionPending ||
-		ticket.RecoveryAttempt == nil || !ticket.RecoveryAttempt.FreshReplace || ticket.RecoveryAttempt.PriorTicket == nil {
-		r.refuse("seat_replace_unconfirmed", "cannot prove the declaration is unused by this replacement; preserve it for operator reconciliation")
+	if r.declarationDispatched(req) {
 		return r
 	}
-	if err := RollbackModelDeclaration(*edit, req.Root); err != nil {
+	if err := RollbackModelDeclaration(*r.declarationEdit, req.Root); err != nil {
 		r.refuse("declaration_rollback_required", err.Error())
 		return r
 	}
@@ -227,17 +258,24 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		req.Context = context.Background()
 	}
 	r = newSeatReplaceResult(req)
+	if req.Model != "" && req.ModelEdit == nil && req.Root != nil {
+		edit, updated, err := PlanModelDeclaration(req.DeclarationPath, req.Handle, req.Model, req.Config, true)
+		if err != nil {
+			r.refuse("declaration_edit_failed", err.Error())
+			return r
+		}
+		req.ModelEdit = &edit
+		req.Config = updated
+	}
+	// A preplanned declaration supplies the selected configuration for both
+	// admission and confirmation.
+	if req.ModelEdit != nil && !req.ModelEdit.Written {
+		req.Config = req.ModelEdit.Config
+	}
+	r.applyModelEdit(req)
 	if req.Root == nil {
 		r.refuse("runtime_unverified", "missing pinned session root")
 		return r
-	}
-	if req.Model != "" {
-		r.Model = req.Model
-
-		if req.ModelEdit != nil {
-			r.DeclarationPath = req.ModelEdit.Path
-			r.DeclarationReplaced = req.ModelEdit.Written
-		}
 	}
 	if req.KeepConversation && req.AbandonFailed {
 		r.refuse("keep_conversation_invalid_invocation", "--keep-conversation and --abandon-failed are mutually exclusive")
@@ -531,16 +569,6 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 	planCfg := req.Config
-	if req.Model != "" && req.ModelEdit == nil {
-		edit, _, planErr := PlanModelDeclaration(req.DeclarationPath, req.Handle, req.Model, planCfg, true)
-		if planErr != nil {
-			r.refuse("declaration_edit_failed", planErr.Error())
-			return r
-		}
-		req.ModelEdit, planCfg = &edit, edit.Config
-		r.declarationEdit = &edit
-		r.DeclarationPath = edit.Path
-	}
 	allFreshPlan, targetPlanned, freshDigest, authSnapshot, planReason, planErr := buildSeatReplaceFreshPlan(req, planCfg, amqExecutable, seatNonce)
 	if planErr != nil {
 		if planReason == "" {
@@ -670,7 +698,7 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	}
 
 	// Anti-TOCTOU re-read of .amq/launch.json, digest, trust, and executable identities.
-	reloadedCfg, targetPlanned, reloadedAMQ, authReason, authErr := reloadAndVerifySeatAuth(req, seatNonce, freshDigest, authSnapshot)
+	reloadedCfg, targetPlanned, reloadedAMQ, authReason, authErr := reloadAndVerifySeatAuth(req, seatNonce, freshDigest, authSnapshot, &r)
 	if authErr != nil {
 		r.refuse(authReason, authErr.Error())
 		return r
@@ -774,18 +802,6 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	if err := callCrashHook(req.CrashHook, "seat_conversation_staged"); err != nil {
 		r.refuse("crash_injected", err.Error())
 		return r
-	}
-
-	if req.ModelEdit != nil && !req.ModelEdit.Written {
-		edit, _, writeErr := PlanModelDeclaration(req.ModelEdit.Path, req.Handle, req.Model, req.ModelEdit.Config, false)
-		if writeErr != nil {
-			r.refuse("declaration_edit_failed", writeErr.Error())
-			return r
-		}
-		edit.LaunchNonce = seatNonce
-		req.ModelEdit = &edit
-		r.declarationEdit = &edit
-		r.DeclarationPath, r.DeclarationReplaced = edit.Path, true
 	}
 
 	// Any refusal from this point can be a post-dispatch indeterminate
@@ -1360,17 +1376,23 @@ func validateSettlingAbsentBinding(wantGen string, op *SeatOpIntent, curBinding 
 	}
 }
 
-func reloadAndVerifySeatAuth(req SeatReplaceRequest, seatNonce, freshDigest string, authSnapshot seatAuthSnapshot) (ProjectConfig, plannedAgent, string, string, error) {
+func reloadAndVerifySeatAuth(req SeatReplaceRequest, seatNonce, freshDigest string, authSnapshot seatAuthSnapshot, r *SeatReplaceResult) (ProjectConfig, plannedAgent, string, string, error) {
 	reloadedCfg := req.Config
-	if req.ModelEdit != nil {
-		reloadedCfg = req.ModelEdit.Config
-	}
 	if req.ReloadConfig != nil {
 		var err error
 		reloadedCfg, err = req.ReloadConfig()
 		if err != nil {
 			return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", fmt.Errorf("re-read .amq/launch.json: %w", err)
 		}
+	}
+	if req.ModelEdit != nil {
+		edit, updated, writeErr := writeApprovedModelDeclaration(*req.ModelEdit, reloadedCfg, seatNonce)
+		if writeErr != nil {
+			return ProjectConfig{}, plannedAgent{}, "", "declaration_edit_failed", writeErr
+		}
+		req.ModelEdit = &edit
+		reloadedCfg = updated
+		refreshModelEditResult(r, &edit)
 	}
 	reloadedAMQ, err := resolveLaunchAMQExecutable(req.AMQPath, req.ProjectRoot)
 	if err != nil {

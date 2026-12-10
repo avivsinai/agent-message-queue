@@ -2,6 +2,7 @@ package launch
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -134,7 +135,11 @@ func TestReplaceSeatModelSwapWritesDeclarationAndRetainsAcknowledgedEdit(t *test
 	}
 	f.req.Config = updated
 	f.req.DeclarationPath, f.req.Model, f.req.ModelEdit = path, "new-model", &edit
-	f.req.ReloadConfig = func() (ProjectConfig, error) { return cfg, nil }
+	var original ProjectConfig
+	if err := json.Unmarshal(data, &original); err != nil {
+		t.Fatal(err)
+	}
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return original, nil }
 	f.onRespawn = func(pane, nonce string) string {
 		ticket, err := LoadExecutionTicket(f.req.Root, f.req.Handle)
 		if err != nil {
@@ -172,6 +177,7 @@ func TestReplaceSeatModelSwapDryRun(t *testing.T) {
 	}
 	f.req.DeclarationPath, f.req.Model = path, "new-model"
 	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "old"}
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
 	f.req.DryRun = true
 	if got := ReplaceSeat(f.req); got.Reason != "untrusted_config_digest" || got.DeclarationReplaced {
 		t.Fatalf("untrusted dry-run result = %+v", got)
@@ -226,6 +232,8 @@ func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *test
 		}
 		return "wake/" + ticket.LaunchNonce, nil
 	}
+	original := cloneOriginalConfig(f.req.Config)
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return original, nil }
 	result := ReplaceSeat(f.req)
 	if result.ExitCode != 6 || result.Reason != "seat_replace_unconfirmed" || !result.DeclarationReplaced || result.SeatGeneration == "" {
 		t.Fatalf("post-dispatch declaration = %+v", result)
@@ -284,5 +292,86 @@ func TestModelDeclarationConvertsEqualsValueForPi(t *testing.T) {
 	}
 	if !bytes.Contains(got, []byte(`"--model","provider/new-model"`)) {
 		t.Fatalf("inline model was not converted: %s", got)
+	}
+}
+
+func cloneOriginalConfig(cfg ProjectConfig) ProjectConfig {
+	cfg.Agents = slices.Clone(cfg.Agents)
+	for i := range cfg.Agents {
+		cfg.Agents[i].Command = slices.Clone(cfg.Agents[i].Command)
+	}
+	return cfg
+}
+
+func TestModelDeclarationReplacesMixedFlagsAndRefusesArgumentTerminator(t *testing.T) {
+	for _, tt := range []struct {
+		command, want []string
+		fail          bool
+	}{
+		{command: []string{"claude"}, want: []string{"claude", "--model", "new"}},
+		{command: []string{"claude", "--model=old", "--model", "last"}, want: []string{"claude", "--model", "new", "--model", "new"}},
+		{command: []string{"claude", "--", "--model", "old"}, fail: true},
+	} {
+		got, err := modelDeclarationCommand(tt.command, "new")
+		if (err != nil) != tt.fail {
+			t.Errorf("modelDeclarationCommand(%q) = %q, %v", tt.command, got, err)
+			continue
+		}
+		if !tt.fail && !slices.Equal(got, tt.want) {
+			t.Errorf("modelDeclarationCommand(%q) = %q, want %q", tt.command, got, tt.want)
+		}
+	}
+}
+
+func TestWriteApprovedModelDeclarationRequiresOriginalConfigAndBytes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "launch.json")
+	original := []byte(`{"schema":1,"agents":[{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	reload := func() (ProjectConfig, error) { return ParseProjectConfig(path, original) }
+	cfg, err := reload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, updated, err := PlanModelDeclaration(path, "coder", "new", cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := ParseProjectConfig(path, original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed.Agents[0].Command[2] = "concurrent"
+	if _, _, err := writeApprovedModelDeclaration(edit, changed, "nonce"); err == nil {
+		t.Fatal("changed original command accepted")
+	}
+	different := append([]byte(nil), original...)
+	different[len(different)-2] = ' '
+	if err := os.WriteFile(path, different, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := writeApprovedModelDeclaration(edit, cfg, "nonce"); err == nil {
+		t.Fatal("changed original bytes accepted")
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, different) {
+		t.Fatalf("refusal overwrote concurrent writer: %s", got)
+	}
+	if err := os.WriteFile(path, original, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = reload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	actual, _, err := writeApprovedModelDeclaration(edit, cfg, "nonce")
+	if err != nil || !actual.Written || actual.LaunchNonce != "nonce" {
+		t.Fatalf("approved write = %+v, %v", actual, err)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Contains(got, []byte(`"new"`)) {
+		t.Fatalf("model not persisted: %s", got)
+	}
+	if !slices.Equal(updated.Agents[0].Command, edit.Command) {
+		t.Fatalf("selected command = %q", updated.Agents[0].Command)
 	}
 }

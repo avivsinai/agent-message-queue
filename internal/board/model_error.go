@@ -1,11 +1,12 @@
 package board
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // Attach only the evidence needed by stopped seats. The notice projection
@@ -32,12 +33,9 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 
 		}
 		msg := s.messageEnvelope(work.Key)
-		parts := strings.Split(msg.Thread, "/")
-		if len(parts) == 2 && parts[0] == "work" && msg.ContextError == "" && m.Known != nil {
-			if raw, ok := msg.Context["task_ref"].(string); ok && raw != "" {
-				if id, valid := Bead(raw); valid && fmt.Sprintf("%x", sha256.Sum256([]byte(id.ID))) == parts[1] && m.Known[id.ID] != "" && strings.ToLower(m.Known[id.ID]) != "closed" {
-					work.BeadID, work.BeadTitle = id.ID, msg.Subject
-				}
+		if msg.ContextError == "" && m.Known != nil {
+			if id, ok := msg.Context[format.TaskRefKey].(string); ok && id != "" && msg.Thread == format.DispatchThreadID(id) && m.Known[id] != "" && strings.ToLower(m.Known[id]) != "closed" {
+				work.BeadID, work.BeadTitle = id, msg.Subject
 			}
 		}
 		recipient := RequestRecipient{Session: work.Owner.Session, Handle: work.Owner.Handle, Scoped: true, DirectReplies: index.directReplies(msg, work.Owner)}
@@ -70,14 +68,14 @@ func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
 	if cmd := modelErrorInspectCommand(m, st, work); cmd != "" {
 		summary += "; inspect: " + cmd
 	}
-	handback := modelErrorHandBackCommands(work)
+	handback := modelErrorHandBackCommands(work, st)
 	if handback != "" {
 		handback += "\n"
 	}
 	return clean(stopLine) + "\n" + fmt.Sprintf("Model swap: %s\n", Quote([]string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"})) + handback + summary
 }
 
-func modelErrorHandBackCommands(work []openWorkAsk) string {
+func modelErrorHandBackCommands(work []openWorkAsk, st Station) string {
 	var commands []string
 	extra := 0
 	for _, ask := range work {
@@ -88,7 +86,11 @@ func modelErrorHandBackCommands(work []openWorkAsk) string {
 			extra++
 			continue
 		}
-		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", "--me", "<original-requester>", ask.BeadID, "--to", "<replacement-seat>", "--reason", "model outage"})))
+		requester := ask.Requester
+		if !validHandle(requester) || !validHandle(st.Handle) {
+			continue
+		}
+		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", ask.BeadID, "--me", requester, "--to", st.Handle, "--reason", "model outage"})))
 	}
 	if extra > 0 {
 		commands = append(commands, fmt.Sprintf("+%d more: amq-board check --json", extra))

@@ -84,9 +84,6 @@ func planModelDeclaration(declarationPath, handle, model string, cfg ProjectConf
 	if err != nil {
 		return edit, cfg, err
 	}
-	if len(edit.OriginalCommand) > 0 && !slices.Equal(agent.Command, edit.OriginalCommand) {
-		return edit, cfg, errors.New("model declaration command changed during confirmation; retry without overwriting concurrent edits")
-	}
 	if !changed || dryRun {
 		return edit, updated, nil
 	}
@@ -98,6 +95,32 @@ func planModelDeclaration(declarationPath, handle, model string, cfg ProjectConf
 	edit.Content = content
 	edit.Path = written
 	return edit, updated, nil
+}
+
+// writeApprovedModelDeclaration applies the approved byte span only when the
+// reloaded original still matches that invocation's declared provider command.
+func writeApprovedModelDeclaration(edit ModelDeclarationEdit, original ProjectConfig, seatNonce string) (ModelDeclarationEdit, ProjectConfig, error) {
+	agent, ok := findDeclaredAgent(original, edit.Handle)
+	if !ok || !slices.Equal(agent.Command, edit.OriginalCommand) {
+		return edit, ProjectConfig{}, errors.New("approved model declaration differs from the original invocation; retry")
+	}
+	data, path, mode, err := readModelDeclaration(edit.Path)
+	if err != nil {
+		return edit, ProjectConfig{}, err
+	}
+	if !bytes.Equal(data, edit.OriginalContent) {
+		return edit, ProjectConfig{}, errors.New("model declaration changed since approval; retry without overwriting concurrent edits")
+	}
+	content, _, err := replaceModelDeclarationCommand(data, edit.Handle, edit.Role, edit.Command)
+	if err != nil {
+		return edit, ProjectConfig{}, err
+	}
+	written, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(path), filepath.Base(path), content, mode.Perm())
+	if err != nil {
+		return edit, ProjectConfig{}, fmt.Errorf("write model declaration %s: %w", path, err)
+	}
+	edit.Path, edit.Content, edit.LaunchNonce, edit.Written = written, content, seatNonce, true
+	return edit, edit.Config, nil
 }
 
 // RollbackModelDeclaration restores exactly the declaration this invocation
@@ -158,8 +181,8 @@ func readModelDeclaration(path string) (data []byte, resolved string, mode fs.Fi
 
 func modelDeclarationCommand(command []string, model string) ([]string, error) {
 	out := append([]string(nil), command...)
-	if len(out) < 2 {
-		return nil, errors.New("command has no arguments; declare --model before using a model swap")
+	if len(out) < 1 {
+		return nil, errors.New("command has no provider")
 	}
 	last := -1
 	for i := 1; i < len(out); i++ {
@@ -179,7 +202,10 @@ func modelDeclarationCommand(command []string, model string) ([]string, error) {
 		}
 	}
 	if last < 0 {
-		return nil, fmt.Errorf("command has no declared --model; add \"--model\", %q to its command array first", model)
+		if slices.Contains(out[1:], "--") {
+			return nil, errors.New("cannot insert --model after the provider's argument terminator")
+		}
+		return append(out, "--model", model), nil
 	}
 	// Replace every candidate: --model=value occurrences have distinct JSON
 	// values, and categoryOnlyModelArguments requires the whole command's
@@ -191,7 +217,6 @@ func modelDeclarationCommand(command []string, model string) ([]string, error) {
 		if strings.HasPrefix(out[i], "--model=") {
 			out[i] = "--model"
 			out = slices.Insert(out, i+1, model)
-			i++
 		} else if out[i] == "--model" && i+1 < len(out) {
 			out[i+1] = model
 			i++
