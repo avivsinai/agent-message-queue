@@ -1316,7 +1316,11 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		// generation as the freshness bound's clock.
 		confirmedAt := held.SourceObservedAt(s.Freshness())
 		state.Usage = mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
-		state.ModelObservations = a.ModelObservations
+		// Observations belong to the same read as the selected usage view. A
+		// held read keeps its confirmations; a deliberate clear drops both.
+		if state.Usage == a.Usage {
+			state.ModelObservations = a.ModelObservations
+		}
 		state.UsageState = a.UsageState
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
