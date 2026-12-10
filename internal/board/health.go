@@ -179,7 +179,10 @@ func dormantProblem(m Model, p Problem, now time.Time) bool {
 			return false
 		}
 		for _, ask := range m.openWork {
-			if ask.Key == p.Request && participantMatchesSeat(ask.Owner, Station{Session: p.Session, Handle: p.Handle}) {
+			// Check blanks Session on a deduplicated handle-only problem. Its
+			// original ask retains the owning session, so match the handle and
+			// request here; an identified non-empty session remains exact.
+			if ask.Key == p.Request && ask.Owner.Handle == p.Handle && (p.Session == "" || ask.Owner.Session == p.Session) {
 				return !ask.Opened.IsZero() && now.Sub(ask.Opened) > dormantProblemWindow
 			}
 		}

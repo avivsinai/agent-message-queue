@@ -125,21 +125,52 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 		})
 	}
 
-	t.Run("live sibling of handle-only obligation", func(t *testing.T) {
+	t.Run("dormant handle-only baseline", func(t *testing.T) {
 		candidate := m
-		candidate.Stations = append([]Station(nil), m.Stations...)
-		sibling := candidate.Roster[0].Quiet[0]
-		sibling.Session = "s2"
-		sibling.PresenceSource = "notifier_live"
-		candidate.Roster = append(candidate.Roster, RosterSession{Session: "s2", Agents: []RosterAgent{sibling}})
+		candidate.openWork = append([]openWorkAsk(nil), m.openWork...)
+		for i := range candidate.openWork {
+			candidate.openWork[i].Owner.Session = ""
+		}
 		handleOnly := append([]Problem(nil), problems...)
 		for i := range handleOnly {
 			if handleOnly[i].Kind == ProblemSeatSilentOnWork {
 				handleOnly[i].Session = ""
 			}
 		}
-		if got := ActiveProblems(candidate, handleOnly, now); len(byKind(got, ProblemSeatSilentOnWork)) != 1 {
-			t.Fatalf("live sibling was hidden: %+v", got)
+		got := ActiveProblems(candidate, handleOnly, now)
+		silent := byKind(got, ProblemSeatSilentOnWork)
+		if len(silent) != 1 || silent[0].Handle != "" || !strings.Contains(silent[0].Text, "2 dormant silent-work alert") {
+			t.Fatalf("handle-only baseline = %+v", got)
+		}
+	})
+
+	t.Run("live sibling of handle-only obligation", func(t *testing.T) {
+		candidate := m
+		candidate.Stations = append([]Station(nil), m.Stations...)
+		sibling := candidate.Roster[0].Quiet[0]
+		sibling.Session = "s2"
+		sibling.Usage = nil
+		sibling.LastReadAt = old
+		sibling.LastSentAt = time.Time{}
+		sibling.PresenceSource = "notifier_live"
+		candidate.Roster = append(candidate.Roster, RosterSession{Session: "s2", Agents: []RosterAgent{sibling}})
+		candidate.Usage = &UsageView{Accounts: append([]AccountUsage(nil), m.Usage.Accounts...)}
+		candidate.Usage.Accounts[0].Workers = append([]WorkerUsage(nil), m.Usage.Accounts[0].Workers...)
+		candidate.Usage.Accounts[0].Workers = append(candidate.Usage.Accounts[0].Workers, WorkerUsage{Session: "s2", Handle: sibling.Handle, Usage: []Usage{{Window: usage.Window5h, AsOf: old}}})
+		handleOnly := append([]Problem(nil), problems...)
+		candidate.openWork = append([]openWorkAsk(nil), m.openWork...)
+		for i := range candidate.openWork {
+			candidate.openWork[i].Owner.Session = ""
+		}
+		for i := range handleOnly {
+			if handleOnly[i].Kind == ProblemSeatSilentOnWork {
+				handleOnly[i].Session = ""
+			}
+		}
+		got := ActiveProblems(candidate, handleOnly, now)
+		silent := byKind(got, ProblemSeatSilentOnWork)
+		if len(silent) != 1 || silent[0].Handle != "builder" {
+			t.Fatalf("live sibling was hidden or drill-down coalesced unexpectedly: %+v", got)
 		}
 	})
 }
