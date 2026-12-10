@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -79,6 +82,37 @@ func deliverOwnerMessage(ctx context.Context, env board.Env, childRoot, session,
 	return outcome.result
 }
 
+func liveTeamLeadMatches(root string, declarations roster.Declarations, recipient string) bool {
+	lead := ""
+	seen := make(map[string]bool)
+	for _, source := range declarations {
+		for _, handle := range source.Agents {
+			if seen[handle] {
+				continue
+			}
+			seen[handle] = true
+			if err := fsq.ValidateHandle(handle); err != nil {
+				return false
+			}
+			identity, err := agentidentity.Read(root, handle)
+			if os.IsNotExist(err) {
+				continue
+			}
+			if err != nil {
+				return false
+			}
+			if identity.Launch == nil || identity.Launch.Role != "lead" {
+				continue
+			}
+			if lead != "" {
+				return false
+			}
+			lead = handle
+		}
+	}
+	return lead != "" && lead == recipient
+}
+
 func ownerSendSpec() ownerActionSpec {
 	return ownerActionSpec{
 		validate: func(q board.AnswerRequest) string {
@@ -103,6 +137,9 @@ func ownerSendSpec() ownerActionSpec {
 			declarations := roster.For(plan.root, store.BaseRoot)
 			if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
 				return "recipient is not in the current session roster"
+			}
+			if plan.session != "" && !liveTeamLeadMatches(plan.root, declarations, q.Handle) {
+				return "the team is closed or its lead changed"
 			}
 			return ""
 		},

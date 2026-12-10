@@ -422,6 +422,7 @@ func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
 		{name: "closed team", id: "A-ccd123456789", handle: ownerTestLead},
 		{name: "coder recipient", id: "A-ddc123456789", handle: ownerTestCoder},
 		{name: "published non-team session", id: "A-eec123456789", handle: "worker"},
+		{name: "live lead changed without republish", id: "A-ffc123456789", handle: ownerTestLead},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newAnswerFixture(t, buildAnswerCLI(t), "")
@@ -433,6 +434,12 @@ func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
 			if test.name == "closed team" {
 				closeOwnerTestTeam(t, f)
 			}
+			if test.name == "live lead changed without republish" {
+				// The published roster still has the old lead. Only the live
+				// identity records have changed, so the old route must close.
+				declareOwnerTestRole(t, f.rootDir, ownerTestLead, "coder")
+				declareOwnerTestRole(t, f.rootDir, ownerTestCoder, "lead")
+			}
 			w := f.serve(f.request(ownerSessionSendBody(test.id, "source", test.handle, "This recipient is not authorized")))
 			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the team is closed or its lead changed") || len(ownerChildSends(t, f, f.rootDir, test.handle)) != 0 {
 				t.Fatalf("unauthorized send: HTTP %d: %s", w.Code, w.Body.String())
@@ -440,6 +447,28 @@ func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
 			id := ownerSendTestID(test.id)
 			if _, err := os.Lstat(filepath.Join(f.store.Dir, "owner-actions", id+".json")); !os.IsNotExist(err) {
 				t.Fatalf("refused send reserved an action: %v", err)
+			}
+		})
+	}
+}
+
+func TestTeamSendBindingMatchesSessionAndRecipient(t *testing.T) {
+	model := board.Model{TeamPage: board.TeamViewPage{Sessions: []board.TeamSessionPage{
+		{Session: "alpha", OwnerSendSession: "alpha", OwnerSendHandle: "lead"},
+		{Session: "beta", OwnerSendSession: "beta", OwnerSendHandle: "lead"},
+	}}}
+	for _, test := range []struct {
+		name, session, handle string
+		want                  bool
+	}{
+		{name: "alpha", session: "alpha", handle: "lead", want: true},
+		{name: "beta", session: "beta", handle: "lead", want: true},
+		{name: "same handle in another session", session: "missing", handle: "lead", want: false},
+		{name: "same session another handle", session: "alpha", handle: "coder", want: false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := teamSendBinding(&model, test.session, test.handle); got != test.want {
+				t.Fatalf("binding %q/%q = %v, want %v", test.session, test.handle, got, test.want)
 			}
 		})
 	}

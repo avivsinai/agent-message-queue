@@ -170,9 +170,20 @@ func TestTeamWithoutLeadKeepsCoderAndDeclaresNoTeamLead(t *testing.T) {
 
 func TestTeamKeepsAnExistingStationWithNoReadingUnknown(t *testing.T) {
 	roster := []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder"}}}}}
-	view := readTeam(roster, []Station{{Session: "alpha", Handle: "builder"}}, nil)
-	if len(view.Sessions) != 0 || len(view.NotOnTeam) != 1 || view.NotOnTeam[0].State != StationUnknown {
-		t.Fatalf("an existing station without a reading = %+v", view)
+	for _, test := range []struct {
+		name     string
+		roster   []RosterSession
+		stations []Station
+	}{
+		{name: "rostered seat", roster: roster, stations: []Station{{Session: "alpha", Handle: "builder"}}},
+		{name: "unpaired station", stations: []Station{{Session: "alpha", Handle: "observer"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			view := readTeam(test.roster, test.stations, nil)
+			if len(view.Sessions) != 0 || len(view.NotOnTeam) != 1 || view.NotOnTeam[0].State != StationUnknown {
+				t.Fatalf("an existing station without a reading = %+v", view)
+			}
+		})
 	}
 }
 

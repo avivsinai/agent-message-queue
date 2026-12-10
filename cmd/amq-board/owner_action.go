@@ -164,9 +164,9 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if plan.root != filepath.Join(store.BaseRoot, plan.session) {
 		return refuse("owner mailbox route changed")
 	}
-	// Published roster membership is not team-send authority. Re-read declared
-	// roles and shared records so a closed team, another coder or a non-team
-	// session cannot use the selected lead's route.
+	// Published roster membership is not team-send authority. Check the
+	// selected session and shared records here; the send pre-dispatch check
+	// separately verifies current roles from the live identity records.
 	if q.Action == board.ActionSendHandle && plan.session != "" {
 		model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
 		known := slices.ContainsFunc(model.Roster, func(group board.RosterSession) bool { return group.Session == plan.session })
@@ -259,7 +259,7 @@ type dispatchCommandResult struct {
 
 func teamSendBinding(model *board.Model, session, handle string) bool {
 	for _, team := range model.TeamPage.Sessions {
-		if team.OwnerSendSession == session && team.OwnerSendHandle == handle {
+		if team.Session == session && team.OwnerSendHandle == handle {
 			return true
 		}
 	}
