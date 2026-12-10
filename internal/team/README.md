@@ -18,10 +18,12 @@ Each seat also has an additive `models` history, oldest first. Entries contain
 `model` and a canonical UTC RFC3339 `since`. `EnsureRecord` initializes missing
 history from `CreatedUTC` and appends one entry when a current seat model
 changes. Current model is the only mutable field; callers cannot supply or
-rewrite history. The reader synthesizes a legacy record's initial declaration
-from `CreatedUTC` in memory, without rewriting its file. `ModelAt(seat, t)`
-returns the last declaration in force at `t`, or `ok=false` before the first
-entry and for a seat with no history.
+rewrite history. Before this change, internal/team refused every model change,
+so the reader can safely synthesize a legacy record's initial declaration from
+`CreatedUTC` in memory, without rewriting its file. No writer may change
+`Seat.Model` outside internal/team. `ModelAt(seat, t)` returns the last
+declaration in force at `t`, or `ok=false` before the first entry and for a
+seat with no history. If entries have the same `since`, the later entry wins.
 
 Records live under `<base>/extensions/amq-team/teams/<name>.json`. The writer
 uses the existing delivery-root primitives to walk every directory without

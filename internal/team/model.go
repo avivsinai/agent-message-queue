@@ -21,8 +21,13 @@ type SeatModel struct {
 // before its first entry predates every declaration and returns ok=false.
 func ModelAt(seat Seat, t time.Time) (model string, ok bool) {
 	for _, entry := range seat.Models {
-		since, err := strictUTCTime(entry.Since)
-		if err != nil || t.Before(since) {
+		if _, err := strictUTCTime(entry.Since); err != nil {
+			return "", false
+		}
+	}
+	for _, entry := range seat.Models {
+		since, _ := strictUTCTime(entry.Since)
+		if t.Before(since) {
 			break
 		}
 		model, ok = entry.Model, true

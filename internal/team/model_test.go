@@ -155,3 +155,16 @@ func TestOldRecordModelHistoryIsBackfilledOnlyInMemory(t *testing.T) {
 		t.Fatal("reading an old record rewrote its bytes")
 	}
 }
+
+// Builder review: a valid earlier entry must not hide a corrupt later entry.
+func TestModelAtRejectsCorruptHistory(t *testing.T) {
+	created := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
+	seat := Seat{Models: []SeatModel{
+		{Model: "model-a", Since: created.Format(time.RFC3339)},
+		{Model: "model-b", Since: "not-a-time"},
+	}}
+	model, ok := ModelAt(seat, created.Add(time.Hour))
+	if model != "" || ok {
+		t.Fatalf("ModelAt() with corrupt history = %q, %v; want unknown", model, ok)
+	}
+}
