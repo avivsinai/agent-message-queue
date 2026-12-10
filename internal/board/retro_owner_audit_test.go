@@ -3,6 +3,7 @@ package board
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"reflect"
 	"strings"
@@ -36,7 +37,10 @@ func newOwnerAuditFixture(t *testing.T) *ownerAuditFixture {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = files.Close() })
-	return &ownerAuditFixture{t: t, root: rootPath, files: files, state: Snapshot{Messages: map[string]Message{}}}
+	state := Snapshot{Messages: map[string]Message{}, Input: Input{Results: []NamedResult{
+		{Name: "amq", Result: Result{Roster: []RosterEntry{{Session: "", Handle: "lead", Role: "lead"}}}},
+	}}}
+	return &ownerAuditFixture{t: t, root: rootPath, files: files, state: state}
 }
 
 func ownerAuditMessageID(n int) string {
@@ -104,6 +108,7 @@ func TestProjectOwnerAuditsResolvesAnswerAtAuditRoot(t *testing.T) {
 	review := lead.state.Messages[lead.root+"#"+reviewed]
 	review.Session, review.EvidenceHash = "source", "f1-review"
 	lead.state.Messages[review.Key] = review
+	lead.state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "lead"}}}}}
 	batch, ok := lead.state.SelectOwnerAuditBatch(1)
 	if !ok {
 		t.Fatal("fixture has no owner-audit batch")
@@ -117,11 +122,56 @@ func TestProjectOwnerAuditsResolvesAnswerAtAuditRoot(t *testing.T) {
 	owner.state.Messages[decision.Key] = decision
 	shareOwnerAuditNamespace("shared-base", &lead.state, &owner.state)
 	mergeOwnerAuditMessages(&lead.state, owner.state)
-	lead.state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "lead"}}}}}
 	audits := lead.state.ProjectOwnerAudits()
 	if len(audits) != 1 || audits[0].Disposition != reviewaudit.Agree || audits[0].root != lead.root {
 		t.Fatalf("owner answer did not resolve the audit's review: %#v", audits)
 	}
+	for _, tc := range []struct {
+		name   string
+		mutate func(*Snapshot, *Message, *Message, *string)
+		valid  bool
+	}{
+		{name: "last ref", valid: true, mutate: func(_ *Snapshot, decision *Message, _ *Message, _ *string) {
+			decision.Refs = []string{"other", questionID}
+		}},
+		{name: "wrong last ref", mutate: func(_ *Snapshot, decision *Message, _ *Message, _ *string) {
+			decision.Refs = []string{questionID, "other"}
+		}},
+		{name: "proof root", mutate: func(_ *Snapshot, _ *Message, _ *Message, proofRoot *string) { *proofRoot = "/foreign" }},
+		{name: "owner copy", mutate: func(_ *Snapshot, _ *Message, question *Message, _ *string) { question.Copies[1].Agents = nil }},
+		{name: "reviewed event", mutate: func(_ *Snapshot, decision *Message, _ *Message, _ *string) {
+			decision.Context["reviewed_event"] = "other"
+		}},
+		{name: "task", mutate: func(_ *Snapshot, decision *Message, _ *Message, _ *string) { decision.Context["task"] = "other" }},
+		{name: "peer project", mutate: func(_ *Snapshot, _ *Message, question *Message, _ *string) { question.FromProject = "peer" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := lead.state
+			state.Messages = maps.Clone(lead.state.Messages)
+			decisionCopy := state.Messages[owner.root+"#"+decisionID]
+			decisionCopy.Context = maps.Clone(decisionCopy.Context)
+			question := state.Messages["shared-base#"+questionID]
+			question.Copies = append([]MessageCopy(nil), question.Copies...)
+			proofRoot := owner.root
+			tc.mutate(&state, &decisionCopy, &question, &proofRoot)
+			state.Messages[question.Key] = question
+			root, ok := state.answeredAuditRoot(decisionCopy, proofRoot)
+			if ok != tc.valid || tc.valid && root != lead.root {
+				t.Fatalf("answeredAuditRoot = %q, %t; want valid=%t at %q", root, ok, tc.valid, lead.root)
+			}
+		})
+	}
+	t.Run("roster change preserves history", func(t *testing.T) {
+		state := lead.state
+		state.Input.Results = nil
+		audits := state.ProjectOwnerAudits()
+		if len(audits) != 1 || audits[0].Disposition != reviewaudit.Agree {
+			t.Fatalf("live roster changed a proved decision: %#v", audits)
+		}
+		if _, offered := state.SelectOwnerAuditBatch(1); offered {
+			t.Fatal("a decided finding was offered again after the roster changed")
+		}
+	})
 }
 
 // Review #2168 F3 and mutants M12/M18: copies are one finding, and proof may
@@ -147,6 +197,31 @@ func TestProjectOwnerAuditsDeduplicatesCopies(t *testing.T) {
 	audits := source.state.ProjectOwnerAudits()
 	if len(audits) != 1 || audits[0].Disposition != reviewaudit.Agree {
 		t.Fatalf("retained copies produced duplicate or unresolved rows: %#v", audits)
+	}
+}
+
+// Mutant N06: a clean root sorts first; a later conflicting copy must still
+// make the one logical row fail closed on every run.
+func TestProjectOwnerAuditsKeepsCopyConflict(t *testing.T) {
+	f := newOwnerAuditFixture(t)
+	reviewed := ownerAuditMessageID(1)
+	f.reviewed(reviewed, "", "demo-1", 1)
+	clean := f.state.Messages[f.root+"#"+reviewed]
+	clean.Root, clean.EvidenceHash = "/000-clean", "shared-conflict"
+	f.state.Messages[clean.Key] = clean
+	f.reviewed(reviewed, "-a", "demo-1", 1)
+	f.reviewed(reviewed, "-b", "demo-2", 1)
+	for _, suffix := range []string{"-a", "-b"} {
+		message := f.state.Messages[f.root+"#"+reviewed+suffix]
+		message.Root, message.EvidenceHash = "/zzz-conflict", "shared-conflict"
+		f.state.Messages[message.Key] = message
+	}
+	audits := f.state.ProjectOwnerAudits()
+	if len(audits) != 1 || audits[0].ReasonCode != "conflict" {
+		t.Fatalf("a conflicting copy was lost during row merging: %#v", audits)
+	}
+	if _, offered := f.state.SelectOwnerAuditBatch(1); offered {
+		t.Fatal("a conflicted finding was offered for audit")
 	}
 }
 

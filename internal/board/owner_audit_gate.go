@@ -39,10 +39,9 @@ func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecis
 			}
 			opener, found := s.ownerAuditOpener(ob)
 			if found && isOwnerAuditQuestion(opener) {
-				batch, authorized := s.authorizedOwnerAuditQuestion(opener)
-				if !authorized {
-					continue
-				}
+				// Every recognized audit question suppresses: an unanswerable one
+				// must not let the gate propose again.
+				batch, _ := parseOwnerAuditQuestion(opener)
 				if ob.Open() {
 					openBatch = true
 				}

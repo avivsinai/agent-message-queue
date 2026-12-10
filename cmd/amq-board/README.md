@@ -989,6 +989,10 @@ follows its exact question reference back to the batch's review root, and
 the question must have an owner copy in the proved sent root. Unlinked
 decisions keep their sent-root join. Retained copies of one evidence record
 produce one ledger row; equal IDs under a shared base do not join sessions.
+New proposals require a unique declared lead in the batch session. A later
+roster change never rewrites a proved decision. Every recognized open or
+closed audit question still suppresses a duplicate proposal, even when its
+session no longer has a unique lead.
 
 Harness markers stop confused agents, not a hostile same-user process;
 `env -i` can remove them. An owner-only credential is the upgrade path if

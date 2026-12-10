@@ -116,6 +116,7 @@ type ownerAuditEvent struct {
 
 // SelectOwnerAuditBatch picks unaudited findings from one reviewed event,
 // preferring pass reviews and using deterministic time and ID tie breaks.
+// A session without one unique declared lead is not eligible.
 func (s Snapshot) SelectOwnerAuditBatch(maxFindings int) (OwnerAuditBatch, bool) {
 	return s.selectOwnerAuditBatch(maxFindings, "")
 }
@@ -142,6 +143,9 @@ func (s Snapshot) selectOwnerAuditBatch(maxFindings int, preferredVerdict string
 	for _, message := range s.Messages {
 		event, ok := candidateOwnerAuditEvent(message)
 		if !ok {
+			continue
+		}
+		if _, ok := s.ownerAuditSessionLead(message.Session); !ok {
 			continue
 		}
 		event.findings = slices.DeleteFunc(event.findings, func(finding OwnerAuditBatchFinding) bool {
@@ -301,22 +305,35 @@ func isOwnerAuditQuestion(message Message) bool {
 	return ok
 }
 
-// authorizedOwnerAuditQuestion requires the unique declared lead in the
-// batch's session. Missing or ambiguous team declarations fail closed.
+// ownerAuditSessionLead returns only a unique declared lead. Missing or
+// ambiguous team declarations cannot authorize a new owner audit.
+func (s Snapshot) ownerAuditSessionLead(session string) (string, bool) {
+	leads := map[string]bool{}
+	for _, result := range s.Input.Results {
+		for _, seat := range result.Result.Roster {
+			if seat.Session == session && seat.Role == "lead" && seat.Handle != "" {
+				leads[seat.Handle] = true
+			}
+		}
+	}
+	if len(leads) != 1 {
+		return "", false
+	}
+	for lead := range leads {
+		return lead, true
+	}
+	return "", false
+}
+
+// authorizedOwnerAuditQuestion checks the current lead for new controls.
+// Historical answer joining deliberately does not call this predicate.
 func (s Snapshot) authorizedOwnerAuditQuestion(message Message) (OwnerAuditBatch, bool) {
 	if !isOwnerAuditQuestion(message) || message.FromProject != "" {
 		return OwnerAuditBatch{}, false
 	}
 	batch, _ := parseOwnerAuditQuestion(message)
-	leads := map[string]bool{}
-	for _, result := range s.Input.Results {
-		for _, seat := range result.Result.Roster {
-			if seat.Session == batch.Session && seat.Role == "lead" && seat.Handle != "" {
-				leads[seat.Handle] = true
-			}
-		}
-	}
-	if len(leads) != 1 || !leads[message.From] {
+	lead, ok := s.ownerAuditSessionLead(batch.Session)
+	if !ok || message.From != lead {
 		return OwnerAuditBatch{}, false
 	}
 	return batch, true

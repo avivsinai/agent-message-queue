@@ -115,7 +115,10 @@ session. The board accepts only a retained question and review copy for that
 session. The owner's exact sent record proves the answer; its exact question
 reference then joins it to the batch's review root. The question must have an
 owner copy in that proved sent root. Identical message IDs in two sessions
-do not join, and retained copies do not duplicate a ledger finding.
+do not join, and retained copies do not duplicate a ledger finding. New
+batches require a unique declared lead. Later roster changes never rewrite
+proved decisions, and every recognized audit question still suppresses a
+duplicate proposal even if its session can no longer receive controls.
 
 Do not add finding prose. Each Inbox finding shows its task-tag miss name and
 severity, starts at 1, and links to the exact retained review text. The

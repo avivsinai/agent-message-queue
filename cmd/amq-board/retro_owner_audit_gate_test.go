@@ -198,6 +198,28 @@ func TestOwnerAuditGateFindsOwnerCopyWhenLeadSortsFirst(t *testing.T) {
 	if decision.Due || decision.Reason != "open_batch" {
 		t.Fatalf("open owner copy did not suppress a new batch: %+v", decision)
 	}
+	for _, roster := range [][]board.RosterEntry{nil, {{Session: "alpha", Handle: "lead", Role: "lead"}, {Session: "alpha", Handle: "second", Role: "lead"}}} {
+		state.Input.Results[0].Result.Roster = roster
+		decision, _ := state.OwnerAuditGate(cfg.Board, ownerAuditCommandNow)
+		if decision.Due || decision.Reason != "open_batch" {
+			t.Fatalf("roster %v let an open audit bypass the gate: %+v", roster, decision)
+		}
+	}
+}
+
+// Review #2168 R2: an unusable session must not receive a new proposal.
+func TestOwnerAuditGateDoesNotOfferWithoutUniqueLead(t *testing.T) {
+	for _, roster := range [][]board.RosterEntry{nil, {{Session: "", Handle: "lead", Role: "lead"}, {Session: "", Handle: "second", Role: "lead"}}} {
+		cfg := board.DefaultFileConfig()
+		cfg.Board.OwnerAudit.Enabled = true
+		state := ownerAuditCommandState()
+		state.Input.Results[0].Result.Roster = roster
+		ownerAuditCommandReview(&state, "2026-01-02T03-04-05.006Z_pid123_abcd1234", 1)
+		decision, batch := state.OwnerAuditGate(cfg.Board, ownerAuditCommandNow)
+		if decision.Due || decision.Reason != "no_findings" || batch.ReviewedEvent != "" {
+			t.Fatalf("roster %v produced an unusable batch: %+v, %#v", roster, decision, batch)
+		}
+	}
 }
 
 func TestRetroOwnerAuditCooldownDeclinedAndSuppression(t *testing.T) {

@@ -29,6 +29,7 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	source.EvidenceHash = "pass-evidence"
 	source.Copies = []MessageCopy{{Root: f.root + "/owner", Session: "owner"}}
 	f.state.Messages[source.Key] = source
+	f.state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "lead"}, {Session: "", Handle: "lead", Role: "lead"}}}}}
 	passFindings := f.state.Messages[f.root+"#"+pass].Context["findings"].([]any)
 	passFindings[0].(map[string]any)["summary"] = "The failed read path is untested."
 	passFindings[1].(map[string]any)["in_brief"] = false
@@ -53,7 +54,7 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	if !ok || !reflect.DeepEqual(parsed.Findings, batch.Findings) {
 		t.Fatalf("summary round trip = %#v, %v; want %#v", parsed.Findings, ok, batch.Findings)
 	}
-	questionMessage := Message{Namespace: "base", Root: batch.root, Session: batch.Session, Kind: format.KindQuestion, Labels: []string{OwnerAuditLabel}, Context: question.Context}
+	questionMessage := Message{Namespace: "base", Root: batch.root, Session: batch.Session, Kind: format.KindQuestion, From: "lead", Labels: []string{OwnerAuditLabel}, Context: question.Context}
 	bound, ok := parseOwnerAuditQuestion(questionMessage)
 	if !ok || bound.root != batch.root || !isOwnerAuditQuestion(questionMessage) {
 		t.Fatalf("valid owner question did not bind its session: %#v, %t", bound, ok)
@@ -71,6 +72,30 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 			tc.mutate(&message)
 			if isOwnerAuditQuestion(message) {
 				t.Fatal("invalid owner-audit question was recognized")
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name        string
+		from        string
+		fromProject string
+		roster      []RosterEntry
+		want        bool
+	}{
+		{name: "unique lead", from: "lead", roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "lead"}}, want: true},
+		{name: "coder sender", from: "worker", roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "lead"}, {Session: "source", Handle: "worker", Role: "coder"}}},
+		{name: "peer sender", from: "lead", fromProject: "peer", roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "lead"}}},
+		{name: "ambiguous leads", from: "lead", roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "lead"}, {Session: "source", Handle: "second", Role: "lead"}}},
+		{name: "no lead", from: "lead", roster: []RosterEntry{{Session: "source", Handle: "lead", Role: "coder"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := f.state
+			state.Input.Results = []NamedResult{{Name: "amq", Result: Result{Roster: tc.roster}}}
+			message := questionMessage
+			message.From, message.FromProject = tc.from, tc.fromProject
+			_, authorized := state.authorizedOwnerAuditQuestion(message)
+			if authorized != tc.want {
+				t.Fatalf("authorized = %t, want %t", authorized, tc.want)
 			}
 		})
 	}

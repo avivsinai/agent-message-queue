@@ -84,7 +84,15 @@ func (s Snapshot) ProjectOwnerAudits() []OwnerAudit {
 	}
 
 	rows := map[ownerAuditSampleRef][]ownerAuditCandidate{}
-	for event, origin := range origins {
+	events := make([]reviewedEventRef, 0, len(origins))
+	for event := range origins {
+		events = append(events, event)
+	}
+	slices.SortFunc(events, func(a, b reviewedEventRef) int {
+		return cmp.Or(cmp.Compare(a.root, b.root), cmp.Compare(a.reviewedEvent, b.reviewedEvent))
+	})
+	for _, event := range events {
+		origin := origins[event]
 		for index := 0; index < origin.findings; index++ {
 			ref := ownerAuditSampleRef{identity: ownerAuditSampleIdentity(event.root, origin.evidenceHash), reviewedEvent: event.reviewedEvent, index: index}
 			audit := OwnerAudit{root: event.root, evidenceHash: origin.evidenceHash, ReviewedEvent: event.reviewedEvent, Index: index, ReasonCode: "unaudited"}
@@ -270,11 +278,12 @@ func (s Snapshot) answeredAuditRoot(decision Message, proofRoot string) (string,
 		return "", false
 	}
 	question, ok := s.Messages[decision.Namespace+"#"+decision.Refs[len(decision.Refs)-1]]
-	if !ok {
+	// The proved owner record is history: never re-judge it by the live roster.
+	if !ok || !isOwnerAuditQuestion(question) || question.FromProject != "" {
 		return "", false
 	}
-	batch, authorized := s.authorizedOwnerAuditQuestion(question)
-	if !authorized || !slices.ContainsFunc(question.Copies, func(c MessageCopy) bool {
+	batch, _ := parseOwnerAuditQuestion(question)
+	if !slices.ContainsFunc(question.Copies, func(c MessageCopy) bool {
 		return c.Root == proofRoot && slices.Contains(c.Agents, thread.HumanHandle)
 	}) {
 		return "", false

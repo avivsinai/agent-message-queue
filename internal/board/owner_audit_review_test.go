@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func TestOwnerAuditReviewMatchesOnlyTheExactEvent(t *testing.T) {
@@ -65,6 +67,15 @@ func TestOwnerAuditReviewMatchesOnlyTheExactEvent(t *testing.T) {
 	f.state.Messages[sameSessionDuplicate.Key] = sameSessionDuplicate
 	if f.state.reviewForAudit(batch) != nil {
 		t.Fatal("a duplicate reviewed ID in one session must fail closed")
+	}
+}
+
+// Mutant M14: an ID/thread/sender match outside the owing session is not the opener.
+func TestOwnerAuditOpenerRequiresOwingSession(t *testing.T) {
+	state := Snapshot{Messages: map[string]Message{"base#batch": {Root: "alpha", Session: "alpha", ID: "batch", Thread: "audit", From: "lead"}}}
+	ob := &thread.Obligation{Owner: thread.Participant{Session: "owner"}, Opener: &thread.Entry{ID: "batch", Thread: "audit", From: "lead"}}
+	if _, found := state.ownerAuditOpener(ob); found {
+		t.Fatal("an opener from another session matched the owner obligation")
 	}
 }
 
