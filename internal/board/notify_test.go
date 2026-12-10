@@ -164,6 +164,49 @@ func TestNotifyCopiesLeadDialogToOwnerOnce(t *testing.T) {
 	}
 }
 
+// Field regression: worker dialogs lasted hours after only the lead received mail.
+func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
+	for _, leadWait := range []time.Duration{DialogWaitDefault, 20 * time.Minute} {
+		t.Run(leadWait.String(), func(t *testing.T) {
+			plan, runner := noticeTestPlan(t, noticeStore(t))
+			plan.Recipients = []string{"lead"}
+			plan.Config.DialogWait = leadWait
+			opened := time.Date(2026, 12, 10, 3, 0, 0, 0, time.UTC)
+			at := opened
+			plan.Now = func() time.Time { return at }
+			plan.Projected = func(_ Snapshot, now time.Time) Model {
+				return Model{Schema: Schema, Generation: 1, PublishedAt: now, GeneratedAt: now,
+					Stations: []Station{{Session: plan.Session, Handle: "worker", State: StationDialog,
+						Dialog: &SeatDialog{State: "open", What: "approval", OpenedAt: opened}}}}
+			}
+			for _, elapsed := range []time.Duration{14 * time.Minute, 15 * time.Minute, 3 * time.Hour} {
+				at = opened.Add(elapsed)
+				before := len(runner.calls)
+				report := Notify(context.Background(), plan)
+				if report.Err != nil || report.NoticeErr != nil {
+					t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+				}
+				var got []string
+				for _, call := range runner.calls[before:] {
+					got = append(got, call.argv[5]+" "+call.body)
+				}
+				var want []string
+				switch {
+				case elapsed == 15*time.Minute:
+					want = []string{"user s1/worker waits on a prompt, 15 min (approval)"}
+				case elapsed == 14*time.Minute && leadWait == DialogWaitDefault:
+					want = []string{"lead s1/worker waits on a prompt, 14 min"}
+				case elapsed == 3*time.Hour && leadWait > 15*time.Minute:
+					want = []string{"lead s1/worker waits on a prompt, 3 h"}
+				}
+				if !slices.Equal(got, want) {
+					t.Fatalf("after %s: got %q, want %q", elapsed, got, want)
+				}
+			}
+		})
+	}
+}
+
 func TestNotifyReadyWorkIncidents(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)

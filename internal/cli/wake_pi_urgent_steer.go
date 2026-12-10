@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -102,20 +103,22 @@ func (cfg *wakeConfig) maybePublishPiUrgentSteer(bridge wakePiBridgeDoorbellResu
 		cfg.piBridgeUrgentHoldOnce = true
 		_ = writeWakeDiagnostic(cfg, "amq wake: urgent steer unavailable: bridge revision %d\n", live.BridgeRevision)
 	}
-	if bridge.outcome != wakePiBridgePresented || bridge.attemptID == "" || !facts.OwnerBound || live.State != piBridgeLivenessLive || live.Generation == "" {
+	if bridge.outcome != wakePiBridgePresented || bridge.attemptID == "" || !facts.OwnerBound || live.State != piBridgeLivenessLive || live.Generation == "" ||
+		facts.ProcessStatus != piBridgeProcessAlive || facts.OwnerProofErr != nil {
 		return
 	}
 	if live.QueuedDoorbell == nil || live.QueuedDoorbell.Attempt != bridge.attemptID || live.BridgeRevision < wakePiBridgeUrgentSteerRevision {
 		return
 	}
+	// Reuse the pure claim decision without executing its one-shot cadence.
+	// Fresh process/owner proof and an unfinished current claim remain
+	// mandatory; an already presented claim must not become a BusyHold here.
 	doorbellDir := filepath.Join(fsq.AgentBase(cfg.root, cfg.me), "extensions", "pi-bridge", "doorbell")
-	claim := readPiBridgeAskSnapshot(doorbellDir, bridge.attemptID, now)
-	if claim == nil || claim.Decision != "claimed" || claim.Req.Generation != live.Generation || claim.Req.PID != live.PID {
-		return
-	}
-	// Revalidate through the owning doorbell path immediately before
-	// publication. A lost claim or changed generation cannot publish a retry.
-	if again := cfg.runPiBridgeDoorbellAttempt(wakePayload{}); again.outcome != wakePiBridgePresented || again.attemptID != bridge.attemptID {
+	claim := facts.CohortAsk
+	claimIDs, claimIDsErr := readWakePiBridgeCohort(doorbellDir, bridge.attemptID)
+	if claim == nil || claim.HasResult || claim.AttemptID != bridge.attemptID || claimIDsErr != nil || !slices.Equal(claimIDs, ids) ||
+		claim.Decision != "claimed" || claim.Req.Generation != live.Generation || claim.Req.PID != live.PID ||
+		decidePiBridge(facts).action != piBridgeActionPresentClaim {
 		return
 	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
