@@ -131,6 +131,30 @@ func TestPublicWorktreeLabelsHideNativeAndHomeFolders(t *testing.T) {
 	}
 }
 
+func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "alice")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	now := time.Now()
+	model := Model{Dir: filepath.Join(home, "repo"), Config: DefaultConfig(), GeneratedAt: now, PublishedAt: now}
+	var page strings.Builder
+	if err := WriteHTML(&page, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(page.String(), home) || !strings.Contains(page.String(), `<span class="project">repo</span>`) {
+		t.Fatalf("empty-project header exposes its directory: %s", page.String())
+	}
+	raw, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), home) || !strings.Contains(string(raw), `"project":"repo"`) {
+		t.Fatalf("empty-project JSON exposes its directory: %s", raw)
+	}
+}
+
 func TestPublicClaudeBindingKeyRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	base := t.TempDir()

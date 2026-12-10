@@ -87,7 +87,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
 	bin := buildPrivacyBoard()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
-	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail","project":"privacy-proj"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	home := os.Getenv("HOME")
@@ -147,6 +147,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			if nr.Result.AMQ == nil {
 				nr.Result.AMQ = &board.AMQContext{BaseRoot: f.store.BaseRoot}
 			}
+			nr.Result.AMQ.Project = ""
 			nr.Result.AMQ.Sessions = []board.SessionInfo{{Name: "owner"}}
 			nr.Result.Roster = append(nr.Result.Roster, board.RosterEntry{
 				Session: "owner", Handle: "native-codex", ValidHandle: true, Counted: true,
@@ -229,6 +230,9 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		t.Fatal(err)
 	}
 	model := state.ProjectFresh(board.DefaultConfig(), now, "privacy-sweep", f.store.Freshness())
+	if model.Project != "" {
+		t.Fatalf("privacy fixture project = %q, want an empty name", model.Project)
+	}
 	if len(model.Roster) != 1 || len(model.Roster[0].Agents) != 2 {
 		t.Fatalf("privacy fixture lost its roster: %+v", model.Roster)
 	}
@@ -300,6 +304,17 @@ const (
 
 type knownPrivacyLeak struct {
 	face, field, class, followUp string
+}
+
+func expectPrivacyProjectHeader(t *testing.T, sweep privacySweep, output []byte) {
+	t.Helper()
+	label := board.ProjectLabel("", sweep.dir)
+	if label == "" || strings.Contains(label, string(filepath.Separator)) {
+		t.Fatalf("public project label = %q", label)
+	}
+	if got := strings.Count(string(output), `<span class="project">`+label+`</span>`); got == 0 {
+		t.Fatalf("public project header is missing label %q", label)
+	}
 }
 
 func privacyLeakLocations(output []byte, marker, class string) []string {
@@ -673,6 +688,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				if tc.name == "root/pane-json" {
 					expected = "in_flight"
 				}
+				if tc.name == "root/html" {
+					expectPrivacyProjectHeader(t, sweep, out)
+				}
 				if tc.name == "floor/text" || tc.name == "floor/json" {
 					expectPublicContent(t, "removable worktrees", out, "own-wt", false)
 					expectPublicContent(t, "home worktree label", out, "Home/own-home-wt", false)
@@ -753,6 +771,18 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				handler.ServeHTTP(out, request)
 				if out.Code != status {
 					t.Errorf("HTTP %s = %d, want %d: %s", route, out.Code, status, out.Body.String())
+				}
+				if route == "#00" {
+					expectPrivacyProjectHeader(t, sweep, out.Body.Bytes())
+				}
+				if route == "model.json" {
+					var document struct{ Project string }
+					if err := json.Unmarshal(out.Body.Bytes(), &document); err != nil {
+						t.Fatal(err)
+					}
+					if want := board.ProjectLabel("", sweep.dir); document.Project != want {
+						t.Fatalf("model project = %q, want %q", document.Project, want)
+					}
 				}
 				if route == "actions" {
 					select {
