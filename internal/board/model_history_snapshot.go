@@ -108,6 +108,7 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 	tasks, findings, reviewCycles := s.projectModelEvents(events, history.Report.Window, covered)
 	history.Tasks, history.Findings = tasks, findings
 	history.reviewCycles = reviewCycles
+	history.attachModelTaskCosts(s)
 	history.completeModelReport(events)
 	return history, nil
 }
@@ -528,6 +529,15 @@ type modelQualityAggregate struct {
 	misses         map[string]*ModelMiss
 	missOrder      []string
 	seenFindings   map[string]bool
+	modelCost      modelCostAggregate
+}
+
+type modelCostAggregate struct {
+	USD                         float64
+	Reason                      string
+	AcceptedTasks, CoveredTasks int
+	AcceptedRows, PricedRows    int
+	HasUSD, Incomplete          bool
 }
 
 func aggregateModelQuality(history ModelHistory) []ModelQuality {
@@ -549,6 +559,15 @@ func aggregateModelQuality(history ModelHistory) []ModelQuality {
 			order = append(order, key)
 		}
 		group.addTask(task)
+	}
+	for _, task := range SettledModelTasks(history.Tasks, history.Report.Window) {
+		if !ModelAttributionUsable(task.Model, task.ModelStatus) {
+			continue
+		}
+		key := NormalizeModelID(task.Model) + "\x00" + task.Team
+		if group := groups[key]; group != nil {
+			group.addModelTaskCost(task)
+		}
 	}
 	for _, finding := range history.Findings {
 		if finding.ReviewedAt == nil || finding.Round <= 0 || !ModelAttributionUsable(finding.Model, finding.ModelStatus) {
@@ -651,8 +670,7 @@ func (group *modelQualityAggregate) finish() {
 		group.row.Tagged = append(group.row.Tagged, *group.misses[code])
 	}
 	sort.SliceStable(group.row.Tagged, func(i, j int) bool { return group.row.Tagged[i].Count > group.row.Tagged[j].Count })
-	// PR2 has no exact task-cost interval. Never treat missing cost as zero.
-	group.row.CostPerAccepted = ModelCost{Status: "unavailable"}
+	group.finishModelTaskCost()
 }
 
 func modelRateValue(count, total int) *float64 {
