@@ -30,14 +30,17 @@ func main() {
 	dir := filepath.Dir(exe)
 	mode, _ := os.ReadFile(filepath.Join(dir, "mode"))
 	if string(mode) == "hang" {
-		// Publish the descendant before logging or any other fixture work.
-		// The real reader deadline starts before this process is scheduled.
+		// The test observes this readiness line through the real command
+		// runner before it cancels the read and checks the descendant.
 		child := exec.Command("sleep", "120")
 		child.Stdout = os.Stdout
 		if err := child.Start(); err != nil {
 			panic(err)
 		}
 		if err := os.WriteFile(filepath.Join(dir, "provider_child.pid"), []byte(strconv.Itoa(child.Process.Pid)), 0o600); err != nil {
+			panic(err)
+		}
+		if _, err := fmt.Fprintln(os.Stdout, "fake-reader: hung reader ready"); err != nil {
 			panic(err)
 		}
 		_ = child.Wait()
