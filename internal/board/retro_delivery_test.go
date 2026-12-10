@@ -158,6 +158,22 @@ func TestRetroDeliveryRejectsWrongTaskNamespaceAndAmbiguousReviews(t *testing.T)
 	}
 }
 
+func TestRetroDeliveryCanonicalizesRepositoryCase(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-case", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-case", sha, "S"), "task:t-case")
+	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	state.Input.Results = append(state.Input.Results, NamedResult{Name: "github", Result: Result{
+		Status: StatusOK, RepositoryRoots: map[string]string{*alpha.Repo: "Octo-Org/Demo"},
+		CommitChecks: []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}}},
+	}})
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-case")
+	if row.CI == nil || row.Repository == nil || *row.Repository != "octo-org/demo" {
+		t.Fatalf("mixed-case repository did not join canonical CI: %+v", row)
+	}
+}
+
 func TestRetroDeliveryPreservesMissingCIEvidence(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	shas := []string{strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40), strings.Repeat("e", 40), strings.Repeat("f", 40)}
@@ -271,6 +287,28 @@ func TestRetroDeliveryMarksTruncatedHistory(t *testing.T) {
 	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
 	if report.HistoryCovered || report.HistoryReason != "history_incomplete" || len(report.Rows) != 4 {
 		t.Fatalf("truncated history report = %+v", report)
+	}
+}
+
+func TestRetroDeliveryMarksCachedCIStaleAndNewSHAAvailableUnknown(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	cachedSHA, newSHA := strings.Repeat("e", 40), strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-cached", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-cached", cachedSHA, "S"), "task:t-cached")
+	modelHistoryEvent(t, &state, created, "d-new-sha", "alpha", "alpha-1", "handoff", 31, modelHistoryDelivery("t-new-sha", newSHA, "S"), "task:t-new-sha")
+	alpha := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
+	state.Input.Results = append(state.Input.Results, NamedResult{Name: "github", Result: Result{
+		Status: StatusDegraded, ReadFailed: true, RepositoryRoots: map[string]string{*alpha.Repo: "octo-org/demo"},
+		CommitChecks: []CommitChecks{{Repository: "octo-org/demo", SHA: cachedSHA, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}}},
+	}})
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	cached := retroDeliveryRow(t, report, "d-cached")
+	if cached.CI == nil || cached.CI.Verdict != "SUCCESS" || !slices.Contains(cached.Reasons, "ci_stale") {
+		t.Fatalf("cached CI lacks stale evidence: %+v", cached)
+	}
+	missing := retroDeliveryRow(t, report, "d-new-sha")
+	if missing.CI != nil || !slices.Contains(missing.Reasons, "ci_unavailable") {
+		t.Fatalf("new SHA used stale cache as a current observation: %+v", missing)
 	}
 }
 

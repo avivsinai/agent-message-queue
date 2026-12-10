@@ -56,7 +56,7 @@ func (r declaredRepoRunner) Run(ctx context.Context, dir string, argv []string) 
 	r.t.Helper()
 	switch argv[1] {
 	case "remote":
-		return []byte("https://github.com/octo-org/demo.git\n"), nil
+		return []byte("https://github.com/Octo-Org/Demo.git\n"), nil
 	case "worktree":
 		return []byte(r.worktree), nil
 	default:

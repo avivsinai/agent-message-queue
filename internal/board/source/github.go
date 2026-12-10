@@ -74,6 +74,7 @@ func (g GitHub) repositorySet(ctx context.Context, env board.Env) ([]string, map
 	roots := map[string]string{}
 	if out, err := env.Run.Run(ctx, env.Dir, []string{"git", "remote", "get-url", "origin"}); err == nil {
 		if repo, ok := GitHubRemoteRepo(strings.TrimSpace(string(out))); ok {
+			repo = strings.ToLower(repo)
 			repos = append(repos, repo)
 			roots[filepath.Clean(env.Dir)] = repo
 			if worktrees, err := projectWorktrees(ctx, env); err == nil {

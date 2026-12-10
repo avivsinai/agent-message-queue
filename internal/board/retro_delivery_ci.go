@@ -21,31 +21,38 @@ func newRetroDeliveryCIIndex(results []NamedResult) retroDeliveryCIIndex {
 		commits: map[retroDeliveryCIKey][]CommitChecks{},
 	}
 	for _, result := range results {
-		if result.Result.ReadFailed && len(result.Result.CommitChecks) == 0 {
-			for _, repository := range result.Result.RepositoryRoots {
-				if canonicalRetroRepository(repository) {
-					index.unavailable[repository] = true
-				}
-			}
-		}
 		for _, repository := range result.Result.RepositoryRoots {
-			if canonicalRetroRepository(repository) {
-				index.tracked[repository] = true
+			canonical, ok := canonicalRetroRepository(repository)
+			if !ok {
+				continue
+			}
+			index.tracked[canonical] = true
+			if result.Result.ReadFailed {
+				index.unavailable[canonical] = true
 			}
 		}
 		for _, commit := range result.Result.CommitChecks {
-			if !canonicalRetroRepository(commit.Repository) || validModelSHA(commit.SHA) != nil {
+			canonical, ok := canonicalRetroRepository(commit.Repository)
+			if !ok || validModelSHA(commit.SHA) != nil {
 				continue
 			}
-			index.tracked[commit.Repository] = true
-			key := retroDeliveryCIKey{repository: commit.Repository, sha: commit.SHA}
+			commit.Repository = canonical
+			index.tracked[canonical] = true
+			if result.Result.ReadFailed {
+				index.unavailable[canonical] = true
+			}
+			key := retroDeliveryCIKey{repository: canonical, sha: commit.SHA}
 			index.commits[key] = append(index.commits[key], commit)
 		}
 	}
 	return index
 }
 
-func (i retroDeliveryCIIndex) lookup(repository, sha string) retroDeliveryCIResult {
+func (i retroDeliveryCIIndex) lookup(repository, sha string) (result retroDeliveryCIResult) {
+	repository, ok := canonicalRetroRepository(repository)
+	if !ok {
+		return retroDeliveryCIResult{reasons: []string{"repo_not_tracked"}}
+	}
 	if !i.tracked[repository] {
 		return retroDeliveryCIResult{reasons: []string{"repo_not_tracked"}}
 	}
@@ -55,6 +62,9 @@ func (i retroDeliveryCIIndex) lookup(repository, sha string) retroDeliveryCIResu
 			return retroDeliveryCIResult{reasons: []string{"ci_unavailable"}}
 		}
 		return retroDeliveryCIResult{reasons: []string{"sha_not_observed"}}
+	}
+	if i.unavailable[repository] {
+		defer func() { result.reasons = append(result.reasons, "ci_stale") }()
 	}
 	groups := map[retroDeliveryCheckGroup]map[retroDeliveryCheckInstance]CheckRun{}
 	verdict, truncated, conflict := "", false, false
@@ -108,7 +118,7 @@ func (i retroDeliveryCIIndex) lookup(repository, sha string) retroDeliveryCIResu
 	if ambiguous {
 		return retroDeliveryCIResult{reasons: []string{"ambiguous_checks"}}
 	}
-	result := retroDeliveryCIResult{ci: &RetroDeliveryCI{Verdict: verdict}, reasons: []string{}}
+	result = retroDeliveryCIResult{ci: &RetroDeliveryCI{Verdict: verdict}, reasons: []string{}}
 	if known && !truncated {
 		result.ci.Retries = &retries
 	} else if !known {

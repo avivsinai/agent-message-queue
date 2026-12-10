@@ -3,6 +3,7 @@ package board
 import (
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
@@ -265,10 +266,11 @@ func (s Snapshot) retroRepositoryName(root string) (string, string) {
 	matches := map[string]bool{}
 	for _, result := range s.Input.Results {
 		for path, repository := range result.Result.RepositoryRoots {
-			if filepath.Clean(path) != root || !canonicalRetroRepository(repository) {
+			canonical, ok := canonicalRetroRepository(repository)
+			if filepath.Clean(path) != root || !ok {
 				continue
 			}
-			matches[repository] = true
+			matches[canonical] = true
 		}
 	}
 	if len(matches) == 1 {
@@ -282,9 +284,12 @@ func (s Snapshot) retroRepositoryName(root string) (string, string) {
 	return "", "repo_not_tracked"
 }
 
-func canonicalRetroRepository(repository string) bool {
+func canonicalRetroRepository(repository string) (string, bool) {
 	normalized := NormalizeRepos([]string{repository})
-	return len(normalized) == 1 && normalized[0] == repository
+	if len(normalized) != 1 || !strings.EqualFold(normalized[0], repository) {
+		return "", false
+	}
+	return normalized[0], true
 }
 
 func (r *retroDeliveryReviewState) add(event modelEvent) {
