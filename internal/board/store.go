@@ -1637,7 +1637,7 @@ func (s Snapshot) ProjectFreshCached(cfg Config, now time.Time, version string, 
 }
 
 // ProjectCheck projects private exact facts for Check, retention, and notice
-// joins. Public CheckProblem request IDs are projected at their construction.
+// joins. Check problems keep private request IDs until their public rendering.
 // Flow still places the cards that seat and one-way door checks use.
 func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model {
 	return projectSnapshot(s, cfg, now, "notice", fresh, nil, checkProjection)
@@ -2208,16 +2208,29 @@ func (s Snapshot) verifiedMessage(key string) Message {
 // the existing render traversal consumes each result and chooses the first
 // visible error, preserving the same order as serial verification.
 func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
-	pending := make([]string, 0, len(keys))
+	type preloadKey struct{ requested, raw string }
+	pending := make([]preloadKey, 0, len(keys))
 	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		if key == "" || seen[key] {
 			continue
 		}
-		seen[key] = true
-		if _, ok := s.values[key]; !ok {
+		raw, ok := snapshot.ResolvePublicMessageKey(key)
+		if !ok {
+			seen[key] = true
 			if _, read := s.reads[key]; !read {
-				pending = append(pending, key)
+				s.reads[key] = messageRead{err: fmt.Errorf("message not found: %s", key)}
+			}
+			continue
+		}
+		if seen[raw] {
+			continue
+		}
+		seen[key] = true
+		seen[raw] = true
+		if _, ok := s.values[raw]; !ok {
+			if _, read := s.reads[raw]; !read {
+				pending = append(pending, preloadKey{requested: key, raw: raw})
 			}
 		}
 	}
@@ -2230,7 +2243,7 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 			defer wg.Done()
 			for i := range jobs {
 				key := pending[i]
-				results[i].value, results[i].err = s.store.verifyMessage(s.ctx, snapshot.Messages, key, nil)
+				results[i].value, results[i].err = s.store.verifyResolvedMessage(s.ctx, snapshot.Messages, key.raw, key.requested, nil)
 			}
 		}()
 	}
@@ -2247,9 +2260,9 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 	wg.Wait()
 	for i, result := range results {
 		if result.err == nil {
-			s.values[pending[i]] = result.value
+			s.values[pending[i].raw] = result.value
 		} else {
-			s.reads[pending[i]] = result
+			s.reads[pending[i].raw] = result
 		}
 	}
 	return readContextError(s.ctx, "projecting the published board")

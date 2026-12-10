@@ -46,6 +46,16 @@ func publicMessageKey(key string) string {
 // PublicMessageKey returns the printable key for a stored message key.
 func PublicMessageKey(key string) string { return publicMessageKey(key) }
 
+// PublicProblems clones floor problems for a public rendering. Private checks
+// retain exact request keys for incident identity and owner joins.
+func PublicProblems(problems []Problem) []Problem {
+	out := slices.Clone(problems)
+	for i := range out {
+		out[i].Request = PublicMessageKey(out[i].Request)
+	}
+	return out
+}
+
 // resolvePublicMessageKey accepts the legacy raw key and the public opaque
 // key. An ambiguous opaque reference is refused instead of selecting a root.
 func resolvePublicMessageKey(messages map[string]Message, key string) (string, bool) {

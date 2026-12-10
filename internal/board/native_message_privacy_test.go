@@ -248,4 +248,18 @@ func TestPublicMessageKeyRefusesAmbiguousRoots(t *testing.T) {
 	if raw, ok := s.ResolvePublicMessageKey(a + "#" + id); !ok || raw != a+"#"+id {
 		t.Errorf("raw key did not resolve exactly: %q %v", raw, ok)
 	}
+
+	distinct := map[string]Message{
+		"/r/base-a#" + id: {Key: "/r/base-a#" + id, ID: id},
+		"/r/base-b#" + id: {Key: "/r/base-b#" + id, ID: id},
+	}
+	for raw := range distinct {
+		public := publicMessageKey(raw)
+		if got, ok := (Snapshot{Messages: distinct}).ResolvePublicMessageKey(public); !ok || got != raw {
+			t.Errorf("same ID under two bases resolved %q to %q, %v", public, got, ok)
+		}
+	}
+	if publicMessageKey("/r/base-a#"+id) == publicMessageKey("/r/base-b#"+id) {
+		t.Fatal("the public key ignores its base namespace")
+	}
 }

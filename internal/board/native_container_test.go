@@ -177,6 +177,9 @@ func TestPublicContainerItemPreservesPrivateRelations(t *testing.T) {
 	if got.Relations[0].To.ID != "public-work" {
 		t.Fatalf("unrelated link changed: %+v", got.Relations[0])
 	}
+	if twice := publicContainerItem(got); !reflect.DeepEqual(twice, got) {
+		t.Fatalf("second item projection changed a relation: first %+v second %+v", got, twice)
+	}
 }
 
 // All-string markers intentionally invalidate native state and join keys.

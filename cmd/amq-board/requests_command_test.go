@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,7 +38,7 @@ func TestSelectedCardAttachmentUsesPublicMessageKey(t *testing.T) {
 	if _, err := f.store.Apply(t.Context(), board.OwnerAction{Kind: "attach", TaskID: taskID, MessageKey: public}); err != nil {
 		t.Fatal(err)
 	}
-	state, err := f.store.ReadContext(t.Context())
+	state, err := f.store.ReadView(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +51,42 @@ func TestSelectedCardAttachmentUsesPublicMessageKey(t *testing.T) {
 		if strings.Contains(out.String(), f.key) || !strings.Contains(out.String(), public) {
 			t.Fatalf("selected card JSON=%v leaked or lost its attachment key: %s", asJSON, out.String())
 		}
+	}
+}
+
+func TestFullJSONWithEvidenceUsesPublicMessageKeys(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	state, err := f.store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.ProjectFresh(board.DefaultConfig(), time.Now(), "test", f.store.Freshness())
+	if err := state.FillModel(t.Context(), &model, true); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document board.Model
+	if err := json.Unmarshal(raw, &document); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, requests := range [][]board.Request{document.Requests.Recent, document.Requests.Older, document.Requests.Undated} {
+		for _, request := range requests {
+			if request.Message.ID != f.opener {
+				continue
+			}
+			found = true
+			message := request.Message
+			if message.Key != board.PublicMessageKey(f.key) || message.Key == f.key || message.Root == state.Messages[f.key].Root || message.Namespace == f.store.BaseRoot {
+				t.Fatalf("full JSON leaked request identity: %+v", message)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("full JSON omitted the fixture request")
 	}
 }
 
