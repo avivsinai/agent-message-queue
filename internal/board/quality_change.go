@@ -32,11 +32,10 @@ type QualityChange struct {
 	WindowSeconds int64     `json:"window_seconds"`
 }
 
-// QualityChangeMetrics measures [Started, WindowUntil]. The window closes at
-// the 30th matching delivery or Started+14d, whichever comes first.
-// TasksSinceStart also counts later deliveries so progress remains accurate.
+// QualityChangeMetrics measures [Started, Started+WindowSeconds).
+// TasksSinceStart counts settled tasks since Started; it makes the review due
+// but does not close the window.
 type QualityChangeMetrics struct {
-	WindowUntil     time.Time
 	WindowTasks     int
 	WindowFindings  int
 	WindowComplete  bool
@@ -66,6 +65,7 @@ type QualityChangeEvaluation struct {
 	TasksSinceStart int                `json:"tasks_since_start"`
 	PendingReviews  int                `json:"pending_reviews"`
 	ReviewDue       bool               `json:"review_due"`
+	open            bool
 }
 
 // OpenQualityChange returns the fleet's one open quality-change todo. Two open
@@ -167,14 +167,11 @@ func qualityMeasurement(since, until time.Time, metrics QualityChangeMetrics, no
 
 // Evaluate reports the current measurement through one comparison window.
 func (c QualityChange) Evaluate(metrics QualityChangeMetrics, now time.Time) QualityChangeEvaluation {
-	until := metrics.WindowUntil
-	if until.IsZero() {
-		until = c.Started.Add(QualityChangeMaxAge)
-	}
+	until := c.Started.Add(time.Duration(c.WindowSeconds) * time.Second)
 	due := metrics.TasksSinceStart >= QualityChangeTaskThreshold || !now.Before(c.Started.Add(QualityChangeMaxAge))
-	current := qualityMeasurement(c.Started, until, metrics, now, !due)
+	current := qualityMeasurement(c.Started, until, metrics, now, now.Before(until))
 	return QualityChangeEvaluation{
 		Change: c, Current: current, TasksSinceStart: metrics.TasksSinceStart, ReviewDue: due,
-		PendingReviews: metrics.pendingReviews,
+		PendingReviews: metrics.pendingReviews, open: now.Before(until),
 	}
 }

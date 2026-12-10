@@ -35,7 +35,7 @@ func TestAttachQualityChangeDoesNotUseExactReportRows(t *testing.T) {
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Quality change: example/large X1 · unknown -> unknown", "Recorded baseline: 75% (30 findings / 40 settled tasks)", "verified false", "in progress (0 of 30, ends 16 Dec 2026 21:00 UTC)"} {
+	for _, want := range []string{"Quality change: example/large X1 · unknown -> unknown", "Recorded baseline: 75% (30 findings / 40 settled tasks)", "verified false", "Comparison unknown."} {
 		if !strings.Contains(text.String(), want) {
 			t.Errorf("Models text lacks %q:\n%s", want, text.String())
 		}
@@ -95,14 +95,94 @@ func TestAttachQualityChangeReadsItsOwnHistoryWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 2 || got.Current.N != 1 || got.TasksSinceStart != 2 {
+	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 2 || got.Current.N != 1 || got.TasksSinceStart != 1 {
 		t.Fatalf("quality evaluation = %+v", got)
 	}
 }
 
-func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
+func qualityChangeCohort(t *testing.T, deliver, settle []int) (Snapshot, time.Time) {
+	t.Helper()
 	state, started := modelHistoryFixture(t)
-	for i := 1; i <= 31; i++ {
+	for i := range deliver {
+		task := fmt.Sprintf("quality-%02d", i)
+		modelHistoryEvent(t, &state, started, fmt.Sprintf("quality-d-%02d", i), "alpha", "alpha-1", "handoff", deliver[i],
+			modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
+		if settle[i] >= 0 {
+			modelHistoryEvent(t, &state, started, fmt.Sprintf("quality-r-%02d", i), "alpha", "alpha-lead", "review_response", settle[i],
+				modelHistoryReview(task, "pass", 1, false), "task:"+task)
+		}
+	}
+	change := qualityChangeMessage("change", started)
+	change.Context["model"] = "model-a"
+	state.Messages[change.Key] = change
+	return state, started
+}
+
+// Regression: F1/F2 review of 88826bbf; due does not close the window.
+func TestAttachQualityChangeKeepsFixedWindowWhenReviewIsDue(t *testing.T) {
+	var deliver, settle []int
+	for i := 1; i <= 30; i++ {
+		deliver, settle = append(deliver, 60*i), append(settle, 60*i+5)
+	}
+	state, started := qualityChangeCohort(t, deliver, settle)
+	report := ModelsReport{}
+	if err := state.AttachQualityChange(&report, started.Add(47*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got := report.QualityChange
+	if got == nil || !got.ReviewDue || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 30 || got.TasksSinceStart != 30 || !got.Current.Until.Equal(started.Add(48*time.Hour)) {
+		t.Fatalf("hour-47 quality evaluation = %+v", got)
+	}
+	var text strings.Builder
+	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Review due at 30 settled tasks (30 so far)", "Review due; current rate verified after", "record no rate before then"} {
+		if !strings.Contains(text.String(), want) {
+			t.Errorf("due-but-open text lacks %q:\n%s", want, text.String())
+		}
+	}
+}
+
+// Regression: F1 review of 88826bbf; a 31st in-window task counts.
+func TestAttachQualityChangeFixedWindowIncludesThirtyFirstTask(t *testing.T) {
+	var deliver, settle []int
+	for i := 1; i <= 30; i++ {
+		deliver, settle = append(deliver, 60*i), append(settle, 60*i+5)
+	}
+	deliver, settle = append(deliver, 47*60+10), append(settle, 47*60+20)
+	state, started := qualityChangeCohort(t, deliver, settle)
+	report := ModelsReport{}
+	if err := state.AttachQualityChange(&report, started.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got := report.QualityChange
+	if got == nil || !got.Current.Verified || got.Current.N != 31 || got.TasksSinceStart != 31 || !got.Current.Until.Equal(started.Add(48*time.Hour)) {
+		t.Fatalf("fixed-window quality evaluation = %+v", got)
+	}
+}
+
+// Regression: F2 review of 88826bbf; only settled tasks make review due.
+func TestAttachQualityChangeCountsSettledTasksForReviewDue(t *testing.T) {
+	var deliver, settle []int
+	for i := 1; i <= 30; i++ {
+		deliver, settle = append(deliver, 10*i), append(settle, 10*i+5)
+	}
+	settle[29] = -1
+	state, started := qualityChangeCohort(t, deliver, settle)
+	report := ModelsReport{}
+	if err := state.AttachQualityChange(&report, started.Add(10*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	got := report.QualityChange
+	if got == nil || got.ReviewDue || got.TasksSinceStart != 29 || got.Current.N != 29 || got.PendingReviews != 1 {
+		t.Fatalf("partly settled quality evaluation = %+v", got)
+	}
+}
+
+func TestAttachQualityChangeToleratesOneUnsettledTask(t *testing.T) {
+	state, started := modelHistoryFixture(t)
+	for i := 1; i <= 30; i++ {
 		task := fmt.Sprintf("t-%02d", i)
 		modelHistoryEvent(t, &state, started, fmt.Sprintf("d-%02d", i), "alpha", "alpha-1", "handoff", 4*i,
 			modelHistoryDelivery(task, strings.Repeat("a", 40), "S"), "task:"+task)
@@ -116,34 +196,39 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 	change := qualityChangeMessage("change", started)
 	change.Context["model"] = "model-a"
 	state.Messages[change.Key] = change
-	cutoff := started.Add(2 * time.Hour)
+	now := started.Add(2*time.Hour + 3*time.Minute)
 	report := ModelsReport{}
-	if err := state.AttachQualityChange(&report, cutoff.Add(3*time.Minute)); err != nil {
+	if err := state.AttachQualityChange(&report, now); err != nil {
 		t.Fatal(err)
 	}
 	got := report.QualityChange
-	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 29 || got.TasksSinceStart != 30 || !got.ReviewDue || got.PendingReviews != 1 || !got.Current.Until.Equal(cutoff) {
-		t.Fatalf("waiting quality evaluation = %+v", got)
+	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 29 || got.TasksSinceStart != 29 || got.ReviewDue || got.PendingReviews != 1 || !got.Current.Until.Equal(started.Add(48*time.Hour)) {
+		t.Fatalf("open quality evaluation = %+v", got)
 	}
-	exactHistory, err := state.ModelHistory(started, cutoff.Add(3*time.Minute))
+	exactHistory, err := state.ModelHistory(started, now)
 	if err != nil {
 		t.Fatal(err)
 	}
 	exactReport := exactHistory.Report
-	if err := state.AttachQualityChange(&exactReport, cutoff.Add(3*time.Minute)); err != nil {
+	if err := state.AttachQualityChange(&exactReport, now); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(exactReport.QualityChange, got) {
 		t.Fatalf("exact report changed quality evaluation: report = %+v, history = %+v", exactReport.QualityChange, got)
 	}
+	report = ModelsReport{}
+	if err := state.AttachQualityChange(&report, started.Add(48*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
 	var text strings.Builder
 	if err := WriteModelsText(&text, Model{Models: &report}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(text.String(), "in progress (waiting for 1 reviews)") {
+	if !strings.Contains(text.String(), "Current in progress (waiting for 1 reviews)") {
 		t.Fatalf("waiting text = %s", text.String())
 	}
-	if err := state.AttachQualityChange(&report, cutoff.Add(qualityChangeReviewGrace)); err != nil {
+	report = ModelsReport{}
+	if err := state.AttachQualityChange(&report, started.Add(48*time.Hour).Add(qualityChangeReviewGrace)); err != nil {
 		t.Fatal(err)
 	}
 	text.Reset()
@@ -162,12 +247,12 @@ func TestAttachQualityChangeStopsAtThirtiethDelivery(t *testing.T) {
 	modelHistoryEvent(t, &state, started, "f-30", "alpha", "alpha-lead", "review_response", 126,
 		modelHistoryReview("t-30", "pass", 2, false), "task:t-30")
 	report = ModelsReport{}
-	if err := state.AttachQualityChange(&report, cutoff.Add(7*time.Minute)); err != nil {
+	if err := state.AttachQualityChange(&report, started.Add(2*time.Hour+7*time.Minute)); err != nil {
 		t.Fatal(err)
 	}
 	got = report.QualityChange
-	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 30 || got.TasksSinceStart != 31 || !got.ReviewDue || !got.Current.Until.Equal(cutoff) {
-		t.Fatalf("completed quality evaluation = %+v", got)
+	if got == nil || got.Current.Verified || got.Current.Rate != nil || got.Current.N != 30 || got.TasksSinceStart != 30 || !got.ReviewDue || !got.Current.Until.Equal(started.Add(48*time.Hour)) {
+		t.Fatalf("due-but-open quality evaluation = %+v", got)
 	}
 }
 

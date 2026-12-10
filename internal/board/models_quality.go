@@ -36,9 +36,8 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	if err != nil || change == nil {
 		return err
 	}
-	latest := change.Started.Add(QualityChangeMaxAge)
 	if !now.After(change.Started) {
-		evaluation := change.Evaluate(QualityChangeMetrics{WindowUntil: latest}, now)
+		evaluation := change.Evaluate(QualityChangeMetrics{}, now)
 		report.QualityChange = &evaluation
 		return nil
 	}
@@ -51,25 +50,14 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	if err != nil {
 		return err
 	}
-	tasksSinceStart := qualityChangeDeliveryCount(observed.Tasks, ModelsWindow{Since: change.Started, Until: now}, *change)
-	until, historyUntil := latest, latest
-	if cutoff := qualityChangeThirtiethDelivery(observed.Tasks, *change); cutoff != nil && cutoff.Before(latest) {
-		until = *cutoff
-		historyUntil = cutoff.Add(time.Nanosecond) // include the threshold delivery
-	} else if now.Before(latest) {
-		historyUntil = now
+	// The window is fixed and equal in length to the baseline. 30 settled
+	// tasks or 14 days only makes the review due; it never closes the window.
+	until := change.Started.Add(time.Duration(change.WindowSeconds) * time.Second)
+	if now.Before(until) {
+		until = now
 	}
-	historyReport := observed.Report
-	if !historyUntil.Equal(now) {
-		history, err := s.ModelHistory(change.Started, historyUntil)
-		if err != nil {
-			return err
-		}
-		historyReport = history.Report
-	}
-	metrics := qualityChangeHistoryMetrics(observed, ModelsWindow{Since: change.Started, Until: historyUntil, Covered: historyReport.Window.Covered && observed.Report.Window.Covered}, *change)
-	metrics.TasksSinceStart = tasksSinceStart
-	metrics.WindowUntil = until
+	metrics := qualityChangeHistoryMetrics(observed, ModelsWindow{Since: change.Started, Until: until, Covered: observed.Report.Window.Covered}, *change)
+	metrics.TasksSinceStart = qualityChangeHistoryMetrics(observed, ModelsWindow{Since: change.Started, Until: now, Covered: true}, *change).WindowTasks
 	evaluation := change.Evaluate(metrics, now)
 	baselineMetrics := qualityChangeHistoryMetrics(baselineHistory, ModelsWindow{Since: change.BaselineSince, Until: change.BaselineUntil, Covered: baselineHistory.Report.Window.Covered}, *change)
 	evaluation.Baseline = qualityMeasurement(change.BaselineSince, change.BaselineUntil, baselineMetrics, now, false)
@@ -116,32 +104,6 @@ func qualityChangeReportMetrics(report ModelsReport, change QualityChange) Quali
 func sameQualityModel(a, b string) bool {
 	a, b = NormalizeModelID(a), NormalizeModelID(b)
 	return a != "" && a == b
-}
-
-func qualityChangeDeliveryCount(tasks []ModelTask, window ModelsWindow, change QualityChange) int {
-	count := 0
-	for _, task := range tasks {
-		if task.DeliveredAt != nil && modelTimeInWindow(*task.DeliveredAt, window) && sameQualityModel(task.Model, change.Model) && ModelAttributionUsable(task.Model, task.ModelStatus) {
-			count++
-		}
-	}
-	return count
-}
-
-func qualityChangeThirtiethDelivery(tasks []ModelTask, change QualityChange) *time.Time {
-	var delivered []time.Time
-	for _, task := range tasks {
-		if !sameQualityModel(task.Model, change.Model) || !ModelAttributionUsable(task.Model, task.ModelStatus) || task.DeliveredAt == nil || task.DeliveredAt.Before(change.Started) {
-			continue
-
-		}
-		delivered = append(delivered, *task.DeliveredAt)
-	}
-	if len(delivered) < QualityChangeTaskThreshold {
-		return nil
-	}
-	slices.SortFunc(delivered, time.Time.Compare)
-	return &delivered[QualityChangeTaskThreshold-1]
 }
 
 // ModelGate evaluates tuner or audit without starting either workflow.
