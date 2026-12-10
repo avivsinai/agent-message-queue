@@ -291,11 +291,11 @@ func newPrivacySweep(t *testing.T) privacySweep {
 }
 
 const (
-	privacyFollowArgvRoot        = "t-" + "leak-argv-root"
-	privacyFollowClaudeGap       = "t-" + "leak-claude-gap"
-	privacyFollowHistoryCoverage = "t-" + "leak-history-coverage"
-	privacyFollowMessageKey      = "t-" + "leak-message-key"
-	privacyFollowPlanPaths       = "t-" + "leak-plan-paths"
+	privacyFollowArgvRoot        = "argv-roots"
+	privacyFollowClaudeGap       = "claude-gap"
+	privacyFollowHistoryCoverage = "history-coverage"
+	privacyFollowMessageKey      = "message-keys"
+	privacyFollowPlanPaths       = "plan-paths"
 )
 
 type knownPrivacyLeak struct {
