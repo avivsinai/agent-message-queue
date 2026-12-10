@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -765,8 +766,8 @@ func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) string {
 		return ""
 	}
 	for _, ask := range asks {
-		if ask.Key == key && participantMatchesSeat(ask.Owner, st) && ask.Thread != "" && ask.Requester != "" {
-			return "; withdraw (owner): " + Quote([]string{"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread, "--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>"})
+		if ask.Key == key && participantMatchesSeat(ask.Owner, st) && ask.Thread != "" && ask.Requester != "" && filepath.IsAbs(ask.root) && !hasControl(ask.root) {
+			return "; withdraw (owner): " + projectCommand(ask.root, ask.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread, "--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>"}) + " (" + projectFolderHint + ")"
 		}
 	}
 	return ""

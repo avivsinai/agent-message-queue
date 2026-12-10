@@ -18,7 +18,11 @@ import (
 var errDialTimeout = errors.New("bridge dial timed out")
 
 func runDialExchange(root, peer string, cfg bridge.DialConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	return runDialExchangeContext(context.Background(), root, peer, cfg)
+}
+
+func runDialExchangeContext(parent context.Context, root, peer string, cfg bridge.DialConfig) error {
+	ctx, cancel := context.WithTimeout(parent, cfg.Timeout)
 	defer cancel()
 	localHost, err := bridge.LoadHostID(root)
 	if err != nil {
@@ -61,6 +65,17 @@ func runDialExchange(root, peer string, cfg bridge.DialConfig) error {
 		return fmt.Errorf("start dial transport: %w", err)
 	}
 	_ = stderrWriter.Close()
+	cancelDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = killDialProcessGroup(cmd)
+			_ = stdin.Close()
+			_ = stdout.Close()
+		case <-cancelDone:
+		}
+	}()
+	defer close(cancelDone)
 	rw := struct {
 		io.Reader
 		io.Writer

@@ -112,7 +112,7 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 		result.Indeterminate = true
 		result.Reason = reason
 		if threadID != "" {
-			result.CheckThread = ownerSendThreadCommand(root, threadID)
+			result.CheckThread = ownerSendThreadCommand(root, q.Session, threadID)
 		}
 		return result
 	}

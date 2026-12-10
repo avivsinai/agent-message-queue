@@ -232,7 +232,7 @@ func dispatchOwnerLaunch(ctx context.Context, store board.Store, runner board.Ru
 			return replay
 		}
 		result.Reason = "launch action is indeterminate; inspect its current state before another attempt"
-		result.Indeterminate, result.CheckThread = true, "amq session list --json"
+		result.Indeterminate, result.CheckThread = true, ownerLaunchCheckThread(store.BaseRoot, q.Session)
 		return result
 	}
 	outcome := prepared.outcome
@@ -243,7 +243,7 @@ func dispatchOwnerLaunch(ctx context.Context, store board.Store, runner board.Ru
 		outcome, err = prepared.check(raw, runErr)
 		if err != nil {
 			result.Reason = "launch action is indeterminate: " + err.Error()
-			result.Indeterminate, result.CheckThread = true, "amq session list --json"
+			result.Indeterminate, result.CheckThread = true, ownerLaunchCheckThread(store.BaseRoot, q.Session)
 			return result
 		}
 	}
@@ -251,9 +251,14 @@ func dispatchOwnerLaunch(ctx context.Context, store board.Store, runner board.Ru
 	if err := store.CommitOwnerAction(q, board.OwnerActionPending, board.OwnerLaunchDone, result, nil, true); err != nil {
 		result.ID = ""
 		result.Reason = "launch action committed but its result could not be saved"
-		result.Indeterminate, result.CheckThread = true, "amq session list --json"
+		result.Indeterminate, result.CheckThread = true, ownerLaunchCheckThread(store.BaseRoot, q.Session)
 	}
 	return result
+}
+
+func ownerLaunchCheckThread(baseRoot, session string) string {
+	action, _ := board.SessionList(baseRoot, session)
+	return action.Command
 }
 
 func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
@@ -271,7 +276,7 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 			return replay
 		}
 		result.Reason = "launch action is indeterminate; inspect its current state before another attempt"
-		result.Indeterminate, result.CheckThread = true, "amq session list --json"
+		result.Indeterminate, result.CheckThread = true, ownerLaunchCheckThread(store.BaseRoot, q.Session)
 		return result
 	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
@@ -279,7 +284,7 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 	}
 	if board.OwnerActionExpired(q.ActionID, env.Now()) {
 		result.Reason = "action id is older than the retention window; inspect launch state before another attempt"
-		result.Indeterminate, result.CheckThread = true, "amq session list --json"
+		result.Indeterminate, result.CheckThread = true, ownerLaunchCheckThread(store.BaseRoot, q.Session)
 		return result
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
