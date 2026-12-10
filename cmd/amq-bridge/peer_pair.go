@@ -3,10 +3,11 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/hex"
+	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"strings"
 	"time"
@@ -105,7 +106,35 @@ func runPeerPair(args []string) error {
 		return fmt.Errorf("remote identity host %s does not match dial peer %s", remoteHost, host)
 	}
 	fmt.Printf("local host=%s fingerprint=%s\n", localHost, localLine.Fingerprint())
-	fmt.Printf("remote host=%s fingerprint=%s\n", host, remoteParsed.Fingerprint())
+	fmt.Printf("remote host=%s fingerprint=%s (as reported over the dial; to verify independently run `amq-bridge peer line --fingerprint` on the remote host)\n", host, remoteParsed.Fingerprint())
+
+	// P1-2 (a): before any write (and before the confirmation prompt),
+	// refuse when either side holds a different pin for the other host,
+	// naming the exact per-side remedy.
+	remedy := fmt.Sprintf("amq-bridge peer remove --root %s --host %s --confirm-host %s", *root, host, host)
+	existingLocal, localPinErr := loadLocalPin(*root, host)
+	if localPinErr != nil {
+		return localPinErr
+	}
+	if existingLocal != nil && !localPinMatches(existingLocal, remoteParsed, localAllow) {
+		return fmt.Errorf("local peer %s is already pinned with a different identity; to replace it first run: %s", host, remedy)
+	}
+	localPinned := existingLocal != nil
+
+	remoteList, err := runDialCommand(cfg, []string{"peer", "list", "--root", cfg.RemoteRoot}, nil)
+	if err != nil {
+		return fmt.Errorf("remote peer list: %w", err)
+	}
+	remoteRemedy := fmt.Sprintf("amq-bridge peer remove --root %s --host %s --confirm-host %s", cfg.RemoteRoot, localHost, localHost)
+	remotePinned, remotePinMatches, err := parseRemotePin(string(remoteList), localHost, remoteAllow, hex.EncodeToString(localStatic[:]))
+	if err != nil {
+		return err
+	}
+	if remotePinned && !remotePinMatches {
+		return fmt.Errorf("remote peer %s already pins this host with a different identity; on the remote host first run: %s", localHost, remoteRemedy)
+	}
+
+	flushStdinInput()
 	fmt.Print("Pin both hosts? [y/N] ")
 	answer, err := bufio.NewReader(os.Stdin).ReadString('\n')
 	if err != nil {
@@ -114,16 +143,102 @@ func runPeerPair(args []string) error {
 	if answer = strings.TrimSpace(answer); answer != "y" && answer != "Y" {
 		return fmt.Errorf("pairing cancelled")
 	}
-	if err := runPeerAdd([]string{"--root", *root, "--from-line", remoteLine, "--allow-in", localAllow, "--confirm-fingerprint", remoteParsed.Fingerprint()}); err != nil {
-		return fmt.Errorf("pin local peer: %w", err)
+
+	// P1-2 (b): the local step is a no-op when the stored trust, generation,
+	// and x25519 equal the remote line, so a rerun after a remote failure
+	// reaches the remote step.
+	if !localPinned {
+		if err := runPeerAdd([]string{"--root", *root, "--from-line", remoteLine, "--allow-in", localAllow, "--confirm-fingerprint", remoteParsed.Fingerprint()}); err != nil {
+			return fmt.Errorf("pin local peer: %w", err)
+		}
 	}
-	remoteArgs := []string{"peer", "add", "--root", cfg.RemoteRoot, "--allow-in", remoteAllow,
+	remotePinArgs := []string{"peer", "add", "--root", cfg.RemoteRoot, "--allow-in", remoteAllow,
 		"--x25519", hex.EncodeToString(localStatic[:]), "--confirm-fingerprint", localLine.Fingerprint()}
-	if _, err := runDialCommand(cfg, remoteArgs, []byte(localRecord+"\n")); err != nil {
-		return fmt.Errorf("pin remote peer (local pin remains): %w", err)
+	if !remotePinned {
+		if _, err := runDialCommand(cfg, remotePinArgs, []byte(localRecord+"\n")); err != nil {
+			// P1-2 (c): name the remedy instead of "local pin remains".
+			return fmt.Errorf("pin remote peer (local pin written; if the remote holds a stale pin, first run %s there, then rerun peer pair): %w", remoteRemedy, err)
+		}
 	}
 	fmt.Printf("paired local=%s remote=%s\n", localHost, host)
+	// P1-4: make the next step explicit; pair never saves the dial record.
+	fmt.Printf("next: amq-bridge dial set --root %s %s -- %s\n", *root, host, strings.Join(cfg.Argv, " "))
 	return nil
+}
+
+// loadLocalPin reads the local pin for host: trusted record and peer store
+// entry. A nil result means no pin exists. A one-sided pin (trusted record
+// without the peer file, or the reverse) loads as an existing pin that will
+// not match the line, so the rerun refuses with the removal remedy instead
+// of writing a half pin.
+func loadLocalPin(root string, host xferv3.Host) (*pinState, error) {
+	trusted, generation, err := bridge.LoadTrusted(root, host.String())
+	trustMissing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !trustMissing {
+		return nil, fmt.Errorf("local trusted pin: %w", err)
+	}
+	peer, peerErr := xferv3.LoadPeer(root, host)
+	peerMissing := errors.Is(peerErr, xferv3.ErrNoPeer)
+	if peerErr != nil && !peerMissing {
+		return nil, fmt.Errorf("local peer pin: %w", peerErr)
+	}
+	if trustMissing && peerMissing {
+		return nil, nil
+	}
+	if trustMissing || peerMissing {
+		return &pinState{partial: true}, nil
+	}
+	return &pinState{trusted: trusted, generation: generation, peer: peer}, nil
+}
+
+type pinState struct {
+	trusted    []byte
+	generation string
+	peer       xferv3.Peer
+	partial    bool
+}
+
+// localPinMatches reports whether the stored pin equals the remote line and
+// the allow list this run would store.
+func localPinMatches(state *pinState, remoteParsed xferv3.Line, allow string) bool {
+	if state.partial {
+		return false
+	}
+	_, generation, recordPub, err := bridge.ParsePublicIdentity([]byte(remoteParsed.Record))
+	if err != nil {
+		return false
+	}
+	storedAllow := make([]string, 0, len(state.peer.AllowIn()))
+	for _, handle := range state.peer.AllowIn() {
+		storedAllow = append(storedAllow, handle.String())
+	}
+	return state.generation == generation &&
+		hex.EncodeToString(state.trusted) == hex.EncodeToString(recordPub) &&
+		strings.Join(storedAllow, ",") == allow &&
+		state.peer.X25519Public() == remoteParsed.X25519
+}
+
+// parseRemotePin reads remote `peer list` output for our host. A missing
+// line means the remote has no pin for us. A present line must match the
+// allow list and x25519 half this run would store.
+func parseRemotePin(output, localHost, allow, x25519Hex string) (present bool, matches bool, err error) {
+	for _, raw := range strings.Split(output, "\n") {
+		line := strings.TrimSpace(raw)
+		if !strings.HasPrefix(line, "host="+localHost+" ") {
+			continue
+		}
+		rest := strings.TrimPrefix(line, "host="+localHost+" ")
+		allowIn, found := strings.CutPrefix(rest, "allow_in=")
+		if !found {
+			return true, false, fmt.Errorf("remote peer list: unrecognized entry %q", line)
+		}
+		remoteAllow, x25519, found := strings.Cut(allowIn, " x25519=")
+		if !found {
+			return true, false, fmt.Errorf("remote peer list: unrecognized entry %q", line)
+		}
+		return true, remoteAllow == allow && x25519 == x25519Hex, nil
+	}
+	return false, false, nil
 }
 
 func localPairingLine(root string) (string, string, [32]byte, xferv3.Line, error) {
@@ -155,17 +270,35 @@ func localPairingLine(root string) (string, string, [32]byte, xferv3.Line, error
 	return hostID, record, static.Public(), parsed, nil
 }
 
+// runDialCommand runs one remote command during pairing. The child stays in
+// the caller's foreground process group so a transport that prompts on the
+// terminal reaches the operator; the timeout kills it. Its stdin is never
+// the caller's, and the remote output is bounded.
 func runDialCommand(cfg bridge.DialConfig, remoteArgs []string, stdin []byte) ([]byte, error) {
 	args := append([]string(nil), cfg.Argv[1:]...)
 	args = append(args, cfg.RemoteBin)
 	args = append(args, remoteArgs...)
-	var input io.Reader
-	if stdin == nil {
-		input = bytes.NewReader(nil)
-	} else {
-		input = bytes.NewReader(stdin)
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	defer cancel()
+	var stdoutBuf boundedOutput
+	child, _, _, err := startDialProcess(ctx, cfg, args, bytes.NewReader(stdin), &stdoutBuf, true)
+	if err != nil {
+		return nil, err
 	}
-	return runBoundedDial(cfg, args, input)
+	waitErr := waitDialProcess(ctx, child.cmd, child.kill, child.stderrDone)
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if line := child.stderr.String(); line != "" {
+			return nil, commandError{code: 4, err: fmt.Errorf("%w: %s", errDialTimeout, line)}
+		}
+		return nil, commandError{code: 4, err: errDialTimeout}
+	}
+	if waitErr != nil {
+		if line := child.stderr.String(); line != "" {
+			return nil, fmt.Errorf("remote command failed: %s: %w", line, waitErr)
+		}
+		return nil, waitErr
+	}
+	return stdoutBuf.buf.Bytes(), nil
 }
 
 func canonicalHandles(value string) (string, error) {

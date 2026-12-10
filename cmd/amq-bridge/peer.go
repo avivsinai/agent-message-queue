@@ -166,7 +166,8 @@ func runPeerList(args []string) error {
 		for _, handle := range peer.AllowIn() {
 			allow = append(allow, handle.String())
 		}
-		fmt.Printf("host=%s allow_in=%s\n", peer.Host().String(), strings.Join(allow, ","))
+		xPublic := peer.X25519Public()
+		fmt.Printf("host=%s allow_in=%s x25519=%s\n", peer.Host().String(), strings.Join(allow, ","), hex.EncodeToString(xPublic[:]))
 	}
 	return nil
 }

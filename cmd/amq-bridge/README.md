@@ -46,11 +46,24 @@ fingerprint matches. Agents do not run `peer add`,
 For first-time pairing, `amq peer pair --dial <host> --allow-in <local>
 --remote-allow-in <remote> --remote-root <dir> --remote-bin <path> -- <argv>`
 uses the supplied transport without saving a dial record. With an existing
-record, omit the remote flags and argv. The CLI execs the bridge with the TTY
-attached. It reads the remote line with bounded output and empty child stdin,
-displays both fingerprints, asks once, validates both handle lists, and pins
-both ends. Ordinary `sync --dial` still requires a pinned peer. Pairing and
-sync use the same per-peer exchange lock and bounded child lifetime.
+record, omit the remote flags and argv. The CLI execs the bridge in the
+caller's foreground process group with the TTY attached, so a transport that
+prompts (an ssh unknown-host-key question) reaches the operator instead of a
+stopped child. It reads the remote line with bounded output and empty child
+stdin, displays both fingerprints — the remote one is as reported over the
+dial; verify it independently with `amq-bridge peer line --fingerprint` on
+the remote host (trust on first use) — discards type-ahead, asks once,
+validates both handle lists, and pins both ends. Rerunning against the same
+line is a no-op; a different pin for either host is refused until you remove
+it with `amq-bridge peer remove --root <root> --host <host> --confirm-host
+<host>` on that side. On success the command prints the next step:
+
+```sh
+amq-bridge dial set --root "$AM_ROOT" <host> -- <transport argv>
+```
+
+Ordinary `sync --dial` still requires a pinned peer. Pairing and sync use
+the same per-peer exchange lock and bounded child lifetime.
 
 `amq-bridge up` is the singleton supervisor: it refuses an empty v3 ledger
 beside a non-empty Maildir, holds `bridge/up.pid`, watches `bridge/tx/`,
