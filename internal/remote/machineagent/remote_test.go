@@ -3,7 +3,6 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -336,12 +335,12 @@ func TestRecoveredBusyRefusalDoesNotHideTheAnswer(t *testing.T) {
 
 // Regression: macOS CI run 48478368272 dropped a mailbox claim read error.
 func TestMailboxClaimReadErrorIsReturned(t *testing.T) {
-	saved := readSmallRegular
-	t.Cleanup(func() { readSmallRegular = saved })
-	readSmallRegular = func(string) ([]byte, error) { return nil, errors.New("too many open files") }
 	path := filepath.Join(t.TempDir(), "event.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	_, found, err := readClaim(path)
-	if !found || err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "too many open files") {
+	if !found || err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("readClaim found=%v err=%v", found, err)
 	}
 }
@@ -349,7 +348,7 @@ func TestMailboxClaimReadErrorIsReturned(t *testing.T) {
 type failingPosts struct{ posts }
 
 func (failingPosts) Send(context.Context, buzzop.Message) buzzop.Result {
-	return buzzop.Result{Outcome: buzzop.NotSent, Reason: "too many open files"}
+	return buzzop.Result{Outcome: buzzop.NotSent, Reason: "private-sentinel\n\x1b too many open files"}
 }
 
 // Regression: macOS CI run 48478368272 dropped a mailbox status post error.
@@ -382,12 +381,20 @@ func TestMailboxStatusPostErrorIsReturnedAndLogged(t *testing.T) {
 	if err := r.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(result, "too many open files") {
+	if !strings.Contains(result, "private-sentinel\n\x1b too many open files") {
 		t.Fatalf("postOnce result = %q", result)
 	}
-	for _, want := range []string{eventID, "channel " + machineChanA, "too many open files"} {
+	for _, want := range []string{eventID, "channel=\"" + machineChanA + "\"", "cause=fd_exhausted"} {
 		if !strings.Contains(string(logged), want) {
-			t.Errorf("status post log lacks %q: %s", want, logged)
+			t.Errorf("status post log lacks %q: %q", want, logged)
 		}
+	}
+	for _, unwanted := range []string{"private-sentinel", "\x1b"} {
+		if strings.Contains(string(logged), unwanted) {
+			t.Errorf("status post log contains %q: %q", unwanted, logged)
+		}
+	}
+	if lines := strings.Count(string(logged), "\n"); lines != 1 {
+		t.Errorf("status post log has %d lines: %q", lines, logged)
 	}
 }

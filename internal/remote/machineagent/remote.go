@@ -124,7 +124,7 @@ func createExclusive(path string, raw []byte) (bool, error) {
 }
 
 // readSmallRegular reads a small regular file, refusing a symlink leaf.
-var readSmallRegular = func(path string) ([]byte, error) {
+func readSmallRegular(path string) ([]byte, error) {
 	return fsq.ReadRegularNoFollowBounded(path, 64*1024)
 }
 
@@ -144,10 +144,22 @@ var readSmallRegular = func(path string) ([]byte, error) {
 // event id is the id of the owner's signed event, 64 lowercase hex, so it
 // cannot leave the state dir. Without an event id
 // it just posts; without a channel it posts nothing and records nothing.
+func mailboxPostFailureCause(result string) string {
+	lower := strings.ToLower(result)
+	switch {
+	case strings.Contains(lower, "too many open files"), strings.Contains(lower, "emfile"), strings.Contains(lower, "enfile"):
+		return "fd_exhausted"
+	case strings.HasPrefix(result, "error: record post marker:"):
+		return "marker_failed"
+	default:
+		return "send_failed"
+	}
+}
+
 func (s *Agent) postOnce(eventID, kind string, record []byte, channel, text string) (result string) {
 	defer func() {
 		if strings.HasPrefix(result, "error: ") {
-			fmt.Fprintf(os.Stderr, "machine agent: mailbox event %s %s post to channel %s failed: %s\n", eventID, kind, channel, strings.TrimPrefix(result, "error: "))
+			fmt.Fprintf(os.Stderr, "machine agent: mailbox post event=%q kind=%q channel=%q cause=%s\n", eventID, kind, channel, mailboxPostFailureCause(result))
 		}
 	}()
 	if eventID == "" || channel == "" || strings.TrimSpace(text) == "" {
