@@ -463,8 +463,10 @@ Use `--dry-run` to inspect the resume plan without persisting trust or launch st
 
 Pi adoption is limited to a completed conversation whose transcript was last
 modified before the current OS boot. The inspector refuses same-boot files and
-any live or uninspectable pi process that names the conversation or runs in the
-declared cwd, then rechecks those facts before the launch claim commits.
+any running pi process, then rechecks those facts before the launch claim
+commits. Stop every pi process before adopting; process-specific exclusion is
+not supported because the native all-projects selector can change a process's
+active conversation without changing its argv or cwd.
 
 ### Claude native source proof
 

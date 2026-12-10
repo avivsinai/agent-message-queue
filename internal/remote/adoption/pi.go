@@ -27,10 +27,9 @@ const (
 )
 
 type piInspector struct {
-	home       func() (string, error)
-	bootTime   func() (time.Time, error)
-	processes  func(context.Context) ([]piProcess, error)
-	processCwd func(int) (string, error)
+	home      func() (string, error)
+	bootTime  func() (time.Time, error)
+	processes func(context.Context) ([]piProcess, error)
 }
 
 type piProcess struct {
@@ -103,7 +102,7 @@ func (i *piInspector) InspectNativeConversation(ctx context.Context, request lau
 	return i.excludeLivePiProcesses(ctx, path, request)
 }
 
-func (i *piInspector) excludeLivePiProcesses(ctx context.Context, transcript string, request launch.NativeConversationInspection) error {
+func (i *piInspector) excludeLivePiProcesses(ctx context.Context, _ string, _ launch.NativeConversationInspection) error {
 	list := i.processes
 	if list == nil {
 		list = listPiProcesses
@@ -112,25 +111,8 @@ func (i *piInspector) excludeLivePiProcesses(ctx context.Context, transcript str
 	if err != nil {
 		return refuse(launch.NativeAdoptionSourceUnverified, fmt.Errorf("enumerate live pi processes: %w", err))
 	}
-	cwd := i.processCwd
-	if cwd == nil {
-		cwd = launch.ProcessCwd
-	}
-	for _, process := range processes {
-		if strings.Contains(process.Command, request.Conversation.ID) || strings.Contains(process.Command, transcript) {
-			return refuse(PiAdoptionConversationInUse, fmt.Errorf("live pi process %d names this conversation", process.PID))
-		}
-		actual, err := cwd(process.PID)
-		if err != nil {
-			return refuse(launch.NativeAdoptionSourceUnverified, fmt.Errorf("inspect live pi process %d cwd: %w", process.PID, err))
-		}
-		canonical, _, err := canonicalDirectory(actual)
-		if err != nil {
-			return refuse(launch.NativeAdoptionSourceUnverified, fmt.Errorf("canonicalize live pi process %d cwd: %w", process.PID, err))
-		}
-		if canonical == request.Cwd {
-			return refuse(PiAdoptionConversationInUse, fmt.Errorf("live pi process %d runs in the declared cwd", process.PID))
-		}
+	if len(processes) != 0 {
+		return refuse(PiAdoptionConversationInUse, fmt.Errorf("pi process %d is running; stop every pi process and retry after the source conversation is proven previous-boot", processes[0].PID))
 	}
 	return nil
 }
