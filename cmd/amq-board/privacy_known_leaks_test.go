@@ -2,7 +2,7 @@ package main
 
 // knownPrivacyLeaks is a shrink-only ratchet. Each exact face, field,
 // and planted class names its follow-up. Fixing a leak requires deleting its entry.
-const knownPrivacyLeakEntries = 65
+const knownPrivacyLeakEntries = 64
 
 var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "root_and_views/floor/json", field: "$.removable_worktrees[].remove_command", class: "actual-home", followUp: "t-leak-argv-root"},
@@ -53,7 +53,6 @@ var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "served_routes/model.json", field: "$.inbox.items[].read.argv[]", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "served_routes/model.json", field: "$.inbox.items[].read.command", class: "project-dir", followUp: "t-leak-argv-root"},
 	{face: "served_routes/pane.json", field: "$.waiting[].command", class: "project-dir", followUp: "t-leak-argv-root"},
-	{face: "unbind-claude-list", field: "$[]", class: "actual-home", followUp: "t-leak-plan-paths"},
 	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "actual-home", followUp: "t-leak-claude-gap"},
 	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "unbound-list", followUp: "t-leak-claude-gap"},
 	{face: "root_and_views/sources/json", field: "$.sources[].coverage.detail", class: "actual-home", followUp: "t-leak-claude-gap"},

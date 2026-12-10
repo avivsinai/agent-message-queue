@@ -643,7 +643,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				}
 				expected := expectedByView[view]
 				if privacyFormat(format) == "text" {
-					expected = map[string]string{"inbox": "Today", "requests": "recent request", "decisions": "Concise"}[view]
+					expected = map[string]string{"inbox": "Today", "requests": "recent request", "decisions": "Concise", "models": "Model"}[view]
 					if expected == "" {
 						expected = expectedByView[view]
 					}
