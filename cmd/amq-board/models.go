@@ -39,7 +39,7 @@ func runModels(args []string) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	state, cfg, fresh, err := readPublishedSnapshot(ctx)
+	state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
 		return exitGeneral
