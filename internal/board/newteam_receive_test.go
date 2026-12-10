@@ -35,7 +35,7 @@ func TestNewTeamLaunchDecisionLabelsAndStartHover(t *testing.T) {
 	for _, reason := range []string{"stale_conversation", "rebind_confirmation_required", "foreign_binding"} {
 		choices = append(choices, TeamCreateChoice{ActionID: reason, Kind: string(launchapi.RequiredActionRebindConfirmation), ReasonCode: reason, AllowedDecisions: []string{"abort"}})
 	}
-	choices = append(choices, TeamCreateChoice{ActionID: "future", Kind: "future_launch_kind", ReasonCode: "future_reason", AllowedDecisions: []string{"future_decision_z"}})
+	choices = append(choices, TeamCreateChoice{ActionID: "future", Kind: "future_launch_kind", ReasonCode: "future_reason", AllowedDecisions: []string{"future_decision_z", "abort"}})
 	raw, err := json.Marshal(choices)
 	if err != nil {
 		t.Fatal(err)
@@ -62,9 +62,11 @@ if (note.children.length !== pendingChoice.choices.length) throw new Error("laun
 		}
 		return checks
 	}(), "\n") + `
-for (const expected of ["Launch trust","Previous conversation","Existing launch","Unsupported capability","Launch decision","Confirm the exact launch configuration before trusting it.","The previous conversation is stale. Choose whether to start fresh or keep it.","Confirm the existing launch before rebinding it.","The existing launch belongs to another queue or project. Choose an offered action.","A launch choice this board does not know. Update AMQ, or abort."]) {
+for (const expected of ["Launch trust","Previous conversation","Existing launch","Unsupported capability","Launch decision","Confirm the exact launch configuration before trusting it.","The previous conversation is stale. Start fresh once, or abort.","Confirm the existing launch before rebinding it.","The existing launch belongs to another queue or project. Choose an offered action."]) {
   if (!text.includes(expected)) throw new Error("missing plain launch words: "+expected+" in "+text);
 }
+var futureButtons=list.children.filter(function(node){return node.dataset.newTeamChoiceIndex === pendingChoice.choices.length-1;});
+if (futureButtons.length !== 1 || futureButtons[0].dataset.newTeamDecision !== "abort") throw new Error("unknown launch offered more than Abort");
 if (text.includes("future_reason") || text.includes("future_decision_z") || text.includes("_") || text.includes("board log")) throw new Error("unmapped code or a missing log was shown: "+text);
 `
 	harness := `

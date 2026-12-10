@@ -845,6 +845,7 @@
     "Launcher": false,
     "Created": false,
     "SetupDigest": false,
+    "DeclarationFiles": false,
     "SubjectDigest": false,
     "Choices": false,
     "Mission": false

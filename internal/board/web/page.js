@@ -494,7 +494,7 @@
       if (!panel) { return; }
       var list = page.querySelector("[data-new-team-choices]");
       var kinds = {trust_confirmation:"Launch trust", stale_conversation_decision:"Previous conversation", rebind_confirmation:"Existing launch", unsupported_capability_ack:"Unsupported capability"};
-      var reasons = {provider_capability_missing:"The provider does not support this launch.", trust_confirmation_required:"Confirm this exact launch before it starts.", untrusted_config_digest:"Confirm the exact launch configuration before trusting it.", stale_conversation:"The previous conversation is stale. Choose whether to start fresh or keep it.", rebind_confirmation_required:"Confirm the existing launch before rebinding it.", foreign_binding:"The existing launch belongs to another queue or project. Choose an offered action."};
+      var reasons = {provider_capability_missing:"The provider does not support this launch.", trust_confirmation_required:"Confirm this exact launch before it starts.", untrusted_config_digest:"Confirm the exact launch configuration before trusting it.", stale_conversation:"The previous conversation is stale. Start fresh once, or abort.", rebind_confirmation_required:"Confirm the existing launch before rebinding it.", foreign_binding:"The existing launch belongs to another queue or project. Choose an offered action."};
       function kind(choice) { return kinds[choice.kind] || "Launch decision"; }
       function reason(choice) { return reasons[choice.reason_code] || "This launch needs a choice this board does not know. Update AMQ, or abort."; }
       panel.hidden = !pendingChoice;
@@ -509,13 +509,14 @@
         });
       }
       if (!pendingChoice) { return; }
+      var labels = {trust_exact_subject:"Trust this exact launch", deny:"Deny this launch", fresh_once:"Start fresh once", abort:"Abort launch", close_old:"Close the old layout", leave_old:"Keep the old layout", accept_degraded:"Continue with reduced capability"};
       pendingChoice.choices.forEach(function (choice, index) {
         choice.allowed_decisions.forEach(function (decision) {
+          if (!labels[decision] || !kinds[choice.kind] && decision !== "abort") { return; }
           var button = document.createElement("button");
           button.type = "button";
           button.dataset.newTeamChoiceIndex = index;
           button.dataset.newTeamDecision = decision;
-          var labels = {trust_exact_subject:"Trust this exact launch", deny:"Deny this launch", fresh_once:"Start fresh once", abort:"Abort launch", close_old:"Close the old layout", leave_old:"Keep the old layout", accept_degraded:"Continue with reduced capability"};
           if (decision === "abort" || decision === "deny") { button.className = "newteam-cancel-choice"; }
           button.textContent = kind(choice) + ": " + (labels[decision] || "A launch choice this board does not know. Update AMQ, or abort.");
           list.appendChild(button);

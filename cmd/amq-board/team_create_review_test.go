@@ -126,6 +126,10 @@ func TestTeamCreateSavesApplyingStatesBeforeMutations(t *testing.T) {
 			t.Fatalf("setup action was not saved: found=%t, error=%v", found, err)
 		}
 		setupSaved = saved.State == teamSetupApplying
+		plan, decodeErr := decodeTeamCreatePlan(saved.Payload, f.request, f.store)
+		if decodeErr != nil || len(plan.DeclarationFiles) != len(teamDeclarationPaths) {
+			t.Fatalf("setup applying rollback record = %+v, error=%v", plan.DeclarationFiles, decodeErr)
+		}
 	}
 	realApply := operations.apply
 	operations.apply = func(ctx context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {

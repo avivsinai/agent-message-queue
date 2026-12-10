@@ -49,22 +49,29 @@ const (
 // teamCreatePlan is private owner state. It never travels in a browser
 // response; only its original immutable request and typed choices are public.
 type teamCreatePlan struct {
-	Version         int                          `json:"version"`
-	Request         board.TeamCreateRequest      `json:"request"`
-	Repository      board.TeamRepository         `json:"repository"`
-	Coordinator     board.TeamCoordinator        `json:"coordinator"`
-	SessionRoot     string                       `json:"session_root"`
-	SessionRootID   string                       `json:"session_root_id"`
-	HubConfigSHA256 string                       `json:"hub_config_sha256"`
-	Fleet           internallaunch.ProjectConfig `json:"-"`
-	FleetData       []byte                       `json:"fleet_data"`
-	FleetPath       string                       `json:"fleet_path"`
-	Launcher        string                       `json:"launcher"`
-	Created         time.Time                    `json:"created"`
-	SetupDigest     string                       `json:"setup_digest,omitempty"`
-	SubjectDigest   string                       `json:"subject_digest,omitempty"`
-	Choices         []board.TeamCreateChoice     `json:"choices,omitempty"`
-	Mission         board.AnswerResult           `json:"mission,omitempty"`
+	Version          int                          `json:"version"`
+	Request          board.TeamCreateRequest      `json:"request"`
+	Repository       board.TeamRepository         `json:"repository"`
+	Coordinator      board.TeamCoordinator        `json:"coordinator"`
+	SessionRoot      string                       `json:"session_root"`
+	SessionRootID    string                       `json:"session_root_id"`
+	HubConfigSHA256  string                       `json:"hub_config_sha256"`
+	Fleet            internallaunch.ProjectConfig `json:"-"`
+	FleetData        []byte                       `json:"fleet_data"`
+	FleetPath        string                       `json:"fleet_path"`
+	Launcher         string                       `json:"launcher"`
+	Created          time.Time                    `json:"created"`
+	SetupDigest      string                       `json:"setup_digest,omitempty"`
+	DeclarationFiles []teamDeclarationFileState   `json:"declaration_files,omitempty"`
+	SubjectDigest    string                       `json:"subject_digest,omitempty"`
+	Choices          []board.TeamCreateChoice     `json:"choices,omitempty"`
+	Mission          board.AnswerResult           `json:"mission,omitempty"`
+}
+
+type teamDeclarationFileState struct {
+	Path     string `json:"path"`
+	SHA256   string `json:"sha256,omitempty"`
+	Existing bool   `json:"existing,omitempty"`
 }
 
 type teamCreateOperations struct {
@@ -224,6 +231,9 @@ func decodeTeamCreatePlan(raw json.RawMessage, request board.TeamCreateRequest, 
 		return plan, errors.New("team progress declaration is invalid")
 	}
 	plan.Fleet = fleet
+	if err := validateTeamDeclarationFiles(plan); err != nil {
+		return plan, err
+	}
 	return plan, nil
 }
 
@@ -685,6 +695,11 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 		}
 		record.State = teamSetupPreview
 	}
+	declarationFiles, err := teamDeclarationSnapshot(plan)
+	if err != nil {
+		return teamCreateFailure(result, teamSetupApplying, "setup rollback state could not be validated; inspect the board log", err)
+	}
+	plan.DeclarationFiles = declarationFiles
 	if err := teamSaveProgress(store, q, teamSetupPreview, teamSetupApplying, result, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamSetupApplying, "setup apply authorization could not be saved", err)
 	}
@@ -888,7 +903,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 			return teamCreateFailure(result, teamLaunchPrepared, err.Error(), err)
 		}
 		if refused {
-			result.Reason = fmt.Sprintf("this repository still has the aborted team %s declared; run 'amq launch close --session %s', then remove the declaration before starting again", plan.Request.Name, plan.Request.Name)
+			result.Reason = teamAbortReason(plan, rollbackTeamDeclaration(plan))
 			if err := teamSaveProgress(store, q, teamLaunchPrepared, teamRefused, result, plan); err != nil {
 				return teamIndeterminate(result, store, plan.Request, teamLaunchPrepared, "the launch refusal could not be saved", err)
 			}

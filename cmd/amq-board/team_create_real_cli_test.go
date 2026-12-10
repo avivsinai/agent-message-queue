@@ -17,10 +17,11 @@ import (
 )
 
 type teamRealCLIFixture struct {
-	env   board.Env
-	store board.Store
-	state board.Snapshot
-	base  string
+	env      board.Env
+	store    board.Store
+	state    board.Snapshot
+	base     string
+	projects map[string]string
 }
 
 func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
@@ -58,12 +59,14 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 		moduleCache = filepath.Join(filepath.SplitList(goPath)[0], "pkg", "mod")
 	}
 	t.Setenv("GOMODCACHE", moduleCache)
+	projects := make(map[string]string)
 	trustedRoots := make([]map[string]any, 0, 4)
 	for _, name := range []string{"example", "choice", "ui", "ui-choice", "ui-abort"} {
 		projectRoot, err := filepath.EvalSymlinks(t.TempDir())
 		if err != nil {
 			t.Fatal(err)
 		}
+		projects[name] = projectRoot
 		trustedRoots = append(trustedRoots, map[string]any{
 			"name": name, "project_root": projectRoot, "base": "HEAD", "harness": "claude",
 			"models":         map[string]string{"alternate": "other-example-model", "standard": "example-model"},
@@ -104,7 +107,7 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	}
 	run("init", "--root", base, "--agents", "user")
 	run("session", "create", "existing-team", "--root", base)
-	f := teamRealCLIFixture{env: env, base: base}
+	f := teamRealCLIFixture{env: env, base: base, projects: projects}
 	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
 		t.Fatal(err)
