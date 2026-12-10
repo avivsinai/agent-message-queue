@@ -155,6 +155,13 @@ func TestModelHistoryReviewSettlesOnlyFirstMatchingDelivery(t *testing.T) {
 	if settled != 1 {
 		t.Fatalf("one review settled %d tasks, want one", settled)
 	}
+	reportSettled := 0
+	for _, model := range history.Report.Models {
+		reportSettled += model.Tasks.Delivered - model.Tasks.AwaitingReview
+	}
+	if reportSettled != 1 {
+		t.Fatalf("Models report counted %d settled tasks, want one", reportSettled)
+	}
 	reviews, err := state.RetroReviewReport(created.Add(10*time.Minute), created.Add(90*time.Minute))
 	if err != nil {
 		t.Fatal(err)
