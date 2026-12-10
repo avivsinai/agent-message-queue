@@ -30,7 +30,10 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		history.Report.Window.UnknownCode = "history_incomplete"
 	}
 	var events []modelEvent
-	seenMessages := map[string]bool{}
+	type messageIdentity struct{ namespace, id string }
+	// Native IDs are owned by their namespace. Equal IDs in another
+	// namespace are separate events, not copies of the first message.
+	seenMessages := map[messageIdentity]bool{}
 	seen, unmatched := 0, 0
 	keys := make([]string, 0, len(s.Messages))
 	for key := range s.Messages {
@@ -50,10 +53,11 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		// Later review events can settle an in-window task. They are not
 		// source events in the report window or part of its unmatched rate.
-		if !modelEventCandidate(message) || seenMessages[message.ID] {
+		identity := messageIdentity{namespace: message.Namespace, id: message.ID}
+		if !modelEventCandidate(message) || seenMessages[identity] {
 			continue
 		}
-		seenMessages[message.ID] = true
+		seenMessages[identity] = true
 		inWindow := at.Before(until) && !at.Before(since)
 		if inWindow {
 			seen++

@@ -147,6 +147,41 @@ func TestRetroDeliveryDoesNotReadEvidenceAfterCallerClock(t *testing.T) {
 	}
 }
 
+func TestRetroDeliverySameMessageIDAcrossNamespaces(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "shared-delivery", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("task-shared-a", strings.Repeat("a", 40), "S"), "task:task-shared-a")
+	modelHistoryEvent(t, &state, created, "shared-review", "alpha", "alpha-lead", "review_response", 31, modelHistoryReview("task-shared-a", "pass", 1, false), "task:task-shared-a")
+	rootB := state.BaseRoot + "-other"
+	deliveryB := state.Messages[state.BaseRoot+"#shared-delivery"]
+	deliveryB.Key, deliveryB.Root, deliveryB.Namespace = rootB+"#shared-delivery", rootB, "other"
+	deliveryB.Session, deliveryB.From = "beta", "beta-1"
+	deliveryB.Context = modelHistoryDelivery("task-shared-b", strings.Repeat("b", 40), "M")
+	deliveryB.Labels = []string{"task:task-shared-b"}
+	state.Messages[deliveryB.Key] = deliveryB
+	reviewB := state.Messages[state.BaseRoot+"#shared-review"]
+	reviewB.Key, reviewB.Root, reviewB.Namespace = rootB+"#shared-review", rootB, "other"
+	reviewB.Session, reviewB.From = "beta", "beta-lead"
+	reviewB.Context = modelHistoryReview("task-shared-b", "fix", 1, false)
+	reviewB.Labels = []string{"task:task-shared-b"}
+	state.Messages[reviewB.Key] = reviewB
+
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	rows := map[string]RetroDeliveryRow{}
+	for _, row := range report.Rows {
+		rows[row.Task] = row
+	}
+	if len(rows) != 2 {
+		t.Fatalf("same native ID in another namespace lost a delivery: %+v", report.Rows)
+	}
+	if rows["task-shared-a"].Review == nil || rows["task-shared-a"].Review.Verdict != "pass" {
+		t.Fatalf("session A review = %+v, want pass", rows["task-shared-a"].Review)
+	}
+	if rows["task-shared-b"].Review == nil || rows["task-shared-b"].Review.Verdict != "fix" {
+		t.Fatalf("session B review = %+v, want fix", rows["task-shared-b"].Review)
+	}
+}
+
 func TestRetroDeliveryDeduplicatesIdenticalClaims(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)
