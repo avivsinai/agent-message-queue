@@ -2,6 +2,13 @@
 
 package main
 
-func tryExchangeLock(string) (func(), bool, error) {
-	return func() {}, true, nil
+import (
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+)
+
+func tryExchangeLock(path string) (func(), bool, error) {
+	if !lock.AdvisoryLockAvailable() {
+		return func() {}, true, nil
+	}
+	return lock.TryExclusive(path)
 }

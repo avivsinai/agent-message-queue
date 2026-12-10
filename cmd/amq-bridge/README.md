@@ -185,12 +185,14 @@ group is killed at the timeout; the error includes its last stderr line.
 Transport missing exits 3 and timeout exits 4. A second exchange for the same
 root and peer refuses immediately with `bridge exchange busy` and exit 1: the
 next interval or the other side's exchange can finish it, so no operator action
-is required. Both sync and listen hold this per-peer lock. On platforms
-without process groups or interprocess locks, descendant cleanup and
-single-flight are not available.
+is required. Both sync and listen hold this per-peer lock wherever the platform
+provides interprocess locks. On platforms without process groups, descendant
+cleanup is not available.
 
-`listen --timeout <t>` closes a half-open standard input after an idle bound
-and exits 4, releasing the exchange lock. Zero disables that bound. The
+`listen --timeout <t>` interrupts a half-open standard input after an idle
+bound and exits 4, releasing the exchange lock. Unix duplicates stdin into a
+pollable descriptor and resets its read deadline after progress. Other
+platforms use close-based cancellation. Zero disables that bound. The
 configured `--interval` records the operator's cadence; it does not start a
 supervisor or an automatic dial loop.
 

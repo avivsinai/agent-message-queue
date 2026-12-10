@@ -8,8 +8,6 @@ import (
 	"io"
 	"os"
 	"strings"
-	"sync/atomic"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
@@ -75,7 +73,7 @@ func runSync(args []string) error {
 		if *timeout > 0 {
 			cfg.Timeout = *timeout
 		}
-		return runDialExchange(*root, *peerName, cfg)
+		return runDialExchange(*root, *peerName, cfg, os.Stdin)
 	}
 	return syncStdio(*root, *peerName, true, os.Stdin, os.Stdout)
 }
@@ -120,22 +118,7 @@ func runListen(args []string) error {
 	if *timeout == 0 {
 		return syncStdio(*root, *peerName, false, os.Stdin, os.Stdout)
 	}
-	return listenWithIdleTimeout(*root, *peerName, os.Stdin, *timeout)
-}
-
-func listenWithIdleTimeout(root, peer string, input *os.File, timeout time.Duration) error {
-	var expired atomic.Bool
-	timer := time.AfterFunc(timeout, func() {
-		expired.Store(true)
-		_ = input.Close()
-	})
-	defer timer.Stop()
-	reader := &idleResetReader{reader: input, reset: func() { timer.Reset(timeout) }}
-	err := syncStdio(root, peer, false, reader, os.Stdout)
-	if err != nil && expired.Load() {
-		return commandError{code: 4, err: fmt.Errorf("bridge listen idle timeout: %w", err)}
-	}
-	return err
+	return listenWithIdleTimeout(*root, *peerName, *timeout)
 }
 
 type idleResetReader struct {

@@ -4,6 +4,7 @@ package main
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -24,16 +25,14 @@ func TestDialTimeoutKillsTransportGroupAndPreservesStdin(t *testing.T) {
 	script := filepath.Join(dir, "fake-transport")
 	body := `#!/bin/bash
 printf '%s\n' "$@" > "$FAKE_ARGV"
-if [ "$1" = stdin-probe ]; then
-  if IFS= read -r extra; then echo drained > "$FAKE_STDIN"; else echo eof > "$FAKE_STDIN"; fi
-  exit 0
-fi
-if IFS= read -r -t 0 extra; then echo drained > "$FAKE_STDIN"; else echo eof > "$FAKE_STDIN"; fi
 echo "fake listener waiting" >&2
 echo "$$" >> "$FAKE_PIDS"
 sh -c 'echo $$ >> "$FAKE_PIDS"; exec sleep 30' &
 touch "$FAKE_READY"
-exec sleep 30
+while IFS= read -r line; do
+  case "$line" in *CALLER-STDIN-SENTINEL*) echo drained > "$FAKE_STDIN";; esac
+done
+echo eof > "$FAKE_STDIN"
 `
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
@@ -55,7 +54,10 @@ exec sleep 30
 		Argv: []string{script, "pod", "--"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Second,
 	}
 	result := make(chan error, 1)
-	go func() { result <- runDialExchange(cfg.Root, "linux", cfg) }()
+	callerInput, callerOutput := io.Pipe()
+	defer func() { _ = callerOutput.Close() }()
+	go func() { _, _ = callerOutput.Write([]byte("CALLER-STDIN-SENTINEL\n")) }()
+	go func() { result <- runDialExchange(cfg.Root, "linux", cfg, callerInput) }()
 	for deadline := time.Now().Add(time.Second); ; time.Sleep(5 * time.Millisecond) {
 		if _, err := os.Stat(ready); err == nil {
 			break
@@ -85,9 +87,9 @@ exec sleep 30
 	if string(args) != want {
 		t.Fatalf("argv = %q, want %q", args, want)
 	}
-	state, err := os.ReadFile(stdinState)
-	if err != nil || strings.TrimSpace(string(state)) != "eof" {
-		t.Fatalf("transport stdin = %q, %v; caller stdin must not be inherited", state, err)
+	state, readErr := os.ReadFile(stdinState)
+	if readErr == nil && strings.TrimSpace(string(state)) == "drained" {
+		t.Fatal("transport consumed the distinct caller-stdin sentinel")
 	}
 	raw, err := os.ReadFile(pids)
 	if err != nil {
@@ -98,7 +100,6 @@ exec sleep 30
 		if convErr != nil {
 			t.Fatal(convErr)
 		}
-		t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 			err := syscall.Kill(pid, 0)
 			if errors.Is(err, syscall.ESRCH) {

@@ -21,6 +21,7 @@ func TestDialChildExitDoesNotLeaveStderrWaitOrDescendant(t *testing.T) {
 	pidPath := filepath.Join(dir, "pid")
 	body := `#!/bin/sh
 sh -c 'echo $$ > "$1"; exec sleep 30' sh "$FAKE_PID" &
+while [ ! -s "$FAKE_PID" ]; do sleep 0.01; done
 exit 0
 `
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
@@ -38,7 +39,7 @@ exit 0
 	cfg := bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/bin/false",
 		Argv: []string{script}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Second}
 	started := time.Now()
-	err := runDialExchange(root, "linux", cfg)
+	err := runDialExchange(root, "linux", cfg, nil)
 	if err == nil || time.Since(started) > 3*time.Second {
 		t.Fatalf("child exit cleanup = %v after %s", err, time.Since(started))
 	}
@@ -50,7 +51,6 @@ exit 0
 	if convErr != nil {
 		t.Fatal(convErr)
 	}
-	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 	for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(10 * time.Millisecond) {
 		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return
