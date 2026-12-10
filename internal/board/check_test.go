@@ -811,6 +811,17 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		t.Fatalf("published idle seat ready work = %+v, want %q", problems, wantSeatCmd)
 	}
 
+	// A local dispatch lead selects the coordinated work thread: neither a
+	// direct bead claim nor this machine's absolute tracker path leaks out.
+	problems, err = CheckDispatch(checkModel, DefaultConfig(), now, true)
+	if err != nil || len(problems) != 1 || !strings.Contains(problems[0].Text, "Run `amq dispatch next`") || strings.Contains(problems[0].Text, wantSeatCmd) || strings.Contains(problems[0].Text, dbPath) {
+		t.Fatalf("configured idle-seat dispatch remedy = %+v, err=%v", problems, err)
+	}
+	// Next-view claim actions remain independent of the public floor text.
+	if !strings.Contains(cards[0].Actions[1].Command, wantNextCmd) {
+		t.Fatal("the generic dispatch remedy changed other card actions")
+	}
+
 	// An idle seat with an open todo is not free.
 	checkModel.openWork = []openWorkAsk{{Key: "k-todo", Kind: "todo", Subject: "Active task", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-10 * time.Minute)}}
 	problems, err = Check(checkModel, DefaultConfig(), now)

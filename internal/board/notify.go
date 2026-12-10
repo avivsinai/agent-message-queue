@@ -30,6 +30,9 @@ type InputRunner interface {
 type NotifyPlan struct {
 	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
 	AfterServiceGap bool
+	// DispatchNext is the command layer's fresh project dispatch.lead fact.
+	// It selects only the idle-seat remedy, not the availability of work.
+	DispatchNext bool
 	// PullWork reads the project lead and the first claimable fleet item.
 	PullWork        func(context.Context) (lead, item string, err error)
 	Sender, Session string
@@ -132,7 +135,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if err := state.EvidenceError(); err != nil {
 				readErr = err
 			} else {
-				report.Problems, report.Err = Check(report.Model, plan.Config, report.Model.GeneratedAt)
+				report.Problems, report.Err = CheckDispatch(report.Model, plan.Config, report.Model.GeneratedAt, plan.DispatchNext)
 			}
 			report.Evaluated = readErr == nil
 		}
@@ -212,7 +215,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					lead, item := pullWork()
 					if item != "" && lead != "" && lead != problem.Handle {
 						problem.CardID = "bead:" + item
-						problem.Text = fmt.Sprintf("%s is idle while fleet work is ready: %s", participantLabel(Participant{Session: problem.Session, Handle: problem.Handle}), item)
+						problem.Text = fmt.Sprintf("%s is idle while fleet work is ready: %s. Run `amq dispatch next`", participantLabel(Participant{Session: problem.Session, Handle: problem.Handle}), item)
 						pullable = true
 					}
 				}
