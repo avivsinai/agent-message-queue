@@ -204,6 +204,47 @@ func TestRetroReviewsAssignCyclesByFirstReview(t *testing.T) {
 	}
 }
 
+// Regression (#2158 review): late delivery-quality evidence must not reopen
+// a retro cycle whose first review is inside the window.
+func TestRetroReviewsExcludeLateDeliveryQualityEvidence(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	since, until := created.Add(10*time.Minute), created.Add(30*time.Minute)
+	modelHistoryEvent(t, &state, created, "late-delivery", "alpha", "alpha-1", "handoff", 10,
+		modelHistoryDelivery("t-late-review", strings.Repeat("e", 40), "S"))
+	modelHistoryEvent(t, &state, created, "late-fix", "alpha", "alpha-lead", "review_response", 20,
+		modelHistoryReview("t-late-review", "fix", 1, false, modelHistoryTag("X1", "high", true)))
+	// A redelivery gives the late pass a fresh model review cycle. Retro keys
+	// both reviews to the same task, SHA, and round if the cutoff is removed.
+	modelHistoryEvent(t, &state, created, "late-redelivery", "alpha", "alpha-1", "handoff", 35,
+		modelHistoryDelivery("t-late-review", strings.Repeat("e", 40), "S"))
+	modelHistoryEvent(t, &state, created, "late-pass", "alpha", "alpha-lead", "review_response", 40,
+		modelHistoryReview("t-late-review", "pass", 1, false, modelHistoryTag("X2", "low", true)))
+
+	history, err := state.ModelHistory(since, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(history.Report.Models) != 1 || history.Report.Models[0].Tasks.Delivered != 1 || history.Report.Models[0].Tasks.AwaitingReview != 0 {
+		t.Fatalf("late review did not settle the delivery cohort: %+v", history.Report.Models)
+	}
+	counts := map[string]int{}
+	for _, miss := range history.Report.Models[0].Tagged {
+		counts[miss.Miss] = miss.Count
+	}
+	if counts["X1"] != 1 || counts["X2"] != 1 {
+		t.Fatalf("delivery quality lost late findings: %+v", history.Report.Models[0].Tagged)
+	}
+
+	report, err := state.RetroReviewReport(since, until)
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := retroReviewSeatFor(t, report, "alpha", "alpha-lead")
+	if row.N != 1 || row.ChangesRequested != 1 || row.Go != 0 || row.VerdictConflicts != 0 {
+		t.Fatalf("late review changed the retro cycle: %#v", row)
+	}
+}
+
 func TestRetroReviewsErrorReturnsUnknownSeats(t *testing.T) {
 	report, err := (Snapshot{}).RetroReviewReport(time.Time{}, time.Time{})
 	if err == nil || report.Seats != nil {

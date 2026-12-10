@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.249.0 # x-release-please-version
+version: 0.250.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -61,7 +61,7 @@ cannot give a useful summary; older findings do not need it.
 
 ## Measure a template quality change
 
-After the owner approves a coder-template edit and it is applied, track exactly one open todo labelled `quality-change` across the fleet. Copy the baseline from the model report. Times are RFC 3339; `baseline_rate` is the miss count divided by `baseline_n` delivered tasks.
+After the owner approves a coder-template edit and it is applied, track exactly one open todo labelled `quality-change` across the fleet. Copy the baseline from the model report. Times are RFC 3339; `baseline_n` is the sum of `delivered - awaiting_review` for the model's size-all rows, and `baseline_rate` is its miss count divided by that settled task count. A miss rate can exceed 100%: 31 findings over 30 settled tasks is 103.3%. The text report shows the finding and settled-task counts beside each rate.
 
 ```sh
 amq send --to alice --kind todo --labels quality-change \

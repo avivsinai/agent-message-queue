@@ -44,10 +44,10 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 			if model.Model != change.Model || (model.Size != "" && model.Size != "all") {
 				continue
 			}
-			metrics.WindowTasks += model.Tasks.Delivered
+			metrics.WindowTasks += model.Tasks.Delivered - model.Tasks.AwaitingReview
 			// The exact window starts at Started. This is a lower bound on
 			// tasks through now when the report ends before the current clock.
-			metrics.TasksSinceStart += model.Tasks.Delivered
+			metrics.TasksSinceStart += model.Tasks.Delivered - model.Tasks.AwaitingReview
 			for _, miss := range model.Tagged {
 				if miss.Miss == change.Miss {
 					metrics.WindowFindings += miss.Count
@@ -91,7 +91,7 @@ func (s Snapshot) ModelGate(report ModelsReport, gate string, now time.Time) (Mo
 		tasks := 0
 		for _, model := range report.Models {
 			if model.Size == "" || model.Size == "all" {
-				tasks += model.Tasks.Delivered
+				tasks += model.Tasks.Delivered - model.Tasks.AwaitingReview
 			}
 		}
 		if tasks >= ModelsAuditTaskThreshold {
