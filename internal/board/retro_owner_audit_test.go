@@ -125,6 +125,29 @@ func TestProjectOwnerAuditsUnknownReasons(t *testing.T) {
 				f.t.Fatal(err)
 			}
 		}},
+		{"sent kind mismatch", "not_owner", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+			path := f.root + "/agents/user/outbox/sent/" + decision + ".md"
+			sent, err := format.ReadMessageFile(path)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			sent.Header.Kind = format.KindTodo
+			data, err := sent.Marshal()
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			if _, err := f.files.WriteFileAtomic("agents/user/outbox/sent", decision+".md", data, 0o600); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
+		{"sent thread mismatch", "not_owner", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
+			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+			key := f.root + "#" + decision
+			message := f.state.Messages[key]
+			message.Thread = "different-thread"
+			f.state.Messages[key] = message
+		}},
 		{"forged board context", "not_owner", "", 0, func(f *ownerAuditFixture, reviewed, decision string) {
 			f.decision(decision, reviewed, "demo", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
 			key := f.root + "#" + decision
