@@ -62,7 +62,7 @@
   {{else}}<div class="empty"><h2>No seat has recent evidence.</h2><p>Every mailbox is dormant.{{if .Dormant}} {{.Dormant}}.{{end}} The wake and presence observations of each session sit under Wake and presence observations, below.</p></div>{{end}}{{if .Sessions}}</div>{{end}}
   {{if .RemovableWorktrees}}<section class="floor-worktrees" aria-labelledby="floor-removable-worktrees">
     <h2 class="floor-session-head" id="floor-removable-worktrees">Removable worktrees <span class="stage-count">{{len .RemovableWorktrees}} merged, clean</span></h2>
-    <ul class="removable-worktrees">{{range .RemovableWorktrees}}<li><span class="worktree-path">{{.Label}}</span> · <span class="worktree-seat">{{if .Seat}}added by {{.Seat}}{{else}}seat unknown{{end}}</span> · <code class="worktree-cmd">{{.Command}}</code> <span class="worktree-seat">(Run from the project folder)</span> <button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy remove command for {{.Label}}">Copy</button></li>{{end}}</ul>
+    <ul class="removable-worktrees">{{range .RemovableWorktrees}}<li><span class="worktree-path">{{.Label}}</span> · <span class="worktree-seat">{{if .Seat}}added by {{.Seat}}{{else}}seat unknown{{end}}</span> · {{if .Command}}<code class="worktree-cmd">{{.Command}}</code> <span class="worktree-seat">(Run from the project folder)</span> <button type="button" class="copy" data-command="{{.Command}}" aria-label="Copy remove command for {{.Label}}">Copy</button>{{else}}<span class="worktree-note">{{.Reason}}</span>{{end}}</li>{{end}}</ul>
   </section>{{end}}
   <div class="flow-notes">
   {{range .Unreachable}}<p class="coverage-note">{{.}}</p>{{end}}

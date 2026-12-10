@@ -135,6 +135,9 @@ func publicPathModel(m Model) Model {
 		m.RemovableWorktrees[i].Label = publicWorktreeLabel(m.RemovableWorktrees[i])
 		if ValidHarnessID(filepath.Base(m.RemovableWorktrees[i].Path)) {
 			m.RemovableWorktrees[i].RemoveCommand = ""
+			if m.RemovableWorktrees[i].RemoveReason == "" {
+				m.RemovableWorktrees[i].RemoveReason = privateWorktreeIDReason
+			}
 		}
 		m.RemovableWorktrees[i].Path = projectLabel("", m.RemovableWorktrees[i].Path)
 	}

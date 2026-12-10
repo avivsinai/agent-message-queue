@@ -688,6 +688,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				if tc.name == "root/pane-json" {
 					expected = "in_flight"
 				}
+				if tc.name == "root/html" || tc.name == "floor/text" || tc.name == "floor/json" {
+					expectPublicContent(t, "native-ID worktree reason", out, "No copy command: the folder name is a private session ID. Run `git worktree list` in the project folder.", false)
+				}
 				if tc.name == "root/html" {
 					expectPrivacyProjectHeader(t, sweep, out)
 				}

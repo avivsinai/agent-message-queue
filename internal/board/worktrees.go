@@ -22,8 +22,11 @@ type RemovableWorktree struct {
 	Branch        string `json:"branch,omitempty"`
 	Seat          string `json:"seat,omitempty"`
 	SeatSource    string `json:"seat_source,omitempty"`
-	RemoveCommand string `json:"remove_command"`
+	RemoveCommand string `json:"remove_command,omitempty"`
+	RemoveReason  string `json:"remove_reason,omitempty"`
 }
+
+const privateWorktreeIDReason = "No copy command: the folder name is a private session ID. Run `git worktree list` in the project folder."
 
 const maxLaunchRecordBytes = 1 << 20
 
@@ -64,7 +67,7 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 			continue
 		}
 		removeCommand, ok := removeWorktreeCommand(m.Dir, entry.Path)
-		if !ok {
+		if !ok && !ValidHarnessID(filepath.Base(canonicalWorktreePath(entry.Path))) {
 			continue
 		}
 		item := RemovableWorktree{
@@ -72,6 +75,9 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 			Commit:        entry.Commit,
 			Branch:        entry.Branch,
 			RemoveCommand: removeCommand,
+		}
+		if !ok {
+			item.RemoveReason = privateWorktreeIDReason
 		}
 		if seat, ok := singleSeat(launchSeats[entry.Path]); ok {
 			item.Seat = seat
@@ -92,6 +98,15 @@ func removeWorktreeCommand(projectDir, path string) (string, bool) {
 	path = canonicalWorktreePath(path)
 	if ValidHarnessID(filepath.Base(path)) {
 		return "", false
+	}
+	projectRoot := canonicalWorktreePath(projectDir)
+	if projectRoot != "" {
+		if rel, err := filepath.Rel(projectRoot, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			argv := workspace.RemoveCommandArgv(projectDir, path)
+			if argv != nil {
+				return Quote(argv), true
+			}
+		}
 	}
 	home, _ := os.UserHomeDir()
 	home = canonicalWorktreePath(home)

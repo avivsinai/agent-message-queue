@@ -26,6 +26,14 @@ func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
 	if !ok || command != `git worktree remove -- "$HOME"/own-wt` || strings.Contains(command, "alice") {
 		t.Fatalf("home worktree command = %q, %v", command, ok)
 	}
+	inside := filepath.Join(home, "proj", ".worktrees", "kit")
+	if err := os.MkdirAll(inside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	command, ok = removeWorktreeCommand(filepath.Join(home, "proj"), inside)
+	if !ok || command != "git worktree remove -- ./.worktrees/kit" {
+		t.Fatalf("project-relative worktree command = %q, %v", command, ok)
+	}
 	native := filepath.Join(home, ".claude", "worktrees", "aaaaaaaa-0000-4000-8000-000000000001")
 	if command, ok := removeWorktreeCommand(t.TempDir(), native); ok || command != "" {
 		t.Fatalf("native-ID worktree acquired an executable public command %q", command)
@@ -382,6 +390,44 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	}
 	if info, err := os.Stat(wtMergedClean); err != nil || !info.IsDir() {
 		t.Fatalf("printed command removed the wrong worktree: %v", err)
+	}
+
+	nativeID := "aaaaaaaa-0000-4000-8000-000000000001"
+	nativePath := filepath.Join(tmp, "worktrees", nativeID)
+	runGit(repo, "worktree", "add", "--detach", nativePath, "origin/main")
+	nativeModel := Model{Dir: repo, GeneratedAt: now, Stations: []Station{}}
+	nativeView, err := SelectView(ctx, "floor", state, &nativeModel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var nativeRow *RemovableWorktree
+	for i := range nativeModel.RemovableWorktrees {
+		if nativeModel.RemovableWorktrees[i].Path == nativePath {
+			nativeRow = &nativeModel.RemovableWorktrees[i]
+		}
+	}
+	if nativeRow == nil || nativeRow.RemoveReason != privateWorktreeIDReason || nativeRow.RemoveCommand != "" {
+		t.Fatalf("native-ID worktree row = %+v", nativeModel.RemovableWorktrees)
+	}
+	var nativeHTML, nativeText bytes.Buffer
+	if err := WriteHTML(&nativeHTML, nativeModel, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := nativeView.WriteText(&nativeText, nativeModel); err != nil {
+		t.Fatal(err)
+	}
+	nativeJSON, err := json.Marshal(nativeModel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeLabel := "worktrees/" + opaqueContainerRef("cwd", nativeID).String()
+	for _, output := range []string{nativeHTML.String(), nativeText.String(), string(nativeJSON)} {
+		if !strings.Contains(output, nativeLabel) || !strings.Contains(output, privateWorktreeIDReason) || strings.Contains(output, nativeID) {
+			t.Fatalf("native-ID worktree output lost its row or reason: %s", output)
+		}
+	}
+	if strings.Contains(nativeHTML.String(), `<code class="worktree-cmd"></code>`) || strings.Contains(nativeHTML.String(), `aria-label="Copy remove command for `+nativeLabel+`"`) {
+		t.Fatalf("native-ID worktree has empty command controls: %s", nativeHTML.String())
 	}
 
 	// git -C changes the base for a relative

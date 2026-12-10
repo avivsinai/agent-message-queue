@@ -748,7 +748,11 @@ func writeFloor(b *strings.Builder, m Model, now time.Time, overview bool) {
 			if s := clean(wt.Seat); s != "" {
 				seat = "added by " + s
 			}
-			fmt.Fprintf(b, "    %s · %s · %s (%s)\n", clean(wt.Label), seat, clean(wt.RemoveCommand), projectFolderHint)
+			if wt.RemoveCommand != "" {
+				fmt.Fprintf(b, "    %s · %s · %s (%s)\n", clean(wt.Label), seat, clean(wt.RemoveCommand), projectFolderHint)
+			} else {
+				fmt.Fprintf(b, "    %s · %s · %s\n", clean(wt.Label), seat, clean(wt.RemoveReason))
+			}
 		}
 	}
 }
