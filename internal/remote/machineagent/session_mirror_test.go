@@ -680,6 +680,48 @@ func TestMirrorPeoplePostsOnlyPersonTurns(t *testing.T) {
 	}
 }
 
+// A session's mirror mode outlives its binding: the session restarts and
+// attaches again under the same name in the mode it chose. Regression: the
+// end of a binding removed the whole mirror directory, mode markers too, so
+// a restarted session was back to on and posted agent turns again.
+func TestMirrorModeSurvivesTheEndOfItsBinding(t *testing.T) {
+	f := newMirrorFixture(t)
+	if err := mirror.SetMode("alpha", mirror.ModePeople); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := mirror.DirFor("alpha")
+	if _, err := os.Stat(filepath.Join(dir, "state.json")); err != nil {
+		t.Fatalf("no mirror state before the end: %v", err)
+	}
+	if _, err := binding.Retire(binding.RemovedEnded, func(b binding.Binding) bool { return b.Name == "alpha" }); err != nil {
+		t.Fatal(err)
+	}
+	if !f.s.dropGoneMirrors(map[string]bool{}, f.now.Add(time.Second)) {
+		t.Fatal("the ended binding's mirror was not dropped")
+	}
+	if got := mirror.ModeOf(dir); got != mirror.ModePeople {
+		t.Fatalf("mode after the end = %s; want people", got)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "state.json")); !os.IsNotExist(err) {
+		t.Fatalf("the ended binding's mirror state was kept: %v", err)
+	}
+
+	if err := binding.WriteNamed(f.b); err != nil { // the session attaches again
+		t.Fatal(err)
+	}
+	if got := f.tick(2); len(got) != 0 { // first sight: at transcript end
+		t.Fatalf("attaching again posted %q", got)
+	}
+	f.add(f.userLine("doorbell", "p-doorbell", 10, harness.Doorbell, nil), f.assistantLine("m-doorbell", 11, "end_turn", textBlock("Agent answer.")))
+	if got := f.tick(11); len(got) != 0 {
+		t.Fatalf("agent turn after the restart posted %q; want nothing", got)
+	}
+	f.add(f.userLine("person", "p-person", 20, "ship", nil), f.assistantLine("m-person", 21, "end_turn", textBlock("Shipped.")))
+	if got, want := f.tick(21), []string{"post: ▶ ship\n✓ 1s\nShipped."}; !slices.Equal(got, want) {
+		t.Fatalf("person turn after the restart posted %q; want %q", got, want)
+	}
+}
+
 // Review of the mirror: the "earlier turns" note of a backlog's turn was
 // lost at the post's next edit.
 func TestMirrorEditKeepsEarlierNote(t *testing.T) {

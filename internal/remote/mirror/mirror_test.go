@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
 )
 
@@ -433,6 +434,57 @@ func TestMirrorModeFailureKeepsAnExclusion(t *testing.T) {
 	_ = writeMode(dir, ModePeople) // a directory is not a usable people marker
 	if got := ModeOf(dir); got == ModeOn {
 		t.Fatal("failed off to people transition exposed on mode")
+	}
+}
+
+// ClearState keeps exactly the files a mode switch writes, so a new mode
+// file that ClearState does not know fails here, not as a lost mode.
+func TestClearStateKeepsOnlyTheMode(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	names := func(dir string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, e := range entries {
+			out = append(out, e.Name())
+		}
+		return out
+	}
+	state := func(dir string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Join(dir, "posted"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range []string{"state.json", "progress.json", filepath.Join("posted", "t1.json")} {
+			if err := os.WriteFile(filepath.Join(dir, f), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+
+	if err := SetMode("alpha", ModePeople); err != nil {
+		t.Fatal(err)
+	}
+	chosen, _ := DirFor("alpha")
+	mode := names(chosen)
+	state(chosen)
+	if err := ClearState(chosen); err != nil {
+		t.Fatal(err)
+	}
+	if got := names(chosen); !slices.Equal(got, mode) || ModeOf(chosen) != ModePeople {
+		t.Fatalf("left %v, mode %s; want %v, people", got, ModeOf(chosen), mode)
+	}
+
+	never, _ := DirFor("beta") // never switched: nothing to keep
+	state(never)
+	if err := ClearState(never); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(never); !os.IsNotExist(err) {
+		t.Fatalf("a directory with no mode stayed: %v", err)
 	}
 }
 

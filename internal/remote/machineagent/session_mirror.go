@@ -37,7 +37,8 @@ import (
 //	posted/<turn>    the claim of one turn's post, created before the post;
 //	                 a claim with no event id is never posted or edited again
 //	carrier/<msg_id> a frame the native carrier sent (mirror.RecordCarried)
-//	off, people      the owner's selected mirror mode
+//	off, people      the owner's selected mirror mode; with switched and
+//	                 switched.lock, kept when the binding ends (ClearState)
 //
 // A post is claimed before it is sent, and an unknown send outcome is never
 // retried: a lost post is acceptable for a view, a duplicate is not. An edit
@@ -279,8 +280,9 @@ func (s *Agent) mirrorTick(now time.Time) (p pace) {
 }
 
 // dropGoneMirrors posts the open turn of each binding that is gone or ended
-// as "session ended", then removes its state, claims and carrier records.
-// A post proved not sent keeps them for the next tick; done is false then.
+// as "session ended", then removes its state, claims and carrier records
+// but keeps its mirror mode (mirror.ClearState). A post proved not sent
+// keeps them for the next tick; done is false then.
 func (s *Agent) dropGoneMirrors(served map[string]bool, now time.Time) (done bool) {
 	root, err := mirror.Root()
 	if err != nil {
@@ -314,7 +316,7 @@ func (s *Agent) dropGoneMirrors(served map[string]bool, now time.Time) (done boo
 				continue
 			}
 		}
-		_ = os.RemoveAll(dir)
+		_ = mirror.ClearState(dir)
 		delete(s.mirrors.scans, name)
 		delete(s.mirrors.backoff, name)
 		delete(s.mirrors.seen, name)
