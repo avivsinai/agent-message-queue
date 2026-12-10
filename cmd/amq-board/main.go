@@ -440,10 +440,11 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 		read = boardusage.Read
 	}
 	rep := read(cfg, env.Now(), roots, mapping)
+	observations := rep.ModelObservations(mapping)
 	if limits != nil {
 		rep = board.WithPlanLimits(rep, <-limits, env.Now())
 	}
-	return board.WithUsage(m, rep, mapping)
+	return board.WithUsageModelObservations(m, rep, mapping, observations)
 }
 
 // worktreeTimeout bounds the one command usage runs, well inside a source's
