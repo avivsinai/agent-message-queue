@@ -1,0 +1,297 @@
+package board
+
+import (
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+)
+
+// RetroDeliveryReport is the read-only delivery cohort and its join coverage.
+type RetroDeliveryReport struct {
+	Schema         int                 `json:"schema"`
+	Since          time.Time           `json:"since"`
+	Until          time.Time           `json:"until"`
+	HistoryCovered bool                `json:"history_covered"`
+	HistoryReason  string              `json:"history_reason,omitempty"`
+	Rows           []RetroDeliveryRow  `json:"rows"`
+	Seats          []RetroDeliverySeat `json:"seats"`
+}
+
+// RetroDeliveryRow carries public delivery evidence only. RepositoryRoots and
+// the native task namespace remain private join inputs, not output fields.
+type RetroDeliveryRow struct {
+	Task            string               `json:"task"`
+	DeliveryEventID string               `json:"delivery_event_id"`
+	Seat            string               `json:"seat"`
+	RepoLabel       *string              `json:"repo_label"`
+	Repository      *string              `json:"repository"`
+	SHA             *string              `json:"sha"`
+	Size            *string              `json:"size"`
+	DeliveredAt     time.Time            `json:"delivered_at"`
+	CI              *RetroDeliveryCI     `json:"ci"`
+	Review          *RetroDeliveryReview `json:"review"`
+	Reasons         []string             `json:"reasons"`
+}
+
+// RetroDeliveryCI is an exact repository-and-SHA CI match. Retries is null
+// when native run IDs or the complete check set are unavailable.
+type RetroDeliveryCI struct {
+	Verdict string `json:"verdict"`
+	Retries *int   `json:"retries"`
+}
+
+// RetroDeliveryReview is the latest accepted review cycle for one delivery.
+type RetroDeliveryReview struct {
+	Verdict    string    `json:"verdict"`
+	Round      int       `json:"round"`
+	Reviewer   string    `json:"reviewer"`
+	ReviewedAt time.Time `json:"reviewed_at"`
+	EventIDs   []string  `json:"event_ids"`
+}
+
+// RetroDeliverySeat separates CI coverage from review coverage for one seat.
+type RetroDeliverySeat struct {
+	Seat    string                `json:"seat"`
+	CI      RetroDeliveryCoverage `json:"ci"`
+	Reviews RetroDeliveryCoverage `json:"reviews"`
+}
+
+// RetroDeliveryCoverage counts exact matches against all cohort deliveries.
+type RetroDeliveryCoverage struct {
+	Matched int `json:"matched"`
+	Total   int `json:"total"`
+}
+
+type retroDeliveryTaskKey struct{ namespace, task string }
+
+type retroDeliveryRepo struct {
+	label, repository, reason string
+	declared                  bool
+}
+
+type retroDeliveryRepoKey struct {
+	seat usage.RosterKey
+	at   time.Time
+}
+
+type retroDeliveryReviewState struct {
+	joinable    bool
+	ambiguous   bool
+	latestRound int
+	rounds      map[int]*retroDeliveryReviewRound
+}
+
+type retroDeliveryReviewRound struct {
+	verdict  string
+	reviewer string
+	at       time.Time
+	ids      []string
+}
+
+// deliveryHistory selects deliveries in [since, until) but retains their
+// later evidence through the caller's clock, including for compare windows.
+func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDeliveryReport {
+	report := RetroDeliveryReport{
+		Schema: 1, Since: since.UTC(), Until: until.UTC(),
+		Rows: []RetroDeliveryRow{}, Seats: []RetroDeliverySeat{},
+	}
+	if since.IsZero() || until.IsZero() || through.IsZero() || !since.Before(until) || until.After(through) {
+		report.HistoryReason = "history_unavailable"
+		return report
+	}
+	history, err := s.ModelHistory(since, through)
+	if err != nil {
+		report.HistoryReason = "history_unavailable"
+		return report
+	}
+	report.HistoryCovered = history.Report.Window.Covered
+	report.HistoryReason = history.Report.Window.UnknownCode
+	if !report.HistoryCovered && report.HistoryReason == "" {
+		report.HistoryReason = "history_incomplete"
+	}
+	ci := newRetroDeliveryCIIndex(s.Input.Results)
+	repos := map[retroDeliveryRepoKey]retroDeliveryRepo{}
+	current := map[retroDeliveryTaskKey]int{}
+	reviews := map[int]*retroDeliveryReviewState{}
+	seats := map[string]*RetroDeliverySeat{}
+	events := append(append([]modelEvent(nil), history.events...), history.deliveryAttempts...)
+	sort.Slice(events, func(i, j int) bool {
+		a, b := events[i], events[j]
+		if !a.at.Equal(b.at) {
+			return a.at.Before(b.at)
+		}
+		if a.kind != b.kind {
+			return a.kind < b.kind
+		}
+		if a.messageID != b.messageID {
+			return a.messageID < b.messageID
+		}
+		if a.task != b.task {
+			return a.task < b.task
+		}
+		return a.namespace < b.namespace
+	})
+	for _, event := range events {
+		key := retroDeliveryTaskKey{namespace: event.namespace, task: event.task}
+		switch event.kind {
+		case modelEventDelivered:
+			current[key] = -1
+			if event.at.Before(since) || !event.at.Before(until) {
+				continue
+			}
+			row := RetroDeliveryRow{
+				Task: event.task, DeliveryEventID: event.messageID, Seat: event.seat.Handle,
+				Size: event.size, DeliveredAt: event.at, Reasons: []string{},
+			}
+			joinable := event.taskLink && event.namespace != ""
+			if joinable {
+				current[key] = len(report.Rows)
+			} else {
+				if !event.taskLink {
+					row.Reasons = append(row.Reasons, "task_link_unavailable")
+				}
+				if event.namespace == "" {
+					row.Reasons = append(row.Reasons, "task_namespace_unavailable")
+				}
+			}
+			repoKey := retroDeliveryRepoKey{seat: event.seat, at: event.at}
+			repo, ok := repos[repoKey]
+			if !ok {
+				repo = s.retroDeliveryRepo(event)
+				repos[repoKey] = repo
+			}
+			if repo.declared {
+				row.RepoLabel = modelStringPointer(repo.label)
+			}
+			if repo.repository != "" {
+				row.Repository = modelStringPointer(repo.repository)
+			}
+			if event.sha == "" {
+				row.Reasons = append(row.Reasons, "sha_unavailable")
+			} else {
+				row.SHA = modelStringPointer(event.sha)
+			}
+			if repo.reason != "" {
+				row.Reasons = append(row.Reasons, repo.reason)
+			} else if row.SHA != nil {
+				result := ci.lookup(repo.repository, event.sha)
+				row.CI = result.ci
+				row.Reasons = append(row.Reasons, result.reasons...)
+			}
+			reviews[len(report.Rows)] = &retroDeliveryReviewState{joinable: joinable, rounds: map[int]*retroDeliveryReviewRound{}}
+			report.Rows = append(report.Rows, row)
+		case modelEventReviewed:
+			index, ok := current[key]
+			if !ok || index < 0 || !event.taskLink || event.namespace == "" {
+				continue
+			}
+			reviews[index].add(event)
+		}
+	}
+	for i := range report.Rows {
+		row := &report.Rows[i]
+		review := reviews[i]
+		switch {
+		case review.ambiguous:
+			row.Reasons = append(row.Reasons, "ambiguous_review")
+		case review.latestRound > 0:
+			row.Review = review.public()
+		case review.joinable:
+			row.Reasons = append(row.Reasons, "not_reviewed")
+		}
+		sort.Strings(row.Reasons)
+		seat := seats[row.Seat]
+		if seat == nil {
+			seat = &RetroDeliverySeat{Seat: row.Seat}
+			seats[row.Seat] = seat
+		}
+		seat.CI.Total++
+		seat.Reviews.Total++
+		if row.CI != nil {
+			seat.CI.Matched++
+		}
+		if row.Review != nil {
+			seat.Reviews.Matched++
+		}
+	}
+	handles := make([]string, 0, len(seats))
+	for handle := range seats {
+		handles = append(handles, handle)
+	}
+	sort.Strings(handles)
+	for _, handle := range handles {
+		report.Seats = append(report.Seats, *seats[handle])
+	}
+	return report
+}
+
+func (s Snapshot) retroDeliveryRepo(event modelEvent) retroDeliveryRepo {
+	declaration := s.ModelAt(event.seat, event.at)
+	if declaration.Repo == nil || *declaration.Repo == "" {
+		return retroDeliveryRepo{reason: "repo_unavailable"}
+	}
+	if filepath.Clean(*declaration.Repo) == "." {
+		return retroDeliveryRepo{reason: "repo_unavailable"}
+	}
+	label := modelRepoName(declaration.Repo)
+	repository, reason := s.retroRepositoryName(*declaration.Repo)
+	return retroDeliveryRepo{label: label, repository: repository, reason: reason, declared: true}
+}
+
+func (s Snapshot) retroRepositoryName(root string) (string, string) {
+	root = filepath.Clean(root)
+	matches := map[string]bool{}
+	for _, result := range s.Input.Results {
+		for path, repository := range result.Result.RepositoryRoots {
+			if filepath.Clean(path) != root || !canonicalRetroRepository(repository) {
+				continue
+			}
+			matches[repository] = true
+		}
+	}
+	if len(matches) == 1 {
+		for repository := range matches {
+			return repository, ""
+		}
+	}
+	if len(matches) > 1 {
+		return "", "repo_ambiguous"
+	}
+	return "", "repo_not_tracked"
+}
+
+func canonicalRetroRepository(repository string) bool {
+	normalized := NormalizeRepos([]string{repository})
+	return len(normalized) == 1 && normalized[0] == repository
+}
+
+func (r *retroDeliveryReviewState) add(event modelEvent) {
+	cycle := r.rounds[event.round]
+	if cycle == nil {
+		cycle = &retroDeliveryReviewRound{ids: []string{}}
+		r.rounds[event.round] = cycle
+	}
+	if cycle.verdict != "" && cycle.verdict != event.verdict {
+		r.ambiguous = true
+	}
+	cycle.verdict = event.verdict
+	if !event.at.Before(cycle.at) {
+		cycle.at, cycle.reviewer = event.at, event.seat.Handle
+	}
+	cycle.ids = append(cycle.ids, event.messageID)
+	if event.round > r.latestRound {
+		r.latestRound = event.round
+	}
+}
+
+func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {
+	cycle := r.rounds[r.latestRound]
+	ids := append([]string(nil), cycle.ids...)
+	sort.Strings(ids)
+	return &RetroDeliveryReview{
+		Verdict: cycle.verdict, Round: r.latestRound, Reviewer: cycle.reviewer,
+		ReviewedAt: cycle.at, EventIDs: ids,
+	}
+}
