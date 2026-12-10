@@ -54,6 +54,18 @@ func TestDuplicateKeyContractsGolden(t *testing.T) {
 			refusal + `invalid: duplicate key "x"`,
 			strict + `decode launch intent v1: duplicate key "x" at $[0] (code=duplicate_json_key)`,
 		}, [4]string{}},
+		{"nested empty key", `{"":{"a":1,"a":2}}`, [4]string{
+			wrap + `parse context JSON: duplicate key "context..a"`,
+			strError + `key "": body keys are [a-z0-9_]`,
+			refusal + `invalid: key "": command keys are [a-z0-9_]`,
+			strict + `decode launch intent v1: duplicate key "a" at $. (code=duplicate_json_key)`,
+		}, [4]string{}},
+		{"empty key", `{"":1,"":2}`, [4]string{
+			wrap + `parse context JSON: duplicate key "context."`,
+			strError + `key "": body keys are [a-z0-9_]`,
+			refusal + `invalid: key "": command keys are [a-z0-9_]`,
+			strict + `decode launch intent v1: duplicate key "" at $ (code=duplicate_json_key)`,
+		}, [4]string{}},
 		{"second array element", `[{},{"x":1,"x":2}]`, [4]string{
 			wrap + `parse context JSON: want a JSON object`,
 			strError + `duplicate key "x"`,

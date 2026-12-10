@@ -34,10 +34,8 @@ func (p *JSONKeyPath) String() string {
 		switch {
 		case segment.array:
 			fmt.Fprintf(&builder, "[%d]", segment.index)
-		case segment.key != "":
-			if segment.parent != nil {
-				builder.WriteByte('.')
-			}
+		case segment.parent != nil:
+			builder.WriteByte('.')
 			builder.WriteString(segment.key)
 		}
 	}
