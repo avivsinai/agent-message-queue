@@ -425,24 +425,13 @@ func sameWorktreePath(left, right string) bool {
 }
 
 func observeWorktree(ctx context.Context, projectRoot string, record gitWorktreeRecord, path string) (WorktreeFacts, error) {
-	// Public callers already canonicalize these paths. Keep direct internal
-	// observation honest too: aliases as caller spelling are normalized here,
-	// but the literal administrative backlink still has to name the real
-	// declared checkout and never a metadata alias inside it.
-	projectRoot, err := filepath.EvalSymlinks(projectRoot)
-	if err != nil {
-		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot resolve the project checkout: %v", err)
-	}
-	path, err = filepath.EvalSymlinks(path)
-	if err != nil {
-		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot resolve the registered checkout: %v", err)
-	}
-	actual, err := worktreeGitIdentity(ctx, path)
+	// Keep the canonical declaration as the comparison anchor. If the path
+	// changes after validation, its differently rooted identity must fail.
+	project, err := worktreeGitIdentity(ctx, projectRoot)
 	if err != nil {
 		return WorktreeFacts{}, err
 	}
-	var project worktreeGitAdmin
-	project, err = worktreeGitIdentity(ctx, projectRoot)
+	actual, err := worktreeGitIdentity(ctx, path)
 	if err != nil {
 		return WorktreeFacts{}, err
 	}

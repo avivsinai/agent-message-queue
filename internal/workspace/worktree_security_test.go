@@ -350,7 +350,11 @@ func TestWorktreeStatusDoesNotRunSubmoduleFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	facts, err := observeWorktree(context.Background(), repo.Dir, gitWorktreeRecord{Path: repo.Dir}, repo.Dir)
+	root, err := filepath.EvalSymlinks(repo.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := observeWorktree(context.Background(), root, gitWorktreeRecord{Path: root}, root)
 	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("status executed a submodule filter; facts = %+v", facts)
 	}
