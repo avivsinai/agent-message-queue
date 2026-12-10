@@ -156,7 +156,7 @@ func TestOldRecordModelHistoryIsBackfilledOnlyInMemory(t *testing.T) {
 	}
 }
 
-// Builder review: a valid earlier entry must not hide a corrupt later entry.
+// A valid earlier entry must not hide a corrupt later entry.
 func TestModelAtRejectsCorruptHistory(t *testing.T) {
 	created := time.Date(2026, 12, 9, 20, 0, 0, 0, time.UTC)
 	seat := Seat{Models: []SeatModel{
