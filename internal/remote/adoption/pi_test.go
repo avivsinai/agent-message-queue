@@ -87,6 +87,7 @@ func writePiAdoptionSession(t *testing.T, home, id, cwd, stop string) string {
 		t.Fatal(err)
 	}
 	data := `{"type":"session","version":3,"id":"` + id + `","cwd":"` + cwd + `"}` + "\n" +
+		`{"type":"custom","data":{"message":"nested text is not an envelope"}}` + "\n" +
 		`{"type":"message","timestamp":"2026-12-10T12:00:01Z","message":{"role":"assistant","stopReason":"` + stop + `"}}` + "\n"
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)

@@ -117,29 +117,57 @@ func (i *piInspector) excludeLivePiProcesses(ctx context.Context, _ string, _ la
 }
 
 func listPiProcesses(ctx context.Context) ([]piProcess, error) {
-	output, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=,command=").Output()
+	output, err := exec.CommandContext(ctx, "/bin/ps", "-axo", "pid=").Output()
 	if err != nil {
 		return nil, err
 	}
 	var processes []piProcess
 	for _, line := range strings.Split(string(output), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			if len(fields) != 0 {
-				return nil, fmt.Errorf("unreadable process row %q", line)
-			}
+		if len(fields) == 0 {
 			continue
+		}
+		if len(fields) != 1 {
+			return nil, fmt.Errorf("unreadable process row %q", line)
 		}
 		pid, err := strconv.Atoi(fields[0])
 		if err != nil || pid <= 0 {
 			return nil, fmt.Errorf("unreadable process row %q", line)
 		}
-		provider, providerErr := launch.ManagedProvider(fields[1])
-		if providerErr != nil {
-			return nil, fmt.Errorf("identify process %d provider: %w", pid, providerErr)
+		executable, err := launch.ProcessExecutable(pid)
+		if err != nil {
+			return nil, fmt.Errorf("inspect process %d executable: %w", pid, err)
+		}
+		provider, err := launch.ManagedProvider(executable)
+		if err != nil {
+			return nil, fmt.Errorf("identify process %d provider: %w", pid, err)
 		}
 		if provider == launch.PiProvider {
 			processes = append(processes, piProcess{PID: pid})
+			continue
+		}
+		base := strings.TrimSuffix(strings.ToLower(filepath.Base(executable)), ".exe")
+		if base != "node" && base != "nodejs" && base != "bun" && base != "deno" {
+			continue
+		}
+		args, err := launch.ProcessArgs(pid)
+		if err != nil {
+			return nil, fmt.Errorf("inspect interpreter process %d arguments: %w", pid, err)
+		}
+		identified := false
+		for _, arg := range args[1:] {
+			provider, err := launch.ManagedProvider(arg)
+			if err != nil {
+				return nil, fmt.Errorf("identify interpreter process %d argument provider: %w", pid, err)
+			}
+			if provider == launch.PiProvider {
+				processes = append(processes, piProcess{PID: pid})
+				identified = true
+				break
+			}
+		}
+		if !identified {
+			return nil, fmt.Errorf("interpreter process %d provider identity is unknown", pid)
 		}
 	}
 	return processes, nil
@@ -195,17 +223,22 @@ func readPiTranscriptProof(ctx context.Context, path, nativeID string) (struct {
 		if err != nil {
 			return empty, refuse(launch.NativeAdoptionSourceUnreadable, err)
 		}
-		if !bytes.Contains(raw, []byte(`"message"`)) {
+		var envelope struct {
+			Type string
+		}
+		if json.Unmarshal(raw, &envelope) != nil || envelope.Type == "" {
+			return empty, refuse(launch.NativeAdoptionSourceUnreadable, errors.New("malformed pi record envelope"))
+		}
+		if envelope.Type != "message" {
 			continue
 		}
 		var row struct {
-			Type    string
 			Message struct {
 				Role       string
 				StopReason *string
 			}
 		}
-		if json.Unmarshal(raw, &row) != nil || row.Type != "message" || row.Message.Role == "" {
+		if json.Unmarshal(raw, &row) != nil || row.Message.Role == "" {
 			return empty, refuse(launch.NativeAdoptionSourceUnreadable, errors.New("malformed pi message row"))
 		}
 		if row.Message.Role != "assistant" {
