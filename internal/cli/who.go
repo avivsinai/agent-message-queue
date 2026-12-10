@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
 
 func runWho(args []string) error {
@@ -98,9 +97,7 @@ func runWho(args []string) error {
 			// proves that a prompt notifier is currently attached.
 			recentActivity := false
 			if p := row.Presence; p != nil {
-				if t, err := time.Parse(time.RFC3339Nano, p.LastSeen); err == nil {
-					recentActivity = time.Since(t) < 10*time.Minute
-				}
+				recentActivity = recentPresence(p.LastSeen)
 				ai.Note = p.Note
 				ai.NoteAt = p.NoteAt
 				ai.NotifierStatus = p.NotifierStatus
