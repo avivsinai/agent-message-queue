@@ -169,7 +169,7 @@ func TestTeamSessionDiscoveryAcceptsRealCLIOutput(t *testing.T) {
 
 func TestTeamCreateRefusesQueueStateBeforeReserve(t *testing.T) {
 	f := newTeamRealCLIFixture(t)
-	request := board.TeamCreateRequest{SchemaVersion: 1, Name: "meta", Repository: "example", Mission: "Build the artifact", Coders: []board.TeamCreateCoder{}}
+	request := board.TeamCreateRequest{SchemaVersion: 1, Name: "existing-team", Repository: "example", Mission: "Build the artifact", Coders: []board.TeamCreateCoder{}}
 	payload, err := json.Marshal(request)
 	if err != nil {
 		t.Fatal(err)
