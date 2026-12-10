@@ -896,7 +896,8 @@ Retro JSON includes a versioned `delivery` report. Its `since` and `until`
 bounds select deliveries by their delivered event in `[since, until)`; later
 CI and reviews remain attached to that delivery. Comparison embeds the same
 report in each covered `retro` view. Text names the delivery cohort and its
-row count without printing message evidence.
+row count without printing message evidence. Incomplete history prints
+`unknown (history_reason)` instead of a zero row count.
 
 Each row has the native task ID, delivery event ID, session and seat,
 repository label, canonical `owner/repo` when known, full SHA, size, delivery

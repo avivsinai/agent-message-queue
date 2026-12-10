@@ -275,11 +275,15 @@ func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) err
 		return err
 	}
 	if view.Delivery != nil {
-		noun := "deliveries"
-		if len(view.Delivery.Rows) == 1 {
-			noun = "delivery"
+		outcome := "unknown (" + view.Delivery.HistoryReason + ")"
+		if view.Delivery.HistoryCovered {
+			noun := "deliveries"
+			if len(view.Delivery.Rows) == 1 {
+				noun = "delivery"
+			}
+			outcome = fmt.Sprintf("%d %s", len(view.Delivery.Rows), noun)
 		}
-		if _, err := fmt.Fprintf(w, "Delivery cohort [%s, %s): %d %s\n", view.Delivery.Since.UTC().Format(time.RFC3339Nano), view.Delivery.Until.UTC().Format(time.RFC3339Nano), len(view.Delivery.Rows), noun); err != nil {
+		if _, err := fmt.Fprintf(w, "Delivery cohort [%s, %s): %s\n", view.Delivery.Since.UTC().Format(time.RFC3339Nano), view.Delivery.Until.UTC().Format(time.RFC3339Nano), outcome); err != nil {
 			return err
 		}
 	}

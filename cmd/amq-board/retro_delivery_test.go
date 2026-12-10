@@ -161,4 +161,38 @@ func TestRetroDeliveryCommandKeepsHistoryGapPerSeat(t *testing.T) {
 	if report.Seats[0].HistoryReason != "history_incomplete" {
 		t.Fatalf("seat hides incomplete history: %+v", report.Seats[0])
 	}
+	text := captureTestStdout(t, func() {
+		code = retroPublishedAt(fixture, board.FileConfig{Board: fixture.Input.Config}, "14d", false, false, board.Freshness{}, fixture.PublishedAt)
+	})
+	if code != 0 || !strings.Contains(text, "unknown (history_incomplete)") || strings.Contains(text, "0 deliveries") {
+		t.Fatalf("incomplete history text exit=%d output=%s", code, text)
+	}
+}
+
+func TestRetroDeliveryComparisonPreviousKeepsLaterReview(t *testing.T) {
+	fixture := retroReviewCommandFixture()
+	now := fixture.PublishedAt
+	since := now.Add(-14 * 24 * time.Hour)
+	late := retroCommandMessage("review-previous-late", "review_response", "private-thread-previous-late", "reviewer", []string{"coordinator"}, "s1", since.Add(time.Hour))
+	late.Context = map[string]any{"event": "reviewed", "task": "task-previous", "verdict": "fix", "round": 2, "false_done": false, "findings": []any{}}
+	late.Labels = []string{"task:task-previous"}
+	fixture.Messages[late.Key] = late
+	code := 0
+	output := captureTestStdout(t, func() {
+		code = retroPublishedAt(fixture, board.FileConfig{Board: fixture.Input.Config}, "14d", true, true, board.Freshness{}, now)
+	})
+	if code != 0 {
+		t.Fatalf("comparison exit = %d", code)
+	}
+	var comparison board.RetroComparison
+	if err := json.Unmarshal([]byte(output), &comparison); err != nil {
+		t.Fatal(err)
+	}
+	if comparison.Previous.Retro == nil || comparison.Previous.Retro.Delivery == nil || len(comparison.Previous.Retro.Delivery.Rows) != 1 {
+		t.Fatalf("previous delivery is unavailable: %+v", comparison.Previous)
+	}
+	review := comparison.Previous.Retro.Delivery.Rows[0].Review
+	if review == nil || review.Verdict != "fix" || review.Round != 2 || !review.ReviewedAt.After(since) || len(review.EventIDs) != 1 || review.EventIDs[0] != late.ID {
+		t.Fatalf("previous cohort lost its later review: %+v", review)
+	}
 }

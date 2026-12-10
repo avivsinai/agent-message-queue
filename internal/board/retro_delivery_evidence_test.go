@@ -137,13 +137,20 @@ func TestRetroDeliveryFailedCachedCIWithoutRoots(t *testing.T) {
 }
 
 func TestRetroDeliveryDoesNotReadEvidenceAfterCallerClock(t *testing.T) {
-	state, created := modelHistoryFixture(t)
-	modelHistoryEvent(t, &state, created, "delivery-future-clock", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("task-future-clock", strings.Repeat("a", 40), "S"), "task:task-future-clock")
-	modelHistoryEvent(t, &state, created, "review-future-clock", "alpha", "alpha-lead", "review_response", 95, modelHistoryReview("task-future-clock", "pass", 1, false), "task:task-future-clock")
-	report := state.deliveryHistory(created.Add(10*time.Minute), created.Add(90*time.Minute), created.Add(90*time.Minute))
-	row := retroDeliveryRow(t, report, "delivery-future-clock")
-	if row.Review != nil || row.Reasons[0] != "not_reviewed" {
-		t.Fatalf("future review escaped the caller clock: %+v", row)
+	for _, test := range []struct {
+		name   string
+		minute int
+	}{{name: "at caller clock", minute: 90}, {name: "after caller clock", minute: 95}} {
+		t.Run(test.name, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			modelHistoryEvent(t, &state, created, "delivery-future-clock", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("task-future-clock", strings.Repeat("a", 40), "S"), "task:task-future-clock")
+			modelHistoryEvent(t, &state, created, "review-future-clock", "alpha", "alpha-lead", "review_response", test.minute, modelHistoryReview("task-future-clock", "pass", 1, false), "task:task-future-clock")
+			report := state.deliveryHistory(created.Add(10*time.Minute), created.Add(90*time.Minute), created.Add(90*time.Minute))
+			row := retroDeliveryRow(t, report, "delivery-future-clock")
+			if row.Review != nil || row.Reasons[0] != "not_reviewed" {
+				t.Fatalf("review at or after the caller clock escaped: %+v", row)
+			}
+		})
 	}
 }
 
