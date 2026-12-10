@@ -134,7 +134,8 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("WriteText: %v", err)
 	}
 	text := textBuf.String()
-	wantLabel := filepath.Base(wtMergedClean)
+	wantPath := filepath.Base(wtMergedClean)
+	wantLabel := got.Label
 	wantLine := "    " + wantLabel + " · added by agy · " + wantCmd
 	if !strings.Contains(text, wantLine) {
 		t.Fatalf("floor text missing expected line %q:\n%s", wantLine, text)
@@ -145,7 +146,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 
 	fields := spec.JSONFields(model)
 	listed, ok := fields["removable_worktrees"].([]RemovableWorktree)
-	if !ok || len(listed) != 1 || listed[0].Path != wantLabel {
+	if !ok || len(listed) != 1 || listed[0].Path != wantPath {
 		t.Fatalf("floor JSON removable_worktrees = %#v", fields["removable_worktrees"])
 	}
 
