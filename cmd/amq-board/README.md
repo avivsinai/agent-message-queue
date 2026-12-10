@@ -292,11 +292,15 @@ Human mailboxes are not agent seats. These rules never infer identity from a
 handle or presence claim.
 
 The shared team record `<base-root>/extensions/amq-team/teams/<session>.json`
-is read through `internal/team`, the same reader used by the team companion.
+is read through the shared `internal/team` record reader.
 Its `repo` supplies the header's repository folder name without exposing the
 path, and its RFC 3339 `created_utc` supplies `open since`. Closed teams are
 not listed. The roster still supplies declared membership; the record does not
-supply Mission text. The unnamed base roster has no team record.
+supply Mission text. The unnamed base roster has no team record. A new
+group send accepts only the selected team's uniquely declared lead. It
+rechecks the current Team projection and shared records; a closed team, a
+session that is not a team, or another recipient returns HTTP 409 without
+sending. A saved result still replays by its original action id.
 
 Without a matching record, an absent record omits `open since`, and Repo is the
 declared `.amqrc` project name or pinned base-root folder name. File timestamps

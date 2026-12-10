@@ -233,9 +233,6 @@ func (l *Live) teamRecordsReady() bool {
 		}
 		repo, created := teamRepoLabel(project, baseRoot), ""
 		if record, ok := records[session.Session]; ok {
-			if record.closed {
-				return false
-			}
 			repo, created = record.repo, record.created
 		}
 		if session.Repo != repo || session.Created != created {

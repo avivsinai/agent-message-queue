@@ -168,6 +168,14 @@ func TestTeamWithoutLeadKeepsCoderAndDeclaresNoTeamLead(t *testing.T) {
 	}
 }
 
+func TestTeamKeepsAnExistingStationWithNoReadingUnknown(t *testing.T) {
+	roster := []RosterSession{{Session: "alpha", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "alpha", Handle: "builder"}}}}}
+	view := readTeam(roster, []Station{{Session: "alpha", Handle: "builder"}}, nil)
+	if len(view.Sessions) != 0 || len(view.NotOnTeam) != 1 || view.NotOnTeam[0].State != StationUnknown {
+		t.Fatalf("an existing station without a reading = %+v", view)
+	}
+}
+
 func TestTeamRepoLabelPrefersTheDeclaredProjectName(t *testing.T) {
 	for _, test := range []struct{ name, project, root, want string }{
 		{name: "declared name", project: "team-demo", root: "/work/another-name", want: "team-demo"},

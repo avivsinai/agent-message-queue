@@ -12,8 +12,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -307,37 +310,101 @@ func publishOwnerSendRoster(t *testing.T, f *answerFixture) {
 	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
 }
 
+const (
+	ownerTestLead  = "source-lead"
+	ownerTestCoder = "source-1"
+)
+
+func declareOwnerTestRole(t *testing.T, root, handle, role string) {
+	t.Helper()
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = deliveryRoot.Close() }()
+	record := agentidentity.New(handle, "pi", "", time.Now())
+	record.Launch = &agentidentity.LaunchFacts{Role: role}
+	if err := agentidentity.Publish(deliveryRoot, record); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openOwnerTestTeam(t *testing.T, f *answerFixture) {
+	t.Helper()
+	declareOwnerTestRole(t, f.rootDir, ownerTestLead, "lead")
+	declareOwnerTestRole(t, f.rootDir, ownerTestCoder, "coder")
+	if err := teamlayer.EnsureRecord(f.store.BaseRoot, teamlayer.Record{
+		Schema: teamlayer.SchemaVersion, Name: "source", Repo: "/work/repository", Session: "source",
+		State: "open", SubjectDigest: "sha256:" + strings.Repeat("a", 64), CreatedUTC: "2026-12-01T09:00:00Z",
+		Lead:   teamlayer.Seat{Handle: ownerTestLead, Program: "pi", Worktree: "/work/lead"},
+		Coders: []teamlayer.Seat{{Handle: ownerTestCoder, Program: "pi", Worktree: "/work/coder", Model: "provider/shared-model"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func closeOwnerTestTeam(t *testing.T, f *answerFixture) {
+	t.Helper()
+	records, err := teamlayer.List(f.store.BaseRoot)
+	if err != nil || len(records) != 1 {
+		t.Fatalf("records = %d, error %v", len(records), err)
+	}
+	records[0].State = "closed"
+	records[0].ClosedUTC = "2026-12-03T09:00:00Z"
+	data, err := json.MarshalIndent(records[0], "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(f.store.BaseRoot, "extensions", "amq-team", "teams", "source.json")
+	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func ownerChildSends(t *testing.T, f *answerFixture, root, handle string) []thread.Entry {
+	t.Helper()
+	id := ownerSendRequestThread(board.AnswerRequest{Handle: handle})
+	raw := f.run("thread", "--root", root, "--id", id, "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
 func TestOwnerSendDeliversToAPublishedChildSession(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	otherRoot := filepath.Join(filepath.Dir(f.rootDir), "other")
 	f.run("init", "--root", otherRoot, "--agents", "other-only,user")
-	f.run("init", "--root", f.rootDir, "--agents", "worker,user")
+	f.run("init", "--root", f.rootDir, "--agents", ownerTestLead+","+ownerTestCoder+",user")
+	openOwnerTestTeam(t, f)
 	publishOwnerSendRoster(t, f)
 	sourceRoot := f.rootDir
 
-	readChildThread := func(root, handle string) []thread.Entry {
-		t.Helper()
-		id := ownerSendRequestThread(board.AnswerRequest{Handle: handle})
-		raw := f.run("thread", "--root", root, "--id", id, "--include-body", "--json")
-		var entries []thread.Entry
-		if err := json.Unmarshal(raw, &entries); err != nil {
-			t.Fatal(err)
-		}
-		return entries
-	}
-
 	foreign := ownerSessionSendBody("A-abc123456789", "source", "other-only", "Must not cross sessions")
 	w := f.serve(f.request(foreign))
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "recipient is not in the current session roster") || len(readChildThread(sourceRoot, "other-only")) != 0 {
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the team is closed or its lead changed") || len(ownerChildSends(t, f, sourceRoot, "other-only")) != 0 {
 		t.Fatalf("a handle declared only in another session was accepted: HTTP %d: %s", w.Code, w.Body.String())
 	}
 
-	w = f.serve(f.request(ownerSessionSendBody("A-bcd123456789", "source", "worker", "Please inspect the child session")))
-	delivered := readChildThread(sourceRoot, "worker")
+	id := ownerSendTestID("A-bcd123456789")
+	w = f.serve(f.request(ownerSessionSendBody(id, "source", ownerTestLead, "Please inspect the child session")))
+	delivered := ownerChildSends(t, f, sourceRoot, ownerTestLead)
 	var result board.AnswerResult
 	decodeErr := json.Unmarshal(w.Body.Bytes(), &result)
-	if decodeErr != nil || w.Code != http.StatusOK || len(delivered) != 1 || delivered[0].ID != result.ID || delivered[0].Thread != result.Thread || delivered[0].From != thread.HumanHandle || !slices.Equal(delivered[0].To, []string{"worker"}) || delivered[0].Kind != "todo" || strings.TrimSpace(delivered[0].Body) != "Please inspect the child session" {
+	if decodeErr != nil || w.Code != http.StatusOK || len(delivered) != 1 || delivered[0].ID != result.ID || delivered[0].Thread != result.Thread || delivered[0].From != thread.HumanHandle || !slices.Equal(delivered[0].To, []string{ownerTestLead}) || delivered[0].Kind != "todo" || strings.TrimSpace(delivered[0].Body) != "Please inspect the child session" {
 		t.Fatalf("child did not receive the actual CLI delivery: HTTP %d: %s; entries = %+v", w.Code, w.Body.String(), delivered)
+	}
+	// Closing a team must not invalidate a saved result or duplicate its mail.
+	closeOwnerTestTeam(t, f)
+	w = f.serve(f.request(ownerSessionSendBody(id, "source", ownerTestLead, "Please inspect the child session")))
+	result = board.AnswerResult{}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != http.StatusOK || !result.Replayed || len(ownerChildSends(t, f, sourceRoot, ownerTestLead)) != 1 {
+		t.Fatalf("closed-team replay: HTTP %d result %+v error %v", w.Code, result, err)
 	}
 
 	// A real child is still outside the owner action's published session set.
@@ -345,8 +412,36 @@ func TestOwnerSendDeliversToAPublishedChildSession(t *testing.T) {
 	f.run("init", "--root", laterRoot, "--agents", "later-user,user")
 	unpublished := ownerSessionSendBody("A-def123456789", "later", "later-user", "Must stay outside the published roster")
 	w = f.serve(f.request(unpublished))
-	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "owner mailbox route changed") || len(readChildThread(laterRoot, "later-user")) != 0 {
+	if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "owner mailbox route changed") || len(ownerChildSends(t, f, laterRoot, "later-user")) != 0 {
 		t.Fatalf("an unpublished child session was accepted: HTTP %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
+	for _, test := range []struct{ name, id, handle string }{
+		{name: "closed team", id: "A-ccd123456789", handle: ownerTestLead},
+		{name: "coder recipient", id: "A-ddc123456789", handle: ownerTestCoder},
+		{name: "published non-team session", id: "A-eec123456789", handle: "worker"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newAnswerFixture(t, buildAnswerCLI(t), "")
+			if test.name != "published non-team session" {
+				f.run("init", "--root", f.rootDir, "--agents", ownerTestLead+","+ownerTestCoder+",user")
+				openOwnerTestTeam(t, f)
+			}
+			publishOwnerSendRoster(t, f)
+			if test.name == "closed team" {
+				closeOwnerTestTeam(t, f)
+			}
+			w := f.serve(f.request(ownerSessionSendBody(test.id, "source", test.handle, "This recipient is not authorized")))
+			if w.Code != http.StatusConflict || !strings.Contains(w.Body.String(), "the team is closed or its lead changed") || len(ownerChildSends(t, f, f.rootDir, test.handle)) != 0 {
+				t.Fatalf("unauthorized send: HTTP %d: %s", w.Code, w.Body.String())
+			}
+			id := ownerSendTestID(test.id)
+			if _, err := os.Lstat(filepath.Join(f.store.Dir, "owner-actions", id+".json")); !os.IsNotExist(err) {
+				t.Fatalf("refused send reserved an action: %v", err)
+			}
+		})
 	}
 }
 

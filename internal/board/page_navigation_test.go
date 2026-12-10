@@ -57,6 +57,75 @@ if (context.current !== "home" || root.attributes["data-view"] !== "home" || hom
 	runPageScript(t, harness, block)
 }
 
+func TestPageScriptTeamRouteSelectsTheViewAndScrollsItsTitle(t *testing.T) {
+	block := pageScriptBlock(t, "  function selectView(focus) {", "\n  views.forEach(function (view) {")
+	harness := `
+const vm = require("vm");
+function run(hash, hasArticle) {
+  const team = {dataset:{view:"team"}, hidden:false, matches(){return false;}, closest(){return null;}, querySelector(){return null;}, scrollCount:0, scrollIntoView(){this.scrollCount++;}, focus(){}};
+  const flow = {dataset:{view:"flow"}, hidden:false};
+  const article = {matches(s){return s === ".team-session";}, closest(s){if (s === ".view") return team; return null;}, querySelector(){return null;}};
+  const root = {attributes:{}, setAttribute(name, value){this.attributes[name]=value;}};
+  let restored = null;
+  const target = hasArticle ? article : null;
+  const context = {
+    views:[flow, team], links:[], root, current:undefined, keyboardNav:false, olderToggle:null, olderGroup:null,
+    document:{body:{dataset:{defaultView:"flow"}}, getElementById(){return null;}},
+    window:{location:{hash:hash}, amqRestoreTeamChat(view){restored=view;}, scrollTo(){}, setTimeout(fn){fn();}},
+    saved:{view:"flow"}, target, hashTarget(){return target;}, filter(){}, placeSecondary(){}, save(){}, say(){}
+  };
+  vm.createContext(context);
+  vm.runInContext(SOURCE, context);
+  context.selectView(false);
+  if (context.current !== "team" || restored.dataset.view !== "team" || team.hidden || !flow.hidden) {
+    throw new Error(hash + " did not select the Team view and restore its session: " + JSON.stringify({current:context.current, restored:restored && restored.dataset.view, teamHidden:team.hidden, flowHidden:flow.hidden}));
+  }
+  if (hasArticle && (team.scrollCount !== 2 || article.tabIndex !== undefined)) {
+    throw new Error(hash + " scrolled to the article instead of the shared team title");
+  }
+}
+run("#team/beta", true);
+run("#team%2fbeta", true);
+run("#team/missing", false);
+`
+	runPageScript(t, harness, block)
+}
+
+func TestTeamScriptSelectsLiteralAndEncodedSessionFragments(t *testing.T) {
+	data, err := os.ReadFile("web/team.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	harness := `
+const vm = require("vm");
+const view = {hasAttribute(){return false;}, querySelector(s){if (s === "[data-team-title]") return title; return null;}, querySelectorAll(s){if (s === ".team-session") return [alpha, beta]; return [];}};
+const alpha = {id:"team/alpha", hidden:false, dataset:{teamName:"alpha"}, closest(s){return s === ".view" ? view : null;}};
+const beta = {id:"team/beta", hidden:true, dataset:{teamName:"beta"}, closest:s => alpha.closest(s)};
+const title = {textContent:"alpha"};
+function node(href) {return {href, attrs:{}, getAttribute(){return this.href;}, setAttribute(k,v){this.attrs[k]=v;}, removeAttribute(k){delete this.attrs[k];}};}
+const links = [node("#team%2falpha"), node("#team/beta")];
+const byID = {"team/alpha":alpha, "team/beta":beta};
+const context = {
+  document:{readyState:"complete", addEventListener(){}, getElementById(id){return byID[id] || null;}, querySelector(s){return s === 'section[data-view="team"]' ? view : null;}, querySelectorAll(s){return s === '[data-view-link="team"]' ? links : [];}},
+  window:{location:{hash:"#team/beta"}}
+};
+vm.createContext(context);
+vm.runInContext(SOURCE, context);
+const assert = require("assert");
+assert.strictEqual(title.textContent, "beta", "title");
+assert.strictEqual(alpha.hidden, true, "alpha hidden");
+assert.strictEqual(beta.hidden, false, "beta hidden");
+assert.strictEqual(links[1].attrs["aria-current"], "page", "beta aria-current");
+assert.strictEqual(links[0].attrs["aria-current"], undefined, "alpha aria-current");
+context.window.location.hash = "#team%2falpha";
+context.window.amqRestoreTeamChat(view);
+if (title.textContent !== "alpha" || alpha.hidden || !beta.hidden || links[0].attrs["aria-current"] !== "page" || links[1].attrs["aria-current"]) {
+  throw new Error("the encoded session fragment did not select alpha");
+}
+`
+	runPageScript(t, harness, string(data))
+}
+
 // A narrow configured page keeps the navigation's separator at this boundary.
 func TestConfiguredNarrowOwnerUsesOnlyNavigationRule(t *testing.T) {
 	const rule = "@media (max-width: 959px) {\n  body:has(.sidebar-brand) .sidebar-owner { border-top: 0; }\n"

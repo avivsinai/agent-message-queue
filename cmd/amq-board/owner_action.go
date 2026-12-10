@@ -164,11 +164,17 @@ func runOwnerActionWithExec(ctx context.Context, store board.Store, env board.En
 	if plan.root != filepath.Join(store.BaseRoot, plan.session) {
 		return refuse("owner mailbox route changed")
 	}
+	// Published roster membership is not team-send authority. Re-read declared
+	// roles and shared records so a closed team, another coder or a non-team
+	// session cannot use the selected lead's route.
 	if q.Action == board.ActionSendHandle && plan.session != "" {
 		model := state.ProjectFresh(cfg.Board, env.Now(), version, fresh)
 		known := slices.ContainsFunc(model.Roster, func(group board.RosterSession) bool { return group.Session == plan.session })
 		if !known {
 			return refuse("owner mailbox route changed")
+		}
+		if _, err := board.SelectView(ctx, "team", state, &model, true); err != nil || !teamSendBinding(&model, plan.session, q.Handle) {
+			return refuse("the team is closed or its lead changed")
 		}
 	}
 	if !allowlistedOwnerArgv(plan.argv) {
@@ -249,6 +255,15 @@ type dispatchCommandResult struct {
 	Error        string `json:"error"`
 	TrackerError string `json:"tracker_error"`
 	Assignee     string `json:"assignee"`
+}
+
+func teamSendBinding(model *board.Model, session, handle string) bool {
+	for _, team := range model.TeamPage.Sessions {
+		if team.OwnerSendSession == session && team.OwnerSendHandle == handle {
+			return true
+		}
+	}
+	return false
 }
 
 func submitOwnerDispatch(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
