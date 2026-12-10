@@ -22,10 +22,10 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
-func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.FileConfig, board.Freshness, error) {
+func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.Store, board.FileConfig, board.Freshness, error) {
 	dir, err := os.Getwd()
 	if err != nil {
-		return board.Snapshot{}, board.FileConfig{}, board.Freshness{}, err
+		return board.Snapshot{}, board.Store{}, board.FileConfig{}, board.Freshness{}, err
 	}
 	cfg, warnings := loadConfig(dir)
 	for _, w := range warnings {
@@ -34,10 +34,10 @@ func readPublishedSnapshot(runCtx context.Context) (board.Snapshot, board.FileCo
 	printDeprecations(cfg)
 	store, err := resolveStore(runCtx, newEnv(dir, execRunner{}))
 	if err != nil {
-		return board.Snapshot{}, cfg, board.Freshness{}, err
+		return board.Snapshot{}, board.Store{}, cfg, board.Freshness{}, err
 	}
 	state, err := store.ReadView(runCtx)
-	return state, cfg, store.Freshness(), err
+	return state, store, cfg, store.Freshness(), err
 }
 
 // checkNotifyContext resolves and pins the live project route independently
