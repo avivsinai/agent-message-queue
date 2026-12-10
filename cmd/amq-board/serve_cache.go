@@ -33,6 +33,7 @@ type serveSnapshot struct {
 
 	history              func() (edge.HistoryViewPersistence, error)
 	historyStore         edge.HistoryViewPersistence
+	modelCostMerger      *boardusage.HistoryMerger
 	historyChecked       bool
 	historyStamp         historyViewStamp
 	historyJournalStamp  historyViewStamp
@@ -190,6 +191,17 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	}
 	retained := state
 	state = state.ViewContext(ctx)
+	var modelCostErr error
+	if c.history != nil && cfg.Usage.Enabled {
+		store, _, err := c.currentHistoryView()
+		if err == nil {
+			state, c.modelCostMerger, err = attachModelCostHistory(state, store, cfg.Usage.Config.Prices, c.modelCostMerger)
+		}
+		modelCostErr = err
+		if err != nil {
+			state = state.WithModelCostHistory(nil, true)
+		}
+	}
 	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
 	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
@@ -221,6 +233,9 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			c.historyPublication = publication
 		} else if publication == nil {
 			publication = c.historyPublication
+		}
+		if modelCostErr != nil && (historyErr == nil || modelCostErr.Error() != historyErr.Error()) {
+			historyErr = errors.Join(historyErr, modelCostErr)
 		}
 		historyErr = errors.Join(historyErr, publicationErr)
 		c.historyUnavailable = historyErr != nil

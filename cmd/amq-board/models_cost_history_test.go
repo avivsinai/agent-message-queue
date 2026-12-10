@@ -1,14 +1,21 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/config"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/usagecache"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
@@ -142,4 +149,84 @@ func TestReadModelCostHistoryMarksIncompleteEvidence(t *testing.T) {
 			t.Fatalf("missing history = %#v, %v", history, err)
 		}
 	})
+}
+
+func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
+	historyStore, _, at := modelCostHistoryFixture(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	queueRoot := filepath.Join(base, ".agent-mail")
+	state := modelsCommandSnapshot()
+	state.Schema = board.SnapshotSchema
+	state.BaseRoot = queueRoot
+	state.HistoryBaseline = at.Add(-8 * 24 * time.Hour)
+	state.PublishedAt = at.Add(time.Hour)
+	state.Input.Results[0].Result.Roster = []board.RosterEntry{{Session: "fixture-coop", Handle: "fixture-coop-lead", StartedAt: at.Add(-time.Hour)}}
+	state.Input.Results[0].Result.AMQ = &board.AMQContext{Conversations: []board.Conversation{{
+		Session: "fixture-coop", Handle: "fixture-coop-lead", Provider: boardusage.Claude, ID: modelCostNativeFixture, State: "ready",
+	}}}
+	delivered := at.Add(10 * time.Minute)
+	state.ModelObservations = []boardusage.ModelObservation{{Session: "fixture-coop", Handle: "fixture-coop-lead",
+		Harness: boardusage.Claude, ConversationID: modelCostNativeFixture, At: delivered, Model: "fixture-model"}}
+	add := func(id, kind string, at time.Time, context map[string]any) {
+		key := state.BaseRoot + "#" + id
+		state.Messages[key] = board.Message{Key: key, Root: state.BaseRoot, ID: id, Session: "fixture-coop",
+			From: "fixture-coop-lead", To: []string{"fixture-coop-lead"}, Kind: kind, Created: at.Format(time.RFC3339Nano), Context: context}
+	}
+	add("cost-assign", "status", at.Add(-10*time.Minute), map[string]any{"event": "assigned", "task": "t-server-cost"})
+	add("cost-delivery", "handoff", delivered, map[string]any{"event": "delivered", "task": "t-server-cost", "sha": strings.Repeat("a", 40), "size": "S"})
+	add("cost-review", "review_response", at.Add(20*time.Minute), map[string]any{"event": "reviewed", "task": "t-server-cost", "verdict": "pass", "round": 1, "false_done": false, "findings": []any{}})
+
+	if err := fsq.EnsureRootDirs(queueRoot); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfig(filepath.Join(queueRoot, "meta", "config.json"), config.Config{Version: 1}, false); err != nil {
+		t.Fatal(err)
+	}
+	record := team.Record{Schema: 1, Name: "fixture-coop", Repo: base, Session: "fixture-coop", State: "open",
+		SubjectDigest: "sha256:" + strings.Repeat("b", 64), CreatedUTC: at.Add(-time.Hour).Format(time.RFC3339),
+		Lead: team.Seat{Handle: "fixture-coop-lead", Program: boardusage.Claude, Model: "fixture-model", Worktree: base}}
+	if err := team.EnsureRecord(queueRoot, record); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	facts, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := facts.Init(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	now := at.Add(time.Hour)
+	cache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, state: state,
+		history: func() (edge.HistoryViewPersistence, error) { return historyStore, nil }}
+	cfg := board.DefaultFileConfig()
+	cfg.Usage.Enabled = true
+	model := cache.load(context.Background(), cfg, t.Logf, func() { t.Fatal("unexpected stop") })
+	if model.Models == nil || len(model.Models.Models) != 1 {
+		t.Fatalf("server model quality = %#v", model.Models)
+	}
+	cost := model.Models.Models[0].CostPerAccepted
+	if cost.USD == nil || *cost.USD != 1.25 || cost.Status != "ok" || cost.AcceptedTasks != 1 || cost.CoveredTasks != 1 {
+		t.Fatalf("server exact cost = %#v", cost)
+	}
+	var html strings.Builder
+	if err := board.WriteHTML(&html, model, "fixture"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.String(), "$1.25") || !strings.Contains(html.String(), "1 of 1 accepted tasks with cost") {
+		t.Fatalf("server HTML lost exact cost coverage: %s", html.String())
+	}
+	encoded, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(html.String(), modelCostNativeFixture) || strings.Contains(string(encoded), modelCostNativeFixture) {
+		t.Fatal("server exposed a native conversation ID")
+	}
 }
