@@ -1846,6 +1846,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	}
 	open, asks, openWork, obligations := s.projectAsks(cfg.obligationCutoff(now))
 	m.Asks = asks
+	m.obligations = obligations
 	m.openWork = openWork
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = s.answeredDoorQuestions()

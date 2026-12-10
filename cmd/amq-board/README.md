@@ -185,6 +185,15 @@ one reply; the overrule reaches the decider as an open todo. An
 undisputed two-way-door decision leaves the lane quietly once the
 window passes.
 
+`older_obligations` folds unresolved obligations from before
+`obligation_max_age` without adding them to the current items or headline.
+It names the configured window, owner questions with their existing answer
+controls, and counts for agent seats grouped by full participant identity.
+Seat counts distinguish live wakes, off or dormant seats, and unknown
+station evidence. Older owner answers use the same selection and settlement
+revalidation as current questions. Older obligations never become current
+work, blocking, overdue, or floor alerts merely because they appear here.
+
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
 
@@ -606,7 +615,10 @@ you. The section also reports requests to agents with no direct reply
 is the agents' bookkeeping, not unfinished work.
 
 An unclosed request older than `obligation_max_age` expires, as in
-`amq thread open`, and leaves both Needs you and the overdue check.
+`amq thread open`, and leaves both Needs you and the overdue check. It stays
+visible in Older with obligation state `expired` and the words "open before
+the obligation window"; eligible owner withdrawal uses the existing settle
+path. The folded Inbox retains the same unresolved records for action.
 
 ## Standing orders
 

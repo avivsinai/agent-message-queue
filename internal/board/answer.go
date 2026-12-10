@@ -77,8 +77,12 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		return q.selectOverrule(inbox)
 	}
 	var match *OwnerItem
-	for i := range inbox.Items {
-		item := &inbox.Items[i]
+	items := inbox.Items
+	if inbox.Older != nil {
+		items = append(items, inbox.Older.Owner...)
+	}
+	for i := range items {
+		item := &items[i]
 		if item.ID != q.Item {
 			continue
 		}
