@@ -469,6 +469,7 @@ func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
 		{name: "coder recipient", id: "A-ddc123456789", handle: ownerTestCoder},
 		{name: "published non-team session", id: "A-eec123456789", handle: "worker"},
 		{name: "live lead changed without republish", id: "A-ffc123456789", handle: ownerTestLead},
+		{name: "two live leads", id: "A-abc12345678a", handle: ownerTestLead},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			f := newAnswerFixture(t, buildAnswerCLI(t), "")
@@ -484,6 +485,9 @@ func TestOwnerSendRequiresTheSelectedTeamLead(t *testing.T) {
 				// The published roster still has the old lead. Only the live
 				// identity records have changed, so the old route must close.
 				declareOwnerTestRole(t, f.rootDir, ownerTestLead, "coder")
+				declareOwnerTestRole(t, f.rootDir, ownerTestCoder, "lead")
+			}
+			if test.name == "two live leads" {
 				declareOwnerTestRole(t, f.rootDir, ownerTestCoder, "lead")
 			}
 			w := f.serve(f.request(ownerSessionSendBody(test.id, "source", test.handle, "This recipient is not authorized")))
@@ -515,6 +519,29 @@ func TestTeamSendBindingMatchesSessionAndRecipient(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := teamSendBinding(&model, test.session, test.handle); got != test.want {
 				t.Fatalf("binding %q/%q = %v, want %v", test.session, test.handle, got, test.want)
+			}
+		})
+	}
+}
+
+func TestOwnerSendRefusesClientMetadata(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	id := ownerSendTestID("A-ada123456789")
+	before := len(ownerSends(t, f))
+	for _, field := range []string{
+		`"context":"retro-fix"`,
+		`"context":{"event":"retro-fix"}`,
+		`"labels":"retro-fix"`,
+		`"labels":["retro-fix"]`,
+	} {
+		t.Run(field, func(t *testing.T) {
+			body := strings.TrimSuffix(ownerSendBody(id, "Client metadata is not accepted"), "}") + "," + field + "}"
+			w := f.serve(f.request(body))
+			if w.Code != http.StatusBadRequest || len(ownerSends(t, f)) != before {
+				t.Fatalf("client metadata was accepted: HTTP %d: %s", w.Code, w.Body.String())
+			}
+			if _, err := os.Lstat(filepath.Join(f.store.Dir, "owner-actions", id+".json")); !os.IsNotExist(err) {
+				t.Fatalf("client metadata reserved an action: %v", err)
 			}
 		})
 	}
