@@ -348,6 +348,20 @@ func TestPublicUsageUsesHomeLabelsWithoutChangingPrivatePaths(t *testing.T) {
 	}
 }
 
+func TestPublicUsageLabelsTheCurrentHomeAsHome(t *testing.T) {
+	t.Setenv("HOME", "/fixture/owner")
+	t.Setenv("USERPROFILE", "/fixture/owner")
+	view := fixtureUsageWithNativeIDs()
+	view.Accounts[0].ActiveHomes = []string{"/fixture/owner"}
+	data, err := json.Marshal(Model{Usage: view})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("/fixture/owner")) || !bytes.Contains(data, []byte(`"active_homes":["Home"]`)) {
+		t.Fatalf("current home = %s", data)
+	}
+}
+
 func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
