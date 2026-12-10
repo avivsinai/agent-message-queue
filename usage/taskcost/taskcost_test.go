@@ -7,6 +7,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
 
+func TestTaskCostRequiresValidStart(t *testing.T) {
+	var start time.Time
+	amount := 99.0
+	rows := []edge.HistoryLine{{Session: "worker", At: start.Add(1000 * time.Hour), Counts: edge.HistoryCounts{Cost: &amount}}}
+	got := TaskCost(rows, "worker", start, time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC))
+	if got.Status != StatusUnavailable || got.USD != nil || got.AcceptedRows != 0 {
+		t.Fatalf("TaskCost accepted a zero start: %+v", got)
+	}
+}
+
 func TestTaskCost(t *testing.T) {
 	start := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
 	end := start.Add(2 * time.Hour)
@@ -43,12 +53,12 @@ func TestTaskCost(t *testing.T) {
 			session: "worker", wantStatus: StatusPartial, wantUSD: price(1.5), wantReason: ReasonUnpricedRows, wantPriced: 1, wantTotal: 2,
 		},
 		{
-			name: "only unpriced rows leaves dollars unknown",
+			name: "only unpriced rows is unavailable",
 			rows: []edge.HistoryLine{
 				row("worker", start.Add(time.Minute), nil),
 				row("worker", start.Add(2*time.Minute), nil),
 			},
-			session: "worker", wantStatus: StatusPartial, wantReason: ReasonUnpricedRows, wantTotal: 2,
+			session: "worker", wantStatus: StatusUnavailable, wantReason: ReasonUnpricedRows, wantTotal: 2,
 		},
 		{
 			name:    "no matching conversation is unavailable",

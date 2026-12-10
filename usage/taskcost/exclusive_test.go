@@ -42,10 +42,14 @@ func TestExclusive(t *testing.T) {
 			event("unknown-task", start.Add(-hour), true)), end: start.Add(hour)},
 		{name: "unfinished rework is not final", events: concatEvents(base,
 			event("task-a", start.Add(2*hour), false)), end: start.Add(3 * hour)},
+		{name: "open rework invalidates earlier delivery", events: concatEvents(base,
+			event("task-a", start.Add(2*hour), false)), end: start.Add(hour)},
 		{name: "missing assignment fails closed", events: []TaskEvent{event("task-a", start.Add(hour), true)}, end: start.Add(hour)},
 		{name: "empty history fails closed", end: start.Add(hour)},
 		{name: "empty task identity fails closed", events: concatEvents(base,
 			event("", start.Add(30*time.Minute), false)), end: start.Add(hour)},
+		{name: "zero event time fails closed", events: concatEvents(base,
+			event("finished", time.Time{}, false), event("finished", start.Add(-hour), true)), end: start.Add(hour)},
 		{name: "empty interval fails closed", events: base, end: start},
 	}
 	for _, tt := range tests {

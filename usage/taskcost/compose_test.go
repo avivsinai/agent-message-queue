@@ -21,8 +21,8 @@ func TestComposeTaskCostEveryStatusCombination(t *testing.T) {
 		{"partial/ok includes both", workerPartial, leadOK, true, StatusPartial, ReasonUnpricedRows, money(3.25), 4, 5},
 		{"partial/partial includes both lower bounds", workerPartial, leadPartial, true, StatusPartial, ReasonUnpricedRows, money(2), 2, 5},
 		{"partial/unavailable keeps missing prices visible", workerPartial, unavailable(), true, StatusPartial, ReasonUnpricedRows, money(0.75), 1, 2},
-		{"unavailable/ok cannot use lead alone", unavailable(), leadOK, true, StatusUnavailable, ReasonNoRows, nil, 3, 3},
-		{"unavailable/partial remains unavailable", unavailable(), leadPartial, true, StatusUnavailable, ReasonNoRows, nil, 1, 3},
+		{"unavailable/ok cannot use lead alone", unavailable(), leadOK, true, StatusUnavailable, ReasonNoRows, nil, 0, 0},
+		{"unavailable/partial remains unavailable", unavailable(), leadPartial, true, StatusUnavailable, ReasonNoRows, nil, 0, 0},
 		{"unavailable/unavailable has no amount", unavailable(), unavailable(), true, StatusUnavailable, ReasonNoRows, nil, 0, 0},
 		{"ok/ok shared lead is worker only", workerOK, leadOK, false, StatusPartial, ReasonWorkerOnly, money(1.5), 2, 2},
 		{"ok/partial shared lead is worker only", workerOK, leadPartial, false, StatusPartial, ReasonWorkerOnly, money(1.5), 2, 2},
@@ -35,33 +35,42 @@ func TestComposeTaskCostEveryStatusCombination(t *testing.T) {
 		{"unavailable/unavailable shared lead remains unavailable", unavailable(), unavailable(), false, StatusUnavailable, ReasonNoRows, nil, 0, 0},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := ComposeTaskCost(tt.worker, tt.lead, tt.leadExclusive)
-			if got.Status != tt.status || got.Reason != tt.reason || got.PricedRows != tt.priced || got.AcceptedRows != tt.rows {
-				t.Fatalf("ComposeTaskCost = %+v, want status=%s reason=%q priced=%d accepted=%d", got, tt.status, tt.reason, tt.priced, tt.rows)
+		for _, workerExclusive := range []bool{true, false} {
+			name, wantStatus, wantReason := tt.name, tt.status, tt.reason
+			wantUSD, wantPriced, wantAccepted := tt.usd, tt.priced, tt.rows
+			if !workerExclusive {
+				name += " without worker exclusivity"
+				wantStatus, wantReason, wantUSD = StatusUnavailable, ReasonNotExclusive, nil
+				wantPriced, wantAccepted = tt.worker.PricedRows, tt.worker.AcceptedRows
 			}
-			if tt.usd == nil {
-				if got.USD != nil {
-					t.Fatalf("ComposeTaskCost USD = %v, want unknown", *got.USD)
+			t.Run(name, func(t *testing.T) {
+				got := ComposeTaskCost(tt.worker, tt.lead, workerExclusive, tt.leadExclusive)
+				if got.Status != wantStatus || got.Reason != wantReason || got.PricedRows != wantPriced || got.AcceptedRows != wantAccepted {
+					t.Fatalf("ComposeTaskCost = %+v, want status=%s reason=%q priced=%d accepted=%d", got, wantStatus, wantReason, wantPriced, wantAccepted)
 				}
-			} else if got.USD == nil || *got.USD != *tt.usd {
-				t.Fatalf("ComposeTaskCost USD = %#v, want %v", got.USD, *tt.usd)
-			}
-		})
+				if wantUSD == nil {
+					if got.USD != nil {
+						t.Fatalf("ComposeTaskCost USD = %v, want unknown", *got.USD)
+					}
+				} else if got.USD == nil || *got.USD != *wantUSD {
+					t.Fatalf("ComposeTaskCost USD = %#v, want %v", got.USD, *wantUSD)
+				}
+			})
+		}
 	}
 }
 
-func TestComposeTaskCostKeepsAllUnknownPricesUnknown(t *testing.T) {
-	unknown := partial(nil, 0, 1)
-	got := ComposeTaskCost(unknown, unknown, true)
-	if got.Status != StatusPartial || got.USD != nil || got.PricedRows != 0 || got.AcceptedRows != 2 {
-		t.Fatalf("ComposeTaskCost = %+v, want a nil-priced partial sum", got)
+func TestComposeTaskCostWithNoPricedWorkerRowsIsUnavailable(t *testing.T) {
+	worker := TaskCostResult{Status: StatusUnavailable, Reason: ReasonUnpricedRows, AcceptedRows: 2}
+	got := ComposeTaskCost(worker, priced(2.5, 1, 1), true, true)
+	if got.Status != StatusUnavailable || got.Reason != ReasonUnpricedRows || got.USD != nil || got.PricedRows != 0 || got.AcceptedRows != 2 {
+		t.Fatalf("ComposeTaskCost = %+v, want unavailable worker cost and retained row coverage", got)
 	}
 }
 
 func TestComposeTaskCostPreservesKnownZero(t *testing.T) {
 	zero := priced(0, 1, 1)
-	got := ComposeTaskCost(zero, zero, true)
+	got := ComposeTaskCost(zero, zero, true, true)
 	if got.Status != StatusOK || got.USD == nil || *got.USD != 0 || got.PricedRows != 2 || got.AcceptedRows != 2 {
 		t.Fatalf("ComposeTaskCost = %+v, want known zero dollars", got)
 	}
