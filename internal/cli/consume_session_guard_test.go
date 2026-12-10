@@ -69,14 +69,7 @@ func TestEnvExportPinsAndClearsAMSession(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(project, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatalf("write .amqrc: %v", err)
 	}
-	oldWD, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	defer func() { _ = os.Chdir(oldWD) }()
-	if err := os.Chdir(project); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(project)
 
 	t.Setenv("AM_ROOT", "")
 	t.Setenv("AM_BASE_ROOT", "")

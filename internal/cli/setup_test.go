@@ -409,9 +409,7 @@ func setupFleetFixture(t *testing.T) (project, fleetPath string) {
 		"layout":{"type":"main"},"agents":[
 		{"handle":"reviewer","role":"reviewer","cwd":"review"},
 		{"handle":"builder","command":["claude","--model","opus"],"resume_policy":"fresh"}]}`)
-	if err := os.Chdir(caller); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(caller)
 	resetAmqrcCache()
 	return project, fleetPath
 }
@@ -652,14 +650,8 @@ var (
 
 func setupProjectFixture(t *testing.T, adapters ...string) string {
 	t.Helper()
-	oldCWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	project := t.TempDir()
-	if err := os.Chdir(project); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(project)
 	t.Setenv("HOME", t.TempDir())
 	resetAmqrcCache()
 	setupHarnessAdapters = func() []launch.HarnessAdapter {
@@ -675,7 +667,6 @@ func setupProjectFixture(t *testing.T, adapters ...string) string {
 	setupRexAvailable = func() bool { return false }
 	setupCommitStepHook = nil
 	t.Cleanup(func() {
-		_ = os.Chdir(oldCWD)
 		resetAmqrcCache()
 		setupHarnessAdapters = func() []launch.HarnessAdapter {
 			return []launch.HarnessAdapter{
