@@ -140,6 +140,7 @@ func (state *wakeDoorbellState) planHeld(
 					state.holdUntil = added
 				}
 			case urgent:
+				state.supersedeUndrainedReRing()
 				state.nextAttempt = now
 			case !state.holdsAddition(added, now):
 				state.pullForwardForAddition(now)
@@ -454,10 +455,19 @@ func (state *wakeDoorbellState) recordAttemptWithBase(
 	))
 }
 
+// supersedeUndrainedReRing keeps an earlier full addition deadline out of
+// later re-ring edits. The addition, not the old delayed re-ring, now owns
+// the schedule. Held additions do not call this and retain the pending delay.
+func (state *wakeDoorbellState) supersedeUndrainedReRing() {
+	state.reRingBase = time.Time{}
+	state.reRingCohort = nil
+}
+
 func (state *wakeDoorbellState) pullForwardForAddition(now time.Time) {
 	if state.additionAttemptFloor.IsZero() {
 		return
 	}
+	state.supersedeUndrainedReRing()
 	deadline := state.additionAttemptFloor
 	if deadline.Before(now) {
 		deadline = now

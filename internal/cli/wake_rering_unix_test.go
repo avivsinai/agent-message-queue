@@ -46,6 +46,45 @@ func TestWakePiNoBridgeDisableAfterReRingDoesNotRestoreCohort(t *testing.T) {
 	}
 }
 
+func TestWakePiNoBridgeReRingEditDoesNotDelayDialogAddition(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.useSettingsFile(`{"schema":1,"settings":{"re_ring_after":"3m","defer_while_input":false}}`)
+	if !h.cfg.reloadSettings() {
+		t.Fatal("initial re-ring setting was not applied")
+	}
+	open := false
+	h.cfg.dialogSource = func(time.Time) (wakeDialogState, error) {
+		if open {
+			return wakeDialogOpen, nil
+		}
+		return wakeDialogClosed, nil
+	}
+	h.send("first", format.PriorityNormal)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("initial writes = %d, want 1", got)
+	}
+	h.advance(time.Minute)
+	open = true
+	h.send("addition", format.PriorityUrgent)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 0 {
+		t.Fatalf("urgent addition typed while its dialog was open: %d", got)
+	}
+	h.advance(5 * time.Second)
+	h.useSettingsFile(`{"schema":1,"settings":{"re_ring_after":"10m","defer_while_input":false}}`)
+	runSettingsTicks(t, h, 1)
+	h.advance(5 * time.Second)
+	open = false
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("dialog-close addition writes after extending the re-ring = %d, want 1", got)
+	}
+}
+
 func TestWakePiNoBridgeReRingDelayHotReloads(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	h.cfg.harness = harness.Pi
