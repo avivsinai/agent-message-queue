@@ -822,6 +822,30 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		t.Fatal("the generic dispatch remedy changed other card actions")
 	}
 
+	// Regression from l2cj on 0.249.0: a quiet seat still holds an
+	// in-progress tracker card while its PR is in review. The station's Now
+	// list can omit that card, but dispatch ActiveFor refuses another pull.
+	heldFact := Item{
+		Source: "beads", Namespace: dbPath, Ref: Ref{Kind: RefBead, ID: "demo-held"},
+		Title: "Held in review", State: StateActive,
+		Owner: Owner{Kind: OwnerAgent, Handle: "builder"}, UpdatedAt: now,
+	}
+	snap.Input.Known["demo-held"] = "in_progress"
+	snap.Facts["beads:demo-held"] = AliasFact{Fact: heldFact, ObservedAt: now}
+	snap.Tasks["bead:demo-held"] = Task{ID: "bead:demo-held", Title: heldFact.Title, Authority: "beads:demo-held", Aliases: []string{"beads:demo-held"}, Fact: heldFact, ObservedAt: now}
+	heldModel := snap.ProjectCheck(DefaultConfig(), now, Freshness{})
+	heldModel.Stations[0].Now = nil
+	problems, err = CheckDispatch(heldModel, DefaultConfig(), now, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(problems) != 0 {
+		t.Fatalf("seat holding an in-progress tracker card was told to pull: %+v", problems)
+	}
+	delete(snap.Input.Known, "demo-held")
+	delete(snap.Facts, "beads:demo-held")
+	delete(snap.Tasks, "bead:demo-held")
+
 	// An idle seat with an open todo is not free.
 	checkModel.openWork = []openWorkAsk{{Key: "k-todo", Kind: "todo", Subject: "Active task", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-10 * time.Minute)}}
 	problems, err = Check(checkModel, DefaultConfig(), now)
