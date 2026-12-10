@@ -117,6 +117,8 @@ func problemLabel(k ProblemKind) string {
 		return "Card unblocked"
 	case ProblemStackBaseMerged:
 		return "Base merged"
+	case ProblemMergedPROpenBead:
+		return "Merged PR with open bead"
 	case ProblemPRReadyToMerge:
 		return "PR ready to merge"
 	case ProblemPRGreenNeedsApproval:

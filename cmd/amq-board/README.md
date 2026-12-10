@@ -277,7 +277,7 @@ unloaded pi bridge for new mail. When doctor reports positive,
 generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
 `queued behind current turn`, `claimed, start unobserved`, or
 `doorbell turn running` with the measured age source (`enqueued`,
-`oldest unread`, or `started`) and a read-only `amq wake check` inspection
+`oldest unread`, `started`, or `last updated`) and a read-only `amq wake check` inspection
 action for named sessions; an otherwise quiet seat with a proven `queued` or
 `turn_running` doorbell is not offered for idle work, while dialog,
 model-error, and limit states retain their precedence.
@@ -763,7 +763,7 @@ The lead decides and closes the todo; the board never edits the template.
   A provider error alone does not identify which request failed or prove that
   the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
-  arrived.
+  arrived. The notice includes the doorbell state and its measured age when available.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
   an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
   mail or usage past `liveness_window`, or holds an open request / expired
@@ -793,6 +793,11 @@ The lead decides and closes the todo; the board never edits the template.
 - `ready_queue_low`: zero unassigned ready beads remain (with a healthy
   `beads` source) while at least one live seat sits idle with no active card
   or open `todo` or `review_request`.
+- `merged_pr_open_bead` alerts the configured lead when a bead is still in
+  progress more than ten minutes after a linked default-branch merge and has
+  no open linked PR. The notice lists the candidate PRs so the lead can verify
+  acceptance, finish the bead, or track a repair. Both Beads and GitHub must
+  have fresh, complete readings.
 - `in_progress_not_worked`: a card has been in progress longer than
   `liveness_window`. The owner has measured usage and shows no activity
   during that window. Sent mail and read receipts count as activity. For

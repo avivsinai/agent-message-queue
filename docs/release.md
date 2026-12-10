@@ -65,14 +65,24 @@ Required repository configuration:
 
 If **Resolve merged release pull request** fails before tagging, re-run the failed jobs in the same **Release Tag** run after GitHub links the merged PR to the commit.
 
-For a failed publication, dispatch **Release** (`release.yml`) with the
-existing tag instead of creating or moving a tag:
+For failed artifact publication, dispatch **Release** (`release.yml`) with
+the existing tag instead of creating or moving a tag. Leave
+`skip-skill-publish` enabled unless this run must also publish skills. Use
+`goreleaser-config-from-workflow-ref` only when recovering a tag whose
+packaging configuration failed; it builds the tag source with the dispatched
+ref's packaging configuration.
 
-- Leave `skip-skill-publish` enabled unless skill publication also needs
-  recovery.
-- Use `goreleaser-config-from-workflow-ref` only when recovering a tag whose
-  packaging configuration failed; it builds the tag source with the dispatched
-  ref's packaging configuration.
+For skill-only recovery after the immutable GitHub release exists, do not
+repeat artifact publication through `release.yml`. Dispatch **Publish Skills**
+(`publish-skill.yml`) with the existing tag and no alias transfer:
+
+```bash
+gh workflow run publish-skill.yml -f tag=vX.Y.Z -f alias-from-skill=''
+```
+
+The dedicated workflow checks out the tag and the current publisher tooling.
+Follow its run to canonical registry verification. It does not build or upload
+release artifacts again.
 
 ## macOS codesigning and notarization
 
