@@ -769,7 +769,8 @@ The lead decides and closes the todo; the board never edits the template.
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
   without a drain. A local request for a closed Beads card no longer counts
-  as active work.
+  as active work. Each open request has its own incident and owner-only
+  `amq thread settle --me user ...` remedy.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
@@ -807,6 +808,23 @@ The lead decides and closes the todo; the board never edits the template.
   agy permission and question dialogs, the Codex permission requests,
   the pi prompts, and the coop exec Startup markers of Claude Code,
   Codex and Cursor.
+
+The Floor and plain-text `amq-board check` group `seat_silent_on_work`
+incidents into one bounded dormant summary when the obligation itself and the
+seat's newest mail, usage, presence, or recorded start are all more than 48
+hours old and no wake is live. It omits an unconfirmed prompt marker only
+when that marker itself is more than 48 hours old. Confirmed `state=open`
+dialogs, recent or undated unconfirmed markers, and live or recently active
+seats stay active. Dormancy also requires a fresh complete AMQ read and a
+fresh, complete, non-held usage read mapped to the seat; missing, partial,
+stale, disabled, or unlisted measurements stay active. A missing live wake
+alone never proves dormancy. `amq-board check --json` is the complete
+drill-down: it retains every known open obligation, owning session, and
+owner-only withdrawal remedy. Both text and JSON exit 6 when any underlying
+problem exists. Plain check, the Floor, the health count, and notification
+routing share one active row per live session/handle: its first silent-work
+request. JSON still contains every request. Dormant incidents are not re-sent,
+but their notification history is retained until the incident resolves.
 - `reply_overdue`: an overdue agent reply, owner question or ruling
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered

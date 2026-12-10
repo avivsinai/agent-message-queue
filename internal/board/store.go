@@ -1653,6 +1653,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.
 	m.Usage = s.Usage
+	m.usageMeasuredAt = s.Input.Now
 	m.UsageState = s.UsageState
 	attachUsage(&m)
 	m.Generation = s.Generation
