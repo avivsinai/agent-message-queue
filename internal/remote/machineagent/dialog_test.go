@@ -260,17 +260,34 @@ func TestOwnerAnswerTargetsTheOneDialogItRepliesTo(t *testing.T) {
 	}
 }
 
+// The channel words select people mode, and an older on decision cannot undo it.
+func TestMirrorPeopleFromChannel(t *testing.T) {
+	f, _ := ownerDialogServer(t)
+	old := f.ownerSignedAt(t, machineChanA, "mirror on", time.Now().Add(-time.Hour))
+	people := f.ownerSignedAt(t, machineChanA, "mirror people", time.Now())
+	f.startMachine(t)
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: people}))
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
+	dir, err := mirror.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := mirror.ModeOf(dir); got != mirror.ModePeople {
+		t.Fatalf("mirror state = %q; want people", got)
+	}
+}
+
 // An hour-old signed "mirror on" did not undo the later off: a Claude
 // binding that serves that channel is the fixture's real evidence.
 func TestOldMirrorOnDoesNotUndoALaterOff(t *testing.T) {
-	f, dir := ownerDialogServer(t)
+	f, _ := ownerDialogServer(t)
 	old := f.ownerSignedAt(t, machineChanA, "mirror on", time.Now().Add(-time.Hour))
-	if err := mirror.SetOff("alpha", true); err != nil {
+	if err := mirror.SetMode("alpha", mirror.ModeOff); err != nil {
 		t.Fatal(err)
 	}
 	f.startMachine(t)
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
-	if off, err := mirror.DirFor("alpha"); err != nil || !mirror.Off(off) {
+	if dir, err := mirror.DirFor("alpha"); err != nil || mirror.ModeOf(dir) != mirror.ModeOff {
 		t.Fatalf("an hour-old mirror on undid the later mirror off: dir=%s err=%v", dir, err)
 	}
 }
@@ -307,7 +324,7 @@ func TestOldMirrorOnDoesNotUndoARecordlessOff(t *testing.T) {
 	old := f.ownerSignedAt(t, machineChanA, "mirror on", time.Now().Add(-time.Hour))
 	f.startMachine(t)
 	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: old}))
-	if !mirror.Off(dir) {
+	if mirror.ModeOf(dir) != mirror.ModeOff {
 		t.Fatal("an hour-old mirror on undid an off marker with no recorded switch time")
 	}
 }

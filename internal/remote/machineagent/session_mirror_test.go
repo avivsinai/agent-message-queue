@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -400,7 +401,7 @@ func TestMirrorOffKeepsTheShownAnswer(t *testing.T) {
 		if st, _, _ := readMirrorFile(dir); !slices.ContainsFunc(st.Queue, func(ev mirror.Event) bool { return ev.Kind == mirror.Continued }) {
 			t.Fatalf("queue %+v; want a Continued waiting", st.Queue)
 		}
-		if err := mirror.SetOff("alpha", true); err != nil {
+		if err := mirror.SetMode("alpha", mirror.ModeOff); err != nil {
 			t.Fatal(err)
 		}
 		for after := sec + 4; after <= sec+int(mirrorEditGapMax/time.Second); after += 30 {
@@ -413,7 +414,7 @@ func TestMirrorOffKeepsTheShownAnswer(t *testing.T) {
 		f := newMirrorFixture(t)
 		f.add(f.userLine("o1", "p1", 0, "ship", nil), f.assistantLine("m1", 1, "tool_use", toolBlock("Bash")))
 		f.tick(1)
-		if err := mirror.SetOff("alpha", true); err != nil {
+		if err := mirror.SetMode("alpha", mirror.ModeOff); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := f.tick(2), []string{"edit: ▶ ship\n■ ended (mirror off) · 1 tool (Bash) · 1s"}; !slices.Equal(got, want) {
@@ -523,6 +524,162 @@ func TestMirrorTurnThatRepliedToBuzz(t *testing.T) {
 	}
 }
 
+// People filtering happens before the queue cap, so a backlog of agent
+// turns cannot evict the person turn.
+func TestMirrorPeopleBacklogKeepsPersonTurn(t *testing.T) {
+	f := newMirrorFixture(t)
+	if err := mirror.SetMode("alpha", mirror.ModePeople); err != nil {
+		t.Fatal(err)
+	}
+	f.add(f.userLine("person", "p-person", 0, "ship", nil), f.assistantLine("m-person", 1, "end_turn", textBlock("Shipped.")))
+	for i, id := range []string{"d1", "d2", "d3", "d4", "d5"} {
+		sec := float64(10 * (i + 1))
+		f.add(f.userLine(id, "p-"+id, sec, harness.Doorbell, nil), f.assistantLine("m-"+id, sec+1, "end_turn", textBlock("Agent answer.")))
+	}
+	if got, want := f.tick(70), []string{"post: ▶ ship\n✓ 1s\nShipped."}; !slices.Equal(got, want) {
+		t.Fatalf("backlog posts = %q; want %q", got, want)
+	}
+	dir, _ := mirror.DirFor("alpha")
+	_ = f.watermarkState(dir, 51)
+}
+
+// A crash after people filtering and before its watermark write must recover
+// the discarded agent turn and the surviving person turn from the transcript.
+func TestMirrorPeopleCrashBeforeWatermarkKeepsPersonTurn(t *testing.T) {
+	f := newMirrorFixture(t)
+	if err := mirror.SetMode("alpha", mirror.ModePeople); err != nil {
+		t.Fatal(err)
+	}
+	f.add(f.userLine("person", "p-person", 0, "ship", nil), f.assistantLine("m-person", 1, "end_turn", textBlock("Shipped.")),
+		f.userLine("agent", "p-agent", 10, harness.Doorbell, nil), f.assistantLine("m-agent", 11, "end_turn", textBlock("Agent answer.")))
+	var down atomic.Bool
+	f.f.postsOffline(&down, nil)
+	down.Store(true)
+	f.tick(11)
+	dir, _ := mirror.DirFor("alpha")
+	st, _, _ := readMirrorFile(dir)
+	last, _ := time.Parse(time.RFC3339Nano, f.ts(11))
+	if st.Watermark >= last.UnixMilli() {
+		t.Fatalf("failed post advanced watermark to %d", st.Watermark)
+	}
+	// A new agent drops the in-memory filtered queue. The on-disk state must
+	// still rebuild both turns instead of losing the person to the discarded
+	// agent turn's watermark.
+	f.s = New(Config{Identity: f.s.id, Transport: f.s.direct})
+	down.Store(false)
+	if got, want := f.tick(70), []string{"post: ▶ ship\n✓ 1s\nShipped."}; !slices.Equal(got, want) {
+		t.Fatalf("retry posts = %q; want %q", got, want)
+	}
+}
+
+// A person-started post that absorbs Buzz still gets its final edit in
+// people mode instead of staying running forever.
+func TestMirrorPeopleEndsAnExistingPostThatAnsweredBuzz(t *testing.T) {
+	f := newMirrorFixture(t)
+	if err := mirror.SetMode("alpha", mirror.ModePeople); err != nil {
+		t.Fatal(err)
+	}
+	f.add(f.userLine("person", "p-person", 0, "ship", nil), f.assistantLine("m-person-1", 1, "tool_use", toolBlock("Bash")))
+	if got := f.tick(1); len(got) != 1 {
+		t.Fatalf("person post = %q; want one", got)
+	}
+	const carried = "6f1d2c3b-0000-5000-8000-000000000001"
+	if err := mirror.RecordCarried("alpha", carried); err != nil {
+		t.Fatal(err)
+	}
+	f.add(map[string]any{"type": "attachment", "uuid": "buzz-frame", "timestamp": f.ts(2), "attachment": map[string]any{"type": "queued_command", "prompt": "owner", "origin": map[string]any{"kind": "peer", "msg_id": carried}}},
+		f.assistantLine("m-person-2", 3, "end_turn", textBlock("Replied.")))
+	if got, want := f.tick(3), []string{"edit: ▶ ship\n✓ 1 tool (Bash) · 3s"}; !slices.Equal(got, want) {
+		t.Fatalf("final edit = %q; want %q", got, want)
+	}
+	dir, _ := mirror.DirFor("alpha")
+	claim, _ := readMirrorClaim(filepath.Join(dir, "posted", "person.json"))
+	if claim.Running {
+		t.Fatal("the post still shows running after its Buzz-answered turn ended")
+	}
+}
+
+// A person turn that opens, absorbs Buzz and ends in one tick still ends its
+// post. Filtering must not keep Opened while dropping the matching Ended.
+func TestMirrorPeopleEndsSameTickPostThatAnsweredBuzz(t *testing.T) {
+	f := newMirrorFixture(t)
+	if err := mirror.SetMode("alpha", mirror.ModePeople); err != nil {
+		t.Fatal(err)
+	}
+	const carried = "6f1d2c3b-0000-5000-8000-000000000001"
+	if err := mirror.RecordCarried("alpha", carried); err != nil {
+		t.Fatal(err)
+	}
+	f.add(f.userLine("person", "p-person", 0, "ship", nil),
+		f.assistantLine("m-person-1", 1, "tool_use", toolBlock("Bash")),
+		map[string]any{"type": "attachment", "uuid": "buzz-frame", "timestamp": f.ts(2), "attachment": map[string]any{"type": "queued_command", "prompt": "owner", "origin": map[string]any{"kind": "peer", "msg_id": carried}}},
+		f.assistantLine("m-person-2", 3, "end_turn", textBlock("Replied.")))
+	if got, want := f.tick(3), []string{"post: ▶ ship\n✓ 1 tool (Bash) · 3s"}; !slices.Equal(got, want) {
+		t.Fatalf("same-tick post = %q; want %q", got, want)
+	}
+	dir, _ := mirror.DirFor("alpha")
+	claim, _ := readMirrorClaim(filepath.Join(dir, "posted", "person.json"))
+	if claim.Running {
+		t.Fatal("the post still shows running after its same-tick turn ended")
+	}
+}
+
+// People mode shows and edits person-started turns, discards every
+// agent-started turn, and never posts the discarded turns after switching on.
+func TestMirrorPeoplePostsOnlyPersonTurns(t *testing.T) {
+	f := newMirrorFixture(t)
+	if err := mirror.SetMode("alpha", mirror.ModePeople); err != nil {
+		t.Fatal(err)
+	}
+	f.add(f.userLine("person", "p-person", 0, "ship", nil), f.assistantLine("m-person-1", 1, "tool_use", toolBlock("Bash")))
+	if got, want := f.tick(1), []string{"post: ▶ ship\n… running · 1 tool (Bash) · 1s"}; !slices.Equal(got, want) {
+		t.Fatalf("person post %q; want %q", got, want)
+	}
+	f.add(f.assistantLine("m-person-2", 2, "end_turn", textBlock("Shipped.")))
+	if got, want := f.tick(2), []string{"edit: ▶ ship\n✓ 1 tool (Bash) · 2s\nShipped."}; !slices.Equal(got, want) {
+		t.Fatalf("person edit %q; want %q", got, want)
+	}
+	const carried = "6f1d2c3b-0000-5000-8000-000000000001"
+	if err := mirror.RecordCarried("alpha", carried); err != nil {
+		t.Fatal(err)
+	}
+	turns := []struct {
+		id, prompt string
+		extra      map[string]any
+	}{
+		{id: "doorbell", prompt: harness.Doorbell},
+		{id: "task", prompt: "finished", extra: map[string]any{"isMeta": true, "origin": map[string]any{"kind": "task-notification"}}},
+		{id: "session", prompt: "peer", extra: map[string]any{"origin": map[string]any{"kind": "peer"}}},
+		{id: "teammate", prompt: "<teammate-message>hello</teammate-message>"},
+		{id: "scheduled", prompt: "run", extra: map[string]any{"isMeta": true, "turnOrigin": "scheduled"}},
+		{id: "buzz", prompt: "owner", extra: map[string]any{"origin": map[string]any{"kind": "peer", "msg_id": carried}}},
+	}
+	for i, tt := range turns {
+		sec := float64(10 * (i + 1))
+		f.add(f.userLine(tt.id, "p-"+tt.id, sec, tt.prompt, tt.extra), f.assistantLine("m-"+tt.id, sec+1, "end_turn", textBlock("Agent answer.")))
+		if got := f.tick(int(sec) + 1); len(got) != 0 {
+			t.Fatalf("%s turn posted %q; want nothing", tt.id, got)
+		}
+	}
+	dir, _ := mirror.DirFor("alpha")
+	st := f.watermarkState(dir, 61)
+	for _, tt := range turns {
+		if _, err := os.Stat(filepath.Join(dir, "posted", tt.id+".json")); !os.IsNotExist(err) {
+			t.Fatalf("%s has a post claim: %v", tt.id, err)
+		}
+	}
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
+		t.Fatal(err)
+	}
+	st.Offset, st.File = 0, "force-a-full-reread"
+	if err := writeMirrorFile(dir, &st, true); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.tick(70); len(got) != 0 {
+		t.Fatalf("switching on posted discarded turns %q", got)
+	}
+}
+
 // Review of the mirror: the "earlier turns" note of a backlog's turn was
 // lost at the post's next edit.
 func TestMirrorEditKeepsEarlierNote(t *testing.T) {
@@ -576,6 +733,19 @@ func TestMirrorResumeToOlderSessionPostsNoOldTurn(t *testing.T) {
 	}
 }
 
+func (f *mirrorFixture) watermarkState(dir string, sec float64) mirrorFile {
+	f.t.Helper()
+	st, _, _ := readMirrorFile(dir)
+	last, err := time.Parse(time.RFC3339Nano, f.ts(sec))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if st.Watermark != last.UnixMilli() {
+		f.t.Fatalf("watermark = %d; want %d", st.Watermark, last.UnixMilli())
+	}
+	return st
+}
+
 func fileSize(t *testing.T, path string) int64 {
 	t.Helper()
 	fi, err := os.Stat(path)
@@ -591,7 +761,7 @@ func fileSize(t *testing.T, path string) int64 {
 // off-period turn was posted.
 func TestMirrorNeverPostsAnOffPeriodTurnAfterLostProgress(t *testing.T) {
 	f := newMirrorFixture(t)
-	if err := mirror.SetOff("alpha", true); err != nil {
+	if err := mirror.SetMode("alpha", mirror.ModeOff); err != nil {
 		t.Fatal(err)
 	}
 	f.add(f.userLine("secret-u", "secret-p", 0, "private off-period input", nil),
@@ -606,7 +776,7 @@ func TestMirrorNeverPostsAnOffPeriodTurnAfterLostProgress(t *testing.T) {
 	if err := os.Remove(filepath.Join(dir, "progress.json")); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	if err := mirror.SetOff("alpha", false); err != nil {
+	if err := mirror.SetMode("alpha", mirror.ModeOn); err != nil {
 		t.Fatal(err)
 	}
 	f.s = New(Config{Identity: f.s.id, Transport: f.s.direct})
