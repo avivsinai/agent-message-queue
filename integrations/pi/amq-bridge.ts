@@ -1360,7 +1360,7 @@ function publishDoorbellResult(dir: string, attempt: string, fields: { accepted:
 // touches ordinary request state. A durable result is created before pi is
 // called; crash, timeout, or a session change never permits a blind retry.
 function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
-	if (!b.ready || b.deliver) return;
+	if (!b.ready || b.deliver || !b.doorbell.queued?.enqueued) return;
 	const root = path.join(b.dir, "urgent-steer");
 	let entries: fs.Dirent[];
 	try {
@@ -1396,6 +1396,7 @@ function scanUrgentSteer(pi: ExtensionAPI, b: Bridge): void {
 			}
 			if (rec.protocol !== PROTOCOL || rec.op !== "urgent_steer" || rec.generation !== generation || typeof rec.doorbell_attempt !== "string" || !DOORBELL_ATTEMPT.test(rec.doorbell_attempt) || rec.bridge_revision !== URGENT_STEER_REVISION) continue;
 			if (!Array.isArray(rec.message_ids) || !rec.message_ids.every((id) => typeof id === "string" && id.length > 0 && id.length <= 255)) continue;
+			if (b.doorbell.queued?.attempt !== rec.doorbell_attempt) continue;
 			if (generation !== b.generation) {
 				b.urgentSteer.neverResend.add(key);
 				continue;

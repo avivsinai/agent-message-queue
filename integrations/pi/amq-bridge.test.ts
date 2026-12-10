@@ -2229,13 +2229,35 @@ test("a busy seat refuses an older wake's doorbell (no revision 9) before dispat
 	}
 });
 
-function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, generation: string): string {
+function publishUrgentSteer(h: ReturnType<typeof harness>, cohort: string, generation: string, attempt = "doorbell-1"): string {
 	const dir = path.join(h.dir, "urgent-steer", generation);
 	fs.mkdirSync(dir, { recursive: true });
 	const file = path.join(dir, `${cohort}.json`);
-	fs.writeFileSync(file, JSON.stringify({ protocol: "amq:pi-bridge:v1", op: "urgent_steer", generation, doorbell_attempt: "doorbell-1", message_ids: ["urgent-1"], bridge_revision: 10, held_reason: "manual amq drain remains available" }), { flag: "wx" });
+	fs.writeFileSync(file, JSON.stringify({ protocol: "amq:pi-bridge:v1", op: "urgent_steer", generation, doorbell_attempt: attempt, message_ids: ["urgent-1"], bridge_revision: 10, held_reason: "manual amq drain remains available" }), { flag: "wx" });
 	return dir;
 }
+
+async function publishUrgentSteerAfterDoorbell(h: ReturnType<typeof harness>, attempt = "doorbell-1"): Promise<string> {
+	const generation = h.generation();
+	doorbell(h, attempt, { bridge_revision: 9, generation });
+	await h.waitFor(() => doorbellDecision(h, attempt)?.decision === "claimed");
+	publishUrgentSteer(h, "a24a7f55f278dd49", generation, attempt);
+}
+
+
+test("jxiy: an unclaimed urgent record does not steer", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		h.ctx.isIdle = () => false;
+		const dir = publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		assert.deepEqual(h.sent, []);
+		assert.equal(fs.existsSync(path.join(dir, "a24a7f55f278dd49.result.json")), false);
+	} finally {
+		await h.done();
+	}
+});
 
 test("jxiy: urgent steering is one-shot and matches its own message_start", async () => {
 	const h = harness();
@@ -2243,10 +2265,12 @@ test("jxiy: urgent steering is one-shot and matches its own message_start", asyn
 	try {
 		h.ctx.isIdle = () => false;
 		h.state.idle = false;
+		const generation = h.generation();
+		doorbell(h, "doorbell-1", { bridge_revision: 9, generation });
 		const dir = publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
 		await h.waitFor(() => h.sent.length > 0);
 		assert.deepEqual(h.sent, [{ content: URGENT_STEER_LINE, options: { deliverAs: "steer" } }]);
-		assert.equal(h.customSent.length, 0);
+		assert.equal(h.customSent.length, 1);
 		assert.equal(h.state.aborts, 0);
 		assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "a24a7f55f278dd49.result.json"), "utf8")).submitted_at.length > 0, true);
 		await h.emit("message_start", userMessage("a person steering a different run"));
@@ -2266,11 +2290,11 @@ test("jxiy: a session change cannot redeliver an uncertain urgent steer", async 
 	await h.start();
 	try {
 		h.ctx.isIdle = () => false;
-		publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
+		await publishUrgentSteerAfterDoorbell(h);
 		await h.waitFor(() => h.sent.length === 1);
 		assert.equal(h.sent.length, 1);
 		await h.emit("session_start", { reason: "new" });
-		publishUrgentSteer(h, "a24a7f55f278dd49", h.generation());
+		await publishUrgentSteerAfterDoorbell(h, "doorbell-2");
 		await h.waitFor(() => h.sent.length === 2);
 		assert.equal(h.sent.length, 2);
 		assert.equal(h.state.aborts, 0);
