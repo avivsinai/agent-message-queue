@@ -135,6 +135,7 @@ type nativeMarkerGolden struct {
 
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	snapshot := fixtureNativeSnapshot()
+	addNativeTaskContainers(t, &snapshot)
 	marked := map[string]bool{}
 	changed := markNativeStrings(reflect.ValueOf(&snapshot).Elem(), "Snapshot", marked)
 	if !changed.CanInterface() {

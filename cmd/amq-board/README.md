@@ -894,7 +894,10 @@ selected JSON; those machine faces keep every registered view, including
 CLI-only IDs. These faces redact native session IDs used by usage, hooks and retry,
 transcript paths, per-file model stops and usage-listing IDs; the private board
 snapshot retains the evidence needed for Floor attribution and retry decisions.
-Without these keys, the
+Native container IDs in items, source facts, catalogue facts and related records
+are `container:<12 hex>` references, derived from SHA-256 of the reference kind
+plus the raw ID. The same reference joins every public copy. The work-item ID
+itself is unchanged. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the

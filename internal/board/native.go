@@ -1,6 +1,8 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -36,6 +38,17 @@ func CanonicalClaudeList(home, list string) (string, string, error) {
 	}
 	return real, ClaudeListKey(real, list), nil
 }
+
+// opaqueContainerRef publishes a stable identifier for a non-empty native
+// container without exposing its Codex thread or Claude task-list ID. The
+// kind and raw value determine the same first 12 hexadecimal hash characters
+// in every public representation of the source item.
+func opaqueContainerRef(raw string) Ref {
+	const kind = "container"
+	sum := sha256.Sum256([]byte(kind + raw))
+	return Ref{Kind: kind, ID: hex.EncodeToString(sum[:6])}
+}
+
 func nativeAlias(source string, item Item) (string, bool) {
 	if item.Namespace == "" || item.Ref.ID == "" || strings.TrimSpace(item.Title) == "" || hasControl(item.Namespace+item.Ref.ID) {
 		return "", false

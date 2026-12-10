@@ -1846,7 +1846,66 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	if !checkOnly {
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
 	}
+	publicContainerReferences(&m)
 	return m
+}
+
+// publicContainerReferences applies one opaque reference after native joins
+// have used their private source IDs. It never rewrites the stored source
+// items or their alias slices, which later acquisitions still need.
+func publicContainerReferences(m *Model) {
+	rewriteCards := func(cards []Card) {
+		for i := range cards {
+			card := &cards[i]
+			for j := range card.Items {
+				card.Items[j] = publicContainerItem(card.Items[j])
+			}
+			card.SourceFacts = publicContainerFacts(card.SourceFacts)
+			for j := range card.Related {
+				if card.Related[j].Ref.Kind == "container" && card.Related[j].Ref.ID != "" {
+					card.Related[j].Ref = opaqueContainerRef(card.Related[j].Ref.ID)
+				}
+			}
+		}
+	}
+	for i := range m.Columns {
+		rewriteCards(m.Columns[i].Cards)
+	}
+	rewriteCards(m.Historical)
+	rewriteCards(m.Forge)
+	for i := range m.Catalogue {
+		m.Catalogue[i].Facts = publicContainerFacts(m.Catalogue[i].Facts)
+	}
+}
+
+func publicContainerItem(item Item) Item {
+	if item.Container != "" {
+		item.Container = opaqueContainerRef(item.Container).ID
+	}
+	copiedRelations := false
+	for i := range item.Relations {
+		if item.Relations[i].To.Kind != "container" || item.Relations[i].To.ID == "" {
+			continue
+		}
+		if !copiedRelations {
+			item.Relations = slices.Clone(item.Relations)
+			copiedRelations = true
+		}
+		item.Relations[i].To = opaqueContainerRef(item.Relations[i].To.ID)
+	}
+	return item
+}
+
+func publicContainerFacts(facts []AliasFact) []AliasFact {
+	if facts == nil {
+		return nil
+	}
+	out := make([]AliasFact, len(facts))
+	for i, fact := range facts {
+		out[i] = fact
+		out[i].Fact = publicContainerItem(fact.Fact)
+	}
+	return out
 }
 
 // relateAsks adds one related token to each current card per request that
