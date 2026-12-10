@@ -19,14 +19,12 @@ func TestUpDialerDebouncesTxAndPullsOnInterval(t *testing.T) {
 	var calls []time.Duration
 	timeout := time.Second
 	dials := make(chan struct{}, 2)
-	settled := make(chan string, 2)
 	scheduler := newUpDialScheduler(upDialSchedulerConfig{
 		peers: []string{"linux"}, debounce: 50 * time.Millisecond,
 		now: func() time.Time { return now },
 		load: func(string, string) (bridge.DialConfig, error) {
 			return bridge.DialConfig{Timeout: timeout, Interval: time.Minute}, nil
 		},
-		settled: settled,
 		dial: func(_ context.Context, _ string, _ string, cfg bridge.DialConfig) error {
 			mu.Lock()
 			calls = append(calls, cfg.Timeout)
@@ -50,11 +48,7 @@ func TestUpDialerDebouncesTxAndPullsOnInterval(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("debounced tx did not dial")
 	}
-	select {
-	case <-settled:
-	case <-time.After(time.Second):
-		t.Fatal("first dial did not complete")
-	}
+	waitUpDialIdle(t, scheduler, "linux")
 	timeout = 2 * time.Second
 	scheduler.tick(now.Add(50*time.Millisecond + 59*time.Second))
 	select {
@@ -105,9 +99,8 @@ func TestUpDialerBackoffCapsAndCloseCancelsChild(t *testing.T) {
 
 func TestUpDialerBackoffDoublesAndCaps(t *testing.T) {
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	settled := make(chan string, 16)
 	scheduler := newUpDialScheduler(upDialSchedulerConfig{
-		peers: []string{"linux"}, now: func() time.Time { return now }, settled: settled,
+		peers: []string{"linux"}, now: func() time.Time { return now },
 		load: func(string, string) (bridge.DialConfig, error) {
 			return bridge.DialConfig{Interval: time.Second, Timeout: time.Minute}, nil
 		},
@@ -117,7 +110,7 @@ func TestUpDialerBackoffDoublesAndCaps(t *testing.T) {
 	defer scheduler.close()
 	for i, want := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second, 128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute} {
 		scheduler.tick(now)
-		<-settled
+		waitUpDialIdle(t, scheduler, "linux")
 		if got := scheduler.peers["linux"].next.Sub(now); got != want {
 			t.Fatalf("iteration %d backoff = %s, want %s; now=%s next=%s recorded=%s", i, got, want, now, scheduler.peers["linux"].next, scheduler.peers["linux"].backoff)
 		}
@@ -205,4 +198,19 @@ func TestRunDialExchangeContextCancellationKillsTransport(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("dial child outlived context cancellation")
 	}
+}
+
+func waitUpDialIdle(t *testing.T, scheduler *upDialScheduler, peer string) {
+	t.Helper()
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		scheduler.mu.Lock()
+		running := scheduler.peers[peer].running
+		scheduler.mu.Unlock()
+		if !running {
+			return
+		}
+		time.Sleep(time.Millisecond)
+	}
+	t.Fatal("dial did not settle")
 }

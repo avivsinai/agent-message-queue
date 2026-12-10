@@ -25,7 +25,6 @@ type upDialSchedulerConfig struct {
 	load     func(string, string) (bridge.DialConfig, error)
 	dial     func(context.Context, string, string, bridge.DialConfig) error
 	logf     func(string, ...any)
-	settled  chan<- string
 }
 
 type upDialPeer struct {
@@ -44,7 +43,6 @@ type upDialScheduler struct {
 	load     func(string, string) (bridge.DialConfig, error)
 	dial     func(context.Context, string, string, bridge.DialConfig) error
 	logf     func(string, ...any)
-	settled  chan<- string
 	mu       sync.Mutex
 	closed   bool
 	wg       sync.WaitGroup
@@ -63,7 +61,7 @@ func newUpDialScheduler(cfg upDialSchedulerConfig) *upDialScheduler {
 	if cfg.logf == nil {
 		cfg.logf = func(format string, args ...any) { fmt.Fprintf(os.Stderr, "amq-bridge: "+format+"\n", args...) }
 	}
-	s := &upDialScheduler{root: cfg.root, settled: cfg.settled, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf}
+	s := &upDialScheduler{root: cfg.root, peers: map[string]*upDialPeer{}, debounce: cfg.debounce, now: cfg.now, load: cfg.load, dial: cfg.dial, logf: cfg.logf}
 	for _, peer := range cfg.peers {
 		s.peers[peer] = &upDialPeer{}
 	}
@@ -135,9 +133,6 @@ func (s *upDialScheduler) run(ctx context.Context, name string, peer *upDialPeer
 		peer.backoff = 0
 	}
 	s.mu.Unlock()
-	if s.settled != nil {
-		s.settled <- name
-	}
 }
 
 func (s *upDialScheduler) close() {
