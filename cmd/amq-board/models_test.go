@@ -207,20 +207,24 @@ func TestModelsTasksJSONIsOnlyFaceWithLocalRepoPath(t *testing.T) {
 }
 
 func TestModelsInvalidEventDiagnosticsNameOnlyMessageIDs(t *testing.T) {
-	history := board.ModelHistory{Report: modelsCommandReport(t), Tasks: []board.ModelTask{}, Findings: []board.ModelFinding{}, Issues: []string{"bad-delivery: missing context", "bad-review: test detail", "third: another detail", "fourth: excluded"}}
-	history.Report.Window.Covered = false
-	history.Report.Window.UnknownCode = "invalid_event"
-	output, stderr := captureTestOutput(t, func() {
-		if code := modelsPublishedAt(modelsOptions{since: "7d", json: true}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, history.Report.Window.Until, modelsCommandHistorySource(t, history)); code != 0 {
-			t.Fatalf("invalid history report exit = %d", code)
-		}
-	})
-	if !strings.Contains(stderr, "invalid model events: bad-delivery, bad-review, third") || strings.Contains(stderr, "test detail") || strings.Contains(stderr, "excluded") {
-		t.Fatalf("invalid history diagnostics = %q", stderr)
-	}
-	var report board.ModelsReport
-	if err := json.Unmarshal([]byte(output), &report); err != nil || report.Window.UnknownCode != "invalid_event" || strings.Contains(output, "bad-delivery") {
-		t.Fatalf("diagnostics contaminated JSON: %s, err = %v", output, err)
+	for _, unknownCode := range []string{"invalid_event", "history_incomplete"} {
+		t.Run(unknownCode, func(t *testing.T) {
+			history := board.ModelHistory{Report: modelsCommandReport(t), Tasks: []board.ModelTask{}, Findings: []board.ModelFinding{}, Issues: []string{"bad-delivery: missing context", "bad-review: test detail", "third: another detail", "fourth: excluded"}, InvalidEvents: 4}
+			history.Report.Window.Covered = false
+			history.Report.Window.UnknownCode = unknownCode
+			output, stderr := captureTestOutput(t, func() {
+				if code := modelsPublishedAt(modelsOptions{since: "7d", json: true}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, history.Report.Window.Until, modelsCommandHistorySource(t, history)); code != 0 {
+					t.Fatalf("invalid history report exit = %d", code)
+				}
+			})
+			if !strings.Contains(stderr, "invalid model events: bad-delivery, bad-review, third") || strings.Contains(stderr, "test detail") || strings.Contains(stderr, "excluded") {
+				t.Fatalf("invalid history diagnostics = %q", stderr)
+			}
+			var report board.ModelsReport
+			if err := json.Unmarshal([]byte(output), &report); err != nil || report.Window.UnknownCode != unknownCode || strings.Contains(output, "bad-delivery") {
+				t.Fatalf("diagnostics contaminated JSON: %s, err = %v", output, err)
+			}
+		})
 	}
 }
 

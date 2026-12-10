@@ -194,7 +194,7 @@ func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileC
 }
 
 func printModelHistoryIssues(history board.ModelHistory) {
-	if history.Report.Window.UnknownCode != "invalid_event" {
+	if history.InvalidEvents == 0 {
 		return
 	}
 	ids := make([]string, 0, min(3, len(history.Issues)))
