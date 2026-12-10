@@ -43,6 +43,26 @@ type Entry struct {
 	Occurrences []Occurrence `json:"-"`
 }
 
+// CachedHeader is one previously decoded message header and the complete
+// file version from which it was read. It is advisory data, not authority.
+type CachedHeader struct {
+	Header  format.Header
+	Version fsq.FileVersion
+}
+
+// HeaderCache supplies turn-advice headers by root-relative message path.
+// A missing entry falls back to the ordinary reader. CollectAll preserves
+// its duplicate-filename shortcut before consulting the cache.
+type HeaderCache interface {
+	Header(path string) (CachedHeader, bool)
+}
+
+// CollectAllCached is CollectAll with advisory cached headers for first
+// copies. Every cache hit still requires a matching settled current version.
+func CollectAllCached(roots []ScanRoot, cutoff time.Time, cache HeaderCache, onError func(path string, err error) error) (ScanResult, error) {
+	return collectAll(roots, cutoff, nil, cache, onError)
+}
+
 // KnownEntry contains the immutable header fields used to list and order threads.
 type KnownEntry struct {
 	ID      string `json:"id"`
@@ -204,6 +224,10 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 // With known entries, standard-named regular copies supply just the listing
 // fields. Only observed copies enter the result. Full-header consumers pass nil.
 func CollectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry, onError func(path string, err error) error) (ScanResult, error) {
+	return collectAll(roots, cutoff, known, nil, onError)
+}
+
+func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry, cache HeaderCache, onError func(path string, err error) error) (ScanResult, error) {
 	result := ScanResult{Entries: []Entry{}, Pruned: map[string]int{}}
 	byID := make(map[string]int)
 	leaves := []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent}
@@ -245,8 +269,11 @@ func CollectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 					}
 					var header format.Header
 					var err error
+					rel, _ := filepath.Rel(scanRoot.Root, path)
 					if k, ok := known[filenameID]; ok && file.Type().IsRegular() {
 						header = format.Header{ID: k.ID, Thread: k.Thread, Created: k.Created}
+					} else if cached, ok := cachedHeader(cache, rel, path); ok {
+						header = cached.Header
 					} else {
 						header, err = format.ReadHeaderFile(path)
 					}
@@ -273,6 +300,22 @@ func CollectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 	}
 	format.SortByTimestamp(result.Entries)
 	return result, nil
+}
+
+func cachedHeader(cache HeaderCache, rel, path string) (CachedHeader, bool) {
+	if cache == nil || relErrInvalid(rel) {
+		return CachedHeader{}, false
+	}
+	cached, ok := cache.Header(filepath.ToSlash(rel))
+	if !ok {
+		return CachedHeader{}, false
+	}
+	version, stable, err := fsq.LstatVersion(path, time.Now())
+	return cached, stable && err == nil && version == cached.Version && version.Fields().Exists
+}
+
+func relErrInvalid(rel string) bool {
+	return rel == "" || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel)
 }
 
 // ReadByID reads the header of message id by its file name, <id>.md, from
