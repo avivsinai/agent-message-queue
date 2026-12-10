@@ -31,6 +31,9 @@ const ThreadOpenSchema = "amq/thread-open/v1"
 type AMQ struct {
 	// MaxAge is passed to `amq thread open --max-age` when set.
 	MaxAge string
+	// SessionEnv authenticates launch commands for the named child session.
+	// A nil resolver uses the read environment unchanged.
+	SessionEnv func(context.Context, board.Env, string) (board.Env, error)
 }
 
 func (AMQ) Name() string { return "amq" }
@@ -70,7 +73,13 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 			for _, s := range sessions {
 				if s.Name != "" {
 					previewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-					c.ClosePreview[s.Name], c.CloseErr[s.Name] = env.Run.Run(previewCtx, env.Dir, []string{"amq", "launch", "close", "--session", s.Name, "--dry-run", "--json"})
+					previewEnv := env
+					if a.SessionEnv != nil {
+						previewEnv, c.CloseErr[s.Name] = a.SessionEnv(previewCtx, env, s.Name)
+					}
+					if c.CloseErr[s.Name] == nil {
+						c.ClosePreview[s.Name], c.CloseErr[s.Name] = previewEnv.Run.Run(previewCtx, previewEnv.Dir, []string{"amq", "launch", "close", "--session", s.Name, "--dry-run", "--json"})
+					}
 					cancel()
 				}
 			}

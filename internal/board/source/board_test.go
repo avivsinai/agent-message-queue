@@ -184,6 +184,42 @@ func (r launchPreviewTimeoutRunner) Run(ctx context.Context, dir string, argv []
 	return r.fakeRunner.Run(ctx, dir, argv)
 }
 
+type launchPreviewSessionRunner struct {
+	fakeRunner
+	session string
+	calls   *[]string
+}
+
+func (r launchPreviewSessionRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	if strings.HasPrefix(strings.Join(argv, " "), "amq launch close --session ") {
+		*r.calls = append(*r.calls, r.session)
+		if argv[4] != r.session {
+			r.t.Errorf("preview session = %q, runner session = %q", argv[4], r.session)
+		}
+	}
+	return r.fakeRunner.Run(ctx, dir, argv)
+}
+
+func TestLaunchClosePreviewUsesSessionEnvironment(t *testing.T) {
+	var calls []string
+	runner := fakeRunner{t: t, outputs: outputs("thread-open.json"), calls: map[string]int{}}
+	env := board.Env{Dir: "/fixture", Run: runner, Now: time.Now}
+	result := (source.AMQ{SessionEnv: func(_ context.Context, base board.Env, session string) (board.Env, error) {
+		pinned := base
+		pinned.Run = launchPreviewSessionRunner{fakeRunner: fakeRunner{t: t, outputs: outputs("thread-open.json")}, session: session, calls: &calls}
+		return pinned, nil
+	}}).Read(context.Background(), env)
+	if !slices.Equal(calls, []string{"s1", "s2"}) {
+		t.Fatalf("session-scoped previews = %v", calls)
+	}
+	if result.AMQ.Sessions[0].Close.Outcome != "would_close" || result.AMQ.Sessions[1].Close.Outcome != "action_required" {
+		t.Fatalf("close states = %+v", result.AMQ.Sessions)
+	}
+	if runner.calls["amq launch close --session s1 --dry-run --json"] != 0 || runner.calls["amq launch close --session s2 --dry-run --json"] != 0 {
+		t.Fatalf("base runner received a session preview: %v", runner.calls)
+	}
+}
+
 func TestLaunchClosePreviewHasItsOwnReadTimeout(t *testing.T) {
 	runner := launchPreviewTimeoutRunner{fakeRunner{t: t, outputs: outputs("thread-open.json")}}
 	result := (source.AMQ{}).Read(context.Background(), board.Env{Dir: "/fixture", Run: runner, Now: time.Now})

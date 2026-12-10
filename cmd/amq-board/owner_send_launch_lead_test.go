@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"slices"
 	"strings"
@@ -36,7 +37,10 @@ func publishFixtureLaunchRole(t *testing.T, f *answerFixture, handle, role strin
 
 func refreshFixtureLaunchSnapshot(t *testing.T, f *answerFixture) board.Snapshot {
 	t.Helper()
-	result := (source.AMQ{}).Read(t.Context(), f.env)
+	result := (source.AMQ{SessionEnv: func(ctx context.Context, env board.Env, session string) (board.Env, error) {
+		_, pinned, err := resolveBoardSession(ctx, env, session)
+		return pinned, err
+	}}).Read(t.Context(), f.env)
 	if result.Status != board.StatusOK {
 		t.Fatalf("launch facts did not read: %+v", result)
 	}

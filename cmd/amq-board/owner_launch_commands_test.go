@@ -190,33 +190,18 @@ exec /bin/sleep 60
 		t.Fatalf("close preview = %+v, %v", closePreview, err)
 	}
 	state := refreshFixtureLaunchSnapshot(t, f)
-	q := board.AnswerRequest{Action: board.ActionCloseSession, ActionID: ownerSendTestID("A-000000000031"), Session: "source", Generation: *closePreview.Generation}
+	published := fixtureLaunchSession(t, state, "source")
+	if published.Close == nil || published.Close.Outcome != "would_close" || published.Close.Generation == "" || published.Close.Generation != *closePreview.Generation {
+		t.Fatalf("pre-close publication = %+v", published)
+	}
+	q := board.AnswerRequest{Action: board.ActionCloseSession, ActionID: ownerSendTestID("A-000000000031"), Session: "source", Generation: published.Close.Generation}
 	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "closed" {
 		t.Fatalf("board close = %+v", result)
 	}
 	state = refreshFixtureLaunchSnapshot(t, f)
-	rawClose, closeErr := f.env.Run.Run(t.Context(), project, []string{"amq", "launch", "close", "--session", "source", "--dry-run", "--json"})
-	t.Logf("post-close raw close preview: %s (error %v)", rawClose, closeErr)
-	for _, result := range state.Input.Results {
-		if result.Name != "amq" || result.Result.AMQ == nil {
-			continue
-		}
-		for _, session := range result.Result.AMQ.Sessions {
-			if session.Name != "source" {
-				continue
-			}
-			closeState, rebootState := board.LaunchCloseState{}, board.LaunchRebootState{}
-			if session.Close != nil {
-				closeState = *session.Close
-			}
-			if session.Reboot != nil {
-				rebootState = *session.Reboot
-			}
-			t.Logf("post-close publication: close=%+v reboot=%+v", closeState, rebootState)
-			if closeState.Outcome != "already_closed" || closeState.Binding != "absent" {
-				t.Fatalf("post-close publication = %+v", session)
-			}
-		}
+	published = fixtureLaunchSession(t, state, "source")
+	if published.Close == nil || published.Close.Outcome != "already_closed" || published.Close.Binding != "absent" {
+		t.Fatalf("post-close publication = %+v", published)
 	}
 	if !slices.ContainsFunc(f.model.LaunchSessions, func(session board.SessionInfo) bool { return session.Name == "source" }) {
 		t.Fatalf("closed team with saved launch conversations is not a managed launch: %+v", f.model.LaunchSessions)
@@ -245,6 +230,22 @@ exec /bin/sleep 60
 	if err != nil || !strings.Contains(string(log), "--session-id "+conversation.ID) || !strings.Contains(string(log), "--resume "+conversation.ID) {
 		t.Fatalf("provider argv after resume wait = %q, %v", log, err)
 	}
+}
+
+func fixtureLaunchSession(t *testing.T, state board.Snapshot, name string) board.SessionInfo {
+	t.Helper()
+	for _, result := range state.Input.Results {
+		if result.Name != "amq" || result.Result.AMQ == nil {
+			continue
+		}
+		for _, session := range result.Result.AMQ.Sessions {
+			if session.Name == name {
+				return session
+			}
+		}
+	}
+	t.Fatalf("session %q missing from publication", name)
+	return board.SessionInfo{}
 }
 
 func replaceBoardLaunchTrust(t *testing.T, store *launch.TrustStore, root *fsq.DeliveryRoot, plan launch.Plan) {
