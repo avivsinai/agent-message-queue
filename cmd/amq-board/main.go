@@ -81,8 +81,6 @@ func run(args []string) int {
 func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) > 0 {
 		switch args[0] {
-		case "statusline":
-			return statusline(args[1:], stdin, stdout)
 		case "suggest", "suggestions", "adopt-suggestion", "ignore-suggestion":
 			fmt.Fprintln(os.Stderr, "amq-board: the local-model suggestions were removed in this release. The CLI exits with code 2. There is no replacement command.")
 			return 2
@@ -92,30 +90,17 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 		case "move":
 			fmt.Fprintln(os.Stderr, "amq-board: move was removed in this release. Use detach on the source and attach on the destination. The CLI exits with code 2.")
 			return 2
-		case "retro":
-			return runRetro(args[1:])
-		case "models":
-			return runModels(args[1:])
-		case "check":
-			return runCheck(args[1:])
-		case "sync":
-			return runSync(args[1:])
 		case "classify":
 			fmt.Fprintln(os.Stderr, "amq-board: classify was removed in this release. The CLI exits with code 2. There is no replacement command.")
 			return 2
-		case "service":
-			return service(args[1:])
 		case "admit":
 			fmt.Fprintln(os.Stderr, "amq-board: admit was removed in this release. Stored admitted tasks and authoritatively assigned native task owners stay readable. The CLI exits with code 2.")
 			return 2
-		case "cancel", "reopen":
-			return runOwner(args[0], args[1:])
-		case "attach", "detach", "dismiss", "bind-claude-list", "unbind-claude-list", "catalogue":
-			return runOwner(args[0], args[1:])
+
 		}
-	}
-	if len(args) > 0 && args[0] == "serve" {
-		return runServe(args[1:])
+		if code, ok := dispatchBoardCommand(args[0], args[1:], stdin, stdout); ok {
+			return code
+		}
 	}
 	flags := flag.NewFlagSet("amq-board", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)

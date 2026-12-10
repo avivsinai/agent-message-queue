@@ -169,7 +169,11 @@ func boardStableExecutable() (exe, warning string, err error) {
 }
 
 func service(args []string) int {
-	if len(args) == 0 || (args[0] != "install" && args[0] != "status" && args[0] != "uninstall") {
+	valid := false
+	for _, name := range serviceCommands {
+		valid = valid || len(args) > 0 && args[0] == name
+	}
+	if len(args) == 0 || !valid {
 		fmt.Fprint(os.Stderr, boardServiceUsage)
 		if len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
 			return 0
