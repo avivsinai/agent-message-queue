@@ -48,6 +48,13 @@ func TestTeamCreateJournalReplaysCanonicalRequestAndRejectsEdits(t *testing.T) {
 	if !ok || decoded.Payload != q.Payload {
 		t.Fatalf("action envelope = %#v, %t", decoded, ok)
 	}
+	withGeneration, err := json.Marshal(map[string]string{"action": q.Action, "action_id": q.ActionID, "payload": q.Payload, "generation": "generation-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decodeAnswer(withGeneration); ok {
+		t.Fatal("team.create accepted a launch generation")
+	}
 	if _, found, err := store.ReserveOwnerAction(decoded, "setup-preview"); err != nil || found {
 		t.Fatalf("reserve = %t, %v", found, err)
 	}

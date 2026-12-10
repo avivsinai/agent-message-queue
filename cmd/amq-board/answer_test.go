@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -37,6 +38,7 @@ type answerFixture struct {
 	env        board.Env
 	store      board.Store
 	actor      string
+	useAMQRead bool
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -46,6 +48,26 @@ func buildAnswerCLI(t *testing.T) string {
 		t.Fatal("shared amq test binary did not build")
 	}
 	return amqTestExe
+}
+
+func configureSingleWorkerLaunch(t *testing.T, projectDir string) {
+	t.Helper()
+	configDir := filepath.Join(projectDir, ".amq")
+	if err := os.MkdirAll(filepath.Join(configDir, "roles"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	role := []byte(`{"schema":1,"adapter":"claude","command":["claude"],"resume_policy":"resume"}`)
+	if err := os.WriteFile(filepath.Join(configDir, "roles", "lead.json"), role, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	config, _ := json.Marshal(map[string]any{"schema": 1, "default_session": "source", "agents": []map[string]any{{"handle": "worker", "role": "lead"}}})
+	if err := os.WriteFile(filepath.Join(configDir, "launch.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	local, _ := json.Marshal(launch.LocalConfig{Schema: launch.LocalConfigSchema, LauncherPreference: []string{launch.LauncherTMux, launch.LauncherCommands}})
+	if err := os.WriteFile(filepath.Join(configDir, "launch.local.json"), local, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bool, baseMode bool, scenario string, opts ...func(*answerFixture)) *answerFixture {
@@ -75,30 +97,61 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	f := &answerFixture{}
 	f.run = func(args ...string) []byte {
 		t.Helper()
+		if args[0] == "send" {
+			t.Logf("fixture send argv: %v", args)
+		}
 		out, err := runner.Run(ctx, dir, append([]string{"amq"}, args...))
 		if err != nil {
 			t.Fatalf("amq %s: %v", args[0], err)
 		}
 		return out
 	}
-	f.run("init", "--root", base, "--agents", "asker,user,worker")
+	sourceOnlyWorker := scenario == "session_only_roster"
+	agents := "asker,user,worker"
+	if sourceOnlyWorker {
+		agents = "asker,user"
+	}
+	f.run("init", "--root", base, "--agents", agents)
+	if sourceOnlyWorker {
+		if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(filepath.Join(dir, ".amq"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		declaration := []byte(`{"schema":1,"agents":[{"handle":"asker","adapter":"pi","command":["pi"]},{"handle":"worker","adapter":"pi","command":["pi"]}]}`)
+		if err := os.WriteFile(filepath.Join(dir, ".amq", "launch.json"), declaration, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	f.rootDir = filepath.Join(base, "source")
 	if baseMode {
 		f.rootDir = base
 	} else {
 		f.run("session", "create", "owner")
+		if scenario == "single_launch_worker" {
+			configureSingleWorkerLaunch(t, dir)
+		}
 		f.run("session", "create", "source")
 	}
 	var sent struct{ ID string }
 	var openerArgs []string
+	openerFromSession, openerToSession := "source", "owner"
+	if scenario == "single_launch_worker" {
+		openerFromSession, openerToSession = "owner", "source"
+	}
 	if decision {
 		recipients := "user"
 		if scenario == "multi_recipient" {
 			recipients = "user,asker"
 		}
-		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
 	} else {
-		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
+	}
+	if scenario == "single_launch_worker" {
+		// Cross-session sends need an explicit base from an unpinned shell.
+		openerArgs = append(openerArgs, "--root", base)
 	}
 	if baseMode {
 		openerArgs = append([]string{"send"}, openerArgs[5:]...)
@@ -135,7 +188,11 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		env.Run = runner
 	}
 	if !baseMode {
-		f.run("send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?")
+		readyArgs := []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?"}
+		if scenario == "single_launch_worker" {
+			readyArgs = []string{"send", "--root", base, "--from-session", "owner", "--session", "owner", "--me", "asker", "--to", "worker", "--kind", "question", "--thread", "internal", "--body", "Ready?"}
+		}
+		f.run(readyArgs...)
 	}
 	store, pinned, err := resolveBoardContext(ctx, env)
 	if err != nil {
@@ -158,9 +215,12 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	f.store.ProjectID = state.ProjectID
 	history, messages, blobs, answerReceipts := source.ReadHistory(ctx, pinned, store.BaseRoot, nil, nil)
 	amqResult := board.Result{Status: board.StatusOK}
-	if scenario == "peer_project" {
+	if f.useAMQRead || scenario == "peer_project" {
 		amqResult = (source.AMQ{}).Read(ctx, pinned)
-		if amqResult.Status != board.StatusOK || amqResult.AMQ == nil || !slices.Contains(amqResult.AMQ.Peers, "peer-probe") {
+		if amqResult.Status != board.StatusOK || amqResult.AMQ == nil {
+			t.Fatalf("fixture AMQ acquisition: %+v", amqResult)
+		}
+		if scenario == "peer_project" && !slices.Contains(amqResult.AMQ.Peers, "peer-probe") {
 			t.Fatalf("peer fixture AMQ acquisition: %+v", amqResult)
 		}
 	}

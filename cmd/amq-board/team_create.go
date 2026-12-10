@@ -905,7 +905,7 @@ const teamLeadTagRule = "Task tags are optional model-quality metadata on messag
 	"  \"verdict\": \"pass|fix|takeover\",\n" +
 	"  \"round\": 1,\n" +
 	"  \"findings\": [\n" +
-	"    {\"sev\": \"high|med|low\", \"miss\": \"X1..X8\", \"in_brief\": true}\n" +
+	"    {\"sev\": \"high|med|low\", \"miss\": \"X1..X8\", \"in_brief\": true, \"summary\": \"The error path is not tested.\"}\n" +
 	"  ],\n" +
 	"  \"false_done\": false\n" +
 	"}\n" +
@@ -915,6 +915,15 @@ const teamLeadTagRule = "Task tags are optional model-quality metadata on messag
 	"- `round`: 1 for the first review of the task, plus 1 for each later review.\n" +
 	"- `in_brief`: true when the brief asked for the thing that was missed.\n" +
 	"- `false_done`: true when the worker said done but the commit is missing, CI is red, or the work does not run.\n" +
+	"- `summary` is optional plain-language evidence for the owner: one trimmed,\n" +
+	"  non-blank line, at most 120 Unicode code points. Say what the finding\n" +
+	"  missed. Do not include file paths, code, diffs, or backtick code markup.\n" +
+	"  Absolute Unix, home-relative, and Windows drive-letter path tokens are\n" +
+	"  refused. Before writing\n" +
+	"  it, replace control and bidi formatting characters with ordinary spaces\n" +
+	"  and remove outer whitespace. The text must be valid UTF-8, with no control\n" +
+	"  or bidi formatting characters remaining. Omit the member if you cannot\n" +
+	"  provide an accurate summary; older events without it remain valid.\n" +
 	"- An empty findings list with verdict `pass` is the normal good case.\n" +
 	"\n" +
 	"Miss types, one per finding:\n" +
@@ -931,7 +940,8 @@ const teamLeadTagRule = "Task tags are optional model-quality metadata on messag
 	"| X8 | Documentation not updated |\n" +
 	"\n" +
 	"A later fix for a bug that escaped a passed task may add `fix-of:<id>` to the existing message's labels, for example `--labels fix-of:<id>`.\n" +
-	"Tag honestly: the numbers measure the models, not the agent."
+	"Tag honestly: the numbers measure the models, not the agent.\n\n" +
+	"For the independent `audited` event, nullable audit agreement, exact field rules and forward-compatible extra members, see [task quality events](../../amq-cli/references/message-format.md#task-quality-events)."
 
 const teamLeadQualityBar = `- Idiomatic and best practice for the language, the framework and the repo. Follow the repo's existing patterns.
 - Reuse first: an existing helper, module or library before new code.

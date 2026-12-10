@@ -58,7 +58,7 @@ func runCheckContext(ctx context.Context, args []string) int {
 	if *notify == "" {
 		ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		defer cancel()
-		state, cfg, fresh, err := readPublishedSnapshot(ctx)
+		state, store, cfg, fresh, err := readPublishedSnapshot(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board check:", err)
 			return exitGeneral
@@ -69,7 +69,12 @@ func runCheckContext(ctx context.Context, args []string) int {
 			fmt.Fprintln(os.Stderr, "amq-board check:", err)
 			return exitGeneral
 		}
-		problems, err := board.Check(model, cfg.Board, now)
+		dispatchNext, err := floorDispatchNext(store)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board check:", err)
+			return exitGeneral
+		}
+		problems, err := board.CheckDispatch(model, cfg.Board, now, dispatchNext)
 		return writeCheck(*asJSON, now, model, problems, err)
 	}
 	for handle := range strings.SplitSeq(*notify, ",") {
@@ -120,7 +125,11 @@ func floorNotice(ctx context.Context, store board.Store, env board.Env, session 
 	if err != nil {
 		return board.NotifyReport{Err: fmt.Errorf("resolve floor handles: %w", err)}
 	}
-	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, PullWork: floorPullWork(store, env, session, roster)})
+	dispatchNext, err := floorDispatchNext(store)
+	if err != nil {
+		return board.NotifyReport{Err: fmt.Errorf("resolve project dispatch lead: %w", err)}
+	}
+	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, DispatchNext: dispatchNext, PullWork: floorPullWork(store, env, session, roster)})
 }
 
 // floorStep builds the watch loop's floor step. With no recipients it
@@ -139,8 +148,31 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve floor handles: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, AfterServiceGap: afterGap, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
+		dispatchNext, err := floorDispatchNext(run.store)
+		if err != nil {
+			return board.NotifyReport{}, fmt.Errorf("resolve project dispatch lead: %w", err)
+		}
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, AfterServiceGap: afterGap, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
 	}, log: log}
+}
+
+// floorDispatchNext reads the local project file afresh on every pass. Route
+// configuration is reason wording, not a new durable board authority.
+func floorDispatchNext(store board.Store) (bool, error) {
+	if store.BaseRoot == "" {
+		return false, nil
+	}
+	cfg, err := (route.Walker{}).FindAmqrcForRoot(store.BaseRoot)
+	if errors.Is(err, route.ErrAmqrcNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// Unset dispatch retains the timeless fallback; do not let a missing
+	// optional command make an otherwise healthy board check fail.
+	lead, err := cfg.DispatchLead()
+	return err == nil && lead != "", nil
 }
 
 // floorPullWork leaves the ordinary published floor check offline. Before a

@@ -74,6 +74,7 @@ type LayoutCloseResult struct {
 	ExitCode       int                 `json:"exit_code"`
 	ActionRequired bool                `json:"action_required"`
 	Binding        string              `json:"binding"`
+	ClosedAt       string              `json:"closed_at,omitempty"`
 	Targets        []LayoutCloseTarget `json:"targets"`
 	Remedy         *string             `json:"remedy"`
 }
@@ -237,6 +238,14 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		return
 	}
 	if !exists {
+		record, err := lastCloseOrLegacy(dir)
+		if err != nil {
+			r.refuse("close_record_unreadable", err.Error())
+			return
+		}
+		if !record.ClosedAt.IsZero() {
+			r.ClosedAt = record.ClosedAt.Format(time.RFC3339Nano)
+		}
 		if !req.DryRun {
 			if err := forgetLaunchRoot(root.Base()); err != nil {
 				r.refuse("launch_index_cleanup_failed", err.Error())
@@ -309,6 +318,12 @@ func CloseLayout(req LayoutCloseRequest) (r LayoutCloseResult) {
 		return
 	}
 	if !req.DryRun {
+		record, err := writeLastClose(dir, binding.EffectiveGeneration())
+		if err != nil {
+			r.refuse("close_record_write_failed", err.Error())
+			return
+		}
+		r.ClosedAt = record.ClosedAt.Format(time.RFC3339Nano)
 		if err := dir.Remove(bindingFilename); err != nil {
 			r.refuse("binding_remove_failed", err.Error())
 			return

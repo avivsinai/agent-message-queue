@@ -1893,6 +1893,11 @@ func unlinkBindingUnderLease(root *fsq.DeliveryRoot, lease *Lease) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
+	// Unlike CloseLayout, this unlink represents no close. Drop older close
+	// evidence first, so an absent binding cannot inherit its timestamp.
+	if err := dir.Remove(lastCloseFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	if err := dir.Remove(bindingFilename); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}

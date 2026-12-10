@@ -20,6 +20,8 @@ import (
 
 const (
 	ActionSendHandle     = "send.handle"
+	ActionCloseSession   = "close.session"
+	ActionResumeSession  = "resume.session"
 	ActionDispatchAssign = "dispatch.assign"
 	ActionDispatchReopen = "dispatch.reopen"
 	ActionDispatchMove   = "dispatch.move"
@@ -27,11 +29,11 @@ const (
 )
 
 type AnswerRequest struct {
-	Action, Item, Option, Text      string
-	ActionID, Session, Handle, Kind string
-	Reason, Disposition, PR, Expect string
-	Context                         json.RawMessage `json:",omitempty"`
-	Labels                          []string        `json:",omitempty"`
+	Action, Item, Option, Text                  string
+	ActionID, Session, Handle, Kind, Generation string
+	Reason, Disposition, PR, Expect             string
+	Context                                     json.RawMessage `json:",omitempty"`
+	Labels                                      []string        `json:",omitempty"`
 	// Payload is strict action-owned JSON, never provider argv or a path.
 	Payload string
 }
@@ -43,6 +45,7 @@ type AnswerResult struct {
 	Thread        string             `json:"thread,omitempty"`
 	ActionID      string             `json:"action_id,omitempty"`
 	Reason        string             `json:"reason,omitempty"`
+	Outcome       string             `json:"outcome,omitempty"`
 	CheckThread   string             `json:"check_thread,omitempty"`
 	Replayed      bool               `json:"replayed,omitempty"`
 	Indeterminate bool               `json:"indeterminate,omitempty"`
@@ -52,6 +55,7 @@ type AnswerResult struct {
 	BusClosed     bool               `json:"bus_closed,omitempty"`
 	OK            bool               `json:"ok,omitempty"`
 	Choices       []TeamCreateChoice `json:"choices,omitempty"`
+
 }
 
 func validOwnerActionID(id string) bool {
@@ -187,6 +191,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		// owner-visible decision without copying the message into server logs.
 		l.Logf("owner-send action=%s recipient=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
 	}
+	if result.Indeterminate && (request.Action == ActionCloseSession || request.Action == ActionResumeSession) && l.Logf != nil {
+		l.Logf("owner-launch action=%s session=%s reason=indeterminate-launch", request.ActionID, request.Session)
+	}
 	if IsDispatchAction(request.Action) && result.Indeterminate && l.Logf != nil {
 		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
@@ -224,7 +231,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "reason", "disposition", "pr", "expect", "payload":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "generation", "reason", "disposition", "pr", "expect", "payload":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -242,9 +249,9 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
-		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"],
+		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"],
 		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"], Payload: fields["payload"]}
-	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Payload == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && standardFieldsEmpty
 	}
@@ -258,11 +265,13 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
 	case ActionTeamCreate:
-		if (q.Item == "") != (q.Option == "") || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" {
+		if (q.Item == "") != (q.Option == "") || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Reason != "" || q.Disposition != "" || q.PR != "" || q.Expect != "" || q.Generation != "" {
 			return AnswerRequest{}, false
 		}
 		_, err := teamCreateFingerprint(q)
 		return q, err == nil
+	case ActionCloseSession, ActionResumeSession:
+		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return q, q.Payload == "" && validDispatchShape(q)
 	default:

@@ -16,6 +16,13 @@ Review a change you did not build at its exact commit head and return findings t
 - **Independence.** Review only changes you did not build.
 - **Exact head and evidence.** Read the diff and run checks on the exact commit, not from a report. A finding requires a failing reproducer on that head (a command or test) or a deviation from a controlling ruling. Opinions and style are not findings.
 - **Later rounds.** Review only the fix diff, state which earlier results still hold, and re-run only checks the fix can affect.
+- **Readable findings.** For a task-tagged `reviewed` event, an optional
+  finding `summary` follows the [task-tag reference](../amq-lead/references/task-tags.md):
+  one plain-language line, at most 120 Unicode code points, with no file
+  paths, code, backtick markup, control characters, or bidi formatting
+  characters. Omit
+  it if it would not help the owner. Attach it to findings you already
+  return; do not send a separate metadata-only message.
 - **Merge authority.** Follow the host project's merge-authority rule. Only if it explicitly delegates landing to its exact-head reviewer may you squash-merge a fleet or contributor PR after GO on its unchanged head with green required checks — for a dispatched item, record AMQ GO on the full commit, run `amq dispatch land <item> --pr <number> --head <full-commit> --json`, and report the result to the builder. Otherwise return your verdict to the authorized merger.
 - **Changed head and escalation.** Any changed head returns to review before merge. Reviewer disagreement or owner-visible risk returns to the lead. An AMQ verdict and a GitHub review have distinct provenance; neither grants undelegated write authority. Release PRs follow the host project's release policy.
 

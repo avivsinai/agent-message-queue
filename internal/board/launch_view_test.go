@@ -1,0 +1,200 @@
+package board
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestLiveSessionWithoutLaunchBindingIsNotClosedLaunch(t *testing.T) {
+	var session SessionInfo
+	if err := json.Unmarshal([]byte(`{"name":"ordinary","path":"/fixture/.agent-mail/ordinary","agents":["worker","user"],"close":{"outcome":"already_closed","binding":"absent"}}`), &session); err != nil {
+		t.Fatal(err)
+	}
+	model := Build(Input{
+		Config: DefaultConfig(),
+		Now:    time.Now(),
+		Results: []NamedResult{{Name: "amq", Result: Result{
+			Status: StatusOK,
+			AMQ:    &AMQContext{Sessions: []SessionInfo{session}},
+			Roster: []RosterEntry{{Session: "ordinary", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", PresenceStatus: "active"}},
+		}}},
+	})
+	for _, launch := range model.LaunchSessions {
+		if launch.Name == "ordinary" {
+			t.Fatalf("a live session without a launch binding became a managed launch: %+v", launch)
+		}
+	}
+	for _, session := range buildFloorPage(model, time.Now()).Sessions {
+		if session.Session == "ordinary" && (session.LaunchState == "Closed" || session.ResumeAction != nil) {
+			t.Fatalf("ordinary session advertised close state: %+v", session)
+		}
+	}
+}
+
+func TestUnboundSessionKeepsLaunchEvidenceOnlyWithoutLiveSeats(t *testing.T) {
+	now := time.Now().UTC()
+	oneSecondBeforeClose := now.Add(-time.Second)
+	oneHourAfterClose := now.Add(time.Hour)
+	for _, test := range []struct {
+		name, presenceSource, presenceStatus string
+		ageSeconds                           float64
+		closedAt, presenceAt, observedAt     *time.Time
+		wantReopen                           bool
+	}{
+		{name: "live seat", presenceSource: "notifier_live", presenceStatus: "active"},
+		{name: "inactive closed team", presenceStatus: "unknown", wantReopen: true},
+		{name: "presence at close", presenceSource: "recent_activity", presenceStatus: "active", closedAt: &now, wantReopen: true},
+		{name: "presence older than close", presenceSource: "recent_activity", presenceStatus: "active", ageSeconds: 2, closedAt: &oneSecondBeforeClose, wantReopen: true},
+		{name: "presence newer than close", presenceSource: "recent_activity", presenceStatus: "active", closedAt: &oneSecondBeforeClose},
+		{name: "presence file older than close with delayed read", presenceSource: "recent_activity", presenceStatus: "active", closedAt: &now, presenceAt: &oneSecondBeforeClose, observedAt: &oneHourAfterClose, wantReopen: true},
+		{name: "recent presence without close timestamp", presenceSource: "recent_activity", presenceStatus: "active"},
+		{name: "finished presence without close timestamp", presenceSource: "recent_activity", presenceStatus: "finished"},
+		{name: "live notifier at close", presenceSource: "notifier_live", presenceStatus: "active", closedAt: &now},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			readAt := now
+			if test.observedAt != nil {
+				readAt = *test.observedAt
+			}
+			var presenceAt time.Time
+			if test.presenceAt != nil {
+				presenceAt = *test.presenceAt
+			}
+			model := Build(Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{{Name: "amq", Result: Result{
+				Status: StatusOK, ObservedAt: readAt,
+				AMQ: &AMQContext{
+					Sessions:      []SessionInfo{{Name: "ordinary", Agents: []string{"worker", "user"}, Close: &LaunchCloseState{Outcome: "already_closed", Binding: "absent", ClosedAt: test.closedAt}}},
+					Conversations: []Conversation{{Session: "ordinary", Handle: "worker", ID: "saved-worker", Source: "launch", State: "ready"}},
+				},
+				Roster: []RosterEntry{{Session: "ordinary", Handle: "worker", ValidHandle: true, Counted: true, PresenceSource: test.presenceSource, PresenceStatus: test.presenceStatus, PresenceAgeSeconds: test.ageSeconds, PresenceAt: presenceAt}},
+			}}}})
+			var managed *SessionInfo
+			for i := range model.LaunchSessions {
+				if model.LaunchSessions[i].Name == "ordinary" {
+					managed = &model.LaunchSessions[i]
+				}
+			}
+			if test.wantReopen != (managed != nil) {
+				t.Fatalf("managed-launch publication = %+v, want Reopen %t", managed, test.wantReopen)
+			}
+			for _, session := range buildFloorPage(model, now).Sessions {
+				if session.Session != "ordinary" {
+					continue
+				}
+				if !test.wantReopen && (session.LaunchState == "Closed" || session.ResumeAction != nil) {
+					t.Fatalf("live unbound session advertised Reopen: %+v", session)
+				}
+				if test.wantReopen && (session.ResumeAction == nil || !session.ResumeAction.Enabled) {
+					t.Fatalf("closed team lost saved launch conversations: %+v", session)
+				}
+			}
+		})
+	}
+}
+
+func TestFloorRendersLaunchActionsAndKnownBlockReason(t *testing.T) {
+	model := Model{
+		Stations: []Station{{Session: "live", Handle: "leader", Role: "lead"}},
+		LaunchSessions: []SessionInfo{
+			{Name: "vacant", Close: &LaunchCloseState{Outcome: "would_close", Generation: "g-vacant"}},
+			{Name: "live", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-live", Reason: "seat_live_or_unverified"}},
+			{Name: "closed", Agents: []string{"lead"}, Close: &LaunchCloseState{Outcome: "already_closed"}},
+			{Name: "reboot", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-reboot"}, Reboot: &LaunchRebootState{Status: "eligible", Generation: "g-reboot"}},
+		},
+		Conversations: []Conversation{{Session: "closed", Handle: "lead", ID: "saved-conversation", Source: "launch", State: "ready"}},
+	}
+	data := buildPage(model, "")
+	data.WriteToken = "owner-token"
+	var page strings.Builder
+	if err := writePage(&page, model, data, boardViews, loadPageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"session-launch", `data-session="vacant"`, ">Close<", "Ask the lead to close", "waiting for the team to exit", ">Reopen<", "The team is still running", "Ready to close", "Closed", "Ready to reopen after a restart"} {
+		if !strings.Contains(page.String(), want) {
+			t.Errorf("Floor does not contain %q", want)
+		}
+	}
+	if strings.Contains(page.String(), "ZgotmplZ") {
+		t.Fatal("launch action payload was rejected by html/template")
+	}
+	for _, raw := range []string{"Action_required", "Would_close", "Already_closed", "Close Preview Unavailable"} {
+		if strings.Contains(page.String(), raw) {
+			t.Errorf("Floor exposes raw state wording %q", raw)
+		}
+	}
+	data.WriteToken = ""
+	page.Reset()
+	if err := writePage(&page, model, data, boardViews, loadPageTemplate()); err != nil {
+		t.Fatal(err)
+	}
+	markup, _, _ := strings.Cut(page.String(), "<script")
+	if strings.Contains(markup, "Ask the lead to close") || strings.Contains(markup, "data-launch-start") {
+		t.Fatal("read-only Floor rendered owner action controls")
+	}
+}
+
+func TestFloorAskRequiresOnePublishedLead(t *testing.T) {
+	for _, test := range []struct {
+		name, secondRole, want string
+	}{
+		{name: "one lead", secondRole: "coder", want: "leader"},
+		{name: "two leads", secondRole: "lead"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			model := Model{
+				Stations:       []Station{{Session: "live", Handle: "leader", Role: "lead"}, {Session: "live", Handle: "coder", Role: test.secondRole}},
+				LaunchSessions: []SessionInfo{{Name: "live", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-live", Reason: "seat_live_or_unverified"}}},
+			}
+			floor := buildFloorPage(model, time.Now())
+			if len(floor.Sessions) != 1 || floor.Sessions[0].LeadHandle != test.want || floor.Sessions[0].CloseAction.LeadHandle != test.want {
+				t.Fatalf("Floor lead handoff = %+v", floor.Sessions)
+			}
+		})
+	}
+}
+
+func TestFloorLaunchActionsFollowPublishedEligibility(t *testing.T) {
+	model := Model{
+		Stations: []Station{{Session: "live", Handle: "leader", Role: "lead"}},
+		LaunchSessions: []SessionInfo{
+			{Name: "live", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-live", Reason: "seat_live_or_unverified"}},
+			{Name: "vacant", Close: &LaunchCloseState{Outcome: "would_close", Generation: "g-vacant"}},
+			{Name: "closed", Agents: []string{"lead", "coder", "user"}, Close: &LaunchCloseState{Outcome: "already_closed"}},
+			{Name: "reboot", Close: &LaunchCloseState{Outcome: "action_required", Generation: "g-reboot"}, Reboot: &LaunchRebootState{Status: "eligible", Generation: "g-reboot"}},
+			{Name: "missing", Agents: []string{"lead"}, Close: &LaunchCloseState{Outcome: "already_closed"}},
+			{Name: "unknown", Close: &LaunchCloseState{Outcome: "unknown", Reason: "close_preview_unavailable"}},
+		},
+		Conversations: []Conversation{
+			{Session: "closed", Handle: "lead", ID: "old-lead", Source: "launch", State: "ready"},
+			{Session: "closed", Handle: "coder", ID: "old-coder", Source: "launch", State: "ready"},
+		},
+	}
+	floor := buildFloorPage(model, time.Now())
+	byName := map[string]pageFloorSession{}
+	for _, session := range floor.Sessions {
+		byName[session.Session] = session
+	}
+	if live := byName["live"]; live.CloseAction == nil || live.CloseAction.Enabled || live.CloseAction.LeadHandle != "leader" || live.ResumeAction != nil {
+		t.Fatalf("live action = %+v", live)
+	}
+	if vacant := byName["vacant"]; vacant.CloseAction == nil || !vacant.CloseAction.Enabled || vacant.CloseAction.Generation != "g-vacant" || vacant.ResumeAction != nil {
+		t.Fatalf("vacant action = %+v", vacant)
+	}
+	if closed := byName["closed"]; closed.ResumeAction == nil || !closed.ResumeAction.Enabled || closed.ResumeAction.Generation != "" || closed.CloseAction != nil {
+		t.Fatalf("closed action = %+v", closed)
+	}
+	if reboot := byName["reboot"]; reboot.ResumeAction == nil || !reboot.ResumeAction.Enabled || reboot.ResumeAction.Generation != "g-reboot" || reboot.LaunchState != "Ready to reopen after a restart" || reboot.CloseAction != nil {
+		t.Fatalf("reboot action = %+v", reboot)
+	}
+	if closed := byName["closed"]; closed.LaunchState != "Closed" {
+		t.Fatalf("closed state text = %q", closed.LaunchState)
+	}
+	if missing := byName["missing"]; missing.ResumeAction == nil || missing.ResumeAction.Enabled || missing.ResumeAction.Reason == "" {
+		t.Fatalf("missing conversation action = %+v", missing)
+	}
+	if unknown := byName["unknown"]; unknown.CloseAction == nil || unknown.CloseAction.Enabled || unknown.CloseAction.Reason == "" {
+		t.Fatalf("unknown action = %+v", unknown)
+	}
+}

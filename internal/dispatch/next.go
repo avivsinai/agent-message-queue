@@ -133,18 +133,12 @@ func checkIdleRequests(r Request) error {
 		if !ob.Open() || ob.Owner != owner || (ob.Opener.Kind != format.KindTodo && ob.Opener.Kind != format.KindReviewRequest) {
 			continue
 		}
-		// A requester can settle local asks in the selected thread. For routed
-		// asks, only the recipient's reply can travel back across that route.
-		var remedy string
+		// The actor can close only its own requests under a pinned AM_ME.
+		// Give that supported command before a requester-side alternative.
+		args := []string{"amq", "reply", "--me", r.Actor, "--id", ob.Opener.ID, "--kind", format.KindStatus, "--labels", "closed", "--body", "<reason>"}
+		remedy := "owner closes with " + board.Quote(args)
 		if ob.Requester.Project == "" && ob.Requester.Session == owner.Session && ob.Opener.Thread != "" && !strings.ContainsFunc(ob.Opener.Thread, format.IsControl) {
-			remedy = "requester can settle this thread with " + board.Quote([]string{"amq", "thread", "settle", "--me", ob.Requester.Handle, "--thread", ob.Opener.Thread, "--owed-by", r.Actor, "--older-than", "0"})
-		} else {
-			kind, labels := thread.ClosingReply(ob.Opener.Kind)
-			args := []string{"amq", "reply", "--id", ob.Opener.ID, "--kind", kind}
-			if len(labels) > 0 {
-				args = append(args, "--labels", strings.Join(labels, ","))
-			}
-			remedy = "after completing the request, reply with " + board.Quote(append(args, "--body", "@result.md"))
+			remedy += "; or requester can settle this thread with " + board.Quote([]string{"amq", "thread", "settle", "--me", ob.Requester.Handle, "--thread", ob.Opener.Thread, "--owed-by", r.Actor, "--older-than", "0"})
 		}
 		blockers = append(blockers, fmt.Sprintf("%s %q: %s", ob.Opener.Kind, ob.Opener.ID, remedy))
 	}

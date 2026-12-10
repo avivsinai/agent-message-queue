@@ -318,7 +318,13 @@ func acquireBoard(ctx context.Context, env board.Env, cfg board.FileConfig, opt 
 		Timeout:                  opt.githubTimeout,
 		Account:                  opt.ghAccount,
 	}
-	sources := []board.Source{source.AMQ{MaxAge: cfg.Board.ObligationMaxAge}}
+	sources := []board.Source{source.AMQ{
+		MaxAge: cfg.Board.ObligationMaxAge,
+		SessionEnv: func(ctx context.Context, env board.Env, session string) (board.Env, error) {
+			_, pinned, err := resolveBoardSession(ctx, env, session)
+			return pinned, err
+		},
+	}}
 	if cfg.SourceBeads {
 		beads := source.Beads{Humans: cfg.BeadsAssignees}
 		// A bead's external_ref gh-<n> names a PR only when exactly one
@@ -532,7 +538,7 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 			}
 			return stdout.buf, message
 		}
-		return nil, fmt.Errorf("%s: %w", argv[0], err)
+		return stdout.buf, fmt.Errorf("%s: %w", argv[0], err)
 	}
 	return stdout.buf, nil
 }

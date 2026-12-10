@@ -634,6 +634,14 @@ func TestReplaceSeatDeadAtNewGenAndCrashSafeAbandonFailed(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newSeatReplaceFixture(t, handles, "coder")
+			dir, err := closeStateDir(f.req.Root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := writeLastClose(dir, testLaunchNonce); err != nil {
+				t.Fatal(err)
+			}
+			_ = dir.Close()
 			priorConv, err := LoadConversation(f.req.Root, "coder")
 			if err != nil {
 				t.Fatal(err)
@@ -768,6 +776,10 @@ func TestReplaceSeatDeadAtNewGenAndCrashSafeAbandonFailed(t *testing.T) {
 			if soleSeat {
 				if _, err := LoadBinding(f.req.Root); !errors.Is(err, os.ErrNotExist) {
 					t.Fatalf("sole-seat binding should be unlinked, got err=%v", err)
+				}
+				preview := CloseLayout(LayoutCloseRequest{Root: f.req.Root, Session: f.req.Session, DryRun: true, Backends: f.req.Backends})
+				if preview.Outcome != "already_closed" || preview.ClosedAt != "" {
+					t.Fatalf("sole-seat removal retained an older close time: %+v", preview)
 				}
 			} else {
 				settledBinding, err := LoadBinding(f.req.Root)

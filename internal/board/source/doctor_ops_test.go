@@ -44,6 +44,13 @@ func TestParseDoctorOpsReadsHookActivity(t *testing.T) {
 	}
 }
 
+func TestParseDoctorOpsPreservesQueueError(t *testing.T) {
+	_, _, err := parseDoctorOps("s1", []byte(`{"error":"queue permission denied"}`), time.Now())
+	if err == nil || err.Error() != "queue permission denied" {
+		t.Fatalf("error = %v, want the per-queue doctor error", err)
+	}
+}
+
 func TestParseDoctorOpsReadsDoorbellDelivery(t *testing.T) {
 	data := []byte(`{"ops":{"agents":[{"handle":"pi","presence_source":"notifier_live","doorbell_delivery":{"state":"queued","attempt_id":"doorbell-abc-1","generation":"gen-1","observed_at":"2026-11-28T11:58:00Z","age_source":"enqueued","age_seconds":120,"inspect":"amq wake check --me pi"}}]}}`)
 	entries, _, err := parseDoctorOps("s1", data, time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
