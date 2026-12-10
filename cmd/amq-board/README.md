@@ -616,8 +616,11 @@ use the repository label. Tasks are filtered to the report window. Add
 preserving audited flags and evenly spreading pass/fix and size rows. An
 `--auditor MODEL` excludes the auditor's own model, including its approved
 alias/native ID pair. The default window is 7 days; `--since` selects another
-duration. An invalid flag combination exits 2; an unavailable history or
-insufficient valid sample exits 1. `models --gate tuner`
+duration. Tasks and audit gates measure the last complete period, aligned
+with `time.Duration.Truncate` in UTC. Their sample seed and audit completion
+stay fixed throughout that period. Reports and tuner gates use the current
+trailing duration. An invalid flag combination exits 2; an unavailable history
+or insufficient valid sample exits 1. `models --gate tuner`
 exits 0 when a model has at least 30 findings of one miss type and no template
 change is in flight, otherwise it exits 3. The output names the highest-count
 model and miss, preserving report order on a tie. An open `quality-change`

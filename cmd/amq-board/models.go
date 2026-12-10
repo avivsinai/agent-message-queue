@@ -44,9 +44,9 @@ func runModels(args []string) int {
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
 		return exitGeneral
 	}
-	// SHORTCUT: PR2's collector supplies the source; a standalone quality
-	// build fails visibly rather than fabricating model history.
-	return modelsPublishedAt(opts, state, cfg, fresh, time.Now(), nil)
+	return modelsPublishedAt(opts, state, cfg, fresh, time.Now(), func(state board.Snapshot, since, until time.Time) (board.ModelHistory, error) {
+		return state.ModelHistory(since, until)
+	})
 }
 
 func parseModelsOptions(args []string) (modelsOptions, int) {
@@ -111,7 +111,11 @@ func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileC
 		fmt.Fprintln(os.Stderr, "amq-board models: model history collector is not linked")
 		return exitGeneral
 	}
-	history, err := source(state, now.Add(-period), now)
+	until := now
+	if opts.tasks || opts.gate == "audit" {
+		until = now.UTC().Truncate(period)
+	}
+	history, err := source(state, until.Add(-period), until)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
 		return exitGeneral
