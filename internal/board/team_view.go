@@ -123,9 +123,10 @@ func attachTeamModelChanges(page *TeamSessionPage, choices []string, catalogue [
 		row := CoderRow{Session: page.Session, Handle: agent.Handle, Role: agent.Role,
 			ModelAlias: agent.Model, ModelIDs: agent.ModelIDs, TeamLead: page.OwnerSendHandle,
 			ModelChoices: append([]string{}, choices...), DeclaredModels: declared}
-		attachModelRequests([]CoderRow{row}, requests)
-		agent.ModelRequest = row.ModelRequest
-		agent.ModelChange = &row
+		rows := []CoderRow{row}
+		attachModelRequests(rows, requests)
+		agent.ModelRequest = rows[0].ModelRequest
+		agent.ModelChange = &rows[0]
 	}
 }
 

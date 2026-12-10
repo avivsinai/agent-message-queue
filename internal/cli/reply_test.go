@@ -261,12 +261,14 @@ func TestReply_TodoDefaultsToStatus(t *testing.T) {
 // stderr after delivery, and a closing reply prints nothing.
 func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		args     []string
-		wantLine bool
-		wantWake bool
+		name               string
+		args               []string
+		wantLine           bool
+		wantWake           bool
+		wantGenericWarning bool
 	}{
 		{name: "progress reply", args: []string{"--kind", "status", "--body", "working on it"}, wantLine: true},
+		{name: "non-closing label on any kind", args: []string{"--kind", "status", "--labels", "superseded", "--body", "later handled elsewhere"}, wantLine: true, wantGenericWarning: true},
 		{name: "closing reply", args: []string{"--kind", "status", "--labels", "done", "--body", "done"}, wantLine: false},
 		// Peer's 9x8o recut finding: an urgent completion must remain wake,
 		// not become the illegal urgent-plus-passive envelope.
@@ -302,6 +304,9 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 				t.Fatalf("runReply: %v", err)
 			}
 			want := "Progress reply sent. When the requested work is complete, reply to " + originalID + " with --kind status --labels done."
+			if tc.wantGenericWarning {
+				want = "this reply does not close " + originalID + "; closing labels: done, merged, closed, wontfix"
+			}
 			if tc.wantLine && !strings.Contains(stderr, want) {
 				t.Fatalf("stderr = %q, want %q", stderr, want)
 			}
@@ -324,6 +329,58 @@ func TestReplyToTodoWarnsAProgressReplyClosesNothing(t *testing.T) {
 			}
 			if tc.wantWake && reply.Header.Priority != format.PriorityUrgent {
 				t.Fatalf("urgent done reply priority = %q", reply.Header.Priority)
+			}
+		})
+	}
+}
+
+func TestReplyWarnsOnlyWithOwnerClosingLabels(t *testing.T) {
+	for _, tc := range []struct {
+		name, openerKind, forwardKind, labels, wantWarning string
+	}{
+		{name: "review nonclosing label", openerKind: format.KindReviewRequest, forwardKind: format.KindStatus, labels: "superseded", wantWarning: "done, merged, closed"},
+		{name: "question nonclosing label", openerKind: format.KindQuestion, forwardKind: format.KindStatus, labels: "superseded", wantWarning: "done, closed"},
+		{name: "question terminal opener", openerKind: format.KindQuestion, forwardKind: format.KindStatus, labels: "done"},
+		{name: "review terminal opener", openerKind: format.KindReviewRequest, forwardKind: format.KindStatus, labels: "done"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, agent := range []string{"alice", "bob"} {
+				if err := fsq.EnsureAgentDirs(root, agent); err != nil {
+					t.Fatal(err)
+				}
+			}
+			id, err := format.NewMessageID(time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			original := format.Message{Header: format.Header{
+				Schema: format.CurrentSchema, ID: id, From: "bob", To: []string{"alice"},
+				Thread: "p2p/alice__bob", Subject: "request", Created: time.Now().UTC().Format(time.RFC3339Nano),
+				Kind: tc.openerKind, Labels: []string{tc.labels}, Priority: format.PriorityNormal,
+			}, Body: "requested work"}
+			raw, err := original.Marshal()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := deliverToInboxesForTest(t, root, []string{"alice"}, id+".md", raw); err != nil {
+				t.Fatal(err)
+			}
+			_, stderr, err := captureEnvOutput(t, func() error {
+				return runReply([]string{"--root", root, "--me", "alice", "--id", id, "--kind", tc.forwardKind, "--labels", "superseded", "--body", "superseded by other work"})
+			})
+			if err != nil {
+				t.Fatalf("actual reply failed: %v; stderr=%q", err, stderr)
+			}
+			if tc.wantWarning == "" {
+				if stderr != "" {
+					t.Fatalf("terminal opener unexpectedly got a close warning: %q", stderr)
+				}
+				return
+			}
+			want := "this reply does not close " + id + "; closing labels: " + tc.wantWarning + "\n"
+			if stderr != want {
+				t.Fatalf("warning = %q; want only actual owner labels %q", stderr, want)
 			}
 		})
 	}

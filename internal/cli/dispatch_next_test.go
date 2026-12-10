@@ -139,15 +139,35 @@ func TestDispatchNextBlocksOnlyCurrentWorkAndReviews(t *testing.T) {
 	if strings.Contains(err.Error(), ids["archived"]) || strings.Contains(err.Error(), ids["question"]) || cards[0].Assignee != "" {
 		t.Fatalf("refusal %v, card %+v", err, cards[0])
 	}
-	for _, topic := range []string{"build", "review"} {
-		cmd := "amq thread settle --me lead --thread " + topic + " --owed-by seat --older-than 0"
-		if !strings.Contains(err.Error(), cmd) {
-			t.Fatalf("missing %q in %v", cmd, err)
+	topics := map[string]string{"work": "build", "review": "review"}
+	for _, name := range []string{"work", "review"} {
+		ownerClose := "amq reply --me seat --id " + ids[name] + " --kind status --labels closed --body '<reason>'"
+		requesterSettle := "amq thread settle --me lead --thread " + topics[name] + " --owed-by seat --older-than 0"
+		ownerLineAt := strings.Index(err.Error(), ids[name]+"\": owner closes with ")
+		if ownerLineAt < 0 {
+			t.Fatalf("missing blocking request %s: %v", name, err)
 		}
-		_, _, settleErr := captureEnvOutput(t, func() error { return runThread(append(strings.Fields(cmd)[2:], "--root", root)) })
-		if settleErr != nil {
-			t.Fatal(settleErr)
+		line := err.Error()[ownerLineAt:]
+		if next := strings.IndexByte(line, '\n'); next >= 0 {
+			line = line[:next]
 		}
+		ownerAt := strings.Index(line, ownerClose)
+		requesterAt := strings.Index(line, requesterSettle)
+		if ownerAt < 0 || requesterAt <= ownerAt {
+			t.Fatalf("blocking request needs its own closing command first: ownerAt=%d requesterAt=%d owner=%q requester=%q error=%v", ownerAt, requesterAt, ownerClose, requesterSettle, err)
+		}
+	}
+	// The seat cannot act as the retired requester under its pinned identity.
+	// Its own closing reply opens the next coordinated pull by itself.
+	_, _, closeErr := captureEnvOutput(t, func() error {
+		return runReply([]string{"--root", root, "--me", "seat", "--id", ids["work"], "--kind", "status", "--labels", "closed", "--body", "request closed"})
+	})
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	cmd := "amq thread settle --me lead --thread review --owed-by seat --older-than 0"
+	if _, _, settleErr := captureEnvOutput(t, func() error { return runThread(append(strings.Fields(cmd)[2:], "--root", root)) }); settleErr != nil {
+		t.Fatal(settleErr)
 	}
 	result := dispatchResult(t, root, cards.run, "next", "--me", "seat")
 	if result.Item != cards[0].ID || cards[0].Assignee != "seat" {

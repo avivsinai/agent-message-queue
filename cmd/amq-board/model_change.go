@@ -114,7 +114,7 @@ func ownerModelChangeSpec() ownerActionSpec {
 			plan.teamUsable = teamSendBinding(&projection, q.Session, plan.recipient)
 			return plan, ""
 		},
-		preReserve: func(_ context.Context, store board.Store, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
+		preReserve: func(_ context.Context, store board.Store, _ board.Model, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
 			declarations := roster.For(plan.root, store.BaseRoot)
 			if err := declarations.Err(); err != nil || !declarations.AnyPresent() || !declarations.Declares(q.Handle) {
 				return "coder is not in the live roster"

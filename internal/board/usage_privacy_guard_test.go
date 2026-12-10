@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"reflect"
 	"strconv"
@@ -129,6 +131,36 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool,
 	}
 }
 
+func nativeCoderServedFaces(t *testing.T, model Model) map[string]func() ([]byte, error) {
+	t.Helper()
+	const token, host = "fixture-route-token", "board.fixture:4444"
+	var html strings.Builder
+	if err := writeLiveHTML(&html, model, token, ""); err != nil {
+		t.Fatalf("render live model HTML: %v", err)
+	}
+	if !strings.Contains(html.String(), "Answer arrives in thread") {
+		t.Fatal("served HTML fixture does not contain the model-request thread")
+	}
+	pane, err := PaneJSON(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := (&Live{model: model, page: []byte(html.String()), paneJSON: pane}).Handler(token, host)
+	faces := map[string]func() ([]byte, error){}
+	for _, path := range []string{"/", "/model.json"} {
+		path := path
+		faces["serve"+path] = func() ([]byte, error) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "http://"+host+"/"+token+path, nil))
+			if response.Code != http.StatusOK {
+				return nil, fmt.Errorf("served %s: HTTP %d: %s", path, response.Code, response.Body.String())
+			}
+			return response.Body.Bytes(), nil
+		}
+	}
+	return faces
+}
+
 // The golden file is the reviewed public/private classification of every
 // planted marker. The valid evidence-flow regression remains separate: this
 // forward-looking guard also rejects an unclassified field that is dropped.
@@ -151,8 +183,13 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	teamModel := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
+	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
 	seen := map[string][]string{}
-	for name, render := range nativeFaceRenderers(model) {
+	faces := nativeFaceRenderers(model)
+	for name, render := range nativeCoderServedFaces(t, model) {
+		faces[name] = render
+	}
+	for name, render := range faces {
 		data, err := render()
 		if err != nil {
 			t.Fatalf("render %s: %v", name, err)

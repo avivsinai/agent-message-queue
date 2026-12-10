@@ -3,7 +3,7 @@
 {{end}}
 
 {{define "model-change-status"}}
-  <span class="coders-model-request" data-model-request-state="{{.State}}">{{if eq .State "requested"}}Requested {{.Model}} from {{.Lead}}{{else if eq .State "refused"}}Refused: {{or .Reason "action not applied"}}{{else}}Result unknown; inspect saved thread{{end}}</span><span class="coders-at">Requested <time datetime="{{.RequestedAt}}">{{.RequestedAt.Local.Format "Jan 2, 15:04"}}</time></span>{{if .CheckThread}}<span class="coders-thread-copy cmd"><textarea class="coders-command" aria-label="Read the saved model-request thread" rows="2" readonly>{{.CheckThread}}</textarea><button class="copy" type="button" data-command="{{.CheckThread}}" hidden>Copy thread command</button></span>{{end}}
+  <span class="coders-model-request" data-model-request-state="{{.State}}">{{if eq .State "requested"}}Requested {{.Model}} from {{.Lead}}{{else if eq .State "refused"}}Refused: {{or .Reason "action not applied"}}{{else}}Result unknown; inspect saved thread{{end}}</span><span class="coders-at">Requested <time datetime="{{.RequestedAt}}">{{.RequestedAt.Local.Format "Jan 2, 15:04"}}</time></span>{{if .Thread}}<span class="coders-at">Answer arrives in thread <span class="cmd">{{.Thread}}</span></span>{{end}}
 {{end}}
 
 {{define "model-change-panel"}}
@@ -19,7 +19,6 @@
     </div>
     <span class="coders-model-response" data-model-change-result role="status" hidden></span>
     {{with .ModelRequest}}{{template "model-change-status" .}}{{end}}
-    <span class="check-thread coders-response-thread" hidden><textarea class="coders-command" aria-label="Read the saved model-request thread" rows="2" readonly></textarea><button class="copy" type="button" data-command="" hidden>Copy thread command</button></span>
   </div>
   {{end}}
 {{end}}

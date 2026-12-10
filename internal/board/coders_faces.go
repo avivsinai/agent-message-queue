@@ -61,7 +61,9 @@ type CoderModelRequest struct {
 	Reason      string    `json:"reason,omitempty"`
 	Thread      string    `json:"thread"`
 	RequestedAt time.Time `json:"requested_at"`
-	CheckThread string    `json:"check_thread,omitempty"`
+	// CheckThread can contain a local root. It is for internal repair only;
+	// every public face shows the independent AMQ thread name instead.
+	CheckThread string `json:"-"`
 }
 
 // CanChangeModel reports whether declared team facts permit a model request.

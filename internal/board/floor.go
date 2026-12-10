@@ -104,6 +104,7 @@ type Station struct {
 	Session  string       `json:"session"`
 	Handle   string       `json:"handle"`
 	Harness  string       `json:"harness,omitempty"`
+	Role     string       `json:"role,omitempty"`
 	State    StationState `json:"state"`
 	StateWhy string       `json:"state_why"`
 	// Now names the current cards the handle owns, most advanced stage
@@ -193,12 +194,15 @@ type Station struct {
 	eligibleArrived time.Time
 }
 
+// publicHookActivity keeps the public activity time and state without
+// provider-owned hook identity. The caller retains its private source evidence.
 func publicHookActivity(activity *presence.HookActivity) *presence.HookActivity {
 	if activity == nil {
 		return nil
 	}
 	out := *activity
 	out.SessionID = ""
+	out.SourceGeneration = ""
 	return &out
 }
 
@@ -421,7 +425,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	// rule has a real eligible count and age, matching the live doctor read.
 	eligibleCount, passiveCount, oldestEligibleAge, _ := a.splitUnread()
 	st := Station{
-		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Now: []string{},
+		Session: a.Session, Handle: a.Handle, Harness: a.Harness, Role: a.Role, Now: []string{},
 		Says: modelPresenceNote(a, now, cfg), Counted: a.Counted, CountError: a.CountError,
 		Unread: a.UnreadCount, Eligible: eligibleCount, Passive: passiveCount,
 		Wake:      StationWake{Live: a.PresenceSource == "notifier_live", Mode: a.NotifierMode, Reason: a.NotifierReason, Parked: a.DoorbellParked, PiBridge: a.PiBridge},

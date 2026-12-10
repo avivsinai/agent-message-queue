@@ -41,7 +41,7 @@ func validModelChangeShape(q AnswerRequest) bool {
 		q.Kind == "question" && validHandle(q.Handle) && q.Handle != reservedHuman &&
 		(q.Session == "" || validHandle(q.Session)) && validModelAlias(q.Model) &&
 		(q.CurrentModel == "" || validModelAlias(q.CurrentModel)) &&
-		q.Text == "" &&
+		q.Text == "" && q.Generation == "" &&
 		q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
 }
 
