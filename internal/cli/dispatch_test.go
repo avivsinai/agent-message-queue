@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -70,8 +71,39 @@ func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser." || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress"}) {
+	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser." || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress", "--if-status", "open", "--if-assignee", ""}) {
 		t.Fatalf("card assignment %+v, message %+v, updates %v", res, m, updates)
+	}
+}
+
+// Regression: agent-message-queue-lipf — two queues read one card before
+// either wrote; the losing tracker write must not overwrite the winner.
+func TestDispatchAssignRefusesStaleCardGeneration(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "seat")
+	cmd := exec.Command("sh", "-c", "exit 13")
+	runErr := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(runErr, &exit) || exit.ExitCode() != 13 {
+		t.Skipf("shell exit helper unavailable: %v", runErr)
+	}
+	run := func(argv []string) ([]byte, error) {
+		switch {
+		case slices.Contains(argv, "where"):
+			return []byte(`{"path":"/project/.beads"}`), nil
+		case slices.Contains(argv, "list"):
+			return []byte(`[{"id":"work-race","status":"open"}]`), nil
+		case argv[1] == "update":
+			return nil, runErr
+		default:
+			return nil, fmt.Errorf("unexpected command %v", argv)
+		}
+	}
+	out, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"assign", "work-race", "--me", "lead", "--to", "seat", "--body", "Ship.", "--tracker", "beads", "--root", root, "--json"}, run, syncSharedPR)
+	})
+	var result dispatch.Result
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &result) != nil || result.FailedLeg != "tracker" || result.TrackerError == "" {
+		t.Fatalf("stale assignment output=%q err=%v result=%+v", out, err, result)
 	}
 }
 
@@ -89,9 +121,9 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 					return []byte(fmt.Sprintf(`[{"id":"work-6enc","status":%q,"assignee":%q}]`, status, assignee)), nil
 				case argv[1] == "update":
 					updates = append(updates, argv)
-					// bd does not allow a holder overwrite without --force.
-					if holder == "predecessor" && assignee == "first" && !slices.Contains(argv, "--force") {
-						return nil, fmt.Errorf("cannot reassign work-6enc: held by first (in_progress)")
+					// The holder precondition authorizes transfer and enforces CAS.
+					if holder == "predecessor" && assignee == "first" && !slices.Contains(argv, "--if-assignee") {
+						return nil, fmt.Errorf("cannot reassign work-6enc without holder precondition")
 					}
 					for i, arg := range argv {
 						if arg == "--assignee" {
@@ -122,7 +154,7 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(updates) != 2 || !slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" {
+			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": ""}[holder] {
 				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
 			}
 			dispatchResult(t, root, run, args...)

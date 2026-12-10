@@ -60,8 +60,8 @@ type Card struct {
 }
 type Tracker interface {
 	Resolve(item string) (*Card, error)
-	Assign(id, seat string) error
-	Move(id, from, to string) error
+	Assign(id, status, assignee, seat string) error
+	Move(id, status, assignee, to string) error
 	Close(id, reason string) error
 }
 
@@ -232,10 +232,10 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 			if o.card.Assignee != "" && o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
 				err = exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, o.moveFrom, r.To)
 			} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
-				err = svc.Tracker.Move(o.card.ID, o.moveFrom, r.To)
+				err = svc.Tracker.Move(o.card.ID, o.card.Status, o.card.Assignee, r.To)
 			}
 		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
-			err = svc.Tracker.Assign(o.card.ID, r.To)
+			err = svc.Tracker.Assign(o.card.ID, o.card.Status, o.card.Assignee, r.To)
 		}
 		if err != nil {
 			result.FailedLeg = "tracker"
