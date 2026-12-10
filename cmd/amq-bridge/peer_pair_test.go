@@ -130,41 +130,36 @@ func TestPeerPairDialRefusesMissingRemoteIdentity(t *testing.T) {
 }
 
 func TestPeerPairDialSavedRecordHonorsTimeoutOverride(t *testing.T) {
-	bin := buildBridgeBinary(t)
 	local := newBridgeRoot(t, "local")
-	remote := newBridgeRoot(t, "remote")
 	ensureHostID(t, local, "mac")
-	ensureHostID(t, remote, "linux")
 	if err := bridge.WriteIdentity(local, testHostKey("mac", "1")); err != nil {
 		t.Fatal(err)
 	}
-	if err := bridge.WriteIdentity(remote, testHostKey("linux", "1")); err != nil {
+	dir := t.TempDir()
+	transport := filepath.Join(dir, "fake-transport")
+	logPath := filepath.Join(dir, "argv")
+	helperSource := filepath.Join(dir, "main.go")
+	source := fmt.Sprintf("package main\nimport (\"os\"; \"strings\"; \"time\")\nfunc main() { _ = os.WriteFile(%q, []byte(strings.Join(os.Args[1:], \"\\n\")+\"\\n\"), 0600); time.Sleep(time.Second) }\n", logPath)
+	if err := os.WriteFile(helperSource, []byte(source), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	transport := filepath.Join(t.TempDir(), "fake-transport")
-	body := fmt.Sprintf("#!/bin/sh\nAM_ROOT=%q exec \"$@\"\n", remote)
-	if err := os.WriteFile(transport, []byte(body), 0o700); err != nil {
-		t.Fatal(err)
+	build := exec.Command("go", "build", "-o", transport, helperSource)
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build transport: %v\n%s", err, output)
 	}
-	cfg, err := bridge.NewDialConfig(local, "linux", remote, bin, []string{transport}, time.Hour, time.Second)
+	cfg, err := bridge.NewDialConfig(local, "linux", "/srv/amq", "/opt/amq-bridge", []string{transport}, time.Hour, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := bridge.SaveDialConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
-	stdinReader, stdinWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, _ = stdinWriter.Write([]byte("y\n"))
-	_ = stdinWriter.Close()
-	oldStdin, oldTerminal := os.Stdin, pairStdinIsTerminal
-	os.Stdin = stdinReader
+	oldTerminal := pairStdinIsTerminal
 	pairStdinIsTerminal = func() bool { return true }
-	defer func() { os.Stdin = oldStdin; pairStdinIsTerminal = oldTerminal; _ = stdinReader.Close() }()
-	if err := runPeerPair([]string{"--root", local, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude", "--timeout", "2s"}); err != nil {
-		t.Fatal(err)
+	defer func() { pairStdinIsTerminal = oldTerminal }()
+	err = runPeerPair([]string{"--root", local, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude", "--timeout", "100ms"})
+	if err == nil || !strings.Contains(err.Error(), "timed out") {
+		t.Fatalf("error = %v, want the explicit tiny timeout", err)
 	}
 	loaded, err := bridge.LoadDialConfig(local, "linux")
 	if err != nil {
@@ -173,6 +168,7 @@ func TestPeerPairDialSavedRecordHonorsTimeoutOverride(t *testing.T) {
 	if loaded.Timeout != time.Hour {
 		t.Fatal("timeout override mutated the saved dial record")
 	}
+	assertNoPeerPin(t, local, "linux")
 }
 
 const pairTestTimeout = 5 * 1000000000
