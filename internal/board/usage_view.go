@@ -197,13 +197,34 @@ type AccountUsage struct {
 	Listed bool `json:"listed,omitempty"`
 }
 
-// WorkerUsage is one worker's spend on one account and the harness session
-// ids it was counted from.
+// WorkerUsage is one worker's spend on one account. Sessions are private
+// snapshot facts, never native identifiers in a public JSON face.
 type WorkerUsage struct {
 	Session  string   `json:"session"`
 	Handle   string   `json:"handle"`
 	Usage    []Usage  `json:"usage"`
-	Sessions []string `json:"harness_sessions"`
+	Sessions []string `json:"harness_sessions,omitempty"`
+}
+
+// publicUsageView makes a copy for Model and view JSON. The original view
+// stays in the private snapshot with the IDs Floor needs for its evidence
+// reasons. Only the copy loses nested slices; no source fact is modified.
+func publicUsageView(view *UsageView) *UsageView {
+	if view == nil {
+		return nil
+	}
+	out := *view
+	out.ListedIDs = nil
+	out.Accounts = append([]AccountUsage(nil), view.Accounts...)
+	for i := range out.Accounts {
+		a := &out.Accounts[i]
+		a.ListedIDs = nil
+		a.Workers = append([]WorkerUsage(nil), a.Workers...)
+		for j := range a.Workers {
+			a.Workers[j].Sessions = nil
+		}
+	}
+	return &out
 }
 
 // UsageMapping maps each harness session an AMQ record ties to a worker.
