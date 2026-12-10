@@ -1021,12 +1021,20 @@ func stationPlateID(session, handle string) string {
 	return "station-" + base64.RawURLEncoding.EncodeToString(hash[:12])
 }
 
-func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFor time.Duration) (current, older string) {
+func parseHookActivity(activity *presence.HookActivity, now time.Time) (time.Time, bool) {
 	if activity == nil {
-		return "", ""
+		return time.Time{}, false
 	}
 	observed, err := time.Parse(time.RFC3339Nano, activity.ObservedAt)
 	if err != nil || activity.State != "running" && activity.State != "idle" || observed.After(now.Add(time.Minute)) {
+		return time.Time{}, false
+	}
+	return observed, true
+}
+
+func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFor time.Duration) (current, older string) {
+	observed, ok := parseHookActivity(activity, now)
+	if !ok {
 		return "", ""
 	}
 	line := activity.State
@@ -1038,6 +1046,11 @@ func hookActivitySummary(activity *presence.HookActivity, now time.Time, freshFo
 		line += "; background active"
 	}
 	return line, ""
+}
+
+func (st Station) hasActiveHookTurn(now time.Time, freshFor time.Duration) bool {
+	observed, ok := parseHookActivity(st.HookActivity, now)
+	return ok && now.Sub(observed) < freshFor && (st.HookActivity.State == "running" || st.HookActivity.BackgroundActive)
 }
 
 func (st Station) hasProvenDoorbellWork() bool {
