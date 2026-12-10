@@ -179,6 +179,14 @@ func TestOwnerCoderRemovalNewIDReplacesUndeliveredPendingRequest(t *testing.T) {
 	if got := f.serve(f.request(coderRemovalBody(first.ActionID))); got.Code != http.StatusBadGateway || len(ownerModelInbox(t, f)) != 1 {
 		t.Fatalf("superseded original ID: HTTP %d: %s", got.Code, got.Body.String())
 	}
+	third := f.serve(f.request(coderRemovalBody(modelChangeTestID("123456789abc"))))
+	var thirdResult board.AnswerResult
+	if err := json.Unmarshal(third.Body.Bytes(), &thirdResult); err != nil {
+		t.Fatal(err)
+	}
+	if third.Code != http.StatusOK || !thirdResult.Replayed || thirdResult.ID != result.ID || len(ownerModelInbox(t, f)) != 1 {
+		t.Fatalf("third ID after refusal: HTTP %d, result %+v", third.Code, thirdResult)
+	}
 }
 
 func updateCoderRemovalTeamRecord(t *testing.T, f *answerFixture, update func(*team.Record)) {
@@ -294,6 +302,31 @@ func TestOwnerCoderRemovalTimeoutNeverResends(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil || !result.Indeterminate || result.Thread != "p2p/source-lead__user" {
 		t.Fatalf("pending result = %+v, err %v", result, err)
 	}
+}
+
+func TestOwnerCoderRemovalRefusesWhenOldQuestionSearchFails(t *testing.T) {
+	f := newModelChangeFixture(t)
+	first := coderRemovalRequest(modelChangeTestID("135791357913"))
+	if _, replay, err := f.store.ReserveOwnerCoderRemoval(first, currentCoderRemovalScope(t, f)); err != nil || replay {
+		t.Fatalf("reserve pending request: replay %v, err %v", replay, err)
+	}
+	cur := filepath.Join(f.rootDir, "agents", "source-lead", "inbox", "cur")
+	if err := os.MkdirAll(cur, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cur, "broken.md"), []byte("not a message"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secondID := modelChangeTestID("246824682468")
+	response := f.serve(f.request(coderRemovalBody(secondID)))
+	var result board.AnswerResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if response.Code != http.StatusBadGateway || !result.Indeterminate || !strings.Contains(result.Reason, "could not verify the earlier question") {
+		t.Fatalf("failed old-question search: HTTP %d, result %+v", response.Code, result)
+	}
+	requireNoCoderRemovalSideEffects(t, f, secondID)
 }
 
 func TestOwnerCoderRemovalRecoversCommittedQuestion(t *testing.T) {
