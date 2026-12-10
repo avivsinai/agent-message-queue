@@ -475,6 +475,7 @@
     document.querySelectorAll(".session-launch").forEach(function (row) {
       var output = row.querySelector(".session-launch-result");
       if (!output) { return; }
+      var key = storageKey + ":close-ask:" + row.dataset.session;
       function report(message, error) { output.textContent = message; output.classList.toggle("is-error", error); say(message); }
       function buttons() { return Array.from(row.querySelectorAll("button")); }
       function busy(value) { buttons().forEach(function (button) { button.disabled = value; }); }
@@ -486,6 +487,10 @@
           var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
           var reply = await response.json().catch(function () { return null; });
           if (response.ok && reply && reply.id) {
+            if (payload.action === "close.session" || payload.action === "resume.session") {
+              // The previous close-request wait ended even when this view has no Ask button.
+              try { window.sessionStorage.removeItem(key); } catch (_) { /* storage is optional */ }
+            }
             if (payload.action === "send.handle") {
               try { window.sessionStorage.setItem(key, payload.action_id); } catch (_) { /* storage is optional */ }
               row.dataset.waiting = "true";
@@ -531,7 +536,6 @@
       });
       var ask = row.querySelector("[data-ask-close]");
       if (ask) {
-        var key = storageKey + ":close-ask:" + row.dataset.session;
         try {
           var saved = window.sessionStorage.getItem(key);
           if (saved && validActionId(saved)) {

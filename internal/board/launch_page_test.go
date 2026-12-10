@@ -47,22 +47,23 @@ const row = {
     return selector === "[data-launch-start]" ? [close, reopen] : selector === "[data-confirm-close]" ? [confirm] : selector === "button" ? [close, reopen, ask] : [];
   }
 };
-const requests = [], saved = [];
+const requests = [], saved = [], removed = [], stored = new Map();
 const context = {writeAuthority:{dataset:{writeToken:"token"}}, say(){}, saySync(){},
   confirmedAt:Date.now(), freshnessWindow:60, storageKey:"test",
   document:{querySelectorAll(){return [row];}, createElement(){return button();}},
-  window:{sessionStorage:{getItem(){return null;},setItem(k,v){saved.push([k,v]);},removeItem(){}},location:{reload(){throw new Error("test stopped before reload");}}},
+  window:{sessionStorage:{getItem(k){return stored.get(k) || null;},setItem(k,v){stored.set(k,v);saved.push([k,v]);},removeItem(k){stored.delete(k);removed.push(k);}},location:{reload(){throw new Error("test stopped before reload");}}},
   async fetch(url, init) { if (url === "refresh") { context.refreshMessage = output.textContent; return {ok:false}; } requests.push({url, init}); return {ok:true, json:async() => context.reply}; }
 };
 context.globalThis = context;
 vm.createContext(context);
 vm.runInContext(SCRIPT, context);
 (async function() {
+  stored.set("test:close-ask:vacant", "A-00000002-0123456789ab");
+  context.reply = {id:"close-1", outcome:"closed"};
   await close.handlers.click();
   if (requests.length || !/Confirm to continue/.test(output.textContent) || !/^Confirm close$/.test(close.textContent)) throw new Error("Close did not request confirmation");
   await close.handlers.click();
   if (requests.length !== 1 || !/^Confirm close$/.test(close.textContent)) throw new Error("Close did not retain its confirmation while executing");
-  context.reply = {id:"close-1", outcome:"closed"};
   let body = JSON.parse(requests[0].init.body);
   if (body.action !== "close.session" || body.session !== "vacant" || body.generation !== "generation-v" || !/^A-[0-9a-f]{8}-[0-9a-f]{12}$/.test(body.action_id)) throw new Error("bad Close payload: " + JSON.stringify(body));
   context.reply = {id:"resume-1", outcome:"reopened"};
@@ -71,6 +72,11 @@ vm.runInContext(SCRIPT, context);
   body = JSON.parse(requests[1].init.body);
   if (body.action !== "resume.session" || body.generation !== "generation-r") throw new Error("bad Reopen payload");
   if (!/Reopen confirmed/.test(context.refreshMessage) || !/Click Refresh/.test(output.textContent)) throw new Error("Reopen result used the Close label or lost the refresh instruction");
+  if (stored.get("test:close-ask:vacant") || removed.length !== 2) throw new Error("confirmed launch actions did not clear the saved close request");
+  ask.disabled = false;
+  delete row.dataset.waiting;
+  vm.runInContext(RENDER_SCRIPT, context);
+  if (ask.disabled || row.dataset.waiting || /Waiting for the team to exit/.test(output.textContent)) throw new Error("old close request disabled Ask after Close and Reopen");
   context.reply = {reason:"refused"};
   await ask.handlers.click();
   if (saved.length || row.dataset.waiting) throw new Error("refused Ask was saved as a sent handoff");
@@ -88,6 +94,7 @@ vm.runInContext(SCRIPT, context);
   if (!/State is unconfirmed/.test(output.textContent) || !row.dataset.blocked) throw new Error("uncertain execution enabled automatic retry");
 })().catch(err => { console.error(err); process.exit(1); });
 `
+	harness = strings.Replace(harness, "RENDER_SCRIPT", strconv.Quote(script), 1)
 	harness = strings.Replace(harness, "SCRIPT", strconv.Quote(script), 1)
 	cmd := exec.Command(node, "-e", harness)
 	if out, err := cmd.CombinedOutput(); err != nil {
