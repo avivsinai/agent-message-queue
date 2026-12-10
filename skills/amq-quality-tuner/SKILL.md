@@ -103,7 +103,7 @@ The context carries these fields, with no parallel store:
 
 Refresh `amq-board models --json` when applying the edit. Recompute `baseline_rate` as the selected miss count divided by the sum of `tasks.delivered - tasks.awaiting_review` over that model's `size:"all"` rows across every team, and set `baseline_n` to that denominator. The rate is findings per settled task and can exceed 100%. Set `baseline_since` and `baseline_until` from its RFC 3339 report window, set `started` equal to `baseline_until`, and set `window_seconds` to the integer difference between the baseline bounds. `baseline_since` must be before `baseline_until`, and the difference must equal `window_seconds`.
 
-30 settled tasks or 14 days makes the review due; neither closes the fixed, equal-length window; record a rate only when current.verified is true, with n = current.n.
+`amq-board models` compares the baseline with the settled tasks of a fixed, equal-length window that starts at `started`. 30 settled tasks or 14 days makes the review due; neither closes the window. Record a rate only when current.verified is true, with n = current.n; until then the current rate is unknown.
 
 The lead decides whether to keep or roll back the edit; neither the board nor this skill applies or reverts it. Close the todo normally and put the measured result in the closing reply context:
 
