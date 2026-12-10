@@ -127,6 +127,9 @@ type PiModelStop struct {
 	Detail    string    `json:"detail"`
 	At        time.Time `json:"at,omitzero"`
 	// Retry is true only for a connection or upstream-service failure.
+	// Model is the last assistant model read in this verified session.
+	// It identifies a provider change without reading the provider text.
+	Model string `json:"model,omitempty"`
 	// Class and Retry retain the full provider classifier's verdict.
 	// Detail is only the bounded display text.
 	Class string `json:"class,omitempty"`
@@ -237,7 +240,7 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		case readDone:
 			acct.Read++
 			for _, path := range fl.recordedPaths {
-				stop := PiModelStop{SessionID: read.id, Completed: read.completed}
+				stop := PiModelStop{SessionID: read.id, Completed: read.completed, Model: read.model}
 				if read.modelError != "" {
 					class := classifyPiModelError(read.modelError, read.modelErrorReason)
 					stop.Detail = modelErrorDetail(read.modelError)
@@ -372,6 +375,7 @@ func (e *piEntries) owner(c *piCount) string {
 
 type piFileRead struct {
 	id, unknown      string
+	model            string
 	modelError       string
 	modelErrorReason string
 	modelErrorAt     time.Time
@@ -498,6 +502,9 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			return true
 		}
 		read.counts = append(read.counts, piFileCount{id: id, identity: c.identity, ev: c.ev})
+		if c.ev.model != "" {
+			read.model = c.ev.model
+		}
 		data.window.include(c.ev.at)
 		return true
 	})

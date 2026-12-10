@@ -66,7 +66,7 @@ func (p Problem) Incident() string {
 	parts := []string{string(p.Kind)}
 	switch p.Kind {
 	case ProblemSeatModelError:
-		parts = append(parts, p.Session, p.Handle, p.modelStop.SessionID, p.modelStop.Detail)
+		parts = append(parts, p.Session, p.Handle, p.modelStop.Model, modelErrorNoticeClass(p.modelStop))
 	case ProblemSeatStalled, ProblemSeatAtLimit:
 		parts = append(parts, p.Session, p.Handle)
 	case ProblemSeatSilentOnWork:

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // p9dr review: arbitrary request ids and quota/credential terms in a
@@ -73,5 +74,18 @@ func TestPiModelStopRequiresAffirmativeCompletion(t *testing.T) {
 				t.Fatalf("stop = %#v, ok=%v, want completed=%v present=%v", stop, ok, test.complete, test.present)
 			}
 		})
+	}
+
+	// Current-window assistant usage identifies the model on the final error.
+	if err := os.WriteFile(path, []byte(header+"\n"+errorRow+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	current := `{"type":"message","timestamp":"` + testNow.Add(-time.Minute).Format(time.RFC3339) + `","message":{"role":"assistant","model":"kimi","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","errorMessage":"HTTP 502 Bad Gateway"}}`
+	if err := os.WriteFile(path, []byte(header+"\n"+current+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	report := Read(Config{Homes: map[string][]string{Pi: {filepath.Dir(home)}}, SessionFiles: map[string][]string{Pi: {path}}}, testNow, demoRoots, Mapping{{Harness: Pi, ID: "seat"}: {Session: "s1", Handle: "worker"}})
+	if stop := report.PiModelStops[path]; stop.Model != "kimi" {
+		t.Fatalf("final assistant model = %#v, want kimi", stop)
 	}
 }

@@ -382,6 +382,7 @@
     "Snapshot.Usage.SeatTurns[0].Session": true,
     "Snapshot.Usage.SeatTurns[0].UnmeasuredHarness": true,
     "Snapshot.Usage.TurnCoverage[0]": true,
-    "Snapshot.UsageState": true
+    "Snapshot.UsageState": true,
+    "Snapshot.Usage.ModelStops.value[\"/fixture/native/fixture-private-native-session-6388de17.jsonl\"].Model": false
   }
 }
