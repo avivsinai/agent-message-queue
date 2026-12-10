@@ -55,7 +55,6 @@ type AnswerResult struct {
 	BusClosed     bool               `json:"bus_closed,omitempty"`
 	OK            bool               `json:"ok,omitempty"`
 	Choices       []TeamCreateChoice `json:"choices,omitempty"`
-
 }
 
 func validOwnerActionID(id string) bool {

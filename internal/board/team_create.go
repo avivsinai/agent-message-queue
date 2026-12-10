@@ -146,7 +146,7 @@ func teamCreateObject(raw string) (map[string]json.RawMessage, error) {
 }
 
 func teamCreateFingerprint(q AnswerRequest) (string, error) {
-	if q.Action != ActionTeamCreate || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" ||
+	if q.Action != ActionTeamCreate || q.Text != "" || q.Session != "" || q.Handle != "" || q.Kind != "" || q.Generation != "" ||
 		!validOwnerActionID(q.ActionID) || (q.Item == "") != (q.Option == "") {
 		return "", errors.New("invalid team.create action")
 	}
