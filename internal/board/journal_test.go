@@ -371,6 +371,11 @@ func TestDirectJournalReplayMatchesRawSemantics(t *testing.T) {
 			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"messages\",\"new\"],\"v\":{\"subject\":\"three\"}}]}\n",
 		},
 		{
+			name:    "unicode simple-fold variant in base",
+			base:    "{\"generation\":1,\"me\u017f\u017fages\":{\"old\":{\"subject\":\"one\"}},\"messages\":{\"new\":{\"subject\":\"two\"}}}",
+			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"messages\",\"new\"],\"v\":{\"subject\":\"three\"}}]}\n",
+		},
+		{
 			name:    "case alias introduced by journal op",
 			base:    `{"generation":1,"messages":{"old":{"subject":"one"}}}`,
 			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"MESSAGES\"],\"v\":{\"extra\":{\"subject\":\"two\"}}}]}\n",

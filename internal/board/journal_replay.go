@@ -15,15 +15,11 @@ type snapshotFieldSpec struct {
 	index []int
 }
 
-var (
-	snapshotExactFields  map[string]snapshotFieldSpec
-	snapshotFoldedFields map[string][]snapshotFieldSpec
-)
+var snapshotExactFields map[string]snapshotFieldSpec
 
 func init() {
 	t := reflect.TypeOf(Snapshot{})
 	snapshotExactFields = make(map[string]snapshotFieldSpec, t.NumField())
-	snapshotFoldedFields = make(map[string][]snapshotFieldSpec, t.NumField())
 	for i := range t.NumField() {
 		f := t.Field(i)
 		if !f.IsExported() {
@@ -37,21 +33,8 @@ func init() {
 		if name == "" {
 			name = f.Name
 		}
-		spec := snapshotFieldSpec{name: name, index: f.Index}
-		snapshotExactFields[name] = spec
-		fold := strings.ToLower(name)
-		snapshotFoldedFields[fold] = append(snapshotFoldedFields[fold], spec)
+		snapshotExactFields[name] = snapshotFieldSpec{name: name, index: f.Index}
 	}
-}
-
-func lookupSnapshotField(key string) (snapshotFieldSpec, bool) {
-	if spec, ok := snapshotExactFields[key]; ok {
-		return spec, true
-	}
-	if specs := snapshotFoldedFields[strings.ToLower(key)]; len(specs) == 1 {
-		return specs[0], true
-	}
-	return snapshotFieldSpec{}, false
 }
 
 var errFallbackToRaw = errors.New("fallback to raw byte replay")
@@ -71,7 +54,7 @@ func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) 
 		if _, exists := topFields[key]; exists {
 			return errFallbackToRaw
 		}
-		if spec, ok := lookupSnapshotField(key); ok && key != spec.name {
+		if _, ok := snapshotExactFields[key]; !ok {
 			return errFallbackToRaw
 		}
 		topOrder = append(topOrder, key)
@@ -108,7 +91,7 @@ func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) 
 				return publicationHeader{}, Snapshot{}, false, errors.New("journal op has an empty path")
 			}
 			topKey := op.Path[0]
-			if spec, ok := lookupSnapshotField(topKey); ok && topKey != spec.name {
+			if _, ok := snapshotExactFields[topKey]; !ok {
 				return head, Snapshot{}, true, nil
 			}
 			topTouched[topKey] = true
@@ -174,13 +157,7 @@ func replayJournalSnapshot(base []byte, records []journalRecord, sizeLimit int) 
 	var fieldBuf bytes.Buffer
 
 	decodeField := func(key string, raw []byte) error {
-		spec, ok := snapshotExactFields[key]
-		if !ok {
-			if !json.Valid(raw) {
-				return fmt.Errorf("invalid json in field %q", key)
-			}
-			return nil
-		}
+		spec := snapshotExactFields[key]
 		return json.Unmarshal(raw, sv.FieldByIndex(spec.index).Addr().Interface())
 	}
 
@@ -259,11 +236,6 @@ func decodePublicationHeader(top map[string]json.RawMessage, head *publicationHe
 	decode := func(name string, dst any) error {
 		if raw, ok := top[name]; ok {
 			return json.Unmarshal(raw, dst)
-		}
-		for k, raw := range top {
-			if strings.EqualFold(k, name) {
-				return json.Unmarshal(raw, dst)
-			}
 		}
 		return nil
 	}
