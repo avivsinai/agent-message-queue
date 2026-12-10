@@ -97,7 +97,7 @@ func TestReconcileConsultantHighWaterSurvivesBindingCrash(t *testing.T) {
 func TestReconcileConsultantAddRemoveKeepsIdentity(t *testing.T) {
 	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
 	req := reconcileFixture(t, backend)
-	req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-consultant-3", "collab-1")
+	req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-1")
 	req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
 	parse := func(consultants string) ProjectConfig {
 		t.Helper()
@@ -208,6 +208,27 @@ func (consultantCloseBackend) Close(req CloseRequest) (CloseResult, error) {
 	return CloseResult{Outcome: OutcomeClosed, Closed: closed}, nil
 }
 
+func closeConsultantBindingForTest(t *testing.T, req ReconcileRequest, backend *reconcileBackend, binding BindingRecord, cfg ProjectConfig) {
+	t.Helper()
+	binding.Resources.Resources = make([]ResourceIdentity, 0, len(cfg.Agents))
+	for i, agent := range cfg.Agents {
+		binding.Resources.Resources = append(binding.Resources.Resources, ResourceIdentity{OpaqueID: fmt.Sprintf("tmux:v1:pane:%%%d", i+1), Agent: agent.Handle})
+	}
+	lease := mustAcquireLease(t, req.Root)
+	if err := WriteBinding(req.Root, lease, binding); err != nil {
+		t.Fatal(err)
+	}
+	if err := lease.Release(); err != nil {
+		t.Fatal(err)
+	}
+	closed := CloseLayout(LayoutCloseRequest{Root: req.Root, Session: "collab", Generation: binding.EffectiveGeneration(),
+		Backends:     map[string]Backend{LauncherTMux: consultantCloseBackend{backend}},
+		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil }})
+	if closed.ExitCode != 0 || closed.Binding != "removed" {
+		t.Fatalf("close = %#v", closed)
+	}
+}
+
 func TestReconcileConsultantHighWaterSurvivesClose(t *testing.T) {
 	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
 	req := reconcileFixture(t, backend)
@@ -240,29 +261,17 @@ func TestReconcileConsultantHighWaterSurvivesClose(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding.Resources.Resources = make([]ResourceIdentity, 0, len(binding.Placement.Effective.ConsultantNs)+2)
-	for i, agent := range config(1, 2, 3).Agents {
-		binding.Resources.Resources = append(binding.Resources.Resources, ResourceIdentity{OpaqueID: fmt.Sprintf("tmux:v1:pane:%%%d", i+1), Agent: agent.Handle})
-	}
-	lease := mustAcquireLease(t, req.Root)
-	if err := WriteBinding(req.Root, lease, binding); err != nil {
-		t.Fatal(err)
-	}
-	if err := lease.Release(); err != nil {
-		t.Fatal(err)
-	}
-	closed := CloseLayout(LayoutCloseRequest{Root: req.Root, Session: "collab", Generation: binding.EffectiveGeneration(),
-		Backends:     map[string]Backend{LauncherTMux: consultantCloseBackend{backend}},
-		CheckRuntime: func(*fsq.DeliveryRoot, []LayoutCloseTarget) (string, string, error) { return "", "", nil }})
-	if closed.ExitCode != 0 || closed.Binding != "removed" {
-		t.Fatalf("close = %#v", closed)
-	}
+	closeConsultantBindingForTest(t, req, backend, binding, config(1, 2, 3))
 	closeHistory, err := readConsultantClose(req.Root)
 	if err != nil || closeHistory == nil || closeHistory.ConsultantHighWater != 3 {
 		t.Fatalf("close history = %#v, %v", closeHistory, err)
 	}
 	if next := NextConsultantN(config(1, 2), nil, nil, *closeHistory); next != 4 {
 		t.Fatalf("next n after close = %d, want 4", next)
+	}
+	// G2: retained mailboxes preserve the mark even if the close file is deleted.
+	if err := os.Remove(filepath.Join(req.Root.Base(), bindingDirectory, lastCloseFilename)); err != nil {
+		t.Fatal(err)
 	}
 	run(config(1, 2))
 	binding, err = LoadBinding(req.Root)
@@ -282,5 +291,119 @@ func TestReconcileConsultantHighWaterSurvivesClose(t *testing.T) {
 	}
 	if backend.creates != creates {
 		t.Fatalf("reuse created a pane: %d -> %d", creates, backend.creates)
+	}
+}
+
+func TestLegacyConsultantCloseBlocksNumberedOne(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant")
+	req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+	legacy, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultant":{"program":"codex","model":"gpt-astra"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Config = legacy
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 0 {
+		t.Fatalf("legacy launch = %#v, %v", result, err)
+	}
+	binding, err := LoadBinding(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeConsultantBindingForTest(t, req, backend, binding, legacy)
+	numbered, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[{"n":1,"program":"codex","model":"gpt-astra"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Config = numbered
+	req.Fresh = true
+	backend.resourceUp = false
+	creates := backend.creates
+	result, err = Reconcile(req)
+	if err == nil || !strings.Contains(err.Error(), "already issued") {
+		t.Fatalf("numbered n=1 after legacy close = %#v, %v", result, err)
+	}
+	if backend.creates != creates {
+		t.Fatalf("numbered n=1 reuse created a pane: %d -> %d", creates, backend.creates)
+	}
+}
+
+func TestWriteLastCloseRetainsLegacyConsultant(t *testing.T) {
+	root := tmuxTestRoot(t, "collab-lead")
+	if err := os.MkdirAll(filepath.Join(root.Base(), bindingDirectory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := closeStateDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := BindingRecord{Placement: PlacementPreview{Effective: Placement{Layout: PlacementLayoutMain, Consultant: true}}}
+	record, err := writeLastClose(dir, "generation", binding)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if record.ConsultantHighWater != 1 || !record.ConsultantLegacy {
+		t.Fatalf("legacy close record = %#v, want n=1 legacy", record)
+	}
+}
+
+func TestConsultantMailboxHighWaterIncludesLegacy(t *testing.T) {
+	root := tmuxTestRoot(t, "collab-consultant")
+	cfg := ProjectConfig{DefaultSession: "collab"}
+	mailbox, err := consultantMailboxHistory(root, cfg)
+	if err != nil || mailbox.ConsultantHighWater != 1 || !mailbox.ConsultantLegacy {
+		t.Fatalf("legacy mailbox history = %#v, %v; want n=1 legacy", mailbox, err)
+	}
+	for _, handle := range []string{"collab-consultant-3", "other-consultant-9"} {
+		if err := os.Mkdir(filepath.Join(root.Base(), "agents", handle), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mailbox, err = consultantMailboxHistory(root, cfg)
+	if err != nil || mailbox.ConsultantHighWater != 3 {
+		t.Fatalf("numbered mailbox history = %#v, %v; want n=3", mailbox, err)
+	}
+}
+
+func TestConsultantCloseRecordErrorOnlyBlocksNumberedLaunch(t *testing.T) {
+	backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+	req := reconcileFixture(t, backend)
+	req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1")
+	req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+	if err := os.MkdirAll(filepath.Join(req.Root.Base(), bindingDirectory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := closeStateDir(req.Root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dir.WriteFileAtomic(".", lastCloseFilename, []byte("not json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Config = cfg
+	result, err := Reconcile(req)
+	if err != nil || result.AggregateCode != 0 {
+		t.Fatalf("consultant-free launch was blocked: %#v, %v", result, err)
+	}
+	cfg, err = ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[{"n":1,"program":"codex","model":"gpt-astra"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Config = cfg
+	req.Fresh = true
+	backend.resourceUp = false
+	creates := backend.creates
+	result, err = Reconcile(req)
+	if err == nil || !strings.Contains(err.Error(), "unreadable last-close record") {
+		t.Fatalf("numbered launch error = %#v, %v", result, err)
+	}
+	if backend.creates != creates {
+		t.Fatalf("unreadable close record created a pane: %d -> %d", creates, backend.creates)
 	}
 }

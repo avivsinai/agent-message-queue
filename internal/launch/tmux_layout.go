@@ -212,11 +212,12 @@ func tmuxMainSplitArgs(split MainSplit) []string {
 	return args
 }
 
-const tmuxConsultantMinimumWidth = 10
+const consultantMinimumWidth = 10
 
-func validateTmuxConsultantWidth(width, consultants int) error {
-	if consultants > 0 && float64(width)*0.3/float64(consultants) < tmuxConsultantMinimumWidth {
-		return fmt.Errorf("consultants need at least %d columns each in the 30%% lead row; window width %d is too small for %d consultants", tmuxConsultantMinimumWidth, width, consultants)
+func validateConsultantWidth(width, consultants int) error {
+	available := width*3/10 - (consultants - 1)
+	if consultants > 0 && available < consultants*consultantMinimumWidth {
+		return fmt.Errorf("consultants need at least %d columns each in the 30%% lead row, including dividers; window width %d is too small for %d consultants", consultantMinimumWidth, width, consultants)
 	}
 	return nil
 }
@@ -228,7 +229,7 @@ func (b *TmuxBackend) detachedSessionSize() (int, int, bool) {
 
 func (b *TmuxBackend) sessionConsultantWidth(ctx context.Context, consultants int) (int, error) {
 	if width, _, ok := b.detachedSessionSize(); ok {
-		return width, validateTmuxConsultantWidth(width, consultants)
+		return width, validateConsultantWidth(width, consultants)
 	}
 	out, err := b.run(ctx, b.args("show-options", "-g", "-v", "default-size")...)
 	width := 80
@@ -237,7 +238,7 @@ func (b *TmuxBackend) sessionConsultantWidth(ctx context.Context, consultants in
 			width = parsed
 		}
 	}
-	return width, validateTmuxConsultantWidth(width, consultants)
+	return width, validateConsultantWidth(width, consultants)
 }
 
 func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult, preview PlacementPreview) (CreateResult, error) {
@@ -325,7 +326,7 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		if widthErr != nil || parseErr != nil || width <= 0 {
 			return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("read tmux window width for consultants")}
 		}
-		if err := validateTmuxConsultantWidth(width, consultants); err != nil {
+		if err := validateConsultantWidth(width, consultants); err != nil {
 			return CreateResult{}, &DefinitePreCreateError{Err: err}
 		}
 	}

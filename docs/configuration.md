@@ -46,8 +46,10 @@ refused. An empty list has no consultant and keeps the ordinary layout.
 A tool that adds a consultant writes the next number explicitly. The persistent
 launch binding records the highest number ever issued, and the recovery journal
 carries that mark during an interrupted launch. The last-close record retains
-the mark and the closed identities after the binding is removed. Removing a
-seat never lowers the mark or permits its number to be reused. Setup retains
+the mark and the closed identities after the binding is removed. Retained
+consultant mailboxes provide the same allocation evidence if the close record
+is removed. Removing a seat never lowers the mark or permits number reuse.
+Setup retains
 every declaration and provisions every consultant mailbox on each idempotent
 rerun.
 
@@ -55,7 +57,8 @@ With consultants, tmux uses the main layout: the lead keeps 70% of the top row
 and all consultants share the remaining 30% equally. Coders share the row below.
 The one-consultant layout is unchanged. A detached tmux session uses the
 caller's terminal size. Before creating a pane, AMQ refuses a width that gives
-each consultant fewer than 10 columns. No other limit applies to the number of
+each consultant fewer than 10 columns after accounting for pane dividers. No
+other limit applies to the number of
 consultants. Other backends refuse this ratio layout rather than approximating
 it.
 

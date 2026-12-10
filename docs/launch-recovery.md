@@ -56,8 +56,10 @@ creation time. For numbered consultants, it also carries the highest consultant
 number ever issued. The persistent binding owns that high-water mark after the
 journal clears. A committed close transfers that mark and the closed numbered
 identities to the mode-0600 last-close record before removing the binding.
-An interrupted commit takes the maximum of the binding and journal, so a crash
-cannot lower the mark or issue the same number twice. The journal can also
+Retained consultant mailboxes are also allocation evidence; deleting the close
+record cannot lower the mark. An interrupted commit takes the maximum of the
+binding and journal, so a crash cannot lower the mark or issue the same number
+twice. The journal can also
 retain the validated candidate binding and final conversation records needed to
 finish an interrupted commit. It contains no message data and is never a
 launcher binding.

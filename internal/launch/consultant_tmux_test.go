@@ -176,8 +176,8 @@ func TestTmuxConsultantLargeNUsesPhysicalWidthOnly(t *testing.T) {
 	for _, width := range []int{80, 240} {
 		for consultants := 1; consultants <= 8; consultants++ {
 			t.Run(fmt.Sprintf("width%d/n%d", width, consultants), func(t *testing.T) {
-				err := validateTmuxConsultantWidth(width, consultants)
-				refused := float64(width)*0.3/float64(consultants) < tmuxConsultantMinimumWidth
+				err := validateConsultantWidth(width, consultants)
+				refused := width == 80 && consultants >= 3 || width == 240 && consultants >= 7
 				if (err != nil) != refused {
 					t.Fatalf("width validation = %v, refused %v", err, refused)
 				}

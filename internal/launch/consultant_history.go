@@ -3,12 +3,16 @@ package launch
 import (
 	"fmt"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
-// consultantHistory is persisted launch identity, not a handle classification.
-// Current numbers come only from placement derived from project config.
+// consultantHistory is persisted launch identity. Current numbers come from
+// placement derived from project config. Canonical consultant mailboxes are
+// durable allocation evidence only; they never classify a runtime seat.
 type consultantHistory struct {
 	highWater int
 	current   map[int]struct{}
@@ -41,7 +45,6 @@ func (h *consultantHistory) observe(placement PlacementPreview, highWater int) {
 	}
 	effective := placement.Effective
 	if effective.ConsultantLegacy || effective.ConsultantCount() > 0 && len(effective.ConsultantNs) == 0 {
-		h.current[1] = struct{}{}
 		if h.highWater < 1 {
 			h.highWater = 1
 		}
@@ -77,8 +80,18 @@ func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJ
 	return history.highWater + 1
 }
 
-func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closed *closeRecord) (int, error) {
+func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closed *closeRecord, mailboxes ...closeRecord) (int, error) {
 	history := readConsultantHistory(binding, journal, closed)
+	for _, mailbox := range mailboxes {
+		if binding == nil && journal == nil {
+			history.observe(PlacementPreview{Effective: Placement{
+				Consultant:       mailbox.ConsultantLegacy || len(mailbox.ConsultantNs) > 0,
+				ConsultantLegacy: mailbox.ConsultantLegacy, ConsultantNs: mailbox.ConsultantNs,
+			}}, mailbox.ConsultantHighWater)
+		} else if mailbox.ConsultantHighWater > history.highWater {
+			history.highWater = mailbox.ConsultantHighWater
+		}
+	}
 	issued := history.highWater
 	for _, n := range cfg.ConsultantNs() {
 		if n <= issued {
@@ -91,6 +104,43 @@ func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, jou
 		}
 	}
 	return history.highWater, nil
+}
+
+func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeRecord, error) {
+	entries, err := os.ReadDir(filepath.Join(root.Base(), "agents"))
+	if os.IsNotExist(err) {
+		return closeRecord{}, nil
+	}
+	if err != nil {
+		return closeRecord{}, err
+	}
+	record := closeRecord{}
+	legacy := cfg.DefaultSession + "-consultant"
+	prefix := legacy + "-"
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if name == legacy {
+			record.ConsultantLegacy = true
+			record.ConsultantHighWater = max(record.ConsultantHighWater, 1)
+			continue
+		}
+		if !strings.HasPrefix(name, prefix) {
+			continue
+		}
+		suffix := strings.TrimPrefix(name, prefix)
+		if suffix == "" || strings.HasPrefix(suffix, "0") {
+			continue
+		}
+		n, err := strconv.Atoi(suffix)
+		if err == nil && n > 0 {
+			record.ConsultantNs = append(record.ConsultantNs, n)
+			record.ConsultantHighWater = max(record.ConsultantHighWater, n)
+		}
+	}
+	return record, nil
 }
 
 func readConsultantClose(root *fsq.DeliveryRoot) (*closeRecord, error) {
