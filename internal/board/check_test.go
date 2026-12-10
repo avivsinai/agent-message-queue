@@ -21,8 +21,13 @@ func TestCheck(t *testing.T) {
 		requestKey   string
 		replyOverdue bool
 		recentCard   bool
+		doorbell     *DoorbellDelivery
 	}{
 		{name: "a stalled seat has unread mail", state: StationStalled, want: ProblemSeatStalled},
+		// A stalled seat's notice omitted the doorbell state and its last update.
+		{name: "a stalled seat reports the last doorbell update", state: StationStalled, want: ProblemSeatStalled,
+			doorbell: &DoorbellDelivery{State: "turn_running", AgeSource: "turn_updated", ObservedAt: now.Add(-3 * time.Minute).Format(time.RFC3339Nano)},
+			full:     "s1/builder: unread mail waits and the seat shows no activity since it arrived (idle since 10:00) · doorbell turn running (last updated 3 min ago)"},
 		{name: "seat at limit owns one card", state: StationLimit, want: ProblemSeatAtLimit, card: "one"},
 		// m0ef, 2026-11-28: the board reported a worker idle with ready work
 		// three minutes after its task was sent. Ready work alarms only
@@ -67,7 +72,7 @@ func TestCheck(t *testing.T) {
 				c.Items = []Item{{Source: "beads", Ref: Ref{Kind: RefBead, ID: "check-r1"}, UpdatedAt: now.Add(-5 * time.Minute)}}
 			}
 			m := Model{PublishedAt: now.Add(-time.Minute),
-				Stations: []Station{{Session: "s1", Handle: "builder", State: row.state, StateWhy: "idle since 10:00", Now: []string{"one"}}},
+				Stations: []Station{{Session: "s1", Handle: "builder", State: row.state, DoorbellDelivery: row.doorbell, StateWhy: "idle since 10:00", Now: []string{"one"}}},
 				Columns:  []ColumnView{{ID: "todo", Cards: []Card{c}}}}
 			if row.name == "a seat with ready work and one in progress is not free" {
 				m.Columns[0].Cards[0].Stage = StageInProgress

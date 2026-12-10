@@ -1061,7 +1061,7 @@ func projectDoorbellDelivery(d *DoorbellDelivery, now time.Time) *DoorbellDelive
 		Inspect:    clean(d.Inspect),
 	}
 	switch d.AgeSource {
-	case "enqueued", "oldest_unread", "started":
+	case "enqueued", "oldest_unread", "started", "turn_updated":
 		if observed, err := time.Parse(time.RFC3339Nano, d.ObservedAt); err == nil && !observed.After(now.Add(time.Minute)) {
 			elapsed := max(int64(now.Sub(observed).Seconds()), 0)
 			out.ObservedAt = observed.UTC().Format(time.RFC3339Nano)
@@ -1098,6 +1098,8 @@ func doorbellDeliverySummary(d *DoorbellDelivery, now time.Time) string {
 				label += " (oldest unread " + age(elapsed) + " ago)"
 			case "started":
 				label += " (started " + age(elapsed) + " ago)"
+			case "turn_updated":
+				label += " (last updated " + age(elapsed) + " ago)"
 			}
 		}
 	}

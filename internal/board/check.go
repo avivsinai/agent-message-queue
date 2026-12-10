@@ -298,7 +298,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				modelStop:  st.ModelStop,
 			})
 		case StationStalled:
-			add(st, ProblemSeatStalled, "", fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy))
+			text := fmt.Sprintf("%s: unread mail waits and the seat shows no activity since it arrived (%s)", seat, st.StateWhy)
+			if doorbell := doorbellDeliverySummary(st.DoorbellDelivery, now); doorbell != "" {
+				text += " · " + doorbell
+			}
+			add(st, ProblemSeatStalled, "", text)
 		case StationLimit:
 			if len(st.Now) > 0 {
 				first := st.Now[0]
