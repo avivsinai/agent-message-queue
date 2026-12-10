@@ -490,6 +490,12 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 		if lastReadAt.IsZero() {
 			lastReadAt = agedFrom(observed, a.LastReadAgeSeconds)
 		}
+		var activity *presence.HookActivity
+		if a.HookActivity != nil {
+			copy := *a.HookActivity
+			copy.SessionID = ""
+			activity = &copy
+		}
 		entries = append(entries, board.RosterEntry{
 			Session:                        session,
 			Handle:                         a.Handle,
@@ -504,7 +510,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 			OldestEligibleUnreadAgeSeconds: oldestEligible,
 			DLQCount:                       a.DLQCount,
 			PresenceStatus:                 a.PresenceStatus,
-			HookActivity:                   a.HookActivity,
+			HookActivity:                   activity,
 			PresenceAgeSeconds:             a.PresenceAgeSeconds,
 			PresenceSource:                 a.PresenceSource,
 			NotifierStatus:                 a.NotifierStatus,

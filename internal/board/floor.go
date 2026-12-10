@@ -3,6 +3,7 @@ package board
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"slices"
 	"sort"
 	"strconv"
@@ -190,6 +191,24 @@ type Station struct {
 	// wake-eligible unread timestamps for silence checks without changing JSON.
 	lastReadAt      time.Time
 	eligibleArrived time.Time
+}
+
+func publicHookActivity(activity *presence.HookActivity) *presence.HookActivity {
+	if activity == nil {
+		return nil
+	}
+	out := *activity
+	out.SessionID = ""
+	return &out
+}
+
+// MarshalJSON retains native session IDs in memory for retry and evidence,
+// while publishing only their derived state, class and human-readable detail.
+func (s Station) MarshalJSON() ([]byte, error) {
+	s.ModelStop.SessionID = ""
+	s.HookActivity = publicHookActivity(s.HookActivity)
+	type publicStation Station
+	return json.Marshal(publicStation(s))
 }
 
 // SeatDialog is one seat's waiting prompt, as doctor --ops dated it.
