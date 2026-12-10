@@ -606,6 +606,7 @@ func replaceCmuxSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplac
 		r.refuse(authReason, authErr.Error())
 		return r
 	}
+	r.SeatGeneration = seatNonce
 
 	// Pin the cmux socket vnode before any mutating CLI call.
 	pinnedWrite, pinErr := pinCmuxSeatSession(cmuxBackend, binding, true)

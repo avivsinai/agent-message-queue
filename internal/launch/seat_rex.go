@@ -592,6 +592,7 @@ func replaceRexSeat(req SeatReplaceRequest, binding BindingRecord, r SeatReplace
 		r.refuse(authReason, authErr.Error())
 		return r
 	}
+	r.SeatGeneration = seatNonce
 
 	// Re-verify Rex server generation, tab inventory, and target pane vacancy under lease.
 	inv, windowID, ctxErr = verifyRexSeatContext(req.Context, rexBackend, binding)

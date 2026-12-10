@@ -1,3 +1,5 @@
+//go:build darwin || linux
+
 package launch
 
 import (
@@ -139,7 +141,7 @@ func TestReplaceSeatModelSwapWritesDeclarationAndRetainsAcknowledgedEdit(t *test
 	if err := json.Unmarshal(data, &original); err != nil {
 		t.Fatal(err)
 	}
-	f.req.ReloadConfig = func() (ProjectConfig, error) { return original, nil }
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
 	f.onRespawn = func(pane, nonce string) string {
 		ticket, err := LoadExecutionTicket(f.req.Root, f.req.Handle)
 		if err != nil {
@@ -217,6 +219,38 @@ func TestReplaceSeatModelSwapRefusalRestoresDeclaration(t *testing.T) {
 
 // Transaction regressions (codex-lead review of 869b40ca): do not undo the
 // selected declaration once the replacement has already been dispatched.
+func TestReplaceSeatModelSwapRestoresPreDispatchCmuxRefusal(t *testing.T) {
+	f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.replace.DeclarationPath, f.replace.Model = path, "new-model"
+	f.replace.ReloadConfig = func() (ProjectConfig, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return ProjectConfig{}, err
+		}
+		return ParseProjectConfig(path, data)
+	}
+	f.replace.Config = mustParseProjectConfig(t, path)
+	f.replace.CheckTargetVacant = func(_ *fsq.DeliveryRoot, _ string) (string, error) {
+		return "layout_changed", errors.New("cmux layout changed before dispatch")
+	}
+	result := ReplaceSeat(f.replace)
+	if result.ExitCode != 6 || result.Reason != "layout_changed" {
+		t.Fatalf("pre-dispatch refusal = %+v", result)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatalf("pre-dispatch declaration not restored: %s", got)
+	}
+}
+
 func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 	path := filepath.Join(t.TempDir(), "launch.json")
@@ -232,8 +266,7 @@ func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *test
 		}
 		return "wake/" + ticket.LaunchNonce, nil
 	}
-	original := cloneOriginalConfig(f.req.Config)
-	f.req.ReloadConfig = func() (ProjectConfig, error) { return original, nil }
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
 	result := ReplaceSeat(f.req)
 	if result.ExitCode != 6 || result.Reason != "seat_replace_unconfirmed" || !result.DeclarationReplaced || result.SeatGeneration == "" {
 		t.Fatalf("post-dispatch declaration = %+v", result)
@@ -293,14 +326,6 @@ func TestModelDeclarationConvertsEqualsValueForPi(t *testing.T) {
 	if !bytes.Contains(got, []byte(`"--model","provider/new-model"`)) {
 		t.Fatalf("inline model was not converted: %s", got)
 	}
-}
-
-func cloneOriginalConfig(cfg ProjectConfig) ProjectConfig {
-	cfg.Agents = slices.Clone(cfg.Agents)
-	for i := range cfg.Agents {
-		cfg.Agents[i].Command = slices.Clone(cfg.Agents[i].Command)
-	}
-	return cfg
 }
 
 func TestModelDeclarationReplacesMixedFlagsAndRefusesArgumentTerminator(t *testing.T) {

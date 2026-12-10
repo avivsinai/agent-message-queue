@@ -1404,7 +1404,7 @@ func TestModelErrorNoticeUsesDispatchWorkAndSessionQualifiedMoveCommands(t *test
 		t.Fatalf("unsafe or duplicate hand-back command: %s", body)
 	}
 	for _, want := range []string{
-		"amq dispatch move work-open --me lead --to worker --reason 'model outage'",
+		"amq dispatch move work-open --me lead --to '<replacement-seat>' --reason 'model outage'",
 		"amq launch seat replace --session s2 --handle worker --model '<working-model-id>' --keep-conversation",
 	} {
 		if !strings.Contains(body, want) {

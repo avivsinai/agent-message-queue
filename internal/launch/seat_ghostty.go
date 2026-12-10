@@ -399,6 +399,7 @@ func replaceGhosttySeat(req SeatReplaceRequest, binding BindingRecord, r SeatRep
 		r.refuse(authReason, authErr.Error())
 		return r
 	}
+	r.SeatGeneration = seatNonce
 
 	// Re-verify Ghostty context, app-generation, window inventory, and target pane under lease.
 	var generation string

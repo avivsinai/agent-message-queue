@@ -94,7 +94,7 @@ func modelErrorHandBackCommands(work []openWorkAsk, st Station) string {
 		if !validHandle(requester) || !validHandle(st.Handle) || st.Session == "" {
 			continue
 		}
-		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", ask.BeadID, "--me", requester, "--to", st.Handle, "--reason", "model outage"})))
+		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", ask.BeadID, "--me", requester, "--to", "<replacement-seat>", "--reason", "model outage"})))
 	}
 	if len(seen) > len(commands) {
 		commands = append(commands, fmt.Sprintf("+%d more: amq-board check --json", len(seen)-len(commands)))

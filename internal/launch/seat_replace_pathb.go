@@ -425,6 +425,7 @@ func replaceAbsentTmuxSeat(req SeatReplaceRequest, tmuxBackend *TmuxBackend, bin
 		r.refuse(authReason, authErr.Error())
 		return r
 	}
+	r.SeatGeneration = seatNonce
 
 	// Retire leftover wake under the lease when --stop is set.
 	if req.Stop && stopPlan != nil {
