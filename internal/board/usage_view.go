@@ -208,6 +208,8 @@ type WorkerUsage struct {
 	Handle   string   `json:"handle"`
 	Usage    []Usage  `json:"usage"`
 	Sessions []string `json:"harness_sessions,omitempty"`
+	// Models sums exact per-seat model ids over the trailing windows.
+	Models []ModelUsage `json:"models,omitempty"`
 }
 
 // Public usage types are allow-listed. The private snapshot retains native
@@ -318,6 +320,7 @@ func publicUsageView(view *UsageView) *UsageView {
 		for _, worker := range account.Workers {
 			outAccount.Workers = append(outAccount.Workers, WorkerUsage{
 				Session: worker.Session, Handle: worker.Handle, Usage: publicUsages(worker.Usage),
+				Models: publicModelUsages(worker.Models),
 			})
 		}
 		out.Accounts = append(out.Accounts, outAccount)
@@ -431,6 +434,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		otherSpend := spendState{}
 		workerSpend := map[usage.RosterKey]*spendState{}
 		workerCounts := map[usage.RosterKey][]usage.Counts{}
+		workerModels := map[usage.RosterKey]modelSums{}
 		workerAsOf := map[usage.RosterKey][]time.Time{}
 		workerLast := map[usage.RosterKey]*lastCounts{}
 		models := modelSums{}
@@ -450,6 +454,10 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
 			var t *usage.Turns
 			if mapped {
+				if workerModels[key] == nil {
+					workerModels[key] = modelSums{}
+				}
+				addModelSpend(s, trailing, au.Partial, workerModels[key])
 				t = s.Turns(trailing[len(trailing)-1].from, trailing[len(trailing)-1].to)
 			}
 			if t != nil {
@@ -498,6 +506,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			}
 		}
 		for key, w := range workers {
+			w.Models = workerModels[key].view(trailing)
 			for i, win := range windows {
 				w.Usage = append(w.Usage, makeUsage(win, workerCounts[key][i], workerAsOf[key][i], au.Partial, workerSpend[key].unknown()))
 			}

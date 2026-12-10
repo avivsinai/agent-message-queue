@@ -282,7 +282,7 @@ func writeCheck(asJSON bool, now time.Time, model board.Model, problems []board.
 		enc.SetIndent("", "  ")
 		err = enc.Encode(checkDocument{Schema: "amq/board-check/v1", GeneratedAt: now, PublishedAt: model.PublishedAt, Problems: problems})
 	} else if err == nil {
-		for _, p := range problems {
+		for _, p := range board.ActiveProblems(model, problems, now) {
 			_, err = fmt.Fprintf(os.Stdout, "%s: %s\n", p.Kind, p.Text)
 			if err != nil {
 				break

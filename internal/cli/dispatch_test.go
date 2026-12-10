@@ -488,47 +488,55 @@ func TestDispatchLandRecoversLostMergeReply(t *testing.T) {
 	})
 }
 
+const landingTestHead = "1111111111111111111111111111111111111111"
+const landingTestMerge = "2222222222222222222222222222222222222222"
+
+type landingTestForge struct {
+	state, mergeError string
+	readUnavailable   bool
+	steps             []string
+}
+
+func (f *landingTestForge) run(args []string) ([]byte, error) {
+	switch {
+	case args[0] == "git":
+		return []byte("https://github.com/example/project"), nil
+	case args[1] == "api":
+		return []byte(`{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequest":{"state":"` + f.state + `","baseRefName":"main","headRefOid":"` + landingTestHead + `","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"oid":"` + landingTestHead + `","statusCheckRollup":{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"build","databaseId":1,"conclusion":"CANCELLED","isRequired":true},{"name":"build","databaseId":2,"conclusion":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+	case args[2] == "view":
+		if f.state == "MERGED" && f.readUnavailable {
+			return nil, fmt.Errorf("PR read unavailable")
+		}
+		return []byte(`{"number":7,"state":"` + f.state + `","headRefOid":"` + landingTestHead + `","baseRefName":"main","mergeCommit":{"oid":"` + landingTestMerge + `"}}`), nil
+	case slices.Equal(args, []string{"gh", "pr", "merge", "7", "--repo", "example/project", "--squash", "--match-head-commit", landingTestHead}):
+		f.state = "MERGED"
+		f.steps = append(f.steps, "merge")
+		if f.mergeError != "" {
+			return nil, errors.New(f.mergeError)
+		}
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("unexpected command %v", args)
+	}
+}
+
 func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, retry bool) {
 	t.Helper()
 	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer")
-	const head = "1111111111111111111111111111111111111111"
-	const merged = "2222222222222222222222222222222222222222"
+	const head = landingTestHead
+	const merged = landingTestMerge
 	assigned := dispatchResult(t, root, dispatchTool, "assign", "item", "--me", "lead", "--to", "builder", "--body", "Build", "--tracker", "none")
 	review := runSendJSONForTest(t, "--root", root, "--me", "reviewer", "--to", "builder", "--thread", assigned.Thread, "--kind", "review_response", "--body", "GO "+head, "--json")["id"]
-	state := "OPEN"
-	readUnavailable := retry
-	var steps []string
-	run := func(args []string) ([]byte, error) {
-		switch {
-		case args[0] == "git":
-			return []byte("https://github.com/example/project"), nil
-		case args[1] == "api":
-			return []byte(`{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequest":{"state":"` + state + `","baseRefName":"main","headRefOid":"` + head + `","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"oid":"` + head + `","statusCheckRollup":{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"build","databaseId":1,"conclusion":"CANCELLED","isRequired":true},{"name":"build","databaseId":2,"conclusion":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
-		case args[2] == "view":
-			if state == "MERGED" && readUnavailable {
-				return nil, fmt.Errorf("PR read unavailable")
-			}
-			return []byte(`{"number":7,"state":"` + state + `","headRefOid":"` + head + `","baseRefName":"main","mergeCommit":{"oid":"` + merged + `"}}`), nil
-		case slices.Equal(args, []string{"gh", "pr", "merge", "7", "--repo", "example/project", "--squash", "--match-head-commit", head}):
-			state = "MERGED"
-			steps = append(steps, "merge")
-			if mergeError != "" {
-				return nil, errors.New(mergeError)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected command %v", args)
-		}
-	}
+	forge := landingTestForge{state: "OPEN", readUnavailable: retry, mergeError: mergeError}
 	sync := func(pr source.DispatchPR) error {
 		if pr.Commit != merged || pr.Base != "main" || pr.Repo != "example/project" {
 			t.Fatalf("sync %+v", pr)
 		}
-		steps = append(steps, "sync")
+		forge.steps = append(forge.steps, "sync")
 		return syncErr
 	}
 	land := func() error {
-		return dispatchWithTools([]string{"land", "item", "--me", "lead", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, run, sync)
+		return dispatchWithTools([]string{"land", "item", "--me", "lead", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, forge.run, sync)
 	}
 	if retry {
 		out, _, err := captureEnvOutput(t, land)
@@ -536,7 +544,7 @@ func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, ret
 		if err == nil || json.Unmarshal([]byte(out), &result) != nil || result.Landing == nil || result.Landing.Merged || result.BusCommitted {
 			t.Fatalf("unconfirmed merge: %s, %v", out, err)
 		}
-		readUnavailable = false
+		forge.readUnavailable = false
 	}
 	out, _, err := captureEnvOutput(t, land)
 	if err != nil {
@@ -547,8 +555,8 @@ func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, ret
 		t.Fatal(err)
 	}
 	got := result.Landing
-	if got == nil || got.Review != review || !got.Evidence || !got.Merged || got.Synced != (syncErr == nil) || !got.Finished || !result.BusClosed || result.Settlement == "" || !slices.Equal(steps, []string{"merge", "sync"}) {
-		t.Fatalf("steps %v, result %+v, landing %+v", steps, result, got)
+	if got == nil || got.Review != review || !got.Evidence || !got.Merged || got.Synced != (syncErr == nil) || !got.Finished || !result.BusClosed || result.Settlement == "" || !slices.Equal(forge.steps, []string{"merge", "sync"}) {
+		t.Fatalf("steps %v, result %+v, landing %+v", forge.steps, result, got)
 	}
 	if syncErr != nil && got.SyncError != syncErr.Error() {
 		t.Errorf("sync error = %q, want %q", got.SyncError, syncErr)

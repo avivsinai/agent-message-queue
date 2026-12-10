@@ -314,12 +314,19 @@ func inspectWakePiBridgeDelivery(root, handle string, now time.Time) *wakeDoorbe
 			Summary:    "doorbell turn running",
 			Inspect:    inspectCmd,
 		}
-		if startedAt, ok := readWakePiBridgeAcceptedAt(doorbellDir, runningTurn.Attempt, now); ok {
-			age := max(int64(now.Sub(startedAt).Seconds()), 0)
-			d.ObservedAt = startedAt.UTC().Format(time.RFC3339Nano)
+		observed, ok := readWakePiBridgeAcceptedAt(doorbellDir, runningTurn.Attempt, now)
+		if ok {
 			d.AgeSource = "started"
-			d.AgeSeconds = &age
+		} else {
+			observed = runningTurn.UpdatedAt
+			if observed.After(now.Add(wakeDialogRecheck)) {
+				return d
+			}
+			d.AgeSource = "turn_updated"
 		}
+		age := max(int64(now.Sub(observed).Seconds()), 0)
+		d.ObservedAt = observed.UTC().Format(time.RFC3339Nano)
+		d.AgeSeconds = &age
 		return d
 	}
 	return nil

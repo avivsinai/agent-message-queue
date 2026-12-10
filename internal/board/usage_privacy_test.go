@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -15,7 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
-	teamlayer "github.com/avivsinai/agent-message-queue/internal/team"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
 const fixtureNativeSessionID = "fixture-private-native-session-6388de17"
@@ -64,9 +63,10 @@ func fixtureUsageWithNativeIDs() *UsageView {
 			Other:     rows, OtherSessions: 18, Models: models, Partial: true, Detail: "fixture detail",
 			Kind: usage.KindSubscription, KindSource: "fixture", Plan: "fixture plan", RemoteKey: "fixture hash",
 			Provider: "fixture provider", Label: "fixture label", Active: true, ActiveHomes: []string{"fixture home"},
-			Workers: []WorkerUsage{{
-				Session: "fixture-coop", Handle: "fixture-coop-1", Usage: rows, Sessions: []string{fixtureNativeSessionID},
-			}},
+			Workers: []WorkerUsage{
+				{Session: "fixture-coop", Handle: "fixture-coop-lead", Usage: rows, Sessions: []string{fixtureNativeSessionID}},
+				{Session: "fixture-coop", Handle: "fixture-coop-1", Usage: rows, Models: models, Sessions: []string{fixtureNativeSessionID}},
+			},
 		}},
 	}
 }
@@ -102,7 +102,9 @@ func TestPublicUsageAllowListKeepsPublicFacts(t *testing.T) {
 	want := fixtureUsageWithNativeIDs()
 	want.ModelStops, want.ListedIDs = nil, nil
 	want.Accounts[0].ListedIDs = nil
-	want.Accounts[0].Workers[0].Sessions = nil
+	for i := range want.Accounts[0].Workers {
+		want.Accounts[0].Workers[i].Sessions = nil
+	}
 	if got := publicUsageView(fixtureUsageWithNativeIDs()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("public usage projection changed aggregate facts:\ngot %+v\nwant %+v", got, want)
 	}
@@ -175,38 +177,69 @@ func fixtureNativeTeamSnapshot(t *testing.T) Snapshot {
 	snapshot := fixtureNativeSnapshot()
 	snapshot.BaseRoot = t.TempDir()
 	snapshot.Input.Results[0].Result.Roster[0].Role = "lead"
-	writeTeamRecordAt(t, snapshot.BaseRoot, "fixture-coop", "", snapshot.PublishedAt.Add(-time.Hour).UTC().Format(time.RFC3339))
-	path := filepath.Join(snapshot.BaseRoot, "extensions", "amq-team", "teams", "fixture-coop.json")
-	data, err := os.ReadFile(path)
-	if err != nil {
+	snapshot.Input.Results[0].Result.Roster[0].Handle = "fixture-coop-lead"
+	snapshot.Input.Results[0].Result.AMQ.Conversations[0].Handle = "fixture-coop-lead"
+	at := snapshot.PublishedAt
+	snapshot.Input.Results[0].Result.Roster = append(snapshot.Input.Results[0].Result.Roster, RosterEntry{
+		Session: "fixture-coop", Handle: "fixture-coop-1", Role: "coder", Harness: usage.Pi,
+		Counted: true, ValidHandle: true, PresenceSource: "notifier_live", StartedAt: at,
+		HookActivity: &presence.HookActivity{State: "running", ObservedAt: at.Format(time.RFC3339Nano),
+			SessionID: fixtureNativeSessionID, SourceGeneration: "fixture-source-generation"},
+	})
+	root := snapshot.BaseRoot
+	initTeamRecordRoot(t, root)
+	repo := filepath.Join(root, "repo")
+	// One exact declaration predates the model task. Its private conversation
+	// still binds through native observations only.
+	record := team.Record{
+		Schema: team.SchemaVersion, Name: "fixture-coop", Repo: repo, Session: "fixture-coop",
+		State: "open", SubjectDigest: "sha256:" + strings.Repeat("a", 64), CreatedUTC: at.Add(-time.Hour).UTC().Format(time.RFC3339),
+		Lead:   team.Seat{Handle: "fixture-coop-lead", Program: "pi", Worktree: filepath.Join(repo, "lead"), Model: "declared-lead-model"},
+		Coders: []team.Seat{{Handle: "fixture-coop-1", Program: "pi", Worktree: filepath.Join(repo, "coder"), Model: "provider/shared-model"}},
+	}
+	if err := team.EnsureRecord(root, record); err != nil {
 		t.Fatal(err)
 	}
-	var record teamlayer.Record
-	if err := json.Unmarshal(data, &record); err != nil {
+	request := AnswerRequest{Action: ActionChangeModel, ActionID: ownerSendStoreActionID("abcdef012345"),
+		Session: "fixture-coop", Handle: "fixture-coop-1", Kind: "question", Model: "declared-lead-model", CurrentModel: "provider/shared-model"}
+	store := Store{BaseRoot: root, Dir: filepath.Join(root, "extensions", "board")}
+	if _, replay, err := store.ReserveOwnerSend(request, "fixture-coop-lead"); err != nil || replay {
+		t.Fatalf("reserve model request: %v %v", replay, err)
+	}
+	if err := store.CompleteOwnerSend(request, AnswerResult{ID: "fixture-message", Recipient: "fixture-coop-lead",
+		Thread: ownerRecipientThread("fixture-coop-lead"), ActionID: request.ActionID}); err != nil {
 		t.Fatal(err)
 	}
-	// One exact declaration reaches the model task and its waiting counter.
-	// Its private conversation still binds through native observations only.
-	record.Coders = record.Coders[:1]
-	record.Coders[0].Handle = "fixture-coop-1"
-	record.Coders[0].Model = "fixture-model"
-	data, err = json.MarshalIndent(record, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, append(data, '\n'), 0o600); err != nil {
-		t.Fatal(err)
+	requests, err := store.readModelChanges()
+	if err != nil || len(requests) != 1 || requests[0].CheckThread == "" {
+		t.Fatalf("native saved model request: %+v, %v", requests, err)
 	}
 	return snapshot
 }
 
 func prepareNativeTeam(t *testing.T, snapshot Snapshot, model *Model) {
 	t.Helper()
-	if _, err := SelectView(t.Context(), "team", snapshot, model, true); err != nil {
+	if err := snapshot.FillModel(t.Context(), model, true); err != nil {
 		t.Fatal(err)
 	}
-	if len(model.TeamPage.Sessions) != 1 || len(model.TeamPage.Sessions[0].Agents) != 1 || model.TeamPage.Sessions[0].Agents[0].Activity == nil {
-		t.Fatalf("Team fixture did not project hook activity: %+v\nroster=%+v stations=%+v", model.TeamPage, model.Roster, model.Stations)
+	if len(model.TeamPage.Sessions) != 1 || len(model.TeamPage.Sessions[0].Agents) != 2 {
+		t.Fatalf("Team fixture did not project lead and coder: %+v", model.TeamPage)
+	}
+	var coder *teamAgentFace
+	for i := range model.TeamPage.Sessions[0].Agents {
+		if model.TeamPage.Sessions[0].Agents[i].Handle == "fixture-coop-1" {
+			coder = &model.TeamPage.Sessions[0].Agents[i]
+		}
+	}
+	if coder == nil || coder.Activity == nil || len(coder.ModelIDs) == 0 || coder.ModelRequest == nil || coder.ModelChange == nil {
+		t.Fatalf("coder fixture is not populated: %+v; request read error=%v", coder, model.TeamPage.ModelRequestReadError)
+	}
+	if model.Coders == nil || len(model.Coders.Rows) != 1 || model.Coders.Rows[0].ModelRequest == nil || len(model.Coders.Rows[0].ModelIDs) == 0 {
+		t.Fatalf("Coders fixture is not populated: %+v", model.Coders)
+	}
+	request := model.Coders.Rows[0].ModelRequest
+	if request.CheckThread == "" || !strings.Contains(request.CheckThread, snapshot.BaseRoot) || request.Thread == "" {
+		t.Fatalf("coder fixture lacks its internal root and public thread: %+v", request)
 	}
 }
 
@@ -298,8 +331,9 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	if len(model.Conversations) != 1 || model.Conversations[0].ID != fixtureNativeSessionID {
 		t.Fatal("fixture did not project a native conversation")
 	}
-	if len(model.Stations) != 1 || model.Stations[0].ModelStop.SessionID != fixtureNativeSessionID ||
-		model.Stations[0].HookActivity == nil || model.Stations[0].HookActivity.SessionID != fixtureNativeSessionID {
+	if len(model.Stations) != 2 || model.Stations[0].ModelStop.SessionID != fixtureNativeSessionID ||
+		model.Stations[0].HookActivity == nil || model.Stations[0].HookActivity.SessionID != fixtureNativeSessionID ||
+		model.Stations[1].HookActivity == nil || model.Stations[1].HookActivity.SessionID != fixtureNativeSessionID {
 		t.Fatalf("fixture did not retain private station IDs: %+v", model.Stations)
 	}
 	prepareNativeTeam(t, snapshot, &model)
