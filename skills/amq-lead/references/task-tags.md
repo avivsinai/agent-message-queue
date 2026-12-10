@@ -50,3 +50,5 @@ Miss types, one per finding:
 
 A later fix for a bug that escaped a passed task may add `fix-of:<id>` to the existing message's labels, for example `--labels fix-of:<id>`.
 Tag honestly: the numbers measure the models, not the agent.
+
+For the independent `audited` event, nullable audit agreement, exact field rules and forward-compatible extra members, see [task quality events](../../amq-cli/references/message-format.md#task-quality-events).

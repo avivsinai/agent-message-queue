@@ -464,6 +464,10 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err != nil {
 		return err
 	}
+	labels := splitList(*labelsFlag)
+	if err := validateTaskEvent(context, labels); err != nil {
+		return UsageError("%v", err)
+	}
 	if err := validateDecisionContext(context); err != nil {
 		return err
 	}
@@ -477,7 +481,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if format.IsDecisionRecord(context) {
 		notify = format.NotifyPassive
 	}
-	if err := validateDecisionEnvelope(context, kind, splitList(*labelsFlag), priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
+	if err := validateDecisionEnvelope(context, kind, labels, priority, notify, *followUpFlag, *newsWithinFlag); err != nil {
 		return err
 	}
 
@@ -560,7 +564,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		notify:                   *notifyFlag,
 		priority:                 priority,
 		kind:                     kind,
-		labels:                   splitList(*labelsFlag),
+		labels:                   labels,
 		context:                  context,
 		body:                     body,
 		sourceSession:            session,
@@ -590,7 +594,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		jsonExtra:                  map[string]any{"source_root": sourceRoot},
 		propagateOutboxReportError: true,
 	}
-	if targetProject != "" && thread.OpensObligation(kind, splitList(*labelsFlag)) {
+	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}
 	if deliver != nil {
