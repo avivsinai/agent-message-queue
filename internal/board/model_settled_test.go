@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -41,6 +42,13 @@ func TestModelHistoryUsesOnlySettledTasksForCohortMetrics(t *testing.T) {
 	}
 	if seen["X1"] != 1 || seen["X2"] != 1 {
 		t.Fatalf("all-round findings = %+v, want one X1 and one later X2", row.Tagged)
+	}
+	data, err := json.Marshal(row.Tasks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"awaiting_review":1`) {
+		t.Fatalf("awaiting_review is absent from the public count: %s", data)
 	}
 	var text strings.Builder
 	if err := WriteModelsText(&text, Model{Models: &history.Report}); err != nil {

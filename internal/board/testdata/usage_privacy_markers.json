@@ -1,9 +1,11 @@
 {
   "version": 1,
   "paths": {
-    "ModelHistory.Report.Notes[0]": true,
-    "ModelHistory.Report.Notes[1]": true,
-    "ModelHistory.Report.Unattributed.Reasons.mapKey[\"seat_not_declared\"]": true,
+    "ModelHistory.Report.Models[0].CostPerAccepted.Status": true,
+    "ModelHistory.Report.Models[0].Model": true,
+    "ModelHistory.Report.Models[0].Seat": true,
+    "ModelHistory.Report.Models[0].Size": true,
+    "ModelHistory.Report.Models[0].Team": true,
     "ModelHistory.Report.Window.UnknownCode": true,
     "ModelHistory.Tasks[0].Cost.Status": true,
     "ModelHistory.Tasks[0].Model": true,
