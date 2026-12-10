@@ -153,6 +153,49 @@ stages each wanted record under
 `STORED` receipt. The sender removes a record from `bridge/tx/<peer>/` only
 after it verifies that receipt. Repeated exchanges are crash-idempotent; sender and receiver receipts remain distinct.
 
+### Configured command dial
+
+An operator can store a transport command for a pinned peer instead of joining
+the two standard streams by hand:
+
+```sh
+amq-bridge dial set --root "$AM_ROOT" --peer "$responder_host" \
+  --remote-root /srv/amq --remote-bin /opt/amq/bin/amq-bridge \
+  --timeout 60s --interval 30s -- ssh host.example
+amq-bridge sync --root "$AM_ROOT" --peer "$responder_host" --dial
+amq-bridge dial show --root "$AM_ROOT" --peer "$responder_host"
+amq-bridge dial clear --root "$AM_ROOT" --peer "$responder_host"
+```
+
+The record lives in the operator's `~/.amq/bridge-dial/<root-key>/<peer>.json`,
+not in the queue root. It is a regular mode-`0600` file and its loader refuses
+symlinks, unknown fields, and another root or peer. `dial set` resolves the
+transport executable to an absolute path and stores the operator's `PATH` for
+service environments. `--remote-root` and `--remote-bin` must be absolute
+paths containing only safe path characters, because transports such as SSH
+re-parse remote arguments through a shell. The command can be `ssh host`,
+`kubectl exec -i pod --`, `gcloud compute ssh vm --`, `docker exec -i c`, or
+another operator-selected argv.
+
+Each `sync --dial` starts one child with the configured argv followed by
+`<remote-bin> listen --root <remote-root> --peer <local-host-id> --stdio
+--timeout <t>`. It is a per-exchange process, never restarted or supervised.
+The child receives protocol pipes, not the caller's stdin. Its own process
+group is killed at the timeout; the error includes its last stderr line.
+Transport missing exits 3 and timeout exits 4. A second exchange for the same
+root and peer refuses immediately with `bridge exchange busy` and exit 1: the
+next interval or the other side's exchange can finish it, so no operator action
+is required. Both sync and listen hold this per-peer lock wherever the platform
+provides interprocess locks. On platforms without process groups, descendant
+cleanup is not available.
+
+`listen --timeout <t>` interrupts a half-open standard input after an idle
+bound and exits 4, releasing the exchange lock. Unix polls stdin readiness without changing descriptor flags and starts a new
+idle bound after progress. Other
+platforms use close-based cancellation. Zero disables that bound. The
+configured `--interval` records the operator's cadence; it does not start a
+supervisor or an automatic dial loop.
+
 For a config-only peer submit, enqueue one AMQ message on stdin:
 
 ```sh
