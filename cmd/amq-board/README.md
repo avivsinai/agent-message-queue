@@ -793,6 +793,11 @@ The lead decides and closes the todo; the board never edits the template.
 - `ready_queue_low`: zero unassigned ready beads remain (with a healthy
   `beads` source) while at least one live seat sits idle with no active card
   or open `todo` or `review_request`.
+- `merged_pr_open_bead` alerts the configured lead when a bead is still in
+  progress more than ten minutes after a linked default-branch merge and has
+  no open linked PR. The notice lists the candidate PRs so the lead can verify
+  acceptance, finish the bead, or track a repair. Both Beads and GitHub must
+  have fresh, complete readings.
 - `in_progress_not_worked`: a card has been in progress longer than
   `liveness_window`. The owner has measured usage and shows no activity
   during that window. Sent mail and read receipts count as activity. For
