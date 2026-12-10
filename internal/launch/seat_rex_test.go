@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"path/filepath"
 )
 
 type rexSeatFixture struct {
@@ -781,5 +781,12 @@ func TestRexSettlementVacancySiblingsAndRemovePostCloseRecheck(t *testing.T) {
 		if got.ExitCode != 6 || got.Binding == "updated" || !hasTicket || !hasJournal {
 			t.Fatalf("post-close --stop new wake = %+v ticket=%v journal=%v, want refusal with ticket+journal preserved", got, hasTicket, hasJournal)
 		}
+	})
+}
+
+func TestRexModelDeclarationPersistence(t *testing.T) {
+	exerciseBackendModelDeclaration(t, func(t *testing.T) (SeatReplaceRequest, string) {
+		f := newRexSeatFixture(t, []string{"lead", "coder"}, "coder", false)
+		return f.replace, f.priorConv.Identity.ID
 	})
 }

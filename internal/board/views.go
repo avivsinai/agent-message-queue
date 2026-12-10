@@ -90,6 +90,13 @@ var boardViews = viewRegistry{
 		fields: costViewFields,
 	},
 	{
+		ID: "status", Title: "Status", nav: primaryNav,
+		page: statusViewPage, text: writeStatus, prepare: prepareStatus,
+		fields: func(m Model) map[string]any {
+			return map[string]any{"status": statusForModel(m)}
+		},
+	},
+	{
 		ID: "models", Title: "Models", nav: secondaryNav,
 		page:   func(_ *pageData, m Model) any { return modelsViewPage(m) },
 		text:   writeModelsText,

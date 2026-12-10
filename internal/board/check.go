@@ -436,7 +436,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 			problems = append(problems, Problem{
 				Kind: ProblemDecisionWithoutOptions, CardID: card.ID, Handle: handle, Session: session,
-				Text: fmt.Sprintf("%s waits on a decision, and no question carries its options: the owner cannot answer it", cleanTitle(card.Title)),
+				ambiguousSession: len(card.Owners) > 0 && ownerSessionUnresolved(m, card.Owners[0]),
+				Text:             fmt.Sprintf("%s waits on a decision, and no question carries its options: the owner cannot answer it", cleanTitle(card.Title)),
 			})
 		}
 	}
@@ -528,6 +529,31 @@ func beadsSourceHealthy(sources []SourceView) bool {
 
 func participantMatchesSeat(p Participant, st Station) bool {
 	return p.Project == "" && p.Handle == st.Handle && p.Session == st.Session
+}
+
+// ownerSessionUnresolved preserves an unqualified owner that the roster
+// cannot map to exactly one session. An empty Session can still name a
+// unique base-root mailbox; multiple or no matches remain ambiguous.
+func ownerSessionUnresolved(m Model, owner Owner) bool {
+	if owner.Handle == "" || owner.Session != "" {
+		return false
+	}
+	sessions := map[string]bool{}
+	for _, roster := range m.Roster {
+		for _, agents := range [][]RosterAgent{roster.Agents, roster.Quiet} {
+			for _, agent := range agents {
+				if agent.Handle == owner.Handle {
+					sessions[agent.Session] = true
+				}
+			}
+		}
+	}
+	if len(sessions) > 0 {
+		return len(sessions) != 1
+	}
+	return !slices.ContainsFunc(m.Stations, func(st Station) bool {
+		return st.Session == "" && st.Handle == owner.Handle && st.HandleSessions == 1
+	})
 }
 
 func openWorkForSeat(m Model, st Station) []openWorkAsk {

@@ -83,7 +83,10 @@ type Input struct {
 type Model struct {
 	// BaseRoot pins a copy command to the authenticated queue, never the
 	// shell where its reader happens to run.
-	BaseRoot    string               `json:"-"`
+	BaseRoot string `json:"-"`
+	// Known contains resolved bead statuses so stopped-seat notices can
+	// draft moves only for work a bead source proves is still open.
+	Known       map[string]string    `json:"-"`
 	Catalogue   []TaskCatalogueEntry `json:"catalogue"`
 	Redirects   map[string]string    `json:"redirects"`
 	Historical  []Card               `json:"historical"`
@@ -199,6 +202,7 @@ type SourceView struct {
 	// several homes, at least one home read failed); its cards may be from
 	// an earlier pass or absent.
 	ReadFailed bool      `json:"read_failed,omitempty"`
+	HomeAbsent bool      `json:"home_absent,omitempty"`
 	Detail     string    `json:"detail,omitempty"`
 	Partial    bool      `json:"partial"`
 	Coverage   Coverage  `json:"coverage"`
@@ -393,6 +397,7 @@ func Build(in Input) Model {
 	m := Model{
 		Schema:      Schema,
 		GeneratedAt: in.Now.UTC(),
+		Known:       in.Known,
 		Version:     in.Version,
 		Dir:         in.Dir,
 		Sessions:    []string{},
@@ -409,7 +414,7 @@ func Build(in Input) Model {
 	for _, nr := range in.Results {
 		r := nr.Result
 		m.Sources = append(m.Sources, SourceView{
-			Name: nr.Name, Feeds: r.Feeds, Status: r.Status, ReadFailed: r.ReadFailed, Detail: r.Detail, Partial: r.Coverage.Partial(),
+			Name: nr.Name, Feeds: r.Feeds, Status: r.Status, ReadFailed: r.ReadFailed, HomeAbsent: r.HomeAbsent, Detail: r.Detail, Partial: r.Coverage.Partial(),
 			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version,
 		})
 		observed[nr.Name] = r.ObservedAt
