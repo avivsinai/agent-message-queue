@@ -24,7 +24,7 @@ amq-board serve                     # live view on 127.0.0.1
 amq-board check                     # one line per floor problem (exit 6 when any)
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--json]  # request history per seat
-amq-board models [--since DUR] [--gate tuner|audit] [--json]  # model quality and gates
+amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 ```
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
@@ -608,15 +608,26 @@ the typed report nested under `models`, with the report schema preserved.
 Empty lists remain `[]`. The HTML view uses the report attached by the
 model-quality collector and states when a snapshot has no report.
 
-`amq-board models --json` emits the report itself (schema `1`). The default
-window is 7 days; `--since` selects another duration. `models --gate tuner`
+`amq-board models --json` emits the report itself (schema `1`). Add `--tasks`
+to emit the history's report, tasks, and findings. Only this task face includes
+the machine-local repository path for the audit worker; board and report faces
+use the repository label. Tasks are filtered to the report window. Add
+`--sample N` for a deterministic, duplicate-free sample of at least 20 tasks,
+preserving audited flags and evenly spreading pass/fix and size rows. An
+`--auditor MODEL` excludes the auditor's own model, including its approved
+alias/native ID pair. The default window is 7 days; `--since` selects another
+duration. An invalid flag combination exits 2; an unavailable history or
+insufficient valid sample exits 1. `models --gate tuner`
 exits 0 when a model has at least 30 findings of one miss type and no template
 change is in flight, otherwise it exits 3. The output names the highest-count
 model and miss, preserving report order on a tie. An open `quality-change`
 todo or `quality-proposal` question holds the gate. A `Leave unchanged` answer
-holds the same model and miss for 14 days. `models --gate audit` exits 0 when
-the window has at least 20 delivered tasks, otherwise 3. An incomplete history
-leaves either gate not due.
+holds the same model and miss for 14 days. `models --gate audit` uses the same fixed-window deterministic sample. It
+exits 0 while an eligible sampled task remains unaudited, or 3 after all 20
+are audited. `--gate audit --auditor MODEL` applies the same self-audit
+exclusion. An incomplete history or fewer than 20 eligible tasks leaves the
+gate not due. Gate JSON includes the decision and reason, plus tuner model,
+miss, and count when due.
 
 One open todo labelled `quality-change` tracks the approved template edit. Its
 flat context carries `event`, `model`, `miss`, `template`, `edit`,

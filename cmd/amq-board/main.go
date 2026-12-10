@@ -45,7 +45,7 @@ var usage = `Usage: amq-board [--json | --pane-json | --html [--out FILE]]
        amq-board service status [--json]
        amq-board service uninstall [--json]
        amq-board retro [--since DUR] [--json]
-       amq-board models [--since DUR] [--gate tuner|audit] [--json]
+       amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]
        amq-board statusline
        amq-board attach|detach --task ID --message KEY
        amq-board dismiss --message KEY

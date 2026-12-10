@@ -16,15 +16,18 @@ import (
 const exitModelsGateNotDue = 3
 
 type modelsOptions struct {
-	since string
-	gate  string
-	json  bool
-	help  bool
+	since   string
+	gate    string
+	auditor string
+	sample  int
+	tasks   bool
+	json    bool
+	help    bool
 }
 
-// modelsReportSource is the collector seam. The current window and clock are
+// modelsHistorySource is the collector seam. The current window and clock are
 // explicit so quality verification never silently borrows another interval.
-type modelsReportSource func(board.Snapshot, time.Time, time.Time) (board.ModelsReport, error)
+type modelsHistorySource func(board.Snapshot, time.Time, time.Time) (board.ModelHistory, error)
 
 func runModels(args []string) int {
 	opts, code := parseModelsOptions(args)
@@ -51,7 +54,10 @@ func parseModelsOptions(args []string) (modelsOptions, int) {
 	flags := flag.NewFlagSet("amq-board models", flag.ContinueOnError)
 	flags.StringVar(&opts.since, "since", opts.since, "measure model quality in this duration")
 	flags.StringVar(&opts.gate, "gate", "", "scheduler gate: tuner or audit")
-	flags.BoolVar(&opts.json, "json", false, "print the model report as JSON")
+	flags.StringVar(&opts.auditor, "auditor", "", "model excluded from its own audit sample")
+	flags.IntVar(&opts.sample, "sample", 0, "select this many tasks for an audit")
+	flags.BoolVar(&opts.tasks, "tasks", false, "include task lineage (requires --json)")
+	flags.BoolVar(&opts.json, "json", false, "print model history as JSON")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			opts.help = true
@@ -72,10 +78,26 @@ func parseModelsOptions(args []string) (modelsOptions, int) {
 		fmt.Fprintf(os.Stderr, "amq-board models: --gate must be tuner or audit, got %q\n", opts.gate)
 		return opts, exitUsage
 	}
+	if opts.gate != "" && opts.tasks {
+		fmt.Fprintln(os.Stderr, "amq-board models: --gate and --tasks are exclusive")
+		return opts, exitUsage
+	}
+	if opts.tasks && !opts.json {
+		fmt.Fprintln(os.Stderr, "amq-board models: --tasks needs --json")
+		return opts, exitUsage
+	}
+	if opts.sample != 0 && !opts.tasks {
+		fmt.Fprintln(os.Stderr, "amq-board models: --sample needs --tasks and --json")
+		return opts, exitUsage
+	}
+	if opts.sample != 0 && opts.sample < board.ModelsAuditTaskThreshold {
+		fmt.Fprintf(os.Stderr, "amq-board models: --sample needs at least %d tasks\n", board.ModelsAuditTaskThreshold)
+		return opts, exitUsage
+	}
 	return opts, 0
 }
 
-func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileConfig, fresh board.Freshness, now time.Time, source modelsReportSource) int {
+func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileConfig, fresh board.Freshness, now time.Time, source modelsHistorySource) int {
 	period, _ := board.ParseDuration(opts.since)
 	if err := board.CheckFreshnessAt(board.Snapshot{Generation: state.Generation, PublishedAt: state.PublishedAt}, cfg.Board, now, fresh); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
@@ -89,13 +111,37 @@ func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileC
 		fmt.Fprintln(os.Stderr, "amq-board models: model history collector is not linked")
 		return exitGeneral
 	}
-	report, err := source(state, now.Add(-period), now)
+	history, err := source(state, now.Add(-period), now)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
 		return exitGeneral
 	}
+	report := history.Report
+	if opts.tasks {
+		history.Tasks = modelsTasksInWindow(history.Tasks, report.Window)
+		if opts.sample != 0 {
+			selected, err := board.SampleTasks(history.Tasks, opts.sample, report.Window, opts.auditor)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "amq-board models:", err)
+				return exitGeneral
+			}
+			history.Tasks = selected
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(history); err != nil {
+			fmt.Fprintln(os.Stderr, "amq-board models:", err)
+			return exitGeneral
+		}
+		return 0
+	}
 	if opts.gate != "" {
-		result, err := state.ModelGate(report, opts.gate, now)
+		var result board.ModelGateResult
+		if opts.gate == "audit" {
+			result = board.GateAudit(history, report.Window, opts.auditor)
+		} else {
+			result, err = state.ModelGate(report, opts.gate, now)
+		}
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board models:", err)
 			return exitGeneral
@@ -137,4 +183,14 @@ func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileC
 		return exitGeneral
 	}
 	return 0
+}
+
+func modelsTasksInWindow(tasks []board.ModelTask, window board.ModelsWindow) []board.ModelTask {
+	result := make([]board.ModelTask, 0, len(tasks))
+	for _, task := range tasks {
+		if task.DeliveredAt != nil && !task.DeliveredAt.Before(window.Since) && task.DeliveredAt.Before(window.Until) {
+			result = append(result, task)
+		}
+	}
+	return result
 }

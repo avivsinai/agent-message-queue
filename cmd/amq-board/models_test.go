@@ -2,7 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -50,13 +53,37 @@ func modelsCommandSnapshot(messages ...board.Message) board.Snapshot {
 	}
 }
 
-func modelsCommandSource(t *testing.T, report board.ModelsReport) modelsReportSource {
-	t.Helper()
-	return func(_ board.Snapshot, since, now time.Time) (board.ModelsReport, error) {
-		if !since.Equal(report.Window.Since) || !now.Equal(report.Window.Until) {
-			t.Fatalf("source window = [%s, %s), report = %+v", since, now, report.Window)
+func modelsCommandTasks(report board.ModelsReport, count int) []board.ModelTask {
+	tasks := make([]board.ModelTask, 0, count)
+	size := "M"
+	for i := 0; i < count; i++ {
+		verdict := "pass"
+		if i%5 == 4 {
+			verdict = "fix"
 		}
-		return report, nil
+		at := report.Window.Since.Add(time.Duration(i) * time.Minute)
+		tasks = append(tasks, board.ModelTask{
+			Task: fmt.Sprintf("fixture-%02d", i), Model: "example/large", ModelStatus: board.ModelConfirmed,
+			ModelReason: "fixture", RepoLabel: "example-repo", Size: &size, DeliveredAt: &at, FirstVerdict: &verdict,
+		})
+	}
+	return tasks
+}
+
+func modelsCommandSource(t *testing.T, report board.ModelsReport) modelsHistorySource {
+	t.Helper()
+	history := board.ModelHistory{Report: report, Tasks: modelsCommandTasks(report, 20), Findings: []board.ModelFinding{}}
+	return modelsCommandHistorySource(t, history)
+}
+
+func modelsCommandHistorySource(t *testing.T, history board.ModelHistory) modelsHistorySource {
+	t.Helper()
+	window := history.Report.Window
+	return func(_ board.Snapshot, since, now time.Time) (board.ModelHistory, error) {
+		if !since.Equal(window.Since) || !now.Equal(window.Until) {
+			t.Fatalf("source window = [%s, %s), report = %+v", since, now, window)
+		}
+		return history, nil
 	}
 }
 
@@ -118,6 +145,126 @@ func TestModelsGateSuppressesTunerButNotAudit(t *testing.T) {
 				t.Fatalf("gate output lacks %q: %s", test.wantText, output)
 			}
 		})
+	}
+}
+
+func TestModelsTasksJSONIsOnlyFaceWithLocalRepoPath(t *testing.T) {
+	report := modelsCommandReport(t)
+	report.Models[0].ConfirmedN = &report.Models[0].Tasks.Delivered
+	history := board.ModelHistory{Report: report, Tasks: modelsCommandTasks(report, 20), Findings: []board.ModelFinding{}}
+	path := "/private/projects/example-repo"
+	history.Tasks[0].Repo = &path
+	output := modelsCommandOutput(t, modelsOptions{since: "7d", tasks: true, json: true}, history)
+	var got board.ModelHistory
+	if err := json.Unmarshal([]byte(output), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Report.Schema != 1 || len(got.Tasks) != 20 || got.Tasks[0].Repo == nil || *got.Tasks[0].Repo != path {
+		t.Fatalf("task JSON = %s", output)
+	}
+	for _, opts := range []modelsOptions{
+		{since: "7d", json: true}, {since: "7d"}, {since: "7d", gate: "audit", json: true},
+	} {
+		if output := modelsCommandOutput(t, opts, history); strings.Contains(output, path) {
+			t.Fatalf("non-task face exposed local repo path: %s", output)
+		}
+	}
+}
+
+func TestModelsSampleMatchesDeterministicSampler(t *testing.T) {
+	report := modelsCommandReport(t)
+	history := board.ModelHistory{Report: report, Tasks: modelsCommandTasks(report, 20), Findings: []board.ModelFinding{}}
+	validSize := "S"
+	yesterday := report.Window.Since.Add(-time.Hour)
+	verdict := "pass"
+	extra := []board.ModelTask{
+		{Task: "outside-window", Model: "example/large", ModelStatus: board.ModelConfirmed, DeliveredAt: &yesterday, FirstVerdict: &verdict},
+		{Task: "opus-worker", Model: "claude-opus-5-5", ModelStatus: board.ModelConfirmed, Size: &validSize, DeliveredAt: history.Tasks[0].DeliveredAt, FirstVerdict: &verdict},
+	}
+	history.Tasks = append(history.Tasks, extra...)
+	output := modelsCommandOutput(t, modelsOptions{since: "7d", tasks: true, sample: 20, auditor: "opus", json: true}, history)
+	var got board.ModelHistory
+	if err := json.Unmarshal([]byte(output), &got); err != nil {
+		t.Fatal(err)
+	}
+	want, err := board.SampleTasks(modelsCommandTasks(report, 20), 20, report.Window, "opus")
+	if err != nil || !reflect.DeepEqual(got.Tasks, want) {
+		t.Fatalf("sample mismatch: got %+v, want %+v, err %v", got.Tasks, want, err)
+	}
+}
+
+func TestModelsAuditGateHonorsAuditedFlags(t *testing.T) {
+	report := modelsCommandReport(t)
+	history := board.ModelHistory{Report: report, Tasks: modelsCommandTasks(report, 20), Findings: []board.ModelFinding{}}
+	output := modelsCommandOutput(t, modelsOptions{since: "7d", gate: "audit", json: true}, history)
+	var due board.ModelGateResult
+	if err := json.Unmarshal([]byte(output), &due); err != nil || !due.Due {
+		t.Fatalf("audit gate = %s, err = %v", output, err)
+	}
+	for i := range history.Tasks {
+		history.Tasks[i].Audited = true
+	}
+	code := 0
+	output = captureTestStdout(t, func() {
+		code = modelsPublishedAt(modelsOptions{since: "7d", gate: "audit", json: true}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, report.Window.Until, modelsCommandHistorySource(t, history))
+	})
+	if code != 3 || !strings.Contains(output, `"reason":"window_audited"`) {
+		t.Fatalf("audited window exit = %d, output = %s", code, output)
+	}
+}
+
+func TestModelsRejectsInvalidTaskOptions(t *testing.T) {
+	for _, args := range [][]string{
+		{"--tasks"}, {"--tasks", "--sample", "19", "--json"}, {"--sample", "20", "--json"}, {"--gate", "audit", "--tasks", "--json"},
+	} {
+		if code := runModels(args); code != 2 {
+			t.Fatalf("models %v exit = %d, want 2", args, code)
+		}
+	}
+}
+
+func TestModelsOldBinaryRejectsPositionalModels(t *testing.T) {
+	stderr := captureTestStderr(t, func() {
+		if code := runModels([]string{"models"}); code != 2 {
+			t.Fatalf("unexpected positional models exit = %d", code)
+		}
+	})
+	if !strings.Contains(stderr, "unexpected arguments: models") {
+		t.Fatalf("old binary stderr = %q", stderr)
+	}
+}
+
+func modelsCommandOutput(t *testing.T, opts modelsOptions, history board.ModelHistory) string {
+	t.Helper()
+	return captureTestStdout(t, func() {
+		if code := modelsPublishedAt(opts, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, history.Report.Window.Until, modelsCommandHistorySource(t, history)); code != 0 {
+			t.Fatalf("models command exit = %d", code)
+		}
+	})
+}
+
+func TestModelsTunerGateJSONIncludesSelection(t *testing.T) {
+	report := modelsCommandReport(t)
+	report.Models[0].ConfirmedN = &report.Models[0].Tasks.Delivered
+	report.Models[0].Tagged[0].Count = 30
+	output := modelsCommandOutput(t, modelsOptions{since: "7d", gate: "tuner", json: true}, board.ModelHistory{Report: report, Tasks: []board.ModelTask{}, Findings: []board.ModelFinding{}})
+	var got board.ModelGateResult
+	if err := json.Unmarshal([]byte(output), &got); err != nil || !got.Due || got.Model != "example/large" || got.Miss != "X1" || got.Count != 30 {
+		t.Fatalf("tuner gate JSON = %s, err = %v", output, err)
+	}
+}
+
+func TestModelsHistoryErrorExitOne(t *testing.T) {
+	source := func(board.Snapshot, time.Time, time.Time) (board.ModelHistory, error) {
+		return board.ModelHistory{}, errors.New("history unavailable")
+	}
+	stderr := captureTestStderr(t, func() {
+		if code := modelsPublishedAt(modelsOptions{since: "7d"}, modelsCommandSnapshot(), board.DefaultFileConfig(), board.Freshness{}, modelsCommandReport(t).Window.Until, source); code != 1 {
+			t.Fatalf("history error exit = %d", code)
+		}
+	})
+	if !strings.Contains(stderr, "history unavailable") {
+		t.Fatalf("history error stderr = %q", stderr)
 	}
 }
 
