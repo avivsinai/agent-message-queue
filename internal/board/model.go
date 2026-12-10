@@ -328,6 +328,14 @@ type RosterAgent struct {
 	ReadySessionID string `json:"-"`
 }
 
+// MarshalJSON leaves private harness hook facts available in memory while
+// keeping the native session ID out of the public roster.
+func (a RosterAgent) MarshalJSON() ([]byte, error) {
+	a.HookActivity = publicHookActivity(a.HookActivity)
+	type publicRosterAgent RosterAgent
+	return json.Marshal(publicRosterAgent(a))
+}
+
 var titlePriority = map[string]int{"beads": 0, "github": 1, "amq": 2}
 
 // Build turns source results into the board model.

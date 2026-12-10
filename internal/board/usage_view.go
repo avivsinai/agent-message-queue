@@ -206,25 +206,100 @@ type WorkerUsage struct {
 	Sessions []string `json:"harness_sessions,omitempty"`
 }
 
-// publicUsageView makes a copy for Model and view JSON. The original view
-// stays in the private snapshot with the IDs Floor needs for its evidence
-// reasons. Only the copy loses nested slices; no source fact is modified.
+// Public usage types are allow-listed. The private snapshot retains native
+// session IDs, transcript paths and model stops for evidence and retry; none
+// belongs on the owner's JSON faces. A new field needs an explicit public
+// projection instead of becoming public by default.
+func publicUsage(row Usage) Usage {
+	return Usage{
+		Window: row.Window, WindowFrom: row.WindowFrom, WindowTo: row.WindowTo,
+		Label: row.Label, In: row.In, CacheRead: row.CacheRead, CacheWrite: row.CacheWrite,
+		Out: row.Out, Fresh: row.Fresh, CostUSD: row.CostUSD, CostKind: row.CostKind,
+		ListPriceUSD: row.ListPriceUSD, ListPriceKind: row.ListPriceKind,
+		Unpriced: row.Unpriced, ListPriceUnpriced: row.ListPriceUnpriced,
+		AsOf: row.AsOf, Partial: row.Partial, Unknown: row.Unknown,
+		LastContextTokens: row.LastContextTokens, LastAt: row.LastAt,
+	}
+}
+
+func publicUsages(rows []Usage) []Usage {
+	if rows == nil {
+		return nil
+	}
+	out := make([]Usage, len(rows))
+	for i, row := range rows {
+		out[i] = publicUsage(row)
+	}
+	return out
+}
+
+func publicModelUsages(rows []ModelUsage) []ModelUsage {
+	if rows == nil {
+		return nil
+	}
+	out := make([]ModelUsage, len(rows))
+	for i, row := range rows {
+		out[i] = ModelUsage{Model: row.Model, Harness: row.Harness, Usage: publicUsages(row.Usage)}
+	}
+	return out
+}
+
+func publicSeatTurn(row SeatTurns) SeatTurns {
+	return SeatTurns{
+		Session: row.Session, Handle: row.Handle,
+		DoorbellTurns: row.DoorbellTurns, OwnerTurns: row.OwnerTurns,
+		DoorbellCost: row.DoorbellCost, OwnerCost: row.OwnerCost,
+		DoorbellMedian:        row.DoorbellMedian,
+		DoorbellListPriceCost: row.DoorbellListPriceCost, OwnerListPriceCost: row.OwnerListPriceCost,
+		DoorbellListPriceMedian: row.DoorbellListPriceMedian, PromptsSince: row.PromptsSince,
+		Unmeasured: row.Unmeasured, UnmeasuredHarness: row.UnmeasuredHarness,
+		DoorbellUnpriced: row.DoorbellUnpriced, OwnerUnpriced: row.OwnerUnpriced,
+		DoorbellListPriceUnpriced: row.DoorbellListPriceUnpriced,
+		OwnerListPriceUnpriced:    row.OwnerListPriceUnpriced,
+	}
+}
+
 func publicUsageView(view *UsageView) *UsageView {
 	if view == nil {
 		return nil
 	}
-	out := *view
-	out.ListedIDs = nil
-	out.Accounts = append([]AccountUsage(nil), view.Accounts...)
-	for i := range out.Accounts {
-		a := &out.Accounts[i]
-		a.ListedIDs = nil
-		a.Workers = append([]WorkerUsage(nil), a.Workers...)
-		for j := range a.Workers {
-			a.Workers[j].Sessions = nil
-		}
+	out := &UsageView{
+		Fleet: publicUsages(view.Fleet), TurnCoverage: append([]string(nil), view.TurnCoverage...),
+		FleetModels: publicModelUsages(view.FleetModels), PricesAsOf: view.PricesAsOf,
+		HeldSince: view.HeldSince,
 	}
-	return &out
+	if view.Accounts != nil {
+		out.Accounts = make([]AccountUsage, 0, len(view.Accounts))
+	}
+	for _, row := range view.FleetByKind {
+		out.FleetByKind = append(out.FleetByKind, FleetKind{
+			Kind: row.Kind, Usage: publicUsages(row.Usage), Models: publicModelUsages(row.Models),
+		})
+	}
+	for _, row := range view.SeatTurns {
+		out.SeatTurns = append(out.SeatTurns, publicSeatTurn(row))
+	}
+	for _, account := range view.Accounts {
+		outAccount := AccountUsage{
+			Key: account.Key, Harness: account.Harness, Limits: account.Limits,
+			Other: publicUsages(account.Other), OtherSessions: account.OtherSessions,
+			Models: publicModelUsages(account.Models), Partial: account.Partial, Detail: account.Detail,
+			Kind: account.Kind, KindSource: account.KindSource, Plan: account.Plan, RemoteKey: account.RemoteKey,
+			Provider: account.Provider, Label: account.Label, Active: account.Active,
+			ActiveHomes: account.ActiveHomes, Unattributed: account.Unattributed,
+			Unlisted: account.Unlisted, Listed: account.Listed,
+		}
+		if account.Workers != nil {
+			outAccount.Workers = make([]WorkerUsage, 0, len(account.Workers))
+		}
+		for _, worker := range account.Workers {
+			outAccount.Workers = append(outAccount.Workers, WorkerUsage{
+				Session: worker.Session, Handle: worker.Handle, Usage: publicUsages(worker.Usage),
+			})
+		}
+		out.Accounts = append(out.Accounts, outAccount)
+	}
+	return out
 }
 
 // UsageMapping maps each harness session an AMQ record ties to a worker.

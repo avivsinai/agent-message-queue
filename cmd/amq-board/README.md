@@ -59,7 +59,7 @@ recovery does not resend notices for ongoing incidents.
 | Selector | Answer |
 | --- | --- |
 | *(none)* | First look at Inbox, Floor, Flow stage counts, the next few cards, list-price cost and source gaps. |
-| `--json` | Every field: History, full Roster, request bodies. |
+| `--json` | Every public field: History, full Roster, request bodies. Native session IDs used by usage, hooks and retry, transcript paths, per-file model stops and usage-listing IDs stay private. |
 | `--view inbox` | Items that wait on the owner. |
 | `--view home` | Bounded owner items and decisions, Flow and fleet summaries. |
 | `--view decisions` | The newest 50 retained decision records, total count, door type, refs and resolution state. |
@@ -877,7 +877,10 @@ links to unrendered sections. `pages` is a display and navigation filter,
 not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
 full snapshot. The HTML selection does not limit `--view`, selected text, or
 selected JSON; those machine faces keep every registered view, including
-CLI-only IDs. Without these keys, the
+CLI-only IDs. These faces redact native session IDs used by usage, hooks and retry,
+transcript paths, per-file model stops and usage-listing IDs; the private board
+snapshot retains the evidence needed for Floor attribution and retry decisions.
+Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
