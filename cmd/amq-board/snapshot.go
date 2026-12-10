@@ -459,7 +459,7 @@ func runOwner(kind string, args []string) int {
 			key, err = store.BindClaudeList(ctx, *home, *list, kind == "unbind-claude-list")
 		}
 		if err == nil {
-			fmt.Println(key)
+			fmt.Println(board.PublicClaudeBindingKey(key))
 		}
 	default:
 		var id string

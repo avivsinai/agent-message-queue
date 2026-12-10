@@ -476,7 +476,7 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 	case "dismiss":
 		common.args = []string{"--message", p.key}
 	case "bind-claude-list", "unbind-claude-list":
-		common.args, common.expected = []string{"--home", p.claudeHome, "--list", "privacy-secondary-list"}, "privacy-secondary-list"
+		common.args, common.expected = []string{"--home", p.claudeHome, "--list", "privacy-secondary-list"}, `"claude"`
 	case "catalogue":
 		common.expected = "Native goal"
 	default:

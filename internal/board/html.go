@@ -101,6 +101,7 @@ func sha256Base64(s string) string {
 // every value for its context; the model is also embedded once as JSON for
 // scripts that read it. regenerate is the command line the footer offers.
 func WriteHTML(w io.Writer, m Model, regenerate string) error {
+	m = publicPathModel(m)
 	return writePage(w, m, buildPage(m, regenerate), viewsForConfig(m.Config), pageTemplate)
 }
 
@@ -114,6 +115,7 @@ func WriteLiveHTML(w io.Writer, m Model) error {
 }
 
 func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
+	m = publicPathModel(m)
 	p := buildPage(m, "")
 	p.WriteToken = token
 	p.AnswerNotice = answerNotice

@@ -133,7 +133,8 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("WriteText: %v", err)
 	}
 	text := textBuf.String()
-	wantLine := "    " + got.Label + " · added by agy · " + wantCmd
+	wantLabel := projectLabel(model.Project, wtMergedClean)
+	wantLine := "    " + wantLabel + " · added by agy · " + wantCmd
 	if !strings.Contains(text, wantLine) {
 		t.Fatalf("floor text missing expected line %q:\n%s", wantLine, text)
 	}
@@ -143,7 +144,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 
 	fields := spec.JSONFields(model)
 	listed, ok := fields["removable_worktrees"].([]RemovableWorktree)
-	if !ok || len(listed) != 1 || listed[0].Path != wtMergedClean {
+	if !ok || len(listed) != 1 || listed[0].Path != wantLabel {
 		t.Fatalf("floor JSON removable_worktrees = %#v", fields["removable_worktrees"])
 	}
 
@@ -152,7 +153,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("WriteHTML: %v", err)
 	}
 	html := htmlBuf.String()
-	if !strings.Contains(html, got.Label) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
+	if !strings.Contains(html, `<span class="worktree-path">`+wantLabel+`</span>`) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
 		t.Fatalf("floor HTML missing removable worktree details")
 	}
 	if strings.Contains(html, wtMergedDirty) || strings.Contains(html, wtUnmerged) {

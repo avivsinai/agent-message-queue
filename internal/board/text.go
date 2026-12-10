@@ -456,6 +456,7 @@ func WriteText(w io.Writer, m Model) error {
 // reader adds a display-only publication warning. The model and selected
 // views have no such warning.
 func WriteTextWithNotice(w io.Writer, m Model, notice string) error {
+	m = publicPathModel(m)
 	columns := 0
 	if file, ok := w.(*os.File); ok && term.IsTerminal(int(file.Fd())) {
 		columns, _, _ = term.GetSize(int(file.Fd()))
@@ -1269,6 +1270,7 @@ func WriteViewText(w io.Writer, m Model, view string) error {
 
 // WriteText renders a selected view with its publication header.
 func (spec ViewSpec) WriteText(w io.Writer, m Model) error {
+	m = publicPathModel(m)
 	var b strings.Builder
 	counts := make([]string, 0, len(m.Columns))
 	for _, c := range m.Columns {
@@ -1291,6 +1293,7 @@ func (spec ViewSpec) WriteText(w io.Writer, m Model) error {
 
 // WriteCardText prints the full text view's fact sheet for one task.
 func WriteCardText(w io.Writer, m Model, c Card, redirectedFrom string) error {
+	c = PublicCard(m, c)
 	var b strings.Builder
 	if m.Stale {
 		b.WriteString(StalenessText(m) + "\n")

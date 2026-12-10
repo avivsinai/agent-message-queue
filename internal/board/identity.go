@@ -124,6 +124,7 @@ func (s Snapshot) redirects() map[string]string {
 }
 func (s Snapshot) Catalogue() []TaskCatalogueEntry {
 	s = s.projectionSnapshot()
+	project := s.configuredProject()
 	ids := make([]string, 0, len(s.Tasks))
 	for id, task := range s.Tasks {
 		if task.RedirectTo == "" {
@@ -152,6 +153,7 @@ func (s Snapshot) Catalogue() []TaskCatalogueEntry {
 		entry.AdmissionAnchors = publicContainerAliases(entry.AdmissionAnchors)
 		entry.Facts = publicContainerFacts(entry.Facts)
 		publicMessageCatalogue(&entry)
+		entry = publicCatalogueEntryPaths(project, entry)
 		result = append(result, entry)
 	}
 	return result

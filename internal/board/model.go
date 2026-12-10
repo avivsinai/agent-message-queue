@@ -16,8 +16,8 @@ const Schema = "amq/board/v3"
 // MarshalJSON publishes usage aggregates without the native session IDs
 // retained in the private snapshot for Floor evidence.
 func (m Model) MarshalJSON() ([]byte, error) {
+	m = publicPathModel(m)
 	m.Usage = publicUsageView(m.Usage)
-	m.Project = projectLabel(m.Project, m.Dir)
 	type publicModel Model
 	return json.Marshal(publicModel(m))
 }

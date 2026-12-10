@@ -46,7 +46,7 @@ func writeSelection(ctx context.Context, w io.Writer, state board.Snapshot, m bo
 	if !asJSON {
 		return board.WriteCardText(w, m, card, redirected)
 	}
-	out := map[string]any{"task": card}
+	out := map[string]any{"task": board.PublicCard(m, card)}
 	if id != task {
 		out["redirected_from"] = task
 	}

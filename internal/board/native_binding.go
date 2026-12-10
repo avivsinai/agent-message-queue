@@ -78,10 +78,23 @@ func canonicalMissingHome(home string) (string, error) {
 // was used to create it no longer exists.
 func (s Store) UnbindClaudeListKey(ctx context.Context, key string) error {
 	return s.update(ctx, func(state *Snapshot) error {
-		if _, ok := state.ClaudeLists[key]; !ok {
+		rawKey := key
+		if _, ok := state.ClaudeLists[rawKey]; !ok {
+			rawKey = ""
+			for candidate := range state.ClaudeLists {
+				if PublicClaudeBindingKey(candidate) != key {
+					continue
+				}
+				if rawKey != "" && rawKey != candidate {
+					return errors.New("public claude list binding key is ambiguous")
+				}
+				rawKey = candidate
+			}
+		}
+		if rawKey == "" {
 			return errors.New("claude list binding key not found")
 		}
-		delete(state.ClaudeLists, key)
+		delete(state.ClaudeLists, rawKey)
 		return nil
 	})
 }
