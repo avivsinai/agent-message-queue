@@ -5,15 +5,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-// A concurrent actor can change the clean clean checkout after validation's
+// A concurrent actor can change the clean checkout after validation's
 // final status read. A fast-forward then changes that branch, not the verified
 // default. Report the mismatch instead of returning success. No rollback here:
 // another actor's switch and AMQ's own completed fast-forward must stay inspectable.
 func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell executable to interpose one Git invocation")
+	}
 	root := t.TempDir()
 	seed := newWorktreeTestRepo(t, filepath.Join(root, "seed"))
 	origin := filepath.Join(root, "origin.git")
@@ -58,7 +62,6 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	statuses := filepath.Join(root, "status-count")
-	marker := filepath.Join(root, "switched")
 	if err := os.WriteFile(statuses, []byte("0"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +73,6 @@ func TestSyncMergedReportsPostValidationBranchSwitch(t *testing.T) {
 		"    printf \"%s\\n\" \"$count\" >\"" + statuses + "\"\n" +
 		"    if [ \"$count\" -eq 2 ]; then\n" +
 		"      \"" + realGit + "\" -C \"" + primary + "\" switch --quiet unrelated\n" +
-		"      : >\"" + marker + "\"\n" +
 		"    fi;;\n" +
 		"esac\n" +
 		"exec \"" + realGit + "\" \"$@\"\n"

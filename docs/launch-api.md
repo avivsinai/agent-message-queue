@@ -284,8 +284,9 @@ Shared-checkout fetches can read its remote URL, SSH command, proxy or credentia
 helper configuration and included files, including executable paths. These are
 not inherited-environment overrides and are not blocked by the stable
 environment. Configure them only for the same owner and repository boundary as
-the launch; AMQ isolates inherited overrides rather than treating an untrusted
-repository's transport commands as safe to run.
+the launch. AMQ removes inherited `GIT_*` and `SSH_ASKPASS*` overrides.
+Ordinary entries such as `HTTP_PROXY` and `HTTPS_PROXY` remain in scope.
+It does not make an untrusted repository's transport commands safe to run.
 
 Session trust binds the declared path and optional declared base. The move from create to reuse, a moving resolved base, and later seat commits do not invalidate it. The prepared subject still binds the exact commit required for that creation, and Apply rechecks it before creating Git state. A tree that appears between Prepare and Apply must match that commit or remain untouched with a typed refusal.
 

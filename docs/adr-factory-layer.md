@@ -57,8 +57,9 @@ It verifies the resulting branch and HEAD again. If another actor switched the
 branch between validation and the fast-forward, the landing reports the
 identity mismatch; it does not roll back the completed forward.
 
-Workspace Git commands scrub inherited Git selection and transport overrides
-and disable hooks, filters and other ordinary repository-execution channels.
+Workspace Git commands remove inherited `GIT_*` and `SSH_ASKPASS*` overrides.
+Ordinary process entries such as `HTTP_PROXY` and `HTTPS_PROXY` remain.
+They disable hooks, filters and other ordinary repository-execution channels.
 They do **not** scrub all local transport configuration: the selected
 repository's configured remote URL, SSH command, proxy or credential helpers,
 include-files and their executable paths are trusted inputs and can run during
