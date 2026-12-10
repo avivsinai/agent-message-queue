@@ -220,13 +220,14 @@ func TestIdentityReviewRegressions(t *testing.T) {
 		}
 		{
 			path := filepath.Join(home, "sessions/2026/10/22/rollout-2026-10-22T11-00-00-zzz.jsonl")
-			writeFile(t, path, `{"type":"session_meta","payload":{"id":"zzz","cwd":"/work/demo","cli_version":"0.163.0","creator_account_id":"B","source":{"subagent":{"thread_spawn":{"parent_thread_id":"aaa"}}}}}`, `{"timestamp":"2026-10-22T11:02:00Z","type":"token_usage_record","payload":{"thread_id":"zzz","session_id":"zzz","turn_id":"turn-zzz","response_id":"response-zzz","model":"gpt-6.2-sol","usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":0,"total_tokens":200}}}`)
+			writeFile(t, path, `{"type":"session_meta","payload":{"id":"zzz","cwd":"/work/demo","cli_version":"0.163.0","creator_account_id":"B","source":{"subagent":{"thread_spawn":{"parent_thread_id":"aaa"}}}}}`, `{"timestamp":"2026-10-22T11:02:00Z","type":"token_usage_record","payload":{"thread_id":"zzz","session_id":"zzz","turn_id":"turn-zzz","response_id":"response-zzz","model":"different-model","usage":{"input_tokens":200,"cached_input_tokens":0,"output_tokens":0,"total_tokens":200}}}`)
 			mtime := testNow.Add(-2 * time.Minute)
 			if err := os.Chtimes(path, mtime, mtime); err != nil {
 				t.Fatal(err)
 			}
 		}
-		s := Read(Config{Homes: map[string][]string{Codex: {home}}}, testNow, demoRoots, nil).Accounts[0].Sessions
+		report := Read(Config{Homes: map[string][]string{Codex: {home}}}, testNow, demoRoots, nil)
+		s := report.Accounts[0].Sessions
 		key := func(k string) string { return RemoteKey("codex", k) }
 		by := map[string]int64{}
 		for _, v := range s {
@@ -235,6 +236,11 @@ func TestIdentityReviewRegressions(t *testing.T) {
 		}
 		if by[key("A")] != 100 || by[key("B")] != 200 {
 			t.Fatalf("parent A=%d child B=%d, want 100/200", by[key("A")], by[key("B")])
+		}
+		// The child's different model is excluded from root model transitions.
+		observations := report.ModelObservations(Mapping{SessionRef{Harness: Codex, ID: "aaa"}: {Session: "team", Handle: "worker"}})
+		if len(observations) != 1 || observations[0].Model != "gpt-6.2-sol" {
+			t.Fatalf("child thread polluted root model history: %#v", observations)
 		}
 	})
 	t.Run("ClaudeSwitchBack", func(t *testing.T) {
@@ -372,6 +378,12 @@ func TestClaudeSubagentInheritsParentAccount(t *testing.T) {
 		if got[key] != fresh {
 			t.Errorf("account %s fresh = %d, want %d", key, got[key], fresh)
 		}
+	}
+	// The parent and subagent report different models in this fixture. Child
+	// rows cannot become model-transition evidence for the parent.
+	observations := rep.ModelObservations(Mapping{SessionRef{Harness: Claude, ID: "session"}: {Session: "team", Handle: "worker"}})
+	if len(observations) != 1 || observations[0].ConversationID != "session" {
+		t.Fatalf("subagent model rows polluted the parent's model history: %#v", observations)
 	}
 }
 

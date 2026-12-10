@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +18,10 @@ import (
 )
 
 const nativeMarkerSuffix = "--native-fixture-marker"
+
+// Task-detail JSON is the one approved full-repository-path face. Other
+// public faces may expose only its repository label.
+const nativeModelTaskRepoPath = "ModelHistory.Tasks[0].Repo"
 
 func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 	faces := map[string]func() ([]byte, error){
@@ -43,6 +48,13 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 			var out strings.Builder
 			err := view.WriteText(&out, model)
 			return []byte(out.String()), err
+		}
+		if view.ID == "models" {
+			faces["models/html"] = func() ([]byte, error) {
+				var out strings.Builder
+				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate)
+				return []byte(out.String()), err
+			}
 		}
 	}
 	return faces
@@ -136,6 +148,14 @@ func markNativeStrings(value reflect.Value, path string, marked map[string]bool,
 // The golden file is the reviewed public/private classification of every
 // planted marker. The valid evidence-flow regression remains separate: this
 // forward-looking guard also rejects an unclassified field that is dropped.
+func nativeFaceContains(data []byte, marker string) bool {
+	if bytes.Contains(data, []byte(marker)) || bytes.Contains(data, []byte(html.EscapeString(marker))) {
+		return true
+	}
+	encoded, err := json.Marshal(marker)
+	return err == nil && len(encoded) >= 2 && bytes.Contains(data, encoded[1:len(encoded)-1])
+}
+
 type nativeMarkerGolden struct {
 	Version int             `json:"version"`
 	Paths   map[string]bool `json:"paths"`
@@ -210,13 +230,16 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	for name, render := range nativeStatusFaces(t, snapshot, teamModel, marked) {
 		faces[name] = render
 	}
+	// Collect typed evidence before markers invalidate its metadata, then mark
+	// the public history like the Team page above.
+	markNativeModelHistoryFace(t, snapshot, faces, marked)
 	for name, render := range faces {
 		data, err := render()
 		if err != nil {
 			t.Fatalf("render %s: %v", name, err)
 		}
 		for path := range marked {
-			if bytes.Contains(data, []byte(path+nativeMarkerSuffix)) {
+			if nativeFaceContains(data, path+nativeMarkerSuffix) {
 				seen[path] = append(seen[path], name)
 			}
 		}
@@ -241,6 +264,10 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 		want, classified := golden.Paths[path]
 		if !classified {
 			t.Errorf("unclassified native marker: %s", path)
+		} else if path == nativeModelTaskRepoPath {
+			if !public || !want || len(seen[path]) != 1 || seen[path][0] != "model-history/json" {
+				t.Errorf("task repository path visible outside task-detail JSON: %v", seen[path])
+			}
 		} else if public != want {
 			t.Errorf("marker visibility changed for %s: public=%v, want %v; faces %v", path, public, want, seen[path])
 		}

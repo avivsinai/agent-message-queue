@@ -24,6 +24,7 @@ amq-board serve                     # live view on 127.0.0.1
 amq-board check                     # one line per floor problem (exit 6 when any)
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--json]  # request history per seat
+amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
 ```
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
@@ -603,6 +604,67 @@ the shared owner-action runner and displays any typed refusal verbatim. AMQ's
 `dispatch` authority rules remain the sole authority; static exports stay
 read-only.
 
+## Models
+
+Open **More → Models** to compare delivered-task quality and cost by model,
+team and task size for the report's window. The table shows first-pass rate,
+mean rework rounds, takeover rate, escapes, false done, and cost per accepted
+task. Every rate carries its delivered-task count. Each model's top miss types
+open inline with task, commit, verdict, severity, and brief-coverage examples.
+Repository examples show only the directory label, never a machine-local path.
+The window's coverage and the unmatched-message rate stay visible above the
+table. A null rate or unavailable cost displays **unavailable**, never zero;
+a partial cost is marked as a lower bound.
+
+Use `amq-board --view models` for the same data as text or add `--json` for
+the typed report nested under `models`, with the report schema preserved.
+Empty lists remain `[]`. The HTML view uses the report attached by the
+model-quality collector and states when a snapshot has no report.
+
+The report's `unattributed` object counts delivered tasks without usable
+attribution in `delivered_tasks` and groups their reason codes in `reasons`.
+Text and HTML also state this count, so missing model declarations do not look
+like no work. Prior missing declarations remain unknown while no record
+producer has landed; no model is inferred.
+
+`amq-board models --json` emits the report itself (schema `1`). Add `--tasks`
+to emit the history's report, tasks, and findings; empty findings are `[]`. Only this
+task face includes
+the machine-local repository path for the audit worker; board and report faces
+use the repository label. Tasks are filtered to the report window. Add
+`--sample N` for a deterministic, duplicate-free sample of at least 20 tasks,
+preserving audited flags and evenly spreading pass/fix and size rows. An
+`--auditor MODEL` excludes the auditor's own model, including its approved
+alias/native ID pair. The default window is 7 days; `--since` selects another
+duration. Tasks and audit gates measure the last complete period, aligned
+with `time.Duration.Truncate` in UTC. Their sample seed and audit completion
+stay fixed throughout that period. Reports and tuner gates use the current
+trailing duration. An invalid flag combination exits 2; an unavailable history
+or insufficient valid sample exits 1. If a report has unknown code
+`invalid_event`, stderr names at most three malformed message IDs. These IDs
+are diagnostic only; stdout remains valid JSON when requested. `models --gate tuner`
+exits 0 when a model has at least 30 findings of one miss type and no template
+change is in flight, otherwise it exits 3. The output names the highest-count
+model and miss, preserving report order on a tie. An open `quality-change`
+todo or `quality-proposal` question holds the gate. A `Leave unchanged` answer
+holds the same model and miss for 14 days. `models --gate audit` uses the same fixed-window deterministic sample. It
+exits 0 while an eligible sampled task remains unaudited, or 3 after all 20
+are audited. `--gate audit --auditor MODEL` applies the same self-audit
+exclusion. An incomplete history or fewer than 20 eligible tasks leaves the
+gate not due. Gate JSON includes the decision and reason, plus tuner model,
+miss, and count when due.
+
+One open todo labelled `quality-change` tracks the approved template edit. Its
+flat context carries `event`, `model`, `miss`, `template`, `edit`,
+`baseline_rate`, `baseline_n`, `baseline_since`, `baseline_until`, `started`
+and `window_seconds`. The baseline ends exactly at `started`, and the current
+measurement uses `[started, started+window_seconds)`, with no skipped period
+as in retro's calendar-aligned cohorts. The report's `quality_change` shows
+the baseline and current miss rate. Current is unknown until that whole window
+has complete history and at least one delivered task. The keep-or-rollback
+cue appears after 30 post-change tasks or 14 days, whichever comes first.
+The lead decides and closes the todo; the board never edits the template.
+
 ## Check the floor
 
 `amq-board check` reads the published snapshot, not sources. After
@@ -1026,7 +1088,7 @@ harness home for a harness that writes no record; for example
 
 The live server binds 127.0.0.1 on a free port with a random token on
 every route and Host checks against DNS rebinding. The page opens on
-Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions,
+Inbox; primary views are Inbox, Home, Flow, Floor, Cost, with Decisions, Models,
 Requests, Standing orders, History and Sources under More. Home summarizes the first owner items,
 decisions made without the owner, Flow stages and Floor states, with links
 to those full views. Every figure comes from

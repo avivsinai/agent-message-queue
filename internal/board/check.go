@@ -283,6 +283,8 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 					title = card.Title
 				}
 				add(st, ProblemSeatAtLimit, first, fmt.Sprintf("%s is at its plan limit and owns %d current card(s), first: %s", seat, len(st.Now), title))
+			} else if owed := len(openWorkForSeat(m, st)); owed > 0 {
+				add(st, ProblemSeatAtLimit, "", fmt.Sprintf("%s is at its plan limit and owes %d open request(s)", seat, owed))
 			}
 		case StationQuiet, StationOff, StationNotMeasured:
 			// A free seat has no card in progress. A seat whose work is not
