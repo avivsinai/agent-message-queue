@@ -199,7 +199,7 @@ type pageProblem struct {
 }
 
 type pageRemovableWorktree struct {
-	Path, Seat, Command string
+	Label, Seat, Command string
 }
 
 type pageFloorSession struct {
@@ -429,7 +429,7 @@ func buildFloorPage(m Model, now time.Time) pageFloor {
 	f.SetupNote = notMeasuredSetupNote(setupKeys)
 	for _, wt := range m.RemovableWorktrees {
 		f.RemovableWorktrees = append(f.RemovableWorktrees, pageRemovableWorktree{
-			Path:    clean(wt.Path),
+			Label:   clean(wt.Label),
 			Seat:    clean(wt.Seat),
 			Command: clean(wt.RemoveCommand),
 		})

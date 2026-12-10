@@ -237,7 +237,7 @@ func TestRequestResolvedTaskRefDoesNotLoseOwners(t *testing.T) {
 	s = requestSnapshot(review)
 	s.Tasks["demo-x1"] = Task{ID: "demo-x1", Fact: Item{State: StateDone}}
 	r = s.RequestView(requestNow).Recent[0]
-	if !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "bob" || !strings.Contains(r.SettleCommand, "--id 'review'") || !strings.Contains(r.SettleCommand, "--me 'bob'") || strings.Contains(r.SettleCommand, "thread settle") {
+	if !r.StaleResolved || len(r.SettleBy) != 1 || r.SettleBy[0].Handle != "bob" || !strings.Contains(r.SettleCommand, "--id review") || !strings.Contains(r.SettleCommand, "--me bob") || strings.Contains(r.SettleCommand, "thread settle") {
 		t.Fatalf("self-claimed bead's precise settle command = %+v", r)
 	}
 

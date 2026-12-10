@@ -115,7 +115,11 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SelectView(floor): %v", err)
 	}
-	wantCmd := Quote(workspace.RemoveCommandArgv(repo, wtMergedClean))
+	relativeTarget, err := filepath.Rel(repo, wtMergedClean)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCmd := Quote([]string{"git", "worktree", "remove", "--", relativeTarget})
 	if len(model.RemovableWorktrees) != 1 {
 		t.Fatalf("RemovableWorktrees = %+v, want 1 entry", model.RemovableWorktrees)
 	}
@@ -129,7 +133,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("WriteText: %v", err)
 	}
 	text := textBuf.String()
-	wantLine := "    " + wtMergedClean + " · added by agy · " + wantCmd
+	wantLine := "    " + got.Label + " · added by agy · " + wantCmd
 	if !strings.Contains(text, wantLine) {
 		t.Fatalf("floor text missing expected line %q:\n%s", wantLine, text)
 	}
@@ -148,7 +152,7 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("WriteHTML: %v", err)
 	}
 	html := htmlBuf.String()
-	if !strings.Contains(html, wtMergedClean) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
+	if !strings.Contains(html, got.Label) || !strings.Contains(html, "added by agy") || !strings.Contains(html, wantCmd) {
 		t.Fatalf("floor HTML missing removable worktree details")
 	}
 	if strings.Contains(html, wtMergedDirty) || strings.Contains(html, wtUnmerged) {
@@ -302,5 +306,67 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 			t.Fatalf("audit removed or damaged worktree %s: %v", dir, err)
 		}
+	}
+
+	// Two removable worktrees can have the same folder name. Their public
+	// labels must remain distinct after the raw paths are reduced to labels.
+	otherParent := filepath.Join(tmp, "other-parent")
+	if err := os.MkdirAll(otherParent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sameName := filepath.Join(otherParent, filepath.Base(wtMergedClean))
+	runGit(repo, "worktree", "add", "--detach", sameName, "origin/main")
+	sameModel := Model{Dir: repo, GeneratedAt: now}
+	_, err = SelectView(ctx, "floor", state, &sameModel, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(sameModel.RemovableWorktrees) != 2 {
+		t.Fatalf("same-named worktrees = %+v", sameModel.RemovableWorktrees)
+	}
+	publicByPath := make(map[string]RemovableWorktree, 2)
+	for _, worktree := range sameModel.RemovableWorktrees {
+		publicByPath[worktree.Path] = worktree
+	}
+	first, second := publicByPath[wtMergedClean], publicByPath[sameName]
+	if first.Label != got.Label || second.Label != "other-parent/"+filepath.Base(sameName) || first.Label == second.Label {
+		t.Fatalf("same-named labels = %q and %q", first.Label, second.Label)
+	}
+	secondTarget, err := filepath.Rel(repo, sameName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondCommand := Quote([]string{"git", "worktree", "remove", "--", secondTarget})
+	if first.RemoveCommand != wantCmd || second.RemoveCommand != secondCommand {
+		t.Fatalf("same-named remove commands = %q and %q", first.RemoveCommand, second.RemoveCommand)
+	}
+	if strings.Contains(first.RemoveCommand, repo) || strings.Contains(second.RemoveCommand, repo) {
+		t.Fatalf("remove command exposed the project path: %q and %q", first.RemoveCommand, second.RemoveCommand)
+	}
+	var sameHTML bytes.Buffer
+	if err := WriteHTML(&sameHTML, sameModel, ""); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(sameHTML.String(), first.Label) || !strings.Contains(sameHTML.String(), second.Label) {
+		t.Fatalf("same-named labels missing from floor HTML:\n%s", sameHTML.String())
+	}
+	remove := exec.Command("/bin/sh", "-c", second.RemoveCommand)
+	remove.Dir = repo
+	if out, err := remove.CombinedOutput(); err != nil {
+		t.Fatalf("printed remove command: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(sameName); !os.IsNotExist(err) {
+		t.Fatalf("printed command did not remove its named worktree: %v", err)
+	}
+	if info, err := os.Stat(wtMergedClean); err != nil || !info.IsDir() {
+		t.Fatalf("printed command removed the wrong worktree: %v", err)
+	}
+}
+
+func TestRemovableWorktreeLabelsDisambiguateSameParentNames(t *testing.T) {
+	worktrees := []RemovableWorktree{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt"}}
+	labelRemovableWorktrees(worktrees)
+	if worktrees[0].Label == worktrees[1].Label || !strings.Contains(worktrees[0].Label, "parent/wt · ") || !strings.Contains(worktrees[1].Label, "parent/wt · ") {
+		t.Fatalf("colliding labels = %q and %q", worktrees[0].Label, worktrees[1].Label)
 	}
 }
