@@ -207,7 +207,7 @@ func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 	if !strings.Contains(body, "--kind decision") || !strings.Contains(body, "@dispositions.json") || !strings.Contains(body, "Owner review dispositions.") {
 		t.Fatalf("audit fallback is not a typed decision:\n%s", body)
 	}
-	for _, want := range []string{"high / Tests missing or weak · in brief", "med / Edge or error path missed · not in brief", "<legend>Finding 1</legend>", "<legend>Finding 2</legend>", "Read the review for finding 1", "Read the review for finding 2"} {
+	for _, want := range []string{"high / Tests missing or weak · The brief asked for this", "med / Edge or error path missed · Not in the brief", "<legend>Finding 1</legend>", "<legend>Finding 2</legend>", "Read the review for finding 1", "Read the review for finding 2"} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("audit metadata lacks %q:\n%s", want, body)
 		}

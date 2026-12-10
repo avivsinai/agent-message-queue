@@ -191,12 +191,12 @@ func (batch OwnerAuditBatch) QuestionText() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Owner review audit for task %s.\nChoose one disposition for each sampled finding; one decision covers the batch.\n\n", batch.Task)
 	for _, finding := range batch.Findings {
-		brief := "not in brief"
+		brief := "Not in the brief"
 		if finding.InBrief {
-			brief = "in brief"
+			brief = "The brief asked for this"
 		}
 		name, _ := reviewaudit.MissName(finding.Miss)
-		fmt.Fprintf(&b, "- Finding %d: %s severity, %s, %s. Choose agree, false_alarm, or not_worth_it.\n", finding.Index+1, finding.Severity, name, brief)
+		fmt.Fprintf(&b, "- Finding %d: %s severity. %s. %s. Choose agree, false_alarm, or not_worth_it.\n", finding.Index+1, finding.Severity, name, brief)
 	}
 	dispositions := make([]map[string]any, 0, len(batch.Findings))
 	for _, finding := range batch.Findings {

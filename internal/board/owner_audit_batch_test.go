@@ -23,6 +23,8 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	f := newOwnerAuditFixture(t)
 	pass, fix := ownerAuditMessageID(1), ownerAuditMessageID(2)
 	f.reviewedVerdict(pass, "pass-task", "pass", "2026-01-01T00:00:00Z", 3)
+	passFindings := f.state.Messages[f.root+"#"+pass].Context["findings"].([]any)
+	passFindings[1].(map[string]any)["in_brief"] = false
 	f.reviewedVerdict(fix, "fix-task", "fix", "2026-01-03T00:00:00Z", 1)
 	batch, ok := f.state.SelectOwnerAuditBatch(2)
 	if !ok || batch.Task != "pass-task" || batch.ReviewedEvent != pass || len(batch.Findings) != 2 {
@@ -40,7 +42,7 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	if question.Schema != OwnerAuditBatchSchema || question.Context["owner_audit"] == nil {
 		t.Fatalf("question = %#v", question)
 	}
-	for _, want := range []string{"pass-task", pass, "Finding 1", "Finding 2", "Edge or error path missed", "false_alarm", "not_worth_it", "amq reply --me user", OwnerAuditDeclinedLabel} {
+	for _, want := range []string{"pass-task", pass, "Finding 1", "Finding 2", "Edge or error path missed", "The brief asked for this", "Not in the brief", "false_alarm", "not_worth_it", "amq reply --me user", OwnerAuditDeclinedLabel} {
 		if !strings.Contains(question.QuestionText, want) {
 			t.Errorf("question text lacks %q:\n%s", want, question.QuestionText)
 		}

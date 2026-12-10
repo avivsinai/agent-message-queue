@@ -281,9 +281,9 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 			reviewLink = "review?event=" + url.QueryEscape(it.Audit.ReviewedEvent)
 		}
 		for _, finding := range it.Audit.Findings {
-			brief := "not in brief"
+			brief := "Not in the brief"
 			if finding.InBrief {
-				brief = "in brief"
+				brief = "The brief asked for this"
 			}
 			name, _ := reviewaudit.MissName(finding.Miss)
 			label := finding.Severity + " / " + name + " · " + brief
