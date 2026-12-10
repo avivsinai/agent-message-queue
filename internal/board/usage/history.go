@@ -47,7 +47,11 @@ type HistoryMergeStats struct {
 // HistoryMerge is a machine-wide merged view of retained local records.
 type HistoryMerge struct {
 	Buckets []HistoryBucket
-	Stats   HistoryMergeStats
+	// Responses is the same deduplicated evidence before hour bucketing.
+	// The compact index has no response or request IDs, so those fields stay
+	// empty. Native session IDs stay in memory and never enter persisted JSON.
+	Responses map[SessionRef][]edge.HistoryLine `json:"-"`
+	Stats     HistoryMergeStats
 }
 
 // HistoryMerger caches the merged result by durable index revision and the
@@ -58,6 +62,7 @@ type HistoryMerger struct {
 	revision   uint64
 	priceHash  string
 	buckets    []HistoryBucket
+	responses  map[SessionRef][]edge.HistoryLine
 	listPrices bool
 	rows       int
 	more       bool
@@ -99,7 +104,7 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 		cached := m.buckets != nil && m.listPrices == listPrices
 		out := HistoryMerge{Stats: HistoryMergeStats{Pending: true, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}
 		if cached {
-			out.Buckets, out.Stats.Rows, out.Stats.CacheHit = m.buckets, m.rows, true
+			out.Buckets, out.Responses, out.Stats.Rows, out.Stats.CacheHit = m.buckets, m.responses, m.rows, true
 		}
 		return out, nil
 	}
@@ -111,7 +116,7 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 		return HistoryMerge{}, err
 	}
 	if m.buckets != nil && m.listPrices == listPrices && m.revision == index.Revision && m.priceHash == priceHash {
-		return HistoryMerge{Buckets: m.buckets, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
+		return HistoryMerge{Buckets: m.buckets, Responses: m.responses, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
 	}
 	start := time.Now()
 	paths := make([]string, 0, len(index.Files))
@@ -147,6 +152,7 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 	}
 	family := historyModelFamilies(prices, selected)
 	groups := map[string]*HistoryBucket{}
+	responses := map[SessionRef][]edge.HistoryLine{}
 	for _, row := range selected {
 		session, cwd, model := row.strings[0], row.strings[1], row.strings[2]
 		harness := row.harness
@@ -180,7 +186,11 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 			}
 			counts, _ = prices.price(event{model: model, prompt: row.prompt, Counts: historyCosts})
 		}
-		at := time.Unix(0, row.at).UTC().Truncate(time.Hour)
+		at := time.Unix(0, row.at).UTC()
+		ref := SessionRef{Harness: harness, ID: session}
+		responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
+			Counts: historyCounts(counts), UnknownVersion: row.unknownVersion})
+		at = at.Truncate(time.Hour)
 		key := strings.Join([]string{at.Format(time.RFC3339Nano), model, cwd, session, harness, boolString(row.subagent), counts.CostKind}, "\x00")
 		bucket := groups[key]
 		if bucket == nil {
@@ -222,9 +232,9 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 		}
 		return false
 	})
-	m.revision, m.priceHash, m.buckets, m.rows, m.listPrices = index.Revision, priceHash, buckets, len(selected), listPrices
+	m.revision, m.priceHash, m.buckets, m.responses, m.rows, m.listPrices = index.Revision, priceHash, buckets, responses, len(selected), listPrices
 	m.more, m.full, m.unindexed = index.More, index.Full, index.UnindexedFiles
-	return HistoryMerge{Buckets: buckets, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: len(selected), Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
+	return HistoryMerge{Buckets: buckets, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: len(selected), Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
 }
 
 func resolveString(values []string, ref uint32) string {

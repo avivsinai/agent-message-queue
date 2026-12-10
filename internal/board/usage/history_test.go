@@ -1,6 +1,8 @@
 package usage
 
 import (
+	"bytes"
+	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -80,8 +82,20 @@ func TestHistoryMergeSelectsBeforeBucketing(t *testing.T) {
 		if winner.Counts.Cost == nil || *winner.Counts.Cost != 0.25 || winner.CostKind != "provider-billed" {
 			t.Fatalf("latest recorded cost did not follow the selected row: %+v", winner)
 		}
+		responses := merged.Responses[SessionRef{Harness: "claude", ID: "session"}]
+		if len(responses) != 1 || !responses[0].At.Equal(time.Unix(0, at).UTC()) || responses[0].Model != "claude-opus-4-6" ||
+			responses[0].Counts.Cost == nil || *responses[0].Counts.Cost != 0.25 {
+			t.Fatalf("exact selected response = %+v", responses)
+		}
+		if got := len(merged.Responses[SessionRef{Harness: "pi", ID: "other"}]); got != 2 {
+			t.Fatalf("other harness response count = %d, want two", got)
+		}
+		data, err := json.Marshal(merged)
+		if err != nil || bytes.Contains(data, []byte(`"Responses"`)) {
+			t.Fatalf("exact responses entered persisted merge JSON: %s, %v", data, err)
+		}
 		cached, err := merger.Merge(shipped)
-		if err != nil || !cached.Stats.CacheHit {
+		if err != nil || !cached.Stats.CacheHit || !reflect.DeepEqual(cached.Responses, merged.Responses) {
 			t.Fatalf("cache = %+v, %v", cached.Stats, err)
 		}
 	}
@@ -134,7 +148,7 @@ func TestHistoryMergePendingKeepsLastGoodResult(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.Stats.Pending || !got.Stats.CacheHit || !reflect.DeepEqual(got.Buckets, before.Buckets) || got.Stats.Rows != before.Stats.Rows {
+	if !got.Stats.Pending || !got.Stats.CacheHit || !reflect.DeepEqual(got.Buckets, before.Buckets) || !reflect.DeepEqual(got.Responses, before.Responses) || got.Stats.Rows != before.Stats.Rows {
 		t.Fatalf("pending merge = %#v, before = %#v", got, before)
 	}
 }

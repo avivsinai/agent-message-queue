@@ -1,0 +1,51 @@
+package main
+
+import (
+	"errors"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
+)
+
+type modelCostHistory struct {
+	rows    map[boardusage.SessionRef][]edge.HistoryLine
+	partial bool
+	merger  *boardusage.HistoryMerger
+}
+
+// readModelCostHistory reads only the durable local index, compact response
+// records, and journal. It never collects transcripts or writes history state.
+func readModelCostHistory(store edge.HistoryPersistence, prices boardusage.Prices, merger *boardusage.HistoryMerger) (modelCostHistory, error) {
+	result := modelCostHistory{partial: true, merger: merger}
+	if store == nil {
+		return result, errors.New("history store unavailable")
+	}
+	if result.merger == nil {
+		result.merger = boardusage.NewHistoryMerger(store)
+	}
+	merge, err := result.merger.Merge(prices)
+	if err != nil {
+		return result, err
+	}
+	result.rows = merge.Responses
+	result.partial = merge.Stats.Pending || merge.Stats.More || merge.Stats.Full || merge.Stats.UnindexedFiles > 0
+	journal, err := store.LoadJournal()
+	if err != nil {
+		result.partial = true
+		return result, err
+	}
+	if modelCostHistoryPassIncomplete(journal.History) {
+		result.partial = true
+	}
+	return result, nil
+}
+
+func modelCostHistoryPassIncomplete(pass *edge.HistoryPass) bool {
+	return pass == nil || pass.State != "complete" || pass.More || pass.MalformedRows > 0 || pass.ReadErrors > 0 || pass.OversizeRecords > 0
+}
+
+func attachModelCostHistory(state board.Snapshot, store edge.HistoryPersistence, prices boardusage.Prices, merger *boardusage.HistoryMerger) (board.Snapshot, *boardusage.HistoryMerger, error) {
+	history, err := readModelCostHistory(store, prices, merger)
+	return state.WithModelCostHistory(history.rows, history.partial), history.merger, err
+}
