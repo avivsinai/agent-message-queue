@@ -901,9 +901,9 @@ func (s *Agent) mirrorEdit(claim string, t dialogTarget, b binding.Binding, ev m
 // as its cause, and whether it answered Buzz. Once a post shows either fact
 // it keeps it, whatever a later edit's turn or the inbox then hold. Buzz is
 // decided once, at the turn's first end: a turn the fold names Buzz, or a
-// mailbox binding's (named name) doorbell or task turn that replied to a
-// Buzz message, which also answered Buzz. The caller keeps c with the post
-// or edit that shows the decision.
+// mailbox binding's (named name) doorbell or task turn that gave a final
+// reply to a Buzz message, which also answered Buzz. The caller keeps c with
+// the post or edit that shows the decision.
 func (s *Agent) mirrorFacts(c *mirrorClaim, name string, b binding.Binding, turn *mirror.Turn) {
 	c.Earlier = max(c.Earlier, turn.Earlier)
 	turn.Earlier = c.Earlier
@@ -922,11 +922,11 @@ func (s *Agent) mirrorFacts(c *mirrorClaim, name string, b binding.Binding, turn
 }
 
 // mirrorRepliedToBuzz reports whether the buzz inbox of a mailbox binding's
-// root holds a reply from its handle, created between the turn's first
-// assistant line and its last line, to a Buzz message: the message it
-// directly answers, its last ref, is from buzz. The reply is a tool call
-// inside the turn, so it is delivered before the closing message is
-// written.
+// root holds a final reply (any kind but status) from its handle, created
+// between the turn's first assistant line and its last line, to a Buzz
+// message: the message it directly answers, its last ref, is from buzz. The
+// reply is a tool call inside the turn, so it is delivered before the closing
+// message is written.
 func (s *Agent) mirrorRepliedToBuzz(name string, b binding.Binding, turn mirror.Turn) bool {
 	if !b.Mailbox() || turn.FirstAssistantTS == 0 {
 		return false
@@ -945,7 +945,7 @@ func (s *Agent) mirrorRepliedToBuzz(name string, b binding.Binding, turn mirror.
 			continue
 		}
 		for _, h := range box.Headers() {
-			if h == nil || h.From != b.Handle {
+			if h == nil || h.From != b.Handle || h.Kind == string(format.KindStatus) {
 				continue
 			}
 			if created, err := time.Parse(time.RFC3339Nano, h.Created); err == nil && !created.Before(from) && !created.After(to) && len(h.Refs) > 0 && fromBuzz(b, h.Refs[len(h.Refs)-1]) {

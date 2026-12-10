@@ -1411,9 +1411,10 @@ most 200 characters, harness markup left out), a slash command's name,
 `image`, `pasted text`, `message from a teammate`, `Buzz`, `AMQ message`,
 `message from another session`, `background task finished`, `scheduled
 task`, `shell command`, or `continued`. A turn that answered a Buzz message
-(the message reached the running turn, or the session replied to it during
-the turn) shows `Buzz` in place of `AMQ message` or `background task
-finished`, and keeps that label. The second line is how
+(the message reached the running turn, or the session gave a final reply to
+it during the turn) shows `Buzz` in place of `AMQ message` or `background task
+finished`, and keeps that label. A status reply alone is progress, not an
+answer. The second line is how
 the turn ended (`✓`; `✗ interrupted`, `unfinished`, `error` or `refused`;
 `■ ended` when the session ended or was cleared), the tools it used by name
 and count, and how long it ran. Tool input never leaves the machine. The

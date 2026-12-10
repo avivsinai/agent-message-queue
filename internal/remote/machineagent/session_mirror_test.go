@@ -480,29 +480,46 @@ func TestMirrorRunningPostEndsAfterABacklog(t *testing.T) {
 	}
 }
 
-// A doorbell turn whose reply to a Buzz message reached the buzz inbox
-// during the turn shows Buzz as its cause and omits the answer the carrier
-// posts itself.
-func TestMirrorDoorbellTurnThatRepliedToBuzzShowsBuzz(t *testing.T) {
-	f := newMirrorFixture(t)
-	write := func(dir string, m format.Message) {
-		t.Helper()
-		data, err := m.Marshal()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, m.Header.ID+".md"), data, 0o600); err != nil {
-			t.Fatal(err)
-		}
+// writeMessage stores m in dir as an AMQ message file.
+func writeMessage(t *testing.T, dir string, m format.Message) {
+	t.Helper()
+	data, err := m.Marshal()
+	if err != nil {
+		t.Fatal(err)
 	}
-	write(fsq.AgentInboxCur(f.b.Root, "agent"), format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "prompt-1", From: mailboxSender, To: []string{"agent"}, Thread: "buzz-1", Created: f.ts(-5)}, Body: "deploy"})
-	write(fsq.AgentInboxNew(f.b.Root, mailboxSender), format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "reply-1", From: "agent", To: []string{mailboxSender}, Thread: "buzz-1", Created: f.ts(1.5), Refs: []string{"prompt-1"}}, Body: "Deployed."})
-	f.add(f.userLine("o1", "p1", 0, harness.Doorbell, nil), f.assistantLine("m1", 1, "tool_use", toolBlock("Bash")), f.assistantLine("m2", 2, "end_turn", textBlock("Replied.")))
-	if got, want := f.tick(2), []string{"post: ▶ Buzz\n✓ 1 tool (Bash) · 2s"}; !slices.Equal(got, want) {
-		t.Fatalf("sent %q; want %q", got, want)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, m.Header.ID+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A doorbell or task turn's final reply to a Buzz message during the turn
+// omits the answer the carrier posts itself and shows Buzz. A typed turn
+// keeps its answer. A status reply alone leaves the turn unanswered and keeps
+// its answer.
+func TestMirrorTurnThatRepliedToBuzz(t *testing.T) {
+	tests := []struct {
+		name   string
+		prompt string
+		kind   string
+		want   string
+	}{
+		{name: "doorbell final reply shows Buzz", prompt: harness.Doorbell, want: "post: ▶ Buzz\n✓ 1 tool (Bash) · 2s"},
+		{name: "typed turn keeps its answer", prompt: "ship", want: "post: ▶ ship\n✓ 1 tool (Bash) · 2s\nReplied."},
+		{name: "status reply keeps answer", prompt: harness.Doorbell, kind: format.KindStatus, want: "post: ▶ AMQ message\n✓ 1 tool (Bash) · 2s\nReplied."},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newMirrorFixture(t)
+			writeMessage(t, fsq.AgentInboxCur(f.b.Root, "agent"), format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "prompt-1", From: mailboxSender, To: []string{"agent"}, Thread: "buzz-1", Created: f.ts(-5)}, Body: "deploy"})
+			writeMessage(t, fsq.AgentInboxNew(f.b.Root, mailboxSender), format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "reply-1", From: "agent", To: []string{mailboxSender}, Thread: "buzz-1", Created: f.ts(1.5), Kind: tt.kind, Refs: []string{"prompt-1"}}, Body: "Deployed."})
+			f.add(f.userLine("o1", "p1", 0, tt.prompt, nil), f.assistantLine("m1", 1, "tool_use", toolBlock("Bash")), f.assistantLine("m2", 2, "end_turn", textBlock("Replied.")))
+			if got := f.tick(2); !slices.Equal(got, []string{tt.want}) {
+				t.Fatalf("sent %q; want %q", got, []string{tt.want})
+			}
+		})
 	}
 }
 
