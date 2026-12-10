@@ -201,6 +201,7 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if err := refreshInstructionHistory(root, &history); err != nil {
 			return err
 		}
+		revalidateLifecycleSenders(root, &history)
 		if err := history.recordErrors[action.InstructionID]; err != nil {
 			return err
 		}
@@ -233,14 +234,16 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		}
 		outbox := filepath.Join("agents", action.Actor, "outbox", "sent")
 		if action.Actor != thread.HumanHandle {
-			// The recipient copy protects raw refs during retention. Only the
-			// actor's matching outbox copy participates in lifecycle projection.
-			if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, action.MessageID+".md", data); err != nil {
-				return err
-			}
 			if err := root.EnsureAgentDirsSynced(action.Actor); err != nil {
 				return err
 			}
+			// The sender copy is the committed action. Deliver only after it exists,
+			// so a reader can never cache delivery with no sender proof.
+			if _, err := root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600); err != nil {
+				return err
+			}
+			_, err = fsq.DeliverToInbox(root, thread.HumanHandle, action.MessageID+".md", data)
+			return err
 		}
 		_, err = root.WriteFileAtomic(outbox, action.MessageID+".md", data, 0o600)
 		return err
@@ -356,8 +359,13 @@ func refreshInstructionHistory(root *fsq.DeliveryRoot, history *instructionHisto
 			}
 		}
 	}
+	rebuildInstructionMessages(history)
+	return nil
+}
+
+func rebuildInstructionMessages(history *instructionHistory) {
 	if !history.dirtyMessages {
-		return nil
+		return
 	}
 	history.messages = history.messages[:0]
 	for _, message := range history.byID {
@@ -372,7 +380,34 @@ func refreshInstructionHistory(root *fsq.DeliveryRoot, history *instructionHisto
 		return strings.Compare(a.message.Header.ID, b.message.Header.ID)
 	})
 	history.dirtyMessages = false
-	return nil
+}
+
+func revalidateLifecycleSenders(root *fsq.DeliveryRoot, history *instructionHistory) {
+	for id, stored := range history.byID {
+		h := stored.message.Header
+		if stored.senderOutbox || fsq.ValidateHandle(h.From) != nil {
+			continue
+		}
+		if _, lifecycle := h.Context[LifecycleContext]; !lifecycle {
+			continue
+		}
+		senderMessage, found, err := readLifecycleSenderOutbox(root, h.From, id+".md")
+		if err == nil && found {
+			if !reflect.DeepEqual(senderMessage, stored.message) {
+				err = fmt.Errorf("%w: sender outbox differs for %s", ErrConflict, id)
+			} else {
+				stored.senderOutbox = true
+				history.byID[id] = stored
+				history.dirtyMessages = true
+			}
+		}
+		if err != nil && len(h.Refs) > 0 {
+			history.recordErrors[h.Refs[0]] = err
+		} else if stored.senderOutbox && len(h.Refs) > 0 {
+			delete(history.recordErrors, h.Refs[0])
+		}
+	}
+	rebuildInstructionMessages(history)
 }
 
 func (history *instructionHistory) readUserFile(root *fsq.DeliveryRoot, leaf fsq.MailboxLeaf, name string) error {

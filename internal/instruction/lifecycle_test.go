@@ -748,6 +748,75 @@ func TestLifecycleSenderPathFailuresStayScopedToOneRecord(t *testing.T) {
 	}
 }
 
+func TestApplyRevalidatesSenderCopyLandingDuringScan(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	done := newTestAction(ActionResolve, "coder", input.EventID)
+	done.ExpectedID, done.State = current.CurrentID, StateDone
+	message, err := actionMessage(done)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, done.MessageID+".md", data); err != nil {
+		t.Fatal(err)
+	}
+
+	locked := make(chan struct{})
+	release := make(chan struct{})
+	lockDone := make(chan error, 1)
+	go func() {
+		lockDone <- WithOwnerEvidenceLock(root, func() error {
+			close(locked)
+			<-release
+			return nil
+		})
+	}()
+	select {
+	case <-locked:
+	case <-time.After(2 * time.Second):
+		t.Fatal("evidence lock was not acquired")
+	}
+	owner := newTestAction(ActionSupersede, thread.HumanHandle, input.EventID)
+	owner.Operation = ActionResolve
+	owner.MessageID = "owner-conflicting-deviation"
+	owner.ExpectedID, owner.State, owner.Reason = current.CurrentID, StateDeviated, "owner outcome\n"
+	ownerResult := make(chan error, 1)
+	go func() {
+		_, _, err := Apply(root, owner)
+		ownerResult <- err
+	}()
+	// Apply has time to scan the inbox-only copy before its outbox exists.
+	time.Sleep(100 * time.Millisecond)
+	if err := root.EnsureAgentDirsSynced("coder"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", "coder", "outbox", "sent"), done.MessageID+".md", data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	select {
+	case err := <-ownerResult:
+		if !errors.Is(err, ErrConflict) {
+			t.Fatalf("owner raced onto an already-done instruction: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("owner Apply did not finish")
+	}
+	if err := <-lockDone; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", owner.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("divergent owner action was written: %v", err)
+	}
+	record, lifecycle, err := Project(root, "", input.EventID)
+	if err != nil || record.MessageID != input.EventID || lifecycle.State != StateDone || lifecycle.Actor != "coder" {
+		t.Fatalf("raced projection = %#v, %#v, %v", record, lifecycle, err)
+	}
+}
+
 func TestHistoryRefreshUnderLockReadsOnlyNewNames(t *testing.T) {
 	fixture, _ := newLifecycleRecord(t, "base record\n")
 	root := fixture.root
