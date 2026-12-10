@@ -18,6 +18,7 @@ type pageRequests struct {
 	Notes                   []string
 	Coverage                pageGaps
 	RecentCount, OlderCount int
+	RequestsComplete        bool
 	// IncludeOlder is set by the page's "Include older than 14 days"
 	// checkbox; only then do the older requests join the groups.
 	IncludeOlder           bool
@@ -82,7 +83,7 @@ type pageRequest struct {
 
 func buildRequestsPage(m Model, now time.Time) pageRequests {
 	v := m.Requests
-	p := pageRequests{RecentCount: len(v.Recent), OlderCount: len(v.Older)}
+	p := pageRequests{RecentCount: len(v.Recent), OlderCount: len(v.Older), RequestsComplete: v.Coverage.Complete}
 	for _, note := range requestBookkeeping(v) {
 		p.Notes = append(p.Notes, clean(note))
 	}

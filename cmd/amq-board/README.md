@@ -617,7 +617,8 @@ read-only.
   an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
-  without a drain.
+  without a drain. A local request for a closed Beads card no longer counts
+  as active work.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
@@ -653,7 +654,8 @@ read-only.
   unanswered question, or takes the stated default for an unanswered
   ruling.
 - `news_overdue`: a request's first-news clock passed without news
-  from its owner.
+  from its owner. The floor skips a local request whose task reference names
+  a closed Beads card.
 - `decision_without_options`: a decision task that waits on the owner
   (human-assigned or unassigned) has no valid question that carries its
   options: the owner cannot answer it.
@@ -676,7 +678,7 @@ recipient. The observer is a dedicated mailbox, never a working seat
 or interactive agent: its own unread mail must not raise stalls. All
 recipients are distinct and validated live before the first send.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
-notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` immediately with the bead's seat-bound `bd --actor <handle> update <id> --claim` command; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
+notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
 age of the work does not decide escalation. No seat receives a second notice,
 the same delivered pair suppresses it. For `ready_not_started` and `seat_silent_on_work`, an owing seat that is absent from the
@@ -793,11 +795,14 @@ one cohort according to its opening time. Both views otherwise use the same
 published snapshot. Later replies and closures remain attached to the
 request's opening cohort. Each owner-wait period stops at its cohort's
 `until`; `waiting_now` appears only in the current cohort and is measured
-against the common current clock. Text prints both exact bounds and
+against the common current clock. `amq/board-retro/v1` exposes this as
+`owner_wait.max_seconds` when nonzero. Assignable `owner_wait_max` is the largest
+per-request wait after clipping each request to its cohort, not a current age.
+Text prints both exact bounds and
 current-minus-previous changes. A duration whose doubled length cannot fit
 `time.Duration` is refused before the command reads a publication.
 
-Default text and `amq/board-retro/v1` JSON do not change. Comparison JSON uses
+Comparison adds no measurements beyond those in the default retro. Comparison JSON uses
 `amq/board-retro-comparison/v1`; it includes both `RetroView` measurements,
 their exact bounds and coverage, and the first complete-history baseline
 when known.
@@ -820,6 +825,44 @@ absent, `covered` is false, and `unknown_code` gives the reason:
 older history is unavailable. If either cohort is unknown, `seats` is `null`
 and text reports unknown changes. An invalid internal interval uses
 `invalid_window`; normal CLI input is validated before the comparison.
+
+### Assign a measured fix
+
+```sh
+amq-board retro --assign closed --target 2 --owner worker
+amq-board retro --assign seat_done_median --target 3600 --seat coder/worker --window 14d
+amq-board retro --assign owner_wait_max --target 7200 --owner worker
+```
+
+The assignment refreshes the published snapshot and refreshes history again
+inside the send lock before checking duplicates, then sends one ordinary AMQ
+todo labelled `retro-fix`. It requires `--target` and `--owner`. `--window`
+defaults to `14d` and uses whole seconds or a duration such as `14d`. Supported
+metrics are `closed`, `seat_done_median`, `seat_done_max`, `owner_wait_total`,
+and `owner_wait_max`. Wait targets are seconds and lower is better. The closed
+target is an integer and higher is better. Seat waits require `--seat`; owner
+waits are fleet-wide and refuse it. `--seat` accepts the retro label
+`session/handle`, `/handle` for a base-root seat, or `you` for the owner.
+
+The todo's typed context records the exact baseline, target, start and baseline
+window. No second task store exists. `retro-fix` todos are excluded from retro
+measurements so closing a fix cannot pass its own target. They remain ordinary
+requests in the follow-through list. Unknown or partial baseline history, a
+missing wait sample, or a duplicate open todo for the same metric and seat
+refuses the assignment. Sending retains the existing owner-action journal,
+pinned identity and base-roster checks. A sender must use the owner terminal.
+
+Default retro stays read-only. It lists an open fix with its status. After a
+normal request close, it lists the fix only if the close falls in the selected
+retro window; a later window omits it. The reported metric is always the
+board's own measurement over `[started, started+window)`, never a number from
+the closer's message. An incomplete window or unknown history is `unknown`.
+With complete history, matching the metric direction and target is `verified`;
+a measured miss is `not yet`. A complete window with no requests for a closed
+metric's selected seat is a real zero. A closed obligation with another
+closing sender is `closed_by_other` and unknown. The ordinary todo close by
+the assigned handle is sufficient; no extra result message or human-only
+proof is required. Retro never closes a todo or infers a result from prose.
 
 ## Tasks
 

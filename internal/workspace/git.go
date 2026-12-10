@@ -17,7 +17,7 @@ const gitDiagnosticTimeout = 2 * time.Second
 
 // TopLevel returns the worktree root reported by Git.
 func TopLevel(cwd string) (string, error) {
-	output, err := runGitDiagnostic(cwd, "rev-parse", "--show-toplevel")
+	output, err := runGitDiagnostic(context.Background(), cwd, gitWorkspaceConfig, "rev-parse", "--show-toplevel")
 	if err != nil {
 		return "", err
 	}
@@ -30,7 +30,7 @@ func TopLevel(cwd string) (string, error) {
 
 // List returns the worktree paths registered with the repository.
 func List(cwd string) ([]string, error) {
-	output, err := runGitDiagnostic(cwd, "worktree", "list", "--porcelain", "-z")
+	output, err := runGitDiagnostic(context.Background(), cwd, gitWorkspaceConfig, "worktree", "list", "--porcelain", "-z")
 	if err != nil {
 		return nil, err
 	}
@@ -48,8 +48,8 @@ func List(cwd string) ([]string, error) {
 	return worktrees, nil
 }
 
-func runGitDiagnostic(cwd string, args ...string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitDiagnosticTimeout)
+func runGitDiagnostic(ctx context.Context, cwd string, mode gitConfigMode, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, gitDiagnosticTimeout)
 	defer cancel()
 	dir, err := filepath.Abs(cwd)
 	if err != nil {
@@ -65,5 +65,5 @@ func runGitDiagnostic(cwd string, args ...string) ([]byte, error) {
 	if !ok {
 		root = dir
 	}
-	return runWorktreeGit(ctx, root, append([]string{"-C", dir}, args...)...)
+	return runWorktreeGitWithCancellation(ctx, root, mode, false, append([]string{"-C", dir}, args...)...)
 }

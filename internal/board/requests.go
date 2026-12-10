@@ -512,39 +512,22 @@ func (x requestIndex) digest(r Request) string {
 	return hex.EncodeToString(h.Sum(nil))
 }
 
-// RequestView projects every request the owner has not dismissed or
-// cancelled. Recent requests are grouped by the renderers; here they are
-// ordered no-direct-reply first, then newest first.
-func resolvedRequest(x requestIndex, r Request, obligations map[string][]*thread.Obligation) (bool, []Participant, string, *Settlement) {
-	if !r.Open {
-		return false, nil, "", nil
+// Bare task references belong to the sender's project. Only a local request
+// can use this snapshot's verified Beads status as evidence of closure.
+func (s Snapshot) closedRequestBead(m Message) string {
+	if m.FromProject != "" || m.ReplyProject != "" || m.ContextError != "" {
+		return ""
 	}
-	rows := obligations[r.Message.Key]
-	resolved := false
-	reason := settledRequestReason(x, r)
-	for _, task := range r.Tasks {
-		resolved = resolved || task.State == StateDone
+	ref, ok, _ := format.ParseTaskRef(m.Context)
+	if !ok {
+		return ""
 	}
-	for _, binding := range r.Tasks {
-		taskID := binding.TaskID
-		task, ok := x.s.Tasks[taskID]
-		if !ok {
-			continue
-		}
-		for _, alias := range append([]string{task.Authority}, task.Aliases...) {
-			if fact, ok := x.s.Facts[alias]; ok && fact.Fact.State == StateDone {
-				resolved = true
-			}
+	for _, nr := range s.Input.Results {
+		if nr.Name == "beads" && nr.Result.Status == StatusOK && nr.Result.BeadIDs[ref] == "closed" {
+			return ref
 		}
 	}
-	if !resolved {
-		return false, nil, "", nil
-	}
-	command, settlement := settleCommand(rows, x.s.Messages[r.Message.Key])
-	if settlement != nil {
-		settlement.Reason = reason
-	}
-	return true, settledParticipants(rows), command, settlement
+	return ""
 }
 
 func settledRequestReason(x requestIndex, r Request) string {
@@ -568,6 +551,9 @@ func settledRequestReason(x requestIndex, r Request) string {
 				return alias + " done or merged"
 			}
 		}
+	}
+	if bead := x.s.closedRequestBead(r.Message); bead != "" {
+		return bead + " closed"
 	}
 	return ""
 }
@@ -649,8 +635,15 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 		}
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
-		r.StaleResolved, r.SettleBy, r.SettleCommand, r.Settlement = resolvedRequest(x, r, obligations)
 		r.SettleReason = settledRequestReason(x, r)
+		if r.Open && r.SettleReason != "" {
+			r.StaleResolved = true
+			r.SettleBy = settledParticipants(obligations[key])
+			r.SettleCommand, r.Settlement = settleCommand(obligations[key], r.Message)
+			if r.Settlement != nil {
+				r.Settlement.Reason = r.SettleReason
+			}
+		}
 		r.Age = requestAge(r.Message, now)
 		switch r.Age {
 		case RequestRecent:

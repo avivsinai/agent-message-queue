@@ -390,6 +390,8 @@ For a queue configured in a Git repository, run dispatch commands from any
 worktree of that repository. Dispatch refuses a different repository before
 it changes the assignment, tracker card, or pull request.
 
+Set `dispatch.lead` in the project's `.amqrc` and label ready Beads items `fleet` so idle builders can claim them with `amq dispatch next` and notify the lead.
+
 The requester runs `amq dispatch assign <item> --to <builder> --body @brief.md`.
 The assignment opens a local `work/<key>` thread. The tracker card follows the
 thread when a tracker is configured. The builder works in its own worktree
@@ -406,7 +408,8 @@ has sent the newer request in this queue. Add `--dry-run` to preview the change.
 A reviewer with merge authority records GO on the exact head, then runs
 `amq dispatch land <item> --pr <number> --head <full-commit>`. The command
 checks the PR association, review and required checks, merges, and attempts to sync the shared
-checkout. If sync fails, the command reports the reason in `landing.sync_error`
+checkout. If the merge reply is lost, repeat the same land command. It checks
+the PR and reviewed head before it resumes sync and finish. If sync fails, the command reports the reason in `landing.sync_error`
 and still runs finish. For an already merged PR, a seat other than the assignee can run
 `amq dispatch finish <item> --pr <number>`. For a seat other than the requester
 or `user`, both commands require the card's `external_ref` to name the PR

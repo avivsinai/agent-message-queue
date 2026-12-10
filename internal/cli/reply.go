@@ -219,8 +219,8 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		recipient = recipientNorm
 		targetSession = sessionNorm
 	} else {
-		// Local reply: send to original sender in current session.
-		rawRecipient := originalMsg.Header.From
+		// Local replies go to the requester, including the lead of a dispatch pull.
+		rawRecipient := originalMsg.Header.RequesterHandle()
 		if rawRecipient == me {
 			if len(originalMsg.Header.To) > 0 {
 				rawRecipient = originalMsg.Header.To[0]

@@ -121,7 +121,6 @@ type Problem struct {
 	noticeText       string
 	readyTitle       string
 	readyWait        time.Duration
-	claimCommand     string
 	seatNudge        string
 	idleSeats        []Participant
 	requester        Participant
@@ -336,11 +335,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 					seat = st.Session + "/" + seat
 				}
 				claimCmd := claimCommandForSeat(top, st.Handle)
-				added := add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), claimCmd))
-				if added != nil {
-					added.readyTitle = top.Title
-					added.claimCommand = claimCmd
-				}
+				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), claimCmd))
 			}
 		} else if beadsSourceHealthy(m.Sources) {
 			slices.Sort(idleLabels)
@@ -417,7 +412,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time) ([]Prob
 	// question that names it is a floor problem, once per task.
 	problems = append(problems, doorWithoutGo(m)...)
 	for _, ask := range m.Asks {
-		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied {
+		if ask.NewsBy.IsZero() || !ask.NewsBy.Before(now) || ask.OwnerReplied || ask.closedBead {
 			continue
 		}
 		// An unreachable requester is one fact, never an agent's news debt.
@@ -519,7 +514,7 @@ func openWorkForSeat(m Model, st Station) []openWorkAsk {
 		out = append(out, ask)
 	}
 	for _, ask := range m.Asks {
-		if ask.Human || (ask.Kind != "todo" && ask.Kind != "review_request") || !participantMatchesSeat(ask.Owner, st) {
+		if !ask.isOpenAgentWork() || !participantMatchesSeat(ask.Owner, st) {
 			continue
 		}
 		if ask.Key != "" {

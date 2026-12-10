@@ -38,6 +38,13 @@ const permissionHookMarker = "AMQ_APPROVAL_HOOK=1 "
 // permissionHookType is the hook event name in settings.json.
 const permissionHookType = "PermissionRequest"
 
+// A gate ask forces Claude's ordinary prompt, which then follows the
+// PermissionRequest hook below and the owner's terminal decision.
+const (
+	gateHookMarker = "AMQ_GATE_HOOK=1 "
+	gateHookType   = "PreToolUse"
+)
+
 // harnessClaude names the harness in the request.
 const harnessClaude = "claude"
 

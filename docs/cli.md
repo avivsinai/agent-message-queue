@@ -18,6 +18,7 @@ options not repeated here.
 - [amq instruction](#amq-instruction)
 - [amq thread](#amq-thread)
 - [amq trace](#amq-trace)
+- [amq gate](#amq-gate)
 - [amq presence](#amq-presence)
 - [amq cleanup](#amq-cleanup)
 - [amq watch](#amq-watch)
@@ -47,8 +48,11 @@ options not repeated here.
 - [amq thread open](#amq-thread-open)
 - [amq thread list](#amq-thread-list)
 - [amq thread settle](#amq-thread-settle)
+- [amq gate check](#amq-gate-check)
+- [amq gate status](#amq-gate-status)
 - [amq presence set](#amq-presence-set)
 - [amq presence list](#amq-presence-list)
+- [amq dispatch next](#amq-dispatch-next)
 - [amq dispatch assign](#amq-dispatch-assign)
 - [amq dispatch move](#amq-dispatch-move)
 - [amq dispatch land](#amq-dispatch-land)
@@ -113,6 +117,7 @@ Commands:
   instruction  Read owner instructions and terminal evidence
   thread       View a thread
   trace        Join current evidence for a message
+  gate         Classify one-way tool calls
   presence     Set or list presence
   cleanup      Remove selected tmp, wake quarantine, launch recovery, or empty mailbox artifacts
   watch        Wait for new messages (uses fsnotify)
@@ -499,6 +504,19 @@ Options:
         Root directory for the queue (default ".agent-mail")
 ```
 
+## amq gate
+
+```text
+$ amq gate --help
+amq gate - Classify one-way tool calls
+
+Subcommands:
+  check   Classify a harness-shaped tool call from stdin as allow, ask, or deny
+  status  Report which harnesses have an action-gate adapter
+
+Use "amq gate <subcommand> --help" for details.
+```
+
 ## amq presence
 
 ```text
@@ -773,6 +791,7 @@ $ amq dispatch --help
 amq dispatch - Manage assignments in one local queue. The current project supplies Beads and GitHub evidence.
 
 Subcommands:
+  next    Claim the next ready fleet item for an idle seat
   assign  Send a brief and assign its optional tracker card
   move    Replace an assignment and notify the former seat
   land    Squash-merge the reviewed head and finish even if checkout sync fails
@@ -1591,6 +1610,44 @@ Options:
         Restrict to one thread id
 ```
 
+## amq gate check
+
+```text
+$ amq gate check --help
+Usage:
+  amq gate check [--root <root>] [--owner-channel <channel>] --json < tool-call.json
+
+Classify a tool call as allow, ask, or deny using the installed policy. A missing policy is disabled.
+The caller supplies owner-channel only when a terminal or verified Buzz channel exists. An agent's prose approval is never interpreted by this command.
+Example: amq gate check --owner-channel terminal --json < call.json
+
+Options:
+  -cwd string
+        Working directory for facts (default: stdin cwd or current directory)
+  -json
+        Emit JSON output (required for harness adapters)
+  -owner-channel string
+        Owner channel available to the caller: terminal, buzz, or empty for none
+  -root string
+        Root directory for the queue policy; without one, use the native user policy (default ".agent-mail")
+```
+
+## amq gate status
+
+```text
+$ amq gate status --help
+Usage:
+  amq gate status [--json] [--harness <name>]
+
+Claude has a PreToolUse adapter; pi has a tool_call adapter. Codex and agy currently have no pre-tool gate hook.
+
+Options:
+  -harness string
+        Report one harness: claude, pi, codex, or agy
+  -json
+        Emit JSON output
+```
+
 ## amq presence set
 
 ```text
@@ -1625,6 +1682,27 @@ Usage:
   amq presence list [options]
 
 Text output includes every stored note and its own note_at age, or (age unknown) for a legacy record without one. JSON includes note_at. Only the board Floor hides notes older than liveness_window; presence list does not drop old records.
+
+Options:
+  -json
+        Emit JSON output
+  -me string
+        Agent handle (or AM_ME)
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -strict
+        Error on unknown handles (default: send and reply warn)
+```
+
+## amq dispatch next
+
+```text
+$ amq dispatch next --help
+Usage:
+  amq dispatch next [--me <seat>] [--json]
+
+Claim a ready, unassigned Beads item labeled fleet. The project .amqrc must name dispatch.lead.
+Items are ordered by priority, then oldest. Exit 3 means no claimable item.
 
 Options:
   -json

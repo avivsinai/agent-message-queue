@@ -131,7 +131,19 @@ func ownerSendSpec() ownerActionSpec {
 		indeterminateText: "delivery is indeterminate; inspect the thread before retrying",
 		expiredText:       "action id is older than the retention window; inspect the thread before a new send",
 		plan: func(store board.Store, q board.AnswerRequest) (ownerActionPlan, string) {
-			return ownerSendActionPlan(filepath.Join(store.BaseRoot, q.Session), q.Session, q.Handle, q.Kind, q.Text), ""
+			if q.Session != "" {
+				return ownerSendActionPlan(filepath.Join(store.BaseRoot, q.Session), q.Session, q.Handle, q.Kind, q.Text), ""
+			}
+			argv := []string{"amq", "send", "--me", thread.HumanHandle, "--to", q.Handle, "--kind", q.Kind, "--body", "-", "--json"}
+			if len(q.Context) != 0 {
+				argv = append(argv, "--context", string(q.Context), "--labels", strings.Join(q.Labels, ","))
+			}
+			return ownerActionPlan{
+				root:   store.BaseRoot,
+				thread: ownerSendRequestThread(q),
+				argv:   argv,
+				stdin:  q.Text,
+			}, ""
 		},
 		preReserve: func(_ context.Context, store board.Store, _ board.Env, plan ownerActionPlan, q board.AnswerRequest) string {
 			declarations := roster.For(plan.root, store.BaseRoot)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -99,6 +100,51 @@ func TestOwnerSendConcurrentRetryReplays(t *testing.T) {
 	slices.Sort(codes)
 	if !slices.Equal(codes, []int{200, 200}) || len(ownerSends(t, f)) != 1 {
 		t.Fatalf("concurrent retry results %v, sends %d", codes, len(ownerSends(t, f)))
+	}
+}
+
+func TestOwnerSendKeepsTypedMetadataInsideTheValidatedCommand(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	body := strings.TrimSuffix(ownerSendBody("A-131313131313", "Inspect the baseline"), "}") + `,"context":{"event":"retro-fix"},"labels":["retro-fix"]}`
+	if w := f.serve(f.request(body)); w.Code != http.StatusBadRequest || len(ownerSends(t, f)) != 0 {
+		t.Fatalf("page bypassed typed-send validation: HTTP %d: %s", w.Code, w.Body.String())
+	}
+
+	now := time.Now().UTC()
+	fix := board.RetroFixBaseline{Event: board.RetroFixEvent, Metric: board.RetroMetricClosed, Target: 2,
+		BaselineWindow: board.BaselineWindow{Period: time.Hour, BaselineSince: now.Add(-time.Hour), BaselineUntil: now, Started: now}}
+	q, err := newRetroFixRequest("worker", fix, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	exec := func(_ context.Context, _ board.Env, _ string, argv []string, stdin io.Reader) ([]byte, error) {
+		calls++
+		if !slices.Contains(argv, "--context") || !slices.Contains(argv, "--labels") {
+			t.Fatalf("missing typed message arguments: %q", argv)
+		}
+		text, _ := io.ReadAll(stdin)
+		if string(text) != q.Text {
+			t.Fatalf("body = %q, want %q", text, q.Text)
+		}
+		return []byte(`{"id":"typed-1","thread":"p2p/user__worker","to":["worker"],"outbox":{"written":true}}`), nil
+	}
+	result := runOwnerActionWithExec(t.Context(), f.store, f.env, state, q, ownerSendSpec(), exec, func(context.Context) bool { return true })
+	if result.ID != "typed-1" || calls != 1 {
+		t.Fatalf("typed owner command = %+v after %d sends", result, calls)
+	}
+	replay := runOwnerActionWithExec(t.Context(), f.store, f.env, state, q, ownerSendSpec(), exec, func(context.Context) bool { return true })
+	if !replay.Replayed || calls != 1 {
+		t.Fatalf("typed replay = %+v after %d sends", replay, calls)
+	}
+	q.Context = []byte(`{"event":"changed"}`)
+	changed := runOwnerActionWithExec(t.Context(), f.store, f.env, state, q, ownerSendSpec(), exec, func(context.Context) bool { return true })
+	if !strings.Contains(changed.Reason, "another request") || calls != 1 {
+		t.Fatalf("metadata conflict = %+v after %d sends", changed, calls)
 	}
 }
 
