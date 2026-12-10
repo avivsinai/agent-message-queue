@@ -265,6 +265,20 @@ func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
 	return state, err
 }
 
+func refreshHistory(ctx context.Context, env board.Env, store board.Store, state board.Snapshot, acquisition board.Acquisition) board.Acquisition {
+	history, messages, evidence, answerReceipts := source.ReadHistory(ctx, env, store.BaseRoot, state.Pruned, state.Messages)
+	results := make([]board.NamedResult, 0, len(acquisition.Input.Results)+1)
+	for _, result := range acquisition.Input.Results {
+		if result.Name != "amq-history" {
+			results = append(results, result)
+		}
+	}
+	acquisition.Input.Results = append(results, board.NamedResult{Name: "amq-history", Result: history})
+	acquisition.Messages, acquisition.Evidence = messages, evidence
+	acquisition.AnswerReceipts = answerReceipts
+	return acquisition
+}
+
 // pass acquires and publishes one generation and returns the published state.
 func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	env := r.env
@@ -298,10 +312,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
-	history, messages, evidence, answerReceipts := source.ReadHistory(ctx, env, store.BaseRoot, state.Pruned, state.Messages)
-	acquisition.Input.Results = append(acquisition.Input.Results, board.NamedResult{Name: "amq-history", Result: history})
-	acquisition.Messages, acquisition.Evidence = messages, evidence
-	acquisition.AnswerReceipts = answerReceipts
+	acquisition = refreshHistory(ctx, env, store, state, acquisition)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
