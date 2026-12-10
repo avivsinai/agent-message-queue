@@ -671,14 +671,18 @@ func TestNotifyReadyDeduplicatedStationKeepsPriorCard(t *testing.T) {
 	}
 }
 
-func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
+func TestNotifyIdleSeatReadyWorkUsesDispatchWithoutPull(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
+	plan.DispatchNext = true
 	plan.Recipients = []string{"lead"}
-	plan.PullWork = func(context.Context) (string, string, error) { return "lead", "demo-r2", nil }
+	// Lead configured, but not eligible for a direct pull under this roster:
+	// the lead-facing raw Check remedy must still select coordinated dispatch.
+	plan.PullWork = func(context.Context) (string, string, error) { return "", "", nil }
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
-	claim, _ := ClaimBead("demo-r2", map[string]string{"demo-r2": "open"})
+	dbPath := "/tmp/demo-beads/beads.db"
+	claim, _ := ClaimBeadDB("demo-r2", dbPath, map[string]string{"demo-r2": "open"})
 	card := Card{
 		ID:      "bead:demo-r2",
 		Title:   "Ship pull loop",
@@ -692,7 +696,7 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 		Sources: []SourceView{{Name: "beads", Status: StatusOK}},
 		Columns: []ColumnView{{ID: ColumnUnclaimed, Cards: []Card{card}}},
 		Stations: []Station{
-			{Session: "s1", Handle: "lead", State: StationQuiet, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "lead", State: StationWorking, WorkMeasured: true, EvidenceAt: now, Wake: StationWake{Live: true}},
 			{Session: "s1", Handle: "builder", State: StationQuiet, Wake: StationWake{Live: true}},
 		},
 	}
@@ -705,17 +709,18 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 {
 		t.Fatalf("first pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
 	}
-	if r.calls[0].argv[5] != "builder" || r.calls[0].body != "run amq dispatch next" {
-		t.Fatalf("seat nudge = to=%q body=%q", r.calls[0].argv[5], r.calls[0].body)
+	if len(report.Problems) != 1 || r.calls[0].argv[5] != "lead" || !strings.Contains(report.Problems[0].Text, "Run `amq dispatch next`") || strings.Contains(report.Problems[0].Text, "--claim") || strings.Contains(report.Problems[0].Text, dbPath) {
+		t.Fatalf("configured non-pullable remedy = to=%q body=%q problems=%+v", r.calls[0].argv[5], r.calls[0].body, report.Problems)
 	}
-	// After ReadyGrace with no claim, escalate once to the lead.
+	// After ReadyGrace without a successful pull, the same configured incident
+	// must not repeat the lead's supported remedy.
 	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
 	report = Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
-		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 || r.calls[0].argv[5] != "lead" {
+		t.Fatalf("non-pullable escalation must not repeat: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
 	}
-	if !strings.Contains(r.calls[1].body, "`amq dispatch next`") || strings.Contains(r.calls[1].body, "--claim") || strings.Contains(r.calls[1].body, ".beads/beads.db") {
-		t.Fatalf("lead remedy must name the supported pull command, not a local bead claim: %q", r.calls[1].body)
+	if !strings.Contains(r.calls[0].body, "`amq dispatch next`") || strings.Contains(r.calls[0].body, "--claim") || strings.Contains(r.calls[0].body, dbPath) {
+		t.Fatalf("lead notice leaked a local tracker claim: %q", r.calls[0].body)
 	}
 }
 

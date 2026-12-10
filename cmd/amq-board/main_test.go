@@ -17,10 +17,35 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
+
+// The CLI owns .amqrc resolution for both a quiet check and a notify pass;
+// Check stays pure and its default claim remedy remains backward-compatible.
+func TestFloorDispatchNextReadsProjectLead(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "session1")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(root, identity, "00112233445566778899aabbccddeeff")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, ".amqrc"), []byte(`{"dispatch":{"lead":"claude"}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, err := floorDispatchNext(store); err != nil || !enabled {
+		t.Fatalf("project dispatch.lead did not enable the coordinated remedy: enabled=%v err=%v", enabled, err)
+	}
+}
 
 // amqTestExe is the one amq binary the package builds for the run; every
 // test that needs the real CLI uses the same built file. The build is lazy:
