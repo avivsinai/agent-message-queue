@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -149,6 +151,175 @@ func TestReadModelCostHistoryMarksIncompleteEvidence(t *testing.T) {
 			t.Fatalf("missing history = %#v, %v", history, err)
 		}
 	})
+}
+
+func modelCostHistoryForNativeRows(t *testing.T, rows map[string][]usagecache.HistoryRow, finished time.Time) edge.HistoryViewPersistence {
+	t.Helper()
+	root, err := usagecache.New(filepath.Join(t.TempDir(), "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view, ok := store.(edge.HistoryViewPersistence)
+	if !ok {
+		t.Fatal("history store does not expose its view interface")
+	}
+	files := map[string]usagecache.HistoryFile{}
+	for native, nativeRows := range rows {
+		path := "/work/" + native + ".jsonl"
+		file := usagecache.HistoryFile{Harness: boardusage.Claude, Session: native, Cwd: "/work/private", Fingerprint: native + "-fingerprint", Cursor: usagecache.HistoryCursor{Size: 1, Offset: 1}}
+		record := usagecache.HistoryRecord{Path: path, Fingerprint: file.Fingerprint, File: file,
+			Strings: []string{native, "/work/private", "fixture-model"}, Rows: nativeRows}
+		if err := store.SaveRecord(record); err != nil {
+			t.Fatal(err)
+		}
+		files[path] = file
+	}
+	if err := store.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: files}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveJournal(edge.Journal{History: &edge.HistoryPass{State: "complete", StartedAt: finished.Add(-time.Second), FinishedAt: finished, ErrorCodes: []string{}}}); err != nil {
+		t.Fatal(err)
+	}
+	return view
+}
+
+func TestModelCostHistoryPricesRealCLIProtocol(t *testing.T) {
+	exe := buildAnswerCLI(t)
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(base, ".agent-mail")
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("PATH", filepath.Dir(exe)+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for _, name := range []string{"AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID", "AM_ME"} {
+		value, present := os.LookupEnv(name)
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if present {
+				_ = os.Setenv(name, value)
+			} else {
+				_ = os.Unsetenv(name)
+			}
+		})
+	}
+	run := func(args ...string) map[string]any {
+		t.Helper()
+		cmd := exec.Command(exe, args...)
+		cmd.Dir = base
+		output, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("amq %v: %v: %s", args, err, output)
+		}
+		var result map[string]any
+		if err := json.Unmarshal(output, &result); err != nil {
+			t.Fatalf("amq %v output %q: %v", args, output, err)
+		}
+		return result
+	}
+	if output, err := exec.Command(exe, "init", "--root", root, "--agents", "lead,worker").CombinedOutput(); err != nil {
+		t.Fatalf("amq init: %v: %s", err, output)
+	}
+	assigned := run("dispatch", "assign", "t-cli", "--root", root, "--me", "lead", "--to", "worker", "--body", "Build the protocol fixture.", "--tracker", "none", "--json")
+	opener, _ := assigned["opener_id"].(string)
+	if opener == "" {
+		t.Fatalf("dispatch result has no opener: %#v", assigned)
+	}
+	delivered := run("reply", "--root", root, "--me", "worker", "--id", opener, "--kind", "status", "--labels", "done,task:t-cli", "--context", `{"event":"delivered","task":"t-cli","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","size":"S"}`, "--body", "Delivered.", "--notify", "passive", "--json")
+	deliveryID, _ := delivered["id"].(string)
+	if deliveryID == "" {
+		t.Fatalf("delivery result has no ID: %#v", delivered)
+	}
+	run("reply", "--root", root, "--me", "lead", "--id", deliveryID, "--kind", "review_response", "--labels", "task:t-cli", "--context", `{"event":"reviewed","task":"t-cli","verdict":"pass","round":1,"findings":[],"false_done":false}`, "--body", "Passed.", "--notify", "passive", "--json")
+
+	result, messages, _, _ := source.ReadHistory(t.Context(), board.Env{Dir: base, Now: time.Now, Run: execRunner{}}, root, nil, nil)
+	if result.ReadFailed || len(messages) != 3 {
+		t.Fatalf("real CLI history = %#v, messages=%d", result, len(messages))
+	}
+	byID := map[string]board.Message{}
+	state := board.Snapshot{Schema: board.SnapshotSchema, BaseRoot: root, Messages: map[string]board.Message{}}
+	for _, message := range messages {
+		byID[message.ID] = message
+		state.Messages[message.Key] = message
+	}
+	openerMessage, ok := byID[opener]
+	if !ok || openerMessage.Context["task_ref"] != "t-cli" {
+		t.Fatalf("dispatch opener did not retain task_ref: %#v", openerMessage)
+	}
+	delivery, ok := byID[deliveryID]
+	if !ok || delivery.Context["task"] != "t-cli" || delivery.Context["event"] != "delivered" {
+		t.Fatalf("delivered event did not retain its task binding: %#v", delivery)
+	}
+	var review board.Message
+	for _, message := range messages {
+		if message.Context["event"] == "reviewed" {
+			review = message
+		}
+	}
+	if review.ID == "" || review.Context["verdict"] != "pass" {
+		t.Fatalf("reviewed event missing from real CLI history: %#v", review)
+	}
+	parseTime := func(message board.Message) time.Time {
+		t.Helper()
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return at
+	}
+	openedAt, deliveredAt, reviewedAt := parseTime(openerMessage), parseTime(delivery), parseTime(review)
+	if !openedAt.Before(deliveredAt) || !deliveredAt.Before(reviewedAt) {
+		t.Fatalf("protocol timestamps are not ordered: %s %s %s", openedAt, deliveredAt, reviewedAt)
+	}
+	workerNative, leadNative := "native-cli-worker-private", "native-cli-lead-private"
+	row := func(native string, at time.Time, usd float64) usagecache.HistoryRow {
+		return usagecache.HistoryRow{Hash: uint64(at.UnixNano()), At: at.UnixNano(), Refs: [3]uint32{0, 1, 2},
+			Counts: [5]int64{20, 2, 0, 0, 0}, Cost: &usd, CostKind: 2}
+	}
+	workerAt := openedAt.Add(deliveredAt.Sub(openedAt) / 3)
+	leadAt := openedAt.Add(2 * deliveredAt.Sub(openedAt) / 3)
+	finalReviewAt := deliveredAt.Add(reviewedAt.Sub(deliveredAt) / 2)
+	historyStore := modelCostHistoryForNativeRows(t, map[string][]usagecache.HistoryRow{
+		workerNative: {row(workerNative, workerAt, 2)},
+		leadNative:   {row(leadNative, leadAt, 1), row(leadNative, finalReviewAt, 100)},
+	}, reviewedAt)
+
+	state.HistoryBaseline = openedAt.Add(-time.Second)
+	state.Input.Results = []board.NamedResult{{Result: board.Result{
+		Roster: []board.RosterEntry{{Handle: "worker", StartedAt: openedAt.Add(-time.Second)}, {Handle: "lead", StartedAt: openedAt.Add(-time.Second)}},
+		AMQ: &board.AMQContext{Conversations: []board.Conversation{
+			{Handle: "worker", Provider: boardusage.Claude, ID: workerNative, State: "ready"},
+			{Handle: "lead", Provider: boardusage.Claude, ID: leadNative, State: "ready"},
+		}},
+	}}}
+	state.ModelObservations = []boardusage.ModelObservation{
+		{Handle: "worker", Harness: boardusage.Claude, ConversationID: workerNative, At: workerAt, Model: "fixture-model"},
+		{Handle: "lead", Harness: boardusage.Claude, ConversationID: leadNative, At: leadAt, Model: "fixture-model"},
+	}
+	history, err := readModelCostHistory(historyStore, boardusage.Prices{}, nil)
+	if err != nil || history.partial {
+		t.Fatalf("native history = %#v, %v", history, err)
+	}
+	report, err := state.WithModelCostHistory(history.rows, false).ModelHistory(openedAt.Add(-time.Second), reviewedAt.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Tasks) != 1 {
+		t.Fatalf("real CLI tasks = %#v", report.Tasks)
+	}
+	task := report.Tasks[0]
+	cost := task.Cost
+	if task.Task != "t-cli" || task.Seat != "worker" || cost.USD == nil || *cost.USD != 3 || cost.AcceptedRows != 2 || cost.Status != "partial" || cost.Reason != "lead_final_review_unmeasured" {
+		t.Fatalf("real CLI task cost = %#v, task=%#v", cost, task)
+	}
 }
 
 func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
