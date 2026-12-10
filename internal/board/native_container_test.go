@@ -182,6 +182,31 @@ func TestPublicContainerItemPreservesPrivateRelations(t *testing.T) {
 	}
 }
 
+func TestPublicContainerCardPreservesOpaqueRelated(t *testing.T) {
+	const raw = "fixture-private-thread-relation"
+	opaque := opaqueContainerRef("", raw).ID
+	model := Model{Columns: []ColumnView{{Cards: []Card{{
+		Items: []Item{{Source: "codex-goals", Container: raw}},
+		Related: []Token{
+			{Ref: Ref{Kind: "container", ID: opaque}},
+			{Ref: Ref{Kind: RefBead, ID: "public-work"}},
+		},
+	}}}}}
+	publicContainerReferences(&model)
+	related := model.Columns[0].Cards[0].Related
+	if related[0].Ref.ID != opaque {
+		t.Fatalf("already opaque card relation changed: %q", related[0].Ref.ID)
+	}
+	if related[1].Ref.ID != "public-work" {
+		t.Fatalf("unrelated card link changed: %+v", related[1])
+	}
+	first := model
+	publicContainerReferences(&model)
+	if !reflect.DeepEqual(model, first) {
+		t.Fatalf("second card projection changed a relation: first %+v second %+v", first, model)
+	}
+}
+
 // All-string markers intentionally invalidate native state and join keys.
 // These valid source-shaped records exercise the actual alias path and prove
 // that the private list ID cannot escape through that valid projection.
