@@ -44,8 +44,8 @@ amq reply --id <review-request-id> --kind review_response --labels task:<id> --c
 ```
 
 A finding's optional `summary` uses the task-tag reference: one plain-text
-line of at most 120 Unicode code points. Do not include code, backtick
-markup, control characters, or bidi formatting characters. Omit it if you
+line of at most 120 Unicode code points. Do not include file paths, code,
+backtick markup, control characters, or bidi formatting characters. Omit it if you
 cannot give a useful summary; older findings do not need it.
 
 - **Independent review:** No person reads the code; a builder never reviews its own work (nor do you review what you built). Review by the `amq-reviewer` method.

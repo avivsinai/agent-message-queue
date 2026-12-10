@@ -166,5 +166,22 @@ func validateReviewFindingSummary(path string, finding map[string]any) error {
 	if strings.Contains(summary, "`") {
 		return fmt.Errorf("%s.summary: use plain text, not code markup", path)
 	}
+	for _, token := range strings.Fields(summary) {
+		token = strings.Trim(token, "([{\"'")
+		token = strings.TrimRight(token, ",.;:)]}")
+		if isAbsolutePathToken(token) {
+			return fmt.Errorf("%s.summary: contains an absolute file path", path)
+		}
+	}
 	return nil
+}
+
+func isAbsolutePathToken(token string) bool {
+	if len(token) >= 3 && token[1] == ':' && (token[2] == '\\' || token[2] == '/') {
+		if token[0] >= 'A' && token[0] <= 'Z' || token[0] >= 'a' && token[0] <= 'z' {
+			return true
+		}
+	}
+	return strings.HasPrefix(token, "/") && strings.Contains(token[1:], "/") ||
+		strings.HasPrefix(token, "~/") && strings.Contains(token[2:], "/")
 }

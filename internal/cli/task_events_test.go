@@ -69,6 +69,11 @@ func TestValidateTaskEvent(t *testing.T) {
 		{name: "finding summary is not a type", context: strings.Replace(withSummary("text"), `"text"`, `null`, 1), want: "context.findings[0].summary"},
 		{name: "finding summary is trimmed", context: withSummary(" leading"), want: "white space"},
 		{name: "finding summary is not code markup", context: withSummary("Use `read` here"), want: "code markup"},
+		{name: "finding summary has a Unix path", context: withSummary("Inspect /srv/work/task/finding for failures."), want: "absolute file path"},
+		{name: "finding summary has a home-relative path", context: withSummary("Inspect ~/src/task/finding for failures."), want: "absolute file path"},
+		{name: "finding summary has a Windows path", context: withSummary(`Inspect C:\work\file for failures.`), want: "absolute file path"},
+		{name: "finding summary trims path parentheses", context: withSummary("Inspect (/srv/work/task/finding) before editing."), want: "absolute file path"},
+		{name: "finding summary trims path quotes", context: withSummary(`Inspect "/srv/work/task/finding", before editing.`), want: "absolute file path"},
 		{name: "audited summary remains a forward-compatible extra member", context: strings.Replace(validAudited, `"findings":[]`, `"findings":[{"sev":"high","miss":"X1","in_brief":true,"summary":null}]`, 1)},
 	}
 	for _, test := range tests {

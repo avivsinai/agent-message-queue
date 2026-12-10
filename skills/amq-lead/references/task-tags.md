@@ -35,7 +35,9 @@ A lead's review response or dispatch/finish message may carry the label `task:<i
 - `false_done`: true when the worker said done but the commit is missing, CI is red, or the work does not run.
 - `summary` is optional plain-language evidence for the owner: one trimmed,
   non-blank line, at most 120 Unicode code points. Say what the finding
-  missed. Do not include code, diffs, or backtick code markup. Before writing
+  missed. Do not include file paths, code, diffs, or backtick code markup.
+  Absolute Unix, home-relative, and Windows drive-letter path tokens are
+  refused. Before writing
   it, replace control and bidi formatting characters with ordinary spaces
   and remove outer whitespace. The text must be valid UTF-8, with no control
   or bidi formatting characters remaining. Omit the member if you cannot
