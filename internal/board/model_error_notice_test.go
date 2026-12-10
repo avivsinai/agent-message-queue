@@ -2,6 +2,7 @@ package board
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -29,6 +30,10 @@ func TestNotifyModelErrorDedupesRetriesUntilCompletionOrModelChange(t *testing.T
 		now = now.Add(2 * time.Minute)
 		if i == 1 {
 			model.Stations[0].ModelStop = ModelStop{SessionID: "seat", Model: "kimi"}
+			model.Stations[0].State = StationWorking
+			if report := Notify(context.Background(), plan); report.NoticeErr != nil || len(r.calls) != 1 {
+				t.Fatalf("intermediate working pass cleared the unresolved outage: %+v %v", r.calls, report.NoticeErr)
+			}
 			model.Stations[0].State = StationDialog
 			if report := Notify(context.Background(), plan); report.NoticeErr != nil || len(r.calls) != 1 {
 				t.Fatalf("in-flight/dialog pass repeated or cleared the outage: %+v %v", r.calls, report.NoticeErr)
@@ -65,13 +70,27 @@ func TestNotifyModelErrorMigratesUnambiguousLegacyNotice(t *testing.T) {
 	model := Model{PublishedAt: now, GeneratedAt: now, Stations: []Station{{Session: "s1", Handle: "worker", State: StationModelError, ModelStop: stop}, {Session: "s1", Handle: "worker2", State: StationModelError, ModelStop: stop}}}
 	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
 	legacy := Problem{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: stop}
+	legacyIncident, _ := json.Marshal([]string{string(legacy.Kind), legacy.Session, legacy.Handle, stop.SessionID, stop.Detail})
 	other := legacy
 	other.Handle = "worker2"
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{plan.deliveredPair(legacy.Incident(), "lead"): now, plan.deliveredPair(legacy.Incident(), "alt"): now, plan.deliveredPair(other.Incident(), "lead"): now}); err != nil {
+	otherIncident, _ := json.Marshal([]string{string(other.Kind), other.Session, other.Handle, stop.SessionID, stop.Detail})
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{plan.deliveredPair(string(legacyIncident), "lead"): now, plan.deliveredPair(string(legacyIncident), "alt"): now, plan.deliveredPair(string(otherIncident), "lead"): now}); err != nil {
 		t.Fatal(err)
 	}
 	if report := Notify(context.Background(), plan); report.NoticeErr != nil || len(r.calls) != 0 {
-		t.Fatalf("existing single legacy notice replayed on upgrade: %+v %v", r.calls, report.NoticeErr)
+		t.Fatalf("existing legacy notices replayed on upgrade: %+v %v", r.calls, report.NoticeErr)
+	}
+	persisted, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, incident := range []string{legacy.Incident(), other.Incident()} {
+		if _, ok := persisted[plan.deliveredPair(incident, "lead")]; !ok {
+			t.Errorf("new durable incident %q was not persisted for lead: %+v", incident, persisted)
+		}
+	}
+	if _, ok := persisted[plan.deliveredPair(legacy.Incident(), "alt")]; !ok {
+		t.Errorf("second recipient was not migrated: %+v", persisted)
 	}
 	now = now.Add(time.Minute)
 	stop.At = now

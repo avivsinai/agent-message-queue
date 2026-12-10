@@ -157,7 +157,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			now = plan.Now()
 		}
 		canPrune := !stale
-		if !stale && migrateLegacyModelErrorDeliveries(delivered, report.Problems) {
+		if !stale && migrateLegacyModelErrorDeliveries(delivered, report.Problems, plan.Session) {
 			if err := plan.Store.writeDelivered(delivered); err != nil {
 				return err
 			}

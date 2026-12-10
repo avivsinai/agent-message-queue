@@ -15,19 +15,20 @@ func modelErrorNoticeClass(stop ModelStop) string {
 // The inherited detail-key entry can be moved only when the current problems
 // prove it was the same single notice. A degraded or ambiguous projection
 // keeps its evidence instead of manufacturing a repeat notice on upgrade.
-func migrateLegacyModelErrorDeliveries(delivered map[deliveredEntry]time.Time, problems []Problem) (changed bool) {
+func migrateLegacyModelErrorDeliveries(delivered map[deliveredEntry]time.Time, problems []Problem, session string) (changed bool) {
 	for _, problem := range problems {
 		if problem.Kind != ProblemSeatModelError {
 			continue
 		}
 		legacy, _ := json.Marshal([]string{string(problem.Kind), problem.Session, problem.Handle, problem.modelStop.SessionID, problem.modelStop.Detail})
 		for entry, at := range delivered {
-			if entry.Incident != string(legacy) || problem.Session != "" && entry.Session != problem.Session {
+			if entry.Incident != string(legacy) || entry.Session != session {
 				continue
 			}
 			delete(delivered, entry)
 			entry.Incident = problem.Incident()
 			delivered[entry] = at
+			changed = true
 		}
 	}
 	return changed
@@ -46,7 +47,7 @@ func modelErrorNoticeRetained(incident string, model Model) bool {
 			continue
 		}
 		stop := st.ModelStop
-		if stop.Completed || st.State == StationWorking || st.State == StationQuiet {
+		if stop.Completed {
 			return false
 		}
 		if stop.Detail != "" && (!stop.Retry || stop.Model != key[3] || modelErrorNoticeClass(stop) != key[4]) {
