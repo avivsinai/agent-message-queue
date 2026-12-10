@@ -3092,10 +3092,16 @@ Options:
         Agent handle (or AM_ME)
   -remote-allow-in string
         remote handles this host may deliver to
+  -remote-bin string
+        absolute remote amq-bridge path for first-time pairing
+  -remote-root string
+        remote AMQ root for first-time pairing
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+  -timeout duration
+        remote command timeout (default 1m0s)
 ```
 
 ## amq route explain

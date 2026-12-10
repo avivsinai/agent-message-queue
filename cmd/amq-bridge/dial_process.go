@@ -155,7 +155,7 @@ func runBoundedDial(cfg bridge.DialConfig, args []string, input io.Reader) ([]by
 	cmd.Stdin = input
 	setDialProcessGroup(cmd)
 	cmd.WaitDelay = 200 * time.Millisecond
-	var stdout bytes.Buffer
+	var stdout boundedOutput
 	cmd.Stdout = &stdout
 	stderr := &lastLine{}
 	stderrReader, stderrWriter, err := os.Pipe()

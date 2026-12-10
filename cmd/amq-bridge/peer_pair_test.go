@@ -35,13 +35,6 @@ func TestPeerPairDialPinsBothEndsWithoutDrainingConfirmation(t *testing.T) {
 	if err := os.WriteFile(transport, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err := bridge.NewDialConfig(local, "linux", remote, bin, []string{transport}, pairTestTimeout, pairTestTimeout)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := bridge.SaveDialConfig(cfg); err != nil {
-		t.Fatal(err)
-	}
 	input := bytes.NewBufferString("y\n")
 	oldStdin, oldStdout := os.Stdin, os.Stdout
 	stdinReader, stdinWriter, err := os.Pipe()
@@ -65,7 +58,7 @@ func TestPeerPairDialPinsBothEndsWithoutDrainingConfirmation(t *testing.T) {
 		_ = stdinReader.Close()
 		_ = stdoutReader.Close()
 	}()
-	pairErr := runPeerPair([]string{"--root", local, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude"})
+	pairErr := runPeerPair([]string{"--root", local, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude", "--remote-root", remote, "--remote-bin", bin, "--", transport})
 	_ = stdoutWriter.Close()
 	os.Stdout = oldStdout
 	var printed bytes.Buffer
@@ -167,4 +160,29 @@ func buildBridgeBinary(t *testing.T) string {
 		t.Fatalf("build bridge: %v\n%s", err, output)
 	}
 	return bin
+}
+
+func TestPeerPairDialValidatesAllowInBeforeTransport(t *testing.T) {
+	root := newBridgeRoot(t, "local")
+	ensureHostID(t, root, "mac")
+	if err := bridge.WriteIdentity(root, testHostKey("mac", "1")); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(t.TempDir(), "transport-called")
+	transport := filepath.Join(t.TempDir(), "transport")
+	body := "#!/bin/sh\ntouch " + marker + "\n"
+	if err := os.WriteFile(transport, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := pairStdinIsTerminal
+	pairStdinIsTerminal = func() bool { return true }
+	defer func() { pairStdinIsTerminal = old }()
+	err := runPeerPair([]string{"--root", root, "--dial", "linux", "--allow-in", "bad handle", "--remote-allow-in", "claude", "--remote-root", "/srv/amq", "--remote-bin", "/opt/amq-bridge", "--", transport})
+	if err == nil || !strings.Contains(err.Error(), "allow-in") {
+		t.Fatalf("error = %v", err)
+	}
+	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
+		t.Fatal("transport ran before allow-in validation")
+	}
+	assertNoPeerPin(t, root, "linux")
 }

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 var lookAmqBridge = findAmqBridge
@@ -29,6 +30,9 @@ func runPeerPair(args []string) error {
 	common := addCommonFlags(fs)
 	dial := fs.String("dial", "", "peer host in the operator dial record")
 	remoteAllowIn := fs.String("remote-allow-in", "", "remote handles this host may deliver to")
+	remoteRoot := fs.String("remote-root", "", "remote AMQ root for first-time pairing")
+	remoteBin := fs.String("remote-bin", "", "absolute remote amq-bridge path for first-time pairing")
+	timeout := fs.Duration("timeout", time.Minute, "remote command timeout")
 	fromLine := fs.String("from-line", "", "pairing line from amq-bridge peer line")
 	confirm := fs.String("confirm-fingerprint", "", "26-character fingerprint that must match before the pin is written")
 	allowIn := fs.String("allow-in", "", "comma-separated local handles that this peer may deliver to")
@@ -45,15 +49,20 @@ func runPeerPair(args []string) error {
 		if root == "" {
 			return UsageError("peer pair requires a queue root")
 		}
-		if *confirm != "" || *fromLine != "" || fs.NArg() != 0 || *remoteAllowIn == "" || *allowIn == "" {
+		if *confirm != "" || *fromLine != "" || *remoteAllowIn == "" || *allowIn == "" {
 			return UsageError("peer pair --dial needs --allow-in and --remote-allow-in, without a line or fingerprint")
 		}
 		bridgeBin, err := lookAmqBridge()
 		if err != nil {
 			return err
 		}
-		cmd := exec.Command(bridgeBin, "peer", "pair", "--root", root, "--dial", *dial,
-			"--allow-in", *allowIn, "--remote-allow-in", *remoteAllowIn)
+		args := []string{"peer", "pair", "--root", root, "--dial", *dial,
+			"--allow-in", *allowIn, "--remote-allow-in", *remoteAllowIn}
+		if *remoteRoot != "" || *remoteBin != "" || fs.NArg() > 0 {
+			args = append(args, "--remote-root", *remoteRoot, "--remote-bin", *remoteBin, "--timeout", timeout.String(), "--")
+			args = append(args, fs.Args()...)
+		}
+		cmd := exec.Command(bridgeBin, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return fmt.Errorf("amq-bridge peer pair --dial: %w", err)
