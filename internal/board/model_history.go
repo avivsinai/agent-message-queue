@@ -73,6 +73,9 @@ type ModelHistory struct {
 	// the frozen report, task, and finding JSON envelopes.
 	events           []modelEvent
 	deliveryAttempts []modelEvent
+	// reviewCycles is internal evidence for the optional retro review report.
+	// Findings has tagged finding-level rows and cannot represent an empty pass.
+	reviewCycles []retroReviewCycle
 }
 
 // ModelTask is one delivered task. Pointers preserve unavailable evidence.

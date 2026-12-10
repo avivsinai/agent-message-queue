@@ -107,8 +107,9 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		return a.task < b.task
 	})
 	history.events = events
-	tasks, findings := s.projectModelEvents(events, covered)
+	tasks, findings, reviewCycles := s.projectModelEvents(events, covered)
 	history.Tasks, history.Findings = tasks, findings
+	history.reviewCycles = reviewCycles
 	history.completeModelReport(events)
 	return history, nil
 }
@@ -182,6 +183,8 @@ func (s Snapshot) modelHistoryBaseline(since time.Time) (time.Time, bool) {
 
 type modelDelivery struct {
 	event modelEvent
+	// Distinct candidates at the same timestamp cannot verify one SHA.
+	ambiguousSHA bool
 }
 
 type modelReviewCycle struct {
@@ -218,7 +221,7 @@ func newModelTaskProjection(id string) *modelTaskProjection {
 	}
 }
 
-func (s Snapshot) projectModelEvents(events []modelEvent, covered bool) ([]ModelTask, []ModelFinding) {
+func (s Snapshot) projectModelEvents(events []modelEvent, covered bool) ([]ModelTask, []ModelFinding, []retroReviewCycle) {
 	byID := map[string]*modelTaskProjection{}
 	for _, event := range events {
 		if event.kind == modelEventFixOf {
@@ -261,8 +264,12 @@ func (s Snapshot) projectModelEvents(events []modelEvent, covered bool) ([]Model
 	})
 	tasks := make([]ModelTask, 0, len(projections))
 	var findings []ModelFinding
+	var reviewCycles []retroReviewCycle
 	for _, projection := range projections {
 		tasks = append(tasks, projection.task)
+		for _, review := range projection.reviews {
+			reviewCycles = append(reviewCycles, retroReviewEvidence(review, projection.deliveries))
+		}
 		for _, review := range projection.reviews {
 			for _, tag := range review.event.findings {
 				at := review.event.at
@@ -283,7 +290,7 @@ func (s Snapshot) projectModelEvents(events []modelEvent, covered bool) ([]Model
 		}
 		return findings[i].ReviewedAt.Before(*findings[j].ReviewedAt)
 	})
-	return tasks, findings
+	return tasks, findings, reviewCycles
 }
 
 func (s Snapshot) noteModelEscape(byID map[string]*modelTaskProjection, event modelEvent) {
@@ -327,7 +334,17 @@ func (s Snapshot) noteModelDelivery(byID map[string]*modelTaskProjection, projec
 			projection.sizeConflict = true
 		}
 	}
-	projection.deliveries = append(projection.deliveries, modelDelivery{event: event})
+	ambiguous := false
+	if len(projection.deliveries) > 0 && event.at.Equal(projection.deliveries[len(projection.deliveries)-1].event.at) {
+		for i := range projection.deliveries {
+			delivery := &projection.deliveries[i]
+			if delivery.event.at.Equal(event.at) && delivery.event.sha != event.sha {
+				delivery.ambiguousSHA = true
+				ambiguous = true
+			}
+		}
+	}
+	projection.deliveries = append(projection.deliveries, modelDelivery{event: event, ambiguousSHA: ambiguous})
 }
 
 func sameModelSize(a, b *string) bool {

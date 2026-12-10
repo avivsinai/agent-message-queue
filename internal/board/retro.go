@@ -53,6 +53,8 @@ type RetroView struct {
 	Escapes     RetroEscapeSummary `json:"escapes"`
 	OwnerWait   *RetroOwnerWait    `json:"owner_wait,omitempty"`
 	OwnerAudits []OwnerAudit       `json:"owner_audits"`
+	// Reviews is nil unless the caller explicitly opts into typed review data.
+	Reviews *RetroReviewReport `json:"reviews,omitempty"`
 }
 
 type retroSamples struct {
