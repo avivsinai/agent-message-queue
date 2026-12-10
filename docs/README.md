@@ -80,4 +80,6 @@ syntax comes from the [generated CLI reference](cli.md).
 contains repository-specific instructions for coding agents, not the public
 CLI manual. The published [AMQ skill](../skills/amq-cli/SKILL.md) teaches agents
 how to use AMQ; the [spec skill](../skills/amq-spec/SKILL.md) adds a collaborative
-design workflow. [Release notes](../CHANGELOG.md) record version history.
+design workflow. The [quality-audit skill](../skills/amq-quality-audit/SKILL.md)
+adds an opt-in audit of delivered work when its board gate is due.
+[Release notes](../CHANGELOG.md) record version history.

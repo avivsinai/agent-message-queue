@@ -102,6 +102,7 @@ func retroPublishedAt(state board.Snapshot, cfg board.FileConfig, since string, 
 	}
 	view := state.Retro(now.Add(-period), now, cfg.Board)
 	if asJSON {
+		view.OwnerAudits = state.ProjectOwnerAudits()
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
 		err = enc.Encode(struct {

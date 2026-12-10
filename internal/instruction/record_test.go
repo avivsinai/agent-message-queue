@@ -176,6 +176,37 @@ func (f ownerFixture) captureCopyConflict(t *testing.T) {
 	}
 }
 
+func TestLookupSentRequiresOwnerOutboxOrigin(t *testing.T) {
+	f := newOwnerFixture(t, format.KindDecision, "owner decision")
+	if _, err := LookupSent(f.root, "", testMessageID); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.path, "agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.root.EnsureAgentDir(thread.HumanHandle, fsq.MailboxInboxCur); err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join("agents", thread.HumanHandle, "inbox", "cur"), f.data)
+	if _, err := LookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("inbox-only sent lookup error = %v", err)
+	}
+	if _, err := Lookup(f.root, "", testMessageID); err != nil {
+		t.Fatalf("general lookup must still read the owner inbox: %v", err)
+	}
+
+	f = newOwnerFixture(t, format.KindDecision, "agent-spoofed decision")
+	f.msg.Header.From = "agent"
+	data, err := f.msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(t, filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), data)
+	if _, err := LookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotOwner) {
+		t.Fatalf("agent-sent copy error = %v", err)
+	}
+}
+
 func TestParseID(t *testing.T) {
 	ns, id, err := ParseID("/queue/root#message-1")
 	if err != nil || ns != "/queue/root" || id != "message-1" {
