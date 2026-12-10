@@ -13,8 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
-// Regression (codex-lead review of 869b40ca): the CLI constructor omitted the
-// direct declaration path and rejected keep-conversation without a model.
+// The constructor preserves the direct config path and original reload source.
 func TestExecuteLaunchSeatReplaceConstructsModelDeclaration(t *testing.T) {
 	project, _ := launchCLIFixture(t, "demo")
 	path := filepath.Join(project, ".amq", "launch.json")
@@ -50,6 +49,16 @@ func TestExecuteLaunchSeatReplaceConstructsModelDeclaration(t *testing.T) {
 				}
 			} else if captured.ModelEdit != nil {
 				t.Fatalf("conversation-only request edited model: %+v", captured.ModelEdit)
+			}
+			if captured.ReloadConfig == nil {
+				t.Fatal("request cannot revalidate the unmodified declaration")
+			}
+			reloaded, reloadErr := captured.ReloadConfig()
+			if reloadErr != nil {
+				t.Fatal(reloadErr)
+			}
+			if got := reloaded.Agents[0].Command; !slices.Equal(got, []string{"claude", "--model", "old"}) {
+				t.Fatalf("reload did not restore the approved original: %q", got)
 			}
 			if after, readErr := os.ReadFile(path); readErr != nil || !bytes.Equal(after, original) {
 				t.Fatalf("constructor wrote declaration: %s err=%v", after, readErr)

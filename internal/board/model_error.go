@@ -33,7 +33,7 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 
 		}
 		msg := s.messageEnvelope(work.Key)
-		if msg.ContextError == "" && m.Known != nil {
+		if msg.Kind == format.KindTodo && msg.ContextError == "" && m.Known != nil {
 			if id, ok := msg.Context[format.TaskRefKey].(string); ok && id != "" && msg.Thread == format.DispatchThreadID(id) && m.Known[id] != "" && strings.ToLower(m.Known[id]) != "closed" {
 				work.BeadID, work.BeadTitle = id, msg.Subject
 			}
@@ -68,32 +68,36 @@ func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
 	if cmd := modelErrorInspectCommand(m, st, work); cmd != "" {
 		summary += "; inspect: " + cmd
 	}
-	handback := modelErrorHandBackCommands(work, st)
-	if handback != "" {
-		handback += "\n"
+	if st.Session != "" && validHandle(st.Handle) {
+		handback := modelErrorHandBackCommands(work, st)
+		if handback != "" {
+			handback += "\n"
+		}
+		swap := fmt.Sprintf("Model swap: %s\n", Quote([]string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"}))
+		return clean(stopLine) + "\n" + swap + handback + summary
 	}
-	return clean(stopLine) + "\n" + fmt.Sprintf("Model swap: %s\n", Quote([]string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"})) + handback + summary
+	return clean(stopLine) + "\n" + summary
 }
 
 func modelErrorHandBackCommands(work []openWorkAsk, st Station) string {
 	var commands []string
-	extra := 0
+	seen := map[string]bool{}
 	for _, ask := range work {
-		if ask.BeadID == "" {
-			continue
-		}
-		if len(commands) == 3 {
-			extra++
-			continue
-		}
 		requester := ask.Requester
-		if !validHandle(requester) || !validHandle(st.Handle) {
+		if ask.BeadID == "" || seen[ask.BeadID] {
+			continue
+		}
+		seen[ask.BeadID] = true
+		if len(commands) == 3 {
+			continue
+		}
+		if !validHandle(requester) || !validHandle(st.Handle) || st.Session == "" {
 			continue
 		}
 		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", ask.BeadID, "--me", requester, "--to", st.Handle, "--reason", "model outage"})))
 	}
-	if extra > 0 {
-		commands = append(commands, fmt.Sprintf("+%d more: amq-board check --json", extra))
+	if len(seen) > len(commands) {
+		commands = append(commands, fmt.Sprintf("+%d more: amq-board check --json", len(seen)-len(commands)))
 	}
 	return strings.Join(commands, "\n")
 }

@@ -111,9 +111,12 @@ func writeApprovedModelDeclaration(edit ModelDeclarationEdit, original ProjectCo
 	if !bytes.Equal(data, edit.OriginalContent) {
 		return edit, ProjectConfig{}, errors.New("model declaration changed since approval; retry without overwriting concurrent edits")
 	}
-	content, _, err := replaceModelDeclarationCommand(data, edit.Handle, edit.Role, edit.Command)
+	content, changed, err := replaceModelDeclarationCommand(data, edit.Handle, edit.Role, edit.Command)
 	if err != nil {
 		return edit, ProjectConfig{}, err
+	}
+	if !changed {
+		return edit, edit.Config, nil
 	}
 	written, err := fsq.WriteFileAtomicFollowLinks(filepath.Dir(path), filepath.Base(path), content, mode.Perm())
 	if err != nil {

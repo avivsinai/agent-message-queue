@@ -242,7 +242,9 @@ func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
 	if r.ExitCode == 0 || r.declarationEdit == nil || !r.declarationEdit.Written {
 		return r
 	}
-	if r.declarationDispatched(req) {
+	// The pane refused before dispatch and its prior ticket was restored; do
+	// not mistake that rollback for an indeterminate launch.
+	if r.Reason != "seat_state_changed" && r.declarationDispatched(req) {
 		return r
 	}
 	if err := RollbackModelDeclaration(*r.declarationEdit, req.Root); err != nil {
