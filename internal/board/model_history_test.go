@@ -52,7 +52,7 @@ func TestModelTaskJSONPreservesUnknownEvidence(t *testing.T) {
 }
 
 func TestModelFindingJSONHasRequiredMeasurementFields(t *testing.T) {
-	data, err := json.Marshal(ModelFinding{ModelStatus: ModelDeclaredUnconfirmed})
+	data, err := json.Marshal(ModelFinding{ModelStatus: ModelDeclaredUnconfirmed, LeadModel: "lead-model", LeadModelStatus: ModelDeclaredUnconfirmed})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,13 +60,13 @@ func TestModelFindingJSONHasRequiredMeasurementFields(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{"task", "model", "model_status", "model_reason", "miss", "msg_id", "round", "sev", "in_brief", "lead", "reviewed_at"} {
+	for _, field := range []string{"task", "model", "model_status", "model_reason", "miss", "msg_id", "round", "sev", "in_brief", "lead", "reviewed_at", "lead_model", "lead_model_status"} {
 		if _, ok := got[field]; !ok {
 			t.Errorf("missing finding field %q", field)
 		}
 	}
-	if len(got) != 11 {
-		t.Fatalf("finding fields = %d, want 11", len(got))
+	if len(got) != 13 {
+		t.Fatalf("finding fields = %d, want 13", len(got))
 	}
 	for _, field := range []string{"in_brief", "reviewed_at"} {
 		if string(got[field]) != "null" {

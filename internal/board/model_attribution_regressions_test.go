@@ -28,7 +28,7 @@ func TestModelAtIgnoresObservationsBeforeCurrentDeclaration(t *testing.T) {
 }
 
 func TestModelAtNormalizesIDsAndMatchesApprovedAliasFamilies(t *testing.T) {
-	if !matchesDeclaredModel(" Example-Model ", " example-model ") {
+	if !SameModel(" Example-Model ", " example-model ") {
 		t.Fatal("model ID normalization was not applied to both sides")
 	}
 	for name, test := range map[string]struct {
@@ -104,7 +104,7 @@ func TestModelAtMakesSameTimeModelConflictUnknown(t *testing.T) {
 func TestModelAtKeepsFutureInsideAnOpenRecordUnknown(t *testing.T) {
 	state, created := modelAttributionFixture(t, []team.SeatModel{{Model: "model-a", Since: "2026-01-02T04:00:00Z"}}, time.Time{})
 	got := state.ModelAt(usage.RosterKey{Session: "alpha", Handle: "alpha-1"}, created.Add(30*time.Minute))
-	if got.Status != ModelUnknown || got.Reason != "model_history_missing" {
-		t.Fatalf("future model declaration applied before its timestamp: %#v", got)
+	if got.Status != ModelUnknown || got.Reason != "model_history_missing" || got.Team != "alpha" || got.Repo == nil {
+		t.Fatalf("future model declaration hid declared seat facts: %#v", got)
 	}
 }

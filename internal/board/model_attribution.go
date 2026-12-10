@@ -51,19 +51,21 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 				missingHistory = true
 				continue
 			}
+			repo := record.Repo
+			result := ModelAttribution{
+				Status: ModelUnknown, Team: record.Name, Repo: &repo, RepoLabel: modelRepoName(&repo),
+			}
 			declared, ok := team.ModelAt(seatRecord, at)
 			if !ok {
-				return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
+				result.Reason = "model_history_missing"
+				return result
 			}
 			declared = NormalizeModelID(declared)
 			if declared == "" {
-				return ModelAttribution{Status: ModelUnknown, Reason: "declared_model_unavailable"}
+				result.Reason = "declared_model_unavailable"
+				return result
 			}
-			repo := record.Repo
-			result := ModelAttribution{
-				Model: declared, Status: ModelDeclaredUnconfirmed,
-				Team: record.Name, Repo: &repo, RepoLabel: modelRepoName(&repo),
-			}
+			result.Model, result.Status = declared, ModelDeclaredUnconfirmed
 			if s.Usage == nil {
 				return result
 			}
@@ -118,7 +120,7 @@ func (s Snapshot) confirmModel(result ModelAttribution, seat usage.RosterKey, at
 	if latest.IsZero() || model == "" {
 		return result
 	}
-	if !matchesDeclaredModel(result.Model, model) {
+	if !SameModel(result.Model, model) {
 		result.Model, result.Status, result.Reason = "", ModelUnknown, "model_mismatch"
 		return result
 	}
@@ -142,19 +144,6 @@ func modelDeclarationSince(seat team.Seat, at time.Time, declared string) time.T
 		}
 	}
 	return since.UTC()
-}
-
-func matchesDeclaredModel(declared, native string) bool {
-	declared, native = NormalizeModelID(declared), NormalizeModelID(native)
-	if declared == native {
-		return true
-	}
-	// SHORTCUT: fixed alias family table; a new family needs one line.
-	switch declared {
-	case "opus", "sonnet", "haiku", "fable":
-		return strings.HasPrefix(native, "claude-"+declared+"-")
-	}
-	return false
 }
 
 func (s Snapshot) nativeConversations() []Conversation {

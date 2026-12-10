@@ -29,9 +29,10 @@ type ModelsWindow struct {
 }
 
 type ModelQuality struct {
-	Model                string          `json:"model"`
-	Team                 string          `json:"team"`
-	Seat                 string          `json:"seat"`
+	Model string `json:"model"`
+	Team  string `json:"team"`
+	// Seat is omitted for the aggregate model/team/size report rows.
+	Seat                 string          `json:"seat,omitempty"`
 	Size                 string          `json:"size"`
 	ConfirmedN           *int            `json:"confirmed_n"`
 	DeclaredUnconfirmedN *int            `json:"declared_unconfirmed_n"`

@@ -11,11 +11,40 @@ func NormalizeModelID(model string) string {
 	return strings.ToLower(strings.TrimSpace(model))
 }
 
+// SameModel compares normalized model IDs. A declared Claude alias and a
+// native full ID in its family describe the same model; other IDs compare
+// exactly. Two full IDs never collapse into a family or prefix match.
+func SameModel(a, b string) bool {
+	a, b = NormalizeModelID(a), NormalizeModelID(b)
+	if a == "" || b == "" {
+		return false
+	}
+	if a == b {
+		return true
+	}
+	// SHORTCUT: fixed alias family table; a new family needs one line.
+	switch a {
+	case "opus", "sonnet", "haiku", "fable":
+		return strings.HasPrefix(b, "claude-"+a+"-")
+	}
+	switch b {
+	case "opus", "sonnet", "haiku", "fable":
+		return strings.HasPrefix(a, "claude-"+b+"-")
+	}
+	return false
+}
+
 const (
 	ModelConfirmed           = "confirmed"
 	ModelDeclaredUnconfirmed = "declared_unconfirmed"
 	ModelUnknown             = "unknown"
 )
+
+// ModelAttributionUsable limits rate denominators to known model evidence.
+// Unknown, mismatch, and empty-model rows never enter these metrics.
+func ModelAttributionUsable(model, status string) bool {
+	return NormalizeModelID(model) != "" && (status == ModelConfirmed || status == ModelDeclaredUnconfirmed)
+}
 
 // ModelHistory carries the report and its per-task evidence. Only typed
 // message timestamps populate the times; a nil time or verdict stays unknown.
@@ -50,18 +79,23 @@ type ModelTask struct {
 	Audited      bool       `json:"audited"`
 }
 
-// ModelFinding is a typed model-quality tag on a reviewed task. A finding
-// without a real review timestamp cannot enter a clock-bounded measurement.
+// ModelFinding is a typed model-quality tag on a reviewed task. Model and
+// ModelStatus are the worker attribution shared with ModelTask by exact task
+// ID. LeadModel and LeadModelStatus describe only the reviewer at review time;
+// report rates and gates never group by the reviewer model. A finding without
+// a real review timestamp cannot enter a clock-bounded measurement.
 type ModelFinding struct {
-	Task        string     `json:"task"`
-	Model       string     `json:"model"`
-	ModelStatus string     `json:"model_status,omitempty"`
-	ModelReason string     `json:"model_reason"`
-	Miss        string     `json:"miss"`
-	MsgID       string     `json:"msg_id"`
-	Round       int        `json:"round"`
-	Severity    string     `json:"sev"`
-	InBrief     *bool      `json:"in_brief"`
-	Lead        string     `json:"lead"`
-	ReviewedAt  *time.Time `json:"reviewed_at"`
+	Task            string     `json:"task"`
+	Model           string     `json:"model"`
+	ModelStatus     string     `json:"model_status,omitempty"`
+	ModelReason     string     `json:"model_reason"`
+	LeadModel       string     `json:"lead_model,omitempty"`
+	LeadModelStatus string     `json:"lead_model_status,omitempty"`
+	Miss            string     `json:"miss"`
+	MsgID           string     `json:"msg_id"`
+	Round           int        `json:"round"`
+	Severity        string     `json:"sev"`
+	InBrief         *bool      `json:"in_brief"`
+	Lead            string     `json:"lead"`
+	ReviewedAt      *time.Time `json:"reviewed_at"`
 }
