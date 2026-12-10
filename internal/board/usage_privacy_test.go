@@ -154,6 +154,17 @@ func fixtureNativeSnapshot() Snapshot {
 					"sha": strings.Repeat("a", 40), "size": "S",
 				},
 			},
+			"history-unattributed-fixture": {
+				Key: "history-unattributed-fixture", ID: "fixture-model-unattributed-delivery", Session: "fixture-coop",
+				From: "fixture-undeclared-seat", To: []string{"fixture-coop-lead"},
+				Thread: "p2p/fixture-coop-lead__fixture-undeclared-seat", Kind: "delivered",
+				Created: at.Add(-5 * time.Minute).Format(time.RFC3339Nano),
+				Labels:  []string{"task:privacy-unattributed-task"},
+				Context: map[string]any{
+					"event": "delivered", "task": "privacy-unattributed-task",
+					"sha": strings.Repeat("b", 40), "size": "S",
+				},
+			},
 		},
 		Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{},
 		Withdrawals: map[string]string{}, Facts: map[string]AliasFact{},
@@ -215,8 +226,8 @@ func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[strin
 	if len(history.Report.Models) != 1 || history.Report.Models[0].Tasks.AwaitingReview != 1 {
 		t.Fatalf("privacy fixture did not project an awaiting-review task: models=%+v tasks=%+v", history.Report.Models, history.Tasks)
 	}
-	if len(history.Tasks) != 1 {
-		t.Fatalf("history privacy fixture projected %d tasks, want one", len(history.Tasks))
+	if len(history.Tasks) != 2 || history.Report.Unattributed == nil || len(history.Report.Notes) == 0 {
+		t.Fatalf("history privacy fixture lost unattributed diagnostics: models=%+v tasks=%+v", history.Report.Models, history.Tasks)
 	}
 	// The full repository path is approved only for task-detail JSON.
 	repo := "/fixture/native/model-task-repository"
@@ -300,8 +311,8 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	if len(snapshot.ModelObservations) != 1 || snapshot.ModelObservations[0].ConversationID != fixtureNativeSessionID {
 		t.Fatal("privacy fixture did not retain its native observation")
 	}
-	if len(history.Tasks) != 1 {
-		t.Fatal("privacy fixture did not project its typed model event")
+	if len(history.Tasks) != 2 {
+		t.Fatal("privacy fixture did not project its typed model events")
 	}
 	for _, name := range []string{"models/html", "models/json", "models/text"} {
 		if faces[name] == nil {
