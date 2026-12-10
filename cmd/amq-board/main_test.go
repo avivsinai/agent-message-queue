@@ -26,24 +26,42 @@ const floodEnv = "AMQ_BOARD_TEST_FLOOD"
 // The CLI owns .amqrc resolution for both a quiet check and a notify pass;
 // Check stays pure and its default claim remedy remains backward-compatible.
 func TestFloorDispatchNextReadsProjectLead(t *testing.T) {
-	base := t.TempDir()
-	root := filepath.Join(base, "session1")
-	if err := os.Mkdir(root, 0700); err != nil {
+	project := t.TempDir()
+	base := filepath.Join(project, ".agent-mail")
+	if err := os.Mkdir(base, 0700); err != nil {
 		t.Fatal(err)
 	}
 	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := board.NewStore(root, identity, "00112233445566778899aabbccddeeff")
+	store, err := board.NewStore(base, identity, "00112233445566778899aabbccddeeff")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(base, ".amqrc"), []byte(`{"dispatch":{"lead":"claude"}}`), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if enabled, err := floorDispatchNext(store); err != nil || !enabled {
-		t.Fatalf("project dispatch.lead did not enable the coordinated remedy: enabled=%v err=%v", enabled, err)
+	path := filepath.Join(project, ".amqrc")
+	for _, tc := range []struct {
+		name string
+		body []byte
+		want bool
+	}{
+		{name: "configured", body: []byte(`{"dispatch":{"lead":"claude"}}`), want: true},
+		{name: "unset", body: []byte(`{"root":".agent-mail"}`)},
+		{name: "missing"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if len(tc.body) > 0 {
+				if err := os.WriteFile(path, tc.body, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if enabled, err := floorDispatchNext(store); err != nil || enabled != tc.want {
+				t.Fatalf("project dispatch lead: enabled=%v want=%v err=%v", enabled, tc.want, err)
+			}
+		})
 	}
 }
 

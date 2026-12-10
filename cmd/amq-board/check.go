@@ -159,24 +159,20 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 // floorDispatchNext reads the local project file afresh on every pass. Route
 // configuration is reason wording, not a new durable board authority.
 func floorDispatchNext(store board.Store) (bool, error) {
-	// root = BaseRoot for base mails, BaseRoot/session for child mails.
-	// The board extension layout provides the already store-bound session.
-	root := filepath.Dir(store.Dir)
-	for i := 0; i < 2; i++ {
-		root = filepath.Dir(root)
+	if store.BaseRoot == "" {
+		return false, nil
 	}
-	if root != store.BaseRoot {
-		root = filepath.Join(store.BaseRoot, filepath.Base(root))
-	}
-	cfg, err := (route.Walker{}).FindAmqrcForRoot(root)
+	cfg, err := (route.Walker{}).FindAmqrcForRoot(store.BaseRoot)
 	if errors.Is(err, route.ErrAmqrcNotFound) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	// Unset dispatch retains the timeless fallback; do not let a missing
+	// optional command make an otherwise healthy board check fail.
 	lead, err := cfg.DispatchLead()
-	return err == nil && lead != "", err
+	return err == nil && lead != "", nil
 }
 
 // floorPullWork leaves the ordinary published floor check offline. Before a
