@@ -16,7 +16,7 @@ func TestNotifyModelErrorDedupesRetriesUntilCompletionOrModelChange(t *testing.T
 	now := time.Date(2026, time.December, 10, 6, 45, 0, 0, time.UTC)
 	plan.Now = func() time.Time { return now }
 	stop := ModelStop{SessionID: "seat", Model: "kimi", Class: "connection", Detail: "HTTP 503 Service Unavailable", Retry: true}
-	model := Model{PublishedAt: now, GeneratedAt: now, Stations: []Station{{Session: "s1", Handle: "amit3", State: StationModelError, ModelStop: stop}}}
+	model := Model{PublishedAt: now, GeneratedAt: now, Stations: []Station{{Session: "s1", Handle: "worker", State: StationModelError, ModelStop: stop}}}
 	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
 	for i := 0; i < 4; i++ {
 		stop.At = now
@@ -27,6 +27,14 @@ func TestNotifyModelErrorDedupesRetriesUntilCompletionOrModelChange(t *testing.T
 			t.Fatalf("retry %d sent another notice: calls=%d err=%v notice=%v", i, len(r.calls), report.Err, report.NoticeErr)
 		}
 		now = now.Add(2 * time.Minute)
+		if i == 1 {
+			model.Stations[0].ModelStop = ModelStop{SessionID: "seat", Model: "kimi"}
+			model.Stations[0].State = StationDialog
+			if report := Notify(context.Background(), plan); report.NoticeErr != nil || len(r.calls) != 1 {
+				t.Fatalf("in-flight/dialog pass repeated or cleared the outage: %+v %v", r.calls, report.NoticeErr)
+			}
+			model.Stations[0].State = StationModelError
+		}
 	}
 	stop = ModelStop{SessionID: "seat", Model: "kimi", Completed: true}
 	model.Stations[0].ModelStop = stop
@@ -54,10 +62,12 @@ func TestNotifyModelErrorMigratesUnambiguousLegacyNotice(t *testing.T) {
 	now := time.Date(2026, time.December, 10, 6, 45, 0, 0, time.UTC)
 	plan.Now = func() time.Time { return now }
 	stop := ModelStop{SessionID: "seat", Model: "kimi", Class: "connection", Detail: "HTTP 503", Retry: true}
-	model := Model{PublishedAt: now, GeneratedAt: now, Stations: []Station{{Session: "s1", Handle: "amit3", State: StationModelError, ModelStop: stop}}}
+	model := Model{PublishedAt: now, GeneratedAt: now, Stations: []Station{{Session: "s1", Handle: "worker", State: StationModelError, ModelStop: stop}, {Session: "s1", Handle: "worker2", State: StationModelError, ModelStop: stop}}}
 	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
-	legacy := Problem{Kind: ProblemSeatModelError, Session: "s1", Handle: "amit3", modelStop: stop}
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{plan.deliveredPair(legacyModelErrorIncident(legacy), "lead"): now}); err != nil {
+	legacy := Problem{Kind: ProblemSeatModelError, Session: "s1", Handle: "worker", modelStop: stop}
+	other := legacy
+	other.Handle = "worker2"
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{plan.deliveredPair(legacy.Incident(), "lead"): now, plan.deliveredPair(legacy.Incident(), "alt"): now, plan.deliveredPair(other.Incident(), "lead"): now}); err != nil {
 		t.Fatal(err)
 	}
 	if report := Notify(context.Background(), plan); report.NoticeErr != nil || len(r.calls) != 0 {

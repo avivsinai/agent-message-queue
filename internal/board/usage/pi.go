@@ -240,7 +240,7 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		case readDone:
 			acct.Read++
 			for _, path := range fl.recordedPaths {
-				stop := PiModelStop{SessionID: read.id, Completed: read.completed, Model: read.model}
+				stop := PiModelStop{SessionID: read.id, Completed: read.completed, Model: read.finalModel}
 				if read.modelError != "" {
 					class := classifyPiModelError(read.modelError, read.modelErrorReason)
 					stop.Detail = modelErrorDetail(read.modelError)
@@ -376,6 +376,7 @@ func (e *piEntries) owner(c *piCount) string {
 type piFileRead struct {
 	id, unknown      string
 	model            string
+	finalModel       string
 	modelError       string
 	modelErrorReason string
 	modelErrorAt     time.Time
@@ -465,17 +466,19 @@ func readPiSession(f *os.File, since time.Time, eligible Eligible, b *budget, pr
 			var row struct {
 				Type      string
 				Timestamp string
-				Message   struct{ Role, StopReason, ErrorMessage string }
+				Message   struct{ Role, StopReason, ErrorMessage, Model string }
 				Error     string
 			}
 			if json.Unmarshal(raw, &row) == nil && row.Type == "message" && row.Message.Role == "assistant" {
 				switch row.Message.StopReason {
 				case "error":
+					read.finalModel = row.Message.Model
 					read.modelError = row.Message.ErrorMessage
 					read.modelErrorReason = row.Error
 					read.modelErrorAt, _ = time.Parse(time.RFC3339Nano, row.Timestamp)
 				case "stop", "toolUse":
 					// Tool use ends the assistant message, not the turn.
+					read.finalModel = row.Message.Model
 					read.completed = row.Message.StopReason == "stop"
 				}
 			}

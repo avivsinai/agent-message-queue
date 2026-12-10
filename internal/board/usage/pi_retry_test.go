@@ -80,8 +80,9 @@ func TestPiModelStopRequiresAffirmativeCompletion(t *testing.T) {
 	if err := os.WriteFile(path, []byte(header+"\n"+errorRow+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	previous := `{"type":"message","timestamp":"` + testNow.Add(-2*time.Minute).Format(time.RFC3339) + `","message":{"role":"assistant","model":"old-model","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"toolUse"}}`
 	current := `{"type":"message","timestamp":"` + testNow.Add(-time.Minute).Format(time.RFC3339) + `","message":{"role":"assistant","model":"kimi","usage":{"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"totalTokens":0},"stopReason":"error","errorMessage":"HTTP 502 Bad Gateway"}}`
-	if err := os.WriteFile(path, []byte(header+"\n"+current+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(header+"\n"+previous+"\n"+current+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	report := Read(Config{Homes: map[string][]string{Pi: {filepath.Dir(home)}}, SessionFiles: map[string][]string{Pi: {path}}}, testNow, demoRoots, Mapping{{Harness: Pi, ID: "seat"}: {Session: "s1", Handle: "worker"}})
