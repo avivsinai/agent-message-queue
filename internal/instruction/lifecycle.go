@@ -90,6 +90,7 @@ type Lifecycle struct {
 type Projection struct {
 	Record    Record    `json:"record"`
 	Lifecycle Lifecycle `json:"lifecycle"`
+	Err       error     `json:"-"`
 }
 
 type ownerMessage struct {
@@ -113,8 +114,8 @@ func Project(root *fsq.DeliveryRoot, namespace, id string) (Record, Lifecycle, e
 }
 
 // ProjectAll reads one header-filtered history snapshot, then projects every
-// original owner instruction or capture. A lifecycle reference to a missing or
-// non-instruction record is an explicit conflict, not an empty result.
+// original owner instruction or capture. Per-record failures set Projection.Err;
+// only a whole-history scan failure returns an error.
 func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 	history, err := scanInstructionHistory(root)
 	if err != nil {
@@ -131,14 +132,14 @@ func ProjectAll(root *fsq.DeliveryRoot) ([]Projection, error) {
 		if errors.Is(err, ErrNotRecord) && !history.requiredIDs[id] {
 			continue
 		}
+		projection := Projection{Record: record}
 		if err != nil {
-			return nil, fmt.Errorf("%w: project %s: %v", ErrConflict, id, err)
+			projection.Err = fmt.Errorf("%w: lookup: %v", ErrConflict, err)
+			out = append(out, projection)
+			continue
 		}
-		lifecycle, err := projectMessages(root, record, history.messages)
-		if err != nil {
-			return nil, fmt.Errorf("project %s: %w", id, err)
-		}
-		out = append(out, Projection{Record: record, Lifecycle: lifecycle})
+		projection.Lifecycle, projection.Err = projectMessages(root, record, history.messages)
+		out = append(out, projection)
 	}
 	return out, nil
 }
@@ -293,69 +294,66 @@ func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
 func scanInstructionHistory(root *fsq.DeliveryRoot) (instructionHistory, error) {
 	history := instructionHistory{recordIDs: map[string]bool{}, requiredIDs: map[string]bool{}}
 	byID := map[string]ownerMessage{}
-	agents, err := root.ReadDir("agents")
-	if errors.Is(err, os.ErrNotExist) {
-		return history, nil
-	}
-	if err != nil {
-		return instructionHistory{}, err
-	}
-	slices.SortFunc(agents, func(a, b os.DirEntry) int { return strings.Compare(a.Name(), b.Name()) })
-	for _, agent := range agents {
-		if !agent.IsDir() || fsq.ValidateHandle(agent.Name()) != nil {
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
+		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
+		entries, err := root.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		handle := agent.Name()
-		leaves := []fsq.MailboxLeaf{fsq.MailboxOutboxSent}
-		if handle == thread.HumanHandle {
-			leaves = []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent}
+		if err != nil {
+			return instructionHistory{}, err
 		}
-		for _, leaf := range leaves {
-			dir := fsq.MailboxRootRelativePath(handle, leaf)
-			entries, err := root.ReadDir(dir)
-			if errors.Is(err, os.ErrNotExist) {
+		for _, entry := range entries {
+			name := entry.Name()
+			if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
 				continue
 			}
+			header, err := format.ReadHeaderFileRoot(root, filepath.Join(dir, name))
 			if err != nil {
-				return instructionHistory{}, err
+				return instructionHistory{}, fmt.Errorf("read owner instruction history %s: %w", name, err)
 			}
-			for _, entry := range entries {
-				name := entry.Name()
-				if entry.IsDir() || filepath.Ext(name) != ".md" || strings.HasPrefix(name, ".") {
-					continue
-				}
-				header, err := format.ReadHeaderFileRoot(root, filepath.Join(dir, name))
-				if err != nil {
-					return instructionHistory{}, fmt.Errorf("read owner instruction history %s: %w", name, err)
-				}
-				_, lifecycle := header.Context[LifecycleContext]
-				_, capture := header.Context[CaptureContext]
-				if handle == thread.HumanHandle && (header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent) {
-					history.recordIDs[header.ID] = true
-				}
-				if lifecycle && len(header.Refs) > 0 {
-					history.recordIDs[header.Refs[0]] = true
-					history.requiredIDs[header.Refs[0]] = true
-				}
-				withdrawal := handle == thread.HumanHandle && header.Kind == format.KindDecision && slices.Contains(header.Labels, "standing-order-withdrawn")
-				if !lifecycle && !withdrawal {
-					continue
-				}
-				message, err := format.ReadMessageFileRoot(root, filepath.Join(dir, name))
-				if err != nil {
-					return instructionHistory{}, fmt.Errorf("read owner instruction history %s: %w", name, err)
-				}
-				if id := strings.TrimSuffix(name, ".md"); message.Header.ID != id {
-					return instructionHistory{}, fmt.Errorf("%w: filename and message ID differ for %s", ErrConflict, name)
-				}
-				current, found := byID[message.Header.ID]
-				if found && !reflect.DeepEqual(current.message, message) {
-					return instructionHistory{}, fmt.Errorf("%w: conflicting delivery copies for %s", ErrConflict, message.Header.ID)
-				}
-				current.message = message
-				current.senderOutbox = current.senderOutbox || handle == message.Header.From && leaf == fsq.MailboxOutboxSent
-				byID[message.Header.ID] = current
+			_, lifecycle := header.Context[LifecycleContext]
+			_, capture := header.Context[CaptureContext]
+			if leaf == fsq.MailboxOutboxSent && header.From == thread.HumanHandle && header.FromProject == "" &&
+				(header.Kind == format.KindTodo || header.Kind == format.KindDecision || capture && header.Kind == format.KindEvent) {
+				history.recordIDs[header.ID] = true
 			}
+			if lifecycle && len(header.Refs) > 0 {
+				history.recordIDs[header.Refs[0]] = true
+				history.requiredIDs[header.Refs[0]] = true
+			}
+			if !lifecycle && !slices.Contains(header.Labels, "standing-order-withdrawn") {
+				continue
+			}
+			message, err := format.ReadMessageFileRoot(root, filepath.Join(dir, name))
+			if err != nil {
+				return instructionHistory{}, fmt.Errorf("read owner instruction history %s: %w", name, err)
+			}
+			if id := strings.TrimSuffix(name, ".md"); message.Header.ID != id {
+				return instructionHistory{}, fmt.Errorf("%w: filename and message ID differ for %s", ErrConflict, name)
+			}
+			current, found := byID[message.Header.ID]
+			if found && !reflect.DeepEqual(current.message, message) {
+				return instructionHistory{}, fmt.Errorf("%w: conflicting delivery copies for %s", ErrConflict, message.Header.ID)
+			}
+			current.message = message
+			if lifecycle {
+				// Other agents can have large outboxes. The user copy names the
+				// immutable ID and actual sender, so their outbox read is O(1).
+				outboxPath := filepath.Join("agents", message.Header.From, "outbox", "sent", name)
+				senderMessage, err := format.ReadMessageFileRoot(root, outboxPath)
+				switch {
+				case err == nil:
+					if !reflect.DeepEqual(senderMessage, message) {
+						return instructionHistory{}, fmt.Errorf("%w: sender outbox differs for %s", ErrConflict, message.Header.ID)
+					}
+					current.senderOutbox = true
+				case errors.Is(err, os.ErrNotExist):
+				default:
+					return instructionHistory{}, fmt.Errorf("read lifecycle sender outbox %s: %w", name, err)
+				}
+			}
+			byID[message.Header.ID] = current
 		}
 	}
 	for _, message := range byID {

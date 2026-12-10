@@ -52,6 +52,8 @@ type instructionCLIResult struct {
 }
 
 func TestInstructionLifecycleCLI(t *testing.T) {
+	t.Setenv(envClaudeSession, "")
+	t.Setenv("CODEX_THREAD_ID", "")
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)

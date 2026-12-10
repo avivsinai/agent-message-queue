@@ -515,6 +515,66 @@ func TestLifecycleRejectsActorAndEnvelopeMismatch(t *testing.T) {
 	}
 }
 
+func TestProjectAllIgnoresPeerTodosInOwnerInbox(t *testing.T) {
+	fixture, first := newLifecycleRecord(t, "first real record\n")
+	legacy := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "second-real-record",
+		From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: CaptureThread,
+		Created: first.ObservedAt.Add(time.Second).Format(time.RFC3339Nano), Kind: format.KindDecision}, Body: "second real record\n"}
+	writeLifecycleMessage(t, fixture.root, legacy)
+	peer := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "peer-request",
+		From: "coder", To: []string{thread.HumanHandle}, Thread: "p2p/coder__user",
+		Created: first.ObservedAt.Add(2 * time.Second).Format(time.RFC3339Nano), Kind: format.KindTodo}, Body: "peer work\n"}
+	data, err := peer.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.DeliverToInbox(fixture.root, thread.HumanHandle, peer.Header.ID+".md", data); err != nil {
+		t.Fatal(err)
+	}
+	projections, err := ProjectAll(fixture.root)
+	if err != nil || len(projections) != 2 {
+		t.Fatalf("peer todo poisoned ProjectAll: %#v, %v", projections, err)
+	}
+	for _, projection := range projections {
+		if projection.Record.MessageID == peer.Header.ID || projection.Err != nil {
+			t.Fatalf("unexpected peer projection: %#v", projection)
+		}
+	}
+}
+
+func TestProjectAllKeepsConflictsOnTheirOwnRecord(t *testing.T) {
+	fixture, first := newLifecycleRecord(t, "bad record\n")
+	second := addLifecycleRecord(t, fixture, "good-record", "good record\n", first.ObservedAt.Add(time.Second))
+	bad := newTestAction(ActionResolve, "lead", first.EventID)
+	bad.ExpectedID, bad.State = "stale-current", StateDone
+	message, err := actionMessage(bad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeLifecycleMessage(t, fixture.root, message)
+	projections, err := ProjectAll(fixture.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(projections) != 2 {
+		t.Fatalf("ProjectAll returned %d records", len(projections))
+	}
+	for _, projection := range projections {
+		switch projection.Record.MessageID {
+		case first.EventID:
+			if projection.Err == nil {
+				t.Fatal("bad record lost its conflict")
+			}
+		case second.EventID:
+			if projection.Err != nil || projection.Lifecycle.State != StateUnpromoted {
+				t.Fatalf("good record inherited conflict: %#v", projection)
+			}
+		default:
+			t.Fatalf("unexpected projection: %#v", projection)
+		}
+	}
+}
+
 func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
 	fixture, first := newLifecycleRecord(t, "resolved instruction\n")
 	promotion := newTestAction(ActionPromote, "lead", first.EventID)
@@ -546,6 +606,44 @@ func TestProjectAllUsesOriginalIDsAndReturnsResolverActor(t *testing.T) {
 		byID[first.EventID].Lifecycle.State != StateDone || byID[first.EventID].Lifecycle.Actor != "coder" ||
 		byID[second.EventID].Lifecycle.State != StateUnpromoted || byID[legacy.Header.ID].Lifecycle.State != StateOpen {
 		t.Fatalf("ProjectAll = %#v", projections)
+	}
+}
+
+func TestLifecycleCopyOnlyInOwnerInboxIsIgnored(t *testing.T) {
+	root, input, _, current := promotedFixture(t, "lead", "coder")
+	done := newTestAction(ActionResolve, "coder", input.EventID)
+	done.ExpectedID, done.State = current.CurrentID, StateDone
+	message, err := actionMessage(done)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := message.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, done.MessageID+".md", data); err != nil {
+		t.Fatal(err)
+	}
+	_, lifecycle, err := Project(root, "", input.EventID)
+	if err != nil || lifecycle.State != StateOpen {
+		t.Fatalf("inbox-only copy resolved instruction = %#v, %v", lifecycle, err)
+	}
+	projections, err := ProjectAll(root)
+	if err != nil || len(projections) != 1 || projections[0].Err != nil || projections[0].Lifecycle.State != StateOpen {
+		t.Fatalf("inbox-only batch projection = %#v, %v", projections, err)
+	}
+}
+
+func TestLifecycleIgnoresUnrelatedAgentOutboxes(t *testing.T) {
+	root, input, _, _ := promotedFixture(t, "lead", "coder")
+	if err := root.EnsureAgentDirsSynced("other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.WriteFileAtomic(filepath.Join("agents", "other", "outbox", "sent"), "broken-unrelated.md", []byte("not a message"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := Project(root, "", input.EventID); err != nil {
+		t.Fatalf("unrelated agent outbox was scanned: %v", err)
 	}
 }
 
@@ -605,5 +703,10 @@ func writeLifecycleMessage(t *testing.T, root *fsq.DeliveryRoot, message format.
 	}
 	if _, err := root.WriteFileAtomic(filepath.Join("agents", message.Header.From, "outbox", "sent"), message.Header.ID+".md", data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	if message.Header.From != thread.HumanHandle && message.Header.Thread == CaptureThread {
+		if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, message.Header.ID+".md", data); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
