@@ -70,6 +70,7 @@ func main() {
 	}{Messages: []message{}}
 	if sinceArg(os.Args) == "100.000000" {
 		response.Messages = []message{
+			{TS: "100.000002", Sender: "Alice Example", Text: text, Subtype: "thread_broadcast"},
 			{TS: "100.000002", Sender: "Alice Example", Text: text},
 			{TS: "99.999999", Sender: "Alice Example", Text: "old reply must not arrive"},
 			{TS: "100.000003", Sender: "Another Sender", Text: "sender filter must exclude this"},

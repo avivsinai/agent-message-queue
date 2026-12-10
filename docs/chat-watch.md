@@ -63,9 +63,9 @@ On success, the reader returns one JSON object with a required `msgs` array:
 
 `ts` and `sender` are required. `text` is a string and may be empty.
 `thread_ts` is optional; when present it identifies the thread root in the
-same decimal timestamp format. `subtype` may be empty, omitted, `message`, or
-`bot_message`. Other JSON fields are rejected. Other event types, such as a
-join, edit or deletion, are ignored without a notice. So are entries with no
+same decimal timestamp format. `subtype` may be empty, omitted, `message`,
+`bot_message`, or `thread_broadcast`. Other JSON fields are rejected. Other
+event types, such as a join, edit or deletion, are ignored without a notice. So are entries with no
 visible sender. An invalid timestamp still fails the group read. A reader should
 normalize provider history itself, including attachments: an attachment with
 no text can be represented by a generic message with an empty text string.
@@ -77,8 +77,9 @@ its configured root. Different watches with the same conversation and thread
 share one read even when their sender filters, self-filters, recipients or
 saved cursors differ. The smallest relevant cursor supplies the group read.
 A matching channel reply exposed twice, once as a broadcast and once as a
-thread result, produces one response for that conversation timestamp. The
-reader must preserve the provider's canonical spelling of each timestamp
+thread result, produces one response for that conversation timestamp. A
+deliverable copy takes precedence over an unusable copy in either input order.
+The reader must preserve the provider's canonical spelling of each timestamp
 across the broadcast and thread copies.
 
 `--from` and `--exclude-self` match the reader's `sender` string

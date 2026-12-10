@@ -13,6 +13,15 @@ type BatchPlan struct {
 	Next    map[string]string
 }
 
+func deliverableMessage(m Message) bool {
+	switch m.Subtype {
+	case "", "message", "bot_message", "thread_broadcast":
+	default:
+		return false
+	}
+	return normalizer(m.Sender) != ""
+}
+
 // selectReplies plans one at-least-once notification per matched watch. A
 // boundary counts only messages after that watch's saved cursor. Other
 // filters affect content, not that boundary: at most MaxRepliesPerNotice
@@ -38,8 +47,12 @@ func selectReplies(watches []Watch, messages []Message) (BatchPlan, error) {
 			unique = append(unique, m)
 			continue
 		}
-		// Keep a retimed thread copy over the root copy when duplicates differ.
-		if m.ThreadTS != "" && m.ThreadTS != m.Timestamp && unique[len(unique)-1].ThreadTS == m.Timestamp {
+		kept := unique[len(unique)-1]
+		deliverable, keptDeliverable := deliverableMessage(m), deliverableMessage(kept)
+		// Reader event order must not hide a deliverable reply behind an
+		// unusable copy. Otherwise prefer the retimed thread metadata.
+		if deliverable && !keptDeliverable ||
+			deliverable == keptDeliverable && m.ThreadTS != "" && m.ThreadTS != m.Timestamp && kept.ThreadTS == m.Timestamp {
 			unique[len(unique)-1] = m
 		}
 	}
@@ -56,7 +69,7 @@ func selectReplies(watches []Watch, messages []Message) (BatchPlan, error) {
 			if compareTS(m.Timestamp, next) > 0 {
 				next = m.Timestamp
 			}
-			if m.Subtype != "" && m.Subtype != "message" && m.Subtype != "bot_message" || normalizer(m.Sender) == "" {
+			if !deliverableMessage(m) {
 				continue
 			}
 			if w.ThreadTS != "" && m.ThreadTS != w.ThreadTS {

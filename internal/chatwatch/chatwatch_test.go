@@ -314,6 +314,22 @@ func TestSelectRepliesFiltersExactTimestampsAndBounds(t *testing.T) {
 	if got := preview("first\u202esecond\u2066third\u2069", 64); got != "firstsecondthird" {
 		t.Fatalf("bidi controls reached a preview: %q", got)
 	}
+	broadcast := Message{Timestamp: "201.000000", Sender: "Alice Example", Text: "visible reply", Subtype: "thread_broadcast"}
+	ordinary := Message{Timestamp: "201.000000", Sender: "Alice Example", Text: "visible reply", Subtype: "message"}
+	for _, test := range []struct {
+		name     string
+		messages []Message
+	}{
+		{name: "broadcast_first", messages: []Message{broadcast, ordinary}},
+		{name: "ordinary_first", messages: []Message{ordinary, broadcast}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			plan, err := selectReplies([]Watch{plain}, test.messages)
+			if err != nil || len(plan.ByWatch[plain.ID]) != 1 || plan.ByWatch[plain.ID][0].Text != "visible reply" || plan.Next[plain.ID] != "201.000000" {
+				t.Fatalf("duplicate ordering lost a real reply: %+v (%v)", plan, err)
+			}
+		})
+	}
 
 	selfOnly := testSpec(r)
 	selfOnly.ExcludeSelf = "my-bot"
