@@ -451,6 +451,9 @@ func mergeLaunchIdentity(entry *board.RosterEntry, identity *identity, observed 
 		return
 	}
 	if identity.Launch == nil {
+		if !entry.StartedAt.IsZero() && entry.StartedAt.Equal(start) && entry.Model == "" {
+			return
+		}
 		if !entry.StartedAt.IsZero() || entry.Model != "" {
 			entry.LaunchIdentityConflict = true
 		}
