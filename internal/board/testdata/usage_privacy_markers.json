@@ -494,6 +494,7 @@
     "Snapshot.NotifierHandle": false,
     "Snapshot.ProjectID": false,
     "Snapshot.ProjectsDigest": false,
+    "Snapshot.RemovableWorktrees[0].Label": true,
     "Snapshot.Schema": false,
     "Snapshot.Status.Coverage[0].Coverage.Detail": false,
     "Snapshot.Status.Coverage[0].Coverage.Scope": false,
