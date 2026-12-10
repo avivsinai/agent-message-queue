@@ -50,7 +50,6 @@ const (
 // the post proves. Only a post the transport did not send is unsent, and
 // the late-reply sweep may make it again (resendFinal) under the same key.
 func (s *Agent) publishFinal(eventID, channel, text string) string {
-	text = buzzText(text)
 	s.stopWorking(channel)
 	result, err := s.post(finalKey(eventID), channel, text)
 	if eventID == "" || channel == "" || strings.TrimSpace(text) == "" {
@@ -65,8 +64,9 @@ const frameBudget = relay.DefaultMaxOutbound - 1024
 
 // buzzText is a session's reply text as Buzz takes it: no textual mentions,
 // and short enough for the relay frame, cut by mirror.CutAt where it is not.
-// Unmention runs first because its word joiners count toward the bound. The
-// machine agent's own texts (channel names, notes) do not pass through it.
+// Unmention runs first because its word joiners count toward the bound. Only
+// the session reply paths call it (mailbox final and status replies, late
+// replies and their resend); the machine agent's own texts stay as written.
 func buzzText(text string) string {
 	text = mirror.Unmention(text)
 	fits := func(text string) bool {

@@ -267,7 +267,7 @@ func (s *Agent) sayReply(r *boundTurn, replyID, text string) (remoteturn.Result,
 	case !won:
 		return s.answeredResult(r, final)
 	default:
-		r.Meta.Posted = s.publishFinal(r.EventID, r.postChannel(), text)
+		r.Meta.Posted = s.publishFinal(r.EventID, r.postChannel(), buzzText(text))
 	}
 	return remoteturn.Result{StopReason: remoteturn.StopReasonEndTurn, Meta: remoteturn.ResultMeta{Remote: r.Meta}}, nil
 }

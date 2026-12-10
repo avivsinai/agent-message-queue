@@ -511,6 +511,19 @@ func TestMailboxReplyDoesNotMention(t *testing.T) {
 	}
 }
 
+// The machine agent's own final texts (command acknowledgements and the
+// like) pass the final path unchanged: only session replies are cleaned.
+func TestMachineFinalTextIsPostedUnchanged(t *testing.T) {
+	f, _ := mailboxRoute(t)
+	f.machine(t)
+	const ack = "Mirror on for claude · proj/alpha @ box."
+	f.s.publishFinal(strings.Repeat("ab", 32), machineChanA, ack)
+	f.waitAgentPosts(t, machineChanA, 1)
+	if posts := f.agentTexts(machineChanA); !slices.Equal(posts, []string{ack}) {
+		t.Fatalf("posts=%q; want the machine text unchanged %q", posts, ack)
+	}
+}
+
 // An oversized reply must reach the owner as a bounded post, not be refused
 // by the Buzz content check on every attempt.
 func TestMailboxOversizedFinalReplyIsCutAndPosted(t *testing.T) {

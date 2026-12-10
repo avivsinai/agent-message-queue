@@ -273,7 +273,7 @@ func (s *Agent) sweepLateReplies(now time.Time) {
 				continue
 			}
 			if won {
-				_ = s.publishFinal(c.eventID, c.claim.Channel, text)
+				_ = s.publishFinal(c.eventID, c.claim.Channel, buzzText(text))
 			}
 			l.drop(c.eventID)
 		}
