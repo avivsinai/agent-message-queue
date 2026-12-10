@@ -2,6 +2,7 @@ package instruction
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -351,6 +352,47 @@ func TestLifecycleOwnerSupersessionRevalidatesCurrentInstruction(t *testing.T) {
 		if _, err := Lookup(root, "", id); err != nil {
 			t.Fatalf("linked evidence %s was pruned: %v", id, err)
 		}
+	}
+}
+
+func TestSupersessionRejectsCyclesAndSupersededSuccessorsBeforeWriting(t *testing.T) {
+	fixture, first := newLifecycleRecord(t, "first instruction\n")
+	second := addLifecycleRecord(t, fixture, "second-capture", "second instruction\n", first.ObservedAt.Add(time.Second))
+	third := addLifecycleRecord(t, fixture, "third-capture", "third instruction\n", first.ObservedAt.Add(2*time.Second))
+	current := map[string]Lifecycle{}
+	for _, input := range []lifecycleInput{first, second, third} {
+		promotion := newTestAction(ActionPromote, "lead", input.EventID)
+		promotion.Kind = TypeInstruction
+		_, lifecycle, err := Apply(fixture.root, promotion)
+		if err != nil {
+			t.Fatal(err)
+		}
+		current[input.EventID] = lifecycle
+	}
+	link := newTestAction(ActionSupersede, thread.HumanHandle, first.EventID)
+	link.ExpectedID, link.SuccessorID = current[first.EventID].CurrentID, second.EventID
+	link.InstructionSHA256 = Digest(first.Words)
+	if _, _, err := Apply(fixture.root, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, attempt := range []struct {
+		name, from, successor string
+	}{{"cycle", second.EventID, first.EventID}, {"already superseded successor", third.EventID, first.EventID}} {
+		t.Run(attempt.name, func(t *testing.T) {
+			action := newTestAction(ActionSupersede, thread.HumanHandle, attempt.from)
+			action.MessageID += "-rejected"
+			action.ExpectedID, action.SuccessorID = current[attempt.from].CurrentID, attempt.successor
+			action.InstructionSHA256 = Digest(map[string]string{second.EventID: second.Words, third.EventID: third.Words}[attempt.from])
+			if _, _, err := Apply(fixture.root, action); !errors.Is(err, ErrConflict) {
+				t.Fatalf("%s error = %v", attempt.name, err)
+			}
+			if _, err := fixture.root.Stat(filepath.Join("agents", thread.HumanHandle, "outbox", "sent", action.MessageID+".md")); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("%s wrote a rejected action: %v", attempt.name, err)
+			}
+			if _, _, err := Project(fixture.root, "", attempt.from); err != nil {
+				t.Fatalf("%s corrupted subsequent projection: %v", attempt.name, err)
+			}
+		})
 	}
 }
 

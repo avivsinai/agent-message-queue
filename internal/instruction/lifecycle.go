@@ -140,11 +140,9 @@ func Apply(root *fsq.DeliveryRoot, action Action) (Record, Lifecycle, error) {
 		if err != nil {
 			return err
 		}
-		lifecycle, err = projectMessages(root, record, messages)
+		candidateMessages := append(append([]ownerMessage(nil), messages...), ownerMessage{message: newMessage})
+		lifecycle, err = projectMessages(root, record, candidateMessages)
 		if err != nil {
-			return err
-		}
-		if err := admitAction(root, record, lifecycle, messages, action); err != nil {
 			return err
 		}
 		data, err := newMessage.Marshal()
@@ -275,6 +273,15 @@ func readOwnerMessages(root *fsq.DeliveryRoot) ([]ownerMessage, error) {
 }
 
 func projectMessages(root *fsq.DeliveryRoot, record Record, messages []ownerMessage) (Lifecycle, error) {
+	return projectMessagesVisited(root, record, messages, map[string]bool{})
+}
+
+func projectMessagesVisited(root *fsq.DeliveryRoot, record Record, messages []ownerMessage, visited map[string]bool) (Lifecycle, error) {
+	if visited[record.MessageID] {
+		return Lifecycle{}, fmt.Errorf("%w: successor cycle at %s", ErrConflict, record.MessageID)
+	}
+	visited[record.MessageID] = true
+	defer delete(visited, record.MessageID)
 	lifecycle := Lifecycle{Type: record.Type}
 	if record.Type == TypeTerminalCapture {
 		lifecycle.State = StateUnpromoted
@@ -343,7 +350,7 @@ func projectMessages(root *fsq.DeliveryRoot, record Record, messages []ownerMess
 			if action.ExpectedID != lifecycle.CurrentID || action.InstructionSHA256 != Digest(record.Words) || lifecycle.SuccessorID != "" {
 				return Lifecycle{}, fmt.Errorf("%w: stale instruction or conflicting successor", ErrConflict)
 			}
-			if err := checkSuccessor(root, record.Namespace, action.SuccessorID, record.MessageID, messages); err != nil {
+			if err := checkSuccessor(root, record.Namespace, action.SuccessorID, record.MessageID, messages, visited); err != nil {
 				return Lifecycle{}, err
 			}
 			lifecycle.State = StateSuperseded
@@ -370,7 +377,7 @@ func isWithdrawal(message format.Message, id string) bool {
 		slices.Contains(message.Header.Refs, id)
 }
 
-func checkSuccessor(root *fsq.DeliveryRoot, namespace, successorID, instructionID string, messages []ownerMessage) error {
+func checkSuccessor(root *fsq.DeliveryRoot, namespace, successorID, instructionID string, messages []ownerMessage, visited map[string]bool) error {
 	if successorID == "" || successorID == instructionID {
 		return fmt.Errorf("%w: successor must name another instruction", ErrConflict)
 	}
@@ -378,26 +385,14 @@ func checkSuccessor(root *fsq.DeliveryRoot, namespace, successorID, instructionI
 	if err != nil {
 		return fmt.Errorf("%w: successor: %v", ErrConflict, err)
 	}
-	if successor.Type != TypeTerminalCapture {
-		return nil
+	lifecycle, err := projectMessagesVisited(root, successor, messages, visited)
+	if err != nil {
+		return fmt.Errorf("%w: successor history: %v", ErrConflict, err)
 	}
-	for _, stored := range messages {
-		raw, present := stored.message.Header.Context[LifecycleContext]
-		if !present {
-			continue
-		}
-		action, err := decodeAction(stored.message, raw)
-		if err != nil {
-			return err
-		}
-		if action.Operation == ActionPromote && action.InstructionID == successorID {
-			if _, err := projectMessages(root, successor, messages); err != nil {
-				return fmt.Errorf("%w: successor history: %v", ErrConflict, err)
-			}
-			return nil
-		}
+	if lifecycle.State != StateOpen {
+		return fmt.Errorf("%w: successor is %s, not open", ErrConflict, lifecycle.State)
 	}
-	return fmt.Errorf("%w: successor capture is not promoted", ErrConflict)
+	return nil
 }
 
 func decodeAction(message format.Message, raw any) (Action, error) {
@@ -481,45 +476,6 @@ func decodeAction(message format.Message, raw any) (Action, error) {
 		return Action{}, fmt.Errorf("%w: lifecycle refs do not match its action", ErrInvalidAction)
 	}
 	return action, nil
-}
-
-func admitAction(root *fsq.DeliveryRoot, record Record, current Lifecycle, messages []ownerMessage, action Action) error {
-	if action.Schema != LifecycleSchema {
-		return fmt.Errorf("%w: unsupported schema", ErrInvalidAction)
-	}
-	if _, err := decodeActionFromNew(action); err != nil {
-		return err
-	}
-	switch action.Operation {
-	case ActionPromote:
-		if current.State != StateUnpromoted || record.Capture == nil || !record.Verify().OwnerVerified {
-			return fmt.Errorf("%w: promotion requires verified raw owner evidence", ErrConflict)
-		}
-		if action.Channel == ChannelAgentSession && action.Actor != record.Capture.Source.Seat {
-			return fmt.Errorf("%w: only the captured lead seat can promote", ErrUnauthorized)
-		}
-	case ActionResolve:
-		if current.State != StateOpen || action.ExpectedID != current.CurrentID {
-			return fmt.Errorf("%w: resolution does not name the current open instruction", ErrConflict)
-		}
-		if action.Channel != ChannelOwnerTerminal && action.Actor != current.Assignee {
-			return fmt.Errorf("%w: only the assignee or owner can resolve", ErrUnauthorized)
-		}
-	case ActionSupersede:
-		if action.Channel != ChannelOwnerTerminal {
-			return fmt.Errorf("%w: only the verified owner path can supersede", ErrUnauthorized)
-		}
-		if current.State != StateOpen && current.State != StateDone && current.State != StateDeviated {
-			return fmt.Errorf("%w: instruction is not current", ErrConflict)
-		}
-		if action.ExpectedID != current.CurrentID || action.InstructionSHA256 != Digest(record.Words) {
-			return fmt.Errorf("%w: expected current ID or body digest differs", ErrConflict)
-		}
-		return checkSuccessor(root, record.Namespace, action.SuccessorID, record.MessageID, messages)
-	default:
-		return fmt.Errorf("%w: unknown operation", ErrInvalidAction)
-	}
-	return nil
 }
 
 func decodeActionFromNew(action Action) (Action, error) {
