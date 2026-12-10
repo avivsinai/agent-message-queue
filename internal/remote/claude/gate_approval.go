@@ -67,15 +67,16 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	if err != nil || !pending {
 		scope.Close()
 		// A policy read error alone is not evidence that an ordinary
-		// permission dialog belongs to a gated call.
+		// permission dialog belongs to a gated call. A failed lookup is
+		// different: it leaves reservation state uncertain and must deny.
+		if err != nil {
+			return nil, err
+		}
 		if policyErr != nil {
 			return nil, nil
 		}
 		if scope.readErr != nil {
 			return nil, scope.readErr
-		}
-		if err != nil {
-			return nil, err
 		}
 		return nil, fmt.Errorf("one-way call has no pending approval reservation")
 	}
@@ -96,6 +97,9 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	if policyErr != nil {
 		return g, policyErr
+	}
+	if scope.policy.Enabled && scope.policyRoot != "" && !scope.queue {
+		return g, fmt.Errorf("gate root has no authenticated queue scope")
 	}
 	return g, nil
 }

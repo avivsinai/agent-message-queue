@@ -72,6 +72,9 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 	if scope.readErr != nil {
 		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "gate policy: " + scope.readErr.Error()})
 	}
+	if scope.policy.Enabled && scope.policyRoot != "" && !scope.queue {
+		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "gate root has no authenticated queue scope"})
+	}
 	facts.Repository = repository
 	result, _ := gate.Decide(scope.policy, facts)
 	if result.Decision == gate.Allow {

@@ -232,6 +232,38 @@ func TestGatePermissionDeniesAmbiguousPendingCalls(t *testing.T) {
 	}
 }
 
+func TestGatePermissionRefusesAmbiguousStateWithUnreadablePolicy(t *testing.T) {
+	for _, corruptState := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ambiguous reservations", true: "corrupt state"}[corruptState], func(t *testing.T) {
+			home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+			if corruptState {
+				if err := os.WriteFile(filepath.Join(home, ".amq", "extensions", "actiongate", "state.json"), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				other := strings.Replace(gatePayload(t.TempDir(), "gh pr merge 42"), "toolu_fixture", "toolu_other", 1)
+				if code := RunGateHook(home, strings.NewReader(other), &bytes.Buffer{}); code != 0 {
+					t.Fatalf("second pre-tool exit = %d", code)
+				}
+			}
+			if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+				t.Fatal(err)
+			}
+			wait := runHook(t, input)
+			request := openRequest(t, dir)
+			if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+				t.Fatal(err)
+			}
+			if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
+				t.Fatalf("uncertain reservation state gave %v", decision)
+			}
+		})
+	}
+}
+
 func TestGatePermissionRefusesUnreadablePolicyBeforeOwnerChoice(t *testing.T) {
 	// Observed in a race run: a policy rewrite can make the receiver read
 	// partial JSON. The pending gated call must not become an ordinary allow.

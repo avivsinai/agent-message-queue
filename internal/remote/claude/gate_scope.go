@@ -24,6 +24,7 @@ type gateScope struct {
 	root       *fsq.DeliveryRoot
 	membership actiongate.RootScope
 	policy     gate.Policy
+	policyRoot string
 	queue      bool
 	// readErr refuses new grants while retaining the last good policy. It does
 	// not prevent completion of an already-authorized attempt.
@@ -41,7 +42,7 @@ func openGateScope(home, session string) (*gateScope, error) {
 			return nil, err
 		}
 	}
-	if rootPath != "" {
+	if queue {
 		if name, err := dialog.FindBinding(rootPath, actor, session); err != nil {
 			return nil, err
 		} else if name != "" {
@@ -49,13 +50,12 @@ func openGateScope(home, session string) (*gateScope, error) {
 			if err != nil {
 				return nil, err
 			}
-			queue = bound.Carrier == binding.CarrierMailbox && actor != "" && actor != "native"
-			if queue {
+			if bound.Carrier == binding.CarrierMailbox {
 				actor = bound.Handle
 			}
 		}
 	}
-	scope := &gateScope{actor: actor, queue: queue}
+	scope := &gateScope{actor: actor, policyRoot: rootPath, queue: queue}
 	if queue {
 		root, membership, err := openQueueGateRoot(rootPath)
 		if err != nil {
@@ -87,7 +87,9 @@ func openGateScope(home, session string) (*gateScope, error) {
 func (s *gateScope) refresh() {
 	var policy gate.Policy
 	var err error
-	if s.root == nil {
+	if s.policyRoot != "" && !s.queue {
+		policy, err = gateconfig.RootAtPath(s.policyRoot, sessionguard.VerifyEnvPinOn)
+	} else if s.root == nil {
 		policy = gate.Policy{}
 	} else if s.queue {
 		if err = sessionguard.VerifyEnvPinOn(s.root); err == nil {
@@ -159,9 +161,14 @@ func openQueueGateRoot(path string) (*fsq.DeliveryRoot, actiongate.RootScope, er
 		_ = root.Close()
 		return nil, actiongate.RootScope{}, err
 	}
-	base := strings.TrimSpace(os.Getenv(sessionguard.EnvBaseRoot))
-	if base == "" {
-		base = root.Base()
+	base := root.Base()
+	_, hasSession := os.LookupEnv(sessionguard.EnvSession)
+	_, hasRootID := os.LookupEnv(sessionguard.EnvRootID)
+	_, hasBaseID := os.LookupEnv(sessionguard.EnvBaseRootID)
+	if hasSession || hasRootID || hasBaseID {
+		// VerifyEnvPinOn has already authenticated this pin. An ambient base
+		// without session or identity evidence is not queue membership.
+		base = strings.TrimSpace(os.Getenv(sessionguard.EnvBaseRoot))
 	}
 	membership, err := actiongate.QueueRootScope(base, strings.TrimSpace(os.Getenv(sessionguard.EnvSession)))
 	if err != nil {
