@@ -145,10 +145,11 @@ func clearRoutingEnv() {
 // returns it. A live ~/.amqrc must not lend authority to root resolution, and
 // nothing may write through to the live ~/.agent-mail (#988).
 //
-// The private home lives under the real home, not under os.TempDir(): the
-// --inject-via ancestor check refuses group- or world-writable ancestors, and
-// os.TempDir() is /tmp (mode 1777) on Linux runners. detectAgentMailDir stops
-// at HOME, so the real home's own queue is never inspected.
+// The private home normally lives under the real home, whose ancestors must
+// pass the same ownership check as an external injector. A caller-supplied
+// HOME below a group/world-writable temp directory instead uses the test
+// source tree; weakening the injector check would hide this setup failure.
+// detectAgentMailDir stops at HOME, so the real home's queue is never inspected.
 //
 // TMPDIR, TMP and TEMP point inside the private home because the cwd-ancestor
 // root walk starts from t.TempDir(). With a TMPDIR inside the real home, the
@@ -164,7 +165,14 @@ func isolateHome(cleanup *testMainCleanup) string {
 		cleanup.fatalf("resolve real home directory for test isolation: %v", err)
 	}
 	testRealHome = realHome
-	fakeHome, err := os.MkdirTemp(realHome, ".amq-cli-test-home-")
+	homeParent := realHome
+	if err := validateWakeTargetParentDirs("test home", filepath.Join(realHome, "inject-via")); err != nil {
+		homeParent = cliTestPackageDir
+		if fallbackErr := validateWakeTargetParentDirs("test source tree", filepath.Join(homeParent, "inject-via")); fallbackErr != nil {
+			cleanup.fatalf("secure external injector fixture home: %v; source-tree fallback: %v", err, fallbackErr)
+		}
+	}
+	fakeHome, err := os.MkdirTemp(homeParent, ".amq-cli-test-home-")
 	if err != nil {
 		cleanup.fatalf("create isolated test home: %v", err)
 	}
