@@ -1,11 +1,14 @@
 package launch
 
+import "fmt"
+
 // MainSplit says which existing pane is split and which way the new pane goes.
 // Parents are ordinal indices in the declared seats, not terminal identities.
 type MainSplit struct {
 	Parent     int
 	Direction  string
 	Percentage int
+	Length     string
 	Full       bool
 }
 
@@ -34,7 +37,8 @@ func mainSplitPlan(seats int, consultants int) []MainSplit {
 	plan := make([]MainSplit, 0, seats-1)
 	plan = append(plan, MainSplit{Parent: 0, Direction: "right", Percentage: 30})
 	for i := 1; i < consultants; i++ {
-		plan = append(plan, MainSplit{Parent: i, Direction: "right"})
+		percentage := (consultants - i) * 100 / (consultants - i + 1)
+		plan = append(plan, MainSplit{Parent: i, Direction: "right", Length: fmt.Sprintf("%d%%", percentage)})
 	}
 	for i := consultants + 1; i < seats; i++ {
 		if i == consultants+1 {

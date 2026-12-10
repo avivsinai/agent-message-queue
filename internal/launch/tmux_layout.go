@@ -204,10 +204,40 @@ func tmuxMainSplitArgs(split MainSplit) []string {
 	if split.Full {
 		args = append(args, "-f")
 	}
-	if split.Percentage > 0 {
+	if split.Length != "" {
+		args = append(args, "-l", split.Length)
+	} else if split.Percentage > 0 {
 		args = append(args, "-p", strconv.Itoa(split.Percentage))
 	}
 	return args
+}
+
+const tmuxConsultantMinimumWidth = 10
+
+func validateTmuxConsultantWidth(width, consultants int) error {
+	if consultants > 0 && float64(width)*0.3/float64(consultants) < tmuxConsultantMinimumWidth {
+		return fmt.Errorf("consultants need at least %d columns each in the 30%% lead row; window width %d is too small for %d consultants", tmuxConsultantMinimumWidth, width, consultants)
+	}
+	return nil
+}
+
+func (b *TmuxBackend) detachedSessionSize() (int, int, bool) {
+	width, height, err := b.terminalSize()
+	return width, height, err == nil && width > 0 && height > 0
+}
+
+func (b *TmuxBackend) sessionConsultantWidth(ctx context.Context, consultants int) (int, error) {
+	if width, _, ok := b.detachedSessionSize(); ok {
+		return width, validateTmuxConsultantWidth(width, consultants)
+	}
+	out, err := b.run(ctx, b.args("show-options", "-g", "-v", "default-size")...)
+	width := 80
+	if err == nil {
+		if parsed, parseErr := strconv.Atoi(strings.SplitN(strings.TrimSpace(out), "x", 2)[0]); parseErr == nil && parsed > 0 {
+			width = parsed
+		}
+	}
+	return width, validateTmuxConsultantWidth(width, consultants)
 }
 
 func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult, preview PlacementPreview) (CreateResult, error) {
@@ -224,9 +254,19 @@ func (b *TmuxBackend) createSessionLayout(req CreateRequest, detect DetectResult
 	if present {
 		return CreateResult{}, fmt.Errorf("tmux session %q already exists; journal recovery must classify it", name)
 	}
+	if consultants := req.Placement.ConsultantCount(); consultants > 0 {
+		if _, err := b.sessionConsultantWidth(ctx, consultants); err != nil {
+			return CreateResult{}, &DefinitePreCreateError{Err: err}
+		}
+	}
 	first := req.Plan.Agents[0]
-	out, err := b.runNewSessionWithTransientRetry(ctx, b.args("new-session", "-d", "-P", "-F", tmuxFormat("session_id", "window_id", "pane_id"),
-		"-s", name, "-n", first.Handle, "-e", tmuxNonceEnvironment+"="+first.LaunchNonce, agentCommand(req, first))...)
+	args := []string{"new-session", "-d", "-P", "-F", tmuxFormat("session_id", "window_id", "pane_id"),
+		"-s", name, "-n", first.Handle, "-e", tmuxNonceEnvironment + "=" + first.LaunchNonce}
+	if width, height, ok := b.detachedSessionSize(); ok {
+		args = append(args, "-x", strconv.Itoa(width), "-y", strconv.Itoa(height))
+	}
+	args = append(args, agentCommand(req, first))
+	out, err := b.runNewSessionWithTransientRetry(ctx, b.args(args...)...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux session: %w", err)
 	}
@@ -278,6 +318,16 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	sessionID, err := b.currentSessionID(ctx)
 	if err != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: err}
+	}
+	if consultants := req.Placement.ConsultantCount(); consultants > 0 {
+		out, widthErr := b.run(ctx, b.args("display-message", "-p", "-t", sessionID, "#{window_width}")...)
+		width, parseErr := strconv.Atoi(strings.TrimSpace(out))
+		if widthErr != nil || parseErr != nil || width <= 0 {
+			return CreateResult{}, &DefinitePreCreateError{Err: fmt.Errorf("read tmux window width for consultants")}
+		}
+		if err := validateTmuxConsultantWidth(width, consultants); err != nil {
+			return CreateResult{}, &DefinitePreCreateError{Err: err}
+		}
 	}
 	first := req.Plan.Agents[0]
 	out, err := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
@@ -396,14 +446,6 @@ func (b *TmuxBackend) createConsultantPanes(ctx context.Context, req CreateReque
 		}
 		paneIDs = append(paneIDs, paneID)
 		panes = append(panes, ResourceIdentity{OpaqueID: tmuxPaneResource(paneID), Agent: agent.Handle})
-	}
-	if consultants > 1 {
-		width := strconv.Itoa(30/consultants) + "%"
-		for _, paneID := range paneIDs[1 : consultants+1] {
-			if _, err := b.run(ctx, b.args("resize-pane", "-x", width, "-t", paneID)...); err != nil {
-				return CreateResult{}, fmt.Errorf("equalize tmux consultant row: %w", err)
-			}
-		}
 	}
 	if coderCount := len(paneIDs) - consultants - 1; coderCount > 1 {
 		width := strconv.Itoa(100/coderCount) + "%"

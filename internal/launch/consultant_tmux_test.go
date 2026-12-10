@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -63,6 +64,7 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 						}
 						backend := NewTmuxBackend("")
 						backend.getenv = func(string) string { return "/private/tmux" }
+						backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
 						var calls, splits, resizes [][]string
 						backend.run = func(_ context.Context, args ...string) (string, error) {
 							calls = append(calls, append([]string(nil), args...))
@@ -72,6 +74,9 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 							case "display-message":
 								if strings.Contains(strings.Join(args, " "), "#{start_time}") {
 									return "123" + tmuxFieldSeparator + "456", nil
+								}
+								if strings.Contains(strings.Join(args, " "), "#{window_width}") {
+									return "240", nil
 								}
 								return "$1", nil
 							case "new-session":
@@ -110,7 +115,8 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 							case i == 0:
 								want = "split-window -h -p 30 -t %1"
 							case i < consultantCount:
-								want = fmt.Sprintf("split-window -h -t %%%d", i+1)
+								percentage := (consultantCount - i) * 100 / (consultantCount - i + 1)
+								want = fmt.Sprintf("split-window -h -l %d%% -t %%%d", percentage, i+1)
 							case i == consultantCount:
 								want = "split-window -v -f -t %1"
 							default:
@@ -126,9 +132,6 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 							}
 						}
 						wantResizes := 0
-						if consultantCount > 1 {
-							wantResizes += consultantCount
-						}
 						if coderCount > 1 {
 							wantResizes += coderCount
 						}
@@ -137,16 +140,20 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 						}
 						for i, resize := range resizes {
 							var want string
-							if consultantCount > 1 && i < consultantCount {
-								want = fmt.Sprintf("resize-pane -x %d%% -t %%%d", 30/consultantCount, i+2)
-							} else {
-								if consultantCount > 1 {
-									i -= consultantCount
-								}
-								want = fmt.Sprintf("resize-pane -x %d%% -t %%%d", 100/coderCount, consultantCount+i+2)
-							}
+							want = fmt.Sprintf("resize-pane -x %d%% -t %%%d", 100/coderCount, consultantCount+i+2)
 							if got := strings.Join(resize, " "); got != want {
 								t.Errorf("resize %d = %q, want %q", i, got, want)
+							}
+						}
+						if target == PlacementTargetSession {
+							var newSession []string
+							for _, call := range calls {
+								if call[0] == "new-session" {
+									newSession = call
+								}
+							}
+							if got := strings.Join(newSession, " "); !strings.Contains(got, "-x 240 -y 60") {
+								t.Errorf("detached new-session does not use caller size: %q", got)
 							}
 						}
 						resources := created.Binding.Resources.Resources
@@ -162,5 +169,66 @@ func TestTmuxConsultantLayoutUsesParsedConfig(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTmuxConsultantLargeNUsesPhysicalWidthOnly(t *testing.T) {
+	missingSession := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	for _, width := range []int{80, 240} {
+		for consultants := 1; consultants <= 8; consultants++ {
+			t.Run(fmt.Sprintf("width%d/n%d", width, consultants), func(t *testing.T) {
+				err := validateTmuxConsultantWidth(width, consultants)
+				refused := float64(width)*0.3/float64(consultants) < tmuxConsultantMinimumWidth
+				if (err != nil) != refused {
+					t.Fatalf("width validation = %v, refused %v", err, refused)
+				}
+				if refused {
+					backend := NewTmuxBackend("")
+					backend.terminalSize = func() (int, int, error) { return width, 60, nil }
+					backend.run = func(_ context.Context, args ...string) (string, error) {
+						switch args[0] {
+						case "has-session":
+							return "", missingSession
+						case "new-session", "new-window", "split-window":
+							t.Fatalf("refusal created a terminal resource: %v", args)
+						}
+						return "", nil
+					}
+					placement := Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain, Consultant: true}
+					for n := 1; n <= consultants; n++ {
+						placement.ConsultantNs = append(placement.ConsultantNs, n)
+					}
+					_, err := backend.createSessionLayout(CreateRequest{ProjectRoot: t.TempDir(), Session: "collab", Placement: &placement}, DetectResult{}, PlacementPreview{})
+					if err == nil || !strings.Contains(err.Error(), "at least 10 columns") {
+						t.Fatalf("physical refusal = %v", err)
+					}
+					return
+				}
+				plan := mainSplitPlan(consultants+1, consultants)
+				widths := []float64{float64(width)}
+				for i := 0; i < consultants; i++ {
+					split := plan[i]
+					percentage := split.Percentage
+					if split.Length != "" {
+						percentage, err = strconv.Atoi(strings.TrimSuffix(split.Length, "%"))
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					newWidth := widths[split.Parent] * float64(percentage) / 100
+					widths[split.Parent] -= newWidth
+					widths = append(widths, newWidth)
+				}
+				minimum, maximum := int(widths[1]), int(widths[1])
+				for _, consultantWidth := range widths[1:] {
+					columns := int(consultantWidth)
+					minimum = min(minimum, columns)
+					maximum = max(maximum, columns)
+				}
+				if maximum-minimum > 1 {
+					t.Fatalf("consultant widths differ by %d: %v", maximum-minimum, widths)
+				}
+			})
+		}
 	}
 }

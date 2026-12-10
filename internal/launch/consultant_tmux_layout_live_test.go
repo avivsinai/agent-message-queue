@@ -223,6 +223,11 @@ func TestTmuxConsultantLayoutStringWidths(t *testing.T) {
 			placement := Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain,
 				Consultant: cfg.HasConsultants(), ConsultantLegacy: cfg.HasLegacyConsultant() && len(cfg.ConsultantNs()) > 0,
 				ConsultantNs: cfg.ConsultantNs()}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if _, err := backend.run(ctx, backend.args("set-option", "-g", "default-size", "240x60")...); err != nil {
+				t.Fatal(err)
+			}
 			created, err := backend.Create(CreateRequest{ProjectRoot: root.Base(), Session: "collab",
 				Plan: Plan{Version: PlanVersion, Agents: agents}, AMQPath: passthrough, Root: root, Placement: &placement})
 			if err != nil {
@@ -233,11 +238,6 @@ func TestTmuxConsultantLayoutStringWidths(t *testing.T) {
 				if resource.Agent != "" {
 					paneIDs[resource.Agent] = strings.TrimPrefix(resource.OpaqueID, "tmux:v1:pane:")
 				}
-			}
-			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			defer cancel()
-			if _, err := backend.run(ctx, backend.args("resize-window", "-x", "240", "-y", "60", "-t", paneIDs["collab-lead"])...); err != nil {
-				t.Fatal(err)
 			}
 			layout, err := backend.run(ctx, backend.args("display-message", "-p", "-t", paneIDs["collab-lead"], "#{window_layout}")...)
 			if err != nil {
@@ -284,7 +284,7 @@ func TestTmuxConsultantLayoutStringWidths(t *testing.T) {
 			consultantWidth := 0
 			for _, box := range consultants {
 				consultantWidth += box.width
-				if delta := box.width - consultants[0].width; delta < -2 || delta > 2 {
+				if delta := box.width - consultants[0].width; delta < -1 || delta > 1 {
 					t.Fatalf("consultants do not share their row equally in %q: %#v", layout, consultants)
 				}
 			}
