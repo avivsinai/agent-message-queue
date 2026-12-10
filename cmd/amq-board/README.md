@@ -748,10 +748,13 @@ The lead decides and closes the todo; the board never edits the template.
 
 The Floor groups `seat_silent_on_work` incidents into one bounded dormant
 summary when a seat has no live wake and its newest mail, usage, or presence
-fact is more than 48 hours old. It omits equally old unconfirmed prompt
-markers from active rows and notices. Confirmed `state=open` dialogs, live or
-recently active seats, and seats with partial AMQ or usage reads stay active;
-a missing live wake alone never proves dormancy. `amq-board check` and
+fact is more than 48 hours old. It omits an unconfirmed prompt marker only
+when that marker itself is more than 48 hours old. Confirmed `state=open`
+dialogs, recent or undated unconfirmed markers, and live or recently active
+seats stay active. Dormancy also requires a fresh complete AMQ read and a
+fresh, complete, non-held usage read mapped to the seat; missing, partial,
+stale, disabled, or unlisted measurements stay active. A missing live wake
+alone never proves dormancy. `amq-board check` and
 `amq-board check --json` remain the drill-down: they retain every known open
 obligation, owning session, and owner-only withdrawal remedy. Dormant
 incidents are not re-sent, but their notification history is retained until

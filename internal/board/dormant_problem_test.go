@@ -5,7 +5,16 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
+
+func dormantUsage(now, activity time.Time) *UsageView {
+	return &UsageView{Accounts: []AccountUsage{{
+		Harness: usage.Pi, Listed: true,
+		Workers: []WorkerUsage{{Session: "s1", Handle: "builder", Usage: []Usage{{Window: usage.Window5h, AsOf: activity}}}},
+	}}}
+}
 
 // agent-message-queue-ylp8: seven multi-day-old silent-seat records buried
 // one current incident. Dormancy bounds active display only; Check retains
@@ -17,14 +26,20 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 	ask.Created = old.Format(time.RFC3339Nano)
 	second := requestMessage("older", "review_request", "p2p/user__builder", "user", []string{"builder"}, "s1", old.Add(-time.Hour))
 	snapshot := requestSnapshot(ask, second)
+	snapshot.Input.Now = now
 	snapshot.Input.Results = []NamedResult{{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Project: "proj", Sessions: []SessionInfo{{Name: "s1", Path: "/base/s1"}}}, Roster: []RosterEntry{{
-		Session: "s1", Handle: "builder", ValidHandle: true, Counted: true, LastReadAt: old,
+		Session: "s1", Handle: "builder", Harness: usage.Pi, ValidHandle: true, Counted: true, LastReadAt: old,
 	}}}}}
 	m := snapshot.ProjectCheck(DefaultConfig(), now, Freshness{})
 	m.Generation = 1
 	m.PublishedAt = now
 	m.Stations = append(m.Stations, Station{Session: "s1", Handle: "current", State: StationStalled, Counted: true, LastActivity: now.Add(-time.Hour), Wake: StationWake{Live: true}})
-	m.Sources = []SourceView{{Name: "amq", Status: StatusOK}, {Name: "usage", Status: StatusOK}}
+	m.Sources[0].ObservedAt = now
+	snapshot.Usage = dormantUsage(now, old)
+	m = snapshot.ProjectCheck(DefaultConfig(), now, Freshness{})
+	m.Generation = 1
+	m.PublishedAt = now
+	m.Stations = append(m.Stations, Station{Session: "s1", Handle: "current", State: StationStalled, Counted: true, LastActivity: now.Add(-time.Hour), Wake: StationWake{Live: true}})
 	problems, err := Check(m, DefaultConfig(), now)
 	if err != nil {
 		t.Fatal(err)
@@ -64,15 +79,26 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 	// Live or recently active seats never become dormant merely because an
 	// obligation is old. Partial activity reads also fail closed.
 	for name, mutate := range map[string]func(*Model){
-		"live wake":       func(m *Model) { m.Stations[0].Wake.Live = true },
-		"recent activity": func(m *Model) { m.Stations[0].LastActivity = now.Add(-time.Hour) },
-		"partial AMQ":     func(m *Model) { m.Sources[0].Partial = true },
-		"partial usage":   func(m *Model) { m.Sources[1].Partial = true },
+		"live wake":          func(m *Model) { m.Stations[0].Wake.Live = true },
+		"recent activity":    func(m *Model) { m.Stations[0].LastActivity = now.Add(-time.Hour) },
+		"partial AMQ":        func(m *Model) { m.Sources[0].Partial = true },
+		"partial usage":      func(m *Model) { m.Usage.Accounts[0].Partial = true },
+		"missing AMQ source": func(m *Model) { m.Sources = nil },
+		"stale AMQ read":     func(m *Model) { m.Sources[0].ObservedAt = now.Add(-time.Hour) },
+		"stale usage read":   func(m *Model) { m.usageMeasuredAt = now.Add(-time.Hour) },
+		"held usage":         func(m *Model) { m.Usage.HeldSince = now.Add(-time.Hour) },
+		"missing usage":      func(m *Model) { m.Usage = nil },
+		"unlisted usage":     func(m *Model) { m.Usage.Accounts[0].Listed = false },
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := m
 			candidate.Stations = append([]Station(nil), m.Stations...)
 			candidate.Sources = append([]SourceView(nil), m.Sources...)
+			if m.Usage != nil {
+				view := *m.Usage
+				view.Accounts = append([]AccountUsage(nil), m.Usage.Accounts...)
+				candidate.Usage = &view
+			}
 			mutate(&candidate)
 			if got := activeProblems(candidate, problems, now); len(got) != 3 || len(byKind(got, ProblemSeatSilentOnWork)) != 2 || byKind(got, ProblemSeatSilentOnWork)[0].Handle != "builder" {
 				t.Fatalf("active problems = %+v", got)
@@ -105,20 +131,39 @@ func TestDormantProblemsStayInCheckWithoutFloodingActiveView(t *testing.T) {
 func TestDormantUnconfirmedDialogDoesNotHideConfirmedPrompt(t *testing.T) {
 	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
 	old := now.Add(-72 * time.Hour)
-	m := Model{PublishedAt: now, GeneratedAt: now, Sources: []SourceView{{Name: "amq", Status: StatusOK}}}
+	m := Model{PublishedAt: now, GeneratedAt: now, usageMeasuredAt: now, Sources: []SourceView{{Name: "amq", Status: StatusOK, ObservedAt: now}}}
 	m.Stations = []Station{
-		{Session: "s1", Handle: "old", LastActivity: old, Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: old}},
-		{Session: "s1", Handle: "confirmed", LastActivity: old, Dialog: &SeatDialog{State: "open", OpenedAt: old}},
+		{Session: "s1", Handle: "old", Harness: usage.Pi, LastActivity: old, Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: old}},
+		{Session: "s1", Handle: "confirmed", Harness: usage.Pi, LastActivity: old, Dialog: &SeatDialog{State: "open", OpenedAt: old}},
+		{Session: "s1", Handle: "recent", Harness: usage.Pi, LastActivity: old, Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: now.Add(-time.Hour)}},
+		{Session: "s1", Handle: "undated", Harness: usage.Pi, LastActivity: old, Dialog: &SeatDialog{State: "unconfirmed"}},
 	}
+	oldUsage := dormantUsage(now, old).Accounts[0]
+	oldUsage.Workers[0].Handle = "old"
+	m.Usage = &UsageView{Accounts: []AccountUsage{
+		oldUsage,
+		{Harness: usage.Pi, Listed: true, Workers: []WorkerUsage{
+			{Session: "s1", Handle: "confirmed", Usage: []Usage{{Window: usage.Window5h, AsOf: old}}},
+			{Session: "s1", Handle: "recent", Usage: []Usage{{Window: usage.Window5h, AsOf: old}}},
+			{Session: "s1", Handle: "undated", Usage: []Usage{{Window: usage.Window5h, AsOf: old}}},
+		}},
+	}}
 	problems, err := Check(m, DefaultConfig(), now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(problems) != 2 {
+	if len(problems) != 4 {
 		t.Fatalf("check = %+v", problems)
 	}
 	active := activeProblems(m, problems, now)
-	if len(active) != 1 || active[0].Handle != "confirmed" {
+	if len(active) != 3 {
+		t.Fatalf("active dialog problems = %+v", active)
+	}
+	activeHandles := map[string]bool{}
+	for _, p := range active {
+		activeHandles[p.Handle] = true
+	}
+	if !activeHandles["confirmed"] || !activeHandles["recent"] || !activeHandles["undated"] || activeHandles["old"] {
 		t.Fatalf("active dialog problems = %+v", active)
 	}
 }
@@ -133,9 +178,10 @@ func TestNotifyDoesNotSendDormantSilentRequest(t *testing.T) {
 	now := time.Date(2026, time.December, 10, 2, 19, 0, 0, time.UTC)
 	old := now.Add(-72 * time.Hour)
 	model := Model{
-		PublishedAt: now, GeneratedAt: now,
-		Sources:  []SourceView{{Name: "amq", Status: StatusOK}, {Name: "usage", Status: StatusOK}},
-		Stations: []Station{{Session: "s1", Handle: "builder", Counted: true, State: StationOff, LastActivity: old, EvidenceAt: old, lastReadAt: old}},
+		PublishedAt: now, GeneratedAt: now, usageMeasuredAt: now,
+		Sources:  []SourceView{{Name: "amq", Status: StatusOK, ObservedAt: now}},
+		Usage:    dormantUsage(now, old),
+		Stations: []Station{{Session: "s1", Handle: "builder", Harness: usage.Pi, Counted: true, State: StationOff, LastActivity: old, EvidenceAt: old, lastReadAt: old}},
 		openWork: []openWorkAsk{{Key: "old-request", Kind: "todo", Subject: "old request", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: old}},
 	}
 	incident := silentRequestIncident("s1", "old-request", "builder")
@@ -158,5 +204,51 @@ func TestNotifyDoesNotSendDormantSilentRequest(t *testing.T) {
 	}
 	if _, ok := delivered[pair]; !ok {
 		t.Fatalf("dormant pass pruned delivery history: %+v", delivered)
+	}
+}
+
+// agent-message-queue-ylp8 review: the owner-only dialog deadline bypassed
+// the ordinary problem loop and mailed user for a dormant marker.
+func TestNotifyDoesNotSendDormantDialogToOwner(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	now := time.Date(2026, time.December, 10, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-72 * time.Hour)
+	account := dormantUsage(now, old).Accounts[0]
+	account.Workers[0].Handle = "builder"
+	model := Model{
+		PublishedAt: now, GeneratedAt: now, usageMeasuredAt: now,
+		Sources: []SourceView{{Name: "amq", Status: StatusOK, ObservedAt: now}},
+		Usage:   &UsageView{Accounts: []AccountUsage{account}},
+		Stations: []Station{{
+			Session: "s1", Handle: "builder", Harness: usage.Pi, Counted: true,
+			LastActivity: old, Dialog: &SeatDialog{State: "unconfirmed", OpenedAt: old},
+		}},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model { model.PublishedAt, model.GeneratedAt = at, at; return model }
+	plan.Now = func() time.Time { return now }
+	problem, ok := model.Stations[0].waitingDialogProblem(now)
+	if !ok {
+		t.Fatal("unconfirmed dialog did not produce a problem")
+	}
+	pair := plan.deliveredPair(problem.Incident(), reservedHuman)
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
+		t.Fatalf("dormant owner notification: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}); err != nil {
+		t.Fatal(err)
+	}
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
+		t.Fatalf("second dormant owner notification: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	delivered, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := delivered[pair]; !ok {
+		t.Fatalf("dormant owner pass pruned delivery history: %+v", delivered)
 	}
 }

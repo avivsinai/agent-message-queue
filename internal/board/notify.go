@@ -366,6 +366,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				incident := problem.Incident()
+				if dormantProblem(report.Model, problem, now) {
+					active[incident] = true
+					continue
+				}
 				if active[incident] && (slices.Contains(plan.Recipients, reservedHuman) || slices.Contains(plan.Recipients, st.Handle)) {
 					// The ordinary recipient loop already attempted the owner this pass.
 					continue

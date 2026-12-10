@@ -79,36 +79,61 @@ func floorProblems(m Model, now time.Time, note *string) []Problem {
 // never says a seat is dormant.
 const dormantProblemWindow = 48 * time.Hour
 
-func dormantActivitySourcesComplete(m Model) bool {
+func dormantActivitySourcesComplete(m Model, st Station) bool {
+	amqRead := false
 	for _, source := range m.Sources {
-		if (source.Name == "amq" || source.Name == "usage") && (source.Status != StatusOK || source.ReadFailed || source.Partial) {
-			return false
+		if source.Name != "amq" {
+			continue
+		}
+		amqRead = source.Status == StatusOK && !source.ReadFailed && !source.Partial &&
+			!source.ObservedAt.IsZero() && nowWithinFreshness(source.ObservedAt, m.GeneratedAt, m.Config)
+	}
+	if !amqRead || m.UsageState == UsageOff || m.Usage == nil || !m.Usage.HeldSince.IsZero() ||
+		m.usageMeasuredAt.IsZero() || !nowWithinFreshness(m.usageMeasuredAt, m.GeneratedAt, m.Config) {
+		return false
+	}
+	measured := false
+	for _, account := range m.Usage.Accounts {
+		if account.Harness != st.Harness || account.Partial || account.Unlisted || !account.Listed {
+			continue
+		}
+		for _, worker := range account.Workers {
+			if worker.Handle != st.Handle || (st.Session != "" && worker.Session != st.Session) {
+				continue
+			}
+			for _, row := range worker.Usage {
+				if row.Partial || row.AsOf.After(m.usageMeasuredAt) {
+					return false
+				}
+			}
+			measured = true
 		}
 	}
-	return true
+	return measured
 }
 
-func dormantSeat(m Model, p Problem, now time.Time) (Station, bool) {
-	if !dormantActivitySourcesComplete(m) {
-		return Station{}, false
-	}
+func nowWithinFreshness(measured, now time.Time, cfg Config) bool {
+	return !measured.After(now) && now.Sub(measured) <= FreshnessWindow(cfg)
+}
+
+func dormantSeat(m Model, p Problem) (Station, bool) {
 	var found Station
 	matched := false
 	for _, st := range m.Stations {
 		if st.Handle != p.Handle || (p.Session != "" && st.Session != p.Session) {
 			continue
 		}
-		matched = true
-		found = st
-		if st.Wake.Live || st.LastActivity.IsZero() || now.Sub(st.LastActivity) <= dormantProblemWindow {
+		if st.Wake.Live || st.LastActivity.IsZero() || m.GeneratedAt.Sub(st.LastActivity) <= dormantProblemWindow || !dormantActivitySourcesComplete(m, st) {
 			return Station{}, false
 		}
+		matched = true
+		found = st
 	}
 	return found, matched
 }
 
 func dormantProblem(m Model, p Problem, now time.Time) bool {
-	st, dormant := dormantSeat(m, p, now)
+	st, dormant := dormantSeat(m, p)
 	if !dormant {
 		return false
 	}
@@ -117,7 +142,10 @@ func dormantProblem(m Model, p Problem, now time.Time) bool {
 		return true
 	case ProblemSeatWaitsOnDialog:
 		// A confirmed open dialog remains an active alarm regardless of age.
-		return st.Dialog != nil && st.Dialog.State == "unconfirmed"
+		// An unconfirmed marker must itself be old; an old seat does not make
+		// a recent or undated marker dormant.
+		return st.Dialog != nil && st.Dialog.State == "unconfirmed" &&
+			!st.Dialog.OpenedAt.IsZero() && now.Sub(st.Dialog.OpenedAt) > dormantProblemWindow
 	default:
 		return false
 	}
