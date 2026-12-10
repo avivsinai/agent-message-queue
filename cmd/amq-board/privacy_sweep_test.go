@@ -87,6 +87,9 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
 	bin := buildPrivacyBoard()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail","project":"privacy-proj"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	home := os.Getenv("HOME")
 	privateHome := filepath.Join(f.projectDir, "private-owner-home")
 	if err := os.MkdirAll(privateHome, 0o700); err != nil {
@@ -254,7 +257,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + f.rootDir,
 		"AM_ME=user", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "SystemRoot=" + os.Getenv("SystemRoot")}
-	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: model.Catalogue, store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{
+	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{
 		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
 		"actual-home": home,
@@ -455,6 +458,9 @@ type privacyCommandSpec struct {
 
 func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool) {
 	if name == "service" && child != "" {
+		if child == "install" {
+			return privacyCommandSpec{args: []string{child, "--serve=true"}, exit: []int{0, 1, exitActionRequired}, json: true}, true
+		}
 		return privacyCommandSpec{args: []string{child}, exit: []int{0, 1, exitActionRequired}, json: true}, true
 	}
 	task := p.taskID("A task")
@@ -649,6 +655,20 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 							out = sweep.run(t, "catalogue", "--task", entry.ID)
 						}
 						expectPublicContent(t, "selected "+command+" card "+entry.ID, out, entry.Title, false)
+						if command == "task" && len(format) > 0 && strings.HasPrefix(entry.Authority, "beads:") {
+							checked := false
+							for _, alias := range entry.Aliases {
+								if !strings.HasPrefix(alias, "beads:") {
+									continue
+								}
+								checked = true
+								aliasOut := sweep.run(t, "--task", alias, "--json")
+								expectPublicContent(t, "public bead alias "+alias, aliasOut, entry.Title, false)
+							}
+							if !checked {
+								t.Fatal("bead catalogue entry has no public bead alias")
+							}
+						}
 					})
 				}
 			}
@@ -703,6 +723,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			})
 		}
 	})
+	var publicBindingKey string
 	for _, command := range boardCommands {
 		name := command.name
 		nested := []string{""}
@@ -714,6 +735,12 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			if !known {
 				t.Fatalf("live command %q has no output contract", name)
 			}
+			if name == "unbind-claude-list" {
+				if publicBindingKey == "" {
+					t.Fatal("bind command did not print a public binding key")
+				}
+				spec.args, spec.expected = []string{"--binding-key", publicBindingKey}, publicBindingKey
+			}
 			t.Run(strings.TrimSpace(name+" "+child), func(t *testing.T) {
 				args := append([]string{name}, spec.args...)
 				out, code := sweep.runInput(t, spec.stdin, args...)
@@ -721,6 +748,9 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 					t.Fatalf("%v exited %d, want %v: %s", args, code, spec.exit, out)
 				}
 				expectPublicContent(t, strings.Join(args, " "), out, spec.expected, spec.allowEmpty)
+				if name == "bind-claude-list" {
+					publicBindingKey = strings.TrimSpace(string(out))
+				}
 				if !spec.json {
 					t.Log("skip --json and --html: this command does not advertise those output formats")
 					return

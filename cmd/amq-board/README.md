@@ -285,9 +285,11 @@ Project names come from the configured project, then the root folder name.
 An exact home directory is `Home`; a native-ID folder uses its opaque reference.
 The raw `Model.Dir` remains private routing evidence and is absent from model
 JSON. The pane JSON `dir` field keeps its name but carries this project label,
-not a filesystem path. Public bead aliases and source facts, removable
-worktree labels, and service result paths use the same rule. Service operations
-still use the real installed paths. Private snapshots retain source identity.
+not a filesystem path. Public bead aliases and source facts use the project
+label for their project namespace. A removable worktree, service unit,
+executable, discovery record, and binding home uses its own basename, `Home`,
+or native-ID reference, never the project's name. Service operations still use
+the real installed paths. Private snapshots retain source identity.
 
 The raw launch working directory stays private. Where a seat needs a folder
 label, Team and Coders show its basename, or `Home` for the home directory.

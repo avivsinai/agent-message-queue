@@ -42,7 +42,7 @@ func TestPublicFacesHideBeadAndWorktreePaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Contains(data, []byte("beads:fleet:demo-1")) || !bytes.Contains(data, []byte(`"path":"fleet"`)) {
+	if !bytes.Contains(data, []byte("beads:fleet:demo-1")) || !bytes.Contains(data, []byte(`"path":"private-seat"`)) {
 		t.Fatalf("public labels missing: %s", data)
 	}
 	if got := PublicCard(m, card); got.Authority != "beads:fleet:demo-1" || got.Items[0].Namespace != "fleet" || got.SourceFacts[0].Fact.Namespace != "fleet" {
@@ -93,8 +93,13 @@ func TestPublicClaudeBindingKeyRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := store.UnbindClaudeListKey(ctx, PublicClaudeBindingKey(raw)); err != nil {
+	public := PublicClaudeBindingKey(raw)
+	deleted, err := store.UnbindClaudeListKey(ctx, public)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if deleted != raw || PublicClaudeBindingKey(deleted) != public {
+		t.Fatal("unbind did not return the deleted stored key")
 	}
 	state, err := store.Read()
 	if err != nil {
@@ -116,7 +121,7 @@ func TestPublicClaudeBindingKeyRoundTrip(t *testing.T) {
 		}
 		collision = PublicClaudeBindingKey(raw)
 	}
-	if err := store.UnbindClaudeListKey(ctx, collision); err == nil {
+	if _, err := store.UnbindClaudeListKey(ctx, collision); err == nil {
 		t.Fatal("ambiguous public binding key selected a binding")
 	}
 	state, err = store.Read()

@@ -116,6 +116,9 @@ func taskCard(m board.Model, id string) (board.Card, error) {
 	visit := func(cards []board.Card) {
 		for _, c := range cards {
 			rank := taskMatchFor(c, id)
+			if rank == noTaskMatch && slices.Contains(board.PublicCard(m, c).Aliases, id) {
+				rank = matchAlias
+			}
 			if rank == noTaskMatch || rank > best {
 				continue
 			}

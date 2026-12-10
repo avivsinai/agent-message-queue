@@ -128,12 +128,13 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 		t.Fatalf("removable worktree = %+v, want path=%s seat=agy cmd=%s", got, wtMergedClean, wantCmd)
 	}
 
+	model.Project = "configured-project"
 	var textBuf bytes.Buffer
 	if err := spec.WriteText(&textBuf, model); err != nil {
 		t.Fatalf("WriteText: %v", err)
 	}
 	text := textBuf.String()
-	wantLabel := projectLabel(model.Project, wtMergedClean)
+	wantLabel := filepath.Base(wtMergedClean)
 	wantLine := "    " + wantLabel + " · added by agy · " + wantCmd
 	if !strings.Contains(text, wantLine) {
 		t.Fatalf("floor text missing expected line %q:\n%s", wantLine, text)

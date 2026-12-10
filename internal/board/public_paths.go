@@ -101,7 +101,7 @@ func publicPathModel(m Model) Model {
 	}
 	m.RemovableWorktrees = append([]RemovableWorktree(nil), m.RemovableWorktrees...)
 	for i := range m.RemovableWorktrees {
-		m.RemovableWorktrees[i].Path = projectLabel(project, m.RemovableWorktrees[i].Path)
+		m.RemovableWorktrees[i].Path = projectLabel("", m.RemovableWorktrees[i].Path)
 	}
 	return m
 }

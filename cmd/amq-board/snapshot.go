@@ -378,7 +378,7 @@ func runOwner(kind string, args []string) int {
 	scope := flags.String("scope", "", "action for cancel/reopen")
 	home := flags.String("home", "", "canonical native home")
 	list := flags.String("list", "", "exact native task list ID")
-	bindingKey := flags.String("binding-key", "", "exact stored Claude list binding key for revocation")
+	bindingKey := flags.String("binding-key", "", "public or exact stored Claude list binding key for revocation")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -454,7 +454,7 @@ func runOwner(kind string, args []string) int {
 		var key string
 		if kind == "unbind-claude-list" && *bindingKey != "" {
 			key = *bindingKey
-			err = store.UnbindClaudeListKey(ctx, key)
+			key, err = store.UnbindClaudeListKey(ctx, key)
 		} else {
 			key, err = store.BindClaudeList(ctx, *home, *list, kind == "unbind-claude-list")
 		}

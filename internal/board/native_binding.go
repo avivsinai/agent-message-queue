@@ -74,11 +74,12 @@ func canonicalMissingHome(home string) (string, error) {
 	}
 }
 
-// UnbindClaudeListKey revokes the exact stored key even if a path alias that
-// was used to create it no longer exists.
-func (s Store) UnbindClaudeListKey(ctx context.Context, key string) error {
-	return s.update(ctx, func(state *Snapshot) error {
-		rawKey := key
+// UnbindClaudeListKey resolves a public or exact stored key, revokes that
+// binding, and returns the deleted raw key. A path alias may have disappeared.
+func (s Store) UnbindClaudeListKey(ctx context.Context, key string) (string, error) {
+	rawKey := key
+	err := s.update(ctx, func(state *Snapshot) error {
+		rawKey = key
 		if _, ok := state.ClaudeLists[rawKey]; !ok {
 			rawKey = ""
 			for candidate := range state.ClaudeLists {
@@ -97,4 +98,8 @@ func (s Store) UnbindClaudeListKey(ctx context.Context, key string) error {
 		delete(state.ClaudeLists, rawKey)
 		return nil
 	})
+	if err != nil {
+		return "", err
+	}
+	return rawKey, nil
 }
