@@ -24,7 +24,7 @@ func TestObservedModelIsBoardEvidenceOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := Snapshot{BaseRoot: root, ModelObservations: []usage.ModelObservation{{
-		Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-a",
+		Session: seat.Session, Handle: seat.Handle, Harness: usage.Pi, ConversationID: "native-1", At: at.Add(-time.Minute), Model: "provider/model-a",
 	}}, Input: Input{Results: []NamedResult{{Result: Result{
 		Status: StatusOK, ObservedAt: at,
 		Roster: []RosterEntry{{Session: seat.Session, Handle: seat.Handle, Role: "coder", StartedAt: started}},

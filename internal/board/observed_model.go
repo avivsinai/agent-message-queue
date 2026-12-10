@@ -25,18 +25,39 @@ func (s Snapshot) ObservedModel(seat usage.RosterKey, at time.Time) (ObservedMod
 	if start, ok := started[seat]; !ok || start.IsZero() || at.Before(start) {
 		return ObservedModel{}, false
 	}
-	ready := map[usage.SessionRef]bool{}
+	type binding struct {
+		harness string
+		id      string
+	}
+	owners := map[usage.SessionRef]usage.RosterKey{}
+	ambiguous := map[usage.SessionRef]bool{}
+	current := map[binding]bool{}
 	for _, conversation := range s.nativeConversations() {
-		if conversation.Session != seat.Session || conversation.Handle != seat.Handle || conversation.State != "ready" {
+		if conversation.State != "ready" || conversation.ID == "" {
 			continue
 		}
-		ready[usage.SessionRef{Harness: conversation.Provider, ID: conversation.ID}] = true
+		owner := usage.RosterKey{Session: conversation.Session, Handle: conversation.Handle}
+		ref := usage.SessionRef{Harness: conversation.Provider, ID: conversation.ID}
+		if previous, ok := owners[ref]; ok && previous != owner {
+			ambiguous[ref] = true
+		}
+		owners[ref] = owner
+		if owner == seat {
+			current[binding{harness: conversation.Provider, id: conversation.ID}] = true
+		}
+	}
+	if len(current) != 1 {
+		return ObservedModel{}, false
 	}
 	var latest time.Time
 	var model string
 	conflict := false
 	for _, observation := range s.ModelObservations {
-		if !ready[usage.SessionRef{Harness: observation.Harness, ID: observation.ConversationID}] {
+		ref := usage.SessionRef{Harness: observation.Harness, ID: observation.ConversationID}
+		if !current[binding{harness: observation.Harness, id: observation.ConversationID}] || ambiguous[ref] || owners[ref] != seat {
+			continue
+		}
+		if observation.Session != seat.Session || observation.Handle != seat.Handle {
 			continue
 		}
 		if observation.At.IsZero() || observation.At.After(at) || observation.At.Before(started[seat]) {
