@@ -41,10 +41,10 @@ func TestBeadsMoveGuardsReadHolder(t *testing.T) {
 		got = append([]string(nil), argv...)
 		return nil, nil
 	}}
-	if err := tracker.Move("proj-card", "alice", "bob"); err != nil {
+	if err := tracker.Move("proj-card", "in_progress", "alice", "bob"); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"bd", "update", "proj-card", "--assignee", "bob", "--status", "in_progress", "--force", "--if-assignee", "alice"}
+	want := []string{"bd", "update", "proj-card", "--assignee", "bob", "--status", "in_progress", "--force", "--if-status", "in_progress", "--if-assignee", "alice"}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("move argv = %q, want %q", got, want)
 	}
