@@ -26,9 +26,9 @@ type ModelGateResult struct {
 	Count  int    `json:"count,omitempty"`
 }
 
-// AttachQualityChange adds the open template change to the shared report. The
-// aggregate report can verify only an exact comparison-window match; an
-// arbitrary earlier start stays unknown until the collector supplies history.
+// AttachQualityChange adds the open template change to the shared report. An
+// exact report-window match is reused; any other start gets its own history
+// window and a separate post-start task count.
 func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error {
 	if report == nil {
 		return nil
@@ -37,27 +37,55 @@ func (s Snapshot) AttachQualityChange(report *ModelsReport, now time.Time) error
 	if err != nil || change == nil {
 		return err
 	}
-	metrics := QualityChangeMetrics{}
-	if report.Window.Since.Equal(change.Started) && report.Window.Until.Equal(change.Started.Add(time.Duration(change.WindowSeconds)*time.Second)) {
-		metrics.WindowComplete = report.Window.Covered
-		for _, model := range report.Models {
-			if model.Model != change.Model || (model.Size != "" && model.Size != "all") {
-				continue
-			}
-			metrics.WindowTasks += model.Tasks.Delivered - model.Tasks.AwaitingReview
-			// The exact window starts at Started. This is a lower bound on
-			// tasks through now when the report ends before the current clock.
-			metrics.TasksSinceStart += model.Tasks.Delivered - model.Tasks.AwaitingReview
-			for _, miss := range model.Tagged {
-				if miss.Miss == change.Miss {
-					metrics.WindowFindings += miss.Count
-				}
-			}
+	until := change.Started.Add(time.Duration(change.WindowSeconds) * time.Second)
+	historyReport := *report
+	exact := report.Window.Since.Equal(change.Started) && report.Window.Until.Equal(until)
+	if !exact {
+		history, err := s.ModelHistory(change.Started, until)
+		if err != nil {
+			return err
 		}
+		historyReport = history.Report
+	}
+	metrics := qualityChangeWindowMetrics(historyReport, *change)
+	if exact && now.Equal(until) {
+		metrics.TasksSinceStart = metrics.WindowTasks
+	} else {
+		history, err := s.ModelHistory(change.Started, now)
+		if err != nil {
+			return err
+		}
+		metrics.TasksSinceStart = qualityChangeTaskCount(history.Report, *change)
 	}
 	evaluation := change.Evaluate(metrics, now)
 	report.QualityChange = &evaluation
 	return nil
+}
+
+func qualityChangeWindowMetrics(report ModelsReport, change QualityChange) QualityChangeMetrics {
+	metrics := QualityChangeMetrics{WindowComplete: report.Window.Covered}
+	for _, model := range report.Models {
+		if model.Model != change.Model || (model.Size != "" && model.Size != "all") {
+			continue
+		}
+		metrics.WindowTasks += model.Tasks.Delivered - model.Tasks.AwaitingReview
+		for _, miss := range model.Tagged {
+			if miss.Miss == change.Miss {
+				metrics.WindowFindings += miss.Count
+			}
+		}
+	}
+	return metrics
+}
+
+func qualityChangeTaskCount(report ModelsReport, change QualityChange) int {
+	tasks := 0
+	for _, model := range report.Models {
+		if model.Model == change.Model && (model.Size == "" || model.Size == "all") {
+			tasks += model.Tasks.Delivered - model.Tasks.AwaitingReview
+		}
+	}
+	return tasks
 }
 
 // ModelGate evaluates tuner or audit without starting either workflow.

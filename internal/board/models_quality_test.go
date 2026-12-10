@@ -61,6 +61,31 @@ func TestModelsTextShowsMissRateAboveOneHundredPercent(t *testing.T) {
 	}
 }
 
+func TestAttachQualityChangeReadsItsOwnHistoryWindow(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	started := created.Add(10 * time.Minute)
+	modelHistoryEvent(t, &state, created, "delivery", "alpha", "alpha-1", "handoff", 30,
+		modelHistoryDelivery("t-example", strings.Repeat("a", 40), "S"), "task:t-example")
+	modelHistoryEvent(t, &state, created, "review", "alpha", "alpha-lead", "review_response", 31,
+		modelHistoryReview("t-example", "fix", 1, false, modelHistoryTag("X1", "high", true)), "task:t-example")
+	change := qualityChangeMessage("change", started)
+	change.Context["model"] = "model-a"
+	change.Context["baseline_since"] = started.Add(-80 * time.Minute).Format(time.RFC3339Nano)
+	change.Context["baseline_until"] = started.Format(time.RFC3339Nano)
+	change.Context["started"] = started.Format(time.RFC3339Nano)
+	change.Context["window_seconds"] = 4800.0
+	state.Messages[change.Key] = change
+	now := started.Add(80 * time.Minute)
+	report := ModelsReport{Schema: 1, Generated: now, Window: ModelsWindow{Since: now.Add(-time.Hour), Until: now, Covered: true}, Models: []ModelQuality{}}
+	if err := state.AttachQualityChange(&report, now); err != nil {
+		t.Fatal(err)
+	}
+	got := report.QualityChange
+	if got == nil || !got.Current.Verified || got.Current.Rate == nil || *got.Current.Rate != 1 || got.Current.N != 1 || got.TasksSinceStart != 1 {
+		t.Fatalf("quality evaluation = %+v", got)
+	}
+}
+
 func qualityProposal(now time.Time) Message {
 	proposal := requestMessage("proposal", "question", "quality-proposal", "alice", []string{"user"}, "s1", now.Add(-48*time.Hour))
 	proposal.Subject = "Question: Apply one coder-template edit for example/large X1"
