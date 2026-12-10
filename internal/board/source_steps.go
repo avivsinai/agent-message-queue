@@ -16,7 +16,13 @@ const (
 // tasks and no owner binding. Opaque references let the owner bind the exact
 // private home and list without publishing either machine-local value.
 func UnboundClaudeListGap(home, list string) string {
-	return unboundClaudeListPrefix + claudeBindingRef(claudeTasksSource, list) + " in " + claudeBindingRef(claudeHomeRefSource, home)
+	return unboundClaudeListPrefix + ClaudeListGapRef(home, list)
+}
+
+// ClaudeListGapRef names an exact private Claude home and list in public
+// coverage text without publishing either raw value.
+func ClaudeListGapRef(home, list string) string {
+	return claudeBindingRef(claudeTasksSource, list) + " in " + claudeBindingRef(claudeHomeRefSource, home)
 }
 
 // ownerStep is one owner step: a command the owner can copy, or words when

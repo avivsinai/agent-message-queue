@@ -85,6 +85,52 @@ func TestClaudeListBindingRejectsUnknownOpaqueReference(t *testing.T) {
 	}
 }
 
+func TestClaudeListBindingRejectsListFromDifferentHome(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	homeA := nativeBindingHome(t)
+	homeB := nativeBindingHome(t)
+	const otherList = "other-list"
+	err := store.Commit(context.Background(), Acquisition{ProjectID: projectID, Input: Input{Results: []NamedResult{{
+		Name: claudeTasksSource,
+		Result: Result{Status: StatusOK, NativeScopes: map[string]NativeScope{
+			ClaudeListKey(homeA, fixtureClaudeList): {Complete: false},
+			ClaudeListKey(homeB, otherList):         {Complete: false},
+		}}},
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	homeRef := "container:" + opaqueContainerRef(claudeHomeRefSource, homeB).ID
+	listRef := "container:" + opaqueContainerRef(claudeTasksSource, fixtureClaudeList).ID
+	if _, err := store.BindClaudeList(context.Background(), homeRef, listRef, false); err == nil || !strings.Contains(err.Error(), "unknown Claude container reference") {
+		t.Fatalf("cross-home reference error = %v", err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.ClaudeLists) != 0 {
+		t.Fatalf("cross-home reference wrote a binding: %+v", state.ClaudeLists)
+	}
+}
+
+func TestClaudeListBindingRejectsMalformedOpaqueHome(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	home := nativeBindingHome(t)
+	commitUnboundClaudeList(t, store, projectID, home, fixtureClaudeList)
+	listRef := "container:" + opaqueContainerRef(claudeTasksSource, fixtureClaudeList).ID
+	if _, err := store.BindClaudeList(context.Background(), "container:../x", listRef, false); err == nil || !strings.Contains(err.Error(), "invalid Claude container reference") {
+		t.Fatalf("malformed home error = %v", err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.ClaudeLists) != 0 {
+		t.Fatalf("malformed home wrote a binding: %+v", state.ClaudeLists)
+	}
+}
+
 func TestClaudeListBindingRejectsUnknownOpaqueHome(t *testing.T) {
 	store, projectID := acquisitionTestStore(t)
 	home := nativeBindingHome(t)

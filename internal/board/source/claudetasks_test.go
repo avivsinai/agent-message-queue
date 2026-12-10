@@ -67,6 +67,37 @@ func TestClaudeNativeTasksUseHomeListAndTaskIdentity(t *testing.T) {
 	checkClaudeAggregateBudget(t, env)
 }
 
+func TestClaudeBoundCoverageKeepsOnlyOpaqueListReferences(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const broken = "9e1b6c2a-ZQX-bound-broken"
+	const missing = "9e1b6c2a-ZQX-bound-missing"
+	if err = os.MkdirAll(filepath.Join(home, "tasks", broken), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(home, "tasks", broken, "1.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bindings := map[string]board.ClaudeListBinding{}
+	for _, list := range []string{broken, missing} {
+		bindings[board.ClaudeListKey(home, list)] = board.ClaudeListBinding{Home: home, List: list, Revision: "owner-grant"}
+	}
+	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + home + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
+	result := (ClaudeTasks{Home: home, Bindings: bindings}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
+	brokenRef := strings.TrimPrefix(board.UnboundClaudeListGap(home, broken), "unbound native task list ")
+	missingRef := strings.TrimPrefix(board.UnboundClaudeListGap(home, missing), "unbound native task list ")
+	if !strings.Contains(result.Coverage.Detail, "native task schema unsupported "+brokenRef+"/1.json") || !strings.Contains(result.Coverage.Detail, board.BoundClaudeListMissingGap+missingRef) {
+		t.Fatalf("bound coverage lacks opaque references: %q", result.Coverage.Detail)
+	}
+	for _, raw := range []string{home, broken, missing} {
+		if strings.Contains(result.Coverage.Detail, raw) {
+			t.Fatalf("bound coverage exposes %q: %q", raw, result.Coverage.Detail)
+		}
+	}
+}
+
 func TestClaudeUnboundListKeepsOnlyPrivateNativeIdentity(t *testing.T) {
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
