@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +13,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 // WorktreeDeclaration asks for one existing or new worktree below the project
@@ -419,19 +420,36 @@ func samePathFile(left, right string) bool {
 	return leftErr == nil && rightErr == nil && filepath.Clean(left) == filepath.Clean(right)
 }
 
+func sameWorktreePath(left, right string) bool {
+	return filepath.Clean(filepath.FromSlash(left)) == filepath.Clean(filepath.FromSlash(right))
+}
+
 func observeWorktree(ctx context.Context, projectRoot string, record gitWorktreeRecord, path string) (WorktreeFacts, error) {
-	project, err := worktreeGitIdentity(ctx, projectRoot)
+	// Public callers already canonicalize these paths. Keep direct internal
+	// observation honest too: aliases as caller spelling are normalized here,
+	// but the literal administrative backlink still has to name the real
+	// declared checkout and never a metadata alias inside it.
+	projectRoot, err := filepath.EvalSymlinks(projectRoot)
 	if err != nil {
-		return WorktreeFacts{}, err
+		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot resolve the project checkout: %v", err)
+	}
+	path, err = filepath.EvalSymlinks(path)
+	if err != nil {
+		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot resolve the registered checkout: %v", err)
 	}
 	actual, err := worktreeGitIdentity(ctx, path)
 	if err != nil {
 		return WorktreeFacts{}, err
 	}
-	if project.commonDir != actual.commonDir || actual.topLevel != path {
+	var project worktreeGitAdmin
+	project, err = worktreeGitIdentity(ctx, projectRoot)
+	if err != nil {
+		return WorktreeFacts{}, err
+	}
+	if project.commonDir != actual.commonDir || !sameWorktreePath(actual.topLevel, path) {
 		return WorktreeFacts{}, worktreeError("worktree_foreign_path", "registered path %q now belongs to a different Git repository or worktree", path)
 	}
-	if path == projectRoot {
+	if sameWorktreePath(path, projectRoot) {
 		if actual.gitDir != project.gitDir {
 			return WorktreeFacts{}, worktreeError("worktree_foreign_path", "registered primary checkout %q has a different Git administrative identity", path)
 		}
@@ -472,6 +490,8 @@ func worktreeGitIdentity(ctx context.Context, path string) (worktreeGitAdmin, er
 		return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "Git returned an invalid administrative identity for %q", path)
 	}
 	for i, identity := range lines {
+		identity = filepath.FromSlash(identity)
+		lines[i] = identity
 		if identity == "" || !filepath.IsAbs(identity) {
 			return worktreeGitAdmin{}, worktreeError("worktree_identity_unreadable", "Git returned an invalid identity at %q", path)
 		}
@@ -494,7 +514,7 @@ func worktreeGitIdentity(ctx context.Context, path string) (worktreeGitAdmin, er
 // the original state instead of guessing or repairing another checkout.
 func verifyLinkedWorktreeIdentity(path string, actual worktreeGitAdmin) error {
 	foreign := worktreeError("worktree_foreign_path", "registered path %q now belongs to a different Git worktree", path)
-	if actual.topLevel != path {
+	if !sameWorktreePath(actual.topLevel, path) {
 		return foreign
 	}
 	relativeAdmin, err := filepath.Rel(actual.commonDir, actual.gitDir)
@@ -507,7 +527,7 @@ func verifyLinkedWorktreeIdentity(path string, actual worktreeGitAdmin) error {
 		return foreign
 	}
 	backlink, err := worktreeAdminReference(actual.gitDir, "gitdir")
-	if err != nil || backlink != filepath.Join(path, ".git") {
+	if err != nil || !sameWorktreePath(backlink, filepath.Join(path, ".git")) {
 		return foreign
 	}
 	return nil
@@ -515,18 +535,8 @@ func verifyLinkedWorktreeIdentity(path string, actual worktreeGitAdmin) error {
 
 func worktreeAdminReference(adminDir, name string) (string, error) {
 	const maxReferenceSize = 64 * 1024
-	metadata := filepath.Join(adminDir, name)
-	info, err := os.Lstat(metadata)
-	if err != nil || !info.Mode().IsRegular() || info.Size() > maxReferenceSize {
-		return "", fmt.Errorf("linked worktree %s is not a bounded regular file", name)
-	}
-	file, err := os.Open(metadata)
-	if err != nil {
-		return "", fmt.Errorf("cannot read linked worktree %s: %w", name, err)
-	}
-	defer file.Close()
-	data, err := io.ReadAll(io.LimitReader(file, maxReferenceSize+1))
-	if err != nil || len(data) > maxReferenceSize || !utf8.Valid(data) {
+	data, err := fsq.ReadRegularNoFollowBounded(filepath.Join(adminDir, name), maxReferenceSize)
+	if err != nil || !utf8.Valid(data) {
 		return "", fmt.Errorf("linked worktree %s is missing or unreadable", name)
 	}
 	value := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")

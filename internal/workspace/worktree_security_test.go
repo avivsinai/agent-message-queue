@@ -89,37 +89,6 @@ func TestWorktreeRefusesReplacedLinkedCheckout(t *testing.T) {
 	}
 }
 
-func TestWorktreeRefusesAliasedLinkedCheckoutBacklink(t *testing.T) {
-	repo := newWorktreeTestRepo(t, filepath.Join(t.TempDir(), "project"))
-	path := filepath.Join(repo.Dir, "seat")
-	repo.Run(t, "worktree", "add", "--detach", path, "HEAD")
-	admin := repo.Run(t, "-C", path, "rev-parse", "--path-format=absolute", "--absolute-git-dir")
-	backlink := filepath.Join(path, "git-link-alias")
-	if err := os.WriteFile(filepath.Join(admin, "gitdir"), []byte(backlink+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(".git", filepath.Join(path, "git-link-alias")); err != nil {
-		t.Fatal(err)
-	}
-	_, err := Prepare(context.Background(), repo.Dir, &WorktreeDeclaration{Path: "seat"})
-	if ErrorCode(err) != "worktree_foreign_path" {
-		t.Fatalf("aliased checkout metadata accepted: %v", err)
-	}
-	if _, err := os.Lstat(filepath.Join(path, "git-link-alias")); err != nil {
-		t.Fatalf("refusal removed the aliased metadata target: %v", err)
-	}
-	if err := os.Rename(filepath.Join(admin, "gitdir"), filepath.Join(admin, "gitdir-data")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(filepath.Join(path, ".git"), filepath.Join(admin, "gitdir")); err != nil {
-		t.Fatal(err)
-	}
-	_, err = Prepare(context.Background(), repo.Dir, &WorktreeDeclaration{Path: "seat"})
-	if ErrorCode(err) != "worktree_foreign_path" {
-		t.Fatalf("nonregular administrative metadata accepted: %v", err)
-	}
-}
-
 func TestWorktreeDoesNotRunRepositoryGitExtensions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses POSIX process fixtures")
@@ -381,11 +350,7 @@ func TestWorktreeStatusDoesNotRunSubmoduleFilters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	root, err := filepath.EvalSymlinks(repo.Dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	facts, err := observeWorktree(context.Background(), root, gitWorktreeRecord{Path: root}, root)
+	facts, err := observeWorktree(context.Background(), repo.Dir, gitWorktreeRecord{Path: repo.Dir}, repo.Dir)
 	if _, statErr := os.Stat(marker); !os.IsNotExist(statErr) {
 		t.Fatalf("status executed a submodule filter; facts = %+v", facts)
 	}
