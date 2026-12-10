@@ -26,6 +26,7 @@ func Redact(value string) string {
 	for _, redaction := range redactions {
 		value = redaction.pattern.ReplaceAllString(value, redaction.replacement)
 	}
+	value = authorizationHeaderPattern.ReplaceAllString(value, "${1}***")
 	value = replaceSecretPatterns(value, "***", secretTokenPatterns)
 	return value
 }

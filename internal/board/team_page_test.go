@@ -16,6 +16,9 @@ func TestTeamMaskTextPreservesProseAndHidesSecrets(t *testing.T) {
 		{name: "hexadecimal", input: "Commit " + hash, want: "Commit abcdefabc…"},
 		{name: "ordinary hyphenated prose", input: "use disk-cleanup-tool and basic functionality", want: "use disk-cleanup-tool and basic functionality"},
 		{name: "webhook host preserved", input: "https://hooks.slack.com/services/T000/B000/SECRET7", want: "https://hooks.slack.com/[hidden]"},
+		{name: "bearer header", input: "Authorization: Bearer abcdefghijkl", want: "[hidden]"},
+		{name: "basic header", input: "Authorization: Basic dXNlcjpwYXNz", want: "[hidden]"},
+		{name: "curl bearer header", input: "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'", want: "curl -H '[hidden]"},
 		{name: "credential", input: `token="fixture-value"`, want: "[hidden]"},
 		{name: "web token", input: "prefix eyJabcdefghij.qrstuv.wxyz", want: "prefix [hidden]"},
 	} {

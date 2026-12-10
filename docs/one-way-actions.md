@@ -151,8 +151,9 @@ The same redactor covers hook reasons, dialog text and session labels, Pi's
 provider tokens, secret-keyed JSON values, URL fragments, and known webhook
 paths are masked too. Token boundaries and minimum lengths keep ordinary
 command text and prose visible. Path-segment masking is limited to known
-webhook hosts and preserves the scheme and host. Raw input is retained only
-for authorization fingerprints and is never shown as a fallback.
+webhook hosts and preserves the scheme and host. Credential patterns do not
+join a token split across a newline. Raw input is retained only for
+authorization fingerprints and is never shown as a fallback.
 Closed requests and their audit entries use a seven-day retention cutoff.
 There are at most 4,096 attempts. A flood of denied attempts within one
 live TTL can fill that bound and deny new calls until the requests expire;
