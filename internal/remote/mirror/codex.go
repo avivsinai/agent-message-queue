@@ -189,6 +189,7 @@ func (st *State) codexItem(l codex.RolloutLine, carried Carried) []Event {
 			t.Cause = CauseMail
 		default:
 			if cause := promptCause(it.Text); cause != "" {
+				t.Person = t.Cause == "prompt" && cause != causeTeammate
 				t.Cause = cause
 			}
 		}
