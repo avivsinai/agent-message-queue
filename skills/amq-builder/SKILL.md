@@ -22,7 +22,7 @@ Build what the brief asks, hand the candidate to the named reviewer, and report 
 
 ## Pulling ready work
 
-Finish current cards, todos and reviews before running `amq dispatch next`.
+Run `amq dispatch next` in the same turn as each hand-off, and whenever you hold no card in build and owe no todo or review. A card that waits on its reviewer does not block a pull; when review findings arrive, fix them before the pulled card.
 
 Renew long leases with `bd --actor <handle> heartbeat <id>`; if heartbeat fails (reclaimed or closed), stop and check with the lead.
 
