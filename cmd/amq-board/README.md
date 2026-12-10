@@ -73,7 +73,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
-| `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
+| `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
 The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
 
@@ -1150,12 +1150,15 @@ Native references and exact AMQ messages are evidence on the card.
 Delivery copies share one logical message key: canonical base
 namespace plus message ID. A title match, thread membership or
 mentioned bead ID does not merge tasks or admit new work. Public keys replace
-the base with an opaque reference before `#`, and message namespaces, roots and
-copy roots use opaque references too. Owner attach, detach, dismiss, cancel,
-reopen, answer, overrule and standing-order withdrawal actions resolve these
-public keys against the private exact keys; legacy raw keys still work. The `amq thread --root` copy
-command and exact-settlement `amq reply --root` command keep the actual roots
-required for routing; they are built before public message projection.
+the base with an opaque reference before `#`, so delivery copies share one
+ref. Message namespaces, roots and copy roots use opaque references too.
+Owner attach, detach, dismiss, cancel, reopen, answer, overrule and
+standing-order withdrawal actions resolve these public keys against the
+private exact keys; legacy raw keys still work. Source anchors use their own
+source path's basename, such as `beads:.beads:task-1`, and resolve through
+`--task`. The `amq thread --root` copy command and exact-settlement
+`amq reply --root` command keep the actual roots required for routing;
+they are built before public message projection.
 
 To move a retained attachment, use `detach` on its source and `attach` on
 its destination. Stored redirects, aliases, attachments and the read-only
@@ -1169,11 +1172,11 @@ and native task admissions remain owned by the configured binding. To end a
 tracked outcome, update the owning tracker, not the board.
 
 ```sh
-amq-board attach --task task-ID --message '/canonical/base#message-id'
-amq-board detach --task task-ID --message '/canonical/base#message-id'
-amq-board dismiss --message '/canonical/base#message-id'
-amq-board cancel --scope action --message '/canonical/base#message-id'
-amq-board reopen --scope action --message '/canonical/base#message-id'
+amq-board attach --task task-ID --message 'container:0123456789ab'
+amq-board detach --task task-ID --message 'container:0123456789ab'
+amq-board dismiss --message 'container:0123456789ab'
+amq-board cancel --scope action --message 'container:0123456789ab'
+amq-board reopen --scope action --message 'container:0123456789ab'
 ```
 
 Attach adds that exact message to the named task without changing other bindings.

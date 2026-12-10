@@ -60,7 +60,9 @@ func publicCardPaths(project string, card Card) Card {
 // PublicCard returns the selected-card presentation without mutating the
 // private card used to resolve aliases or build its actions.
 func PublicCard(m Model, card Card) Card {
-	return publicCardPaths(m.Project, card)
+	card = publicCardPaths(m.Project, card)
+	publicMessageCard(&card)
+	return card
 }
 
 func publicCatalogueEntryPaths(project string, entry TaskCatalogueEntry) TaskCatalogueEntry {
@@ -68,6 +70,11 @@ func publicCatalogueEntryPaths(project string, entry TaskCatalogueEntry) TaskCat
 	entry.Aliases = append([]string(nil), entry.Aliases...)
 	for i, alias := range entry.Aliases {
 		entry.Aliases[i] = publicSourceAlias(project, alias)
+	}
+	entry.AdmissionAnchors = append([]string(nil), entry.AdmissionAnchors...)
+	for i, anchor := range entry.AdmissionAnchors {
+		// An anchor labels its own source path, not the containing project.
+		entry.AdmissionAnchors[i] = publicSourceAlias("", anchor)
 	}
 	entry.Facts = append([]AliasFact(nil), entry.Facts...)
 	for i, fact := range entry.Facts {
@@ -103,6 +110,7 @@ func publicPathModel(m Model) Model {
 	for i := range m.RemovableWorktrees {
 		m.RemovableWorktrees[i].Path = projectLabel("", m.RemovableWorktrees[i].Path)
 	}
+	publicMessageReferences(&m)
 	return m
 }
 

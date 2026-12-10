@@ -113,9 +113,18 @@ func taskMatchFor(c board.Card, id string) taskMatch {
 func taskCard(m board.Model, id string) (board.Card, error) {
 	best := noTaskMatch
 	matches := make(map[string]board.Card)
+	anchors := map[string][]string{}
+	for _, entry := range m.Catalogue {
+		for _, anchor := range entry.AdmissionAnchors {
+			anchors[anchor] = append(anchors[anchor], entry.ID)
+		}
+	}
 	visit := func(cards []board.Card) {
 		for _, c := range cards {
 			rank := taskMatchFor(c, id)
+			if rank == noTaskMatch && slices.Contains(anchors[id], c.ID) {
+				rank = matchReference
+			}
 			if rank == noTaskMatch && slices.Contains(board.PublicCard(m, c).Aliases, id) {
 				rank = matchAlias
 			}

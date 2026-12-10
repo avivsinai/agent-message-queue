@@ -66,8 +66,8 @@ func TestCatalogueLabelsBeadPathsWithoutChangingPrivateFacts(t *testing.T) {
 	if len(entries) != 1 || entries[0].Authority != "beads:fleet:demo-1" || entries[0].Facts[0].Fact.Namespace != "fleet" {
 		t.Fatalf("public catalogue = %+v", entries)
 	}
-	if entries[0].AdmissionAnchors[0] != alias {
-		t.Fatal("catalogue changed an admission anchor owned by the message-key follow-up")
+	if got := entries[0].AdmissionAnchors[0]; got != "beads:.beads:demo-1" {
+		t.Fatalf("public admission anchor = %q, want its own source basename", got)
 	}
 	if snapshot.Tasks["task-1"].Authority != alias || snapshot.Facts[alias].Fact.Namespace != namespace {
 		t.Fatal("catalogue changed private source identity")

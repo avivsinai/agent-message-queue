@@ -501,6 +501,8 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 		common.stdin = fmt.Sprintf(`{"session_id":%q,"transcript_path":%q,"cwd":%q,"model":{"id":"privacy-model","display_name":"Privacy Model"}}`, p.markers["native-session"], p.markers["home"]+"/status.jsonl", p.markers["home"])
 	case "retro":
 		common.expected, common.json, common.jsonOutput, common.allowEmpty = "requests", true, "requests", false
+	case "models":
+		common.expected, common.json, common.jsonOutput, common.allowEmpty = "Window:", true, "window", false
 	case "check":
 		common.exit, common.json, common.jsonOutput = []int{0, exitActionRequired}, true, "schema"
 	case "sync":
@@ -621,7 +623,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 	t.Run("root and views", func(t *testing.T) {
 		expectedByView := map[string]string{
 			"inbox": "When?", "home": "question from asker in source", "decisions": "Concise",
-			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "cost": "privacy-model",
+			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "coders": "worker", "status": "worker", "models": "model", "cost": "privacy-model",
 			"requests": "shown", "orders": "Publish weekly digest", "projects": "Publish privacy checks",
 			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
 			"next": "Unclaimed task",
@@ -802,6 +804,130 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			})
 		}
 	}
+	t.Run("printed message ref round trip", func(t *testing.T) {
+		runAt := func(dir string, args ...string) []byte {
+			t.Helper()
+			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, sweep.exe, args...)
+			cmd.Dir, cmd.Env = dir, sweep.env
+			out, err := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				t.Fatalf("amq-board %s exceeded its round-trip bound", args)
+			}
+			if err != nil {
+				t.Fatalf("amq-board %s from %s: %v: %s", args, dir, err, out)
+			}
+			return out
+		}
+		task := sweep.taskID("A task")
+		if task == "" {
+			t.Fatal("round-trip fixture has no task")
+		}
+		sweep.run(t, "attach", "--task", task, "--message", sweep.key)
+		out := runAt(sweep.dir, "--json")
+		var published struct {
+			Requests struct {
+				Recent []struct {
+					Message struct {
+						ID, Thread, Key string
+					} `json:"message"`
+				} `json:"recent"`
+			} `json:"requests"`
+		}
+		if err := json.Unmarshal(out, &published); err != nil {
+			t.Fatalf("decode public board JSON: %v", err)
+		}
+		state, err := sweep.store.ReadContext(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := state.Messages[sweep.key]
+		ref := ""
+		for _, request := range published.Requests.Recent {
+			if request.Message.ID == raw.ID && request.Message.Thread == raw.Thread {
+				ref = request.Message.Key
+			}
+		}
+		if ref == sweep.key || strings.Contains(ref, sweep.store.BaseRoot) || !strings.HasSuffix(ref, "#"+raw.ID) {
+			t.Fatalf("printed message key = %q, want an opaque root ref and message ID", ref)
+		}
+		sweep.run(t, "detach", "--task", task, "--message", ref)
+		state, err = sweep.store.ReadContext(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if slices.Contains(state.Tasks[task].Attachments, sweep.key) {
+			t.Fatal("printed ref did not detach the same raw message")
+		}
+		nested := filepath.Join(sweep.dir, "nested", "child")
+		if err := os.MkdirAll(nested, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		out = runAt(nested, "attach", "--task", task, "--message", ref)
+		sweep.check(t, "amq-board attach from a nested folder", out)
+		state, err = sweep.store.ReadContext(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(state.Tasks[task].Attachments, sweep.key) {
+			t.Fatal("printed ref did not attach the same raw message from a nested folder")
+		}
+		out = runAt(sweep.dir, "--task", task, "--json")
+		var card struct {
+			Task struct {
+				Actions []struct {
+					Argv    []string `json:"argv"`
+					Command string   `json:"command"`
+				} `json:"actions"`
+			} `json:"task"`
+		}
+		if err := json.Unmarshal(out, &card); err != nil {
+			t.Fatalf("decode selected card: %v", err)
+		}
+		detachFound := false
+		for _, action := range card.Task.Actions {
+			if !slices.Contains(action.Argv, "detach") {
+				continue
+			}
+			messageArg := slices.Index(action.Argv, "--message")
+			if messageArg >= 0 && messageArg+1 < len(action.Argv) && action.Argv[messageArg+1] == ref && !strings.Contains(action.Command, sweep.key) {
+				detachFound = true
+			}
+		}
+		if !detachFound {
+			t.Fatalf("selected card has no detach action with the printed ref: %+v", card.Task.Actions)
+		}
+		sweep.run(t, "dismiss", "--message", ref)
+		sweep.run(t, "cancel", "--scope", "action", "--message", ref)
+		state, err = sweep.store.ReadContext(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.Dismissed[sweep.key] || !state.ActionCancelled[sweep.key] {
+			t.Fatalf("printed ref did not update raw dismiss/cancel state: dismissed=%v cancelled=%v", state.Dismissed[sweep.key], state.ActionCancelled[sweep.key])
+		}
+		sourceAnchor, sourceTask := "", ""
+		for _, entry := range sweep.catalogue {
+			for _, anchor := range entry.AdmissionAnchors {
+				if strings.HasPrefix(anchor, "beads:") {
+					sourceAnchor, sourceTask = anchor, entry.ID
+				}
+			}
+		}
+		if !strings.HasPrefix(sourceAnchor, "beads:.beads:") || sourceTask == "" {
+			t.Fatalf("source admission anchor = %q for task %q, want its own .beads basename", sourceAnchor, sourceTask)
+		}
+		out = runAt(sweep.dir, "--task", sourceAnchor, "--json")
+		var selected struct {
+			Task struct {
+				ID string `json:"id"`
+			} `json:"task"`
+		}
+		if err := json.Unmarshal(out, &selected); err != nil || selected.Task.ID != sourceTask {
+			t.Fatalf("source anchor --task resolution = %q, %v, want %q", selected.Task.ID, err, sourceTask)
+		}
+	})
 }
 
 func privacyFormat(args []string) string {

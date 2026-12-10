@@ -232,6 +232,7 @@ func publicMessageCard(card *Card) {
 
 func publicMessageCatalogue(entry *TaskCatalogueEntry) {
 	entry.Attachments = publicMessageKeys(entry.Attachments)
+	entry.AdmissionAnchors = publicMessageKeys(entry.AdmissionAnchors)
 	entry.ModelAttachments = publicMessageAttachments(entry.ModelAttachments)
 	for i := range entry.Facts {
 		entry.Facts[i].Fact = publicMessageItem(entry.Facts[i].Fact)

@@ -374,7 +374,7 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
-	message := flags.String("message", "", "exact root#messageID from the published history")
+	message := flags.String("message", "", "message reference from the published board")
 	scope := flags.String("scope", "", "action for cancel/reopen")
 	home := flags.String("home", "", "canonical native home")
 	list := flags.String("list", "", "exact native task list ID")
@@ -395,7 +395,7 @@ func runOwner(kind string, args []string) int {
 	switch kind {
 	case "attach", "detach", "dismiss":
 		if *message == "" {
-			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the exact root#messageID the card shows\n", kind)
+			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the message ref the card shows\n", kind)
 			return exitUsage
 		}
 	}

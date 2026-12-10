@@ -57,11 +57,17 @@ const (
 func StatusFromModel(m Model, problems []Problem) StatusView {
 	openRequests := openRequestCount(m)
 	teamView := readTeam(m.Roster, m.Stations, m.Usage)
+	needsYou := append([]OwnerItem{}, m.Inbox.Items...)
+	for i := range needsYou {
+		// Status links to Inbox for action. Do not duplicate executable
+		// commands and their private routing roots in this summary face.
+		needsYou[i].Answer, needsYou[i].Read, needsYou[i].Notes = nil, nil, nil
+	}
 	v := StatusView{
 		Problems:     PublicProblems(problems),
 		Seats:        []StatusSeat{},
 		Coverage:     []SourceView{},
-		NeedsYou:     append([]OwnerItem{}, m.Inbox.Items...),
+		NeedsYou:     needsYou,
 		LeadTurns:    []SeatTurns{},
 		TurnCoverage: []string{},
 		Teams:        teamView.Sessions, NotOnTeam: teamView.NotOnTeam,
@@ -70,6 +76,9 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 		OpenRequests: &openRequests, OpenRequestsPartial: !m.Requests.Coverage.Complete,
 		Unreleased:     append([]UnreleasedSummary{}, m.Unreleased...),
 		BoardPublisher: statusBoardPublisher(m),
+	}
+	for i := range v.Problems {
+		v.Problems[i].Request = publicMessageKey(v.Problems[i].Request)
 	}
 	// A coordinator heads the fleet, not a team. A named non-lead is a
 	// coder; an empty role stays unknown and never becomes one from a handle.
