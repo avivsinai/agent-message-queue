@@ -73,7 +73,7 @@ func runSync(args []string) error {
 		if *timeout > 0 {
 			cfg.Timeout = *timeout
 		}
-		return runDialExchange(*root, *peerName, cfg, os.Stdin)
+		return runDialExchange(*root, *peerName, cfg)
 	}
 	return syncStdio(*root, *peerName, true, os.Stdin, os.Stdout)
 }

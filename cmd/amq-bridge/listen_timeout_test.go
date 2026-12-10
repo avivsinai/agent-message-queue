@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,6 +11,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 )
@@ -34,10 +37,26 @@ func TestListenIdleTimeoutReturnsAndReleasesExchange(t *testing.T) {
 	}
 	defer func() { _ = writer.Close() }()
 	defer func() { _ = input.Close() }()
-	cmd := exec.Command(bin, "listen", "--root", root, "--peer", "linux", "--stdio", "--timeout", "100ms")
+	flagsBefore, err := unix.FcntlInt(input.Fd(), unix.F_GETFL, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "listen", "--root", root, "--peer", "linux", "--stdio", "--timeout", "100ms")
 	cmd.Stdin = input
 	started := time.Now()
 	err = cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("listen process exceeded test context: %v", ctx.Err())
+	}
+	flagsAfter, flagErr := unix.FcntlInt(input.Fd(), unix.F_GETFL, 0)
+	if flagErr != nil {
+		t.Fatal(flagErr)
+	}
+	if flagsAfter != flagsBefore {
+		t.Fatalf("caller stdin flags changed from %#x to %#x", flagsBefore, flagsAfter)
+	}
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 4 {
 		t.Fatalf("listen process = %v, want exit 4", err)

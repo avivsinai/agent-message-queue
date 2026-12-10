@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bufio"
+	"context"
 	"errors"
-	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -17,10 +19,14 @@ import (
 )
 
 func TestDialTimeoutKillsTransportGroupAndPreservesStdin(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "amq-bridge")
+	build := exec.Command("go", "build", "-o", bin, ".")
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build bridge: %v\n%s", err, output)
+	}
 	dir := t.TempDir()
 	pids := filepath.Join(dir, "pids")
 	argv := filepath.Join(dir, "argv")
-	stdinState := filepath.Join(dir, "stdin")
 	ready := filepath.Join(dir, "ready")
 	script := filepath.Join(dir, "fake-transport")
 	body := `#!/bin/bash
@@ -29,17 +35,13 @@ echo "fake listener waiting" >&2
 echo "$$" >> "$FAKE_PIDS"
 sh -c 'echo $$ >> "$FAKE_PIDS"; exec sleep 30' &
 touch "$FAKE_READY"
-while IFS= read -r line; do
-  case "$line" in *CALLER-STDIN-SENTINEL*) echo drained > "$FAKE_STDIN";; esac
-done
-echo eof > "$FAKE_STDIN"
+exec sleep 30
 `
 	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_PIDS", pids)
 	t.Setenv("FAKE_ARGV", argv)
-	t.Setenv("FAKE_STDIN", stdinState)
 	t.Setenv("FAKE_READY", ready)
 	root := newBridgeRoot(t, "local")
 	writeHostID(t, root, "mac")
@@ -53,31 +55,47 @@ echo eof > "$FAKE_STDIN"
 		Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/opt/amq/amq-bridge",
 		Argv: []string{script, "pod", "--"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Second,
 	}
-	result := make(chan error, 1)
-	callerInput, callerOutput := io.Pipe()
+	if _, err := bridge.SaveDialConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	callerInput, callerOutput, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = callerInput.Close() }()
 	defer func() { _ = callerOutput.Close() }()
-	go func() { _, _ = callerOutput.Write([]byte("CALLER-STDIN-SENTINEL\n")) }()
-	go func() { result <- runDialExchange(cfg.Root, "linux", cfg, callerInput) }()
-	for deadline := time.Now().Add(time.Second); ; time.Sleep(5 * time.Millisecond) {
-		if _, err := os.Stat(ready); err == nil {
-			break
-		}
-		select {
-		case err := <-result:
-			t.Fatalf("dial ended before readiness: %v", err)
-		default:
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("fake transport did not become ready")
-		}
+	const sentinel = "CALLER-STDIN-SENTINEL\n"
+	if _, err := callerOutput.Write([]byte(sentinel)); err != nil {
+		t.Fatal(err)
 	}
-	started := time.Now()
-	err := <-result
-	if !errors.Is(err, errDialTimeout) || !strings.Contains(err.Error(), "fake listener waiting") {
-		t.Fatalf("dial error = %v", err)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, bin, "sync", "--root", root, "--peer", "linux", "--dial")
+	cmd.Stdin = callerInput
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		t.Fatalf("dial process exceeded test context: %v", ctx.Err())
 	}
-	if time.Since(started) > 3*time.Second {
-		t.Fatalf("timeout took %s after readiness", time.Since(started))
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 4 {
+		t.Fatalf("dial error = %v, want exit 4", err)
+	}
+	preserved := make(chan string, 1)
+	go func() {
+		line, readErr := bufio.NewReader(callerInput).ReadString('\n')
+		if readErr != nil {
+			preserved <- "read error: " + readErr.Error()
+			return
+		}
+		preserved <- line
+	}()
+	select {
+	case line := <-preserved:
+		if line != sentinel {
+			t.Fatalf("caller stdin = %q, want preserved sentinel", line)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("caller stdin was drained or closed")
 	}
 	args, err := os.ReadFile(argv)
 	if err != nil {
@@ -86,10 +104,6 @@ echo eof > "$FAKE_STDIN"
 	want := "pod\n--\n/opt/amq/amq-bridge\nlisten\n--root\n/srv/amq\n--peer\nmac\n--stdio\n--timeout\n1s\n"
 	if string(args) != want {
 		t.Fatalf("argv = %q, want %q", args, want)
-	}
-	state, readErr := os.ReadFile(stdinState)
-	if readErr == nil && strings.TrimSpace(string(state)) == "drained" {
-		t.Fatal("transport consumed the distinct caller-stdin sentinel")
 	}
 	raw, err := os.ReadFile(pids)
 	if err != nil {

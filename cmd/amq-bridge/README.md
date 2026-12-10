@@ -190,8 +190,8 @@ provides interprocess locks. On platforms without process groups, descendant
 cleanup is not available.
 
 `listen --timeout <t>` interrupts a half-open standard input after an idle
-bound and exits 4, releasing the exchange lock. Unix duplicates stdin into a
-pollable descriptor and resets its read deadline after progress. Other
+bound and exits 4, releasing the exchange lock. Unix polls stdin readiness without changing descriptor flags and starts a new
+idle bound after progress. Other
 platforms use close-based cancellation. Zero disables that bound. The
 configured `--interval` records the operator's cadence; it does not start a
 supervisor or an automatic dial loop.

@@ -40,7 +40,7 @@ func TestDialExchangeBetweenDistinctPinnedRoots(t *testing.T) {
 	}
 	cfg := bridge.DialConfig{Root: mac, Peer: "linux", RemoteRoot: linux, RemoteBin: bin,
 		Argv: []string{transport}, Path: os.Getenv("PATH"), Timeout: 3 * time.Second, Interval: time.Second}
-	if err := runDialExchange(mac, "linux", cfg, nil); err != nil {
+	if err := runDialExchange(mac, "linux", cfg); err != nil {
 		t.Fatalf("successful exchange: %v", err)
 	}
 }

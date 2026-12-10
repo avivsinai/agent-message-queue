@@ -39,7 +39,7 @@ exit 0
 	cfg := bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/bin/false",
 		Argv: []string{script}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Second}
 	started := time.Now()
-	err := runDialExchange(root, "linux", cfg, nil)
+	err := runDialExchange(root, "linux", cfg)
 	if err == nil || time.Since(started) > 3*time.Second {
 		t.Fatalf("child exit cleanup = %v after %s", err, time.Since(started))
 	}
