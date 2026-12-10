@@ -185,6 +185,15 @@ one reply; the overrule reaches the decider as an open todo. An
 undisputed two-way-door decision leaves the lane quietly once the
 window passes.
 
+`older_obligations` folds unresolved obligations from before
+`obligation_max_age` without adding them to the current items or headline.
+It names the configured window, owner questions with their existing answer
+controls, and counts for agent seats grouped by full participant identity.
+Seat counts distinguish live wakes, off or dormant seats, and unknown
+station evidence. Older owner answers use the same selection and settlement
+revalidation as current questions. Older obligations never become current
+work, blocking, overdue, or floor alerts merely because they appear here.
+
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
 
@@ -606,20 +615,27 @@ you. The section also reports requests to agents with no direct reply
 is the agents' bookkeeping, not unfinished work.
 
 An unclosed request older than `obligation_max_age` expires, as in
-`amq thread open`, and leaves both Needs you and the overdue check.
+`amq thread open`, and leaves both Needs you and the overdue check. It stays
+visible in Older with obligation state `expired` and the words "open before
+the obligation window"; eligible owner withdrawal uses the existing settle
+path. The folded Inbox retains the same unresolved records for action.
 
 ## Standing orders
 
 Open **More → Standing orders** on the live board to add an order or withdraw
-an active one. Changes appear with the next board publication. Read the same
-orders with `amq-board --view orders` or `amq-board --view orders --json`.
+an active one. An order can name an informational audience: all project seats,
+one role, or one session. Text, JSON and HTML show the audience; legacy orders
+remain project-wide. Scope does not change message delivery or authorization.
+Changes appear with the next board publication. Read the same orders with
+`amq-board --view orders` or `amq-board --view orders --json`.
 
 An order is a local decision message from the reserved owner handle `user`
 with the label `standing-order`. To withdraw one, the owner sends a decision
 labeled `standing-order-withdrawn` whose `refs` includes the order's message
 ID. The live board sends these messages to the owner's base mailbox with
-passive delivery in the `standing-orders` thread. Agents can read the view
-and decide how to act on the orders.
+passive delivery in the `standing-orders` thread. Optional `order_audience_role`
+or `order_audience_session` context records the audience. Agents can read the
+view and decide how to act on the orders.
 
 ## Projects
 

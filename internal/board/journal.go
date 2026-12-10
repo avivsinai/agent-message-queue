@@ -115,26 +115,26 @@ func (n *jnode) decode() error {
 	}
 	switch kind(n.raw) {
 	case '{':
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(n.raw, &m); err != nil {
+		obj := map[string]*jnode{}
+		if err := scanJSONObject(n.raw, func(k string, v []byte) error {
+			if prev, exists := obj[k]; exists && !json.Valid(prev.raw) {
+				return errors.New("invalid json in overwritten object key")
+			}
+			obj[k] = &jnode{raw: v}
+			return nil
+		}); err != nil {
 			return err
 		}
-		n.obj = make(map[string]*jnode, len(m))
-		for k, v := range m {
-			n.obj[k] = &jnode{raw: v}
-		}
+		n.obj = obj
 	case '[':
-		var a []json.RawMessage
-		if err := json.Unmarshal(n.raw, &a); err != nil {
+		arr := []*jnode{}
+		if err := scanJSONArray(n.raw, func(v []byte) error {
+			arr = append(arr, &jnode{raw: v})
+			return nil
+		}); err != nil {
 			return err
 		}
-		n.arr = make([]*jnode, len(a))
-		for i, v := range a {
-			n.arr[i] = &jnode{raw: v}
-		}
-		if n.arr == nil {
-			n.arr = []*jnode{}
-		}
+		n.arr = arr
 	default:
 		return errors.New("journal path crosses a scalar")
 	}
@@ -142,9 +142,29 @@ func (n *jnode) decode() error {
 	return nil
 }
 
+func (n *jnode) validRaw() bool {
+	if n.raw != nil {
+		return json.Valid(n.raw)
+	}
+	for _, c := range n.obj {
+		if !c.validRaw() {
+			return false
+		}
+	}
+	for _, c := range n.arr {
+		if !c.validRaw() {
+			return false
+		}
+	}
+	return true
+}
+
 func (n *jnode) apply(op journalOp) error {
 	if len(op.Path) == 0 {
 		return errors.New("journal op has an empty path")
+	}
+	if !op.Delete && len(op.Value) == 0 {
+		return errors.New("journal op has an empty value")
 	}
 	for _, key := range op.Path[:len(op.Path)-1] {
 		if err := n.decode(); err != nil {
@@ -162,11 +182,18 @@ func (n *jnode) apply(op journalOp) error {
 	last := op.Path[len(op.Path)-1]
 	if n.obj != nil {
 		if op.Delete {
-			if _, ok := n.obj[last]; !ok {
+			prev, ok := n.obj[last]
+			if !ok {
 				return fmt.Errorf("journal deletes missing key %q", last)
+			}
+			if !prev.validRaw() {
+				return fmt.Errorf("journal deletes invalid json at %q", last)
 			}
 			delete(n.obj, last)
 			return nil
+		}
+		if prev, ok := n.obj[last]; ok && !prev.validRaw() {
+			return fmt.Errorf("journal replaces invalid json at %q", last)
 		}
 		n.obj[last] = &jnode{raw: op.Value}
 		return nil
@@ -174,6 +201,9 @@ func (n *jnode) apply(op journalOp) error {
 	i, err := strconv.Atoi(last)
 	if err != nil || i < 0 || i >= len(n.arr) || op.Delete {
 		return fmt.Errorf("journal op on array index %q is invalid", last)
+	}
+	if prev := n.arr[i]; !prev.validRaw() {
+		return fmt.Errorf("journal replaces invalid json at index %q", last)
 	}
 	n.arr[i] = &jnode{raw: op.Value}
 	return nil
@@ -201,11 +231,9 @@ func (n *jnode) encode(b *bytes.Buffer) error {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			key, err := json.Marshal(k)
-			if err != nil {
+			if err := writeJSONKey(b, k); err != nil {
 				return err
 			}
-			b.Write(key)
 			b.WriteByte(':')
 			if err := n.obj[k].encode(b); err != nil {
 				return err

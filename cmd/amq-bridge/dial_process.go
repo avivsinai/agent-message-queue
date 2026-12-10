@@ -18,7 +18,11 @@ import (
 var errDialTimeout = errors.New("bridge dial timed out")
 
 func runDialExchange(root, peer string, cfg bridge.DialConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	return runDialExchangeContext(context.Background(), root, peer, cfg)
+}
+
+func runDialExchangeContext(parent context.Context, root, peer string, cfg bridge.DialConfig) error {
+	ctx, cancel := context.WithTimeout(parent, cfg.Timeout)
 	defer cancel()
 	localHost, err := bridge.LoadHostID(root)
 	if err != nil {
@@ -61,6 +65,17 @@ func runDialExchange(root, peer string, cfg bridge.DialConfig) error {
 		return fmt.Errorf("start dial transport: %w", err)
 	}
 	_ = stderrWriter.Close()
+	cancelDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = killDialProcessGroup(cmd)
+			_ = stdin.Close()
+			_ = stdout.Close()
+		case <-cancelDone:
+		}
+	}()
+	defer close(cancelDone)
 	rw := struct {
 		io.Reader
 		io.Writer
@@ -143,4 +158,71 @@ func (l *lastLine) String() string {
 		return partial
 	}
 	return l.line
+}
+
+// runBoundedDial runs one remote command without inheriting the caller's
+// stdin. Pairing uses this before a peer pin exists; sync still requires one.
+func runBoundedDial(cfg bridge.DialConfig, args []string, input io.Reader) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cfg.Argv[0], args...)
+	cmd.Env = append([]string{"PATH=" + cfg.Path}, nonPathEnvironment()...)
+	cmd.Stdin = input
+	setDialProcessGroup(cmd)
+	cmd.WaitDelay = 200 * time.Millisecond
+	var stdout boundedOutput
+	cmd.Stdout = &stdout
+	stderr := &lastLine{}
+	stderrReader, stderrWriter, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	cmd.Stderr = stderrWriter
+	stderrDone := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(stderr, stderrReader)
+		_ = stderrReader.Close()
+		close(stderrDone)
+	}()
+	if err := cmd.Start(); err != nil {
+		_ = stderrWriter.Close()
+		_ = stderrReader.Close()
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return nil, commandError{code: 3, err: fmt.Errorf("dial transport missing: %w", err)}
+		}
+		return nil, fmt.Errorf("start dial transport: %w", err)
+	}
+	_ = stderrWriter.Close()
+	waitResult := make(chan error, 1)
+	go func() { waitResult <- cmd.Wait() }()
+	var waitErr error
+	select {
+	case waitErr = <-waitResult:
+	case <-ctx.Done():
+		_ = killDialProcessGroup(cmd)
+		waitErr = <-waitResult
+	}
+	if waitErr != nil {
+		_ = killDialProcessGroup(cmd)
+	}
+	select {
+	case <-stderrDone:
+	case <-time.After(200 * time.Millisecond):
+		_ = killDialProcessGroup(cmd)
+		_ = stderrReader.Close()
+		<-stderrDone
+	}
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if line := stderr.String(); line != "" {
+			return nil, commandError{code: 4, err: fmt.Errorf("%w: %s", errDialTimeout, line)}
+		}
+		return nil, commandError{code: 4, err: errDialTimeout}
+	}
+	if waitErr != nil {
+		if line := stderr.String(); line != "" {
+			return nil, fmt.Errorf("remote command failed: %s: %w", line, waitErr)
+		}
+		return nil, waitErr
+	}
+	return stdout.buf.Bytes(), nil
 }

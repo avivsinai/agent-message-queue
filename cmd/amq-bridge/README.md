@@ -43,6 +43,15 @@ local handles that the peer may deliver to. The pin is not written until the
 fingerprint matches. Agents do not run `peer add`,
 `peer remove`, or `peer pair`.
 
+For first-time pairing, `amq peer pair --dial <host> --allow-in <local>
+--remote-allow-in <remote> --remote-root <dir> --remote-bin <path> -- <argv>`
+uses the supplied transport without saving a dial record. With an existing
+record, omit the remote flags and argv. The CLI execs the bridge with the TTY
+attached. It reads the remote line with bounded output and empty child stdin,
+displays both fingerprints, asks once, validates both handle lists, and pins
+both ends. Ordinary `sync --dial` still requires a pinned peer. Pairing and
+sync use the same per-peer exchange lock and bounded child lifetime.
+
 `amq-bridge up` is the singleton supervisor: it refuses an empty v3 ledger
 beside a non-empty Maildir, holds `bridge/up.pid`, watches `bridge/tx/`,
 and reprints `status` on a jittered timer. `--ensure` prints the launchd
@@ -193,8 +202,12 @@ cleanup is not available.
 bound and exits 4, releasing the exchange lock. Unix polls stdin readiness without changing descriptor flags and starts a new
 idle bound after progress. Other
 platforms use close-based cancellation. Zero disables that bound. The
-configured `--interval` records the operator's cadence; it does not start a
-supervisor or an automatic dial loop.
+configured `--interval` records the operator's cadence. `amq-bridge up` uses
+it for automatic inbound pulls and also dials one second after activity in
+`bridge/tx/<peer>/`. Dials run off the watch loop. Failed peers back off
+exponentially to five minutes, and self-refresh stops their children before
+replacement. The transport argv and `PATH` are read at `up` start and require a
+restart to change; `interval` and `timeout` are re-read for each exchange.
 
 A locally authorized `amq send --to host-b/agent` or a reply to a `host-b/agent` sender invokes `amq-bridge put --root R --dest-alias host-b/agent`. The command reads the complete message on stdin, takes its source handle from the authorized payload, requires the pinned host, and queues a signed record for the next exchange. Cross-host `--wait-for`, `--follow-up`, and `--news-within` are refused because those receipt and reminder clocks are local to one host.
 

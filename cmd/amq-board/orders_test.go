@@ -50,7 +50,7 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 				}
 				return s
 			}
-			id := post(map[string]string{"action": "add-order", "text": body})
+			id := post(map[string]string{"action": "add-order", "text": body, "audience_role": "reviewer"})
 			key := f.store.BaseRoot + "#" + id
 			s := publish()
 			m := s.Project(board.DefaultConfig(), time.Now(), "test")
@@ -70,17 +70,33 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, face := range []string{text.String(), html.String(), string(jsonFace)} {
-				if !strings.Contains(face, body) {
-					t.Fatalf("standing order missing from rendered view")
+				if !strings.Contains(face, body) || !strings.Contains(face, "reviewer") {
+					t.Fatalf("scoped standing order missing from rendered view: %s", face)
 				}
 			}
-			if len(m.Orders) != 1 || m.Orders[0].Key == key || strings.Contains(m.Orders[0].Key, f.store.BaseRoot) || !strings.HasSuffix(m.Orders[0].Key, "#"+id) || m.Orders[0].Sender != "user" || m.Orders[0].Created == "" {
+			if len(m.Orders) != 1 || m.Orders[0].Key == key || strings.Contains(m.Orders[0].Key, f.store.BaseRoot) || !strings.HasSuffix(m.Orders[0].Key, "#"+id) || m.Orders[0].Sender != "user" || m.Orders[0].Created == "" || m.Orders[0].AudienceRole != "reviewer" || m.Orders[0].AudienceSession != "" {
 				t.Fatal(m.Orders)
 			}
 			if strings.Contains(string(jsonFace), f.store.BaseRoot) {
 				t.Fatal("standing-order JSON published its queue root")
 			}
 			item := m.Orders[0].Key
+			sessionID := post(map[string]string{"action": "add-order", "text": "Use the session build queue.", "audience_session": "session2"})
+			legacyID := post(map[string]string{"action": "add-order", "text": "Keep legacy orders project-wide."})
+			s = publish()
+			m = s.Project(board.DefaultConfig(), time.Now(), "test")
+			if len(m.Orders) != 3 || m.Orders[0].Audience != "All seats in this project" || m.Orders[0].ID != legacyID {
+				t.Fatalf("legacy/default order scope: %+v", m.Orders)
+			}
+			var scoped bool
+			for _, order := range m.Orders {
+				if order.ID == sessionID && order.AudienceSession == "session2" && order.Audience == "Session: session2" {
+					scoped = true
+				}
+			}
+			if !scoped {
+				t.Fatalf("session-scoped order: %+v", m.Orders)
+			}
 			if legacyRaw {
 				item = key
 			}
@@ -90,7 +106,7 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 			if withdraw.Kind != "decision" || withdraw.From != "user" || !slices.Contains(withdraw.Labels, board.WithdrawOrderLabel) || !slices.Contains(withdraw.Refs, id) {
 				t.Fatalf("withdrawal: %+v", withdraw)
 			}
-			if got := s.Project(board.DefaultConfig(), time.Now(), "test").Orders; len(got) != 0 {
+			if got := s.Project(board.DefaultConfig(), time.Now(), "test").Orders; len(got) != 2 {
 				t.Fatalf("active orders: %+v", got)
 			}
 		})

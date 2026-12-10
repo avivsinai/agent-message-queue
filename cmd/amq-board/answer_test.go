@@ -308,6 +308,42 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 }
 
 // A board started by a seat must refuse owner answers before delivery.
+func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail","obligation_max_age":"1ns"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := board.DefaultConfig()
+	cfg.ObligationMaxAge = "1ns"
+	model := state.ProjectFresh(cfg, time.Now(), "test", f.store.Freshness())
+	publicKey := board.PublicMessageKey(f.key)
+	if model.Inbox.Older == nil || len(model.Inbox.Older.Owner) != 1 || model.Inbox.Older.Owner[0].ID != publicKey {
+		t.Fatalf("older owner projection = %+v", model.Inbox.Older)
+	}
+	result := submitAnswer(t.Context(), f.store, f.env, state, board.AnswerRequest{Action: "answer", Item: publicKey, Option: "Later"}, func(context.Context) bool { return true })
+	if result.ID == "" {
+		t.Fatalf("older public-key answer failed: %+v", result)
+	}
+	raw := f.run("thread", "--root", filepath.Join(f.store.BaseRoot, "owner"), "--id", "publish", "--agents", "user", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	answered := false
+	for _, entry := range entries {
+		if entry.Kind == "answer" && entry.From == thread.HumanHandle {
+			answered = true
+		}
+	}
+	if !answered {
+		t.Fatalf("older public-key answer was not delivered: %s", raw)
+	}
+}
+
 func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "asker" })
 	page := httptest.NewRecorder()

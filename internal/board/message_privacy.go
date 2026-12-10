@@ -115,8 +115,8 @@ func (s Snapshot) MessageForPublicKey(key string) (Message, bool) {
 }
 
 // publicMessage hides queue locations in identity fields. Exact-thread CLI
-// actions are built from the private message before this projection; their
-// --root argument remains the actual route needed by the amq CLI.
+// actions are built from private facts before this projection and route
+// through the project session rather than a printed queue root.
 func publicMessage(message Message) Message {
 	message.Namespace = publicMessageNamespace(message.Namespace)
 	message.Key = publicMessageKey(message.Key)
@@ -275,6 +275,15 @@ func publicMessageReferences(model *Model) {
 			model.Inbox.Items[i].messageKey = model.Inbox.Items[i].ID
 		}
 		model.Inbox.Items[i].ID = publicMessageKey(model.Inbox.Items[i].ID)
+	}
+	if model.Inbox.Older != nil {
+		for i := range model.Inbox.Older.Owner {
+			item := &model.Inbox.Older.Owner[i]
+			if item.messageKey == "" {
+				item.messageKey = item.ID
+			}
+			item.ID = publicMessageKey(item.ID)
+		}
 	}
 	for i := range model.Inbox.Answered {
 		model.Inbox.Answered[i].ID = publicMessageKey(model.Inbox.Answered[i].ID)

@@ -186,3 +186,223 @@ func TestIdleCommitWritesOnlyWhatChanged(t *testing.T) {
 		})
 	}
 }
+
+// Non-empty journal reads decode directly into Snapshot without a duplicate
+// full-document encode/decode, while preserving raw JSON field-presence,
+// validity, and size-bound semantics.
+func TestDirectJournalReplayMatchesRawSemantics(t *testing.T) {
+	baseJSON := `{
+  "schema": "amq/board-state/v3",
+  "base_root": "/q",
+  "base_root_id": "id-1",
+  "project_id": "proj-1",
+  "host_id": "host-1",
+  "generation": 1,
+  "messages": {
+    "untouched": {"key": "untouched", "id": "u1", "subject": "keep"},
+    "edited": {"key": "edited", "id": "e1", "subject": "", "unknown_raw": 42},
+    "removed": {"key": "removed", "id": "r1", "subject": "bye"}
+  },
+  "message_observations": {
+    "untouched": {"first_seen_at": "2026-01-01T00:00:00Z"},
+    "edited": {"first_seen_at": "2026-01-01T00:00:00Z"}
+  },
+  "source_facts": {
+    "f1": {"fact": {"title": "old"}}
+  },
+  "tasks": {
+    "t1": {"id": "t1", "title": "task 1", "aliases": [], "attachments": []}
+  },
+  "admission_anchors": {},
+  "aliases": {},
+  "dismissed": {},
+  "action_cancelled": {},
+  "withdrawal_adoptions": {},
+  "input": {"Results": [{"Name": "amq", "Result": {"Status": "ok"}}]}
+}`
+	records := []journalRecord{
+		{
+			Generation: 2,
+			Ops: []journalOp{
+				{Path: []string{"generation"}, Value: json.RawMessage(`2`)},
+				// Deleting both a present zero-valued field and an unknown raw
+				// field must succeed (typed replay broke raw field presence).
+				{Path: []string{"messages", "edited", "subject"}, Delete: true},
+				{Path: []string{"messages", "edited", "unknown_raw"}, Delete: true},
+				{Path: []string{"messages", "removed"}, Delete: true},
+				{Path: []string{"messages", "added"}, Value: json.RawMessage(`{"key":"added","id":"a1","subject":"new"}`)},
+				{Path: []string{"source_facts", "f1", "fact", "title"}, Value: json.RawMessage(`"updated"`)},
+				{Path: []string{"input", "Results", "0", "Name"}, Value: json.RawMessage(`"beads"`)},
+			},
+		},
+		{
+			Generation: 3,
+			Ops: []journalOp{
+				{Path: []string{"generation"}, Value: json.RawMessage(`3`)},
+				{Path: []string{"messages", "edited", "subject"}, Value: json.RawMessage(`"restored"`)},
+				{Path: []string{"tasks", "t2"}, Value: json.RawMessage(`{"id":"t2","title":"added task","aliases":[],"attachments":[]}`)},
+			},
+		},
+	}
+	var journalBuf []byte
+	for _, r := range records {
+		line, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		journalBuf = append(append(journalBuf, line...), '\n')
+	}
+
+	raw := rawPublication{base: []byte(baseJSON), journal: journalBuf}
+	content := raw.content()
+	docRaw, err := raw.document(content, true)
+	if err != nil {
+		t.Fatalf("raw replay: %v", err)
+	}
+	var want Snapshot
+	if err := json.Unmarshal(docRaw.data, &want); err != nil {
+		t.Fatalf("unmarshal raw replay: %v", err)
+	}
+	docFast, err := raw.document(content, false)
+	if err != nil {
+		t.Fatalf("direct replay: %v", err)
+	}
+	if !docFast.reuseState || docFast.data != nil || docFast.generation != 3 || docFast.base.Generation != 1 {
+		t.Fatalf("direct doc metadata = reuse:%v dataLen:%d gen:%d baseGen:%d", docFast.reuseState, len(docFast.data), docFast.generation, docFast.base.Generation)
+	}
+	if !reflect.DeepEqual(docFast.state, want) {
+		t.Fatalf("direct replay snapshot differs from raw replay:\ngot:  %+v\nwant: %+v", docFast.state, want)
+	}
+
+	// Present empty journal reuses decoded base while preserving journal hash.
+	emptyRaw := rawPublication{base: []byte(baseJSON), journal: []byte{}}
+	emptyDoc, err := emptyRaw.document(emptyRaw.content(), false)
+	if err != nil || !emptyDoc.reuseState || emptyDoc.generation != 1 {
+		t.Fatalf("present empty journal = reuse:%v gen:%d err:%v", emptyDoc.reuseState, emptyDoc.generation, err)
+	}
+
+	// Fail-closed parity on invalid ops, malformed raw JSON, and size bounds.
+	badCases := []struct {
+		name      string
+		base      string
+		records   []journalRecord
+		sizeLimit int
+	}{
+		{
+			name: "delete missing nested key in selective map",
+			base: baseJSON,
+			records: []journalRecord{{Generation: 2, Ops: []journalOp{
+				{Path: []string{"messages", "edited", "no_such_field"}, Delete: true},
+			}}},
+		},
+		{
+			name: "delete missing top-level map key",
+			base: baseJSON,
+			records: []journalRecord{{Generation: 2, Ops: []journalOp{
+				{Path: []string{"messages", "missing"}, Delete: true},
+			}}},
+		},
+		{
+			name: "path crosses scalar",
+			base: baseJSON,
+			records: []journalRecord{{Generation: 2, Ops: []journalOp{
+				{Path: []string{"messages", "edited", "subject", "deep"}, Value: json.RawMessage(`1`)},
+			}}},
+		},
+		{
+			name: "invalid array index",
+			base: baseJSON,
+			records: []journalRecord{{Generation: 2, Ops: []journalOp{
+				{Path: []string{"input", "Results", "9"}, Value: json.RawMessage(`{}`)},
+			}}},
+		},
+		{
+			name: "generation gap",
+			base: baseJSON,
+			records: []journalRecord{{Generation: 3, Ops: []journalOp{
+				{Path: []string{"generation"}, Value: json.RawMessage(`3`)},
+			}}},
+		},
+		{
+			name: "empty op value",
+			base: baseJSON,
+			records: []journalRecord{{Generation: 2, Ops: []journalOp{
+				{Path: []string{"generation"}},
+			}}},
+		},
+		{
+			name: "corrupt untouched map entry",
+			base: `{"schema":"amq/board-state/v3","generation":1,"messages":{"bad":{oops},"ok":{"key":"ok"}}}`,
+			records: []journalRecord{{Generation: 2, Ops: []journalOp{
+				{Path: []string{"messages", "ok", "subject"}, Value: json.RawMessage(`"x"`)},
+			}}},
+		},
+		{
+			name: "corrupt overwritten map entry",
+			base: `{"schema":"amq/board-state/v3","generation":1,"messages":{"bad":{oops}}}`,
+			records: []journalRecord{{Generation: 2, Ops: []journalOp{
+				{Path: []string{"messages", "bad"}, Value: json.RawMessage(`{"key":"bad"}`)},
+			}}},
+		},
+		{
+			name:      "replayed size exceeds limit",
+			base:      baseJSON,
+			records:   records[:1],
+			sizeLimit: 100,
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, _, err := replayJournalSnapshot([]byte(tc.base), tc.records, tc.sizeLimit); err == nil {
+				t.Fatalf("expected error for %s, got nil", tc.name)
+			}
+		})
+	}
+
+	// Regression (PR #2226 review): case-colliding top-level aliases (including
+	// aliases introduced by journal ops) and duplicate map entries whose
+	// superseded value has another JSON type must match raw byte replay.
+	for _, tc := range []struct {
+		name, base, journal string
+	}{
+		{
+			name:    "case variants in base",
+			base:    `{"generation":1,"MESSAGES":{"old":{"subject":"one"}},"messages":{"new":{"subject":"two"}}}`,
+			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"messages\",\"new\"],\"v\":{\"subject\":\"three\"}}]}\n",
+		},
+		{
+			name:    "unicode simple-fold variant in base",
+			base:    "{\"generation\":1,\"me\u017f\u017fages\":{\"old\":{\"subject\":\"one\"}},\"messages\":{\"new\":{\"subject\":\"two\"}}}",
+			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"messages\",\"new\"],\"v\":{\"subject\":\"three\"}}]}\n",
+		},
+		{
+			name:    "case alias introduced by journal op",
+			base:    `{"generation":1,"messages":{"old":{"subject":"one"}}}`,
+			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"MESSAGES\"],\"v\":{\"extra\":{\"subject\":\"two\"}}}]}\n",
+		},
+		{
+			name:    "duplicate untouched map key with superseded scalar",
+			base:    `{"generation":1,"messages":{"old":42,"old":{"subject":"one"}}}`,
+			journal: "{\"generation\":2,\"ops\":[{\"p\":[\"generation\"],\"v\":2},{\"p\":[\"messages\",\"new\"],\"v\":{\"subject\":\"three\"}}]}\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rawPublication{base: []byte(tc.base), journal: []byte(tc.journal)}
+			rawDoc, err := r.document(r.content(), true)
+			if err != nil {
+				t.Fatalf("raw replay: %v", err)
+			}
+			var want Snapshot
+			if err := json.Unmarshal(rawDoc.data, &want); err != nil {
+				t.Fatalf("unmarshal raw replay: %v", err)
+			}
+			directDoc, err := r.document(r.content(), false)
+			if err != nil {
+				t.Fatalf("direct replay: %v", err)
+			}
+			if !directDoc.reuseState || !reflect.DeepEqual(directDoc.state, want) {
+				t.Fatalf("direct replay = reuse:%v msgs:%+v, want %+v", directDoc.reuseState, directDoc.state.Messages, want.Messages)
+			}
+		})
+	}
+}
