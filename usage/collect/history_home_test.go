@@ -33,6 +33,10 @@ func TestHistorySymlinkedHomeConvergesAndRecovers(t *testing.T) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	unreadable := filepath.Join(home, "agent", "sessions", "demo", "unreadable.jsonl")
+	if err := os.WriteFile(unreadable, []byte(content), 0); err != nil {
+		t.Fatal(err)
+	}
 	alias := filepath.Join(dir, "home-alias")
 	if err := os.Symlink(home, alias); err != nil {
 		t.Skipf("symlinks unavailable: %v", err)
@@ -51,8 +55,12 @@ func TestHistorySymlinkedHomeConvergesAndRecovers(t *testing.T) {
 		log.SetOutput(&logs)
 		collect.Run(context.Background(), req, fx)
 		log.SetOutput(os.Stderr)
-		if strings.Contains(logs.String(), "transcript reads could not finish") {
-			t.Fatalf("pass %d repeated the alias read failure: %s", pass+1, logs.String())
+		if !strings.Contains(logs.String(), "transcript reads could not finish") {
+			t.Fatalf("pass %d lost genuine unreadable coverage: %s", pass+1, logs.String())
+		}
+		record, found, err := history.LoadRecord(path)
+		if err != nil || !found || len(record.Rows) != 1 {
+			t.Fatalf("pass %d did not index the readable transcript: %+v, found=%t, err=%v", pass+1, record, found, err)
 		}
 		now = now.Add(2 * time.Minute)
 	}
@@ -71,15 +79,12 @@ func TestHistorySymlinkedHomeConvergesAndRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	now = now.Add(2 * time.Minute)
 	collect.Run(context.Background(), req, fx)
 	record, _, _ = history.LoadRecord(path)
 	if len(record.Rows) != 2 {
 		t.Fatalf("recovered append has %d rows", len(record.Rows))
 	}
-	if err := os.Chmod(path, 0); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
 	now = now.Add(2 * time.Minute)
