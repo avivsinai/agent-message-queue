@@ -722,6 +722,39 @@ func TestMirrorModeSurvivesTheEndOfItsBinding(t *testing.T) {
 	}
 }
 
+// A clear that fails is tried again by the next pass, so an ended
+// session's claims are not left behind for the next binding of its name.
+func TestMirrorClearsAnEndedBindingAgainAfterAFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newMirrorFixture(t)
+	dir, _ := mirror.DirFor("alpha")
+	claim := filepath.Join(dir, "posted", "t1.json")
+	if err := writeMirrorClaim(claim, mirrorClaim{}); err != nil {
+		t.Fatal(err)
+	}
+	posted := filepath.Dir(claim)
+	if err := os.Chmod(posted, 0o500); err != nil { // the claim cannot be removed
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(posted, 0o700) })
+	if _, err := binding.Retire(binding.RemovedEnded, func(b binding.Binding) bool { return b.Name == "alpha" }); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dropGoneMirrors(map[string]bool{}, f.now.Add(time.Second))
+	if _, err := os.Stat(claim); err != nil {
+		t.Fatalf("the claim is gone although it could not be removed: %v", err)
+	}
+	if err := os.Chmod(posted, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dropGoneMirrors(map[string]bool{}, f.now.Add(2*time.Second))
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("the ended session's state stayed after the next pass: %v", err)
+	}
+}
+
 // Review of the mirror: the "earlier turns" note of a backlog's turn was
 // lost at the post's next edit.
 func TestMirrorEditKeepsEarlierNote(t *testing.T) {

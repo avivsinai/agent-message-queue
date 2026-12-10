@@ -109,6 +109,9 @@ type mirrorState struct {
 	settled map[string]bool
 	// scans are each mailbox binding's buzz inbox scans, new and cur.
 	scans map[string]mirrorScans
+	// clearFailed holds each ended binding whose state could not be
+	// cleared, so the failure is logged once until a clear succeeds.
+	clearFailed map[string]bool
 }
 
 type mirrorBackoff struct {
@@ -282,7 +285,9 @@ func (s *Agent) mirrorTick(now time.Time) (p pace) {
 // dropGoneMirrors posts the open turn of each binding that is gone or ended
 // as "session ended", then removes its state, claims and carrier records
 // but keeps its mirror mode (mirror.ClearState). A post proved not sent
-// keeps them for the next tick; done is false then.
+// keeps them for the next tick; done is false then. A failed clear is
+// logged once and retried by the next pass, which visits the directory
+// again.
 func (s *Agent) dropGoneMirrors(served map[string]bool, now time.Time) (done bool) {
 	root, err := mirror.Root()
 	if err != nil {
@@ -316,7 +321,18 @@ func (s *Agent) dropGoneMirrors(served map[string]bool, now time.Time) (done boo
 				continue
 			}
 		}
-		_ = mirror.ClearState(dir)
+		if err := mirror.ClearState(dir); err != nil {
+			// The next pass visits the directory again and retries.
+			if !s.mirrors.clearFailed[name] {
+				fmt.Fprintf(os.Stderr, "machine agent: session mirror %s: clear the ended session's state: %v\n", name, err)
+				if s.mirrors.clearFailed == nil {
+					s.mirrors.clearFailed = map[string]bool{}
+				}
+				s.mirrors.clearFailed[name] = true
+			}
+			continue
+		}
+		delete(s.mirrors.clearFailed, name)
 		delete(s.mirrors.scans, name)
 		delete(s.mirrors.backoff, name)
 		delete(s.mirrors.seen, name)

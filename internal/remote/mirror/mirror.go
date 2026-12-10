@@ -914,7 +914,7 @@ func DirFor(name string) (string, error) {
 // but keeps the mode files (the markers, the switch time and its lock), so
 // a session that attaches again under the same name keeps the mode it chose
 // and the owner-decision time rule. A directory with no mode file left is
-// removed.
+// removed. It removes all it can and returns the first error.
 //
 // SHORTCUT: the mode stays in the run-state directory, so the machine
 // agent's sweep reads each kept directory again on every mirror tick (about
@@ -930,18 +930,19 @@ func ClearState(dir string) error {
 		return err
 	}
 	kept := false
+	var first error
 	for _, e := range entries {
 		switch e.Name() {
 		case offFile, peopleFile, switchedFile, switchLockFile:
 			kept = true
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
-			return err
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil && first == nil {
+			first = err
 		}
 	}
-	if kept {
-		return nil
+	if kept || first != nil {
+		return first
 	}
 	return os.Remove(dir)
 }

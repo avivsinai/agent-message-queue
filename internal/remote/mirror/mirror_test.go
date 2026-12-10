@@ -465,17 +465,20 @@ func TestClearStateKeepsOnlyTheMode(t *testing.T) {
 		}
 	}
 
-	if err := SetMode("alpha", ModePeople); err != nil {
-		t.Fatal(err)
-	}
-	chosen, _ := DirFor("alpha")
-	mode := names(chosen)
-	state(chosen)
-	if err := ClearState(chosen); err != nil {
-		t.Fatal(err)
-	}
-	if got := names(chosen); !slices.Equal(got, mode) || ModeOf(chosen) != ModePeople {
-		t.Fatalf("left %v, mode %s; want %v, people", got, ModeOf(chosen), mode)
+	for _, m := range []Mode{ModeOff, ModePeople, ModeOn} {
+		name := "chose-" + string(m)
+		if err := SetMode(name, m); err != nil {
+			t.Fatal(err)
+		}
+		chosen, _ := DirFor(name)
+		mode := names(chosen)
+		state(chosen)
+		if err := ClearState(chosen); err != nil {
+			t.Fatal(err)
+		}
+		if got := names(chosen); !slices.Equal(got, mode) || ModeOf(chosen) != m {
+			t.Fatalf("left %v, mode %s; want %v, %s", got, ModeOf(chosen), mode, m)
+		}
 	}
 
 	never, _ := DirFor("beta") // never switched: nothing to keep
