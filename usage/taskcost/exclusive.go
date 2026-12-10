@@ -5,13 +5,15 @@ import (
 	"time"
 )
 
-// TaskEvent is a normalized work-opening or delivery record for one seat
+// TaskEvent is a normalized work-opening or closing record for one seat
 // task. ID is the canonical task identity within one session root. Delivered
-// is true only for an explicit context event=delivered record.
+// is true only for an explicit context event=delivered record. Closed is a
+// dispatch finish/move settlement, which ends work without claiming delivery.
 type TaskEvent struct {
 	ID        string
 	At        time.Time
 	Delivered bool
+	Closed    bool
 }
 
 // Span is one half-open working interval [Start, End). A zero End on an
@@ -56,7 +58,8 @@ func ExclusiveIntervals(seatTasks []TaskEvent, taskID string) IntervalResult {
 	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		if ordered[i].At.Equal(ordered[j].At) {
-			return !ordered[i].Delivered && ordered[j].Delivered
+			// A move closes the old assignment before opening its successor.
+			return taskEventCloses(ordered[i]) && !taskEventCloses(ordered[j])
 		}
 		return ordered[i].At.Before(ordered[j].At)
 	})
@@ -64,7 +67,7 @@ func ExclusiveIntervals(seatTasks []TaskEvent, taskID string) IntervalResult {
 	intervals := map[string][]Span{}
 	assigned := map[string]bool{}
 	for _, event := range ordered {
-		if !event.Delivered {
+		if !taskEventCloses(event) {
 			assigned[event.ID] = true
 			if _, found := open[event.ID]; !found {
 				open[event.ID] = event.At
@@ -107,6 +110,10 @@ func ExclusiveIntervals(seatTasks []TaskEvent, taskID string) IntervalResult {
 		}
 	}
 	return result
+}
+
+func taskEventCloses(event TaskEvent) bool {
+	return event.Delivered || event.Closed
 }
 
 func spansOverlap(a, b Span) bool {

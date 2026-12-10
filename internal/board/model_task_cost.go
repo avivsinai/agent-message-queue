@@ -1,10 +1,13 @@
 package board
 
 import (
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 	"github.com/avivsinai/agent-message-queue/usage/taskcost"
 )
@@ -48,6 +51,7 @@ const (
 	modelCostRecordParticipant
 	modelCostRecordOpens
 	modelCostRecordDelivers
+	modelCostRecordCloses
 )
 
 type modelCostEventIndex struct {
@@ -73,9 +77,35 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 	for key := range messages {
 		keys = append(keys, key)
 	}
-	sort.Strings(keys)
+	sort.Slice(keys, func(i, j int) bool {
+		a, aErr := time.Parse(time.RFC3339Nano, messages[keys[i]].Created)
+		b, bErr := time.Parse(time.RFC3339Nano, messages[keys[j]].Created)
+		if aErr == nil && bErr == nil && !a.Equal(b) {
+			return a.Before(b)
+		}
+		return keys[i] < keys[j]
+	})
+	openers := map[modelCostMessageKey]modelCostTaskKey{}
+	for _, key := range keys {
+		message := messages[key]
+		if message.Kind != format.KindTodo || message.ID == "" {
+			continue
+		}
+		event, _, kind, valid := modelCostEvent(message)
+		if valid && kind == modelCostRecordOpens {
+			root := modelCostMessageRoot(message)
+			openers[modelCostMessageKey{root: root, id: message.ID}] = modelCostTaskKey{root: root, id: event.ID}
+		}
+	}
+	type activeTask struct {
+		workers map[modelCostSeatKey]bool
+		open    bool
+	}
+	active := map[modelCostTaskKey]activeTask{}
 	seen := map[modelCostMessageKey]bool{}
 	taskEvents := map[modelCostTaskKey][]taskcost.TaskEvent{}
+	workerEvents := map[modelCostSeatKey][]taskcost.TaskEvent{}
+	leadParticipants := map[modelCostTaskKey]map[modelCostSeatKey]bool{}
 	for _, key := range keys {
 		message := messages[key]
 		root := modelCostMessageRoot(message)
@@ -85,18 +115,18 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 		}
 		event, sender, kind, valid := modelCostEvent(message)
 		if kind == modelCostRecordIgnored {
+			event, sender, kind, valid = modelCostDispatchClose(message, openers)
+		}
+		if kind == modelCostRecordIgnored {
 			continue
 		}
 		if message.ID != "" {
 			seen[messageKey] = true
 		}
 		taskKey := modelCostTaskKey{root: root, id: event.ID}
-		seats := []modelCostSeatKey{{root: root, seat: sender}}
-		for _, handle := range message.To {
-			if handle != "" && handle != sender.Handle {
-				seats = append(seats, modelCostSeatKey{root: root, seat: usage.RosterKey{Session: message.Session, Handle: handle}})
-			}
-		}
+		senderSeat := modelCostSeatKey{root: root, seat: sender}
+		recipients := modelCostRecipientSeats(message, root)
+		seats := append([]modelCostSeatKey{senderSeat}, recipients...)
 		if !valid {
 			// Unreadable or conflicting work history cannot prove exclusivity.
 			for _, seat := range seats {
@@ -110,16 +140,147 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 		for _, seat := range seats {
 			index.participants[taskKey][seat] = true
 		}
-		if kind == modelCostRecordOpens || kind == modelCostRecordDelivers {
+		if leadParticipants[taskKey] == nil {
+			leadParticipants[taskKey] = map[modelCostSeatKey]bool{}
+		}
+		current := active[taskKey]
+		switch kind {
+		case modelCostRecordParticipant:
+			leadParticipants[taskKey][senderSeat] = true
+		case modelCostRecordOpens:
+			name, _ := message.Context["event"].(string)
+			switch {
+			case message.Kind == format.KindTodo, name == "reviewed":
+				if len(recipients) > 0 {
+					current.workers = modelCostSeatSet(recipients)
+				}
+			case !current.open || len(current.workers) == 0:
+				current.workers = modelCostSeatSet(recipients)
+			}
+			if len(current.workers) == 0 {
+				current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
+			}
+			modelCostAppendEvents(workerEvents, current.workers, event)
+			lead := senderSeat
+			if pull, ok := message.Context[format.DispatchPullRequester].(string); ok && pull != "" {
+				lead = modelCostSeatKey{root: root, seat: usage.RosterKey{Session: message.Session, Handle: pull}}
+				index.participants[taskKey][lead] = true
+			}
+			leadParticipants[taskKey][lead] = true
+			current.open = true
+		case modelCostRecordDelivers:
+			if current.open && len(current.workers) > 0 && !current.workers[senderSeat] {
+				index.bad[senderSeat] = true
+				for seat := range current.workers {
+					index.bad[seat] = true
+				}
+			}
+			workerEvents[senderSeat] = append(workerEvents[senderSeat], event)
+			current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
+			current.open = false
+			for _, seat := range recipients {
+				leadParticipants[taskKey][seat] = true
+			}
+		case modelCostRecordCloses:
+			workers := modelCostSeatSet(recipients)
+			if len(workers) == 0 {
+				workers = current.workers
+			}
+			modelCostAppendEvents(workerEvents, workers, event)
+			_, finish := message.Context[format.DispatchFinish]
+			if finish || modelCostSeatSetsOverlap(current.workers, workers) {
+				current.workers = workers
+				current.open = false
+			}
+			leadParticipants[taskKey][senderSeat] = true
+		}
+		active[taskKey] = current
+		if kind != modelCostRecordParticipant {
 			taskEvents[taskKey] = append(taskEvents[taskKey], event)
 		}
 	}
 	for taskKey, seats := range index.participants {
 		for seat := range seats {
-			index.events[seat] = append(index.events[seat], taskEvents[taskKey]...)
+			if leadParticipants[taskKey][seat] {
+				index.events[seat] = append(index.events[seat], taskEvents[taskKey]...)
+			} else {
+				for _, event := range workerEvents[seat] {
+					if event.ID == taskKey.id {
+						index.events[seat] = append(index.events[seat], event)
+					}
+				}
+			}
 		}
 	}
 	return index
+}
+
+func modelCostRecipientSeats(message Message, root string) []modelCostSeatKey {
+	seen := map[modelCostSeatKey]bool{}
+	var seats []modelCostSeatKey
+	for _, handle := range message.To {
+		seat := modelCostSeatKey{root: root, seat: usage.RosterKey{Session: message.Session, Handle: handle}}
+		if handle == "" || seen[seat] {
+			continue
+		}
+		seen[seat] = true
+		seats = append(seats, seat)
+	}
+	return seats
+}
+
+func modelCostSeatSet(seats []modelCostSeatKey) map[modelCostSeatKey]bool {
+	set := make(map[modelCostSeatKey]bool, len(seats))
+	for _, seat := range seats {
+		set[seat] = true
+	}
+	return set
+}
+
+func modelCostSeatSetsOverlap(a, b map[modelCostSeatKey]bool) bool {
+	for seat := range a {
+		if b[seat] {
+			return true
+		}
+	}
+	return false
+}
+
+func modelCostAppendEvents(events map[modelCostSeatKey][]taskcost.TaskEvent, seats map[modelCostSeatKey]bool, event taskcost.TaskEvent) {
+	for seat := range seats {
+		events[seat] = append(events[seat], event)
+	}
+}
+
+func modelCostDispatchClose(message Message, openers map[modelCostMessageKey]modelCostTaskKey) (taskcost.TaskEvent, usage.RosterKey, modelCostEventKind, bool) {
+	seat := usage.RosterKey{Session: message.Session, Handle: message.From}
+	if message.Kind != format.KindDecision {
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	_, finish := message.Context[format.DispatchFinish]
+	if !finish && !slices.Contains(message.Labels, thread.SettledThrough) {
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	root := modelCostMessageRoot(message)
+	taskKey, found := modelCostTaskKey{}, false
+	for _, ref := range message.Refs {
+		candidate, ok := openers[modelCostMessageKey{root: root, id: ref}]
+		if !ok {
+			continue
+		}
+		if found && candidate != taskKey {
+			return taskcost.TaskEvent{}, seat, modelCostRecordCloses, false
+		}
+		taskKey, found = candidate, true
+	}
+	if !found {
+		return taskcost.TaskEvent{}, seat, modelCostRecordIgnored, true
+	}
+	at, err := time.Parse(time.RFC3339Nano, message.Created)
+	if err != nil {
+		return taskcost.TaskEvent{}, seat, modelCostRecordCloses, false
+	}
+	return taskcost.TaskEvent{ID: taskKey.id, At: at.UTC(), Closed: true}, seat, modelCostRecordCloses, true
 }
 
 // modelCostEvent admits only records that can prove participation or a work

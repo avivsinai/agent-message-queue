@@ -463,3 +463,54 @@ func TestModelTaskCostInvalidRecordFailsClosed(t *testing.T) {
 		t.Fatalf("invalid lifecycle record did not fail closed: %#v", cost)
 	}
 }
+
+func TestModelTaskCostDispatchFinishClosesWork(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.event("abandoned-open", "alpha", "alpha-lead", "todo", 20, map[string]any{"task_ref": "t-abandoned"}, "alpha-1")
+	f.event("abandoned-finish", "alpha", "alpha-lead", "decision", 25, map[string]any{"dispatch_finish": "withdrawn"}, "alpha-1")
+	finish := f.state.Messages[f.state.BaseRoot+"#abandoned-finish"]
+	finish.Refs = []string{"abandoned-open"}
+	f.state.Messages[f.state.BaseRoot+"#abandoned-finish"] = finish
+	f.task("t-after-finish", "alpha", "alpha-1", "alpha-lead", 40, 45, 47)
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	f.row("native-worker-private", 41, modelTaskCostPrice(4))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-after-finish"].Cost
+	requireModelTaskCostUSD(t, cost, 4)
+	if cost.Status != taskcost.StatusPartial || cost.Reason == taskcost.ReasonNotExclusive {
+		t.Fatalf("dispatch finish left the old assignment open: %#v", cost)
+	}
+}
+
+func TestModelTaskCostDispatchMoveSeparatesSeatTimelines(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.event("move-open", "alpha", "alpha-lead", "todo", 20, map[string]any{"task_ref": "t-move"}, "alpha-1")
+	f.event("move-next", "alpha", "alpha-lead", "todo", 25, map[string]any{"task_ref": "t-move", "predecessor": "move-open"}, "alpha-2")
+	f.event("move-settlement", "alpha", "alpha-lead", "decision", 25, map[string]any{"superseded_by": "move-next"}, "alpha-1")
+	settlement := f.state.Messages[f.state.BaseRoot+"#move-settlement"]
+	settlement.Refs = []string{"move-open"}
+	settlement.Labels = []string{"settled-through"}
+	f.state.Messages[f.state.BaseRoot+"#move-settlement"] = settlement
+	f.event("move-delivery", "alpha", "alpha-2", "handoff", 30, modelHistoryDelivery("t-move", strings.Repeat("b", 40), "S"), "alpha-lead")
+	f.event("move-review", "alpha", "alpha-lead", "review_response", 32, modelHistoryReview("t-move", "pass", 1, false), "alpha-2")
+	f.conversation("alpha", "alpha-2", "native-new-worker-private")
+	f.task("t-after-move", "alpha", "alpha-1", "beta-lead", 26, 28, 29)
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	f.row("native-new-worker-private", 26, modelTaskCostPrice(3))
+	f.row("native-lead-private", 26, modelTaskCostPrice(0.5))
+	f.row("native-worker-private", 27, modelTaskCostPrice(4))
+	history, _ := f.history(t, false)
+	tasks := modelHistoryTasksByID(history.Tasks)
+	moved := tasks["t-move"].Cost
+	requireModelTaskCostUSD(t, moved, 3.5)
+	if moved.Status != taskcost.StatusPartial || moved.Reason != "lead_final_review_unmeasured" {
+		t.Fatalf("moved task cost = %#v", moved)
+	}
+	later := tasks["t-after-move"].Cost
+	requireModelTaskCostUSD(t, later, 4)
+	if later.Status != taskcost.StatusPartial || later.Reason == taskcost.ReasonNotExclusive {
+		t.Fatalf("previous seat inherited the moved task: %#v", later)
+	}
+}
