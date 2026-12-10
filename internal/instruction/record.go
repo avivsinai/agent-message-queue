@@ -87,6 +87,16 @@ type Verification struct {
 // Lookup reads exactly one owner message. namespace identifies its physical
 // queue root; an empty namespace accepts the pinned root and returns it.
 func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
+	return lookup(root, namespace, id, false)
+}
+
+// LookupSent accepts only the immutable record in the owner's outbox/sent.
+// Inbox copies cannot establish that the owner originated the message.
+func LookupSent(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
+	return lookup(root, namespace, id, true)
+}
+
+func lookup(root *fsq.DeliveryRoot, namespace, id string, sentOnly bool) (Record, error) {
 	base := filepath.Clean(root.Base())
 	if namespace != "" && filepath.Clean(namespace) != base {
 		return Record{}, fmt.Errorf("instruction namespace %q does not match the pinned root", namespace)
@@ -96,7 +106,11 @@ func Lookup(root *fsq.DeliveryRoot, namespace, id string) (Record, error) {
 	}
 	var header format.Header
 	found := false
-	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew} {
+	leaves := []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew}
+	if sentOnly {
+		leaves = []fsq.MailboxLeaf{fsq.MailboxOutboxSent}
+	}
+	for _, leaf := range leaves {
 		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
 		h, err := format.ReadHeaderFileRoot(root, path)
 		if errors.Is(err, fs.ErrNotExist) {
