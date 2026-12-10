@@ -1,0 +1,250 @@
+package workspace
+
+// Shared plumbing for the zap worktree export/import (slice Z1). All Git
+// plumbing runs with hooks and filters disabled and never touches the user's
+// index, branches, or user refs.
+
+import (
+	"archive/tar"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+)
+
+// zapActionRequired is the typed refusal the zap commands print. The command
+// layer maps it to exit 6; the detail is one line.
+type zapActionRequired struct {
+	Code, Detail string
+}
+
+func (e *zapActionRequired) Error() string {
+	if e.Detail == "" {
+		return e.Code
+	}
+	return e.Code + ": " + e.Detail
+}
+
+func zapRefuse(code, format string, args ...any) error {
+	return &zapActionRequired{Code: code, Detail: fmt.Sprintf(format, args...)}
+}
+
+// ZapActionRequired reports whether the error is a typed zap refusal.
+func ZapActionRequired(err error) bool {
+	var refusal *zapActionRequired
+	return errors.As(err, &refusal)
+}
+
+const (
+	// zapManifestVersion is the artifact schema version.
+	zapManifestVersion = 1
+	// zapRefNamespace is the transaction-private ref namespace the bundle
+	// carries: refs/amq-zap/<tx>/<worktree-id>/{head,index}. The refs live
+	// only inside the bundle and the destination: export removes them from
+	// the source again.
+	zapRefNamespace = "refs/amq-zap/"
+	// zapSidecarDir is the artifact directory holding the byte sidecars.
+	zapSidecarDir = "sidecar"
+	// zapMaxSidecarFile caps one working file at 512 MiB: the sidecar moves
+	// source trees, not build outputs or media archives.
+	zapMaxSidecarFile = 512 << 20
+	// zapMaxArtifact caps the artifact read during import at 32 GiB.
+	zapMaxArtifact = 32 << 30
+	// zapMaxEntries caps sidecar entries per worktree.
+	zapMaxEntries = 200_000
+)
+
+// runZapGit runs one Git command in dir with hooks disabled and conversion
+// filters neutralized.
+func runZapGit(ctx context.Context, dir string, args ...string) (*bytes.Buffer, error) {
+	return runZapGitStdin(ctx, dir, nil, nil, args...)
+}
+
+func runZapGitEnv(ctx context.Context, dir string, env map[string]string, args ...string) (*bytes.Buffer, error) {
+	return runZapGitStdin(ctx, dir, env, nil, args...)
+}
+
+func runZapGitStdin(ctx context.Context, dir string, env map[string]string, stdin []byte, args ...string) (*bytes.Buffer, error) {
+	overrides, err := worktreeFilterOverrides(ctx, dir)
+	if err != nil {
+		return nil, err
+	}
+	argv := []string{"-C", dir,
+		"-c", "core.hooksPath=" + os.DevNull,
+		"-c", "core.fsmonitor=false",
+		"-c", "core.untrackedCache=false",
+		"-c", "log.showSignature=false",
+		"-c", "gc.auto=0",
+	}
+	argv = append(argv, overrides...)
+	argv = append(argv, args...)
+	cmd := exec.CommandContext(ctx, "git", argv...)
+	cmd.Env = append(StableGitEnvironment(os.Environ()),
+		"LC_ALL=C", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	for key, value := range env {
+		cmd.Env = append(cmd.Env, key+"="+value)
+	}
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var out bytes.Buffer
+	var stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &out, &stderr
+	if err := cmd.Run(); err != nil {
+		if detail := strings.TrimSpace(stderr.String()); detail != "" {
+			return nil, fmt.Errorf("%v: %s", err, detail)
+		}
+		return nil, err
+	}
+	return &out, nil
+}
+
+// zapTransactionID mints the random transaction id naming the private refs.
+func zapTransactionID() (string, error) {
+	raw := make([]byte, 16)
+	if _, err := rand.Read(raw); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(raw), nil
+}
+
+func zapSHA256Hex(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func zapFileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// zapWorktreeGitDir resolves a worktree's git directory (the repository's
+// .git for the main worktree, the linked git dir otherwise).
+func zapWorktreeGitDir(worktree string) string {
+	dot := filepath.Join(worktree, ".git")
+	info, err := os.Stat(dot)
+	if err == nil && info.IsDir() {
+		return dot
+	}
+	if err == nil {
+		// A linked worktree: .git is a file naming the real git dir.
+		raw, readErr := os.ReadFile(dot)
+		if readErr == nil {
+			text := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(string(raw)), "gitdir:"))
+			if text != "" && text != strings.TrimSpace(string(raw)) {
+				if resolved, err := filepath.EvalSymlinks(text); err == nil {
+					return resolved
+				}
+				return text
+			}
+		}
+	}
+	return dot
+}
+
+// zapCopyIndexFile copies a worktree's index to a temporary file for
+// write-tree; the user's index is never opened for write. An absent index
+// (nothing staged ever) copies nothing and returns an empty temp file.
+func zapCopyIndexFile(worktree string) (string, error) {
+	tmp, err := os.CreateTemp("", "amq-zap-index-*.idx")
+	if err != nil {
+		return "", err
+	}
+	name := tmp.Name()
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	source := filepath.Join(zapWorktreeGitDir(worktree), "index")
+	in, err := os.Open(source)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return name, nil
+		}
+		os.Remove(name)
+		return "", err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return name, nil
+}
+
+// zapDigestFile returns the hex sha256 and size of a file.
+func zapDigestFile(path string, limit int64) (string, int64, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", 0, err
+	}
+	defer file.Close()
+	digest := sha256.New()
+	n, err := io.Copy(digest, io.LimitReader(file, limit+1))
+	if err != nil {
+		return "", 0, err
+	}
+	if n > limit {
+		return "", n, zapRefuse("FILE_TOO_LARGE", "%s exceeds the %d MiB sidecar limit", path, limit>>20)
+	}
+	return hex.EncodeToString(digest.Sum(nil)), n, nil
+}
+
+// zapWriteTarEntry writes one regular-file tar entry with the given bytes.
+func zapWriteTarEntry(tw *tar.Writer, name string, data []byte, executable bool) error {
+	mode := int64(0o644)
+	if executable {
+		mode = 0o755
+	}
+	if err := tw.WriteHeader(&tar.Header{
+		Typeflag: tar.TypeReg,
+		Name:     name,
+		Size:     int64(len(data)),
+		Mode:     mode,
+		Format:   tar.FormatPAX,
+	}); err != nil {
+		return err
+	}
+	_, err := tw.Write(data)
+	return err
+}
+
+// zapUpdateRefs applies git update-ref --stdin commands and returns the
+// command's output.
+func zapUpdateRefs(ctx context.Context, repoRoot string, commands []byte) error {
+	_, err := runZapGitStdin(ctx, repoRoot, nil, commands, "update-ref", "--stdin")
+	return err
+}
+
+// zapRefCommands builds update-ref --stdin transaction text: updates are
+// queued and the trailing "commit" line applies them atomically.
+func zapRefCommands(creates [][2]string, deletes []string) []byte {
+	var out strings.Builder
+	out.WriteString("start\n")
+	for _, pair := range creates {
+		out.WriteString("update " + pair[0] + " " + strings.TrimSpace(pair[1]) + "\n")
+	}
+	for _, ref := range deletes {
+		out.WriteString("delete " + ref + "\n")
+	}
+	out.WriteString("commit\n")
+	return []byte(out.String())
+}

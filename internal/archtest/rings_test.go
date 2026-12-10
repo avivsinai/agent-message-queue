@@ -48,7 +48,7 @@ var layerMembers = map[string]string{
 		internal/board internal/board/source internal/board/usage internal/dispatch internal/swarm internal/team`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
-		cmd/amq-remote internal/cli scripts/amq-bot-envelope-hop-probe-tool`,
+		cmd/amq-remote cmd/amq-zap internal/cli scripts/amq-bot-envelope-hop-probe-tool`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake
 		internal/testenv`,
