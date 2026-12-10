@@ -193,6 +193,9 @@ func TestModelHistoryLateFixReviewRejectsOtherLineage(t *testing.T) {
 	}
 	found := false
 	for _, task := range history.Tasks {
+		if task.Task == "t-lineage-original" && task.key.root == "/session-roots/beta" {
+			t.Fatalf("cross-session fix created an original-task placeholder: %+v", task)
+		}
 		if task.Task != "t-lineage-fix" || task.Seat != "beta-1" {
 			continue
 		}
@@ -221,6 +224,87 @@ func TestModelHistoryReviewDoesNotCrossBaseNamespace(t *testing.T) {
 	for _, task := range history.Tasks {
 		if task.Task == "t-base-scope" && task.Seat == "alpha-1" && task.FinalVerdict != nil {
 			t.Fatalf("another base namespace settled the delivery: %+v", task)
+		}
+	}
+}
+
+func modelHistoryOrderRun(t *testing.T, canonical string, copies []string) []string {
+	t.Helper()
+	state, created := modelHistoryFixture(t)
+	for i, session := range []string{"alpha", "beta"} {
+		modelHistoryEvent(t, &state, created, "d-order-"+session, session, session+"-1", "handoff", 30, modelHistoryDelivery("t-order", strings.Repeat(string(rune('a'+i)), 40), "S"), "task:t-order")
+	}
+	modelHistoryEvent(t, &state, created, "r-order", canonical, "alpha-lead", "review_response", 31, modelHistoryReview("t-order", "pass", 1, false), "task:t-order")
+	review := state.Messages[state.BaseRoot+"#r-order"]
+	for _, session := range copies {
+		review.Copies = append(review.Copies, MessageCopy{Root: state.BaseRoot, Session: session})
+	}
+	state.Messages[review.Key] = review
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var seats []string
+	for _, task := range history.Tasks {
+		if task.Task == "t-order" && task.FinalVerdict != nil {
+			seats = append(seats, task.Seat)
+		}
+	}
+	return seats
+}
+
+func TestModelHistoryReviewJoinDoesNotDependOnCopyOrder(t *testing.T) {
+	first := modelHistoryOrderRun(t, "gamma", []string{"gamma", "alpha", "beta"})
+	second := modelHistoryOrderRun(t, "gamma", []string{"beta", "gamma", "alpha"})
+	if len(first) != 1 || len(second) != 1 || strings.Join(first, ",") != strings.Join(second, ",") {
+		t.Fatalf("copy order changed the review join: %v vs %v", first, second)
+	}
+}
+
+func TestModelHistoryLateFixDeliveryUsesOriginalScope(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-late-original", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-late-original", strings.Repeat("a", 40), "S"), "task:t-late-original")
+	fixed := modelHistoryDelivery("t-late-fix", strings.Repeat("b", 40), "M")
+	fixed["fix-of"] = "t-late-original"
+	modelHistoryEvent(t, &state, created, "d-late-fix", "alpha", "alpha-1", "handoff", 95, fixed, "task:t-late-fix", "task:fix-of:t-late-original")
+	modelHistoryEvent(t, &state, created, "r-late-fix", "beta", "beta-lead", "review_response", 100, modelHistoryReview("t-late-fix", "pass", 1, false), "task:t-late-fix", "task:fix-of:t-late-original")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-late-original", "/session-roots/alpha", "alpha")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-late-fix", "/session-roots/alpha", "alpha")
+	review := modelHistorySetScope(t, &state, state.BaseRoot+"#r-late-fix", "/session-roots/beta", "beta")
+	review.Copies = []MessageCopy{{Root: "/session-roots/beta", Session: "beta"}, {Root: "/session-roots/alpha", Session: "alpha"}}
+	state.Messages[review.Key] = review
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, task := range history.Tasks {
+		if task.Task != "t-late-fix" {
+			continue
+		}
+		found = true
+		if task.FinalVerdict == nil || *task.FinalVerdict != "pass" {
+			t.Fatalf("late fix delivery lost its original lineage: %+v", task)
+		}
+	}
+	if !found {
+		t.Fatalf("late fix delivery is missing: %+v", history.Tasks)
+	}
+}
+
+func TestModelHistoryOrdersSameTaskBySessionRoot(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "a-zeta", "beta", "beta-1", "handoff", 30, modelHistoryDelivery("t-root-order", strings.Repeat("a", 40), "S"), "task:t-root-order")
+	modelHistoryEvent(t, &state, created, "z-alpha", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-root-order", strings.Repeat("b", 40), "S"), "task:t-root-order")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#a-zeta", "/session-roots/zeta", "beta")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#z-alpha", "/session-roots/alpha", "alpha")
+	for i := 0; i < 8; i++ {
+		history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(history.Tasks) != 2 || history.Tasks[0].key.root != "/session-roots/alpha" || history.Tasks[1].key.root != "/session-roots/zeta" {
+			t.Fatalf("run %d did not order equal tasks by root: %+v", i, history.Tasks)
 		}
 	}
 }

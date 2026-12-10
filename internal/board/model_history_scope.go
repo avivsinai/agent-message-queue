@@ -1,5 +1,7 @@
 package board
 
+import "sort"
+
 // modelEventScope identifies one physical session copy of a message. Root is
 // the session root. Session also disambiguates copied records that share a
 // root; real source copies carry both fields.
@@ -56,6 +58,15 @@ func modelMessageScopes(message Message) []modelEventScope {
 		seen[scope] = true
 		scopes = append(scopes, scope)
 	}
+	// Canonical evidence wins. Other copies use a stable order independent
+	// of acquisition history, so equal published facts have equal joins.
+	sort.Slice(scopes[1:], func(i, j int) bool {
+		a, b := scopes[i+1], scopes[j+1]
+		if a.root != b.root {
+			return a.root < b.root
+		}
+		return a.session < b.session
+	})
 	return scopes
 }
 

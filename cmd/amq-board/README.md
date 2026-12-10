@@ -693,7 +693,9 @@ a partial cost is marked as a lower bound.
 Task evidence joins only within its native session root and actual message
 copies. Equal task and message IDs in another session stay separate. An
 unmatched review retains its reviewer evidence but verifies no commit.
-Session roots and reviewer owner roots never enter public JSON.
+A `fix-of` resolves only when its original already has a delivery in the
+same scope. A missing original creates no placeholder row. Session roots
+and reviewer owner roots never enter public JSON.
 
 Use `amq-board --view models` for the same data as text or add `--json` for
 the typed report nested under `models`, with the report schema preserved.
