@@ -2,9 +2,12 @@ package gate
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestRedactPreservesOrdinaryText(t *testing.T) {
@@ -22,14 +25,17 @@ func TestRedactPreservesOrdinaryText(t *testing.T) {
 }
 
 func TestRedactPreservesWebhookHostAndAuthorizationLabel(t *testing.T) {
-	if got, want := Redact("https://hooks.slack.com/services/T000/B000/SECRET7"), "https://hooks.slack.com/***"; got != want {
+	webhookSecret := testenv.FakeToken("", 7)
+	webhook := "https://hooks.slack.com/services/T000/B000/" + webhookSecret
+	if got, want := Redact(webhook), "https://hooks.slack.com/***"; got != want {
 		t.Fatalf("webhook = %q, want %q", got, want)
 	}
-	if got, want := Redact("Authorization: Bearer xy"), "Authorization: Bearer ***"; got != want {
+	shortSecret := testenv.FakeToken("", 2)
+	if got, want := Redact("Authorization: Bearer "+shortSecret), "Authorization: Bearer ***"; got != want {
 		t.Fatalf("authorization = %q, want %q", got, want)
 	}
-	for _, token := range []string{"glpat-SECRETtoken1234567890", "npm_SECRETtoken123456789012345678901234567890"} {
-		if got := Redact(token); strings.Contains(got, "SECRET") {
+	for _, token := range []string{testenv.FakeToken("glpat-", 20), testenv.FakeToken("npm_", 36)} {
+		if got := Redact(token); strings.Contains(got, token) {
 			t.Errorf("token reached display: %q", got)
 		}
 	}
@@ -37,19 +43,26 @@ func TestRedactPreservesWebhookHostAndAuthorizationLabel(t *testing.T) {
 
 func TestDisplayToolInputRedactsSecretKeysAndTokenPrefixes(t *testing.T) {
 	t.Run("secret keys", func(t *testing.T) {
-		display := DisplayToolInput(json.RawMessage(`{"auth":{"token":"SECRET4"},"headers":{"Authorization":"Bearer SECRET3"},"cookie":"SECRET5"}`))
-		if strings.Contains(display, "SECRET") || !strings.Contains(display, `"token"`) || !strings.Contains(display, `"Authorization"`) {
-			t.Fatalf("secret-key display = %q", display)
+		secrets := []string{testenv.FakeToken("", 7), testenv.FakeToken("", 8), testenv.FakeToken("", 9)}
+		display := DisplayToolInput(json.RawMessage(fmt.Sprintf(`{"auth":{"token":%q},"headers":{"Authorization":%q},"cookie":%q}`,
+			secrets[0], "Bearer "+secrets[1], secrets[2])))
+		for _, secret := range secrets {
+			if strings.Contains(display, secret) {
+				t.Fatalf("secret-key display = %q", display)
+			}
+		}
+		if !strings.Contains(display, `"token"`) || !strings.Contains(display, `"Authorization"`) {
+			t.Fatalf("secret-key display lost keys = %q", display)
 		}
 	})
 	for _, token := range []string{
-		"ghp_SECRET5abcdefghijklmnopqrstuvwxyz0123",
-		"gho_SECRET5abcdefghijklmnopqrstuvwxyz0123",
-		"github_pat_SECRET5abcdefghijklmnopqrstuvwxyz0123",
-		"xoxb-1234-SECRET9",
-		"xoxp-1234-SECRET9",
-		"sk-SECRET10abcdefghijklmnop",
-		"AKIAABCDEFGHIJKLMNOP",
+		testenv.FakeToken("ghp_", 36),
+		testenv.FakeToken("gho_", 36),
+		testenv.FakeToken("github_pat_", 36),
+		testenv.FakeToken("xoxb-", 12),
+		testenv.FakeToken("xoxp-", 12),
+		testenv.FakeToken("sk-", 24),
+		testenv.FakeToken("AKIA", 16),
 	} {
 		t.Run(token, func(t *testing.T) {
 			display := DisplayToolInput(json.RawMessage(`{"text":` + strconv.Quote(token) + `}`))

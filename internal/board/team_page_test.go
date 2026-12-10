@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestTeamMaskTextPreservesProseAndHidesSecrets(t *testing.T) {
@@ -15,10 +17,10 @@ func TestTeamMaskTextPreservesProseAndHidesSecrets(t *testing.T) {
 		{name: "ordinary", input: "Implementation complete; Unicode café remains visible.", want: "Implementation complete; Unicode café remains visible."},
 		{name: "hexadecimal", input: "Commit " + hash, want: "Commit abcdefabc…"},
 		{name: "ordinary hyphenated prose", input: "use disk-cleanup-tool and basic functionality", want: "use disk-cleanup-tool and basic functionality"},
-		{name: "webhook host preserved", input: "https://hooks.slack.com/services/T000/B000/SECRET7", want: "https://hooks.slack.com/[hidden]"},
-		{name: "bearer header", input: "Authorization: Bearer abcdefghijkl", want: "[hidden]"},
-		{name: "basic header", input: "Authorization: Basic dXNlcjpwYXNz", want: "[hidden]"},
-		{name: "curl bearer header", input: "curl -H 'Authorization: Bearer abcdefghijklmnopqrstuvwxyz'", want: "curl -H '[hidden]"},
+		{name: "webhook host preserved", input: "https://hooks.slack.com/services/T000/B000/" + testenv.FakeToken("", 7), want: "https://hooks.slack.com/[hidden]"},
+		{name: "bearer header", input: "Authorization: Bearer " + testenv.FakeToken("", 12), want: "[hidden]"},
+		{name: "basic header", input: "Authorization: Basic " + testenv.FakeToken("", 12), want: "[hidden]"},
+		{name: "curl bearer header", input: "curl -H 'Authorization: Bearer " + testenv.FakeToken("", 26) + "'", want: "curl -H '[hidden]"},
 		{name: "credential", input: `token="fixture-value"`, want: "[hidden]"},
 		{name: "web token", input: "prefix eyJabcdefghij.qrstuv.wxyz", want: "prefix [hidden]"},
 	} {

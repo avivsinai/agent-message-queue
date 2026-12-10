@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 // boundHookEnv binds the AMQ handle the hook's environment names and
@@ -110,24 +111,32 @@ func TestDialogTextRedactsNonBashInput(t *testing.T) {
 }
 
 func TestDialogTextRedactsBareAndStructuredSecrets(t *testing.T) {
+	githubToken := testenv.FakeToken("ghp_", 36)
+	slackToken := testenv.FakeToken("xoxb-", 12)
+	apiToken := testenv.FakeToken("sk-", 24)
+	urlSecret := testenv.FakeToken("", 7)
+	authorizationSecret := testenv.FakeToken("", 8)
+	jsonSecret := testenv.FakeToken("", 9)
+	fragmentSecret := testenv.FakeToken("", 10)
+	webhookSecret := testenv.FakeToken("", 11)
 	for _, test := range []struct {
-		name, tool, input string
+		name, tool, input, secret string
 	}{
-		{name: "nested environment", tool: "mcp__slack__send_message", input: `{"blocks":[{"text":{"text":"GH_TOKEN=ghp_SECRET1"}}]}`},
-		{name: "nested URL", tool: "mcp__slack__send_message", input: `{"meta":{"links":["https://u:SECRET2@h/x"]}}`},
-		{name: "nested authorization", tool: "mcp__slack__send_message", input: `{"req":{"headers":{"Authorization":"Bearer SECRET3"}}}`},
-		{name: "secret JSON key", tool: "mcp__slack__send_message", input: `{"auth":{"token":"SECRET4"}}`},
-		{name: "bare GitHub token", tool: "mcp__slack__send_message", input: `{"text":"use ghp_SECRET5abcdefghijklmnopqrstuvwxyz0123"}`},
-		{name: "URL fragment", tool: "WebFetch", input: `{"url":"https://h/cb#access_token=SECRET6&x=1","prompt":"p"}`},
-		{name: "webhook path", tool: "WebFetch", input: `{"url":"https://hooks.slack.com/services/T000/B000/SECRET7","prompt":"p"}`},
-		{name: "prompt token", tool: "WebFetch", input: `{"url":"https://h/x","prompt":"token ghp_SECRET8abcdefghijklmnopqrstuvwxyz0123"}`},
-		{name: "Slack token", tool: "WebFetch", input: `{"url":"https://h/x","prompt":"token xoxb-1234-SECRET9"}`},
-		{name: "API token", tool: "WebFetch", input: `{"url":"https://h/x","prompt":"key sk-SECRET10abcdefghijklmnop"}`},
-		{name: "Bash bare token", tool: "Bash", input: `{"command":"gh pr merge 42 --body ghp_SECRET11abcdefghijklmnopqrstuvwxyz0123"}`},
+		{name: "nested environment", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"blocks":[{"text":{"text":"GH_TOKEN=%s"}}]}`, githubToken), secret: githubToken},
+		{name: "nested URL", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"meta":{"links":["https://u:%s@h/x"]}}`, urlSecret), secret: urlSecret},
+		{name: "nested authorization", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"req":{"headers":{"Authorization":"Bearer %s"}}}`, authorizationSecret), secret: authorizationSecret},
+		{name: "secret JSON key", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"auth":{"token":"%s"}}`, jsonSecret), secret: jsonSecret},
+		{name: "bare GitHub token", tool: "mcp__slack__send_message", input: fmt.Sprintf(`{"text":"use %s"}`, githubToken), secret: githubToken},
+		{name: "URL fragment", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://h/cb#access_token=%s&x=1","prompt":"p"}`, fragmentSecret), secret: fragmentSecret},
+		{name: "webhook path", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://hooks.slack.com/services/T000/B000/%s","prompt":"p"}`, webhookSecret), secret: webhookSecret},
+		{name: "prompt token", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://h/x","prompt":"token %s"}`, githubToken), secret: githubToken},
+		{name: "Slack token", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://h/x","prompt":"token %s"}`, slackToken), secret: slackToken},
+		{name: "API token", tool: "WebFetch", input: fmt.Sprintf(`{"url":"https://h/x","prompt":"key %s"}`, apiToken), secret: apiToken},
+		{name: "Bash bare token", tool: "Bash", input: fmt.Sprintf(`{"command":"gh pr merge 42 --body %s"}`, githubToken), secret: githubToken},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			text, _ := dialogText(test.tool, "/tmp", json.RawMessage(test.input))
-			if strings.Contains(text, "SECRET") {
+			if test.secret == "" || strings.Contains(text, test.secret) {
 				t.Fatalf("dialog exposed a credential: %q", text)
 			}
 		})

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func TestBoundedSummaryRedactsCredentialsIdempotently(t *testing.T) {
@@ -16,8 +17,8 @@ func TestBoundedSummaryRedactsCredentialsIdempotently(t *testing.T) {
 	}{
 		{name: "URL credentials", input: "git push https://user:fixture-secret@host/o/r.git", want: "git push https://***@host/o/r.git"},
 		{name: "URL query token", input: "https://host/x?access_token=fixture-secret&mode=full", want: "https://host/x?access_token=***&mode=full"},
-		{name: "authorization short flag", input: `gh api -H 'Authorization: Bearer fixture-secret' --repo owner/repo`, want: `gh api -H 'Authorization: ***' --repo owner/repo`},
-		{name: "authorization long flag", input: `gh api --header="Authorization: Bearer fixture-secret" --repo owner/repo`, want: `gh api --header="Authorization: ***" --repo owner/repo`},
+		{name: "authorization short flag", input: `gh api -H 'Authorization: Bearer ` + testenv.FakeToken("", 14) + `' --repo owner/repo`, want: `gh api -H 'Authorization: ***' --repo owner/repo`},
+		{name: "authorization long flag", input: `gh api --header="Authorization: Bearer ` + testenv.FakeToken("", 14) + `" --repo owner/repo`, want: `gh api --header="Authorization: ***" --repo owner/repo`},
 		{name: "password flag", input: "tool --password fixture-secret", want: "tool --password ***"},
 		{name: "quoted token flag", input: "tool --token='fixture secret'", want: "tool --token=***"},
 		{name: "environment assignment", input: "GH_TOKEN=fixture-secret gh pr merge 42", want: "GH_TOKEN=*** gh pr merge 42"},

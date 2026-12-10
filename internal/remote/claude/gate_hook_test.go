@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/testenv"
 )
 
 func enableGateForTest(t *testing.T, home string) {
@@ -56,11 +58,12 @@ func TestGateHookReasonRedactsBareToken(t *testing.T) {
 	home, cwd := t.TempDir(), t.TempDir()
 	enableGateForTest(t, home)
 	var output bytes.Buffer
-	command := "gh pr merge 42 --body ghp_SECRET11abcdefghijklmnopqrstuvwxyz0123"
+	token := testenv.FakeToken("ghp_", 36)
+	command := "gh pr merge 42 --body " + token
 	if code := RunGateHook(home, strings.NewReader(gatePayload(cwd, command)), &output); code != 0 {
 		t.Fatalf("exit = %d", code)
 	}
-	if _, _, reason := gateResponse(t, output.String()); strings.Contains(reason, "SECRET") {
+	if _, _, reason := gateResponse(t, output.String()); strings.Contains(reason, token) {
 		t.Fatalf("hook reason exposed a bare token: %q", reason)
 	}
 }
