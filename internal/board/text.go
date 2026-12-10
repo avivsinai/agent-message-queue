@@ -310,7 +310,7 @@ func writeInbox(b *strings.Builder, inbox Inbox, now time.Time, detail bool) {
 		}
 	}
 	if older := inbox.Older; older != nil {
-		fmt.Fprintf(b, "\n  Open before the %s obligation window: %d · %d for you · %d live agent seats · %d off or dormant seats · %d unknown seats\n", formatConfiguredDuration(older.Window), older.Total, len(older.Owner), older.Live, older.OffOrDormant, older.Unknown)
+		fmt.Fprintf(b, "\n  Open before the %s obligation window: %d · %d for you · %d for live agent seats · %d for off or dormant seats · %d for unknown seats\n", formatConfiguredDuration(older.Window), older.Total, len(older.Owner), older.Live, older.OffOrDormant, older.Unknown)
 		fmt.Fprintln(b, "    Not current waiting items, Floor alerts, or owed mail. Off or dormant does not claim retirement; unknown means station evidence is missing or unreadable.")
 		for _, it := range older.Owner {
 			fmt.Fprintf(b, "    %s · from %s · %s\n", cleanTitle(it.Title), clean(it.From), age(now.Sub(it.Since)))

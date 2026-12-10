@@ -292,9 +292,6 @@ func TestExpiredResolvedRequestUsesExistingSettlementSelection(t *testing.T) {
 // groups; Mail is the sibling column, not a child of a prematurely closed row.
 func TestAnsweredAndMailStayInsideInboxColumns(t *testing.T) {
 	now := requestNow
-	question := requestMessage("owner", "question", "owner", "lead", []string{reservedHuman}, "s1", now.Add(-time.Hour))
-	answer := requestMessage("answer", "answer", "owner", reservedHuman, []string{"lead"}, "s1", now, question.ID)
-	answer.Labels = []string{"done"}
 	m := Model{GeneratedAt: now, Inbox: Inbox{
 		Answered: []AnsweredItem{{ID: "answered", Title: "Answered"}},
 		Decided:  []DecidedRecord{{ID: "decision", Title: "Decision", Since: now}},

@@ -130,7 +130,7 @@ type OwnerOldMail struct {
 // configured reduction window. It is presentation only: these records never
 // enter the current waiting count, Floor alerts, open work, or owed mail.
 // Live means the station has a live wake; OffOrDormant includes unknown
-// station evidence is accounted separately and never claims retirement.
+// station evidence is accounted separately; neither state claims retirement.
 type OlderObligations struct {
 	Window       string       `json:"window"`
 	Total        int          `json:"total"`
