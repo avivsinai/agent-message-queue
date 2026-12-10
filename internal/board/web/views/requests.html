@@ -18,7 +18,7 @@
     {{if .MoreRows}}<details class="request-more" id="{{.ID}}-more"><summary>Show {{len .MoreRows}} more</summary><div class="detail-content"><div class="work-list">{{range .MoreRows}}{{template "request" .}}{{end}}</div></div></details>{{end}}
     {{if .More}}<p class="request-note muted-more">{{.More}}</p>{{end}}
   </section>
-  {{else}}<div class="work-list"><div class="empty"><h2>No requests recorded in the last 14 days.</h2>{{if .OlderCount}}<p>Older requests are behind Include older than 14 days, above.</p>{{end}}</div></div>{{end}}
+  {{else}}<div class="work-list"><div class="empty">{{if .RequestsComplete}}<h2>No requests recorded in the last 14 days.</h2>{{else}}<h2>Recent request history is incomplete.</h2><p>Requests may be missing. History coverage has the details.</p>{{end}}{{if .OlderCount}}<p>Older requests are behind Include older than 14 days, above.</p>{{end}}</div></div>{{end}}
   {{if .Undated}}<section class="request-group" aria-labelledby="requests-undated">
     <h2 class="request-group-head" id="requests-undated">Undated <span class="stage-count">{{len .Undated}}</span></h2>
     <p class="request-note">The recorded time is missing, unreadable, or in the future, so these are neither recent nor older.</p>
