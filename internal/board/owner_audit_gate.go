@@ -1,0 +1,92 @@
+package board
+
+import (
+	"slices"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+const OwnerAuditCooldown = 7 * 24 * time.Hour
+
+// OwnerAuditGateDecision explains whether a manual proposal may proceed.
+type OwnerAuditGateDecision struct {
+	Due    bool   `json:"due"`
+	Reason string `json:"reason"`
+}
+
+// OwnerAuditGate applies retention, cooldown, and open-question suppression.
+// Its batch is ready only when due is true. All state comes from messages.
+func (s Snapshot) OwnerAuditGate(cfg Config, now time.Time) (OwnerAuditGateDecision, OwnerAuditBatch) {
+	notDue := func(reason string) (OwnerAuditGateDecision, OwnerAuditBatch) {
+		return OwnerAuditGateDecision{Reason: reason}, OwnerAuditBatch{}
+	}
+	if !cfg.OwnerAudit.Enabled {
+		return notDue("disabled")
+	}
+	if !s.ownerAuditHistoryComplete() {
+		return notDue("history_incomplete")
+	}
+	openQuality := false
+	openBatch := false
+	latestAt := time.Time{}
+	latestDeclined := false
+	for _, ns := range s.requestNamespaces() {
+		for _, ob := range ns.obligations(s, time.Time{}) {
+			if ob.Owner.Handle != thread.HumanHandle || ob.Opener.Kind != "question" {
+				continue
+			}
+			if slices.Contains(ob.Opener.Labels, OwnerAuditLabel) {
+				if ob.Open() {
+					openBatch = true
+				}
+				if latestAt.IsZero() || ob.Opener.RawTime.After(latestAt) {
+					latestAt = ob.Opener.RawTime
+					latestDeclined = ob.ClosedBy != nil && slices.Contains(ob.ClosedBy.Labels, OwnerAuditDeclinedLabel)
+				}
+				continue
+			}
+			if ob.Open() && ownerQualityQuestion(*ob.Opener) {
+				openQuality = true
+			}
+		}
+	}
+	if openQuality {
+		return notDue("open_quality_question")
+	}
+	if openBatch {
+		return notDue("open_batch")
+	}
+	if !latestAt.IsZero() && now.Sub(latestAt) < OwnerAuditCooldown {
+		if latestDeclined {
+			return notDue("declined_batch")
+		}
+		return notDue("cooldown")
+	}
+	batch, ok := s.SelectOwnerAuditBatch(cfg.OwnerAudit.MaxFindings)
+	if !ok {
+		return notDue("no_findings")
+	}
+	return OwnerAuditGateDecision{Due: true, Reason: "due"}, batch
+}
+
+func (s Snapshot) ownerAuditHistoryComplete() bool {
+	for _, result := range s.Input.Results {
+		if result.Name == "amq-history" {
+			return result.Result.Status == StatusOK && !result.Result.ReadFailed && !result.Result.Coverage.Partial()
+		}
+	}
+	return false
+}
+
+// ownerQualityQuestion recognizes typed quality-loop markers only. Body text
+// never decides whether a question belongs to the quality loop.
+func ownerQualityQuestion(message thread.Entry) bool {
+	if slices.Contains(message.Labels, "quality-proposal") || slices.Contains(message.Labels, "quality-loop") {
+		return true
+	}
+	if message.Context["quality_proposal"] != nil || message.Context["quality_loop"] != nil {
+		return true
+	}
+	return message.Context["event"] == "quality-proposal"
+}

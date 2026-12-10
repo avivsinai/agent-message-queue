@@ -169,8 +169,8 @@ func (batch OwnerAuditBatch) QuestionText() string {
 	b.WriteString("```json\n")
 	b.Write(encoded)
 	b.WriteString("\n```\n\n")
-	b.WriteString("```sh\namq reply --me user --id <question-message-id> --kind decision --context @dispositions.json --body \"Owner review dispositions.\"\n```\n\n")
+	b.WriteString("```sh\namq reply --me user --id <question-message-id> --kind decision --labels done --context @dispositions.json --body \"Owner review dispositions.\"\n```\n\n")
 	fmt.Fprintf(&b, "Reviewed event: %s. Indexes must name that event exactly.\n", batch.ReviewedEvent)
-	fmt.Fprintf(&b, "To decline the whole batch:\n```sh\namq reply --me user --id <question-message-id> --kind decision --labels %s --body \"Declined this review audit.\"\n```", OwnerAuditDeclinedLabel)
+	fmt.Fprintf(&b, "To decline the whole batch:\n```sh\namq reply --me user --id <question-message-id> --kind decision --labels %s,done --body \"Declined this review audit.\"\n```", OwnerAuditDeclinedLabel)
 	return b.String()
 }

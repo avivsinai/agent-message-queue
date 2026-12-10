@@ -1,0 +1,140 @@
+package main
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+)
+
+var ownerAuditCommandNow = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+
+func ownerAuditCommandState() board.Snapshot {
+	return board.Snapshot{Generation: 1, PublishedAt: ownerAuditCommandNow, Messages: map[string]board.Message{},
+		Input: board.Input{Results: []board.NamedResult{{Name: "amq-history", Result: board.Result{Status: board.StatusOK, Coverage: board.Coverage{}}}}},
+	}
+}
+
+func ownerAuditCommandReview(state *board.Snapshot, id string, findings int) {
+	state.Messages["fleet#"+id] = board.Message{Namespace: "fleet", Root: "fleet", Key: "fleet#" + id, ID: id,
+		Kind: format.KindReviewResponse, Created: "2026-01-01T00:00:00Z",
+		Context: map[string]any{"event": "reviewed", "task": "demo-1", "verdict": "pass", "findings": []any{
+			map[string]any{"sev": "high", "miss": "X1", "in_brief": true},
+			map[string]any{"sev": "med", "miss": "X2", "in_brief": false},
+			map[string]any{"sev": "low", "miss": "X3", "in_brief": false},
+		}}}
+}
+
+func ownerAuditCommandMessage(state *board.Snapshot, id, thread, kind string, at time.Time, labels []string, refs ...string) {
+	from, to := "lead", "user"
+	if kind != format.KindQuestion {
+		from, to = to, from
+	}
+	state.Messages["fleet#"+id] = board.Message{Namespace: "fleet", Root: "fleet", Key: "fleet#" + id, ID: id, Thread: thread,
+		Kind: kind, From: from, To: []string{to}, Created: at.Format(time.RFC3339), Labels: labels, Refs: refs}
+}
+
+func runOwnerAuditCommand(t *testing.T, state board.Snapshot, cfg board.FileConfig, batch bool) (int, string) {
+	t.Helper()
+	code := 0
+	output := captureTestStdout(t, func() {
+		code = retroOwnerAuditAt(state, cfg, board.Freshness{}, ownerAuditCommandNow, true, batch)
+	})
+	if code == 0 {
+		if !json.Valid([]byte(output)) {
+			t.Fatalf("output is not JSON: %s", output)
+		}
+		return code, output
+	}
+	var envelope struct {
+		Schema string `json:"schema"`
+		Due    bool   `json:"due"`
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal([]byte(output), &envelope); err != nil {
+		t.Fatalf("not-due output = %s: %v", output, err)
+	}
+	if envelope.Schema != board.OwnerAuditGateSchema || envelope.Due {
+		t.Fatalf("not-due envelope = %#v", envelope)
+	}
+	return code, envelope.Reason
+}
+
+func TestRetroOwnerAuditGateAndBatchCLI(t *testing.T) {
+	cfg := board.DefaultFileConfig()
+	state := ownerAuditCommandState()
+	ownerAuditCommandReview(&state, "2026-01-02T03-04-05.006Z_pid123_abcd1234", 3)
+	if code, reason := runOwnerAuditCommand(t, state, cfg, false); code != 3 || reason != "disabled" {
+		t.Fatalf("default gate = %d, %q", code, reason)
+	}
+
+	cfg.Board.OwnerAudit.Enabled = true
+	cfg.Board.OwnerAudit.MaxFindings = 2
+	code, text := runOwnerAuditCommand(t, state, cfg, true)
+	if code != 0 {
+		t.Fatalf("batch exit = %d, text = %s", code, text)
+	}
+	var document board.OwnerAuditQuestion
+	if err := json.Unmarshal([]byte(text), &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Batch.Findings) != 2 || document.Batch.Findings[1].Index != 1 || document.QuestionText == "" {
+		t.Fatalf("batch = %#v", document)
+	}
+}
+
+func TestOwnerAuditCooldownExpiresAfterSevenDays(t *testing.T) {
+	for _, declined := range []bool{false, true} {
+		cfg := board.DefaultFileConfig()
+		cfg.Board.OwnerAudit.Enabled = true
+		state := ownerAuditCommandState()
+		ownerAuditCommandReview(&state, "2026-01-02T03-04-05.006Z_pid123_abcd1234", 1)
+		ownerAuditCommandMessage(&state, "batch", "audit", format.KindQuestion, ownerAuditCommandNow.Add(-8*24*time.Hour), []string{board.OwnerAuditLabel})
+		labels := []string{"done"}
+		if declined {
+			labels = []string{board.OwnerAuditDeclinedLabel, "done"}
+		}
+		ownerAuditCommandMessage(&state, "answer", "audit", format.KindDecision, ownerAuditCommandNow.Add(-8*24*time.Hour).Add(time.Hour), labels, "batch")
+		decision, batch := state.OwnerAuditGate(cfg.Board, ownerAuditCommandNow)
+		if !decision.Due || batch.ReviewedEvent == "" {
+			t.Fatalf("declined=%v: gate = %+v, batch=%#v; want due after seven days", declined, decision, batch)
+		}
+	}
+}
+
+func TestRetroOwnerAuditCooldownDeclinedAndSuppression(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		reason string
+		setup  func(*board.Snapshot)
+	}{
+		{"cooldown", "cooldown", func(state *board.Snapshot) {
+			ownerAuditCommandMessage(state, "batch", "audit", format.KindQuestion, ownerAuditCommandNow.Add(-time.Hour), []string{board.OwnerAuditLabel})
+			ownerAuditCommandMessage(state, "answer", "audit", format.KindStatus, ownerAuditCommandNow.Add(-time.Minute), []string{"done"}, "batch")
+		}},
+		{"declined batch", "declined_batch", func(state *board.Snapshot) {
+			ownerAuditCommandMessage(state, "batch", "audit", format.KindQuestion, ownerAuditCommandNow.Add(-time.Hour), []string{board.OwnerAuditLabel})
+			ownerAuditCommandMessage(state, "answer", "audit", format.KindDecision, ownerAuditCommandNow.Add(-time.Minute), []string{board.OwnerAuditDeclinedLabel, "done"}, "batch")
+		}},
+		{"open batch", "open_batch", func(state *board.Snapshot) {
+			ownerAuditCommandMessage(state, "batch", "audit", format.KindQuestion, ownerAuditCommandNow.Add(-time.Hour), []string{board.OwnerAuditLabel})
+		}},
+		{"quality proposal", "open_quality_question", func(state *board.Snapshot) {
+			ownerAuditCommandMessage(state, "proposal", "quality", format.KindQuestion, ownerAuditCommandNow.Add(-time.Hour), []string{"quality-proposal"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := board.DefaultFileConfig()
+			cfg.Board.OwnerAudit.Enabled = true
+			state := ownerAuditCommandState()
+			ownerAuditCommandReview(&state, "2026-01-02T03-04-05.006Z_pid123_abcd1234", 1)
+			tc.setup(&state)
+			code, reason := runOwnerAuditCommand(t, state, cfg, false)
+			if code != 3 || reason != tc.reason {
+				t.Fatalf("gate = %d, %q; want %q", code, reason, tc.reason)
+			}
+		})
+	}
+}
