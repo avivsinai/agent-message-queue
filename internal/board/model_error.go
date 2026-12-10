@@ -1,6 +1,7 @@
 package board
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -32,9 +33,11 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 		}
 		msg := s.messageEnvelope(work.Key)
 		parts := strings.Split(msg.Thread, "/")
-		if len(parts) == 3 && parts[0] == "work" && parts[1] == s.ProjectID {
-			if id, ok := Bead(parts[2]); ok && m.Known != nil && m.Known[id.ID] != "" && strings.ToLower(m.Known[id.ID]) != "closed" {
-				work.BeadID, work.BeadTitle = id.ID, msg.Subject
+		if len(parts) == 2 && parts[0] == "work" && msg.ContextError == "" && m.Known != nil {
+			if raw, ok := msg.Context["task_ref"].(string); ok && raw != "" {
+				if id, valid := Bead(raw); valid && fmt.Sprintf("%x", sha256.Sum256([]byte(id.ID))) == parts[1] && m.Known[id.ID] != "" && strings.ToLower(m.Known[id.ID]) != "closed" {
+					work.BeadID, work.BeadTitle = id.ID, msg.Subject
+				}
 			}
 		}
 		recipient := RequestRecipient{Session: work.Owner.Session, Handle: work.Owner.Handle, Scoped: true, DirectReplies: index.directReplies(msg, work.Owner)}
@@ -67,14 +70,14 @@ func modelErrorNoticeBody(stopLine string, m Model, st Station) string {
 	if cmd := modelErrorInspectCommand(m, st, work); cmd != "" {
 		summary += "; inspect: " + cmd
 	}
-	handback := modelErrorHandBackCommands(work, st)
+	handback := modelErrorHandBackCommands(work)
 	if handback != "" {
 		handback += "\n"
 	}
 	return clean(stopLine) + "\n" + fmt.Sprintf("Model swap: %s\n", Quote([]string{"amq", "launch", "seat", "replace", "--session", st.Session, "--handle", st.Handle, "--model", "<working-model-id>", "--keep-conversation"})) + handback + summary
 }
 
-func modelErrorHandBackCommands(work []openWorkAsk, st Station) string {
+func modelErrorHandBackCommands(work []openWorkAsk) string {
 	var commands []string
 	extra := 0
 	for _, ask := range work {
@@ -85,7 +88,7 @@ func modelErrorHandBackCommands(work []openWorkAsk, st Station) string {
 			extra++
 			continue
 		}
-		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", ask.BeadID, "--to", st.Handle, "--reason", "model outage"})))
+		commands = append(commands, fmt.Sprintf("Move %s: %s", cleanTitle(ask.BeadTitle), Quote([]string{"amq", "dispatch", "move", "--me", "<original-requester>", ask.BeadID, "--to", "<replacement-seat>", "--reason", "model outage"})))
 	}
 	if extra > 0 {
 		commands = append(commands, fmt.Sprintf("+%d more: amq-board check --json", extra))

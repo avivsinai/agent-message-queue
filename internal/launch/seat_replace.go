@@ -202,14 +202,16 @@ func ReplaceSeat(req SeatReplaceRequest) SeatReplaceResult {
 	if r.ExitCode == 0 || edit == nil || !edit.Written {
 		return r
 	}
-	// An acknowledged replacement owns the new declaration, even when the
-	// outer CLI is reporting a later cleanup concern.
-	if ticket, err := LoadExecutionTicket(req.Root, req.Handle); err == nil {
-		if ticket.State == ExecutionAcknowledged && ticket.LaunchNonce == r.SeatGeneration {
-			return r
-		}
-	} else if !errors.Is(err, os.ErrNotExist) {
-		r.refuse("declaration_rollback_unverified", fmt.Sprintf("cannot verify seat state before restoring %s: %v", edit.Path, err))
+	// Rollback is allowed only while this invocation's freshly staged ticket
+	// proves that no provider process can have read the declaration. A missing
+	// fresh ticket is unresolved because respawn may have succeeded and its
+	// acknowledgement delayed. Recovery owns reconciliation in that state.
+	if ticket, err := LoadExecutionTicket(req.Root, req.Handle); err != nil {
+		r.refuse("seat_replace_unconfirmed", fmt.Sprintf("cannot prove the replacement did not start before restoring %s: %v; inspect the execution ticket, rerun without --model, and preserve concurrent manual fixes", edit.Path, err))
+		return r
+	} else if ticket.LaunchNonce != r.SeatGeneration || ticket.State != ExecutionPending ||
+		ticket.RecoveryAttempt == nil || !ticket.RecoveryAttempt.FreshReplace || ticket.RecoveryAttempt.PriorTicket == nil {
+		r.refuse("seat_replace_unconfirmed", "cannot prove the declaration is unused by this replacement; preserve it for operator reconciliation")
 		return r
 	}
 	if err := RollbackModelDeclaration(*edit, req.Root); err != nil {
@@ -567,18 +569,6 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		r.refuse("untrusted_config_digest", "the launch plan requires local trust confirmation: run amq launch seat replace from a terminal and confirm it")
 		return r
 	}
-	if req.ModelEdit != nil && !req.ModelEdit.Written {
-		edit, _, err := PlanModelDeclaration(req.DeclarationPath, req.Handle, req.Model, planCfg, false)
-		if err != nil {
-			r.refuse("declaration_edit_failed", err.Error())
-			return r
-		}
-		edit.LaunchNonce = r.SeatGeneration
-		req.ModelEdit = &edit
-		r.declarationEdit = &edit
-		r.DeclarationPath, r.DeclarationReplaced = edit.Path, true
-	}
-
 	// Plan --stop (leftover wake retirement/recovery) or verify wake absent/stale.
 	stopTargets := []LayoutCloseTarget{{Handle: req.Handle, Resource: targetRes.OpaqueID, Outcome: "not_attempted"}}
 	var stopPlan StopSeatPlan
@@ -786,6 +776,21 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 		return r
 	}
 
+	if req.ModelEdit != nil && !req.ModelEdit.Written {
+		edit, _, writeErr := PlanModelDeclaration(req.ModelEdit.Path, req.Handle, req.Model, req.ModelEdit.Config, false)
+		if writeErr != nil {
+			r.refuse("declaration_edit_failed", writeErr.Error())
+			return r
+		}
+		edit.LaunchNonce = seatNonce
+		req.ModelEdit = &edit
+		r.declarationEdit = &edit
+		r.DeclarationPath, r.DeclarationReplaced = edit.Path, true
+	}
+
+	// Any refusal from this point can be a post-dispatch indeterminate
+	// result. Recovery needs the selected generation before that boundary.
+	r.SeatGeneration = seatNonce
 	// Dispatch atomic server-side respawnRetained.
 	cmd := agentCommand(CreateRequest{AMQPath: reloadedAMQ, Root: req.Root}, targetPlanned.plan)
 	if err := tmuxBackend.respawnRetained(req.Context, view, seatNonce, cmd); err != nil {
@@ -1357,6 +1362,9 @@ func validateSettlingAbsentBinding(wantGen string, op *SeatOpIntent, curBinding 
 
 func reloadAndVerifySeatAuth(req SeatReplaceRequest, seatNonce, freshDigest string, authSnapshot seatAuthSnapshot) (ProjectConfig, plannedAgent, string, string, error) {
 	reloadedCfg := req.Config
+	if req.ModelEdit != nil {
+		reloadedCfg = req.ModelEdit.Config
+	}
 	if req.ReloadConfig != nil {
 		var err error
 		reloadedCfg, err = req.ReloadConfig()

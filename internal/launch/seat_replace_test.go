@@ -539,6 +539,14 @@ func TestReplaceSeatKeepConversationResumesSavedID(t *testing.T) {
 			}
 		})
 	}
+
+	f = newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	f.req.KeepConversation = true
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "old"}
+	result = ReplaceSeat(f.req)
+	if result.ExitCode != 0 || result.DeclarationReplaced || result.Target.ConversationDisposition != string(DispositionResumed) {
+		t.Fatalf("conversation-only replacement = %+v remedy=%s", result, seatRemedy(result))
+	}
 }
 
 func TestReplaceSeatRefusesLiveSeatAndSerializesCompetingWriters(t *testing.T) {

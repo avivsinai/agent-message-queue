@@ -49,7 +49,7 @@ func runLaunchSeatReplace(args []string) error {
 	wait := fs.Duration("wait", launch.DefaultCloseStopWait, "Wait deadline for --stop wake retirement and recovery (1s..120s)")
 	abandonFailed := fs.Bool("abandon-failed", false, "Settle an unresolved unprogressed dead replacement pane for this handle only")
 	model := fs.String("model", "", "Change this seat's declared --model value during replacement")
-	keepConversation := fs.Bool("keep-conversation", false, "Required with --model: resume the saved conversation after a model-only declaration change")
+	keepConversation := fs.Bool("keep-conversation", false, "Resume the saved conversation after a model-only declaration change")
 	nonce := fs.String("if-generation", "", "Require this exact binding generation")
 	jsonOut := fs.Bool("json", false, "Emit amq/launch-seat/v1")
 	usage := usageWithFlags(fs,
@@ -111,8 +111,8 @@ func runLaunchSeatReplace(args []string) error {
 	}
 
 	emitJSON := *jsonOut || err != nil && !flagWasVisited(fs, "json") && (slices.Contains(args, "--json") || slices.Contains(args, "--json=true"))
-	if err == nil && flagWasVisited(fs, "model") != *keepConversation {
-		err = fmt.Errorf("--model and --keep-conversation must be used together")
+	if err == nil && flagWasVisited(fs, "model") && !*keepConversation {
+		err = UsageError("--model requires --keep-conversation")
 	}
 	if err == nil {
 		var res launch.SeatReplaceResult
@@ -157,6 +157,10 @@ func runLaunchSeatReplace(args []string) error {
 }
 
 func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, modelSet bool, model string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool) (launch.SeatReplaceResult, error) {
+	return executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation, modelSet, model, dry, stop, wait, abandonFailed, keepConversation, jsonMode, launch.ReplaceSeat)
+}
+
+func executeLaunchSeatReplaceWith(session, explicitRoot, handle, generation string, modelSet bool, model string, dry, stop bool, wait time.Duration, abandonFailed, keepConversation, jsonMode bool, replace func(launch.SeatReplaceRequest) launch.SeatReplaceResult) (launch.SeatReplaceResult, error) {
 	pinned, err := openLaunchCloseSession(session, explicitRoot)
 	if err != nil {
 		return launch.SeatReplaceResult{}, err
@@ -210,7 +214,6 @@ func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, 
 					return launch.SeatReplaceResult{}, WithExitCode(ExitActionRequired, planErr)
 				}
 				originalEdit = &edit
-				cfg = edit.Config
 			}
 			if err == nil {
 				adapters, err = launchAdapters(cfg)
@@ -263,6 +266,7 @@ func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, 
 		Stop:              stop,
 		Wait:              wait,
 		AbandonFailed:     abandonFailed,
+		DeclarationPath:   declPath,
 		KeepConversation:  keepConversation,
 		Model:             model,
 		ModelEdit:         originalEdit,
@@ -284,7 +288,7 @@ func executeLaunchSeatReplace(session, explicitRoot, handle, generation string, 
 			return setupConfirm(reader, "Trust this declaration and its fresh and resume commands for this session?")
 		}
 	}
-	return launch.ReplaceSeat(req), nil
+	return replace(req), nil
 }
 
 func runLaunchSeatRemove(args []string) error {

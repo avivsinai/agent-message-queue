@@ -124,8 +124,17 @@ func TestReplaceSeatModelSwapWritesDeclarationAndRetainsAcknowledgedEdit(t *test
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.req.DeclarationPath, f.req.Model = path, "new-model"
-	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "old"}
+	cfg, err := ParseProjectConfig(path, data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edit, updated, err := PlanModelDeclaration(path, "coder", "new-model", cfg, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.req.Config = updated
+	f.req.DeclarationPath, f.req.Model, f.req.ModelEdit = path, "new-model", &edit
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return cfg, nil }
 	f.onRespawn = func(pane, nonce string) string {
 		ticket, err := LoadExecutionTicket(f.req.Root, f.req.Handle)
 		if err != nil {
@@ -154,6 +163,24 @@ func TestReplaceSeatModelSwapWritesDeclarationAndRetainsAcknowledgedEdit(t *test
 	}
 }
 
+func TestReplaceSeatModelSwapDryRun(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "old"}
+	f.req.DryRun = true
+	if got := ReplaceSeat(f.req); got.Reason != "untrusted_config_digest" || got.DeclarationReplaced {
+		t.Fatalf("untrusted dry-run result = %+v", got)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, data) {
+		t.Fatalf("dry-run wrote declaration: %s", got)
+	}
+}
+
 func TestReplaceSeatModelSwapRefusalRestoresDeclaration(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
 	path := filepath.Join(t.TempDir(), "launch.json")
@@ -179,6 +206,32 @@ func TestReplaceSeatModelSwapRefusalRestoresDeclaration(t *testing.T) {
 	}
 	if !bytes.Equal(got, data) {
 		t.Fatalf("refusal left staged model declaration: %s", got)
+	}
+}
+
+// Transaction regressions (codex-lead review of 869b40ca): do not undo the
+// selected declaration once the replacement has already been dispatched.
+func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "old"}
+	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
+		if state == SeatReplacement {
+			return "seat_replace_unconfirmed", errors.New("runtime unconfirmed")
+		}
+		return "wake/" + ticket.LaunchNonce, nil
+	}
+	result := ReplaceSeat(f.req)
+	if result.ExitCode != 6 || result.Reason != "seat_replace_unconfirmed" || !result.DeclarationReplaced || result.SeatGeneration == "" {
+		t.Fatalf("post-dispatch declaration = %+v", result)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Contains(got, []byte(`new-model`)) {
+		t.Fatalf("progressed declaration wrongly rolled back: %s", got)
 	}
 }
 

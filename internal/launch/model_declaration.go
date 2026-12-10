@@ -27,6 +27,7 @@ type ModelDeclarationEdit struct {
 	Role            bool          `json:"-"`
 	Command         []string      `json:"-"`
 	Config          ProjectConfig `json:"-"`
+	Original        []byte        `json:"-"`
 	OriginalContent []byte        `json:"-"`
 	Content         []byte        `json:"-"`
 	OriginalMode    fs.FileMode   `json:"-"`
@@ -78,10 +79,13 @@ func planModelDeclaration(declarationPath, handle, model string, cfg ProjectConf
 	if err != nil {
 		return edit, cfg, err
 	}
-	edit = ModelDeclarationEdit{Path: path, Handle: handle, Model: model, OriginalCommand: append([]string(nil), agent.Command...), Role: agent.RoleFile != "", Command: command, OriginalContent: data, OriginalMode: mode}
+	edit = ModelDeclarationEdit{Original: append([]byte(nil), data...), Path: path, Handle: handle, Model: model, OriginalCommand: append([]string(nil), agent.Command...), Role: agent.RoleFile != "", Command: command, OriginalContent: data, OriginalMode: mode}
 	content, changed, err := replaceModelDeclarationCommand(data, handle, agent.RoleFile != "", command)
 	if err != nil {
 		return edit, cfg, err
+	}
+	if len(edit.OriginalCommand) > 0 && !slices.Equal(agent.Command, edit.OriginalCommand) {
+		return edit, cfg, errors.New("model declaration command changed during confirmation; retry without overwriting concurrent edits")
 	}
 	if !changed || dryRun {
 		return edit, updated, nil

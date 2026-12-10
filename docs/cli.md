@@ -3175,7 +3175,7 @@ Options:
   -json
         Emit amq/launch-seat/v1
   -keep-conversation
-        Required with --model: resume the saved conversation after a model-only declaration change
+        Resume the saved conversation after a model-only declaration change
   -model string
         Change this seat's declared --model value during replacement
   -root string
