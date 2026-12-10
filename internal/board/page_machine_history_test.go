@@ -289,6 +289,26 @@ func TestHistoryProjectLabelsKeepHomeAndNativeIDsOpaque(t *testing.T) {
 	}
 }
 
+func TestHistoryEquivalentWorkingDirectoriesMergeOneProject(t *testing.T) {
+	home := "/fixture/local-account"
+	t.Setenv("HOME", home)
+	now := time.Date(2026, 12, 15, 16, 0, 0, 0, time.UTC)
+	bucket := func(cwd, id string, input int64) usage.HistoryBucket {
+		return usage.HistoryBucket{Time: now, Cwd: cwd, Session: id, Harness: "pi", Model: "generic", Counts: usage.Counts{In: input}}
+	}
+	view := projectMachineHistory(usage.HistoryMerge{Buckets: []usage.HistoryBucket{
+		bucket(home, "019f0000-0000-7000-8000-000000000001", 3),
+		bucket(home+"/", "019f0000-0000-7000-8000-000000000002", 4),
+	}}, nil, now, "all", nil, TeamView{}, "/fixture/current-project")
+	if len(view.OtherOnMachine.Projects) != 1 {
+		t.Fatalf("equivalent home paths produced separate project rows: %+v", view.OtherOnMachine.Projects)
+	}
+	row := view.OtherOnMachine.Projects[0]
+	if row.Label != "Home" || row.Tokens.Input != 7 {
+		t.Fatalf("merged home project = %+v", row)
+	}
+}
+
 func TestMachineHistoryOtherProjectsKeepTheReferenceLimit(t *testing.T) {
 	now := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	costs := make([]float64, 12)

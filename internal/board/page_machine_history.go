@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
@@ -411,10 +412,13 @@ func projectMachineHistory(merge usage.HistoryMerge, pass *edge.HistoryPass, now
 			models[mKey] = row
 		}
 		row.aggregate.add(bucket)
-		projectRow := projects[bucket.Cwd]
+		// Slash-equivalent directories belong to one project row. This is
+		// lexical normalization, not filesystem access or path serialization.
+		cwd := filepath.Clean(bucket.Cwd)
+		projectRow := projects[cwd]
 		if projectRow == nil {
 			projectRow = &machineProjectAggregate{}
-			projects[bucket.Cwd] = projectRow
+			projects[cwd] = projectRow
 		}
 		projectRow.all.add(bucket)
 		if hours[hour] == nil {

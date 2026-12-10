@@ -100,7 +100,7 @@ func TestLiveHistoryWindowIsolatesConcurrentResponses(t *testing.T) {
 	windows := []string{"5h", "7d", "30d", "all"}
 	endpoints := []string{"", "model.json", "pane.json"}
 	var wg sync.WaitGroup
-	errs := make(chan error, len(windows)*16)
+	errs := make(chan error, len(windows)*16*len(endpoints))
 	for i := 0; i < 16; i++ {
 		for _, window := range windows {
 			wg.Add(1)
@@ -195,7 +195,11 @@ func TestCostWindowMatchesHistorySelector(t *testing.T) {
 		t.Fatal("window projection mutated the source usage facts")
 	}
 	fields := costViewFields(Model{Usage: usageView})
-	if got := fields["usage"]; !reflect.DeepEqual(got, publicUsageView(usageView)) {
+	projected, ok := fields["usage"].(*UsageView)
+	if !ok || projected == usageView {
+		t.Fatal("JSON returned the source object instead of the public projection")
+	}
+	if !reflect.DeepEqual(projected, publicUsageView(usageView)) {
 		t.Fatal("JSON lost or bypassed the public source facts")
 	}
 	if _, ok := costViewFields(Model{})["usage"]; ok {
