@@ -57,6 +57,7 @@ const (
 type modelCostEventIndex struct {
 	events       map[modelCostSeatKey][]taskcost.TaskEvent
 	participants map[modelCostTaskKey]map[modelCostSeatKey]bool
+	leads        map[modelCostTaskKey]map[modelCostSeatKey]bool
 	bad          map[modelCostSeatKey]bool
 }
 
@@ -125,6 +126,22 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 	taskEvents := map[modelCostTaskKey][]taskcost.TaskEvent{}
 	workerEvents := map[modelCostSeatKey][]taskcost.TaskEvent{}
 	leadParticipants := map[modelCostTaskKey]map[modelCostSeatKey]bool{}
+	reviewers := map[modelCostTaskKey]map[modelCostSeatKey]bool{}
+	// Review time belongs to its task, but is outside that task's working
+	// intervals. Keep it as other-task work so it cannot leak into the next task.
+	reviewOpen := map[modelCostTaskKey]time.Time{}
+	reviewEvents := map[modelCostTaskKey][]taskcost.TaskEvent{}
+	closeReview := func(taskKey modelCostTaskKey, at time.Time) {
+		start, open := reviewOpen[taskKey]
+		if !open {
+			return
+		}
+		delete(reviewOpen, taskKey)
+		if start.Before(at) {
+			id := taskKey.id + "\x00review"
+			reviewEvents[taskKey] = append(reviewEvents[taskKey], taskcost.TaskEvent{ID: id, At: start}, taskcost.TaskEvent{ID: id, At: at, Closed: true})
+		}
+	}
 	for _, key := range keys {
 		original := messages[key]
 		canonicalKey := modelCostMessageKey{root: modelCostMessageRoot(original), id: original.ID}
@@ -179,11 +196,24 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 			current := active[taskKey]
 			switch kind {
 			case modelCostRecordParticipant:
+				closeReview(taskKey, event.At)
 				if sender.Handle != "" {
-					leadParticipants[taskKey][senderSeat] = true
+					if reviewers[taskKey] == nil {
+						reviewers[taskKey] = map[modelCostSeatKey]bool{}
+					}
+					reviewers[taskKey][senderSeat] = true
 				}
 			case modelCostRecordOpens:
 				name, _ := message.Context["event"].(string)
+				if name == "reviewed" {
+					closeReview(taskKey, event.At)
+					if sender.Handle != "" {
+						if reviewers[taskKey] == nil {
+							reviewers[taskKey] = map[modelCostSeatKey]bool{}
+						}
+						reviewers[taskKey][senderSeat] = true
+					}
+				}
 				switch {
 				case message.Kind == format.KindTodo, name == "reviewed":
 					if len(recipients) > 0 {
@@ -216,6 +246,9 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 					workerEvents[senderSeat] = append(workerEvents[senderSeat], event)
 					current.workers = modelCostSeatSet([]modelCostSeatKey{senderSeat})
 					current.open = false
+					if _, open := reviewOpen[taskKey]; !open {
+						reviewOpen[taskKey] = event.At
+					}
 				}
 				for _, seat := range recipients {
 					leadParticipants[taskKey][seat] = true
@@ -244,6 +277,9 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 			seen[canonicalKey] = true
 		}
 	}
+	for taskKey, start := range reviewOpen {
+		reviewEvents[taskKey] = append(reviewEvents[taskKey], taskcost.TaskEvent{ID: taskKey.id + "\x00review", At: start})
+	}
 	for taskKey, seats := range index.participants {
 		for seat := range seats {
 			if leadParticipants[taskKey][seat] {
@@ -255,8 +291,12 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 					}
 				}
 			}
+			if reviewers[taskKey][seat] {
+				index.events[seat] = append(index.events[seat], reviewEvents[taskKey]...)
+			}
 		}
 	}
+	index.leads = leadParticipants
 	return index
 }
 
@@ -430,6 +470,20 @@ func (index modelCostEventIndex) seatInTask(taskKey modelCostTaskKey, handle str
 	return found, seen
 }
 
+func (index modelCostEventIndex) leadInTask(taskKey modelCostTaskKey, handle string) (modelCostSeatKey, bool) {
+	if seat, found := index.seatInTask(taskKey, handle); found && index.leads[taskKey][seat] {
+		return seat, true
+	}
+	// A reviewer who was not assigned or given a delivery is not the task's
+	// lead. A single dispatch/delivery lead remains unambiguous.
+	if len(index.leads[taskKey]) == 1 {
+		for seat := range index.leads[taskKey] {
+			return seat, true
+		}
+	}
+	return modelCostSeatKey{}, false
+}
+
 func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 	if s.modelCostHistory == nil && !s.modelCostHistoryPartial {
 		return
@@ -480,7 +534,7 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		leadIntervals := taskcost.IntervalResult{}
 		if task.Lead != nil {
 			leadTaskKey := modelCostTaskKey{root: task.leadRoot, id: task.Task}
-			leadSeat, leadKnown = index.seatInTask(leadTaskKey, *task.Lead)
+			leadSeat, leadKnown = index.leadInTask(leadTaskKey, *task.Lead)
 			selfLed = leadKnown && leadSeat == workerSeat
 			if leadKnown && !selfLed {
 				leadIntervals = taskcost.ExclusiveIntervals(index.events[leadSeat], task.Task)

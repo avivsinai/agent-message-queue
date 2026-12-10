@@ -191,6 +191,66 @@ func TestModelTaskCostUsesOnlySettledTasks(t *testing.T) {
 	}
 }
 
+func TestModelTaskCostExcludesLeadReviewFromNextTask(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.task("t-x", "alpha", "alpha-1", "alpha-lead", 5, 10, 14)
+	f.task("t-y", "alpha", "alpha-2", "alpha-lead", 11, 20, 22)
+	f.conversation("alpha", "alpha-1", "native-w1")
+	f.conversation("alpha", "alpha-2", "native-w2")
+	f.conversation("alpha", "alpha-lead", "native-lead")
+	f.row("native-w1", 6, modelTaskCostPrice(1))
+	f.row("native-w2", 12, modelTaskCostPrice(2))
+	f.row("native-lead", 13, modelTaskCostPrice(100))
+	history, _ := f.history(t, false)
+	tasks := modelHistoryTasksByID(history.Tasks)
+	requireModelTaskCostUSD(t, tasks["t-x"].Cost, 1)
+	y := tasks["t-y"].Cost
+	requireModelTaskCostUSD(t, y, 2)
+	if y.AcceptedRows != 1 {
+		t.Fatalf("lead review leaked into the next task: %#v", y)
+	}
+}
+
+func TestModelTaskCostDoesNotChargeThirdReviewer(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.event("third-review", "alpha", "alpha-2", "review_response", 11, modelHistoryReview("t-cost", "pass", 1, false), "alpha-1")
+	f.event("owner-decision", "alpha", "user", "decision", 30, map[string]any{
+		"event": "review_disposition", "version": 1, "task": "t-cost", "reviewed_event": "third-review",
+		"dispositions": []any{map[string]any{"index": 0, "disposition": "agree"}}}, "alpha-lead")
+	f.conversation("alpha", "alpha-2", "native-reviewer-private")
+	f.conversation("alpha", "user", "native-owner-private")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	f.row("native-reviewer-private", 7, modelTaskCostPrice(30))
+	f.row("native-owner-private", 7, modelTaskCostPrice(40))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+	requireModelTaskCostUSD(t, cost, 3)
+	if cost.AcceptedRows != 2 {
+		t.Fatalf("third reviewer or owner contributed rows: %#v", cost)
+	}
+}
+
+func TestModelTaskCostReviewDoesNotOverlapReviewerOwnTask(t *testing.T) {
+	build := func(withReview bool) ModelCost {
+		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+		f.task("t-peer", "alpha", "alpha-2", "beta-lead", 6, 9, 11)
+		f.conversation("alpha", "alpha-2", "native-peer-private")
+		f.row("native-peer-private", 7, modelTaskCostPrice(5))
+		if withReview {
+			f.event("second-review", "alpha", "alpha-2", "review_response", 80, modelHistoryReview("t-cost", "pass", 1, false), "alpha-1")
+		}
+		history, _ := f.history(t, false)
+		return modelHistoryTasksByID(history.Tasks)["t-peer"].Cost
+	}
+	before, after := build(false), build(true)
+	requireModelTaskCostUSD(t, before, 5)
+	requireModelTaskCostUSD(t, after, 5)
+	if before.Status != after.Status || before.Reason != after.Reason {
+		t.Fatalf("review changed the reviewer's own task: before=%#v after=%#v", before, after)
+	}
+}
+
 func TestModelTaskCostReportsPartialCoverage(t *testing.T) {
 	t.Run("unpriced responses", func(t *testing.T) {
 		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
@@ -476,6 +536,23 @@ func TestModelTaskCostRejectsUnknownIntervalBounds(t *testing.T) {
 	})
 }
 
+func TestModelTaskCostRejectsDeliveryFromAnotherWorker(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("mismatch-other-open", "alpha", "alpha-lead", "status", 4, map[string]any{"event": "assigned", "task": "t-cost"}, "alpha-2")
+	f.event("mismatch-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-cost"}, "alpha-1")
+	f.event("mismatch-delivery", "alpha", "alpha-2", "handoff", 10, modelHistoryDelivery("t-cost", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("mismatch-review", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-cost", "pass", 1, false), "alpha-2")
+	f.conversation("alpha", "alpha-2", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+	if cost.USD != nil || cost.Status != taskcost.StatusUnavailable || cost.Reason != taskcost.ReasonNotExclusive || cost.AcceptedRows != 0 {
+		t.Fatalf("delivery from another worker did not fail closed: %#v", cost)
+	}
+}
+
 func TestModelTaskCostInvalidRecordFailsClosed(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	f.event("invalid-assignment", "alpha", "alpha-1", "status", 6, map[string]any{"event": "assigned", "task": 17}, "alpha-lead")
@@ -512,6 +589,30 @@ func TestModelTaskCostOrdersEventsByTimestamp(t *testing.T) {
 	requireModelTaskCostUSD(t, cost, 3)
 	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" {
 		t.Fatalf("timestamp-ordered cost = %#v", cost)
+	}
+}
+
+func TestModelTaskCostAttributesDispatchPullLead(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("pull-open", "alpha", "alpha-1", "todo", 5, map[string]any{"task_ref": "t-pull", "dispatch_pull_requester": "alpha-lead"}, "alpha-1")
+	f.event("pull-delivery", "alpha", "alpha-1", "handoff", 10, modelHistoryDelivery("t-pull", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.event("pull-review", "alpha", "alpha-lead", "review_response", 12, modelHistoryReview("t-pull", "pass", 1, false), "alpha-1")
+	f.conversation("alpha", "alpha-1", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 6, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-pull"].Cost
+	requireModelTaskCostUSD(t, cost, 3)
+	if cost.Reason != "lead_final_review_unmeasured" {
+		t.Fatalf("dispatch pull lead cost = %#v", cost)
+	}
+	f.event("pull-only-open", "alpha", "alpha-1", "todo", 15, map[string]any{"task_ref": "t-pull-only", "dispatch_pull_requester": "alpha-lead"}, "alpha-1")
+	index := newModelCostEventIndex(f.state.Messages)
+	taskKey := modelCostTaskKey{root: filepath.Join(f.state.BaseRoot, "alpha"), id: "t-pull-only"}
+	lead := modelCostSeatKey{root: taskKey.root, seat: usage.RosterKey{Session: "alpha", Handle: "alpha-lead"}}
+	if !index.leads[taskKey][lead] {
+		t.Fatal("dispatch pull requester was not retained as lead")
 	}
 }
 
@@ -566,6 +667,39 @@ func TestModelTaskCostDispatchMoveSeparatesSeatTimelines(t *testing.T) {
 	}
 }
 
+func TestModelTaskCostMatchesLeadToWorkerInterval(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("move-open", "alpha", "alpha-lead", "todo", 20, map[string]any{"task_ref": "t-move"}, "alpha-1")
+	f.task("t-lead-other", "alpha", "alpha-3", "alpha-lead", 21, 23, 24)
+	f.event("move-next", "alpha", "alpha-lead", "todo", 25, map[string]any{"task_ref": "t-move", "predecessor": "move-open"}, "alpha-2")
+	f.event("move-settlement", "alpha", "alpha-lead", "decision", 25, map[string]any{"superseded_by": "move-next"}, "alpha-1")
+	settlement := f.state.Messages[f.state.BaseRoot+"#move-settlement"]
+	settlement.Refs = []string{"move-open"}
+	settlement.Labels = []string{"settled-through"}
+	f.state.Messages[f.state.BaseRoot+"#move-settlement"] = settlement
+	f.event("move-back", "alpha", "alpha-lead", "todo", 30, map[string]any{"task_ref": "t-move", "predecessor": "move-next"}, "alpha-1")
+	f.event("move-back-settlement", "alpha", "alpha-lead", "decision", 30, map[string]any{"superseded_by": "move-back"}, "alpha-2")
+	backSettlement := f.state.Messages[f.state.BaseRoot+"#move-back-settlement"]
+	backSettlement.Refs = []string{"move-next"}
+	backSettlement.Labels = []string{"settled-through"}
+	f.state.Messages[f.state.BaseRoot+"#move-back-settlement"] = backSettlement
+	f.event("move-delivery", "alpha", "alpha-1", "handoff", 35, modelHistoryDelivery("t-move", strings.Repeat("b", 40), "S"), "alpha-lead")
+	f.event("move-review", "alpha", "alpha-lead", "review_response", 37, modelHistoryReview("t-move", "pass", 1, false), "alpha-1")
+	f.conversation("alpha", "alpha-1", "native-old-worker")
+	f.conversation("alpha", "alpha-2", "native-new-worker")
+	f.conversation("alpha", "alpha-lead", "native-lead")
+	f.row("native-old-worker", 22, modelTaskCostPrice(2))
+	f.row("native-old-worker", 32, modelTaskCostPrice(3))
+	f.row("native-lead", 22, modelTaskCostPrice(0.5))
+	f.row("native-lead", 32, modelTaskCostPrice(0.5))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-move"].Cost
+	requireModelTaskCostUSD(t, cost, 5.5)
+	if cost.AcceptedRows != 3 {
+		t.Fatalf("lead exclusivity used the wrong move interval: %#v", cost)
+	}
+}
+
 func TestModelTaskCostRequiresExplicitDeliveryTask(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	key := f.state.BaseRoot + "#t-cost-delivery"
@@ -584,13 +718,13 @@ func TestModelTaskCostRequiresExplicitDeliveryTask(t *testing.T) {
 
 func TestModelTaskCostScopesIdenticalIDsBySessionRoot(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
-	f.task("t-cost", "beta", "alpha-1", "alpha-lead", 20, 25, 27)
+	f.task("t-cost", "beta", "alpha-1", "alpha-lead", 7, 14, 16)
 	f.conversation("beta", "alpha-1", "native-beta-worker-private")
 	f.conversation("beta", "alpha-lead", "native-beta-lead-private")
 	f.row("native-worker-private", 6, modelTaskCostPrice(2))
 	f.row("native-lead-private", 6, modelTaskCostPrice(1))
-	f.row("native-beta-worker-private", 21, modelTaskCostPrice(4))
-	f.row("native-beta-lead-private", 21, modelTaskCostPrice(2))
+	f.row("native-beta-worker-private", 8, modelTaskCostPrice(4))
+	f.row("native-beta-lead-private", 8, modelTaskCostPrice(2))
 	history, _ := f.history(t, false)
 	if len(history.Tasks) != 2 {
 		t.Fatalf("tasks = %d, want two root-scoped tasks", len(history.Tasks))
@@ -638,4 +772,19 @@ func TestModelTaskCostUsesRecipientCopySession(t *testing.T) {
 		t.Fatalf("tasks = %d, want one", len(history.Tasks))
 	}
 	requireModelTaskCostUSD(t, history.Tasks[0].Cost, 3)
+	copyKey := alphaRoot + "#copy-only"
+	f.state.Messages[copyKey] = Message{
+		Namespace: "models", Key: copyKey, Root: alphaRoot, Session: "alpha", ID: "copy-only",
+		From: "alpha-sender", To: []string{"beta-recipient"}, Kind: "handoff",
+		Created: f.at.Add(20 * time.Minute).Format(time.RFC3339Nano),
+		Context: modelHistoryDelivery("t-copy-only", strings.Repeat("d", 40), "S"),
+		Copies:  []MessageCopy{{Root: alphaRoot, Session: "alpha"}, {Root: betaRoot, Session: "beta"}},
+	}
+	index := newModelCostEventIndex(f.state.Messages)
+	betaTask := modelCostTaskKey{root: betaRoot, id: "t-copy-only"}
+	foreignSender := modelCostSeatKey{root: betaRoot, seat: usage.RosterKey{Session: "beta", Handle: "alpha-sender"}}
+	recipient := modelCostSeatKey{root: betaRoot, seat: usage.RosterKey{Session: "beta", Handle: "beta-recipient"}}
+	if index.participants[betaTask][foreignSender] || !index.participants[betaTask][recipient] {
+		t.Fatal("recipient copy changed sender or recipient participation")
+	}
 }

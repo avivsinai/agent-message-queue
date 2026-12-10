@@ -44,6 +44,12 @@ func TestExclusiveIntervals(t *testing.T) {
 			event("unknown-task", start.Add(-hour), true))},
 		{name: "open rework retains closed rounds and marks the end unknown", events: concatEvents(base,
 			event("task-a", start.Add(2*hour), false)), spans: 1, want: []bool{true}, valid: true, endOpen: true},
+		{name: "move close precedes same-time reopen", events: []TaskEvent{
+			event("task-a", start, false),
+			event("task-a", start.Add(hour), false),
+			{ID: "task-a", At: start.Add(hour), Closed: true},
+			event("task-a", start.Add(2*hour), true),
+		}, spans: 2, want: []bool{true, true}, valid: true},
 		{name: "missing assignment is start unknown", events: []TaskEvent{event("task-a", start.Add(hour), true)}, start: true},
 		{name: "empty history is start unknown", start: true, valid: true},
 		{name: "empty task identity fails closed", events: concatEvents(base,
