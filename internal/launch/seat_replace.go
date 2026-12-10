@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -152,6 +153,16 @@ func (r *SeatReplaceResult) declarationDispatched(req SeatReplaceRequest) bool {
 	}
 	// A selected nonce precedes ticket staging. An older ticket is not evidence
 	// that this invocation dispatched; a missing ticket is normal at that point.
+	// Path B stages a pending ticket before its journal records dispatch.
+	// The matching journal controls that boundary; a retained tmux ticket is
+	// the fallback only when no matching seat-operation journal exists.
+	journal, has, err := loadOptionalJournal(req.Root)
+	if err != nil {
+		return true
+	}
+	if has && journal.SeatOp != nil && journal.SeatOp.SeatNonce == r.SeatGeneration {
+		return journal.SeatOp.Dispatched
+	}
 	ticket, err := LoadExecutionTicket(req.Root, req.Handle)
 	if err == nil && ticket.LaunchNonce == r.SeatGeneration {
 		return ticket.State != ExecutionPending || ticket.RecoveryAttempt == nil || !ticket.RecoveryAttempt.FreshReplace
@@ -159,11 +170,7 @@ func (r *SeatReplaceResult) declarationDispatched(req SeatReplaceRequest) bool {
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return true
 	}
-	journal, has, err := loadOptionalJournal(req.Root)
-	if err != nil {
-		return true
-	}
-	return has && journal.SeatOp != nil && journal.SeatOp.SeatNonce == r.SeatGeneration && journal.SeatOp.Dispatched
+	return false
 }
 
 func refreshModelEditResult(r *SeatReplaceResult, edit *ModelDeclarationEdit) {
@@ -1393,36 +1400,42 @@ func reloadAndVerifySeatAuth(req SeatReplaceRequest, seatNonce, freshDigest stri
 	if err != nil {
 		return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", err
 	}
-	originalReq := req
-	originalReq.ModelEdit = nil
-	_, targetPlanned, reloadedDigest, reloadedSnapshot, _, reloadErr := buildSeatReplaceFreshPlan(originalReq, reloadedCfg, reloadedAMQ, seatNonce)
-	if reloadErr == nil && req.KeepConversation {
-		admissionReq := req
-		admissionReq.Config = reloadedCfg
-		reloadErr = validateKeepConversationPreflight(&admissionReq, *req.KeepConversationPrevious, targetPlanned)
-	}
-	unchanged := reloadedDigest == freshDigest
+	candidateReq := req
+	originalCfg := reloadedCfg
 	if req.ModelEdit != nil && !req.ModelEdit.Written {
-		original, originalErr := ParseProjectConfig(req.ModelEdit.Path, req.ModelEdit.OriginalContent)
-		unchanged = originalErr == nil && reflect.DeepEqual(reloadedCfg, original)
+		reloadedCfg.Agents = slices.Clone(originalCfg.Agents)
+		for i := range reloadedCfg.Agents {
+			reloadedCfg.Agents[i].Command = slices.Clone(originalCfg.Agents[i].Command)
+			reloadedCfg.Agents[i].Env = maps.Clone(originalCfg.Agents[i].Env)
+		}
+		agent, found := findDeclaredAgent(reloadedCfg, req.Handle)
+		if !found || !slices.Equal(agent.Command, req.ModelEdit.OriginalCommand) {
+			return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", errors.New("approved model declaration differs from the original invocation; retry")
+		}
+		var candidateErr error
+		reloadedCfg, candidateErr = replaceDeclaredCommand(reloadedCfg, req.Handle, req.ModelEdit.Command)
+		if candidateErr != nil {
+			return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", candidateErr
+		}
+		candidateReq.Config = reloadedCfg
 	}
-	if reloadErr != nil || !unchanged || !reflect.DeepEqual(reloadedSnapshot, authSnapshot) {
+	_, targetPlanned, reloadedDigest, reloadedSnapshot, _, reloadErr := buildSeatReplaceFreshPlan(candidateReq, reloadedCfg, reloadedAMQ, seatNonce)
+	if reloadErr == nil && req.KeepConversation {
+		reloadErr = validateKeepConversationPreflight(&candidateReq, *req.KeepConversationPrevious, targetPlanned)
+	}
+	if reloadErr != nil || reloadedDigest != freshDigest || !reflect.DeepEqual(reloadedSnapshot, authSnapshot) {
 		return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", errors.New("launch declaration or executable identities changed before apply; retry")
 	}
+	if okTrusted, tCheckErr := isSeatReplaceDigestTrusted(req.TrustStore, reloadedDigest); tCheckErr != nil || !okTrusted {
+		return ProjectConfig{}, plannedAgent{}, "", "untrusted_config_digest", errors.New("trust record changed before apply; retry")
+	}
 	if req.ModelEdit != nil && !req.ModelEdit.Written {
-		edit, updated, writeErr := writeApprovedModelDeclaration(*req.ModelEdit, reloadedCfg, seatNonce)
+		edit, updated, writeErr := writeApprovedModelDeclaration(*req.ModelEdit, originalCfg, seatNonce)
 		if writeErr != nil {
 			return ProjectConfig{}, plannedAgent{}, "", "declaration_edit_failed", writeErr
 		}
-		reloadedCfg = updated
-		selectedReq := req
-		selectedReq.Config = reloadedCfg
-		_, selectedPlanned, _, _, _, planErr := buildSeatReplaceFreshPlan(selectedReq, reloadedCfg, reloadedAMQ, seatNonce)
-		if planErr != nil {
-			return ProjectConfig{}, plannedAgent{}, "", "launch_authority_changed", planErr
-		}
-		targetPlanned = selectedPlanned
 		refreshModelEditResult(r, &edit)
+		reloadedCfg = updated
 	}
 	return reloadedCfg, targetPlanned, reloadedAMQ, "", nil
 }

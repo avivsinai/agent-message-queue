@@ -219,6 +219,54 @@ func TestReplaceSeatModelSwapRefusalRestoresDeclaration(t *testing.T) {
 
 // Transaction regressions (codex-lead review of 869b40ca): do not undo the
 // selected declaration once the replacement has already been dispatched.
+func TestReplaceSeatModelSwapUsesRoleReloadCandidate(t *testing.T) {
+	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	dir := t.TempDir()
+	roles := filepath.Join(dir, ".amq", "roles")
+	if err := os.MkdirAll(roles, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	role := filepath.Join(roles, "claude.json")
+	roleData := []byte(`{"schema":1,"adapter":"claude","command":["claude","--model","old"],"resume_policy":"resume"}`)
+	if err := os.WriteFile(role, roleData, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".amq", "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","role":"claude"},{"handle":"coder","role":"claude"}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.ReloadConfig = func() (ProjectConfig, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return ProjectConfig{}, err
+		}
+		return ParseProjectConfig(path, data)
+	}
+	f.onRespawn = func(pane, nonce string) string {
+		ticket, err := LoadExecutionTicket(f.req.Root, f.req.Handle)
+		if err != nil || !slices.Contains(ticket.TargetArgv, "new-model") {
+			t.Errorf("role model launch = %+v, %v", ticket, err)
+		}
+		v := f.panes[pane]
+		v.generation, v.dead, v.deadTime, v.panePID = nonce, false, "", 2147483645
+		go f.ackReplacement(v.handle, pane, nonce, 2147483645)
+		return "dispatched"
+	}
+	res := ReplaceSeat(f.req)
+	if res.ExitCode != 0 || res.DeclarationPath != role || !res.DeclarationReplaced {
+		t.Fatalf("role model replacement = %+v remedy=%s", res, seatRemedy(res))
+	}
+	if got, _ := os.ReadFile(role); !bytes.Contains(got, []byte("new-model")) {
+		t.Fatalf("role declaration = %s", got)
+	}
+	if got, _ := os.ReadFile(path); !bytes.Equal(got, data) {
+		t.Fatalf("project declaration changed: %s", got)
+	}
+}
+
 func TestReplaceSeatModelSwapRestoresPreDispatchCmuxRefusal(t *testing.T) {
 	f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 	path := filepath.Join(t.TempDir(), "launch.json")
@@ -259,7 +307,7 @@ func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *test
 		t.Fatal(err)
 	}
 	f.req.DeclarationPath, f.req.Model = path, "new-model"
-	f.req.Config.Agents[1].Command = []string{ClaudeProvider, "--model", "old"}
+	f.req.Config = mustParseProjectConfig(t, path)
 	f.req.CheckSeatRuntime = func(ticket ExecutionTicket, state SeatRuntimeState) (string, error) {
 		if state == SeatReplacement {
 			return "seat_replace_unconfirmed", errors.New("runtime unconfirmed")

@@ -891,6 +891,36 @@ func TestReplaceSeatPathBMovedAtPublicationRefusesAndPreservesBinding(t *testing
 	}
 }
 
+func TestReplaceSeatPathBModelSwapRestoresStagedPreDispatchRefusal(t *testing.T) {
+	f := newPathBSeatFixture(t, false)
+	path := filepath.Join(t.TempDir(), "launch.json")
+	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req.DeclarationPath, f.req.Model = path, "new-model"
+	f.req.ReloadConfig = func() (ProjectConfig, error) { return ParseProjectConfig(path, data) }
+	f.req.Config = mustParseProjectConfig(t, path)
+	f.req.CrashHook = func(stage string) error {
+		if stage == "seat_pathb_staged" {
+			ticket, err := LoadExecutionTicket(f.req.Root, "coder")
+			if err != nil || ticket.State != ExecutionPending || ticket.RecoveryAttempt != nil {
+				t.Fatalf("staged ticket = %+v, %v", ticket, err)
+			}
+			return errors.New("stop before dispatch")
+		}
+		return nil
+	}
+	res := ReplaceSeat(f.req)
+	if res.ExitCode != 6 || res.Reason != "crash_injected" {
+		t.Fatalf("pre-dispatch staged refusal = %+v", res)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, data) {
+		t.Fatalf("pre-dispatch Path B declaration = %s, %v", got, err)
+	}
+}
+
 func TestReplaceSeatPathBModelSwapPersistsAcrossAckAndUncertainty(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
