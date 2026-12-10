@@ -358,8 +358,8 @@ func TestHTMLNavigationBarIsOneBarWithAClosedMoreMenu(t *testing.T) {
 	if !strings.Contains(bar, `id="appearance"`) {
 		t.Error("Appearance is not in the More menu")
 	}
-	if strings.Count(bar, `class="nav-icon"`) != 4 || strings.Count(bar, `aria-hidden="true"`) != 4 || strings.Contains(bar, "<image") {
-		t.Error("the four decorative navigation icons must be direct inline SVG")
+	if strings.Count(bar, `class="nav-icon"`) != 5 || strings.Count(bar, `aria-hidden="true"`) != 5 || strings.Contains(bar, "<image") {
+		t.Error("the five decorative navigation icons must be direct inline SVG")
 	}
 	if !strings.Contains(html[:navStart], `<rect width="16" height="16" rx="3"`) {
 		t.Error("the brand mark is not a direct inline SVG")

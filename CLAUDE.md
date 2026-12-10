@@ -50,7 +50,7 @@ Full release, signing, secret, and recovery procedures live in
 ## Build and Development Commands
 
 ```bash
-make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board
+make build          # go build amq, amq-keepalive, amq-bridge, amq-acp, amq-remote, amq-owner-sign, amq-board, amq-chatwatch
 make test           # go test ./...
 make fmt            # gofmt -w
 make vet            # go vet
@@ -165,8 +165,10 @@ Mailbox layout:
   [remote control](docs/adr-remote-control.md),
   [remote compat](docs/remote-compat.md),
   [amq-remote](cmd/amq-remote/README.md),
-  [amq-acp](cmd/amq-acp/README.md), and
-  [amq-board](cmd/amq-board/README.md), [team records](internal/team/README.md).
+  [amq-acp](cmd/amq-acp/README.md),
+  [amq-board](cmd/amq-board/README.md),
+  [team records](internal/team/README.md), and
+  [amq-chatwatch](cmd/amq-chatwatch/README.md).
 
 ## Configuration
 

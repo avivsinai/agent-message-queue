@@ -2142,23 +2142,31 @@ func newMessageSource(ctx context.Context, store Store) *messageSource {
 }
 
 func (s Snapshot) verifiedMessage(key string) Message {
+	value, _ := s.verifiedMessageStatus(key)
+	return value
+}
+
+// verifiedMessageStatus distinguishes a legitimately empty body from a body
+// that could not be verified. Views can retain already-validated metadata
+// while withholding text whose evidence could not be read.
+func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 	source := s.evidence
 	if source == nil {
-		return s.Messages[key]
+		return s.Messages[key], true
 	}
 	if value, ok := source.values[key]; ok {
-		return value
+		return value, true
 	}
 	if source.err != nil {
-		return Message{}
+		return Message{}, false
 	}
 	value, err := source.store.verifyMessage(source.ctx, s.Messages, key, nil)
 	if err != nil {
 		source.err = err
-		return Message{}
+		return Message{}, false
 	}
 	source.values[key] = value
-	return value
+	return value, true
 }
 
 func (s Snapshot) EvidenceError() error {

@@ -44,6 +44,8 @@ syntax comes from the [generated CLI reference](cli.md).
   views, and run the owner's local corrections.
 - [Team records](../internal/team/README.md) — persist completed launch
   declarations for board team views.
+- [Chat watch companion](chat-watch.md) — deliver selected conversation
+  replies through an external read-only command.
 - [Adapter contract](adapter-contract.md) — convert external events into messages.
 - [Launch API](launch-api.md) — version negotiation and prepare/apply integration.
 - [Extension metadata](adr-layer-extensions.md) — store layer-owned data without

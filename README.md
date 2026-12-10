@@ -198,6 +198,7 @@ and the trust model are in that README.
 | Run agent pairs, isolate sessions, or supervise notifications | [Co-op operations](COOP.md) |
 | Batch routine wake notifications by priority | [Wake operations](docs/wake-operations.md#hold-by-priority) |
 | Inspect fleet work, stalled seats, and spend | [Board guide](cmd/amq-board/README.md) |
+| Receive selected chat replies through a configured reader | [Chat watch](docs/chat-watch.md) |
 | Look up a command or flag | [CLI reference](docs/cli.md) |
 | Diagnose delivery or wake problems | [Wake operations](docs/wake-operations.md) · [Trace](docs/trace.md) |
 | Attach to a running harness session | [amq-remote](cmd/amq-remote/README.md) |

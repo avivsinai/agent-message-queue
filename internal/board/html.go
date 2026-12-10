@@ -21,15 +21,20 @@ var (
 	//go:embed web/views/*.html
 	viewTemplates embed.FS
 	//go:embed web/page.css
-	pageCSS string
+	basePageCSS string
 	//go:embed web/page.js
-	pageJS string
+	basePageJS string
+)
+
+var (
+	pageCSS = basePageCSS + "\n" + teamCSS
+	pageJS  = basePageJS + "\n" + teamJS
 )
 
 var pageTemplate = loadPageTemplate()
 
 func loadPageTemplate() *template.Template {
-	t := template.Must(template.New("page").Funcs(template.FuncMap{
+	funcs := template.FuncMap{
 		"stripArgs": stripArgs, "coverageArgs": coverageArgs, "projectSetWhy": projectSetWhy, "projectTitle": projectTitle,
 		"projectPieceSummary": projectPieceSummary, "projectPieceNote": projectPieceNote,
 		"projectPieceLink": projectPieceLink, "projectPieceLinkTitle": projectPieceLinkTitle, "projectAreaMeta": projectAreaMeta,
@@ -44,7 +49,11 @@ func loadPageTemplate() *template.Template {
 		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
 		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
 		"dispatchWorkArgs": dispatchWorkArgs,
-	}).Parse(pageHTML))
+	}
+	for name, fn := range teamPageFuncs {
+		funcs[name] = fn
+	}
+	t := template.Must(template.New("page").Funcs(funcs).Parse(pageHTML))
 	return template.Must(t.ParseFS(viewTemplates, "web/views/*.html"))
 }
 
@@ -143,6 +152,7 @@ type pageData struct {
 	Navigation               string
 	PageSet                  bool
 	NewTeamHook, TeamsHook   bool
+	TeamLinks                []teamNavigationLink
 	PrimaryNav, SecondaryNav []viewLink
 	views                    map[string]bool
 	Inbox                    pageInbox

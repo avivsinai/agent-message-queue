@@ -79,14 +79,18 @@
   function selectView(focus) {
     var requested = window.location.hash.replace(/^#view-/, "");
     var target = hashTarget();
-    var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested; });
+    var teamRequested = false;
+    try { teamRequested = decodeURIComponent(window.location.hash).indexOf("#team/") === 0; } catch (e) {}
+    var chosen = target ? target.closest(".view") : views.find(function (view) { return view.dataset.view === requested || (teamRequested && view.dataset.view === "team"); });
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === saved.view; }); }
     if (!chosen) { chosen = views.find(function (view) { return view.dataset.view === document.body.dataset.defaultView; }) || views[0]; }
     if (!chosen) { return; }
     current = chosen.dataset.view;
     root.setAttribute("data-view", current);
     views.forEach(function (view) { view.hidden = view !== chosen; });
+    if (current === "team" && typeof window.amqRestoreTeamChat === "function") { window.amqRestoreTeamChat(chosen); }
     links.forEach(function (link) {
+      if (current === "team" && link.dataset.viewLink === "team") { return; }
       if (link.dataset.viewLink === current) { link.setAttribute("aria-current", "page"); }
       else { link.removeAttribute("aria-current"); }
     });
@@ -100,6 +104,9 @@
     window.scrollTo(0, 0);
     if (target) {
       keyboardNav = false;
+      // A selected Team article starts below its shared title. Scroll the
+      // view so a Projects, Roadmap, or Teams link never cuts off that title.
+      if (target.matches(".team-session")) { target = target.closest(".view"); }
       if (target.matches(".card-sheet")) { target.open = true; }
       var disclosure = target.closest("details");
       if (disclosure) { disclosure.open = true; }
@@ -434,7 +441,7 @@
       var check = form.querySelector(".check-thread");
       function report(message, error) { output.textContent = message; output.classList.toggle("is-error", error); say(message); }
       function uncertain(command) {
-        report("Delivery unconfirmed. Check the thread:", true);
+        report("Result unknown. Check the thread:", true);
         if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; check.hidden = false; }
       }
       if (form.dataset.draft !== undefined && signature(form) !== form.dataset.draft) { delete form.dataset.actionId; }

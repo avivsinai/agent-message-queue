@@ -198,6 +198,50 @@ func (l *Live) beforeRead() {
 		l.Wait()
 	}
 }
+
+// teamRecordsReady checks records outside the immutable publication. A team
+// writer can atomically rename a record after a queue commit without changing
+// its generation, so the publication check alone is insufficient.
+// Compare the shared record facts even when queue inputs are unchanged. A
+// closed, replaced or unreadable record invalidates the matching page.
+func (l *Live) teamRecordsReady() bool {
+	l.mu.Lock()
+	baseRoot, project, roster, page := l.model.BaseRoot, l.model.Project, l.model.Roster, l.model.TeamPage
+	l.mu.Unlock()
+	if baseRoot == "" {
+		return !page.RecordReadError && len(page.Sessions) == 0
+	}
+	records, err := readTeamRecords(baseRoot)
+	if err != nil || page.RecordReadError {
+		return false
+	}
+	// Group eligibility depends only on declared roles, so station and usage
+	// readings cannot change which session names this record check expects.
+	expected := make(map[string]bool)
+	for _, group := range readTeam(roster, nil, nil).Sessions {
+		if record := records[group.Session]; record.closed {
+			continue
+		}
+		expected[group.Session] = true
+	}
+	if len(expected) != len(page.Sessions) {
+		return false
+	}
+	for _, session := range page.Sessions {
+		if !expected[session.Session] {
+			return false
+		}
+		repo, created := teamRepoLabel(project, baseRoot), ""
+		if record, ok := records[session.Session]; ok {
+			repo, created = record.repo, record.created
+		}
+		if session.Repo != repo || session.Created != created {
+			return false
+		}
+	}
+	return true
+}
+
 func (l *Live) run(ctx context.Context, force bool) {
 	defer func() {
 		l.mu.Lock()
@@ -211,7 +255,7 @@ func (l *Live) run(ctx context.Context, force bool) {
 		l.mu.Lock()
 		key := l.key
 		l.mu.Unlock()
-		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) {
+		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) && l.teamRecordsReady() {
 			return
 		}
 	}
@@ -313,7 +357,7 @@ func set(xs []string) map[string]bool {
 // path without the exact token is 404, a Host other than host (the address
 // the view listens on) is refused against DNS rebinding. An authenticated
 // action rechecks its published authority. The one direct-recipient exception
-// is send.handle: only a base-roster handle, todo or question, with literal
+// is send.handle: only a base or published child-session roster handle, todo or question, with literal
 // text on stdin from the verified owner. With
 // ReadRequests each of the three read routes rebuilds first.
 func (l *Live) Handler(token, host string) http.Handler {

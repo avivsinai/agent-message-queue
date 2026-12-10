@@ -12,7 +12,8 @@ A static HTML page that `amq-board --html --out <file>` renders from Go
 `html/template`. The files are under `internal/board/web/`: one template, one
 hand-written stylesheet, and one script, plus one server-rendered template
 per `ViewSpec` model projection under `views/`. The page embeds only its publication
-identity and the attachable tasks; message bodies and complete evidence stay in
+identity and the attachable tasks, plus bounded Team message excerpts; complete bodies and
+complete evidence stay in
 `--json`. Every task, pull request, issue, and request carries a one-sentence
 summary cut from its own prose; the page never embeds a full body. Growing groups show their count and newest entries. No external
 fonts, scripts, or CDNs.
@@ -93,6 +94,9 @@ structured identity controls how source records are grouped.
   older than 14 days, folds the old Older-requests view into Requests as one
   disclosure of the newest 200. Every reply-by time reads in the viewer's
   local time and turns to an overdue warning once past.
+- Teams is a main navigation entry beside Floor. The per-session Teams list under More lists declared teams. Each link selects one team. A declared non-coordinator role makes a session a team, even without a lead. Unpaired seats stay under Not on a team. Human seats and coordinators never become member cards. Non-human, non-lead and non-coordinator roles are coder-class; a missing role is Unknown. Repo comes from the shared team record, falling back to the declared project name or root folder. The shared `internal/team` reader supplies the record's repository and open time, and closed teams are not listed. Mission quotes the earliest verified coordinator-to-team-lead or owner-to-team-lead message, with cut-window and sender named. Only the optional creation date comes from the team record; an unavailable date omits that header fact.
+  Header state is Waiting, Idle or an explicit no-read state. Waiting comes from owner questions. Lead, coder and general-lead identities come only from declared roles. Owner questions use an exact member session and handle. They show id, title, state and time, bounded to 50 per member. Answered, Accepted by default, Marked to discuss and Waits for you stay distinct. Waiting questions link to Inbox when that view exists.
+  Conversation is oldest first. Only direct canonical p2p evidence in that session counts; custom threads, broadcasts and other sessions do not. Six connections and the newest 50 messages per connection bound the read, with at most 4,096 Unicode code points per displayed message. A closed long message retains a visible eight-line preview outside its disclosure. Owner mission and owner question rows never change the direct-message or thread counts. Team-record changes independently invalidate the live cache. Questions, messages and presence retain their own source-failure lines. A source unavailable only because its tool is absent stays grey without a line. Hook activity has no separate source status and no invented fourth line. This view does not write tasks or launch state. With live owner write authority and exactly one declared lead, an always-open **Message** card below the conversation sends through the existing `send.handle` action to that selected child session's lead. Its To: lead pill is inside the card and it offers no message-kind selector; the lead classifies messages. Static or seat-pinned boards, and teams without one declared lead, do not show a composer. They do not add/remove coders, change models, or close teams.
 - Cost leads with current allowances and reset times. When the snapshot
   identifies billing kinds, the fleet figures show subscription estimates,
   metered charges, internal tokens and unknown usage separately. Provider
@@ -116,7 +120,7 @@ structured identity controls how source records are grouped.
 - Inbox, Home, Flow, Floor, and Cost are the primary destinations. Inbox opens first with what
   waits on the owner. Home links to the full views. Flow shows where all work stands and
   what needs the owner. Floor shows the agent seats. Cost shows spend and
-  limits. Decisions, Requests, Standing orders, History, and Sources sit under More; Agents and
+  limits. Teams is a main navigation entry. Decisions, the per-session Teams list, Requests, Standing orders, History, and Sources sit under More; Agents and
   Older requests are not views: Agents folds into Floor as a wake-and-
   presence disclosure, and Older requests folds into Requests behind the
   include-older checkbox.
