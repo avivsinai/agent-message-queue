@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -52,6 +54,18 @@ func TestPublicContainerReferencesAreStableAndJoined(t *testing.T) {
 	snapshot := fixtureNativeSnapshot()
 	ids := addNativeTaskContainers(t, &snapshot)
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if !reflect.DeepEqual(model.Catalogue, snapshot.Catalogue()) {
+		t.Fatal("direct catalogue and model catalogue use different public projections")
+	}
+	catalogueJSON, err := json.Marshal(snapshot.Catalogue())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range ids {
+		if bytes.Contains(catalogueJSON, []byte(raw)) {
+			t.Errorf("direct catalogue JSON leaks a native container")
+		}
+	}
 	if len(ids) != 2 {
 		t.Fatalf("native fixtures = %d, want 2", len(ids))
 	}
@@ -96,7 +110,7 @@ func TestPublicContainerReferencesAreStableAndJoined(t *testing.T) {
 		t.Fatalf("catalogue facts = %d, want 2", len(catalogue))
 	}
 	for _, raw := range ids {
-		for name, render := range nativeFaceRenderers(model) {
+		for name, render := range nativeFaceRenderers(model, snapshot) {
 			body, err := render()
 			if err != nil {
 				t.Fatalf("render %s: %v", name, err)
@@ -236,7 +250,7 @@ func TestPublicClaudeListReferencesUseValidSourceShape(t *testing.T) {
 				snapshot.Facts[alias].Fact.Namespace != ClaudeListKey(fixtureClaudeHome, fixtureClaudeList) {
 				t.Fatal("public projection modified the private task or source fact")
 			}
-			for name, render := range nativeFaceRenderers(model) {
+			for name, render := range nativeFaceRenderers(model, snapshot) {
 				data, err := render()
 				if err != nil {
 					t.Fatalf("render %s: %v", name, err)

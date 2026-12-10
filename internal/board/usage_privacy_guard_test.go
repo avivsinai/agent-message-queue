@@ -14,7 +14,7 @@ import (
 
 const nativeMarkerSuffix = "--native-fixture-marker"
 
-func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
+func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() ([]byte, error) {
 	faces := map[string]func() ([]byte, error){
 		"model/json": func() ([]byte, error) { return json.Marshal(model) },
 		"page-model": func() ([]byte, error) { return json.Marshal(buildPageModel(model)) },
@@ -31,6 +31,10 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 			}
 			return json.Marshal(problems)
 		},
+	}
+	if len(snapshots) > 0 {
+		snapshot := snapshots[0]
+		faces["catalogue/json"] = func() ([]byte, error) { return json.Marshal(snapshot.Catalogue()) }
 	}
 	for _, view := range boardViews {
 		view := view
@@ -171,7 +175,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	seen := map[string][]string{}
-	for name, render := range nativeFaceRenderers(model) {
+	for name, render := range nativeFaceRenderers(model, changed.Interface().(Snapshot)) {
 		data, err := render()
 		if err != nil {
 			t.Fatalf("render %s: %v", name, err)

@@ -1883,13 +1883,7 @@ func publicContainerReferences(m *Model) {
 	}
 	rewriteCards(m.Historical)
 	rewriteCards(m.Forge)
-	for i := range m.Catalogue {
-		entry := &m.Catalogue[i]
-		entry.Authority = opaqueContainerAlias(entry.Authority)
-		entry.Aliases = publicContainerAliases(entry.Aliases)
-		entry.AdmissionAnchors = publicContainerAliases(entry.AdmissionAnchors)
-		entry.Facts = publicContainerFacts(entry.Facts)
-	}
+	// Snapshot.Catalogue owns its public entries, including the direct CLI face.
 }
 
 func publicContainerItem(item Item) Item {

@@ -992,7 +992,9 @@ are `container:<12 hex>` references. The hash input is `container`, the source
 kind and the raw ID, separated by NUL bytes. Claude list-key namespaces,
 authorities, aliases and admission anchors use the same opaque ID. Alias slices
 are copied before projection; private task joins and source evidence stay raw.
-The work-item ID itself is unchanged. Without these keys, the
+The work-item ID itself is unchanged. A previously saved Claude alias with a
+raw list ID reports `task not found` from `--task`. Use the `task-...` card ID
+or the new public alias printed by the board. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
