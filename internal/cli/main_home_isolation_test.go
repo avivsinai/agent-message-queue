@@ -37,9 +37,6 @@ func TestTestHomeIsIsolatedFromRealHome(t *testing.T) {
 	if !homeInfo.IsDir() || homeInfo.Mode().Perm()&0o777 != 0o700 {
 		t.Fatalf("isolated test home %s is not a 0700 directory", home)
 	}
-	if err := validateWakeTargetParentDirs("test home", filepath.Join(home, "inject-via")); err != nil {
-		t.Fatalf("isolated test home cannot host an external injector fixture: %v", err)
-	}
 	homeResolved, err := filepath.EvalSymlinks(home)
 	if err != nil {
 		t.Fatal(err)

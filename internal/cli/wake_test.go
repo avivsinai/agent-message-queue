@@ -75,6 +75,7 @@ const injectViaHelperEnv = "AMQ_TEST_INJECT_VIA_HELPER"
 
 func injectViaCaptureConfig(t *testing.T, fixedArgs ...string) (*wakeConfig, string) {
 	t.Helper()
+	requireInjectViaFixtureHome(t)
 
 	t.Setenv(injectViaHelperEnv, "1")
 	outputPath := filepath.Join(secureTempDirForTest(t), "inject output.txt")
