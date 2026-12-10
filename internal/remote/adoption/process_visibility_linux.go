@@ -42,33 +42,44 @@ func fullHostProcessVisibility() error {
 	if err != nil {
 		return fmt.Errorf("read proc mount identity: %w", err)
 	}
+	return validateProcMountinfo(data)
+}
+
+func validateProcMountinfo(data []byte) error {
+	var record []string
 	for _, line := range strings.Split(string(data), "\n") {
 		fields := strings.Fields(line)
-		if len(fields) < 10 || fields[4] != "/proc" {
+		if len(fields) == 0 {
 			continue
 		}
-		separator := -1
-		for index, field := range fields {
-			if field == "-" {
-				separator = index
-				break
-			}
+		if len(fields) < 7 || fields[4] != "/proc" {
+			continue
 		}
-		if separator < 0 || separator+3 > len(fields) {
-			return errors.New("malformed proc mountinfo")
+		if record != nil {
+			return errors.New("multiple procfs records are ambiguous")
 		}
-		options := append([]string{}, strings.Split(fields[5], ",")...)
-		if separator+2 < len(fields) {
-			options = append(options, strings.Split(fields[separator+2], ",")...)
-		}
-		for _, option := range options {
-			if option == "hidepid=invisible" || (strings.HasPrefix(option, "hidepid=") && option != "hidepid=0") {
-				return fmt.Errorf("procfs hides processes with %s", option)
-			}
-		}
-		return nil
+		record = fields
 	}
-	return errors.New("procfs mount not found")
+	if record == nil {
+		return errors.New("procfs mount not found")
+	}
+	separator := -1
+	for index, field := range record {
+		if field == "-" {
+			separator = index
+			break
+		}
+	}
+	if separator < 6 || separator+3 >= len(record) || record[3] != "/" || record[separator+1] != "proc" {
+		return errors.New("malformed or non-effective procfs mountinfo")
+	}
+	options := append(strings.Split(record[5], ","), strings.Split(record[separator+3], ",")...)
+	for _, option := range options {
+		if option == "hidepid=invisible" || (strings.HasPrefix(option, "hidepid=") && option != "hidepid=0") {
+			return fmt.Errorf("procfs hides processes with %s", option)
+		}
+	}
+	return nil
 }
 
 func effectiveCapabilities(status []byte) (uint64, error) {

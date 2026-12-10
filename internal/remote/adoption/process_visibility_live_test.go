@@ -25,7 +25,7 @@ func TestLiveCleanHostProcessScan(t *testing.T) {
 	}
 }
 
-func TestLiveCleanHostAdoptionProof(t *testing.T) {
+func TestLiveCleanHostInspector(t *testing.T) {
 	if os.Getenv("AMQ_PI_ADOPTION_LIVE") != "1" {
 		t.Skip("opt-in live proof; set AMQ_PI_ADOPTION_LIVE=1 on a clean host")
 	}
