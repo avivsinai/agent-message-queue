@@ -18,6 +18,41 @@ import (
 	"time"
 )
 
+func TestApplyRefusesUnknownMessageKeys(t *testing.T) {
+	ctx := context.Background()
+	base := t.TempDir()
+	t.Setenv("HOME", base)
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	before, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"dismiss", "cancel"} {
+		for _, key := range []string{base + "#missing", "0123456789ab#missing"} {
+			if _, err := store.Apply(ctx, OwnerAction{Kind: kind, Scope: "action", MessageKey: key}); err == nil || !strings.Contains(err.Error(), "message not found") {
+				t.Fatalf("%s with unknown key %q: %v", kind, key, err)
+			}
+			after, err := store.Read()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(after, before) {
+				t.Fatalf("%s with unknown key %q wrote a snapshot", kind, key)
+			}
+		}
+	}
+}
+
 // The first reconciliation slice publishes permanent tasks and exact owner
 // corrections. The old source-per-refresh model had no durable admission or
 // cancellation state, so replay restored withdrawn asks and replaced identity.
