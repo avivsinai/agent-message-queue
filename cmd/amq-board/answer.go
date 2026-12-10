@@ -89,6 +89,12 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if err := board.CheckFreshnessAt(state, cfg.Board, now, fresh); err != nil {
 		return refuse("update first: the published view is stale")
 	}
+	switch q.Action {
+	case "answer", "overrule", "withdraw-order":
+		if raw, ok := state.ResolvePublicMessageKey(q.Item); ok {
+			q.Item = raw
+		}
+	}
 	model := state.ProjectFresh(cfg.Board, now, version, fresh)
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {
@@ -164,7 +170,10 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		label := board.StandingOrderLabel
 		m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", thread.HumanHandle, "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", m.thread}
 		if q.Action == "withdraw-order" {
-			i := slices.IndexFunc(model.Orders, func(order board.StandingOrder) bool { return order.Key == q.Item })
+			i := slices.IndexFunc(model.Orders, func(order board.StandingOrder) bool {
+				raw, ok := state.ResolvePublicMessageKey(order.Key)
+				return ok && raw == q.Item
+			})
 			if i < 0 {
 				return ownerMessage{}, errors.New("standing order is no longer active")
 			}

@@ -408,7 +408,7 @@ func TestNotifyIncidentDeliverySet(t *testing.T) {
 		t.Fatalf("second stale run resent stale: %+v %v", r.calls, report.Err)
 	}
 	delivered, err := store.readDelivered()
-	newsProblem := Problem{Kind: ProblemNewsOverdue, Request: publicMessageKey(base + "#news")}
+	newsProblem := Problem{Kind: ProblemNewsOverdue, Request: base + "#news"}
 	_, leadDelivered := delivered[plan.deliveredPair(newsProblem.Incident(), "lead")]
 	_, altDelivered := delivered[plan.deliveredPair(newsProblem.Incident(), "alt")]
 	if err != nil || !leadDelivered || !altDelivered {
@@ -898,7 +898,7 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	}
 	model := Model{
 		Schema:   Schema,
-		openWork: []openWorkAsk{{Key: "k-1", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
+		openWork: []openWorkAsk{{Key: "/q/base#2026-12-08T20-00-00.000Z_pid1_aaaaaaaa", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
 		Stations: []Station{st},
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
@@ -959,6 +959,41 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 3 {
 		t.Fatalf("ongoing silence after recovery: %+v, calls=%+v", report.Problems, r.calls)
+	}
+}
+
+func TestNotifySilentRequestMigratesLegacyIncidentWithRawKey(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 10, 2, 19, 0, 0, time.UTC)
+	const key = "/q/base#2026-12-10T00-00-00.000Z_pid1_bbbbbbbb"
+	old := deliveredEntry{Incident: `["seat_silent_on_work","s1","builder"]`, To: "builder", Session: "s1"}
+	lead := old
+	lead.To = "lead"
+	sent := now.Add(-plan.Config.ReadyGrace)
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}); err != nil {
+		t.Fatal(err)
+	}
+	model := Model{
+		Stations: []Station{{Session: "s1", Handle: "builder", Counted: true, State: StationQuiet, EvidenceAt: now.Add(-48 * time.Minute), lastReadAt: now.Add(-48 * time.Minute), Wake: StationWake{Live: true}}},
+		openWork: []openWorkAsk{{Key: key, Kind: "todo", Subject: "keep first notice", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
+	}
+	model.GeneratedAt, model.PublishedAt = now, now
+	plan.Projected = func(_ Snapshot, at time.Time) Model { return model }
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
+		t.Fatalf("legacy request replayed on upgrade: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	delivered, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	incident := silentRequestIncident("s1", key, "builder")
+	if _, migrated := delivered[plan.deliveredPair(incident, "builder")]; !migrated {
+		t.Fatalf("legacy reservation did not migrate: %+v", delivered)
 	}
 }
 
@@ -1280,7 +1315,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 		t.Fatalf("check JSON missing full open request count: %s", jsonText)
 	}
 	for i := 1; i <= 18; i++ {
-		if key := fmt.Sprintf("/base#req-%02d", i); !strings.Contains(jsonText, key) {
+		if key := publicMessageKey(fmt.Sprintf("/base#req-%02d", i)); !strings.Contains(jsonText, key) {
 			t.Fatalf("check JSON missing %s", key)
 		}
 	}

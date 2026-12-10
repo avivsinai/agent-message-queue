@@ -120,9 +120,6 @@ type Problem struct {
 	Account  string     `json:"account,omitempty"`
 	ResetsAt *time.Time `json:"resets_at,omitempty"`
 	Text     string     `json:"text"`
-	// requestKey retains the exact private message key for withdrawal lookup;
-	// Request is the opaque public identity. This field is never serialized.
-	requestKey string
 	// summary puts the reply deadline and subject ahead of routing detail.
 	summary string
 	// noticeText overrides Text for floor mail notices when check --json
@@ -414,7 +411,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 		wait := age(now.Sub(ask.ReplyBy))
 		from := clean(participantLabel(ask.From))
 		subject := cleanTitle(ask.Subject)
-		problem := Problem{Kind: ProblemReplyOverdue, Request: publicMessageKey(ask.Key)}
+		problem := Problem{Kind: ProblemReplyOverdue, Request: ask.Key}
 		switch {
 		case !ask.Human:
 			problem.Handle, problem.Session = ask.Owner.Handle, ask.Owner.Session
@@ -472,7 +469,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			continue
 		}
 		owner, subject, wait := participantLabel(ask.Owner), cleanTitle(ask.Subject), overdueAge(now.Sub(ask.NewsBy))
-		problem := Problem{Kind: ProblemNewsOverdue, Request: publicMessageKey(ask.Key),
+		problem := Problem{Kind: ProblemNewsOverdue, Request: ask.Key,
 			Text:         fmt.Sprintf("no reply seen from %s about %s: %s", owner, subject, wait),
 			summary:      fmt.Sprintf("%s · %s · %s", owner, wait, subject),
 			requester:    ask.From,

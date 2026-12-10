@@ -43,6 +43,9 @@ func publicMessageKey(key string) string {
 	return publicRootRef(root) + key[separator:]
 }
 
+// PublicMessageKey returns the printable key for a stored message key.
+func PublicMessageKey(key string) string { return publicMessageKey(key) }
+
 // resolvePublicMessageKey accepts the legacy raw key and the public opaque
 // key. An ambiguous opaque reference is refused instead of selecting a root.
 func resolvePublicMessageKey(messages map[string]Message, key string) (string, bool) {
@@ -62,7 +65,9 @@ func resolvePublicMessageKey(messages map[string]Message, key string) (string, b
 	return match, match != ""
 }
 
-func (s Snapshot) resolvePublicMessageKey(key string) (string, bool) {
+// ResolvePublicMessageKey returns the exact private key for a raw or printed
+// public key. Unknown and ambiguous references fail closed.
+func (s Snapshot) ResolvePublicMessageKey(key string) (string, bool) {
 	if _, ok := s.Messages[key]; ok {
 		return key, true
 	}
@@ -91,7 +96,7 @@ func publicMessageKeyIndex(messages map[string]Message) map[string]string {
 // MessageForPublicKey returns private exact facts for server-side validation.
 // Callers must use publicMessage before rendering the returned message.
 func (s Snapshot) MessageForPublicKey(key string) (Message, bool) {
-	raw, ok := s.resolvePublicMessageKey(key)
+	raw, ok := s.ResolvePublicMessageKey(key)
 	if !ok {
 		return Message{}, false
 	}

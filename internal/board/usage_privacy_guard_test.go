@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -39,7 +40,11 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 			if err != nil {
 				return nil, err
 			}
-			return json.Marshal(problems)
+			publicProblems := slices.Clone(problems)
+			for i := range publicProblems {
+				publicProblems[i].Request = publicMessageKey(publicProblems[i].Request)
+			}
+			return json.Marshal(publicProblems)
 		},
 	}
 	if len(snapshots) > 0 {

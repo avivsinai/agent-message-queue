@@ -231,8 +231,6 @@ func olderRow(r Request, now time.Time) pageRequest {
 		row.ReplyIn = deadlineDistance(r.ReplyBy, now)
 		row.DeadlineLabel = deadlineLabel(r.Ruling && slices.Contains(msg.To, reservedHuman))
 	}
-	if actions := messageActions(msg); len(actions) > 0 {
-		row.Read = &actions[0]
-	}
+	row.Read = r.read
 	return row
 }

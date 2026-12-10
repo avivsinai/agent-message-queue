@@ -449,7 +449,7 @@ func TestOldSnapshotWithoutReplyByReadsDeadlineFromEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, problem := range problems {
-		if problem.Kind == ProblemReplyOverdue && problem.Request == publicMessageKey(message.Key) {
+		if problem.Kind == ProblemReplyOverdue && problem.Request == message.Key {
 			return
 		}
 	}

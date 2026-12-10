@@ -57,6 +57,18 @@ func TestPublicContainerReferencesAreStableAndJoined(t *testing.T) {
 	snapshot := fixtureNativeSnapshot()
 	ids := addNativeTaskContainers(t, &snapshot)
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	once, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	publicContainerReferences(&model)
+	twice, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(once, twice) {
+		t.Fatal("public container projection changed on its second pass")
+	}
 	if !reflect.DeepEqual(model.Catalogue, snapshot.Catalogue()) {
 		t.Fatal("direct catalogue and model catalogue use different public projections")
 	}

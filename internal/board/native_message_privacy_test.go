@@ -9,26 +9,29 @@ import (
 	"time"
 )
 
-func nativePublicActionRoots(value reflect.Value, roots map[string]bool) {
+func nativePublicActionRoots(t *testing.T, value reflect.Value, roots map[string]bool) {
+	t.Helper()
 	if !value.IsValid() || !value.CanInterface() {
 		return
 	}
 	if value.Type() == reflect.TypeOf(Action{}) {
 		action := value.Interface().(Action)
-		if len(action.Argv) < 2 || action.Argv[0] != "amq" || action.Argv[1] != "thread" {
-			return
-		}
 		for i := 0; i+1 < len(action.Argv); i++ {
-			if action.Argv[i] == "--root" {
-				roots[action.Argv[i+1]] = true
+			if action.Argv[i] != "--root" {
+				continue
 			}
+			if len(action.Argv) < 2 || action.Argv[0] != "amq" || action.Argv[1] != "thread" && action.Argv[1] != "reply" {
+				t.Errorf("non-routing action exposes --root: %+v", action)
+				continue
+			}
+			roots[action.Argv[i+1]] = true
 		}
 		return
 	}
 	switch value.Kind() {
 	case reflect.Pointer, reflect.Interface:
 		if !value.IsNil() {
-			nativePublicActionRoots(value.Elem(), roots)
+			nativePublicActionRoots(t, value.Elem(), roots)
 		}
 	case reflect.Struct:
 		if value.Type() == reflect.TypeOf(time.Time{}) {
@@ -39,19 +42,43 @@ func nativePublicActionRoots(value reflect.Value, roots map[string]bool) {
 			if field.PkgPath != "" || field.Tag.Get("json") == "-" {
 				continue
 			}
-			nativePublicActionRoots(value.Field(i), roots)
+			nativePublicActionRoots(t, value.Field(i), roots)
 		}
 	case reflect.Slice, reflect.Array:
 		for i := range value.Len() {
-			nativePublicActionRoots(value.Index(i), roots)
+			nativePublicActionRoots(t, value.Index(i), roots)
 		}
 	case reflect.Map:
 		iter := value.MapRange()
 		for iter.Next() {
-			nativePublicActionRoots(iter.Key(), roots)
-			nativePublicActionRoots(iter.Value(), roots)
+			nativePublicActionRoots(t, iter.Key(), roots)
+			nativePublicActionRoots(t, iter.Value(), roots)
 		}
 	}
+}
+
+func maskNativeRootArguments(data []byte, roots map[string]bool) []byte {
+	for root := range roots {
+		for from := 0; from < len(data); {
+			i := bytes.Index(data[from:], []byte(root))
+			if i < 0 {
+				break
+			}
+			i += from
+			prefix := strings.TrimRight(string(data[:i]), " \t\r\n\",'")
+			if !strings.HasSuffix(prefix, "--root") {
+				from = i + len(root)
+				continue
+			}
+			masked := make([]byte, 0, len(data))
+			masked = append(masked, data[:i]...)
+			masked = append(masked, "[queue-root]"...)
+			masked = append(masked, data[i+len(root):]...)
+			data = masked
+			from = i + len("[queue-root]")
+		}
+	}
+	return data
 }
 
 func TestPublicMessageRootsStayOpaqueWithoutBreakingActions(t *testing.T) {
@@ -94,6 +121,13 @@ func TestPublicMessageRootsStayOpaqueWithoutBreakingActions(t *testing.T) {
 		t.Fatal(err)
 	}
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	ask := requestMessage("private-ask", "todo", "work/private", "user", []string{"builder"}, "s1", snapshot.PublishedAt)
+	ask.Namespace = base
+	ask.Key = base + "#" + ask.ID
+	checkModel := requestSnapshot(ask).ProjectCheck(DefaultConfig(), snapshot.PublishedAt, Freshness{})
+	if len(checkModel.openWork) != 1 || checkModel.openWork[0].Key != ask.Key {
+		t.Fatalf("ProjectCheck did not retain the exact private request key: %+v", checkModel.openWork)
+	}
 	if len(model.Orders) != 1 || model.Orders[0].Key != publicMessageKey(order.Key) {
 		t.Fatalf("standing order did not use an opaque message key: %+v", model.Orders)
 	}
@@ -163,7 +197,7 @@ func TestPublicMessageRootsStayOpaqueWithoutBreakingActions(t *testing.T) {
 	}
 
 	allowedRoots := map[string]bool{}
-	nativePublicActionRoots(reflect.ValueOf(model), allowedRoots)
+	nativePublicActionRoots(t, reflect.ValueOf(model), allowedRoots)
 	if !allowedRoots[root] {
 		t.Fatal("privacy proof did not find the exact-thread root argument")
 	}
@@ -172,9 +206,7 @@ func TestPublicMessageRootsStayOpaqueWithoutBreakingActions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("render %s: %v", name, err)
 		}
-		for privateRoot := range allowedRoots {
-			data = bytes.ReplaceAll(data, []byte(privateRoot), []byte("[queue-root]"))
-		}
+		data = maskNativeRootArguments(data, allowedRoots)
 		if bytes.Contains(data, []byte(home)) || bytes.Contains(data, []byte(fixtureConfigHome)) {
 			t.Errorf("%s published a config home outside exact-message routing", name)
 		}
@@ -188,5 +220,32 @@ func TestPublicMessageRootsStayOpaqueWithoutBreakingActions(t *testing.T) {
 	}
 	if snapshot.Messages[message.Key].Root != root || snapshot.Tasks[task.ID].Attachments[0] != message.Key {
 		t.Fatal("public projection modified private message joins")
+	}
+}
+
+func TestPublicMessageKeyRefusesAmbiguousRoots(t *testing.T) {
+	// These two real queue roots have the same 48-bit public reference.
+	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
+	if publicRootRef(a) != publicRootRef(b) {
+		t.Fatalf("fixture roots no longer collide: %s %s", publicRootRef(a), publicRootRef(b))
+	}
+	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
+	messages := map[string]Message{
+		a + "#" + id: {Key: a + "#" + id, ID: id},
+		b + "#" + id: {Key: b + "#" + id, ID: id},
+	}
+	public := publicMessageKey(a + "#" + id)
+	if raw, ok := resolvePublicMessageKey(messages, public); ok {
+		t.Errorf("linear resolution picked %q for an ambiguous public key", raw)
+	}
+	s := Snapshot{Messages: messages, evidence: &messageSource{publicKeys: publicMessageKeyIndex(messages)}}
+	if raw, ok := s.ResolvePublicMessageKey(public); ok {
+		t.Errorf("indexed resolution picked %q for an ambiguous public key", raw)
+	}
+	if _, ok := s.MessageForPublicKey(public); ok {
+		t.Error("MessageForPublicKey resolved an ambiguous key")
+	}
+	if raw, ok := s.ResolvePublicMessageKey(a + "#" + id); !ok || raw != a+"#"+id {
+		t.Errorf("raw key did not resolve exactly: %q %v", raw, ok)
 	}
 }

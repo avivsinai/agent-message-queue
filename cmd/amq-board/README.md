@@ -1122,8 +1122,8 @@ namespace plus message ID. A title match, thread membership or
 mentioned bead ID does not merge tasks or admit new work. Public keys replace
 the base with an opaque reference before `#`, and message namespaces, roots and
 copy roots use opaque references too. Owner attach, detach, dismiss, cancel,
-reopen, answer and overrule actions resolve these public keys against the
-private exact keys; legacy raw keys still work. The `amq thread --root` copy
+reopen, answer, overrule and standing-order withdrawal actions resolve these
+public keys against the private exact keys; legacy raw keys still work. The `amq thread --root` copy
 command and exact-settlement `amq reply --root` command keep the actual roots
 required for routing; they are built before public message projection.
 
@@ -1236,8 +1236,9 @@ the container reference still hashes the raw list ID. Aliases and admission
 anchors have the form `<source>:<opaque ID>:<task ID>`. Alias slices are copied before projection;
 private task joins and source evidence stay raw.
 The work-item ID itself is unchanged. A previously saved Claude alias with a
-raw list ID reports `task not found` from `--task`. Use the `task-...` card ID
-or the new public alias printed by the board. Without these keys, the
+raw list ID or Codex alias with a raw goal namespace reports `task not found`
+from `--task`. Use the `task-...` card ID or the new public alias printed by
+the board. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the

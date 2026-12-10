@@ -1527,7 +1527,7 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 			}
 		}
 		resolveMessage := func() error {
-			key, ok := state.resolvePublicMessageKey(a.MessageKey)
+			key, ok := state.ResolvePublicMessageKey(a.MessageKey)
 			if !ok {
 				return errors.New("message not found")
 			}
@@ -1899,7 +1899,11 @@ func publicContainerReferences(m *Model) {
 			references := map[string]Ref{}
 			for j := range card.Items {
 				if item := card.Items[j]; item.Container != "" {
-					references[item.Container] = opaqueContainerRef(item.Source, item.Container)
+					ref := Ref{Kind: "container", ID: item.Container}
+					if !isOpaqueContainerID(item.Container) {
+						ref = opaqueContainerRef(item.Source, item.Container)
+					}
+					references[item.Container] = ref
 				}
 				card.Items[j] = publicContainerItem(card.Items[j])
 			}
@@ -1908,6 +1912,9 @@ func publicContainerReferences(m *Model) {
 				if card.Related[j].Ref.Kind == "container" && card.Related[j].Ref.ID != "" {
 					ref, ok := references[card.Related[j].Ref.ID]
 					if !ok {
+						if isOpaqueContainerID(card.Related[j].Ref.ID) {
+							continue
+						}
 						ref = opaqueContainerRef("", card.Related[j].Ref.ID)
 					}
 					card.Related[j].Ref = ref
@@ -1924,13 +1931,13 @@ func publicContainerReferences(m *Model) {
 }
 
 func publicContainerItem(item Item) Item {
-	if item.Container != "" {
+	if item.Container != "" && !isOpaqueContainerID(item.Container) {
 		item.Container = opaqueContainerRef(item.Source, item.Container).ID
 	}
 	item.Namespace, _ = opaqueNativeNamespace(item.Source, item.Namespace)
 	copiedRelations := false
 	for i := range item.Relations {
-		if item.Relations[i].To.Kind != "container" || item.Relations[i].To.ID == "" {
+		if item.Relations[i].To.Kind != "container" || item.Relations[i].To.ID == "" || isOpaqueContainerID(item.Relations[i].To.ID) {
 			continue
 		}
 		if !copiedRelations {
@@ -2253,7 +2260,7 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 // while withholding text whose evidence could not be read.
 func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 	requested := key
-	resolved, ok := s.resolvePublicMessageKey(key)
+	resolved, ok := s.ResolvePublicMessageKey(key)
 	if !ok {
 		return Message{}, false
 	}

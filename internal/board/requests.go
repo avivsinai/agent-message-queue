@@ -122,6 +122,8 @@ type Request struct {
 	Ruling         bool          `json:"ruling,omitempty"`
 	Tasks          []RequestTask `json:"tasks,omitempty"`
 	EvidenceDigest string        `json:"evidence_digest"`
+	// read retains the executable private route for HTML after Message is public.
+	read *Action
 }
 
 // RequestCoverage is the AMQ history coverage the observations rest on.
@@ -661,6 +663,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
+		r.read = progressReadAction(r.Message)
 		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
 			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
