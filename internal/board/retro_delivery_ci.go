@@ -38,6 +38,8 @@ func newRetroDeliveryCIIndex(results []NamedResult) retroDeliveryCIIndex {
 			}
 			commit.Repository = canonical
 			index.tracked[canonical] = true
+			// Cached evidence can outlive the local root mapping. Preserve
+			// its failed-read state even when no root was retained.
 			if result.Result.ReadFailed {
 				index.unavailable[canonical] = true
 			}

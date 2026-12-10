@@ -120,6 +120,22 @@ func TestRetroDeliveryCIConflictsAndCoverage(t *testing.T) {
 	}
 }
 
+func TestRetroDeliveryFailedCachedCIWithoutRoots(t *testing.T) {
+	cachedSHA, newSHA := strings.Repeat("e", 40), strings.Repeat("a", 40)
+	index := newRetroDeliveryCIIndex([]NamedResult{{Name: "github", Result: Result{
+		ReadFailed:   true,
+		CommitChecks: []CommitChecks{{Repository: "octo-org/demo", SHA: cachedSHA, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}}},
+	}}})
+	cached := index.lookup("octo-org/demo", cachedSHA)
+	if cached.ci == nil || !slices.Contains(cached.reasons, "ci_stale") {
+		t.Fatalf("cached commit without roots lost its failed-read state: %+v", cached)
+	}
+	missing := index.lookup("octo-org/demo", newSHA)
+	if missing.ci != nil || !slices.Contains(missing.reasons, "ci_unavailable") {
+		t.Fatalf("new SHA without roots was not unavailable: %+v", missing)
+	}
+}
+
 func TestRetroDeliveryDeduplicatesIdenticalClaims(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)
