@@ -3,6 +3,7 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -396,5 +397,57 @@ func TestMailboxStatusPostErrorIsReturnedAndLogged(t *testing.T) {
 	}
 	if lines := strings.Count(string(logged), "\n"); lines != 1 {
 		t.Errorf("status post log has %d lines: %q", lines, logged)
+	}
+}
+
+type failingWorking struct {
+	Transport
+	called chan struct{}
+}
+
+func (f failingWorking) Working(context.Context, string) error {
+	close(f.called)
+	return errors.New("working-private-sentinel\n\x1b")
+}
+
+func TestWorkingFailureLogRedactsRemoteReason(t *testing.T) {
+	s := &Agent{direct: failingWorking{called: make(chan struct{})}}
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	t.Cleanup(func() {
+		os.Stderr = old
+		_ = r.Close()
+		_ = w.Close()
+	})
+	stop := s.showWorking(machineChanA)
+	defer stop()
+	select {
+	case <-s.direct.(failingWorking).called:
+	case <-time.After(time.Second):
+		t.Fatal("working indication was not attempted")
+	}
+	stop()
+	os.Stderr = old
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{"working-private-sentinel", "\x1b"} {
+		if strings.Contains(string(logged), unwanted) {
+			t.Errorf("working log contains %q: %q", unwanted, logged)
+		}
+	}
+	if !strings.Contains(string(logged), "cause=send_failed") || strings.Count(string(logged), "\n") != 1 {
+		t.Errorf("working log = %q", logged)
 	}
 }

@@ -128,6 +128,19 @@ func readSmallRegular(path string) ([]byte, error) {
 	return fsq.ReadRegularNoFollowBounded(path, 64*1024)
 }
 
+// SHORTCUT: string matching lets a peer choose only a fixed category; classify typed errors with errors.Is(EMFILE/ENFILE) and a marker sentinel when the transport preserves them.
+func mailboxPostFailureCause(result string) string {
+	lower := strings.ToLower(result)
+	switch {
+	case strings.Contains(lower, "too many open files"), strings.Contains(lower, "emfile"), strings.Contains(lower, "enfile"):
+		return "fd_exhausted"
+	case strings.HasPrefix(result, "error: record post marker:"):
+		return "marker_failed"
+	default:
+		return "send_failed"
+	}
+}
+
 // postOnce publishes text into channel at most once per event and kind, and
 // never posts a status after the event's final text. Both go through the
 // per-event post lock remote-events/<agent>/<event>.post.lock:
@@ -144,18 +157,6 @@ func readSmallRegular(path string) ([]byte, error) {
 // event id is the id of the owner's signed event, 64 lowercase hex, so it
 // cannot leave the state dir. Without an event id
 // it just posts; without a channel it posts nothing and records nothing.
-func mailboxPostFailureCause(result string) string {
-	lower := strings.ToLower(result)
-	switch {
-	case strings.Contains(lower, "too many open files"), strings.Contains(lower, "emfile"), strings.Contains(lower, "enfile"):
-		return "fd_exhausted"
-	case strings.HasPrefix(result, "error: record post marker:"):
-		return "marker_failed"
-	default:
-		return "send_failed"
-	}
-}
-
 func (s *Agent) postOnce(eventID, kind string, record []byte, channel, text string) (result string) {
 	defer func() {
 		if strings.HasPrefix(result, "error: ") {

@@ -430,7 +430,7 @@ func (s *Agent) showWorking(ch string) (stop func()) {
 			cancel()
 			if err != nil {
 				s.workingFailed.Do(func() {
-					fmt.Fprintf(os.Stderr, "machine agent: the working indication is not shown in %s: %v\n", ch, err)
+					fmt.Fprintf(os.Stderr, "machine agent: working indication not shown in %q: cause=%s\n", ch, mailboxPostFailureCause(err.Error()))
 				})
 			}
 			select {
