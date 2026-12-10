@@ -48,6 +48,7 @@ func TestAcceptEditsStartedFailureAllowsTerminalRetry(t *testing.T) {
 		t.Fatalf("acceptEdits started failure = %t, %v", done, err)
 	}
 	retry := classified("accept-edits-tool-2")
+	retry.PermissionMode = "acceptEdits"
 	auth, err := s.Prepare(retry, testTime.Add(2*time.Second))
 	if err != nil || auth.Decision != gate.Allow || auth.RequestID != first.RequestID {
 		t.Fatalf("acceptEdits retry = %+v, %v", auth, err)
