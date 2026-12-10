@@ -2,7 +2,7 @@ package main
 
 // knownPrivacyLeaks is a shrink-only ratchet. Each exact face, field,
 // and planted class names its follow-up. Fixing a leak requires deleting its entry.
-const knownPrivacyLeakEntries = 133
+const knownPrivacyLeakEntries = 123
 
 var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "catalogue", field: "$.tasks[].admission_anchors[]", class: "actual-home", followUp: "#2137"},
@@ -112,16 +112,6 @@ var knownPrivacyLeaks = []knownPrivacyLeak{
 	{face: "served_routes/model.json", field: "$.requests.recent[].message.observed_copies[].root", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "served_routes/model.json", field: "$.requests.recent[].message.root", class: "project-dir", followUp: "t-leak-message-key"},
 	{face: "served_routes/pane.json", field: "$.waiting[].command", class: "project-dir", followUp: "t-leak-argv-root"},
-	{face: "service_install", field: "$.dir", class: "project-dir", followUp: "t-leak-plan-paths"},
-	{face: "service_install", field: "$.path", class: "actual-home", followUp: "t-leak-plan-paths"},
-	{face: "service_install", field: "$.store", class: "project-dir", followUp: "t-leak-plan-paths"},
-	{face: "service_install", field: "field:Service.PlanPath", class: "actual-home", followUp: "t-leak-plan-paths"},
-	{face: "service_install", field: "field:Service.Route", class: "project-dir", followUp: "t-leak-plan-paths"},
-	{face: "service_status", field: "$.dir", class: "project-dir", followUp: "t-leak-plan-paths"},
-	{face: "service_status", field: "$.path", class: "actual-home", followUp: "t-leak-plan-paths"},
-	{face: "service_status", field: "field:Service.PlanPath", class: "actual-home", followUp: "t-leak-plan-paths"},
-	{face: "service_uninstall", field: "$.path", class: "actual-home", followUp: "t-leak-plan-paths"},
-	{face: "service_uninstall", field: "field:Service.PlanPath", class: "actual-home", followUp: "t-leak-plan-paths"},
 	{face: "unbind-claude-list", field: "$[]", class: "actual-home", followUp: "t-leak-plan-paths"},
 	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "actual-home", followUp: "t-leak-claude-gap"},
 	{face: "root_and_views/root/json", field: "$.sources[].coverage.detail", class: "unbound-list", followUp: "t-leak-claude-gap"},

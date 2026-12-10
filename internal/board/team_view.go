@@ -191,6 +191,9 @@ func fillTeamReadErrors(page *TeamSessionPage, sources []SourceView, bodyReadErr
 // directories stay private; labels never expose a hierarchy or native ID.
 func projectLabel(project, root string) string {
 	if name := strings.TrimSpace(project); name != "" {
+		if filepath.IsAbs(name) {
+			return projectLabel("", name)
+		}
 		return clean(name)
 	}
 	if root == "" {

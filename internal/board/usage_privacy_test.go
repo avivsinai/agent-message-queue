@@ -494,6 +494,10 @@ func TestProjectLabelHomeAndNativeDirectory(t *testing.T) {
 	if got := projectLabel("declared", native); got != "declared" {
 		t.Fatalf("declared label = %q", got)
 	}
+	absolute := filepath.Join(t.TempDir(), "absolute-project")
+	if got := projectLabel(absolute, native); got != "absolute-project" {
+		t.Fatalf("absolute project label = %q", got)
+	}
 }
 
 func TestPrivateSnapshotRetainsNativeSessionIDsForFloor(t *testing.T) {

@@ -237,7 +237,10 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if !planted {
 		t.Fatal("privacy fixture did not plant its private roster path")
 	}
-	tools := t.TempDir()
+	tools := filepath.Join(home, "service-tools")
+	if err := os.MkdirAll(tools, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for name, target := range map[string]string{"amq": amqTestExe} {
 		if err := os.Symlink(target, filepath.Join(tools, name)); err != nil {
 			t.Fatal(err)

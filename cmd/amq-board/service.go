@@ -162,6 +162,11 @@ func boardStableExecutable() (exe, warning string, err error) {
 	if loginservice.HasControl(exe) {
 		return "", "", fmt.Errorf("executable path %q contains a control character; a login service cannot run it", exe)
 	}
+	for _, path := range []string{self, exe} {
+		if path != "" {
+			warning = strings.ReplaceAll(warning, path, board.ProjectLabel("", path))
+		}
+	}
 	if warning != "" {
 		warning = "the service " + warning
 	}
@@ -418,30 +423,30 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 		}
 	}
 	if asJSON {
-		result := map[string]any{"installed": true, "replaced": before.Owned || prior.file.Owned, "project": route.Project, "session": route.Session, "store": store.Dir, "started": started, "path": path, "dir": dir, "executable": exe, "notify": notify, "as": observer, "warning": warning}
+		result := map[string]any{"installed": true, "replaced": before.Owned || prior.file.Owned, "project": route.Project, "session": route.Session,
+			"store": board.ProjectLabel(route.Project, store.Dir), "started": started,
+			"path": board.ProjectLabel(route.Project, path), "dir": board.ProjectLabel(route.Project, dir),
+			"executable": board.ProjectLabel("", exe), "notify": notify, "as": observer, "warning": warning}
 		if serveManaged {
-			result["serve_started"], result["serve_path"], result["store_digest"] = serveStarted, servePath, storeDigest(store.Dir)
+			result["serve_started"], result["serve_path"], result["store_digest"] = serveStarted, board.ProjectLabel(route.Project, servePath), storeDigest(store.Dir)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return 0
 	}
 	if prior.file.Owned {
-		fmt.Printf("Replaced %s, installed for another board store.\n", prior.path)
+		fmt.Printf("Replaced %s, installed for another board store.\n", board.ProjectLabel(route.Project, prior.path))
 	}
 	if before.Owned && before.Dir == dir {
-		fmt.Printf("Reinstalled the login service for store %s.\n", store.Dir)
+		fmt.Printf("Reinstalled the login service for store %s.\n", board.ProjectLabel(route.Project, store.Dir))
 	} else if before.Owned {
-		fmt.Printf("Replaced the login service for store %s (working directory %s, previously %s).\n", store.Dir, dir, before.Dir)
+		fmt.Printf("Replaced the login service for store %s (working directory %s, previously %s).\n", board.ProjectLabel(route.Project, store.Dir), board.ProjectLabel(route.Project, dir), board.ProjectLabel(route.Project, before.Dir))
 	}
 	if started {
-		fmt.Printf("Installed and started %s: amq-board sync --watch also starts at each login.\n", path)
+		fmt.Printf("Installed and started %s: amq-board sync --watch also starts at each login.\n", board.ProjectLabel(route.Project, path))
 	} else {
-		fmt.Printf("Wrote %s: amq-board sync --watch starts at the next login. There is no login session to start it in now.\n", path)
+		fmt.Printf("Wrote %s: amq-board sync --watch starts at the next login. There is no login session to start it in now.\n", board.ProjectLabel(route.Project, path))
 	}
-	project := route.Project
-	if project == "" {
-		project = dir
-	}
+	project := board.ProjectLabel(route.Project, dir)
 	if len(recipients) > 0 {
 		fmt.Printf("Floor notices go to %s of %s.\n", board.SessionDescription(route.Session), project)
 	} else {
@@ -449,9 +454,9 @@ func runServiceInstall(session string, recipients []string, observer string, ser
 	}
 	if serveManaged {
 		if serveStarted {
-			fmt.Printf("Installed and started %s: amq-board serve also starts at each login.\n", servePath)
+			fmt.Printf("Installed and started %s: amq-board serve also starts at each login.\n", board.ProjectLabel(route.Project, servePath))
 		} else {
-			fmt.Printf("Wrote %s: amq-board serve starts at the next login.\n", servePath)
+			fmt.Printf("Wrote %s: amq-board serve starts at the next login.\n", board.ProjectLabel(route.Project, servePath))
 		}
 		fmt.Println("Run amq-board service status for the current board URL.")
 	}
@@ -504,24 +509,30 @@ func runServiceStatus(asJSON bool) int {
 		return exitActionRequired
 	}
 	session, sessionKnown := st.Session, st.Session != ""
-	if st.State != "missing" && !sessionKnown {
+	project := ""
+	if st.State != "missing" {
 		if env, err := servicePreflightEnv(st.Dir, loginservice.PATH(st.Exe)); err == nil {
 			if route, err := readBoardContext(context.Background(), env); err == nil {
-				session, sessionKnown = route.Session, true
+				project = route.Project
+				if !sessionKnown {
+					session, sessionKnown = route.Session, true
+				}
 			}
 		}
 	}
 	routes := inspectReviewRoutes(dir, st, session, sessionKnown)
 	if asJSON {
 		result := map[string]any{
-			"state": st.State, "reason": st.Reason, "fix": st.Fix, "dir": st.Dir, "path": st.Path, "executable": st.Exe,
+			"state": st.State, "reason": st.Reason, "fix": st.Fix,
+			"dir": board.ProjectLabel(project, st.Dir), "path": board.ProjectLabel(project, st.Path), "executable": board.ProjectLabel("", st.Exe),
 			"review_routes": routes,
 			"version":       st.Version, "notice": st.Notice, "session": st.Session, "running": st.Running, "notify": st.Notify, "as": st.As,
 		}
 		if st.Serve.State != "missing" {
 			result["serve"] = map[string]any{
-				"state": st.Serve.State, "reason": st.Serve.Reason, "fix": st.Serve.Fix, "dir": st.Serve.Dir, "path": st.Serve.Path,
-				"executable": st.Serve.Exe, "version": st.Serve.Version, "session": st.Serve.Session, "running": st.Serve.Running,
+				"state": st.Serve.State, "reason": st.Serve.Reason, "fix": st.Serve.Fix,
+				"dir": board.ProjectLabel(project, st.Serve.Dir), "path": board.ProjectLabel(project, st.Serve.Path),
+				"executable": board.ProjectLabel("", st.Serve.Exe), "version": st.Serve.Version, "session": st.Serve.Session, "running": st.Serve.Running,
 				"store_digest": st.Serve.StoreDigest,
 			}
 		}
@@ -538,21 +549,21 @@ func runServiceStatus(asJSON bool) int {
 	if st.State == "missing" {
 		if len(routes) > 0 {
 			fmt.Println("No watch login service for this project.")
-			printBoardServeStatus(st.Serve)
+			printBoardServeStatus(st.Serve, project)
 		} else if st.Serve.State == "missing" {
 			fmt.Println("No login service for this project. Run amq-board service install.")
 		} else {
 			fmt.Println("No watch login service for this project. Run amq-board service install.")
-			printBoardServeStatus(st.Serve)
+			printBoardServeStatus(st.Serve, project)
 		}
 		return 0
 	}
-	fmt.Printf("Login service %s: %s (running: %v).\n", st.Path, st.State, st.Running)
+	fmt.Printf("Login service %s: %s (running: %v).\n", board.ProjectLabel(project, st.Path), st.State, st.Running)
 	if st.Reason != "" {
 		fmt.Printf("%s. Run %s.\n", st.Reason, st.Fix)
 	}
 	if st.Exe != "" {
-		fmt.Printf("Runs %s (%s).\n", st.Exe, st.Version)
+		fmt.Printf("Runs %s (%s).\n", board.ProjectLabel("", st.Exe), st.Version)
 	}
 	if st.Notice != "" {
 		fmt.Println(st.Notice)
@@ -565,15 +576,15 @@ func runServiceStatus(asJSON bool) int {
 	if st.Notify != "" {
 		fmt.Printf("Floor notices: --as %s --notify %s.\n", st.As, st.Notify)
 	}
-	printBoardServeStatus(st.Serve)
+	printBoardServeStatus(st.Serve, project)
 	return 0
 }
 
-func printBoardServeStatus(st serveServiceState) {
+func printBoardServeStatus(st serveServiceState, project string) {
 	if st.State == "missing" {
 		return
 	}
-	fmt.Printf("Page service %s: %s (running: %v).\n", st.Path, st.State, st.Running)
+	fmt.Printf("Page service %s: %s (running: %v).\n", board.ProjectLabel(project, st.Path), st.State, st.Running)
 	if st.Reason != "" {
 		fmt.Printf("%s.\n", st.Reason)
 	}
@@ -930,7 +941,7 @@ func runServiceUninstall(asJSON bool) int {
 	}
 	if !installation.file.Owned && !serveInstallation.file.Owned {
 		if asJSON {
-			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"removed": false, "path": installation.path})
+			_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"removed": false, "path": board.ProjectLabel("", installation.path)})
 			return 0
 		}
 		fmt.Println("No login service for this project.")
@@ -953,18 +964,18 @@ func runServiceUninstall(asJSON bool) int {
 		if !installation.file.Owned {
 			removedPath = serveInstallation.path
 		}
-		result := map[string]any{"removed": true, "path": removedPath}
+		result := map[string]any{"removed": true, "path": board.ProjectLabel("", removedPath)}
 		if serveInstallation.file.Owned {
-			result["serve_path"] = serveInstallation.path
+			result["serve_path"] = board.ProjectLabel("", serveInstallation.path)
 		}
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 		return 0
 	}
 	if installation.file.Owned {
-		fmt.Printf("Stopped and removed %s.\n", installation.path)
+		fmt.Printf("Stopped and removed %s.\n", board.ProjectLabel("", installation.path))
 	}
 	if serveInstallation.file.Owned {
-		fmt.Printf("Stopped and removed %s.\n", serveInstallation.path)
+		fmt.Printf("Stopped and removed %s.\n", board.ProjectLabel("", serveInstallation.path))
 	}
 	return 0
 }

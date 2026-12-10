@@ -481,8 +481,8 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	if err := json.Unmarshal(resultJSON, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result["path"] != servePath {
-		t.Fatalf("serve-only uninstall path = %q, want %q: %s", result["path"], servePath, resultJSON)
+	if result["path"] != filepath.Base(servePath) {
+		t.Fatalf("serve-only uninstall label = %q, want %q: %s", result["path"], filepath.Base(servePath), resultJSON)
 	}
 	assertServe(false)
 	if _, err := os.Stat(watchPath); !errors.Is(err, os.ErrNotExist) {

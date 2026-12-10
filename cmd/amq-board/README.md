@@ -285,7 +285,9 @@ Project names come from the configured project, then the root folder name.
 An exact home directory is `Home`; a native-ID folder uses its opaque reference.
 The raw `Model.Dir` remains private routing evidence and is absent from model
 JSON. The pane JSON `dir` field keeps its name but carries this project label,
-not a filesystem path.
+not a filesystem path. Public bead aliases and source facts, removable
+worktree labels, and service result paths use the same rule. Service operations
+still use the real installed paths. Private snapshots retain source identity.
 
 The raw launch working directory stays private. Where a seat needs a folder
 label, Team and Coders show its basename, or `Home` for the home directory.
@@ -1210,11 +1212,14 @@ custom lists need an explicit project-local snapshot binding:
 ```sh
 amq-board bind-claude-list --home /absolute/claude-home --list native-list
 amq-board unbind-claude-list --home /absolute/claude-home --list native-list
-amq-board unbind-claude-list --binding-key '["/absolute/claude-home","native-list"]'
+amq-board unbind-claude-list --binding-key '<printed-public-key>'
 ```
 
-Binding changes share the serialized owner path. Revocation accepts the exact
-stored key even when the native home or its path alias has disappeared. Acquisition with a removed
+Binding changes share the serialized owner path. Bind and unbind print a
+public key with a home label and opaque list reference. `--binding-key` accepts
+that printed key or the exact stored key. An ambiguous public key changes
+nothing. Revocation accepts the exact stored key even when the native home or
+its path alias has disappeared. Acquisition with a removed
 or replaced binding cannot admit tasks at commit. Native task owners remain
 separate from AMQ container attribution. The source reads filesystem task
 lists and states that storageV5 is not read as its scope. A list with no task
