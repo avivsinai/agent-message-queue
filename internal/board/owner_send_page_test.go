@@ -92,7 +92,7 @@ func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
 	if strings.Count(page, "<form data-owner-send-form") != 1 {
 		t.Fatal("base seat did not get the only live form")
 	}
-	for _, want := range []string{`data-session=""`, `data-handle="worker"`, `data-command="amq send --root /authenticated/base --me user --to worker --body -"`} {
+	for _, want := range []string{`data-session=""`, `data-handle="worker"`, `data-command="amq send --me user --to worker --body - # Run from the project folder"`} {
 		if !strings.Contains(page, want) {
 			t.Errorf("live page lacks %q", want)
 		}
@@ -108,7 +108,7 @@ func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
 	if err := WriteHTML(&static, model, ""); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(static.String(), "<form data-owner-send-form") || !strings.Contains(static.String(), "amq send --root /authenticated/base --me user --to worker --body -") {
+	if strings.Contains(static.String(), "<form data-owner-send-form") || !strings.Contains(static.String(), "amq send --me user --to worker --body - # Run from the project folder") {
 		t.Fatal("static page lost its copy fallback or gained live authority")
 	}
 }

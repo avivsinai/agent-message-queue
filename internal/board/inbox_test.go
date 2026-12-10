@@ -2,7 +2,6 @@ package board
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -57,7 +56,11 @@ func TestInboxListsADecisionForTheOwner(t *testing.T) {
 				t.Fatalf("answers = %+v, no_answer %q, want %d", it.Answer, it.NoAnswer, tc.answers)
 			}
 			for i, label := range tc.options[:min(len(tc.options), tc.answers)] {
-				want := `(amq_context="$(amq env --root ` + filepath.ToSlash(filepath.Join("/base", tc.session)) + ` --me user --shell sh)" && eval "$amq_context" && printf '%s' ` + Quote([]string{label}) + " | amq reply --me user --id ask --kind answer --body -)"
+				envCommand := "amq env --me user --shell sh"
+				if tc.session != "" {
+					envCommand = "amq env --session " + tc.session + " --me user --shell sh"
+				}
+				want := `(amq_context="$(` + envCommand + `)" && eval "$amq_context" && printf '%s' ` + Quote([]string{label}) + " | amq reply --me user --id ask --kind answer --body -) # Run from the project folder"
 				if got := it.Answer[i].Command; got != want {
 					t.Errorf("answer %d = %q, want %q", i, got, want)
 				}

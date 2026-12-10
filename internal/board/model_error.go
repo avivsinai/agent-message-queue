@@ -53,7 +53,7 @@ func (s Snapshot) attachStoppedSeatUpdates(m *Model, memo *RequestMemo) {
 				if p := work.progress; p != nil && validMessageID(p.MessageID) {
 					ids += "," + p.MessageID
 				}
-				work.inspect = Quote([]string{"amq", "thread", "--root", c.Root, "--agents", work.Owner.Handle, "--id", msg.Thread, "--message-ids", ids, "--include-body"})
+				work.inspect = projectCommand([]string{"amq", "thread", "--agents", work.Owner.Handle, "--id", msg.Thread, "--message-ids", ids, "--include-body"})
 			}
 			break
 		}
@@ -119,7 +119,7 @@ func modelErrorInspectCommand(m Model, st Station, work []openWorkAsk) string {
 			}
 		}
 		if unique && root != "" {
-			return Quote([]string{"amq", "thread", "open", "--root", root, "--owed-by", st.Handle})
+			return projectCommand([]string{"amq", "thread", "open", "--owed-by", st.Handle})
 		}
 	}
 	cmd := Quote([]string{"amq-board", "check", "--json"})

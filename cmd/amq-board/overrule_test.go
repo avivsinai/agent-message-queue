@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
@@ -26,7 +27,7 @@ func TestOverruleCommandDeliversToTheDecider(t *testing.T) {
 		t.Fatalf("decided = %+v, want one record with one overrule command", rec)
 	}
 	cmd := rec[0].Overrule[0].Command
-	for _, want := range []string{"--me user", "--id " + f.opener, "--kind todo", "Overrule: choose Today", "amq env --root"} {
+	for _, want := range []string{"--me user", "--id " + f.opener, "--kind todo", "Overrule: choose Today", "amq env --session owner"} {
 		if !strings.Contains(cmd, want) {
 			t.Fatalf("overrule = %q, want it to carry %q", cmd, want)
 		}
@@ -38,6 +39,7 @@ func TestOverruleCommandDeliversToTheDecider(t *testing.T) {
 	}
 	c := exec.Command("/bin/sh", "-c", cmd)
 	c.Dir = f.projectDir
+	c.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1"}
 	out, err := c.CombinedOutput()
 	if err != nil {
 		t.Fatalf("run overrule command: %v\n%s", err, out)

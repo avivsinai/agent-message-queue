@@ -48,6 +48,20 @@ func newAction(label string, argv ...string) Action {
 	return Action{Purpose: ActionContext, Label: label, Argv: argv, Command: Quote(argv)}
 }
 
+func newProjectAction(label string, argv ...string) Action {
+	action := newAction(label, argv...)
+	action.Command = withProjectFolderHint(action.Command)
+	return action
+}
+
+func withProjectFolderHint(command string) string {
+	return command + " # Run from the project folder"
+}
+
+func projectCommand(argv []string) string {
+	return withProjectFolderHint(Quote(argv))
+}
+
 // Quote renders argv as one POSIX shell line. Elements outside a safe
 // character set are single-quoted, with ' written as '\”. Validation rejects
 // control characters before any value reaches argv, so no line ends inside a
@@ -174,8 +188,13 @@ func (p QuestionPlan) copy(label, kind, option string) Action {
 	if option != "" {
 		cmd = "printf '%s' " + Quote([]string{option}) + " | " + cmd
 	}
-	selectRoot := Quote([]string{"amq", "env", "--root", p.Root, "--me", reservedHuman, "--shell", "sh"})
-	a.Command = `(amq_context="$(` + selectRoot + `)" && eval "$amq_context" && ` + cmd + ")"
+	envArgv := []string{"amq", "env"}
+	if session := p.Obligation.OwnerSession; session != "" {
+		envArgv = append(envArgv, "--session", session)
+	}
+	envArgv = append(envArgv, "--me", reservedHuman, "--shell", "sh")
+	selectRoot := Quote(envArgv)
+	a.Command = withProjectFolderHint(`(amq_context="$(` + selectRoot + `)" && eval "$amq_context" && ` + cmd + ")")
 	return a
 }
 
@@ -225,10 +244,11 @@ func MessageAgent(baseRoot, session, handle string) (Action, bool) {
 	argv := []string{"amq", "send"}
 	if session != "" {
 		argv = append(argv, "--session", session)
-	} else {
-		argv = append(argv, "--root", filepath.Clean(baseRoot))
 	}
 	argv = append(argv, "--me", reservedHuman, "--to", handle, "--body", "-")
+	if session == "" {
+		return newProjectAction("message "+handle, argv...), true
+	}
 	return newAction("message "+handle, argv...), true
 }
 
@@ -247,7 +267,7 @@ func ShowThread(sessionRoot, thread string) (Action, bool) {
 	if sessionRoot == "" || hasControl(sessionRoot) || !validThread(thread) {
 		return Action{}, false
 	}
-	return newAction("show thread", "amq", "thread", "--root", sessionRoot, "--id", thread, "--include-body"), true
+	return newProjectAction("show thread", "amq", "thread", "--id", thread, "--include-body"), true
 }
 
 // WakeCheck builds the read-only wake inspection for one seat: its dialog
