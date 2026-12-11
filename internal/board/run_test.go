@@ -1,7 +1,10 @@
 package board
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
@@ -75,6 +78,47 @@ func TestAcquireStampsEveryResultWithItsPassTime(t *testing.T) {
 	for _, p := range problems {
 		if p.Kind == ProblemSourceFailed {
 			t.Fatalf("disabled source still reports source_failed: %s", p.Text)
+		}
+	}
+}
+
+type failingBeadResolver struct{ err error }
+
+func (failingBeadResolver) Name() string                { return "beads" }
+func (failingBeadResolver) Discover(Env) (bool, string) { return true, "" }
+func (f failingBeadResolver) Read(_ context.Context, env Env) Result {
+	return Result{Status: StatusOK, ObservedAt: env.Now(), BeadIDs: map[string]string{"demo-open": "open"}, Items: []Item{{Mentions: []Mention{{Token: "demo-closed"}}}}}
+}
+func (f failingBeadResolver) ResolveBeads(context.Context, Env, []string) (map[string]string, error) {
+	return nil, f.err
+}
+
+func TestAcquireBeadResolutionErrorsStayOutOfPublicFaces(t *testing.T) {
+	const private = "/private/project/.beads/beads.db"
+	now := time.Now()
+	env := Env{Now: func() time.Time { return now }, LookPath: func(string) (string, error) { return "", nil }}
+	input := Acquire(context.Background(), env, []Source{failingBeadResolver{err: errors.New("lstat " + private + ": permission denied")}}, DefaultConfig(), "test")
+	if got := input.Results[0].Result.Coverage.Detail; got != "1 mentioned bead ids not resolved" {
+		t.Fatalf("coverage detail = %q", got)
+	}
+	model := Snapshot{Input: input}.Project(DefaultConfig(), now, "test")
+	model.PublishedAt = now
+	modelJSON, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneJSON, err := PaneJSON(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	problems, _ := Check(model, DefaultConfig(), now)
+	checkJSON, err := json.Marshal(problems)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for face, data := range map[string][]byte{"model.json": modelJSON, "pane.json": paneJSON, "check": checkJSON} {
+		if bytes.Contains(data, []byte(private)) {
+			t.Errorf("%s exposes private path %q", face, private)
 		}
 	}
 }

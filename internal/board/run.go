@@ -67,7 +67,7 @@ func Acquire(ctx context.Context, env Env, sources []Source, cfg Config, version
 			r := &results[resolverAt].Result
 			if err != nil {
 				r.Coverage.Unresolved += len(candidates)
-				r.Coverage.Detail = joinDetail(r.Coverage.Detail, fmt.Sprintf("%d mentioned bead ids not resolved: %v", len(candidates), err))
+				r.Coverage.Detail = joinDetail(r.Coverage.Detail, PublicCommandDetail(fmt.Sprintf("%d mentioned bead ids not resolved", len(candidates)), err))
 			}
 			for id, status := range found {
 				known[id] = status
