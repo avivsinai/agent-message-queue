@@ -521,6 +521,8 @@ func problemSeverity(k ProblemKind) int {
 		return 3
 	case ProblemSeatWaitsOnDialog:
 		return 4
+	case ProblemSeatWakeDead:
+		return 4
 	case ProblemSeatAtLimit, ProblemSeatModelError:
 		return 5
 	case ProblemAccountNearCap:
@@ -634,9 +636,11 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		if !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
 			continue
 		}
-		// Only a seat that owns open work can go dark on the fleet; an
-		// idle seat with no wake is dormant, not an incident.
-		if len(openWorkForSeat(m, st)) == 0 && len(st.Now) == 0 {
+		// Only a seat that owns open work or holds unread mail can go dark
+		// on the fleet; an idle seat with no wake is dormant, not an
+		// incident. Unread mail counts even without an open ask: the seat
+		// cannot drain it while its wake is dead.
+		if len(openWorkForSeat(m, st)) == 0 && len(st.Now) == 0 && st.Unread == 0 {
 			continue
 		}
 		dead = append(dead, st)

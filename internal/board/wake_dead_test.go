@@ -67,6 +67,24 @@ func TestCheckDeadWakes(t *testing.T) {
 			t.Fatalf("missing per-seat remedy: %s", dead[0].Text)
 		}
 	})
+	t.Run("an unread-mail-only dead seat alerts", func(t *testing.T) {
+		mailOnly := deadSeat("mailonly")
+		mailOnly.Now = nil
+		mailOnly.Unread = 3
+		problems, err := Check(model(mailOnly), cfg, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dead []Problem
+		for _, p := range problems {
+			if p.Kind == ProblemSeatWakeDead {
+				dead = append(dead, p)
+			}
+		}
+		if len(dead) != 1 || dead[0].Handle != "mailonly" {
+			t.Fatalf("unread mail with a dead wake must alert, got %+v", problems)
+		}
+	})
 	t.Run("live wake, recent evidence, no work, parked, or fresh start never alarm", func(t *testing.T) {
 		live := deadSeat("live")
 		live.Wake.Live = true
