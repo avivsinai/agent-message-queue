@@ -268,7 +268,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 				if e.Harness == "" && w.Identity != nil {
 					e.Harness = w.Identity.Harness
 				}
-				applyIdentityFacts(&e, w.Identity)
+				mergeLaunchIdentity(&e, w.Identity, c.ObservedAt)
 				counted[e.Handle] = e
 			}
 			if gate != nil && gate.OpenCount > 0 {
@@ -426,6 +426,49 @@ type identity struct {
 	Harness    string                     `json:"harness"`
 	Launch     *agentidentity.LaunchFacts `json:"launch"`
 	ObservedAt string                     `json:"observed_at"`
+}
+
+// mergeLaunchIdentity keeps model and activation from one observation.
+// Different observations across who/doctor describe uncertain incarnations;
+// erase both rather than combining a new model with an older start.
+func mergeLaunchIdentity(entry *board.RosterEntry, identity *identity, observed time.Time) {
+	if identity == nil {
+		return
+	}
+	start := startedAt(identity, observed)
+	if start.IsZero() {
+		if identity.Launch != nil && entry.StartedAt.IsZero() {
+			applyIdentityFacts(entry, identity)
+		}
+		return
+	}
+	// A newer who observation with no launch declaration does not preserve
+	// an older doctor declaration. Distinct observation times are distinct
+	// incarnations even when one omits launch facts.
+	if !entry.StartedAt.IsZero() && !entry.StartedAt.Equal(start) {
+		entry.StartedAt, entry.Model = time.Time{}, ""
+		entry.LaunchIdentityConflict = true
+		return
+	}
+	if identity.Launch == nil {
+		if entry.Model == "" {
+			entry.StartedAt = start
+			return
+		}
+		if !entry.StartedAt.IsZero() || entry.Model != "" {
+			entry.LaunchIdentityConflict = true
+		}
+		entry.StartedAt, entry.Model = time.Time{}, ""
+		return
+	}
+	model := identity.Launch.Model
+	if !entry.StartedAt.IsZero() && entry.Model != model {
+		entry.StartedAt, entry.Model = time.Time{}, ""
+		entry.LaunchIdentityConflict = true
+		return
+	}
+	entry.StartedAt = start
+	applyIdentityFacts(entry, identity)
 }
 
 func applyIdentityFacts(entry *board.RosterEntry, identity *identity) {

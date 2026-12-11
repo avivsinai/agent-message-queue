@@ -88,7 +88,7 @@ func (s Store) readModelChanges() (requests []CoderModelRequest, retErr error) {
 }
 
 func ownerThreadCheck(base, session, threadID string) string {
-	action, _ := ShowThread(filepath.Join(base, session), threadID)
+	action, _ := ShowThread(filepath.Join(base, session), session, threadID)
 	return action.Command
 }
 

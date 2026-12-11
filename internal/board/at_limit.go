@@ -2,6 +2,7 @@ package board
 
 import (
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -50,12 +51,16 @@ func atLimitOpenWorkNotice(text string, m Model, limited Problem, now time.Time,
 				args = append(args, "--thread", ask.Thread)
 			}
 			args = append(args, "--body", "Please handle this as a new request; the original obligation is unchanged. Reference: "+id)
-			fmt.Fprintf(&b, "\n  %s", Quote(args))
+			fmt.Fprintf(&b, "\n  %s (%s)", projectCommand(ask.root, limited.Session, requester, args), projectFolderHint)
 			commands = true
 		}
 	}
 	if !commands {
-		fmt.Fprintf(&b, "\nNo live same-session alternate with a valid requester route. Inspect: %s", Quote([]string{"amq", "thread", "open", "--owed-by", limited.Handle}))
+		root := filepath.Join(m.BaseRoot, limited.Session)
+		if filepath.IsAbs(requests[0].root) {
+			root = requests[0].root
+		}
+		fmt.Fprintf(&b, "\nNo live same-session alternate with a valid requester route. Inspect: %s (%s)", projectCommand(root, limited.Session, "", []string{"amq", "thread", "open", "--owed-by", limited.Handle}), projectFolderHint)
 	}
 	return b.String()
 }

@@ -761,8 +761,11 @@ func marker(dir, name string) bool {
 
 // switchedFile holds when the decision that set the current switch was
 // made (RFC 3339). Without it an off marker dates the switch, else no
-// decision was made.
-const switchedFile = "switched"
+// decision was made. switchLockFile serializes the switch.
+const (
+	switchedFile   = "switched"
+	switchLockFile = switchedFile + ".lock"
+)
 
 // SetMode sets the mirror mode from this machine's terminal, as a decision now.
 // The machine agent reads it every tick: off still folds but queues nothing,
@@ -798,7 +801,7 @@ func setSwitch(name string, mode Mode, at time.Time) (applied bool, err error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, err
 	}
-	err = lock.WithExclusiveFileLock(filepath.Join(dir, switchedFile+".lock"), func() error {
+	err = lock.WithExclusiveFileLock(filepath.Join(dir, switchLockFile), func() error {
 		since, err := switchedAt(dir)
 		switch {
 		case err != nil && !at.IsZero():
@@ -905,6 +908,43 @@ func DirFor(name string) (string, error) {
 		return "", err
 	}
 	return filepath.Join(root, name), nil
+}
+
+// ClearState removes an ended binding's mirror state from its directory dir
+// but keeps the mode files (the markers, the switch time and its lock), so
+// a session that attaches again under the same name keeps the mode it chose
+// and the owner-decision time rule. A directory with no mode file left is
+// removed. It removes all it can and returns the first error.
+//
+// SHORTCUT: the mode stays in the run-state directory, so the machine
+// agent's sweep reads each kept directory again on every mirror tick (about
+// 10 syscalls each; bounded, like binding tombstones, by the distinct binding
+// names). If ended names reach the hundreds, move the mode files to their own
+// directory outside Root and let the sweep remove the whole directory again.
+func ClearState(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	kept := false
+	var first error
+	for _, e := range entries {
+		switch e.Name() {
+		case offFile, peopleFile, switchedFile, switchLockFile:
+			kept = true
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil && first == nil {
+			first = err
+		}
+	}
+	if kept || first != nil {
+		return first
+	}
+	return os.Remove(dir)
 }
 
 // msgIDRe matches what a native carrier sends a request as: a frame msg_id,

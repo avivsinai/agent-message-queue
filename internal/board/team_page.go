@@ -18,6 +18,7 @@ var teamPageFuncs = template.FuncMap{
 	"teamRole":       teamRoleLine,
 	"teamAskLine":    teamAskLine,
 	"teamAgentState": teamAgentStateWord,
+	"canRemoveCoder": teamCanRemoveCoder,
 	"teamMessages":   func(count int) string { return teamCountLabel(count, "message") },
 	"teamThreads":    func(count int) string { return teamCountLabel(count, "AMQ thread") },
 	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },

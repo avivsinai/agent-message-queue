@@ -122,6 +122,8 @@ type Request struct {
 	Ruling         bool          `json:"ruling,omitempty"`
 	Tasks          []RequestTask `json:"tasks,omitempty"`
 	EvidenceDigest string        `json:"evidence_digest"`
+	// read retains the executable private route for HTML after Message is public.
+	read *Action
 }
 
 // RequestCoverage is the AMQ history coverage the observations rest on.
@@ -189,6 +191,16 @@ func (x requestIndex) timeOfKey(key string) (time.Time, bool) {
 	t, ok := messageTime(x.s.Messages[key])
 	x.times[key] = timeMemo{t, ok}
 	return t, ok
+}
+
+func newNoticeRequestIndex(s Snapshot) requestIndex {
+	x := requestIndex{s: s, project: s.configuredProject(), lastRef: map[string][]string{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
+	for key, m := range s.Messages {
+		if n := len(m.Refs); n > 0 && m.Refs[n-1] != "" {
+			x.lastRef[m.Namespace+"#"+m.Refs[n-1]] = append(x.lastRef[m.Namespace+"#"+m.Refs[n-1]], key)
+		}
+	}
+	return x
 }
 
 func bindingOrder(binding string) int {
@@ -546,20 +558,49 @@ func (x requestIndex) digest(r Request) string {
 
 // Bare task references belong to the sender's project. Only a local request
 // can use this snapshot's verified Beads status as evidence of closure.
+// A request also links a bead when its subject, labels, or thread name
+// mention one: handoffs written before context.task_ref existed (and manual
+// dispatches) carry only that mention, and an unsettled thread otherwise
+// nags its seat forever after the bead closed.
 func (s Snapshot) closedRequestBead(m Message) string {
 	if m.FromProject != "" || m.ReplyProject != "" || m.ContextError != "" {
 		return ""
 	}
-	ref, ok, _ := format.ParseTaskRef(m.Context)
-	if !ok {
-		return ""
-	}
+	var statuses map[string]string
 	for _, nr := range s.Input.Results {
-		if nr.Name == "beads" && nr.Result.Status == StatusOK && nr.Result.BeadIDs[ref] == "closed" {
-			return ref
+		if nr.Name == "beads" && nr.Result.Status == StatusOK && !nr.Result.Coverage.Partial() {
+			statuses = nr.Result.BeadIDs
 		}
 	}
-	return ""
+	// An explicit task_ref is authoritative: malformed or open work must not
+	// borrow a closed state from incidental subject, thread, or label text.
+	if ref, present, err := format.ParseTaskRef(m.Context); present {
+		if err == nil && statuses[ref] == "closed" {
+			return ref
+		}
+		return ""
+	}
+	texts := append([]string{m.Subject, m.Thread}, m.Labels...)
+	var closed string
+	for _, text := range texts {
+		for _, tok := range BeadTokens(text) {
+			for _, cand := range BeadCandidates(tok) {
+				status, known := statuses[cand]
+				if !known {
+					continue
+				}
+				// The longest candidate owns the mention: a closed parent
+				// cannot hide its open child. Exactly one distinct closed bead
+				// may suppress silence; multiple beads require a human ruling.
+				if status != "closed" || (closed != "" && closed != cand) {
+					return ""
+				}
+				closed = cand
+				break
+			}
+		}
+	}
+	return closed
 }
 
 func settledRequestReason(x requestIndex, r Request) string {
@@ -593,7 +634,7 @@ func settledRequestReason(x requestIndex, r Request) string {
 func settledParticipants(rows []*thread.Obligation) []Participant {
 	var result []Participant
 	for _, ob := range rows {
-		if ob.Open() {
+		if unresolvedObligation(ob) {
 			result = append(result, Participant{Project: ob.Owner.Project, Session: ob.Owner.Session, Handle: ob.Owner.Handle})
 		}
 	}
@@ -618,14 +659,14 @@ func SettledReplyBody() string { return settledRequestBody }
 
 // settleCommand emits one exact passive reply, never thread settle: the
 // latter would close every unrelated still-active todo on the same thread.
-// Every open recipient is identified; the command exists only for one.
+// Every unresolved recipient is identified; the command exists only for one.
 func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settlement) {
 	if len(settledParticipants(obligations)) != 1 || len(m.Copies) != 1 || m.Copies[0].Root == "" {
 		return "", nil
 	}
 	copy := m.Copies[0]
 	for _, ob := range obligations {
-		if !ob.Open() || ob.Opener.ID != m.ID ||
+		if !unresolvedObligation(ob) || ob.Opener.ID != m.ID ||
 			ob.Requester.Project != ob.Owner.Project ||
 			ob.Requester.Session != ob.Owner.Session ||
 			copy.Session != ob.Requester.Session ||
@@ -633,13 +674,8 @@ func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settle
 			!slices.Contains(copy.Agents, ob.Owner.Handle) {
 			continue
 		}
-		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'" + settledRequestBody + "'"}
-		for i, word := range words {
-			if i > 0 && (words[i-1] == "--root" || words[i-1] == "--me" || words[i-1] == "--id") {
-				words[i] = "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
-			}
-		}
-		return strings.Join(words, " "), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
+		argv := []string{"amq", "reply", "--id", ob.Opener.ID, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--body", settledRequestBody}
+		return projectCommand(copy.Root, copy.Session, ob.Owner.Handle, argv), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
 	}
 	return "", nil
 }
@@ -661,6 +697,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
+		r.read = progressReadAction(r.Message)
 		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
 			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
@@ -668,7 +705,8 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
 		r.SettleReason = settledRequestReason(x, r)
-		if r.Open && r.SettleReason != "" {
+		unresolved := olderRequestUnresolved(obligations[key])
+		if (r.Open || unresolved) && r.SettleReason != "" {
 			r.StaleResolved = true
 			r.SettleBy = settledParticipants(obligations[key])
 			r.SettleCommand, r.Settlement = settleCommand(obligations[key], r.Message)
@@ -1068,7 +1106,7 @@ func formatObligationState(r Request) string {
 	case ObligationClosed:
 		return "obligation closed"
 	case ObligationExpired:
-		return "obligation out of window"
+		return "open before the obligation window"
 	default:
 		return "obligation unknown"
 	}

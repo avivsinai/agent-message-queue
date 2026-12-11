@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -24,7 +25,7 @@ const nativeMarkerSuffix = "--native-fixture-marker"
 // public faces may expose only its repository label.
 const nativeModelTaskRepoPath = "ModelHistory.Tasks[0].Repo"
 
-func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
+func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() ([]byte, error) {
 	faces := map[string]func() ([]byte, error){
 		"model/json": func() ([]byte, error) { return json.Marshal(model) },
 		"page-model": func() ([]byte, error) { return json.Marshal(buildPageModel(model)) },
@@ -39,8 +40,16 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 			if err != nil {
 				return nil, err
 			}
-			return json.Marshal(problems)
+			publicProblems := slices.Clone(problems)
+			for i := range publicProblems {
+				publicProblems[i].Request = publicMessageKey(publicProblems[i].Request)
+			}
+			return json.Marshal(publicProblems)
 		},
+	}
+	if len(snapshots) > 0 {
+		snapshot := snapshots[0]
+		faces["catalogue/json"] = func() ([]byte, error) { return json.Marshal(snapshot.Catalogue()) }
 	}
 	for _, view := range boardViews {
 		view := view
@@ -81,8 +90,51 @@ func nativeFaceRenderers(model Model) map[string]func() ([]byte, error) {
 
 func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
 	audit := markNativeStrings(reflect.ValueOf(OwnerAudit{}), "OwnerAudit", marked).Interface().(OwnerAudit)
+	batch := OwnerAuditBatch{
+		Version: 1, Task: "demo-1", ReviewedEvent: ownerAuditMessageID(1), Session: "owner",
+		Findings: []OwnerAuditBatchFinding{{Index: 0, Severity: "med", Miss: "X2", InBrief: true, Summary: "The failed read path is untested."}},
+		root:     "/fixture/base/owner",
+		review:   &Message{Root: "/fixture/base/owner", Namespace: "/fixture/base", Subject: "private review title", Body: "private review prose " + fixtureNativeSessionID},
+	}
+	batch = markNativeStrings(reflect.ValueOf(batch), "OwnerAuditBatch", marked).Interface().(OwnerAuditBatch)
+	question := markNativeStrings(reflect.ValueOf(NewOwnerAuditQuestion(batch)), "OwnerAuditQuestion", marked).Interface().(OwnerAuditQuestion)
+	item := OwnerItem{ID: "owner-audit", Kind: "question", Title: "Owner review audit", Audit: &batch}
+	model := Model{Inbox: Inbox{Items: []OwnerItem{item}}, Config: DefaultConfig(), Version: "fixture", GeneratedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	// The unexported source pointer survives the public projection. Check its
+	// evidence explicitly because reflection cannot plant markers in it.
+	guard := func(name string, render func() ([]byte, error)) func() ([]byte, error) {
+		return func() ([]byte, error) {
+			data, err := render()
+			if err != nil {
+				return nil, err
+			}
+			for _, private := range []string{"/fixture/base", "private review title", "private review prose", fixtureNativeSessionID} {
+				if bytes.Contains(data, []byte(private)) {
+					return nil, fmt.Errorf("%s exposed private review evidence", name)
+				}
+			}
+			return data, nil
+		}
+	}
 	return map[string]func() ([]byte, error){
-		"retro-owner-audits/json": func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+		"retro-owner-audits/json":      func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+		"retro-owner-audit-batch/json": guard("owner-audit batch JSON", func() ([]byte, error) { return json.Marshal(question) }),
+		"inbox-owner-audit/json":       guard("owner-audit inbox JSON", func() ([]byte, error) { return json.Marshal(item) }),
+		"inbox-owner-audit/html": guard("owner-audit inbox HTML", func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, model, "fixture")
+			return []byte(out.String()), err
+		}),
+	}
+}
+
+func nativeCoderRemovalMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
+	_ = markNativeStrings(reflect.ValueOf(OwnerModelChange{}), "CoderRemovalJournal", marked)
+	evidence := markNativeStrings(reflect.ValueOf(CoderRemovalEvidence{}), "CoderRemovalEvidence", marked).Interface().(CoderRemovalEvidence)
+	return map[string]func() ([]byte, error){
+		"coder-removal-context/json": func() ([]byte, error) {
+			return json.Marshal(map[string]any{"coder_removal": evidence})
+		},
 	}
 }
 
@@ -288,6 +340,8 @@ func nativeRetroReviewFaces(t *testing.T, snapshot *Snapshot, marked map[string]
 // The golden file is the reviewed public/private classification of every
 // planted marker. The valid evidence-flow regression remains separate: this
 // forward-looking guard also rejects an unclassified field that is dropped.
+// All-string markers can invalidate source joins and states, so valid native
+// source shapes get their own planted-ID projection test as well.
 func nativeFaceContains(data []byte, marker string) bool {
 	if bytes.Contains(data, []byte(marker)) || bytes.Contains(data, []byte(html.EscapeString(marker))) {
 		return true
@@ -299,6 +353,26 @@ func nativeFaceContains(data []byte, marker string) bool {
 type nativeMarkerGolden struct {
 	Version int             `json:"version"`
 	Paths   map[string]bool `json:"paths"`
+}
+
+// addNativeMarkerTaskContainers is the synthetic field-enumeration fixture.
+// All-string marking invalidates its joins. Valid source-shaped records and
+// planted native IDs are checked separately by the container projection test.
+func addNativeMarkerTaskContainers(t *testing.T, snapshot *Snapshot) {
+	t.Helper()
+	items := []Item{
+		{Namespace: "/fixture/codex", Source: "codex-goals", Ref: Ref{Kind: "codex-goal", ID: "119f0000-0000-4000-8000-000000000001"}, Container: "019f0000-0000-7000-8000-000000000001", Title: "fixture Codex goal", State: StateActive, Structural: true},
+		{Namespace: "/fixture/claude", Source: "claude-tasks", Ref: Ref{Kind: "claude-task", ID: "1"}, Container: "fixture-private-list-7598", Title: "fixture Claude task", State: StateActive, Structural: true},
+	}
+	for i, item := range items {
+		alias := item.Source + ":" + item.Namespace + ":" + item.Ref.ID
+		id := fmt.Sprintf("task-%032x", i+1)
+		// These synthetic records exercise marker enumeration through public
+		// redirects. Real native aliases remain in private facts under a stable
+		// task ID, and valid source-shaped projections are tested separately.
+		snapshot.Tasks[id] = Task{ID: id, Title: item.Title, Fact: item, Authority: alias, Aliases: []string{alias}, RedirectTo: "task-canonical"}
+		snapshot.Facts[alias] = AliasFact{Alias: alias, Fact: item, ObservedAt: snapshot.PublishedAt}
+	}
 }
 
 func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[string]bool) map[string]func() ([]byte, error) {
@@ -363,13 +437,17 @@ func nativeStatusFaces(t *testing.T, snapshot Snapshot, valid Model, marked map[
 
 func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
+	addNativeMarkerTaskContainers(t, &snapshot)
 	marked := map[string]bool{}
 	retroFaces := nativeRetroReviewFaces(t, &snapshot, marked)
+	unboundResult := Result{UnboundClaudeLists: []ClaudeUnboundList{{Home: "/fixture/private-claude", List: "fixture-private-list"}}}
+	_ = markNativeStrings(reflect.ValueOf(&unboundResult).Elem(), "Snapshot.Input.Results[0].Result", marked)
 	changed := markNativeStrings(reflect.ValueOf(&snapshot).Elem(), "Snapshot", marked)
 	if !changed.CanInterface() {
 		t.Fatal("root marker value is not addressable")
 	}
-	model := changed.Interface().(Snapshot).Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	markedSnapshot := changed.Interface().(Snapshot)
+	model := markedSnapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	// Start from a fully populated retained-history fixture. Plant a native
 	// session ID, then mark every source string before the public projection.
 	historyModel, historyView := machineHistoryFixtureModel(t)
@@ -396,7 +474,10 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	prepareNativeTeam(t, snapshot, &teamModel)
 	model.TeamPage = markNativeStrings(reflect.ValueOf(&teamModel.TeamPage).Elem(), "Snapshot.TeamPage", marked, true).Interface().(TeamViewPage)
 	model.Coders = markNativeStrings(reflect.ValueOf(teamModel.Coders), "Snapshot.Coders", marked, true).Interface().(*CodersView)
-	faces := nativeFaceRenderers(model)
+	const worktreeLabel = "Snapshot.RemovableWorktrees[0].Label"
+	marked[worktreeLabel] = true
+	model.RemovableWorktrees = []RemovableWorktree{{Label: worktreeLabel + nativeMarkerSuffix}}
+	faces := nativeFaceRenderers(model, markedSnapshot)
 	for name, render := range nativeCoderServedFaces(t, model) {
 		faces[name] = render
 	}
@@ -413,6 +494,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	modelHistorySnapshot := fixtureNativeTeamSnapshot(t)
 	markNativeModelHistoryFace(t, modelHistorySnapshot, faces, marked)
 	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
+		faces[name] = render
+	}
+	for name, render := range nativeCoderRemovalMarkerFaces(marked) {
 		faces[name] = render
 	}
 	for name, render := range faces {

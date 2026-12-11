@@ -26,6 +26,15 @@ func TestModelChangeDecoderAndAliasValidation(t *testing.T) {
 			t.Fatalf("browser-only metadata was accepted: %s", suffix)
 		}
 	}
+	// Merge review #2168: model-change fields stay invalid on every other action.
+	for _, body := range []string{
+		`{"action":"answer","item":"question","text":"ok","model":"fast"}`,
+		`{"action":"answer","item":"question","context":{},"current_model":"opus"}`,
+	} {
+		if _, ok := decodeAnswer([]byte(body)); ok {
+			t.Errorf("model-change field was accepted on another action: %s", body)
+		}
+	}
 }
 
 func TestModelChangeJournalChecksRecipientAndSeparatesRequestFromModel(t *testing.T) {

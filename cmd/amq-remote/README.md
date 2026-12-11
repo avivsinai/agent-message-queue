@@ -1468,7 +1468,10 @@ AMQ doorbells, background tasks, other sessions and teammates, scheduled tasks,
 and Buzz turns. Auto-continuations are skipped because the fold does not carry
 the earlier turn's cause. Turns that ended while suppressed are not posted
 after switching to `on`; a turn still running at that switch can post at its
-end. The default is `on`.
+end. The default is `on`. The mode belongs to the binding name: when the
+session ends or detaches, its mirror state is removed but its mode is kept,
+so a session that attaches again under the same name (a restart) is in the
+mode it was in.
 
 Codex needs no hook: Codex approvals reach Buzz only for a session on the
 Codex app-server (`codex app-server daemon start`, then `codex --remote

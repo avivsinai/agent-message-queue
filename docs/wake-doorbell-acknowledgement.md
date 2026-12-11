@@ -63,21 +63,23 @@ bridge, which queues at most one doorbell; typed, external-injector, and
 Claude-native delivery paths keep their caps and are not offered that retry.
 On a pi-family seat using the terminal path (no bridge loaded, or
 the pi process has exited and been replaced by a shell), a possibly-submitted
-write (text plus Enter) runs **once** per unchanged cohort and is not repeated
-while a turn may hold it: the cohort parks with attention notices and re-arms
-only on inbox progress or a new or replaced physical message (a retry for an
-unchanged cohort requires an observed turn end, which a bridgeless pi seat does
-not expose). Later distinct nonurgent additions can permit further attempts up
-to an eight-attempt lifetime cap. A distinct urgent addition permits one
-more attempt even at that cap, with or without priority holds. Attention-only
-attempts remain on their own cadence while the cohort remains unread.
+write (text plus Enter) gets at most one later full re-ring while its mail
+stays undrained. `re_ring_after` sets the delay from the first write and
+defaults to three minutes; `0` disables it. The re-ring parks the cohort, so
+no third write follows without inbox progress or a new or replaced physical
+message. Draining before the delay cancels it. Later distinct nonurgent
+additions can permit further attempts up to an eight-attempt lifetime cap. A
+distinct urgent addition permits one more attempt even at that cap, with or
+without priority holds. Attention-only attempts remain on their own cadence
+while the cohort remains unread.
 
 - By default, the first notification for a newly pending cohort is eligible
   immediately after debounce. The `hold_normal` and `hold_low` settings (`--hold-normal`, `--hold-low`, or
   `amq wake config`) delay
   that first attempt by priority; see [Wake operations](wake-operations.md#hold-by-priority).
-- Doorbell (input-injecting) attempts wait 5s after the first attempt and
-  double after each later one (5s, 10s, 20s, ...) up to a 2-minute cap,
+- Outside the bridgeless-pi re-ring above, doorbell (input-injecting)
+  attempts wait 5s after the first attempt and double after each later one
+  (5s, 10s, 20s, ...) up to a 2-minute cap,
   because they drive the agent directly.
 - Attention-only attempts (terminal output, no input) wait 30s and double
   (30s, 1m, 2m, 4m, 8m) up to a 15-minute cap, because they alert a human

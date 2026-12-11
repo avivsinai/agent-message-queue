@@ -1,0 +1,69 @@
+package cli
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
+)
+
+var execBridgePut = func(binary, root, destination, sender string, message []byte) error {
+	command := exec.Command(binary, "put", "--root", root, "--dest-alias", destination)
+	command.Env = append(os.Environ(), "AM_ME="+sender)
+	command.Stdin = bytes.NewReader(message)
+	command.Stderr = os.Stderr
+	if err := command.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == ExitUsage {
+			return WithExitCode(ExitUsage, fmt.Errorf("amq-bridge put: %w", err))
+		}
+		return fmt.Errorf("amq-bridge put: %w", err)
+	}
+	return nil
+}
+
+func parseBridgeRecipient(raw string) (string, bool, error) {
+	if !strings.Contains(raw, "/") {
+		return "", false, nil
+	}
+	if strings.Count(raw, "/") != 1 {
+		return "", true, fmt.Errorf("host recipient must be host/agent")
+	}
+	if _, err := xferv3.ParseDest(raw); err != nil {
+		return "", true, fmt.Errorf("invalid host recipient %q: %w", raw, err)
+	}
+	return raw, true, nil
+}
+
+func validateBridgeSendOptions(destination string, recipients int, project, session, waitFor string, followUp, newsWithin bool) error {
+	if recipients != 1 {
+		return UsageError("a host recipient cannot be mixed with other recipients")
+	}
+	for _, rejected := range []struct {
+		name string
+		set  bool
+	}{
+		{"--project", project != ""},
+		{"--session", session != ""},
+		{"--wait-for", waitFor != ""},
+		{"--follow-up", followUp},
+		{"--news-within", newsWithin},
+	} {
+		if rejected.set {
+			return UsageError("%s is not supported for host recipient %s; delivery stages and reminders are local to one host", rejected.name, destination)
+		}
+	}
+	return nil
+}
+
+func queueBridgeMessage(sourceRoot, destination, sender string, message []byte) error {
+	binary, err := lookAmqBridge()
+	if err != nil {
+		return err
+	}
+	return execBridgePut(binary, sourceRoot, destination, sender, message)
+}

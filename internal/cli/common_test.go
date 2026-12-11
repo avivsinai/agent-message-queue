@@ -157,21 +157,14 @@ func TestDefaultRootFromAmqrc(t *testing.T) {
 		t.Fatalf("write .amqrc: %v", err)
 	}
 
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
 	t.Cleanup(func() {
-		_ = os.Chdir(cwd)
 		resetAmqrcCache()
 		_ = os.Unsetenv("AM_ROOT")
 	})
 	_ = os.Unsetenv("AM_ROOT")
 	resetAmqrcCache()
 
-	if err := os.Chdir(base); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(base)
 
 	got := defaultRoot()
 	// Resolves to the literal .amqrc root
@@ -343,16 +336,7 @@ func TestResolveRootFindsParent(t *testing.T) {
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		t.Fatalf("mkdir sub: %v", err)
 	}
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(cwd)
-	})
-	if err := os.Chdir(sub); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(sub)
 
 	got := resolveRoot(".agent-mail")
 	want, err := filepath.Abs(root)

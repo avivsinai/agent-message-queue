@@ -27,6 +27,39 @@ type FileVersion struct {
 	mtime, ctime int64
 }
 
+// FileVersionFields is the portable persistent representation of one file
+// version. Callers must round-trip every field; a partial version is not an
+// identity. It carries no authority: only a settled current match may avoid
+// rereading derived data.
+type FileVersionFields struct {
+	Exists     bool    `json:"exists"`
+	Device     *uint64 `json:"device"`
+	Inode      *uint64 `json:"inode"`
+	Mode       *uint32 `json:"mode"`
+	Size       *int64  `json:"size"`
+	MtimeNanos *int64  `json:"mtime_ns"`
+	CtimeNanos *int64  `json:"ctime_ns"`
+}
+
+// Complete reports whether every identity field was present.
+func (f FileVersionFields) Complete() bool {
+	return f.Device != nil && f.Inode != nil && f.Mode != nil && f.Size != nil && f.MtimeNanos != nil && f.CtimeNanos != nil
+}
+
+// Fields returns every identity field of v.
+func (v FileVersion) Fields() FileVersionFields {
+	return FileVersionFields{Exists: v.exists, Device: &v.dev, Inode: &v.ino, Mode: &v.mode, Size: &v.size, MtimeNanos: &v.mtime, CtimeNanos: &v.ctime}
+}
+
+// FileVersionFromFields reconstructs a complete version previously returned
+// by Fields. Persistence formats must reject missing or malformed records.
+func FileVersionFromFields(f FileVersionFields) (FileVersion, bool) {
+	if !f.Complete() {
+		return FileVersion{}, false
+	}
+	return FileVersion{exists: f.Exists, dev: *f.Device, ino: *f.Inode, mode: *f.Mode, size: *f.Size, mtime: *f.MtimeNanos, ctime: *f.CtimeNanos}, true
+}
+
 // GrewFrom reports whether two versions show the same entry with a
 // later modification and a larger size.
 func (v FileVersion) GrewFrom(old FileVersion) bool {
