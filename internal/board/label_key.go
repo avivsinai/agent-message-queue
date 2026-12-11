@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
@@ -52,6 +53,9 @@ func loadBoardLabelKeyAt(path string) ([]byte, error) {
 			}
 			if closeErr != nil {
 				return fmt.Errorf("close board label key: %w", closeErr)
+			}
+			if err := fsq.SyncDir(filepath.Dir(path)); err != nil {
+				return fmt.Errorf("sync board label key directory: %w", err)
 			}
 			info, err = os.Lstat(path)
 		}
