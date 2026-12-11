@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
@@ -70,19 +71,7 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 		c.Who, c.WhoErr = env.Run.Run(ctx, env.Dir, []string{"amq", "who", "--json"})
 		if sessions, err := parseSessionList(c.SessionList); err == nil {
 			readDoctorFacts(ctx, env, sessions, &c)
-			for _, s := range sessions {
-				if s.Name != "" {
-					previewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-					previewEnv := env
-					if a.SessionEnv != nil {
-						previewEnv, c.CloseErr[s.Name] = a.SessionEnv(previewCtx, env, s.Name)
-					}
-					if c.CloseErr[s.Name] == nil {
-						c.ClosePreview[s.Name], c.CloseErr[s.Name] = previewEnv.Run.Run(previewCtx, previewEnv.Dir, []string{"amq", "launch", "close", "--session", s.Name, "--dry-run", "--json"})
-					}
-					cancel()
-				}
-			}
+			a.readClosePreviews(ctx, env, sessions, &c)
 		}
 		argv := []string{"amq", "thread", "open", "--all-sessions", "--json"}
 		if a.MaxAge != "" {
@@ -92,6 +81,48 @@ func (a AMQ) Read(ctx context.Context, env board.Env) board.Result {
 	}
 	c.ObservedAt = env.Now()
 	return BuildAMQ(c)
+}
+
+// Close previews are independent session reads. Bound their fan-out so one
+// slow session cannot serialize every later session into the source deadline.
+const maxConcurrentClosePreviews = 4
+
+func (a AMQ) readClosePreviews(ctx context.Context, env board.Env, sessions []sessionRow, c *AMQCapture) {
+	type preview struct {
+		session string
+		data    []byte
+		err     error
+	}
+	results := make(chan preview, len(sessions))
+	sem := make(chan struct{}, maxConcurrentClosePreviews)
+	var wg sync.WaitGroup
+	for _, s := range sessions {
+		if s.Name == "" {
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			previewCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			result := preview{session: s.Name}
+			previewEnv := env
+			if a.SessionEnv != nil {
+				previewEnv, result.err = a.SessionEnv(previewCtx, env, s.Name)
+			}
+			if result.err == nil {
+				result.data, result.err = previewEnv.Run.Run(previewCtx, previewEnv.Dir, []string{"amq", "launch", "close", "--session", s.Name, "--dry-run", "--json"})
+			}
+			results <- result
+		}()
+	}
+	wg.Wait()
+	close(results)
+	for result := range results {
+		c.ClosePreview[result.session], c.CloseErr[result.session] = result.data, result.err
+	}
 }
 
 func readDoctorFacts(ctx context.Context, env board.Env, sessions []sessionRow, c *AMQCapture) {
@@ -237,7 +268,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 				if e.Harness == "" && w.Identity != nil {
 					e.Harness = w.Identity.Harness
 				}
-				applyIdentityFacts(&e, w.Identity)
+				mergeLaunchIdentity(&e, w.Identity, c.ObservedAt)
 				counted[e.Handle] = e
 			}
 			if gate != nil && gate.OpenCount > 0 {
@@ -395,6 +426,49 @@ type identity struct {
 	Harness    string                     `json:"harness"`
 	Launch     *agentidentity.LaunchFacts `json:"launch"`
 	ObservedAt string                     `json:"observed_at"`
+}
+
+// mergeLaunchIdentity keeps model and activation from one observation.
+// Different observations across who/doctor describe uncertain incarnations;
+// erase both rather than combining a new model with an older start.
+func mergeLaunchIdentity(entry *board.RosterEntry, identity *identity, observed time.Time) {
+	if identity == nil {
+		return
+	}
+	start := startedAt(identity, observed)
+	if start.IsZero() {
+		if identity.Launch != nil && entry.StartedAt.IsZero() {
+			applyIdentityFacts(entry, identity)
+		}
+		return
+	}
+	// A newer who observation with no launch declaration does not preserve
+	// an older doctor declaration. Distinct observation times are distinct
+	// incarnations even when one omits launch facts.
+	if !entry.StartedAt.IsZero() && !entry.StartedAt.Equal(start) {
+		entry.StartedAt, entry.Model = time.Time{}, ""
+		entry.LaunchIdentityConflict = true
+		return
+	}
+	if identity.Launch == nil {
+		if entry.Model == "" {
+			entry.StartedAt = start
+			return
+		}
+		if !entry.StartedAt.IsZero() || entry.Model != "" {
+			entry.LaunchIdentityConflict = true
+		}
+		entry.StartedAt, entry.Model = time.Time{}, ""
+		return
+	}
+	model := identity.Launch.Model
+	if !entry.StartedAt.IsZero() && entry.Model != model {
+		entry.StartedAt, entry.Model = time.Time{}, ""
+		entry.LaunchIdentityConflict = true
+		return
+	}
+	entry.StartedAt = start
+	applyIdentityFacts(entry, identity)
 }
 
 func applyIdentityFacts(entry *board.RosterEntry, identity *identity) {

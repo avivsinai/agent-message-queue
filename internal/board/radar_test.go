@@ -34,6 +34,7 @@ func radarCard(head, decision, checks string) Card {
 					{Field: "createdAt", Value: radarNow.Add(-2 * time.Hour).Format(time.RFC3339)},
 					{Field: "reviewRequests", Value: "0"},
 					{Field: "submittedReviews", Value: "0"},
+					{Field: "reviewsComplete", Value: "true"},
 				},
 			},
 			{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-g1"}},
@@ -210,20 +211,23 @@ func TestUnreleasedMergeShowsSummaryWithoutReleasePrompt(t *testing.T) {
 	if err != nil || len(problems) != 0 {
 		t.Fatalf("notifying check for one merged PR = %+v, %v", problems, err)
 	}
-	if nextViewFields(m)["unreleased"] == nil || flowViewFields(m)["unreleased"] == nil {
+	if nextViewFields(m)["unreleased"] == nil || flowViewFields(m)["unreleased"] == nil || statusForModel(m).Unreleased == nil {
 		t.Fatal("JSON view lost the release summary")
 	}
-	var next, flow, html bytes.Buffer
+	var next, flow, status, html bytes.Buffer
 	if err := WriteViewText(&next, m, "next"); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteViewText(&flow, m, "flow"); err != nil {
 		t.Fatal(err)
 	}
+	if err := WriteViewText(&status, m, "status"); err != nil {
+		t.Fatal(err)
+	}
 	if err := WriteHTML(&html, m, ""); err != nil {
 		t.Fatal(err)
 	}
-	for name, face := range map[string]string{"next": next.String(), "flow": flow.String(), "page": html.String()} {
+	for name, face := range map[string]string{"next": next.String(), "flow": flow.String(), "status": status.String(), "page": html.String()} {
 		for _, want := range []string{"2 min ago", "v1.0.0", "1 merged PR"} {
 			if !strings.Contains(face, want) {
 				t.Errorf("%s misses %q", name, want)

@@ -25,13 +25,14 @@ type CodersView struct {
 }
 
 type CoderRow struct {
-	Session      string   `json:"session"`
-	Handle       string   `json:"handle"`
-	Role         string   `json:"role,omitempty"`
-	Cwd          string   `json:"cwd,omitempty"`
-	ModelAlias   string   `json:"model"`
-	ModelIDs     []string `json:"model_ids"`
-	ModelChoices []string `json:"model_choices"`
+	Session       string         `json:"session"`
+	Handle        string         `json:"handle"`
+	Role          string         `json:"role,omitempty"`
+	Cwd           string         `json:"cwd,omitempty"`
+	ModelAlias    string         `json:"model"`
+	ModelIDs      []string       `json:"model_ids"`
+	ObservedModel *ObservedModel `json:"observed_model,omitempty"`
+	ModelChoices  []string       `json:"model_choices"`
 	// DeclaredModels pairs permitted aliases with reported ids for the shared
 	// selector. The action still validates the declared alias strings.
 	DeclaredModels []CoderModel           `json:"-"`
@@ -186,7 +187,11 @@ func coderModelText(row CoderRow) string {
 	if strings.TrimSpace(alias) == "" {
 		alias = coderNotSet
 	}
-	return clean(alias) + " / " + coderText(strings.Join(row.ModelIDs, ", "))
+	text := clean(alias) + " / " + coderText(strings.Join(row.ModelIDs, ", "))
+	if observed := observedModelText(row.ObservedModel); observed != "" {
+		text += " / " + observed
+	}
+	return text
 }
 
 func coderLastText(row CoderRow) string {
@@ -242,6 +247,12 @@ func (s Snapshot) prepareCoders(m *Model) {
 		recordErr = nil
 	}
 	view := readCoders(*m, readTeamWithRecords(m.Roster, m.Stations, m.Usage, "", records), s.Messages)
+	for i := range view.Rows {
+		key := usage.RosterKey{Session: view.Rows[i].Session, Handle: view.Rows[i].Handle}
+		if observed, ok := s.ObservedModel(key, m.GeneratedAt); ok {
+			view.Rows[i].ObservedModel = &observed
+		}
+	}
 	if recordErr != nil {
 		view.ReadNotes = append(view.ReadNotes, "Team model declarations not read")
 		for i := range view.Rows {

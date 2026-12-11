@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -59,20 +60,21 @@ type Card struct {
 }
 type Tracker interface {
 	Resolve(item string) (*Card, error)
-	Assign(id, seat string) error
-	Move(id, from, to string) error
+	Assign(id, status, assignee, seat string) error
+	Move(id, status, assignee, to string) error
 	Close(id, reason string) error
 }
 
 type Services struct {
-	claimPull    func() (bool, error)
-	resumePull   bool
-	CheckLanding func(source.DispatchPR) error
-	Merge        func(source.DispatchPR) error
-	Sync         func(source.DispatchPR) error
-	Tracker      Tracker
-	PullRequest  func(item, externalRef string, number int) (source.DispatchPR, error)
-	Send         func(threadID string, msg Message) (string, error)
+	claimPull        func() (bool, error)
+	resumePull       bool
+	LoadReviewModels func() (*board.Snapshot, error)
+	CheckLanding     func(source.DispatchPR) error
+	Merge            func(source.DispatchPR) error
+	Sync             func(source.DispatchPR) error
+	Tracker          Tracker
+	PullRequest      func(item, externalRef string, number int) (source.DispatchPR, error)
+	Send             func(threadID string, msg Message) (string, error)
 }
 
 type history struct {
@@ -230,10 +232,10 @@ func Run(r Request, fs *fsq.DeliveryRoot, svc Services) (Result, error) {
 			if o.card.Assignee != "" && o.card.Assignee != o.moveFrom && o.card.Assignee != r.To {
 				err = exitcode.ActionRequiredError("card %s is held by %s, neither predecessor %s nor target %s; leave its assignment unchanged", o.Item, o.card.Assignee, o.moveFrom, r.To)
 			} else if (!o.completedMoveReplay || o.card.Status != "closed") && (o.card.Assignee != r.To || o.card.Status != "in_progress") {
-				err = svc.Tracker.Move(o.card.ID, o.moveFrom, r.To)
+				err = svc.Tracker.Move(o.card.ID, o.card.Status, o.card.Assignee, r.To)
 			}
 		} else if o.card.Assignee != r.To || o.card.Status != "in_progress" {
-			err = svc.Tracker.Assign(o.card.ID, r.To)
+			err = svc.Tracker.Assign(o.card.ID, o.card.Status, o.card.Assignee, r.To)
 		}
 		if err != nil {
 			result.FailedLeg = "tracker"
@@ -467,8 +469,14 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		if landed != nil && (!sameLandingPR(*landed, pr) || pr.State != "MERGED" || pr.Commit != landed.Commit) {
 			return fmt.Errorf("PR changed before finish")
 		}
-		if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) {
+		if pr.Number == 0 || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) || pr.MergedAt.IsZero() {
 			return fmt.Errorf("finish requires a verified merged PR and merge commit")
+		}
+		if current.Opener.RawTime.IsZero() {
+			return exitcode.ActionRequiredError("current assignment has no valid opener time")
+		}
+		if pr.MergedAt.Before(current.Opener.RawTime.Truncate(time.Second)) {
+			return exitcode.ActionRequiredError("PR #%d merged before the current assignment opened; new work is required", pr.Number)
 		}
 		o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
 	}

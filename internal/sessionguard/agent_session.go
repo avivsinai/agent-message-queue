@@ -15,8 +15,29 @@ const (
 )
 
 func InAgentSession() bool {
+	return markedAgentEnvironment(os.Getenv)
+}
+
+// InAgentEnvironment runs the same guard on an explicit child environment.
+// Nil means the child inherits the current process environment.
+func InAgentEnvironment(environment []string) bool {
+	if environment == nil {
+		return InAgentSession()
+	}
+	return markedAgentEnvironment(func(name string) string {
+		prefix := name + "="
+		for i := len(environment) - 1; i >= 0; i-- {
+			if strings.HasPrefix(environment[i], prefix) {
+				return strings.TrimPrefix(environment[i], prefix)
+			}
+		}
+		return ""
+	})
+}
+
+func markedAgentEnvironment(getenv func(string) string) bool {
 	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv} {
-		if strings.TrimSpace(os.Getenv(name)) != "" {
+		if strings.TrimSpace(getenv(name)) != "" {
 			return true
 		}
 	}

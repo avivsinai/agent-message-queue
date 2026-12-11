@@ -417,6 +417,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		if line := contestedWords(*c); line != "" {
 			c.Facts = append(c.Facts, line)
 		}
+		noteUnresolvedTrailer(c, in)
 		c.Stage, c.StageSince = stage, since
 		c.OpenedAt = openedAt(c.Items)
 		if c.Summary == "" {
@@ -480,6 +481,7 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		if line := contestedWords(c); line != "" {
 			c.Facts = append(c.Facts, line)
 		}
+		noteUnresolvedTrailer(&c, in)
 		m.Forge = append(m.Forge, c)
 	}
 	attachEpics(m)
@@ -502,6 +504,51 @@ func buildFlow(m *Model, forge []Item, in Input, observed map[string]time.Time) 
 		}
 		m.Flow = append(m.Flow, v)
 	}
+}
+
+// noteUnresolvedTrailer annotates only a PR that stayed on its own card.
+func noteUnresolvedTrailer(c *Card, in Input) {
+	if len(c.Items) != 1 || ForgeType(c.Items[0]) != ForgePullRequest {
+		return
+	}
+	if line := unresolvedTrailerWords(c.Items[0], in); line != "" {
+		c.Facts = append(c.Facts, line)
+	}
+}
+
+// unresolvedTrailerWords names an unresolved same-work claim without joining
+// it. Only a complete beads read proves that the named bead does not exist.
+func unresolvedTrailerWords(it Item, in Input) string {
+	var ref Ref
+	for _, relation := range it.Relations {
+		if relation.Kind == RelationSameWork && relation.Basis == "pr_trailer" && relation.To.Kind == RefBead {
+			ref = relation.To
+			break
+		}
+	}
+	if ref.ID == "" {
+		return ""
+	}
+	// Do not consult in.Known here: CommitState retains statuses across
+	// acquisitions, so a bead removed by the latest complete read can remain
+	// known. Current BeadIDs distinguishes an existing but contested bead
+	// (which correctly stays on its own PR card) from positive absence.
+	complete := false
+	for _, nr := range in.Results {
+		if nr.Name != "beads" {
+			continue
+		}
+		if nr.Result.BeadIDs[ref.ID] != "" {
+			return ""
+		}
+		if beadsComplete(nr.Result) {
+			complete = true
+		}
+	}
+	if !complete {
+		return "Bead: " + ref.ID + " is unverified; tracker coverage is incomplete."
+	}
+	return "Bead: " + ref.ID + " is not in the tracker; edit the PR trailer to name an existing bead."
 }
 
 // contestedWords is the one contested-claim line for every face: a same-work

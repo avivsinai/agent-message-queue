@@ -165,6 +165,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		active := map[string]bool{}
+		seenActiveSilentSeat := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
 			if err := plan.Store.writeDelivered(delivered); err != nil {
 				return err
@@ -199,6 +200,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return pullResult{lead: lead, item: item, err: err}
 		})
 		for _, problem := range problems {
+			if !stale && dormantProblem(report.Model, problem, now) {
+				// Dormancy suppresses delivery, not incident identity or ledger
+				// retention. Check keeps every obligation and its owner remedy.
+				active[problem.Incident()] = true
+				continue
+			}
+			if !stale && !activeProblemVisible(problem, seenActiveSilentSeat) {
+				continue
+			}
 			if problem.Kind == ProblemReadyQueueLow && !plan.hasOwnIdleSeat(problem) {
 				// This lead has no idle seat to load. The global floor check
 				// still reports other sessions' idle seats.
@@ -242,7 +252,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			active[incident] = true
 			if plan.AfterServiceGap {
 				switch problem.Kind {
-				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed:
+				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed, ProblemSeatWakeDead:
 					continue
 				}
 			}
@@ -309,6 +319,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			case ProblemNewsOverdue:
 				recipients = plan.newsOverdueRecipients(problem)
+			case ProblemSeatWakeDead:
+				// A dead wake cannot read a seat nudge: the notice belongs
+				// to the configured floor recipients (the owner/lead), and
+				// the owner is always included so the fleet never stays
+				// dark unnoticed.
+				recipients = plan.Recipients
+				if !slices.Contains(recipients, reservedHuman) {
+					recipients = append(slices.Clone(recipients), reservedHuman)
+				}
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
@@ -368,6 +387,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				incident := problem.Incident()
+				if dormantProblem(report.Model, problem, now) {
+					active[incident] = true
+					continue
+				}
 				if active[incident] && (slices.Contains(plan.Recipients, reservedHuman) || slices.Contains(plan.Recipients, st.Handle)) {
 					// The ordinary recipient loop already attempted the owner this pass.
 					continue
@@ -445,13 +468,20 @@ func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 func isSeatNotice(kind ProblemKind) bool {
 	switch kind {
 	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
-		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork:
+		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork,
+		ProblemSeatWakeDead:
 		return true
 	}
 	return false
 }
 
 func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
+	if problem.Kind == ProblemSeatWakeDead {
+		// A base-session (empty) wake incident still belongs to the seats'
+		// own base root: every named observer would otherwise alert on it.
+		// Only the observer running without --session owns that delivery.
+		return problem.Session == plan.Session
+	}
 	return problem.Session == "" || problem.Session == plan.Session
 }
 
@@ -567,6 +597,12 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
 		"--kind", "status", "--labels", "floor", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}
+	if recipient == reservedHuman && plan.Sender == reservedHuman {
+		// Only the owner-run floor self-copy needs the escape: board and
+		// owner on one host send to the same mailbox intentionally. Any
+		// other sender must keep the ordinary self-send refusal.
+		argv = append(argv, "--allow-self")
+	}
 	if _, err := in.WithInput(strings.NewReader(text)).Run(ctx, plan.Env.Dir, argv); err != nil {
 		return fmt.Errorf("floor notice to %s: %w", recipient, err)
 	}

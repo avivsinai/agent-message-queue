@@ -303,6 +303,10 @@ type RosterEntry struct {
 	// JSON; zero when no record exists. It is fixed at start and never
 	// refreshed by a wake, so it is a fact, though not work.
 	StartedAt time.Time `json:"started_at,omitzero"`
+	// LaunchIdentityConflict records disagreeing who/doctor launch
+	// incarnations. It suppresses model confirmation without erasing an
+	// independent team declaration or inventing a lower time bound.
+	LaunchIdentityConflict bool `json:"launch_identity_conflict,omitempty"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`
@@ -404,6 +408,13 @@ type AMQContext struct {
 	Conversations []Conversation `json:"conversations,omitempty"`
 }
 
+// ClaudeUnboundList is structured fresh-reader evidence that a list needs
+// an owner binding. Legacy display text never creates this record.
+type ClaudeUnboundList struct {
+	Home string `json:"home"`
+	List string `json:"list"`
+}
+
 // Result is one source read.
 type NativeScope struct {
 	Complete        bool   `json:"complete"`
@@ -411,12 +422,13 @@ type NativeScope struct {
 }
 
 type Result struct {
-	NativeScopes map[string]NativeScope `json:"native_scopes,omitempty"`
-	Namespace    string                 `json:"namespace,omitempty"`
-	Items        []Item
-	Roster       []RosterEntry
-	AMQ          *AMQContext
-	Status       SourceStatus
+	NativeScopes       map[string]NativeScope `json:"native_scopes,omitempty"`
+	UnboundClaudeLists []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
+	Namespace          string                 `json:"namespace,omitempty"`
+	Items              []Item
+	Roster             []RosterEntry
+	AMQ                *AMQContext
+	Status             SourceStatus
 	// ReadFailed is true when the read of this source failed in this pass
 	// (for several homes, at least one home read failed); its cards may be
 	// from an earlier pass or absent. A healthy partial or unavailable

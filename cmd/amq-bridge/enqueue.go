@@ -131,5 +131,5 @@ func rejectPromptControlledEnqueueFlags(args []string) error {
 }
 
 func usageError(format string, args ...any) error {
-	return fmt.Errorf("%s", fmt.Sprintf(format, args...))
+	return commandError{code: 2, err: fmt.Errorf("%s", fmt.Sprintf(format, args...))}
 }

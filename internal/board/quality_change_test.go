@@ -73,6 +73,12 @@ func TestQualityChangeEvaluation(t *testing.T) {
 		{name: "full complete window", now: started.Add(48 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 30, WindowFindings: 6, WindowComplete: true, TasksSinceStart: 30}, verified: true, rate: 0.2, due: true},
 		{name: "no measured tasks", now: started.Add(48 * time.Hour), metrics: QualityChangeMetrics{WindowComplete: true}},
 		{name: "fourteen days", now: started.Add(14 * 24 * time.Hour), metrics: QualityChangeMetrics{WindowComplete: true}, due: true},
+		{name: "in progress", now: started.Add(2 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 24, WindowFindings: 6, WindowComplete: true, TasksSinceStart: 24}},
+		{name: "unsettled tasks wait", now: started.Add(48 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 29, WindowFindings: 29, WindowComplete: true, TasksSinceStart: 29, pendingReviews: 1}},
+		{name: "one unsettled task is excluded after grace", now: started.Add(120 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 29, WindowFindings: 29, WindowComplete: true, TasksSinceStart: 29, pendingReviews: 1}, verified: true, rate: 1},
+		{name: "four unsettled tasks stay unknown", now: started.Add(120 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 26, WindowFindings: 26, WindowComplete: true, TasksSinceStart: 26, pendingReviews: 4}},
+		{name: "fourteen days with measured tasks", now: started.Add(14 * 24 * time.Hour), metrics: QualityChangeMetrics{WindowTasks: 4, WindowFindings: 1, WindowComplete: true, TasksSinceStart: 4}, verified: true, rate: 0.25, due: true},
+		{name: "clock before start", now: started, metrics: QualityChangeMetrics{}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -88,6 +94,9 @@ func TestQualityChangeEvaluation(t *testing.T) {
 			}
 			if !test.verified && got.Current.Rate != nil {
 				t.Fatalf("unverified current rate = %v", *got.Current.Rate)
+			}
+			if test.metrics.pendingReviews == 4 && qualityReviewStatus(got.Current, false) != "unknown (4 tasks not settled)" {
+				t.Fatalf("excess unsettled status = %q", qualityReviewStatus(got.Current, false))
 			}
 		})
 	}

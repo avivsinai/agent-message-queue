@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Tag to publish skills from (e.g. v0.28.9)"
+        description: "Immutable source tag vX.Y.Z; select the default branch in Use workflow from"
         required: true
         type: string
       alias-from-skill:
@@ -25,6 +25,28 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
+      - name: Require current workflow tooling
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          if [[ "$REF_TYPE" != branch || "$REF_NAME" != "$DEFAULT_BRANCH" ]]; then
+            echo "ERROR: workflow ref '$REF_NAME' ($REF_TYPE) is not the default branch. Select '$DEFAULT_BRANCH' in Actions > Use workflow from; enter the immutable source tag only in the tag input."
+            exit 1
+          fi
+
+      - name: Resolve version from tag
+        id: version
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ ! "$INPUT_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "ERROR: tag must be vX.Y.Z with a stable numeric version" >&2
+            exit 1
+          fi
+          echo "version=${INPUT_TAG#v}" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: refs/tags/${{ inputs.tag }}
@@ -37,7 +59,7 @@ jobs:
           sparse-checkout: scripts/publish-skild-skills.sh
           sparse-checkout-cone-mode: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
 
@@ -51,17 +73,6 @@ jobs:
           umask 077
           mkdir -p ~/.skild
           printf '%s' "$SKILD_AUTH_JSON" > ~/.skild/registry-auth.json
-
-      - name: Resolve version from tag
-        id: version
-        run: |
-          TAG="${{ inputs.tag }}"
-          VERSION="${TAG#v}"
-          echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$' || {
-            echo "ERROR: version '$VERSION' is not semver"
-            exit 1
-          }
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Verify release metadata
         run: ./scripts/check-release-version.sh "${{ steps.version.outputs.version }}"

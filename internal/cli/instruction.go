@@ -53,6 +53,8 @@ func runInstruction(args []string) error {
 		return printGroupUsage(findCommand("instruction"))
 	}
 	switch args[0] {
+	case "answer":
+		return runInstructionAnswer(args[1:])
 	case "show":
 		return runInstructionShow(args[1:])
 	case "promote":

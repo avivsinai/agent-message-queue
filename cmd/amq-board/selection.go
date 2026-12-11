@@ -46,7 +46,7 @@ func writeSelection(ctx context.Context, w io.Writer, state board.Snapshot, m bo
 	if !asJSON {
 		return board.WriteCardText(w, m, card, redirected)
 	}
-	out := map[string]any{"task": card}
+	out := map[string]any{"task": board.PublicCard(m, card)}
 	if id != task {
 		out["redirected_from"] = task
 	}
@@ -113,9 +113,21 @@ func taskMatchFor(c board.Card, id string) taskMatch {
 func taskCard(m board.Model, id string) (board.Card, error) {
 	best := noTaskMatch
 	matches := make(map[string]board.Card)
+	anchors := map[string][]string{}
+	for _, entry := range m.Catalogue {
+		for _, anchor := range entry.AdmissionAnchors {
+			anchors[anchor] = append(anchors[anchor], entry.ID)
+		}
+	}
 	visit := func(cards []board.Card) {
 		for _, c := range cards {
 			rank := taskMatchFor(c, id)
+			if rank == noTaskMatch && slices.Contains(anchors[id], c.ID) {
+				rank = matchReference
+			}
+			if rank == noTaskMatch && slices.Contains(board.PublicCard(m, c).Aliases, id) {
+				rank = matchAlias
+			}
 			if rank == noTaskMatch || rank > best {
 				continue
 			}

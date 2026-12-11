@@ -1,8 +1,8 @@
 <section class="view" id="view-{{.ID}}" data-view="{{.ID}}" aria-labelledby="heading-{{.ID}}"{{if .WriteToken}} data-write-token="{{.WriteToken}}"{{end}}>
   <div class="view-heading"><h1 id="heading-{{.ID}}">{{.Title}}</h1></div>
-  {{if .WriteToken}}<form data-add-order hidden><label>New standing order<textarea name="text" rows="3" required></textarea></label> <button type="submit">Add order</button><p role="status"></p></form>{{end}}
+  {{if .WriteToken}}<form data-add-order hidden><label>New standing order<textarea name="text" rows="3" required></textarea></label> <label>Audience<select name="audience_kind"><option value="">All seats in this project</option><option value="role">Role</option><option value="session">Session</option></select></label> <label>Role or session name<input name="audience_name" autocomplete="off"></label> <button type="submit">Add order</button><p role="status"></p></form>{{end}}
   <div class="work-list">{{range .Data}}
-    <article class="strip"><div class="item-main"><p class="order-body">{{.Body}}</p><p class="item-meta">{{.Sender}} · <time datetime="{{.Created}}">{{.Created}}</time></p>
+    <article class="strip"><div class="item-main"><p class="order-body">{{.Body}}</p><p class="item-meta">{{.Audience}} · {{.Sender}} · <time datetime="{{.Created}}">{{.Created}}</time></p>
     {{if $.WriteToken}}<form data-withdraw-order="{{.Key}}" hidden><button type="submit">Withdraw order</button><p role="status"></p></form>{{end}}</div></article>
   {{else}}<div class="empty"><h2>No active standing orders.</h2></div>{{end}}</div>
 </section>

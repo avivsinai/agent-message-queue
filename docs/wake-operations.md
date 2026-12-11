@@ -999,13 +999,19 @@ extension is loaded; without it pi gets the plain doorbell.
 ## Live settings
 
 A running wake reads its policy values each time it uses them: `debounce`,
-`hold_normal`, `hold_low`, `preview_len`, `bell`, `defer_while_input`,
+`re_ring_after`, `hold_normal`, `hold_low`, `preview_len`, `bell`, `defer_while_input`,
 `input_quiet_for`, `input_guard`, `input_stale_for`, `input_poll_interval`,
 `input_max_hold`, `interrupt`, `interrupt_label`, `interrupt_priority`,
 `interrupt_notice`, `interrupt_cooldown`, `inject_timeout`, `self_upgrade`,
 `held_notice`, `hook_doorbell`, and `attended`. Each policy key has a flag
 with `-` in
 place of `_`.
+
+`re_ring_after` (flag `--re-ring-after`) defaults to `3m`. After a terminal
+write to a bridgeless pi seat, an undrained message gets one full doorbell at
+that delay, then the cohort parks. Draining the message cancels the re-ring.
+Set it to `0` to disable the re-ring. Editing the delay re-times a pending
+re-ring without a restart.
 
 [Wake settings files](configuration.md#wake-settings-files) owns file format,
 trust, precedence, identity exceptions, reload timing, and start/resume

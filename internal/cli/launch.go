@@ -432,6 +432,7 @@ func sessionLaunchRequest(projectRoot, session string, deliveryRoot *fsq.Deliver
 		HostIdentity:     host,
 		NativeConversationInspectors: map[string]launch.NativeConversationInspector{
 			launch.ClaudeProvider: remoteadoption.NewClaude(),
+			launch.PiProvider:     remoteadoption.NewPi(),
 		},
 	}
 	return request, nil

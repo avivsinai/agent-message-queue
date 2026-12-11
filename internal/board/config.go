@@ -85,13 +85,14 @@ type rawConfig struct {
 	Identities *struct {
 		GitHub map[string]string `json:"github"`
 	} `json:"identities"`
-	LivenessWindow   *string `json:"liveness_window"`
-	StaleAfter       *string `json:"stale_after"`
-	ReadyGrace       *string `json:"ready_grace"`
-	ShippedWindow    *string `json:"shipped_window"`
-	DialogWait       *string `json:"dialog_wait"`
-	ObligationMaxAge *string `json:"obligation_max_age"`
-	DecidedWindow    *string `json:"decided_window"`
+	LivenessWindow   *string        `json:"liveness_window"`
+	StaleAfter       *string        `json:"stale_after"`
+	ReadyGrace       *string        `json:"ready_grace"`
+	ShippedWindow    *string        `json:"shipped_window"`
+	DialogWait       *string        `json:"dialog_wait"`
+	ObligationMaxAge *string        `json:"obligation_max_age"`
+	DecidedWindow    *string        `json:"decided_window"`
+	OwnerAudit       *rawOwnerAudit `json:"owner_audit"`
 	Sources          *struct {
 		Beads  *bool `json:"beads"`
 		GitHub *bool `json:"github"`
@@ -100,6 +101,11 @@ type rawConfig struct {
 		GitHub *rawGitHub `json:"github"`
 	} `json:"forges"`
 	Providers []rawProvider `json:"providers"`
+}
+
+type rawOwnerAudit struct {
+	Enabled     bool `json:"enabled"`
+	MaxFindings *int `json:"max_findings"`
 }
 
 type rawGitHub struct {
@@ -213,6 +219,17 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 			cfg.GitHubIdentities[strings.ToLower(login)] = handle
 		}
 	}
+	if audit := raw.OwnerAudit; audit != nil {
+		maxFindings := 5
+		if audit.MaxFindings != nil {
+			maxFindings = *audit.MaxFindings
+		}
+		if maxFindings < 1 || maxFindings > 10 {
+			warn("%s: owner_audit.max_findings must be between 1 and 10; owner_audit ignored", path)
+		} else {
+			cfg.Board.OwnerAudit = OwnerAuditSettings{Enabled: audit.Enabled, MaxFindings: maxFindings}
+		}
+	}
 	applyShared(cfg, raw, path, warn)
 	if g := githubOf(raw); g != nil && g.ReviewRoutes != nil {
 		cfg.Board.ReviewRoutes = make(map[string]string)
@@ -265,6 +282,9 @@ func applyUser(cfg *FileConfig, raw rawConfig, path string, warn func(string, ..
 }
 
 func applyProject(cfg *FileConfig, raw rawConfig, path string, warn func(string, ...any)) {
+	if raw.OwnerAudit != nil {
+		warn("%s: owner_audit may be set only in the user file; ignored", path)
+	}
 	if raw.HasSuggestions {
 		cfg.Deprecations = append(cfg.Deprecations, path+": suggestions were removed in this release; the section is ignored")
 	}
