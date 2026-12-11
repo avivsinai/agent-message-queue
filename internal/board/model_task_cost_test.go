@@ -743,8 +743,8 @@ func TestModelTaskCostDeliveryRecipientIsLead(t *testing.T) {
 
 func TestModelTaskCostDispatchCloseRejectsConflictingRefs(t *testing.T) {
 	f := newModelTaskCostFixture(t)
-	f.event("close-a-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-close-a"}, "alpha-1")
-	f.event("close-b-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-close-b"}, "alpha-1")
+	f.event("close-a-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "task-close-a"}, "alpha-1")
+	f.event("close-b-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "task-close-b"}, "alpha-1")
 	f.event("close-conflict", "alpha", "alpha-lead", "decision", 6, map[string]any{"dispatch_finish": "withdrawn"}, "alpha-1")
 	key := f.state.BaseRoot + "#close-conflict"
 	message := f.state.Messages[key]
@@ -753,7 +753,7 @@ func TestModelTaskCostDispatchCloseRejectsConflictingRefs(t *testing.T) {
 	index := newModelCostEventIndex(f.state.Messages)
 	root := filepath.Join(f.state.BaseRoot, "alpha")
 	worker := modelCostSeatKey{root: root, seat: usage.RosterKey{Session: "alpha", Handle: "alpha-1"}}
-	for _, id := range []string{"t-close-a", "t-close-b"} {
+	for _, id := range []string{"task-close-a", "task-close-b"} {
 		if !index.isBad(modelCostTaskKey{root: root, id: id}, worker) {
 			t.Fatalf("conflicting close did not fail closed for %s", id)
 		}
