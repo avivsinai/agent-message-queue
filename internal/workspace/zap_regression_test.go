@@ -1,6 +1,7 @@
 package workspace
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,29 +62,144 @@ func TestZapImportRefusesCaseFoldCollision(t *testing.T) {
 	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
 		t.Fatalf("export: %v", err)
 	}
-	// Craft: add Untracked.txt alongside untracked.txt.
+	// Craft an artifact that also carries Untracked.txt alongside
+	// untracked.txt by adding a second file entry to the manifest.
 	manifest := zapReadManifest(t, artifact)
-	id := manifest.Worktrees[0].ID
-	// The export collision check should have caught this, but if somehow
-	// both names are in the manifest, import must also refuse.
-	_ = id
-	// Export already refuses; this test documents the import-side guard
-	// exists via zapRefuseNameCollisions in zapValidatePickedPaths.
+	entry := &manifest.Worktrees[0]
+	entry.Files = append(entry.Files, ZapWorktreeFile{
+		Path:   "Untracked.txt",
+		Mode:   "100644",
+		SHA256: entry.Files[0].SHA256,
+		Size:   entry.Files[0].Size,
+	})
+	crafted := filepath.Join(t.TempDir(), "crafted.tar")
+	zapRewriteManifest(t, artifact, crafted, manifest)
+	dest := zapInitRepo(t)
+	_, err := ZapWorktreeImport(ctx, dest, crafted, nil, map[string]string{entry.ID: filepath.Join(dest, "wt")})
+	if err == nil || !strings.Contains(err.Error(), "NAME_COLLISION") {
+		t.Fatalf("import with case-fold collision = %v, want NAME_COLLISION", err)
+	}
 }
 
 // TestZapImportRefusesHEADBranch proves the P2 ruling: branch = "HEAD"
 // is refused as ambiguous.
 func TestZapImportRefusesHEADBranch(t *testing.T) {
-	if zapValidBranch("HEAD") {
-		t.Fatal("HEAD must not be a valid branch name")
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	for _, name := range []string{"HEAD", "head", "Head", "foo.", `a\b`, "@"} {
+		if err := zapCheckBranch(ctx, repo, name); err == nil {
+			t.Fatalf("branch %q must be refused", name)
+		}
 	}
-	if zapValidBranch("head") {
-		t.Fatal("head (case-insensitive) must not be a valid branch name")
+}
+
+// TestZapImportRefusesPickedWithoutAt proves a picked worktree id
+// without --at refuses with AT_REQUIRED.
+func TestZapImportRefusesPickedWithoutAt(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "picked")
+	zapWrite(t, filepath.Join(wt, "file.txt"), "data\n", 0o644)
+	artifact := filepath.Join(t.TempDir(), "zap.tar")
+	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+		t.Fatalf("export: %v", err)
 	}
-	if zapValidBranch("foo.") {
-		t.Fatal("trailing dot must not be a valid branch name")
+	manifest := zapReadManifest(t, artifact)
+	id := manifest.Worktrees[0].ID
+	dest := zapInitRepo(t)
+	_, err := ZapWorktreeImport(ctx, dest, artifact, []string{id}, nil)
+	if err == nil || !strings.Contains(err.Error(), "AT_REQUIRED") {
+		t.Fatalf("import without --at = %v, want AT_REQUIRED", err)
 	}
-	if zapValidBranch(`a\b`) {
-		t.Fatal("backslash must not be a valid branch name")
+}
+
+// TestZapImportRefusesUnknownAt proves an unknown --at id exits with
+// a usage error (exit 2), not action-required (exit 6).
+func TestZapImportRefusesUnknownAt(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "known")
+	zapWrite(t, filepath.Join(wt, "file.txt"), "data\n", 0o644)
+	artifact := filepath.Join(t.TempDir(), "zap.tar")
+	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	dest := zapInitRepo(t)
+	manifest := zapReadManifest(t, artifact)
+	realID := manifest.Worktrees[0].ID
+	_, err := ZapWorktreeImport(ctx, dest, artifact, nil, map[string]string{realID: "wt", "nonexistent": "wt2"})
+	if err == nil {
+		t.Fatal("import with unknown --at must fail")
+	}
+	var usage *zapActionRequired
+	if !errors.As(err, &usage) || usage.Code != "USAGE" {
+		t.Fatalf("unknown --at error = %v, want USAGE", err)
+	}
+}
+
+// TestZapImportRefusesMismatchedOIDLength proves a 64-hex OID in a
+// SHA-1 repo is refused.
+func TestZapImportRefusesMismatchedOIDLength(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "oidlen")
+	zapWrite(t, filepath.Join(wt, "file.txt"), "data\n", 0o644)
+	artifact := filepath.Join(t.TempDir(), "zap.tar")
+	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	manifest := zapReadManifest(t, artifact)
+	// Replace a 40-hex OID with a 64-hex OID.
+	manifest.Worktrees[0].HeadOID = strings.Repeat("a", 64)
+	crafted := filepath.Join(t.TempDir(), "crafted.tar")
+	zapRewriteManifest(t, artifact, crafted, manifest)
+	dest := zapInitRepo(t)
+	_, err := ZapWorktreeImport(ctx, dest, crafted, nil, map[string]string{manifest.Worktrees[0].ID: filepath.Join(dest, "wt")})
+	if err == nil || !strings.Contains(err.Error(), "OID length") {
+		t.Fatalf("import with 64-hex OID = %v, want OID length refusal", err)
+	}
+}
+
+// TestZapExportOmitsAlternateAMQRoot proves that an alternate AMQ root
+// subtree (meta/config.json + agents/) is excluded from the export.
+func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
+	ctx := zapTestContext(t)
+	repo := zapInitRepo(t)
+	wt := zapAddWorktree(t, repo, "altroot")
+	// Create an alternate AMQ root inside the worktree.
+	altDir := filepath.Join(wt, "altroot")
+	if err := os.MkdirAll(filepath.Join(altDir, "meta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(altDir, "agents", "bob", "inbox", "new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zapWrite(t, filepath.Join(altDir, "meta", "config.json"), "{}\n", 0o644)
+	zapWrite(t, filepath.Join(altDir, "agents", "bob", "inbox", "new", "m"), "msg\n", 0o644)
+	// Also create a normal file that must be exported.
+	if err := os.MkdirAll(filepath.Join(wt, "src", "agents"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zapWrite(t, filepath.Join(wt, "src", "agents", "x.go"), "package agents\n", 0o644)
+	artifact := filepath.Join(t.TempDir(), "zap.tar")
+	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	manifest := zapReadManifest(t, artifact)
+	for _, f := range manifest.Worktrees[0].Files {
+		if strings.HasPrefix(f.Path, "altroot/") {
+			t.Fatalf("altroot path %q must not be exported", f.Path)
+		}
+	}
+	// src/agents/x.go must NOT be omitted (it's not an AMQ root).
+	found := false
+	for _, f := range manifest.Worktrees[0].Files {
+		if f.Path == "src/agents/x.go" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal("src/agents/x.go must be exported (not an AMQ root)")
 	}
 }

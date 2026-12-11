@@ -245,6 +245,42 @@ func zapIsAMQRoot(dir string) bool {
 	return zapFileExists(filepath.Join(dir, "meta", "config.json")) && zapFileExists(filepath.Join(dir, "agents"))
 }
 
+// zapFindAMQRoots walks the worktree and returns slash-relative paths of
+// directories that hold AMQ root storage (both meta/config.json and
+// agents/ on disk).
+func zapFindAMQRoots(worktree string) []string {
+	var roots []string
+	_ = filepath.WalkDir(worktree, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if name == ".git" || name == "node_modules" {
+			return filepath.SkipDir
+		}
+		if zapIsAMQRoot(path) {
+			rel, relErr := filepath.Rel(worktree, path)
+			if relErr == nil && rel != "." {
+				roots = append(roots, filepath.ToSlash(rel))
+			}
+			return filepath.SkipDir // don't descend into AMQ roots
+		}
+		return nil
+	})
+	return roots
+}
+
+// zapUnderAMQRoot reports whether a slash path falls under any of the
+// given AMQ root prefixes.
+func zapUnderAMQRoot(name string, roots []string) bool {
+	for _, root := range roots {
+		if strings.HasPrefix(name, root+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // zapSnapshotWorktree refuses unsafe states, then records the worktree's
 // HEAD, index tree, and working bytes.
 func zapSnapshotWorktree(ctx context.Context, repoRoot, worktree, tx string) (*ZapWorktreeEntry, error) {
@@ -451,10 +487,17 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 			modes[field] = ""
 		}
 	}
+	// Find alternate AMQ root subtrees so their storage stays out of the
+	// export (P1a). An AMQ root has both meta/config.json and agents/.
+	amqRoots := zapFindAMQRoots(worktree)
 	names := make([]string, 0, len(modes))
 	for name := range modes {
 		// Membership applies to every selected worktree, at any depth.
 		if zapMembershipExcluded(name) {
+			continue
+		}
+		// Exclude paths under any AMQ root subtree.
+		if zapUnderAMQRoot(name, amqRoots) {
 			continue
 		}
 		names = append(names, name)

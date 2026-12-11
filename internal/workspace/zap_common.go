@@ -47,7 +47,9 @@ var (
 // zapValidateManifest checks every field that later becomes a Git ref,
 // object name, or staging path before the import has any repository effect.
 // Validation covers unpicked entries too: the bundle fetch names their refs.
-func zapValidateManifest(manifest *ZapWorktreeManifest) error {
+// Branch names go through git check-ref-format --branch against the
+// destination repo.
+func zapValidateManifest(ctx context.Context, repoRoot string, manifest *ZapWorktreeManifest) error {
 	tx := zapManifestTx(manifest)
 	if !strings.HasPrefix(manifest.BundleRef, zapRefNamespace) || !zapTxPattern.MatchString(tx) {
 		return zapRefuse("ARTIFACT_CORRUPT", "manifest bundle ref must be refs/amq-zap/<32 lowercase hex>")
@@ -65,8 +67,8 @@ func zapValidateManifest(manifest *ZapWorktreeManifest) error {
 			return zapRefuse("ARTIFACT_CORRUPT", "worktree %s has a malformed head or index object id", entry.ID)
 		}
 		if entry.Branch != "" {
-			if !zapValidBranch(entry.Branch) {
-				return zapRefuse("ARTIFACT_CORRUPT", "worktree %s has an invalid branch name", entry.ID)
+			if err := zapCheckBranch(ctx, repoRoot, entry.Branch); err != nil {
+				return err
 			}
 			if branches[entry.Branch] {
 				return zapRefuse("BRANCH_CONFLICT", "branch %s occurs in more than one selected worktree", entry.Branch)
@@ -77,36 +79,21 @@ func zapValidateManifest(manifest *ZapWorktreeManifest) error {
 	return nil
 }
 
-func zapValidBranch(branch string) bool {
+func zapCheckBranch(ctx context.Context, repoRoot, branch string) error {
 	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, "\x00\r\n\t ") {
-		return false
+		return zapRefuse("ARTIFACT_CORRUPT", "invalid branch name %q", branch)
 	}
-	if strings.EqualFold(branch, "HEAD") {
-		return false
+	if strings.EqualFold(branch, "HEAD") || branch == "@" {
+		return zapRefuse("ARTIFACT_CORRUPT", "branch name %q is not allowed", branch)
 	}
-	if strings.HasSuffix(branch, ".") {
-		return false
+	out, err := runZapGit(ctx, repoRoot, "check-ref-format", "--branch", branch)
+	if err != nil {
+		return zapRefuse("ARTIFACT_CORRUPT", "worktree branch %q is not a valid ref: %v", branch, err)
 	}
-	if strings.ContainsRune(branch, '\\') {
-		return false
+	if strings.TrimSpace(out.String()) != branch {
+		return zapRefuse("ARTIFACT_CORRUPT", "branch %q is a shorthand (expanded to %q)", branch, strings.TrimSpace(out.String()))
 	}
-	ref := zapBranchRef(branch)
-	if len(ref) >= 256 || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") ||
-		strings.HasSuffix(ref, ".lock") || strings.Contains(ref, "//") ||
-		strings.Contains(ref, "@{") || strings.Contains(ref, "..") {
-		return false
-	}
-	for _, part := range strings.Split(ref, "/") {
-		if part == "" || part == "@" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") || strings.EqualFold(part, ".git") {
-			return false
-		}
-	}
-	for _, r := range ref {
-		if r < 0x20 || r == 0x7f || strings.ContainsRune("~^:?*[", r) {
-			return false
-		}
-	}
-	return true
+	return nil
 }
 
 // ZapUsageError builds a typed usage refusal the command layer reports.

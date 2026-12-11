@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -32,7 +33,7 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	if err != nil {
 		return nil, err
 	}
-	if err := zapValidateManifest(manifest); err != nil {
+	if err := zapValidateManifest(ctx, repoRoot, manifest); err != nil {
 		return nil, err
 	}
 	if err := zapCheckBundleDigest(bundle, manifest); err != nil {
@@ -81,7 +82,7 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 			}
 		}
 		if !found {
-			return nil, zapRefuse("UNKNOWN_AT", "--at: unknown worktree id %q", id)
+			return nil, ZapUsageError(fmt.Sprintf("--at: unknown worktree id %q", id))
 		}
 	}
 	// The lock precedes every repository effect, including the bundle fetch.
@@ -759,7 +760,7 @@ func zapRefuseParentSymlinks(repoRoot, dest string) error {
 func zapValidateOIDLengths(ctx context.Context, repoRoot string, manifest *ZapWorktreeManifest) error {
 	out, err := runZapGit(ctx, repoRoot, "rev-parse", "--show-object-format")
 	if err != nil {
-		return nil // older git: assume SHA-1 (40 hex)
+		return zapRefuse("NOT_A_REPOSITORY", "cannot read object format of %s: %v", repoRoot, err)
 	}
 	format := strings.TrimSpace(out.String())
 	wantLen := 40
