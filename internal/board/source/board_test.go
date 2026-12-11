@@ -506,7 +506,7 @@ func TestBoardSourceDefects(t *testing.T) {
 			name: "failed env degrades the source and keeps its data",
 			fail: map[string]error{"amq env --json": errors.New("amq env: config unreadable")},
 			check: func(t *testing.T, m board.Model) {
-				if s := source_(m, "amq"); s.Status != board.StatusDegraded || s.ReadFailed || !strings.Contains(s.Detail, "env failed") {
+				if s := source_(m, "amq"); s.Status != board.StatusDegraded || s.ReadFailed || !strings.Contains(s.Detail, "config unreadable") {
 					t.Errorf("amq source = %s %q", s.Status, s.Detail)
 				}
 				if _, ok := cardsByRef(m)[refT5]; !ok {

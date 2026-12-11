@@ -16,6 +16,19 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 )
 
+type publicErrorCache struct{ err error }
+
+func (publicErrorCache) Get(source.CacheKey, time.Time, time.Duration) ([]byte, time.Time, bool) {
+	return nil, time.Time{}, false
+}
+func (publicErrorCache) Last(source.CacheKey) ([]byte, time.Time, bool) {
+	return nil, time.Time{}, false
+}
+func (c publicErrorCache) Put(source.CacheKey, time.Time, []byte) error { return c.err }
+func (publicErrorCache) Locked(_ source.CacheKey, _ func() bool, fn func() error) error {
+	return fn()
+}
+
 type publicErrorRunner func([]string) ([]byte, error)
 
 func (f publicErrorRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
@@ -27,6 +40,16 @@ func (f publicErrorRunner) RunLimited(_ context.Context, _ string, argv []string
 }
 
 func requirePublicSourceDetail(t *testing.T, name string, result board.Result, want, private string) {
+	t.Helper()
+	checkPublicSourceDetail(t, name, result, want, private, true)
+}
+
+func requirePublicSourcePrivacy(t *testing.T, name string, result board.Result, want, private string) {
+	t.Helper()
+	checkPublicSourceDetail(t, name, result, want, private, false)
+}
+
+func checkPublicSourceDetail(t *testing.T, name string, result board.Result, want, private string, everywhere bool) {
 	t.Helper()
 	if result.Detail != want {
 		t.Fatalf("public detail = %q, want %q", result.Detail, want)
@@ -49,13 +72,31 @@ func requirePublicSourceDetail(t *testing.T, name string, result board.Result, w
 		t.Fatal(err)
 	}
 	for face, data := range map[string][]byte{"model.json": modelJSON, "pane.json": paneJSON, "check": checkJSON} {
-		if !bytes.Contains(data, []byte(want)) {
+		if everywhere && !bytes.Contains(data, []byte(want)) {
 			t.Errorf("%s does not carry the fixed reason %q", face, want)
 		}
 		if bytes.Contains(data, []byte(private)) {
 			t.Errorf("%s exposes private path %q", face, private)
 		}
 	}
+}
+
+func TestGitHubErrorsUseFixedPublicReasons(t *testing.T) {
+	const private = "/private/project/cache.json"
+	t.Run("query", func(t *testing.T) {
+		result := (source.GitHub{}).Build(nil, []string{"octo-org/demo"}, time.Now(), errors.New("open "+private+": permission denied"))
+		requirePublicSourceDetail(t, "github", result, "gh api graphql failed", private)
+	})
+	t.Run("cache write", func(t *testing.T) {
+		g := source.GitHub{Repos: []string{"octo-org/demo"}, Account: "octo-owner", Cache: publicErrorCache{err: errors.New("open " + private + ": permission denied")}}
+		result := g.Read(context.Background(), board.Env{Now: time.Now, Run: publicErrorRunner(func(argv []string) ([]byte, error) {
+			if argv[0] == "gh" {
+				return []byte(`{"data":{"viewer":{"login":"octo-owner"},"r0":{}}}`), nil
+			}
+			return nil, errors.New("no origin")
+		})})
+		requirePublicSourcePrivacy(t, "github", result, "cache not written", private)
+	})
 }
 
 func TestBeadsErrorsUseFixedPublicReasons(t *testing.T) {
