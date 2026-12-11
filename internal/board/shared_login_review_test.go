@@ -50,7 +50,9 @@ func TestSharedLoginReviewNeedsAttributionAtExactHead(t *testing.T) {
 		return slices.ContainsFunc(radarProblems(m, m.Config, now), func(p Problem) bool { return p.Kind == ProblemPRUnreviewed })
 	}
 	builder := Owner{Kind: OwnerAgent, Handle: "builder", Session: "s1"}
-	at := func(seat, commit string) Evidence { return Evidence{Field: "sharedLoginReview", Value: commit, Text: seat} }
+	at := func(seat, commit string) Evidence {
+		return Evidence{Field: "sharedLoginReview", Value: commit, Text: seat}
+	}
 
 	for _, row := range []struct {
 		name     string
