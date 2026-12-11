@@ -159,6 +159,9 @@ exec /bin/sleep 60
 	if !slices.Equal(sourceAgents, []string{"user", "worker"}) {
 		t.Fatalf("source inherited a seat outside the worker-only launch: %v", sourceAgents)
 	}
+	// The execution wrapper can save the conversation before the provider
+	// process writes its argv. Observe the fresh argv before stopping it.
+	waitForProviderArgv(t, providerLog, "--session-id "+conversation.ID)
 	stopServer()
 	// Review of PR #2056 CI: this preflight must use the named-session
 	// pin, not the base-root runner with an empty session pin.
@@ -203,20 +206,26 @@ exec /bin/sleep 60
 	if result := submitOwnerLaunch(t.Context(), f.store, f.env, state, q, func(_ context.Context) bool { return true }); result.Reason != "" || result.Outcome != "started" {
 		t.Fatalf("board resume = %+v", result)
 	}
+	log := waitForProviderArgv(t, providerLog, "--resume "+conversation.ID)
+	if !strings.Contains(string(log), "--session-id "+conversation.ID) {
+		t.Fatalf("fresh provider argv is missing after resume = %q", log)
+	}
+}
+
+func waitForProviderArgv(t *testing.T, path, want string) []byte {
+	t.Helper()
+	deadline := time.Now().Add(3 * time.Second)
 	var log []byte
-	deadline = time.Now().Add(3 * time.Second)
+	var err error
 	for {
-		log, err = os.ReadFile(providerLog)
-		if err == nil && strings.Contains(string(log), "--resume "+conversation.ID) {
-			break
+		log, err = os.ReadFile(path)
+		if err == nil && strings.Contains(string(log), want) {
+			return log
 		}
 		if time.Now().After(deadline) {
-			break
+			t.Fatalf("provider argv waiting for %q = %q, %v", want, log, err)
 		}
 		time.Sleep(50 * time.Millisecond)
-	}
-	if err != nil || !strings.Contains(string(log), "--session-id "+conversation.ID) || !strings.Contains(string(log), "--resume "+conversation.ID) {
-		t.Fatalf("provider argv after resume wait = %q, %v", log, err)
 	}
 }
 
