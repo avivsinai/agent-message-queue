@@ -210,8 +210,10 @@ func TestPublicClaudeBindingCommandExecutesInProject(t *testing.T) {
 		t.Fatalf("printed binding command: %v\n%s", err, out)
 	}
 	wantKey := ClaudeListKey(home, fixtureClaudeList)
-	if strings.TrimSpace(string(out)) != wantKey {
-		t.Fatalf("binding command output = %q, want %q", out, wantKey)
+	printed := strings.TrimSpace(string(out))
+	wantPrinted := PublicClaudeBindingKey(wantKey)
+	if printed != wantPrinted || strings.Contains(printed, home) || strings.Contains(printed, fixtureClaudeList) {
+		t.Fatalf("binding command output = %q, want public key %q without raw values", out, wantPrinted)
 	}
 	bound, err := store.Read()
 	if err != nil {
