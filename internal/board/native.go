@@ -1,6 +1,8 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"path/filepath"
@@ -36,6 +38,74 @@ func CanonicalClaudeList(home, list string) (string, string, error) {
 	}
 	return real, ClaudeListKey(real, list), nil
 }
+
+const claudeTasksSource = "claude-tasks"
+
+// opaqueContainerRef publishes a stable identifier for a non-empty native
+// container. The ref kind, source kind and NUL separators make the hash input
+// unambiguous. The same raw container keeps the same first 12 hexadecimal
+// characters in every public representation.
+func opaqueContainerRef(source, raw string) Ref {
+	const kind = "container"
+	sum := sha256.Sum256([]byte(kind + "\x00" + source + "\x00" + raw))
+	return Ref{Kind: kind, ID: hex.EncodeToString(sum[:6])}
+}
+
+func isOpaqueContainerID(raw string) bool {
+	if len(raw) != 12 || strings.ToLower(raw) != raw {
+		return false
+	}
+	_, err := hex.DecodeString(raw)
+	return err == nil
+}
+
+// opaqueNativeNamespace removes the complete machine-local namespace. Its
+// source prefix keeps the public namespace self-describing, while the opaque
+// suffix preserves joins without exposing a config home or list ID.
+func opaqueNativeNamespace(source, namespace string) (string, bool) {
+	if suffix, ok := strings.CutPrefix(namespace, source+":"); ok && isOpaqueContainerID(suffix) {
+		return namespace, true
+	}
+	switch source {
+	case claudeTasksSource:
+		var key [2]string
+		if json.Unmarshal([]byte(namespace), &key) != nil || !nativeName.MatchString(key[1]) || len(key[1]) > 256 {
+			return namespace, false
+		}
+		return source + ":" + opaqueContainerRef(source, namespace).ID, true
+	case "codex-goals":
+		if strings.TrimSpace(namespace) == "" || hasControl(namespace) {
+			return namespace, false
+		}
+		return source + ":" + opaqueContainerRef(source, namespace).ID, true
+	default:
+		return namespace, false
+	}
+}
+
+// opaqueContainerAlias rewrites the exact source:<namespace>:<task-id> form
+// produced by nativeAlias. The public namespace includes its source prefix,
+// so the resulting alias is source:<opaque>:<task-id>, not a duplicate source.
+func opaqueContainerAlias(alias string) string {
+	source, rest, ok := strings.Cut(alias, ":")
+	if !ok || source != claudeTasksSource && source != "codex-goals" {
+		return alias
+	}
+	separator := strings.LastIndexByte(rest, ':')
+	if separator < 0 || !nativeName.MatchString(rest[separator+1:]) || len(rest[separator+1:]) > 256 {
+		return alias
+	}
+	namespace := rest[:separator]
+	if isOpaqueContainerID(namespace) {
+		return alias
+	}
+	namespace, ok = opaqueNativeNamespace(source, namespace)
+	if !ok {
+		return alias
+	}
+	return namespace + rest[separator:]
+}
+
 func nativeAlias(source string, item Item) (string, bool) {
 	if item.Namespace == "" || item.Ref.ID == "" || strings.TrimSpace(item.Title) == "" || hasControl(item.Namespace+item.Ref.ID) {
 		return "", false
@@ -49,7 +119,7 @@ func nativeAlias(source string, item Item) (string, bool) {
 		if item.Ref.Kind != "codex-goal" || !ValidHarnessID(item.Ref.ID) || !ValidHarnessID(item.Container) {
 			return "", false
 		}
-	case "claude-tasks":
+	case claudeTasksSource:
 		if item.Ref.Kind != "claude-task" || !nativeName.MatchString(item.Ref.ID) {
 			return "", false
 		}

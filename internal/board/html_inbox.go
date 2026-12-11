@@ -12,6 +12,13 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
+func actionButtonLabel(action Action, label string) string {
+	if hint := action.ProjectHint(); hint != "" {
+		return label + " (" + hint + ")"
+	}
+	return label
+}
+
 // pageInbox is the Inbox view: the headline sentence, the first viewLimit
 // owner items in the model's order (blocking first, then oldest), and the
 // owner's unread mail. More counts the items not shown, so the page does not
@@ -19,7 +26,8 @@ import (
 type pageInbox struct {
 	Headline, More string
 	Count          int
-	Items          []pageInboxItem
+	Items          []inboxTemplateItem
+	Older          *pageOlderObligations
 	Answered       []pageAnswered
 	Decided        []pageDecided
 	DecidedWindow  string
@@ -31,6 +39,26 @@ type pageInbox struct {
 	MaxAge  string
 	// shown holds the anchors of the rendered items.
 	shown map[string]bool
+}
+
+type inboxTemplateItem struct {
+	pageInboxItem
+	WriteToken  string
+	AnswerLimit string
+}
+
+type pageOlderObligations struct {
+	Window       string
+	Total        int
+	Owner        []inboxTemplateItem
+	Live         int
+	OffOrDormant int
+	Unknown      int
+	Agents       []OlderAgent
+}
+
+func newInboxTemplateItem(it OwnerItem, now time.Time, writeToken string, answerLimit string) inboxTemplateItem {
+	return inboxTemplateItem{pageInboxItem: buildInboxItem(it, now), WriteToken: writeToken, AnswerLimit: answerLimit}
 }
 
 // pageAnswered is one closed-history row: the chosen words, when, and the
@@ -162,7 +190,7 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 		pd.OverruleKey = rec.ID
 	}
 	for _, a := range rec.Overrule {
-		pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command})
+		pd.Buttons = append(pd.Buttons, pageButton{Label: actionButtonLabel(a, a.Label), Command: a.Command})
 		pd.Commands = append(pd.Commands, a)
 	}
 	if rec.Read != nil {
@@ -180,7 +208,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 			blocking++
 		}
 		if i < viewLimit {
-			item := buildInboxItem(it, now)
+			item := newInboxTemplateItem(it, now, "", answerTextLimit())
 			p.shown[item.ID] = true
 			p.Items = append(p.Items, item)
 		}
@@ -218,6 +246,13 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	for _, mail := range inbox.Mail {
 		pm := pageMail{ID: inboxAnchor("mail/" + mail.Session), Session: clean(sessionLabel(mail.Session)), Counts: pluralize(mail.Unread, "unread message") + ", oldest " + age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
 		p.Mail = append(p.Mail, pm)
+	}
+	if inbox.Older != nil {
+		older := &pageOlderObligations{Window: formatConfiguredDuration(inbox.Older.Window), Total: inbox.Older.Total, Live: inbox.Older.Live, OffOrDormant: inbox.Older.OffOrDormant, Unknown: inbox.Older.Unknown, Agents: inbox.Older.Agents}
+		for _, it := range inbox.Older.Owner {
+			older.Owner = append(older.Owner, newInboxTemplateItem(it, now, "", answerTextLimit()))
+		}
+		p.Older = older
 	}
 	if inbox.OldMail != nil {
 		om := &pageOldMail{
@@ -361,7 +396,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		if len(it.Options) > 0 {
 			label = "Copy free answer"
 		}
-		pi.Buttons = append(pi.Buttons, pageButton{Label: label, Command: a.Command})
+		pi.Buttons = append(pi.Buttons, pageButton{Label: actionButtonLabel(a, label), Command: a.Command})
 		pi.Commands = append(pi.Commands, a)
 	}
 	pi.Commands = append(pi.Commands, acknowledge...)

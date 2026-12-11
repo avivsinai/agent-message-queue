@@ -214,6 +214,11 @@ func openDirectoryWatch(paths []string) (directoryWatch, error) {
 	return &liveDirectoryWatch{watcher}, nil
 }
 
+type validatedWatchDirectories struct {
+	root boardContext
+	dirs watchDirectories
+}
+
 type watchTiming struct {
 	lastEventPass time.Time
 	debounceUntil time.Time
@@ -261,6 +266,7 @@ type eventScheduler struct {
 	watchErr     <-chan error
 	lastCause    string
 	watchPaths   []string
+	validated    *validatedWatchDirectories
 	mailboxFacts map[string]mailboxFacts
 	timing       watchTiming
 	mailboxes    map[string]bool
@@ -281,12 +287,14 @@ func (s *eventScheduler) report(format string, args ...any) {
 	}
 }
 
+var errWatchMembershipUncertain = errors.New("AMQ session membership is incomplete; retaining the last validated directory watch")
+
 func (s *eventScheduler) failCause(cause string) {
 	if cause == s.lastCause {
 		return
 	}
 	s.lastCause = cause
-	s.report("amq-board: directory watch unavailable; a full pass runs each minute until it works again: %s", cause)
+	s.report("amq-board: directory watch unavailable; a full pass runs each minute until it works again: %s\n", cause)
 }
 
 func causeOfWatchError(err error) string {
@@ -374,6 +382,7 @@ func (s *eventScheduler) closeWatch() {
 	}
 	s.watcher, s.events, s.watchErr = nil, nil, nil
 	s.watchPaths, s.mailboxes, s.mailboxFacts = nil, nil, nil
+	s.validated = nil
 }
 
 func (s *eventScheduler) readAllMailboxFacts() map[string]mailboxFacts {
@@ -399,14 +408,34 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		s.closeWatch()
 		return err
 	}
+	if root.RootID == "" || root.BaseRootID == "" || state.BaseRootID == "" || root.BaseRootID != state.BaseRootID || root.BaseRoot != state.BaseRoot {
+		s.closeWatch()
+		return errors.New("watch publication and pinned root identities disagree")
+	}
+	if partialAMQRead(state) {
+		if s.validated == nil || s.watcher == nil {
+			s.closeWatch()
+			return errors.New("AMQ session membership has not been validated for this root and identity")
+		}
+		if !sameWatchRoot(s.validated.root, root, state) {
+			s.closeWatch()
+			return errors.New("AMQ session membership root or identity changed during a partial read")
+		}
+		// A partial AMQ pass cannot validate or invalidate membership. Keep
+		// only the currently open, previously validated watcher. The caller's
+		// uncertainty error schedules a full pass every minute.
+		s.mailboxes = s.validated.dirs.Mailboxes
+		return errWatchMembershipUncertain
+	}
 	dirs, err := WatchDirectories(state, root, s.run.store.Dir)
 	if err != nil {
 		s.closeWatch()
 		return err
 	}
-	if s.watcher != nil && sameWatchDirectories(s.watchPaths, dirs.Paths) && maps.Equal(s.mailboxes, dirs.Mailboxes) {
+	if s.watcher != nil && s.validated != nil && sameWatchRoot(s.validated.root, root, state) && sameWatchDirectories(s.watchPaths, dirs.Paths) && maps.Equal(s.mailboxes, dirs.Mailboxes) {
 		s.lastCause = ""
 		s.mailboxes = dirs.Mailboxes
+		s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
 		return nil
 	}
 	s.closeWatch()
@@ -417,7 +446,23 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
 	s.watchPaths, s.mailboxes = dirs.Paths, dirs.Mailboxes
 	s.lastCause = ""
+	s.validated = &validatedWatchDirectories{root: root, dirs: dirs}
 	return nil
+}
+
+func partialAMQRead(state board.Snapshot) bool {
+	for _, result := range state.Input.Results {
+		if result.Name == "amq" && result.Result.ReadFailed {
+			return true
+		}
+	}
+	return false
+}
+
+func sameWatchRoot(validated, current boardContext, state board.Snapshot) bool {
+	return current.BaseRoot == state.BaseRoot && current.Root == validated.Root && current.BaseRoot == validated.BaseRoot &&
+		current.RootID != "" && current.RootID == validated.RootID && current.BaseRootID != "" && current.BaseRootID == validated.BaseRootID &&
+		state.BaseRootID != "" && state.BaseRootID == current.BaseRootID
 }
 
 func (s *eventScheduler) close() { s.closeWatch() }

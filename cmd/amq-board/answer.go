@@ -97,6 +97,12 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if err := board.CheckFreshnessAt(state, cfg.Board, now, fresh); err != nil {
 		return refuse("update first: the published view is stale")
 	}
+	switch q.Action {
+	case "answer", "overrule", "withdraw-order":
+		if raw, ok := state.ResolvePublicMessageKey(q.Item); ok {
+			q.Item = raw
+		}
+	}
 	model := state.ProjectFresh(cfg.Board, now, version, fresh)
 	delivery, err := planOwnerMessage(store.BaseRoot, state, model, q)
 	if err != nil {
@@ -125,7 +131,11 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 			return refuse(err.Error())
 		}
 	case "overrule":
-		if err := source.CheckDecisionNotAnswered(ctx, env, delivery.question, state.Messages[q.Item]); err != nil {
+		message, ok := state.MessageForPublicKey(q.Item)
+		if !ok {
+			return refuse("message not found: " + q.Item)
+		}
+		if err := source.CheckDecisionNotAnswered(ctx, env, delivery.question, message); err != nil {
 			return refuse(err.Error())
 		}
 	}
@@ -151,7 +161,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		Outbox     struct{ Written bool }
 	}
 	if err != nil || json.Unmarshal(raw, &report) != nil || report.ID == "" || !report.Outbox.Written || report.InReplyTo != delivery.opener || report.Thread != delivery.thread || !slices.Equal(report.To, []string{delivery.recipient}) {
-		read, _ := board.ShowThread(delivery.root, delivery.thread)
+		read, _ := board.ShowThread(delivery.root, delivery.session, delivery.thread)
 		return board.AnswerResult{CheckThread: read.Command}
 	}
 	return board.AnswerResult{ID: report.ID, Recipient: delivery.recipient}
@@ -166,12 +176,35 @@ type ownerMessage struct {
 }
 
 func planOwnerMessage(base string, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
+	switch q.Action {
+	case "answer", "overrule", "withdraw-order":
+		if _, ok := state.ResolvePublicMessageKey(q.Item); !ok {
+			return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
+		}
+	}
 	if q.Action == "add-order" || q.Action == "withdraw-order" {
 		m := ownerMessage{root: base, thread: board.OrdersThread, recipient: thread.HumanHandle, body: q.Text}
 		label := board.StandingOrderLabel
 		m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", thread.HumanHandle, "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", m.thread}
+		context := map[string]any{}
+		if q.AudienceRole != "" {
+			context[board.OrderAudienceRoleKey] = q.AudienceRole
+		}
+		if q.AudienceSession != "" {
+			context[board.OrderAudienceSessionKey] = q.AudienceSession
+		}
+		if q.Action == "add-order" && len(context) != 0 {
+			raw, err := json.Marshal(context)
+			if err != nil {
+				return ownerMessage{}, err
+			}
+			m.argv = append(m.argv, "--context", string(raw))
+		}
 		if q.Action == "withdraw-order" {
-			i := slices.IndexFunc(model.Orders, func(order board.StandingOrder) bool { return order.Key == q.Item })
+			i := slices.IndexFunc(model.Orders, func(order board.StandingOrder) bool {
+				raw, ok := state.ResolvePublicMessageKey(order.Key)
+				return ok && raw == q.Item
+			})
 			if i < 0 {
 				return ownerMessage{}, errors.New("standing order is no longer active")
 			}
@@ -181,7 +214,11 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		m.argv = append(m.argv, "--labels", label, "--json")
 		return m, nil
 	}
-	if why := board.CheckDecisionUsable(state.Messages[q.Item]); why != "" {
+	message, ok := state.MessageForPublicKey(q.Item)
+	if !ok {
+		return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
+	}
+	if why := board.CheckDecisionUsable(message); why != "" {
 		return ownerMessage{}, fmt.Errorf("its decision block is not valid: %s", why)
 	}
 	plan, body, err := q.Select(model.Inbox)

@@ -3,6 +3,7 @@ package board
 import (
 	"cmp"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -14,17 +15,18 @@ import (
 
 // OwnerItem is one thing that waits on the owner.
 type OwnerItem struct {
-	ruling   bool
-	question *QuestionPlan
-	ID       string     `json:"id"`   // the card or request it links to
-	Kind     string     `json:"kind"` // question, review_request, todo, bead, task
-	Bead     string     `json:"bead,omitempty"`
-	Title    string     `json:"title"`
-	Summary  string     `json:"summary,omitempty"`
-	From     string     `json:"from,omitempty"`
-	Since    time.Time  `json:"since"`
-	ReplyBy  *time.Time `json:"reply_by,omitempty"`
-	Blocking bool       `json:"blocking"`
+	ruling     bool
+	question   *QuestionPlan
+	messageKey string     // exact private selection key; never serialized
+	ID         string     `json:"id"`   // the card or request it links to
+	Kind       string     `json:"kind"` // question, review_request, todo, bead, task
+	Bead       string     `json:"bead,omitempty"`
+	Title      string     `json:"title"`
+	Summary    string     `json:"summary,omitempty"`
+	From       string     `json:"from,omitempty"`
+	Since      time.Time  `json:"since"`
+	ReplyBy    *time.Time `json:"reply_by,omitempty"`
+	Blocking   bool       `json:"blocking"`
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.
@@ -60,11 +62,12 @@ type OwnerOption struct {
 // overrule, inside the decided window. A record asks for nothing: it never
 // counts as waiting.
 type DecidedRecord struct {
-	ID      string    `json:"id"`
-	Title   string    `json:"title"`
-	Summary string    `json:"summary,omitempty"`
-	From    string    `json:"from,omitempty"`
-	Since   time.Time `json:"since"`
+	messageKey string    // exact private selection key; never serialized
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	Summary    string    `json:"summary,omitempty"`
+	From       string    `json:"from,omitempty"`
+	Since      time.Time `json:"since"`
 
 	Options []OwnerOption `json:"options,omitempty"`
 	// Decided is the option taken; NotTaken holds the options the owner can
@@ -126,6 +129,38 @@ type OwnerOldMail struct {
 	Rows              []OwnerMail `json:"rows,omitempty"`
 }
 
+// OlderObligations is a folded view of unresolved requests older than the
+// configured reduction window. It is presentation only: these records never
+// enter the current waiting count, Floor alerts, open work, or owed mail.
+// Live means the station has a live wake; OffOrDormant includes unknown
+// station evidence is accounted separately; neither state claims retirement.
+type OlderObligations struct {
+	Window       string       `json:"window"`
+	Total        int          `json:"total"`
+	Owner        []OwnerItem  `json:"owner,omitempty"`
+	Live         int          `json:"live"`
+	OffOrDormant int          `json:"off_or_dormant"`
+	Unknown      int          `json:"unknown"`
+	Agents       []OlderAgent `json:"agents,omitempty"`
+}
+
+// OlderAgent groups older unresolved obligations by the full participant
+// identity, rather than by a bare handle shared across sessions or projects.
+type OlderSeatState string
+
+const (
+	OlderSeatLive         OlderSeatState = "live"
+	OlderSeatOffOrDormant OlderSeatState = "off_or_dormant"
+	OlderSeatUnknown      OlderSeatState = "unknown"
+)
+
+type OlderAgent struct {
+	Participant Participant    `json:"participant"`
+	Count       int            `json:"count"`
+	Live        bool           `json:"live"`
+	State       OlderSeatState `json:"state"`
+}
+
 // Inbox is the owner's queue: items, blocking first, then oldest first; the
 // decisions recorded without the owner inside the decided window, newest
 // first; a closed group of recently answered questions with their receipt
@@ -137,10 +172,11 @@ type Inbox struct {
 	Decided  []DecidedRecord `json:"decided,omitempty"`
 	// DecidedWindow is the window the list was built with, so a face can
 	// label it without reading the configuration.
-	DecidedWindow time.Duration `json:"-"`
-	Mail          []OwnerMail   `json:"mail,omitempty"`
-	OldMail       *OwnerOldMail `json:"old_mail,omitempty"`
-	MaxAge        string        `json:"mail_max_age,omitempty"`
+	DecidedWindow time.Duration     `json:"-"`
+	Mail          []OwnerMail       `json:"mail,omitempty"`
+	OldMail       *OwnerOldMail     `json:"old_mail,omitempty"`
+	Older         *OlderObligations `json:"older_obligations,omitempty"`
+	MaxAge        string            `json:"mail_max_age,omitempty"`
 }
 
 // buildInbox fills m.Inbox from the one rule of what waits on the owner: the
@@ -151,8 +187,83 @@ type Inbox struct {
 // Decided records the messages that carry a taken option: a record asks for
 // nothing, so it never counts as waiting. Answered questions are likewise
 // closed history, not another obligation.
+func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string) OwnerItem {
+	message := s.messageEnvelope(a.Key)
+	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
+	if isOwnerAuditQuestion(message) {
+		batch, authorized := s.authorizedOwnerAuditQuestion(message)
+		var review *Message
+		if authorized {
+			review = s.reviewForAudit(batch)
+		}
+		switch {
+		case !authorized:
+			it.NoAnswer = "Only the session lead can open an owner review audit."
+		case review == nil:
+			it.NoAnswer = "The retained review is unavailable in this session."
+		default:
+			batch.review = review
+			it.Audit = &batch
+		}
+	}
+	if it.Title == "" {
+		it.Title = a.Kind + " from " + it.From
+	}
+	if !a.ReplyBy.IsZero() {
+		due := a.ReplyBy
+		it.ReplyBy = &due
+	}
+	var labels []string
+	if d, ok, why := readDecision(message); ok {
+		if d.IsOneWayDoor() {
+			it.Door = format.DoorOneWay
+		}
+		it.Blocking, it.Recommended, it.IfLater, it.Why = d.Blocking, d.Recommended, d.IfLater, d.Why
+		for _, o := range d.Options {
+			it.Options = append(it.Options, OwnerOption(o))
+			labels = append(labels, o.Label)
+		}
+	} else if why != "" {
+		it.NoAnswer = format.DecisionNotValidSentence(format.DecisionKey, why)
+	}
+	notValid := it.NoAnswer != ""
+	if a.answer != nil {
+		root := sessionPaths[a.answer.OwnerSession]
+		if root == "" && filepath.IsAbs(baseRoot) {
+			root = filepath.Join(baseRoot, a.answer.OwnerSession)
+		}
+		if root == "" {
+			for _, c := range message.Copies {
+				if c.Session == a.Owner.Session && slices.Contains(c.Agents, reservedHuman) {
+					root = c.Root
+					break
+				}
+			}
+		}
+		if read, ok := ShowThread(root, a.answer.OwnerSession, a.answer.Thread); ok {
+			it.Read = &read
+		}
+		// A not-valid decision block leaves no answer to click: the
+		// owner reads the thread and answers there.
+		if !notValid {
+			it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
+			if a.Owner.Project != "" {
+				it.question = nil
+			}
+		}
+	}
+	return it
+}
+
 func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, sessionPaths map[string]string, peers map[string]bool, cfg Config, now time.Time, decidedWindow time.Duration) {
 	inbox := Inbox{Items: []OwnerItem{}}
+	sessionRoot := func(session string) string {
+		root := sessionPaths[session]
+		if root == "" && filepath.IsAbs(m.BaseRoot) {
+			root = filepath.Join(m.BaseRoot, session)
+		}
+		return root
+	}
 	messages := s.Messages
 	seenTasks := m.SeenTasks
 	if seenTasks == nil {
@@ -178,73 +289,16 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		if !a.Human {
 			continue
 		}
-		message := s.messageEnvelope(a.Key)
-		it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
-		if isOwnerAuditQuestion(message) {
-			batch, authorized := s.authorizedOwnerAuditQuestion(message)
-			var review *Message
-			if authorized {
-				review = s.reviewForAudit(batch)
-			}
-			switch {
-			case !authorized:
-				it.NoAnswer = "Only the session lead can open an owner review audit."
-			case review == nil:
-				it.NoAnswer = "The retained review is unavailable in this session."
-			default:
-				batch.review = review
-				it.Audit = &batch
-			}
-		}
-		if it.Title == "" {
-			it.Title = a.Kind + " from " + it.From
-		}
-		if !a.ReplyBy.IsZero() {
-			due := a.ReplyBy
-			it.ReplyBy = &due
-		}
-		var labels []string
-		if d, ok, why := readDecision(message); ok {
-			if d.IsOneWayDoor() {
-				it.Door = format.DoorOneWay
-			}
-			it.Blocking, it.Recommended, it.IfLater, it.Why = d.Blocking, d.Recommended, d.IfLater, d.Why
-			for _, o := range d.Options {
-				it.Options = append(it.Options, OwnerOption(o))
-				labels = append(labels, o.Label)
-			}
-		} else if why != "" {
-			it.NoAnswer = format.DecisionNotValidSentence(format.DecisionKey, why)
-		}
-		notValid := it.NoAnswer != ""
-		if a.answer != nil {
-			root := sessionPaths[a.answer.OwnerSession]
-			if root == "" {
-				for _, c := range message.Copies {
-					if c.Session == a.Owner.Session && slices.Contains(c.Agents, reservedHuman) {
-						root = c.Root
-						break
-					}
-				}
-			}
-			if read, ok := ShowThread(root, a.answer.Thread); ok {
-				it.Read = &read
-			}
-			// A not-valid decision block leaves no answer to click: the
-			// owner reads the thread and answers there.
-			if !notValid {
-				it.Answer, it.question, it.NoAnswer = AnswerActions(a.answer, peers, root, labels...)
-				if a.Owner.Project != "" {
-					it.question = nil
-				}
-			}
-		}
-		inbox.Items = append(inbox.Items, it)
+		inbox.Items = append(inbox.Items, ownerItemForAsk(s, a, sessionPaths, peers, m.BaseRoot))
 	}
+	// These rows come from obligations already retained by projectAsks.
+	// Their Expired flag is a window fact, not settlement: closed records
+	// stay closed and never acquire a new answer action.
+	inbox.Older = olderObligations(s, m, sessionPaths, peers, cfg)
 	inbox.MaxAge = obligationMaxAgeString(cfg)
 	for _, g := range m.Gates {
 		mail := OwnerMail{Session: g.Session, Unread: g.OpenCount, OldestAgeSeconds: g.OldestAgeSeconds}
-		if read, ok := ReadOwnerMail(g.Session, g.OpenCount); ok {
+		if read, ok := ReadOwnerMail(sessionRoot(g.Session), g.Session, g.OpenCount); ok {
 			mail.Read = &read
 		}
 		inbox.Mail = append(inbox.Mail, mail)
@@ -252,7 +306,7 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 	foldOldMail(&inbox, cfg)
 	for _, rs := range m.Roster {
 		for _, a := range rs.Agents {
-			if d := dialogOwnerItem(a, now, cfg); d != nil {
+			if d := dialogOwnerItem(sessionRoot(a.Session), a, now, cfg); d != nil {
 				inbox.Items = append(inbox.Items, *d)
 			}
 		}
@@ -307,7 +361,7 @@ func answeredItems(messages map[string]Message, receipts map[string]AnswerReceip
 			it.Title = "Question answered"
 		}
 		if validThread(question.Thread) && !hasControl(question.Root) && !hasControl(question.Key) {
-			read := newAction("Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json", "--root", question.Root)
+			read := newProjectAction(question.Root, question.Session, "", "Read exact thread", "amq", "thread", "--id", question.Thread, "--include-body", "--json")
 			it.Read = &read
 		}
 		if receipt, ok := receipts[answer.Key]; ok && receipt.Asker == answer.To[0] && !receipt.ReadAt.IsZero() && !receipt.ReadAt.Before(answeredAt) && !receipt.ReadAt.After(now) {
@@ -542,7 +596,7 @@ func overruleActionsReasoned(m Message, notTaken []string, peers map[string]bool
 // not proof the prompt closed, and its item leaves at the same age at which
 // an unanswered obligation leaves. A seat with no dialog object (an older
 // amq binary) or with state none or not_assessed gives no item.
-func dialogOwnerItem(a RosterAgent, now time.Time, cfg Config) *OwnerItem {
+func dialogOwnerItem(sessionRoot string, a RosterAgent, now time.Time, cfg Config) *OwnerItem {
 	d := a.Dialog
 	if d == nil || (d.State != "open" && d.State != "unconfirmed") {
 		return nil
@@ -581,7 +635,7 @@ func dialogOwnerItem(a RosterAgent, now time.Time, cfg Config) *OwnerItem {
 		Since:    since,
 		Blocking: blocking,
 	}
-	if check, ok := WakeCheck(a.Session, a.Handle); ok {
+	if check, ok := WakeCheck(sessionRoot, a.Session, a.Handle); ok {
 		it.Read = &check
 	}
 	return &it

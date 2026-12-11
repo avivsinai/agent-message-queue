@@ -35,6 +35,7 @@ type AnswerRequest struct {
 	ActionID, Session, Handle, Kind, Generation string
 	Model, CurrentModel                         string
 	Reason, Disposition, PR, Expect             string
+	AudienceRole, AudienceSession               string
 	Context                                     json.RawMessage `json:",omitempty"`
 	Labels                                      []string        `json:",omitempty"`
 }
@@ -78,9 +79,13 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		return q.selectOverrule(inbox)
 	}
 	var match *OwnerItem
-	for i := range inbox.Items {
-		item := &inbox.Items[i]
-		if item.ID != q.Item {
+	items := inbox.Items
+	if inbox.Older != nil {
+		items = append(items, inbox.Older.Owner...)
+	}
+	for i := range items {
+		item := &items[i]
+		if item.ID != q.Item && item.messageKey != q.Item {
 			continue
 		}
 		if match != nil || item.question == nil {
@@ -162,7 +167,7 @@ func (q AnswerRequest) selectOverrule(inbox Inbox) (QuestionPlan, string, error)
 	var match *DecidedRecord
 	for i := range inbox.Decided {
 		rec := &inbox.Decided[i]
-		if rec.ID != q.Item {
+		if rec.ID != q.Item && rec.messageKey != q.Item {
 			continue
 		}
 		if match != nil || rec.OverrulePlan == nil || rec.Replied != "" {
@@ -341,7 +346,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect", "context":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect", "audience_role", "audience_session", "context":
 		default:
 			return AnswerRequest{}, false
 		}
@@ -357,7 +362,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 			return AnswerRequest{}, false
 		}
 		fields[key] = value
-		emptyOptional = emptyOptional || strings.TrimSpace(value) == ""
+		emptyOptional = emptyOptional || (strings.TrimSpace(value) == "")
 	}
 	if t, err := d.Token(); err != nil || t != json.Delim('}') {
 		return AnswerRequest{}, false
@@ -368,7 +373,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	q := AnswerRequest{Action: fields["action"], Item: fields["item"], Option: fields["option"], Text: fields["text"],
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"],
 		Model: fields["model"], CurrentModel: fields["current_model"],
-		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"], Context: rawContext}
+		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"],
+		AudienceRole: fields["audience_role"], AudienceSession: fields["audience_session"], Context: rawContext}
 	// Empty text and current alias are meaningful only to a model request.
 	// Every legacy request keeps its original non-empty field validation.
 	if q.Action != ActionChangeModel && emptyOptional {
@@ -379,7 +385,10 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	if q.Action == "add-order" {
-		return q, q.Item == "" && q.Option == "" && q.Text != "" && q.Disposition == "" && standardFieldsEmpty
+		return q, q.Item == "" && q.Option == "" && q.Text != "" && (q.AudienceRole == "" || q.AudienceSession == "") && validOrderAudience(q.AudienceRole) && validOrderAudience(q.AudienceSession) && standardFieldsEmpty
+	}
+	if q.AudienceRole != "" || q.AudienceSession != "" {
+		return AnswerRequest{}, false
 	}
 	switch q.Action {
 	case "withdraw-order":

@@ -239,6 +239,11 @@ func SelectView(ctx context.Context, id string, s Snapshot, m *Model, bounded bo
 	if err == nil && v.prepare != nil {
 		err = v.prepare(ctx, s, m, bounded)
 	}
+	if err == nil {
+		// View preparation can rebuild message-bearing projections. Reapply
+		// the idempotent public projection after those exact private joins.
+		publicMessageReferences(m)
+	}
 	if m.Coders != nil {
 		linkCoders(m.Coders, viewsForConfig(m.Config).HasView)
 	}
@@ -247,7 +252,7 @@ func SelectView(ctx context.Context, id string, s Snapshot, m *Model, bounded bo
 
 // JSONFields selects the view's fields before publication metadata is added.
 func (v ViewSpec) JSONFields(m Model) map[string]any {
-	out := v.fields(m)
+	out := v.fields(publicPathModel(m))
 	out["view"] = v.ID
 	return out
 }
@@ -318,6 +323,14 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		p.BrandView = p.DefaultView
 	}
 	sections := make([]viewSection, 0, len(views))
+	for i := range p.Inbox.Items {
+		p.Inbox.Items[i].WriteToken = p.WriteToken
+	}
+	if p.Inbox.Older != nil {
+		for i := range p.Inbox.Older.Owner {
+			p.Inbox.Older.Owner[i].WriteToken = p.WriteToken
+		}
+	}
 	for _, v := range views {
 		if v.nav == cliOnly {
 			continue

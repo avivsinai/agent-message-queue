@@ -638,7 +638,9 @@ runs with.
   for weaker unconfirmed claims without matching `queued_doorbell` (including
   idle submissions before `message_start` and older bridges), and
   `turn_running` (`doorbell turn running`) while a matching
-  `doorbell/<attempt>.turn.json` attestation is running. A displaced
+  `doorbell/<attempt>.turn.json` attestation is running. Its age comes from the acceptance time (`started`)
+  or, when that time is unavailable, the last valid turn update (`turn_updated`).
+  A displaced
   generation, dropped follow-up, stale heartbeat, or unrelated cohort never
   keeps a positive queue indication.
 - **Mailbox and owner.** An ownerless wake asks the live bridge serving its
@@ -661,8 +663,9 @@ runs with.
   (`live=false`) while the pi process is still alive holds for one heartbeat
   staleness bound (`5s`) in case the extension is reloading. Once that bound
   passes with no fresh heartbeat, the wake treats the seat as pi with no bridge
-  loaded and uses the terminal path once per cohort with bypass reason
-  `bridge_unloaded` in both the wake log and attempt ledger.
+  loaded and uses the terminal path with one delayed undrained re-ring
+  (default three minutes, `re_ring_after`) before parking the cohort. The
+  bypass reason is `bridge_unloaded` in both the wake log and attempt ledger.
 - **Newer generation supersedes older claims.** A claim belongs to one process
   identity and one session generation. Same-generation claims stay protected
   until their result arrives, the 10-minute ask hold elapses, or the

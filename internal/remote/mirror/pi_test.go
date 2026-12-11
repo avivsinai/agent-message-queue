@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -52,10 +53,18 @@ func TestPiFoldRendersTerminalAndBuzzRuns(t *testing.T) {
 			rec(run, ts+1, "turn_end", ""),
 			rec(run, ts+1, "settled", `,"status":"completed"`))
 	}
+	lines = append(lines,
+		rec("0f1e2d3c-r3", 40, "run_start", ""),
+		rec("0f1e2d3c-r3", 40, "user", `,"text":"message from a teammate"`),
+		rec("0f1e2d3c-r3", 40, "turn_start", ""),
+		rec("0f1e2d3c-r3", 41, "assistant", `,"text":"Done."`),
+		rec("0f1e2d3c-r3", 41, "turn_end", ""),
+		rec("0f1e2d3c-r3", 41, "settled", `,"status":"completed"`))
 	carried := Carried(func(id string) bool { return id == ref })
 	src := SourceFor("pi")
 	var st State
 	var got []string
+	var people []bool
 	for _, l := range lines {
 		var evs []Event
 		st, evs = src.Fold(st, l, carried)
@@ -64,6 +73,7 @@ func TestPiFoldRendersTerminalAndBuzzRuns(t *testing.T) {
 				t.Fatalf("event %s, want only %s", ev.Kind, Ended)
 			}
 			got = append(got, Render(ev.Turn))
+			people = append(people, ev.Turn.Person)
 		}
 	}
 	want := []string{
@@ -71,9 +81,13 @@ func TestPiFoldRendersTerminalAndBuzzRuns(t *testing.T) {
 		"▶ Buzz\n✓ 2s",
 		"▶ AMQ message\n✓ 1s\nDrained.",
 		"▶ AMQ message\n✓ 1s\nDrained.",
+		"▶ message from a teammate\n✓ 1s\nDone.",
 	}
 	if len(got) != len(want) {
 		t.Fatalf("posts = %q, want %q", got, want)
+	}
+	if wantPeople := []bool{true, false, false, false, true}; !slices.Equal(people, wantPeople) {
+		t.Fatalf("Person = %v; want %v", people, wantPeople)
 	}
 	for i := range want {
 		if got[i] != want[i] {

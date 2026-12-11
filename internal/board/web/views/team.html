@@ -27,7 +27,7 @@
           {{range $team.Agents}}<div class="team-agent"><div class="team-agent-line">
             <div class="team-agent-who"><span class="team-agent-name">{{.Handle}}</span><span class="team-model">{{teamRole .}}</span>
               {{if and (ne .Role "lead") (ne .RoleLabel "Coder") .Model}}<span class="team-model">{{.Model}}</span>{{end}}
-              {{if eq .RoleLabel "Coder"}}{{with .ModelIDs}}<span class="team-model">{{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}}</span>{{end}}{{end}}
+              {{if eq .RoleLabel "Coder"}}{{with .ModelIDs}}<span class="team-model">{{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}}</span>{{end}}{{with .ObservedModel}}<span class="team-observed">{{observedModelText .}}</span>{{end}}{{end}}
               {{if teamAskLine .Waiting}}<span class="team-ask-line">{{teamAskLine .Waiting}}</span>{{end}}
               {{if and (eq .State "unknown") .Why}}<span class="team-model">{{.Why}}</span>{{end}}
             </div>

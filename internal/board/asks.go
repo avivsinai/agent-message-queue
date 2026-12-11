@@ -148,7 +148,15 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 		human := ob.Owner.Handle == reservedHuman
 		closedBead := s.closedRequestBead(m) != ""
 		if !human && !closedBead && (m.Kind == "todo" || m.Kind == "review_request") {
+			root := ""
+			for _, copy := range m.Copies {
+				if copy.Session == ob.Owner.Session && slices.Contains(copy.Agents, ob.Owner.Handle) {
+					root = copy.Root
+					break
+				}
+			}
 			openWork = append(openWork, openWorkAsk{
+				root:      root,
 				Key:       key,
 				Kind:      m.Kind,
 				Subject:   m.Subject,

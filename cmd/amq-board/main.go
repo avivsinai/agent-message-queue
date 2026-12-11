@@ -82,42 +82,9 @@ func run(args []string) int {
 
 func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	if len(args) > 0 {
-		switch args[0] {
-		case "statusline":
-			return statusline(args[1:], stdin, stdout)
-		case "suggest", "suggestions", "adopt-suggestion", "ignore-suggestion":
-			fmt.Fprintln(os.Stderr, "amq-board: the local-model suggestions were removed in this release. The CLI exits with code 2. There is no replacement command.")
-			return 2
-		case "consolidate", "move-alias", "adopt":
-			fmt.Fprintln(os.Stderr, "amq-board: this owner writer was removed in this release. Stored historical records remain readable. The CLI exits with code 2.")
-			return 2
-		case "move":
-			fmt.Fprintln(os.Stderr, "amq-board: move was removed in this release. Use detach on the source and attach on the destination. The CLI exits with code 2.")
-			return 2
-		case "retro":
-			return runRetro(args[1:])
-		case "models":
-			return runModels(args[1:])
-		case "check":
-			return runCheck(args[1:])
-		case "sync":
-			return runSync(args[1:])
-		case "classify":
-			fmt.Fprintln(os.Stderr, "amq-board: classify was removed in this release. The CLI exits with code 2. There is no replacement command.")
-			return 2
-		case "service":
-			return service(args[1:])
-		case "admit":
-			fmt.Fprintln(os.Stderr, "amq-board: admit was removed in this release. Stored admitted tasks and authoritatively assigned native task owners stay readable. The CLI exits with code 2.")
-			return 2
-		case "cancel", "reopen":
-			return runOwner(args[0], args[1:])
-		case "attach", "detach", "dismiss", "bind-claude-list", "unbind-claude-list", "catalogue":
-			return runOwner(args[0], args[1:])
+		if code, ok := dispatchBoardCommand(args[0], args[1:], stdin, stdout); ok {
+			return code
 		}
-	}
-	if len(args) > 0 && args[0] == "serve" {
-		return runServe(args[1:])
 	}
 	flags := flag.NewFlagSet("amq-board", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
@@ -442,10 +409,11 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 		read = boardusage.Read
 	}
 	rep := read(cfg, env.Now(), roots, mapping)
+	observations := rep.ModelObservations(mapping)
 	if limits != nil {
 		rep = board.WithPlanLimits(rep, <-limits, env.Now())
 	}
-	return board.WithUsage(m, rep, mapping)
+	return board.WithUsageModelObservations(m, rep, mapping, observations)
 }
 
 // worktreeTimeout bounds the one command usage runs, well inside a source's

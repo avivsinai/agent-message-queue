@@ -121,7 +121,7 @@ func TestNotifyReadyQueueLowUsesRoutedSession(t *testing.T) {
 			plan.Recipients = []string{"lead"}
 			model := Model{Generation: 1, Schema: Schema, PublishedAt: time.Now(), GeneratedAt: time.Now(),
 				Sources:  []SourceView{{Name: "beads", Status: StatusOK}},
-				Stations: []Station{{Session: tc.session, Handle: "own-seat", State: StationQuiet, WorkMeasured: true, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}},
+				Stations: []Station{{Session: tc.session, Handle: "own-seat", State: StationQuiet, Counted: true, WorkMeasured: true, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}},
 			}
 			if tc.session == "s2" {
 				model.Stations = append([]Station{{Session: "s1", Handle: "own-seat", State: StationWorking, EvidenceAt: time.Now(), Wake: StationWake{Live: true}}}, model.Stations...)
@@ -795,8 +795,8 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 		Sources: []SourceView{{Name: "beads", Status: StatusOK}},
 		Columns: []ColumnView{{ID: ColumnUnclaimed, Cards: []Card{card}}},
 		Stations: []Station{
-			{Session: "s1", Handle: "lead", State: StationQuiet, Wake: StationWake{Live: true}},
-			{Session: "s1", Handle: "builder", State: StationQuiet, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "lead", State: StationQuiet, Counted: true, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "builder", State: StationQuiet, Counted: true, Wake: StationWake{Live: true}},
 		},
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
@@ -811,8 +811,17 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	if r.calls[0].argv[5] != "builder" || r.calls[0].body != "run amq dispatch next" {
 		t.Fatalf("seat nudge = to=%q body=%q", r.calls[0].argv[5], r.calls[0].body)
 	}
-	// After ReadyGrace with no claim, escalate once to the lead.
+	// An unreadable live queue must not masquerade as an empty queue and
+	// escalate to the lead. Preserve the seat delivery for the next healthy pass.
 	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
+	pullErr := errors.New("bd ready timed out")
+	plan.PullWork = func(context.Context) (string, string, error) { return "", "", pullErr }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || !errors.Is(report.NoticeErr, pullErr) || len(r.calls) != 1 {
+		t.Fatalf("unreadable queue: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	// After ReadyGrace with no claim, escalate once to the lead.
+	plan.PullWork = func(context.Context) (string, string, error) { return "lead", "demo-r2", nil }
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
 		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
@@ -848,7 +857,7 @@ func TestNotifyIdleSeatReadyWorkUsesDispatchWithoutPull(t *testing.T) {
 		Columns: []ColumnView{{ID: ColumnUnclaimed, Cards: []Card{card}}},
 		Stations: []Station{
 			{Session: "s1", Handle: "lead", State: StationWorking, WorkMeasured: true, EvidenceAt: now, Wake: StationWake{Live: true}},
-			{Session: "s1", Handle: "builder", State: StationQuiet, Wake: StationWake{Live: true}},
+			{Session: "s1", Handle: "builder", State: StationQuiet, Counted: true, Wake: StationWake{Live: true}},
 		},
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
@@ -889,7 +898,7 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	}
 	model := Model{
 		Schema:   Schema,
-		openWork: []openWorkAsk{{Key: "k-1", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
+		openWork: []openWorkAsk{{Key: "/q/base#2026-12-08T20-00-00.000Z_pid1_aaaaaaaa", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
 		Stations: []Station{st},
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
@@ -950,6 +959,41 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 3 {
 		t.Fatalf("ongoing silence after recovery: %+v, calls=%+v", report.Problems, r.calls)
+	}
+}
+
+func TestNotifySilentRequestMigratesLegacyIncidentWithRawKey(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 10, 2, 19, 0, 0, time.UTC)
+	const key = "/q/base#2026-12-10T00-00-00.000Z_pid1_bbbbbbbb"
+	old := deliveredEntry{Incident: `["seat_silent_on_work","s1","builder"]`, To: "builder", Session: "s1"}
+	lead := old
+	lead.To = "lead"
+	sent := now.Add(-plan.Config.ReadyGrace)
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}); err != nil {
+		t.Fatal(err)
+	}
+	model := Model{
+		Stations: []Station{{Session: "s1", Handle: "builder", Counted: true, State: StationQuiet, EvidenceAt: now.Add(-48 * time.Minute), lastReadAt: now.Add(-48 * time.Minute), Wake: StationWake{Live: true}}},
+		openWork: []openWorkAsk{{Key: key, Kind: "todo", Subject: "keep first notice", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
+	}
+	model.GeneratedAt, model.PublishedAt = now, now
+	plan.Projected = func(_ Snapshot, at time.Time) Model { return model }
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
+		t.Fatalf("legacy request replayed on upgrade: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	delivered, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	incident := silentRequestIncident("s1", key, "builder")
+	if _, migrated := delivered[plan.deliveredPair(incident, "builder")]; !migrated {
+		t.Fatalf("legacy reservation did not migrate: %+v", delivered)
 	}
 }
 
@@ -1220,7 +1264,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 			Subject: fmt.Sprintf("Task %02d", i+1),
 			Owner:   Participant{Session: "s2", Handle: "worker"},
 			Opened:  now.Add(-time.Duration(i+1) * time.Hour),
-			inspect: fmt.Sprintf("amq thread --root /base/s2 --agents worker --id work-%02d --message-ids %s --include-body", i+1, id),
+			inspect: wrapProjectCommand("/base/s2", "s2", "", fmt.Sprintf("amq thread --agents worker --id work-%02d --message-ids %s --include-body", i+1, id)),
 		}
 	}
 	model := Model{
@@ -1251,7 +1295,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 	}
 	for _, want := range []string{
 		"s2/worker stopped: model error: 502 no connection to the model service; retry or pick another model in the seat",
-		"Open requests: 18; inspect: amq thread open --root /base/s2 --owed-by worker",
+		"Open requests: 18; inspect: " + wrapProjectCommand("/base/s2", "s2", "", "amq thread open --owed-by worker") + " (" + projectFolderHint + ")",
 	} {
 		if !strings.Contains(body, want) {
 			t.Fatalf("notice body missing %q:\n%s", want, body)
@@ -1271,7 +1315,7 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 		t.Fatalf("check JSON missing full open request count: %s", jsonText)
 	}
 	for i := 1; i <= 18; i++ {
-		if key := fmt.Sprintf("/base#req-%02d", i); !strings.Contains(jsonText, key) {
+		if key := publicMessageKey(fmt.Sprintf("/base#req-%02d", i)); !strings.Contains(jsonText, key) {
 			t.Fatalf("check JSON missing %s", key)
 		}
 	}
@@ -1598,4 +1642,66 @@ func TestModelErrorNoticeUsesDispatchWorkAndSessionQualifiedMoveCommands(t *test
 	if body := modelErrorNoticeBody("worker stopped", Model{openWork: work}, Station{Handle: "worker"}); strings.Contains(body, "dispatch move") || strings.Contains(body, "--session ''") {
 		t.Fatalf("unsafe command for unscoped seat: %s", body)
 	}
+}
+
+// A default-branch merge left its linked bead in progress until the lead
+// found it by hand. A later repair PR can make the accepted merge ambiguous.
+func TestNotifyMergedPRWithInProgressBead(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	now := radarNow
+	plan.Now = func() time.Time { return now }
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-task"}, State: StateActive, Structural: true,
+		Evidence: []Evidence{{Field: "status", Value: "in_progress"}}}
+	merged := Item{Ref: Ref{Kind: RefForge, ID: "github.com/demo/project#12"}, State: StateDone,
+		Relations: []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}},
+		Reason:    Reason{Field: "mergedAt", Since: now.Add(-8 * time.Minute)},
+		Evidence:  []Evidence{{Field: "type", Value: ForgePullRequest}, {Field: "default_base_merge", Value: "true"}}}
+	repair := merged
+	repair.Ref.ID = "github.com/demo/project#15"
+	repair.Reason.Since = now.Add(-5 * time.Minute)
+	s := Snapshot{Generation: 1, PublishedAt: now, Input: Input{Results: []NamedResult{
+		{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{merged, repair}}},
+	}}}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		s.Tasks = map[string]Task{"task": {ID: "task", Title: "Repair", Authority: "beads", Fact: bead}}
+		return s.ProjectCheck(plan.Config, at, Freshness{})
+	}
+	check := func(wantActive bool, wantSent int) {
+		t.Helper()
+		report := Notify(t.Context(), plan)
+		active := slices.ContainsFunc(report.Problems, func(p Problem) bool { return p.Kind == "merged_pr_open_bead" })
+		if report.Err != nil || report.NoticeErr != nil || active != wantActive || len(runner.calls) != wantSent {
+			t.Fatalf("active=%t, sent=%d, want %t/%d; problems=%+v errors=%v/%v", active, len(runner.calls), wantActive, wantSent, report.Problems, report.Err, report.NoticeErr)
+		}
+	}
+	check(false, 0)
+	now = now.Add(3 * time.Minute)
+	check(true, 1)
+	for _, detail := range []string{"demo/project#12", "demo/project#15", "amq dispatch finish demo-task --pr"} {
+		if !strings.Contains(runner.calls[0].body, detail) {
+			t.Fatalf("missing %q in %q", detail, runner.calls[0].body)
+		}
+	}
+	github := &s.Input.Results[1].Result
+	github.ObservedAt = now.Add(-time.Hour)
+	check(false, 1)
+	github.ObservedAt = now
+	github.Coverage.Truncated = 1
+	check(false, 1)
+	github.Coverage.Truncated = 0
+	check(true, 1)
+	github.Items[1].State = StateActive
+	github.Items[1].Reason = Reason{}
+	github.Items[1].Evidence = []Evidence{{Field: "type", Value: ForgePullRequest}}
+	check(false, 1)
+	github.Items = github.Items[:1]
+	check(true, 2)
+	if !strings.Contains(runner.calls[1].body, "amq dispatch finish demo-task --pr 12") {
+		t.Fatal(runner.calls[1].body)
+	}
+	bead.Evidence[0].Value = "closed"
+	bead.State = StateDone
+	check(false, 2)
 }

@@ -328,18 +328,9 @@ func TestCoopInitRejectsPreexistingDefaultSessionSymlink(t *testing.T) {
 	if err := os.Mkdir(outside, 0o700); err != nil {
 		t.Fatalf("create outside target: %v", err)
 	}
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(oldDir)
-		resetAmqrcCache()
-	})
+	t.Cleanup(resetAmqrcCache)
 	resetAmqrcCache()
-	if err := os.Chdir(projectDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(projectDir)
 
 	baseRoot := filepath.Join(projectDir, defaultCoopRoot)
 	if err := os.Mkdir(baseRoot, 0o700); err != nil {
@@ -349,7 +340,7 @@ func TestCoopInitRejectsPreexistingDefaultSessionSymlink(t *testing.T) {
 	if err := os.Symlink(outside, sessionRoot); err != nil {
 		t.Skipf("symlink unsupported: %v", err)
 	}
-	_, err = captureEnvStdout(t, func() error {
+	_, err := captureEnvStdout(t, func() error {
 		return runCoopInitInternal([]string{"--agents", "alice,bob", "--json", "--no-gitignore"}, false)
 	})
 	if err == nil ||
@@ -373,18 +364,9 @@ func TestCoopInitRejectsPreexistingDefaultSessionSymlink(t *testing.T) {
 
 func TestCoopInitDefaultIncludesUser(t *testing.T) {
 	projectDir := t.TempDir()
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(oldDir)
-		resetAmqrcCache()
-	})
+	t.Cleanup(resetAmqrcCache)
 	resetAmqrcCache()
-	if err := os.Chdir(projectDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(projectDir)
 
 	output, err := captureEnvStdout(t, func() error {
 		return runCoopInitInternal([]string{"--json"}, false)
@@ -505,18 +487,9 @@ func TestCoopInitForceUsesRequestedAgents(t *testing.T) {
 func initCoopProjectForTest(t *testing.T, agents string) string {
 	t.Helper()
 	projectDir := t.TempDir()
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(oldDir)
-		resetAmqrcCache()
-	})
+	t.Cleanup(resetAmqrcCache)
 	resetAmqrcCache()
-	if err := os.Chdir(projectDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(projectDir)
 
 	if _, err := captureEnvStdout(t, func() error {
 		return runCoopInitInternal([]string{"--agents", agents, "--json"}, false)
@@ -528,18 +501,9 @@ func initCoopProjectForTest(t *testing.T, agents string) string {
 
 func TestCoopInitNextStepsDefaultAgentsSkipsUser(t *testing.T) {
 	projectDir := t.TempDir()
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(oldDir)
-		resetAmqrcCache()
-	})
+	t.Cleanup(resetAmqrcCache)
 	resetAmqrcCache()
-	if err := os.Chdir(projectDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(projectDir)
 
 	output, err := captureEnvStdout(t, func() error {
 		return runCoopInitInternal(nil, true)
@@ -569,18 +533,9 @@ func TestCoopInitNextStepsDefaultAgentsSkipsUser(t *testing.T) {
 
 func TestCoopInitNoGitignore(t *testing.T) {
 	projectDir := t.TempDir()
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	t.Cleanup(func() {
-		_ = os.Chdir(oldDir)
-		resetAmqrcCache()
-	})
+	t.Cleanup(resetAmqrcCache)
 	resetAmqrcCache()
-	if err := os.Chdir(projectDir); err != nil {
-		t.Fatalf("chdir: %v", err)
-	}
+	t.Chdir(projectDir)
 
 	output, err := captureEnvStdout(t, func() error {
 		return runCoopInitInternal([]string{"--json", "--no-gitignore"}, false)

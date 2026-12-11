@@ -50,7 +50,7 @@ func loadPageTemplate() *template.Template {
 		"roadmapColumns": roadmapColumns,
 		"roadmapColspan": roadmapColspan, "roadmapPieceNote": roadmapPieceNote,
 		"roadmapHasPieces": roadmapHasPieces, "roadmapHasUnreachableRecord": roadmapHasUnreachableRecord,
-		"dispatchWorkArgs": dispatchWorkArgs,
+		"dispatchWorkArgs": dispatchWorkArgs, "observedModelText": observedModelText,
 	}
 	for name, fn := range teamPageFuncs {
 		funcs[name] = fn
@@ -101,6 +101,7 @@ func sha256Base64(s string) string {
 // every value for its context; the model is also embedded once as JSON for
 // scripts that read it. regenerate is the command line the footer offers.
 func WriteHTML(w io.Writer, m Model, regenerate string) error {
+	m = publicPathModel(m)
 	return writePage(w, m, buildPage(m, regenerate), viewsForConfig(m.Config), pageTemplate)
 }
 
@@ -114,6 +115,7 @@ func WriteLiveHTML(w io.Writer, m Model) error {
 }
 
 func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
+	m = publicPathModel(m)
 	p := buildPage(m, "")
 	p.WriteToken = token
 	p.AnswerNotice = answerNotice
@@ -212,7 +214,7 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: m.Dir, GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}}
+	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true
@@ -401,13 +403,13 @@ func buildPage(m Model, regenerate string) pageData {
 	m.Stale = m.Stale || CheckFreshnessAt(Snapshot{Generation: m.Generation, PublishedAt: m.PublishedAt}, m.Config, m.GeneratedAt, m.freshness) != nil
 	now := m.GeneratedAt
 	published := m.PublishedAt
-	if published.IsZero() {
-		published = now
+	generated, confirmed, clock := "", "", "unknown time"
+	if !published.IsZero() {
+		generated = published.Format(time.RFC3339)
+		confirmed = confirmationTime(m).Format(time.RFC3339)
+		clock = published.Local().Format("Jan 2, 15:04 MST")
 	}
-	project := m.Project
-	if project == "" {
-		project = m.Dir
-	}
+	project := projectLabel(m.Project, m.Dir)
 	p := pageData{
 		AnswerLimit:       answerTextLimit(),
 		OwnerSendMaxBytes: answerTextMaxBytes,
@@ -422,14 +424,14 @@ func buildPage(m Model, regenerate string) pageData {
 		CSP:             pageCSP,
 		Project:         clean(project),
 		Health:          HealthLine(m, now),
-		Generated:       published.Format(time.RFC3339),
-		Confirmed:       confirmationTime(m).Format(time.RFC3339),
-		Clock:           published.Local().Format("Jan 2, 15:04 MST"),
+		Generated:       generated,
+		Confirmed:       confirmed,
+		Clock:           clock,
 		Sessions:        pluralize(len(m.Sessions), "session"),
 		RosterNote:      clean(m.RosterNote),
 		Regenerate:      regenerate,
 		Version:         clean(m.Version),
-		Dir:             clean(m.Dir),
+		Dir:             project,
 	}
 	if hasControl(regenerate) {
 		// A line with a control character would not paste as one command.

@@ -75,6 +75,14 @@ var (
 	amqTestDir  string
 )
 
+func amqBoardTestPackageDir() string {
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		panic("amq-board test package source path unavailable")
+	}
+	return filepath.Dir(file)
+}
+
 func buildAMQTestBinary() {
 	amqTestOnce.Do(func() {
 		dir, err := os.MkdirTemp("", "amq-board-test-bin")
@@ -84,8 +92,10 @@ func buildAMQTestBinary() {
 		}
 		amqTestDir = dir
 		exe := filepath.Join(dir, "amq.exe")
-		if out, err := exec.Command("go", "build", "-o", exe, "../amq").CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "build amq for tests: %v: %s\n", err, out)
+		build := exec.Command("go", "build", "-o", exe, "../amq")
+		build.Dir = amqBoardTestPackageDir()
+		if out, err := build.CombinedOutput(); err != nil {
+			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
 			os.Exit(1)
 		}
 		amqTestExe = exe

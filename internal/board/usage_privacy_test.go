@@ -116,6 +116,7 @@ func fixtureNativeSnapshot() Snapshot {
 		Status: StatusOK,
 		Roster: []RosterEntry{{
 			Session: "fixture-coop", Handle: "fixture-coop-1", Harness: usage.Pi,
+			Cwd:     "/fixture/owner/worktrees/aaaaaaaa-0000-4000-8000-000000000001",
 			Counted: true, ValidHandle: true, PresenceSource: "notifier_live", StartedAt: at,
 			HookActivity: &presence.HookActivity{
 				State: "running", ObservedAt: at.Format(time.RFC3339Nano), SessionID: fixtureNativeSessionID,
@@ -238,8 +239,9 @@ func prepareNativeTeam(t *testing.T, snapshot Snapshot, model *Model) {
 		t.Fatalf("Coders fixture is not populated: %+v", model.Coders)
 	}
 	request := model.Coders.Rows[0].ModelRequest
-	if request.CheckThread == "" || !strings.Contains(request.CheckThread, snapshot.BaseRoot) || request.Thread == "" {
-		t.Fatalf("coder fixture lacks its internal root and public thread: %+v", request)
+	if request.CheckThread == "" || strings.Contains(request.CheckThread, snapshot.BaseRoot) ||
+		!strings.Contains(request.CheckThread, "amq env --session "+request.Session) || request.Thread == "" {
+		t.Fatalf("coder fixture lacks its routed public thread or exposes a root: %+v", request)
 	}
 }
 
@@ -265,8 +267,14 @@ func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[strin
 	// The full repository path is approved only for task-detail JSON.
 	repo := "/fixture/native/model-task-repository"
 	history.Tasks[0].Repo = &repo
+	history.Report.QualityChange = &QualityChangeEvaluation{Change: QualityChange{MessageID: "change", Model: "model-a", Miss: "X1", Template: "templates/coder.md", Edit: "Require a failing test."}}
 	changed := markNativeStrings(reflect.ValueOf(history), "ModelHistory", marked).Interface().(ModelHistory)
 	faces["model-history/json"] = func() ([]byte, error) { return json.Marshal(changed) }
+	faces["models-change/text"] = func() ([]byte, error) {
+		var out strings.Builder
+		err := WriteModelsText(&out, Model{Models: &changed.Report})
+		return []byte(out.String()), err
+	}
 }
 
 // The actual server exposes the model report and registered Models page, not
@@ -325,6 +333,35 @@ func TestLaunchSessionPathStaysOutOfEveryPublicFace(t *testing.T) {
 	}
 }
 
+func TestPublicUsageUsesHomeLabelsWithoutChangingPrivatePaths(t *testing.T) {
+	view := fixtureUsageWithNativeIDs()
+	view.Accounts[0].ActiveHomes = []string{"/fixture/owner/worktrees"}
+	data, err := json.Marshal(Model{Usage: view})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("/fixture/owner")) || !bytes.Contains(data, []byte("worktrees")) {
+		t.Fatalf("active homes = %s", data)
+	}
+	if view.Accounts[0].ActiveHomes[0] != "/fixture/owner/worktrees" {
+		t.Fatal("public usage projection changed private account facts")
+	}
+}
+
+func TestPublicUsageLabelsTheCurrentHomeAsHome(t *testing.T) {
+	t.Setenv("HOME", "/fixture/owner")
+	t.Setenv("USERPROFILE", "/fixture/owner")
+	view := fixtureUsageWithNativeIDs()
+	view.Accounts[0].ActiveHomes = []string{"/fixture/owner"}
+	data, err := json.Marshal(Model{Usage: view})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("/fixture/owner")) || !bytes.Contains(data, []byte(`"active_homes":["Home"]`)) {
+		t.Fatalf("current home = %s", data)
+	}
+}
+
 func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	snapshot := fixtureNativeTeamSnapshot(t)
 	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
@@ -368,6 +405,111 @@ func TestNativeIdentifiersStayOutOfEveryPublicFace(t *testing.T) {
 	if model.Stations[0].ModelStop.SessionID != fixtureNativeSessionID ||
 		model.Stations[0].HookActivity.SessionID != fixtureNativeSessionID {
 		t.Fatal("public serialization changed private in-memory facts")
+	}
+}
+
+func TestLaunchWorkingDirectoryStaysOutOfEveryPublicFace(t *testing.T) {
+	snapshot := fixtureNativeTeamSnapshot(t)
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	prepareNativeTeam(t, snapshot, &model)
+	cwd := snapshot.Input.Results[0].Result.Roster[0].Cwd
+	modelCwd, directory := "", ""
+	for _, group := range model.Roster {
+		for _, agent := range group.Agents {
+			if agent.Handle == "fixture-coop-lead" {
+				modelCwd = agent.Cwd
+			}
+		}
+	}
+	for _, agent := range model.TeamPage.Sessions[0].Agents {
+		if agent.Handle == "fixture-coop-lead" {
+			directory = agent.Directory
+		}
+	}
+	if modelCwd != cwd {
+		t.Fatalf("public projection destroyed private routing evidence: got %q, want %q", modelCwd, cwd)
+	}
+	if directory != opaqueContainerRef("cwd", "aaaaaaaa-0000-4000-8000-000000000001").String() {
+		t.Fatalf("working-directory label = %q", directory)
+	}
+	if got := teamCwd("/fixture/owner", "/fixture/owner"); got != "Home" {
+		t.Fatalf("home label = %q", got)
+	}
+	for name, render := range nativeFaceRenderers(model) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		for _, private := range []string{cwd, "/fixture/owner"} {
+			if bytes.Contains(data, []byte(private)) {
+				t.Errorf("%s exposed private roster cwd %q", name, private)
+			}
+		}
+	}
+	data, err := snapshotBytes(&snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(cwd)) {
+		t.Fatal("private snapshot lost the working directory")
+	}
+}
+
+func TestPublicProjectFacesHideRawDirectory(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "private-project")
+	now := time.Now()
+	m := Model{Dir: root, GeneratedAt: now, PublishedAt: now, Config: DefaultConfig()}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(root)) || bytes.Contains(data, []byte(`"dir":`)) {
+		t.Fatalf("model JSON exposes raw directory: %s", data)
+	}
+	pane := ProjectPane(m)
+	if pane.Dir != "private-project" || pane.Project != "private-project" {
+		t.Fatalf("pane labels = %q, %q", pane.Dir, pane.Project)
+	}
+	var text, html strings.Builder
+	if err := WriteText(&text, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHTML(&html, m, ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, out := range map[string]string{"text": text.String(), "html": html.String()} {
+		if strings.Contains(out, root) || !strings.Contains(out, "private-project") {
+			t.Fatalf("%s exposes directory or lacks project label", name)
+		}
+	}
+	for name, render := range nativeFaceRenderers(m) {
+		data, err := render()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(data, []byte(root)) {
+			t.Fatalf("%s exposes raw directory", name)
+		}
+	}
+}
+
+func TestProjectLabelHomeAndNativeDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "owner")
+	t.Setenv("HOME", home)
+	if got := projectLabel("", home); got != "Home" {
+		t.Fatalf("home label = %q", got)
+	}
+	id := "aaaaaaaa-0000-4000-8000-000000000001"
+	native := filepath.Join(t.TempDir(), id)
+	if got, want := projectLabel("", native), opaqueContainerRef("cwd", id).String(); got != want {
+		t.Fatalf("native label = %q, want %q", got, want)
+	}
+	if got := projectLabel("declared", native); got != "declared" {
+		t.Fatalf("declared label = %q", got)
+	}
+	absolute := filepath.Join(t.TempDir(), "absolute-project")
+	if got := projectLabel(absolute, native); got != "absolute-project" {
+		t.Fatalf("absolute project label = %q", got)
 	}
 }
 
