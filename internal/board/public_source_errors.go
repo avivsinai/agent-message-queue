@@ -2,19 +2,32 @@ package board
 
 import (
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	facts "github.com/avivsinai/agent-message-queue/usage"
 )
 
 const (
 	genericSourceFailure   = "source could not be read"
 	genericCoverageFailure = "source coverage unavailable"
 	genericCountFailure    = "mailbox count unavailable"
+	genericLimitFailure    = "plan limit reason unavailable"
 )
 
+var containerRef = regexp.MustCompile(`^container:[0-9a-f]{12}$`)
+
 func publicExitReason(detail, prefix string) bool {
-	if detail == prefix || detail == prefix+": deadline exceeded" || detail == prefix+": context canceled" {
+	if detail == prefix {
 		return true
+	}
+	for _, suffix := range []string{": deadline exceeded", ": context canceled", ": permission denied", ": not found", ": timeout"} {
+		if detail == prefix+suffix {
+			return true
+		}
 	}
 	start := prefix + " (exit "
 	if !strings.HasPrefix(detail, start) || !strings.HasSuffix(detail, ")") {
@@ -24,13 +37,23 @@ func publicExitReason(detail, prefix string) bool {
 	return err == nil && detail == fmt.Sprintf("%s (exit %d)", prefix, code)
 }
 
-// PublicCommandFailureReason preserves a producer's fixed reason and typed
-// facts. Unknown saved text becomes the fixed reason.
-func PublicCommandFailureReason(prefix, detail string) string {
-	if publicExitReason(detail, prefix) {
-		return detail
+func numberedReason(detail, format string) bool {
+	var n int
+	_, err := fmt.Sscanf(detail, format, &n)
+	return err == nil && n >= 0 && detail == fmt.Sprintf(format, n)
+}
+
+func timestampReason(detail, prefix string, nano bool) bool {
+	text, ok := strings.CutPrefix(detail, prefix)
+	if !ok {
+		return false
 	}
-	return prefix
+	layout := time.RFC3339
+	if nano {
+		layout = time.RFC3339Nano
+	}
+	at, err := time.Parse(layout, text)
+	return err == nil && text == at.UTC().Format(layout)
 }
 
 func doctorReasonPrefix(detail, prefix string) (string, bool) {
@@ -53,11 +76,13 @@ func doctorReasonPrefix(detail, prefix string) (string, bool) {
 }
 
 func publicAMQReason(detail string) bool {
-	for _, prefix := range []string{
-		"env failed", "env output unreadable", "session list failed", "session list unreadable",
-		"who failed", "who output unreadable", "thread open failed", "thread open output not accepted",
-	} {
+	for _, prefix := range []string{"env failed", "session list failed", "who failed", "thread open failed"} {
 		if publicExitReason(detail, prefix) {
+			return true
+		}
+	}
+	for _, reason := range []string{"amq not on PATH", "env output unreadable", "session list unreadable", "who output unreadable", "thread open output not accepted"} {
+		if detail == reason {
 			return true
 		}
 	}
@@ -70,51 +95,142 @@ func publicAMQReason(detail string) bool {
 }
 
 func publicHistoryReason(detail string) bool {
-	if detail == "message history publication stopped" || detail == "message history publication stopped: "+errEvidenceBound.Error() || detail == "history enumeration failed" || detail == "history export failed" {
+	if detail == "message history publication stopped" || detail == "message history publication stopped: "+errEvidenceBound.Error() {
 		return true
 	}
-	for _, prefix := range []string{"history enumeration failed (exit ", "history export failed (exit "} {
-		if strings.HasPrefix(detail, prefix) && strings.HasSuffix(detail, ")") {
-			code, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(detail, prefix), ")"))
-			if err == nil && detail == fmt.Sprintf("%s%d)", prefix, code) {
-				return true
+	return publicExitReason(detail, "history enumeration failed") || publicExitReason(detail, "history export failed")
+}
+
+func publicGitHubRepoCap(detail string) bool {
+	var count, cap int
+	_, err := fmt.Sscanf(detail, "%d repos configured; at most %d", &count, &cap)
+	return err == nil && count >= 0 && cap >= 0 && detail == fmt.Sprintf("%d repos configured; at most %d", count, cap)
+}
+
+func publicGitHubCachedReason(detail string) bool {
+	var rest string
+	if after, ok := strings.CutPrefix(detail, "GitHub refresh failed: "); ok {
+		rest = after
+	} else if after, ok := strings.CutPrefix(detail, "GitHub refresh failed at "); ok {
+		stamp, tail, found := strings.Cut(after, ": ")
+		if !found || !timestampReason(stamp, "", false) {
+			return false
+		}
+		rest = tail
+	} else {
+		return false
+	}
+	if middle, ok := strings.CutSuffix(rest, "; no cached data"); ok {
+		return PublicSourceDetail("github", middle) == middle
+	}
+	middle, stamp, ok := strings.Cut(rest, "; showing data from ")
+	return ok && timestampReason(stamp, "", false) && PublicSourceDetail("github", middle) == middle
+}
+
+func publicGitHubReason(detail string) bool {
+	if publicGitHubRepoCap(detail) || publicGitHubCachedReason(detail) {
+		return true
+	}
+	for _, reason := range []string{
+		"gh not on PATH", "no github.com origin remote and no forges.github.repos",
+		"cache not written: response names no viewer", "GraphQL response unreadable", "GitHub GraphQL query failed",
+	} {
+		if detail == reason {
+			return true
+		}
+	}
+	for _, prefix := range []string{"gh api graphql failed", "review request search failed", "cache not written", "failure not recorded"} {
+		if publicExitReason(detail, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func publicNativeReason(detail string) bool {
+	for _, reason := range []string{
+		"sqlite3 not found",
+		"codex home is unavailable", "codex home path is invalid", "codex home is absent", "goals_1.sqlite not found",
+		"codex goals format not supported", "codex goals database is unreadable", "codex goal owners are unavailable",
+		"codex goal sessions are unavailable", "codex goals database could not be read; the next sync reads it again",
+		"the goals database changed during the read; the next sync reads it again", "codex goals data is unreadable",
+		"Claude home unknown", "Claude home is unavailable", "Claude home unavailable", "Claude home path invalid", "Claude home is absent",
+		"project worktrees unknown", "project worktrees are unavailable", "Claude task lists unreadable", "Claude task lists are unreadable",
+		"host attribution unavailable", "Claude task detail unavailable",
+	} {
+		if detail == reason {
+			return true
+		}
+	}
+	return timestampReason(detail, "database freshness ", true)
+}
+
+func publicNativeRefReason(detail string) bool {
+	for _, prefix := range []string{"Claude home ", "Claude task lists unreadable in "} {
+		rest, ok := strings.CutPrefix(detail, prefix)
+		if !ok {
+			continue
+		}
+		for _, suffix := range []string{"", " is absent", " unavailable"} {
+			if ref := strings.TrimSuffix(rest, suffix); ref != rest || suffix == "" {
+				if containerRef.MatchString(ref) {
+					return true
+				}
 			}
 		}
 	}
 	return false
 }
 
-func publicBeadsCoverageReason(detail string) bool {
-	if strings.HasSuffix(detail, " mentioned bead ids over the lookup cap") {
-		count := strings.TrimSuffix(detail, " mentioned bead ids over the lookup cap")
-		n, err := strconv.Atoi(count)
-		return err == nil && n >= 0
+func publicDetailSegment(name, detail string) bool {
+	if detail == "disabled in configuration" || detail == "source failed" {
+		return true
 	}
-	base := detail
-	if i := strings.Index(base, " (exit "); i >= 0 {
-		base = base[:i]
-	} else {
-		base = strings.TrimSuffix(base, ": deadline exceeded")
-		base = strings.TrimSuffix(base, ": context canceled")
-	}
-	count := strings.TrimSuffix(base, " mentioned bead ids not resolved")
-	n, err := strconv.Atoi(count)
-	if err != nil || n < 0 || base != count+" mentioned bead ids not resolved" {
+	switch {
+	case name == "amq":
+		return publicAMQReason(detail)
+	case name == "beads":
+		for _, reason := range []string{"bd not on PATH", "no beads home in this project", "beads backend identity unreadable", "beads backend changed during acquisition", "bd list output unreadable"} {
+			if detail == reason {
+				return true
+			}
+		}
+		return publicExitReason(detail, "beads backend command failed") || publicExitReason(detail, "beads backend path unavailable") || publicExitReason(detail, "bd list failed")
+	case name == "github":
+		return publicGitHubReason(detail)
+	case name == "amq-history":
+		return publicHistoryReason(detail)
+	case strings.HasPrefix(name, "ext:"):
+		for _, reason := range []string{"provider output unreadable", "provider output too large", "provider schema not supported", "provider status not supported", "provider reported degraded status"} {
+			if detail == reason {
+				return true
+			}
+		}
+		return publicExitReason(detail, "provider failed")
+	case name == "codex-goals", name == "claude-tasks":
+		return publicNativeReason(detail) || publicNativeRefReason(detail)
+	default:
 		return false
 	}
-	return detail == base || publicExitReason(detail, count)
 }
 
 func fixedSourceReason(name, detail string) string {
 	prefixes := map[string][]string{
-		"amq":      {"env failed", "env output unreadable", "session list failed", "session list unreadable", "who failed", "who output unreadable", "thread open failed", "thread open output not accepted"},
-		"beads":    {"beads backend identity unavailable", "bd list failed", "bd list output unreadable"},
-		"external": {"provider failed", "provider output unreadable", "provider output too large", "provider schema not supported", "provider status not supported"},
+		"amq":         {"env failed", "env output unreadable", "session list failed", "session list unreadable", "who failed", "who output unreadable", "thread open failed", "thread open output not accepted"},
+		"beads":       {"beads backend command failed", "beads backend path unavailable", "beads backend identity unavailable", "beads backend identity unreadable", "bd list failed", "bd list output unreadable"},
+		"github":      {"gh api graphql failed", "review request search failed", "cache not written", "failure not recorded"},
+		"amq-history": {"message history publication stopped", "history enumeration failed", "history export failed"},
 	}
 	for _, prefix := range prefixes[name] {
 		if strings.HasPrefix(detail, prefix) {
+			if prefix == "beads backend identity unavailable" {
+				return "beads backend identity unreadable"
+			}
 			return prefix
 		}
+	}
+	if strings.HasPrefix(name, "ext:") && strings.HasPrefix(detail, "provider failed") {
+		return "provider failed"
 	}
 	if name == "amq" {
 		for _, prefix := range []string{"doctor failed for session ", "doctor reported an error for session ", "doctor output unreadable for session "} {
@@ -123,75 +239,155 @@ func fixedSourceReason(name, detail string) string {
 			}
 		}
 	}
-	if name == "amq-history" {
-		for _, prefix := range []string{"message history publication stopped", "history enumeration failed", "history export failed"} {
-			if strings.HasPrefix(detail, prefix) {
-				return prefix
-			}
-		}
-	}
 	return ""
 }
 
-func publicSourceFailure(src SourceView) SourceView {
-	if !src.ReadFailed {
-		return src
+// PublicSourceDetail preserves only reasons a current source producer can
+// emit. Older or unknown text becomes a fixed reason without retaining text.
+func PublicSourceDetail(name, detail string) string {
+	if detail == "" {
+		return ""
 	}
-	allowed := func(detail string) bool {
-		if detail == genericSourceFailure {
+	if publicDetailSegment(name, detail) {
+		return detail
+	}
+	parts := strings.Split(detail, "; ")
+	for i, part := range parts {
+		if publicDetailSegment(name, part) {
+			continue
+		}
+		parts[i] = fixedSourceReason(name, part)
+		if parts[i] == "" {
+			parts[i] = genericSourceFailure
+		}
+	}
+	return strings.Join(parts, "; ")
+}
+
+func publicAMQCoverageReason(detail string) bool {
+	for _, format := range []string{
+		"%d unreadable messages", "%d messages with unresolved lineage", "%d ambiguous replies",
+		"%d obligations over the limit", "%d requests sent to other projects", "%d obligations with an invalid key or handle",
+	} {
+		if numberedReason(detail, format) {
 			return true
 		}
-		switch src.Name {
-		case "amq":
-			return publicAMQReason(detail)
-		case "beads":
-			return publicExitReason(detail, "beads backend identity unavailable") || publicExitReason(detail, "bd list failed") || detail == "bd list output unreadable"
-		case "external":
-			for _, reason := range []string{"provider output unreadable", "provider output too large", "provider schema not supported", "provider status not supported"} {
-				if detail == reason {
-					return true
-				}
+	}
+	for _, noun := range []string{"mailbox", "mailboxes"} {
+		var count int
+		format := "%d " + noun + " not counted: "
+		if _, err := fmt.Sscanf(detail, format, &count); err == nil && count >= 0 {
+			prefix := fmt.Sprintf(format, count)
+			if names, ok := strings.CutPrefix(detail, prefix); ok && publicSeatList(names) {
+				return true
 			}
-			return publicExitReason(detail, "provider failed")
-		case "amq-history":
-			return publicHistoryReason(detail)
+		}
+	}
+	var count, limit int
+	if _, err := fmt.Sscanf(detail, "%d session_file dropped (exceeds %d bytes): ", &count, &limit); err == nil && count >= 0 && limit >= 0 {
+		prefix := fmt.Sprintf("%d session_file dropped (exceeds %d bytes): ", count, limit)
+		if names, ok := strings.CutPrefix(detail, prefix); ok && publicSeatList(names) {
+			return true
+		}
+	}
+	return false
+}
+
+func publicSeatList(names string) bool {
+	if names == "" {
+		return false
+	}
+	for _, name := range strings.Split(names, ", ") {
+		session, handle, ok := strings.Cut(name, "/")
+		if !ok || (session != "base root" && !validHandle(session)) || !validHandle(handle) {
+			return false
+		}
+	}
+	return true
+}
+
+func publicBeadsCoverageReason(detail string) bool {
+	if numberedReason(detail, "%d beads with an invalid id") || numberedReason(detail, "%d mentioned bead ids over the lookup cap") {
+		return true
+	}
+	for _, suffix := range []string{"", ": deadline exceeded", ": context canceled", ": permission denied", ": not found", ": timeout"} {
+		base := strings.TrimSuffix(detail, suffix)
+		if numberedReason(base, "%d mentioned bead ids not resolved") {
+			return true
+		}
+	}
+	if i := strings.Index(detail, " (exit "); i > 0 && publicExitReason(detail, detail[:i]) {
+		return numberedReason(detail[:i], "%d mentioned bead ids not resolved")
+	}
+	return false
+}
+
+func publicGitHubCoverageReason(detail string) bool {
+	for _, format := range []string{"%d more PRs not fetched", "%d more issues not fetched", "%d more review requests not fetched", "%d records failed validation"} {
+		if numberedReason(detail, format) {
+			return true
+		}
+	}
+	return timestampReason(detail, "merged PRs and closed issues before ", false)
+}
+
+func publicNativeCoverageReason(detail string) bool {
+	for _, reason := range []string{
+		"no eligible native goal containers; payload scope not assessed", "native fact identity or scope rejected",
+		"aggregate native acquisition byte budget reached", "native home bound reached", "host attribution unavailable",
+		"Claude list binding changed during acquisition", "Claude task detail unavailable",
+	} {
+		if detail == reason {
+			return true
+		}
+	}
+	for _, prefix := range []string{"unbound native task list ", "bound native list missing or unsupported: ", "native list unreadable ", "native task unreadable ", "native task incomplete ", "native task schema unsupported "} {
+		rest, ok := strings.CutPrefix(detail, prefix)
+		if !ok {
+			continue
+		}
+		if prefix == "unbound native task list " {
+			list, home, found := strings.Cut(rest, " in ")
+			return found && containerRef.MatchString(list) && containerRef.MatchString(home)
+		}
+		return containerRef.MatchString(rest)
+	}
+	return false
+}
+
+func publicSourceCoverage(name, detail string) string {
+	if detail == "" {
+		return ""
+	}
+	valid := func(part string) bool {
+		switch {
+		case name == "amq":
+			return publicAMQCoverageReason(part)
+		case name == "beads":
+			return publicBeadsCoverageReason(part)
+		case name == "github":
+			return publicGitHubCoverageReason(part)
+		case name == "amq-history":
+			return publicHistoryReason(part)
+		case strings.HasPrefix(name, "ext:"):
+			return numberedReason(part, "%d items failed validation") || numberedReason(part, "%d items over the 2000 cap")
+		case name == "codex-goals", name == "claude-tasks":
+			return publicNativeCoverageReason(part)
 		default:
-			return true
+			return false
 		}
 	}
-	if src.Detail != "" {
-		parts := strings.Split(src.Detail, "; ")
-		for i, part := range parts {
-			if allowed(part) {
-				continue
-			}
-			parts[i] = fixedSourceReason(src.Name, part)
-			if parts[i] == "" {
-				parts[i] = genericSourceFailure
-			}
+	parts := strings.Split(detail, "; ")
+	for i, part := range parts {
+		if valid(part) {
+			continue
 		}
-		src.Detail = strings.Join(parts, "; ")
-	}
-	coverageAllowed := func(detail string) bool {
-		if detail == genericCoverageFailure {
-			return true
-		}
-		switch src.Name {
-		case "amq-history":
-			return publicHistoryReason(detail)
-		case "beads":
-			return publicBeadsCoverageReason(detail)
-		default:
-			return true
+		parts[i] = fixedSourceReason(name, part)
+		if parts[i] == "" {
+			parts[i] = genericCoverageFailure
 		}
 	}
-	if src.Coverage.Detail != "" && !coverageAllowed(src.Coverage.Detail) {
-		src.Coverage.Detail = fixedSourceReason(src.Name, src.Coverage.Detail)
-		if src.Coverage.Detail == "" {
-			src.Coverage.Detail = genericCoverageFailure
-		}
-	}
-	return src
+	return strings.Join(parts, "; ")
 }
 
 func publicMailboxCountError(detail string) string {
@@ -203,15 +399,83 @@ func publicMailboxCountError(detail string) string {
 	}
 }
 
-func publicStationCountError(st Station) Station {
-	raw := st.CountError
-	safe := publicMailboxCountError(raw)
-	if raw != "" {
-		suffix := ": " + raw
-		if strings.HasSuffix(st.StateWhy, suffix) {
-			st.StateWhy = strings.TrimSuffix(st.StateWhy, suffix) + ": " + safe
+func publicPlanFailureText(detail string) bool {
+	for _, code := range []string{
+		"not_installed", "unsupported_platform", "unsupported_version", "timeout", "output_limit", "exit", "malformed", "rpc_error",
+		"not_logged_in", "home_mismatch", "journal_unreadable", "journal_recovered", "reservation_failed", "cache_unreadable", "cache_write_failed", "lock_unavailable", "unknown",
+	} {
+		if publicPlanFailureReason(usageFactFailure(code)) == detail {
+			return true
 		}
 	}
-	st.CountError = safe
-	return st
+	return false
+}
+
+// usageFactFailure keeps the saved-reason validator independent of error text.
+func usageFactFailure(code string) facts.Failure { return facts.Failure{Code: code} }
+
+func publicSavedLimitReason(reason string) string {
+	if reason == "" {
+		return ""
+	}
+	for _, fixed := range []string{
+		usage.SessionFormatUnknown, usage.ClaudeRelayOff, usage.CodexNoRateLimitReport,
+		"limit unknown (agy records no plan limits)", "limit unknown (pi records no plan limits)",
+		"plan windows reported; this version does not read them", "windows not reported by this plan", "windows not reported by the harness",
+		"credit balance not reported in the app-server reply", "spend cap not reported in the app-server reply", "status line relay off",
+	} {
+		if reason == fixed {
+			return reason
+		}
+	}
+	for _, prefix := range []string{"plan facts not read (", "last app-server read failed ("} {
+		if strings.HasPrefix(reason, prefix) && strings.HasSuffix(reason, ")") {
+			detail := strings.TrimSuffix(strings.TrimPrefix(reason, prefix), ")")
+			if publicPlanFailureText(detail) {
+				return reason
+			}
+			return prefix + "collection failed)"
+		}
+	}
+	if strings.HasPrefix(reason, "limit unknown (") {
+		return "limit unknown (reason unavailable)"
+	}
+	return genericLimitFailure
+}
+
+func publicUsageErrorView(view *UsageView) *UsageView {
+	if view == nil {
+		return nil
+	}
+	out := *view
+	out.Accounts = append(view.Accounts[:0:0], view.Accounts...)
+	for i := range out.Accounts {
+		out.Accounts[i].Limits = append(out.Accounts[i].Limits[:0:0], out.Accounts[i].Limits...)
+		for j := range out.Accounts[i].Limits {
+			out.Accounts[i].Limits[j].Reason = publicSavedLimitReason(out.Accounts[i].Limits[j].Reason)
+		}
+	}
+	return &out
+}
+
+func publicErrorSnapshot(s Snapshot) Snapshot {
+	s.Input.Results = append(s.Input.Results[:0:0], s.Input.Results...)
+	for i := range s.Input.Results {
+		name := s.Input.Results[i].Name
+		result := &s.Input.Results[i].Result
+		result.Detail = PublicSourceDetail(name, result.Detail)
+		result.Coverage.Detail = publicSourceCoverage(name, result.Coverage.Detail)
+		if result.Coverage.Scope != "" && name != "claude-tasks" || name == "claude-tasks" && result.Coverage.Scope != "" && result.Coverage.Scope != "filesystem task lists; storageV5 is not read" {
+			result.Coverage.Scope = genericCoverageFailure
+		}
+		if result.Coverage.Window != "" && (name != "github" || !timestampReason(result.Coverage.Window, "merged PRs and closed issues since ", false)) {
+			result.Coverage.Window = genericCoverageFailure
+		}
+		result.Roster = append(result.Roster[:0:0], result.Roster...)
+		for j := range result.Roster {
+			result.Roster[j].CountError = publicMailboxCountError(result.Roster[j].CountError)
+		}
+	}
+	s.Usage = publicUsageErrorView(s.Usage)
+	return s
 }

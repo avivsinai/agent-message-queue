@@ -102,7 +102,7 @@ func TestHistoryErrorsUseFixedPublicReasons(t *testing.T) {
 func TestExternalErrorsUseFixedPublicReasons(t *testing.T) {
 	const private = "/private/project/provider.json"
 	result := (source.External{}).Build(nil, errors.New("open "+private+": permission denied"), time.Now())
-	requirePublicSourceDetail(t, "external", result, "provider failed", private)
+	requirePublicSourceDetail(t, "ext:demo", result, "provider failed", private)
 }
 
 func TestGitHubErrorsUseFixedPublicReasons(t *testing.T) {
@@ -129,13 +129,19 @@ func TestBeadsErrorsUseFixedPublicReasons(t *testing.T) {
 		result := (source.Beads{}).Read(context.Background(), board.Env{Now: time.Now, Run: publicErrorRunner(func([]string) ([]byte, error) {
 			return nil, errors.New("no beads database found in " + private + "/.beads/beads.db")
 		})})
-		requirePublicSourceDetail(t, "beads", result, "beads backend identity unavailable", private)
+		requirePublicSourceDetail(t, "beads", result, "beads backend command failed", private)
+	})
+	t.Run("identity payload", func(t *testing.T) {
+		result := (source.Beads{}).Read(context.Background(), board.Env{Now: time.Now, Run: publicErrorRunner(func([]string) ([]byte, error) {
+			return []byte(`{}`), nil
+		})})
+		requirePublicSourceDetail(t, "beads", result, "beads backend identity unreadable", private)
 	})
 	t.Run("identity filesystem", func(t *testing.T) {
 		result := (source.Beads{}).Read(context.Background(), board.Env{Now: time.Now, Run: publicErrorRunner(func(argv []string) ([]byte, error) {
 			return fmt.Appendf(nil, `{"database_path":%q}`, private+"/.beads/beads.db"), nil
 		})})
-		requirePublicSourceDetail(t, "beads", result, "beads backend identity unavailable", private)
+		requirePublicSourceDetail(t, "beads", result, "beads backend path unavailable: not found", private)
 	})
 	t.Run("list command", func(t *testing.T) {
 		db := filepath.Join(t.TempDir(), "beads.db")

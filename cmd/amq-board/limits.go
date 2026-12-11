@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"os/exec"
 	"sync"
 	"time"
@@ -113,7 +114,8 @@ func (s *serveLimits) collectHistory(ctx context.Context, cfg boardusage.Config)
 	return s.history.publishHistoryView(ctx, cfg, fx, store)
 }
 
-func storeFailure(_ error) usagefacts.Result {
+func storeFailure(err error) usagefacts.Result {
+	log.Printf("amq-board: usage cache: %v", err)
 	return usagefacts.Result{Failures: []usagefacts.Fact[usagefacts.Failure]{{
 		Value: usagefacts.Failure{Code: usagefacts.FailCacheRead, Detail: "usage cache unreadable"},
 	}}}

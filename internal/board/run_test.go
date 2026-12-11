@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -133,9 +135,17 @@ func (s panicSource) Read(context.Context, Env) Result {
 
 func TestReadIsolatedDoesNotPublishPanicText(t *testing.T) {
 	const private = "/private/source/state"
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	result := readIsolated(context.Background(), Env{}, panicSource{value: errors.New("open " + private)})
 	if result.Detail != "source failed" || !result.ReadFailed {
 		t.Fatalf("panic result = %+v", result)
+	}
+	if !strings.Contains(logs.String(), private) || !strings.Contains(logs.String(), "goroutine") {
+		t.Fatalf("private panic log lost the value or stack: %q", logs.String())
 	}
 }
 

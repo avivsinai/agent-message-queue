@@ -276,7 +276,7 @@ func readCodex(acct *Account, files []file, now time.Time, eligible Eligible, b 
 	var reason string
 	switch {
 	case facts.unknown != "":
-		reason = "limit unknown (" + facts.unknown + ")"
+		reason = SessionFormatUnknown
 	case facts.windowsSeen:
 		reason = "plan windows reported; this version does not read them"
 	case facts.reportSeen:

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"slices"
 	"sort"
@@ -575,7 +576,8 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 		return nil, nil, err
 	}
 	if out.Error != "" {
-		return nil, nil, errDoctorReported
+		log.Printf("amq-board: doctor %s: %s", session, out.Error)
+		return nil, nil, fmt.Errorf("%w: %s", errDoctorReported, out.Error)
 	}
 	if out.Ops == nil {
 		return nil, nil, fmt.Errorf("no ops section")
@@ -584,9 +586,11 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 	for _, a := range out.Ops.Agents {
 		var countErrs []string
 		if a.UnreadCountError != "" {
+			log.Printf("amq-board: unread count %s/%s: %s", session, a.Handle, a.UnreadCountError)
 			countErrs = append(countErrs, "unread count unavailable")
 		}
 		if a.DLQCountError != "" {
+			log.Printf("amq-board: dead-letter count %s/%s: %s", session, a.Handle, a.DLQCountError)
 			countErrs = append(countErrs, "dead-letter count unavailable")
 		}
 		countErr := strings.Join(countErrs, "; ")

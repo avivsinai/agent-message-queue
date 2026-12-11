@@ -54,7 +54,6 @@ const (
 
 // SHORTCUT: remove when claude-gap (public source text for native lists) merges.
 func publicStatusSource(src SourceView) SourceView {
-	src = publicSourceFailure(src)
 	redact := func(detail string) string {
 		parts := strings.Split(detail, "; ")
 		for i, part := range parts {

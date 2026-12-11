@@ -3,6 +3,8 @@ package board
 import (
 	"context"
 	"fmt"
+	"log"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -96,6 +98,7 @@ func readIsolated(ctx context.Context, env Env, s Source) (res Result) {
 	defer cancel()
 	defer func() {
 		if p := recover(); p != nil {
+			log.Printf("amq-board: source %s panic: %v\n%s", s.Name(), p, debug.Stack())
 			res = Result{Status: StatusDegraded, ReadFailed: true, Detail: "source failed"}
 		}
 	}()

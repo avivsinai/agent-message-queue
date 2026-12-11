@@ -112,7 +112,7 @@ func (e External) Build(out []byte, runErr error, now time.Time) board.Result {
 	switch doc.Status {
 	case "ok", "":
 	case "degraded":
-		res.Status, res.Detail = board.StatusDegraded, cleanText(doc.Detail, 200)
+		res.Status, res.Detail = board.StatusDegraded, "provider reported degraded status"
 	default:
 		return fail("provider status not supported")
 	}

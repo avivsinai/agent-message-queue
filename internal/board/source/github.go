@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"regexp"
 	"slices"
@@ -215,7 +216,7 @@ func (g GitHub) failedRecently(login CacheKey, repos []string, now time.Time) (b
 			return board.Result{}, false
 		}
 	}
-	detail := board.PublicCommandFailureReason("gh api graphql failed", f.Detail)
+	detail := board.PublicSourceDetail("github", f.Detail)
 	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+detail), true
 }
 
@@ -256,6 +257,7 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 			}
 		}
 		if recErr != nil {
+			log.Printf("amq-board: GitHub failure record: %v", recErr)
 			res.Detail += "; " + board.PublicCommandDetail("failure not recorded", recErr)
 		}
 		return res
@@ -272,6 +274,7 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 		err = g.putRecord(login, githubViewerSchema, now, githubViewerRecord{Viewer: viewer})
 	}
 	if err != nil {
+		log.Printf("amq-board: GitHub cache write: %v", err)
 		res.Detail = board.PublicCommandDetail("cache not written", err)
 	}
 	return res
@@ -623,18 +626,18 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 	var r ghResponse
 	if err := json.Unmarshal(resp, &r); err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable"
 		return res
 	}
 	if len(r.Errors) > 0 {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL error: "+r.Errors[0].Message
+		res.Status, res.Detail = board.StatusDegraded, "GitHub GraphQL query failed"
 		return res
 	}
 	results, err := githubRepos(resp, repos)
 	if err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "GraphQL response unreadable"
 		return res
 	}
 	m := githubMapper{g: g, viewer: strings.ToLower(r.Data.Viewer.Login), attention: map[board.Ref]bool{}}

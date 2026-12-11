@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -55,7 +56,14 @@ func (Beads) Discover(env board.Env) (bool, string) {
 func (b Beads) Read(ctx context.Context, env board.Env) board.Result {
 	namespace, err := beadsNamespace(ctx, env)
 	if err != nil {
-		return board.Result{Status: board.StatusDegraded, ObservedAt: env.Now(), ReadFailed: true, Detail: board.PublicCommandDetail("beads backend identity unavailable", err), Coverage: board.Coverage{Unresolved: 1}, Feeds: beadsFeeds}
+		prefix := "beads backend path unavailable"
+		switch {
+		case errors.Is(err, errBeadsBackendCommand):
+			prefix = "beads backend command failed"
+		case errors.Is(err, errBeadsIdentityUnreadable):
+			prefix = "beads backend identity unreadable"
+		}
+		return board.Result{Status: board.StatusDegraded, ObservedAt: env.Now(), ReadFailed: true, Detail: board.PublicCommandDetail(prefix, err), Coverage: board.Coverage{Unresolved: 1}, Feeds: beadsFeeds}
 	}
 	out, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "list", "--json", "--all", "--limit", "0"})
 	result := b.Build(out, err, env.Now())
@@ -74,19 +82,24 @@ func (b Beads) Read(ctx context.Context, env board.Env) board.Result {
 	return result
 }
 
+var (
+	errBeadsBackendCommand     = errors.New("beads backend command failed")
+	errBeadsIdentityUnreadable = errors.New("beads backend identity unreadable")
+)
+
 func beadsNamespace(ctx context.Context, env board.Env) (string, error) {
 	raw, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "info", "--json"})
 	if err != nil {
-		return "", err
+		return "", errors.Join(errBeadsBackendCommand, err)
 	}
 	var info struct {
 		DatabasePath string `json:"database_path"`
 	}
 	if err = json.Unmarshal(raw, &info); err != nil {
-		return "", err
+		return "", errors.Join(errBeadsIdentityUnreadable, err)
 	}
 	if info.DatabasePath == "" {
-		return "", fmt.Errorf("database_path missing")
+		return "", errBeadsIdentityUnreadable
 	}
 	path, err := filepath.Abs(info.DatabasePath)
 	if err != nil {

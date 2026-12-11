@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
@@ -20,6 +22,15 @@ func PublicCommandDetail(prefix string, err error) string {
 	}
 	if errors.Is(err, context.Canceled) {
 		return prefix + ": context canceled"
+	}
+	if errors.Is(err, fs.ErrPermission) {
+		return prefix + ": permission denied"
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		return prefix + ": not found"
+	}
+	if os.IsTimeout(err) {
+		return prefix + ": timeout"
 	}
 	var processExit *exec.ExitError
 	if errors.As(err, &processExit) {

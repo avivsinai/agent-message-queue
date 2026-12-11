@@ -361,7 +361,6 @@ type RosterAgent struct {
 // original roster for identity joins and later projections.
 func (a RosterAgent) MarshalJSON() ([]byte, error) {
 	a.HookActivity = publicHookActivity(a.HookActivity)
-	a.CountError = publicMailboxCountError(a.CountError)
 	a.Cwd = ""
 	type publicRosterAgent RosterAgent
 	return json.Marshal(publicRosterAgent(a))

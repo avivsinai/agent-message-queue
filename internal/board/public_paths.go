@@ -114,45 +114,12 @@ func publicWorktreeLabel(worktree RemovableWorktree) string {
 func publicPathModel(m Model) Model {
 	project := m.Project
 	m.Project = projectLabel(project, m.Dir)
-	m.Sources = append(m.Sources[:0:0], m.Sources...)
-	type coverageReplacement struct{ old, new string }
-	var coverageReplacements []coverageReplacement
-	for i := range m.Sources {
-		before := m.Sources[i].Coverage.Detail
-		m.Sources[i] = publicSourceFailure(m.Sources[i])
-		if after := m.Sources[i].Coverage.Detail; before != "" && before != after {
-			coverageReplacements = append(coverageReplacements, coverageReplacement{old: before, new: after})
-		}
-	}
-	for _, replacement := range coverageReplacements {
-		if m.Requests.Coverage.Detail == replacement.old {
-			m.Requests.Coverage.Detail = replacement.new
-		}
-	}
-	m.Roster = append(m.Roster[:0:0], m.Roster...)
-	for i := range m.Roster {
-		m.Roster[i].Agents = append(m.Roster[i].Agents[:0:0], m.Roster[i].Agents...)
-		for j := range m.Roster[i].Agents {
-			m.Roster[i].Agents[j].CountError = publicMailboxCountError(m.Roster[i].Agents[j].CountError)
-		}
-		m.Roster[i].Quiet = append(m.Roster[i].Quiet[:0:0], m.Roster[i].Quiet...)
-		for j := range m.Roster[i].Quiet {
-			m.Roster[i].Quiet[j].CountError = publicMailboxCountError(m.Roster[i].Quiet[j].CountError)
-		}
-	}
-	m.Stations = append(m.Stations[:0:0], m.Stations...)
-	for i := range m.Stations {
-		m.Stations[i] = publicStationCountError(m.Stations[i])
-	}
 	m.Catalogue = append([]TaskCatalogueEntry(nil), m.Catalogue...)
 	for i, entry := range m.Catalogue {
 		m.Catalogue[i] = publicCatalogueEntryPaths(project, entry)
 	}
-	m.Columns = append(m.Columns[:0:0], m.Columns...)
+	m.Columns = append([]ColumnView(nil), m.Columns...)
 	for i, column := range m.Columns {
-		for _, replacement := range coverageReplacements {
-			column.Empty = strings.ReplaceAll(column.Empty, replacement.old, replacement.new)
-		}
 		column.Cards = append([]Card(nil), column.Cards...)
 		for j, card := range column.Cards {
 			column.Cards[j] = publicCardPaths(project, card)

@@ -508,7 +508,7 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 	case reached != nil && reached.ResetsAt.After(now):
 		acct.Limits = append(acct.Limits, *reached)
 	case unknown != "":
-		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: "limit unknown (" + unknown + ")"})
+		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: SessionFormatUnknown})
 	default:
 		acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: ClaudeRelayOff})
 	}

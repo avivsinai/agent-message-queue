@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -1271,6 +1272,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			}
 			// Do not publish references to any partially ingested evidence. Keep prior
 			// facts and identities, and publish the failed acquisition coverage itself.
+			log.Printf("amq-board: history publication: %v", err)
 			found := false
 			for i := range state.Input.Results {
 				if state.Input.Results[i].Name == "amq-history" {
@@ -1676,6 +1678,7 @@ func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model
 func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, mode projectionMode) Model {
 	checkOnly := mode == checkProjection
 	s = s.projectionSnapshot()
+	s = publicErrorSnapshot(s)
 	input := s.Input
 	measurements := make(map[string]time.Time, len(input.Results))
 	for _, result := range input.Results {

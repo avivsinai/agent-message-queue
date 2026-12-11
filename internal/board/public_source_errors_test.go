@@ -3,10 +3,48 @@ package board
 import (
 	"bytes"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
+
+func TestPublicErrorSnapshotPreservesFreshResults(t *testing.T) {
+	state := Snapshot{Input: Input{Results: []NamedResult{
+		{Name: "amq", Result: Result{Detail: "env failed (exit 1); doctor reported an error for session base root", Coverage: Coverage{Detail: "2 mailboxes not counted: base root/worker, s1/helper; 3 unreadable messages"}, Roster: []RosterEntry{{CountError: "unread count unavailable"}}}},
+		{Name: "beads", Result: Result{Detail: "beads backend changed during acquisition", Coverage: Coverage{Detail: "2 beads with an invalid id; 3 mentioned bead ids not resolved (exit 2); 4 mentioned bead ids over the lookup cap"}}},
+		{Name: "github", Result: Result{Detail: "3 repos configured; at most 100", Coverage: Coverage{Detail: "merged PRs and closed issues before 2026-12-01T00:00:00Z; 2 more PRs not fetched", Window: "merged PRs and closed issues since 2026-12-01T00:00:00Z"}}},
+		{Name: "github", Result: Result{Detail: "GitHub refresh failed at 2026-12-10T00:00:00Z: review request search failed (exit 2); showing data from 2026-12-09T00:00:00Z"}},
+		{Name: "ext:demo", Result: Result{Detail: "provider reported degraded status", Coverage: Coverage{Detail: "2 items over the 2000 cap"}}},
+		{Name: "codex-goals", Result: Result{Detail: "codex goals database could not be read; the next sync reads it again"}},
+		{Name: "claude-tasks", Result: Result{Detail: "Claude home container:0123456789ab unavailable", Coverage: Coverage{Scope: "filesystem task lists; storageV5 is not read", Detail: "unbound native task list container:0123456789ab in container:ba9876543210"}}},
+		{Name: "amq-history", Result: Result{Detail: "message history publication stopped: " + errEvidenceBound.Error(), Coverage: Coverage{Detail: "history export failed (exit 2)"}}},
+	}}, Usage: &UsageView{Accounts: []AccountUsage{{Limits: []usage.Limit{
+		{Reason: usage.SessionFormatUnknown}, {Reason: usage.ClaudeRelayOff}, {Reason: "plan facts not read (usage cache unreadable)"},
+		{Reason: "last app-server read failed (command timed out)"}, {Reason: "windows not reported by this plan"},
+	}}}}}
+	before := publicErrorSnapshot(state)
+	if !reflect.DeepEqual(before, state) {
+		t.Fatalf("fresh result changed:\nbefore %#v\nafter  %#v", state, before)
+	}
+	before.Usage.Accounts[0].Limits[0].Reason = "changed"
+	if state.Usage.Accounts[0].Limits[0].Reason != usage.SessionFormatUnknown {
+		t.Fatal("usage guard shared its account limits with private evidence")
+	}
+}
+
+func TestPublicSourceDetailPreservesGitHubReplayReasons(t *testing.T) {
+	for _, detail := range []string{
+		"GitHub GraphQL query failed", "review request search failed", "3 repos configured; at most 100",
+		"GitHub refresh failed: gh api graphql failed; no cached data",
+	} {
+		if got := PublicSourceDetail("github", detail); got != detail {
+			t.Errorf("fresh GitHub detail %q became %q", detail, got)
+		}
+	}
+}
 
 func TestLegacyDoctorReasonKeepsBaseRootLabel(t *testing.T) {
 	for _, test := range []struct{ detail, want string }{
@@ -15,9 +53,8 @@ func TestLegacyDoctorReasonKeepsBaseRootLabel(t *testing.T) {
 		{"doctor failed for session s1: open /private/agents", "doctor failed for session s1"},
 		{"doctor failed for session /private: open /private/agents", "source could not be read"},
 	} {
-		src := publicSourceFailure(SourceView{Name: "amq", ReadFailed: true, Detail: test.detail})
-		if src.Detail != test.want {
-			t.Errorf("detail %q became %q, want %q", test.detail, src.Detail, test.want)
+		if got := PublicSourceDetail("amq", test.detail); got != test.want {
+			t.Errorf("detail %q became %q, want %q", test.detail, got, test.want)
 		}
 	}
 }
@@ -27,36 +64,57 @@ func TestLegacyBeadsCoverageRequiresNumericCount(t *testing.T) {
 		{"3 mentioned bead ids over the lookup cap", "3 mentioned bead ids over the lookup cap"},
 		{"/private mentioned bead ids over the lookup cap", "source coverage unavailable"},
 	} {
-		src := publicSourceFailure(SourceView{Name: "beads", ReadFailed: true, Coverage: Coverage{Detail: test.detail}})
-		if src.Coverage.Detail != test.want {
-			t.Errorf("coverage %q became %q, want %q", test.detail, src.Coverage.Detail, test.want)
+		if got := publicSourceCoverage("beads", test.detail); got != test.want {
+			t.Errorf("coverage %q became %q, want %q", test.detail, got, test.want)
 		}
 	}
 }
 
-func TestLegacyReadErrorsArePublicAndIdempotent(t *testing.T) {
+func TestLegacySnapshotErrorsAreGuardedBeforeProjection(t *testing.T) {
 	const private = "/private/project/.agent-mail"
-	rawDetail := "thread open failed: base root not found at " + private
+	rawDetail := "who failed: root=" + private
 	rawCount := "open " + private + "/inbox/new: permission denied"
 	now := time.Now()
 	state := Snapshot{Input: Input{Results: []NamedResult{
-		{Name: "amq", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: now, Detail: rawDetail, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1"}}}, Roster: []RosterEntry{{Session: "s1", Handle: "worker", ValidHandle: true, PresenceStatus: "live", PresenceSource: "notifier_live", CountError: rawCount}}}},
+		{Name: "amq", Result: Result{Status: StatusDegraded, ObservedAt: now, Detail: rawDetail, Coverage: Coverage{Detail: rawDetail}, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1"}}}, Roster: []RosterEntry{{Session: "s1", Handle: "worker", ValidHandle: true, CountError: rawCount}, {Session: "s1", Handle: "quiet", ValidHandle: true, CountError: rawCount}}}},
 		{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: now, Detail: rawDetail, Coverage: Coverage{Unresolved: 1, Detail: rawDetail}}},
-	}}}
+		{Name: "github", Result: Result{Status: StatusDegraded, Detail: "cache not written: open " + private}},
+		{Name: "ext:demo", Result: Result{Status: StatusDegraded, ReadFailed: true, Detail: "provider failed: " + private}},
+		{Name: "beads", Result: Result{Coverage: Coverage{Unresolved: 2, Detail: "2 mentioned bead ids not resolved: " + private}}},
+		{Name: "future-source", Result: Result{Status: StatusDegraded, Detail: rawDetail}},
+	}}, Usage: &UsageView{Accounts: []AccountUsage{{Limits: []usage.Limit{
+		{Reason: "plan facts not read (open " + private + ")"},
+		{Reason: "limit unknown (open " + private + ")"},
+		{Reason: usage.ClaudeRelayOff},
+	}}}}}
 	model := state.Project(DefaultConfig(), now, "test")
 	model.PublishedAt = now
-	if model.Sources[0].Detail != rawDetail || model.Roster[0].Agents[0].CountError != rawCount {
-		t.Fatal("legacy fixture lost its raw private evidence")
+	if state.Input.Results[0].Result.Detail != rawDetail || state.Input.Results[0].Result.Roster[0].CountError != rawCount || strings.Contains(state.Usage.Accounts[0].Limits[0].Reason, private) == false {
+		t.Fatal("projection changed private snapshot evidence")
 	}
-	once := publicPathModel(model)
-	if once.Sources[0].Detail != "thread open failed" || once.Sources[1].Detail != "source could not be read" || once.Sources[1].Coverage.Detail != "source coverage unavailable" {
-		t.Fatalf("legacy source projection = %+v", once.Sources)
+	wantDetails := []string{"who failed", genericSourceFailure, "cache not written", "provider failed", "", genericSourceFailure}
+	for i, want := range wantDetails {
+		if model.Sources[i].Detail != want {
+			t.Errorf("source %s detail = %q, want %q", model.Sources[i].Name, model.Sources[i].Detail, want)
+		}
 	}
-	if once.Roster[0].Agents[0].CountError != "mailbox count unavailable" || once.Stations[0].CountError != "mailbox count unavailable" || once.Stations[0].StateWhy != "inbox not counted: mailbox count unavailable" {
-		t.Fatalf("legacy count projection = %+v %+v", once.Roster[0].Agents[0], once.Stations[0])
+	if model.RosterNote != "" {
+		t.Fatal("fixture with a roster unexpectedly has a roster note")
 	}
-	if model.Sources[0].Detail != rawDetail || model.Roster[0].Agents[0].CountError != rawCount {
-		t.Fatal("public projection changed private evidence")
+	for _, session := range model.Roster {
+		for _, agent := range append(append([]RosterAgent{}, session.Agents...), session.Quiet...) {
+			if agent.CountError != genericCountFailure {
+				t.Errorf("agent %s count error = %q", agent.Handle, agent.CountError)
+			}
+		}
+	}
+	coders := readCoders(model, TeamView{}, nil)
+	if len(coders.ReadNotes) == 0 || strings.Contains(strings.Join(coders.ReadNotes, " "), private) {
+		t.Fatalf("coder read notes = %q", coders.ReadNotes)
+	}
+	limits := model.Usage.Accounts[0].Limits
+	if limits[0].Reason != "plan facts not read (collection failed)" || limits[1].Reason != "limit unknown (reason unavailable)" || limits[2].Reason != usage.ClaudeRelayOff {
+		t.Fatalf("saved limits = %+v", limits)
 	}
 
 	raw, err := json.Marshal(model)
@@ -68,7 +126,7 @@ func TestLegacyReadErrorsArePublicAndIdempotent(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(raw, projected) {
-		t.Fatalf("legacy projection is not idempotent:\n%s\n%s", raw, projected)
+		t.Fatal("legacy projection is not idempotent")
 	}
 	pane, err := PaneJSON(model)
 	if err != nil {
@@ -91,7 +149,14 @@ func TestLegacyReadErrorsArePublicAndIdempotent(t *testing.T) {
 			t.Errorf("%s exposes the legacy private path", face)
 		}
 	}
-	if !bytes.Contains(checkJSON, []byte("source could not be read")) {
-		t.Fatalf("check does not carry the fixed legacy reason: %s", checkJSON)
+}
+
+func TestLegacyRosterNoteUsesGuardedDetail(t *testing.T) {
+	const private = "/private/project/.agent-mail"
+	now := time.Now()
+	state := Snapshot{Input: Input{Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusDegraded, Detail: "thread open failed: " + private, AMQ: &AMQContext{Sessions: []SessionInfo{}}}}}}}
+	model := state.Project(DefaultConfig(), now, "test")
+	if model.RosterNote != "AMQ unavailable: roster, liveness, and agent mapping not shown (thread open failed)" || strings.Contains(model.RosterNote, private) {
+		t.Fatalf("roster note = %q", model.RosterNote)
 	}
 }

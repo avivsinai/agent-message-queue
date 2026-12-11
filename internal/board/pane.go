@@ -171,10 +171,6 @@ func ProjectPane(model Model) PaneModel {
 
 // PaneJSON is shared by the CLI and cached HTTP route. Overflow emits no data.
 func PaneJSON(model Model) ([]byte, error) {
-	model.Sources = append(model.Sources[:0:0], model.Sources...)
-	for i := range model.Sources {
-		model.Sources[i] = publicSourceFailure(model.Sources[i])
-	}
 	data, err := json.Marshal(ProjectPane(model))
 	if err != nil {
 		return nil, err

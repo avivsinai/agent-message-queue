@@ -296,7 +296,7 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 	acct.Sessions = identifySessions(acct.Home, sortedSessions(sessions), entries.attrs)
 	reason := piNoLimits
 	if unknown != "" {
-		reason = "limit unknown (" + unknown + ")"
+		reason = SessionFormatUnknown
 	}
 	acct.Limits = append(acct.Limits, Limit{Kind: "unknown", Source: "none", Reason: reason})
 }

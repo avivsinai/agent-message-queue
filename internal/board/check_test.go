@@ -155,7 +155,7 @@ func TestCheckReportsFailedSources(t *testing.T) {
 				return
 			}
 			wantIncident := `["source_failed","beads"]`
-			if len(problems) != 1 || problems[0].Kind != ProblemSourceFailed || problems[0].Source != "beads" || problems[0].Session != "" || problems[0].Text != "source beads did not read: source could not be read; the board may miss its cards" || problems[0].Incident() != wantIncident {
+			if len(problems) != 1 || problems[0].Kind != ProblemSourceFailed || problems[0].Source != "beads" || problems[0].Session != "" || problems[0].Text != "source beads did not read: read failed; the board may miss its cards" || problems[0].Incident() != wantIncident {
 				t.Fatalf("problems = %+v incident=%q", problems, problems[0].Incident())
 			}
 		})

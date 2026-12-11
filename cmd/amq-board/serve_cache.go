@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"os"
 	"reflect"
 	"sync"
@@ -121,6 +122,7 @@ func (c *serveSnapshot) reportHistoryProblem(logf func(string, ...any), err erro
 	}
 	if text := err.Error(); text != c.historyProblem {
 		c.historyProblem = text
+		log.Printf("amq-board: history view reload: %v", err)
 		logf("%s", board.PublicCommandDetail("history view not reloaded", err))
 	}
 }
@@ -178,11 +180,13 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		if probeErr != nil {
 			err = errors.Join(probeErr, err)
 		}
+		log.Printf("amq-board: snapshot reload: %v", err)
 		logf("%s", board.PublicCommandDetail("snapshot not reloaded", err))
 		if errors.Is(err, board.ErrProjectChanged) {
 			stop()
 		}
 	} else if probeErr != nil {
+		log.Printf("amq-board: snapshot generation probe: %v", probeErr)
 		logf("%s", board.PublicCommandDetail("snapshot generation not probed", probeErr))
 		if errors.Is(probeErr, board.ErrProjectChanged) {
 			stop()
@@ -193,6 +197,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
 	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
+		log.Printf("amq-board: snapshot evidence: %v", evidenceErr)
 		logf("%s", board.PublicCommandDetail("snapshot evidence not revalidated", evidenceErr))
 		err = evidenceErr
 	}
