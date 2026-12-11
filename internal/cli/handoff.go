@@ -104,7 +104,9 @@ func runHandoff(args []string) error {
 		"The request stays open: close it yourself when the reviewed candidate is ready.",
 		"",
 		"--id must be an open request that you owe. --bead records the task in",
-		"context.task_ref without requiring a root requester. Every leg is routed",
+		"context.task_ref without requiring a root requester. A handoff linked to a",
+		"work item refuses with exit 6 after the item moves to another seat.",
+		"Every leg is routed",
 		"and authorized before any writes; without a root todo there is no notice.",
 		"If the reviewer has no live notifier, wait hook or recent activity, handoff warns",
 		"and still delivers. Use --strict to refuse that delivery.",
@@ -213,6 +215,18 @@ func runHandoff(args []string) error {
 
 	if ob != nil {
 		request = ob.Opener.ID
+	}
+	if bead == "" && ob != nil {
+		bead, _, _ = format.ParseTaskRef(ob.Opener.Context)
+	}
+	if bead != "" {
+		history, err := thread.CollectAll([]thread.ScanRoot{scanRoot}, time.Time{}, nil, nil)
+		if err != nil {
+			return err
+		}
+		if err := checkHandoffAssignment(history.Entries, me, bead); err != nil {
+			return err
+		}
 	}
 	h := &handoff{
 		me:       me,
@@ -345,6 +359,53 @@ func lockHandoffs(root *fsq.DeliveryRoot, me string) (func(), error) {
 		_ = lock.Unlock(file)
 		_ = file.Close()
 	}, nil
+}
+
+// checkHandoffAssignment refuses work transferred to another seat, including
+// a bead handoff after the predecessor's original request was closed.
+func checkHandoffAssignment(entries []thread.Entry, me, bead string) error {
+	threadID := format.DispatchThreadID(bead)
+	var moved *thread.Entry
+	for i := range entries {
+		e := &entries[i]
+		if e.Thread != threadID || e.FromProject != "" || e.ReplyProject != "" {
+			continue
+		}
+		if e.Kind == format.KindTodo && e.From != me && slices.Equal(e.To, []string{me}) {
+			if ref, ok, err := format.ParseTaskRef(e.Context); err == nil && ok && ref == bead && e.ContextError == "" {
+				moved = nil
+			}
+		}
+		if e.Kind == format.KindStatus && slices.Equal(e.To, []string{me}) &&
+			slices.Contains(e.Labels, "moved") && e.ReplyTo == "" {
+			moved = e
+		}
+	}
+	if moved == nil {
+		return nil
+	}
+	for i := range entries {
+		e := &entries[i]
+		if e.Kind != format.KindDecision || len(moved.Refs) == 0 ||
+			len(e.Refs) == 0 || e.Refs[len(e.Refs)-1] != moved.Refs[len(moved.Refs)-1] ||
+			e.Thread != threadID || e.ReplyTo != "" || e.ReplyProject != "" ||
+			!slices.Contains(e.Labels, thread.SettledThrough) {
+			continue
+		}
+		successor, _ := e.Context[thread.SupersededBy].(string)
+		for j := range entries {
+			next := &entries[j]
+			if next.ID != successor || next.Kind != format.KindTodo || next.FromProject != "" ||
+				next.ReplyProject != "" || len(next.To) != 1 {
+				continue
+			}
+			ref, ok, err := format.ParseTaskRef(next.Context)
+			if err == nil && ok && ref == bead && next.ContextError == "" {
+				return ActionRequiredError("work item %s moved from %s to %s at %s; stop this handoff and send %s your branch and worktree", bead, me, next.To[0], moved.Created, next.To[0])
+			}
+		}
+	}
+	return nil
 }
 
 // findOwedRequest returns the open obligation of the opener id that mine

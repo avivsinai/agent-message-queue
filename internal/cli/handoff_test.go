@@ -90,6 +90,36 @@ func inboxMessages(t *testing.T, root, agent string) []format.Message {
 	return out
 }
 
+// A moved builder must not create a second candidate for its old assignment.
+func TestHandoffRefusesAfterAssignmentMoved(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "first", "second", "carol")
+	card := &generationCard{status: "open"}
+	assigned, err := generationCommand(t, root, card, "assign", "demo-v32g", "--to", "first", "--body", "Build.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	moved, err := generationCommand(t, root, card, "move", "demo-v32g", "--to", "second", "--reason", "Transfer ownership", "--expect", assigned.Opener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "first"), moved.Notice+".md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var runErr error
+	_, stderr := captureOutput(t, func() error {
+		runErr = runHandoff([]string{"--root", root, "--me", "first", "--bead", "demo-v32g", "--to", "carol", "--commit", handoffTestCommit, "--body", "stale candidate"})
+		return runErr
+	})
+	if GetExitCode(runErr) != ExitActionRequired || !strings.Contains(runErr.Error(), "second") || !strings.Contains(runErr.Error(), stop.Header.Created) {
+		t.Fatalf("stale handoff error = %v (exit %d), want current assignee and move time", runErr, GetExitCode(runErr))
+	}
+	if len(inboxMessages(t, root, "carol")) != 0 || len(inboxMessages(t, root, "lead")) != 0 {
+		t.Fatalf("stale handoff wrote a review or notice; stderr=%q", stderr)
+	}
+}
+
 func handoffCtx(msg format.Message) map[string]any {
 	ctx, _ := msg.Header.Context["handoff"].(map[string]any)
 	return ctx
