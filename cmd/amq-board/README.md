@@ -149,6 +149,11 @@ IDs, omitted count) and `forge_cards`; each card carries `stage`,
 `stage_since`, `flags` and `ci` (`CI green`, `CI red`, `CI running`, or
 no CI). Pane task rows carry `stage`.
 
+An unjoined PR with one `Bead:` trailer names the unresolved ID. A complete
+tracker read makes the card say the bead is not in the tracker and to edit the
+PR trailer. Partial tracker coverage says only that the ID is unverified.
+Correcting the trailer restores the normal joined card.
+
 ## Inbox
 
 The Inbox is what waits on the owner, by one rule:
@@ -832,12 +837,32 @@ The board never edits the template.
   the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived. The notice includes the doorbell state and its measured age when available.
+- `seat_wake_dead`: a seat that holds open work or unread mail lost its wake
+  and shows no evidence inside `liveness_window`. One dead seat names its own
+  `amq --session <session> wake check --me <handle> --json` remedy; several
+  dead seats of one session aggregate into a single fleet-wide problem naming
+  every dark seat, so a simultaneous drop reads as a fleet event, not seat
+  churn. Sessions never aggregate together. A quiet seat with recent
+  evidence, a live wake, a parked doorbell, a fresh start, or an idle seat
+  with no work and no mail raises nothing. A seat already carrying a silence
+  or stall problem keeps that single notice with the wake-check remedy
+  appended: silence guidance alone never says the seat cannot drain until
+  its wake is restored. Model-error, limit and dialog seats keep their own
+  alert untouched. Detection only: the board never restarts a wake, and
+  `restart_capability=agent_safe` stays the wake layer's contract.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
   an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
   without a drain. A local request for a closed Beads card no longer counts
-  as active work. Each open request has its own incident and owner-only
+  as active work. The closed-bead link is the request's `context.task_ref`
+  or a full bead id mentioned in its subject, labels, or thread name,
+  verified against a fully-read Beads source; a reopened, unlinked, or
+  partially-covered request keeps normal silence detection. The Requests
+  view offers the `amq thread settle` remedy for the verified-closed row. A recipient's latest direct status with label `blocked` or
+  `blocked-*` holds only that request's silence reminders; the request stays
+  open and other notices continue. Later direct non-blocked status re-arms
+  them. Each open request has its own incident and owner-only
   `amq thread settle --me user ...` remedy.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: an active harness account's freshest cap or
@@ -927,6 +952,10 @@ owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
 When a prompt in the routed session has waited 15 minutes, the owner receives
 one notice for that prompt, including its recorded tool or prompt name when
 available. The configured `dialog_wait` still controls notices to the listed recipients.
+A `seat_wake_dead` incident goes to the listed recipients with the owner
+mailbox (`user`) always included: the dark seats cannot read mail with their
+wakes dead. One incident per affected handle set stays deduplicated while the
+same set stays dead; a seat returning or joining the drop re-notifies once.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
 notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
@@ -974,6 +1003,14 @@ submitted-review counts are both zero, unless a live AMQ seat holds an open
 review request for the linked PR. The handoff can name the PR directly, or
 the request can be attached to a task with a single open PR. The card shows
 the AMQ request separately from the GitHub approval decision.
+
+When the PR author and reviewer share one GitHub login, the reviewer may
+write `exact-head review by \`seat\`` (or `re-check by \`seat\``) in the
+review body. An exact-head review with that attribution counts as review
+routing evidence, names the seat and its commit, and suppresses
+`pr_unreviewed`. An unattributed author comment does not count as a review.
+This convention never changes GitHub `reviewDecision`, approval or merge
+readiness; those still require GitHub's independent approval.
 
 To request reviews for unassigned contributor PRs, set a route in the user's
 `~/.amq/board.json` (one lowercase repository name per entry):

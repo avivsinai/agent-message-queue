@@ -19,7 +19,7 @@ import (
 
 // GitHubQuerySchema versions the query and its cache entries: a cache entry
 // written for another schema is a miss.
-const GitHubQuerySchema = "amq/board-github/v7"
+const GitHubQuerySchema = "amq/board-github/v8"
 
 // maxGitHubRepos bounds the aliases in the one query.
 const maxGitHubRepos = 10
@@ -327,7 +327,7 @@ const githubPRFields = `number title body url headRefName baseRefName isDraft me
         author { login }
         reviewRequests(first: 10) { totalCount pageInfo { hasNextPage }
           nodes { requestedReviewer { ... on User { login } ... on Team { slug } } } }
-        reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId author { login } commit { oid } } }
+        reviews(last: 20) { totalCount pageInfo { hasPreviousPage } nodes { state databaseId body author { login } commit { oid } } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup {
           state
           contexts(first: 50) { pageInfo { hasNextPage } nodes { ... on CheckRun { name detailsUrl conclusion startedAt databaseId checkSuite { app { slug } workflowRun { workflow { id } } } }
@@ -511,6 +511,7 @@ type ghPR struct {
 		PageInfo   *struct{ HasPreviousPage bool } `json:"pageInfo"`
 		Nodes      []struct {
 			State      string
+			Body       string
 			Author     *ghLogin
 			DatabaseID int64
 			Commit     struct{ OID string }
@@ -859,6 +860,19 @@ func httpsGitHubURL(u string) string {
 	return ""
 }
 
+var sharedLoginReviewerRe = regexp.MustCompile(`(?i)(?:exact-head review|re-check) by \x60([a-z0-9][a-z0-9_-]*)\x60`)
+
+// sharedLoginReviewer reads only an explicit seat-attribution convention.
+// A shared GitHub login alone cannot prove which seat wrote a review, and a
+// same-login review never changes GitHub's independent approval decision.
+func sharedLoginReviewer(body string) string {
+	match := sharedLoginReviewerRe.FindStringSubmatch(body)
+	if len(match) != 2 {
+		return ""
+	}
+	return strings.ToLower(match[1])
+}
+
 type ghFailedCheck struct{ name, url string }
 
 type ghStatusContext struct {
@@ -988,17 +1002,31 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	fact("mergeStateStatus", pr.MergeStateStatus)
 	fact("merge_sha", pr.MergeCommit.OID)
 	fact("reviewRequests", strconv.Itoa(pr.ReviewRequests.TotalCount))
-	fact("submittedReviews", strconv.Itoa(pr.Reviews.TotalCount))
+	submittedReviews := 0
+	var attributedReviews []string
 	reviewState := "unknown"
-	if author != "" && pr.Reviews.PageInfo != nil && !pr.Reviews.PageInfo.HasPreviousPage && pr.Reviews.Nodes != nil && len(pr.Reviews.Nodes) == pr.Reviews.TotalCount {
+	reviewsComplete := author != "" && pr.Reviews.PageInfo != nil && !pr.Reviews.PageInfo.HasPreviousPage && pr.Reviews.Nodes != nil && len(pr.Reviews.Nodes) == pr.Reviews.TotalCount
+	if reviewsComplete {
 		reviewState = "unreviewed"
 	}
 	// Nodes arrive oldest first. Positive evidence for this head survives a cut window.
 	var previous, previousURL string
 	for _, review := range pr.Reviews.Nodes {
-		if review.State == "PENDING" || (author != "" && review.Author != nil && strings.EqualFold(review.Author.Login, author)) {
+		if review.State == "PENDING" {
 			continue
 		}
+		if author != "" && review.Author != nil && strings.EqualFold(review.Author.Login, author) {
+			// A same-login review is never independent GitHub review
+			// evidence: the ordinary facts must not count it or mark the
+			// head reviewed, however it is attributed. Only the explicit
+			// seat-attribution convention at the exact head surfaces, as
+			// separate evidence the board checks against the builder seat.
+			if seat := sharedLoginReviewer(review.Body); seat != "" && review.Commit.OID == headSHA && headSHA != "" {
+				attributedReviews = append(attributedReviews, seat)
+			}
+			continue
+		}
+		submittedReviews++
 		if author == "" || review.Author == nil || review.Author.Login == "" {
 			if reviewState != "reviewed" {
 				reviewState = "unknown"
@@ -1028,7 +1056,14 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 			}
 		}
 	}
+	fact("submittedReviews", strconv.Itoa(submittedReviews))
+	// reviews(last:20) may hide an older page: a zero visible count is not
+	// evidence of zero independent reviews unless coverage is complete.
+	fact("reviewsComplete", strconv.FormatBool(reviewsComplete))
 	fact("headReview", reviewState)
+	for _, seat := range slices.Compact(attributedReviews) {
+		it.Evidence = append(it.Evidence, board.Evidence{Field: "sharedLoginReview", Value: headSHA, Text: seat, At: updated})
+	}
 	if previous != "" {
 		it.Evidence = append(it.Evidence, board.Evidence{Field: "previousReviewCommit", Value: previous, URL: previousURL, At: updated})
 	}
