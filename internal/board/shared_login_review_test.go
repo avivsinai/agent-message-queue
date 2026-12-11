@@ -2,7 +2,6 @@ package board
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 )
@@ -18,7 +17,10 @@ func TestSharedLoginReviewNeedsAttributionAtExactHead(t *testing.T) {
 	if !ok {
 		t.Fatal("invalid fixture ref")
 	}
-	build := func(evidence ...Evidence) Model {
+	// build projects a forge card whose PR carries the given attribution
+	// evidence. owners sets the joined card's agent owners; an empty owner
+	// list leaves the builder unresolved, as on an unjoined card.
+	build := func(owners []Owner, evidence ...Evidence) Model {
 		item := Item{Ref: ref, State: StateActive, Structural: true, Owner: Owner{Kind: OwnerContributor}, Evidence: append([]Evidence{
 			{Field: "type", Value: "pull_request", URL: "https://github.com/demo/project/pull/2088"},
 			{Field: "isDraft", Value: "false"},
@@ -29,6 +31,7 @@ func TestSharedLoginReviewNeedsAttributionAtExactHead(t *testing.T) {
 			{Field: "createdAt", Value: now.Add(-24 * time.Hour).Format(time.RFC3339Nano)},
 			{Field: "reviewRequests", Value: "0"},
 			{Field: "submittedReviews", Value: "0"},
+			{Field: "reviewsComplete", Value: "true"},
 			{Field: "headReview", Value: "unreviewed"},
 			{Field: "previousReviewCommit", Value: "9999999999999999999999999999999999999999"},
 		}, evidence...)}
@@ -37,41 +40,35 @@ func TestSharedLoginReviewNeedsAttributionAtExactHead(t *testing.T) {
 		s.Input.Results[0].Result.Items = []Item{item}
 		cfg := DefaultConfig()
 		cfg.ReviewRoutes = map[string]string{"demo/project": "codex-lead"}
-		return s.Project(cfg, now, "test")
+		m := s.Project(cfg, now, "test")
+		m.requestedPRs = nil
+		m.Forge = []Card{{ID: "pr:" + ref.ID, Title: "Shared login", Owners: owners,
+			Items: []Item{{Source: "github", Ref: ref, Evidence: item.Evidence}}}}
+		return m
 	}
+	unreviewed := func(m Model) bool {
+		return slices.ContainsFunc(radarProblems(m, m.Config, now), func(p Problem) bool { return p.Kind == ProblemPRUnreviewed })
+	}
+	builder := Owner{Kind: OwnerAgent, Handle: "builder", Session: "s1"}
+	at := func(seat, commit string) Evidence { return Evidence{Field: "sharedLoginReview", Value: commit, Text: seat} }
 
 	for _, row := range []struct {
 		name     string
-		want     bool
+		owners   []Owner
 		evidence []Evidence
+		want     bool
 	}{
-		{name: "unattributed", want: true},
-		{name: "attributed at another head", want: true, evidence: []Evidence{{Field: "sharedLoginReview", Value: "9999999999999999999999999999999999999999", Text: "reviewer"}}},
-		{name: "attributed at exact head", evidence: []Evidence{{Field: "sharedLoginReview", Value: head, Text: "reviewer"}}},
+		{name: "unattributed still needs review", owners: []Owner{builder}, want: true},
+		{name: "old-head attribution still needs review", owners: []Owner{builder}, evidence: []Evidence{at("reviewer", "9999999999999999999999999999999999999999")}, want: true},
+		{name: "distinct seat at exact head clears", owners: []Owner{builder}, evidence: []Evidence{at("reviewer", head)}},
+		{name: "builder's own attribution never clears", owners: []Owner{builder}, evidence: []Evidence{at("builder", head)}, want: true},
+		{name: "unresolved builder never clears", evidence: []Evidence{at("reviewer", head)}, want: true},
+		{name: "multiple agent owners leave the builder unresolved", owners: []Owner{builder, {Kind: OwnerAgent, Handle: "second", Session: "s1"}}, evidence: []Evidence{at("reviewer", head)}, want: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			m := build(row.evidence...)
-			m.requestedPRs = nil
-			got := radarProblems(m, m.Config, now)
-			if slices.ContainsFunc(got, func(problem Problem) bool { return problem.Kind == ProblemPRUnreviewed }) != row.want {
-				t.Fatalf("pr_unreviewed = %+v, want %t", got, row.want)
+			if got := unreviewed(build(row.owners, row.evidence...)); got != row.want {
+				t.Fatalf("pr_unreviewed = %t, want %t", got, row.want)
 			}
 		})
-	}
-
-	// A builder's own attributed same-login review is self-review: the
-	// exact-head/different-seat filter in radar rejects it even though the
-	// evidence names the current head.
-	pr := radarPR{repo: "demo/project", number: 2088, head: head,
-		builder:            Owner{Kind: OwnerAgent, Handle: "builder", Session: "s1"},
-		sharedLoginReviews: map[string]string{"builder": head, "reviewer": head, "old-seat": "9999999999999999999999999999999999999999"}}
-	accepted := map[string]bool{}
-	for seat, commit := range pr.sharedLoginReviews {
-		if strings.EqualFold(commit, pr.head) && pr.builder.Handle != seat {
-			accepted[seat] = true
-		}
-	}
-	if len(accepted) != 1 || !accepted["reviewer"] {
-		t.Fatalf("accepted seats = %v, want only reviewer", accepted)
 	}
 }

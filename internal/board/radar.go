@@ -38,6 +38,7 @@ type radarPR struct {
 	previousReviewURL                  string
 	reviewRequests                     int
 	submittedReviews                   int
+	reviewsComplete                    bool
 	linkedWork                         bool
 	verdicts                           []ReviewVerdict
 	sharedLoginReviews                 map[string]string
@@ -179,6 +180,8 @@ func radarFromItem(it Item) (radarPR, bool) {
 			pr.reviewRequests, _ = strconv.Atoi(e.Value)
 		case "submittedReviews":
 			pr.submittedReviews, _ = strconv.Atoi(e.Value)
+		case "reviewsComplete":
+			pr.reviewsComplete = e.Value == "true"
 		case "sharedLoginReview":
 			if pr.sharedLoginReviews == nil {
 				pr.sharedLoginReviews = map[string]string{}
@@ -306,15 +309,18 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		route := cfg.ReviewRoutes[pr.repo]
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
 		amqRev := amqPRReviewFor(m, pr)
+		// Attribution is display evidence unless a distinct builder seat is
+		// known: an unresolved builder (unjoined card or several agent
+		// owners) must never let a same-login review clear review.
 		sharedLoginReview := false
 		for seat, commit := range pr.sharedLoginReviews {
-			if !strings.EqualFold(commit, pr.head) || pr.builder.Handle == seat {
+			if !strings.EqualFold(commit, pr.head) || pr.builder.Handle == "" || pr.builder.Handle == seat {
 				continue
 			}
 			sharedLoginReview = true
 		}
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
-		initial := old && pr.submittedReviews == 0 && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead && !sharedLoginReview
+		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead && !sharedLoginReview
 		switch {
 		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
 			pr.headReview != "reviewed" && !amqRev.reviewedHead && !sharedLoginReview && (old || pr.previousReview != ""):

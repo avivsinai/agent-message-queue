@@ -1001,7 +1001,8 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 	submittedReviews := 0
 	var attributedReviews []string
 	reviewState := "unknown"
-	if author != "" && pr.Reviews.PageInfo != nil && !pr.Reviews.PageInfo.HasPreviousPage && pr.Reviews.Nodes != nil && len(pr.Reviews.Nodes) == pr.Reviews.TotalCount {
+	reviewsComplete := author != "" && pr.Reviews.PageInfo != nil && !pr.Reviews.PageInfo.HasPreviousPage && pr.Reviews.Nodes != nil && len(pr.Reviews.Nodes) == pr.Reviews.TotalCount
+	if reviewsComplete {
 		reviewState = "unreviewed"
 	}
 	// Nodes arrive oldest first. Positive evidence for this head survives a cut window.
@@ -1052,6 +1053,9 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 		}
 	}
 	fact("submittedReviews", strconv.Itoa(submittedReviews))
+	// reviews(last:20) may hide an older page: a zero visible count is not
+	// evidence of zero independent reviews unless coverage is complete.
+	fact("reviewsComplete", strconv.FormatBool(reviewsComplete))
 	fact("headReview", reviewState)
 	for _, seat := range slices.Compact(attributedReviews) {
 		it.Evidence = append(it.Evidence, board.Evidence{Field: "sharedLoginReview", Value: headSHA, Text: seat, At: updated})
