@@ -234,6 +234,7 @@ func zapMembershipExcluded(path string) bool {
 	if strings.HasPrefix(path, ".agent-mail/") {
 		rel := strings.TrimPrefix(path, ".agent-mail/")
 		if rel == "meta/config.json" || rel == "meta/config.json.lock" ||
+			rel == "meta/zap-binding" ||
 			rel == "bridge/identity" || rel == "bridge/host-id" ||
 			strings.HasPrefix(rel, "agents/") {
 			return true

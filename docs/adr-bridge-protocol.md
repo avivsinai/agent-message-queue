@@ -275,6 +275,13 @@ writes no record. A torn tail is truncated when the staged copy is still
 present; if it is gone the next fact is `published`. Directory and file
 sync use `fsync` on Linux and `F_FULLFSYNC` on Darwin and fail closed.
 
+When the destination root carries a closed zap admission gate
+(`meta/zap-gate` written by `amq-zap pause`), `File` refuses with terminal
+reason `parked`: the transfer is not staged, not published, and not
+recorded as `uncertain`. The sender retains its payload and can retry
+after `amq-zap resume`. A terminal `parked` is not an `uncertain` state;
+it never triggers recovery or re-staging.
+
 ## Consequences
 
 - The companion implements `apply-file` and the signed v3 exchange over an

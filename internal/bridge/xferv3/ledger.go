@@ -28,6 +28,7 @@ const (
 	ReasonDest       = "dest"
 	ReasonSize       = "size"
 	ReasonUncertain  = "uncertain"
+	ReasonParked     = "parked"
 	DefaultPeerBytes = 64 << 20
 	DefaultPeerFiles = 4096
 )

@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -540,6 +541,12 @@ func deliverBridgeEvent(cfg BridgeConfig, event BridgeEvent) error {
 	}
 
 	filename := id + ".md"
+	// The swarm dispatch bridge admits before each write to the portable root.
+	admission, err := zapgate.Admit(cfg.AMQRoot)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	identity, err := fsq.SnapshotDeliveryRoot(cfg.AMQRoot)
 	if err != nil {
 		return err

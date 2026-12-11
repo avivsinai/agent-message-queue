@@ -409,6 +409,13 @@ func runCoopJoin(args []string) error {
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return NotFoundError("session %s does not exist at %s; create it with: amq session create %s", name, root, name)
 	}
+	// coop join provisions mailboxes and writes adoption proofs: admit before
+	// any mutation.
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	id := launch.IdentityFromEnv(buildCoopExecEnvironment(nil, root, handle, name))
 	if id.RootID == "" || id.BaseRootID == "" {
 		return fmt.Errorf("cannot read the identity of root %s", root)

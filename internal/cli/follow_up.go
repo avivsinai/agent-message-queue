@@ -23,6 +23,12 @@ func promoteFollowUpsAtPath(root, me string, now time.Time) error {
 	if _, err := os.Lstat(fsq.AgentFollowUps(root, me)); os.IsNotExist(err) {
 		return nil
 	}
+	// Follow-up promotion writes to the inbox: admit before any mutation.
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		return err

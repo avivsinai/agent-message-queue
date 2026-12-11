@@ -27,6 +27,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // extensionLayer names the host's agent-scope extension directory:
@@ -235,6 +236,12 @@ func (h *Host) run(ctx context.Context, sess agentSession) error {
 // withRoot opens the root the host authenticated at start. A replaced root
 // refuses instead of being followed.
 func (h *Host) withRoot(fn func(*fsq.DeliveryRoot) error) error {
+	// The ACP bridge admits before each write to the portable root.
+	admission, err := zapgate.Admit(h.cfg.Root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	root, err := fsq.OpenDeliveryRoot(h.cfg.Root, h.identity)
 	if err != nil {
 		return err

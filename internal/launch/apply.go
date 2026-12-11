@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -77,7 +78,24 @@ var openPrepareTargetForApply = openPrepareTarget
 var afterApplyBaseRootCreatedForTest func() error
 var collectApplyEvidenceRefs = CollectEvidenceRefs
 var publishApplySession = func(base *fsq.DeliveryRoot, session string, initialize func(*fsq.DeliveryRoot) error) (*fsq.DeliveryRoot, error) {
-	return base.PublishInitializedDirectChildExclusive(session, 0o700, initialize)
+	// Child creation admits on the registered base before publishing.
+	admission, err := zapgate.Admit(base.Base())
+	if err != nil {
+		return nil, err
+	}
+	defer admission.Release()
+	child, err := base.PublishInitializedDirectChildExclusive(session, 0o700, initialize)
+	if err != nil {
+		return nil, err
+	}
+	// Write the child marker before publishing: the child inherits the
+	// parent's slot identity.
+	if _, marker, statusErr := zapgate.Status(base.Base()); statusErr == nil {
+		if markerErr := zapgate.SlotAdd(child.Base(), marker.Control, marker.Env, marker.Incarnation); markerErr != nil {
+			return nil, fmt.Errorf("write child zap marker: %w", markerErr)
+		}
+	}
+	return child, nil
 }
 var writeApplyConfigFile = func(root *fsq.DeliveryRoot, data []byte) error {
 	_, err := root.WriteFileAtomic("meta", "config.json", data, 0o600)

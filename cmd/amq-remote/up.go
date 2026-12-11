@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // spawner is the interface for launching a serve child process. The default
@@ -186,6 +187,12 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	if err := fsq.EnsureRootDirs(c.root); err != nil {
 		return 0, fmt.Errorf("prepare root %s: %w", c.root, err)
 	}
+	// amq-remote up provisions the root: admit before any mutation.
+	admission, err := zapgate.Admit(c.root)
+	if err != nil {
+		return 0, err
+	}
+	defer admission.Release()
 	canonical, err := registry.CanonicalRoot(c.root)
 	if err != nil {
 		return 0, fmt.Errorf("canonicalize root %s: %w", c.root, err)
