@@ -45,6 +45,7 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq instruction show](#amq-instruction-show)
+- [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
 - [amq instruction supersede](#amq-instruction-supersede)
@@ -437,6 +438,7 @@ amq instruction - Project exact owner words and channel provenance without grant
 
 Subcommands:
   show       Show one immutable owner record and its lifecycle as JSON
+  answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
   supersede  Link an instruction successor through the unpinned owner terminal
@@ -1226,7 +1228,8 @@ $ amq peer --help
 amq peer - Operator-only pairing
 
 amq peer pair pins a peer line, or pairs both ends through an operator dial record.
-Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints.
+Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints; the remote fingerprint is as reported over the dial, so verify it independently on the remote host before trusting it (trust on first use).
+Rerunning against the same line is a no-op; a different pin is refused until it is removed with amq-bridge peer remove.
 Agents do not run peer pair, peer add, or peer remove.
 
 Subcommands:
@@ -1509,6 +1512,22 @@ Options:
         Check the exact words against recorded native terminal provenance
 ```
 
+## amq instruction answer
+
+```text
+$ amq instruction answer --help
+Usage:
+  amq instruction answer <message-id> --json
+
+Read an owner answer delivered to this pinned seat. A qualified ID can name its queue or base.
+
+Options:
+  -id string
+        Original owner answer ID
+  -json
+        Emit the original answer and its provenance
+```
+
 ## amq instruction promote
 
 ```text
@@ -1687,17 +1706,20 @@ Options:
 ```text
 $ amq thread settle --help
 Usage:
-  amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]
+  amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--me user --owed-by <h> --all-requesters --reason <text> [--yes]] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]
 
 With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only; write authorization and delivery remain reply's.
 Without --stale-resolved, send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.
 Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.
 Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].
+Bulk owner withdrawal: amq thread settle --me user --owed-by <handle> --all-requesters --reason '<reason>'. This defaults to a dry run listing requester, thread, opener and age; add --yes to write one withdrawal per requester/thread/owner group.
 This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.
 Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.
 Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.
 
 Options:
+  -all-requesters
+        Withdraw every requester's asks to one --owed-by handle; requires --me user
   -dry-run
         Report but do not send markers
   -json
@@ -1724,6 +1746,8 @@ Options:
         Newer request replacing the selected request
   -thread string
         Restrict to one thread id
+  -yes
+        Write the withdrawals selected by --all-requesters; otherwise preview only
 ```
 
 ## amq gate check
