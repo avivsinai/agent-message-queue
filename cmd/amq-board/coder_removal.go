@@ -241,14 +241,14 @@ func ownerCoderRemovalSpec() ownerActionSpec {
 			existing, delivered, err := findCoderRemovalMessage(earlierPlan, saved.ActionID)
 			if err != nil {
 				return board.AnswerResult{ActionID: q.ActionID, Indeterminate: true, Reason: "could not verify the earlier question: " + err.Error(),
-					Thread: earlierPlan.thread, CheckThread: ownerSendThreadCommand(earlierPlan.root, earlierPlan.thread)}, true
+					Thread: earlierPlan.thread, CheckThread: ownerSendThreadCommand(earlierPlan.root, earlierPlan.session, earlierPlan.thread)}, true
 			}
 			if delivered {
 				result := board.AnswerResult{ActionID: saved.ActionID, ID: existing.ID, Thread: existing.Thread, Recipient: savedScope.Lead}
 				if err := store.CommitOwnerAction(earlierRequest, board.OwnerActionPending, board.OwnerSendSent, result, nil, false); err != nil {
 					result.Indeterminate = true
 					result.Reason = "the earlier question was delivered but its result could not be saved"
-					result.CheckThread = ownerSendThreadCommand(earlierPlan.root, earlierPlan.thread)
+					result.CheckThread = ownerSendThreadCommand(earlierPlan.root, earlierPlan.session, earlierPlan.thread)
 					return result, true
 				}
 				result.Replayed = true
