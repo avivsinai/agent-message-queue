@@ -824,7 +824,9 @@ status labelled handed-off that names the reviewer, the commit and the review re
 The request stays open: close it yourself when the reviewed candidate is ready.
 
 --id must be an open request that you owe. --bead records the task in
-context.task_ref without requiring a root requester. Every leg is routed
+context.task_ref without requiring a root requester. A handoff linked to a
+work item refuses with exit 6 after the item moves to another seat.
+Every leg is routed
 and authorized before any writes; without a root todo there is no notice.
 If the reviewer has no live notifier, wait hook or recent activity, handoff warns
 and still delivers. Use --strict to refuse that delivery.
