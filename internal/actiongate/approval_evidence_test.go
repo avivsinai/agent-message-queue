@@ -495,39 +495,49 @@ func TestReadOwnerDecisionUsesEveryBindingParameter(t *testing.T) {
 }
 
 func TestResolveOwnerChecksBoundDialogIdentity(t *testing.T) {
-	for _, field := range []string{"session", "harness", "tool"} {
-		t.Run(field, func(t *testing.T) {
-			s := newTestStore(t)
-			call := classified("resolve-identity")
-			first, err := s.Prepare(call, testTime)
-			if err != nil {
-				t.Fatal(err)
-			}
-			dir := openDialog(t, s, call, first.RequestID, dialog.ByBuzz, testTime.Add(time.Second))
-			id := mustDialogID(t, s, first.RequestID)
-			path := filepath.Join(dir, "requests", id+".json")
-			raw, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var stored map[string]any
-			if err := json.Unmarshal(raw, &stored); err != nil {
-				t.Fatal(err)
-			}
-			stored[field] = "forged"
-			raw, err = json.Marshal(stored)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(path, raw, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			resolveDialog(t, dir, id, dialog.ByBuzz, true, testTime.Add(2*time.Second))
-			auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second))
-			if err != nil || auth.Decision != gate.Deny {
-				t.Fatalf("forged %s resolution = %+v, %v", field, auth, err)
-			}
-		})
+	for _, stage := range []string{"first", "replay"} {
+		for _, field := range []string{"session", "harness", "tool"} {
+			t.Run(stage+"/"+field, func(t *testing.T) {
+				s := newTestStore(t)
+				call := classified("resolve-identity")
+				first, err := s.Prepare(call, testTime)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir := openDialog(t, s, call, first.RequestID, dialog.ByBuzz, testTime.Add(time.Second))
+				id := mustDialogID(t, s, first.RequestID)
+				if stage == "replay" {
+					resolveDialog(t, dir, id, dialog.ByBuzz, true, testTime.Add(2*time.Second))
+					if auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second)); err != nil || auth.Decision != gate.Allow {
+						t.Fatalf("initial approval = %+v, %v", auth, err)
+					}
+				}
+				path := filepath.Join(dir, "requests", id+".json")
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var stored map[string]any
+				if err := json.Unmarshal(raw, &stored); err != nil {
+					t.Fatal(err)
+				}
+				stored[field] = "forged"
+				raw, err = json.Marshal(stored)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				if stage == "first" {
+					resolveDialog(t, dir, id, dialog.ByBuzz, true, testTime.Add(2*time.Second))
+				}
+				auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(4*time.Second))
+				if auth.Decision != gate.Deny || stage == "first" && err != nil || stage == "replay" && err == nil {
+					t.Fatalf("forged %s %s resolution = %+v, %v", stage, field, auth, err)
+				}
+			})
+		}
 	}
 }
 
