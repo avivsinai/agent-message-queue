@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -133,7 +134,7 @@ func publicAccountKeyPaths(view *UsageView) *UsageView {
 		return nil
 	}
 	out := *view
-	out.Accounts = append([]AccountUsage(nil), view.Accounts...)
+	out.Accounts = slices.Clone(view.Accounts)
 	for i := range out.Accounts {
 		out.Accounts[i].Key = publicAccountKey(out.Accounts[i].Key)
 	}
@@ -154,7 +155,7 @@ func publicPathModel(m Model) Model {
 	project := m.Project
 	m.Project = projectLabel(project, m.Dir)
 	m.Usage = publicAccountKeyPaths(m.Usage)
-	m.Sources = append([]SourceView(nil), m.Sources...)
+	m.Sources = slices.Clone(m.Sources)
 	for i := range m.Sources {
 		m.Sources[i].Version = clean(m.Sources[i].Version)
 		if m.Sources[i].Name == "codex-goals" {

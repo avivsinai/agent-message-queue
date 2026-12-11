@@ -187,5 +187,15 @@ func hasControl(s string) bool {
 	return false
 }
 
-// isControl is the one control-character rule, format.IsControl.
-func isControl(r rune) bool { return format.IsControl(r) }
+// isControl is the board's one unsafe-text rule: terminal controls, bidi
+// controls, and invisible zero-width formatting characters.
+func isControl(r rune) bool {
+	if format.IsControl(r) || format.IsBidiControl(r) {
+		return true
+	}
+	switch r {
+	case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
+		return true
+	}
+	return false
+}

@@ -189,8 +189,26 @@ func TestPublicProjectionLabelsLegacyCodexHome(t *testing.T) {
 	}
 }
 
+func TestPublicProjectionPreservesEmptyCollections(t *testing.T) {
+	model := Model{Usage: &UsageView{Accounts: []AccountUsage{}}, Sources: []SourceView{}}
+	public := publicPathModel(model)
+	if public.Usage.Accounts == nil || public.Sources == nil {
+		t.Fatalf("empty public collections became nil: %+v", public)
+	}
+	data, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"accounts":[]`)) || !bytes.Contains(data, []byte(`"sources":[]`)) {
+		t.Fatalf("empty public collections changed JSON shape: %s", data)
+	}
+	if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
+		t.Fatal("second projection changed empty collections")
+	}
+}
+
 func TestPublicProjectionCleansLegacyClaudeVersion(t *testing.T) {
-	raw := "Claude Code 2.1.\x1b]0;legacy\a<script>legacy</script> filesystem"
+	raw := "Claude Code 2.1.\x1b]0;legacy\a\u202eRLO\u2066LRI\u2069PDF\u200bZW\ufeff<script>legacy</script> filesystem"
 	snapshot := Snapshot{Input: Input{Results: []NamedResult{{Name: "claude-tasks", Result: Result{
 		Status: StatusOK, Version: raw,
 	}}}}}
@@ -218,6 +236,11 @@ func TestPublicProjectionCleansLegacyClaudeVersion(t *testing.T) {
 	}
 	if got, want := decoded.Sources[0].Version, clean(raw); got != want {
 		t.Fatalf("decoded Claude version = %q, want clean value %q", got, want)
+	}
+	for _, r := range []rune{'\x1b', '\a', '\u202e', '\u2066', '\u2069', '\u200b', '\ufeff'} {
+		if strings.ContainsRune(decoded.Sources[0].Version, r) {
+			t.Errorf("decoded Claude version retains unsafe character %U", r)
+		}
 	}
 }
 

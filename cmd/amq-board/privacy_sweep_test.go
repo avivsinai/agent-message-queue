@@ -108,7 +108,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	codexHome := filepath.Join(home, "codex")
 	legacyCodexHome := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
 	legacyAccountHome := filepath.Join(t.TempDir(), "legacy-account-parent", ".codex")
-	legacyClaudeVersion := "Claude Code 2.1.\x1b]0;legacy\a<script>legacy</script> filesystem"
+	legacyClaudeVersion := "Claude Code 2.1.\x1b]0;legacy\a\u202eRLO\u2066LRI\u2069PDF\u200bZW\ufeff<script>legacy</script> filesystem"
 	if err := os.MkdirAll(claudeHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -380,8 +380,6 @@ func privacyLeakLocations(output []byte, marker, class string) []string {
 			fields = append(fields, "field:Action.Command")
 		case strings.HasPrefix(trimmed, "source "):
 			fields = append(fields, "field:Item.Namespace")
-		case class == "legacy-account-home":
-			fields = append(fields, "field:AccountUsage.Key")
 		case strings.Contains(line, ".plist"):
 			fields = append(fields, "field:Service.PlanPath")
 		case strings.HasPrefix(trimmed, "Board route is the base session of "):
@@ -413,9 +411,6 @@ func privacyLeakFace(name string) string {
 }
 
 func privacyLeakFollowUp(face, field, class string) string {
-	if strings.HasPrefix(class, "legacy-") || class == "claude-version" {
-		return privacyFollowPlanPaths
-	}
 	if strings.Contains(field, "RemovableWorktree.RemoveCommand") || strings.Contains(field, ".remove_command") {
 		return privacyFollowArgvRoot
 	}
