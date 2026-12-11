@@ -174,7 +174,10 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 }
 
 func TestThreadSettleAllRequestersIsDryRunUntilYes(t *testing.T) {
-	t.Setenv("AM_ME", "")
+	clearRoutingEnv()
+	// Register restoration, then model a plain terminal with no identity pin.
+	t.Setenv(envMe, "restore-after-test")
+	_ = os.Unsetenv(envMe)
 	root, openers := buildOwnerWithdrawalFixture(t)
 	// A different requester in another thread and another seat's ask keep
 	// bulk withdrawal from reusing one requester or owner for the whole root.
