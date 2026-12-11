@@ -7,7 +7,8 @@
 //
 // The artifact is one tar file: manifest.json, bundle.pack (a Git bundle
 // carrying the transaction-private refs), and the byte sidecar of every
-// exported worktree. Refusals are one typed line and exit 6.
+// exported worktree. Usage errors, including a malformed --at, exit 2;
+// typed action refusals are one line and exit 6.
 package main
 
 import (
@@ -15,6 +16,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 
@@ -22,11 +24,19 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
+// version is set at build time with -X main.version; go build without it
+// leaves "dev".
+var version = "dev"
+
 func main() {
 	os.Exit(run(os.Args[1:]))
 }
 
 func run(args []string) int {
+	if len(args) > 0 && args[0] == "--version" {
+		fmt.Println(zapVersionText())
+		return 0
+	}
 	if len(args) < 2 || args[0] != "worktree" {
 		zapUsage()
 		return 2
@@ -57,8 +67,14 @@ func zapUsageText() string {
 	return `usage:
   amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
   amq-zap worktree import --repo DIR [--at PATH ...] FILE
+  amq-zap --version
 
-Both commands accept --json. Refusals print one typed line and exit 6.`
+Both commands accept --json. A usage error exits 2. A typed refusal
+prints one line and exits 6.`
+}
+
+func zapVersionText() string {
+	return "amq-zap " + version
 }
 
 func zapUsage() {
@@ -121,7 +137,11 @@ func zapRunImport(args []string, jsonOut bool) int {
 	}
 	placements, err := zapParseAt(at)
 	if err != nil {
-		return zapReportError(err)
+		// A malformed --at is a usage error, not an action refusal: report
+		// it at the CLI boundary and exit 2 like every other bad invocation.
+		fmt.Fprintln(os.Stderr, err)
+		zapUsage()
+		return 2
 	}
 	manifest, err := workspace.ZapWorktreeImport(context.Background(), *repo, fs.Arg(0), worktrees, placements)
 	if err != nil {
@@ -130,13 +150,22 @@ func zapRunImport(args []string, jsonOut bool) int {
 	if jsonOut {
 		return zapPrintJSON(manifest)
 	}
-	for _, entry := range manifest.Worktrees {
-		fmt.Printf("imported %s (head %s)\n", entry.Path, shortOID(entry.HeadOID))
-	}
+	// The workspace layer returns the picked entries; Path is the actual
+	// destination, so the --at placement the user asked for is what prints.
+	zapPrintImported(os.Stdout, manifest.Worktrees)
 	return 0
 }
 
-// zapParseAt parses --at id=PATH placements.
+// zapPrintImported prints one line per imported worktree at its actual
+// destination path.
+func zapPrintImported(w io.Writer, entries []workspace.ZapWorktreeEntry) {
+	for _, entry := range entries {
+		_, _ = fmt.Fprintf(w, "imported %s (head %s)\n", entry.Path, shortOID(entry.HeadOID))
+	}
+}
+
+// zapParseAt parses --at id=PATH placements. A malformed value is a plain
+// error: the CLI reports it as usage (exit 2), not as a typed refusal.
 func zapParseAt(at []string) (map[string]string, error) {
 	if len(at) == 0 {
 		return nil, nil
@@ -145,7 +174,7 @@ func zapParseAt(at []string) (map[string]string, error) {
 	for _, item := range at {
 		id, path, found := strings.Cut(item, "=")
 		if !found || id == "" || path == "" {
-			return nil, workspace.ZapUsageError("--at expects worktree-id=PATH: " + item)
+			return nil, fmt.Errorf("--at expects worktree-id=PATH: %s", item)
 		}
 		placements[id] = path
 	}

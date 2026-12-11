@@ -32,6 +32,9 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	if err != nil {
 		return nil, err
 	}
+	if err := zapValidateManifest(manifest); err != nil {
+		return nil, err
+	}
 	if err := zapCheckBundleDigest(bundle, manifest); err != nil {
 		return nil, err
 	}
@@ -57,10 +60,7 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 			return nil, err
 		}
 	}
-	if err := zapFetchBundle(ctx, repoRoot, bundle, manifest); err != nil {
-		return nil, err
-	}
-	// The import lock is real: it exists only while this import runs.
+	// The lock precedes every repository effect, including the bundle fetch.
 	lockPath := filepath.Join(repoRoot, ".git", "amq-zap-import.lock")
 	if err := zapCreateExclusive(lockPath); err != nil {
 		return nil, err
@@ -77,13 +77,21 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 		for _, path := range registered {
 			_, _ = runZapGit(ctx, repoRoot, "worktree", "remove", "--force", path)
 		}
+		// Disk removal precedes pruning so even a partially registered
+		// staged worktree cannot survive a failed build or publication.
+		_ = os.RemoveAll(staging)
+		for _, path := range registered {
+			_ = os.RemoveAll(path)
+		}
 		_, _ = runZapGit(ctx, repoRoot, "worktree", "prune")
 		for branch := range branches {
 			_ = zapUpdateRefs(ctx, repoRoot, zapRefCommands(nil, []string{zapBranchRef(branch)}))
 		}
 		_ = zapDeleteTxRefs(ctx, repoRoot, tx)
-		_ = os.RemoveAll(staging)
 		return cause
+	}
+	if err := zapFetchBundle(ctx, repoRoot, staging, bundle, manifest); err != nil {
+		return nil, rollback(err)
 	}
 	for _, entry := range picked {
 		stage := filepath.Join(staging, entry.ID)
@@ -91,12 +99,21 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 			return nil, rollback(err)
 		}
 		dest := filepath.Join(repoRoot, filepath.FromSlash(destinations[entry.ID]))
+		registered = append(registered, dest)
 		if err := zapPublishStaged(ctx, repoRoot, stage, dest, entry, branches); err != nil {
 			return nil, rollback(err)
 		}
-		registered = append(registered, dest)
 	}
-	return manifest, nil
+	// A successful import owns no staging directory.
+	_ = os.RemoveAll(staging)
+	_, _ = runZapGit(ctx, repoRoot, "worktree", "prune")
+	result := *manifest
+	result.Worktrees = make([]ZapWorktreeEntry, len(picked))
+	copy(result.Worktrees, picked)
+	for i := range result.Worktrees {
+		result.Worktrees[i].Path = destinations[result.Worktrees[i].ID]
+	}
+	return &result, nil
 }
 
 // zapResolveDestination canonicalizes the destination repository root.
@@ -109,8 +126,15 @@ func zapResolveDestination(ctx context.Context, repo string) (string, error) {
 	if err != nil {
 		return "", zapRefuse("UNSAFE_PATH", "cannot resolve the repository: %v", err)
 	}
-	if _, err := runZapGit(ctx, repoRoot, "rev-parse", "--show-toplevel"); err != nil {
+	top, err := runZapGit(ctx, repoRoot, "rev-parse", "--show-toplevel")
+	if err != nil {
 		return "", zapRefuse("NOT_A_REPOSITORY", "%s is not a Git repository", repoRoot)
+	}
+	if !zapSamePath(strings.TrimSpace(top.String()), repoRoot) {
+		return "", zapRefuse("NOT_A_REPOSITORY", "%s is a linked worktree; import into the repository root", repoRoot)
+	}
+	if info, err := os.Stat(filepath.Join(repoRoot, ".git")); err != nil || !info.IsDir() {
+		return "", zapRefuse("NOT_A_REPOSITORY", "%s is a linked worktree; import into the repository root", repoRoot)
 	}
 	if zapFileExists(filepath.Join(repoRoot, ".git", "amq-zap-import.lock")) {
 		return "", zapRefuse("IMPORT_IN_PROGRESS", "%s: another import holds the lock", repoRoot)
@@ -237,8 +261,23 @@ func zapRefuseDestinationCollisions(ctx context.Context, repoRoot string, entrie
 			checkedOut[strings.TrimSpace(strings.TrimPrefix(branch.String(), "refs/heads/"))] = true
 		}
 	}
+	claimedPaths := map[string]string{}
+	claimedBranches := map[string]bool{}
 	for _, entry := range entries {
-		dest := filepath.Join(repoRoot, filepath.FromSlash(destinations[entry.ID]))
+		rel := filepath.Clean(filepath.FromSlash(destinations[entry.ID]))
+		dest := filepath.Join(repoRoot, rel)
+		for other, id := range claimedPaths {
+			if rel == other || strings.HasPrefix(rel, other+string(filepath.Separator)) || strings.HasPrefix(other, rel+string(filepath.Separator)) {
+				return zapRefuse("DEST_EXISTS", "%s and %s select overlapping destinations", id, entry.ID)
+			}
+		}
+		claimedPaths[rel] = entry.ID
+		if entry.Branch != "" {
+			if claimedBranches[entry.Branch] {
+				return zapRefuse("BRANCH_CONFLICT", "branch %s is selected more than once", entry.Branch)
+			}
+			claimedBranches[entry.Branch] = true
+		}
 		if _, err := os.Lstat(dest); err == nil {
 			return zapRefuse("DEST_EXISTS", "%s already exists in the destination", destinations[entry.ID])
 		}
@@ -349,8 +388,8 @@ func zapCheckBundleDigest(bundle []byte, manifest *ZapWorktreeManifest) error {
 // zapFetchBundle fetches the bundle's refs into the destination's private
 // namespace. The refs stay: the imported worktrees resolve their HEAD and
 // index through them.
-func zapFetchBundle(ctx context.Context, repoRoot string, bundle []byte, manifest *ZapWorktreeManifest) error {
-	bundlePath := filepath.Join(repoRoot, ".git", "amq-zap-import.bundle")
+func zapFetchBundle(ctx context.Context, repoRoot, staging string, bundle []byte, manifest *ZapWorktreeManifest) error {
+	bundlePath := filepath.Join(staging, "import.bundle")
 	if err := os.WriteFile(bundlePath, bundle, 0o600); err != nil {
 		return zapRefuse("IMPORT_FAILED", "cannot stage the bundle: %v", err)
 	}

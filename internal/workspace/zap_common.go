@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 )
 
@@ -35,6 +36,68 @@ func (e *zapActionRequired) Error() string {
 
 func zapRefuse(code, format string, args ...any) error {
 	return &zapActionRequired{Code: code, Detail: fmt.Sprintf(format, args...)}
+}
+
+var (
+	zapTxPattern  = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	zapIDPattern  = regexp.MustCompile(`^[0-9a-f]{12}$`)
+	zapOIDPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+)
+
+// zapValidateManifest checks every field that later becomes a Git ref,
+// object name, or staging path before the import has any repository effect.
+// Validation covers unpicked entries too: the bundle fetch names their refs.
+func zapValidateManifest(manifest *ZapWorktreeManifest) error {
+	tx := zapManifestTx(manifest)
+	if !strings.HasPrefix(manifest.BundleRef, zapRefNamespace) || !zapTxPattern.MatchString(tx) {
+		return zapRefuse("ARTIFACT_CORRUPT", "manifest bundle ref must be refs/amq-zap/<32 lowercase hex>")
+	}
+	ids, branches := map[string]bool{}, map[string]bool{}
+	for _, entry := range manifest.Worktrees {
+		if !zapIDPattern.MatchString(entry.ID) {
+			return zapRefuse("ARTIFACT_CORRUPT", "worktree id %q is not 12 lowercase hex characters", entry.ID)
+		}
+		if ids[entry.ID] {
+			return zapRefuse("DUPLICATE_WORKTREE", "worktree id %s occurs twice", entry.ID)
+		}
+		ids[entry.ID] = true
+		if !zapOIDPattern.MatchString(entry.HeadOID) || !zapOIDPattern.MatchString(entry.IndexTree) {
+			return zapRefuse("ARTIFACT_CORRUPT", "worktree %s has a malformed head or index object id", entry.ID)
+		}
+		if entry.Branch != "" {
+			if !zapValidBranch(entry.Branch) {
+				return zapRefuse("ARTIFACT_CORRUPT", "worktree %s has an invalid branch name", entry.ID)
+			}
+			if branches[entry.Branch] {
+				return zapRefuse("BRANCH_CONFLICT", "branch %s occurs in more than one selected worktree", entry.Branch)
+			}
+			branches[entry.Branch] = true
+		}
+	}
+	return nil
+}
+
+func zapValidBranch(branch string) bool {
+	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, "\x00\r\n\t ") {
+		return false
+	}
+	ref := zapBranchRef(branch)
+	if len(ref) >= 256 || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") ||
+		strings.HasSuffix(ref, ".lock") || strings.Contains(ref, "//") ||
+		strings.Contains(ref, "@{") || strings.Contains(ref, "..") {
+		return false
+	}
+	for _, part := range strings.Split(ref, "/") {
+		if part == "" || part == "@" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") || strings.EqualFold(part, ".git") {
+			return false
+		}
+	}
+	for _, r := range ref {
+		if r < 0x20 || r == 0x7f || strings.ContainsRune("~^:?*[", r) {
+			return false
+		}
+	}
+	return true
 }
 
 // ZapUsageError builds a typed usage refusal the command layer reports.

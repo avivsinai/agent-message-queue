@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
 // TestZapRunRefusesWithExitSix proves the user-visible refusal contract: a
@@ -73,6 +75,43 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 	}
 	if string(raw) != "working bytes" {
 		t.Fatalf("imported dirty bytes = %q", raw)
+	}
+}
+
+// TestZapRunMalformedAtExitsTwo proves a malformed --at is a usage error:
+// exit 2, not a typed action refusal on exit 6.
+func TestZapRunMalformedAtExitsTwo(t *testing.T) {
+	for _, at := range []string{"noseparator", "=path", "id="} {
+		code := run([]string{"worktree", "import", "--repo", t.TempDir(), "--at", at, "artifact.tar"})
+		if code != 2 {
+			t.Fatalf("--at %q: exit code = %d, want 2", at, code)
+		}
+	}
+}
+
+// TestZapVersionFlag proves --version prints the build version and exits 0.
+func TestZapVersionFlag(t *testing.T) {
+	if code := run([]string{"--version"}); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if !strings.HasPrefix(zapVersionText(), "amq-zap ") {
+		t.Fatalf("version text = %q, want prefix %q", zapVersionText(), "amq-zap ")
+	}
+	if version == "" {
+		t.Fatal("version var is empty")
+	}
+}
+
+// TestZapPrintImportedPrintsActualDestination proves the import summary
+// prints each worktree at its actual destination path — the --at placement,
+// not the path recorded in the artifact.
+func TestZapPrintImportedPrintsActualDestination(t *testing.T) {
+	var out strings.Builder
+	zapPrintImported(&out, []workspace.ZapWorktreeEntry{
+		{ID: "delta", Path: "placed", HeadOID: "0123456789abcdef"},
+	})
+	if got, want := out.String(), "imported placed (head 0123456789)\n"; got != want {
+		t.Fatalf("import summary = %q, want %q", got, want)
 	}
 }
 

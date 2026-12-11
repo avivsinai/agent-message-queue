@@ -13,7 +13,9 @@ brew install avivsinai/tap/amq
 ```
 
 The formula installs `amq` and the companions `amq-acp`, `amq-remote`,
-`amq-owner-sign`, `amq-bridge`, `amq-board`, `amq-chatwatch`, and `amq-zap`.
+`amq-owner-sign`, `amq-bridge`, `amq-board`, and `amq-chatwatch`. `amq-zap`
+is not in the formula or the release assets yet: build it from source
+(below).
 
 ### Installer script (macOS and Linux)
 
@@ -258,6 +260,10 @@ mkdir -p ~/.local/bin
 install -m 0755 amq amq-board amq-chatwatch amq-remote amq-owner-sign amq-zap ~/.local/bin/
 ```
 
+`amq-zap` ships only through this build-from-source path for now: it has no
+Homebrew formula and no release asset, so there is nothing for `amq upgrade`
+to upgrade it to — rebuild and reinstall to update it.
+
 ## Skills
 
 Install the AMQ skills for Claude Code or Codex:
@@ -359,7 +365,8 @@ is not run there; the broader suite has known failures
 Windows contracts. Direct submitted injection via `amq-keepalive.exe` is the supported
 injection path. Use WSL with a Linux asset for the complete co-op workflow.
 `amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-board`,
-`amq-chatwatch`, and `amq-zap` are published for Linux and macOS, not Windows.
+and `amq-chatwatch` are published for Linux and macOS, not Windows.
+`amq-zap` is build-from-source only (see above) on every platform.
 On macOS and Linux, `amq-board service install` writes a per-store login
 service (a launchd user agent or a systemd user unit) that publishes the
 board with `sync --watch` at each login; see [the board guide](cmd/amq-board/README.md).
@@ -374,11 +381,12 @@ amq upgrade        # direct installs
 
 `amq upgrade --all` also upgrades directly installed `amq-keepalive`,
 `amq-bridge`, `amq-acp`, `amq-remote`, `amq-owner-sign`, `amq-board`,
-`amq-chatwatch`, and `amq-zap` when their targets
+and `amq-chatwatch` when their targets
 are unambiguous and match the release build identity. A running `amq-remote`
 keeps its old image until restarted. Package-managed installs are delegated
 to their package manager. On Windows, `--all` upgrades only
-`amq-keepalive.exe`.
+`amq-keepalive.exe`. `amq-zap` is not part of `amq upgrade`: rebuild it from
+source.
 
 Disable upgrade notifications for one command or the environment:
 

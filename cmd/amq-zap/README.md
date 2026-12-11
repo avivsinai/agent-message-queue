@@ -19,7 +19,13 @@ Both commands accept `--json` (manifest on stdout). Flags come before the
 artifact path. An empty selection selects every registered worktree. Export
 prints each worktree's id next to its path; on import, `--worktree` selects
 ids or recorded paths, and `--at ID=PATH` places a worktree at a different
-repository-relative path than the one it was recorded under.
+repository-relative path than the one it was recorded under. The import
+summary prints each worktree at its actual destination path — the `--at`
+placement, not the path recorded in the artifact.
+
+`amq-zap --version` prints the build version and exits 0. A usage error —
+unknown command, missing flag, or a malformed `--at` value — prints the
+usage text and exits 2.
 
 ## Artifact
 
@@ -44,7 +50,8 @@ manifest's `omitted` array.
 Every command fails closed: nothing is written until every check has
 passed, and a failure during the import removes the worktrees, branches,
 refs, and staging it created. Each refusal is one typed line, prefixed with
-its code, and exits 6 (`AMQ_ZAP_*`):
+its code, and exits 6 (`AMQ_ZAP_*`). A malformed `--at` value is not one of
+these: it is a usage error and exits 2 (above).
 
 | Code | Condition |
 | --- | --- |

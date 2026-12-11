@@ -77,7 +77,7 @@ func ZapWorktreeExport(ctx context.Context, repo string, selected []string, arti
 		}
 		entries = append(entries, *entry)
 	}
-	omitted, err := zapReportOmissions(ctx, repoRoot, entries)
+	omitted, err := zapReportOmissions(ctx, repoRoot, worktrees, entries)
 	if err != nil {
 		return nil, err
 	}
@@ -345,13 +345,8 @@ func zapRefuseUnsafeState(ctx context.Context, worktree string) error {
 	if filters, err := runZapGit(ctx, worktree, "config", "--get-regexp", `^filter\..*\.(clean|smudge|process|required)$`); err == nil && strings.TrimSpace(filters.String()) != "" {
 		return zapRefuse("CLEAN_SMUDGE_FILTER", "%s: a clean/smudge filter is configured; LFS and similar filters do not move", worktree)
 	}
-	if attrs, err := runZapGit(ctx, worktree, "check-attr", "-z", "filter", "--", "."); err == nil {
-		for _, field := range strings.Split(attrs.String(), "\x00") {
-			if strings.HasSuffix(field, "filter: lfs") {
-				return zapRefuse("LFS", "%s: Git LFS attributes are in effect", worktree)
-			}
-		}
-	}
+	// Per-path conversion filters are owned by zapRefusePathFilters, which
+	// check-attrs the exact selected population after collection.
 	if zapFileExists(filepath.Join(worktree, ".gitmodules")) {
 		return zapRefuse("SUBMODULES", "%s: submodules", worktree)
 	}
@@ -604,8 +599,11 @@ func zapParseTreeEntry(field string) (mode, path string, ok bool) {
 }
 
 // zapReportOmissions lists what export leaves behind: stashes, upstream
-// settings, non-sample hooks, and ignored paths.
-func zapReportOmissions(ctx context.Context, repoRoot string, entries []ZapWorktreeEntry) ([]string, error) {
+// settings, non-sample hooks, and ignored paths. The worktree paths are
+// the resolved absolute paths ZapWorktreeExport selected, not paths
+// rebuilt from the manifest: a sibling worktree does not sit under the
+// repository root.
+func zapReportOmissions(ctx context.Context, repoRoot string, worktrees []string, entries []ZapWorktreeEntry) ([]string, error) {
 	var omitted []string
 	add := func(format string, args ...any) {
 		omitted = append(omitted, fmt.Sprintf(format, args...))
@@ -638,9 +636,14 @@ func zapReportOmissions(ctx context.Context, repoRoot string, entries []ZapWorkt
 		}
 		add("%d non-sample Git %s", hooks, what)
 	}
-	for _, entry := range entries {
-		worktree := filepath.Join(repoRoot, filepath.FromSlash(entry.Path))
-		ignored, err := zapIgnoredPaths(ctx, worktree)
+	for i, entry := range entries {
+		var ignored []string
+		var err error
+		if i < len(worktrees) {
+			ignored, err = zapIgnoredPaths(ctx, worktrees[i])
+		} else {
+			ignored, err = zapIgnoredPaths(ctx, filepath.Join(repoRoot, filepath.FromSlash(entry.Path)))
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -706,7 +709,7 @@ func zapCreateBundle(ctx context.Context, repoRoot, tx string, entries []ZapWork
 		copy(deletes, refs)
 		_ = zapUpdateRefs(ctx, repoRoot, zapRefCommands(nil, deletes))
 	}()
-	if err := zapRefuseBridgeIdentity(ctx, repoRoot, refs); err != nil {
+	if err := zapRefuseBridgeIdentity(ctx, repoRoot, refs, entries); err != nil {
 		return nil, err
 	}
 	bundlePath := filepath.Join(repoRoot, ".git", "amq-zap-"+tx+".bundle")
@@ -721,24 +724,76 @@ func zapCreateBundle(ctx context.Context, repoRoot, tx string, entries []ZapWork
 	return bundle, nil
 }
 
-// zapRefuseBridgeIdentity scans every changed path in the bundled history
-// and refuses a bridge identity or host id file.
-func zapRefuseBridgeIdentity(ctx context.Context, repoRoot string, refs []string) error {
+// zapRefuseBridgeIdentity refuses a bridge identity or host id file in the
+// bundle material: the committed history (no exclusion — a historical
+// secret must refuse wherever it sits), each worktree's index snapshot
+// tree, and each worktree's working files (staged and untracked), where a
+// path below a .agent-mail component is excluded by the membership rule.
+func zapRefuseBridgeIdentity(ctx context.Context, repoRoot string, refs []string, entries []ZapWorktreeEntry) error {
 	paths, err := runZapGit(ctx, repoRoot, append([]string{"log", "--format=", "--name-only", "--no-renames", "--diff-merges=first-parent", "-z"}, refs...)...)
 	if err != nil {
 		return zapRefuse("BUNDLE_FAILED", "cannot walk the bundled history: %v", err)
 	}
 	for _, field := range strings.Split(paths.String(), "\x00") {
-		path := strings.TrimSpace(field)
-		if path == "" {
+		if err := zapRefuseIdentityPath(field); err != nil {
+			return err
+		}
+	}
+	for _, entry := range entries {
+		tree, err := runZapGit(ctx, repoRoot, "ls-tree", "-r", "--name-only", "-z", entry.IndexTree)
+		if err != nil {
+			return zapRefuse("BUNDLE_FAILED", "cannot read the index tree of worktree %s: %v", entry.ID, err)
+		}
+		for _, field := range strings.Split(tree.String(), "\x00") {
+			if zapBelowAgentMail(field) {
+				continue
+			}
+			if err := zapRefuseIdentityPath(field); err != nil {
+				return err
+			}
+		}
+		for _, file := range entry.Files {
+			if err := zapRefuseIdentityPath(file.Path); err != nil {
+				return err
+			}
+		}
+		for _, absent := range entry.Absent {
+			if err := zapRefuseIdentityPath(absent); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// zapBelowAgentMail reports whether one slash path sits below a
+// .agent-mail component at any depth.
+func zapBelowAgentMail(path string) bool {
+	for _, component := range strings.Split(path, "/") {
+		if component == ".agent-mail" {
+			return true
+		}
+	}
+	return false
+}
+
+// zapRefuseIdentityPath refuses one path that is exactly a 'bridge'
+// component followed by a terminal identity or host-id file, at any AMQ
+// root depth. A path that merely ends in identity or host-id without the
+// bridge parent (a top-level unrelated identity or host-id) is not bridge
+// identity material.
+func zapRefuseIdentityPath(path string) error {
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return nil
+	}
+	components := strings.Split(path, "/")
+	for i, component := range components {
+		if component != "bridge" || i+1 >= len(components) {
 			continue
 		}
-		// The identity files can sit at any AMQ root depth.
-		suffix := path
-		if idx := strings.LastIndex(path, "/bridge/"); idx >= 0 {
-			suffix = path[idx+len("/bridge/"):]
-		}
-		if suffix == "identity" || suffix == "host-id" {
+		switch components[i+1] {
+		case "identity", "host-id":
 			return zapRefuse("SECRET_MATERIAL", "the bundled history contains a bridge identity file (%s); remove it from history before export", path)
 		}
 	}

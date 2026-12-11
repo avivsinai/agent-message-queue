@@ -54,7 +54,7 @@ func zapCraftManifest(t *testing.T, entries []ZapWorktreeEntry) *ZapWorktreeMani
 	return &ZapWorktreeManifest{
 		Version:   zapManifestVersion,
 		Repo:      "crafted",
-		BundleRef: zapRefNamespace + "crafted",
+		BundleRef: zapRefNamespace + "0123456789abcdef0123456789abcdef",
 		BundleSHA: hex.EncodeToString(sum[:]),
 		BundleLen: int64(len("not-a-real-bundle")),
 		Worktrees: entries,
@@ -77,7 +77,7 @@ func TestZapImportRefusesArtifactPathEscape(t *testing.T) {
 	}
 	victim := filepath.Join(filepath.Dir(repoRoot), "ESCAPED_WT")
 	manifest := zapCraftManifest(t, []ZapWorktreeEntry{{
-		ID:        "bad000",
+		ID:        "bad000bad000",
 		Path:      "../../ESCAPED_WT",
 		HeadOID:   zapHeadOID(t, repoRoot),
 		IndexTree: zapIndexTree(t, repoRoot),
@@ -111,7 +111,7 @@ func TestZapImportRefusesWriteThroughArtifactSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := zapCraftManifest(t, []ZapWorktreeEntry{{
-		ID:        "zzz000",
+		ID:        "abc000abc000",
 		Path:      "zz",
 		HeadOID:   zapHeadOID(t, repoRoot),
 		IndexTree: zapIndexTree(t, repoRoot),
