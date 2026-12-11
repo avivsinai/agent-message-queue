@@ -40,7 +40,7 @@ func TestConcurrentRequestMemoProjectionKeepsPrivateRequests(t *testing.T) {
 			if request.Message.ID != original.ID {
 				continue
 			}
-			if request.ReplacedBy == nil || request.ReplacedBy.ID != successor.ID || request.Recipients[0].DirectReplies[0] != publicMessageKey(reply.Key) {
+			if request.ReplacedBy == nil || request.ReplacedBy.ID != successor.ID || request.Recipients[0].DirectReplies[0] != publicMessageKey(reply.Key, testLabelKey) {
 				t.Fatalf("public request projection = %+v", request)
 			}
 		}
@@ -50,11 +50,11 @@ func TestConcurrentRequestMemoProjectionKeepsPrivateRequests(t *testing.T) {
 func TestPublicMessageRequestClonesReplacedBy(t *testing.T) {
 	original := Request{ReplacedBy: &RequestRef{ID: "/base#successor"}}
 	projected := original
-	publicMessageRequest(&projected)
+	publicMessageRequest(&projected, testLabelKey)
 	if original.ReplacedBy.ID != "/base#successor" {
 		t.Fatal("public projection changed the shared replacement")
 	}
-	if projected.ReplacedBy == original.ReplacedBy || projected.ReplacedBy.ID != publicMessageKey("/base#successor") {
+	if projected.ReplacedBy == original.ReplacedBy || projected.ReplacedBy.ID != publicMessageKey("/base#successor", testLabelKey) {
 		t.Fatalf("replacement was not cloned: %+v", projected.ReplacedBy)
 	}
 }

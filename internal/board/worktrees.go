@@ -2,8 +2,6 @@ package board
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"log"
 	"os"
@@ -38,6 +36,7 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 	if m == nil || len(m.RemovableWorktrees) > 0 || strings.TrimSpace(m.Dir) == "" {
 		return
 	}
+	m.labelKey = s.labelKey
 	audit, err := workspace.AuditWorktrees(ctx, m.Dir)
 	if err != nil {
 		return
@@ -91,7 +90,7 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 		removable = append(removable, item)
 	}
 	if len(removable) > 0 {
-		labelRemovableWorktrees(removable)
+		labelRemovableWorktrees(removable, m.labelKey)
 		m.RemovableWorktrees = removable
 	}
 }
@@ -142,7 +141,7 @@ func removeWorktreeCommand(projectDir, path string) (string, bool) {
 	return Quote(argv), true
 }
 
-func labelRemovableWorktrees(worktrees []RemovableWorktree) {
+func labelRemovableWorktrees(worktrees []RemovableWorktree, labelKey []byte) {
 	counts := make(map[string]int, len(worktrees))
 	for i := range worktrees {
 		path := filepath.Clean(worktrees[i].Path)
@@ -156,8 +155,7 @@ func labelRemovableWorktrees(worktrees []RemovableWorktree) {
 	}
 	for i := range worktrees {
 		if counts[worktrees[i].Label] > 1 {
-			sum := sha256.Sum256([]byte(filepath.Clean(worktrees[i].Path)))
-			worktrees[i].Label += " · " + hex.EncodeToString(sum[:4])
+			worktrees[i].Label += " · " + publicWorktreeSuffix(labelKey, worktrees[i].Path)
 		}
 	}
 }

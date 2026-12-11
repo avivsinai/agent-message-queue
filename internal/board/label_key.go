@@ -1,0 +1,109 @@
+package board
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/avivsinai/agent-message-queue/internal/amqhome"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+)
+
+const boardLabelKeySize = 32
+
+// loadBoardLabelKey returns the install-scoped public-label identity. There
+// is deliberately no flag or environment override for its path or value.
+func loadBoardLabelKey() ([]byte, error) {
+	dir, err := amqhome.EnsureDir()
+	if err != nil {
+		return nil, fmt.Errorf("board label key home: %w", err)
+	}
+	return loadBoardLabelKeyAt(filepath.Join(dir, "board-label-key"))
+}
+
+func loadBoardLabelKeyAt(path string) ([]byte, error) {
+	var key []byte
+	err := lock.WithExclusiveFileLock(path+".lock", func() error {
+		info, err := os.Lstat(path)
+		if errors.Is(err, os.ErrNotExist) {
+			key = make([]byte, boardLabelKeySize)
+			if _, err := rand.Read(key); err != nil {
+				return fmt.Errorf("create board label key: %w", err)
+			}
+			file, createErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+			if createErr != nil {
+				return fmt.Errorf("create board label key: %w", createErr)
+			}
+			_, writeErr := file.Write(key)
+			syncErr := file.Sync()
+			closeErr := file.Close()
+			if writeErr != nil {
+				return fmt.Errorf("write board label key: %w", writeErr)
+			}
+			if syncErr != nil {
+				return fmt.Errorf("sync board label key: %w", syncErr)
+			}
+			if closeErr != nil {
+				return fmt.Errorf("close board label key: %w", closeErr)
+			}
+			info, err = os.Lstat(path)
+		}
+		if err != nil {
+			return fmt.Errorf("read board label key metadata: %w", err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return errors.New("not a regular non-symlink file")
+		}
+		if !validBoardLabelKeyMode(info.Mode()) {
+			return fmt.Errorf("mode is %04o, want 0600", info.Mode().Perm())
+		}
+		if key == nil {
+			key, err = os.ReadFile(path)
+			if err != nil {
+				return fmt.Errorf("read board label key: %w", err)
+			}
+		}
+		if len(key) != boardLabelKeySize {
+			return fmt.Errorf("length is %d bytes, want %d", len(key), boardLabelKeySize)
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("board label key %s: %w; remove only that file and restart amq-board to create a new key (public labels will change)", path, err)
+	}
+	return key, nil
+}
+
+func keyedLabel(key []byte, parts ...string) string {
+	if len(key) != boardLabelKeySize {
+		panic("board public label key is not initialized")
+	}
+	h := hmac.New(sha256.New, key)
+	for _, part := range append([]string{"amq-board-public-v1"}, parts...) {
+		var size [8]byte
+		binary.BigEndian.PutUint64(size[:], uint64(len(part)))
+		_, _ = h.Write(size[:])
+		_, _ = io.WriteString(h, part)
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+func publicContainerRef(key []byte, source, raw string) Ref {
+	if source != "amq" && source != "codex-goals" {
+		ref := opaqueContainerRef(source, raw)
+		ref.Kind = "container"
+		return ref
+	}
+	return Ref{Kind: "container", ID: keyedLabel(key, source, source, raw)[:12]}
+}
+
+func publicWorktreeSuffix(key []byte, path string) string {
+	return keyedLabel(key, "worktree", "", filepath.Clean(path))[:8]
+}

@@ -67,7 +67,7 @@ func publicCardPaths(project string, card Card) Card {
 // private card used to resolve aliases or build its actions.
 func PublicCard(m Model, card Card) Card {
 	card = publicCardPaths(m.Project, card)
-	publicMessageCard(&card)
+	publicMessageCard(&card, m.labelKey)
 	return card
 }
 
@@ -117,6 +117,7 @@ func publicPathModel(m Model) Model {
 	m.Catalogue = append([]TaskCatalogueEntry(nil), m.Catalogue...)
 	for i, entry := range m.Catalogue {
 		m.Catalogue[i] = publicCatalogueEntryPaths(project, entry)
+		publicMessageCatalogue(&m.Catalogue[i], m.labelKey)
 	}
 	m.Columns = append([]ColumnView(nil), m.Columns...)
 	for i, column := range m.Columns {

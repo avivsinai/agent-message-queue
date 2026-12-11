@@ -71,6 +71,7 @@ type Store struct {
 	Dir, BaseRoot, BaseRootID, HostID string
 	// ProjectID pins a published project for a long-lived reader or acquisition.
 	ProjectID string
+	labelKey  []byte
 }
 
 type Snapshot struct {
@@ -138,6 +139,7 @@ type Snapshot struct {
 	// newBase asks the next publication for a new base, which sweeps
 	// evidence that nothing names. It is never stored.
 	newBase     bool
+	labelKey    []byte
 	publication publicationIdentity
 	evidence    *messageSource
 }
@@ -241,7 +243,11 @@ func NewStore(base, identity, hostID string) (Store, error) {
 	if err != nil {
 		return Store{}, err
 	}
-	return Store{Dir: filepath.Join(real, "extensions", "board"), BaseRoot: real, BaseRootID: identity, HostID: hostID}, nil
+	key, err := loadBoardLabelKey()
+	if err != nil {
+		return Store{}, err
+	}
+	return Store{Dir: filepath.Join(real, "extensions", "board"), BaseRoot: real, BaseRootID: identity, HostID: hostID, labelKey: key}, nil
 }
 
 func randomID(prefix string) (string, error) {
@@ -363,6 +369,13 @@ func (s Store) ReadView(ctx context.Context) (Snapshot, error) {
 }
 
 func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (Snapshot, error) {
+	if s.labelKey == nil {
+		key, err := loadBoardLabelKey()
+		if err != nil {
+			return Snapshot{}, err
+		}
+		s.labelKey = key
+	}
 	if err := s.validateIdentity(ctx); err != nil {
 		if stopped := readContextError(ctx, "checking the board identity"); stopped != nil {
 			return Snapshot{}, stopped
@@ -554,6 +567,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 			return state, fmt.Errorf("board snapshot recovery required: %w", err)
 		}
 	}
+	state.labelKey = s.labelKey
 	if err := readContextError(ctx, "decoding the published snapshot"); err != nil {
 		return state, err
 	}
@@ -628,7 +642,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 		}
 	} else {
 		state.evidence = newMessageSource(ctx, s)
-		state.evidence.publicKeys = publicMessageKeyIndex(state.Messages)
+		state.evidence.publicKeys = publicMessageKeyIndex(state.Messages, s.labelKey)
 	}
 	if err := state.validateModelBindings(); err != nil {
 		return state, err
@@ -1164,6 +1178,13 @@ func (s Store) PublishPass(ctx context.Context, a Acquisition, held Snapshot, no
 }
 
 func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot, fresh *passFreshness) (Snapshot, error) {
+	if s.labelKey == nil {
+		key, err := loadBoardLabelKey()
+		if err != nil {
+			return Snapshot{}, err
+		}
+		s.labelKey = key
+	}
 	if a.ProjectID == "" {
 		return Snapshot{}, errors.New("acquisition requires the published project identity captured before source reads")
 	}
@@ -1183,6 +1204,7 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}
+		held.labelKey = s.labelKey
 		return held, nil
 	}
 	// The observer handle rides the main update, after the project-identity
@@ -1197,6 +1219,7 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	if errors.Is(err, errPublishedConcurrently) {
 		return Snapshot{}, errors.New("another writer published during this commit; run the command again")
 	}
+	state.labelKey = s.labelKey
 	return state, err
 }
 
@@ -1693,6 +1716,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		input.Results[i].Result.Items = nil
 	}
 	m := Build(input)
+	m.labelKey = s.labelKey
 	m.BaseRoot = s.BaseRoot
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.
@@ -1918,20 +1942,20 @@ func publicContainerReferences(m *Model) {
 	rewriteCards := func(cards []Card) {
 		for i := range cards {
 			card := &cards[i]
-			card.Authority = opaqueContainerAlias(card.Authority)
-			card.Aliases = publicContainerAliases(card.Aliases)
+			card.Authority = publicContainerAlias(card.Authority, m.labelKey)
+			card.Aliases = publicContainerAliases(card.Aliases, m.labelKey)
 			references := map[string]Ref{}
 			for j := range card.Items {
 				if item := card.Items[j]; item.Container != "" {
 					ref := Ref{Kind: "container", ID: item.Container}
 					if !isOpaqueContainerID(item.Container) {
-						ref = opaqueContainerRef(item.Source, item.Container)
+						ref = publicContainerRef(m.labelKey, item.Source, item.Container)
 					}
 					references[item.Container] = ref
 				}
-				card.Items[j] = publicContainerItem(card.Items[j])
+				card.Items[j] = publicContainerItem(card.Items[j], m.labelKey)
 			}
-			card.SourceFacts = publicContainerFacts(card.SourceFacts)
+			card.SourceFacts = publicContainerFacts(card.SourceFacts, m.labelKey)
 			for j := range card.Related {
 				if card.Related[j].Ref.Kind == "container" && card.Related[j].Ref.ID != "" {
 					ref, ok := references[card.Related[j].Ref.ID]
@@ -1939,7 +1963,7 @@ func publicContainerReferences(m *Model) {
 						if isOpaqueContainerID(card.Related[j].Ref.ID) {
 							continue
 						}
-						ref = opaqueContainerRef("", card.Related[j].Ref.ID)
+						ref = publicContainerRef(m.labelKey, "", card.Related[j].Ref.ID)
 					}
 					card.Related[j].Ref = ref
 				}
@@ -1954,11 +1978,11 @@ func publicContainerReferences(m *Model) {
 	// Snapshot.Catalogue owns its public entries, including the direct CLI face.
 }
 
-func publicContainerItem(item Item) Item {
+func publicContainerItem(item Item, labelKey []byte) Item {
 	if item.Container != "" && !isOpaqueContainerID(item.Container) {
-		item.Container = opaqueContainerRef(item.Source, item.Container).ID
+		item.Container = publicContainerRef(labelKey, item.Source, item.Container).ID
 	}
-	item.Namespace, _ = opaqueNativeNamespace(item.Source, item.Namespace)
+	item.Namespace, _ = publicNativeNamespace(labelKey, item.Source, item.Namespace)
 	copiedRelations := false
 	for i := range item.Relations {
 		if item.Relations[i].To.Kind != "container" || item.Relations[i].To.ID == "" || isOpaqueContainerID(item.Relations[i].To.ID) {
@@ -1968,33 +1992,33 @@ func publicContainerItem(item Item) Item {
 			item.Relations = slices.Clone(item.Relations)
 			copiedRelations = true
 		}
-		item.Relations[i].To = opaqueContainerRef(item.Source, item.Relations[i].To.ID)
+		item.Relations[i].To = publicContainerRef(labelKey, item.Source, item.Relations[i].To.ID)
 	}
 	return item
 }
 
-func publicContainerFacts(facts []AliasFact) []AliasFact {
+func publicContainerFacts(facts []AliasFact, labelKey []byte) []AliasFact {
 	if facts == nil {
 		return nil
 	}
 	out := make([]AliasFact, len(facts))
 	for i, fact := range facts {
 		out[i] = fact
-		out[i].Alias = opaqueContainerAlias(fact.Alias)
-		out[i].Fact = publicContainerItem(fact.Fact)
+		out[i].Alias = publicContainerAlias(fact.Alias, labelKey)
+		out[i].Fact = publicContainerItem(fact.Fact, labelKey)
 	}
 	return out
 }
 
 // Task aliases share their backing arrays with public cards and catalogue
 // entries. Clone before rewriting, or redaction would destroy private joins.
-func publicContainerAliases(aliases []string) []string {
+func publicContainerAliases(aliases []string, labelKey []byte) []string {
 	if aliases == nil {
 		return nil
 	}
 	out := make([]string, len(aliases))
 	for i, alias := range aliases {
-		out[i] = opaqueContainerAlias(alias)
+		out[i] = publicContainerAlias(alias, labelKey)
 	}
 	return out
 }
@@ -2110,7 +2134,7 @@ func derivedFromEntry(entry thread.Entry) *MessageDerived {
 }
 
 func (s Store) verifyMessage(ctx context.Context, messages map[string]Message, key string, entries map[string]thread.Entry) (Message, error) {
-	resolved, ok := resolvePublicMessageKey(messages, key)
+	resolved, ok := resolvePublicMessageKey(messages, key, s.labelKey)
 	if !ok {
 		return Message{}, fmt.Errorf("message not found: %s", key)
 	}

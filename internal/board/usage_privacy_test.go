@@ -135,7 +135,8 @@ func fixtureNativeSnapshot() Snapshot {
 		},
 	}
 	return Snapshot{
-		Schema: SnapshotSchema, BaseRoot: "/fixture/queue", BaseRootID: "fixture-root",
+		labelKey: testLabelKey,
+		Schema:   SnapshotSchema, BaseRoot: "/fixture/queue", BaseRootID: "fixture-root",
 		ProjectID: "fixture-project", HostID: "fixture-host", Generation: 1, PublishedAt: at,
 		Usage: fixtureUsageWithNativeIDs(),
 		ModelObservations: []usage.ModelObservation{{

@@ -37,6 +37,7 @@ func projectionRaceCard(id string) Card {
 func projectionRaceModel() Model {
 	settlement := Settlement{Root: projectionRaceRoot + "/s"}
 	return Model{
+		labelKey:   testLabelKey,
 		Dir:        "/projection/repo",
 		Columns:    []ColumnView{{ID: ColumnWaiting, Title: "Waiting", Cards: []Card{projectionRaceCard("c1"), projectionRaceCard("c2")}}},
 		Historical: []Card{projectionRaceCard("h1")},
@@ -72,7 +73,7 @@ func projectionRaceEverywhere(t *testing.T, m Model) {
 			if _, err := json.Marshal(m); err != nil {
 				t.Error(err)
 			}
-			_ = publicPathModel(m)
+			_ = publicPathModel(withTestLabelKeyModel(m))
 			_ = WriteHTML(io.Discard, m, "")
 			_ = WriteTextWithNotice(io.Discard, m, "")
 			_ = StatusFromModel(m, []Problem{{Request: projectionRaceKey}})
@@ -114,7 +115,7 @@ func TestConcurrentProjectionKeepsProjectedModelAndSnapshot(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_ = state.Catalogue()
-			_, _ = state.ResolvePublicMessageKey(PublicMessageKey("/base#shared"))
+			_, _ = state.ResolvePublicMessageKey(PublicMessageKey("/base#shared", testLabelKey))
 		}()
 	}
 	projectionRaceEverywhere(t, m)

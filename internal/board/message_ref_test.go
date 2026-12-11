@@ -23,8 +23,8 @@ func TestPublicPathModelDoesNotMutateInput(t *testing.T) {
 			Recipients: []RequestRecipient{{DirectReplies: []string{key}}},
 		}}},
 	}
-	public := publicPathModel(model)
-	if public.Inbox.Items[0].ID != publicMessageKey(key) || public.Inbox.Older.Owner[0].ID != publicMessageKey(key) || public.Requests.Recent[0].ReplacedBy.ID != publicMessageKey(key) || public.Requests.Recent[0].Recipients[0].DirectReplies[0] != publicMessageKey(key) {
+	public := publicPathModel(withTestLabelKeyModel(model))
+	if public.Inbox.Items[0].ID != publicMessageKey(key, testLabelKey) || public.Inbox.Older.Owner[0].ID != publicMessageKey(key, testLabelKey) || public.Requests.Recent[0].ReplacedBy.ID != publicMessageKey(key, testLabelKey) || public.Requests.Recent[0].Recipients[0].DirectReplies[0] != publicMessageKey(key, testLabelKey) {
 		t.Fatalf("public projection did not redact references: %+v", public)
 	}
 	if model.Inbox.Items[0].ID != key || model.Inbox.Answered[0].ID != key || model.Inbox.Decided[0].ID != key || model.Inbox.Older.Owner[0].ID != key ||
@@ -40,7 +40,7 @@ func TestPublicMessageKeysHideRootsAndResolveExactly(t *testing.T) {
 	first.Copies = append(first.Copies, MessageCopy{Root: "/base/two", Session: "two", Agents: []string{"worker"}})
 	second := requestMessage("other", "todo", "work-two", "lead", []string{"worker"}, "two", requestNow)
 	state := requestSnapshot(first, second)
-	model := publicPathModel(state.Project(DefaultConfig(), requestNow, "test"))
+	model := publicPathModel(withTestLabelKeyModel(state.Project(DefaultConfig(), requestNow, "test")))
 	if len(model.Requests.Recent) != 2 {
 		t.Fatalf("recent requests = %d, want 2", len(model.Requests.Recent))
 	}
@@ -49,7 +49,7 @@ func TestPublicMessageKeysHideRootsAndResolveExactly(t *testing.T) {
 	for _, request := range model.Requests.Recent {
 		message := request.Message
 		raw := rawKeys[message.ID]
-		if message.Key != publicMessageKey(raw) || !strings.HasSuffix(message.Key, "#"+message.ID) {
+		if message.Key != publicMessageKey(raw, testLabelKey) || !strings.HasSuffix(message.Key, "#"+message.ID) {
 			t.Errorf("public message key = %q, want the shared opaque key for %q", message.Key, raw)
 		}
 		for field, value := range map[string]string{"key": message.Key, "root": message.Root, "namespace": message.Namespace} {

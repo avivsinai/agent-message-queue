@@ -260,7 +260,7 @@ func (s Snapshot) prepareCoders(m *Model) {
 		}
 	}
 	if s.BaseRoot != "" {
-		requests, err := (Store{BaseRoot: s.BaseRoot, Dir: filepath.Join(s.BaseRoot, "extensions", "board")}).readModelChanges()
+		requests, err := (Store{BaseRoot: s.BaseRoot, Dir: filepath.Join(s.BaseRoot, "extensions", "board"), labelKey: s.labelKey}).readModelChanges()
 		if err != nil {
 			view.ReadNotes = append(view.ReadNotes, "Model requests not read")
 			for i := range view.Rows {

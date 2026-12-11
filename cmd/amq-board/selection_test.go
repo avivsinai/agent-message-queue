@@ -23,7 +23,7 @@ func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
 			"options": []any{map[string]any{"label": "Keep the behavior"}, map[string]any{"label": "Change it"}},
 		}},
 	}
-	state := board.Snapshot{Messages: map[string]board.Message{record.Key: record}}
+	state := board.Snapshot{Messages: map[string]board.Message{record.Key: record}}.WithPublicLabelKey([]byte("0123456789abcdef0123456789abcdef"))
 	var out strings.Builder
 	if err := writeSelection(t.Context(), &out, state, board.Model{}, "decisions", "", true); err != nil {
 		t.Fatal(err)

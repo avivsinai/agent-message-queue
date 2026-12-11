@@ -16,6 +16,7 @@ func askSnapshot(n int, body string) Snapshot {
 	alias := "beads:/work/.beads:demo-abc"
 	fact := Item{Ref: bead, Source: "beads", Title: "Deliver feature", State: StateActive, Structural: true, Owner: Owner{Kind: OwnerAgent, Handle: "worker"}}
 	s := Snapshot{
+		labelKey: testLabelKey,
 		Input:    Input{Dir: "/work", Known: map[string]string{"demo-abc": "in_progress"}, Results: []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}}}},
 		Tasks:    map[string]Task{"task-1": {ID: "task-1", Title: "Deliver feature", Authority: alias, Aliases: []string{alias}}},
 		Facts:    map[string]AliasFact{alias: {Alias: alias, Fact: fact, ObservedAt: now}},

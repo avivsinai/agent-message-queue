@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -36,7 +37,7 @@ func TestWriteCheckBoundsPlainTextAndKeepsJSONDrillDown(t *testing.T) {
 			Workers: []board.WorkerUsage{{Session: "s1", Handle: "builder", Usage: []board.Usage{{Window: usagefacts.Window5h, AsOf: old}}}},
 		}}},
 		Messages: messages, Tasks: map[string]board.Task{}, Facts: map[string]board.AliasFact{}, Dismissed: map[string]bool{}, ActionCancelled: map[string]bool{},
-	}
+	}.WithPublicLabelKey(bytes.Repeat([]byte{0x5a}, 32))
 	model := snapshot.ProjectCheck(board.DefaultConfig(), now, board.Freshness{})
 	problems, err := board.Check(model, board.DefaultConfig(), now)
 	if err != nil || len(problems) != 2 {
@@ -66,7 +67,7 @@ func TestWriteCheckBoundsPlainTextAndKeepsJSONDrillDown(t *testing.T) {
 		if !strings.Contains(problem.Text, "amq thread settle --me user") {
 			t.Fatalf("owner remedy missing from JSON: %+v", problem)
 		}
-		if problem.Request != board.PublicMessageKey(problems[i].Request) || problem.Request == problems[i].Request {
+		if problem.Request != model.PublicMessageKey(problems[i].Request) || problem.Request == problems[i].Request {
 			t.Fatalf("JSON request did not use the public key: %+v", problem)
 		}
 		if problems[i].Request == "" || strings.Contains(problem.Request, "/base#") {

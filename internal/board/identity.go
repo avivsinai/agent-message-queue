@@ -148,11 +148,11 @@ func (s Snapshot) Catalogue() []TaskCatalogueEntry {
 		sort.Strings(entry.CopiedIDs)
 		// The CLI publishes this catalogue without calling Snapshot.Project.
 		// Redact each built entry here so both callers get one public projection.
-		entry.Authority = opaqueContainerAlias(entry.Authority)
-		entry.Aliases = publicContainerAliases(entry.Aliases)
-		entry.AdmissionAnchors = publicContainerAliases(entry.AdmissionAnchors)
-		entry.Facts = publicContainerFacts(entry.Facts)
-		publicMessageCatalogue(&entry)
+		entry.Authority = publicContainerAlias(entry.Authority, s.labelKey)
+		entry.Aliases = publicContainerAliases(entry.Aliases, s.labelKey)
+		entry.AdmissionAnchors = publicContainerAliases(entry.AdmissionAnchors, s.labelKey)
+		entry.Facts = publicContainerFacts(entry.Facts, s.labelKey)
+		publicMessageCatalogue(&entry, s.labelKey)
 		entry = publicCatalogueEntryPaths(project, entry)
 		result = append(result, entry)
 	}

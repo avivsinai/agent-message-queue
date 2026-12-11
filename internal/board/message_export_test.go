@@ -16,12 +16,14 @@ func ambiguousEvidenceSnapshot() Snapshot {
 	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
 	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
 	messages := map[string]Message{a + "#" + id: {Key: a + "#" + id, ID: id}, b + "#" + id: {Key: b + "#" + id, ID: id}}
-	return Snapshot{Messages: messages, evidence: &messageSource{ctx: context.Background(), values: map[string]Message{}, reads: map[string]messageRead{}, publicKeys: publicMessageKeyIndex(messages)}}
+	public := publicMessageKey(a+"#"+id, testLabelKey)
+	messages[public] = Message{Key: public, ID: id}
+	return Snapshot{labelKey: testLabelKey, Messages: messages, evidence: &messageSource{ctx: context.Background(), values: map[string]Message{}, reads: map[string]messageRead{}, publicKeys: publicMessageKeyIndex(messages, testLabelKey)}}
 }
 
 func TestUnresolvedPublicMessageFailsEvidenceCallers(t *testing.T) {
 	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
-	public := publicMessageKey("/r/f5d14058f6f4#" + id)
+	public := publicMessageKey("/r/f5d14058f6f4#"+id, testLabelKey)
 	tests := []struct {
 		name string
 		run  func(Snapshot) error

@@ -83,7 +83,7 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 		needsYou[i].Answer, needsYou[i].Read, needsYou[i].Notes = nil, nil, nil
 	}
 	v := StatusView{
-		Problems:     PublicProblems(problems),
+		Problems:     PublicProblems(problems, m),
 		Seats:        []StatusSeat{},
 		Coverage:     []SourceView{},
 		NeedsYou:     needsYou,

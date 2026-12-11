@@ -62,6 +62,19 @@ func isOpaqueContainerID(raw string) bool {
 // opaqueNativeNamespace removes the complete machine-local namespace. Its
 // source prefix keeps the public namespace self-describing, while the opaque
 // suffix preserves joins without exposing a config home or list ID.
+func publicNativeNamespace(labelKey []byte, source, namespace string) (string, bool) {
+	if source == "codex-goals" {
+		if suffix, ok := strings.CutPrefix(namespace, source+":"); ok && isOpaqueContainerID(suffix) {
+			return namespace, true
+		}
+		if strings.TrimSpace(namespace) == "" || hasControl(namespace) {
+			return namespace, false
+		}
+		return source + ":" + publicContainerRef(labelKey, source, namespace).ID, true
+	}
+	return opaqueNativeNamespace(source, namespace)
+}
+
 func opaqueNativeNamespace(source, namespace string) (string, bool) {
 	if suffix, ok := strings.CutPrefix(namespace, source+":"); ok && isOpaqueContainerID(suffix) {
 		return namespace, true
@@ -86,6 +99,26 @@ func opaqueNativeNamespace(source, namespace string) (string, bool) {
 // opaqueContainerAlias rewrites the exact source:<namespace>:<task-id> form
 // produced by nativeAlias. The public namespace includes its source prefix,
 // so the resulting alias is source:<opaque>:<task-id>, not a duplicate source.
+func publicContainerAlias(alias string, labelKey []byte) string {
+	source, rest, ok := strings.Cut(alias, ":")
+	if !ok || source != "codex-goals" {
+		return opaqueContainerAlias(alias)
+	}
+	separator := strings.LastIndexByte(rest, ':')
+	if separator < 0 || !nativeName.MatchString(rest[separator+1:]) || len(rest[separator+1:]) > 256 {
+		return alias
+	}
+	namespace := rest[:separator]
+	if isOpaqueContainerID(namespace) {
+		return alias
+	}
+	namespace, ok = publicNativeNamespace(labelKey, source, namespace)
+	if !ok {
+		return alias
+	}
+	return namespace + rest[separator:]
+}
+
 func opaqueContainerAlias(alias string) string {
 	source, rest, ok := strings.Cut(alias, ":")
 	if !ok || source != claudeTasksSource && source != "codex-goals" {

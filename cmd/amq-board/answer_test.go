@@ -322,11 +322,13 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
 	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
+	labelKey := bytes.Repeat([]byte{0x5a}, 32)
 	state := board.Snapshot{Messages: map[string]board.Message{
 		a + "#" + id: {Key: a + "#" + id, ID: id},
 		b + "#" + id: {Key: b + "#" + id, ID: id},
-	}}
-	public := board.PublicMessageKey(a + "#" + id)
+	}}.WithPublicLabelKey(labelKey)
+	public := board.PublicMessageKey(a+"#"+id, labelKey)
+	state.Messages[public] = board.Message{Key: public, ID: id}
 	for _, action := range []string{"answer", "overrule", "withdraw-order"} {
 		t.Run(action, func(t *testing.T) {
 			_, err := planOwnerMessage("/r/base", state, board.Model{}, board.AnswerRequest{Action: action, Item: public})
@@ -349,7 +351,7 @@ func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
 	cfg := board.DefaultConfig()
 	cfg.ObligationMaxAge = "1ns"
 	model := state.ProjectFresh(cfg, time.Now(), "test", f.store.Freshness())
-	publicKey := board.PublicMessageKey(f.key)
+	publicKey := model.PublicMessageKey(f.key)
 	if model.Inbox.Older == nil || len(model.Inbox.Older.Owner) != 1 || model.Inbox.Older.Owner[0].ID != publicKey {
 		t.Fatalf("older owner projection = %+v", model.Inbox.Older)
 	}

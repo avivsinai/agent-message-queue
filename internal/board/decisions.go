@@ -77,10 +77,11 @@ func isDecisionHistory(m Message) bool {
 // agent-to-owner, two-way, time-bounded overrule records. Parsing observes
 // immutable context; it does not turn an old invalid record into an answer.
 func (s Snapshot) FillDecisions(m *Model) error {
+	m.labelKey = s.labelKey
 	defer publicMessageReferences(m)
 	anchors := map[string]string{}
 	for _, item := range m.Inbox.Decided {
-		id := publicMessageKey(item.ID)
+		id := publicMessageKey(item.ID, s.labelKey)
 		anchors[id] = inboxAnchor("decided/" + id)
 	}
 	type datedDecision struct {
@@ -136,7 +137,7 @@ func (s Snapshot) FillDecisions(m *Model) error {
 			MessageID:     msg.ID, Subject: msg.Subject, Text: text, Door: decision.Door, State: state,
 			Created: msg.Created, Refs: append([]string{}, msg.Refs...), AnsweredAt: answeredAt,
 		}
-		row.InboxAnchor = anchors[publicMessageKey(msg.Key)]
+		row.InboxAnchor = anchors[publicMessageKey(msg.Key, s.labelKey)]
 		rows = append(rows, row)
 	}
 	m.Decisions = DecisionView{Total: len(all), Records: rows}
