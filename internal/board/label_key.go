@@ -22,17 +22,44 @@ const boardLabelKeySize = 32
 // loadBoardLabelKey returns the install-scoped public-label identity. There
 // is deliberately no flag or environment override for its path or value.
 func loadBoardLabelKey() ([]byte, error) {
+	key, _, _, err := loadBoardLabelKeyIdentity()
+	return key, err
+}
+
+func loadBoardLabelKeyIdentity() ([]byte, string, os.FileInfo, error) {
 	dir, err := amqhome.EnsureDir()
 	if err != nil {
-		return nil, fmt.Errorf("board label key home: %w", err)
+		return nil, "", nil, fmt.Errorf("board label key home: %w", err)
 	}
-	return loadBoardLabelKeyAt(filepath.Join(dir, "board-label-key"))
+	path := filepath.Join(dir, "board-label-key")
+	key, info, err := loadBoardLabelKeyAtIdentity(path)
+	return key, path, info, err
+}
+
+func boardLabelKeyError(path string, err error, home bool) error {
+	if home || errors.Is(err, os.ErrPermission) {
+		return fmt.Errorf("board label key %s: %w; restore a private readable and writable AMQ home and restart amq-board", path, err)
+	}
+	return fmt.Errorf("board label key %s: %w; remove only that file and restart amq-board to create a new key (public labels will change)", path, err)
 }
 
 func loadBoardLabelKeyAt(path string) ([]byte, error) {
+	key, _, err := loadBoardLabelKeyAtIdentity(path)
+	return key, err
+}
+
+func loadBoardLabelKeyAtIdentity(path string) ([]byte, os.FileInfo, error) {
+	parent, err := os.Lstat(filepath.Dir(path))
+	if err != nil {
+		return nil, nil, boardLabelKeyError(path, err, true)
+	}
+	if !parent.IsDir() || parent.Mode()&os.ModeSymlink != 0 || !validBoardLabelKeyParentMode(parent.Mode()) {
+		return nil, nil, boardLabelKeyError(path, fmt.Errorf("parent directory is not a private 0700 directory"), true)
+	}
 	var key []byte
-	err := lock.WithExclusiveFileLock(path+".lock", func() error {
-		info, err := os.Lstat(path)
+	var info os.FileInfo
+	err = lock.WithExclusiveFileLock(path+".lock", func() error {
+		info, err = os.Lstat(path)
 		if errors.Is(err, os.ErrNotExist) {
 			key = make([]byte, boardLabelKeySize)
 			if _, err := rand.Read(key); err != nil {
@@ -77,12 +104,20 @@ func loadBoardLabelKeyAt(path string) ([]byte, error) {
 		if len(key) != boardLabelKeySize {
 			return fmt.Errorf("length is %d bytes, want %d", len(key), boardLabelKeySize)
 		}
+		current, err := os.Lstat(path)
+		if err != nil {
+			return fmt.Errorf("read board label key metadata after reading: %w", err)
+		}
+		if !os.SameFile(info, current) || current.Size() != int64(boardLabelKeySize) {
+			return errors.New("key changed while it was being read")
+		}
+		info = current
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("board label key %s: %w; remove only that file and restart amq-board to create a new key (public labels will change)", path, err)
+		return nil, nil, boardLabelKeyError(path, err, false)
 	}
-	return key, nil
+	return key, info, nil
 }
 
 func keyedLabel(key []byte, parts ...string) string {
@@ -100,7 +135,7 @@ func keyedLabel(key []byte, parts ...string) string {
 }
 
 func publicContainerRef(key []byte, source, raw string) Ref {
-	pathDerived := source == "amq" || source == "codex-goals" && !ValidHarnessID(raw)
+	pathDerived := source == "amq" || (source == "codex-goals" || source == claudeTasksSource) && !ValidHarnessID(raw)
 	if !pathDerived {
 		ref := opaqueContainerRef(source, raw)
 		ref.Kind = "container"

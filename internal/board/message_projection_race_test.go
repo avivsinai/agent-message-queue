@@ -115,7 +115,7 @@ func TestConcurrentProjectionKeepsProjectedModelAndSnapshot(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			_ = state.Catalogue()
-			_, _ = state.ResolvePublicMessageKey(PublicMessageKey("/base#shared", testLabelKey))
+			_, _ = state.ResolvePublicMessageKey(publicMessageKey("/base#shared", testLabelKey))
 		}()
 	}
 	projectionRaceEverywhere(t, m)

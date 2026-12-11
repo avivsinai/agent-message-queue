@@ -347,7 +347,7 @@ func historyProjectDir(cwd, projectDir string) bool {
 
 // projectMachineHistory performs no I/O. Mapping and declared teams come
 // from the already loaded board model; raw transcript identifiers stay here.
-func projectMachineHistory(merge usage.HistoryMerge, pass *edge.HistoryPass, now time.Time, window string, mapping usage.Mapping, teamView TeamView, projectDir string) MachineHistory {
+func projectMachineHistory(merge usage.HistoryMerge, pass *edge.HistoryPass, now time.Time, window string, mapping usage.Mapping, teamView TeamView, projectDir string, labelKey []byte) MachineHistory {
 	out := MachineHistory{
 		Enabled: true, Window: window, Hourly: []MachineHistoryHour{},
 		Models: []MachineHistoryModel{}, Projects: []MachineHistoryProject{}, Seats: []MachineHistorySeat{}, Other: []MachineHistorySeat{},
@@ -531,17 +531,17 @@ func projectMachineHistory(merge usage.HistoryMerge, pass *edge.HistoryPass, now
 	sortMachineSeats(out.Other)
 	baseNames := map[string]int{}
 	for cwd := range projects {
-		baseNames[historyProjectBase(cwd)]++
+		baseNames[historyProjectBase(cwd, labelKey)]++
 	}
 	for cwd, projectRow := range projects {
-		label := historyProjectBase(cwd)
-		digest := sha256.Sum256([]byte(cwd))
+		label := historyProjectBase(cwd, labelKey)
+		digest := keyedLabel(labelKey, "machine-history-project", "project", cwd)
 		if baseNames[label] > 1 {
-			label += " (" + hex.EncodeToString(digest[:3]) + ")"
+			label += " (" + digest[:6] + ")"
 		}
-		out.Projects = append(out.Projects, MachineHistoryProject{ID: "p-" + hex.EncodeToString(digest[:8]), Label: label, Tokens: projectRow.all.tokens, CostUSD: projectRow.all.cost, CostKind: machineCostKind(projectRow.all), Unpriced: projectRow.all.unpriced})
+		out.Projects = append(out.Projects, MachineHistoryProject{ID: "p-" + digest[:16], Label: label, Tokens: projectRow.all.tokens, CostUSD: projectRow.all.cost, CostKind: machineCostKind(projectRow.all), Unpriced: projectRow.all.unpriced})
 		if projectRow.hasOther {
-			out.OtherOnMachine.Projects = append(out.OtherOnMachine.Projects, MachineHistoryProject{ID: "p-" + hex.EncodeToString(digest[:8]), Label: label, Tokens: projectRow.other.tokens, CostUSD: projectRow.other.cost, CostKind: machineCostKind(projectRow.other), Unpriced: projectRow.other.unpriced})
+			out.OtherOnMachine.Projects = append(out.OtherOnMachine.Projects, MachineHistoryProject{ID: "p-" + digest[:16], Label: label, Tokens: projectRow.other.tokens, CostUSD: projectRow.other.cost, CostKind: machineCostKind(projectRow.other), Unpriced: projectRow.other.unpriced})
 		}
 	}
 	sortMachineProjects(out.Projects)
@@ -623,7 +623,7 @@ func sortMachineProjects(rows []MachineHistoryProject) {
 
 var nativeHistoryProjectID = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
-func historyProjectBase(cwd string) string {
+func historyProjectBase(cwd string, labelKey []byte) string {
 	trimmed := strings.TrimRight(strings.ReplaceAll(cwd, "\\", "/"), "/")
 	if home, err := os.UserHomeDir(); err == nil && trimmed != "" &&
 		path.Clean(strings.ReplaceAll(home, "\\", "/")) == path.Clean(trimmed) {
@@ -634,8 +634,7 @@ func historyProjectBase(cwd string) string {
 		return "Other projects"
 	}
 	if nativeHistoryProjectID.MatchString(label) {
-		digest := sha256.Sum256([]byte(cwd))
-		return "p-" + hex.EncodeToString(digest[:8])
+		return "p-" + keyedLabel(labelKey, "machine-history-project", "project", cwd)[:16]
 	}
 	return label
 }

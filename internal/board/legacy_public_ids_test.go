@@ -8,13 +8,13 @@ import (
 func TestLabelKeyLossRotatesLabelsWithoutUnsaltedFallback(t *testing.T) {
 	const raw = "/r/base-a#message-1"
 	otherKey := []byte("abcdef0123456789abcdef0123456789")
-	first := Snapshot{Messages: map[string]Message{raw: {Key: raw, ID: "message-1"}}}.WithPublicLabelKey(testLabelKey)
+	first := withLabelKeySnapshot(Snapshot{Messages: map[string]Message{raw: {Key: raw, ID: "message-1"}}}, testLabelKey)
 	oldPublic := publicMessageKey(raw, testLabelKey)
 	newPublic := publicMessageKey(raw, otherKey)
 	if oldPublic == newPublic || newPublic == legacyPublicMessageKey(raw) {
 		t.Fatal("key loss did not rotate the public label")
 	}
-	second := first.WithPublicLabelKey(otherKey)
+	second := withLabelKeySnapshot(first, otherKey)
 	if _, ok := second.ResolvePublicMessageKey(oldPublic); ok {
 		t.Fatal("old HMAC value resolved after key loss")
 	}
@@ -28,7 +28,8 @@ func TestLabelKeyLossRotatesLabelsWithoutUnsaltedFallback(t *testing.T) {
 
 func TestLegacyPublicMessageIDRefusedWithRefreshInstruction(t *testing.T) {
 	const raw = "/r/base-a#2026-12-10T00-00-00.000Z_pid1_cccccccc"
-	state := Snapshot{Messages: map[string]Message{raw: {Key: raw, ID: "2026-12-10T00-00-00.000Z_pid1_cccccccc"}}}.WithPublicLabelKey(testLabelKey)
+	state := withLabelKeySnapshot(Snapshot{Messages: map[string]Message{raw: {Key: raw, ID: "2026-12-10T00-00-00.000Z_pid1_cccccccc"}}}, testLabelKey)
+	state.evidence = &messageSource{publicKeys: publicMessageKeyIndex(state.Messages, testLabelKey)}
 	legacy := legacyPublicMessageKey(raw)
 	current := publicMessageKey(raw, testLabelKey)
 	if legacy == current {

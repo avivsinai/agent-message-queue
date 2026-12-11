@@ -40,7 +40,8 @@ func (s Snapshot) IsLegacyPublicTaskAlias(id string) bool {
 	for _, task := range s.Tasks {
 		for _, aliases := range [][]string{task.Aliases, task.AdmissionAnchors} {
 			for _, alias := range aliases {
-				if opaqueContainerAlias(alias) == id {
+				legacy, raw := legacyContainerAlias(alias)
+				if raw && legacy == id {
 					return true
 				}
 			}

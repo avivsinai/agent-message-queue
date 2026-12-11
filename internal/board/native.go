@@ -63,16 +63,23 @@ func isOpaqueContainerID(raw string) bool {
 // source prefix keeps the public namespace self-describing, while the opaque
 // suffix preserves joins without exposing a config home or list ID.
 func publicNativeNamespace(labelKey []byte, source, namespace string) (string, bool) {
-	if source == "codex-goals" {
-		if suffix, ok := strings.CutPrefix(namespace, source+":"); ok && isOpaqueContainerID(suffix) {
-			return namespace, true
+	if suffix, ok := strings.CutPrefix(namespace, source+":"); ok && isOpaqueContainerID(suffix) {
+		return namespace, true
+	}
+	switch source {
+	case claudeTasksSource:
+		var key [2]string
+		if json.Unmarshal([]byte(namespace), &key) != nil || !nativeName.MatchString(key[1]) || len(key[1]) > 256 {
+			return namespace, false
 		}
+	case "codex-goals":
 		if strings.TrimSpace(namespace) == "" || hasControl(namespace) {
 			return namespace, false
 		}
-		return source + ":" + publicContainerRef(labelKey, source, namespace).ID, true
+	default:
+		return opaqueNativeNamespace(source, namespace)
 	}
-	return opaqueNativeNamespace(source, namespace)
+	return source + ":" + publicContainerRef(labelKey, source, namespace).ID, true
 }
 
 func opaqueNativeNamespace(source, namespace string) (string, bool) {
@@ -101,7 +108,7 @@ func opaqueNativeNamespace(source, namespace string) (string, bool) {
 // so the resulting alias is source:<opaque>:<task-id>, not a duplicate source.
 func publicContainerAlias(alias string, labelKey []byte) string {
 	source, rest, ok := strings.Cut(alias, ":")
-	if !ok || source != "codex-goals" {
+	if !ok || source != claudeTasksSource && source != "codex-goals" {
 		return opaqueContainerAlias(alias)
 	}
 	separator := strings.LastIndexByte(rest, ':')
@@ -117,6 +124,18 @@ func publicContainerAlias(alias string, labelKey []byte) string {
 		return alias
 	}
 	return namespace + rest[separator:]
+}
+
+func legacyContainerAlias(alias string) (string, bool) {
+	source, rest, ok := strings.Cut(alias, ":")
+	if !ok || source != claudeTasksSource && source != "codex-goals" {
+		return "", false
+	}
+	separator := strings.LastIndexByte(rest, ':')
+	if separator < 0 || isOpaqueContainerID(rest[:separator]) {
+		return "", false
+	}
+	return opaqueContainerAlias(alias), true
 }
 
 func opaqueContainerAlias(alias string) string {

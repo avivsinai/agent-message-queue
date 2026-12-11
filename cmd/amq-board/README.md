@@ -1268,15 +1268,17 @@ transcript paths, per-file model stops, usage-listing IDs and raw roster working
 directories; the private board snapshot retains the evidence needed for Floor
 attribution, retry decisions and launch identity joins.
 Native container IDs in items, source facts, catalogue facts and related records
-are `container:<12 hex>` references. Random native UUIDs and Claude list
-references retain their source-qualified SHA-256 form. Path-derived Codex
-namespaces, AMQ roots, message keys and duplicate-worktree suffixes use
-HMAC-SHA-256 with domain separation instead. The key is 32 random bytes in
-`~/.amq/board-label-key`, created once under a lock with mode `0600` on Unix.
-It never enters public output or bridge payloads, and labels are scoped to one
-install. A corrupt, unsafe, or unreadable key stops the board; there is no
-unsalted fallback. Losing the key rotates labels. Raw private records remain
-readable, but old HMAC values cannot be recovered. Native namespaces become
+are `container:<12 hex>` references. Random native UUID container references
+and usage account keys retain their source-qualified SHA-256 form.
+Path-derived Codex and Claude home/list namespaces, AMQ roots, message keys,
+duplicate-worktree suffixes and machine-history project IDs use HMAC-SHA-256
+with domain separation instead. The key is 32 random bytes in
+`~/.amq/board-label-key`, created once under a lock with mode `0600` and a
+private `0700` parent on Unix. It never enters public output or bridge
+payloads, and labels are scoped to one install. A corrupt, unsafe, unreadable
+or replaced key stops the board; there is no unsalted fallback. Losing the key
+rotates labels. Raw private records remain readable, but old HMAC values
+cannot be recovered. Native namespaces become
 `<source>:<opaque ID>`, without a config home. Claude namespace hashes cover
 the complete home/list key, so equal list IDs in different homes stay distinct;
 the container reference still hashes the raw list ID. Aliases and admission
@@ -1285,7 +1287,7 @@ private task joins and source evidence stay raw.
 The work-item ID itself is unchanged. A previously saved Claude alias with a
 raw list ID or Codex alias with a raw goal namespace reports `task not found`
 from `--task`. A retired unsalted public alias reports the exact `amq-board
-catalogue --json` command for finding its current keyed form. Use the
+catalogue` command for finding its current keyed form. Use the
 `task-...` card ID or the new public alias printed by the board. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active

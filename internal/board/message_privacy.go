@@ -44,21 +44,9 @@ func publicMessageKey(key string, labelKey []byte) string {
 	return publicRootRef(root, labelKey) + key[separator:]
 }
 
-// PublicMessageKey returns the printable key for a stored message key.
-func PublicMessageKey(key string, labelKey []byte) string {
-	return publicMessageKey(key, labelKey)
-}
-
 // PublicMessageKey returns the public form under this model's install key.
 func (m Model) PublicMessageKey(key string) string {
 	return publicMessageKey(key, m.labelKey)
-}
-
-// WithPublicLabelKey binds an explicit projection identity, primarily for
-// deterministic fixtures. Production stores load the install key themselves.
-func (s Snapshot) WithPublicLabelKey(labelKey []byte) Snapshot {
-	s.labelKey = slices.Clone(labelKey)
-	return s
 }
 
 // PublicProblems clones floor problems for a public rendering. Private checks

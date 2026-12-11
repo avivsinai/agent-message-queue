@@ -54,7 +54,7 @@ func legacyContainerID(source, raw string) string {
 }
 
 func expectedContainerID(source, raw string) string {
-	if source == "codex-goals" {
+	if (source == "codex-goals" || source == claudeTasksSource) && !ValidHarnessID(raw) {
 		return publicContainerRef(testLabelKey, source, raw).ID
 	}
 	return legacyContainerID(source, raw)

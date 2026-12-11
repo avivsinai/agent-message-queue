@@ -37,7 +37,7 @@ func TestProjectMachineHistoryWindowsAndSafeGrouping(t *testing.T) {
 		},
 	}
 	mapping := usage.Mapping{usage.SessionRef{Harness: "claude", ID: nativeRoot}: {Session: "board-session", Handle: "worker"}}
-	recent := projectMachineHistory(merge, completeHistoryPass(now), now, "5h", mapping, TeamView{}, firstCwd)
+	recent := projectMachineHistory(merge, completeHistoryPass(now), now, "5h", mapping, TeamView{}, firstCwd, testLabelKey)
 	if got, want := *recent.TokenTotal, (MachineTokens{Input: 1024, Output: 207, CacheRead: 370, CacheWrite: 72, Fresh: 1303, Total: 1673}); got != want {
 		t.Fatalf("5h tokens = %+v, want %+v", got, want)
 	}
@@ -66,9 +66,15 @@ func TestProjectMachineHistoryWindowsAndSafeGrouping(t *testing.T) {
 	if len(recent.Projects) != 2 {
 		t.Fatalf("projects = %+v", recent.Projects)
 	}
+	expectedProjects := map[string]MachineHistoryProject{}
+	for _, cwd := range []string{firstCwd, secondCwd} {
+		digest := keyedLabel(testLabelKey, "machine-history-project", "project", cwd)
+		expectedProjects["p-"+digest[:16]] = MachineHistoryProject{ID: "p-" + digest[:16], Label: "project (" + digest[:6] + ")"}
+	}
 	for _, project := range recent.Projects {
-		if project.Label == "project" || !strings.HasPrefix(project.Label, "project (") || !strings.HasPrefix(project.ID, "p-") {
-			t.Fatalf("basename collision has no deterministic opaque suffix: %+v", project)
+		expected, ok := expectedProjects[project.ID]
+		if !ok || project.Label != expected.Label {
+			t.Fatalf("history project lost its keyed domain: %+v", project)
 		}
 	}
 	encoded, err := json.Marshal(recent)
@@ -95,7 +101,7 @@ func TestProjectMachineHistoryWindowsAndSafeGrouping(t *testing.T) {
 
 	everyMerge := merge
 	everyMerge.Buckets = everyMerge.Buckets[:len(everyMerge.Buckets)-1] // The future row is outside finite windows, not part of the totals fixture.
-	everything := projectMachineHistory(everyMerge, completeHistoryPass(now), now, "all", mapping, TeamView{}, firstCwd)
+	everything := projectMachineHistory(everyMerge, completeHistoryPass(now), now, "all", mapping, TeamView{}, firstCwd, testLabelKey)
 	if everything.TokenTotal.Input != 1034 || everything.TokenTotal.Fresh != 1317 || everything.TokenTotal.Total != 1697 {
 		t.Fatalf("all-time totals = %+v", everything.TokenTotal)
 	}
@@ -113,11 +119,11 @@ func TestProjectMachineHistoryWindowsAndSafeGrouping(t *testing.T) {
 func TestProjectMachineHistoryRetainsCapacityStateAndArrays(t *testing.T) {
 	now := time.Date(2026, time.December, 9, 12, 30, 0, 0, time.UTC)
 	merge := usage.HistoryMerge{Stats: usage.HistoryMergeStats{Revision: 8, Pending: true, More: true, Full: true, UnindexedFiles: 3, CacheHit: true}}
-	got := projectMachineHistory(merge, &edge.HistoryPass{State: "partial", More: true, StartedAt: now.Add(-time.Second), FinishedAt: now, ErrorCodes: []string{}}, now, "7d", nil, TeamView{}, "")
+	got := projectMachineHistory(merge, &edge.HistoryPass{State: "partial", More: true, StartedAt: now.Add(-time.Second), FinishedAt: now, ErrorCodes: []string{}}, now, "7d", nil, TeamView{}, "", testLabelKey)
 	if got.State != "partial" || got.State == "last complete" || !got.Full || got.UnindexedFiles != 3 || got.IndexRevision != 8 {
 		t.Fatalf("capacity state = %+v", got)
 	}
-	partialRead := projectMachineHistory(merge, &edge.HistoryPass{State: "partial", More: true, ErrorCodes: []string{"cache_read"}}, now, "7d", nil, TeamView{}, "")
+	partialRead := projectMachineHistory(merge, &edge.HistoryPass{State: "partial", More: true, ErrorCodes: []string{"cache_read"}}, now, "7d", nil, TeamView{}, "", testLabelKey)
 	if partialRead.State != "partial" {
 		t.Fatalf("a partial source read became a failed pass: %q", partialRead.State)
 	}
@@ -129,7 +135,7 @@ func TestProjectMachineHistoryRetainsCapacityStateAndArrays(t *testing.T) {
 	if got.Hourly == nil || got.Models == nil || got.Seats == nil || got.Projects == nil || got.Other == nil || got.Teams == nil || got.OtherOnMachine.Projects == nil || got.ErrorCodes == nil || got.Pass.ErrorCodes == nil {
 		t.Fatal("disabled or empty history must allocate every collection")
 	}
-	collecting := projectMachineHistory(usage.HistoryMerge{Stats: usage.HistoryMergeStats{Pending: true}}, nil, now, "5h", nil, TeamView{}, "")
+	collecting := projectMachineHistory(usage.HistoryMerge{Stats: usage.HistoryMergeStats{Pending: true}}, nil, now, "5h", nil, TeamView{}, "", testLabelKey)
 	if collecting.State != "pending" || collecting.TokenTotal != nil || collecting.CostUSD != nil || collecting.UnpricedTokens != nil {
 		t.Fatalf("pending cache miss = %+v", collecting)
 	}
@@ -143,7 +149,7 @@ func TestProjectMachineHistoryGroupsTailAndKeepsExplicitZero(t *testing.T) {
 		costs[i] = float64(i + 1)
 		buckets = append(buckets, usage.HistoryBucket{Time: now, Model: "model-" + strconv.Itoa(i), Harness: "pi", Counts: usage.Counts{In: 1, Cost: &costs[i], Unpriced: 1}})
 	}
-	got := projectMachineHistory(usage.HistoryMerge{Buckets: buckets}, completeHistoryPass(now), now, "all", nil, TeamView{}, "")
+	got := projectMachineHistory(usage.HistoryMerge{Buckets: buckets}, completeHistoryPass(now), now, "all", nil, TeamView{}, "", testLabelKey)
 	if len(got.Models) != machineHistoryModelLimit+1 {
 		t.Fatalf("model rows = %d", len(got.Models))
 	}
@@ -152,7 +158,7 @@ func TestProjectMachineHistoryGroupsTailAndKeepsExplicitZero(t *testing.T) {
 		t.Fatalf("model tail did not reconcile: %+v", other)
 	}
 	freeCost := 0.0
-	free := projectMachineHistory(usage.HistoryMerge{Buckets: []usage.HistoryBucket{{Time: now, Model: "reported-free", Harness: "pi", Counts: usage.Counts{Cost: &freeCost}, CostKind: usage.ListPrice}}}, completeHistoryPass(now), now, "all", nil, TeamView{}, "").Models[0]
+	free := projectMachineHistory(usage.HistoryMerge{Buckets: []usage.HistoryBucket{{Time: now, Model: "reported-free", Harness: "pi", Counts: usage.Counts{Cost: &freeCost}, CostKind: usage.ListPrice}}}, completeHistoryPass(now), now, "all", nil, TeamView{}, "", testLabelKey).Models[0]
 	if free.Model != "reported-free" || free.CostUSD == nil || *free.CostUSD != 0 || free.CostKind != "list_price_equivalent" {
 		t.Fatalf("recorded zero became unknown or estimated: %+v", free)
 	}
@@ -270,7 +276,8 @@ func TestHistoryProjectLabelsKeepHomeAndNativeIDsOpaque(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			view := projectMachineHistory(usage.HistoryMerge{Buckets: []usage.HistoryBucket{{
 				Time: now, Cwd: tc.cwd, Session: "019f0000-0000-7000-8000-000000000001", Harness: "pi", Model: "generic",
-			}}}, nil, now, "all", nil, TeamView{}, "/fixture/current-project")
+			}}}, nil, now, "all", nil, TeamView{}, "/fixture/current-project", testLabelKey)
+
 			if len(view.OtherOnMachine.Projects) != 1 {
 				t.Fatalf("project rows = %+v", view.OtherOnMachine.Projects)
 			}
@@ -299,7 +306,8 @@ func TestHistoryEquivalentWorkingDirectoriesMergeOneProject(t *testing.T) {
 	view := projectMachineHistory(usage.HistoryMerge{Buckets: []usage.HistoryBucket{
 		bucket(home, "019f0000-0000-7000-8000-000000000001", 3),
 		bucket(home+"/", "019f0000-0000-7000-8000-000000000002", 4),
-	}}, nil, now, "all", nil, TeamView{}, "/fixture/current-project")
+	}}, nil, now, "all", nil, TeamView{}, "/fixture/current-project", testLabelKey)
+
 	if len(view.OtherOnMachine.Projects) != 1 {
 		t.Fatalf("equivalent home paths produced separate project rows: %+v", view.OtherOnMachine.Projects)
 	}
@@ -318,7 +326,7 @@ func TestMachineHistoryOtherProjectsKeepTheReferenceLimit(t *testing.T) {
 		buckets = append(buckets, usage.HistoryBucket{Time: now, Model: "demo", Harness: "pi", Cwd: "/work/" + strconv.Itoa(i),
 			Session: "private-session-" + strconv.Itoa(i), Counts: usage.Counts{In: 1, Cost: &costs[i]}, CostKind: usage.ListPrice})
 	}
-	history := projectMachineHistory(usage.HistoryMerge{Buckets: buckets}, completeHistoryPass(now), now, "all", nil, TeamView{}, "")
+	history := projectMachineHistory(usage.HistoryMerge{Buckets: buckets}, completeHistoryPass(now), now, "all", nil, TeamView{}, "", testLabelKey)
 	if len(history.OtherOnMachine.Projects) != machineHistoryOtherProjectLimit || len(history.Projects) != len(costs) {
 		t.Fatalf("other-folder bound = %d, complete projects = %d", len(history.OtherOnMachine.Projects), len(history.Projects))
 	}

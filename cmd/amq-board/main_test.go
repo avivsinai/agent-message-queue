@@ -133,7 +133,39 @@ func TestMain(m *testing.M) {
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
+	realHome, err := os.UserHomeDir()
+	if err != nil {
+		panic(err)
+	}
+	realKey := filepath.Join(realHome, ".amq", "board-label-key")
+	before, beforeErr := os.Stat(realKey)
+	if beforeErr != nil && !os.IsNotExist(beforeErr) {
+		panic(beforeErr)
+	}
+	home, err := os.MkdirTemp("", "amq-board-command-tests-")
+	if err != nil {
+		panic(err)
+	}
+	if err := os.Setenv("HOME", home); err != nil {
+		panic(err)
+	}
+	if err := os.Mkdir(filepath.Join(home, ".amq"), 0o700); err != nil {
+		panic(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, ".amq", "board-label-key"), bytes.Repeat([]byte{0x5a}, 32), 0o600); err != nil {
+		panic(err)
+	}
 	code := m.Run()
+	after, afterErr := os.Stat(realKey)
+	switch {
+	case afterErr != nil && !os.IsNotExist(afterErr):
+		panic(afterErr)
+	case beforeErr == nil && afterErr != nil,
+		beforeErr != nil && afterErr == nil,
+		beforeErr == nil && afterErr == nil && (before.Size() != after.Size() || before.ModTime() != after.ModTime() || !os.SameFile(before, after)):
+		panic("test touched the real board label key")
+	}
+	_ = os.RemoveAll(home)
 	if amqTestDir != "" {
 		_ = os.RemoveAll(amqTestDir)
 	}

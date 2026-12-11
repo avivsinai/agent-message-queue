@@ -1,38 +1,67 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
 	"testing"
-	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/board"
 )
 
-func TestTaskSelectionRefusesLegacyNativeAlias(t *testing.T) {
-	const namespace = "/fixture/home/.codex"
-	const nativeID = "119f0000-0000-4000-8000-000000000001"
-	rawAlias := "codex-goals:" + namespace + ":" + nativeID
-	sum := sha256.Sum256([]byte("container\x00codex-goals\x00" + namespace))
-	legacyAlias := "codex-goals:" + hex.EncodeToString(sum[:6]) + ":" + nativeID
-	fact := board.Item{Namespace: namespace, Source: "codex-goals", Ref: board.Ref{Kind: "codex-goal", ID: nativeID}, Title: "Native goal", State: board.StateActive}
-	state := board.Snapshot{
-		Tasks:   map[string]board.Task{"task-1": {ID: "task-1", Title: "Native goal", Authority: rawAlias, Aliases: []string{rawAlias}, AdmissionAnchors: []string{rawAlias}, Fact: fact}},
-		Facts:   map[string]board.AliasFact{rawAlias: {Alias: rawAlias, Fact: fact}},
-		Aliases: map[string]string{rawAlias: "task-1"},
-	}.WithPublicLabelKey([]byte("0123456789abcdef0123456789abcdef"))
-	model := state.Project(board.DefaultConfig(), time.Now(), "test")
-	var out strings.Builder
-	err := writeSelection(t.Context(), &out, state, model, "", legacyAlias, true)
-	if err == nil || err.Error() != "this ID is from an older board version; run amq-board catalogue --json to get the current one" {
-		t.Fatalf("legacy alias error = %v", err)
+func legacyNativeAliasForTest(raw string) (string, bool) {
+	source, rest, ok := strings.Cut(raw, ":")
+	if !ok || source != "codex-goals" && source != "claude-tasks" {
+		return "", false
 	}
-	if len(model.Catalogue) != 1 || len(model.Catalogue[0].Aliases) != 1 {
-		t.Fatalf("public catalogue = %+v", model.Catalogue)
+	separator := strings.LastIndexByte(rest, ':')
+	if separator < 0 {
+		return "", false
 	}
-	out.Reset()
-	if err := writeSelection(t.Context(), &out, state, model, "", model.Catalogue[0].Aliases[0], true); err != nil {
-		t.Fatalf("current keyed alias failed: %v", err)
+	namespace := rest[:separator]
+	sum := sha256.Sum256([]byte("container\x00" + source + "\x00" + namespace))
+	return source + ":" + hex.EncodeToString(sum[:6]) + rest[separator:], true
+}
+
+func TestLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {
+	sweep := newPrivacySweep(t)
+	state, err := sweep.store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalogue := sweep.run(t, "catalogue")
+	checked := map[string]bool{}
+	for id, task := range state.Tasks {
+		for _, raw := range task.Aliases {
+			legacy, ok := legacyNativeAliasForTest(raw)
+			if !ok {
+				continue
+			}
+			source, _, _ := strings.Cut(raw, ":")
+			out, code := sweep.runInput(t, "", "--task", legacy, "--json")
+			if code != 2 || !strings.Contains(string(out), "this ID is from an older board version; run amq-board catalogue to get the current one") {
+				t.Fatalf("legacy %s exited %d: %s", source, code, out)
+			}
+			var current string
+			for _, entry := range sweep.catalogue {
+				if entry.ID != id {
+					continue
+				}
+				for _, alias := range entry.Aliases {
+					if strings.HasPrefix(alias, source+":") && alias != legacy {
+						current = alias
+					}
+				}
+			}
+			if current == "" || !bytes.Contains(catalogue, []byte(current)) {
+				t.Fatalf("printed refresh command did not find current %s alias %q", source, current)
+			}
+			sweep.run(t, "--task", current, "--json")
+			checked[source] = true
+		}
+	}
+	for _, source := range []string{"codex-goals", "claude-tasks"} {
+		if !checked[source] {
+			t.Errorf("no %s legacy alias checked", source)
+		}
 	}
 }

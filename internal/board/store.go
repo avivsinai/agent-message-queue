@@ -70,8 +70,10 @@ var errPublishedConcurrently = errors.New("board state published by another writ
 type Store struct {
 	Dir, BaseRoot, BaseRootID, HostID string
 	// ProjectID pins a published project for a long-lived reader or acquisition.
-	ProjectID string
-	labelKey  []byte
+	ProjectID    string
+	labelKey     []byte
+	labelKeyPath string
+	labelKeyInfo os.FileInfo
 }
 
 type Snapshot struct {
@@ -243,11 +245,25 @@ func NewStore(base, identity, hostID string) (Store, error) {
 	if err != nil {
 		return Store{}, err
 	}
-	key, err := loadBoardLabelKey()
+	key, keyPath, keyInfo, err := loadBoardLabelKeyIdentity()
 	if err != nil {
 		return Store{}, err
 	}
-	return Store{Dir: filepath.Join(real, "extensions", "board"), BaseRoot: real, BaseRootID: identity, HostID: hostID, labelKey: key}, nil
+	return Store{Dir: filepath.Join(real, "extensions", "board"), BaseRoot: real, BaseRootID: identity, HostID: hostID, labelKey: key, labelKeyPath: keyPath, labelKeyInfo: keyInfo}, nil
+}
+
+func (s Store) validateBoardLabelKey() error {
+	if s.labelKeyInfo == nil {
+		return nil
+	}
+	info, err := os.Lstat(s.labelKeyPath)
+	if err != nil {
+		return fmt.Errorf("board label key %s is unavailable while the board is running: %w; restart amq-board with one stable key", s.labelKeyPath, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || !validBoardLabelKeyMode(info.Mode()) || info.Size() != int64(boardLabelKeySize) || !os.SameFile(s.labelKeyInfo, info) {
+		return fmt.Errorf("board label key %s changed while the board was running; restart amq-board with one stable key", s.labelKeyPath)
+	}
+	return nil
 }
 
 func randomID(prefix string) (string, error) {
@@ -369,12 +385,15 @@ func (s Store) ReadView(ctx context.Context) (Snapshot, error) {
 }
 
 func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (Snapshot, error) {
+	if err := s.validateBoardLabelKey(); err != nil {
+		return Snapshot{}, err
+	}
 	if s.labelKey == nil {
-		key, err := loadBoardLabelKey()
+		key, path, info, err := loadBoardLabelKeyIdentity()
 		if err != nil {
 			return Snapshot{}, err
 		}
-		s.labelKey = key
+		s.labelKey, s.labelKeyPath, s.labelKeyInfo = key, path, info
 	}
 	if err := s.validateIdentity(ctx); err != nil {
 		if stopped := readContextError(ctx, "checking the board identity"); stopped != nil {
@@ -1178,12 +1197,15 @@ func (s Store) PublishPass(ctx context.Context, a Acquisition, held Snapshot, no
 }
 
 func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot, fresh *passFreshness) (Snapshot, error) {
+	if err := s.validateBoardLabelKey(); err != nil {
+		return Snapshot{}, err
+	}
 	if s.labelKey == nil {
-		key, err := loadBoardLabelKey()
+		key, path, info, err := loadBoardLabelKeyIdentity()
 		if err != nil {
 			return Snapshot{}, err
 		}
-		s.labelKey = key
+		s.labelKey, s.labelKeyPath, s.labelKeyInfo = key, path, info
 	}
 	if a.ProjectID == "" {
 		return Snapshot{}, errors.New("acquisition requires the published project identity captured before source reads")
