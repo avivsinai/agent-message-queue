@@ -590,6 +590,12 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
 		"--kind", "status", "--labels", "floor", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}
+	if recipient == reservedHuman {
+		// The owner mailbox often shares the floor's root (board and owner
+		// on one host); that owner copy is intentional, never a routing
+		// mistake the self-send refusal should block.
+		argv = append(argv, "--allow-self")
+	}
 	if _, err := in.WithInput(strings.NewReader(text)).Run(ctx, plan.Env.Dir, argv); err != nil {
 		return fmt.Errorf("floor notice to %s: %w", recipient, err)
 	}
