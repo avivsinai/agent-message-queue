@@ -57,33 +57,14 @@ func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved 
 		if !cfg.Enabled && cfg.Harness == "" {
 			continue
 		}
-		for {
-			var paths []string
-			prune := func() error {
-				cfg, err = ReadCaptureConfig(root, seat)
-				if err != nil {
-					return err
-				}
-				if !cfg.Enabled && cfg.Harness == "" {
-					return nil
-				}
-				paths, err = pruneEvidence(root, cfg, now, "", dryRun, approved)
-				return err
-			}
-			if dryRun {
-				err = prune()
-			} else {
-				err = WithOwnerEvidenceLock(root, prune)
-			}
-			if err != nil {
-				return selected, fmt.Errorf("capture retention for %s: %w", seat, err)
-			}
-			for _, path := range paths {
-				selected = append(selected, filepath.Join(root.Base(), path))
-			}
-			if dryRun || len(paths) == 0 {
-				break
-			}
+		paths, err := pruneEvidenceBatch(root, seat, now, "", false, dryRun, approved, 0, func(commit func() error) error {
+			return WithOwnerEvidenceLock(root, commit)
+		})
+		if err != nil {
+			return selected, fmt.Errorf("capture retention for %s: %w", seat, err)
+		}
+		for _, path := range paths {
+			selected = append(selected, filepath.Join(root.Base(), path))
 		}
 	}
 	return selected, nil

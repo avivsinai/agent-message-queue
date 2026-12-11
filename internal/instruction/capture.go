@@ -371,14 +371,8 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 	}
 	// Housekeeping is best-effort only after the owner input is durable and
 	// verified. A separate, one-record transaction cannot hold the capture lock.
-	var pruned []string
-	pruneErr := withOwnerEvidenceLock(root, captureLockWait, func() error {
-		latest, err := ReadCaptureConfig(root, input.Seat)
-		if err != nil {
-			return err
-		}
-		pruned, err = pruneEvidenceWithReserve(root, latest, input.ObservedAt, input.EventID, false, false, nil)
-		return err
+	pruned, pruneErr := pruneEvidenceBatch(root, input.Seat, input.ObservedAt, input.EventID, false, false, nil, capturePruneBudget, func(commit func() error) error {
+		return withOwnerEvidenceLock(root, captureLockWait, commit)
 	})
 	if pruneErr != nil {
 		retentionLogger.Printf("capture %s is saved; retention pruning failed: %v", out.ID, pruneErr)
@@ -406,10 +400,18 @@ func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHea
 // pruneEvidence removes only proven terminal evidence with no reference from
 // another owner message. Unknown records are retained, never assumed disposable.
 func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, dryRun bool, approved map[string]bool) ([]string, error) {
-	return pruneEvidenceWithReserve(root, cfg, now, newID, true, dryRun, approved)
+	selected, err := pruneEvidencePlan(root, cfg, now, newID, true, dryRun, approved)
+	if err != nil {
+		return nil, err
+	}
+	if !dryRun && len(selected) > 0 {
+		id := selected[0].id
+		selected = slices.DeleteFunc(selected, func(f pruneEvidenceFile) bool { return f.id != id })
+	}
+	return pruneEvidenceCopies(root, selected, dryRun)
 }
 
-func pruneEvidenceWithReserve(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool) ([]string, error) {
+func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool) ([]pruneEvidenceFile, error) {
 	if err := recoverStagedPruneEvidence(root, dryRun); err != nil {
 		return nil, err
 	}
@@ -526,11 +528,5 @@ func pruneEvidenceWithReserve(root *fsq.DeliveryRoot, cfg CaptureConfig, now tim
 		f.words = candidatesByID[f.id].Words
 		selected = append(selected, f)
 	}
-	if !dryRun && len(selected) > 0 {
-		// One owner record, including every physical copy, is one bounded
-		// transaction. Public cleanup reacquires the lock for the next record.
-		id := selected[0].id
-		selected = slices.DeleteFunc(selected, func(f pruneEvidenceFile) bool { return f.id != id })
-	}
-	return pruneEvidenceCopies(root, selected, dryRun)
+	return selected, nil
 }

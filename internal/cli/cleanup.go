@@ -392,7 +392,7 @@ func runCleanup(args []string) error {
 		}
 		removed++
 	}
-	if historySelected {
+	if historySelected && len(captureCandidates) > 0 {
 		pruned, err := pruneInstructionHistory(absPath(root), now, false, captureCandidates)
 		if err != nil {
 			return err

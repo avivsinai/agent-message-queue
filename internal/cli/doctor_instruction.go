@@ -30,7 +30,7 @@ func checkInstructionPruneConflicts(root string) doctorCheck {
 	}
 	if count > 0 {
 		check.Status = "warn"
-		check.Message = fmt.Sprintf("%d retained prune conflict(s); owner capture continues", count)
+		check.Message = fmt.Sprintf("%d retained prune conflict(s); run amq cleanup", count)
 		return check
 	}
 	check.Status = "ok"

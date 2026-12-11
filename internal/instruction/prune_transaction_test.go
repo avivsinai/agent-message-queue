@@ -199,11 +199,14 @@ func TestPruneCrashStagingConflictKeepsBothCopies(t *testing.T) {
 	if _, err := root.Stat(sent); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expired original was not pruned after conflict recovery: %v", err)
 	}
-	if got := readPruneBytes(t, root, conflict); string(got) != "conflicting staged bytes" {
-		t.Fatal("pruning selected the kept conflict copy")
+	if _, err := root.Stat(conflict); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("parked conflict survived its expired record: %v", err)
 	}
-	if got := strings.Count(logs.String(), "\n"); got != 1 {
-		t.Fatalf("capture repeated conflict logging: %d lines", got)
+	if count, err := CountPruneConflicts(root); err != nil || count != 0 {
+		t.Fatalf("conflict count after pruning = %d, %v", count, err)
+	}
+	if got := strings.Count(logs.String(), "\n"); got != 2 {
+		t.Fatalf("conflict park and removal should log once each, got %d lines", got)
 	}
 }
 
