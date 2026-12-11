@@ -247,9 +247,10 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 		}
 	}
 	byPR := map[string]bool{}
+	allByPR := map[string]bool{}
 	byMessage := map[string]bool{}
 	for _, ask := range m.openWork {
-		if ask.Kind != "review_request" || !live[ask.Owner] || s.ActionCancelled[ask.Key] {
+		if ask.Kind != "review_request" || s.ActionCancelled[ask.Key] {
 			continue
 		}
 		msg := s.messageEnvelope(ask.Key)
@@ -258,16 +259,20 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 		}
 		if ref, explicit := parseHandoffPullRequestRef(msg.Context); explicit {
 			if ref != "" {
-				byPR[ref] = true
+				allByPR[ref] = true
+				if live[ask.Owner] {
+					byPR[ref] = true
+				}
 			}
 		} else {
 			byMessage[ask.Key] = true
 		}
 	}
-	if len(byPR)+len(byMessage) == 0 {
+	if len(allByPR)+len(byPR)+len(byMessage) == 0 {
 		return
 	}
 	m.requestedPRs = map[string]bool{}
+	m.openReviewPRs = allByPR
 	attach := func(cards []Card) {
 		for i := range cards {
 			c := &cards[i]
@@ -320,6 +325,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			sharedLoginReview = true
 		}
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
+		openReview := m.openReviewPRs["github.com/"+id]
 		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead && amqRev.priorHead == nil && !sharedLoginReview
 		switch {
 		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
@@ -331,7 +337,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 				problem.Text = fmt.Sprintf("Review required for %s at %s; designated reviewer %s: %s", id, pr.head, route, pr.url)
 			}
 			out = append(out, problem)
-		case amqRev.priorHead != nil && !amqRev.reviewedHead && !fleetReview && pr.reviewRequests == 0 && pr.submittedReviews == 0 && pr.reviewsComplete && !sharedLoginReview:
+		case amqRev.priorHead != nil && !amqRev.reviewedHead && !openReview && !fleetReview && pr.reviewRequests == 0 && pr.submittedReviews == 0 && pr.reviewsComplete && !sharedLoginReview:
 			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key, Handle: amqRev.priorSeat.Handle, Session: amqRev.priorSeat.Session,
 				Text: fmt.Sprintf("PR #%d on %s has moved to head %.10s after your earlier AMQ review. Re-review the current head: %s", pr.number, pr.repo, pr.head, pr.url)})
 		case initial:

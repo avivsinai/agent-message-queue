@@ -556,6 +556,33 @@ func TestAMQReviewOnEarlierHeadRequestsReReview(t *testing.T) {
 	}
 }
 
+func TestOpenAMQReviewRequestSuppressesDuplicateReReview(t *testing.T) {
+	now := radarNow
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: now.Add(-time.Hour), ResponseID: "resp-old",
+	}}
+	req := requestMessage("req-open-review", format.KindReviewRequest, "Review PR #1965", "builder", []string{"reviewer"}, "s2", now.Add(-30*time.Minute))
+	req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": headB, "reviewer": "reviewer", "pull_request": "https://github.com/demo/project/pull/1965"}}
+	req.Copies = []MessageCopy{{Session: "s2", Agents: []string{"builder", "reviewer"}}}
+	m := Model{Columns: []ColumnView{{Cards: []Card{card}}}, openWork: []openWorkAsk{{
+		Key: req.Key, Kind: format.KindReviewRequest, Subject: req.Subject,
+		Owner: Participant{Session: "s2", Handle: "reviewer"}, Opened: now.Add(-30 * time.Minute),
+	}}}
+	s := Snapshot{Messages: map[string]Message{req.Key: req}, ActionCancelled: map[string]bool{}}
+	s.attachOpenReviews(&m)
+	if !m.openReviewPRs["github.com/demo/project#1965"] || len(m.requestedPRs) != 0 {
+		t.Fatalf("request maps: all=%v live=%v", m.openReviewPRs, m.requestedPRs)
+	}
+	if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
+		t.Fatalf("open request produced duplicate re-review: %+v", got)
+	}
+}
+
 func TestAMQHeadlessResponseDoesNotRequestReReview(t *testing.T) {
 	now := radarNow
 	headB := "1234567890123456789012345678901234567890"

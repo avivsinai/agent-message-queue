@@ -1357,6 +1357,39 @@ func TestNotifyAMQRereviewGoesToEarlierReviewer(t *testing.T) {
 	}
 }
 
+func TestNotifyAMQRereviewUsesReviewerSession(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "reviewer", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	for _, call := range r.calls {
+		if strings.Contains(call.body, "Re-review the current head") {
+			if call.argv[5] != "reviewer" || !slices.Equal(call.argv[len(call.argv)-2:], []string{"--session", "s2"}) {
+				t.Fatalf("cross-session argv = %v", call.argv)
+			}
+			return
+		}
+	}
+	t.Fatalf("no re-review delivery; calls = %+v", r.calls)
+}
+
 // agent-message-queue-noly (defect 1): a degraded AMQ read from another
 // session must not mark a counted, active designated reviewer unavailable and
 // alert the lead while the reviewer is active.

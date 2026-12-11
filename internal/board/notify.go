@@ -286,7 +286,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			case ProblemPRUnreviewed:
 				if problem.Handle != "" {
-					recipients, seatTargeted = plan.readySeatRecipients(problem)
+					recipients = plan.amqReviewRecipients(problem)
 				}
 			case ProblemPRCIFailed:
 				// An external contributor's unmapped login is not a mailbox.
@@ -460,6 +460,20 @@ func (plan NotifyPlan) readySeatRecipients(problem Problem) ([]string, bool) {
 	return plan.Recipients, false
 }
 
+// amqReviewRecipients delivers only to the reviewer named by the AMQ verdict.
+// A remote session is an explicit route, never a reason to address Lead as the reviewer.
+func (plan NotifyPlan) amqReviewRecipients(problem Problem) []string {
+	if problem.Handle == "" || problem.Handle == plan.Sender {
+		return nil
+	}
+	for _, entry := range plan.Roster {
+		if entry.Session == problem.Session && entry.Handle == problem.Handle && entry.ValidHandle {
+			return []string{problem.Handle}
+		}
+	}
+	return nil
+}
+
 func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 	for _, seat := range problem.idleSeats {
 		if (seat.Session == "" || seat.Session == plan.Session) && !slices.Contains(plan.Recipients, seat.Handle) {
@@ -601,6 +615,9 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	argv := []string{"amq", "send", "--me", plan.Sender, "--to", recipient,
 		"--kind", "status", "--labels", "floor", "--subject", "Floor: " + string(problem.Kind), "--body", "-"}
+	if problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != "" && problem.Session != plan.Session {
+		argv = append(argv, "--session", problem.Session)
+	}
 	if recipient == reservedHuman && plan.Sender == reservedHuman {
 		// Only the owner-run floor self-copy needs the escape: board and
 		// owner on one host send to the same mailbox intentionally. Any
