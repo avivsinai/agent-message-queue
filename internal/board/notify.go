@@ -252,7 +252,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			active[incident] = true
 			if plan.AfterServiceGap {
 				switch problem.Kind {
-				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed:
+				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed, ProblemSeatWakeDead:
 					continue
 				}
 			}
@@ -468,7 +468,8 @@ func (plan NotifyPlan) hasOwnIdleSeat(problem Problem) bool {
 func isSeatNotice(kind ProblemKind) bool {
 	switch kind {
 	case ProblemSeatModelError, ProblemSeatStalled, ProblemSeatAtLimit, ProblemSeatWaitsOnDialog,
-		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork:
+		ProblemSeatSilentOnWork, ProblemReadyNotBegun, ProblemNotWorked, ProblemIdleSeatReadyWork,
+		ProblemSeatWakeDead:
 		return true
 	}
 	return false

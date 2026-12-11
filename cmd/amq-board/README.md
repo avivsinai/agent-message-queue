@@ -840,13 +840,16 @@ The board never edits the template.
 - `seat_wake_dead`: a seat that holds open work or unread mail lost its wake
   and shows no evidence inside `liveness_window`. One dead seat names its own
   `amq --session <session> wake check --me <handle> --json` remedy; several
-  dead seats in one pass aggregate into a single fleet-wide problem naming
+  dead seats of one session aggregate into a single fleet-wide problem naming
   every dark seat, so a simultaneous drop reads as a fleet event, not seat
-  churn. A quiet seat with recent evidence, a live wake, a parked doorbell,
-  a fresh start, or an idle seat with no work and no mail raises nothing. A
-  seat already carrying a stall, silence, model-error, limit or dialog
-  problem keeps that single notice. Detection only: the board never restarts
-  a wake, and `restart_capability=agent_safe` stays the wake layer's contract.
+  churn. Sessions never aggregate together. A quiet seat with recent
+  evidence, a live wake, a parked doorbell, a fresh start, or an idle seat
+  with no work and no mail raises nothing. A seat already carrying a silence
+  or stall problem keeps that single notice with the wake-check remedy
+  appended: silence guidance alone never says the seat cannot drain until
+  its wake is restored. Model-error, limit and dialog seats keep their own
+  alert untouched. Detection only: the board never restarts a wake, and
+  `restart_capability=agent_safe` stays the wake layer's contract.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
   an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
   mail or usage past `liveness_window`, or holds an open request / expired

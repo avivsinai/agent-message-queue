@@ -597,33 +597,35 @@ func ownerSessionUnresolved(m Model, owner Owner) bool {
 }
 
 // checkDeadWakes flags seats whose wake died while they still own open
-// work: no live wake, no evidence inside liveness_window. A seat that
-// merely went quiet keeps its recent evidence and is not here. One dead
-// seat names its own remedy; several dead seats in one pass read as one
-// fleet-wide drop so the owner gets a single notice, not a flood. The
-// remedy is always the wake check/recovery commands, never an automatic
-// restart: restart_capability stays the wake command's own contract.
-// prior carries the pass's already-computed problems: a seat with a
-// stall or silence problem keeps it, so the dead-wake fact never doubles
-// the same seat's notice. The wake remedy is what those notices lack;
-// when a dead seat has no other problem, this is the only owner alert.
+// work or unread mail: no live wake, no evidence inside liveness_window.
+// A seat that merely went quiet keeps its recent evidence and is not here.
+// One dead seat names its own remedy; several dead seats in one session
+// read as one fleet-wide drop so the owner gets a single notice, not a
+// flood. The remedy is always the wake check/recovery commands, never an
+// automatic restart: restart_capability stays the wake command's own
+// contract.
+// prior carries the pass's already-computed problems. A dead seat whose
+// silence or stall problem already alerts keeps that single notice, but
+// the wake-check remedy is appended to it: silence guidance alone never
+// tells the owner the seat cannot drain until its wake is restored. Only
+// seats with no other problem produce a standalone dead-wake problem.
 func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Problem {
-	covered := map[string]bool{}
-	for _, p := range prior {
-		switch p.Kind {
+	silenced := map[string]int{}
+	for i := range prior {
+		switch prior[i].Kind {
 		case ProblemSeatSilentOnWork, ProblemSeatStalled:
-			covered[p.Session+"\x00"+p.Handle] = true
+			silenced[prior[i].Session+"\x00"+prior[i].Handle] = i
 		}
 	}
 	var dead []Station
 	for _, st := range m.Stations {
-		if st.Wake.Live || st.Wake.Parked || !st.Counted || covered[st.Session+"\x00"+st.Handle] {
+		if st.Wake.Live || st.Wake.Parked || !st.Counted {
 			continue
 		}
 		// Model errors, limits and confirmed dialogs already alert with
 		// their own remedy; the dead-wake fact adds nothing there.
 		switch st.State {
-		case StationModelError, StationLimit, StationDialog, StationStalled:
+		case StationModelError, StationLimit, StationDialog:
 			continue
 		}
 		// A just-started seat has not had time to show anything yet; its
@@ -661,32 +663,54 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 		}
 		return "Run `" + cmd + "` and follow its restart/recover-owner remedy (restart_capability=agent_safe only)."
 	}
-	if len(dead) == 1 {
-		st := dead[0]
-		latest := seatLatestEvidence(st)
-		silence := "no activity observed"
-		if !latest.IsZero() {
-			silence = "no activity for " + age(now.Sub(latest))
-		}
-		return []Problem{{
-			Kind:    ProblemSeatWakeDead,
-			Session: st.Session,
-			Handle:  st.Handle,
-			Text: fmt.Sprintf("%s lost its wake and shows %s; it still owns open work and cannot drain mail or act until its wake is restored. %s",
-				seatName(st), silence, remedy(st)),
-		}}
-	}
-	names := make([]string, 0, len(dead))
+	// A seat whose silence or stall problem already alerts keeps that one
+	// notice, enriched with the wake remedy; the rest aggregate per session.
+	var problems []Problem
+	bySession := map[string][]Station{}
 	for _, st := range dead {
-		names = append(names, seatName(st))
+		if i, ok := silenced[st.Session+"\x00"+st.Handle]; ok {
+			prior[i].Text += " Its wake is dead: the seat cannot drain or act until it is restored. " + remedy(st)
+			continue
+		}
+		bySession[st.Session] = append(bySession[st.Session], st)
 	}
-	slices.Sort(names)
-	return []Problem{{
-		Kind:   ProblemSeatWakeDead,
-		Handle: strings.Join(names, ","),
-		Text: fmt.Sprintf("%d seats lost their wakes together (%s) and show no recent activity; the fleet cannot act until wakes are restored. Diagnose each with `amq wake check --me <handle> --json` and follow its restart/recover-owner remedy (restart_capability=agent_safe only).",
-			len(dead), strings.Join(names, ", ")),
-	}}
+	sessions := make([]string, 0, len(bySession))
+	for session := range bySession {
+		sessions = append(sessions, session)
+	}
+	slices.Sort(sessions)
+	for _, session := range sessions {
+		seats := bySession[session]
+		if len(seats) == 1 {
+			st := seats[0]
+			latest := seatLatestEvidence(st)
+			silence := "no activity observed"
+			if !latest.IsZero() {
+				silence = "no activity for " + age(now.Sub(latest))
+			}
+			problems = append(problems, Problem{
+				Kind:    ProblemSeatWakeDead,
+				Session: session,
+				Handle:  st.Handle,
+				Text: fmt.Sprintf("%s lost its wake and shows %s; it still owns open work and cannot drain mail or act until its wake is restored. %s",
+					seatName(st), silence, remedy(st)),
+			})
+			continue
+		}
+		names := make([]string, 0, len(seats))
+		for _, st := range seats {
+			names = append(names, st.Handle)
+		}
+		slices.Sort(names)
+		problems = append(problems, Problem{
+			Kind:    ProblemSeatWakeDead,
+			Session: session,
+			Handle:  strings.Join(names, ","),
+			Text: fmt.Sprintf("%s: %d seats lost their wakes together (%s) and show no recent activity; the fleet cannot act until wakes are restored. Diagnose each with `amq --session %s wake check --me <handle> --json` and follow its restart/recover-owner remedy (restart_capability=agent_safe only).",
+				session, len(seats), strings.Join(names, ", "), session),
+		})
+	}
+	return problems
 }
 
 func openWorkForSeat(m Model, st Station) []openWorkAsk {

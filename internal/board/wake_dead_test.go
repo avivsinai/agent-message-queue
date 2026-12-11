@@ -42,11 +42,73 @@ func TestCheckDeadWakes(t *testing.T) {
 		if len(dead) != 1 {
 			t.Fatalf("want one aggregated problem, got %+v", dead)
 		}
+		if dead[0].Session != "s1" {
+			t.Fatalf("aggregated problem must carry its session, got %q", dead[0].Session)
+		}
 		text := dead[0].Text
-		for _, want := range []string{"3 seats", "s1/amit2", "s1/amit3", "s1/amit4", "amq wake check", "agent_safe"} {
+		for _, want := range []string{"3 seats", "amit2", "amit3", "amit4", "amq --session s1 wake check", "agent_safe"} {
 			if !strings.Contains(text, want) {
 				t.Fatalf("aggregated text missing %q: %s", want, text)
 			}
+		}
+	})
+	t.Run("dead seats in different sessions never aggregate together", func(t *testing.T) {
+		other := deadSeat("other1")
+		other.Session = "s2"
+		problems, err := Check(model(deadSeat("amit2"), deadSeat("amit3"), other), cfg, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var dead []Problem
+		for _, p := range problems {
+			if p.Kind == ProblemSeatWakeDead {
+				dead = append(dead, p)
+			}
+		}
+		if len(dead) != 2 {
+			t.Fatalf("want one problem per session, got %+v", dead)
+		}
+		bySession := map[string]Problem{}
+		for _, p := range dead {
+			bySession[p.Session] = p
+		}
+		if bySession["s1"].Handle != "amit2,amit3" || bySession["s2"].Handle != "other1" {
+			t.Fatalf("session scoping wrong: %+v", dead)
+		}
+	})
+	t.Run("a silenced dead seat keeps one notice carrying the wake remedy", func(t *testing.T) {
+		// A real dead seat with open asks past liveness also raises
+		// seat_silent_on_work. The silence notice must carry the wake
+		// remedy, not mask it: silence guidance alone never says the seat
+		// cannot drain until its wake is restored.
+		m := model(deadSeat("amit2"))
+		m.openWork = []openWorkAsk{{
+			root: "/base", Key: "/base#req-1", Kind: "todo", Subject: "Ship it",
+			Owner:  Participant{Session: "s1", Handle: "amit2"},
+			Opened: now.Add(-3 * time.Hour),
+		}}
+		problems, err := Check(m, cfg, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var silent *Problem
+		deadCount := 0
+		for i := range problems {
+			switch problems[i].Kind {
+			case ProblemSeatSilentOnWork:
+				silent = &problems[i]
+			case ProblemSeatWakeDead:
+				deadCount++
+			}
+		}
+		if silent == nil {
+			t.Fatalf("expected the silence problem, got %+v", problems)
+		}
+		if deadCount != 0 {
+			t.Fatalf("silenced seat must not get a second problem: %+v", problems)
+		}
+		if !strings.Contains(silent.Text, "wake is dead") || !strings.Contains(silent.Text, "amq --session s1 wake check --me amit2 --json") {
+			t.Fatalf("silence notice must carry the wake remedy: %s", silent.Text)
 		}
 	})
 	t.Run("one dead seat names its own wake check", func(t *testing.T) {
@@ -158,7 +220,7 @@ func TestNotifyDeadWakesOneOwnerNotice(t *testing.T) {
 	recipients := map[string]bool{}
 	for _, call := range runner.calls {
 		recipients[call.argv[5]] = true
-		if !strings.Contains(call.body, "2 seats") || !strings.Contains(call.body, "amq wake check") {
+		if !strings.Contains(call.body, "2 seats") || !strings.Contains(call.body, "wake check") {
 			t.Fatalf("notice body missing fleet drop or remedy: %s", call.body)
 		}
 	}
