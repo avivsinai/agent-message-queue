@@ -170,9 +170,31 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			(call.PermissionMode == "bypassPermissions" || call.PermissionMode == "dontAsk" || selected.PermissionMode != call.PermissionMode) {
 			// The live hook mode, not a mode stored in the approval row, decides
 			// whether P2 has a legal approval path. A mode switch also refuses reuse.
-			auth = Authorization{Decision: gate.Deny, Reason: "approval not valid in the current permission mode", Action: selected.Action, Target: selected.Target,
-				RequestID: selected.ID, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
-			return nil
+			auth, err = refuseApprovalReuse(state, *selected, call, fp, now, "approval not valid in the current permission mode")
+			return err
+		}
+		if selected != nil && selected.Status == Approved {
+			reason := ""
+			if selected.EvidenceChannel == "terminal" {
+				current := state.attempt(selected.Attempt)
+				if current == nil || current.Decision != gate.Allow || current.Channel != "terminal" {
+					reason = "terminal approval evidence is invalid"
+				}
+			} else {
+				proof, err := readOwnerDecision(selected.DialogBinding, selected.DialogID, selected.ID, selected.ToolCallID)
+				switch {
+				case err != nil:
+					reason = "owner approval evidence could not be verified: " + err.Error()
+				case !proof.Approved:
+					reason = "owner approval was revoked or denied"
+				case proof.Channel != selected.EvidenceChannel:
+					reason = "owner approval evidence channel changed"
+				}
+			}
+			if reason != "" {
+				auth, err = refuseApprovalReuse(state, *selected, call, fp, now, reason)
+				return err
+			}
 		}
 		if selected != nil && selected.Status == Approved {
 			current := state.attempt(selected.Attempt)
@@ -310,6 +332,17 @@ func appendAttempt(state *State, r Request, toolCallID string, now time.Time, de
 	return &state.Attempts[len(state.Attempts)-1]
 }
 
+func refuseApprovalReuse(state *State, r Request, call Call, fingerprint string, now time.Time, reason string) (Authorization, error) {
+	id, err := newAttemptID()
+	if err != nil {
+		return Authorization{}, err
+	}
+	reason = boundedSummary(reason)
+	a := appendAttempt(state, r, call.ToolCallID, now, gate.Deny, reason, "", id)
+	return Authorization{Decision: gate.Deny, Reason: reason, Action: r.Action, Target: r.Target,
+		RequestID: r.ID, AttemptID: a.ID, Fingerprint: fingerprint, ExpiresAt: r.ExpiresAt}, nil
+}
+
 // BindDialog attaches a freshly opened trusted dialog to the pending request.
 // It supplies no decision. The dialog reader verifies that the opened request
 // exactly matches the supplied receiver request before storing its identity.
@@ -324,6 +357,9 @@ func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog
 		}
 		if r.HarnessSession != req.Session || r.Harness != req.Harness || req.Tool == "" {
 			return fmt.Errorf("dialog session or tool is missing")
+		}
+		if req.ApprovalRequest != requestID || req.ToolCallID != toolCallID {
+			return fmt.Errorf("dialog approval request or tool call does not match")
 		}
 		toolDigest, err := toolDigestFor(req.Tool, input)
 		if err != nil || toolDigest != r.ToolDigest {
@@ -343,7 +379,8 @@ func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog
 		if err != nil {
 			return err
 		}
-		if stored.ID != req.ID || stored.Harness != req.Harness || stored.Session != req.Session || stored.Tool != req.Tool {
+		if stored.ID != req.ID || stored.Harness != req.Harness || stored.Session != req.Session || stored.Tool != req.Tool ||
+			stored.ApprovalRequest != requestID || stored.ToolCallID != toolCallID {
 			return fmt.Errorf("dialog does not match the original receiver request")
 		}
 		r.DialogID, r.DialogBinding = req.ID, bindingName

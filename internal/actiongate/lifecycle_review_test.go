@@ -21,7 +21,8 @@ func TestSessionScopedOwnerChoiceCannotApproveOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := dialog.Request{ID: dialog.NewID(), Harness: call.Facts.Harness, Session: call.Facts.Session, Tool: call.Facts.ToolName,
-		Text: "Review exact tool input", OpenedAt: testTime, Options: []dialog.Option{{N: 1, Value: "allow_session", Label: "Allow this session", Scope: dialog.ScopeSession}, {N: 2, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+		Text: "Review exact tool input", OpenedAt: testTime, ApprovalRequest: first.RequestID, ToolCallID: call.ToolCallID,
+		Options: []dialog.Option{{N: 1, Value: "allow_session", Label: "Allow this session", Scope: dialog.ScopeSession}, {N: 2, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
 	if err := dialog.Open(dir, req); err != nil {
 		t.Fatal(err)
 	}

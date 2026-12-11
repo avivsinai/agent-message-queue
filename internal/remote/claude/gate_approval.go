@@ -86,6 +86,14 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		if err := scope.verifyBinding(name, in.SessionID); err != nil {
 			return g, err
 		}
+		req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
+		dir, err := dialog.DirRead(name)
+		if err != nil {
+			return g, err
+		}
+		if err := dialog.Open(dir, req); err != nil {
+			return g, err
+		}
 		request, err = scope.Store().BindTool(g.identity, name, req, now)
 		if err != nil {
 			return g, err

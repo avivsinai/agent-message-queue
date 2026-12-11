@@ -55,7 +55,8 @@ func openDialog(t *testing.T, store *Store, call Call, id string, channel string
 		t.Fatal(err)
 	}
 	req := dialog.Request{ID: dialog.NewID(), Harness: call.Facts.Harness, Session: call.Facts.Session, Tool: call.Facts.ToolName,
-		Text: "Review exact tool input", OpenedAt: at, PID: os.Getpid(), Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+		Text: "Review exact tool input", OpenedAt: at, PID: os.Getpid(), ApprovalRequest: id, ToolCallID: call.ToolCallID,
+		Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
 	if err := dialog.Open(dir, req); err != nil {
 		t.Fatal(err)
 	}

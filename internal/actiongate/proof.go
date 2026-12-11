@@ -25,6 +25,9 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 	if err != nil {
 		return ownerDecision{}, err
 	}
+	if request.ApprovalRequest != requestID || request.ToolCallID != toolCallID {
+		return ownerDecision{}, fmt.Errorf("owner dialog does not match the approval request and tool call")
+	}
 	if resolved == nil || resolved.ID != dialogID || resolved.At.IsZero() {
 		return ownerDecision{}, fmt.Errorf("owner decision is not resolved")
 	}

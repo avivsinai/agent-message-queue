@@ -270,8 +270,12 @@ func TestGateTranscriptFailureDoesNotReleaseApproval(t *testing.T) {
 	text, complete := dialogText("Bash", cwd, input)
 	options, _ := dialogOptions(permissionInput{ToolName: "Bash", ToolInput: input})
 	now := time.Now().UTC()
+	pending, found, err := scope.Store().PendingTool(identity, now)
+	if err != nil || !found {
+		t.Fatalf("pending approval = %+v, %t, %v", pending, found, err)
+	}
 	request := dialog.Request{ID: dialog.NewID(), Harness: harnessClaude, Session: "fixture-session", Tool: "Bash",
-		Text: text, Complete: complete, Options: options, OpenedAt: now, PID: os.Getpid()}
+		Text: text, Complete: complete, Options: options, OpenedAt: now, PID: os.Getpid(), ApprovalRequest: pending.ID, ToolCallID: identity.ToolCallID}
 	if err := dialog.Open(dir, request); err != nil {
 		t.Fatal(err)
 	}

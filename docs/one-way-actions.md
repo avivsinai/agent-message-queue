@@ -127,6 +127,11 @@ choice activates it. A session-scoped or broader choice cannot supply approve-
 once state. The policy revision is part of the fingerprint; restoring the exact
 policy within the TTL can reuse its failed approval. A verified late owner
 denial closes an idle approved request instead of leaving retries open.
+Every reuse re-reads the Buzz or linked-owner resolution. Its dialog request
+must carry the same approval-request ID and original tool-call ID. Deleted,
+altered, revoked, or mismatched evidence denies reuse and records the reason.
+Terminal started-failure reuse instead requires the current terminal approval
+attempt, because that path has no separate owner-resolution file.
 
 A real Claude `PermissionRequest` has no `tool_use_id`. AMQ binds it only when
 exactly one pending reservation matches the actor, session, harness, and tool

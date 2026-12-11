@@ -115,6 +115,10 @@ type Request struct {
 	// dialog may be published to a link; every other dialog is answered on
 	// the machine. Unset means not proven.
 	Complete bool `json:"complete,omitempty"`
+	// ApprovalRequest and ToolCallID bind a gated dialog to its exact ledger
+	// request and original harness call. Ordinary permission dialogs leave them empty.
+	ApprovalRequest string `json:"approval_request,omitempty"`
+	ToolCallID      string `json:"tool_call_id,omitempty"`
 }
 
 // Answer is the owner's answer from Buzz.

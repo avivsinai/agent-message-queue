@@ -62,7 +62,8 @@ func (f *p2Fix) dialogFor(t *testing.T, at time.Time) string {
 		return dir
 	}
 	req := dialog.Request{ID: dialog.NewID(), Harness: f.orig.Facts.Harness, Session: f.orig.Facts.Session, Tool: f.orig.Facts.ToolName,
-		Text: "Review exact tool input", OpenedAt: at, PID: os.Getpid(), Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
+		Text: "Review exact tool input", OpenedAt: at, PID: os.Getpid(), ApprovalRequest: f.id, ToolCallID: f.orig.ToolCallID,
+		Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
 	if err := dialog.Open(dir, req); err != nil {
 		t.Fatal(err)
 	}
@@ -493,7 +494,8 @@ func p2Events() []p2Event {
 		{name: "E38 BindTool after decision", run: func(t *testing.T, f *p2Fix, now time.Time) []Authorization {
 			dir, _ := dialog.DirFor(f.binding)
 			req := dialog.Request{ID: dialog.NewID(), Harness: f.orig.Facts.Harness, Session: f.orig.Facts.Session, Tool: f.orig.Facts.ToolName,
-				Text: "late", OpenedAt: now, PID: os.Getpid(), Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}}}
+				Text: "late", OpenedAt: now, PID: os.Getpid(), ApprovalRequest: f.id, ToolCallID: f.orig.ToolCallID,
+				Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}}}
 			_ = dialog.Open(dir, req)
 			_, _ = f.s.BindTool(f.orig.toolIdentity(), f.binding, req, now)
 			return nil
