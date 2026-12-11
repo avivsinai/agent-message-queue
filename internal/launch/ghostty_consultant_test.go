@@ -262,6 +262,10 @@ func TestGhosttyConsultantRatiosUseMeasuredDividerMovement(t *testing.T) {
 							t.Errorf("%s used %d resize moves, want at most 3", id, count)
 						}
 					}
+					wantLog := fmt.Sprintf("ghostty consultant layout applied: resize moves %d; measured columns %v; window columns %d", moves[ids[0]], final, int(totalColumns))
+					if got := strings.TrimSpace(logLines.String()); got != wantLog {
+						t.Errorf("success log = %q, want %q", got, wantLog)
+					}
 				})
 			}
 		}

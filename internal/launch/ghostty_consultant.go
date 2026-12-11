@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"log"
 	"math"
 	"strconv"
 	"time"
@@ -54,7 +55,8 @@ func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string
 	if err != nil {
 		return fmt.Errorf("read lead columns: %w", err)
 	}
-	if _, err := b.measureGhosttyDividerAdjustment(ctx, top[0], ttys[0], current, math.Round(0.7*float64(totalColumns))); err != nil {
+	adjustment, err := b.measureGhosttyDividerAdjustment(ctx, top[0], ttys[0], current, math.Round(0.7*float64(totalColumns)))
+	if err != nil {
 		return fmt.Errorf("adjust lead divider: %w", err)
 	}
 	final := make([]int, len(top))
@@ -84,6 +86,11 @@ func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string
 	if maxConsultant-minConsultant > 1 {
 		return fmt.Errorf("consultant widths differ by %d columns", maxConsultant-minConsultant)
 	}
+	logf := b.logf
+	if logf == nil {
+		logf = log.Printf
+	}
+	logf("ghostty consultant layout applied: resize moves %d; measured columns %v; window columns %d", adjustment.moves, b.ghosttyColumnsForLog(ids), totalColumns)
 	return nil
 }
 
