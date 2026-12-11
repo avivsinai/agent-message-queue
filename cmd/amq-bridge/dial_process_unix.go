@@ -112,7 +112,9 @@ func applyForegroundDialProcess(cmd *exec.Cmd, holder *foregroundDialTTY) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid:    true,
 		Foreground: true,
-		Ctty:       2, // ExtraFiles start at fd 3 after 0,1,2.
+		// With Foreground, Ctty is a descriptor number in the parent
+		// process (unlike Setctty, which indexes the child's files).
+		Ctty: int(holder.tty.Fd()),
 	}
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
