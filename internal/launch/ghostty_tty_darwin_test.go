@@ -2,7 +2,16 @@
 
 package launch
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+func TestReadGhosttyTTYColumnsRejectsNonTTYPath(t *testing.T) {
+	if _, err := readGhosttyTTYColumns("/dev/null"); err == nil || !strings.Contains(err.Error(), "invalid ghostty tty path") {
+		t.Fatalf("read /dev/null error = %v, want invalid tty path", err)
+	}
+}
 
 func TestValidGhosttyTTYPath(t *testing.T) {
 	for _, test := range []struct {

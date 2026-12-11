@@ -41,13 +41,13 @@ func TestGhosttyConsultantsUseRowFirstSplitTree(t *testing.T) {
 	for i := range plan.Agents {
 		plan.Agents[i].Cwd = project
 	}
-	plan.Agents[1].Handle = "collab-consultant-9"
-	plan.Agents[2].Handle = "collab-consultant-2"
+	plan.Agents[1].Handle = "collab-consultant-2"
+	plan.Agents[2].Handle = "collab-consultant-1"
 	handles := make([]string, len(plan.Agents))
 	for i, agent := range plan.Agents {
 		handles[i] = agent.Handle
 	}
-	consultantNs := []int{9, 2}
+	consultantNs := []int{2, 1}
 	created, err := backend.Create(CreateRequest{
 		ProjectRoot: project, Session: "collab", Root: tmuxTestRoot(t, handles...), Plan: plan,
 		AMQPath:   writeGhosttySleepAMQ(t),
@@ -302,7 +302,7 @@ func TestGhosttyConsultantGeometryFailureKeepsTree(t *testing.T) {
 		wantLogBit string
 		wantCols   string
 	}{
-		{name: "tty read fails", readError: true, wantLogBit: "read denied", wantCols: "[0 0]"},
+		{name: "tty read fails", readError: true, wantLogBit: "read denied", wantCols: "[? ?]"},
 		{name: "probe does not settle", wantMoves: 1, wantLogBit: "did not settle", wantCols: "[75 75]"},
 	} {
 		t.Run(test.name, func(t *testing.T) {

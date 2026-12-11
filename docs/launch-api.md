@@ -61,11 +61,13 @@ The decoder accepts only the underscore placement target enum and the
 `columns|rows|tiled|main` layout enum. `main` is available in the project
 declaration as `layout.type` and from the public placement enum. The first
 declared seat gets a pane across the full window width on top; the other seats
-sit below in declaration order, left to right. On Ghostty the followers form
-a grid of at most two lower rows; after an `equalize_splits` action the lead's
-height equals the height of one split-tree branch, so a single lower row leaves
-the lead at half the window and a two-row lower grid leaves the lead at one
-third. On tmux the followers form a single flat lower row with the lead set to
+sit below in declaration order, left to right. Without consultants on Ghostty,
+the followers form a grid of at most two lower rows; after an `equalize_splits`
+action the lead's height equals the height of one split-tree branch, so a single
+lower row leaves the lead at half the window and a two-row lower grid leaves
+the lead at one third. With consultants, Ghostty uses one coder row at half
+the window height; the lead and consultants share the other half in a 70/30
+ratio. On tmux the followers form a single flat lower row with the lead set to
 exactly half the window through `main-pane-height 50%` and `main-horizontal`.
 On Rex the lead takes the top half and the followers form a single flat lower
 row.

@@ -54,13 +54,8 @@ func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string
 	if err != nil {
 		return fmt.Errorf("read lead columns: %w", err)
 	}
-	leadState, err := b.measureGhosttyDividerAdjustment(ctx, top[0], ttys[0], current, math.Round(0.7*float64(totalColumns)))
-	if err != nil {
+	if _, err := b.measureGhosttyDividerAdjustment(ctx, top[0], ttys[0], current, math.Round(0.7*float64(totalColumns))); err != nil {
 		return fmt.Errorf("adjust lead divider: %w", err)
-	}
-	states := make(map[int]dividerAdjustment, consultants)
-	for i := 1; i <= consultants; i++ {
-		states[i] = dividerAdjustment{scale: leadState.scale}
 	}
 	final := make([]int, len(top))
 	consultantTotal := 0
@@ -72,12 +67,6 @@ func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string
 		final[i] = cols
 		if i > 0 {
 			consultantTotal += cols
-		}
-	}
-	for range 2 {
-		final, err = b.correctGhosttyConsultantOutlier(ctx, top, ttys, states, final, consultantTotal)
-		if err != nil {
-			return err
 		}
 	}
 	if math.Abs(float64(final[0])-math.Round(0.7*float64(totalColumns))) > 1 {
@@ -101,68 +90,6 @@ func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string
 type dividerAdjustment struct {
 	moves int
 	scale float64
-}
-
-func (b *GhosttyBackend) correctGhosttyConsultantOutlier(ctx context.Context, top, ttys []string, states map[int]dividerAdjustment, final []int, consultantTotal int) ([]int, error) {
-	consultants := len(final) - 1
-	if consultants < 2 {
-		return final, nil
-	}
-	average := float64(consultantTotal) / float64(consultants)
-	worst, worstDelta := 1, 0.0
-	for i := 1; i < len(final); i++ {
-		if delta := math.Abs(float64(final[i]) - average); delta > worstDelta {
-			worst, worstDelta = i, delta
-		}
-	}
-	minimum, maximum := final[1], final[1]
-	for _, cols := range final[1:] {
-		minimum, maximum = min(minimum, cols), max(maximum, cols)
-	}
-	if worstDelta <= 1 {
-		if maximum-minimum <= 1 {
-			return final, nil
-		}
-		for i := 1; i < len(final); i++ {
-			if final[i] == maximum {
-				worst = i
-				break
-			}
-		}
-	}
-	divider := worst
-	if divider == consultants {
-		divider--
-	}
-	state := states[divider]
-	if state.moves >= 3 || state.scale == 0 {
-		return final, nil
-	}
-	columns := int(math.Ceil(worstDelta - 1))
-	if columns < 1 {
-		columns = 1
-	}
-	step := int(math.Round(math.Abs(state.scale) * float64(columns)))
-	if step > 1 {
-		step--
-	}
-	low := float64(final[worst]) < average
-	if low != (worst < consultants) {
-		step = -step
-	}
-	if err := b.resizeGhosttySplit(ctx, top[divider], step); err != nil {
-		return final, fmt.Errorf("correct consultant divider %d: %w", divider, err)
-	}
-	state.moves++
-	states[divider] = state
-	for i, tty := range ttys {
-		cols, err := b.settledGhosttyColumns(ctx, tty, 0)
-		if err != nil {
-			return final, fmt.Errorf("verify corrected terminal columns: %w", err)
-		}
-		final[i] = cols
-	}
-	return final, nil
 }
 
 func (b *GhosttyBackend) measureGhosttyDividerAdjustment(ctx context.Context, id, tty string, initial int, target float64) (dividerAdjustment, error) {
@@ -236,18 +163,19 @@ func (b *GhosttyBackend) resizeGhosttySplit(ctx context.Context, id string, poin
 	return err
 }
 
-func (b *GhosttyBackend) ghosttyColumnsForLog(ids []string) []int {
-	columns := make([]int, len(ids))
+func (b *GhosttyBackend) ghosttyColumnsForLog(ids []string) []string {
+	ctx, cancel := context.WithTimeout(context.Background(), ghosttySettleTimeout)
+	defer cancel()
+	columns := make([]string, len(ids))
 	for i, id := range ids {
-		ctx, cancel := b.inspectCallContext()
+		columns[i] = "?"
 		tty, err := b.run(ctx, "terminal-tty", id)
-		cancel()
 		if err != nil {
 			continue
 		}
 		cols, err := b.ttyColumns(tty)
 		if err == nil {
-			columns[i] = cols
+			columns[i] = strconv.Itoa(cols)
 		}
 	}
 	return columns
