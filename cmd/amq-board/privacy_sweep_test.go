@@ -238,6 +238,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	boundResult.Coverage.Unresolved++
 	boundResult.Coverage.Detail = strings.TrimPrefix(board.UnboundClaudeListGap(claudeHome, unboundList)+"; "+boundResult.Coverage.Detail, "; ")
 	boundResult.NativeScopes[board.ClaudeListKey(claudeHome, unboundList)] = board.NativeScope{Complete: false}
+	boundResult.UnboundClaudeLists = []board.ClaudeUnboundList{{Home: claudeHome, List: unboundList}}
 	acquisition := board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input, Messages: messages, Evidence: evidence, AnswerReceipts: receipts}
 	for i := range acquisition.Input.Results {
 		if acquisition.Input.Results[i].Name == "amq-history" {

@@ -274,6 +274,34 @@ func TestClaudeUnboundListKeepsOnlyPrivateNativeIdentity(t *testing.T) {
 	}
 }
 
+func TestClaudeSecondaryHomeKeepsUnboundBindingEvidence(t *testing.T) {
+	primary, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondary, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const bound, unbound = "bound-list", "secondary-unbound-list"
+	for _, list := range []string{bound, unbound} {
+		if err := os.MkdirAll(filepath.Join(secondary, "tasks", list), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload := []byte(`{"id":"1","subject":"A task","description":"Body","status":"in_progress","blocks":[],"blockedBy":[]}`)
+	if err := os.WriteFile(filepath.Join(secondary, "tasks", unbound, "1.json"), payload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binding := board.ClaudeListBinding{Home: secondary, List: bound, Revision: "owner-grant"}
+	bindings := map[string]board.ClaudeListBinding{board.ClaudeListKey(secondary, bound): binding}
+	runner := captureRunner{"claude --version": []byte("2.1.312 (Claude Code)\n"), "git worktree list --porcelain -z": []byte("worktree " + primary + "\x00\x00"), "amq session list --json": []byte(`{"sessions":[]}`)}
+	result := (ClaudeTasks{Home: primary, Bindings: bindings}).Read(context.Background(), board.Env{Dir: primary, Now: time.Now, Run: runner})
+	if len(result.UnboundClaudeLists) != 1 || result.UnboundClaudeLists[0] != (board.ClaudeUnboundList{Home: secondary, List: unbound}) {
+		t.Fatalf("secondary home lost its Bind evidence: %+v", result.UnboundClaudeLists)
+	}
+}
+
 // amq-board showed claude-tasks degraded on the owner's Mac (2026-10-29):
 // 106 native task lists under ~/.claude/tasks held no task file, and each
 // was reported as an unbound list. An empty list hides no task.

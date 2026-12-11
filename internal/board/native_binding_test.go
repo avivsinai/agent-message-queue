@@ -364,6 +364,14 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 	}
 }
 
+func TestBoundClaudeListMissingDoesNotClaimNoOwnerStep(t *testing.T) {
+	source := SourceView{Status: StatusOK, Coverage: Coverage{Detail: BoundClaudeListMissingGap + ClaudeListGapRef("claude-tasks", "missing-list")}}
+	steps, noStep := ownerSteps(source)
+	if noStep || len(steps) != 0 {
+		t.Fatalf("bound-list-missing remedy state = steps %+v, noStep %v", steps, noStep)
+	}
+}
+
 func TestUnboundClaudeListGapIsOpaqueAcrossFaces(t *testing.T) {
 	store, projectID := acquisitionTestStore(t)
 	home := nativeBindingHome(t)
