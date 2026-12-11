@@ -43,11 +43,14 @@ func TestCapturePrunePassConvergesExpiredBacklog(t *testing.T) {
 		id := fmt.Sprintf("expired-%02d", i)
 		writeExpiredPruneRecord(t, root, cfg, id, input.ObservedAt.Add(-time.Hour))
 	}
-	input.EventID = "new-capture-after-backlog"
-	input.Words = "new owner words"
-	result, err := CaptureTerminal(root, input)
-	if err != nil || !result.Captured {
-		t.Fatalf("capture after backlog = %#v, %v", result, err)
+	for i := 0; i < 3; i++ {
+		input.EventID = fmt.Sprintf("new-capture-after-backlog-%d", i)
+		input.Words = "new owner words"
+		input.ObservedAt = input.ObservedAt.Add(time.Second)
+		result, err := CaptureTerminal(root, input)
+		if err != nil || !result.Captured {
+			t.Fatalf("capture %d after backlog = %#v, %v", i, result, err)
+		}
 	}
 	for i := 0; i < 10; i++ {
 		if _, err := Lookup(root, root.Base(), fmt.Sprintf("expired-%02d", i)); !errors.Is(err, ErrNotFound) {
@@ -56,6 +59,21 @@ func TestCapturePrunePassConvergesExpiredBacklog(t *testing.T) {
 	}
 	if _, err := Lookup(root, root.Base(), input.EventID); err != nil {
 		t.Fatalf("new capture missing after convergence: %v", err)
+	}
+}
+
+func TestPruneDryRunDoesNotSelectStagedCopy(t *testing.T) {
+	root, cfg, input, inbox, sent, data := duplicatePruneFixture(t)
+	stage := filepath.Join(filepath.Dir(sent), pruneStageName(filepath.Base(sent)))
+	if _, err := root.WriteFileAtomic(filepath.Dir(stage), filepath.Base(stage), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", true, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 2 || paths[0] != inbox || paths[1] != sent {
+		t.Fatalf("dry run selected staged evidence: %v", paths)
 	}
 }
 
