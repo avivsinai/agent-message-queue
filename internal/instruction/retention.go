@@ -57,28 +57,33 @@ func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved 
 		if !cfg.Enabled && cfg.Harness == "" {
 			continue
 		}
-		var paths []string
-		prune := func() error {
-			cfg, err = ReadCaptureConfig(root, seat)
-			if err != nil {
+		for {
+			var paths []string
+			prune := func() error {
+				cfg, err = ReadCaptureConfig(root, seat)
+				if err != nil {
+					return err
+				}
+				if !cfg.Enabled && cfg.Harness == "" {
+					return nil
+				}
+				paths, err = pruneEvidence(root, cfg, now, "", dryRun, approved)
 				return err
 			}
-			if !cfg.Enabled && cfg.Harness == "" {
-				return nil
+			if dryRun {
+				err = prune()
+			} else {
+				err = WithOwnerEvidenceLock(root, prune)
 			}
-			paths, err = pruneEvidence(root, cfg, now, "", dryRun, approved)
-			return err
-		}
-		if dryRun {
-			err = prune()
-		} else {
-			err = WithOwnerEvidenceLock(root, prune)
-		}
-		if err != nil {
-			return selected, fmt.Errorf("capture retention for %s: %w", seat, err)
-		}
-		for _, path := range paths {
-			selected = append(selected, filepath.Join(root.Base(), path))
+			if err != nil {
+				return selected, fmt.Errorf("capture retention for %s: %w", seat, err)
+			}
+			for _, path := range paths {
+				selected = append(selected, filepath.Join(root.Base(), path))
+			}
+			if dryRun || len(paths) == 0 {
+				break
+			}
 		}
 	}
 	return selected, nil

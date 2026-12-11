@@ -255,6 +255,7 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 	if input.SourceBodySHA256 == "" {
 		input.SourceBodySHA256 = Digest(input.Words)
 	}
+	wrote := false
 	err = withOwnerEvidenceLock(root, captureLockWait, func() error {
 		// Reload while serialized: a disable or rebinding won by the owner since
 		// the first read prevents this write. Disabled never creates an outbox.
@@ -347,10 +348,6 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 			!reflect.DeepEqual(decoded, proof) {
 			return errors.New("capture round-trip changed owner words or evidence")
 		}
-		pruned, err := pruneEvidence(root, cfg, input.ObservedAt, input.EventID, false, nil)
-		if err != nil {
-			return err
-		}
 		err = withCapturePath(root, false, func(outbox *fsq.DeliveryRoot) error {
 			_, err := outbox.WriteFileAtomic(".", input.EventID+".md", data, 0o600)
 			return err
@@ -365,10 +362,30 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		if proof := readback.Verify(); !proof.OwnerVerified {
 			return fmt.Errorf("capture proof did not read back as verified: %s", proof.Reason)
 		}
-		out = CaptureResult{Captured: true, ID: readback.ID, Pruned: len(pruned)}
+		out = CaptureResult{Captured: true, ID: readback.ID}
+		wrote = true
 		return nil
 	})
-	return out, err
+	if err != nil || !wrote {
+		return out, err
+	}
+	// Housekeeping is best-effort only after the owner input is durable and
+	// verified. A separate, one-record transaction cannot hold the capture lock.
+	var pruned []string
+	pruneErr := withOwnerEvidenceLock(root, captureLockWait, func() error {
+		latest, err := ReadCaptureConfig(root, input.Seat)
+		if err != nil {
+			return err
+		}
+		pruned, err = pruneEvidence(root, latest, input.ObservedAt, input.EventID, false, nil)
+		return err
+	})
+	if pruneErr != nil {
+		retentionLogger.Printf("capture %s is saved; retention pruning failed: %v", out.ID, pruneErr)
+		return out, nil
+	}
+	out.Pruned = len(pruned)
+	return out, nil
 }
 
 // unchangedEvidenceFile compares the complete record and the file identity
@@ -501,6 +518,12 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 		}
 		f.words = candidatesByID[f.id].Words
 		selected = append(selected, f)
+	}
+	if !dryRun && len(selected) > 0 {
+		// One owner record, including every physical copy, is one bounded
+		// transaction. Public cleanup reacquires the lock for the next record.
+		id := selected[0].id
+		selected = slices.DeleteFunc(selected, func(f pruneEvidenceFile) bool { return f.id != id })
 	}
 	return pruneEvidenceCopies(root, selected, dryRun)
 }

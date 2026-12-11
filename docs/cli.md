@@ -1299,6 +1299,7 @@ Checks:
   - Binary location
   - .amqrc configuration
   - Mailbox directory permissions
+  - Owner evidence prune conflicts
   - Agent configuration (config.json)
   - Extension metadata manifests and diagnostics
   - Skill installation (Claude Code / Codex / Grok Build / agy)

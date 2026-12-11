@@ -95,11 +95,14 @@ conflicting, or referenced records remain. Every lifecycle action is also
 protected by its message ID and filename. Real history deletion is restricted
 to the paths selected by its preview. Pruning validates and stages the complete
 set by same-directory private renames, validates it again, and only then
-removes it. Crash recovery accepts only regular files with valid message
-names. If a new original conflicts with a staged copy, recovery preserves and
-logs both paths and lets later captures continue. Agent-authored messages
-without lifecycle context retain ordinary history bounds even when they
-contain owner-input-shaped metadata.
+removes it. Capture writes and verifies owner input before a separate,
+best-effort prune of at most one record ID per lock hold. Crash recovery
+accepts only regular files with valid message names. If a new original
+conflicts with a staged copy, recovery parks the conflict under a unique
+hidden name and logs both paths once. `amq doctor` reports the retained
+conflict count, and later captures continue. Agent-authored messages without
+lifecycle context retain ordinary history bounds even when they contain
+owner-input-shaped metadata.
 
 Unrelated history is header-scanned. Full record lookup is limited to candidate
 outbox evidence. An identical replay of a source event returns its existing

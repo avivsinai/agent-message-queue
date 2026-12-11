@@ -1,6 +1,7 @@
 package instruction
 
 import (
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"log"
@@ -24,7 +25,7 @@ const (
 var pruneEvidenceStagedHook func(directory *fsq.DeliveryRoot, stagedName string, index int) error
 
 // pruneEvidenceRemoveHook is the matching removal crash-point seam.
-var pruneEvidenceRemoveHook func(directory *fsq.DeliveryRoot, stagedName string, index int) error
+var pruneEvidenceRemoveHook func(directory *fsq.DeliveryRoot, stagedName string, index int, remove func() error) error
 
 var retentionLogger = log.New(os.Stderr, "amq instruction: ", log.LstdFlags)
 
@@ -39,6 +40,10 @@ func pruneStageName(original string) string {
 	return pruneStagePrefix + original + pruneStageSuffix
 }
 
+func pruneConflictName(name string) bool {
+	return strings.HasPrefix(name, pruneStagePrefix) && strings.Contains(name, ".conflict-")
+}
+
 func pruneOriginalName(staged string) (string, bool) {
 	if !strings.HasPrefix(staged, pruneStagePrefix) || !strings.HasSuffix(staged, pruneStageSuffix) {
 		return "", false
@@ -48,6 +53,58 @@ func pruneOriginalName(staged string) (string, bool) {
 		return "", false
 	}
 	return original, true
+}
+
+func keepPruneConflict(directory *fsq.DeliveryRoot, staged string) (string, error) {
+	for range 4 {
+		var token [8]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			return "", err
+		}
+		kept := strings.TrimSuffix(staged, pruneStageSuffix) + fmt.Sprintf(".conflict-%x", token)
+		err := directory.RenameNoReplace(staged, kept)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return kept, err
+	}
+	return "", os.ErrExist
+}
+
+// CountPruneConflicts reports retained staging conflicts for operational
+// diagnosis. These files are hidden from capture and pruning.
+func CountPruneConflicts(root *fsq.DeliveryRoot) (int, error) {
+	count := 0
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
+		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
+		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
+			entries, err := directory.ReadDir(".")
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				if pruneConflictName(entry.Name()) {
+					count++
+					continue
+				}
+				if original, ok := pruneOriginalName(entry.Name()); ok {
+					if _, err := directory.Stat(original); err == nil {
+						count++
+					} else if !errors.Is(err, os.ErrNotExist) {
+						return err
+					}
+				}
+			}
+			return nil
+		}, strings.Split(dir, string(filepath.Separator))...)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return count, err
+		}
+	}
+	return count, nil
 }
 
 // recoverStagedPruneEvidence restores crash-interrupted renames before any
@@ -76,7 +133,12 @@ func recoverStagedPruneEvidence(root *fsq.DeliveryRoot, dryRun bool) error {
 				stagedPath := filepath.Join(directory.Base(), entry.Name())
 				originalPath := filepath.Join(directory.Base(), original)
 				if _, err := directory.Stat(original); err == nil {
-					retentionLogger.Printf("retention recovery kept staged %s and original %s", stagedPath, originalPath)
+					kept, keepErr := keepPruneConflict(directory, entry.Name())
+					if keepErr != nil {
+						retentionLogger.Printf("retention recovery could not park staged %s beside original %s: %v", stagedPath, originalPath, keepErr)
+					} else {
+						retentionLogger.Printf("retention recovery kept conflict %s and original %s", filepath.Join(directory.Base(), kept), originalPath)
+					}
 					continue
 				} else if !errors.Is(err, os.ErrNotExist) {
 					return err
@@ -186,12 +248,12 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 	for i, f := range staged {
 		stage := pruneStageName(filepath.Base(f.path))
 		err := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
+			remove := func() error { return directory.Remove(stage) }
 			if pruneEvidenceRemoveHook != nil {
-				if err := pruneEvidenceRemoveHook(directory, stage, i); err != nil {
+				if err := pruneEvidenceRemoveHook(directory, stage, i, remove); err != nil {
 					return err
 				}
-			}
-			if err := directory.Remove(stage); err != nil {
+			} else if err := remove(); err != nil {
 				return err
 			}
 			original := filepath.Base(f.path)
