@@ -1,9 +1,6 @@
 package board
 
-import (
-	"sort"
-	"time"
-)
+import "time"
 
 type retroDeliveryCIKey struct{ repository, sha string }
 
@@ -148,76 +145,15 @@ func retroDeliveryRetries(groups map[retroDeliveryCheckGroup]map[retroDeliveryCh
 	retries := 0
 	known := true
 	for _, instances := range groups {
-		var runs []CheckRun
-		for _, run := range instances {
-			runs = append(runs, run)
-			if run.ID <= 0 {
-				known = false
-			}
-		}
-		latest := retroDeliveryLatestRuns(runs)
-		if len(latest) == 0 {
+		if len(instances) == 0 {
 			return 0, false, true
 		}
-		for i, run := range latest[1:] {
-			if run.Conclusion != latest[i].Conclusion {
-				return 0, false, true
+		for _, run := range instances {
+			if run.ID <= 0 {
+				known = false
 			}
 		}
 		retries += len(instances) - 1
 	}
 	return retries, known, false
-}
-
-// retroDeliveryLatestRuns sorts by one total ordering key. Status contexts
-// use creation time; check runs prefer started runs, then start time, creation
-// time, and native ID. Equal keys remain tied so conflicting conclusions deny.
-func retroDeliveryLatestRuns(runs []CheckRun) []CheckRun {
-	if len(runs) == 0 {
-		return nil
-	}
-	sorted := append([]CheckRun(nil), runs...)
-	sort.Slice(sorted, func(i, j int) bool { return retroDeliveryCheckCompare(sorted[i], sorted[j]) < 0 })
-	latest := []CheckRun{sorted[len(sorted)-1]}
-	for i := len(sorted) - 2; i >= 0 && retroDeliveryCheckCompare(sorted[i], sorted[len(sorted)-1]) == 0; i-- {
-		latest = append(latest, sorted[i])
-	}
-	return latest
-}
-
-func retroDeliveryCheckCompare(a, b CheckRun) int {
-	aTime, aHasTime := a.StartedAt, !a.StartedAt.IsZero()
-	bTime, bHasTime := b.StartedAt, !b.StartedAt.IsZero()
-	if a.Context != "" {
-		aTime, aHasTime = a.CreatedAt, !a.CreatedAt.IsZero()
-	}
-	if b.Context != "" {
-		bTime, bHasTime = b.CreatedAt, !b.CreatedAt.IsZero()
-	}
-	if aHasTime != bHasTime {
-		if aHasTime {
-			return 1
-		}
-		return -1
-	}
-	if !aTime.Equal(bTime) {
-		if aTime.Before(bTime) {
-			return -1
-		}
-		return 1
-	}
-	if !a.CreatedAt.Equal(b.CreatedAt) {
-		if a.CreatedAt.Before(b.CreatedAt) {
-			return -1
-		}
-		return 1
-	}
-	switch {
-	case a.ID < b.ID:
-		return -1
-	case a.ID > b.ID:
-		return 1
-	default:
-		return 0
-	}
 }

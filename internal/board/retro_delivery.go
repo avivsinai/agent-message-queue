@@ -91,7 +91,7 @@ type retroDeliveryRepoKey struct {
 
 type retroDeliveryRepoIndex struct {
 	snapshot Snapshot
-	records  []team.Record
+	listing  team.ListResult
 }
 
 func newRetroDeliveryRepoIndex(snapshot Snapshot) retroDeliveryRepoIndex {
@@ -101,7 +101,7 @@ func newRetroDeliveryRepoIndex(snapshot Snapshot) retroDeliveryRepoIndex {
 	}
 	listing, err := team.ReadAll(snapshot.BaseRoot)
 	if err == nil {
-		index.records = listing.Teams
+		index.listing = listing
 	}
 	return index
 }
@@ -110,33 +110,11 @@ func (i retroDeliveryRepoIndex) lookup(seat usage.RosterKey, at time.Time) retro
 	if at.IsZero() || seat.Handle == "" {
 		return retroDeliveryRepo{reason: "repo_unavailable"}
 	}
-	for _, record := range i.records {
-		if record.Session != seat.Session {
-			continue
-		}
-		created, err := time.Parse(time.RFC3339, record.CreatedUTC)
-		active := err == nil && !at.Before(created)
-		if active && record.ClosedUTC != "" {
-			closed, err := time.Parse(time.RFC3339, record.ClosedUTC)
-			active = err == nil && at.Before(closed)
-		}
-		if !active {
-			continue
-		}
-		matched := record.Lead.Handle == seat.Handle
-		if !matched {
-			for _, coder := range record.Coders {
-				if coder.Handle == seat.Handle {
-					matched = true
-					break
-				}
-			}
-		}
-		if matched {
-			return i.snapshot.retroDeliveryRepoRoot(record.Repo)
-		}
+	record, _, found, _ := modelSeatDeclarationAt(i.listing, seat, at)
+	if !found {
+		return retroDeliveryRepo{reason: "repo_unavailable"}
 	}
-	return retroDeliveryRepo{reason: "repo_unavailable"}
+	return i.snapshot.retroDeliveryRepoRoot(record.Repo)
 }
 
 type retroDeliveryReviewState struct {

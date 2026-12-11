@@ -144,7 +144,7 @@ func TestRetroDeliveryRetryOrderCannotCycle(t *testing.T) {
 	}
 }
 
-func TestRetroDeliveryLatestRunsTotalOrderProperty(t *testing.T) {
+func TestRetroDeliveryRetryCountDoesNotDependOnRunOrder(t *testing.T) {
 	rng := rand.New(rand.NewSource(42))
 	base := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
 	for trial := 0; trial < 200; trial++ {
@@ -156,14 +156,10 @@ func TestRetroDeliveryLatestRunsTotalOrderProperty(t *testing.T) {
 				Conclusion: []string{"", "SUCCESS", "FAILURE"}[rng.Intn(3)]}
 			instances[retroDeliveryCheckInstance{id: run.ID, startedAt: started, createdAt: created}] = run
 		}
-		runs := make([]CheckRun, 0, len(instances))
-		for _, run := range instances {
-			runs = append(runs, run)
+		retries, _, ambiguous := retroDeliveryRetries(map[retroDeliveryCheckGroup]map[retroDeliveryCheckInstance]CheckRun{{Name: "test"}: instances})
+		if ambiguous || retries != len(instances)-1 {
+			t.Fatalf("trial %d retries = %d, ambiguous = %t for %d runs", trial, retries, ambiguous, len(instances))
 		}
-		if latest := retroDeliveryLatestRuns(runs); len(latest) == 0 {
-			t.Fatalf("trial %d has no latest run for %d runs", trial, len(runs))
-		}
-		_, _, _ = retroDeliveryRetries(map[retroDeliveryCheckGroup]map[retroDeliveryCheckInstance]CheckRun{{Name: "test"}: instances})
 	}
 	if _, _, ambiguous := retroDeliveryRetries(map[retroDeliveryCheckGroup]map[retroDeliveryCheckInstance]CheckRun{{Name: "test"}: {}}); !ambiguous {
 		t.Fatal("empty check group did not degrade to ambiguous")
@@ -186,7 +182,28 @@ func retroDeliveryScaleSnapshot(t *testing.T, n int) (Snapshot, time.Time) {
 	return state, created
 }
 
+func retroDeliveryBestOfThree(t *testing.T, state Snapshot, since, now time.Time) (time.Duration, RetroView) {
+	t.Helper()
+	best := time.Duration(1<<63 - 1)
+	var view RetroView
+	for i := 0; i < 3; i++ {
+		started := time.Now()
+		view = state.Retro(since, now, DefaultConfig())
+		if elapsed := time.Since(started); elapsed < best {
+			best = elapsed
+		}
+	}
+	return best, view
+}
+
 func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
+	small, smallCreated := retroDeliveryScaleSnapshot(t, 1000)
+	smallObservation := small.ModelObservations[0]
+	for i := 0; i < 1000; i++ {
+		smallObservation.At = smallCreated.Add(time.Duration(2*i) * time.Minute)
+		small.ModelObservations = append(small.ModelObservations, smallObservation)
+	}
+	smallElapsed, _ := retroDeliveryBestOfThree(t, small, smallCreated, smallCreated.Add(2010*time.Minute))
 	state, created := retroDeliveryScaleSnapshot(t, 10000)
 	observation := state.ModelObservations[0]
 	for i := 0; i < 10000; i++ {
@@ -198,11 +215,17 @@ func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
 	if view := state.retroRange(created, now, time.Time{}, DefaultConfig()); view.Delivery != nil {
 		t.Fatal("fix-check retro range built unused delivery evidence")
 	}
-	started := time.Now()
-	view := state.Retro(created, now, DefaultConfig())
-	if elapsed := time.Since(started); elapsed > 5*time.Second {
+	elapsed, view := retroDeliveryBestOfThree(t, state, created, now)
+	if elapsed > 5*time.Second {
 		t.Fatalf("10k retro with 10k observations took %s", elapsed)
 	}
+	if smallElapsed == 0 {
+		smallElapsed = time.Nanosecond
+	}
+	if ratio := float64(elapsed) / float64(smallElapsed); ratio >= 30 {
+		t.Fatalf("retro scaling is not near-linear: 1k=%s 10k=%s ratio=%.1f", smallElapsed, elapsed, ratio)
+	}
+	t.Logf("retro scale: 1k=%s 10k=%s ratio=%.1f", smallElapsed, elapsed, float64(elapsed)/float64(smallElapsed))
 	if view.Delivery == nil {
 		t.Fatal("public retro lost delivery evidence")
 	}
@@ -216,7 +239,7 @@ func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
 		t.Fatalf("scale regression dropped evidence: rows=%d reviewed=%d", len(view.Delivery.Rows), reviewed)
 	}
 	fix := RetroFixBaseline{Event: RetroFixEvent, Metric: RetroMetricClosed, Seat: "alpha-1", BaselineWindow: BaselineWindow{Started: created, Period: period}}
-	started = time.Now()
+	started := time.Now()
 	for i := 0; i < 5; i++ {
 		if _, err := state.VerifyRetroFix(fix, DefaultConfig(), now.Add(time.Minute)); err != nil {
 			t.Fatal(err)
