@@ -319,6 +319,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			case ProblemNewsOverdue:
 				recipients = plan.newsOverdueRecipients(problem)
+			case ProblemSeatWakeDead:
+				// A dead wake cannot read a seat nudge: the notice belongs
+				// to the configured floor recipients (the owner/lead), and
+				// the owner is always included so the fleet never stays
+				// dark unnoticed.
+				recipients = plan.Recipients
+				if !slices.Contains(recipients, reservedHuman) {
+					recipients = append(slices.Clone(recipients), reservedHuman)
+				}
 			}
 			if seatTargeted {
 				pair := plan.deliveredPair(incident, problem.Handle)
