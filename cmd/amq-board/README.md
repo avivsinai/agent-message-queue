@@ -149,6 +149,11 @@ IDs, omitted count) and `forge_cards`; each card carries `stage`,
 `stage_since`, `flags` and `ci` (`CI green`, `CI red`, `CI running`, or
 no CI). Pane task rows carry `stage`.
 
+An unjoined PR with one `Bead:` trailer names the unresolved ID. A complete
+tracker read makes the card say the bead is not in the tracker and to edit the
+PR trailer. Partial tracker coverage says only that the ID is unverified.
+Correcting the trailer restores the normal joined card.
+
 ## Inbox
 
 The Inbox is what waits on the owner, by one rule:
