@@ -46,7 +46,7 @@ func TestUpDialerLogsChangedRecordOnce(t *testing.T) {
 			t.Fatalf("unchanged record logged a change: %v", logs)
 		}
 	}
-	current.RemoteBin = "/bin/b"
+	current.Timeout += time.Second
 	logs = nil
 	// The first attempt's goroutine settles before the next arm: running
 	// gates the tick, and the dial runs off the scheduler.

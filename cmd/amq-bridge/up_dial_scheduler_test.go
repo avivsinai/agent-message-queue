@@ -334,19 +334,32 @@ func TestUpDialerRetryTriggersBeforePullInterval(t *testing.T) {
 	}
 }
 
+// Regression for the PR #2239 review: tick and rescan must share refusal
+// state, and rescan must report recovery without suppressing the next dial.
 func TestUpDialerConfigDiagnosticsFollowStateChanges(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newBridgeRoot(t, "mac")
+	host, err := xferv3.ParseHost("linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	record, err := bridge.SaveDialConfig(bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/opt/amq/amq-bridge",
+		Argv: []string{"/bin/true"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
-	bad := false
 	var logs []string
 	dialed := make(chan struct{}, 2)
 	scheduler := newUpDialScheduler(upDialSchedulerConfig{
-		peers: []string{"linux"}, now: func() time.Time { return now },
-		load: func(string, string) (bridge.DialConfig, error) {
-			if bad {
-				return bridge.DialConfig{}, errors.New("refused")
-			}
-			return bridge.DialConfig{Interval: time.Hour, Timeout: time.Second}, nil
-		},
+		root: root, peers: []string{"linux"}, now: func() time.Time { return now },
 		dial: func(context.Context, string, string, bridge.DialConfig) error {
 			dialed <- struct{}{}
 			return nil
@@ -354,33 +367,44 @@ func TestUpDialerConfigDiagnosticsFollowStateChanges(t *testing.T) {
 		logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
 	})
 	defer scheduler.close()
-	bad = true
-	// A refused record dials nothing; the refusal logs once, and a second
-	// refused attempt is quiet.
+	scheduler.tick(now)
+	<-dialed
+	waitUpDialIdle(t, scheduler, "linux")
+
+	// A refused record dials nothing. The rescan sees the same refusal and
+	// stays quiet instead of logging it under a differently formatted key.
+	if err := os.Chmod(record, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	scheduler.txChanged("linux")
 	scheduler.tick(now.Add(time.Second))
-	scheduler.txChanged("linux")
-	scheduler.tick(now.Add(2 * time.Second))
+	scheduler.rescan()
 	select {
 	case <-dialed:
 		t.Fatal("refused record dialed")
 	default:
 	}
-	// A refused record is dropped; the rescan re-adds it (empty state) and
-	// the first successful attempt logs one recovery line.
-	bad = false
-	scheduler.mu.Lock()
-	scheduler.peers["linux"] = &upDialPeer{}
-	scheduler.mu.Unlock()
-	scheduler.tick(now.Add(3 * time.Second))
+	if len(logs) != 1 || !strings.Contains(logs[0], "refused") {
+		t.Fatalf("refusal logs = %v, want one line across tick and rescan", logs)
+	}
+
+	// The rescan reports recovery and adds the readable record. Its next tick
+	// dials, and a later rescan and idle tick add no lines.
+	if err := os.Chmod(record, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	scheduler.rescan()
+	scheduler.tick(now.Add(2 * time.Second))
 	select {
 	case <-dialed:
 	case <-time.After(time.Second):
 		t.Fatal("recovered record did not dial")
 	}
 	waitUpDialIdle(t, scheduler, "linux")
-	if len(logs) != 2 || !strings.Contains(logs[0], "refused") || !strings.Contains(logs[1], "recovered") {
-		t.Fatalf("config logs = %v, want one refusal then one recovery", logs)
+	scheduler.rescan()
+	scheduler.tick(now.Add(3 * time.Second))
+	if len(logs) != 3 || !strings.Contains(logs[1], "recovered") || !strings.Contains(logs[2], "record added") {
+		t.Fatalf("config logs = %v, want refusal, recovery, then record added", logs)
 	}
 }
 

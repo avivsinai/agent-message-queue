@@ -129,19 +129,12 @@ func (s *upDialScheduler) tick(now time.Time) {
 			// at most, and the refusal line repeats only on a state
 			// change (refusal text or recovery). The dedupe map
 			// outlives the dropped peer.
-			text := err.Error()
-			if text != s.lastRefusals[name] {
-				s.logf("dial peer=%s config refused; not dialing: %v", name, err)
-				s.lastRefusals[name] = text
-			}
+			s.recordRefusal(name, err)
 			delete(s.peers, name)
 			setChanged = true
 			continue
 		}
-		if s.lastRefusals[name] != "" {
-			s.logf("dial peer=%s config recovered", name)
-			delete(s.lastRefusals, name)
-		}
+		s.recordRecovery(name)
 		// One line per record change, as the README promises: the next
 		// attempt already dials what the record says now.
 		if fingerprint := dialRecordFingerprint(cfg); fingerprint != peer.lastRecord {
@@ -271,6 +264,23 @@ func (s *upDialScheduler) rescan() {
 
 // configuredPeers lists the pinned peers that hold a readable dial record.
 // It never creates the user home: no ~/.amq, no records, no log.
+// recordRefusal and recordRecovery keep tick and rescan on the same raw
+// error key. Callers hold s.mu.
+func (s *upDialScheduler) recordRefusal(name string, err error) {
+	text := err.Error()
+	if text != s.lastRefusals[name] {
+		s.logf("dial peer=%s config refused; not dialing: %v", name, err)
+		s.lastRefusals[name] = text
+	}
+}
+
+func (s *upDialScheduler) recordRecovery(name string) {
+	if s.lastRefusals[name] != "" {
+		s.logf("dial peer=%s config recovered", name)
+		delete(s.lastRefusals, name)
+	}
+}
+
 func (s *upDialScheduler) configuredPeers() []string {
 	peers, err := xferv3.ListPeers(s.root)
 	if err != nil {
@@ -288,13 +298,10 @@ func (s *upDialScheduler) configuredPeers() []string {
 			if errors.Is(err, bridge.ErrDialNotConfigured) {
 				continue
 			}
-			if text := fmt.Sprintf("dial peer=%s config refused; not dialing: %v", name, err); text != s.lastRefusals[name] {
-				s.logf("%s", text)
-				s.lastRefusals[name] = text
-			}
+			s.recordRefusal(name, err)
 			continue
 		}
-		delete(s.lastRefusals, name)
+		s.recordRecovery(name)
 		names = append(names, name)
 	}
 	return names
@@ -334,5 +341,5 @@ func runScheduledDialExchange(ctx context.Context, root, peerName string, cfg br
 // dialRecordFingerprint summarizes the parts of a record the dialer acts
 // on, so a changed record can log exactly once.
 func dialRecordFingerprint(cfg bridge.DialConfig) string {
-	return strings.Join([]string{cfg.RemoteRoot, cfg.RemoteBin, cfg.Path, strings.Join(cfg.Argv, "\x00")}, "\x00")
+	return strings.Join([]string{cfg.RemoteRoot, cfg.RemoteBin, cfg.Path, strings.Join(cfg.Argv, "\x00"), cfg.Timeout.String(), cfg.Interval.String()}, "\x00")
 }
