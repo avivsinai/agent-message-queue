@@ -103,8 +103,9 @@ func buzzText(text string) string {
 // event of a post whose outcome is unknown, which the late-reply sweep looks
 // up (confirmUncertain).
 type uncertainPost struct {
-	At      time.Time `json:"at"`
-	EventID string    `json:"event_id,omitempty"`
+	At      time.Time      `json:"at"`
+	Outcome buzzop.Outcome `json:"outcome"`
+	EventID string         `json:"event_id,omitempty"`
 }
 
 // recordFinal records what a final post proves, logs a post that failed,
@@ -127,7 +128,7 @@ func (s *Agent) recordFinal(eventID, result string, err error) (string, buzzop.O
 		if w.Outcome == buzzop.Unknown {
 			signed = w.EventID
 		}
-		record, _ = json.Marshal(uncertainPost{At: time.Now().UTC(), EventID: signed})
+		record, _ = json.Marshal(uncertainPost{At: time.Now().UTC(), Outcome: w.Outcome, EventID: signed})
 	}
 	won, cerr := createExclusive(s.finalStatePath(eventID, state), record)
 	switch {
@@ -180,6 +181,13 @@ func (s *Agent) noticeUncertain(eventID string, outcome buzzop.Outcome) error {
 	if err != nil {
 		return err
 	}
+	// Only a post of unknown outcome is sent again (machineRun.replay).
+	fate := "While the outcome is unknown, the machine server sends the same post again, so it may still arrive late. "
+	ask := "If the owner still needs the answer"
+	if outcome != buzzop.Unknown {
+		fate = "It is not sent again, so it will not arrive. "
+		ask = "To reach the owner"
+	}
 	return publishPromptAt(b.Root, id, now, mailprompt.Prompt{
 		To:      b.Handle,
 		From:    mailprompt.LocalCarrier,
@@ -188,9 +196,8 @@ func (s *Agent) noticeUncertain(eventID string, outcome buzzop.Outcome) error {
 		Refs:    []string{out.ReplyID},
 		Labels:  []string{"buzz", "post-uncertain", "nostr:" + eventID},
 		Body: fmt.Sprintf("Your reply %s to the owner's Buzz message %s is not confirmed in Buzz: the relay did not confirm the post (outcome %s). "+
-			"While the outcome is unknown, the machine server sends the same post again, so it may still arrive late. "+
-			"A second `amq reply` to that message is dropped.\n\n"+
-			"If the owner still needs the answer, send it as a request that starts with \"May be a repeat:\": `amq send --to user --kind question --body <text>`. "+
+			fate+"A second `amq reply` to that message is dropped.\n\n"+
+			ask+", send the answer as a request that starts with \"May be a repeat:\": `amq send --to user --kind question --body <text>`. "+
 			"Do not close that request yourself: the machine agent posts only open requests, so one closed before it is posted is never shown. The owner's reply closes it.",
 			out.ReplyID, claim.MessageID, outcome),
 	})

@@ -210,9 +210,9 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 	}
 }
 
-// A final reply the relay does not confirm is never posted again. The
-// machine agent logs it once and tells the replying agent once, so the
-// loss is not silent.
+// A final reply the relay does not confirm, with no signed event to look up,
+// is reported at once: the machine agent logs it once and tells the
+// replying agent once, so the loss is not silent.
 func TestUncertainFinalReplyIsLoggedAndTheAgentIsToldOnce(t *testing.T) {
 	const answer = "private answer text"
 	f, b, eventID, prompt, replyID, logged := uncertainTurn(t, answer, nil)

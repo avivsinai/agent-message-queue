@@ -95,6 +95,26 @@ func TestServeReplaysAnUnconfirmedReplyOnceAndTheEngineOnlyLooksItUp(t *testing.
 		return true
 	}, log)
 	await(t, ms, "the inbound subscription again after the reconnect", func() bool { return subs.Load() >= 2 }, log)
+	// dueAt sets when serve's replay loop sends the reply's record again.
+	dueAt := func(next time.Time) {
+		t.Helper()
+		var rec outbox.Record
+		await(t, ms, "the reply's outbox record of unknown outcome", func() bool {
+			recs, err := ms.run.out.Unsettled()
+			i := slices.IndexFunc(recs, func(r outbox.Record) bool { return r.EventID == *answerID.Load() })
+			if err != nil || i < 0 || recs[i].Outcome != buzzop.Unknown {
+				return false
+			}
+			rec = recs[i]
+			return true
+		}, log)
+		if _, err := ms.run.out.Settle(rec.Key, buzzop.Unknown, rec.Reason, time.Now(), next); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// serve's own replay is due 30 s after the drop. Hold it for an hour,
+	// so only the test decides when the loop sends it.
+	dueAt(time.Now().Add(time.Hour))
 
 	// Two sweep passes, each started by an owner prompt, look the event up
 	// and wait. The second lookup comes after the first pass ended.
@@ -108,20 +128,8 @@ func TestServeReplaysAnUnconfirmedReplyOnceAndTheEngineOnlyLooksItUp(t *testing.
 		t.Fatalf("reply attempts = %d, stored = %d before the replay loop; want 1 dropped attempt: only serve replays", got, stored)
 	}
 
-	// serve's replay loop sends the same event once it is due. The test
-	// makes it due now instead of in 30 s.
-	recs, err := ms.run.out.Unsettled()
-	if err != nil {
-		t.Fatal(err)
-	}
-	i := slices.IndexFunc(recs, func(r outbox.Record) bool { return r.EventID == *answerID.Load() })
-	if i < 0 || recs[i].Outcome != buzzop.Unknown {
-		t.Fatalf("outbox records = %+v; want the reply unknown", recs)
-	}
-	now := time.Now()
-	if _, err := ms.run.out.Settle(recs[i].Key, buzzop.Unknown, recs[i].Reason, now, now); err != nil {
-		t.Fatal(err)
-	}
+	// serve's replay loop sends the same event once it is due: now.
+	dueAt(time.Now())
 	ms.run.replay(t.Context())
 	if got, stored := attempts(f.relay.Attempts()), attempts(f.relay.Events()); got != 2 || stored != 1 {
 		t.Fatalf("reply attempts = %d, stored = %d after the replay loop; want 2 and 1", got, stored)

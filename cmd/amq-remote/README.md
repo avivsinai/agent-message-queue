@@ -854,10 +854,12 @@ The answer is posted once, as one signed event. When the relay does not
 confirm the post (outcome unknown), `amq-remote serve` sends the same event
 again, with the same event id, while the outcome is unknown. The machine
 agent then asks the relay for the event: found, the post is confirmed. Not
-found, or the check failed, it waits and logs one line with the ids. When the
+found, or the check failed, it waits, and logs one line with the ids on each
+check. When the
 post is still not confirmed after 10 minutes, or the relay refused it, the
 machine agent sends the handle one message from `amq-remote` labelled
-`post-uncertain`. An answer of unknown outcome may still arrive late. A second
+`post-uncertain`. An answer of unknown outcome may still arrive late; a refused
+one will not. A second
 `amq reply` to the same message is dropped. If the owner still needs the
 answer, send it, starting with "May be a repeat:", as
 `amq send --to user --kind question` (see

@@ -166,7 +166,7 @@ func (p *Port) Working(ctx context.Context, channel string) error {
 	}
 	conn := p.live()
 	if conn == nil {
-		return errors.New(buzzop.ReasonNoConnection)
+		return buzzop.ErrNoConnection
 	}
 	return conn.Publish(ctx, evt)
 }
@@ -392,7 +392,7 @@ func (p *Port) Lookup(ctx context.Context, eventID string) (bool, error) {
 func (p *Port) read(ctx context.Context, filter nostr.Filter) ([]nostr.Event, error) {
 	conn := p.live()
 	if conn == nil {
-		return nil, errors.New(buzzop.ReasonNoConnection)
+		return nil, buzzop.ErrNoConnection
 	}
 	ctx, cancel := context.WithTimeout(ctx, p.readTimeout)
 	defer cancel()

@@ -3,11 +3,14 @@ package machineagent
 import (
 	"context"
 	"errors"
+	"os"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/relay/relaytest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
@@ -139,7 +142,10 @@ func TestUnconfirmedReplyWaitsThenTellsTheAgentOnce(t *testing.T) {
 		line      string
 	}{
 		{"not on the relay", func(l *lostReply) func(string) { return l.dropPost }, nil, "not on the relay yet"},
+		// The cause is a class: the relay's own text stays out of the log.
 		{"lookup fails", (*lostReply).loseAcks, errors.New(privateReason), "lookup of event"},
+		{"lookup fails, read", (*lostReply).loseAcks, errors.New(privateReason), "failed (cause=read_failed)"},
+		{"lookup fails, offline", (*lostReply).loseAcks, buzzop.ErrNoConnection, "failed (cause=no_connection)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLostReply(t)
@@ -174,8 +180,13 @@ func TestRefusedReplyIsReportedAtOnce(t *testing.T) {
 	l := newLostReply(t)
 	eventID, _, _ := runOwnerTurn(t, l.f, l.b, "answer", func(string) { l.relay.RejectKind.Store(9) })
 	checkFinalState(t, l.f.s, eventID, finalPostUncertain)
-	if n := noticesOf(t, l.b); len(n) != 1 {
+	n := noticesOf(t, l.b)
+	if len(n) != 1 {
 		t.Fatalf("notices after the turn = %d; want one at once", len(n))
+	}
+	// A refused post is not sent again: the notice must not say it may arrive.
+	if !strings.Contains(n[0].Body, "will not arrive") || strings.Contains(n[0].Body, "may still arrive late") {
+		t.Fatalf("notice body = %q; want it to say the refused reply will not arrive", n[0].Body)
 	}
 	l.sweep(t, time.Minute, 2)
 	l.f.s.tellUnconfirmed(eventID, buzzop.Rejected, "a second report")
@@ -184,5 +195,80 @@ func TestRefusedReplyIsReportedAtOnce(t *testing.T) {
 	}
 	if n := noticesOf(t, l.b); len(n) != 1 {
 		t.Fatalf("notices after the sweep = %d; want still one", len(n))
+	}
+}
+
+// After a restart the sweep finds an uncertain marker with no reported
+// marker. A marker of this build whose report did not run is reported once,
+// with the recorded outcome. A timestamp line from an older build is left
+// alone: its post has no event id to look up.
+func TestUnreportedUncertainMarkerAfterARestart(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		marker  func(json []byte) []byte
+		notices int
+	}{
+		{"report did not run", func(json []byte) []byte { return json }, 1},
+		{"older build", func([]byte) []byte { return timestampLine() }, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLostReply(t)
+			eventID, _, _ := runOwnerTurn(t, l.f, l.b, "answer", func(string) { l.relay.RejectKind.Store(9) })
+			// The state a crash right after recordFinal leaves: the marker,
+			// with no report and no notice.
+			path := l.f.s.finalStatePath(eventID, finalPostUncertain)
+			recorded, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, tc.marker(recorded), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(l.f.s.finalStatePath(eventID, finalPostReported)); err != nil {
+				t.Fatal(err)
+			}
+			told := map[string]bool{} // the turn's own notice, before the "crash"
+			for _, m := range noticesOf(t, l.b) {
+				told[m.Header.ID] = true
+			}
+			l.sweep(t, time.Minute, 2)
+			n := slices.DeleteFunc(noticesOf(t, l.b), func(m format.Message) bool { return told[m.Header.ID] })
+			if len(n) != tc.notices {
+				t.Fatalf("new notices = %d; want %d", len(n), tc.notices)
+			}
+			for _, m := range n {
+				if !strings.Contains(m.Body, "outcome rejected") {
+					t.Fatalf("notice body = %q; want the recorded outcome rejected", m.Body)
+				}
+			}
+			if got := l.probe.lookups.Load(); got != 0 {
+				t.Fatalf("lookups = %d; want none without a signed event", got)
+			}
+		})
+	}
+}
+
+// An uncertain post stays in the sweep past the 24 h claim horizon, so a
+// late reply posted near the horizon still gets its notice. uncertainHorizon
+// bounds it, so a post whose report cannot be recorded does not stay forever.
+func TestUnconfirmedReplyPastTheHorizon(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		after   time.Duration
+		notices int
+	}{
+		{"is still told", lateReplyHorizon + confirmWindow, 1},
+		{"leaves the sweep at its own horizon", uncertainHorizon + time.Minute, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLostReply(t)
+			eventID, _, _ := runOwnerTurn(t, l.f, l.b, "answer", l.dropPost)
+			l.reconnect()
+			l.sweep(t, tc.after, 2)
+			checkFinalState(t, l.f.s, eventID, finalPostUncertain)
+			if n := noticesOf(t, l.b); len(n) != tc.notices {
+				t.Fatalf("notices = %d; want %d", len(n), tc.notices)
+			}
+		})
 	}
 }

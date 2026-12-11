@@ -3,6 +3,7 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"time"
@@ -16,11 +17,18 @@ import (
 // sends the same signed event again while its outcome is unknown.
 const confirmWindow = 10 * time.Minute
 
-// unresolvedPost returns the event's uncertain marker while the sweep must
-// still confirm it. ok is false once the agent was told, and for a marker
-// with no signed event or from an older build (a timestamp line): those were
-// reported when they were recorded. A marker that cannot be read comes back
-// with no EventID, so the agent is told at once.
+// uncertainHorizon is how long the sweep keeps an uncertain final post's
+// claim: a late reply posted at lateReplyHorizon still gets its
+// confirmWindow, with one more window of margin for the passes.
+const uncertainHorizon = lateReplyHorizon + 2*confirmWindow
+
+// unresolvedPost returns the event's uncertain marker until the agent was
+// told (the reported marker). A marker with no signed event to look up comes
+// back with no EventID, so the agent is told at once: one whose report did
+// not run (a crash after recordFinal), or one that cannot be read. ok is
+// false for a marker that does not decode: an older build's timestamp line,
+// whose post machineRun.replay has sent again since. Markers are written
+// whole (fsq.CreateNewFile), so this build's own markers always decode.
 func (s *Agent) unresolvedPost(eventID string) (u uncertainPost, ok bool) {
 	if _, err := os.Lstat(s.finalStatePath(eventID, finalPostReported)); err == nil {
 		return u, false
@@ -29,8 +37,8 @@ func (s *Agent) unresolvedPost(eventID string) (u uncertainPost, ok bool) {
 	if err != nil {
 		return uncertainPost{}, true
 	}
-	if json.Unmarshal(raw, &u) != nil || u.EventID == "" {
-		return u, false
+	if json.Unmarshal(raw, &u) != nil {
+		return uncertainPost{}, false
 	}
 	return u, true
 }
@@ -42,7 +50,11 @@ func (s *Agent) unresolvedPost(eventID string) (u uncertainPost, ok bool) {
 func (s *Agent) confirmUncertain(c *lateClaim, now time.Time) {
 	u := *c.uncertain
 	if u.EventID == "" {
-		s.tellUnconfirmed(c.eventID, buzzop.Unknown, "its post state cannot be read")
+		outcome := u.Outcome
+		if outcome == "" {
+			outcome = buzzop.Unknown
+		}
+		s.tellUnconfirmed(c.eventID, outcome, "no signed event to look up")
 		return
 	}
 	ctx, cancel := s.bound(context.Background())
@@ -50,7 +62,7 @@ func (s *Agent) confirmUncertain(c *lateClaim, now time.Time) {
 	cancel()
 	switch {
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "machine agent: final post of event %s: lookup of event %s failed; waiting\n", c.eventID, u.EventID)
+		fmt.Fprintf(os.Stderr, "machine agent: final post of event %s: lookup of event %s failed (cause=%s); waiting\n", c.eventID, u.EventID, lookupCause(err))
 	case found:
 		fmt.Fprintf(os.Stderr, "machine agent: final post of event %s: event %s found on the relay; accepted\n", c.eventID, u.EventID)
 		if _, err := createExclusive(s.finalStatePath(c.eventID, finalPostAccepted), timestampLine()); err != nil {
@@ -65,16 +77,29 @@ func (s *Agent) confirmUncertain(c *lateClaim, now time.Time) {
 	}
 }
 
+// lookupCause is the class of a failed lookup for the log; the error's text
+// can carry the relay's own words.
+func lookupCause(err error) string {
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timeout"
+	case errors.Is(err, buzzop.ErrNoConnection):
+		return "no_connection"
+	default:
+		return "read_failed"
+	}
+}
+
 // tellUnconfirmed tells the agent once, under the reported marker, that its
 // post of outcome is not confirmed. A why logs the reason with the ids; the
 // post recorded uncertain (recordFinal) logged its own line.
 func (s *Agent) tellUnconfirmed(eventID string, outcome buzzop.Outcome, why string) {
 	won, err := createExclusive(s.finalStatePath(eventID, finalPostReported), timestampLine())
-	switch {
-	case err != nil:
+	if err != nil {
+		// A marker created but not synced still guards: tell once now.
 		fmt.Fprintf(os.Stderr, "machine agent: final post of event %s: record its report: %v\n", eventID, err)
-		return
-	case !won:
+	}
+	if !won {
 		return
 	}
 	if why != "" {

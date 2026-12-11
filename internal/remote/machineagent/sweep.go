@@ -333,7 +333,7 @@ func (s *Agent) discoverClaims(now time.Time) {
 		if !ok || !e.Type().IsRegular() {
 			continue
 		}
-		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) <= lateReplyHorizon {
+		if info, err := e.Info(); err == nil && now.Sub(info.ModTime()) <= uncertainHorizon {
 			l.add(eventID)
 		}
 	}
@@ -425,7 +425,11 @@ func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) 
 	}
 	c.b, c.claim = b, claim
 	created, err := time.Parse(time.RFC3339Nano, c.claim.Created)
-	if err != nil || now.Sub(created) > lateReplyHorizon {
+	limit := lateReplyHorizon
+	if c.uncertain != nil {
+		limit = uncertainHorizon
+	}
+	if err != nil || now.Sub(created) > limit {
 		return nil, false
 	}
 	c.created = created
