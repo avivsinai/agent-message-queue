@@ -692,8 +692,8 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 				Kind:    ProblemSeatWakeDead,
 				Session: session,
 				Handle:  st.Handle,
-				Text: fmt.Sprintf("%s lost its wake and shows %s; it still owns open work and cannot drain mail or act until its wake is restored. %s",
-					seatName(st), silence, remedy(st)),
+				Text: fmt.Sprintf("%s lost its wake and shows %s; %s and cannot drain mail or act until its wake is restored. %s",
+					seatName(st), silence, deadSeatWork(m, st), remedy(st)),
 			})
 			continue
 		}
@@ -706,11 +706,36 @@ func checkDeadWakes(m Model, prior []Problem, cfg Config, now time.Time) []Probl
 			Kind:    ProblemSeatWakeDead,
 			Session: session,
 			Handle:  strings.Join(names, ","),
-			Text: fmt.Sprintf("%s: %d seats lost their wakes together (%s) and show no recent activity; the fleet cannot act until wakes are restored. Diagnose each with `amq --session %s wake check --me <handle> --json` and follow its restart/recover-owner remedy (restart_capability=agent_safe only).",
-				session, len(seats), strings.Join(names, ", "), session),
+			Text: fmt.Sprintf("%s: %d seats lost their wakes together (%s) and show no recent activity; the fleet cannot act until wakes are restored. %s",
+				session, len(seats), strings.Join(names, ", "), sessionRemedy(session)),
 		})
 	}
 	return problems
+}
+
+// sessionRemedy is the wake-check remedy with the optional session scope,
+// shared by the single-seat and fleet-wide texts so a base-session drop
+// never prints an empty --session flag.
+func sessionRemedy(session string) string {
+	cmd := "amq wake check --me <handle> --json"
+	if session != "" {
+		cmd = "amq --session " + session + " wake check --me <handle> --json"
+	}
+	return "Diagnose each with `" + cmd + "` and follow its restart/recover-owner remedy (restart_capability=agent_safe only)."
+}
+
+// deadSeatWork describes what the dark seat still owes, so an unread-mail
+// trigger never reads as open work it does not hold.
+func deadSeatWork(m Model, st Station) string {
+	hasWork := len(openWorkForSeat(m, st)) > 0 || len(st.Now) > 0
+	switch {
+	case hasWork && st.Unread > 0:
+		return "it still owns open work and unread mail"
+	case hasWork:
+		return "it still owns open work"
+	default:
+		return "it still holds unread mail"
+	}
 }
 
 func openWorkForSeat(m Model, st Station) []openWorkAsk {
