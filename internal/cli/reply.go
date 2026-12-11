@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runReply(args []string) error {
@@ -495,12 +496,31 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			"original_box": originalBox,
 		},
 	}
-	admission, err := admitZapGate(root)
-	if err != nil {
-		return err
+	// Admit both source and delivery roots for cross-project reply.
+	var allHandles []*zapgate.Handle
+	if m.deliveryFS != nil && m.deliveryFS.Base() != m.sourceFS.Base() {
+		sourceBase := m.sourceFS.Base()
+		deliveryBase := m.deliveryFS.Base()
+		handles, aerr := zapgate.AdmitAll(sourceBase, deliveryBase)
+		if aerr != nil {
+			return aerr
+		}
+		allHandles = handles
+		m.admission = handles[0]
+	} else {
+		admission, aerr := admitZapGate(root)
+		if aerr != nil {
+			return aerr
+		}
+		allHandles = []*zapgate.Handle{admission}
+		m.admission = admission
 	}
-	defer admission.Release()
-	m.admission = admission
+	m.allAdmissionHandles = allHandles
+	defer func() {
+		for _, h := range allHandles {
+			h.Release()
+		}
+	}()
 	if deliver != nil {
 		return deliver(m)
 	}

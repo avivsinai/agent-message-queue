@@ -312,7 +312,8 @@ func zapSlotError(err error) int {
 	fmt.Fprintln(os.Stderr, err)
 	var refusal *zapgate.Refusal
 	var copied *zapgate.BindingCopiedError
-	if errors.As(err, &refusal) || errors.As(err, &copied) || errors.Is(err, zapgate.ErrAlreadyBound) || errors.Is(err, zapgate.ErrUnsupportedOS) {
+	var writersActive *zapgate.WritersActiveError
+	if errors.As(err, &refusal) || errors.As(err, &copied) || errors.As(err, &writersActive) || errors.Is(err, zapgate.ErrAlreadyBound) || errors.Is(err, zapgate.ErrUnsupportedOS) {
 		return exitcode.ExitActionRequired
 	}
 	return 1

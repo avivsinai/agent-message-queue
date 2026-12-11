@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -132,6 +134,11 @@ var removeDLQSource = func(root *DeliveryRoot, path string) error {
 
 // MoveToDLQ moves a failed message from inbox/new to dlq/new with envelope.
 func MoveToDLQ(root *DeliveryRoot, agent, filename, originalID, failureReason, failureDetail string) (string, error) {
+	release, guardErr := zapfence.Guard(root.Base())
+	if guardErr != nil {
+		return "", guardErr
+	}
+	defer release()
 	claimErr := MoveNewToCur(root, agent, filename)
 	var committedClaim *CommittedDurabilityError
 	if claimErr != nil && !errors.As(claimErr, &committedClaim) {
@@ -470,6 +477,11 @@ func InspectDLQEnvelope(root *DeliveryRoot, agent, filename string) (
 // RetryFromDLQ moves a message from DLQ back to inbox/new for reprocessing.
 // Returns error if retry_count >= MaxRetries and force is false.
 func RetryFromDLQ(root *DeliveryRoot, agent, dlqFilename string, force bool) error {
+	release, guardErr := zapfence.Guard(root.Base())
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	if err := requireDLQEnvelopePresent(root, agent, dlqFilename); err != nil {
 		return err
 	}

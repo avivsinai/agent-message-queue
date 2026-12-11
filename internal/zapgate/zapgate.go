@@ -65,9 +65,11 @@ type Marker struct {
 
 // Gate is the C/gate record.
 type Gate struct {
-	State      string `json:"state"`
-	Reason     string `json:"reason"`
-	Generation uint64 `json:"generation"`
+	State       string `json:"state"`
+	Reason      string `json:"reason"`
+	Generation  uint64 `json:"generation"`
+	Env         string `json:"env,omitempty"`
+	Incarnation string `json:"incarnation,omitempty"`
 }
 
 // Refusal is a typed gate refusal. Error() prints the one-line exit-6 form.
@@ -94,16 +96,57 @@ func BindingPath(root string) string {
 	return filepath.Join(root, "meta", MarkerName)
 }
 
-// FamilyBase returns the family base B for root R: if R/../agents is a
-// directory (the kernel resolves ".." after following symlinks), B is R/..;
-// otherwise B is R. The string is built without filepath.Join or Clean so
-// the kernel resolves the parent after any symlink in R.
+// FamilyBase returns the family base B for root R.
+//
+// B is R/.. only when ALL of:
+//   - R/../meta/config.json is a file (R/.. is an AMQ root);
+//   - R/../agents is a directory;
+//   - R's name passes the session-child classifier (lowercase handle charset,
+//     not a base-owned directory).
+//
+// Otherwise B is R. The returned path is resolved with EvalSymlinks so
+// callers can safely use filepath.Join on it.
 func FamilyBase(root string) string {
-	candidate := root + "/../agents"
-	if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-		return root + "/.."
+	parent := root + "/.."
+	// R/.. must be an AMQ root.
+	if info, err := os.Stat(parent + "/meta/config.json"); err != nil || info.IsDir() {
+		return root
 	}
-	return root
+	// R/../agents must be a directory.
+	if info, err := os.Stat(parent + "/agents"); err != nil || !info.IsDir() {
+		return root
+	}
+	// R's name must pass the session-child classifier.
+	name := filepath.Base(root)
+	if !isSessionChildName(name) {
+		return root
+	}
+	// Resolve the parent so the result never contains "..".
+	resolved, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return root
+	}
+	return resolved
+}
+
+// isSessionChildName reports whether name is a valid session-child directory
+// name: lowercase handle charset (a-z, 0-9, -, _), not a base-owned directory.
+func isSessionChildName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	// Base-owned directories are never session children.
+	switch name {
+	case "agents", "meta", "bridge", "extensions":
+		return false
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // LoadMarker reads meta/zap-binding. present is false when no marker exists.

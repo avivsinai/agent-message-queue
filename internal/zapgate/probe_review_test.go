@@ -15,6 +15,12 @@ func probeFamily(t *testing.T, children ...string) (base, control string) {
 	if err := os.MkdirAll(filepath.Join(base, "agents"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for _, c := range children {
 		if err := os.MkdirAll(filepath.Join(base, c, "agents"), 0o700); err != nil {
 			t.Fatal(err)

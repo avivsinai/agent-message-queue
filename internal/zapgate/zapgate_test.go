@@ -22,6 +22,9 @@ func TestSlotLifecycle(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {
 		t.Fatalf("SlotAdd: %v", err)
@@ -212,6 +215,9 @@ func TestSlotAddPartialRollback(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	// Pre-existing marker on the base.
 	if err := os.WriteFile(BindingPath(base), []byte(`{"env":"other"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -231,6 +237,9 @@ func TestStatusRoundTrips(t *testing.T) {
 	base := t.TempDir()
 	control := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(base, "meta", "config.json"), []byte("{}"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {

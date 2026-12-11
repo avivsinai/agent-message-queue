@@ -780,6 +780,11 @@ func (r *DeliveryRoot) mkdirHeld(dir string) (created bool, err error) {
 // path already exists. Callers that treat existence as idempotence must check
 // os.ErrExist rather than replacing the file.
 func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.FileMode) error {
+	release, guardErr := zapfence.Guard(r.Base())
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	if err := r.VerifyBase(); err != nil {
 		return err
 	}
@@ -993,6 +998,11 @@ func (r *DeliveryRoot) ReadDir(name string) ([]os.DirEntry, error) {
 // the file NAME is as durable as the record. See ensureLedgerDirDurability.
 // On any error the return value is unspecified.
 func (r *DeliveryRoot) AppendLedgerLine(dir, filename string, data []byte) (created bool, err error) {
+	release, guardErr := zapfence.Guard(r.Base())
+	if guardErr != nil {
+		return false, guardErr
+	}
+	defer release()
 	if r.appendLedgerLineForTest != nil {
 		return r.appendLedgerLineForTest(dir, filename, data)
 	}

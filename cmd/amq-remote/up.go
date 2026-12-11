@@ -192,12 +192,14 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		return 0, fmt.Errorf("canonicalize root %s: %w", c.root, err)
 	}
 	c.root = canonical
-	// Zap gate: amq-remote up mutates portable state.
+	// Zap gate: amq-remote up mutates portable state (EnsureRootDirs,
+	// registry writes). Admit around those writes only, then release
+	// before the supervision loop (runUpLoop) which runs for the life
+	// of the process. The serve child holds its own writer lease.
 	admission, err := zapgate.Admit(c.root)
 	if err != nil {
 		return 0, err
 	}
-	defer admission.Release()
 	stderr = logSink(filepath.Join(c.root, stateDirName), stderr)
 	entryID := registry.EntryID(c.root, *me, "remote", c.root)
 
@@ -310,6 +312,9 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 			configured.env = supervisedRemoteEnv(nil, locator)
 		}
 	}
+	// Release admission before the supervision loop. The serve child
+	// holds its own writer lease.
+	admission.Release()
 	return runUpLoop(ctx, cfg, sp, stderr)
 }
 

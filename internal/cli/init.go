@@ -66,7 +66,16 @@ func runInit(args []string) error {
 	}
 	sort.Strings(agents)
 	// init creates the root and its mailboxes: admit before any mutation.
-	admission, err := admitZapGate(root)
+	// When the target root does not exist yet, admit its parent base so
+	// the gate on a registered family is respected.
+	admitRoot := root
+	if _, err := os.Stat(root); os.IsNotExist(err) {
+		parent := filepath.Dir(root)
+		if info, err := os.Stat(filepath.Join(parent, "agents")); err == nil && info.IsDir() {
+			admitRoot = parent
+		}
+	}
+	admission, err := admitZapGate(admitRoot)
 	if err != nil {
 		return err
 	}

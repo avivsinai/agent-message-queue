@@ -21,11 +21,41 @@ var ErrUnadmitted = errors.New("ZAP_UNADMITTED")
 // R/..; otherwise B is R. The string is built without filepath.Join or
 // Clean so the kernel resolves the parent after any symlink in R.
 func familyBase(root string) string {
-	candidate := root + "/../agents"
-	if info, err := os.Stat(candidate); err == nil && info.IsDir() {
-		return root + "/.."
+	parent := root + "/.."
+	if info, err := os.Stat(parent + "/meta/config.json"); err != nil || info.IsDir() {
+		return root
 	}
-	return root
+	if info, err := os.Stat(parent + "/agents"); err != nil || !info.IsDir() {
+		return root
+	}
+	name := filepath.Base(root)
+	if !isSessionChildName(name) {
+		return root
+	}
+	resolved, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return root
+	}
+	return resolved
+}
+
+// isSessionChildName reports whether name is a valid session-child directory
+// name: lowercase handle charset (a-z, 0-9, -, _), not a base-owned directory.
+func isSessionChildName(name string) bool {
+	if name == "" || name == "." || name == ".." {
+		return false
+	}
+	switch name {
+	case "agents", "meta", "bridge", "extensions":
+		return false
+	}
+	for _, r := range name {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // treeID is a lightweight dev+ino pair used to key the hold registry.

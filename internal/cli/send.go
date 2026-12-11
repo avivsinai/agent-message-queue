@@ -674,13 +674,10 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		defer admission.Release()
 	}
 	m.admission = admission
-	// The owner releases every handle before any wait (receipt wait,
-	// monitor wait, wake sleep, user prompt, wake spawn, exec).
-	if m.waitFor != "" {
-		for _, h := range allHandles {
-			h.Release()
-		}
-	}
+	m.allAdmissionHandles = allHandles
+	// The owner releases every handle AFTER delivery but BEFORE any wait
+	// (receipt wait, monitor wait, wake sleep, user prompt, wake spawn, exec).
+	// The release happens inside sendOutgoing, just before the wait.
 	if deliver != nil {
 		return deliver(m)
 	}
