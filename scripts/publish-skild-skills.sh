@@ -346,12 +346,13 @@ for dir in "$SKILLS_DIR"/*/; do
   if "$NPX_BIN" skild publish --json --registry "$REGISTRY_URL" --dir "$dir" --name "$canonical" --skill-version "$VERSION" >"$output_file" 2>"$error_file"; then
     sed -n '1,80p' "$error_file"
     sed -n '1,80p' "$output_file"
-    jq -e --arg canonical "$canonical" --arg version "$VERSION" '
-      type == "object" and
-      .ok == true and
-      .name == $canonical and
-      .version == $version and
-      (.integrity | type == "string" and length > 0)
+    jq -s -e --arg canonical "$canonical" --arg version "$VERSION" '
+      length == 1 and
+      (.[0] | type == "object" and
+        .ok == true and
+        .name == $canonical and
+        .version == $version and
+        (.integrity | type == "string" and length > 0))
     ' >/dev/null 2>&1 <"$output_file" || {
       echo "ERROR: publish did not report a stored version for $canonical@$VERSION" >&2
       exit 1

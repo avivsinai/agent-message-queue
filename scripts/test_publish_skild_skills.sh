@@ -95,6 +95,10 @@ case "$FAKE_PUBLISH_MODE" in
   unconfirmed)
     echo '{"ok":true,"status":"pending"}'
     ;;
+  multiple)
+    echo '{"ok":true,"status":"pending"}'
+    echo '{"ok":true,"name":"@avivsinai/amq-spec","version":"0.57.0","integrity":"sha256:test"}'
+    ;;
   exists)
     echo "Publish failed (409)" >&2
     echo '{"ok":false,"error":"Version already exists."}' >&2
@@ -257,6 +261,9 @@ grep -Fq '{"ok":true,"status":"pending"}' "$TEST_ROOT/unconfirmed_publish/stdout
   fail "unconfirmed publish hid the registry response"
 grep -Fq 'publish did not report a stored version' "$TEST_ROOT/unconfirmed_publish/stderr" ||
   fail "unconfirmed publish did not fail before verification"
+run_case multiple_responses delayed-visibility multiple failure "" 0
+grep -Fq 'publish did not report a stored version' "$TEST_ROOT/multiple_responses/stderr" ||
+  fail "multiple publish responses did not fail before verification"
 run_case wrong_alias_409 wrong-alias exists failure "" 2
 run_case wrong_conflict_409 wrong-conflict exists failure spec 2
 run_case target_has_other_alias target-alias exists failure spec 4
