@@ -183,7 +183,8 @@ func CodexGoalsUnsupportedFormat(file string) string {
 	digits, ok := strings.CutPrefix(base, "goals_")
 	digits, suffix := strings.CutSuffix(digits, ".sqlite")
 	_, err := strconv.ParseUint(digits, 10, 32)
-	if ok && suffix && digits != "" && err == nil {
+	canonical := digits != "" && len(digits) <= 10 && (len(digits) == 1 || digits[0] != '0')
+	if ok && suffix && canonical && err == nil {
 		return "format goals_" + digits + ".sqlite not supported"
 	}
 	return codexGoalsFormatUnsupported

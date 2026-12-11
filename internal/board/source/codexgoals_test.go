@@ -122,8 +122,9 @@ func TestCodexGoalsReadVersionedStore(t *testing.T) {
 			env := board.Env{Dir: project, Now: func() time.Time { return time.Date(2026, 10, 24, 12, 0, 0, 0, time.UTC) }, Run: runner}
 			got := (CodexGoals{}).Read(context.Background(), env)
 			if name == "unknown version" {
-				if got.Status != board.StatusDegraded || !strings.Contains(got.Detail, "not supported") || queries != 0 {
-					t.Fatalf("unknown version result: %+v", got)
+				want := "format goals_2.sqlite not supported"
+				if got.Status != board.StatusDegraded || got.Detail != want || queries != 0 {
+					t.Fatalf("unknown version result: %+v, want detail %q", got, want)
 				}
 				return
 			}

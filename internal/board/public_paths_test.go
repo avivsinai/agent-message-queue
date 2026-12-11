@@ -276,11 +276,15 @@ func TestCodexGoalsUnsupportedFormatUsesOnlyNumericVersion(t *testing.T) {
 	for _, tc := range []struct {
 		file, want string
 	}{
+		{file: "goals_0.sqlite", want: "format goals_0.sqlite not supported"},
 		{file: "goals_2.sqlite", want: "format goals_2.sqlite not supported"},
-		{file: "goals_002.sqlite", want: "format goals_002.sqlite not supported"},
+		{file: "goals_4294967295.sqlite", want: "format goals_4294967295.sqlite not supported"},
+		{file: "goals_4294967296.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_002.sqlite", want: "codex goals database format is not supported"},
 		{file: "goals_secret.sqlite", want: "codex goals database format is not supported"},
 		{file: "goals_.sqlite", want: "codex goals database format is not supported"},
 		{file: "goals_" + strings.Repeat("9", 5000) + ".sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_" + strings.Repeat("0", 5000) + "2.sqlite", want: "codex goals database format is not supported"},
 		{file: "goals_2.sqlite.exe", want: "codex goals database format is not supported"},
 		{file: "/private/goals_3.sqlite", want: "format goals_3.sqlite not supported"},
 	} {
@@ -307,6 +311,11 @@ func TestPublicProjectionKeepsOpaqueClaudeDetails(t *testing.T) {
 		if got := publicPathModel(model).Sources[0].Detail; got != detail {
 			t.Errorf("opaque Claude detail %q became %q", detail, got)
 		}
+	}
+	threeRefs := "native list unreadable " + homeRef + " in " + homeRef + " in " + homeRef
+	model := Model{Sources: []SourceView{{Name: "claude-tasks", Detail: threeRefs}}}
+	if got := publicPathModel(model).Sources[0].Detail; got != "Claude tasks could not be read" {
+		t.Fatalf("three opaque refs were accepted: %q", got)
 	}
 }
 

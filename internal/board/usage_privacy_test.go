@@ -277,11 +277,17 @@ func TestPublicAccountNearCapLabelsPrivateCheckOutput(t *testing.T) {
 		}
 	}
 	outside := "openai@" + filepath.Join(t.TempDir(), ".codex")
-	account := AccountUsage{Key: outside, Unattributed: true}
-	public := PublicProblems([]Problem{{Account: outside, unattributed: true, Text: "account " + accountName(publicAccountUsageKey(account))}})[0]
+	account := AccountUsage{Key: outside, Harness: usage.Codex, Limits: []usage.Limit{{Kind: "cap", Status: "fresh", AsOf: now.Add(-time.Minute), UsedPercent: &pct}}}
+	problems := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{account}}}, now)
+	if len(problems) != 1 || !strings.Contains(problems[0].Text, "95%") {
+		t.Fatalf("real near-cap text was not produced: %+v", problems)
+	}
+	account.Unattributed = true
+	problems[0].unattributed = true
+	public := PublicProblems(problems)[0]
 	want := publicAccountUsageKey(account)
-	if public.Account != want || !strings.Contains(public.Text, "#unattributed") {
-		t.Fatalf("typed unattributed Check output = %+v, want %q", public, want)
+	if public.Account != want || public.Text != problems[0].Text {
+		t.Fatalf("typed unattributed Check output = %+v, want account %q and real cap text", public, want)
 	}
 }
 
