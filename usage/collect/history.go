@@ -477,6 +477,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 		seen[file.path] = true
 	}
 	indexChanged := false
+	workRemains := false
 	for path, file := range index.Files {
 		if index.Full {
 			continue
@@ -582,25 +583,20 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			indexChanged = true
 		}
 		current := index.Files[file.path]
-		// A file still has resumable work when it was never indexed, its
-		// cursor stopped short of the transcript, or the transcript grew
-		// after the cursor reached EOF. StatRecord detects growth cheaply
-		// without decoding rows, so an appended row resumes a settled file.
-		resumable := historyFileResumable(file.path, current)
-		if pass.spent() {
-			// Under a spent budget each resumable file still advances by one
-			// source line (the scan's first-line guarantee), so every pass
-			// moves every partial cursor forward and the backlog converges.
-			// Fully-read files are skipped without rescanning. With no
-			// resumable work left the spent budget stops the pass.
-			if !resumable {
-				if backlogRemains(files, index.Files) {
-					continue
-				}
-				// Every transcript is fully read and none grew: the scan has
-				// converged, so stop without claiming more work remains.
-				break
-			}
+		// A file is settled only when the cached cursor proves it unchanged
+		// and fully read: valid cursor, source size and mtime still match,
+		// and the cursor reached EOF. Anything else — never indexed, a
+		// partial cursor, growth, truncation, or a stat error — is resumable
+		// and routed through the normal read/error path. One stat per file,
+		// single traversal, no nested backlog scan.
+		settled := historyFileSettled(file.path, current, decoder.Fingerprint(file.harness))
+		if pass.spent() && settled {
+			// Skip settled files directly under a spent budget so the
+			// guaranteed per-line progress reaches files with real work.
+			continue
+		}
+		if !settled {
+			workRemains = true
 		}
 		before, beforeSkipped := pass.bytes, pass.skipped
 		mode, updated, err := collectHistoryFile(file, current, store, pass, decoder)
@@ -628,10 +624,9 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			stats.skipped += updated.skipped - beforeSkipped
 		}
 	}
-	// A spent budget only means More when work actually remains. Once every
-	// transcript is fully read the scan has converged and More must settle,
-	// or every later pass re-runs despite there being nothing to resume.
-	if pass.spent() && backlogRemains(files, index.Files) {
+	// More is owed only when real work remains: a spent budget with every
+	// transcript settled means the scan has converged and More must settle.
+	if pass.spent() && workRemains {
 		stats.more = true
 	}
 	index.More = stats.more
@@ -790,37 +785,26 @@ func historyPaths(config History, pass *historyPass, decoder edge.HistoryDecoder
 // scan wall deadline, so an expired scan cannot livelock on re-listing.
 const historyDiscoveryBudget = 2 * time.Second
 
-// backlogRemains reports whether any discovered file still has resumable
-// work: never indexed, a cursor short of the transcript, or new growth
-// after the cursor reached EOF.
-func backlogRemains(files []historyPath, indexed map[string]edge.HistoryFile) bool {
-	for _, file := range files {
-		current, ok := indexed[file.path]
-		if !ok {
-			return true
-		}
-		if historyFileResumable(file.path, current) {
-			return true
-		}
+// historyFileSettled reports whether a transcript is provably unchanged and
+// fully read, so a spent budget can skip it without rescanning. It reuses
+// the unchanged criteria from collectHistoryFile: a valid cursor, matching
+// fingerprint, source size and mtime equal to the cached values, and the
+// cursor at EOF. A partial cursor, any size or mtime change (growth or
+// truncation), a fingerprint mismatch, or a stat error all return false so
+// the file goes through the normal read/error path.
+func historyFileSettled(path string, current edge.HistoryFile, fingerprint string) bool {
+	old := current.Cursor
+	if !current.AtEOF || old.Invalid() || current.Fingerprint != fingerprint {
+		return false
 	}
-	return false
-}
-
-// historyFileResumable reports whether a transcript still has unread work.
-// A cursor short of EOF is resumable; a cursor at EOF is resumable again
-// once the source transcript grows past the size recorded at the last
-// scan. The source file is stated directly (not the cached record, whose
-// size lags the source). A transient stat error falls back to the cached
-// AtEOF so it neither stalls nor needlessly rescans the file.
-func historyFileResumable(path string, current edge.HistoryFile) bool {
-	if !current.AtEOF {
-		return true
+	if old.Offset != old.Size {
+		return false
 	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
-	return info.Size() > current.Cursor.Size
+	return old.Size == info.Size() && old.MtimeNS == info.ModTime().UnixNano()
 }
 
 type historyFileUpdate struct {

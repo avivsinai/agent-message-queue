@@ -115,6 +115,45 @@ func TestHistoryExpiredDeadlineMakesProgress(t *testing.T) {
 	if index.More {
 		t.Errorf("More never settled after appended row was read")
 	}
+
+	// Truncating a transcript to its session header invalidates the cached
+	// cursor: the next passes must rebuild it to the truncated size, settle
+	// More, and drop the stale usage rows.
+	header := strings.SplitAfterN(content, "\n", 2)[0]
+	if err := os.WriteFile(grew, []byte(header), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 5; pass++ {
+		now = now.Add(2 * time.Minute)
+		collect.Run(context.Background(), req, fx)
+	}
+	index, err = history.LoadIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolvedGrew, err := filepath.EvalSymlinks(grew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, file := range index.Files {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.Cursor.Offset != info.Size() {
+			t.Errorf("cursor stalled after truncation: %s offset=%d size=%d", filepath.Base(path), file.Cursor.Offset, info.Size())
+		}
+	}
+	if index.More {
+		t.Errorf("More never settled after truncation")
+	}
+	record, found, err := history.LoadRecord(resolvedGrew)
+	if err != nil || !found {
+		t.Fatalf("truncated transcript record unreadable: found=%t err=%v", found, err)
+	}
+	if len(record.Rows) != 0 {
+		t.Errorf("stale usage rows survived truncation: %d", len(record.Rows))
+	}
 }
 
 // A genuinely unreadable transcript must keep honest cache_unreadable
