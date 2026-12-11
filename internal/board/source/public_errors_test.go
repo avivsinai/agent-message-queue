@@ -5,6 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -52,6 +56,39 @@ func requirePublicSourceDetail(t *testing.T, name string, result board.Result, w
 			t.Errorf("%s exposes private path %q", face, private)
 		}
 	}
+}
+
+func TestBeadsErrorsUseFixedPublicReasons(t *testing.T) {
+	const private = "/private/project"
+	t.Run("identity command", func(t *testing.T) {
+		result := (source.Beads{}).Read(context.Background(), board.Env{Now: time.Now, Run: publicErrorRunner(func([]string) ([]byte, error) {
+			return nil, errors.New("no beads database found in " + private + "/.beads/beads.db")
+		})})
+		requirePublicSourceDetail(t, "beads", result, "beads backend identity unavailable", private)
+	})
+	t.Run("identity filesystem", func(t *testing.T) {
+		result := (source.Beads{}).Read(context.Background(), board.Env{Now: time.Now, Run: publicErrorRunner(func(argv []string) ([]byte, error) {
+			return fmt.Appendf(nil, `{"database_path":%q}`, private+"/.beads/beads.db"), nil
+		})})
+		requirePublicSourceDetail(t, "beads", result, "beads backend identity unavailable", private)
+	})
+	t.Run("list command", func(t *testing.T) {
+		db := filepath.Join(t.TempDir(), "beads.db")
+		if err := os.WriteFile(db, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		result := (source.Beads{}).Read(context.Background(), board.Env{Now: time.Now, Run: publicErrorRunner(func(argv []string) ([]byte, error) {
+			switch strings.Join(argv, " ") {
+			case "bd --readonly --sandbox info --json":
+				return fmt.Appendf(nil, `{"database_path":%q}`, db), nil
+			case "bd --readonly --sandbox list --json --all --limit 0":
+				return nil, errors.New("lstat " + private + ": permission denied")
+			default:
+				return nil, errors.New("unexpected command")
+			}
+		})})
+		requirePublicSourceDetail(t, "beads", result, "bd list failed", private)
+	})
 }
 
 func TestAMQErrorsUseFixedPublicReasons(t *testing.T) {
