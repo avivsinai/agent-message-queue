@@ -243,6 +243,10 @@ run_case fresh fresh fresh success "" 3
 # The unscoped v0.250.0 publish failed when the registry omitted its publisher handle.
 grep -Fq -- '--name @avivsinai/amq-spec ' "$TEST_ROOT/fresh/state/npx.log" ||
   fail "publish did not specify the canonical skill name"
+grep -Fq -- '--registry https://registry.test ' "$TEST_ROOT/fresh/state/npx.log" ||
+  fail "publish did not use the verification registry base"
+grep -Fq 'Publishing @avivsinai/amq-spec@0.57.0 to https://registry.test' "$TEST_ROOT/fresh/stdout" ||
+  fail "publish did not print its registry base"
 run_case version_exists exists exists success "" 3
 # Live run 48819715366 hid the registry body and verified an unconfirmed publish.
 run_case unconfirmed_publish delayed-visibility unconfirmed failure "" 0
