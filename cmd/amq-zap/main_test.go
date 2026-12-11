@@ -67,7 +67,7 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 		t.Fatalf("export exit code = %d, want 0", code)
 	}
 	clone := filepath.Join(dir, "clone")
-	if out, err := zapTestGit("clone", "-q", "--no-local", repo, clone); err != nil {
+	if out, err := zapTestGit("clone", "-q", "--local", "--shared", repo, clone); err != nil {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
 
@@ -156,7 +156,7 @@ func TestZapRunUnknownAtExitsTwo(t *testing.T) {
 		t.Fatalf("export exit code = %d, want 0", code)
 	}
 	clone := filepath.Join(dir, "clone")
-	if out, err := zapTestGit("clone", "-q", "--no-local", repo, clone); err != nil {
+	if out, err := zapTestGit("clone", "-q", "--local", "--shared", repo, clone); err != nil {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
 	// Select only the delta worktree and pass --at for it plus an unknown id.

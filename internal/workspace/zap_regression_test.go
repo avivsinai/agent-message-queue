@@ -182,7 +182,8 @@ func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
 	}
 	zapWrite(t, filepath.Join(wt, "src", "agents", "x.go"), "package agents\n", 0o644)
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+	result, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact)
+	if err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	manifest := zapReadManifest(t, artifact)
@@ -201,5 +202,16 @@ func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("src/agents/x.go must be exported (not an AMQ root)")
+	}
+	// The omission list must name the AMQ root as a worktree-relative path.
+	foundOmission := false
+	for _, line := range result.Omitted {
+		if strings.Contains(line, "altroot") && strings.Contains(line, "AMQ root") {
+			foundOmission = true
+			break
+		}
+	}
+	if !foundOmission {
+		t.Fatalf("omission list must name the AMQ root; got %v", result.Omitted)
 	}
 }

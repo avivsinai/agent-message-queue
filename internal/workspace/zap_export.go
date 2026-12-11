@@ -670,13 +670,15 @@ func zapReportOmissions(ctx context.Context, repoRoot string, worktrees []string
 		add("%d non-sample Git %s", hooks, what)
 	}
 	for i, entry := range entries {
-		var ignored []string
-		var err error
+		wtPath := filepath.Join(repoRoot, filepath.FromSlash(entry.Path))
 		if i < len(worktrees) {
-			ignored, err = zapIgnoredPaths(ctx, worktrees[i])
-		} else {
-			ignored, err = zapIgnoredPaths(ctx, filepath.Join(repoRoot, filepath.FromSlash(entry.Path)))
+			wtPath = worktrees[i]
 		}
+		// Report AMQ root subtrees that export excludes.
+		for _, root := range zapFindAMQRoots(wtPath) {
+			add("%s: AMQ root %s does not move", entry.Path, root)
+		}
+		ignored, err := zapIgnoredPaths(ctx, wtPath)
 		if err != nil {
 			return nil, err
 		}
