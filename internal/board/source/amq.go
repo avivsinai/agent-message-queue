@@ -200,7 +200,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		Peers    map[string]string `json:"peers"`
 	}
 	if c.EnvErr != nil {
-		fail("env failed: %s", errLine(c.EnvErr))
+		fail("env failed")
 	} else if err := json.Unmarshal(c.Env, &env); err != nil {
 		fail("env output unreadable: %v", err)
 	} else {
@@ -217,7 +217,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	}
 
 	if c.SessionErr != nil {
-		fail("session list failed: %s", errLine(c.SessionErr))
+		fail("session list failed")
 		res.ReadFailed = true
 		return res
 	}
@@ -244,7 +244,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 
 	who := map[[2]string]whoAgent{}
 	if c.WhoErr != nil {
-		fail("who failed: %s", errLine(c.WhoErr))
+		fail("who failed")
 	} else if w, err := parseWho(c.Who); err != nil {
 		fail("who output unreadable: %v", err)
 	} else {
@@ -254,7 +254,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		counted := map[string]board.RosterEntry{}
 		display := board.SessionLabel(s.Name)
 		if err := c.DoctorErr[s.Name]; err != nil {
-			fail("doctor failed for session %s: %s", display, errLine(err))
+			fail("doctor failed for session %s", display)
 		} else if entries, gate, err := parseDoctorOps(s.Name, c.Doctor[s.Name], c.ObservedAt); err != nil {
 			fail("doctor output unreadable for session %s: %v", display, err)
 		} else {
@@ -310,7 +310,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	}
 
 	if c.ThreadErr != nil {
-		fail("thread open failed: %s", errLine(c.ThreadErr))
+		fail("thread open failed")
 		res.ReadFailed = true
 		return res
 	}
