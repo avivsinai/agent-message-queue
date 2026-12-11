@@ -493,6 +493,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	// the shared source above, just as its public report is a separate face.
 	modelHistorySnapshot := fixtureNativeTeamSnapshot(t)
 	markNativeModelHistoryFace(t, modelHistorySnapshot, faces, marked)
+	markNativeRetroDeliveryFace(t, faces, marked)
 	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
 		faces[name] = render
 	}

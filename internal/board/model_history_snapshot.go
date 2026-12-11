@@ -15,6 +15,20 @@ const modelHistoryIssueLimit = 3
 // still filter delivered_at to select tasks and modelTaskSettled for metrics.
 // The caller supplies the clock. No native usage source is read again.
 func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
+	history, err := s.modelHistoryEvents(since, until)
+	if err != nil {
+		return history, err
+	}
+	tasks, findings, reviewCycles := s.projectModelEvents(history.events, history.Report.Window, history.Report.Window.Covered)
+	history.Tasks, history.Findings = tasks, findings
+	history.reviewCycles = reviewCycles
+	history.completeModelReport(history.events)
+	return history, nil
+}
+
+// modelHistoryEvents retains native event evidence and window coverage without
+// model attribution or quality projection. Delivery outcomes need only these facts.
+func (s Snapshot) modelHistoryEvents(since, until time.Time) (ModelHistory, error) {
 	history := ModelHistory{
 		Report: ModelsReport{
 			Schema: 1, Generated: until.UTC(), Models: []ModelQuality{},
@@ -64,6 +78,11 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		event, err := parseModelEvent(message)
 		if err != nil || !knownModelEventKind(event.kind) {
+			if delivery, ok := incompleteDeliveryEvent(message); ok && err != nil {
+				delivery.root = modelMessageRoot(message)
+				delivery.scopes = modelMessageScopes(message)
+				history.deliveryAttempts = append(history.deliveryAttempts, delivery)
+			}
 			if inWindow {
 				unmatched++
 			}
@@ -77,6 +96,7 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		event.namespace = message.Namespace
 		event.root = modelMessageRoot(message)
 		event.scopes = modelMessageScopes(message)
+		event.taskLink = exactTaskEvidence(message, event.task)
 		events = append(events, event)
 	}
 	if len(s.Messages) == 0 && baseline.IsZero() && s.modelHistorySourceComplete() {
@@ -105,10 +125,7 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		return a.task < b.task
 	})
-	tasks, findings, reviewCycles := s.projectModelEvents(events, history.Report.Window, covered)
-	history.Tasks, history.Findings = tasks, findings
-	history.reviewCycles = reviewCycles
-	history.completeModelReport(events)
+	history.events = events
 	return history, nil
 }
 

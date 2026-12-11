@@ -449,6 +449,12 @@ type Result struct {
 	// Feeds lists the columns this source can fill, so an empty column names
 	// the sources that did not fully assess it.
 	Feeds []Column
+	// CommitChecks retains the source's typed per-commit CI evidence for
+	// history projections. It is not a task or repository declaration.
+	CommitChecks []CommitChecks `json:"commit_checks,omitempty"`
+	// RepositoryRoots maps declared local roots to their canonical forge
+	// repository. The roots are private snapshot evidence, never board output.
+	RepositoryRoots map[string]string `json:"repository_roots,omitempty"`
 }
 
 // Runner runs one argv in dir and returns stdout. It never uses a shell.

@@ -20,18 +20,7 @@ type ModelAttribution struct {
 	RepoLabel string
 }
 
-// ModelAt returns the declared model in the team record open at at, then asks
-// the existing usage history for confirmation through an exact conversation
-// binding. Missing confirmation never erases the declaration. A different
-// reported model is unknown, never replaced with the declared model.
-func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
-	if at.IsZero() || s.BaseRoot == "" || seat.Handle == "" {
-		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
-	}
-	listing, err := team.ReadAll(s.BaseRoot)
-	if err != nil {
-		return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unavailable"}
-	}
+func modelSeatDeclarationAt(listing team.ListResult, seat usage.RosterKey, at time.Time) (team.Record, team.Seat, bool, bool) {
 	missingHistory := false
 	for _, record := range listing.Teams {
 		if record.Session != seat.Session {
@@ -51,26 +40,45 @@ func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
 				missingHistory = true
 				continue
 			}
-			repo := record.Repo
-			result := ModelAttribution{
-				Status: ModelUnknown, Team: record.Name, Repo: &repo, RepoLabel: modelRepoName(&repo),
-			}
-			declared, ok := team.ModelAt(seatRecord, at)
-			if !ok {
-				result.Reason = "model_history_missing"
-				return result
-			}
-			declared = NormalizeModelID(declared)
-			if declared == "" {
-				result.Reason = "declared_model_unavailable"
-				return result
-			}
-			result.Model, result.Status = declared, ModelDeclaredUnconfirmed
-			if s.Usage == nil {
-				return result
-			}
-			return s.confirmModel(result, seat, at, modelDeclarationSince(seatRecord, at, declared))
+			return record, seatRecord, true, missingHistory
 		}
+	}
+	return team.Record{}, team.Seat{}, false, missingHistory
+}
+
+// ModelAt returns the declared model in the team record open at at, then asks
+// the existing usage history for confirmation through an exact conversation
+// binding. Missing confirmation never erases the declaration. A different
+// reported model is unknown, never replaced with the declared model.
+func (s Snapshot) ModelAt(seat usage.RosterKey, at time.Time) ModelAttribution {
+	if at.IsZero() || s.BaseRoot == "" || seat.Handle == "" {
+		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
+	}
+	listing, err := team.ReadAll(s.BaseRoot)
+	if err != nil {
+		return ModelAttribution{Status: ModelUnknown, Reason: "team_record_unavailable"}
+	}
+	record, seatRecord, found, missingHistory := modelSeatDeclarationAt(listing, seat, at)
+	if found {
+		repo := record.Repo
+		result := ModelAttribution{
+			Status: ModelUnknown, Team: record.Name, Repo: &repo, RepoLabel: modelRepoName(&repo),
+		}
+		declared, ok := team.ModelAt(seatRecord, at)
+		if !ok {
+			result.Reason = "model_history_missing"
+			return result
+		}
+		declared = NormalizeModelID(declared)
+		if declared == "" {
+			result.Reason = "declared_model_unavailable"
+			return result
+		}
+		result.Model, result.Status = declared, ModelDeclaredUnconfirmed
+		if s.Usage == nil {
+			return result
+		}
+		return s.confirmModel(result, seat, at, modelDeclarationSince(seatRecord, at, declared))
 	}
 	if missingHistory {
 		return ModelAttribution{Status: ModelUnknown, Reason: "model_history_missing"}
