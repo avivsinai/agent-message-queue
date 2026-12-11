@@ -115,20 +115,48 @@ func held(root string) bool {
 }
 
 // Guard is called by every portable-state mutation. It finds the family
-// base B for root. If B has no zap-binding marker, it returns a no-op
-// release. If the marker exists, it returns an error unless this process
-// holds B. The release function runs after the mutation's last durable
+// base B for root, takes LOCK_SH on B/meta/zap-register.lock (O_CREATE),
+// and re-stats the marker under the lock. If B has no zap-binding marker,
+// it releases the lock and returns a no-op. If the marker exists, it
+// returns an error unless this process holds B. The release function
+// unlocks the register lock and runs after the mutation's last durable
 // step.
 func Guard(root string) (release func(), err error) {
 	base := familyBase(root)
+	// Check for the marker first. If no marker exists, the root is
+	// unregistered and no lock is needed.
 	markerPath := filepath.Join(base, "meta", "zap-binding")
 	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
 		// Unregistered: no fence needed.
 		return func() {}, nil
 	}
-	// Registered: this process must hold the family base.
+	// Registered: take LOCK_SH on the register lock to serialize with
+	// slot add (which holds LOCK_EX). The lock file already exists
+	// because slot add created it.
+	regLockPath := filepath.Join(base, "meta", "zap-register.lock")
+	regFile, regErr := os.OpenFile(regLockPath, os.O_RDWR, 0)
+	if regErr != nil {
+		return nil, fmt.Errorf("zapfence: open register lock: %w", regErr)
+	}
+	if err := flockShared(regFile); err != nil {
+		_ = regFile.Close()
+		return nil, fmt.Errorf("zapfence: lock register lock: %w", err)
+	}
+	releaseLock := func() {
+		_ = flockUnlock(regFile)
+		_ = regFile.Close()
+	}
+	// Re-stat the marker under the register lock (it may have been
+	// removed between our first stat and acquiring the lock).
+	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
+		releaseLock()
+		return func() {}, nil
+	}
+	// This process must hold the family base.
 	if !held(root) {
+		releaseLock()
 		return nil, fmt.Errorf("%w: %s is a registered zap slot and this write holds no admission; run the command again, and report an AMQ defect if it repeats", ErrUnadmitted, root)
 	}
-	return func() {}, nil
+	// Hold the register lock until the mutation's last durable step.
+	return releaseLock, nil
 }
