@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -515,6 +516,84 @@ func TestUnlinkBindingKeepsMarkOnlyCloseRecord(t *testing.T) {
 	}
 }
 
+func TestUnlinkBindingTakesMarkFromEverySource(t *testing.T) {
+	for _, source := range []string{"binding", "journal", "close"} {
+		t.Run(source, func(t *testing.T) {
+			backend := &reconcileBackend{name: LauncherTMux, inspect: InspectAbsent}
+			req := reconcileFixture(t, backend)
+			req.Root = tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-consultant-2", "collab-consultant-3")
+			req.Adapters[CodexProvider] = reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}
+			cfg, err := ParseProjectConfig(".amq/launch.json", []byte(`{"schema":1,"default_session":"collab","agents":[{"handle":"collab-lead","command":["claude"]}],"layout":{"type":"main"},"consultants":[{"n":1,"program":"codex","model":"gpt-astra"},{"n":2,"program":"codex","model":"gpt-astra"},{"n":3,"program":"codex","model":"gpt-astra"}]}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Config = cfg
+			if source == "journal" {
+				req.CrashHook = func(stage string) error {
+					if stage == "binding_written" {
+						return errors.New("retain journal")
+					}
+					return nil
+				}
+				if _, err := Reconcile(req); err == nil {
+					t.Fatal("journal crash setup succeeded")
+				}
+				if err := os.Remove(filepath.Join(req.Root.Base(), bindingDirectory, bindingFilename)); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				result, err := Reconcile(req)
+				if err != nil || result.AggregateCode != 0 {
+					t.Fatalf("source setup = %#v, %v", result, err)
+				}
+				if source == "close" {
+					binding, err := LoadBinding(req.Root)
+					if err != nil {
+						t.Fatal(err)
+					}
+					closeConsultantBindingForTest(t, req, backend, binding, cfg)
+				}
+			}
+			lease := mustAcquireLease(t, req.Root)
+			if err := unlinkBindingUnderLease(req.Root, lease); err != nil {
+				t.Fatal(err)
+			}
+			if source == "journal" {
+				if err := os.Remove(JournalPath(req.Root.Base())); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := lease.Release(); err != nil {
+				t.Fatal(err)
+			}
+			closed, err := readConsultantClose(req.Root)
+			if err != nil || closed == nil || closed.ConsultantHighWater != 3 || closed.Generation != "" || !closed.ClosedAt.IsZero() || len(closed.ConsultantNs) != 0 {
+				t.Fatalf("mark-only close record = %#v, %v", closed, err)
+			}
+			creates := backend.creates
+			result, err := Reconcile(req)
+			if err == nil || !strings.Contains(err.Error(), "already issued") {
+				t.Fatalf("launch after %s-only unlink = %#v, %v", source, result, err)
+			}
+			if backend.creates != creates {
+				t.Fatalf("%s-only mark loss created a pane: %d -> %d", source, creates, backend.creates)
+			}
+		})
+	}
+}
+
+func TestCloseRecordRejectsMixedMarkOnlyEvidence(t *testing.T) {
+	for _, record := range []closeRecord{
+		{Version: lastCloseVersion, ConsultantHighWater: 3, ConsultantNs: []int{1}},
+		{Version: lastCloseVersion, ConsultantHighWater: 3, ClosedAt: time.Now().UTC()},
+		{Version: lastCloseVersion, ConsultantHighWater: 3, Generation: "generation"},
+	} {
+		if err := record.validate(); err == nil {
+			t.Fatalf("mixed mark-only record was accepted: %#v", record)
+		}
+	}
+}
+
 func TestConsultantMailboxRecoveryLogsOnlyUndeclared(t *testing.T) {
 	var output strings.Builder
 	previous := log.Writer()
@@ -535,6 +614,14 @@ func TestConsultantMailboxRecoveryLogsOnlyUndeclared(t *testing.T) {
 	}
 	if got := strings.Count(output.String(), "no consultant launch history; treating retained consultant mailboxes as earlier consultants"); got != 1 {
 		t.Fatalf("total-loss recovery log count = %d, output %q", got, output.String())
+	}
+	output.Reset()
+	legacy := closeRecord{ConsultantHighWater: 1, ConsultantLegacy: true}
+	if _, err := reconcileConsultantHighWater(ProjectConfig{DefaultSession: "collab"}, nil, nil, nil, legacy); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(output.String(), "no consultant launch history; treating retained consultant mailboxes as earlier consultants"); got != 1 {
+		t.Fatalf("legacy recovery log count = %d, output %q", got, output.String())
 	}
 }
 
