@@ -568,8 +568,10 @@ printf '%%s\n' "$in" | AM_ROOT=%[2]q "$@"
 	// (macOS) has no -c but passes trailing arguments to the command.
 	var cmd *exec.Cmd
 	if runtime.GOOS == "linux" {
-		command := strings.ReplaceAll(fmt.Sprintf("%s peer pair --root %s --dial linux --allow-in codex --remote-allow-in claude --remote-root %s --remote-bin %s -- %s", bin, local, remote, bin, inner), "'", `'''`)
-		command = "'" + command + "'"
+		// script -c hands the string to sh -c verbatim: pass the command
+		// line unquoted so sh splits the tokens. The fixture paths come
+		// from t.TempDir() and hold no shell metacharacters.
+		command := fmt.Sprintf("%s peer pair --root %s --dial linux --allow-in codex --remote-allow-in claude --remote-root %s --remote-bin %s -- %s", bin, local, remote, bin, inner)
 		cmd = exec.CommandContext(ctx, scriptBin, "-q", "-c", command, "/dev/null")
 	} else {
 		cmd = exec.CommandContext(ctx, scriptBin, "-q", "/dev/null", bin, "peer", "pair",
