@@ -173,7 +173,7 @@
         });
         if (focusForm) { previous = focusForm.closest(".item-details"); }
       }
-      if (!previous && saved.focusDetails >= 0) {
+      if (!previous && !saved.focusDispatch && saved.focusDetails >= 0) {
         var focusedView = document.querySelector(".view:not([hidden])");
         if (focusedView) { previous = focusedView.querySelectorAll(".item-details")[saved.focusDetails]; }
       }
