@@ -146,7 +146,9 @@ func (s *Agent) reportUncertain(eventID string, outcome buzzop.Outcome) {
 			Refs:    []string{out.ReplyID},
 			Labels:  []string{"buzz", "post-uncertain", "nostr:" + eventID},
 			Body: fmt.Sprintf("Your reply %s to the owner's Buzz message %s may not show in Buzz: the relay did not confirm the post (outcome %s), and it is never posted again. "+
-				"A second `amq reply` to that message is dropped. To reach the owner now, send the answer with `amq send --to user --kind question --body <text>`.",
+				"A second `amq reply` to that message is dropped.\n\n"+
+				"To reach the owner now, send the answer as a request that starts with \"May be a repeat:\": `amq send --to user --kind question --body <text>`. "+
+				"If it needs no answer, close it once it is sent: `amq reply --id <its id> --kind status --labels done --body <text>`.",
 				out.ReplyID, claim.MessageID, outcome),
 		})
 	}

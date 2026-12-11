@@ -854,8 +854,10 @@ The answer is posted at most once: when the relay does not confirm the post,
 it is never posted again, and the owner may not see it. The machine agent then
 logs one line with the event id and sends the handle one message from
 `amq-remote` labelled `post-uncertain`. A second `amq reply` to the same message
-is dropped. To reach the owner, send the answer with `amq send --to user --kind
-question` (see [Requests to the owner](#requests-to-the-owner)).
+is dropped. To reach the owner, send the answer, starting with "May be a
+repeat:", as `amq send --to user --kind question` (see
+[Requests to the owner](#requests-to-the-owner)). If it needs no answer, close
+it once it is sent with `amq reply --id <its id> --kind status --labels done`.
 
 For a Codex mailbox session, attach first checks whether the app-server daemon
 has its thread loaded. Otherwise it records the nearest invoking ancestor whose

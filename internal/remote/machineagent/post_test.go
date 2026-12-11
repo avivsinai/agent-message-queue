@@ -142,7 +142,7 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 		!slices.Contains(n.Header.Labels, "post-uncertain") || !slices.Contains(n.Header.Labels, "nostr:"+eventID) {
 		t.Errorf("notice header = %+v; want the prompt's thread, refs %q, labels post-uncertain and nostr:<event>", n.Header, replyID)
 	}
-	for _, want := range []string{replyID, prompt.Header.ID, "amq send --to user --kind question"} {
+	for _, want := range []string{replyID, prompt.Header.ID, "May be a repeat:", "amq send --to user --kind question", "--labels done"} {
 		if !strings.Contains(n.Body, want) {
 			t.Errorf("notice body lacks %q: %q", want, n.Body)
 		}
