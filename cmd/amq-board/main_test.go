@@ -77,7 +77,7 @@ var (
 func amqBoardTestPackageDir() string {
 	_, file, _, ok := runtime.Caller(0)
 	if !ok {
-		return ""
+		panic("amq-board test package source path unavailable")
 	}
 	return filepath.Dir(file)
 }

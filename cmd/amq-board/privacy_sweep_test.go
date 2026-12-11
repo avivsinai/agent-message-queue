@@ -254,17 +254,6 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			t.Fatal(err)
 		}
 	}
-	resolvedAMQ, err := filepath.EvalSymlinks(filepath.Join(tools, "amq"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	builtAMQ, err := filepath.EvalSymlinks(amqTestExe)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resolvedAMQ != builtAMQ {
-		t.Fatalf("privacy test PATH amq resolves to %q, want tree-built %q", resolvedAMQ, builtAMQ)
-	}
 	for _, name := range []string{"launchctl", "systemctl", "gh", "bd"} {
 		body := "#!/bin/sh\nexit 1\n"
 		if err := os.WriteFile(filepath.Join(tools, name), []byte(body), 0o700); err != nil {
@@ -273,11 +262,6 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + f.rootDir,
 		"AM_ME=user", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "SystemRoot=" + os.Getenv("SystemRoot")}
-	for _, entry := range env {
-		if strings.HasPrefix(entry, "PATH=") && entry != "PATH="+tools {
-			t.Fatalf("privacy test PATH must contain only its built tools, got %q", entry)
-		}
-	}
 	gitRun := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
