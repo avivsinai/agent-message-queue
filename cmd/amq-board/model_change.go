@@ -238,7 +238,10 @@ func recordModelChange(base string, plan ownerActionPlan, q board.AnswerRequest)
 }
 
 func findModelChangeMessage(plan ownerActionPlan, actionID string) (thread.Entry, bool, error) {
-	marker := "\nAMQ-Model-Change-ID: " + actionID + "\n"
+	return findOwnerActionQuestion(plan, actionID, "\nAMQ-Model-Change-ID: "+actionID+"\n")
+}
+
+func findOwnerActionQuestion(plan ownerActionPlan, actionID, marker string) (thread.Entry, bool, error) {
 	scan, err := thread.CollectAll([]thread.ScanRoot{{Session: plan.session, Root: plan.root}}, time.Time{}, nil,
 		func(_ string, err error) error { return err })
 	if err != nil {

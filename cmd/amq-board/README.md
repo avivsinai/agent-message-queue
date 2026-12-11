@@ -415,6 +415,21 @@ offers `Change model`. Unknown roles, coordinators, leads and teams without one
 declared lead have no controls. The narrow-card layout stacks the selector and
 its `Ask to set the model` button without dropping access on a phone.
 
+A declared coder row also offers `Ask to remove <handle>`. This sends a fixed
+question to the current team lead. The lead must stop the seat and confirm in
+the thread; the board does not stop the seat or change the team record. Team
+history changes only on a later real team event. The action rechecks the open
+record, live coder role, roster and unique lead, and requires an unpinned owner
+terminal. The browser cannot supply a lead, route, prose or context. An
+identical action ID replays its saved result. The per-coder guard also keys on
+the identity observation and team-record creation times, so a re-added coder
+is a new generation and gets a new question. For the same generation, a new ID
+replays a sent result. For a pending request, it recovers the marked question
+or supersedes the undelivered pending record before sending once. An uncertain
+result offers a read-only thread command and `Ask again`; that button clears
+the saved browser ID but cannot bypass the marker and generation guards. Only named team sessions are eligible. Consultants,
+leads, static pages and seat-pinned boards do not get this control.
+
 The Models list omits aliases declared only by a coordinator. Other declared
 aliases remain listed when no coder declares them.
 
