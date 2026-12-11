@@ -374,15 +374,28 @@ func TestRetroDeliveryLaterSessionDoesNotStealReview(t *testing.T) {
 
 func TestRetroDeliveryCopiedReviewSettlesOneDeliveryInStableOrder(t *testing.T) {
 	for _, test := range []struct {
-		name   string
-		copies []string
-	}{{name: "alpha first", copies: []string{"gamma", "alpha", "beta"}}, {name: "beta first", copies: []string{"beta", "gamma", "alpha"}}} {
+		name string
+		// reviewSHA binds the review to one exact merge. Empty keeps the legacy
+		// time/copy-order behavior (alpha wins); the beta SHA must select beta
+		// in either copy order.
+		reviewSHA string
+		copies    []string
+		wantBeta  bool
+	}{
+		{name: "legacy alpha first", copies: []string{"gamma", "alpha", "beta"}},
+		{name: "legacy beta first", copies: []string{"beta", "gamma", "alpha"}},
+		{name: "sha selects beta, alpha first", reviewSHA: strings.Repeat("b", 40), copies: []string{"gamma", "alpha", "beta"}, wantBeta: true},
+		{name: "sha selects beta, beta first", reviewSHA: strings.Repeat("b", 40), copies: []string{"beta", "gamma", "alpha"}, wantBeta: true},
+	} {
 		t.Run(test.name, func(t *testing.T) {
 			state, created := modelHistoryFixture(t)
 			modelHistoryEvent(t, &state, created, "d-copy-alpha", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-copy", strings.Repeat("a", 40), "S"), "task:t-copy")
 			modelHistoryEvent(t, &state, created, "d-copy-beta", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-copy", strings.Repeat("b", 40), "M"), "task:t-copy")
 			modelHistoryEvent(t, &state, created, "r-copy", "gamma", "alpha-lead", "review_response", 32, modelHistoryReview("t-copy", "pass", 1, false), "task:t-copy")
 			review := state.Messages[state.BaseRoot+"#r-copy"]
+			if test.reviewSHA != "" {
+				review.Context["sha"] = test.reviewSHA
+			}
 			for _, session := range test.copies {
 				review.Copies = append(review.Copies, MessageCopy{Root: state.BaseRoot, Session: session})
 			}
@@ -395,8 +408,16 @@ func TestRetroDeliveryCopiedReviewSettlesOneDeliveryInStableOrder(t *testing.T) 
 					joined++
 				}
 			}
-			if joined != 1 || retroDeliveryRow(t, report, "d-copy-alpha").Review == nil || retroDeliveryRow(t, report, "d-copy-beta").Review != nil {
-				t.Fatalf("copied review join is not stable and singular: %+v", report.Rows)
+			alpha := retroDeliveryRow(t, report, "d-copy-alpha").Review
+			beta := retroDeliveryRow(t, report, "d-copy-beta").Review
+			if joined != 1 {
+				t.Fatalf("copied review joined %d deliveries, want exactly 1: %+v", joined, report.Rows)
+			}
+			if test.wantBeta && (alpha != nil || beta == nil) {
+				t.Fatalf("SHA-bound review did not select beta in copy order %v: alpha=%+v beta=%+v", test.copies, alpha, beta)
+			}
+			if !test.wantBeta && (alpha == nil || beta != nil) {
+				t.Fatalf("legacy copied review did not select alpha in copy order %v: alpha=%+v beta=%+v", test.copies, alpha, beta)
 			}
 		})
 	}
@@ -646,6 +667,8 @@ func TestRetroDeliveryInvalidReviewerNotAttributed(t *testing.T) {
 	}
 }
 
+// A review carrying a merge SHA that matches no delivery of the task must not
+// be attributed to any delivery; it never falls back to time ownership.
 func TestRetroDeliveryDifferentMerge(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	mergeSHA := strings.Repeat("a", 40)

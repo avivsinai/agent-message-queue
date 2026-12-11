@@ -25,6 +25,9 @@ func TestLandEmitsDeliveredAndReviewedEvents(t *testing.T) {
 			{Kind: format.KindReviewResponse, ID: "fix-1", Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req1"}, Context: map[string]any{"review_verdict": map[string]any{"commit": commit, "verdict": "changes_requested"}}},
 			{Kind: format.KindReviewRequest, ID: "req2", Thread: "p2p/agy__builder", From: "builder", To: []string{"agy"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
 			{Kind: format.KindReviewResponse, ID: "go-1", Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Context: map[string]any{"review_verdict": map[string]any{"commit": head, "verdict": "go"}}},
+			// A linked note with no review_verdict is not a review cycle and must
+			// not advance the round.
+			{Kind: format.KindReviewResponse, ID: "note", Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Body: "Still looking"},
 			// An unrelated item's verdict must not inflate this PR's round.
 			{Kind: format.KindReviewResponse, ID: "other", Thread: "work/other"},
 		}},
@@ -146,52 +149,5 @@ func TestLandEventFailureDoesNotFailLand(t *testing.T) {
 	o.emitLandingEvents(source.DispatchPR{Number: 1, Repo: "owner/repo", State: "MERGED", Commit: "1111111111111111111111111111111111111111", Head: "h"}, []approval{{response: thread.Entry{ID: "go", From: "agy"}}})
 	if !called {
 		t.Fatal("valid merge never reached Send")
-	}
-}
-
-func TestLandNoteRound(t *testing.T) {
-	commit := "1111111111111111111111111111111111111111"
-	head := "2222222222222222222222222222222222222222"
-	var delivered, reviewed map[string]any
-	o := operation{
-		Request: Request{Item: "work-123", Actor: "codex-lead"},
-		Result:  &Result{Thread: "work/work-123", Landing: &LandingResult{Review: "go-1"}},
-		h: history{reviews: []thread.Entry{
-			{Kind: format.KindReviewRequest, ID: "req1", Thread: "p2p/agy__builder", From: "builder", To: []string{"agy"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": commit}}},
-			{Kind: format.KindReviewResponse, ID: "fix-1", Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req1"}, Context: map[string]any{"review_verdict": map[string]any{"commit": commit, "verdict": "changes_requested"}}},
-			{Kind: format.KindReviewRequest, ID: "req2", Thread: "p2p/agy__builder", From: "builder", To: []string{"agy"}, Context: map[string]any{"task_ref": "work-123", "handoff": map[string]any{"commit": head}}},
-			{Kind: format.KindReviewResponse, ID: "go-1", Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Context: map[string]any{"review_verdict": map[string]any{"commit": head, "verdict": "go"}}},
-			{Kind: format.KindReviewResponse, ID: "note", Thread: "p2p/agy__builder", From: "agy", To: []string{"builder"}, Refs: []string{"req2"}, Body: "Still looking"},
-			// An unrelated item's verdict must not inflate this PR's round.
-			{Kind: format.KindReviewResponse, ID: "other", Thread: "work/other"},
-		}},
-	}
-	o.Send = func(threadID string, msg Message) (string, error) {
-		if msg.Label != "task:work-123" {
-			t.Fatalf("label = %q", msg.Label)
-		}
-		switch msg.Context["event"] {
-		case "delivered":
-			delivered = msg.Context
-		case "reviewed":
-			reviewed = msg.Context
-		}
-		return "event-id", nil
-	}
-	pr := source.DispatchPR{Number: 7, Repo: "owner/repo", Origin: "git@github.com:Owner/Repo.git", State: "MERGED", Commit: commit, Head: head, Additions: 307, Deletions: 28}
-	reviews := []approval{{response: thread.Entry{ID: "go-1", From: "agy", RawTime: time.Now()}}}
-	o.emitLandingEvents(pr, reviews)
-
-	if delivered["sha"] != commit || delivered["head"] != head || delivered["repository"] != "owner/repo" {
-		t.Fatalf("delivered = %+v", delivered)
-	}
-	if delivered["pr"] != 7 || delivered["task"] != "work-123" || delivered["size"] != "L" {
-		t.Fatalf("delivered identity/size = %+v", delivered)
-	}
-	if reviewed["verdict"] != "pass" || reviewed["reviewer"] != "agy" || reviewed["round"] != 2 {
-		t.Fatalf("reviewed = %+v", reviewed)
-	}
-	if reviewed["false_done"] != false || reviewed["sha"] != commit {
-		t.Fatalf("reviewed = %+v", reviewed)
 	}
 }

@@ -336,8 +336,11 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 							reviews[index] = &retroDeliveryReviewState{joinable: true, rounds: map[int]*retroDeliveryReviewRound{}}
 						}
 						reviews[index].add(event)
+						break
 					}
-					break
+					// No delivery in this scope matches the SHA: try the next
+					// scope, never the time-scoped fallback.
+					continue
 				}
 				index, ok := current[scopeKey]
 				if !ok {
