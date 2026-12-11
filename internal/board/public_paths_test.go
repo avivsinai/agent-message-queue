@@ -212,9 +212,7 @@ func TestPublicProjectionCleansLegacyClaudeVersion(t *testing.T) {
 	if bytes.Contains(data, []byte("<script>")) {
 		t.Fatalf("JSON emitted literal markup: %s", data)
 	}
-	var decoded struct {
-		Sources []SourceView `json:"sources"`
-	}
+	var decoded Model
 	if err := json.Unmarshal(data, &decoded); err != nil {
 		t.Fatal(err)
 	}
