@@ -1,38 +1,33 @@
 package board
 
 import (
+	"context"
 	"errors"
-	"os"
-	"path/filepath"
-	"strings"
+	"fmt"
+	"os/exec"
+
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
-// PublicCommandDetail preserves safe CLI diagnostics. Filesystem errors and
-// absolute paths become one fixed operation reason at the reader boundary.
+// PublicCommandDetail returns a fixed operation reason and typed facts only.
+// Child stderr and free-form error text stay in private evidence or local logs.
 func PublicCommandDetail(prefix string, err error) string {
 	if err == nil {
 		return prefix
 	}
-	var pathErr *os.PathError
-	var linkErr *os.LinkError
-	var syscallErr *os.SyscallError
-	if errors.As(err, &pathErr) || errors.As(err, &linkErr) || errors.As(err, &syscallErr) {
-		return prefix
+	if errors.Is(err, context.DeadlineExceeded) {
+		return prefix + ": deadline exceeded"
 	}
-	text := strings.TrimSpace(err.Error())
-	if i := strings.IndexByte(text, '\n'); i >= 0 {
-		text = text[:i]
+	if errors.Is(err, context.Canceled) {
+		return prefix + ": context canceled"
 	}
-	for _, field := range strings.Fields(text) {
-		token := strings.Trim(field, "\"'`,:;()[]{}")
-		if filepath.IsAbs(token) || strings.HasPrefix(token, "~/") || strings.HasPrefix(token, `~\`) ||
-			strings.HasPrefix(token, "./") || strings.HasPrefix(token, "../") ||
-			len(token) >= 3 && token[1] == ':' && (token[2] == '/' || token[2] == '\\') {
-			return prefix
-		}
+	var processExit *exec.ExitError
+	if errors.As(err, &processExit) {
+		return fmt.Sprintf("%s (exit %d)", prefix, processExit.ExitCode())
 	}
-	if len(text) > 200 {
-		text = text[:200] + "..."
+	var coded *exitcode.ExitCodeError
+	if errors.As(err, &coded) {
+		return fmt.Sprintf("%s (exit %d)", prefix, coded.Code)
 	}
-	return prefix + ": " + text
+	return prefix
 }

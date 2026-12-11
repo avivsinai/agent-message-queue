@@ -50,6 +50,9 @@ const evidenceLimit = 256 << 20
 var errEvidenceBound = errors.New("board evidence bound reached; ingestion stopped")
 
 func historyPublicationDetail(err error) string {
+	if _, ok := err.(evidenceBoundError); ok {
+		return "message history publication stopped: " + errEvidenceBound.Error()
+	}
 	return PublicCommandDetail("message history publication stopped", err)
 }
 
