@@ -55,6 +55,9 @@ type wakeConfig struct {
 	terminalGeneration        string
 	terminalImageVersion      string
 	terminalTTY               string
+	piInputWait               time.Duration
+	piInputProbe              func() (bool, error)
+	piInputSettled            bool
 	selfUpgrade               wakeSelfUpgradeState
 	baselineRequested         bool
 	baselineInherited         bool
@@ -2802,6 +2805,9 @@ func resumeWakeInputDelivery(cfg *wakeConfig) (bool, error) {
 	for state.pending() {
 		switch state.phase {
 		case wakeInputPayloadPending:
+			if !cfg.waitForPiFirstInput() {
+				return false, nil
+			}
 			if cfg.debug {
 				_ = writeWakeDiagnostic(cfg, "amq wake [debug]: injecting %d bytes of text\n", len(state.payload))
 			}
