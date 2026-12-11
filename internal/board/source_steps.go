@@ -41,13 +41,13 @@ func publicClaudeResult(s Snapshot, nr NamedResult) NamedResult {
 	if nr.Name != claudeTasksSource {
 		return nr
 	}
-	translations, homes := claudeDetailTranslations(s)
-	nr.Result.Detail = sanitizeClaudeDetail(nr.Result.Detail, translations, homes)
-	nr.Result.Coverage.Detail = sanitizeClaudeDetail(nr.Result.Coverage.Detail, translations, homes)
+	translations := claudeDetailTranslations(s)
+	nr.Result.Detail = sanitizeClaudeDetail(nr.Result.Detail, translations)
+	nr.Result.Coverage.Detail = sanitizeClaudeDetail(nr.Result.Coverage.Detail, translations)
 	return nr
 }
 
-func claudeDetailTranslations(s Snapshot) (map[string]string, map[string]bool) {
+func claudeDetailTranslations(s Snapshot) map[string]string {
 	type listScope struct{ home, list string }
 	scopes := map[listScope]bool{}
 	homes := map[string]bool{}
@@ -108,10 +108,10 @@ func claudeDetailTranslations(s Snapshot) (map[string]string, map[string]bool) {
 			translations[prefix+scope.list] = text
 		}
 	}
-	return translations, homes
+	return translations
 }
 
-func sanitizeClaudeDetail(detail string, translations map[string]string, homes map[string]bool) string {
+func sanitizeClaudeDetail(detail string, translations map[string]string) string {
 	if detail == "" {
 		return ""
 	}
@@ -121,12 +121,12 @@ func sanitizeClaudeDetail(detail string, translations map[string]string, homes m
 			parts[i] = translated
 			continue
 		}
-		parts[i] = sanitizeLegacyClaudePart(part, translations, homes)
+		parts[i] = sanitizeLegacyClaudePart(part, translations)
 	}
 	return strings.Join(parts, "; ")
 }
 
-func sanitizeLegacyClaudePart(part string, translations map[string]string, homes map[string]bool) string {
+func sanitizeLegacyClaudePart(part string, translations map[string]string) string {
 	for _, rule := range []struct{ prefix, replacement string }{
 		{"Claude home unknown:", "Claude home unknown"},
 		{"project worktrees unknown:", "project worktrees unknown"},

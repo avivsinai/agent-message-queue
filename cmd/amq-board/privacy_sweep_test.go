@@ -1174,7 +1174,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			assertClean(strings.Join(args, " "), out)
 		}
 		recipientRoot := filepath.Join(sweep.store.BaseRoot, "source")
-		drainExisting := exec.Command("amq", "drain", "--root", recipientRoot, "--me", "worker", "--limit", "0", "--json")
+		drainExisting := exec.Command(amqTestExe, "drain", "--root", recipientRoot, "--me", "worker", "--limit", "0", "--json")
 		drainExisting.Dir, drainExisting.Env = sweep.dir, sweep.env
 		if existing, err := drainExisting.CombinedOutput(); err != nil {
 			t.Fatalf("drain worker before floor notice: %v: %s", err, existing)
@@ -1184,7 +1184,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			t.Fatalf("check --notify exited %d, want 6: %s", code, out)
 		}
 		assertClean("check --notify", out)
-		drain := exec.Command("amq", "drain", "--root", recipientRoot, "--me", "worker", "--include-body", "--limit", "0", "--json")
+		drain := exec.Command(amqTestExe, "drain", "--root", recipientRoot, "--me", "worker", "--include-body", "--limit", "0", "--json")
 		drain.Dir, drain.Env = sweep.dir, sweep.env
 		var drainStderr bytes.Buffer
 		drain.Stderr = &drainStderr

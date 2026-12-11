@@ -329,7 +329,7 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 			return snapshot.ProjectFresh(DefaultConfig(), snapshot.PublishedAt, "fixture", Freshness{})
 		}},
 		{"ProjectFreshCached", func() Model {
-			return snapshot.ProjectFreshCached(DefaultConfig(), snapshot.PublishedAt, "fixture", Freshness{}, nil)
+			return snapshot.ProjectFreshCached(DefaultConfig(), snapshot.PublishedAt, "fixture", Freshness{}, NewRequestMemo())
 		}},
 		{"ProjectCheck", func() Model { return snapshot.ProjectCheck(DefaultConfig(), snapshot.PublishedAt, Freshness{}) }},
 	}
