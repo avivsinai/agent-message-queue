@@ -307,15 +307,12 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
 		amqRev := amqPRReviewFor(m, pr)
 		sharedLoginReview := false
-		var sharedLoginSeats []string
 		for seat, commit := range pr.sharedLoginReviews {
 			if !strings.EqualFold(commit, pr.head) || pr.builder.Handle == seat {
 				continue
 			}
 			sharedLoginReview = true
-			sharedLoginSeats = append(sharedLoginSeats, seat)
 		}
-		slices.Sort(sharedLoginSeats)
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
 		initial := old && pr.submittedReviews == 0 && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead && !sharedLoginReview
 		switch {
@@ -323,9 +320,6 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			pr.headReview != "reviewed" && !amqRev.reviewedHead && !sharedLoginReview && (old || pr.previousReview != ""):
 			problem := Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("Lead: check review routing for %s at %s (%s): %s", id, pr.head, route, pr.url)}
-			if len(sharedLoginSeats) > 0 {
-				problem.Text = fmt.Sprintf("%s: seat-attributed review on %s; GitHub approval remains separate", strings.Join(sharedLoginSeats, ", "), pr.head)
-			}
 			if pr.headReview == "unreviewed" && pr.author != "" && strings.EqualFold(pr.url, fmt.Sprintf("https://github.com/%s/pull/%d", pr.repo, pr.number)) && reviewCommitID.MatchString(pr.head) && (old || reviewCommitID.MatchString(pr.previousReview)) {
 				problem.review = &pr
 				problem.Text = fmt.Sprintf("Review required for %s at %s; designated reviewer %s: %s", id, pr.head, route, pr.url)

@@ -1010,15 +1010,16 @@ func (m githubMapper) pr(slug string, pr ghPR) (board.Item, bool) {
 		if review.State == "PENDING" {
 			continue
 		}
-		attributedSeat := ""
 		if author != "" && review.Author != nil && strings.EqualFold(review.Author.Login, author) {
-			attributedSeat = sharedLoginReviewer(review.Body)
-			if attributedSeat == "" {
-				continue
+			// A same-login review is never independent GitHub review
+			// evidence: the ordinary facts must not count it or mark the
+			// head reviewed, however it is attributed. Only the explicit
+			// seat-attribution convention at the exact head surfaces, as
+			// separate evidence the board checks against the builder seat.
+			if seat := sharedLoginReviewer(review.Body); seat != "" && review.Commit.OID == headSHA && headSHA != "" {
+				attributedReviews = append(attributedReviews, seat)
 			}
-			if review.Commit.OID == headSHA && headSHA != "" {
-				attributedReviews = append(attributedReviews, attributedSeat)
-			}
+			continue
 		}
 		submittedReviews++
 		if author == "" || review.Author == nil || review.Author.Login == "" {

@@ -63,8 +63,17 @@ func TestGitHubSharedLoginReviewProvenance(t *testing.T) {
 		if len(got["sharedLoginReview"]) != 1 || got["sharedLoginReview"][0].Text != "agy" || got["sharedLoginReview"][0].Value != head {
 			t.Fatalf("shared-login evidence = %+v", got["sharedLoginReview"])
 		}
-		if len(got["submittedReviews"]) != 1 || got["submittedReviews"][0].Value != "1" || got["reviewDecision"][0].Value != "REVIEW_REQUIRED" {
-			t.Fatalf("review evidence = %+v", got)
+		// Attribution is board routing evidence only: the independent
+		// GitHub facts must stay exactly as if the same-login review were
+		// absent, or a builder's own attributed comment could clear review.
+		if len(got["submittedReviews"]) != 1 || got["submittedReviews"][0].Value != "0" {
+			t.Fatalf("same-login attribution must not count as an independent submitted review: %+v", got["submittedReviews"])
+		}
+		if len(got["headReview"]) != 1 || got["headReview"][0].Value != "unreviewed" {
+			t.Fatalf("same-login attribution must not mark the head reviewed: %+v", got["headReview"])
+		}
+		if got["reviewDecision"][0].Value != "REVIEW_REQUIRED" {
+			t.Fatalf("review decision = %+v", got["reviewDecision"])
 		}
 	})
 
@@ -81,9 +90,6 @@ func TestGitHubSharedLoginReviewProvenance(t *testing.T) {
 				t.Fatalf("non-qualifying review produced evidence: %+v", got["sharedLoginReview"])
 			}
 			wantSubmitted := "0"
-			if row.name == "old-head attribution" {
-				wantSubmitted = "1"
-			}
 			if len(got["submittedReviews"]) != 1 || got["submittedReviews"][0].Value != wantSubmitted {
 				t.Fatalf("submitted review evidence = %+v, want %s", got["submittedReviews"], wantSubmitted)
 			}

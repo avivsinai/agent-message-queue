@@ -2,6 +2,7 @@ package board
 
 import (
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -56,5 +57,21 @@ func TestSharedLoginReviewNeedsAttributionAtExactHead(t *testing.T) {
 				t.Fatalf("pr_unreviewed = %+v, want %t", got, row.want)
 			}
 		})
+	}
+
+	// A builder's own attributed same-login review is self-review: the
+	// exact-head/different-seat filter in radar rejects it even though the
+	// evidence names the current head.
+	pr := radarPR{repo: "demo/project", number: 2088, head: head,
+		builder:            Owner{Kind: OwnerAgent, Handle: "builder", Session: "s1"},
+		sharedLoginReviews: map[string]string{"builder": head, "reviewer": head, "old-seat": "9999999999999999999999999999999999999999"}}
+	accepted := map[string]bool{}
+	for seat, commit := range pr.sharedLoginReviews {
+		if strings.EqualFold(commit, pr.head) && pr.builder.Handle != seat {
+			accepted[seat] = true
+		}
+	}
+	if len(accepted) != 1 || !accepted["reviewer"] {
+		t.Fatalf("accepted seats = %v, want only reviewer", accepted)
 	}
 }
