@@ -216,21 +216,21 @@ func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
 	if !found {
 		t.Fatal("src/agents/x.go must be exported (not an AMQ root)")
 	}
-	// Count omission entries by category.
-	amqRootCount := 0
-	ignoredQueueCount := 0
+	// Assert exact omission entries: two AMQ roots, no ignored-path duplicate.
+	expected := []string{
+		"altroot: AMQ root altroot does not move",
+		"altroot: AMQ root queue does not move",
+	}
+	if len(result.Omitted) != len(expected) {
+		t.Fatalf("omitted entries = %v, want exactly %v", result.Omitted, expected)
+	}
+	omittedSet := map[string]bool{}
 	for _, line := range result.Omitted {
-		if strings.Contains(line, "AMQ root") {
-			amqRootCount++
-		}
-		if strings.Contains(line, "ignored path queue") {
-			ignoredQueueCount++
-		}
+		omittedSet[line] = true
 	}
-	if amqRootCount != 2 {
-		t.Fatalf("expected 2 AMQ root omissions, got %d: %v", amqRootCount, result.Omitted)
-	}
-	if ignoredQueueCount != 0 {
-		t.Fatalf("git-ignored AMQ root must not also appear as ignored path; got %d: %v", ignoredQueueCount, result.Omitted)
+	for _, want := range expected {
+		if !omittedSet[want] {
+			t.Fatalf("missing omission %q; got %v", want, result.Omitted)
+		}
 	}
 }
