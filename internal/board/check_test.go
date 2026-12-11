@@ -98,7 +98,7 @@ func TestCheck(t *testing.T) {
 				todo := requestMessage("owner-todo", "todo", "other", "reviewer", []string{reservedHuman}, "s1", now.Add(-2*time.Hour))
 				todo.ReplyBy = ask.ReplyBy
 				m = requestSnapshot(ask, todo).Project(DefaultConfig(), now, "test")
-				if len(m.Asks) != 1 || m.Asks[0].Key != todo.Key || m.Requests.Older[0].Open {
+				if len(m.Asks) != 1 || m.Asks[0].Key != publicMessageKey(todo.Key) || m.Requests.Older[0].Open {
 					t.Fatalf("asks = %+v, older = %+v", m.Asks, m.Requests.Older)
 				}
 				m.PublishedAt = now

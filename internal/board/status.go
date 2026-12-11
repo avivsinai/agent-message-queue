@@ -58,7 +58,7 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 	openRequests := openRequestCount(m)
 	teamView := readTeam(m.Roster, m.Stations, m.Usage)
 	v := StatusView{
-		Problems:     append([]Problem{}, problems...),
+		Problems:     PublicProblems(problems),
 		Seats:        []StatusSeat{},
 		Coverage:     []SourceView{},
 		NeedsYou:     append([]OwnerItem{}, m.Inbox.Items...),

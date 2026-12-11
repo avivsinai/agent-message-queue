@@ -84,7 +84,7 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 	}
 	for i := range items {
 		item := &items[i]
-		if item.ID != q.Item {
+		if item.ID != q.Item && item.messageKey != q.Item {
 			continue
 		}
 		if match != nil || item.question == nil {
@@ -112,7 +112,7 @@ func (q AnswerRequest) selectOverrule(inbox Inbox) (QuestionPlan, string, error)
 	var match *DecidedRecord
 	for i := range inbox.Decided {
 		rec := &inbox.Decided[i]
-		if rec.ID != q.Item {
+		if rec.ID != q.Item && rec.messageKey != q.Item {
 			continue
 		}
 		if match != nil || rec.OverrulePlan == nil || rec.Replied != "" {

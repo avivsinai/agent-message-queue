@@ -64,7 +64,10 @@ func TestRequestThatNamesABeadShowsOnItsTask(t *testing.T) {
 	if len(cards) != 1 || len(m.Catalogue) != 1 || requestCount(m) != 1 {
 		t.Fatalf("cards=%d catalogue=%d requests=%d, want 1 each", len(cards), len(m.Catalogue), requestCount(m))
 	}
-	if related := cards[0].Related; len(related) != 1 || related[0].Ref.ID != "/work#msg-0000" {
+	if len(m.Asks) != 1 || strings.Contains(m.Asks[0].Key, "/work") {
+		t.Fatalf("asks did not project one opaque public key: %+v", m.Asks)
+	}
+	if related := cards[0].Related; len(related) != 1 || related[0].Ref.ID != m.Asks[0].Key {
 		t.Fatalf("card related = %+v, want the one ask", related)
 	}
 	text, page := renderFaces(t, m, "requests")

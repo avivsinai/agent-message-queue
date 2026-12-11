@@ -1135,7 +1135,13 @@ permanent project-local task ID. Each admitted task has one card.
 Native references and exact AMQ messages are evidence on the card.
 Delivery copies share one logical message key: canonical base
 namespace plus message ID. A title match, thread membership or
-mentioned bead ID does not merge tasks or admit new work.
+mentioned bead ID does not merge tasks or admit new work. Public keys replace
+the base with an opaque reference before `#`, and message namespaces, roots and
+copy roots use opaque references too. Owner attach, detach, dismiss, cancel,
+reopen, answer, overrule and standing-order withdrawal actions resolve these
+public keys against the private exact keys; legacy raw keys still work. Printed thread and settlement
+commands route through `amq env --session` and the project identity check,
+not a raw queue root; they are built before public message projection.
 
 To move a retained attachment, use `detach` on its source and `attach` on
 its destination. Stored redirects, aliases, attachments and the read-only
@@ -1149,11 +1155,11 @@ and native task admissions remain owned by the configured binding. To end a
 tracked outcome, update the owning tracker, not the board.
 
 ```sh
-amq-board attach --task task-ID --message '/canonical/base#message-id'
-amq-board detach --task task-ID --message '/canonical/base#message-id'
-amq-board dismiss --message '/canonical/base#message-id'
-amq-board cancel --scope action --message '/canonical/base#message-id'
-amq-board reopen --scope action --message '/canonical/base#message-id'
+amq-board attach --task task-ID --message '0123456789ab#message-id'
+amq-board detach --task task-ID --message '0123456789ab#message-id'
+amq-board dismiss --message '0123456789ab#message-id'
+amq-board cancel --scope action --message '0123456789ab#message-id'
+amq-board reopen --scope action --message '0123456789ab#message-id'
 ```
 
 Attach adds that exact message to the named task without changing other bindings.
@@ -1237,7 +1243,18 @@ selected JSON; those machine faces keep every registered view, including
 CLI-only IDs. These faces redact native session IDs used by usage, hooks and retry,
 transcript paths, per-file model stops and usage-listing IDs; the private board
 snapshot retains the evidence needed for Floor attribution and retry decisions.
-Without these keys, the
+Native container IDs in items, source facts, catalogue facts and related records
+are `container:<12 hex>` references. The hash input is `container`, the source
+kind and the raw ID, separated by NUL bytes. Native namespaces become
+`<source>:<opaque ID>`, without a config home. Claude namespace hashes cover
+the complete home/list key, so equal list IDs in different homes stay distinct;
+the container reference still hashes the raw list ID. Aliases and admission
+anchors have the form `<source>:<opaque ID>:<task ID>`. Alias slices are copied before projection;
+private task joins and source evidence stay raw.
+The work-item ID itself is unchanged. A previously saved Claude alias with a
+raw list ID or Codex alias with a raw goal namespace reports `task not found`
+from `--task`. Use the `task-...` card ID or the new public alias printed by
+the board. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the

@@ -15,17 +15,18 @@ import (
 
 // OwnerItem is one thing that waits on the owner.
 type OwnerItem struct {
-	ruling   bool
-	question *QuestionPlan
-	ID       string     `json:"id"`   // the card or request it links to
-	Kind     string     `json:"kind"` // question, review_request, todo, bead, task
-	Bead     string     `json:"bead,omitempty"`
-	Title    string     `json:"title"`
-	Summary  string     `json:"summary,omitempty"`
-	From     string     `json:"from,omitempty"`
-	Since    time.Time  `json:"since"`
-	ReplyBy  *time.Time `json:"reply_by,omitempty"`
-	Blocking bool       `json:"blocking"`
+	ruling     bool
+	question   *QuestionPlan
+	messageKey string     // exact private selection key; never serialized
+	ID         string     `json:"id"`   // the card or request it links to
+	Kind       string     `json:"kind"` // question, review_request, todo, bead, task
+	Bead       string     `json:"bead,omitempty"`
+	Title      string     `json:"title"`
+	Summary    string     `json:"summary,omitempty"`
+	From       string     `json:"from,omitempty"`
+	Since      time.Time  `json:"since"`
+	ReplyBy    *time.Time `json:"reply_by,omitempty"`
+	Blocking   bool       `json:"blocking"`
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.
@@ -60,11 +61,12 @@ type OwnerOption struct {
 // overrule, inside the decided window. A record asks for nothing: it never
 // counts as waiting.
 type DecidedRecord struct {
-	ID      string    `json:"id"`
-	Title   string    `json:"title"`
-	Summary string    `json:"summary,omitempty"`
-	From    string    `json:"from,omitempty"`
-	Since   time.Time `json:"since"`
+	messageKey string    // exact private selection key; never serialized
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	Summary    string    `json:"summary,omitempty"`
+	From       string    `json:"from,omitempty"`
+	Since      time.Time `json:"since"`
 
 	Options []OwnerOption `json:"options,omitempty"`
 	// Decided is the option taken; NotTaken holds the options the owner can

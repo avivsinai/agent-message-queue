@@ -628,6 +628,7 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 		}
 	} else {
 		state.evidence = newMessageSource(ctx, s)
+		state.evidence.publicKeys = publicMessageKeyIndex(state.Messages)
 	}
 	if err := state.validateModelBindings(); err != nil {
 		return state, err
@@ -1548,14 +1549,22 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 				return err
 			}
 		}
+		resolveMessage := func() error {
+			key, ok := state.ResolvePublicMessageKey(a.MessageKey)
+			if !ok {
+				return errors.New("message not found")
+			}
+			a.MessageKey = key
+			return nil
+		}
 		switch a.Kind {
 		case "attach", "detach":
 			task, ok := state.Tasks[id]
 			if !ok {
 				return errors.New("task not found")
 			}
-			if _, ok := state.Messages[a.MessageKey]; !ok {
-				return errors.New("message not found")
+			if err := resolveMessage(); err != nil {
+				return err
 			}
 			remove := func(task Task) Task {
 				var kept []string
@@ -1594,8 +1603,8 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 			}
 
 		case "dismiss":
-			if _, ok := state.Messages[a.MessageKey]; !ok {
-				return errors.New("message not found")
+			if err := resolveMessage(); err != nil {
+				return err
 			}
 			state.Dismissed[a.MessageKey] = true
 		case "cancel", "reopen":
@@ -1603,8 +1612,8 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 			if a.Scope != "action" {
 				return errors.New("cancel/reopen are for exact request actions; --scope action and --message required")
 			}
-			if _, ok := state.Messages[a.MessageKey]; !ok {
-				return errors.New("message not found")
+			if err := resolveMessage(); err != nil {
+				return err
 			}
 			state.ActionCancelled[a.MessageKey] = cancelled
 		default:
@@ -1650,7 +1659,8 @@ func (s Snapshot) ProjectFreshCached(cfg Config, now time.Time, version string, 
 	return projectSnapshot(s, cfg, now, version, fresh, memo, fullProjection)
 }
 
-// ProjectCheck projects the facts used by Check and watch notice routing.
+// ProjectCheck projects private exact facts for Check, retention, and notice
+// joins. Check problems keep private request IDs until their public rendering.
 // Flow still places the cards that seat and one-way door checks use.
 func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model {
 	return projectSnapshot(s, cfg, now, "notice", fresh, nil, checkProjection)
@@ -1894,7 +1904,99 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		buildInbox(&m, s, s.AnswerReceipts, sessionPaths, peers, cfg, now, decidedWindow(cfg))
 		s.attachModelHistoryReport(&m, now)
 	}
+	publicContainerReferences(&m)
+	if !checkOnly {
+		publicMessageReferences(&m)
+	}
 	return m
+}
+
+// publicContainerReferences applies one opaque reference after native joins
+// have used their private source IDs. It never rewrites the stored source
+// items or their alias slices, which later acquisitions still need.
+func publicContainerReferences(m *Model) {
+	rewriteCards := func(cards []Card) {
+		for i := range cards {
+			card := &cards[i]
+			card.Authority = opaqueContainerAlias(card.Authority)
+			card.Aliases = publicContainerAliases(card.Aliases)
+			references := map[string]Ref{}
+			for j := range card.Items {
+				if item := card.Items[j]; item.Container != "" {
+					ref := Ref{Kind: "container", ID: item.Container}
+					if !isOpaqueContainerID(item.Container) {
+						ref = opaqueContainerRef(item.Source, item.Container)
+					}
+					references[item.Container] = ref
+				}
+				card.Items[j] = publicContainerItem(card.Items[j])
+			}
+			card.SourceFacts = publicContainerFacts(card.SourceFacts)
+			for j := range card.Related {
+				if card.Related[j].Ref.Kind == "container" && card.Related[j].Ref.ID != "" {
+					ref, ok := references[card.Related[j].Ref.ID]
+					if !ok {
+						if isOpaqueContainerID(card.Related[j].Ref.ID) {
+							continue
+						}
+						ref = opaqueContainerRef("", card.Related[j].Ref.ID)
+					}
+					card.Related[j].Ref = ref
+				}
+			}
+		}
+	}
+	for i := range m.Columns {
+		rewriteCards(m.Columns[i].Cards)
+	}
+	rewriteCards(m.Historical)
+	rewriteCards(m.Forge)
+	// Snapshot.Catalogue owns its public entries, including the direct CLI face.
+}
+
+func publicContainerItem(item Item) Item {
+	if item.Container != "" && !isOpaqueContainerID(item.Container) {
+		item.Container = opaqueContainerRef(item.Source, item.Container).ID
+	}
+	item.Namespace, _ = opaqueNativeNamespace(item.Source, item.Namespace)
+	copiedRelations := false
+	for i := range item.Relations {
+		if item.Relations[i].To.Kind != "container" || item.Relations[i].To.ID == "" || isOpaqueContainerID(item.Relations[i].To.ID) {
+			continue
+		}
+		if !copiedRelations {
+			item.Relations = slices.Clone(item.Relations)
+			copiedRelations = true
+		}
+		item.Relations[i].To = opaqueContainerRef(item.Source, item.Relations[i].To.ID)
+	}
+	return item
+}
+
+func publicContainerFacts(facts []AliasFact) []AliasFact {
+	if facts == nil {
+		return nil
+	}
+	out := make([]AliasFact, len(facts))
+	for i, fact := range facts {
+		out[i] = fact
+		out[i].Alias = opaqueContainerAlias(fact.Alias)
+		out[i].Fact = publicContainerItem(fact.Fact)
+	}
+	return out
+}
+
+// Task aliases share their backing arrays with public cards and catalogue
+// entries. Clone before rewriting, or redaction would destroy private joins.
+func publicContainerAliases(aliases []string) []string {
+	if aliases == nil {
+		return nil
+	}
+	out := make([]string, len(aliases))
+	for i, alias := range aliases {
+		out[i] = opaqueContainerAlias(alias)
+	}
+	return out
 }
 
 // relateAsks adds one related token to each current card per request that
@@ -2008,10 +2110,20 @@ func derivedFromEntry(entry thread.Entry) *MessageDerived {
 }
 
 func (s Store) verifyMessage(ctx context.Context, messages map[string]Message, key string, entries map[string]thread.Entry) (Message, error) {
+	resolved, ok := resolvePublicMessageKey(messages, key)
+	if !ok {
+		return Message{}, fmt.Errorf("message not found: %s", key)
+	}
+	return s.verifyResolvedMessage(ctx, messages, resolved, key, entries)
+}
+
+// verifyResolvedMessage keeps the requested public ID in user-facing errors
+// while using the exact private key for immutable evidence validation.
+func (s Store) verifyResolvedMessage(ctx context.Context, messages map[string]Message, messageKey, key string, entries map[string]thread.Entry) (Message, error) {
 	if err := readContextError(ctx, "reading message evidence"); err != nil {
 		return Message{}, fmt.Errorf("message %s: %w", key, err)
 	}
-	message, ok := messages[key]
+	message, ok := messages[messageKey]
 	if !ok {
 		return Message{}, fmt.Errorf("message not found: %s", key)
 	}
@@ -2096,11 +2208,12 @@ type messageRead struct {
 }
 
 type messageSource struct {
-	ctx    context.Context
-	store  Store
-	values map[string]Message
-	reads  map[string]messageRead
-	err    error
+	ctx        context.Context
+	store      Store
+	values     map[string]Message
+	reads      map[string]messageRead
+	publicKeys map[string]string
+	err        error
 }
 
 func newMessageSource(ctx context.Context, store Store) *messageSource {
@@ -2116,16 +2229,29 @@ func (s Snapshot) verifiedMessage(key string) Message {
 // the existing render traversal consumes each result and chooses the first
 // visible error, preserving the same order as serial verification.
 func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
-	pending := make([]string, 0, len(keys))
+	type preloadKey struct{ requested, raw string }
+	pending := make([]preloadKey, 0, len(keys))
 	seen := make(map[string]bool, len(keys))
 	for _, key := range keys {
 		if key == "" || seen[key] {
 			continue
 		}
-		seen[key] = true
-		if _, ok := s.values[key]; !ok {
+		raw, ok := snapshot.ResolvePublicMessageKey(key)
+		if !ok {
+			seen[key] = true
 			if _, read := s.reads[key]; !read {
-				pending = append(pending, key)
+				s.reads[key] = messageRead{err: fmt.Errorf("message not found: %s", key)}
+			}
+			continue
+		}
+		if seen[raw] {
+			continue
+		}
+		seen[key] = true
+		seen[raw] = true
+		if _, ok := s.values[raw]; !ok {
+			if _, read := s.reads[raw]; !read {
+				pending = append(pending, preloadKey{requested: key, raw: raw})
 			}
 		}
 	}
@@ -2138,7 +2264,7 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 			defer wg.Done()
 			for i := range jobs {
 				key := pending[i]
-				results[i].value, results[i].err = s.store.verifyMessage(s.ctx, snapshot.Messages, key, nil)
+				results[i].value, results[i].err = s.store.verifyResolvedMessage(s.ctx, snapshot.Messages, key.raw, key.requested, nil)
 			}
 		}()
 	}
@@ -2155,9 +2281,9 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 	wg.Wait()
 	for i, result := range results {
 		if result.err == nil {
-			s.values[pending[i]] = result.value
+			s.values[pending[i].raw] = result.value
 		} else {
-			s.reads[pending[i]] = result
+			s.reads[pending[i].raw] = result
 		}
 	}
 	return readContextError(s.ctx, "projecting the published board")
@@ -2167,7 +2293,20 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 // that could not be verified. Views can retain already-validated metadata
 // while withholding text whose evidence could not be read.
 func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
+	requested := key
 	source := s.evidence
+	resolved, ok := s.ResolvePublicMessageKey(key)
+	if !ok {
+		if source != nil {
+			if result, cached := source.reads[requested]; cached {
+				source.err = result.err
+			} else {
+				source.err = fmt.Errorf("message not found: %s", requested)
+			}
+		}
+		return Message{}, false
+	}
+	key = resolved
 	if source == nil {
 		return s.Messages[key], true
 	}
@@ -2181,7 +2320,7 @@ func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 		source.err = result.err
 		return Message{}, false
 	}
-	value, err := source.store.verifyMessage(source.ctx, s.Messages, key, nil)
+	value, err := source.store.verifyResolvedMessage(source.ctx, s.Messages, key, requested, nil)
 	if err != nil {
 		source.err = err
 		return Message{}, false
