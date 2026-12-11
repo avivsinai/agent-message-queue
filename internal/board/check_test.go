@@ -764,6 +764,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	}
 	snap := Snapshot{
 		Schema:      SnapshotSchema,
+		BaseRoot:    "/work/.agent-mail",
 		Generation:  1,
 		PublishedAt: now,
 		Input: Input{
@@ -774,7 +775,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 				{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: dbPath}},
 				{Name: "amq", Result: Result{
 					Status: StatusOK, ObservedAt: now,
-					AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1"}}},
+					AMQ: &AMQContext{BaseRoot: "/work/.agent-mail", Sessions: []SessionInfo{{Name: "s1"}}},
 					Roster: []RosterEntry{{
 						Session: "s1", Handle: "builder", ValidHandle: true,
 						Counted: true, PresenceSource: "notifier_live",
@@ -1051,6 +1052,7 @@ func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
 		}
 		return Snapshot{
 			Schema:      SnapshotSchema,
+			BaseRoot:    "/work/.agent-mail",
 			Generation:  1,
 			PublishedAt: now,
 			Messages:    map[string]Message{closedAsk.Key: closedAsk, openAsk.Key: openAsk},
@@ -1072,6 +1074,7 @@ func TestCheckWorkingBuilderPullsAfterReadyGrace(t *testing.T) {
 					{Name: "amq", Result: Result{
 						Status: StatusOK, ObservedAt: now,
 						AMQ: &AMQContext{
+							BaseRoot: "/work/.agent-mail",
 							Sessions: []SessionInfo{{Name: "s1", Path: root}},
 							Conversations: []Conversation{
 								{Session: "s1", Handle: "builder", Provider: usage.Pi, ID: "conv-1", State: "ready"},

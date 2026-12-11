@@ -105,8 +105,8 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		}
 		seatClaim := claimCommandForSeat(Card{Actions: []Action{claim}}, "builder")
 		out, err := p.runPrintedBeadAt(t, seatClaim, foreign, "")
-		if err != nil || !strings.Contains(string(out), "actor=builder\n") || !strings.Contains(string(out), "pwd="+canonicalProject+"\n") {
-			t.Fatalf("seat claim lost its identity: %v\n%s", err, out)
+		if err != nil || !strings.Contains(string(out), "actor=builder\n") || !strings.Contains(string(out), "pwd="+canonicalProject+"\n") || !strings.Contains(string(out), "arg=update\n") || strings.Contains(string(out), "arg=sh\n") {
+			t.Fatalf("seat claim lost its identity or arguments: %v\n%s", err, out)
 		}
 	})
 
