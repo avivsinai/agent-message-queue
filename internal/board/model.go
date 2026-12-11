@@ -16,6 +16,7 @@ const Schema = "amq/board/v3"
 // MarshalJSON publishes usage aggregates without the native session IDs
 // retained in the private snapshot for Floor evidence.
 func (m Model) MarshalJSON() ([]byte, error) {
+	m = publicPathModel(m)
 	m.Usage = publicUsageView(m.Usage)
 	type publicModel Model
 	return json.Marshal(publicModel(m))
@@ -141,9 +142,10 @@ type Model struct {
 	Projects    *ProjectSet `json:"projects,omitempty"`
 	GeneratedAt time.Time   `json:"generated_at"`
 	Version     string      `json:"version"`
-	Dir         string      `json:"dir"`
-	Project     string      `json:"project,omitempty"`
-	Sessions    []string    `json:"sessions"`
+	// Dir is private routing evidence. Public faces use projectLabel instead.
+	Dir      string   `json:"-"`
+	Project  string   `json:"project,omitempty"`
+	Sessions []string `json:"sessions"`
 	// LaunchSessions carries managed launch facts for team actions.
 	LaunchSessions []SessionInfo `json:"launch_sessions,omitempty"`
 	Sources        []SourceView  `json:"sources"`
@@ -354,10 +356,12 @@ type RosterAgent struct {
 	ReadySessionID string `json:"-"`
 }
 
-// MarshalJSON leaves private harness hook facts available in memory while
-// keeping the native session ID out of the public roster.
+// MarshalJSON keeps private harness hook facts and the launch working directory
+// available in memory without publishing them. Snapshot.Input keeps the
+// original roster for identity joins and later projections.
 func (a RosterAgent) MarshalJSON() ([]byte, error) {
 	a.HookActivity = publicHookActivity(a.HookActivity)
+	a.Cwd = ""
 	type publicRosterAgent RosterAgent
 	return json.Marshal(publicRosterAgent(a))
 }

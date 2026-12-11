@@ -283,7 +283,18 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*a
 }
 
 func (f *answerFixture) request(body string) *http.Request {
-	key, _ := json.Marshal(f.key)
+	selection := f.key
+	for _, item := range f.model.Inbox.Items {
+		if strings.HasSuffix(item.ID, "#"+f.opener) {
+			selection = item.ID
+		}
+	}
+	for _, item := range f.model.Inbox.Decided {
+		if strings.HasSuffix(item.ID, "#"+f.opener) {
+			selection = item.ID
+		}
+	}
+	key, _ := json.Marshal(selection)
 	r := httptest.NewRequest("POST", "http://"+actionHost+"/read/actions", strings.NewReader(strings.ReplaceAll(body, `"$ITEM"`, string(key))))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "http://"+actionHost)

@@ -230,8 +230,10 @@ func publicMessageCard(card *Card) {
 	card.Actions = publicMessageActions(card.Actions)
 }
 
+// entry.Facts must be a private copy; Catalogue obtains it from publicContainerFacts.
 func publicMessageCatalogue(entry *TaskCatalogueEntry) {
 	entry.Attachments = publicMessageKeys(entry.Attachments)
+	entry.AdmissionAnchors = publicMessageKeys(entry.AdmissionAnchors)
 	entry.ModelAttachments = publicMessageAttachments(entry.ModelAttachments)
 	for i := range entry.Facts {
 		entry.Facts[i].Fact = publicMessageItem(entry.Facts[i].Fact)
@@ -260,6 +262,20 @@ func publicMessageRequest(request *Request) {
 // publicMessageReferences runs after private message and task joins. Private
 // snapshots and exact evidence keys are never rewritten.
 func publicMessageReferences(model *Model) {
+	model.Inbox.Items = slices.Clone(model.Inbox.Items)
+	model.Inbox.Answered = slices.Clone(model.Inbox.Answered)
+	model.Inbox.Decided = slices.Clone(model.Inbox.Decided)
+	if model.Inbox.Older != nil {
+		older := *model.Inbox.Older
+		older.Owner = slices.Clone(older.Owner)
+		model.Inbox.Older = &older
+	}
+	model.Decisions.Records = slices.Clone(model.Decisions.Records)
+	model.Asks = slices.Clone(model.Asks)
+	model.Orders = slices.Clone(model.Orders)
+	model.Requests.Recent = slices.Clone(model.Requests.Recent)
+	model.Requests.Older = slices.Clone(model.Requests.Older)
+	model.Requests.Undated = slices.Clone(model.Requests.Undated)
 	for i := range model.Columns {
 		for j := range model.Columns[i].Cards {
 			publicMessageCard(&model.Columns[i].Cards[j])

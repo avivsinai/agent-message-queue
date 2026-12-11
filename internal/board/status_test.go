@@ -119,6 +119,32 @@ func TestStatusProblemsUsePublicMessageKeys(t *testing.T) {
 	}
 }
 
+func TestStatusCoverageOmitsNativeListLocations(t *testing.T) {
+	now := time.Date(2026, time.December, 10, 10, 0, 0, 0, time.UTC)
+	m := statusFixture(now)
+	const home, list = "/private/claude-home", "private-list"
+	gap := UnboundClaudeListGap(home, list) + "; two unreadable lists"
+	m.Sources = []SourceView{{Name: "claude-tasks", Status: StatusDegraded, Partial: true, Detail: gap, Coverage: Coverage{Detail: gap}}}
+	v := StatusFromModel(m, nil)
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	writeStatus(&text, m)
+	for _, output := range []string{string(raw), text.String()} {
+		if strings.Contains(output, home) || strings.Contains(output, list) {
+			t.Fatalf("Status exposed a native list location: %s", output)
+		}
+		if !strings.Contains(output, "unbound native task list") || !strings.Contains(output, "two unreadable lists") {
+			t.Fatalf("Status lost its public coverage reason: %s", output)
+		}
+	}
+	if m.Sources[0].Coverage.Detail != gap {
+		t.Fatal("Status projection changed the private source evidence")
+	}
+}
+
 func TestStatusShowsUnreleasedWorkAndOnlyAMQPublisherLag(t *testing.T) {
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	m := statusFixture(now)

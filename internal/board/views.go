@@ -252,7 +252,7 @@ func SelectView(ctx context.Context, id string, s Snapshot, m *Model, bounded bo
 
 // JSONFields selects the view's fields before publication metadata is added.
 func (v ViewSpec) JSONFields(m Model) map[string]any {
-	out := v.fields(m)
+	out := v.fields(publicPathModel(m))
 	out["view"] = v.ID
 	return out
 }
