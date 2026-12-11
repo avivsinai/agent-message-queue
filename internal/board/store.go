@@ -2061,12 +2061,12 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 		}
 	}
-	open, asks, openWork, obligations := s.projectAsks(cfg.obligationCutoff(now))
+	open, asks, openWork, obligations, answeredDoors := s.projectAsksAndDoors(cfg.obligationCutoff(now))
 	m.Asks = asks
 	m.obligations = obligations
 	m.openWork = openWork
 	m.SeenTasks = seenTaskRefs(asks)
-	m.AnsweredDoors = s.answeredDoorQuestions()
+	m.AnsweredDoors = answeredDoors
 	if !checkOnly {
 		m.Orders = s.standingOrders()
 		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection, obligations)
