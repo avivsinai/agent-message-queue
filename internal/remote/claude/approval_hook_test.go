@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -241,6 +242,90 @@ func TestGatePublicationFailureClosesDialog(t *testing.T) {
 	open, err := dialog.Requests(dir)
 	if err != nil || len(open) != 0 {
 		t.Fatalf("publication failure left open dialogs = %+v, %v", open, err)
+	}
+}
+
+func TestGateExpiredReservationPublishesNoDialog(t *testing.T) {
+	_, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	published := 0
+	h := permissionHook{now: func() time.Time { return time.Now().Add(2 * time.Hour) }, poll: 5 * time.Millisecond,
+		openDialog: func(dir string, req dialog.Request) error { published++; return dialog.Open(dir, req) }}
+	var output bytes.Buffer
+	h.run(strings.NewReader(input), &output, make(chan struct{}))
+	if published != 0 || decisionOf(t, output.String())["behavior"] != "deny" {
+		t.Fatalf("expired reservation published %d dialogs, output = %q", published, output.String())
+	}
+	requireNoGateDialog(t, dir)
+}
+
+func TestGateDialogExpiresWithReservation(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	var offset atomic.Int64
+	h := permissionHook{now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }, poll: 5 * time.Millisecond, maxPoll: 10 * time.Millisecond}
+	var output bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		h.run(strings.NewReader(input), &output, make(chan struct{}))
+		close(done)
+	}()
+	request := openRequest(t, dir)
+	offset.Store(int64(61 * time.Minute))
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("permission hook outlived its reservation")
+	}
+	resolved, ok, err := dialog.ReadResolved(dir, request.ID)
+	if err != nil || !ok || resolved.Outcome != dialog.OutcomeExpired || resolved.Label != "one-way approval expired" {
+		t.Fatalf("expired dialog resolution = %+v, %t, %v", resolved, ok, err)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("expired reservation output = %q", output.String())
+	}
+	requests := pendingGateRequests(t, home)
+	if len(requests) != 1 || requests[0].Status != actiongate.Denied {
+		t.Fatalf("expired reservation = %+v", requests)
+	}
+}
+
+func TestGateSecondHookLeavesFirstReservationPending(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	first := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
+	var firstOutput bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		first.run(strings.NewReader(input), &firstOutput, make(chan struct{}))
+		close(done)
+	}()
+	request := openRequest(t, dir)
+	publishedBySecond := 0
+	second := permissionHook{now: time.Now, poll: 5 * time.Millisecond, openDialog: func(dir string, req dialog.Request) error {
+		publishedBySecond++
+		return dialog.Open(dir, req)
+	}}
+	var secondOutput bytes.Buffer
+	second.run(strings.NewReader(input), &secondOutput, make(chan struct{}))
+	if publishedBySecond != 0 || decisionOf(t, secondOutput.String())["behavior"] != "deny" {
+		t.Fatalf("second hook published %d dialogs, output = %q", publishedBySecond, secondOutput.String())
+	}
+	records := pendingGateRequests(t, home)
+	phase, _, _, _, err := dialog.Lookup(dir, request.ID)
+	if err != nil || phase != dialog.PhaseOpen || len(records) != 1 || records[0].Status != actiongate.Pending {
+		t.Fatalf("second hook damaged first reservation: phase = %s, records = %+v, %v", phase, records, err)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first hook did not accept its answer")
+	}
+	if decisionOf(t, firstOutput.String())["behavior"] != "allow" {
+		t.Fatalf("first hook output = %q", firstOutput.String())
 	}
 }
 

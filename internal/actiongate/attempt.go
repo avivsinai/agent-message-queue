@@ -77,10 +77,8 @@ func (s *Store) PendingDialog(identity ToolIdentity, now time.Time) (Request, bo
 	found := false
 	err = s.transaction(time.Unix(1, 0).UTC(), func(state *State) error {
 		for _, request := range state.Requests {
-			status := request.StatusAt(now)
 			if request.Actor != identity.Actor || request.HarnessSession != identity.Session || request.Harness != identity.Harness ||
-				request.ToolDigest != digest || status != Pending &&
-				(status != Expired || request.DecidedAt != nil || request.ActiveAttempt != "" || request.EvidenceChannel != "") {
+				request.ToolDigest != digest || request.StatusAt(now) != Pending {
 				continue
 			}
 			if found {

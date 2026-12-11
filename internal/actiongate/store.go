@@ -171,7 +171,7 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 		if selected != nil && selected.Status == Approved &&
 			(!gate.PermissionModeAsks(call.PermissionMode) || selected.PermissionMode != call.PermissionMode) {
 			// The live hook mode, not a mode stored in the approval row, decides
-			// whether P2 has a legal approval path. A mode switch also refuses reuse.
+			// whether this approval has a legal path. A mode switch also refuses reuse.
 			auth, err = refuseApprovalReuse(state, *selected, call, fp, now, "approval not valid in the current permission mode")
 			return err
 		}
@@ -404,6 +404,10 @@ func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog
 	if now.IsZero() || !validID(toolCallID) {
 		return fmt.Errorf("invalid dialog binding")
 	}
+	publishedDigest, err := dialogRequestDigest(req)
+	if err != nil {
+		return fmt.Errorf("invalid dialog content")
+	}
 	return s.transaction(now, func(state *State) error {
 		r, ok := state.Requests[requestID]
 		if !ok || r.ToolCallID != toolCallID || r.Status != Pending {
@@ -419,11 +423,11 @@ func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog
 		if err != nil || toolDigest != r.ToolDigest {
 			return fmt.Errorf("dialog tool input differs from the classified call")
 		}
-		if r.DialogID != "" || r.DialogBinding != "" {
-			if r.DialogID != req.ID || r.DialogBinding != bindingName {
-				return fmt.Errorf("request already has a different dialog")
-			}
-			return nil
+		if (r.DialogID != "" || r.DialogBinding != "") && (r.DialogID != req.ID || r.DialogBinding != bindingName) {
+			return fmt.Errorf("request already has a different dialog")
+		}
+		if r.DialogDigest != "" && r.DialogDigest != publishedDigest {
+			return fmt.Errorf("dialog content differs from the bound request")
 		}
 		dir, err := dialog.DirRead(bindingName)
 		if err != nil {
@@ -437,7 +441,7 @@ func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog
 			stored.ApprovalRequest != requestID || stored.ToolCallID != toolCallID) {
 			return fmt.Errorf("dialog does not match the original receiver request")
 		}
-		r.DialogID, r.DialogBinding = req.ID, bindingName
+		r.DialogID, r.DialogBinding, r.DialogDigest = req.ID, bindingName, publishedDigest
 		state.Requests[requestID] = r
 		return nil
 	})

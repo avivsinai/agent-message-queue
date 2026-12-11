@@ -162,7 +162,51 @@ func TestPermissionModeAllowListOnTerminalFailure(t *testing.T) {
 	}
 }
 
-func TestApprovalWithoutStoredToolFailsClosed(t *testing.T) {
+func TestApprovalReuseRejectsModeSwitchBetweenAskingModes(t *testing.T) {
+	for _, active := range []bool{true, false} {
+		for _, modes := range [][2]string{{"default", "acceptEdits"}, {"acceptEdits", "default"}} {
+			t.Run(modes[0]+"-to-"+modes[1], func(t *testing.T) {
+				s := newTestStore(t)
+				call := classified("asking-mode-switch")
+				call.PermissionMode = modes[0]
+				first, err := s.Prepare(call, testTime)
+				if err != nil {
+					t.Fatal(err)
+				}
+				approve(t, s, call, first.RequestID, dialog.ByBuzz)
+				forcePermissionMode(t, s, first.RequestID, modes[1], testTime.Add(4*time.Second))
+				if !active {
+					if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(5*time.Second)); err != nil {
+						t.Fatal(err)
+					}
+					call = classified("asking-mode-switch-retry")
+					call.PermissionMode = modes[0]
+				}
+				auth, err := s.Prepare(call, testTime.Add(6*time.Second))
+				if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" {
+					t.Fatalf("active=%t mode switch = %+v, %v", active, auth, err)
+				}
+			})
+		}
+	}
+}
+
+func TestPendingApprovalRejectsNoPromptReuse(t *testing.T) {
+	s := newTestStore(t)
+	call := classified("pending-no-prompt")
+	first, err := s.Prepare(call, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forcePermissionMode(t, s, first.RequestID, "bypassPermissions", testTime.Add(time.Second))
+	call.PermissionMode = "bypassPermissions"
+	auth, err := s.Prepare(call, testTime.Add(2*time.Second))
+	if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" {
+		t.Fatalf("pending no-prompt reuse = %+v, %v", auth, err)
+	}
+}
+
+func TestLegacyMissingToolExpiresWithoutWedgingStore(t *testing.T) {
 	s := newTestStore(t)
 	call := classified("legacy-missing-tool")
 	first, err := s.Prepare(call, testTime)
@@ -189,10 +233,13 @@ func TestApprovalWithoutStoredToolFailsClosed(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if auth, err := s.Prepare(classified("legacy-missing-tool-retry"), testTime.Add(4*time.Second)); err == nil || auth.Decision == gate.Allow {
-		t.Fatalf("legacy reuse = %+v, %v", auth, err)
+	if auth, err := s.Prepare(classified("legacy-missing-tool-retry"), testTime.Add(4*time.Second)); err != nil || auth.Decision != gate.Ask {
+		t.Fatalf("fresh request after legacy expiry = %+v, %v", auth, err)
 	}
-	if auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(4*time.Second)); err == nil || auth.Decision == gate.Allow {
-		t.Fatalf("legacy resolution = %+v, %v", auth, err)
+	if request, err := s.View(first.RequestID, testTime.Add(4*time.Second)); err != nil || request.Status != Expired {
+		t.Fatalf("legacy request = %+v, %v", request, err)
+	}
+	if auth, _ := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(4*time.Second)); auth.Decision == gate.Allow {
+		t.Fatalf("legacy resolution = %+v", auth)
 	}
 }

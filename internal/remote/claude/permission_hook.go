@@ -293,7 +293,11 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		_, _ = fmt.Fprintf(os.Stderr, "gate permission: %v\n", err)
 		reason := "one-way approval could not be verified"
 		if approval != nil {
-			_, _, reason = approval.deny(reason, h.now())
+			// A hook that failed to bind another hook's dialog must not deny
+			// the reservation that is still waiting for that owner.
+			if approval.request.DialogID == "" || approval.request.DialogID == req.ID {
+				_, _, reason = approval.deny(reason, h.now())
+			}
 			approval.Close()
 		}
 		_ = writeDecision(stdout, valueDeny, nil, nil, reason)
@@ -312,6 +316,10 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	}
 	deadline := opened.Add(permissionHookTimeout * time.Second)
 	reason := "" // why the deadline expires, when it is not the installed timeout
+	if approval != nil && approval.request.ExpiresAt.Before(deadline) {
+		deadline = approval.request.ExpiresAt
+		reason = "one-way approval expired"
+	}
 	wait := h.poll
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
@@ -399,6 +407,12 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 				// answer again, and keep waiting.
 				_ = dialog.RejectAnswer(dir, req.ID)
 			default:
+				if approval != nil && !h.now().Before(approval.request.ExpiresAt) {
+					expire("one-way approval expired")
+					denyPending("one-way approval expired")
+					_ = writeDecision(stdout, valueDeny, nil, nil, "one-way approval expired")
+					return 0
+				}
 				outcome := dialog.OutcomeAllowed
 				if opt.Deny {
 					outcome = dialog.OutcomeDenied
@@ -448,7 +462,11 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		}
 		if !h.now().Before(deadline) {
 			expire(reason)
-			denyPending("one-way approval timed out; retry the tool")
+			denial := "one-way approval timed out; retry the tool"
+			if reason == "one-way approval expired" {
+				denial = reason
+			}
+			denyPending(denial)
 			return 0
 		}
 		select {

@@ -129,11 +129,15 @@ policy within the TTL can reuse its failed approval. A verified late owner
 denial closes an idle approved request instead of leaving retries open.
 Every initial resolution and reuse checks the Buzz or linked-owner evidence.
 The dialog request must carry the same approval-request ID, original tool-call
-ID, session, harness, and tool. The approval stores the expected tool, a SHA-256
-digest of the owner public key, the owner channel, and digests of any linked
-credential and document. All must match the current evidence. Deleted, altered,
-revoked, mismatched, or legacy evidence without these fields denies and records
-the reason. Raw owner keys and credential IDs are not stored.
+ID, session, harness, tool, and a SHA-256 digest of the complete published
+dialog request, including its text and options. The approval stores the expected
+tool, a SHA-256 digest of the owner public key, the owner channel, and digests
+of any linked credential and document. All must match the current evidence.
+Deleted, altered, revoked, or mismatched evidence denies and records the reason.
+Raw owner keys, credential IDs, and dialog text are not stored in gate state.
+Records written before these binding fields were required expire individually
+when loaded. They cannot approve or reuse an action and do not block unrelated
+requests. Other malformed state still fails closed.
 Terminal started-failure reuse instead requires the current terminal approval
 attempt, because that path has no separate owner-resolution file. A refused
 reuse keeps the prior approved record until its TTL; later exact retries deny
@@ -141,8 +145,10 @@ and do not open a replacement request.
 
 A real Claude `PermissionRequest` has no `tool_use_id`. AMQ binds it only when
 exactly one pending reservation matches the actor, session, harness, and tool
-digest. Zero or multiple matching reservations deny. Check `amq gate status`
-for adapters outside Claude.
+digest. Expired undecided requests are not candidates. Zero or multiple matching
+reservations deny. The receiver binds the final request before publishing it
+once, never publishes an expired reservation, and closes the dialog when the
+reservation TTL expires. Check `amq gate status` for adapters outside Claude.
 
 Success spends the approval. `PostToolUseFailure` is the harness evidence that
 an exact reserved execution started and then failed, so the same fingerprint

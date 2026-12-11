@@ -155,9 +155,9 @@ const (
 	// (the passkey-signed answer record). Set on resolutions, not answers:
 	// an answer the owner typed still says by.
 	ByLink = "link"
-	// ByBoard records an owner decision made through an already-authenticated
-	// board owner-action handler. The actiongate binds its receipt to the
-	// exact pending request and tool call; this string alone is not evidence.
+	// ByBoard marks a decision made through an authenticated board handler.
+	// The gate receiver rejects board-originated decisions; this string alone
+	// is not evidence.
 	ByBoard = "board"
 )
 
@@ -274,12 +274,23 @@ func ReadOwner(bindingName string) (Owner, error) {
 		return Owner{}, err
 	}
 	var o Owner
-	found, err := readJSON(filepath.Join(root, bindingName, ownerFile), &o)
-	switch {
-	case err != nil:
+	path := filepath.Join(root, bindingName, ownerFile)
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return Owner{}, os.ErrNotExist
+		}
+	}
+	f, _, err := fsq.OpenRegularNoFollowBounded(path, maxFileBytes)
+	if err != nil {
 		return Owner{}, err
-	case !found:
-		return Owner{}, os.ErrNotExist
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return Owner{}, err
+	}
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return Owner{}, err
 	}
 	return o, nil
 }

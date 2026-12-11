@@ -1,15 +1,33 @@
 package board
 
 import (
+	"regexp"
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+)
+
+// The Team face historically accepted shorter HTTP authorization tokens and
+// AKIA-shaped strings embedded in longer words. Keep those masks when using
+// the stricter shared gate redactor so the public page never reveals more
+// than the previous implementation did.
+var (
+	teamAuthorizationCompatibilityPattern = regexp.MustCompile(`(?i)\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}`)
+	teamAccessKeyCompatibilityPattern     = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
 )
 
 // teamMaskText applies the reference Team message-face redactions after
 // bounding text. Verification uses the stored evidence; only this copy is changed.
 func teamMaskText(text string) string {
 	text = gate.RedactSharedSecrets(text, "[hidden]")
+	text = teamAuthorizationCompatibilityPattern.ReplaceAllStringFunc(text, func(match string) string {
+		token := match[strings.LastIndex(match, " ")+1:]
+		if token == strings.ToLower(token) && !strings.ContainsAny(token, "0123456789=+/._~-") {
+			return match
+		}
+		return "[hidden]"
+	})
+	text = teamAccessKeyCompatibilityPattern.ReplaceAllString(text, "[hidden]")
 	var out strings.Builder
 	last, start := 0, 0
 	for i := 0; i <= len(text); i++ {

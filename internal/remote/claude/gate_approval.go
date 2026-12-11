@@ -82,6 +82,9 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	g.identity.ToolCallID = request.ToolCallID
 	g.request = request
+	if request.Status == actiongate.Expired {
+		return g, fmt.Errorf("one-way approval expired")
+	}
 	if scope.readErr != nil {
 		return g, scope.readErr
 	}

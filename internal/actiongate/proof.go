@@ -46,10 +46,25 @@ func ownerEvidenceRefusalReason(err error) string {
 	}
 }
 
+func dialogRequestDigest(request dialog.Request) (string, error) {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(sum(raw)), nil
+}
+
 func validateOwnerDecisionForRequest(proof ownerDecision, request Request) error {
+	publishedDigest, err := dialogRequestDigest(proof.Dialog)
+	if err != nil {
+		return fmt.Errorf("%w: dialog content cannot be encoded", errOwnerEvidenceMalformed)
+	}
 	if proof.Dialog.ID != request.DialogID || proof.Dialog.Session != request.HarnessSession ||
 		proof.Dialog.Harness != request.Harness || proof.Dialog.Tool != request.ToolName {
 		return fmt.Errorf("%w: dialog identity changed", errOwnerEvidenceMismatch)
+	}
+	if request.DialogDigest == "" || publishedDigest != request.DialogDigest {
+		return fmt.Errorf("%w: dialog content changed", errOwnerEvidenceMismatch)
 	}
 	if request.OwnerKeyDigest != "" && proof.OwnerKeyDigest != request.OwnerKeyDigest ||
 		request.OwnerChannel != "" && proof.OwnerChannel != request.OwnerChannel ||

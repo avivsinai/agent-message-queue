@@ -301,7 +301,7 @@ func TestApprovalReuseRejectsChangedOwnerIdentity(t *testing.T) {
 	}
 }
 
-func TestApprovalWithoutOwnerIdentityFailsClosed(t *testing.T) {
+func TestLegacyOwnerIdentityExpiresWithoutWedgingStore(t *testing.T) {
 	s, _, first, _, _ := failedBuzzApproval(t)
 	path := filepath.Join(s.root.Base(), statePath)
 	raw, err := os.ReadFile(path)
@@ -322,8 +322,87 @@ func TestApprovalWithoutOwnerIdentityFailsClosed(t *testing.T) {
 	if err := os.WriteFile(path, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if auth, err := s.Prepare(classified("legacy-owner-retry"), testTime.Add(5*time.Second)); err == nil || auth.Decision == gate.Allow {
-		t.Fatalf("legacy owner identity = %+v, %v", auth, err)
+	if auth, err := s.Prepare(classified("legacy-owner-retry"), testTime.Add(5*time.Second)); err != nil || auth.Decision != gate.Ask {
+		t.Fatalf("fresh request after legacy owner expiry = %+v, %v", auth, err)
+	}
+	if request, err := s.View(first.RequestID, testTime.Add(5*time.Second)); err != nil || request.Status != Expired {
+		t.Fatalf("legacy owner request = %+v, %v", request, err)
+	}
+}
+
+func TestApprovalReuseRejectsSymlinkOwnerEvidence(t *testing.T) {
+	for _, dangling := range []bool{false, true} {
+		t.Run(map[bool]string{false: "linked", true: "dangling"}[dangling], func(t *testing.T) {
+			s, _, _, dir, _ := failedBuzzApproval(t)
+			path := filepath.Join(dir, "owner.json")
+			target := filepath.Join(t.TempDir(), "owner.json")
+			if !dangling {
+				raw, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(target, raw, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			auth, err := s.Prepare(classified("symlink-owner-retry"), testTime.Add(5*time.Second))
+			if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" {
+				t.Fatalf("symlink owner evidence = %+v, %v", auth, err)
+			}
+		})
+	}
+}
+
+func TestResolveOwnerRejectsChangedDialogContent(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		edit func(map[string]any)
+	}{
+		{name: "text", edit: func(m map[string]any) { m["text"] = "Run: gh pr view 42" }},
+		{name: "complete", edit: func(m map[string]any) { m["complete"] = true }},
+		{name: "free text", edit: func(m map[string]any) { m["free_text"] = true }},
+		{name: "options", edit: func(m map[string]any) {
+			m["options"] = append(m["options"].([]any), map[string]any{"n": 3, "label": "Allow all", "value": "allow", "scope": "session"})
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s := newTestStore(t)
+			call := classified("changed-dialog-content")
+			first, err := s.Prepare(call, testTime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := openDialog(t, s, call, first.RequestID, dialog.ByBuzz, testTime.Add(time.Second))
+			id := mustDialogID(t, s, first.RequestID)
+			path := filepath.Join(dir, "requests", id+".json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored map[string]any
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				t.Fatal(err)
+			}
+			test.edit(stored)
+			raw, err = json.Marshal(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			resolveDialog(t, dir, id, dialog.ByBuzz, true, testTime.Add(2*time.Second))
+			auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second))
+			if err != nil || auth.Decision != gate.Deny {
+				t.Fatalf("changed dialog %s = %+v, %v", test.name, auth, err)
+			}
+		})
 	}
 }
 

@@ -225,6 +225,25 @@ func TestDeniedAndChangedInputNeverReuseApproval(t *testing.T) {
 	}
 }
 
+func TestExpiredUndecidedRequestDoesNotBlockNextDialog(t *testing.T) {
+	s := newTestStore(t)
+	first := classified("expired-dialog-first")
+	if _, err := s.Prepare(first, testTime); err != nil {
+		t.Fatal(err)
+	}
+	later := testTime.Add(2 * time.Hour)
+	second := classified("expired-dialog-second")
+	if auth, err := s.Prepare(second, later); err != nil || auth.Decision != gate.Ask {
+		t.Fatalf("second request = %+v, %v", auth, err)
+	}
+	identity := second.toolIdentity()
+	identity.ToolCallID = ""
+	request, found, err := s.PendingDialog(identity, later.Add(time.Second))
+	if err != nil || !found || request.ToolCallID != second.ToolCallID {
+		t.Fatalf("second pending dialog = %+v, %t, %v", request, found, err)
+	}
+}
+
 func TestPendingRejectsAnotherCallAndUnverifiedBuzz(t *testing.T) {
 	s := newTestStore(t)
 	first, err := s.Prepare(classified("tool-1"), testTime)
