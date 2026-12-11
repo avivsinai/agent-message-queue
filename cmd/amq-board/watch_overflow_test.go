@@ -44,13 +44,10 @@ func TestWatchOverflowReconcilesImmediatelyAndResumes(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.log = func(format string, args ...any) { t.Logf(format, args...) }
 	firstPass := make(chan struct{})
-	secondPass := make(chan struct{})
 	var passes atomic.Int32
 	s.acquire = func(context.Context) (board.Snapshot, error) {
 		if passes.Add(1) == 1 {
 			close(firstPass)
-		} else {
-			close(secondPass)
 		}
 		return state, nil
 	}
@@ -72,7 +69,6 @@ func TestWatchOverflowReconcilesImmediatelyAndResumes(t *testing.T) {
 		t.Fatalf("initial wait = %s after %d passes", got.delay, got.passes)
 	}
 	watches.Load().errors <- fmt.Errorf("native watch: %w", dirwatch.ErrOverflow)
-	<-secondPass
 	if got := <-delays; got.delay != watchFloorGap || got.passes != 2 {
 		cancel()
 		t.Fatalf("post-reconciliation wait = %s after %d passes", got.delay, got.passes)
