@@ -45,7 +45,7 @@ run_case() {
     FAKE_PUBLISH_MODE="$publish_mode" \
     FAKE_STATE_DIR="$case_dir/state" \
     FAKE_CASE="$name" \
-    "$SCRIPT" 0.57.0 "$alias_from" >"$case_dir/stdout" 2>"$case_dir/stderr"; then
+    /bin/bash "$SCRIPT" 0.57.0 "$alias_from" >"$case_dir/stdout" 2>"$case_dir/stderr"; then
     status=0
   else
     status=$?
@@ -235,10 +235,6 @@ printf '%s' "$status"
 FAKE
 
 run_case fresh fresh fresh success "" 3
-# PR #2260 review: Bash 3.2 must accept response-header comparisons.
-bash32_version_output="$(/bin/bash "$SCRIPT" 2>&1 || true)"
-grep -Fq "version '' is not semver" <<<"$bash32_version_output" ||
-  fail "publisher does not run with macOS Bash 3.2"
 # The unscoped v0.250.0 publish failed when the registry omitted its publisher handle.
 grep -Fq -- '--name @avivsinai/amq-spec ' "$TEST_ROOT/fresh/state/npx.log" ||
   fail "publish did not specify the canonical skill name"
