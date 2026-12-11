@@ -3,6 +3,7 @@ package claude
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,6 +140,110 @@ func approvalFixture(t *testing.T, cwd, command string) (string, string, string,
 	return home, dir, transcript, string(input)
 }
 
+func TestGateDialogPublishesOnceAfterBinding(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	published := 0
+	h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
+	h.openDialog = func(dir string, req dialog.Request) error {
+		published++
+		if req.ApprovalRequest == "" || req.ToolCallID == "" {
+			return fmt.Errorf("dialog published without approval identity")
+		}
+		scope, err := openGateScope(home, "fixture-session")
+		if err != nil {
+			return err
+		}
+		defer scope.Close()
+		requests, err := scope.Store().List(time.Now())
+		if err != nil {
+			return err
+		}
+		for _, request := range requests {
+			if request.ID == req.ApprovalRequest && (request.DialogID != req.ID || request.ToolCallID != req.ToolCallID) {
+				return fmt.Errorf("dialog published before its reservation was bound")
+			}
+		}
+		return dialog.Open(dir, req)
+	}
+	var output bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		h.run(strings.NewReader(input), &output, make(chan struct{}))
+		close(done)
+	}()
+	request := openRequest(t, dir)
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("gate permission hook did not end")
+	}
+	if published != 1 || decisionOf(t, output.String())["behavior"] != "allow" {
+		t.Fatalf("publications = %d, output = %q", published, output.String())
+	}
+}
+
+func TestGateBindingFailurePublishesNothing(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	var in permissionInput
+	if err := json.Unmarshal([]byte(input), &in); err != nil {
+		t.Fatal(err)
+	}
+	scope, err := openGateScope(home, in.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := actiongate.ToolIdentity{Actor: scope.actor, Session: in.SessionID, Harness: harnessClaude, ToolName: in.ToolName, Input: in.ToolInput}
+	request, found, err := scope.Store().PendingDialog(identity, time.Now())
+	if err != nil || !found {
+		t.Fatalf("pending dialog = %+v, %t, %v", request, found, err)
+	}
+	identity.ToolCallID = request.ToolCallID
+	options, _ := dialogOptions(in)
+	existing := dialog.Request{ID: dialog.NewID(), Harness: harnessClaude, Session: in.SessionID, Tool: in.ToolName,
+		Options: options, ApprovalRequest: request.ID, ToolCallID: request.ToolCallID}
+	if _, err := scope.Store().BindTool(identity, "gate-native", existing, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	scope.Close()
+	published := 0
+	h := permissionHook{now: time.Now, poll: 5 * time.Millisecond, openDialog: func(dir string, req dialog.Request) error {
+		published++
+		return dialog.Open(dir, req)
+	}}
+	var output bytes.Buffer
+	if code := h.run(strings.NewReader(input), &output, make(chan struct{})); code != 0 {
+		t.Fatalf("permission exit = %d", code)
+	}
+	open, err := dialog.Requests(dir)
+	if err != nil || published != 0 || len(open) != 0 {
+		t.Fatalf("binding failure published %d dialogs, open = %+v, %v", published, open, err)
+	}
+}
+
+func TestGatePublicationFailureClosesDialog(t *testing.T) {
+	_, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	h := permissionHook{now: time.Now, poll: 5 * time.Millisecond, openDialog: func(dir string, req dialog.Request) error {
+		if err := dialog.Open(dir, req); err != nil {
+			return err
+		}
+		return fmt.Errorf("injected publication failure")
+	}}
+	var output bytes.Buffer
+	if code := h.run(strings.NewReader(input), &output, make(chan struct{})); code != 0 {
+		t.Fatalf("permission exit = %d", code)
+	}
+	open, err := dialog.Requests(dir)
+	if err != nil || len(open) != 0 {
+		t.Fatalf("publication failure left open dialogs = %+v, %v", open, err)
+	}
+}
+
 func TestGateNoPromptPermissionModeDeniesWithoutDialog(t *testing.T) {
 	home, dir := externalGateFixture(t)
 	cwd := t.TempDir()
@@ -212,6 +317,14 @@ func TestGateMissingOrUnknownPermissionModeFailsClosed(t *testing.T) {
 	}
 }
 
+func requireNoGateDialog(t *testing.T, dir string) {
+	t.Helper()
+	requests, err := dialog.Requests(dir)
+	if err != nil || len(requests) != 0 {
+		t.Fatalf("open gate dialogs = %+v, %v", requests, err)
+	}
+}
+
 func TestGatePermissionAcceptsOnlyExactAllowOnceEvidence(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
@@ -240,13 +353,10 @@ func TestGatePermissionDeniesCallWithoutAReservation(t *testing.T) {
 	}
 	input = strings.Replace(input, "gh pr merge 42", "gh pr merge 43", 1)
 	wait := runHook(t, input)
-	request := openRequest(t, dir)
-	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
-		t.Fatal(err)
-	}
 	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
 		t.Fatalf("unreserved call decision = %v", decision)
 	}
+	requireNoGateDialog(t, dir)
 	requests := pendingGateRequests(t, home)
 	if len(requests) != 1 || requests[0].Status != actiongate.Pending || requests[0].DialogID != "" {
 		t.Fatalf("unreserved call consumed another reservation: %+v", requests)
@@ -320,13 +430,10 @@ func TestGatePermissionDeniesAmbiguousPendingCalls(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait := runHook(t, input)
-	request := openRequest(t, dir)
-	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
-		t.Fatal(err)
-	}
 	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
 		t.Fatalf("ambiguous call decision = %v", decision)
 	}
+	requireNoGateDialog(t, dir)
 	requests := pendingGateRequests(t, home)
 	if len(requests) != 2 || requests[0].DialogID != "" || requests[1].DialogID != "" {
 		t.Fatalf("ambiguous call bound an approval: %+v", requests)
@@ -354,13 +461,10 @@ func TestGatePermissionRefusesAmbiguousStateWithUnreadablePolicy(t *testing.T) {
 				t.Fatal(err)
 			}
 			wait := runHook(t, input)
-			request := openRequest(t, dir)
-			if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
-				t.Fatal(err)
-			}
 			if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
 				t.Fatalf("uncertain reservation state gave %v", decision)
 			}
+			requireNoGateDialog(t, dir)
 		})
 	}
 }
@@ -376,13 +480,10 @@ func TestGatePermissionRefusesUnreadablePolicyBeforeOwnerChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	wait := runHook(t, input)
-	request := openRequest(t, dir)
-	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
-		t.Fatal(err)
-	}
 	if decision := decisionOf(t, wait()); decision["behavior"] != "deny" {
 		t.Fatalf("unreadable policy decision = %v", decision)
 	}
+	requireNoGateDialog(t, dir)
 	records := pendingGateRequests(t, home)
 	if len(records) != 1 || records[0].Status != actiongate.Denied || records[0].EvidenceChannel != "" {
 		t.Fatalf("unreadable policy record = %+v", records)

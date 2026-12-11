@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log"
 	"time"
 
@@ -396,9 +397,9 @@ func refuseApprovalReuse(state *State, r Request, call Call, fingerprint string,
 		RequestID: r.ID, AttemptID: a.ID, Fingerprint: fingerprint, ExpiresAt: r.ExpiresAt}, nil
 }
 
-// BindDialog attaches a freshly opened trusted dialog to the pending request.
-// It supplies no decision. The dialog reader verifies that the opened request
-// exactly matches the supplied receiver request before storing its identity.
+// BindDialog attaches an exact receiver request to the pending reservation.
+// It supplies no decision and may precede publication. If a request file
+// already exists, its identity must match the supplied request.
 func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog.Request, input json.RawMessage, now time.Time) error {
 	if now.IsZero() || !validID(toolCallID) {
 		return fmt.Errorf("invalid dialog binding")
@@ -429,11 +430,11 @@ func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog
 			return err
 		}
 		_, stored, _, _, err := dialog.Lookup(dir, req.ID)
-		if err != nil {
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		if stored.ID != req.ID || stored.Harness != req.Harness || stored.Session != req.Session || stored.Tool != req.Tool ||
-			stored.ApprovalRequest != requestID || stored.ToolCallID != toolCallID {
+		if err == nil && (stored.ID != req.ID || stored.Harness != req.Harness || stored.Session != req.Session || stored.Tool != req.Tool ||
+			stored.ApprovalRequest != requestID || stored.ToolCallID != toolCallID) {
 			return fmt.Errorf("dialog does not match the original receiver request")
 		}
 		r.DialogID, r.DialogBinding = req.ID, bindingName

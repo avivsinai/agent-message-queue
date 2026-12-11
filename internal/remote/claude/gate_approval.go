@@ -23,7 +23,7 @@ type gateApproval struct {
 	request  actiongate.Request
 }
 
-func openGateApproval(home string, in permissionInput, name string, req dialog.Request, now time.Time) (*gateApproval, error) {
+func openGateApproval(home string, in permissionInput, name string, req dialog.Request, now time.Time, publish func(dialog.Request) error) (*gateApproval, error) {
 	// A PermissionRequest runs for many reasons unrelated to this gate. Do not
 	// make its legacy behavior depend on actiongate roots or queue pins.
 	policy, policyErr := gateconfig.ForHook(home)
@@ -82,24 +82,6 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	g.identity.ToolCallID = request.ToolCallID
 	g.request = request
-	if name != "" && request.Status != actiongate.Expired {
-		if err := scope.verifyBinding(name, in.SessionID); err != nil {
-			return g, err
-		}
-		req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
-		dir, err := dialog.DirRead(name)
-		if err != nil {
-			return g, err
-		}
-		if err := dialog.Open(dir, req); err != nil {
-			return g, err
-		}
-		request, err = scope.Store().BindTool(g.identity, name, req, now)
-		if err != nil {
-			return g, err
-		}
-		g.request = request
-	}
 	if scope.readErr != nil {
 		return g, scope.readErr
 	}
@@ -108,6 +90,23 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 	}
 	if scope.policy.Enabled && scope.policyRoot != "" && !scope.queue {
 		return g, fmt.Errorf("gate root has no authenticated queue scope")
+	}
+	req.ApprovalRequest, req.ToolCallID = request.ID, request.ToolCallID
+	if name != "" && request.Status != actiongate.Expired {
+		if err := scope.verifyBinding(name, in.SessionID); err != nil {
+			return g, err
+		}
+		request, err = scope.Store().BindTool(g.identity, name, req, now)
+		if err != nil {
+			return g, err
+		}
+		g.request = request
+	}
+	if publish == nil {
+		return g, fmt.Errorf("approval dialog publisher is unavailable")
+	}
+	if err := publish(req); err != nil {
+		return g, err
 	}
 	return g, nil
 }

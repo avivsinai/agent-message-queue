@@ -134,6 +134,14 @@ type permissionHook struct {
 	maxPoll    time.Duration
 	parentGone func() bool // nil: no parent check
 	bind       Binder      // nil: a session no binding serves answers in the terminal
+	openDialog func(string, dialog.Request) error
+}
+
+func (h permissionHook) open(dir string, req dialog.Request) error {
+	if h.openDialog != nil {
+		return h.openDialog(dir, req)
+	}
+	return dialog.Open(dir, req)
 }
 
 // RunPermissionHook is the hook body. done closes when the process gets
@@ -266,17 +274,22 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	if in.AgentID != "" && watch.found() {
 		atOpen, metaAtOpen = readSubagentMeta(watch.path, in.AgentID)
 	}
-	if dialog.Open(dir, req) != nil {
-		return 0
-	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gate user home: %v\n", err)
 		_ = writeDecision(stdout, valueDeny, nil, nil, "one-way approval state is unavailable")
 		return 0
 	}
-	approval, err := openGateApproval(home, in, name, req, opened)
+	approval, err := openGateApproval(home, in, name, req, opened, func(req dialog.Request) error { return h.open(dir, req) })
+	if approval == nil && err == nil {
+		if err := h.open(dir, req); err != nil {
+			return 0
+		}
+	}
 	if err != nil {
+		if phase, _, _, _, lookupErr := dialog.Lookup(dir, req.ID); lookupErr == nil && phase != dialog.PhaseResolved {
+			_, _ = dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeExpired, Label: "approval could not be verified", By: dialog.ByTimeout, At: h.now().UTC()})
+		}
 		_, _ = fmt.Fprintf(os.Stderr, "gate permission: %v\n", err)
 		reason := "one-way approval could not be verified"
 		if approval != nil {
