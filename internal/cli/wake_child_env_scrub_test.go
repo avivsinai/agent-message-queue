@@ -5,6 +5,7 @@ package cli
 import (
 	"os"
 	"os/exec"
+	"strings"
 	"testing"
 )
 
@@ -82,6 +83,18 @@ func TestWakeChildEnvScrubbed(t *testing.T) {
 			if kv != "AM_ROOT=/tmp/amq-root" {
 				t.Fatalf("wakeCommandEnv did not set AM_ROOT to the provided root: got %s", kv)
 			}
+		}
+	}
+}
+
+func TestWakeInjectorEnvironmentRetainsCoopTmuxServer(t *testing.T) {
+	parent := []string{"PATH=/usr/bin:/bin", "TMUX=/private/tmp/coop.sock,1,0", "TMUX_PANE=%7"}
+	env := scrubWakeChildEnv(parent)
+	for _, want := range []string{"TMUX=/private/tmp/coop.sock,1,0", "TMUX_PANE=%7"} {
+		key, _, _ := strings.Cut(want, "=")
+		value, ok := lookupEnv(env, key)
+		if !ok || key+"="+value != want {
+			t.Fatalf("injector environment = %v, want %s", env, want)
 		}
 	}
 }

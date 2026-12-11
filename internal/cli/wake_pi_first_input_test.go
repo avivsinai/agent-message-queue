@@ -5,6 +5,7 @@ package cli
 import (
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -178,8 +179,13 @@ func TestPiFirstInputWaitStopsWithWake(t *testing.T) {
 
 func TestPiTmuxProbeBoundsHungCommand(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\nsleep 2\n"), 0o700); err != nil {
+	script := "#!/bin/sh\ncase \"$1\" in warmup) exit 0;; esac\nsleep 2\n"
+	path := filepath.Join(dir, "tmux")
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if err := exec.Command(path, "warmup").Run(); err != nil {
+		t.Fatalf("warm hung fake tmux: %v", err)
 	}
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("TMUX", "socket,1,0")
@@ -226,6 +232,23 @@ func TestPiInputPromptVisible(t *testing.T) {
 				t.Fatalf("piInputPromptVisible() = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestPiNativeReadyRequiresRealOwnerProof(t *testing.T) {
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_PANE", "")
+	cfg := &wakeConfig{
+		wakeOwner: &wakeOwner{PID: 1},
+		piBridgeLivenessRead: func(time.Time) (wakePiBridgeLiveness, bool) {
+			return wakePiBridgeLiveness{
+				PID: os.Getpid(), Generation: "generation", Surface: "tui", Doorbell: true,
+			}, true
+		},
+	}
+	ready, err := cfg.piInputPromptReady()
+	if ready || err == nil {
+		t.Fatalf("bridge with a different real owner released readiness: ready=%v err=%v", ready, err)
 	}
 }
 
@@ -324,6 +347,8 @@ func installStaticPiTmux(t *testing.T, tty, text string) string {
 	script := `#!/bin/sh
 set -eu
 case "$1" in
+warmup)
+  ;;
 display-message)
   printf '%s\n' "$PI_TEST_TTY"
   ;;
@@ -347,6 +372,9 @@ esac
 	t.Setenv("TMUX_PANE", "%42")
 	t.Setenv("PI_TEST_TTY", tty)
 	t.Setenv("PI_TEST_CALLS", calls)
+	if err := exec.Command(path, "warmup").Run(); err != nil {
+		t.Fatalf("warm fake tmux: %v", err)
+	}
 	t.Setenv("PI_TEST_TEXT", text)
 	return calls
 }
@@ -361,6 +389,8 @@ func installDelayedPiTmux(t *testing.T, tty string) string {
 	script := `#!/bin/sh
 set -eu
 case "$1" in
+warmup)
+  ;;
 display-message)
   printf '%s\n' "$PI_TEST_TTY"
   ;;
@@ -388,6 +418,9 @@ esac
 	t.Setenv("TMUX_PANE", "%42")
 	t.Setenv("PI_TEST_TTY", tty)
 	t.Setenv("PI_TEST_CALLS", calls)
+	if err := exec.Command(path, "warmup").Run(); err != nil {
+		t.Fatalf("warm delayed fake tmux: %v", err)
+	}
 	return calls
 }
 
