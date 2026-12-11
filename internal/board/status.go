@@ -52,25 +52,6 @@ const (
 	statusMissingAskLink    = "ask_opener_id_unavailable"
 )
 
-// SHORTCUT: remove when claude-gap (public source text for native lists) merges.
-func publicStatusSource(src SourceView) SourceView {
-	redact := func(detail string) string {
-		parts := strings.Split(detail, "; ")
-		for i, part := range parts {
-			switch {
-			case strings.HasPrefix(part, unboundClaudeListPrefix):
-				parts[i] = "unbound native task list"
-			case strings.HasPrefix(part, BoundClaudeListMissingGap):
-				parts[i] = "bound native list missing or unsupported"
-			}
-		}
-		return strings.Join(parts, "; ")
-	}
-	src.Detail = redact(src.Detail)
-	src.Coverage.Detail = redact(src.Coverage.Detail)
-	return src
-}
-
 // StatusFromModel is the one pure Status projection shared by all faces.
 // problems must come from healthProblems for this same Model and time.
 func StatusFromModel(m Model, problems []Problem) StatusView {
@@ -146,9 +127,7 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 		v.Missing = append(v.Missing, statusMissingTeamRoles)
 	}
 	v.Missing = append(v.Missing, statusMissingLocalFacts, statusMissingAskLink)
-	for _, src := range m.Sources {
-		v.Coverage = append(v.Coverage, publicStatusSource(src))
-	}
+	v.Coverage = append(v.Coverage, m.Sources...)
 	v.CoverageIncomplete = !hasEnabledSources(m.Sources) || slices.ContainsFunc(m.Sources, func(src SourceView) bool {
 		return !statusAbsentTool(src) && sourceReadIncomplete(src, m.Config, m.GeneratedAt)
 	})

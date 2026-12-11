@@ -393,16 +393,18 @@ func ClaimBeadDB(id, db string, known map[string]string) (Action, bool) {
 	return Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: cmd}, true
 }
 
-// BindClaudeList builds the command that binds a Claude task list to this
-// project. A home or list that is empty, holds a control character, or
-// starts with "-" yields no action.
+// BindClaudeList builds an owner command for opaque home and list references.
+// ownerSteps adds the project route. Invalid command fields yield no action.
 func BindClaudeList(home, list string) (Action, bool) {
 	for _, v := range []string{home, list} {
-		if v == "" || hasControl(v) || strings.HasPrefix(v, "-") {
+		if v == "" || hasControl(v) || strings.HasPrefix(v, "-") || strings.HasPrefix(v, "container:") && !claudeContainerRef.MatchString(v) {
 			return Action{}, false
 		}
 	}
-	return newOwnerAction("Bind the Claude task list", "amq-board", "bind-claude-list", "--home", home, "--list", list), true
+	home = claudeBindingRef(claudeHomeRefSource, home)
+	list = claudeBindingRef(claudeTasksSource, list)
+	label := "Bind Claude task list " + list + " in " + home
+	return newOwnerAction(label, "amq-board", "bind-claude-list", "--home", home, "--list", list), true
 }
 
 func newOwnerAction(label string, argv ...string) Action {

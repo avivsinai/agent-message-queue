@@ -397,6 +397,8 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	addNativeMarkerTaskContainers(t, &snapshot)
 	marked := map[string]bool{}
 	retroFaces := nativeRetroReviewFaces(t, &snapshot, marked)
+	unboundResult := Result{UnboundClaudeLists: []ClaudeUnboundList{{Home: "/fixture/private-claude", List: "fixture-private-list"}}}
+	_ = markNativeStrings(reflect.ValueOf(&unboundResult).Elem(), "Snapshot.Input.Results[0].Result", marked)
 	changed := markNativeStrings(reflect.ValueOf(&snapshot).Elem(), "Snapshot", marked)
 	if !changed.CanInterface() {
 		t.Fatal("root marker value is not addressable")
