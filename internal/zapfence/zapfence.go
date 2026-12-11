@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
-	"syscall"
 )
 
 // ErrUnadmitted is returned when a write targets a registered zap slot
@@ -40,15 +39,6 @@ var registry = struct {
 	sync.Mutex
 	holds map[treeID]int
 }{holds: make(map[treeID]int)}
-
-// statID returns the dev+ino of a path, or an error.
-func statID(path string) (treeID, error) {
-	var st syscall.Stat_t
-	if err := syscall.Stat(path, &st); err != nil {
-		return treeID{}, err
-	}
-	return treeID{dev: uint64(st.Dev), ino: st.Ino}, nil
-}
 
 // Hold records that this process holds admission for the family base
 // containing root. It is called by zapgate.Admit after the gate check.
