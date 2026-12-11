@@ -60,7 +60,8 @@ Configuration is owner-only and rejects an agent asserting the reserved
 `user` identity.
 
 A configured Pi terminal accepts only `input` events with `source=interactive`
-in `ctx.mode=tui`, from the serving bridge and known native session. A Claude
+in `ctx.mode=tui`, from the serving bridge and known native session. A nonempty
+`AMQ_PI_SESSION_ID` must equal that native session. A Claude
 terminal must match its live target, instance, native session, and
 `UserPromptSubmit` report. Ordinary prompt and grant handling continues even
 when capture is disabled or fails.
@@ -80,7 +81,10 @@ proof is accepted only from the reserved owner's `outbox/sent`, never from an
 inbox copy alone.
 
 Capture preserves the exact prompt body, including CRLF, trailing spaces,
-Unicode, and a missing final newline. AMQ marshals and parses the complete
+Unicode, and a missing final newline. Claude prompt IPC allows a 6 MiB frame
+for 1 MiB of decoded words with worst-case JSON control escaping. A larger
+report returns an error and the hook warns on stderr without blocking the
+prompt or copying its text. AMQ marshals and parses the complete
 message and checks its words and proof before writing. It then reads the actual
 owner message back and verifies its origin. Every capture is a low-priority,
 passive `event`. Capture notices and errors use event IDs and reasons, not a
@@ -96,12 +100,16 @@ protected by its message ID and filename. Real history deletion is restricted
 to the paths selected by its preview. Pruning validates and stages the complete
 set by same-directory private renames, validates it again, and only then
 removes it. Capture writes and verifies owner input before a separate,
-best-effort prune of at most one record ID per lock hold. Crash recovery
+best-effort batch. It prunes one record ID per lock hold and repeats fresh
+locks until the store is within bounds or its 200 ms housekeeping budget ends.
+One scan is reused while the owner directories and settings stay unchanged.
+A failed record is logged and the next record is attempted. Crash recovery
 accepts only regular files with valid message names. If a new original
 conflicts with a staged copy, recovery parks the conflict under a unique
-hidden name and logs both paths once. `amq doctor` reports the retained
-conflict count, and later captures continue. Agent-authored messages without
-lifecycle context retain ordinary history bounds even when they contain
+hidden name and logs both paths once. A parked copy is removed with its record
+or when it expires. `amq doctor` reports the retained conflict count and names
+`amq cleanup` as the cleanup step. Agent-authored messages without lifecycle
+context retain ordinary history bounds even when they contain
 owner-input-shaped metadata.
 
 Unrelated history is header-scanned. Full record lookup is limited to candidate
@@ -274,10 +282,12 @@ path. **SHORTCUT:** a process that strips every marker is indistinguishable
 from that terminal. The upgrade path is owner evidence accepted only from the
 live owner hook process, never from a shell command.
 
-**SHORTCUT:** a pinned lead's own tool shell can use the Pi receiver to mint
-owner evidence as that lead. This cannot widen the lead to `user` or grant
-execution permission, but it does not prove separate human authorship. The
-upgrade path is capture only from a process the agent cannot drive.
+**SHORTCUT:** a pinned lead's own tool shell can use the Pi receiver or its
+live Claude endpoint to mint owner evidence as that lead. The endpoint is
+mode-0600 and verifies the live binding, but the calling process can supply
+the report. This cannot widen the lead to `user` or grant execution
+permission, and it does not prove separate human authorship. The upgrade
+path is capture only from a process the agent cannot drive.
 
 The lock coordinates storage operations only. It does not promote a raw event,
 modify message text, create an approval, or permit execution. Read-only lookup

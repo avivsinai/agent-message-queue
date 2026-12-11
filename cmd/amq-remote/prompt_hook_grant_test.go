@@ -274,13 +274,13 @@ func TestPromptHookWithItsBudgetSpentCallsNoEndpoint(t *testing.T) {
 	in := claude.PromptHookInput{SessionID: "sess-abc", Mode: "default", StubID: "55555555-5555-4555-8555-555555555511"}
 
 	var out bytes.Buffer
-	reportPrompt(home, in, &out, time.Now().Add(promptHookBudget))
+	reportPrompt(home, in, &out, os.Stderr, time.Now().Add(promptHookBudget))
 	if len(calls) != 1 || out.Len() == 0 {
 		t.Fatalf("with its budget: %d calls, printed %q; want one call and the context", len(calls), out.String())
 	}
 	<-calls
 	out.Reset()
-	reportPrompt(home, in, &out, time.Now())
+	reportPrompt(home, in, &out, os.Stderr, time.Now())
 	if len(calls) != 0 || out.Len() != 0 {
 		t.Fatalf("with its budget spent: %d calls, printed %q; want no call and nothing", len(calls), out.String())
 	}

@@ -165,9 +165,10 @@ type LinkHandler func(ctx context.Context, req LinkRequest) (json.RawMessage, er
 // own cost.
 const LinkRecordBytes = 4<<20 + 64*1024
 
-// PromptRecordBytes admits exact interactive evidence alongside the small
-// ordinary prompt grant report. Every other operation keeps MaxRecordBytes.
-const PromptRecordBytes = 4<<20 + 64*1024
+// PromptRecordBytes admits 1 MiB of decoded interactive words even when JSON
+// escaping expands every byte to a six-byte control escape. Every other
+// operation keeps MaxRecordBytes.
+const PromptRecordBytes = 6<<20 + 64*1024
 
 // linkSlack is added to a link.v1 wait for the client's read deadline.
 const linkSlack = 10 * time.Second
@@ -351,7 +352,7 @@ func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
 	req, n, err := readRecordLimit[Request](conn, max(LinkRecordBytes, PromptRecordBytes))
-	if err == nil && req.Link == nil && req.Prompt == nil && n > MaxRecordBytes {
+	if err == nil && req.Link == nil && (req.Prompt == nil || req.Prompt.Words == "") && n > MaxRecordBytes {
 		err = fmt.Errorf("record exceeds %d bytes", MaxRecordBytes)
 	}
 	if err != nil {
@@ -610,6 +611,9 @@ func Prompt(stateDir string, req PromptRequest, within time.Duration) (PromptRep
 	data, err := json.Marshal(Request{Prompt: &req})
 	if err != nil {
 		return PromptReply{}, err
+	}
+	if len(data) > PromptRecordBytes {
+		return PromptReply{}, fmt.Errorf("prompt report exceeds %d bytes", PromptRecordBytes)
 	}
 	if _, err := conn.Write(append(data, '\n')); err != nil {
 		return PromptReply{}, fmt.Errorf("write prompt report: %w", err)

@@ -8,10 +8,13 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/roster"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func runInstructionConfigure(args []string) error {
@@ -83,6 +86,13 @@ func runInstructionConfigure(args []string) error {
 	defer func() { _ = root.Close() }()
 	if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
 		return err
+	}
+	declarations := roster.For(rootPath, classifyRoot(rootPath))
+	if declarations.AnyPresent() {
+		registration := roster.ClassifyAt(declarations, rootPath, *seat)
+		if registration.Status == registrationUnregistered {
+			return ContextMismatchError("instruction capture seat %q is not registered", *seat)
+		}
 	}
 	cfg, err := instruction.ReadCaptureConfig(root, *seat)
 	if err != nil {
@@ -159,6 +169,9 @@ func runNativeInstructionCapture(args []string, stdin io.Reader) error {
 	}
 	if wire.StubID != "" {
 		return writeJSON(os.Stdout, instruction.CaptureResult{Reason: "amq_granted_stub"})
+	}
+	if pinned := strings.TrimSpace(os.Getenv(sessionguard.PiSessionEnv)); pinned != "" && pinned != wire.NativeSession {
+		return ContextMismatchError("capture native session does not match AMQ_PI_SESSION_ID")
 	}
 	if err := guardOwnerProofWrite(resolveRoot(common.Root), wire.Seat); err != nil {
 		return err

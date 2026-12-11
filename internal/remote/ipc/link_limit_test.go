@@ -11,8 +11,8 @@ import (
 	"time"
 )
 
-// Every operation other than link.v1, which has its documented larger frame,
-// and native prompt evidence keeps the 1 MiB record limit.
+// Every operation other than link.v1 and interactive prompt evidence keeps
+// the 1 MiB record limit. An empty prompt object is not interactive evidence.
 func TestNonLinkRecordOverOneMiBIsRefused(t *testing.T) {
 	dir, err := os.MkdirTemp("", "ipcl")
 	if err != nil {
@@ -33,6 +33,38 @@ func TestNonLinkRecordOverOneMiBIsRefused(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	pad := strings.Repeat("x", MaxRecordBytes)
 	if _, err := conn.Write([]byte(`{"command":{"schema":"amq.remote.command/1","op":"session.list","pad":"` + pad + "\"}}\n")); err != nil {
+		t.Fatal(err)
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resp Response
+	if err := json.Unmarshal(line, &resp); err != nil || resp.Error == nil || resp.Error.Code != "invalid" || !strings.Contains(resp.Error.Message, "exceeds") {
+		t.Fatalf("response %s; want invalid: record exceeds", line)
+	}
+}
+
+func TestEmptyPromptRecordOverOneMiBIsRefused(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ipcl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	srv, err := Listen(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = srv.Serve(ctx) }()
+	conn, err := net.Dial("unix", SocketPath(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	pad := strings.Repeat("x", MaxRecordBytes)
+	if _, err := conn.Write([]byte(`{"prompt":{},"pad":"` + pad + "\"}\n")); err != nil {
 		t.Fatal(err)
 	}
 	line, err := bufio.NewReader(conn).ReadBytes('\n')

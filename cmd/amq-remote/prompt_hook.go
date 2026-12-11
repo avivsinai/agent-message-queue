@@ -1,7 +1,9 @@
 package main
 
 import (
+	"fmt"
 	"io"
+	"os"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
@@ -16,8 +18,9 @@ const promptHookBudget = 4 * time.Second
 // It decides nothing: it reports the prompt (its session, the permission
 // mode the harness gave it, and the stub id when the prompt is a granted
 // stub) to every endpoint that serves the session, and prints the text the
-// first endpoint gives as the prompt's added context. It always returns 0
-// and prints nothing on any error, so a prompt is never blocked.
+// first endpoint gives as the prompt's added context. It always returns 0 so
+// a prompt is never blocked. Report failures warn on stderr without copying
+// prompt text.
 func promptHook(home string, stdin io.Reader, stdout io.Writer, newMessageID func(time.Time) (string, error)) int {
 	defer func() { _ = recover() }()
 	deadline := time.Now().Add(promptHookBudget)
@@ -49,7 +52,7 @@ func promptHook(home string, stdin io.Reader, stdout io.Writer, newMessageID fun
 			in.ObservedAt = at.Format(time.RFC3339Nano)
 		}
 	}
-	reportPrompt(home, in, stdout, deadline)
+	reportPrompt(home, in, stdout, os.Stderr, deadline)
 	return 0
 }
 
@@ -58,7 +61,7 @@ func promptHook(home string, stdin io.Reader, stdout io.Writer, newMessageID fun
 // one deadline of the hook's run: the discovery of the endpoints spends it
 // too, and every call gets only what is left, so once it is used up no call
 // is made and nothing is printed.
-func reportPrompt(home string, in claude.PromptHookInput, stdout io.Writer, deadline time.Time) {
+func reportPrompt(home string, in claude.PromptHookInput, stdout, stderr io.Writer, deadline time.Time) {
 	stub := in.StubID
 	for _, ep := range claude.PromptEndpoints(home, in.SessionID) {
 		left := time.Until(deadline)
@@ -70,7 +73,11 @@ func reportPrompt(home string, in claude.PromptHookInput, stdout io.Writer, dead
 			Mode: in.Mode, StubID: stub, WaitMS: int(left / time.Millisecond),
 			Words: in.Words, EventID: in.EventID, ObservedAt: in.ObservedAt, SourceBodySHA256: in.SourceBodySHA256,
 		}, left)
-		if err != nil || reply.Text == "" || stub == "" {
+		if err != nil {
+			_, _ = fmt.Fprintf(stderr, "amq-remote: prompt report to %s failed: %v\n", ep.Target, err)
+			continue
+		}
+		if reply.Text == "" || stub == "" {
 			continue
 		}
 		_, _ = stdout.Write(claude.PromptHookOutput(stub, reply.Text))
