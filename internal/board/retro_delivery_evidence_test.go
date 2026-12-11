@@ -2,6 +2,7 @@ package board
 
 import (
 	"encoding/json"
+	"fmt"
 	"math/rand"
 	"slices"
 	"strings"
@@ -74,6 +75,10 @@ func TestRetroDeliveryCIConflictsAndCoverage(t *testing.T) {
 			commits: []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "EXPECTED", Runs: []CheckRun{{ID: 1, Name: "test"}}}},
 		},
 		{
+			name: "unknown aggregate verdict", wantReason: "ci_unavailable",
+			commits: []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "MYSTERY", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}}},
+		},
+		{
 			name: "same run has conflicting conclusions", wantRetries: -1, wantReason: "ambiguous_checks",
 			commits: []CommitChecks{
 				{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "FAILURE", StartedAt: started}}},
@@ -120,6 +125,108 @@ func TestRetroDeliveryCIConflictsAndCoverage(t *testing.T) {
 	}
 }
 
+func TestRetroDeliveryRetryOrderCannotCycle(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-cycle", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-cycle", sha, "S"), "task:t-cycle")
+	retroDeliveryAddGitHub(t, &state, created, []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "PENDING", Runs: []CheckRun{
+		{ID: 10, Name: "test", Conclusion: "SUCCESS", StartedAt: created.Add(32 * time.Minute)},
+		{ID: 11, Name: "test"},
+		{ID: 12, Name: "test", Conclusion: "FAILURE", StartedAt: created.Add(31 * time.Minute)},
+	}}})
+	view := state.Retro(created.Add(10*time.Minute), created.Add(90*time.Minute), DefaultConfig())
+	if view.Delivery == nil || len(view.Delivery.Rows) != 1 {
+		t.Fatalf("cycle delivery rows = %+v", view.Delivery)
+	}
+	row := view.Delivery.Rows[0]
+	if row.CI == nil || row.CI.Verdict != "PENDING" || row.CI.Retries == nil || *row.CI.Retries != 2 {
+		t.Fatalf("cycle CI = %+v reasons=%v", row.CI, row.Reasons)
+	}
+}
+
+func TestRetroDeliveryLatestRunsTotalOrderProperty(t *testing.T) {
+	rng := rand.New(rand.NewSource(42))
+	base := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+	for trial := 0; trial < 200; trial++ {
+		instances := map[retroDeliveryCheckInstance]CheckRun{}
+		for i, count := 0, 1+rng.Intn(8); i < count; i++ {
+			started := []time.Time{{}, base, base.Add(time.Minute)}[rng.Intn(3)]
+			created := []time.Time{{}, base, base.Add(2 * time.Minute)}[rng.Intn(3)]
+			run := CheckRun{ID: int64(rng.Intn(5)), Name: "test", StartedAt: started, CreatedAt: created,
+				Conclusion: []string{"", "SUCCESS", "FAILURE"}[rng.Intn(3)]}
+			instances[retroDeliveryCheckInstance{id: run.ID, startedAt: started, createdAt: created}] = run
+		}
+		runs := make([]CheckRun, 0, len(instances))
+		for _, run := range instances {
+			runs = append(runs, run)
+		}
+		if latest := retroDeliveryLatestRuns(runs); len(latest) == 0 {
+			t.Fatalf("trial %d has no latest run for %d runs", trial, len(runs))
+		}
+		_, _, _ = retroDeliveryRetries(map[retroDeliveryCheckGroup]map[retroDeliveryCheckInstance]CheckRun{{Name: "test"}: instances})
+	}
+	if _, _, ambiguous := retroDeliveryRetries(map[retroDeliveryCheckGroup]map[retroDeliveryCheckInstance]CheckRun{{Name: "test"}: {}}); !ambiguous {
+		t.Fatal("empty check group did not degrade to ambiguous")
+	}
+}
+
+func retroDeliveryScaleSnapshot(t *testing.T, n int) (Snapshot, time.Time) {
+	t.Helper()
+	state, created := modelHistoryFixture(t)
+	for i := 0; i < n; i++ {
+		session, coder, lead := "alpha", "alpha-1", "alpha-lead"
+		if i%2 == 1 {
+			session, coder, lead = "beta", "beta-1", "beta-lead"
+		}
+		task := fmt.Sprintf("t-%d", i)
+		sha := fmt.Sprintf("%040x", i+1)
+		modelHistoryEvent(t, &state, created, "d-"+task, session, coder, "handoff", 2*i+1, modelHistoryDelivery(task, sha, "S"), "task:"+task)
+		modelHistoryEvent(t, &state, created, "r-"+task, session, lead, "review_response", 2*i+2, modelHistoryReview(task, "pass", 1, false), "task:"+task)
+	}
+	return state, created
+}
+
+func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
+	state, created := retroDeliveryScaleSnapshot(t, 10000)
+	observation := state.ModelObservations[0]
+	for i := 0; i < 10000; i++ {
+		observation.At = created.Add(time.Duration(2*i) * time.Minute)
+		state.ModelObservations = append(state.ModelObservations, observation)
+	}
+	period := time.Duration(20010) * time.Minute
+	now := created.Add(period)
+	if view := state.retroRange(created, now, time.Time{}, DefaultConfig()); view.Delivery != nil {
+		t.Fatal("fix-check retro range built unused delivery evidence")
+	}
+	started := time.Now()
+	view := state.Retro(created, now, DefaultConfig())
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("10k retro with 10k observations took %s", elapsed)
+	}
+	if view.Delivery == nil {
+		t.Fatal("public retro lost delivery evidence")
+	}
+	reviewed := 0
+	for _, row := range view.Delivery.Rows {
+		if row.Review != nil {
+			reviewed++
+		}
+	}
+	if len(view.Delivery.Rows) != 10000 || reviewed != 10000 {
+		t.Fatalf("scale regression dropped evidence: rows=%d reviewed=%d", len(view.Delivery.Rows), reviewed)
+	}
+	fix := RetroFixBaseline{Event: RetroFixEvent, Metric: RetroMetricClosed, Seat: "alpha-1", BaselineWindow: BaselineWindow{Started: created, Period: period}}
+	started = time.Now()
+	for i := 0; i < 5; i++ {
+		if _, err := state.VerifyRetroFix(fix, DefaultConfig(), now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("five 10k fix checks took %s", elapsed)
+	}
+}
+
 func TestRetroDeliveryFailedCachedCIWithoutRoots(t *testing.T) {
 	cachedSHA, newSHA := strings.Repeat("e", 40), strings.Repeat("a", 40)
 	index := newRetroDeliveryCIIndex([]NamedResult{{Name: "github", Result: Result{
@@ -133,6 +240,28 @@ func TestRetroDeliveryFailedCachedCIWithoutRoots(t *testing.T) {
 	missing := index.lookup("octo-org/demo", newSHA)
 	if missing.ci != nil || !slices.Contains(missing.reasons, "ci_unavailable") {
 		t.Fatalf("new SHA without roots was not unavailable: %+v", missing)
+	}
+}
+
+func TestRetroDeliverySavedSnapshotWithMainTeamRecordJoinsCI(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-saved-ci", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-saved-ci", sha, "S"), "task:t-saved-ci")
+	retroDeliveryAddGitHub(t, &state, created, []CommitChecks{{Repository: "octo-org/demo", SHA: sha, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS", StartedAt: created}}}})
+	// modelHistoryFixture writes the existing main team-record schema. Cross
+	// the published snapshot JSON boundary without refreshing team or CI data.
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var restored Snapshot
+	if err := json.Unmarshal(data, &restored); err != nil {
+		t.Fatal(err)
+	}
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, restored.deliveryHistory(created.Add(10*time.Minute), until, until), "d-saved-ci")
+	if row.CI == nil || row.CI.Verdict != "SUCCESS" || row.RepoLabel == nil || *row.RepoLabel != "repo" {
+		t.Fatalf("saved main-shaped team or CI evidence did not join: %+v", row)
 	}
 }
 
@@ -275,6 +404,21 @@ func TestRetroDeliverySameInstantNewDeliveryBlocksPriorReview(t *testing.T) {
 		if row.Review != nil {
 			t.Fatalf("same-instant review joined a delivery: %+v", report.Rows)
 		}
+	}
+}
+
+func TestRetroDeliveryReviewJoinsCopyInAnotherRoot(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "d-cross-root", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-cross-root", strings.Repeat("a", 40), "S"), "task:t-cross-root")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-cross-root", "/physical/alpha", "alpha")
+	modelHistoryEvent(t, &state, created, "r-cross-root", "reviewer", "alpha-lead", "review_response", 31, modelHistoryReview("t-cross-root", "pass", 1, false), "task:t-cross-root")
+	review := modelHistorySetScope(t, &state, state.BaseRoot+"#r-cross-root", "/physical/reviewer", "reviewer")
+	review.Copies = append(review.Copies, MessageCopy{Root: "/physical/alpha", Session: "alpha"})
+	state.Messages[review.Key] = review
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-cross-root")
+	if row.Review == nil || row.Review.Verdict != "pass" {
+		t.Fatalf("review did not join its physical root copy: %+v", row)
 	}
 }
 

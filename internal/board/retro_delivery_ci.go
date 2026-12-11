@@ -1,6 +1,9 @@
 package board
 
-import "time"
+import (
+	"sort"
+	"time"
+)
 
 type retroDeliveryCIKey struct{ repository, sha string }
 
@@ -152,18 +155,9 @@ func retroDeliveryRetries(groups map[retroDeliveryCheckGroup]map[retroDeliveryCh
 				known = false
 			}
 		}
-		var latest []CheckRun
-		for _, run := range runs {
-			superseded := false
-			for _, other := range runs {
-				if retroDeliveryCheckSupersedes(other, run) {
-					superseded = true
-					break
-				}
-			}
-			if !superseded {
-				latest = append(latest, run)
-			}
+		latest := retroDeliveryLatestRuns(runs)
+		if len(latest) == 0 {
+			return 0, false, true
 		}
 		for i, run := range latest[1:] {
 			if run.Conclusion != latest[i].Conclusion {
@@ -175,14 +169,55 @@ func retroDeliveryRetries(groups map[retroDeliveryCheckGroup]map[retroDeliveryCh
 	return retries, known, false
 }
 
-// retroDeliveryCheckSupersedes follows the source's check ordering: context
-// creation time, then check start time, then native database ID.
-func retroDeliveryCheckSupersedes(candidate, old CheckRun) bool {
-	if candidate.Context != "" {
-		return candidate.Context == old.Context && candidate.CreatedAt.After(old.CreatedAt)
+// retroDeliveryLatestRuns sorts by one total ordering key. Status contexts
+// use creation time; check runs prefer started runs, then start time, creation
+// time, and native ID. Equal keys remain tied so conflicting conclusions deny.
+func retroDeliveryLatestRuns(runs []CheckRun) []CheckRun {
+	if len(runs) == 0 {
+		return nil
 	}
-	if !candidate.StartedAt.IsZero() && !old.StartedAt.IsZero() && !candidate.StartedAt.Equal(old.StartedAt) {
-		return candidate.StartedAt.After(old.StartedAt)
+	sorted := append([]CheckRun(nil), runs...)
+	sort.Slice(sorted, func(i, j int) bool { return retroDeliveryCheckCompare(sorted[i], sorted[j]) < 0 })
+	latest := []CheckRun{sorted[len(sorted)-1]}
+	for i := len(sorted) - 2; i >= 0 && retroDeliveryCheckCompare(sorted[i], sorted[len(sorted)-1]) == 0; i-- {
+		latest = append(latest, sorted[i])
 	}
-	return candidate.ID > 0 && old.ID > 0 && candidate.ID > old.ID
+	return latest
+}
+
+func retroDeliveryCheckCompare(a, b CheckRun) int {
+	aTime, aHasTime := a.StartedAt, !a.StartedAt.IsZero()
+	bTime, bHasTime := b.StartedAt, !b.StartedAt.IsZero()
+	if a.Context != "" {
+		aTime, aHasTime = a.CreatedAt, !a.CreatedAt.IsZero()
+	}
+	if b.Context != "" {
+		bTime, bHasTime = b.CreatedAt, !b.CreatedAt.IsZero()
+	}
+	if aHasTime != bHasTime {
+		if aHasTime {
+			return 1
+		}
+		return -1
+	}
+	if !aTime.Equal(bTime) {
+		if aTime.Before(bTime) {
+			return -1
+		}
+		return 1
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		if a.CreatedAt.Before(b.CreatedAt) {
+			return -1
+		}
+		return 1
+	}
+	switch {
+	case a.ID < b.ID:
+		return -1
+	case a.ID > b.ID:
+		return 1
+	default:
+		return 0
+	}
 }

@@ -1119,6 +1119,7 @@ contain `matched`, `total`, and a reason-to-count map. `history_covered`,
 `history_reason`, and each seat's `history_reason` expose incomplete or
 invalid retained history explicitly. This projection does not change the
 Models view or its `cost_per_accepted` rendering.
+
 ### Propose an owner review audit
 
 This is opt-in through the user's `~/.amq/board.json`, not project config:
@@ -1181,6 +1182,7 @@ with labels `owner-audit-declined,done`, without a disposition payload. An
 open audit or quality-loop question suppresses proposal. A completed,
 answered, or declined batch retains a seven-day cooldown; expiry drops the
 declined state and selects remaining findings normally.
+
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
 period is a candidate for removal.

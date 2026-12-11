@@ -68,7 +68,10 @@ type retroSamples struct {
 // Retro measures the requests opened at or after since. It is pure; now is
 // the caller's clock and cfg carries the resolved board settings.
 func (s Snapshot) Retro(since, now time.Time, cfg Config) RetroView {
-	return s.retroRange(since, now, time.Time{}, cfg)
+	view := s.retroRange(since, now, time.Time{}, cfg)
+	delivery := s.deliveryHistory(since, now, now)
+	view.Delivery = &delivery
+	return view
 }
 
 // retroRange optionally closes the opening-time cohort at until. Owner wait
@@ -85,8 +88,6 @@ func (s Snapshot) retroRange(since, now, until time.Time, cfg Config) RetroView 
 		Escapes:     s.RetroEscapes(since, escapeUntil),
 		OwnerAudits: []OwnerAudit{},
 	}
-	delivery := s.deliveryHistory(since, escapeUntil, now)
-	view.Delivery = &delivery
 	type seatKey struct{ session, handle string }
 	seats := map[seatKey]*retroSamples{}
 	for _, ns := range s.requestNamespaces() {

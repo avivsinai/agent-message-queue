@@ -47,6 +47,32 @@ func TestGitHubBuildRetainsCommitCheckRuns(t *testing.T) {
 	}
 }
 
+func TestGitHubBuildRetainsMergedPRCommitChecks(t *testing.T) {
+	sha := strings.Repeat("b", 40)
+	response := `{"data":{"r0":{"merged":{"nodes":[{"number":2,"commits":{"nodes":[{"commit":{"oid":"` + sha + `","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"name":"test","conclusion":"SUCCESS","databaseId":201}]}}}}]}}]}}}}`
+	got := (GitHub{}).Build([]byte(response), []string{"octo-org/demo"}, time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC), nil)
+	if got.Status != board.StatusOK || len(got.CommitChecks) != 1 {
+		t.Fatalf("merged PR commit checks = %+v, status %s", got.CommitChecks, got.Status)
+	}
+	checks := got.CommitChecks[0]
+	if checks.Repository != "octo-org/demo" || checks.SHA != sha || checks.Verdict != "SUCCESS" || len(checks.Runs) != 1 || checks.Runs[0].ID != 201 {
+		t.Fatalf("merged PR checks = %#v", checks)
+	}
+}
+
+func TestGitHubCommitChecksUseStatusContextState(t *testing.T) {
+	sha := strings.Repeat("c", 40)
+	response := `{"data":{"r0":{"pullRequests":{"nodes":[{"number":3,"commits":{"nodes":[{"commit":{"oid":"` + sha + `","statusCheckRollup":{"state":"SUCCESS","contexts":{"pageInfo":{"hasNextPage":false},"nodes":[{"context":"build","state":"SUCCESS","conclusion":"FAILURE","createdAt":"2026-12-10T01:00:00Z"}]}}}}]}}]}}}}`
+	got := (GitHub{}).Build([]byte(response), []string{"octo-org/demo"}, time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC), nil)
+	if len(got.CommitChecks) != 1 || len(got.CommitChecks[0].Runs) != 1 {
+		t.Fatalf("status context checks = %+v", got.CommitChecks)
+	}
+	run := got.CommitChecks[0].Runs[0]
+	if run.Context != "build" || run.Conclusion != "SUCCESS" || got.CommitChecks[0].Verdict != "SUCCESS" {
+		t.Fatalf("status context used the check-run conclusion: checks=%+v run=%+v", got.CommitChecks[0], run)
+	}
+}
+
 type declaredRepoRunner struct {
 	t        *testing.T
 	worktree string

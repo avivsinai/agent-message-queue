@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
 // RetroDeliveryReport is the read-only delivery cohort and its join coverage.
@@ -88,6 +89,56 @@ type retroDeliveryRepoKey struct {
 	at   time.Time
 }
 
+type retroDeliveryRepoIndex struct {
+	snapshot Snapshot
+	records  []team.Record
+}
+
+func newRetroDeliveryRepoIndex(snapshot Snapshot) retroDeliveryRepoIndex {
+	index := retroDeliveryRepoIndex{snapshot: snapshot}
+	if snapshot.BaseRoot == "" {
+		return index
+	}
+	listing, err := team.ReadAll(snapshot.BaseRoot)
+	if err == nil {
+		index.records = listing.Teams
+	}
+	return index
+}
+
+func (i retroDeliveryRepoIndex) lookup(seat usage.RosterKey, at time.Time) retroDeliveryRepo {
+	if at.IsZero() || seat.Handle == "" {
+		return retroDeliveryRepo{reason: "repo_unavailable"}
+	}
+	for _, record := range i.records {
+		if record.Session != seat.Session {
+			continue
+		}
+		created, err := time.Parse(time.RFC3339, record.CreatedUTC)
+		active := err == nil && !at.Before(created)
+		if active && record.ClosedUTC != "" {
+			closed, err := time.Parse(time.RFC3339, record.ClosedUTC)
+			active = err == nil && at.Before(closed)
+		}
+		if !active {
+			continue
+		}
+		matched := record.Lead.Handle == seat.Handle
+		if !matched {
+			for _, coder := range record.Coders {
+				if coder.Handle == seat.Handle {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			return i.snapshot.retroDeliveryRepoRoot(record.Repo)
+		}
+	}
+	return retroDeliveryRepo{reason: "repo_unavailable"}
+}
+
 type retroDeliveryReviewState struct {
 	joinable          bool
 	ambiguous         bool
@@ -115,7 +166,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		report.HistoryReason = "history_unavailable"
 		return report
 	}
-	history, err := s.ModelHistory(since, through)
+	history, err := s.modelHistoryEvents(since, through)
 	if err != nil {
 		report.HistoryReason = "history_unavailable"
 		return report
@@ -126,6 +177,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		report.HistoryReason = "history_incomplete"
 	}
 	ci := newRetroDeliveryCIIndex(s.Input.Results)
+	repoIndex := newRetroDeliveryRepoIndex(s)
 	repos := map[retroDeliveryRepoKey]retroDeliveryRepo{}
 	current := map[retroDeliveryTaskKey]int{}
 	deliveryClaims := map[retroDeliveryClaimKey]bool{}
@@ -197,7 +249,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			repoKey := retroDeliveryRepoKey{seat: event.seat, at: event.at}
 			repo, ok := repos[repoKey]
 			if !ok {
-				repo = s.retroDeliveryRepo(event)
+				repo = repoIndex.lookup(event.seat, event.at)
 				repos[repoKey] = repo
 			}
 			if repo.declared {
@@ -290,16 +342,12 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	return report
 }
 
-func (s Snapshot) retroDeliveryRepo(event modelEvent) retroDeliveryRepo {
-	declaration := s.ModelAt(event.seat, event.at)
-	if declaration.Repo == nil || *declaration.Repo == "" {
+func (s Snapshot) retroDeliveryRepoRoot(root string) retroDeliveryRepo {
+	if root == "" || filepath.Clean(root) == "." {
 		return retroDeliveryRepo{reason: "repo_unavailable"}
 	}
-	if filepath.Clean(*declaration.Repo) == "." {
-		return retroDeliveryRepo{reason: "repo_unavailable"}
-	}
-	label := modelRepoName(declaration.Repo)
-	repository, reason := s.retroRepositoryName(*declaration.Repo)
+	label := modelRepoName(&root)
+	repository, reason := s.retroRepositoryName(root)
 	return retroDeliveryRepo{label: label, repository: repository, reason: reason, declared: true}
 }
 
