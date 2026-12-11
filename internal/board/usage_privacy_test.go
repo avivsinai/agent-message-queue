@@ -128,7 +128,7 @@ func TestPublicUsageLabelsLegacyAccountHomeKeys(t *testing.T) {
 			if tc.name == "unattributed" {
 				key += "#unattributed"
 			}
-			snapshot := Snapshot{Usage: &UsageView{Accounts: []AccountUsage{{Key: key, ListedIDs: []string{"private-listing"}}}}}
+			snapshot := Snapshot{Usage: &UsageView{Accounts: []AccountUsage{{Key: key, Unattributed: tc.name == "unattributed", ListedIDs: []string{"private-listing"}}}}}
 			model := snapshot.Project(DefaultConfig(), time.Now(), "test")
 			public := publicPathModel(model)
 			if got := public.Usage.Accounts[0].Key; got != tc.want {
@@ -213,6 +213,37 @@ func TestPublicAccountLabelsStayUniqueAndConfigurable(t *testing.T) {
 	raw := usage.AccountKey("", "openai", inside, "")
 	if err != nil || len(settings.Warnings) != 0 || settings.Config.Accounts[raw].Kind != usage.KindMetered {
 		t.Fatalf("home-relative key %q is not configurable: %+v %v", printed, settings, err)
+	}
+}
+
+func TestAccountUnattributedStatusUsesTypedFact(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := filepath.Join(t.TempDir(), "#unattributed")
+	plain := AccountUsage{Key: "openai@" + home}
+	plainKey := publicAccountUsageKey(plain)
+	if strings.HasSuffix(plainKey, "#unattributed") || accountState(plain, time.Now()) == "" || strings.Contains(accountDisplayName(plain), " · unattributed") {
+		t.Fatalf("folder name became account status: key=%q display=%q", plainKey, accountDisplayName(plain))
+	}
+	typed := plain
+	typed.Unattributed = true
+	if got := publicAccountUsageKey(typed); got != plainKey+"#unattributed" {
+		t.Fatalf("typed unattributed key = %q, want one typed suffix", got)
+	}
+	if accountState(typed, time.Now()) != "" || !strings.Contains(accountDisplayName(typed), " · unattributed") {
+		t.Fatal("typed unattributed status was not retained")
+	}
+}
+
+func TestPublicAccountSelectorFallsBackWhenHomeLabelDoesNotRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	path := filepath.Join(home, "work", "@codex")
+	got := publicAccountKey("openai@" + path)
+	if want := usage.AccountHomeAlias("openai", path); got != want {
+		t.Fatalf("non-round-trip home label = %q, want opaque selector %q", got, want)
+	}
+	if normalized, ok := usage.NormalizeAccountDeclarationKey(got, home); !ok || normalized != got {
+		t.Fatalf("displayed selector failed settings validation: %q -> %q, %v", got, normalized, ok)
 	}
 }
 

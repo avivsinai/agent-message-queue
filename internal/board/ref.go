@@ -187,10 +187,13 @@ func hasControl(s string) bool {
 	return false
 }
 
-// isControl is the board's one unsafe-text rule: terminal controls, bidi
-// controls, and invisible zero-width formatting characters.
-func isControl(r rune) bool {
-	if format.IsControl(r) || format.IsBidiControl(r) {
+// isControl is the exact-validation control rule, format.IsControl.
+func isControl(r rune) bool { return format.IsControl(r) }
+
+// isDisplayControl adds invisible formatting characters only to display
+// cleanup. Exact paths and references keep the narrower validation above.
+func isDisplayControl(r rune) bool {
+	if isControl(r) || format.IsBidiControl(r) {
 		return true
 	}
 	switch r {

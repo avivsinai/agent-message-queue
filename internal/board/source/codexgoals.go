@@ -80,7 +80,7 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 		res.Coverage.Unresolved++
 		if versions, _ := filepath.Glob(filepath.Join(home, "goals_*.sqlite")); len(versions) > 0 {
 			res.ReadFailed = true
-			res.Status, res.Detail = board.StatusDegraded, "format "+filepath.Base(versions[0])+" not supported"
+			res.Status, res.Detail = board.StatusDegraded, board.CodexGoalsUnsupportedFormat(versions[0])
 		}
 		return res
 	}

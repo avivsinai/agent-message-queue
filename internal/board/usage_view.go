@@ -307,7 +307,7 @@ func publicUsageView(view *UsageView) *UsageView {
 	}
 	for _, account := range view.Accounts {
 		outAccount := AccountUsage{
-			Key: publicAccountKey(account.Key), Harness: account.Harness, Limits: publicLimits(account.Limits),
+			Key: publicAccountUsageKey(account), Harness: account.Harness, Limits: publicLimits(account.Limits),
 			Other: publicUsages(account.Other), OtherSessions: account.OtherSessions,
 			Models: publicModelUsages(account.Models), Partial: account.Partial, Detail: account.Detail,
 			Kind: account.Kind, KindSource: account.KindSource, Plan: account.Plan, RemoteKey: account.RemoteKey,

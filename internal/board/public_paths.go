@@ -116,10 +116,6 @@ func publicWorktreeLabel(worktree RemovableWorktree) string {
 }
 
 func publicAccountKey(key string) string {
-	suffix := ""
-	if strings.HasSuffix(key, "#unattributed") {
-		key, suffix = strings.TrimSuffix(key, "#unattributed"), "#unattributed"
-	}
 	for _, separator := range []string{"@", ":"} {
 		prefix, path, found := strings.Cut(key, separator)
 		if !found || !filepath.IsAbs(path) {
@@ -129,23 +125,38 @@ func publicAccountKey(key string) string {
 		if separator == ":" {
 			provider = usage.ProviderForHarness(prefix)
 		}
-		label := ""
-		if home, err := os.UserHomeDir(); err == nil {
+		candidate := ""
+		home, homeErr := os.UserHomeDir()
+		if homeErr == nil {
 			if rel, err := filepath.Rel(home, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-				label = "~"
+				label := "~"
 				if rel != "." {
 					label += "/" + filepath.ToSlash(rel)
 				}
+				candidate = provider + "@" + label
 			}
 		}
-		if label == "" || clean(label) != label {
-			key = usage.AccountHomeAlias(provider, path)
-		} else {
-			key = provider + "@" + label
+		normalized, valid := usage.NormalizeAccountDeclarationKey(candidate, home)
+		if !valid || normalized != usage.AccountKey("", provider, path, "") || clean(candidate) != candidate {
+			candidate = usage.AccountHomeAlias(provider, path)
 		}
-		break
+		if candidate == usage.AccountHomeAlias(provider, path) {
+			normalized, valid = usage.NormalizeAccountDeclarationKey(candidate, home)
+			if !valid || normalized != candidate {
+				return ""
+			}
+		}
+		return candidate
 	}
-	return clean(key + suffix)
+	return clean(key)
+}
+
+func publicAccountUsageKey(account AccountUsage) string {
+	key := publicAccountKey(account.Key)
+	if account.Unattributed && key != "" && !strings.HasSuffix(key, "#unattributed") {
+		key += "#unattributed"
+	}
+	return key
 }
 
 // publicAccountKeyPaths labels display keys while retaining the private
@@ -157,9 +168,23 @@ func publicAccountKeyPaths(view *UsageView) *UsageView {
 	out := *view
 	out.Accounts = slices.Clone(view.Accounts)
 	for i := range out.Accounts {
-		out.Accounts[i].Key = publicAccountKey(out.Accounts[i].Key)
+		out.Accounts[i].Key = publicAccountUsageKey(out.Accounts[i])
 	}
 	return &out
+}
+
+const codexGoalsFormatUnsupported = "codex goals database format is not supported"
+
+// CodexGoalsUnsupportedFormat renders only a recognized numeric database
+// version. Every other filename gets one fixed public reason.
+func CodexGoalsUnsupportedFormat(file string) string {
+	base := filepath.Base(file)
+	digits, ok := strings.CutPrefix(base, "goals_")
+	digits, suffix := strings.CutSuffix(digits, ".sqlite")
+	if ok && suffix && digits != "" && !strings.ContainsFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) {
+		return "format goals_" + digits + ".sqlite not supported"
+	}
+	return codexGoalsFormatUnsupported
 }
 
 var nativeSourceFixedDetails = map[string][]string{
@@ -167,6 +192,7 @@ var nativeSourceFixedDetails = map[string][]string{
 		"codex home is unavailable", "codex home path is invalid", "codex home is absent",
 		"codex sqlite home override is outside the supported home scope", "goals_1.sqlite not found", SQLite3Missing,
 		"codex goals database is unreadable", "codex goal owners are unavailable", "codex goal sessions are unavailable",
+		codexGoalsFormatUnsupported,
 		"codex goals database could not be read; the next sync reads it again",
 		"the goals database changed during the read; the next sync reads it again", "codex goals data is unreadable",
 	},
@@ -191,7 +217,7 @@ func nativeSourceDetailAllowed(name, detail string) bool {
 			}
 			if file, ok := strings.CutPrefix(part, "format "); ok {
 				file, supported := strings.CutSuffix(file, " not supported")
-				if supported && strings.HasPrefix(file, "goals_") && strings.HasSuffix(file, ".sqlite") && !strings.ContainsAny(file, "/\\") && !hasControl(file) {
+				if supported && CodexGoalsUnsupportedFormat(file) == part {
 					continue
 				}
 			}

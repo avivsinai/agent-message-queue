@@ -204,7 +204,7 @@ func TestCostViewOrdersCurrentAllowancesAndOmitsEmptySeats(t *testing.T) {
 	if !strings.HasPrefix(lead, "quota: "+wantTight+" · "+wantLoose) || strings.Contains(lead, "old12345") {
 		t.Errorf("quota = %q", lead)
 	}
-	publicAnonKey := publicAccountKey(anon.Key)
+	publicAnonKey := publicAccountUsageKey(anon)
 	if strings.Contains(text, "by seat (") || !strings.Contains(text, "reported reset was "+resetTime(past, now)) || !strings.Contains(text, "["+publicAnonKey+"]: sessions with no account mark") || strings.Count(text, publicAnonKey) != 1 || strings.Contains(text, anon.Key) {
 		t.Errorf("cost detail = %s", text)
 	}

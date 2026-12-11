@@ -237,6 +237,7 @@ func TestPublicProjectionHidesLegacyNativeHomeErrors(t *testing.T) {
 		{name: "claude-tasks", detail: "Claude home " + home + " is absent", want: "Claude tasks could not be read", status: StatusUnavailable},
 		{name: "claude-tasks", detail: "Claude home " + home + " unavailable", want: "Claude tasks could not be read", status: StatusDegraded, readFailed: true},
 		{name: "codex-goals", detail: "lstat " + home + ": permission denied", want: "codex goals could not be read", status: StatusDegraded},
+		{name: "codex-goals", detail: "format goals_secret.sqlite not supported", want: "codex goals could not be read", status: StatusDegraded},
 		{name: "claude-tasks", detail: "Claude home " + home + " unavailable", want: "Claude tasks could not be read", status: StatusDegraded},
 	} {
 		t.Run(tc.name+tc.want, func(t *testing.T) {
@@ -268,6 +269,22 @@ func TestPublicProjectionHidesLegacyNativeHomeErrors(t *testing.T) {
 				t.Fatalf("legacy home reached Check output: %s", problemJSON)
 			}
 		})
+	}
+}
+
+func TestCodexGoalsUnsupportedFormatUsesOnlyNumericVersion(t *testing.T) {
+	for _, tc := range []struct {
+		file, want string
+	}{
+		{file: "goals_2.sqlite", want: "format goals_2.sqlite not supported"},
+		{file: "goals_002.sqlite", want: "format goals_002.sqlite not supported"},
+		{file: "goals_secret.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_2.sqlite.exe", want: "codex goals database format is not supported"},
+		{file: "/private/goals_3.sqlite", want: "format goals_3.sqlite not supported"},
+	} {
+		if got := CodexGoalsUnsupportedFormat(tc.file); got != tc.want {
+			t.Errorf("format detail for %q = %q, want %q", tc.file, got, tc.want)
+		}
 	}
 }
 

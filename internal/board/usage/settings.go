@@ -157,6 +157,14 @@ func accountHashPart(key string) string {
 	return ""
 }
 
+// NormalizeAccountDeclarationKey applies the same acceptance and
+// canonicalization rules as settings. Displayed selectors use it to prove
+// that they round-trip before publication.
+func NormalizeAccountDeclarationKey(key, home string) (string, bool) {
+	normalized, warning := accountDeclarationKey(key, home)
+	return normalized, warning == ""
+}
+
 func accountDeclarationKey(key, home string) (string, string) {
 	provider, selector, ok := strings.Cut(key, "@")
 	if ok {
