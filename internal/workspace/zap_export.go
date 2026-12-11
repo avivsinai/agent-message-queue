@@ -231,11 +231,9 @@ func zapMembershipExcluded(path string) bool {
 	if path == ".amqrc" || path == ".amq/launch.json" {
 		return true
 	}
-	if strings.HasPrefix(path, ".agent-mail/") {
-		rel := strings.TrimPrefix(path, ".agent-mail/")
-		if rel == "meta/config.json" || rel == "meta/config.json.lock" ||
-			rel == "bridge/identity" || rel == "bridge/host-id" ||
-			strings.HasPrefix(rel, "agents/") {
+	// Exclude everything under .agent-mail/ at any depth.
+	for _, component := range strings.Split(path, "/") {
+		if component == ".agent-mail" {
 			return true
 		}
 	}
@@ -482,19 +480,11 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 // zapRefuseNameCollisions refuses two selected paths that the destination
 // filesystem could not tell apart: case folding or Unicode normalization.
 func zapRefuseNameCollisions(worktree string, names []string) error {
-	type fold struct {
-		lower string
-		nfc   string
-		nfd   string
-	}
-	seen := map[fold]string{}
+	// Key on NFC(lowercase) alone: two names that differ only in Unicode
+	// normalization (NFC vs NFD) or case fold to the same key.
+	seen := map[string]string{}
 	for _, name := range names {
-		lower := strings.ToLower(name)
-		key := fold{
-			lower: lower,
-			nfc:   normNFC(lower),
-			nfd:   normNFD(lower),
-		}
+		key := normNFC(strings.ToLower(name))
 		if first, ok := seen[key]; ok && first != name {
 			return zapRefuse("NAME_COLLISION", "%s: %s and %s are not distinguishable on the destination filesystem", worktree, first, name)
 		}
@@ -887,11 +877,8 @@ func zapWriteArtifact(path string, manifest *ZapWorktreeManifest, bundle []byte,
 	return nil
 }
 
-// normNFC and normNFD normalize one path for the destination-filesystem
-// collision check.
+// normNFC normalizes one path for the destination-filesystem collision key.
 func normNFC(s string) string { return norm.NFC.String(s) }
-
-func normNFD(s string) string { return norm.NFD.String(s) }
 
 // zapRefuseSymlinkAncestor refuses any collected path whose parent chain
 // contains a symlink: the working bytes would be read through it.

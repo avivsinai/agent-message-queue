@@ -81,6 +81,15 @@ func zapValidBranch(branch string) bool {
 	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, "\x00\r\n\t ") {
 		return false
 	}
+	if strings.EqualFold(branch, "HEAD") {
+		return false
+	}
+	if strings.HasSuffix(branch, ".") {
+		return false
+	}
+	if strings.ContainsRune(branch, '\\') {
+		return false
+	}
 	ref := zapBranchRef(branch)
 	if len(ref) >= 256 || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") ||
 		strings.HasSuffix(ref, ".lock") || strings.Contains(ref, "//") ||
