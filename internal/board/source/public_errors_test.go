@@ -81,6 +81,12 @@ func checkPublicSourceDetail(t *testing.T, name string, result board.Result, wan
 	}
 }
 
+func TestExternalErrorsUseFixedPublicReasons(t *testing.T) {
+	const private = "/private/project/provider.json"
+	result := (source.External{}).Build(nil, errors.New("open "+private+": permission denied"), time.Now())
+	requirePublicSourceDetail(t, "external", result, "provider failed", private)
+}
+
 func TestGitHubErrorsUseFixedPublicReasons(t *testing.T) {
 	const private = "/private/project/cache.json"
 	t.Run("query", func(t *testing.T) {

@@ -96,7 +96,7 @@ func (e External) Build(out []byte, runErr error, now time.Time) board.Result {
 		return res
 	}
 	if runErr != nil {
-		return fail("provider failed: " + errLine(runErr))
+		return fail(publicCommandDetail("provider failed", runErr))
 	}
 	if len(out) > maxProviderBytes {
 		return fail(fmt.Sprintf("provider output over %d bytes", maxProviderBytes))
