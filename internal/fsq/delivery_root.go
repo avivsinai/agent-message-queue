@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const deliveryRootChangedRemedy = "re-run the command against the current root"
@@ -818,6 +820,11 @@ func (r *DeliveryRoot) cleanupTemp(name string, primary error) error {
 
 // WriteFileAtomic writes a root-relative file through the pinned capability.
 func (r *DeliveryRoot) WriteFileAtomic(dir, filename string, data []byte, perm os.FileMode) (string, error) {
+	release, err := zapfence.Guard(r.base)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	if err := r.VerifyBase(); err != nil {
 		return "", err
 	}
@@ -852,6 +859,11 @@ func (r *DeliveryRoot) WriteFileAtomic(dir, filename string, data []byte, perm o
 // is fsynced, so a crash may leave the previous beat, an empty file or none.
 // A file that records a decision or a commitment uses WriteFileAtomic.
 func (r *DeliveryRoot) WriteHeartbeatFile(dir, filename string, data []byte, perm os.FileMode) error {
+	release, err := zapfence.Guard(r.base)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := r.VerifyBase(); err != nil {
 		return err
 	}
@@ -880,6 +892,11 @@ func (r *DeliveryRoot) WriteHeartbeatFile(dir, filename string, data []byte, per
 // replaces an existing final name; callers that use content-addressed names
 // must treat os.ErrExist as a collision or an explicit idempotence decision.
 func (r *DeliveryRoot) WriteFileExclusive(dir, filename string, data []byte, perm os.FileMode) (string, error) {
+	release, err := zapfence.Guard(r.base)
+	if err != nil {
+		return "", err
+	}
+	defer release()
 	if err := r.VerifyBase(); err != nil {
 		return "", err
 	}
@@ -908,6 +925,11 @@ func (r *DeliveryRoot) WriteFileExclusive(dir, filename string, data []byte, per
 // wraps os.ErrExist and the existing file is untouched. The caller
 // supplies dir that already exists; the write never creates directories.
 func (r *DeliveryRoot) WriteFileWholeExclusive(dir, filename string, data []byte, perm os.FileMode) error {
+	release, err := zapfence.Guard(r.base)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := r.VerifyBase(); err != nil {
 		return err
 	}
@@ -1105,6 +1127,11 @@ func (r *DeliveryRoot) Stat(name string) (os.FileInfo, error) {
 
 // Remove removes a root-relative path through the pinned capability.
 func (r *DeliveryRoot) Remove(name string) error {
+	release, err := zapfence.Guard(r.base)
+	if err != nil {
+		return err
+	}
+	defer release()
 	if err := r.VerifyBase(); err != nil {
 		return err
 	}

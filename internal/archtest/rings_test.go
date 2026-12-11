@@ -16,7 +16,7 @@ var layerMembers = map[string]string{
 	"bus": `
 		internal/agentidentity internal/amqhome internal/config internal/exitcode internal/followup
 		internal/format internal/fsq internal/jsonkeys internal/lock internal/ownedfile internal/presence
-		internal/receipt internal/reviewaudit internal/roster internal/route internal/thread internal/zapgate`,
+		internal/receipt internal/reviewaudit internal/roster internal/route internal/thread internal/zapfence internal/zapgate`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/agyidentity internal/bridge
 		internal/bridge/xferv3 internal/bridge/xferv3/internal/canon internal/chatwatch internal/claudeidentity
@@ -95,6 +95,12 @@ func TestWorkspaceImportsOnlyBus(t *testing.T)       { checkLayer(t, "workspace"
 func TestJSONKeysHasNoModuleDependencies(t *testing.T) {
 	if deps := loadImportGraph(t).deps[module+"/internal/jsonkeys"]; len(deps) != 0 {
 		t.Errorf("internal/jsonkeys must use only the standard library, imports %v", deps)
+	}
+}
+
+func TestZapfenceHasNoModuleDependencies(t *testing.T) {
+	if deps := loadImportGraph(t).deps[module+"/internal/zapfence"]; len(deps) != 0 {
+		t.Errorf("internal/zapfence must use only the standard library, imports %v", deps)
 	}
 }
 
