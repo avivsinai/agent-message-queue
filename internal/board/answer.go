@@ -21,6 +21,7 @@ import (
 const (
 	ActionSendHandle     = "send.handle"
 	ActionChangeModel    = "model.change.request"
+	ActionRemoveCoder    = "team.coder.remove.request"
 	ActionCloseSession   = "close.session"
 	ActionResumeSession  = "resume.session"
 	ActionDispatchAssign = "dispatch.assign"
@@ -195,6 +196,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		// The question body and its command error never enter this diagnostic.
 		l.Logf("model-change action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
 	}
+	if request.Action == ActionRemoveCoder && result.Indeterminate && l.Logf != nil {
+		l.Logf("coder-removal action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
+	}
 	if request.Action == ActionSendHandle && result.Indeterminate && l.Logf != nil {
 		// Do not log text or command errors: a failed delivery needs a durable
 		// owner-visible decision without copying the message into server logs.
@@ -287,6 +291,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerSendShape(q)
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
+	case ActionRemoveCoder:
+		return q, validCoderRemovalShape(q)
 	case ActionCloseSession, ActionResumeSession:
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:

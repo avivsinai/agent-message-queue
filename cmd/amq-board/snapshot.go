@@ -198,8 +198,11 @@ func runSync(args []string) int {
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
+		run.held.ReleaseMessageBodies()
 		sched := startEventScheduler(run, floor, logf, time.Now)
-		stateDir := boardStoreStateDir(initial.BaseRoot)
+		baseRoot := initial.BaseRoot
+		initial = board.Snapshot{}
+		stateDir := boardStoreStateDir(baseRoot)
 		ctrl := newBoardWatchController(stateDir, *noSelfUpgrade, logf)
 		sched.refresh = &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: logf, now: time.Now}
 		return sched.await(ctx)
@@ -260,6 +263,9 @@ func (r *syncRun) sourceOptions() sourceOptions {
 func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
 	state, err := r.store.ReadPublication(ctx, r.held)
 	if err == nil {
+		if r.watch {
+			state.ReleaseMessageBodies()
+		}
 		r.held = state
 	}
 	return state, err
@@ -322,6 +328,9 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	state, err = store.PublishPass(ctx, acquisition, state, r.loader.Now)
 	if state.Generation != 0 {
+		if r.watch {
+			state.ReleaseMessageBodies()
+		}
 		r.held = state
 		if err != nil {
 			return state, err

@@ -45,6 +45,7 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq instruction show](#amq-instruction-show)
+- [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
 - [amq instruction supersede](#amq-instruction-supersede)
@@ -437,6 +438,7 @@ amq instruction - Project exact owner words and channel provenance without grant
 
 Subcommands:
   show       Show one immutable owner record and its lifecycle as JSON
+  answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
   supersede  Link an instruction successor through the unpinned owner terminal
@@ -1507,6 +1509,22 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -verify-owner
         Check the exact words against recorded native terminal provenance
+```
+
+## amq instruction answer
+
+```text
+$ amq instruction answer --help
+Usage:
+  amq instruction answer <message-id> --json
+
+Read an owner answer delivered to this pinned seat. A qualified ID can name its queue or base.
+
+Options:
+  -id string
+        Original owner answer ID
+  -json
+        Emit the original answer and its provenance
 ```
 
 ## amq instruction promote
