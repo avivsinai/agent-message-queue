@@ -127,9 +127,13 @@ choice activates it. A session-scoped or broader choice cannot supply approve-
 once state. The policy revision is part of the fingerprint; restoring the exact
 policy within the TTL can reuse its failed approval. A verified late owner
 denial closes an idle approved request instead of leaving retries open.
-Every reuse re-reads the Buzz or linked-owner resolution. Its dialog request
-must carry the same approval-request ID and original tool-call ID. Deleted,
-altered, revoked, or mismatched evidence denies reuse and records the reason.
+Every initial resolution and reuse checks the Buzz or linked-owner evidence.
+The dialog request must carry the same approval-request ID, original tool-call
+ID, session, harness, and tool. The approval stores the expected tool, a SHA-256
+digest of the owner public key, the owner channel, and digests of any linked
+credential and document. All must match the current evidence. Deleted, altered,
+revoked, mismatched, or legacy evidence without these fields denies and records
+the reason. Raw owner keys and credential IDs are not stored.
 Terminal started-failure reuse instead requires the current terminal approval
 attempt, because that path has no separate owner-resolution file. A refused
 reuse keeps the prior approved record until its TTL; later exact retries deny

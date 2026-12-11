@@ -269,6 +269,10 @@ func newP2Fix(t *testing.T, name string, build func(*testing.T, *p2Fix)) *p2Fix 
 		call.PermissionMode = "dontAsk"
 	}
 	f := &p2Fix{s: s, orig: call, cur: call, now: testTime, binding: fmt.Sprintf("p2-%d", p2Seq.Add(1))}
+	pendingMode := call.PermissionMode
+	if name == "P2 pending bypass" || name == "P3 pending missing mode" || name == "P4 pending dontAsk" {
+		call.PermissionMode = "default"
+	}
 	switch name {
 	case "D2 denied channel unavailable":
 		c := call
@@ -290,6 +294,9 @@ func newP2Fix(t *testing.T, name string, build func(*testing.T, *p2Fix)) *p2Fix 
 			t.Fatalf("fixture first: %+v %v", auth, err)
 		}
 		f.id = auth.RequestID
+		if pendingMode != call.PermissionMode {
+			forcePermissionMode(t, s, f.id, pendingMode, testTime)
+		}
 		build(t, f)
 	}
 	return f
@@ -517,7 +524,7 @@ func p2LegalApprovalEvent(previous Request, event p2Event, current Request) bool
 	if previous.Status != Pending || current.Status != Approved || current.EvidenceChannel == "" {
 		return false
 	}
-	if event.legalApprove == "terminal" && !gate.PermissionModeAsks(previous.PermissionMode) {
+	if !gate.PermissionModeAsks(previous.PermissionMode) {
 		return false
 	}
 	return event.legalApprove == current.EvidenceChannel || event.legalApprove == "any"

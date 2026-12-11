@@ -84,7 +84,7 @@ func (s *Store) denyInvalid(call Call, now time.Time) (Authorization, error) {
 		action = "invalid_tool_call"
 	}
 	target := boundedSummary(call.Match.Target)
-	r := Request{ID: id, Attempt: attempt, Fingerprint: fp, ToolDigest: toolDigest, PolicyRevision: revision,
+	r := Request{ID: id, Attempt: attempt, Fingerprint: fp, ToolName: fallbackIdentity(call.Facts.ToolName), ToolDigest: toolDigest, PolicyRevision: revision,
 		Actor: fallbackIdentity(call.Actor), BaseRoot: s.scope.BaseRoot, QueueSession: s.scope.QueueSession,
 		HarnessSession: fallbackIdentity(call.Facts.Session), Harness: fallbackIdentity(call.Facts.Harness),
 		Action: action, Target: target, Status: Denied, ToolCallID: fallbackIdentity(call.ToolCallID), PermissionMode: call.PermissionMode,

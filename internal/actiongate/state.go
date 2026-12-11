@@ -45,6 +45,7 @@ const (
 type Request struct {
 	ID             string     `json:"id"`
 	Fingerprint    string     `json:"fingerprint"`
+	ToolName       string     `json:"tool_name"`
 	ToolDigest     string     `json:"tool_digest"`
 	PolicyRevision string     `json:"policy_revision"`
 	Actor          string     `json:"actor"`
@@ -61,14 +62,19 @@ type Request struct {
 	Status         Status     `json:"status"`
 	// ToolCallID is the original owner-dialog call. A retry keeps that
 	// identity and writes its different call ID only into its new Attempt.
-	ToolCallID       string `json:"tool_call_id"`
-	Attempt          string `json:"attempt_id"`
-	ActiveAttempt    string `json:"active_attempt_id,omitempty"`
-	RequestedChannel string `json:"requested_channel,omitempty"`
-	PermissionMode   string `json:"permission_mode,omitempty"`
-	EvidenceChannel  string `json:"evidence_channel,omitempty"`
-	DialogBinding    string `json:"dialog_binding,omitempty"`
-	DialogID         string `json:"dialog_id,omitempty"`
+	ToolCallID           string `json:"tool_call_id"`
+	Attempt              string `json:"attempt_id"`
+	ActiveAttempt        string `json:"active_attempt_id,omitempty"`
+	RequestedChannel     string `json:"requested_channel,omitempty"`
+	PermissionMode       string `json:"permission_mode,omitempty"`
+	EvidenceChannel      string `json:"evidence_channel,omitempty"`
+	OwnerKeyDigest       string `json:"owner_key_digest,omitempty"`
+	OwnerChannel         string `json:"owner_channel,omitempty"`
+	OwnerProofBy         string `json:"owner_proof_by,omitempty"`
+	LinkCredentialDigest string `json:"link_credential_digest,omitempty"`
+	LinkDocumentDigest   string `json:"link_document_digest,omitempty"`
+	DialogBinding        string `json:"dialog_binding,omitempty"`
+	DialogID             string `json:"dialog_id,omitempty"`
 }
 
 // Attempt is the audit record for one execution attempt. It never contains
@@ -337,7 +343,7 @@ func (s State) Validate() error {
 	open := make(map[string]bool)
 	active := make(map[string]bool)
 	for id, r := range s.Requests {
-		if id != r.ID || !validGeneratedID(id, "g-") || !gate.ValidPermissionMode(r.PermissionMode) || !digest(r.Fingerprint) ||
+		if id != r.ID || !validGeneratedID(id, "g-") || r.ToolName == "" || len(r.ToolName) > 160 || !gate.ValidPermissionMode(r.PermissionMode) || !digest(r.Fingerprint) ||
 			!digest(r.PolicyRevision) || !digest(r.ToolDigest) || !validID(r.Actor) || !validID(r.HarnessSession) || !validID(r.Harness) ||
 			!validOwnerTuple(r.Actor, RootScope{BaseRoot: r.BaseRoot, QueueSession: r.QueueSession}) ||
 			!validID(r.ToolCallID) || r.RequestedAt.IsZero() || !r.ExpiresAt.After(r.RequestedAt) ||
@@ -347,6 +353,10 @@ func (s State) Validate() error {
 		current, ok := ids[r.Attempt]
 		// Only a retry after recorded owner approval may give the current
 		// audit attempt a tool-call ID different from the original dialog call.
+		if r.Status == Approved && r.EvidenceChannel != "terminal" && (!digest(r.OwnerKeyDigest) || r.OwnerChannel == "" || len(r.OwnerChannel) > 160 ||
+			(r.OwnerProofBy != "buzz" && r.OwnerProofBy != "link") || r.OwnerProofBy == "link" && (!digest(r.LinkCredentialDigest) || !digest(r.LinkDocumentDigest))) {
+			return fmt.Errorf("approved request has no bound owner identity")
+		}
 		if !ok || current.Request != r.ID || current.ToolCall != r.ToolCallID && (r.DecidedAt == nil || !validEvidenceChannel(r.EvidenceChannel)) || current.Actor != r.Actor ||
 			current.BaseRoot != r.BaseRoot || current.QueueSession != r.QueueSession || current.Harness != r.Harness || current.HarnessSession != r.HarnessSession || current.PermissionMode != r.PermissionMode || current.Fingerprint != r.Fingerprint {
 			return fmt.Errorf("current audit attempt does not match the request")

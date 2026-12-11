@@ -1,6 +1,7 @@
 package actiongate
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,10 +15,15 @@ import (
 // never from a handle or free text supplied by an agent. The dialog package
 // owns the request, answer, and resolution files and their exclusive writes.
 type ownerDecision struct {
-	Approved bool
-	Channel  string
-	At       time.Time
-	Dialog   dialog.Request
+	Approved             bool
+	Channel              string
+	At                   time.Time
+	Dialog               dialog.Request
+	OwnerKeyDigest       string
+	OwnerChannel         string
+	OwnerProofBy         string
+	LinkCredentialDigest string
+	LinkDocumentDigest   string
 }
 
 var (
@@ -42,8 +48,14 @@ func ownerEvidenceRefusalReason(err error) string {
 
 func validateOwnerDecisionForRequest(proof ownerDecision, request Request) error {
 	if proof.Dialog.ID != request.DialogID || proof.Dialog.Session != request.HarnessSession ||
-		proof.Dialog.Harness != request.Harness {
+		proof.Dialog.Harness != request.Harness || proof.Dialog.Tool != request.ToolName {
 		return fmt.Errorf("%w: dialog identity changed", errOwnerEvidenceMismatch)
+	}
+	if request.OwnerKeyDigest != "" && proof.OwnerKeyDigest != request.OwnerKeyDigest ||
+		request.OwnerChannel != "" && proof.OwnerChannel != request.OwnerChannel ||
+		request.OwnerProofBy != "" && (proof.OwnerProofBy != request.OwnerProofBy ||
+			proof.LinkCredentialDigest != request.LinkCredentialDigest || proof.LinkDocumentDigest != request.LinkDocumentDigest) {
+		return fmt.Errorf("%w: owner identity changed", errOwnerEvidenceMismatch)
 	}
 	if proof.Approved && request.DecidedAt != nil && !proof.At.Equal(*request.DecidedAt) {
 		return fmt.Errorf("%w: decision time changed", errOwnerEvidenceMismatch)
@@ -97,6 +109,9 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 			return ownerDecision{}, fmt.Errorf("%w: verified owner record is incomplete", errOwnerEvidenceMalformed)
 		}
 		proof.Channel = "buzz"
+		proof.OwnerKeyDigest = hex.EncodeToString(sum([]byte(owner.PubKey)))
+		proof.OwnerChannel = owner.Channel
+		proof.OwnerProofBy = dialog.ByBuzz
 	case dialog.ByLink:
 		owner, err := dialog.ReadOwner(bindingName)
 		if err != nil {
@@ -109,6 +124,11 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 			return ownerDecision{}, fmt.Errorf("%w: linked-owner evidence is incomplete", errOwnerEvidenceMalformed)
 		}
 		proof.Channel = "buzz"
+		proof.OwnerKeyDigest = hex.EncodeToString(sum([]byte(owner.PubKey)))
+		proof.OwnerChannel = owner.Channel
+		proof.OwnerProofBy = dialog.ByLink
+		proof.LinkCredentialDigest = hex.EncodeToString(sum([]byte(answer.Credential)))
+		proof.LinkDocumentDigest = hex.EncodeToString(sum([]byte(answer.DocumentDigest)))
 	default:
 		return ownerDecision{}, fmt.Errorf("%w: owner channel is not permitted", errOwnerEvidenceMismatch)
 	}

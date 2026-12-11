@@ -26,7 +26,7 @@ func queueScopeHookCall(t *testing.T) actiongate.Call {
 	if err != nil || match.Decision != gate.Ask {
 		t.Fatalf("invalid approval-scope fixture: %+v, %v", match, err)
 	}
-	return actiongate.Call{Policy: policy, Facts: facts, Match: match, ToolCallID: "tool-scope-1"}
+	return actiongate.Call{Policy: policy, Facts: facts, Match: match, ToolCallID: "tool-scope-1", PermissionMode: "default"}
 }
 
 func TestGateScopeRecordsVerifiedQueueTuple(t *testing.T) {

@@ -67,7 +67,7 @@ func channelAvailable(channel string) bool {
 
 func requestFor(call Call, scope RootScope, revision, fp, toolDigest string) Request {
 	return Request{
-		Fingerprint: fp, ToolDigest: toolDigest, PolicyRevision: revision,
+		Fingerprint: fp, ToolName: call.Facts.ToolName, ToolDigest: toolDigest, PolicyRevision: revision,
 		Actor: call.Actor, BaseRoot: scope.BaseRoot, QueueSession: scope.QueueSession,
 		HarnessSession: call.Facts.Session, Harness: call.Facts.Harness,
 		Action: call.Match.Action, Target: boundedSummary(call.Match.Target),
@@ -168,7 +168,7 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			break
 		}
 		if selected != nil && selected.Status == Approved &&
-			(call.PermissionMode == "bypassPermissions" || call.PermissionMode == "dontAsk" || selected.PermissionMode != call.PermissionMode) {
+			(!gate.PermissionModeAsks(call.PermissionMode) || selected.PermissionMode != call.PermissionMode) {
 			// The live hook mode, not a mode stored in the approval row, decides
 			// whether P2 has a legal approval path. A mode switch also refuses reuse.
 			auth, err = refuseApprovalReuse(state, *selected, call, fp, now, "approval not valid in the current permission mode")
@@ -185,9 +185,6 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 				proof, err := readOwnerDecision(selected.DialogBinding, selected.DialogID, selected.ID, selected.ToolCallID)
 				if err == nil {
 					err = validateOwnerDecisionForRequest(proof, *selected)
-				}
-				if err == nil && proof.Dialog.Tool != call.Facts.ToolName {
-					err = fmt.Errorf("%w: dialog tool changed", errOwnerEvidenceMismatch)
 				}
 				switch {
 				case err != nil:
@@ -212,6 +209,10 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			if current.Finished != nil && now.Before(*current.Finished) {
 				return fmt.Errorf("execution time predates the recorded attempt completion")
 			}
+		}
+		if selected != nil && selected.Status == Pending && !gate.PermissionModeAsks(call.PermissionMode) {
+			auth, err = denyNoPromptApproval(state, *selected, call.ToolCallID, now)
+			return err
 		}
 		if selected != nil && selected.Status == Pending && selected.ToolCallID != call.ToolCallID {
 			id, err := newAttemptID()
@@ -241,6 +242,17 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 			auth = Authorization{Decision: gate.Allow, Reason: "owner approval already reserved for this exact call", Action: selected.Action, Target: selected.Target,
 				RequestID: selected.ID, AttemptID: selected.ActiveAttempt, Fingerprint: fp, ExpiresAt: selected.ExpiresAt}
 			return nil
+		}
+		if selected == nil && !gate.PermissionModeAsks(call.PermissionMode) {
+			r := requestFor(call, s.scope, revision, fp, toolDigest)
+			id, err := newID()
+			if err != nil {
+				return err
+			}
+			r.ID, r.RequestedChannel = id, call.Facts.OwnerChannel
+			r.RequestedAt, r.ExpiresAt = now.UTC(), now.Add(time.Duration(policy.ApprovalTTLSeconds)*time.Second).UTC()
+			auth, err = denyNoPromptApproval(state, r, call.ToolCallID, now)
+			return err
 		}
 		if selected == nil && !channelAvailable(call.Facts.OwnerChannel) {
 			r := requestFor(call, s.scope, revision, fp, toolDigest)
@@ -340,6 +352,39 @@ func appendAttempt(state *State, r Request, toolCallID string, now time.Time, de
 	return &state.Attempts[len(state.Attempts)-1]
 }
 
+const noPromptApprovalReason = "permission mode has no owner prompt"
+
+func denyNoPromptApproval(state *State, r Request, toolCallID string, now time.Time) (Authorization, error) {
+	if r.Status == Denied {
+		return Authorization{Decision: gate.Deny, Reason: noPromptApprovalReason, Action: r.Action, Target: r.Target,
+			RequestID: r.ID, AttemptID: r.Attempt, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}, nil
+	}
+	id, err := newAttemptID()
+	if err != nil {
+		return Authorization{}, err
+	}
+	r.Status, r.DecidedAt, r.EvidenceChannel = Denied, at(now), ""
+	r.ToolCallID, r.Attempt, r.ActiveAttempt = toolCallID, id, ""
+	state.Requests[r.ID] = r
+	a := appendAttempt(state, r, toolCallID, now, gate.Deny, noPromptApprovalReason, "", id)
+	return Authorization{Decision: gate.Deny, Reason: noPromptApprovalReason, Action: r.Action, Target: r.Target,
+		RequestID: r.ID, AttemptID: a.ID, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}, nil
+}
+
+func denyOwnerEvidenceMismatch(state *State, r Request, now time.Time) (Authorization, error) {
+	id, err := newAttemptID()
+	if err != nil {
+		return Authorization{}, err
+	}
+	reason := "owner approval evidence does not match the request"
+	r.Status, r.DecidedAt, r.EvidenceChannel = Denied, at(now), ""
+	r.Attempt, r.ActiveAttempt = id, ""
+	state.Requests[r.ID] = r
+	a := appendAttempt(state, r, r.ToolCallID, now, gate.Deny, reason, "", id)
+	return Authorization{Decision: gate.Deny, Reason: reason, Action: r.Action, Target: r.Target,
+		RequestID: r.ID, AttemptID: a.ID, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}, nil
+}
+
 func refuseApprovalReuse(state *State, r Request, call Call, fingerprint string, now time.Time, reason string) (Authorization, error) {
 	id, err := newAttemptID()
 	if err != nil {
@@ -423,9 +468,19 @@ func (s *Store) ResolveOwner(requestID, toolCallID string, now time.Time) (Autho
 // already-applied board decision returns the active reservation without
 // adding an execution or an audit entry.
 func (s *Store) resolveOwnerState(state *State, r Request, now time.Time) (Authorization, error) {
+	if !gate.PermissionModeAsks(r.PermissionMode) {
+		return denyNoPromptApproval(state, r, r.ToolCallID, now)
+	}
 	proof, err := readOwnerDecision(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID)
 	if err == nil {
 		err = validateOwnerDecisionForRequest(proof, r)
+	}
+	if errors.Is(err, errOwnerEvidenceMismatch) {
+		log.Printf("actiongate: owner resolution identity rejected: %v", err)
+		if r.Status == Pending {
+			return denyOwnerEvidenceMismatch(state, r, now)
+		}
+		return Authorization{}, err
 	}
 	if err != nil {
 		return Authorization{}, err
@@ -460,6 +515,9 @@ func (s *Store) resolveOwnerState(state *State, r Request, now time.Time) (Autho
 		return Authorization{}, fmt.Errorf("approval state conflicts with the dialog resolution")
 	}
 	r.DecidedAt, r.EvidenceChannel = at(proof.At), proof.Channel
+	r.OwnerKeyDigest, r.OwnerChannel = proof.OwnerKeyDigest, proof.OwnerChannel
+	r.OwnerProofBy = proof.OwnerProofBy
+	r.LinkCredentialDigest, r.LinkDocumentDigest = proof.LinkCredentialDigest, proof.LinkDocumentDigest
 	r.Status = Denied
 	if proof.Approved {
 		r.Status, r.ActiveAttempt = Approved, r.Attempt

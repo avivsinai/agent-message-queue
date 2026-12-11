@@ -60,11 +60,12 @@ func TestStartedFailureDoesNotInferApprovalWithoutTerminalDialogMode(t *testing.
 		t.Run(mode, func(t *testing.T) {
 			s := newTestStore(t)
 			call := classified("mode-tool-1")
-			call.PermissionMode = mode
 			first, err := s.Prepare(call, testTime)
 			if err != nil {
 				t.Fatal(err)
 			}
+			forcePermissionMode(t, s, first.RequestID, mode, testTime)
+			call.PermissionMode = mode
 			if done, err := s.FailStartedNativeTool(call.toolIdentity(), testTime.Add(time.Second)); err != nil || done {
 				t.Fatalf("started failure = %t, %v", done, err)
 			}

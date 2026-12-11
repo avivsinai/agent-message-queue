@@ -272,6 +272,113 @@ func TestApprovalReuseChecksDecisionTimeAndDialogIdentity(t *testing.T) {
 	}
 }
 
+func TestApprovalReuseRejectsChangedOwnerIdentity(t *testing.T) {
+	for _, field := range []string{"pubkey", "channel"} {
+		t.Run(field, func(t *testing.T) {
+			s, _, _, dir, _ := failedBuzzApproval(t)
+			path := filepath.Join(dir, "owner.json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var owner map[string]any
+			if err := json.Unmarshal(raw, &owner); err != nil {
+				t.Fatal(err)
+			}
+			owner[field] = "different-owner-value"
+			raw, err = json.Marshal(owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			auth, err := s.Prepare(classified("owner-identity-retry"), testTime.Add(5*time.Second))
+			if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" || !strings.Contains(auth.Reason, "does not match") {
+				t.Fatalf("changed owner %s = %+v, %v", field, auth, err)
+			}
+		})
+	}
+}
+
+func TestApprovalWithoutOwnerIdentityFailsClosed(t *testing.T) {
+	s, _, first, _, _ := failedBuzzApproval(t)
+	path := filepath.Join(s.root.Base(), statePath)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var state map[string]any
+	if err := json.Unmarshal(raw, &state); err != nil {
+		t.Fatal(err)
+	}
+	request := state["requests"].(map[string]any)[first.RequestID].(map[string]any)
+	delete(request, "owner_key_digest")
+	delete(request, "owner_channel")
+	raw, err = json.Marshal(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if auth, err := s.Prepare(classified("legacy-owner-retry"), testTime.Add(5*time.Second)); err == nil || auth.Decision == gate.Allow {
+		t.Fatalf("legacy owner identity = %+v, %v", auth, err)
+	}
+}
+
+func TestLinkedApprovalReuseBindsCredentialAndDocument(t *testing.T) {
+	for _, field := range []string{"credential", "document_digest"} {
+		t.Run(field, func(t *testing.T) {
+			s := newTestStore(t)
+			call := classified("linked-evidence")
+			first, err := s.Prepare(call, testTime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := openDialog(t, s, call, first.RequestID, dialog.ByLink, testTime.Add(time.Second))
+			id := mustDialogID(t, s, first.RequestID)
+			if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+				t.Fatal(err)
+			}
+			answer := dialog.Answer{ID: id, Option: 1, By: dialog.ByLink, At: testTime.Add(2 * time.Second), Credential: "credential-fixture", DocumentDigest: "sha256:abc"}
+			if won, err := dialog.WriteAnswer(dir, answer); err != nil || !won {
+				t.Fatalf("linked answer = %t, %v", won, err)
+			}
+			if won, err := dialog.Resolve(dir, dialog.Resolved{ID: id, Outcome: dialog.OutcomeAllowed, Label: "Allow once", By: dialog.ByLink, At: answer.At}); err != nil || !won {
+				t.Fatalf("linked resolution = %t, %v", won, err)
+			}
+			if auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second)); err != nil || auth.Decision != gate.Allow {
+				t.Fatalf("linked approval = %+v, %v", auth, err)
+			}
+			if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(4*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "answers", id+".json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored map[string]any
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				t.Fatal(err)
+			}
+			stored[field] = "changed"
+			raw, err = json.Marshal(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			auth, err := s.Prepare(classified("linked-evidence-retry"), testTime.Add(5*time.Second))
+			if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" {
+				t.Fatalf("changed linked %s = %+v, %v", field, auth, err)
+			}
+		})
+	}
+}
+
 func TestReadOwnerDecisionUsesEveryBindingParameter(t *testing.T) {
 	s := newTestStore(t)
 	call := classified("proof-parameters")
@@ -305,7 +412,7 @@ func TestReadOwnerDecisionUsesEveryBindingParameter(t *testing.T) {
 }
 
 func TestResolveOwnerChecksBoundDialogIdentity(t *testing.T) {
-	for _, field := range []string{"session", "harness"} {
+	for _, field := range []string{"session", "harness", "tool"} {
 		t.Run(field, func(t *testing.T) {
 			s := newTestStore(t)
 			call := classified("resolve-identity")
@@ -334,8 +441,8 @@ func TestResolveOwnerChecksBoundDialogIdentity(t *testing.T) {
 			}
 			resolveDialog(t, dir, id, dialog.ByBuzz, true, testTime.Add(2*time.Second))
 			auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second))
-			if err == nil || auth.Decision == gate.Allow {
-				t.Fatalf("forged %s resolved to allow: %+v, %v", field, auth, err)
+			if err != nil || auth.Decision != gate.Deny {
+				t.Fatalf("forged %s resolution = %+v, %v", field, auth, err)
 			}
 		})
 	}
