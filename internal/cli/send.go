@@ -641,6 +641,15 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}
+	// Admit on the source root before any state mutation. The handle covers
+	// delivery, the outbox copy, and any nested clocks; nested work receives
+	// it through outgoingMessage.admission and never re-reads the gate.
+	admission, err := admitZapGate(sourceRoot)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+	m.admission = admission
 	if deliver != nil {
 		return deliver(m)
 	}

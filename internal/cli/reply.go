@@ -495,6 +495,12 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			"original_box": originalBox,
 		},
 	}
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
+	m.admission = admission
 	if deliver != nil {
 		return deliver(m)
 	}

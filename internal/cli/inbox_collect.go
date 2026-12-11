@@ -35,7 +35,14 @@ func drainInboxItemsWithClaimHook(
 	afterClaim func(string) error,
 ) ([]inboxItem, error) {
 	var items []inboxItem
-	err := deliveryRoot.WithPinnedBatch(func(batch *fsq.DeliveryRoot) error {
+	// Each batch is one admitted unit. On a closed gate the batch refuses
+	// before its first effect.
+	admission, err := admitZapGate(root)
+	if err != nil {
+		return nil, err
+	}
+	defer admission.Release()
+	err = deliveryRoot.WithPinnedBatch(func(batch *fsq.DeliveryRoot) error {
 		var err error
 		items, err = drainInboxItemsPinned(batch, root, me, includeBody, limit, validator, afterClaim)
 		return err

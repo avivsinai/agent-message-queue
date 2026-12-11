@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const followUpHelp = "Notify me if the recipient has not closed this request, or for another kind of message not replied, after this duration (e.g. 30m); the recipient sees the reply time"
@@ -98,6 +99,11 @@ type outgoingMessage struct {
 
 	// propagateOutboxReportError returns a failed outbox warning write.
 	propagateOutboxReportError bool
+
+	// admission is the zap slot handle for this unit. sendOutgoing requires
+	// it: the embedding command admitted at its root and passes the handle
+	// here so nested work never re-reads the gate.
+	admission *zapgate.Handle
 }
 
 // outgoingOutcome is what sendOutgoing did after delivery: the message id,
@@ -141,6 +147,9 @@ func deliverOutgoing(m outgoingMessage) error {
 // after the outbox copy, with no clocks.
 func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	var o outgoingOutcome
+	if m.admission == nil {
+		return o, errors.New("sendOutgoing: admission handle is required")
+	}
 	priority := m.priority
 	if m.kind != "" && priority == "" {
 		priority = format.DefaultPriority(m.kind)

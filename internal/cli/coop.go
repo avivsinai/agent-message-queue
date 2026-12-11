@@ -234,6 +234,11 @@ func runCoopInitInternal(args []string, printNextSteps bool) (returnErr error) {
 
 	// Keep the shared config at the base root, but provision the roster in the
 	// default session that coop exec actually selects.
+	admission, err := admitZapGate(queueRoot)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	if err := provisionCoopBaseAndSession(queueRoot, defaultSessionName, agents); err != nil {
 		return err
 	}

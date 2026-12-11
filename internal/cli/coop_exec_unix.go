@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 	"golang.org/x/sys/unix"
 	"golang.org/x/term"
 )
@@ -168,8 +169,24 @@ func runCoopExec(args []string) error {
 			return ActionRequiredError("%v", err)
 		}
 	}
-	if err := c.selectRoot(); err != nil {
+	// coop exec admits its provision steps only; the handle is released
+	// before the wake spawn and syscall.Exec.
+	var provisionAdmission *zapgate.Handle
+	if err := func() error {
+		var err error
+		provisionAdmission, err = admitZapGate(*c.rootFlag)
+		if err != nil {
+			return err
+		}
+		return c.selectRoot()
+	}(); err != nil {
+		if provisionAdmission != nil {
+			provisionAdmission.Release()
+		}
 		return err
+	}
+	if provisionAdmission != nil {
+		provisionAdmission.Release()
 	}
 	if err := c.classifyHarness(); err != nil {
 		return err
