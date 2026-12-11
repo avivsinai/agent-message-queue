@@ -307,6 +307,9 @@ type RosterEntry struct {
 	// incarnations. It suppresses model confirmation without erasing an
 	// independent team declaration or inventing a lower time bound.
 	LaunchIdentityConflict bool `json:"launch_identity_conflict,omitempty"`
+	// RetainedDialog records that the marker disappeared without later seat
+	// activity. Projection keeps its incident explicitly unconfirmed.
+	RetainedDialog bool `json:"retained_dialog,omitempty"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`
