@@ -101,6 +101,7 @@ func sha256Base64(s string) string {
 // every value for its context; the model is also embedded once as JSON for
 // scripts that read it. regenerate is the command line the footer offers.
 func WriteHTML(w io.Writer, m Model, regenerate string) error {
+	m = publicPathModel(m)
 	return writePage(w, m, buildPage(m, regenerate), viewsForConfig(m.Config), pageTemplate)
 }
 
@@ -114,6 +115,7 @@ func WriteLiveHTML(w io.Writer, m Model) error {
 }
 
 func writeLiveHTML(w io.Writer, m Model, token, answerNotice string) error {
+	m = publicPathModel(m)
 	p := buildPage(m, "")
 	p.WriteToken = token
 	p.AnswerNotice = answerNotice
@@ -213,7 +215,7 @@ func confirmationTime(m Model) time.Time {
 }
 
 func buildPageModel(m Model) pageModel {
-	pm := pageModel{Dir: m.Dir, GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster)}
+	pm := pageModel{Dir: projectLabel(m.Project, m.Dir), GeneratedAt: m.GeneratedAt, PublishedAt: m.PublishedAt, ConfirmedAt: m.ConfirmedAt, Generation: m.Generation, Redirects: m.Redirects, Catalogue: []pageTask{}, Newteam: newTeam(m.Config.TeamRoots, m.Roster)}
 	seen := map[string]bool{}
 	for _, task := range m.Catalogue {
 		seen[task.ID] = true
@@ -408,10 +410,7 @@ func buildPage(m Model, regenerate string) pageData {
 		confirmed = confirmationTime(m).Format(time.RFC3339)
 		clock = published.Local().Format("Jan 2, 15:04 MST")
 	}
-	project := m.Project
-	if project == "" {
-		project = m.Dir
-	}
+	project := projectLabel(m.Project, m.Dir)
 	p := pageData{
 		AnswerLimit:       answerTextLimit(),
 		OwnerSendMaxBytes: answerTextMaxBytes,
@@ -433,7 +432,7 @@ func buildPage(m Model, regenerate string) pageData {
 		RosterNote:      clean(m.RosterNote),
 		Regenerate:      regenerate,
 		Version:         clean(m.Version),
-		Dir:             clean(m.Dir),
+		Dir:             project,
 	}
 	if hasControl(regenerate) {
 		// A line with a control character would not paste as one command.

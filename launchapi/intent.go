@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/jsonkeys"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
 )
 
@@ -374,12 +375,6 @@ func (e *StrictJSONError) Error() string {
 	}
 }
 
-type strictJSONPathSegment struct {
-	key   string
-	index int
-	array bool
-}
-
 func decodeStrictJSON(data []byte, target any) error {
 	if !utf8.Valid(data) {
 		return fmt.Errorf("invalid UTF-8")
@@ -415,81 +410,19 @@ func decodeStrictJSONValue(data []byte, target any) error {
 // rejectDuplicateJSONKeys walks the complete JSON token stream. Decoder's
 // struct handling silently keeps the last value for duplicate object keys, so
 // this pass must happen before the contract decode and must recurse through
-// arrays as well as objects. It carries path segments and renders them only
-// when returning a typed error, keeping deeply nested failures linear.
+// arrays as well as objects. The shared walker supplies the current JSON path
+// for typed duplicate and depth errors.
 func rejectDuplicateJSONKeys(decoder *json.Decoder) error {
-	return rejectDuplicateJSONValue(decoder, nil, 0)
-}
-
-func rejectDuplicateJSONValue(decoder *json.Decoder, path []strictJSONPathSegment, depth int) error {
-	token, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	switch delimiter := token.(type) {
-	case json.Delim:
-		if depth >= StrictJSONMaxDepth {
-			return &StrictJSONError{Code: StrictJSONDepthExceeded, Path: renderStrictJSONPath(path)}
-		}
-		switch delimiter {
-		case '{':
-			seen := make(map[string]struct{})
-			for decoder.More() {
-				keyToken, err := decoder.Token()
-				if err != nil {
-					return err
-				}
-				key, ok := keyToken.(string)
-				if !ok {
-					return fmt.Errorf("JSON object key at %s is not a string", renderStrictJSONPath(path))
-				}
-				if _, duplicate := seen[key]; duplicate {
-					return &StrictJSONError{Code: StrictJSONDuplicateKey, Path: renderStrictJSONPath(path), Key: key}
-				}
-				seen[key] = struct{}{}
-				childPath := append(path, strictJSONPathSegment{key: key})
-				if err := rejectDuplicateJSONValue(decoder, childPath, depth+1); err != nil {
-					return err
-				}
+	return jsonkeys.WalkJSONKeys(decoder, jsonkeys.JSONKeyPolicy{
+		Path: "$",
+		DuplicateKey: func(path *jsonkeys.JSONKeyPath, key string) error {
+			return &StrictJSONError{Code: StrictJSONDuplicateKey, Path: path.String(), Key: key}
+		},
+		EnterContainer: func(path *jsonkeys.JSONKeyPath, depth int) error {
+			if depth >= StrictJSONMaxDepth {
+				return &StrictJSONError{Code: StrictJSONDepthExceeded, Path: path.String()}
 			}
-			end, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			if end != json.Delim('}') {
-				return fmt.Errorf("JSON object at %s is not closed", renderStrictJSONPath(path))
-			}
-		case '[':
-			for index := 0; decoder.More(); index++ {
-				childPath := append(path, strictJSONPathSegment{index: index, array: true})
-				if err := rejectDuplicateJSONValue(decoder, childPath, depth+1); err != nil {
-					return err
-				}
-			}
-			end, err := decoder.Token()
-			if err != nil {
-				return err
-			}
-			if end != json.Delim(']') {
-				return fmt.Errorf("JSON array at %s is not closed", renderStrictJSONPath(path))
-			}
-		default:
-			return fmt.Errorf("unexpected JSON delimiter %q at %s", delimiter, renderStrictJSONPath(path))
-		}
-	}
-	return nil
-}
-
-func renderStrictJSONPath(path []strictJSONPathSegment) string {
-	var builder strings.Builder
-	builder.WriteByte('$')
-	for _, segment := range path {
-		if segment.array {
-			fmt.Fprintf(&builder, "[%d]", segment.index)
-			continue
-		}
-		builder.WriteByte('.')
-		builder.WriteString(segment.key)
-	}
-	return builder.String()
+			return nil
+		},
+	})
 }

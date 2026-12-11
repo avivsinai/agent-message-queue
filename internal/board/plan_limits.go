@@ -1054,14 +1054,16 @@ func applyDeclarations(rep *usage.Report) {
 			if a.RemoteKey != "" && owners[key] != a.RemoteKey {
 				continue
 			}
-			cfg := rep.Declared[key]
-			if cfg.Kind != "" {
-				kindConflict = kindConflict || inherited.Kind != "" && inherited.Kind != cfg.Kind
-				inherited.Kind = cfg.Kind
-			}
-			if cfg.Label != "" {
-				labelConflict = labelConflict || inherited.Label != "" && inherited.Label != cfg.Label
-				inherited.Label = cfg.Label
+			for _, declarationKey := range []string{key, usage.AccountHomeAlias(a.Provider, home)} {
+				cfg := rep.Declared[declarationKey]
+				if cfg.Kind != "" {
+					kindConflict = kindConflict || inherited.Kind != "" && inherited.Kind != cfg.Kind
+					inherited.Kind = cfg.Kind
+				}
+				if cfg.Label != "" {
+					labelConflict = labelConflict || inherited.Label != "" && inherited.Label != cfg.Label
+					inherited.Label = cfg.Label
+				}
 			}
 		}
 		if !kindConflict && inherited.Kind != "" {

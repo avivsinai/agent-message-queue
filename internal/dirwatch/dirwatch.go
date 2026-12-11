@@ -7,7 +7,9 @@ import (
 	"sync"
 )
 
-var errOverflow = errors.New("directory watch overflow")
+// ErrOverflow reports that queued directory changes were lost. The watcher
+// stops; the consumer must reopen a validated directory set and reconcile.
+var ErrOverflow = errors.New("directory watch overflow")
 
 // Watch reports changes and failures for the directories passed to Open.
 type Watch struct {

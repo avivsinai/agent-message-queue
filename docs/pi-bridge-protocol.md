@@ -779,6 +779,33 @@ retry. A new generation has its own namespace. The wake records the result
 once; an unreadable result remains pending and is never treated as success.
 The normal doorbell and the operator's manual drain remain available.
 
+## Bridge revision 11: conditional shutdown
+
+A revision-11 adapter can ask the extension to stop an idle pi TUI gracefully.
+The request uses the existing create-new `requests/<ref>.json` seam and has
+`kind: "shutdown"`, `ref`, `session_generation`, `not_after`, `created_at`,
+and `bridge_revision: 11`. It has no request text and receives no receipt.
+`not_after` is the absolute deadline of the close operation; a request that
+arrives after that deadline is refused `expired` and never calls shutdown.
+
+The extension checks the request shape, revision, exact session generation,
+and deadline, then refuses without calling `ctx.shutdown()` when the session
+is busy, the editor contains text, an extension prompt is open, or the mode is
+not the ordinary pi TUI. Its refusal event carries reason `busy`,
+`dirty_editor`, `dialog_open`, `generation`, `unsupported`, `invalid`, or
+`revision`. "No dialog open" covers only bridge-observable extension prompts
+(`ctx.ui` select/confirm/input/editor); built-in pi selectors hold no session
+work and are not refusal reasons.
+
+For an admitted request the extension rereads the request and rechecks every
+precondition, appends and fsyncs one `completed` event carrying
+`kind: "shutdown"` and the addressed `session_generation`, then calls
+`ctx.shutdown()` once. The terminal event is the adapter's stop evidence; a
+terminal append that fails is retried and shutdown does not execute. A missing or unreadable terminal record leaves
+the outcome unknown. The extension settles affected ordinary work using its
+session-shutdown rules, writes `live: false`, and stops its timers as pi exits.
+It never interrupts a turn, kills the process, or bypasses a refusal.
+
 ## Extension processing rules
 
 The extension polls `requests/` often enough that a receipt lands well inside

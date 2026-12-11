@@ -68,7 +68,7 @@ type Tracker interface {
 type Services struct {
 	claimPull        func() (bool, error)
 	resumePull       bool
-	LoadReviewModels func() (*board.Snapshot, error)
+	LoadReviewModels func() (*board.Snapshot, func(), error)
 	CheckLanding     func(source.DispatchPR) error
 	Merge            func(source.DispatchPR) error
 	Sync             func(source.DispatchPR) error
@@ -267,6 +267,11 @@ func (o *operation) send(leg string, m Message, target *string) error {
 func (o *operation) todo(predecessor string) error {
 	if strings.TrimSpace(o.Body) == "" {
 		return exitcode.UsageError("dispatch requires a non-empty brief; supply --body")
+	}
+	trailer := "Bead: " + o.Item
+	body := strings.TrimRight(o.Body, "\n")
+	if body != trailer && !strings.HasSuffix(body, "\n"+trailer) {
+		o.Body = body + "\n\n" + trailer + "\n"
 	}
 	if o.Subject == "" {
 		o.Subject = o.Item

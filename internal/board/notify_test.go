@@ -192,13 +192,16 @@ func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
 					got = append(got, call.argv[5]+" "+call.body)
 				}
 				var want []string
+				inspection := "; inspect the seat's terminal pane: `amq wake check --me worker --json --locate-seat --session s1`"
 				switch {
 				case elapsed == 15*time.Minute:
-					want = []string{"user s1/worker waits on a prompt, 15 min (approval)"}
+					want = []string{"user s1/worker waits on a prompt, 15 min" + inspection + " (approval)"}
 				case elapsed == 14*time.Minute && leadWait == DialogWaitDefault:
-					want = []string{"lead s1/worker waits on a prompt, 14 min"}
+					want = []string{"lead s1/worker waits on a prompt, 14 min" + inspection}
 				case elapsed == 3*time.Hour && leadWait > 15*time.Minute:
-					want = []string{"lead s1/worker waits on a prompt, 3 h"}
+					want = []string{"lead s1/worker waits on a prompt, 3 h" + inspection, "user s1/worker waits on a prompt, 3 h" + inspection + " (approval)"}
+				case elapsed == 3*time.Hour:
+					want = []string{"user s1/worker waits on a prompt, 3 h" + inspection + " (approval)"}
 				}
 				if !slices.Equal(got, want) {
 					t.Fatalf("after %s: got %q, want %q", elapsed, got, want)
@@ -504,7 +507,7 @@ func TestNotifyReadErrorRetainsDeliveredPairs(t *testing.T) {
 	ctx := context.Background()
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	pairs := deliveredSet{Sent: []deliveredEntry{plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead"), plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "alt")}}
-	if err := plan.Store.writeDelivered(map[deliveredEntry]time.Time{pairs.Sent[0]: {}, pairs.Sent[1]: {}}); err != nil {
+	if err := plan.Store.writeDelivered(map[deliveredEntry]time.Time{pairs.Sent[0]: {}, pairs.Sent[1]: {}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	state, err := plan.Store.ReadContext(ctx)
@@ -898,7 +901,7 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	}
 	model := Model{
 		Schema:   Schema,
-		openWork: []openWorkAsk{{Key: "k-1", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
+		openWork: []openWorkAsk{{Key: "/q/base#2026-12-08T20-00-00.000Z_pid1_aaaaaaaa", Kind: "todo", Subject: "Finish silence check", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
 		Stations: []Station{st},
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
@@ -959,6 +962,41 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 3 {
 		t.Fatalf("ongoing silence after recovery: %+v, calls=%+v", report.Problems, r.calls)
+	}
+}
+
+func TestNotifySilentRequestMigratesLegacyIncidentWithRawKey(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 10, 2, 19, 0, 0, time.UTC)
+	const key = "/q/base#2026-12-10T00-00-00.000Z_pid1_bbbbbbbb"
+	old := deliveredEntry{Incident: `["seat_silent_on_work","s1","builder"]`, To: "builder", Session: "s1"}
+	lead := old
+	lead.To = "lead"
+	sent := now.Add(-plan.Config.ReadyGrace)
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}, nil); err != nil {
+		t.Fatal(err)
+	}
+	model := Model{
+		Stations: []Station{{Session: "s1", Handle: "builder", Counted: true, State: StationQuiet, EvidenceAt: now.Add(-48 * time.Minute), lastReadAt: now.Add(-48 * time.Minute), Wake: StationWake{Live: true}}},
+		openWork: []openWorkAsk{{Key: key, Kind: "todo", Subject: "keep first notice", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-48 * time.Minute)}},
+	}
+	model.GeneratedAt, model.PublishedAt = now, now
+	plan.Projected = func(_ Snapshot, at time.Time) Model { return model }
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
+		t.Fatalf("legacy request replayed on upgrade: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	delivered, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	incident := silentRequestIncident("s1", key, "builder")
+	if _, migrated := delivered[plan.deliveredPair(incident, "builder")]; !migrated {
+		t.Fatalf("legacy reservation did not migrate: %+v", delivered)
 	}
 }
 
@@ -1280,10 +1318,79 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 		t.Fatalf("check JSON missing full open request count: %s", jsonText)
 	}
 	for i := 1; i <= 18; i++ {
-		if key := fmt.Sprintf("/base#req-%02d", i); !strings.Contains(jsonText, key) {
+		if key := publicMessageKey(fmt.Sprintf("/base#req-%02d", i)); !strings.Contains(jsonText, key) {
 			t.Fatalf("check JSON missing %s", key)
 		}
 	}
+}
+
+// agent-message-queue-vvzf: re-review notices reach the reviewer, not only Lead.
+func TestNotifyAMQRereviewGoesToEarlierReviewer(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "reviewer", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-vvzf",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns:  []ColumnView{{Cards: []Card{card}}},
+		Sources:  []SourceView{{Name: "github", Status: StatusOK}},
+		Stations: []Station{{Session: "s1", Handle: "reviewer", Counted: true, WorkMeasured: true, EvidenceAt: radarNow, Wake: StationWake{Live: true}}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("re-review delivery = %+v, err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	var reviews []noticeCall
+	for _, call := range r.calls {
+		if strings.Contains(call.body, "Re-review the current head") {
+			reviews = append(reviews, call)
+		}
+	}
+	if len(reviews) != 1 || reviews[0].argv[5] != "reviewer" || !strings.Contains(reviews[0].body, headB[:10]) {
+		t.Fatalf("re-review calls = %+v; all calls = %+v", reviews, r.calls)
+	}
+}
+
+func TestNotifyAMQRereviewUsesReviewerSession(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "reviewer", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	for _, call := range r.calls {
+		if strings.Contains(call.body, "Re-review the current head") {
+			if call.argv[5] != "reviewer" || !slices.Equal(call.argv[len(call.argv)-2:], []string{"--session", "s2"}) {
+				t.Fatalf("cross-session argv = %v", call.argv)
+			}
+			return
+		}
+	}
+	t.Fatalf("no re-review delivery; calls = %+v", r.calls)
 }
 
 // agent-message-queue-noly (defect 1): a degraded AMQ read from another
@@ -1338,7 +1445,7 @@ func TestNotifyReviewRouteKeepsActiveReviewerWhenOtherSessionDegradesAMQ(t *test
 	// then run Notify while AMQ is degraded on another session.
 	problem := Problem{Kind: ProblemPRUnreviewed, CardID: "demo/project#1965@" + head}
 	pair := plan.deliveredPair("review_request/"+problem.Incident(), "reviewer")
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: radarNow.Add(-4 * time.Minute)}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: radarNow.Add(-4 * time.Minute)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
@@ -1669,4 +1776,306 @@ func TestNotifyMergedPRWithInProgressBead(t *testing.T) {
 	bead.Evidence[0].Value = "closed"
 	bead.State = StateDone
 	check(false, 2)
+}
+
+func TestNotifyBaseReviewerUsesLocalLeadFallback(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "", Handle: "reviewer", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	for _, call := range r.calls {
+		if strings.Contains(call.body, "Re-review the current head") {
+			if call.argv[5] != "lead" || !strings.Contains(call.body, "base-session reviewer reviewer") {
+				t.Fatalf("cross-session argv = %v", call.argv)
+			}
+			return
+		}
+	}
+	t.Fatalf("no re-review delivery; calls = %+v", r.calls)
+}
+
+func TestNotifyBaseNotifierPreservesNamedSessionDelivery(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "reviewer", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+
+	if len(r.calls) == 0 {
+		t.Fatal("named notifier did not send")
+	}
+	has := func() bool {
+		s, err := store.readDelivered()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for e := range s {
+			if e.To == "reviewer" && e.Session == "s1" {
+				return true
+			}
+		}
+		return false
+	}
+	if !has() {
+		t.Fatal("missing initial local delivery")
+	}
+	plan.Session = ""
+	plan.Roster = []RosterEntry{{Handle: "floor", ValidHandle: true}, {Handle: "lead", ValidHandle: true}}
+	model.Columns = nil
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("base notifier failed: %+v", report)
+	}
+	if !has() {
+		t.Fatal("base notifier deleted another notifier's own local delivery")
+	}
+}
+
+func TestNotifySameReviewerGetsOneNoticeAcrossNotifiers(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "reviewer", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+
+	plan.Session = "s2"
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "floor", ValidHandle: true}, RosterEntry{Session: "s2", Handle: "lead", ValidHandle: true})
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("second notifier: %+v", report)
+	}
+	n := 0
+	for _, call := range r.calls {
+		if call.argv[5] == "reviewer" && strings.Contains(call.body, "Re-review the current head") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("same PR head sent %d times to reviewer in s2", n)
+	}
+}
+
+func TestNotifyLeadSharesBaseReviewerHandle(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "", Handle: "lead", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "", Handle: "lead"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+
+	plan.Session = ""
+	plan.Roster = append(plan.Roster, RosterEntry{Handle: "floor", ValidHandle: true})
+	report = Notify(t.Context(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("base notifier: %v %v", report.Err, report.NoticeErr)
+	}
+	n := 0
+	for _, c := range r.calls {
+		if c.argv[5] == "lead" && strings.Contains(c.body, "Re-review the current head") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("expected forwarding notice to s1/lead and direct notice to base/lead; got %d", n)
+	}
+}
+
+func TestNotifyAtomicRemoteDeliveryRetiresAfterRestart(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "reviewer", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+
+	if len(r.calls) == 0 {
+		t.Fatal("no initial delivery")
+	}
+	committed, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for entry := range committed {
+		if entry.Session == "s2" && entry.To == "reviewer" && entry.OriginSet && entry.OriginSession == plan.Session {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("first delivery did not commit its origin: %+v", committed)
+	}
+	model.Columns = nil
+	report = Notify(t.Context(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatal(report.Err, report.NoticeErr)
+	}
+	ledger, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for e := range ledger {
+		if e.Session == "s2" && e.To == "reviewer" {
+			t.Fatalf("origin cannot retire committed notice after interrupted owner write: %+v", e)
+		}
+	}
+}
+
+func TestNotifyReviewDispatchPreservesOtherDeliveryOrigin(t *testing.T) {
+	store := noticeStore(t)
+	plan, _ := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "reviewer", ValidHandle: true})
+	plan.Config.ReviewRoutes = map[string]string{"demo/project": "s1/reviewer"}
+
+	head := strings.Repeat("f", 40)
+	card := radarCard(head, "", "SUCCESS")
+	card.Items = card.Items[:1]
+	card.Related, card.Authority = nil, ""
+	card.Items[0].Owner = Owner{Kind: OwnerContributor, Display: "external contributor"}
+	card.Items[0].Evidence = append(card.Items[0].Evidence,
+		Evidence{Field: "headReview", Value: "unreviewed"},
+		Evidence{Field: "author", Text: "contributor"},
+	)
+
+	model := Model{
+		Generation: 1,
+		Schema:     Schema,
+		Forge:      []Card{card},
+		openWork: []openWorkAsk{{
+			Key:     "/base#rev-1965",
+			Kind:    "review_request",
+			Subject: "Review demo/project#1965",
+			Owner:   Participant{Session: "s1", Handle: "reviewer"},
+			Opened:  radarNow.Add(-4 * time.Minute),
+		}},
+		Sources: []SourceView{
+			{Name: "github", Status: StatusOK},
+			{Name: "beads", Status: StatusOK},
+			{Name: "amq", Status: StatusDegraded, Detail: "doctor failed for session other: timeout"},
+		},
+		Stations: []Station{{
+			Session: "s1",
+			Handle:  "reviewer",
+			State:   StationNotMeasured,
+			Counted: true,
+			Wake:    StationWake{Live: true},
+		}},
+	}
+	if got := plan.reviewRecipient(model, "demo/project"); got != "reviewer" {
+		t.Fatalf("reviewRecipient with counted active reviewer and other-session AMQ degradation = %q, want %q", got, "reviewer")
+	}
+
+	remote := deliveredEntry{Incident: (Problem{Kind: ProblemPRUnreviewed, CardID: "demo/project#2000@" + head}).Incident(), To: "other", Session: "s2", OriginSession: "s3", OriginSet: true}
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{remote: radarNow}, nil); err != nil {
+		t.Fatal(err)
+	}
+	plan.Env.Run = reviewDispatchProbeRunner{}
+	plan.Projected = func(_ Snapshot, at time.Time) Model { model.PublishedAt, model.GeneratedAt = at, at; return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(t.Context(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatal(report.Err, report.NoticeErr)
+	}
+	ledger, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ledger[remote]; !ok {
+		t.Fatalf("independent review dispatch lost existing origin: %+v", ledger)
+	}
+}
+
+type reviewDispatchProbeRunner struct{}
+
+func (r reviewDispatchProbeRunner) WithInput(io.Reader) Runner { return r }
+func (r reviewDispatchProbeRunner) Run(ctx context.Context, dir string, args []string) ([]byte, error) {
+	if args[1] == "list" {
+		return []byte("[]"), nil
+	}
+	if args[1] == "send" && slices.Contains(args, "review_request") {
+		return []byte(`{"id":"probe","thread":"review/demo/project/1965","to":["reviewer"],"outbox":{"written":true}}`), nil
+	}
+	return nil, fmt.Errorf("unexpected command: %v", args)
+}
+func (r reviewDispatchProbeRunner) RunLimited(ctx context.Context, dir string, args []string, n int) ([]byte, error) {
+	return r.Run(ctx, dir, args)
 }

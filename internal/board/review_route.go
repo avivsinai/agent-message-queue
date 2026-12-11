@@ -161,7 +161,7 @@ func (plan NotifyPlan) reviewHistory(ctx context.Context, state Snapshot, pr rad
 // The durable reservation precedes dispatch, so a second notifier cannot start
 // another send while the first notifier's subprocess might still deliver.
 // Recipient-side history can prove an interrupted send, even before a sync.
-func (plan NotifyPlan) deliverReview(ctx context.Context, state Snapshot, pr radarPR, reviewer string, pair deliveredEntry, delivered map[deliveredEntry]time.Time, now time.Time) error {
+func (plan NotifyPlan) deliverReview(ctx context.Context, state Snapshot, pr radarPR, reviewer string, pair deliveredEntry, delivered map[deliveredEntry]time.Time, origins map[deliveredEntry]deliveredEntry, now time.Time) error {
 	stamp, reserved := delivered[pair]
 	if reserved && !stamp.IsZero() {
 		return nil
@@ -179,7 +179,7 @@ func (plan NotifyPlan) deliverReview(ctx context.Context, state Snapshot, pr rad
 			return fmt.Errorf("review notification runner does not support stdin")
 		}
 		delivered[pair] = time.Time{}
-		if err := plan.Store.writeDelivered(delivered); err != nil {
+		if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 			delete(delivered, pair)
 			return err
 		}
@@ -203,5 +203,5 @@ func (plan NotifyPlan) deliverReview(ctx context.Context, state Snapshot, pr rad
 		}
 	}
 	delivered[pair] = now
-	return plan.Store.writeDelivered(delivered)
+	return plan.Store.writeDelivered(delivered, origins)
 }

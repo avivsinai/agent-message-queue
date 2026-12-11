@@ -187,8 +187,13 @@ func fillTeamReadErrors(page *TeamSessionPage, sources []SourceView, bodyReadErr
 	}
 }
 
-func teamRepoLabel(project, root string) string {
+// projectLabel is the only public fallback for an unnamed project. Raw
+// directories stay private; labels never expose a hierarchy or native ID.
+func projectLabel(project, root string) string {
 	if name := strings.TrimSpace(project); name != "" {
+		if filepath.IsAbs(name) {
+			return projectLabel("", name)
+		}
 		return clean(name)
 	}
 	if root == "" {
@@ -198,7 +203,12 @@ func teamRepoLabel(project, root string) string {
 	if base == "." || base == string(filepath.Separator) {
 		return ""
 	}
-	return clean(base)
+	home, _ := os.UserHomeDir()
+	return teamCwd(root, home)
+}
+
+func teamRepoLabel(project, root string) string {
+	return projectLabel(project, root)
 }
 
 func teamViewFields(m Model) map[string]any {

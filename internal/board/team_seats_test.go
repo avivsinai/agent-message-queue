@@ -44,7 +44,7 @@ func TestReadTeamPreservesSafeSeatFactsAndSessionIsolation(t *testing.T) {
 	if alpha.State != StationOff || beta.State != StationWorking || alpha.Model != "provider/declared" || beta.Model != "" {
 		t.Fatalf("same handle shared state or model across sessions: alpha=%+v beta=%+v", alpha, beta)
 	}
-	if alpha.Cwd != "~/work/repo" || beta.Cwd != "worktree" {
+	if alpha.Cwd != "repo" || beta.Cwd != "worktree" {
 		t.Fatalf("safe paths: alpha=%q beta=%q", alpha.Cwd, beta.Cwd)
 	}
 	if alpha.Activity == nil || alpha.Activity.State != "idle" || !alpha.Activity.BackgroundActive || alpha.Activity.SessionID != "" || alpha.Activity.SourceGeneration != "" || stations[0].HookActivity.SourceGeneration != "generation-a" {
@@ -125,11 +125,12 @@ func TestReadTeamSeparatesNonTeamsAndUnpairedStations(t *testing.T) {
 	}
 }
 
-func TestTeamCwdOnlyUsesAKnownHomePrefix(t *testing.T) {
+func TestTeamCwdIsOnlyABasenameLabel(t *testing.T) {
 	const home = "/known/home"
 	for _, test := range []struct{ cwd, want string }{
-		{cwd: home, want: "~"},
-		{cwd: home + "/workspace/repo", want: "~/workspace/repo"},
+		{cwd: home, want: "Home"},
+		{cwd: home + "/workspace/repo", want: "repo"},
+		{cwd: home + "/worktrees/aaaaaaaa-0000-4000-8000-000000000001", want: opaqueContainerRef("cwd", "aaaaaaaa-0000-4000-8000-000000000001").String()},
 		{cwd: home + "-sibling/private", want: "private"},
 		{cwd: "/outside/private", want: "private"},
 		{cwd: "/srv/config", want: "config"},

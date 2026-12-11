@@ -77,7 +77,7 @@ func TestTeamViewUsesSharedFactsAndVerifiedEvidence(t *testing.T) {
 	if team.Conversation.LastReport == nil || team.Conversation.LastReport.Message.Body != latest.Body {
 		t.Fatalf("verified last report = %+v", team.Conversation.LastReport)
 	}
-	if team.Agents[0].Directory != "~/team" || team.Agents[0].State != "unknown" || team.Agents[0].Activity == nil || team.Agents[0].Activity.State != "running" {
+	if team.Agents[0].Directory != "team" || team.Agents[0].State != "unknown" || team.Agents[0].Activity == nil || team.Agents[0].Activity.State != "running" {
 		t.Fatalf("Floor and activity were conflated: %+v", team.Agents[0])
 	}
 	if team.Agents[1].Directory != "work" || team.Agents[1].Model != "" {

@@ -64,7 +64,9 @@ func (cfg DialConfig) Validate() error {
 }
 
 func DialConfigPath(root, peer string) (string, error) {
-	home, err := amqhome.EnsureDir()
+	// Read-only: resolving the path must never create the user home. Writes
+	// go through SaveDialConfig and ClearDialConfig, which create it.
+	home, err := amqhome.Dir()
 	if err != nil {
 		return "", err
 	}
@@ -85,6 +87,12 @@ func SaveDialConfig(cfg DialConfig) (string, error) {
 	}
 	path, err := DialConfigPath(cfg.Root, cfg.Peer)
 	if err != nil {
+		return "", err
+	}
+	if _, err := amqhome.EnsureDir(); err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return "", err
 	}
 	body, err := json.Marshal(cfg)
@@ -147,6 +155,9 @@ func LoadDialConfig(root, peer string) (DialConfig, error) {
 func ClearDialConfig(root, peer string) error {
 	path, err := DialConfigPath(root, peer)
 	if err != nil {
+		return err
+	}
+	if _, err := amqhome.EnsureDir(); err != nil {
 		return err
 	}
 	if err := os.Remove(path); errors.Is(err, os.ErrNotExist) {

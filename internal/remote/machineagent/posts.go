@@ -30,8 +30,16 @@ func resultError(r buzzop.Result) error {
 	return &writeError{r}
 }
 
+// writeOutcome is the outcome of a failed Buzz write, "" when err is not one.
+func writeOutcome(err error) buzzop.Outcome {
+	var w *writeError
+	if errors.As(err, &w) {
+		return w.Outcome
+	}
+	return ""
+}
+
 // notSent reports whether err is a Buzz write proved not sent.
 func notSent(err error) bool {
-	var w *writeError
-	return errors.As(err, &w) && w.Outcome == buzzop.NotSent
+	return writeOutcome(err) == buzzop.NotSent
 }

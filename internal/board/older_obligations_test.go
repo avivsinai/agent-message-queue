@@ -24,11 +24,13 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 	model.Stations = []Station{{Session: "s1", Handle: "worker", Wake: StationWake{Live: true}}, {Session: "s2", Handle: "retired-worker", State: StationOff}}
 	model.PublishedAt = requestNow
 	buildInbox(&model, s, nil, map[string]string{"s1": "/base/s1"}, map[string]bool{"lead": true}, DefaultConfig(), requestNow, 0)
+	publicMessageReferences(&model)
 	olderView := model.Inbox.Older
 	if olderView == nil || olderView.Total != 4 || len(olderView.Owner) != 1 || olderView.Live != 1 || olderView.OffOrDormant != 1 || olderView.Unknown != 1 {
 		t.Fatalf("older obligations = %+v", olderView)
 	}
-	if olderView.Owner[0].ID != ownerOld.Key || len(olderView.Owner[0].Answer) == 0 {
+	olderKey := publicMessageKey(ownerOld.Key)
+	if olderView.Owner[0].ID != olderKey || olderView.Owner[0].messageKey != ownerOld.Key || len(olderView.Owner[0].Answer) == 0 {
 		t.Fatalf("older owner answer = %+v", olderView.Owner)
 	}
 	if len(olderView.Agents) != 3 {
@@ -47,7 +49,7 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 	if got := byHandle["unknown-worker"]; got.Live || got.State != OlderSeatUnknown || got.Participant.Session != "s3" || got.Participant.Project != "" {
 		t.Fatalf("unknown participant = %+v", got)
 	}
-	if len(model.Asks) != 1 || model.Asks[0].Key != ownerCurrent.Key {
+	if len(model.Asks) != 1 || model.Asks[0].Key != publicMessageKey(ownerCurrent.Key) {
 		t.Fatalf("current asks changed: %+v", model.Asks)
 	}
 	problems, err := Check(model, DefaultConfig(), requestNow)
@@ -62,7 +64,7 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 
 	// A closing answer removes the record on reprojection, rather than
 	// leaving a stale actionable row in the folded group.
-	plan, textAnswer, err := (AnswerRequest{Action: "answer", Item: ownerOld.Key, Text: "Proceed"}).Select(model.Inbox)
+	plan, textAnswer, err := (AnswerRequest{Action: "answer", Item: olderKey, Text: "Proceed"}).Select(model.Inbox)
 	if err != nil || textAnswer != "Proceed" || plan.Obligation.OpenerID != ownerOld.ID {
 		t.Fatalf("older answer selection = %+v, %q, %v", plan, textAnswer, err)
 	}
@@ -89,6 +91,9 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 	raw, err := json.Marshal(model)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), ownerOld.Key) {
+		t.Fatal("older obligations published a raw owner message key")
 	}
 	for _, want := range []string{`"older_obligations"`, `"total":4`, `"handle":"retired-worker"`, `"session":"s2"`} {
 		if !strings.Contains(string(raw), want) {
@@ -117,7 +122,7 @@ func TestOlderUnresolvedObligationsFoldWithoutBecomingCurrent(t *testing.T) {
 	}
 	_, olderArticle, ok := strings.Cut(livePage.String(), `<details class="item-details older-obligations">`)
 	olderArticle, _, _ = strings.Cut(olderArticle, "</article>")
-	if !ok || !strings.Contains(olderArticle, `data-question="`+ownerOld.Key+`"`) || !strings.Contains(olderArticle, `class="answer-controls"`) {
+	if !ok || !strings.Contains(olderArticle, `data-question="`+olderKey+`"`) || !strings.Contains(olderArticle, `class="answer-controls"`) {
 		t.Fatalf("live older answer controls missing: %s", olderArticle)
 	}
 	if static := buildInboxPage(model.Inbox, requestNow); static.Older.Owner[0].WriteToken != "" {

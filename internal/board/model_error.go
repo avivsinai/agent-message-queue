@@ -132,7 +132,7 @@ func modelErrorAssignments(m Model, st Station, cards map[string]*Card) string {
 	work := openWorkForSeat(m, st)
 	fmt.Fprintf(&b, " · Requests (%d)", len(work))
 	for _, ask := range work {
-		fmt.Fprintf(&b, " · %s (%s)", clean(ask.Key), cleanTitle(ask.Subject))
+		fmt.Fprintf(&b, " · %s (%s)", clean(publicMessageKey(ask.Key)), cleanTitle(ask.Subject))
 		if p := ask.progress; p != nil {
 			fmt.Fprintf(&b, ", last observed status %s", clean(p.MessageID))
 			if p.Summary != "" {

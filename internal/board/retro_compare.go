@@ -74,6 +74,8 @@ func (s Snapshot) RetroComparison(since, now time.Time, cfg Config) RetroCompari
 	} else {
 		comparison.Current.Covered = true
 		view := s.retroRange(since, now, now, cfg)
+		delivery := s.deliveryHistory(since, now, now)
+		view.Delivery = &delivery
 		comparison.Current.Retro = &view
 	}
 	if code := s.retroWindowCoverage(previousStart); code != "" {
@@ -81,6 +83,8 @@ func (s Snapshot) RetroComparison(since, now time.Time, cfg Config) RetroCompari
 	} else {
 		comparison.Previous.Covered = true
 		view := s.retroRange(previousStart, now, since, cfg)
+		delivery := s.deliveryHistory(previousStart, since, now)
+		view.Delivery = &delivery
 		comparison.Previous.Retro = &view
 	}
 	if comparison.Current.Retro != nil && comparison.Previous.Retro != nil {

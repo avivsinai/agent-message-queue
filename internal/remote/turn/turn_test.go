@@ -3,6 +3,7 @@ package turn
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -452,6 +453,32 @@ func TestDeferredRefusalReasonReachesTheDM(t *testing.T) {
 	defer mu.Unlock()
 	if got.Meta.Remote.State != string(protocol.StateRejected) || len(said) != 1 || !strings.Contains(said[0], reason) {
 		t.Fatalf("result=%+v said=%q; want the rejection DM to carry %q", got.Meta.Remote, said, reason)
+	}
+}
+
+// Regression: #2240 review F1, the offline replay fixture cannot observe
+// this advice; both uncertain branches must still forbid a retry.
+func TestUncertainFailureSaysDoNotResend(t *testing.T) {
+	for _, tc := range []struct {
+		name, thread, requestRef, check string
+	}{
+		{name: "mailbox", thread: "cockpit/session/alpha", check: "amq thread --id cockpit/session/alpha"},
+		{name: "remote", requestRef: "req-1", check: "amq-remote status req-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := newTurn()
+			var said string
+			r := &Turn{MailboxThread: tc.thread, Meta: Meta{Target: "agent", RequestRef: tc.requestRef}, Settle: state.settle, Post: func(_, text string) string {
+				said = text
+				return "posted"
+			}}
+			if _, err := r.Failed(StateUncertain, errors.New("lost")); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(said, "Do not resend") || !strings.Contains(said, tc.check) || strings.Contains(said, "Not delivered") || strings.Contains(strings.ToLower(said), "send it again") {
+				t.Fatalf("uncertain advice = %q; want no-resend advice and %q", said, tc.check)
+			}
+		})
 	}
 }
 

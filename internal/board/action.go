@@ -1,6 +1,7 @@
 package board
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -211,8 +212,9 @@ func AnswerActions(o *ObligationFacts, peers map[string]bool, sourceRoot string,
 // QuestionPlan binds an original message to the mailbox in which the owner
 // received it. AMQ derives the reply destination and lineage from that original.
 type QuestionPlan struct {
-	Obligation ObligationFacts
-	Root       string
+	Obligation      ObligationFacts
+	Root            string
+	DecisionContext json.RawMessage
 }
 
 func questionPlan(o *ObligationFacts, peers map[string]bool, root string) (QuestionPlan, string) {
@@ -239,6 +241,7 @@ func (p QuestionPlan) reply(kind string) []string {
 
 func (p QuestionPlan) AnswerArgv() []string   { return p.argv(format.KindAnswer) }
 func (p QuestionPlan) OverruleArgv() []string { return p.argv(format.KindTodo) }
+func (p QuestionPlan) DecisionArgv() []string { return p.argv(format.KindDecision) }
 func (p QuestionPlan) argv(kind string) []string {
 	return append(p.reply(kind), "--json")
 }
@@ -393,16 +396,18 @@ func ClaimBeadDB(id, db string, known map[string]string) (Action, bool) {
 	return Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: cmd}, true
 }
 
-// BindClaudeList builds the command that binds a Claude task list to this
-// project. A home or list that is empty, holds a control character, or
-// starts with "-" yields no action.
+// BindClaudeList builds an owner command for opaque home and list references.
+// ownerSteps adds the project route. Invalid command fields yield no action.
 func BindClaudeList(home, list string) (Action, bool) {
 	for _, v := range []string{home, list} {
-		if v == "" || hasControl(v) || strings.HasPrefix(v, "-") {
+		if v == "" || hasControl(v) || strings.HasPrefix(v, "-") || strings.HasPrefix(v, "container:") && !claudeContainerRef.MatchString(v) {
 			return Action{}, false
 		}
 	}
-	return newOwnerAction("Bind the Claude task list", "amq-board", "bind-claude-list", "--home", home, "--list", list), true
+	home = claudeBindingRef(claudeHomeRefSource, home)
+	list = claudeBindingRef(claudeTasksSource, list)
+	label := "Bind Claude task list " + list + " in " + home
+	return newOwnerAction(label, "amq-board", "bind-claude-list", "--home", home, "--list", list), true
 }
 
 func newOwnerAction(label string, argv ...string) Action {

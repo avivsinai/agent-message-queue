@@ -76,6 +76,75 @@ func TestStatusFromModelPreservesExactSeatProblemsAndCoverage(t *testing.T) {
 	}
 }
 
+func TestStatusProblemsUsePublicMessageKeys(t *testing.T) {
+	now := time.Date(2026, 12, 8, 21, 30, 0, 0, time.UTC)
+	base := "/work/.agent-mail"
+	sessionRoot := base + "/s1"
+	msgKey := base + "#req-1"
+	msg := Message{Namespace: base, Key: msgKey, Root: sessionRoot, ID: "req-1", Thread: "p2p/builder__lead", From: "lead", To: []string{"builder"},
+		Subject: "Ship silence check", Kind: "todo", Created: now.Add(-45 * time.Minute).Format(time.RFC3339Nano),
+		Copies: []MessageCopy{{Root: sessionRoot, Session: "s1", Agents: []string{"lead", "builder"}}}}
+	snap := Snapshot{Schema: SnapshotSchema, Generation: 1, PublishedAt: now, Messages: map[string]Message{msgKey: msg},
+		Input: Input{Config: DefaultConfig(), Now: now, Results: []NamedResult{
+			{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now}},
+			{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now,
+				AMQ:    &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: sessionRoot}}},
+				Roster: []RosterEntry{{Session: "s1", Handle: "builder", ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now.Add(-45 * time.Minute)}}}},
+		}}}
+	m := snap.Project(DefaultConfig(), now, "test")
+	problems := floorProblems(m, now, nil)
+	if len(problems) != 1 || problems[0].Request != msgKey {
+		t.Fatalf("private check problems = %+v", problems)
+	}
+	view, err := SelectView(context.Background(), "status", snap.ViewContext(context.Background()), &m, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(view.JSONFields(m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	writeStatus(&text, m)
+	for _, output := range [][]byte{data, []byte(text.String())} {
+		if bytes.Contains(output, []byte(msgKey)) {
+			t.Fatalf("Status published a raw request key: %s", output)
+		}
+		if !bytes.Contains(output, []byte("seat_silent_on_work")) {
+			t.Fatalf("Status lost the silent-seat problem: %s", output)
+		}
+	}
+	if !bytes.Contains(data, []byte(publicMessageKey(msgKey))) {
+		t.Fatalf("Status JSON lost the public request key: %s", data)
+	}
+}
+
+func TestStatusCoverageOmitsNativeListLocations(t *testing.T) {
+	now := time.Date(2026, time.December, 10, 10, 0, 0, 0, time.UTC)
+	m := statusFixture(now)
+	const home, list = "/private/claude-home", "private-list"
+	gap := UnboundClaudeListGap(home, list) + "; two unreadable lists"
+	m.Sources = []SourceView{{Name: "claude-tasks", Status: StatusDegraded, Partial: true, Detail: gap, Coverage: Coverage{Detail: gap}}}
+	v := StatusFromModel(m, nil)
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	writeStatus(&text, m)
+	for _, output := range []string{string(raw), text.String()} {
+		if strings.Contains(output, home) || strings.Contains(output, list) {
+			t.Fatalf("Status exposed a native list location: %s", output)
+		}
+		if !strings.Contains(output, "unbound native task list") || !strings.Contains(output, "two unreadable lists") {
+			t.Fatalf("Status lost its public coverage reason: %s", output)
+		}
+	}
+	if m.Sources[0].Coverage.Detail != gap {
+		t.Fatal("Status projection changed the private source evidence")
+	}
+}
+
 func TestStatusShowsUnreleasedWorkAndOnlyAMQPublisherLag(t *testing.T) {
 	now := time.Date(2026, 12, 10, 10, 0, 0, 0, time.UTC)
 	m := statusFixture(now)

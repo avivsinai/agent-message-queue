@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -87,15 +88,31 @@ func notifyRoster(ctx context.Context, env board.Env) ([]board.RosterEntry, erro
 	if err != nil {
 		return nil, err
 	}
+	baseRoot, err := filepath.EvalSymlinks(bc.BaseRoot)
+	if err != nil {
+		return nil, err
+	}
 	var roster []board.RosterEntry
 	for _, scope := range scopes {
-		if scope.Root != root && scope.Root != bc.Root {
+		scopeRoot, err := filepath.EvalSymlinks(scope.Root)
+		if err != nil {
+			return nil, err
+		}
+		local := scopeRoot == root
+		baseScope := scope.Scope == "base" && scope.Name == "" && scopeRoot == baseRoot
+		sessionScope := scope.Scope == "session" && scope.Name != "" && filepath.Dir(scopeRoot) == baseRoot
+		if !local && !baseScope && !sessionScope {
 			continue
 		}
 		for _, agent := range scope.Agents {
-			if fsq.ValidateHandle(agent.Handle) == nil {
-				roster = append(roster, board.RosterEntry{Session: bc.Session, Handle: agent.Handle, ValidHandle: true})
+			if fsq.ValidateHandle(agent.Handle) != nil {
+				continue
 			}
+			session := scope.Name
+			if local && scope.Scope != "base" {
+				session = bc.Session
+			}
+			roster = append(roster, board.RosterEntry{Session: session, Handle: agent.Handle, ValidHandle: true})
 		}
 	}
 	return roster, nil
@@ -198,8 +215,11 @@ func runSync(args []string) int {
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
+		run.held.ReleaseMessageBodies()
 		sched := startEventScheduler(run, floor, logf, time.Now)
-		stateDir := boardStoreStateDir(initial.BaseRoot)
+		baseRoot := initial.BaseRoot
+		initial = board.Snapshot{}
+		stateDir := boardStoreStateDir(baseRoot)
 		ctrl := newBoardWatchController(stateDir, *noSelfUpgrade, logf)
 		sched.refresh = &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: logf, now: time.Now}
 		return sched.await(ctx)
@@ -243,6 +263,8 @@ type syncRun struct {
 	notifier string
 	held     board.Snapshot
 	usage    boardusage.Reader
+	healthMu sync.Mutex
+	health   *board.NamedResult
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -260,6 +282,9 @@ func (r *syncRun) sourceOptions() sourceOptions {
 func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
 	state, err := r.store.ReadPublication(ctx, r.held)
 	if err == nil {
+		if r.watch {
+			state.ReleaseMessageBodies()
+		}
 		r.held = state
 	}
 	return state, err
@@ -313,6 +338,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
 	acquisition = refreshHistory(ctx, env, store, state, acquisition)
+	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
@@ -322,6 +348,9 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	state, err = store.PublishPass(ctx, acquisition, state, r.loader.Now)
 	if state.Generation != 0 {
+		if r.watch {
+			state.ReleaseMessageBodies()
+		}
 		r.held = state
 		if err != nil {
 			return state, err
@@ -374,11 +403,11 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
-	message := flags.String("message", "", "exact root#messageID from the published history")
+	message := flags.String("message", "", "key the board prints (<ref>#id); a legacy root#id also works")
 	scope := flags.String("scope", "", "action for cancel/reopen")
-	home := flags.String("home", "", "canonical native home")
-	list := flags.String("list", "", "exact native task list ID")
-	bindingKey := flags.String("binding-key", "", "exact stored Claude list binding key for revocation")
+	home := flags.String("home", "", "canonical native home or opaque container reference")
+	list := flags.String("list", "", "exact native task list ID or opaque container reference")
+	bindingKey := flags.String("binding-key", "", "public or exact stored Claude list binding key for revocation")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -395,7 +424,7 @@ func runOwner(kind string, args []string) int {
 	switch kind {
 	case "attach", "detach", "dismiss":
 		if *message == "" {
-			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the exact root#messageID the card shows\n", kind)
+			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); a legacy root#id also works\n", kind)
 			return exitUsage
 		}
 	}
@@ -454,12 +483,12 @@ func runOwner(kind string, args []string) int {
 		var key string
 		if kind == "unbind-claude-list" && *bindingKey != "" {
 			key = *bindingKey
-			err = store.UnbindClaudeListKey(ctx, key)
+			key, err = store.UnbindClaudeListKey(ctx, key)
 		} else {
 			key, err = store.BindClaudeList(ctx, *home, *list, kind == "unbind-claude-list")
 		}
 		if err == nil {
-			fmt.Println(key)
+			fmt.Println(board.PublicClaudeBindingKey(key))
 		}
 	default:
 		var id string

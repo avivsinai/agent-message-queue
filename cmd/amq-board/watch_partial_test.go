@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,11 +37,43 @@ func TestPartialAMQReadRetainsValidatedWatchAndFullReconciliation(t *testing.T) 
 	partial.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
 		ReadFailed: true, AMQ: &board.AMQContext{},
 	}}}
-	if err := s.rebuild(partial); !errors.Is(err, errWatchMembershipUncertain) {
-		t.Fatalf("partial read did not retain membership with bounded reconciliation: %v", err)
+	if err := s.rebuild(partial); err != nil {
+		t.Fatalf("partial read retained membership but scheduled minute fallback: %v", err)
 	}
 	if opened.Load() != 1 || s.watcher != watcher {
 		t.Fatalf("partial read reopened the watch: opened=%d", opened.Load())
+	}
+	if !s.nextPass.IsZero() {
+		t.Fatalf("partial membership requested a fallback pass at %v", s.nextPass)
+	}
+}
+
+// Fleet regression: session-list output can omit a session whose roster
+// remains in the publication. That is incomplete membership, not an invalid
+// mailbox, and must not discard the already validated watch.
+func TestPartialAMQReadMissingRosterSessionRetainsValidatedWatch(t *testing.T) {
+	s, state := newWatchFixture(t, nil)
+	state.BaseRootID = "root-id"
+	root := boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot, RootID: "root-id", BaseRootID: "root-id"}
+	s.root = func() (boardContext, error) { return root, nil }
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{BaseRoot: state.BaseRoot, Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
+		Roster: []board.RosterEntry{{Handle: "lead", ValidHandle: true}},
+	}}}
+	if err := s.rebuild(state); err != nil {
+		t.Fatal(err)
+	}
+	watcher := s.watcher
+	partial := state
+	partial.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{BaseRoot: state.BaseRoot, Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
+		Roster: []board.RosterEntry{{Session: "new-session", Handle: "worker", ValidHandle: true}},
+	}}}
+	if err := s.rebuild(partial); err != nil {
+		t.Fatalf("missing roster session scheduled fallback: %v", err)
+	}
+	if s.watcher != watcher || !s.nextPass.IsZero() {
+		t.Fatalf("incomplete membership replaced watch or requested fallback: %v", s.nextPass)
 	}
 }
 

@@ -22,6 +22,40 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 )
 
+func TestBoardStableExecutableWarningLabelsEveryBinaryPath(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("TMPDIR", filepath.Join(root, "tmp"))
+	home := filepath.Join(root, "home")
+	self := filepath.Join(root, "opt", "amq-board")
+	onPath := filepath.Join(home, ".local", "bin", "amq-board")
+	for _, path := range []string{self, onPath} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "tmp"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", filepath.Dir(onPath))
+	old := serviceExecutable
+	serviceExecutable = func() (string, error) { return self, nil }
+	t.Cleanup(func() { serviceExecutable = old })
+	exe, warning, err := boardStableExecutable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if exe != self {
+		t.Fatalf("operation executable = %q, want raw path", exe)
+	}
+	if strings.Contains(warning, root) || !strings.Contains(warning, "amq-board") {
+		t.Fatalf("warning exposes a binary path: %q", warning)
+	}
+}
+
 func TestBoardServiceUnit(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("Unix service paths")
@@ -481,8 +515,8 @@ func TestBoardServeInstallDisableAndUninstall(t *testing.T) {
 	if err := json.Unmarshal(resultJSON, &result); err != nil {
 		t.Fatal(err)
 	}
-	if result["path"] != servePath {
-		t.Fatalf("serve-only uninstall path = %q, want %q: %s", result["path"], servePath, resultJSON)
+	if result["path"] != filepath.Base(servePath) {
+		t.Fatalf("serve-only uninstall label = %q, want %q: %s", result["path"], filepath.Base(servePath), resultJSON)
 	}
 	assertServe(false)
 	if _, err := os.Stat(watchPath); !errors.Is(err, os.ErrNotExist) {

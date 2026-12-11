@@ -24,9 +24,12 @@ func (o *operation) selectReview(reviews []approval) (string, error) {
 	if o.LoadReviewModels == nil {
 		return "", &ModelRefusal{"review_model_policy_invalid", "missing base-root policy reader"}
 	}
-	snapshot, err := o.LoadReviewModels()
+	snapshot, release, err := o.LoadReviewModels()
 	if err != nil {
 		return "", err
+	}
+	if release != nil {
+		defer release()
 	}
 	if snapshot == nil {
 		return reviews[0].response.ID, nil

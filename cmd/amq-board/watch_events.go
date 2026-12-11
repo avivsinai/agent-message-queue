@@ -29,10 +29,11 @@ const (
 )
 
 type watchDirectories struct {
-	Paths     []string
-	Agents    map[string]bool
-	Mailboxes map[string]bool
-	Requests  string
+	MembershipIncomplete bool
+	Paths                []string
+	Agents               map[string]bool
+	Mailboxes            map[string]bool
+	Requests             string
 }
 
 // WatchDirectories returns only canonical queue directories already named
@@ -146,6 +147,13 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 				}
 			}
 			if !answer.Agents[filepath.Clean(sessionRoot)] {
+				// A valid named roster session missing from a completed session
+				// list is unknown membership. rebuild requires a validated watch
+				// with the same root identity before it retains the old directory set.
+				if result.Result.AMQ != nil && seat.Session != "" {
+					answer.MembershipIncomplete = true
+					continue
+				}
 				return answer, errors.New("publication has a mailbox outside a watched AMQ session")
 			}
 			mailbox := filepath.Join(sessionRoot, "agents", seat.Handle)
@@ -270,6 +278,7 @@ type eventScheduler struct {
 	mailboxFacts map[string]mailboxFacts
 	timing       watchTiming
 	mailboxes    map[string]bool
+	fallbacks    []watchFallback
 	nextPass     time.Time
 	nextFloor    time.Time
 	// refresh is non-nil only when --watch is active. At the end of each
@@ -281,13 +290,38 @@ type eventScheduler struct {
 	refresh *boardRefreshDriver
 }
 
+type watchFallback struct {
+	at    time.Time
+	cause string
+}
+
+// recordFallback turns three minute-scale fallbacks in one hour into one
+// retained board source fact. The immediate pass publishes that fact rather
+// than waiting for another fallback; a later storm updates the same source.
+func (s *eventScheduler) recordFallback(now time.Time, cause string) {
+	firstCurrent := 0
+	for firstCurrent < len(s.fallbacks) && now.Sub(s.fallbacks[firstCurrent].at) >= time.Hour {
+		firstCurrent++
+	}
+	s.fallbacks = append([]watchFallback(nil), s.fallbacks[firstCurrent:]...)
+	s.fallbacks = append(s.fallbacks, watchFallback{at: now, cause: cause})
+	if len(s.fallbacks) < 3 {
+		return
+	}
+	s.fallbacks = s.fallbacks[:0]
+	detail := "full pass runs each minute: " + cause
+	s.report("amq-board: %s\n", detail)
+	s.run.setWatcherHealth(board.NamedResult{Name: "board-watcher", Result: board.Result{
+		Status: board.StatusDegraded, ObservedAt: now, Detail: detail,
+	}})
+	s.nextPass = now
+}
+
 func (s *eventScheduler) report(format string, args ...any) {
 	if s.log != nil {
 		s.log(format, args...)
 	}
 }
-
-var errWatchMembershipUncertain = errors.New("AMQ session membership is incomplete; retaining the last validated directory watch")
 
 func (s *eventScheduler) failCause(cause string) {
 	if cause == s.lastCause {
@@ -422,15 +456,30 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 			return errors.New("AMQ session membership root or identity changed during a partial read")
 		}
 		// A partial AMQ pass cannot validate or invalidate membership. Keep
-		// only the currently open, previously validated watcher. The caller's
-		// uncertainty error schedules a full pass every minute.
+		// only the currently open, previously validated watcher and ordinary
+		// event cadence; the next complete source pass reconciles membership.
 		s.mailboxes = s.validated.dirs.Mailboxes
-		return errWatchMembershipUncertain
+		return nil
 	}
 	dirs, err := WatchDirectories(state, root, s.run.store.Dir)
 	if err != nil {
 		s.closeWatch()
 		return err
+	}
+	for _, result := range state.Input.Results {
+		if result.Name == "amq" && !result.Result.ReadFailed && result.Result.AMQ != nil && result.Result.AMQ.BaseRoot != "" &&
+			filepath.Clean(result.Result.AMQ.BaseRoot) != filepath.Clean(state.BaseRoot) {
+			s.closeWatch()
+			return errors.New("completed AMQ membership contradicts the pinned base root")
+		}
+	}
+	if dirs.MembershipIncomplete {
+		if s.validated == nil || s.watcher == nil || !sameWatchRoot(s.validated.root, root, state) {
+			s.closeWatch()
+			return errors.New("AMQ session membership is incomplete without a validated watch for this root and identity")
+		}
+		s.mailboxes = s.validated.dirs.Mailboxes
+		return nil
 	}
 	if s.watcher != nil && s.validated != nil && sameWatchRoot(s.validated.root, root, state) && sameWatchDirectories(s.watchPaths, dirs.Paths) && maps.Equal(s.mailboxes, dirs.Mailboxes) {
 		s.lastCause = ""
@@ -452,8 +501,20 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 
 func partialAMQRead(state board.Snapshot) bool {
 	for _, result := range state.Input.Results {
-		if result.Name == "amq" && result.Result.ReadFailed {
+		if result.Name != "amq" {
+			continue
+		}
+		if result.Result.ReadFailed {
 			return true
+		}
+		if result.Result.AMQ == nil {
+			return true
+		}
+		if result.Result.AMQ.BaseRoot == "" {
+			return len(result.Result.AMQ.Sessions) == 0
+		}
+		if filepath.Clean(result.Result.AMQ.BaseRoot) != filepath.Clean(state.BaseRoot) {
+			return false
 		}
 	}
 	return false
@@ -465,6 +526,37 @@ func sameWatchRoot(validated, current boardContext, state board.Snapshot) bool {
 		state.BaseRootID != "" && state.BaseRootID == current.BaseRootID
 }
 
+// reopenValidated reopens only the directory set whose root and identity
+// were already validated. Overflow cannot use a partial publication to build
+// a new set, but the complete acquisition immediately after this must still
+// see directory changes that arrive during its source reads.
+func (s *eventScheduler) reopenValidated() error {
+	validated := s.validated
+	if validated == nil {
+		s.closeWatch()
+		return errors.New("directory watch overflow has no validated membership")
+	}
+	root, err := s.root()
+	if err != nil {
+		s.closeWatch()
+		return err
+	}
+	if !sameWatchRoot(validated.root, root, s.run.held) {
+		s.closeWatch()
+		return errors.New("directory watch overflow root or identity changed")
+	}
+	s.closeWatch()
+	watcher, err := s.open(validated.dirs.Paths)
+	if err != nil {
+		return err
+	}
+	s.validated = validated
+	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
+	s.watchPaths, s.mailboxes = validated.dirs.Paths, validated.dirs.Mailboxes
+	s.lastCause = ""
+	return nil
+}
+
 func (s *eventScheduler) close() { s.closeWatch() }
 
 // Start acquires immediately. Subsequent work follows a queue change, a
@@ -473,6 +565,10 @@ func (s *eventScheduler) close() { s.closeWatch() }
 // wakeups. The refresh timer must cap the ten-minute idle acquisition wait.
 func (s *eventScheduler) waitUntil(now time.Time) time.Time {
 	wait := s.nextPass
+	if wait.IsZero() && (s.events != nil || s.watcher != nil) {
+		// A live watch with no source deadline must still arm the floor timer.
+		wait = now
+	}
 	if s.events != nil || s.watcher != nil {
 		if at := s.timing.next(); !at.IsZero() && at.Before(wait) {
 			wait = at
@@ -590,11 +686,13 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				if err := s.rebuild(state); err != nil {
 					s.failCause(err.Error())
 					s.nextPass = s.now().Add(watchRetryGap)
+					s.recordFallback(s.now(), err.Error())
 				} else if s.refresh != nil {
 					s.refresh.settle(now)
 				}
 			} else {
 				s.nextPass = s.now().Add(watchRetryGap)
+				s.recordFallback(s.now(), err.Error())
 			}
 		}
 		if s.refresh != nil {
@@ -613,6 +711,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				s.failCause("directory event stream closed")
 				s.closeWatch()
 				s.nextPass = now.Add(watchRetryGap)
+				s.recordFallback(s.now(), "directory event stream closed")
 				continue
 			}
 			// A mailbox addition/removal needs no debounce: it must reopen the
@@ -620,6 +719,20 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			s.changed(path)
 		case err, ok := <-s.watchErr:
 			stop()
+			if ok && errors.Is(err, dirwatch.ErrOverflow) {
+				// Overflow loses an unknown set of events. Reopen the validated
+				// directory set before reconciliation so changes during the pass
+				// remain queued; the resulting publication then refreshes it.
+				s.report("amq-board: directory watch overflow; running one immediate full reconciliation\n")
+				if err := s.reopenValidated(); err != nil {
+					s.failCause(err.Error())
+					s.nextPass = s.now().Add(watchRetryGap)
+					s.recordFallback(s.now(), err.Error())
+				} else {
+					s.nextPass = s.now()
+				}
+				continue
+			}
 			cause := "directory error stream closed"
 			if ok {
 				cause = causeOfWatchError(err)
@@ -627,8 +740,37 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			s.failCause(cause)
 			s.closeWatch()
 			s.nextPass = s.now().Add(watchRetryGap)
+			s.recordFallback(s.now(), cause)
 		}
 	}
+}
+
+// historyCancellationOnly ignores only cancellation itself. A joined error
+// can also carry a real history recovery failure that the owner must see.
+func historyCancellationOnly(err error) bool {
+	if err == nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		parts := joined.Unwrap()
+		if len(parts) == 0 {
+			return errors.Is(err, context.Canceled)
+		}
+		for _, part := range parts {
+			if !historyCancellationOnly(part) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		cause := wrapped.Unwrap()
+		if cause == nil {
+			return errors.Is(err, context.Canceled)
+		}
+		return historyCancellationOnly(cause)
+	}
+	return errors.Is(err, context.Canceled)
 }
 
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
@@ -636,7 +778,7 @@ func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ..
 	if run != nil && run.limits != nil && run.loader != nil {
 		scheduler.history = func(ctx context.Context) {
 			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {
-				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && ctx.Err() == nil {
+				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && !historyCancellationOnly(err) {
 					scheduler.report("amq-board: history pass: %v\n", err)
 				}
 			}

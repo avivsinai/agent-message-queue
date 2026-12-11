@@ -23,10 +23,7 @@ type publicExecProject struct {
 // These commands must execute correctly, not only parse. Each runs from a
 // subfolder with all parent routing variables poisoned.
 func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
-	exe := filepath.Join(t.TempDir(), "amq-test")
-	if out, err := exec.Command("go", "build", "-o", exe, "../../cmd/amq").CombinedOutput(); err != nil {
-		t.Fatalf("build amq: %v\n%s", err, out)
-	}
+	exe := sharedExecBinary(t, "amq")
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)

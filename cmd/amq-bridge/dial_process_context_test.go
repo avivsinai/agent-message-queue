@@ -4,8 +4,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -20,8 +24,11 @@ func TestRunDialExchangeContextCancellationKillsTransport(t *testing.T) {
 	}
 	pinTestExchangePeer(t, root, "linux", testHostKey("linux", "1"), "codex")
 	startedPath := filepath.Join(root, "started")
+	sleepPidPath := filepath.Join(root, "sleep-pid")
 	transport := filepath.Join(root, "transport")
-	script := "#!/bin/sh\necho started > " + startedPath + "\nsleep 30\n"
+	// The transport backgrounds a sleep and records its pid: the bead's
+	// regression is a dial descendant that outlives the exchange.
+	script := "#!/bin/sh\nsleep 30 &\necho $! > " + sleepPidPath + "\necho started > " + startedPath + "\nwait $!\n"
 	if err := os.WriteFile(transport, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -33,10 +40,13 @@ func TestRunDialExchangeContextCancellationKillsTransport(t *testing.T) {
 			RemoteBin: "/missing/amq-bridge", Timeout: time.Minute,
 		})
 	}()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if _, err := os.Stat(startedPath); err == nil {
-			break
+		raw, err := os.ReadFile(sleepPidPath)
+		if err == nil {
+			if pid, parseErr := strconv.Atoi(strings.TrimSpace(string(raw))); parseErr == nil && pid > 0 {
+				break
+			}
 		}
 		if time.Now().After(deadline) {
 			select {
@@ -46,7 +56,7 @@ func TestRunDialExchangeContextCancellationKillsTransport(t *testing.T) {
 				t.Fatal("transport did not start")
 			}
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
 	cancel()
 	select {
@@ -57,4 +67,29 @@ func TestRunDialExchangeContextCancellationKillsTransport(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("dial child outlived context cancellation")
 	}
+	// The sleep descendant must be gone once the exchange returns.
+	sleepPid, err := os.ReadFile(sleepPidPath)
+	if err != nil {
+		t.Fatalf("transport did not record the sleep pid: %v", err)
+	}
+	pid := atoi(t, sleepPid)
+	deadline = time.Now().Add(2 * time.Second)
+	for {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("sleep descendant %d survived the canceled exchange", pid)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func atoi(t *testing.T, raw []byte) int {
+	t.Helper()
+	n, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil {
+		t.Fatalf("bad pid %q: %v", raw, err)
+	}
+	return n
 }

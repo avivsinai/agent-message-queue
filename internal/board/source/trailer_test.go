@@ -3,8 +3,10 @@ package source_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -125,6 +127,41 @@ func TestGitHubBeadTrailerLineShape(t *testing.T) {
 		if len(c.Items) != tc.want {
 			t.Errorf("body %q: demo-g1 card holds %d items, want %d", tc.body, len(c.Items), tc.want)
 		}
+	}
+}
+
+// Live board 2026-12-11: a PR whose only Bead trailer did not exist showed
+// just its forge ref. Complete tracker coverage must name that error; a failed
+// tracker read proves only that the trailer is unverified.
+func TestGitHubMissingBeadTrailerNamesTheCorrection(t *testing.T) {
+	missing := func(t *testing.T, failTracker bool) (board.Card, string) {
+		t.Helper()
+		r := fakeRunner{t: t, outputs: trailerOutputs(), edit: map[string]func(string) string{
+			"gh api graphql": func(string) string { return withPRBody(t, 15, "Summary\n\nBead: demo-missing\n") },
+		}}
+		r.outputs["bd --readonly --sandbox list --all --id demo-missing --json --brief --limit 0"] = "bd-lookup-empty.json"
+		if failTracker {
+			r.fail = map[string]error{"bd --readonly --sandbox list --json --all --limit 0": errors.New("tracker unavailable")}
+		}
+		m := board.Build(board.Acquire(context.Background(), githubEnv(r), []board.Source{source.Beads{GitHubRepo: "octo-org/demo"}, demoGitHub()}, board.DefaultConfig(), "test"))
+		return cardsByRef(m)["forge:github.com/octo-org/demo#15"], flowTextOf(t, m)
+	}
+
+	pr, text := missing(t, false)
+	want := "Bead: demo-missing is not in the tracker; edit the PR trailer to name an existing bead."
+	if !slices.Contains(pr.Facts, want) || !strings.Contains(text, want) {
+		t.Fatalf("missing trailer card facts = %v and Flow text = %q, want %q", pr.Facts, text, want)
+	}
+
+	pr, text = missing(t, true)
+	if strings.Contains(strings.Join(pr.Facts, " "), "not in the tracker") || strings.Contains(text, "not in the tracker") {
+		t.Fatalf("partial tracker coverage claimed a missing bead: facts=%v text=%q", pr.Facts, text)
+	}
+
+	cards := trailerBoard(t)
+	joined := cards["bead:demo-g1"]
+	if len(joined.Items) != 2 || slices.Contains(joined.Facts, want) {
+		t.Fatalf("correcting the trailer did not restore the joined card: %+v", joined)
 	}
 }
 

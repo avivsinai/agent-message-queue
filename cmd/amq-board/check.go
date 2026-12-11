@@ -207,11 +207,13 @@ func floorPullWork(store board.Store, env board.Env, session string, roster []bo
 // another command. A quiet floor starts no subprocess.
 func heldFloorRoster(state board.Snapshot, session, root string) (string, []board.RosterEntry, error) {
 	found := false
+	validSessions := map[string]bool{}
 	for _, result := range state.Input.Results {
 		if result.Name != "amq" || result.Result.AMQ == nil {
 			continue
 		}
 		for _, info := range result.Result.AMQ.Sessions {
+			validSessions[info.Name] = true
 			if info.Name == session && info.Path == root {
 				found = true
 			}
@@ -226,7 +228,7 @@ func heldFloorRoster(state board.Snapshot, session, root string) (string, []boar
 			continue
 		}
 		for _, seat := range result.Result.Roster {
-			if seat.Session == session {
+			if validSessions[seat.Session] {
 				roster = append(roster, seat)
 			}
 		}
@@ -278,9 +280,10 @@ func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr 
 
 func writeCheck(asJSON bool, now time.Time, model board.Model, problems []board.Problem, err error) int {
 	if asJSON && err == nil {
+		publicProblems := board.PublicProblems(problems)
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		err = enc.Encode(checkDocument{Schema: "amq/board-check/v1", GeneratedAt: now, PublishedAt: model.PublishedAt, Problems: problems})
+		err = enc.Encode(checkDocument{Schema: "amq/board-check/v1", GeneratedAt: now, PublishedAt: model.PublishedAt, Problems: publicProblems})
 	} else if err == nil {
 		for _, p := range board.ActiveProblems(model, problems, now) {
 			_, err = fmt.Fprintf(os.Stdout, "%s: %s\n", p.Kind, p.Text)

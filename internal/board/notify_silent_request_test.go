@@ -2,9 +2,71 @@ package board
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
+
+// Regression: an explicit blocked progress reply suppresses only its own
+// silence notice; the request stays open and unrelated work still notifies.
+func TestNotifySeatSilentOnWorkHonorsBlockedProgress(t *testing.T) {
+	ctx := context.Background()
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	start := time.Date(2026, time.December, 11, 6, 0, 0, 0, time.UTC)
+	copies := []MessageCopy{{Root: store.BaseRoot, Session: "s1", Agents: []string{"lead", "builder"}}}
+	request := Message{ReplyProject: "remote-project", ReplyTo: "lead@remote-session", Namespace: store.BaseRoot, Key: store.BaseRoot + "#blocked-request", Root: store.BaseRoot, Session: "s1", ID: "blocked-request", Thread: "work/blocked-request", From: "lead", To: []string{"builder"}, Subject: "wait for evidence", Kind: "todo", Created: start.Add(-time.Hour).Format(time.RFC3339), Copies: copies}
+	progress := Message{ReplyProject: "local-project", ReplyTo: "builder@s1", Namespace: store.BaseRoot, Key: store.BaseRoot + "#blocked-progress", Root: store.BaseRoot, Session: "s1", ID: "blocked-progress", Thread: "work/blocked-request", From: "builder", To: []string{"lead"}, Subject: "waiting for retained evidence", Kind: "status", Labels: []string{"blocked-evidence"}, Created: start.Add(-time.Minute).Format(time.RFC3339), Refs: []string{"blocked-request"}, Copies: copies}
+	other := request
+	other.Key, other.ID, other.Subject, other.Thread = store.BaseRoot+"#other-request", "other-request", "unrelated open work", "work/other-request"
+	snapshot := Snapshot{Schema: SnapshotSchema, Generation: 1, Messages: map[string]Message{request.Key: request, progress.Key: progress, other.Key: other}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: start}}, {Name: "amq", Result: Result{Status: StatusOK, AMQ: &AMQContext{Project: "local-project"}}}}}}
+	builder := Station{Session: "s1", Handle: "builder", Counted: true, State: StationQuiet, EvidenceAt: start.Add(-plan.Config.LivenessWindow - time.Minute), lastReadAt: start.Add(-time.Hour), Wake: StationWake{Live: true}}
+	builder.Eligible = 1
+	builder.eligibleArrived = start.Add(-plan.Config.LivenessWindow - time.Minute)
+	builder.lastReadAt = builder.eligibleArrived.Add(-time.Minute)
+	working := progress
+	working.Key, working.ID, working.Subject = store.BaseRoot+"#working-progress", "working-progress", "evidence arrived; investigating"
+	working.Labels = nil
+	working.Created = start.Format(time.RFC3339)
+	otherProgress := working
+	otherProgress.Key, otherProgress.ID, otherProgress.From = store.BaseRoot+"#other-progress", "other-progress", "another-builder"
+	otherProgress.Labels = []string{"blocked-evidence"}
+	otherProgress.Copies = []MessageCopy{{Root: store.BaseRoot, Session: "s1", Agents: []string{"lead", "another-builder"}}}
+	currentProgress := Message{}
+	var projected Model
+	plan.Projected = func(s Snapshot, at time.Time) Model {
+		if currentProgress.ID != "" {
+			snapshot.Messages[currentProgress.Key] = currentProgress
+		}
+		projected = snapshot.ProjectCheck(plan.Config, at, Freshness{})
+		projected.GeneratedAt, projected.PublishedAt = at, at
+		projected.Stations = []Station{builder}
+		return projected
+	}
+	plan.Now = func() time.Time { return start }
+	report := Notify(ctx, plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 || runner.calls[0].argv[5] != "builder" || !strings.Contains(runner.calls[0].body, "unrelated open work") {
+		t.Fatalf("blocked request hid unrelated notice: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	if len(projected.openWork) != 2 {
+		t.Fatalf("blocked status changed the request obligations: %+v", projected.openWork)
+	}
+
+	currentProgress = working
+	plan.Now = func() time.Time { return start.Add(time.Minute) }
+	Notify(ctx, plan)
+	if len(runner.calls) != 2 || !strings.Contains(runner.calls[1].body, "wait for evidence") {
+		t.Fatalf("ordinary progress did not re-arm the request: %+v", runner.calls)
+	}
+	currentProgress = otherProgress
+	plan.Now = func() time.Time { return start.Add(2 * time.Minute) }
+	Notify(ctx, plan)
+	if len(runner.calls) != 2 {
+		t.Fatalf("another recipient's blocker suppressed the request: %+v", runner.calls)
+	}
+}
 
 // Repeated passes had pruned the seat-only reservation, then delivered it
 // again to the same lead. An open request does not become new with an age
@@ -19,7 +81,7 @@ func TestNotifySeatSilentOnWorkUpgradeKeepsLegacyRequestNotice(t *testing.T) {
 	lead := old
 	lead.To = "lead"
 	sent := now.Add(-plan.Config.ReadyGrace)
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}, nil); err != nil {
 		t.Fatal(err)
 	}
 	model := Model{
@@ -51,7 +113,7 @@ func TestNotifySeatSilentOnWorkSettlementAndCrossSessionPrune(t *testing.T) {
 	now := time.Date(2026, time.December, 10, 2, 19, 0, 0, time.UTC)
 	foreign := deliveredEntry{Incident: silentRequestIncident("s2", "pending", "owner"), To: "lead", Session: "s2"}
 	current := deliveredEntry{Incident: silentRequestIncident("s1", "resolved", "builder"), To: "lead", Session: "s1"}
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{foreign: now.Add(-time.Hour), current: now.Add(-time.Hour)}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{foreign: now.Add(-time.Hour), current: now.Add(-time.Hour)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	model := Model{GeneratedAt: now, PublishedAt: now}
@@ -171,5 +233,22 @@ func TestNotifySeatSilentOnWorkDoesNotRepeatOpenRequest(t *testing.T) {
 	Notify(context.Background(), plan)
 	if len(runner.calls) != 6 || runner.calls[5].argv[5] != "builder2" {
 		t.Fatalf("owner change should re-arm only the new owner: %+v", runner.calls)
+	}
+}
+
+func TestReviewBlockedRequestKeepsUnrelatedExpiredLease(t *testing.T) {
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	st := Station{State: StationWorking, Handle: "builder", Session: "s1", Counted: true, Eligible: 1, eligibleArrived: now.Add(-2 * cfg.LivenessWindow), Now: []string{"other-bead"}}
+	item := Item{Ref: Ref{Kind: RefBead, ID: "other-bead"}, State: StateActive, Evidence: []Evidence{{Field: FieldLeaseExpiresAt, At: now.Add(-time.Hour)}}}
+	card := Card{ID: "other-bead", Stage: StageInProgress, Title: "independent work", Items: []Item{item}}
+	cards := map[string]*Card{card.ID: &card}
+	m := Model{}
+	if p := checkSeatSilentOnWork(m, st, "builder", "builder", cards, cfg, now); len(p) != 1 || p[0].CardID != card.ID {
+		t.Fatalf("invalid lease fixture: %+v", p)
+	}
+	m.openWork = []openWorkAsk{{Key: "different-request", Owner: Participant{Session: "s1", Handle: "builder"}, blocked: true, Opened: now.Add(-time.Hour), Kind: "todo"}}
+	if p := checkSeatSilentOnWork(m, st, "builder", "builder", cards, cfg, now); len(p) != 1 || p[0].CardID != card.ID {
+		t.Fatalf("blocked request suppressed expired lease: %+v", p)
 	}
 }

@@ -15,25 +15,27 @@ import (
 
 // OwnerItem is one thing that waits on the owner.
 type OwnerItem struct {
-	ruling   bool
-	question *QuestionPlan
-	ID       string     `json:"id"`   // the card or request it links to
-	Kind     string     `json:"kind"` // question, review_request, todo, bead, task
-	Bead     string     `json:"bead,omitempty"`
-	Title    string     `json:"title"`
-	Summary  string     `json:"summary,omitempty"`
-	From     string     `json:"from,omitempty"`
-	Since    time.Time  `json:"since"`
-	ReplyBy  *time.Time `json:"reply_by,omitempty"`
-	Blocking bool       `json:"blocking"`
+	ruling     bool
+	question   *QuestionPlan
+	messageKey string     // exact private selection key; never serialized
+	ID         string     `json:"id"`   // the card or request it links to
+	Kind       string     `json:"kind"` // question, review_request, todo, bead, task
+	Bead       string     `json:"bead,omitempty"`
+	Title      string     `json:"title"`
+	Summary    string     `json:"summary,omitempty"`
+	From       string     `json:"from,omitempty"`
+	Since      time.Time  `json:"since"`
+	ReplyBy    *time.Time `json:"reply_by,omitempty"`
+	Blocking   bool       `json:"blocking"`
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.
-	Door        string        `json:"door,omitempty"`
-	Options     []OwnerOption `json:"options,omitempty"`
-	Recommended string        `json:"recommended,omitempty"`
-	Why         string        `json:"why,omitempty"`
-	IfLater     string        `json:"if_later,omitempty"`
+	Door        string           `json:"door,omitempty"`
+	Options     []OwnerOption    `json:"options,omitempty"`
+	Audit       *OwnerAuditBatch `json:"owner_audit,omitempty"`
+	Recommended string           `json:"recommended,omitempty"`
+	Why         string           `json:"why,omitempty"`
+	IfLater     string           `json:"if_later,omitempty"`
 	// Answer is one command per option (the option label is the body), then
 	// the free-text answer and the acknowledgement.
 	Answer []Action `json:"answer,omitempty"`
@@ -60,11 +62,12 @@ type OwnerOption struct {
 // overrule, inside the decided window. A record asks for nothing: it never
 // counts as waiting.
 type DecidedRecord struct {
-	ID      string    `json:"id"`
-	Title   string    `json:"title"`
-	Summary string    `json:"summary,omitempty"`
-	From    string    `json:"from,omitempty"`
-	Since   time.Time `json:"since"`
+	messageKey string    // exact private selection key; never serialized
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	Summary    string    `json:"summary,omitempty"`
+	From       string    `json:"from,omitempty"`
+	Since      time.Time `json:"since"`
 
 	Options []OwnerOption `json:"options,omitempty"`
 	// Decided is the option taken; NotTaken holds the options the owner can
@@ -187,6 +190,22 @@ type Inbox struct {
 func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string) OwnerItem {
 	message := s.messageEnvelope(a.Key)
 	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
+	if isOwnerAuditQuestion(message) {
+		batch, authorized := s.authorizedOwnerAuditQuestion(message)
+		var review *Message
+		if authorized {
+			review = s.reviewForAudit(batch)
+		}
+		switch {
+		case !authorized:
+			it.NoAnswer = "Only the session lead can open an owner review audit."
+		case review == nil:
+			it.NoAnswer = "The retained review is unavailable in this session."
+		default:
+			batch.review = review
+			it.Audit = &batch
+		}
+	}
 	if it.Title == "" {
 		it.Title = a.Kind + " from " + it.From
 	}

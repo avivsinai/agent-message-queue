@@ -67,7 +67,7 @@ func dispatchNext(args []string, run func([]string) ([]byte, error)) error {
 			if err != nil {
 				return err
 			}
-			return writeStdout("%s: assigned to %s (request %s); notified %s.\n", sanitizeForTTY(res.Item), actor, res.Opener, lead)
+			return writeStdout("%s: assigned to %s (request %s); notified %s.\nEnd the PR body with: Bead: %s\n", sanitizeForTTY(res.Item), actor, res.Opener, lead, sanitizeForTTY(res.Item))
 		})
 	})
 }

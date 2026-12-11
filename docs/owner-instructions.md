@@ -78,6 +78,22 @@ tool call.
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
 
+## Verify an answer delivered to your seat
+
+Run `amq instruction answer <message-id> --json` from the recipient seat.
+The command uses its pinned queue and base. It checks the original
+`answer` in the owner's sent mailbox and matches it against the copy in the
+recipient's `inbox/new` or `inbox/cur`. The sender's recipient list and the
+delivery together distinguish seats that use the same handle in different
+sessions. An ID qualified with its source root selects that queue or base.
+A sibling-session or cross-project source is unavailable. An expired
+delivery copy leaves the destination unverified.
+
+The result gives the exact words, source-qualified ID, and provenance.
+An ordinary owner answer has `missing_provenance` for native terminal
+verification. Reading it leaves mail and receipts in place and returns
+`permission_to_execute: "not_granted"`.
+
 ## Promote and resolve
 
 Mutations require an explicit actor through `--me` or `AM_ME`. Owner changes use

@@ -72,7 +72,9 @@ func TestRetroReviewsKeepExactSessionAndReviewerUnknown(t *testing.T) {
 		t.Fatalf("same-handle sessions were merged: %#v", report.Seats)
 	}
 	other := retroReviewSeatFor(t, report, "beta", "alpha-lead")
-	if other.N != 1 || other.ChangesRequested != 1 || other.Commits != 1 || other.Unknown != 1 ||
+	// A different session in the same base root has no delivery copy. Its
+	// reviewer attribution stays visible without verifying the other SHA.
+	if other.N != 1 || other.ChangesRequested != 1 || other.Commits != 0 || other.Unknown != 1 ||
 		other.LeadModel != "" || other.LeadModelStatus != ModelUnknown || other.LeadModelReason != "seat_not_declared" {
 		t.Fatalf("other-session reviewer = %#v", other)
 	}

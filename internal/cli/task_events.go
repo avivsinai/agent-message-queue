@@ -3,10 +3,11 @@ package cli
 import (
 	"fmt"
 	"math"
+	"regexp"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
@@ -77,6 +78,24 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 		if size != "S" && size != "M" && size != "L" {
 			return fmt.Errorf("context.size: want S, M, or L")
 		}
+		if head, present := context["head"]; present {
+			headSHA, _ := head.(string)
+			if !format.IsValidCommitOID(headSHA) {
+				return fmt.Errorf("context.head: want a full lowercase hex commit id")
+			}
+		}
+		if pr, present := context["pr"]; present {
+			number, ok := pr.(float64)
+			if !ok || number < 1 || math.Trunc(number) != number {
+				return fmt.Errorf("context.pr: want a positive integer")
+			}
+		}
+		if repository, present := context["repository"]; present {
+			name, _ := repository.(string)
+			if !validDeliveryRepository(name) {
+				return fmt.Errorf("context.repository: want a canonical owner/repo name")
+			}
+		}
 	case "reviewed":
 		verdict, _ := context["verdict"].(string)
 		if verdict != "pass" && verdict != "fix" && verdict != "takeover" {
@@ -88,6 +107,12 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 		}
 		if _, ok := context["false_done"].(bool); !ok {
 			return fmt.Errorf("context.false_done: want true or false")
+		}
+		if reviewer, present := context["reviewer"]; present {
+			handle, _ := reviewer.(string)
+			if fsq.ValidateHandle(handle) != nil {
+				return fmt.Errorf("context.reviewer: want a valid seat handle")
+			}
 		}
 		return validateTaskEventFindings(context)
 	case "audited":
@@ -104,6 +129,14 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 func validTaskEventID(id string) bool {
 	_, _, err := format.ParseTaskRef(map[string]any{format.TaskRefKey: id})
 	return err == nil
+}
+
+var deliveryRepositoryRe = regexp.MustCompile(`^[a-z0-9_.-]+/[a-z0-9_.-]+$`)
+
+// validDeliveryRepository accepts only a canonical lowercase owner/repo name,
+// matching the board's repository normalization so the retro can join CI.
+func validDeliveryRepository(name string) bool {
+	return deliveryRepositoryRe.MatchString(name)
 }
 
 func checkTaskEventFields(path string, object map[string]any, fields ...string) error {
@@ -149,51 +182,17 @@ func validateTaskEventFindings(context map[string]any) error {
 	return nil
 }
 
-const reviewFindingSummaryMax = 120
-
 func validateReviewFindingSummary(path string, finding map[string]any) error {
 	raw, present := finding["summary"]
 	if !present {
 		return nil
 	}
 	summary, ok := raw.(string)
-	if !ok || strings.TrimSpace(summary) == "" {
+	if !ok {
 		return fmt.Errorf("%s.summary: want non-blank plain text", path)
 	}
-	if summary != strings.TrimSpace(summary) {
-		return fmt.Errorf("%s.summary: starts or ends with white space", path)
-	}
-	if !utf8.ValidString(summary) {
-		return fmt.Errorf("%s.summary: want valid UTF-8", path)
-	}
-	if utf8.RuneCountInString(summary) > reviewFindingSummaryMax {
-		return fmt.Errorf("%s.summary: longer than %d code points", path, reviewFindingSummaryMax)
-	}
-	if strings.ContainsFunc(summary, format.IsControl) {
-		return fmt.Errorf("%s.summary: contains a control character", path)
-	}
-	if strings.ContainsFunc(summary, format.IsBidiControl) {
-		return fmt.Errorf("%s.summary: contains a bidi character", path)
-	}
-	if strings.Contains(summary, "`") {
-		return fmt.Errorf("%s.summary: use plain text, not code markup", path)
-	}
-	for _, token := range strings.Fields(summary) {
-		token = strings.Trim(token, "([{\"'")
-		token = strings.TrimRight(token, ",.;:)]}")
-		if isAbsolutePathToken(token) {
-			return fmt.Errorf("%s.summary: contains an absolute file path", path)
-		}
+	if err := format.ValidateFindingSummary(summary); err != nil {
+		return fmt.Errorf("%s.summary: %v", path, err)
 	}
 	return nil
-}
-
-func isAbsolutePathToken(token string) bool {
-	if len(token) >= 3 && token[1] == ':' && (token[2] == '\\' || token[2] == '/') {
-		if token[0] >= 'A' && token[0] <= 'Z' || token[0] >= 'a' && token[0] <= 'z' {
-			return true
-		}
-	}
-	return strings.HasPrefix(token, "/") && strings.Contains(token[1:], "/") ||
-		strings.HasPrefix(token, "~/") && strings.Contains(token[2:], "/")
 }

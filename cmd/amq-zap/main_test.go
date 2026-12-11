@@ -1,0 +1,228 @@
+package main
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/workspace"
+)
+
+// TestZapRunRefusesWithExitSix proves the user-visible refusal contract: a
+// zap refusal prints one typed line and exits 6, not 1.
+func TestZapRunRefusesWithExitSix(t *testing.T) {
+	dir := t.TempDir()
+	artifact := filepath.Join(dir, "artifact.tar")
+	code := run([]string{"worktree", "export", "--repo", dir, artifact})
+	if code != 6 {
+		t.Fatalf("exit code = %d, want 6", code)
+	}
+	if _, err := os.Stat(artifact); !os.IsNotExist(err) {
+		t.Fatalf("refused export wrote %s", artifact)
+	}
+}
+
+// TestZapRunBadInvocationExitsTwo proves a usage error exits 2.
+func TestZapRunBadInvocationExitsTwo(t *testing.T) {
+	if code := run([]string{"worktree"}); code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if code := run([]string{"nonsense"}); code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+}
+
+// TestZapRunExportImportRoundTrip proves the CLI moves one dirty worktree's
+// bytes end to end through the real command surface.
+func TestZapRunExportImportRoundTrip(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "config", "user.email", "zap@example.invalid"},
+		{"-C", repo, "config", "user.name", "zap"},
+		{"-C", repo, "commit", "-qm", "init", "--allow-empty"},
+		{"-C", repo, "worktree", "add", "-b", "side", filepath.Join(dir, "delta")},
+		{"-C", repo, "worktree", "add", "-b", "other", filepath.Join(dir, "gamma")},
+	} {
+		if out, err := zapTestGit(args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	// Add one commit per worktree so the export carries objects the
+	// destination clone does not have.
+	dirty := filepath.Join(dir, "delta", "dirty.txt")
+	if err := os.WriteFile(dirty, []byte("working bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := zapTestGit("-C", filepath.Join(dir, "delta"), "add", "dirty.txt"); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
+	if out, err := zapTestGit("-C", filepath.Join(dir, "delta"), "commit", "-qm", "delta work"); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+	// gamma's file stays uncommitted to prove uncommitted edits travel.
+	dirty2 := filepath.Join(dir, "gamma", "gamma.txt")
+	if err := os.WriteFile(dirty2, []byte("gamma bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	artifact := filepath.Join(dir, "artifact.tar")
+	if code := run([]string{"worktree", "export", "--repo", repo, artifact}); code != 0 {
+		t.Fatalf("export exit code = %d, want 0", code)
+	}
+	// Clone only the base branch with --no-local so the destination has
+	// an independent object store that lacks the worktree commits.
+	clone := filepath.Join(dir, "clone")
+	if out, err := zapTestGit("clone", "-q", "--no-local", "--single-branch", "--branch", "main", repo, clone); err != nil {
+		t.Fatalf("clone: %v\n%s", err, out)
+	}
+	// Assert the destination does NOT have the worktree HEAD before import.
+	deltaHead, err := zapTestGit("-C", filepath.Join(dir, "delta"), "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zapTestGit("-C", clone, "cat-file", "-e", strings.TrimSpace(string(deltaHead))); err == nil {
+		t.Fatal("destination already has the delta HEAD; object store is not independent")
+	}
+
+	// Install a reference-transaction hook sentinel in the import
+	// destination. This hook fires on ref updates (git update-ref), which
+	// the import uses to create branches and transaction refs. The
+	// core.hooksPath override must neutralize it.
+	hookSentinel := filepath.Join(dir, "hook-fired")
+	hookDir := filepath.Join(clone, ".git", "hooks")
+	if err := os.MkdirAll(hookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := filepath.Join(hookDir, "reference-transaction")
+	if err := os.WriteFile(hookScript, []byte("#!/bin/sh\ntouch "+hookSentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Note: a smudge-filter sentinel via .git/info/attributes is not
+	// testable here because the import uses worktree add --no-checkout
+	// and read-tree, not checkout. The smudge filter only fires on
+	// checkout. The reference-transaction hook above is the provable
+	// sentinel: it fires on git update-ref, which the import uses to
+	// create branches and transaction refs.
+
+	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--worktree", "gamma", "--at", "delta=placed-delta", "--at", "gamma=placed-gamma", artifact})
+	if code != 0 {
+		t.Fatalf("import exit code = %d, want 0", code)
+	}
+
+	// Verify both worktrees imported.
+	raw, err := os.ReadFile(filepath.Join(clone, "placed-delta", "dirty.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "working bytes" {
+		t.Fatalf("imported delta dirty bytes = %q", raw)
+	}
+	raw2, err := os.ReadFile(filepath.Join(clone, "placed-gamma", "gamma.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw2) != "gamma bytes" {
+		t.Fatalf("imported gamma bytes = %q", raw2)
+	}
+
+	// The reference-transaction hook must not fire: core.hooksPath
+	// neutralizes it. Proven red by removing the override in a scratch
+	// copy (the hook fires and the test fails).
+	if _, err := os.Stat(hookSentinel); err == nil {
+		t.Fatal("reference-transaction hook fired during import")
+	}
+}
+
+// TestZapRunMalformedAtExitsTwo proves a malformed --at is a usage error:
+// exit 2, not a typed action refusal on exit 6.
+func TestZapRunMalformedAtExitsTwo(t *testing.T) {
+	for _, at := range []string{"noseparator", "=path", "id="} {
+		code := run([]string{"worktree", "import", "--repo", t.TempDir(), "--at", at, "artifact.tar"})
+		if code != 2 {
+			t.Fatalf("--at %q: exit code = %d, want 2", at, code)
+		}
+	}
+}
+
+// TestZapRunUnknownAtExitsTwo proves an unknown --at id is a usage error:
+// exit 2, not a typed action refusal on exit 6.
+func TestZapRunUnknownAtExitsTwo(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "config", "user.email", "zap@example.invalid"},
+		{"-C", repo, "config", "user.name", "zap"},
+		{"-C", repo, "commit", "-qm", "init", "--allow-empty"},
+		{"-C", repo, "worktree", "add", "-b", "side", filepath.Join(dir, "delta")},
+	} {
+		if out, err := zapTestGit(args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	artifact := filepath.Join(dir, "artifact.tar")
+	if code := run([]string{"worktree", "export", "--repo", repo, artifact}); code != 0 {
+		t.Fatalf("export exit code = %d, want 0", code)
+	}
+	clone := filepath.Join(dir, "clone")
+	if out, err := zapTestGit("clone", "-q", "--no-local", "--single-branch", "--branch", "main", repo, clone); err != nil {
+		t.Fatalf("clone: %v\n%s", err, out)
+	}
+	// Select only the delta worktree and pass --at for it plus an unknown id.
+	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--at", "delta=placed", "--at", "nonexistent=wt", artifact})
+	if code != 2 {
+		t.Fatalf("unknown --at exit code = %d, want 2", code)
+	}
+}
+
+// TestZapVersionFlag proves --version prints the build version and exits 0.
+func TestZapVersionFlag(t *testing.T) {
+	if code := run([]string{"--version"}); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if !strings.HasPrefix(zapVersionText(), "amq-zap ") {
+		t.Fatalf("version text = %q, want prefix %q", zapVersionText(), "amq-zap ")
+	}
+	if version == "" {
+		t.Fatal("version var is empty")
+	}
+}
+
+// TestZapPrintImportedPrintsActualDestination proves the import summary
+// prints each worktree at its actual destination path — the --at placement,
+// not the path recorded in the artifact.
+func TestZapPrintImportedPrintsActualDestination(t *testing.T) {
+	var out strings.Builder
+	zapPrintImported(&out, []workspace.ZapWorktreeEntry{
+		{ID: "delta", Path: "placed", HeadOID: "0123456789abcdef"},
+	})
+	if got, want := out.String(), "imported placed (head 0123456789)\n"; got != want {
+		t.Fatalf("import summary = %q, want %q", got, want)
+	}
+}
+
+func zapTestGit(args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+func TestZapUsageTextMentionsBothCommands(t *testing.T) {
+	// The usage line is the only CLI documentation some terminals see.
+	text := zapUsageText()
+	for _, want := range []string{"worktree export", "worktree import"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("usage text lacks %q:\n%s", want, text)
+		}
+	}
+}
