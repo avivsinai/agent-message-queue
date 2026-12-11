@@ -40,6 +40,8 @@ type answerFixture struct {
 	actor        string
 	sourceRoster []board.RosterEntry
 	useAMQRead   bool
+	// reviewedEvent binds the fake audit question to a real CLI-sent review.
+	reviewedEvent string
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -147,6 +149,20 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 			recipients = "user,asker"
 		}
 		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+	} else if scenario == "owner_audit" {
+		document := ownerAuditTestDocument()
+		reviewContext := `{"event":"reviewed","task":"demo-1","verdict":"fix","round":1,"findings":[{"sev":"high","miss":"X1","in_brief":true,"summary":"` + ownerAuditSummaryForHTML + `"},{"sev":"med","miss":"X2","in_brief":false}],"false_done":false}`
+		reviewRaw := f.run("send", "--from-session", "source", "--session", "source", "--me", "asker", "--to", "worker", "--kind", "review_response", "--thread", "review-task", "--labels", "task:demo-1", "--body", "Finding 1: the changed branch has no test.\nFinding 2: an unavailable source must not produce an empty audit.", "--context", reviewContext, "--json")
+		var review struct{ ID string }
+		if err := json.Unmarshal(reviewRaw, &review); err != nil {
+			t.Fatal(err)
+		}
+		f.reviewedEvent = review.ID
+		document.Batch.ReviewedEvent = review.ID
+		document.Batch.Session = "source"
+		document = board.NewOwnerAuditQuestion(document.Batch)
+		context, _ := json.Marshal(document.Context)
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else {
 		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
 	}
@@ -227,6 +243,9 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	}
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
+	}
+	if scenario == "owner_audit" {
+		f.sourceRoster = append(f.sourceRoster, board.RosterEntry{Session: "source", Handle: "asker", Role: "lead"})
 	}
 	amqResult.Roster = append(amqResult.Roster, f.sourceRoster...)
 	if len(f.sourceRoster) > 0 && amqResult.AMQ == nil {

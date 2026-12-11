@@ -30,11 +30,12 @@ type OwnerItem struct {
 	// Door is the mark of a valid one-way-door decision on this item: the
 	// go on a one-way door is an answer to the question, and the options
 	// stay the answer. Empty for every two-way or unmarked item.
-	Door        string        `json:"door,omitempty"`
-	Options     []OwnerOption `json:"options,omitempty"`
-	Recommended string        `json:"recommended,omitempty"`
-	Why         string        `json:"why,omitempty"`
-	IfLater     string        `json:"if_later,omitempty"`
+	Door        string           `json:"door,omitempty"`
+	Options     []OwnerOption    `json:"options,omitempty"`
+	Audit       *OwnerAuditBatch `json:"owner_audit,omitempty"`
+	Recommended string           `json:"recommended,omitempty"`
+	Why         string           `json:"why,omitempty"`
+	IfLater     string           `json:"if_later,omitempty"`
 	// Answer is one command per option (the option label is the body), then
 	// the free-text answer and the acknowledgement.
 	Answer []Action `json:"answer,omitempty"`
@@ -189,6 +190,22 @@ type Inbox struct {
 func ownerItemForAsk(s Snapshot, a Ask, sessionPaths map[string]string, peers map[string]bool, baseRoot string) OwnerItem {
 	message := s.messageEnvelope(a.Key)
 	it := OwnerItem{ruling: a.Ruling, ID: a.Key, Kind: a.Kind, Title: a.Subject, Summary: s.messageSummary(a.Key), From: participantLabel(a.From), Since: a.Opened}
+	if isOwnerAuditQuestion(message) {
+		batch, authorized := s.authorizedOwnerAuditQuestion(message)
+		var review *Message
+		if authorized {
+			review = s.reviewForAudit(batch)
+		}
+		switch {
+		case !authorized:
+			it.NoAnswer = "Only the session lead can open an owner review audit."
+		case review == nil:
+			it.NoAnswer = "The retained review is unavailable in this session."
+		default:
+			batch.review = review
+			it.Audit = &batch
+		}
+	}
 	if it.Title == "" {
 		it.Title = a.Kind + " from " + it.From
 	}

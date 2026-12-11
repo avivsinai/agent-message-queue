@@ -304,6 +304,26 @@ textarea { display: block; width: 100%; min-height: 4.5rem; resize: vertical; co
 .tradeoff li + li { margin-top: .25rem; }
 .if-later { margin-top: .75rem; max-width: 66ch; color: var(--muted); font-size: .875rem; line-height: 1.4286; }
 [data-question] .options button { margin-block-start: .5rem; }
+
+.audit-findings { display: grid; gap: 1rem; margin-top: 1rem; }
+.audit-finding { min-inline-size: 0; margin: 0; padding: .75rem 0 0; border: 0; border-block-start: 1px solid var(--divider); }
+.audit-finding legend { padding: 0; font-weight: 600; }
+.audit-meta { margin: .375rem 0 0; color: var(--muted); font-size: .875rem; }
+.audit-finding-summary { max-inline-size: 65ch; margin: .5rem 0 0; line-height: 1.5; overflow-wrap: anywhere; }
+.audit-source { margin-top: .5rem; font-size: .875rem; }
+.audit-source a, .review-nav a { display: inline-flex; align-items: center; min-height: 2.75rem; }
+.review-sheet { max-width: 70ch; margin: 0 auto; padding: 1.25rem; }
+.review-nav { margin-bottom: 1.5rem; }
+.review-meta { color: var(--muted); margin-block: .5rem 1.5rem; overflow-wrap: anywhere; }
+.review-body { white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; font: 1rem/1.6 var(--font-mono); }
+.audit-choices, .audit-batch-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.audit-choices button[aria-pressed="true"] { background: var(--selected); color: var(--accent); border-color: var(--accent); }
+.audit-batch-actions [data-audit-submit] { background: var(--ink); border-color: var(--ink); color: var(--page); }
+.audit-choice-status { flex-basis: 100%; margin: .25rem 0 0; color: var(--muted); font-size: .875rem; }
+@media (max-width: 600px) {
+  .audit-choices, .audit-choices button, .audit-batch-actions button { width: 100%; min-height: 44px; }
+}
+
 .recommended-choice:not(:disabled) { border-color: var(--ink); background: var(--ink); color: var(--page); }
 .answer-controls textarea, .check-thread input { display: block; width: 100%; margin: .5rem 0; }
 .answer-result, .answer-note { overflow-wrap: anywhere; }
