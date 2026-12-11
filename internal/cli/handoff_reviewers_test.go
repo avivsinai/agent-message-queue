@@ -91,7 +91,7 @@ func TestHandoffReviewerPoolRefusalsAndCompatibility(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, want: "board"},
-		{name: "stale board", want: "stale"},
+		{name: "stale board", want: "board snapshot"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "queue")
@@ -153,6 +153,52 @@ func TestHandoffUsesBaseReviewerAuthorityForNamedSession(t *testing.T) {
 	_, err = captureHandoffStderr(t, append(args[:len(args)-2], "--to", "codex", "--session", "other", "--body", "ready"))
 	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "configured reviewer pool is local") {
 		t.Fatalf("explicit --session error = %v", err)
+	}
+}
+
+func TestHandoffBeadRetryPrecedesCapacityReads(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "queue")
+	publishReviewerBoard(t, root, reviewerBoardFixture{root: root})
+	args := []string{"--root", root, "--me", "builder", "--bead", "example", "--commit", strings.Repeat("a", 40), "--body", "ready"}
+	if stderr, err := captureHandoffStderr(t, args); err != nil {
+		t.Fatalf("automatic bead handoff: %v; %s", err, stderr)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "extensions", "board")); err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := captureHandoffStderr(t, args)
+	if err != nil {
+		t.Fatalf("automatic bead retry: %v; %s", err, stderr)
+	}
+	if got := sentMessages(t, root, "builder"); len(got) != 1 || got[0].To[0] != "claude" {
+		t.Fatalf("bead retry reviews = %+v", got)
+	}
+}
+
+func TestHandoffAcceptsWatchConfirmedQuietBoard(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "queue")
+	publishReviewerBoard(t, root, reviewerBoardFixture{root: root, oldAMQ: true})
+	identity, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(root, identity, "0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.ReadView(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.WriteFreshness(state, time.Now().UTC()); err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := captureHandoffStderr(t, []string{"--root", root, "--me", "builder", "--id", "assignment", "--commit", strings.Repeat("a", 40), "--body", "ready"})
+	if err != nil {
+		t.Fatalf("watch-confirmed handoff: %v; %s", err, stderr)
+	}
+	if !strings.Contains(stderr, "Selected reviewer codex-lead") {
+		t.Fatalf("selection = %q", stderr)
 	}
 }
 
@@ -265,6 +311,7 @@ func writeTestContext(t *testing.T, root, raw string) {
 type reviewerBoardFixture struct {
 	root, base, session string
 	stale               bool
+	oldAMQ              bool
 	unusable            string
 	unusableKind        string
 }
@@ -302,6 +349,7 @@ func publishReviewerBoard(t *testing.T, root string, fixture reviewerBoardFixtur
 		t.Fatal(err)
 	}
 	home := filepath.Join(t.TempDir(), "home")
+	t.Setenv("HOME", home)
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -331,10 +379,17 @@ func publishReviewerBoard(t *testing.T, root string, fixture reviewerBoardFixtur
 		roster = append(roster, entry)
 	}
 	observedAt := now
-	if stale {
+	if stale || fixture.oldAMQ {
 		observedAt = now.Add(-board.FreshnessWindow(board.DefaultConfig()) - time.Hour)
 	}
 	acquisition := board.Acquisition{ProjectID: initial.ProjectID, UsageState: "ready", Input: board.Input{Dir: root, Now: now, Config: board.DefaultConfig(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: observedAt, AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: session, Path: root}}}, Roster: roster}}}}}
+	acquisition.Usage = &board.UsageView{Fleet: []board.Usage{{Window: usage.Window5h, AsOf: now}}}
+	for _, handle := range []string{"builder", "claude", "codex-lead", "codex", "agy"} {
+		if handle == fixture.unusable {
+			continue
+		}
+		acquisition.Usage.Accounts = append(acquisition.Usage.Accounts, board.AccountUsage{Key: handle, Workers: []board.WorkerUsage{{Session: session, Handle: handle, Usage: []board.Usage{{Window: usage.Window5h, AsOf: now}}}}})
+	}
 	for _, id := range []string{"assignment", "existing-review"} {
 		raw, err := os.ReadFile(filepath.Join(root, "agents", map[string]string{"assignment": "builder", "existing-review": "agy"}[id], "inbox", "new", id+".md"))
 		if err != nil {
@@ -371,20 +426,25 @@ func publishReviewerBoard(t *testing.T, root string, fixture reviewerBoardFixtur
 		switch fixture.unusableKind {
 		case "plan limit":
 			resets := now.Add(time.Hour)
-			acquisition.Usage = &board.UsageView{Accounts: []board.AccountUsage{{
+			acquisition.Usage.Accounts = append(acquisition.Usage.Accounts, board.AccountUsage{
 				Key: "limited", Limits: []usage.Limit{{Kind: "reached", Name: "five_hour", AsOf: now.Add(-2 * time.Hour), ResetsAt: &resets}},
 				Workers: []board.WorkerUsage{{Session: session, Handle: fixture.unusable, Usage: []board.Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}}},
-			}}}
+			})
 		case "model error":
 			acquisition.Input.Results[0].Result.AMQ.Conversations = []board.Conversation{{Session: session, Handle: fixture.unusable, Provider: usage.Pi, ID: "native", State: "ready", SessionFile: "transcript"}}
 			acquisition.Usage = &board.UsageView{ModelStops: map[string]usage.PiModelStop{"transcript": {SessionID: "native", Detail: "provider timeout", At: now}}}
 		}
 	}
 	acquisition.Input.Results[0].Result.Roster = roster
-	if err := store.Commit(t.Context(), acquisition); err != nil {
+	_, err = store.PublishPass(t.Context(), acquisition, board.Snapshot{}, func() time.Time { return now })
+	if err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("HOME", home)
+	if stale {
+		if err := os.WriteFile(filepath.Join(home, ".amq", board.ConfigFile), []byte(`{"liveness_window":"1ns"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 }
 
 func headerTestEntry(hdr format.Header, body string) thread.Entry {

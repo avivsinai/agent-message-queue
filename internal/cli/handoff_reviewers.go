@@ -96,8 +96,9 @@ func (h *handoff) resolveReviewer(source, authority *fsq.DeliveryRoot, sourceSes
 	found, ok, err := h.findSent(source, func(hdr format.Header) bool {
 		ctx := handoffContext(hdr)
 		assignmentMatches := h.bead != "" && ctx["bead"] == h.bead || h.bead == "" && ctx["request"] == h.request
+		requester, _ := ctx["requester"].(string)
 		if hdr.Kind != format.KindReviewRequest || ctx["commit"] != h.commit ||
-			!assignmentMatches || (h.requesterLabel == "" || ctx["requester"] != h.requesterLabel) {
+			!assignmentMatches || requester != h.requesterLabel {
 			return false
 		}
 		return h.reviewer.Handle == "" || ctx["reviewer"] == participantLabel(h.reviewer)
@@ -220,12 +221,11 @@ func (h *handoff) reviewerCapacity(authority *fsq.DeliveryRoot, sourceSession st
 		return board.Model{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
 	}
 	defer release()
+	now := time.Now().UTC()
+	model := state.ProjectCheck(state.config, now, state.freshness)
 	if err := state.EvidenceError(); err != nil {
 		return board.Model{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
 	}
-	now := time.Now().UTC()
-	cfg := state.Input.Config
-	model := state.ProjectCheck(cfg, now, board.Freshness{})
 	var amqSource *board.SourceView
 	for i := range model.Sources {
 		if model.Sources[i].Name == "amq" {
@@ -233,7 +233,7 @@ func (h *handoff) reviewerCapacity(authority *fsq.DeliveryRoot, sourceSession st
 			break
 		}
 	}
-	if amqSource == nil || amqSource.Status != board.StatusOK || amqSource.Partial || amqSource.ReadFailed || amqSource.ObservedAt.IsZero() || amqSource.ObservedAt.After(now) || now.Sub(amqSource.ObservedAt) > board.FreshnessWindow(cfg) {
+	if model.Stale || amqSource == nil || amqSource.Status != board.StatusOK || amqSource.Partial || amqSource.ReadFailed || amqSource.ObservedAt.IsZero() || amqSource.ObservedAt.After(now) {
 		return board.Model{}, WithExitCode(ExitActionRequired, errors.New("reviewer capacity: AMQ source evidence is missing, incomplete, or stale"))
 	}
 	return model, nil

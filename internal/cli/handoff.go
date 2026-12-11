@@ -649,7 +649,8 @@ func (h *handoff) isReview(hdr format.Header) bool {
 	if hdr.Kind != format.KindReviewRequest || !slices.Equal(hdr.To, []string{h.reviewer.Handle}) || ctx["reviewer"] != participantLabel(h.reviewer) || ctx["commit"] != h.commit {
 		return false
 	}
-	if h.requesterLabel != "" && ctx["requester"] != h.requesterLabel {
+	requester, _ := ctx["requester"].(string)
+	if requester != h.requesterLabel {
 		return false
 	}
 	if h.bead != "" {
