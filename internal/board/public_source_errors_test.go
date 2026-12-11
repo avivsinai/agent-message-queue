@@ -8,6 +8,20 @@ import (
 	"time"
 )
 
+func TestLegacyDoctorReasonKeepsBaseRootLabel(t *testing.T) {
+	for _, test := range []struct{ detail, want string }{
+		{"doctor reported an error for session base root", "doctor reported an error for session base root"},
+		{"doctor reported an error for session base root: open /private/agents", "doctor reported an error for session base root"},
+		{"doctor failed for session s1: open /private/agents", "doctor failed for session s1"},
+		{"doctor failed for session /private: open /private/agents", "source could not be read"},
+	} {
+		src := publicSourceFailure(SourceView{Name: "amq", ReadFailed: true, Detail: test.detail})
+		if src.Detail != test.want {
+			t.Errorf("detail %q became %q, want %q", test.detail, src.Detail, test.want)
+		}
+	}
+}
+
 func TestLegacyBeadsCoverageRequiresNumericCount(t *testing.T) {
 	for _, test := range []struct{ detail, want string }{
 		{"3 mentioned bead ids over the lookup cap", "3 mentioned bead ids over the lookup cap"},

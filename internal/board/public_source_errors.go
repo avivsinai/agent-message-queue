@@ -33,6 +33,25 @@ func PublicCommandFailureReason(prefix, detail string) string {
 	return prefix
 }
 
+func doctorReasonPrefix(detail, prefix string) (string, bool) {
+	if !strings.HasPrefix(detail, prefix) {
+		return "", false
+	}
+	rest := strings.TrimPrefix(detail, prefix)
+	session := rest
+	if rest == "base root" || strings.HasPrefix(rest, "base root:") || strings.HasPrefix(rest, "base root (exit ") {
+		session = "base root"
+	} else {
+		for i, r := range rest {
+			if r == ':' || r == ' ' {
+				session = rest[:i]
+				break
+			}
+		}
+	}
+	return prefix + session, session == "base root" || validHandle(session)
+}
+
 func publicAMQReason(detail string) bool {
 	for _, prefix := range []string{
 		"env failed", "env output unreadable", "session list failed", "session list unreadable",
@@ -43,19 +62,8 @@ func publicAMQReason(detail string) bool {
 		}
 	}
 	for _, prefix := range []string{"doctor failed for session ", "doctor reported an error for session ", "doctor output unreadable for session "} {
-		if !strings.HasPrefix(detail, prefix) {
-			continue
-		}
-		rest := strings.TrimPrefix(detail, prefix)
-		session := rest
-		for i, r := range rest {
-			if r == ':' || r == ' ' {
-				session = rest[:i]
-				break
-			}
-		}
-		if validHandle(session) {
-			return publicExitReason(detail, prefix+session)
+		if base, ok := doctorReasonPrefix(detail, prefix); ok {
+			return publicExitReason(detail, base)
 		}
 	}
 	return false
@@ -110,19 +118,8 @@ func fixedSourceReason(name, detail string) string {
 	}
 	if name == "amq" {
 		for _, prefix := range []string{"doctor failed for session ", "doctor reported an error for session ", "doctor output unreadable for session "} {
-			if !strings.HasPrefix(detail, prefix) {
-				continue
-			}
-			rest := strings.TrimPrefix(detail, prefix)
-			session := rest
-			for i, r := range rest {
-				if r == ':' || r == ' ' {
-					session = rest[:i]
-					break
-				}
-			}
-			if validHandle(session) {
-				return prefix + session
+			if base, ok := doctorReasonPrefix(detail, prefix); ok {
+				return base
 			}
 		}
 	}
