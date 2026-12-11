@@ -785,26 +785,32 @@ func historyPaths(config History, pass *historyPass, decoder edge.HistoryDecoder
 // scan wall deadline, so an expired scan cannot livelock on re-listing.
 const historyDiscoveryBudget = 2 * time.Second
 
-// historyFileSettled reports whether a transcript is provably unchanged and
-// fully read, so a spent budget can skip it without rescanning. It reuses
-// the unchanged criteria from collectHistoryFile: a valid cursor, matching
-// fingerprint, source size and mtime equal to the cached values, and the
-// cursor at EOF. A partial cursor, any size or mtime change (growth or
-// truncation), a fingerprint mismatch, or a stat error all return false so
-// the file goes through the normal read/error path.
-func historyFileSettled(path string, current edge.HistoryFile, fingerprint string) bool {
+// historyCursorUnchanged is the shared unchanged-cursor predicate: a valid
+// cursor with matching fingerprint, source size and mtime equal to the
+// cached values, and the cursor at a complete-line boundary — either the
+// offset consumed the whole file or the file was drained to EOF (which
+// retains a trailing unterminated fragment until it completes). Both
+// collectHistoryFile and the settled-file skip use it so they agree on
+// what "unchanged" means.
+func historyCursorUnchanged(current edge.HistoryFile, fingerprint string, size, mtimeNS int64) bool {
 	old := current.Cursor
-	if !current.AtEOF || old.Invalid() || current.Fingerprint != fingerprint {
-		return false
-	}
-	if old.Offset != old.Size {
-		return false
-	}
+	return current.Fingerprint == fingerprint && !old.Invalid() &&
+		old.Size == size && old.MtimeNS == mtimeNS &&
+		(old.Offset == old.Size || current.AtEOF)
+}
+
+// historyFileSettled reports whether a transcript is provably unchanged, so
+// a spent budget can skip it without rescanning. It applies the shared
+// historyCursorUnchanged predicate against a fresh source-file stat. Any
+// change — growth, truncation, fingerprint mismatch, a cursor short of a
+// complete-line boundary, or a stat error — returns false so the file goes
+// through the normal read/error path.
+func historyFileSettled(path string, current edge.HistoryFile, fingerprint string) bool {
 	info, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
-	return old.Size == info.Size() && old.MtimeNS == info.ModTime().UnixNano()
+	return historyCursorUnchanged(current, fingerprint, info.Size(), info.ModTime().UnixNano())
 }
 
 type historyFileUpdate struct {
@@ -824,7 +830,7 @@ func collectHistoryFile(file historyPath, previousFile edge.HistoryFile, store e
 		return 2, nil, err
 	}
 	old := previousFile.Cursor
-	unchanged := previousFile.Fingerprint == fingerprint && !old.Invalid() && old.Size == info.Size() && old.MtimeNS == info.ModTime().UnixNano() && (old.Offset == old.Size || previousFile.AtEOF)
+	unchanged := historyCursorUnchanged(previousFile, fingerprint, info.Size(), info.ModTime().UnixNano())
 	var recordSize, recordMtime int64
 	if unchanged {
 		size, mtime, statErr := store.StatRecord(file.path)

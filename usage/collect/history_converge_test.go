@@ -154,6 +154,35 @@ func TestHistoryExpiredDeadlineMakesProgress(t *testing.T) {
 	if len(record.Rows) != 0 {
 		t.Errorf("stale usage rows survived truncation: %d", len(record.Rows))
 	}
+
+	// An unterminated trailing fragment is retained at the complete-line
+	// boundary: the cursor's offset stays short of the file size while AtEOF
+	// holds, and More must settle while idle. Completing the fragment must
+	// resume the file.
+	f, err = os.OpenFile(grew, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"type":"message"`); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 5; pass++ {
+		now = now.Add(2 * time.Minute)
+		collect.Run(context.Background(), req, fx)
+	}
+	index, err = history.LoadIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if index.More {
+		t.Errorf("More never settled with an unterminated trailing fragment")
+	}
+	if !index.Files[resolvedGrew].AtEOF {
+		t.Errorf("trailing fragment lost AtEOF")
+	}
 }
 
 // A genuinely unreadable transcript must keep honest cache_unreadable
