@@ -47,53 +47,55 @@ func differentReviewModelRequired(root *fsq.DeliveryRoot) (bool, error) {
 	return required, nil
 }
 
-func loadDispatchReviewModels(root *fsq.DeliveryRoot) (*board.Snapshot, error) {
+func loadDispatchReviewModels(root *fsq.DeliveryRoot) (*board.Snapshot, func(), error) {
 	required, err := differentReviewModelRequired(root)
 	if err != nil {
-		return nil, &dispatch.ModelRefusal{Reason: "review_model_policy_invalid", Detail: fmt.Sprintf("read base-root dispatch policy: %v", err)}
+		return nil, func() {}, &dispatch.ModelRefusal{Reason: "review_model_policy_invalid", Detail: fmt.Sprintf("read base-root dispatch policy: %v", err)}
 	}
 	if !required {
-		return nil, nil
+		return nil, func() {}, nil
 	}
-	snapshot, err := readDispatchModelSnapshot(root)
+	snapshot, release, err := readDispatchModelSnapshot(root)
 	if err != nil {
-		return nil, &dispatch.ModelRefusal{Reason: "review_model_source_unavailable", Detail: err.Error()}
+		return nil, func() {}, &dispatch.ModelRefusal{Reason: "review_model_source_unavailable", Detail: err.Error()}
 	}
-	return &snapshot, nil
+	return &snapshot, release, nil
 }
 
-func readDispatchModelSnapshot(root *fsq.DeliveryRoot) (board.Snapshot, error) {
+// readDispatchModelSnapshot keeps the evidence context alive until the caller
+// finishes projecting or comparing the returned snapshot.
+func readDispatchModelSnapshot(root *fsq.DeliveryRoot) (board.Snapshot, func(), error) {
 	identity, err := fsq.StableTreeIdentityInfo(root.FileInfo())
 	if err != nil {
-		return board.Snapshot{}, err
+		return board.Snapshot{}, func() {}, err
 	}
 	home, err := amqhome.Dir()
 	if err != nil {
-		return board.Snapshot{}, err
+		return board.Snapshot{}, func() {}, err
 	}
 	host, err := readBoardHostID(filepath.Join(home, "board-host-id"))
 	if err != nil {
-		return board.Snapshot{}, fmt.Errorf("board host: %w", err)
+		return board.Snapshot{}, func() {}, fmt.Errorf("board host: %w", err)
 	}
 	store, err := board.NewStore(root.Base(), identity, host)
 	if err != nil {
-		return board.Snapshot{}, err
+		return board.Snapshot{}, func() {}, err
 	}
 	cfg, warnings := board.LoadConfig(filepath.Join(home, board.ConfigFile), "")
 	if len(warnings) > 0 {
-		return board.Snapshot{}, fmt.Errorf("board config: %s", strings.Join(warnings, ", "))
+		return board.Snapshot{}, func() {}, fmt.Errorf("board config: %s", strings.Join(warnings, ", "))
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
 	s, err := store.ReadView(ctx)
 	if err != nil {
-		return s, fmt.Errorf("read board publication: %w; refresh the board and retry", err)
+		cancel()
+		return s, func() {}, fmt.Errorf("read board publication: %w; refresh the board and retry", err)
 	}
 	if err = board.CheckFreshnessAt(s, cfg.Board, time.Now(), store.Freshness()); err != nil {
-		return s, err
+		return s, cancel, err
 	}
 	if err = root.VerifyBase(); err != nil {
-		return s, err
+		return s, cancel, err
 	}
-	return s, nil
+	return s, cancel, nil
 }

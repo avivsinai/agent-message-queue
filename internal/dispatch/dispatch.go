@@ -68,7 +68,7 @@ type Tracker interface {
 type Services struct {
 	claimPull        func() (bool, error)
 	resumePull       bool
-	LoadReviewModels func() (*board.Snapshot, error)
+	LoadReviewModels func() (*board.Snapshot, func(), error)
 	CheckLanding     func(source.DispatchPR) error
 	Merge            func(source.DispatchPR) error
 	Sync             func(source.DispatchPR) error

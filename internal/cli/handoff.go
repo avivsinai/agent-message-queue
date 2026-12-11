@@ -255,34 +255,43 @@ func runHandoff(args []string) error {
 			return err
 		}
 	}
-	{
-		identity, err := fsq.SnapshotDeliveryRoot(root)
-		if err != nil {
-			return err
-		}
-		sourceFS, err := fsq.OpenDeliveryRoot(root, identity)
-		if err != nil {
-			return err
-		}
-		release, err := lockHandoffs(sourceFS, me)
-		if err != nil {
-			return err
-		}
-		h := &handoff{me: me, request: request, bead: bead, commit: commit, reviewer: reviewer}
-		if ob != nil {
-			h.requesterLabel = participantLabel(ob.Requester)
-		}
-		if err := h.resolveReviewer(sourceFS, mine.Session); err != nil {
-			release()
-			_ = sourceFS.Close()
-			return err
-		}
-		reviewer = h.reviewer
-		release()
-		if err := sourceFS.Close(); err != nil {
-			return err
-		}
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		return err
 	}
+	sourceFS, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = sourceFS.Close() }()
+	// One lock covers retry selection, both route authorizations and delivery.
+	// The source and base authorities have separate authenticated capabilities.
+	release, err := lockHandoffs(sourceFS, me)
+	if err != nil {
+		return err
+	}
+	defer release()
+	authority := sourceFS
+	pin, err := loadSessionPin()
+	if err != nil {
+		return err
+	}
+	base, id := localMailboxConfigAuthority(root, pin, false)
+	if base != "" && base != authority.Base() {
+		authority, err = openConfigAuthority(base, id)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = authority.Close() }()
+	}
+	reviewerSelector := &handoff{me: me, request: request, bead: bead, commit: commit, reviewer: reviewer}
+	if ob != nil {
+		reviewerSelector.requesterLabel = participantLabel(ob.Requester)
+	}
+	if err := reviewerSelector.resolveReviewer(sourceFS, authority, mine.Session); err != nil {
+		return err
+	}
+	reviewer = reviewerSelector.reviewer
 	h := &handoff{
 		me:       me,
 		request:  request,
@@ -368,23 +377,12 @@ func runHandoff(args []string) error {
 	ran := false
 	err = runSendStep(leg1Args, nil, func(m1 outgoingMessage) error {
 		if len(leg2Args) == 0 {
-			release, err := lockHandoffs(m1.sourceFS, me)
-			if err != nil {
-				return err
-			}
-			defer release()
 			ran = true
 			h.handOff(m1, outgoingMessage{})
 			return nil
 		}
 		return runReplyStep(leg2Args, func(m2 outgoingMessage) error {
-			// The lock is taken once both steps passed their root and
-			// session guards, and it covers every outbox look-up and write.
-			release, err := lockHandoffs(m1.sourceFS, me)
-			if err != nil {
-				return err
-			}
-			defer release()
+			// runHandoff's outer lock covers every outbox look-up and write.
 			ran = true
 			h.handOff(m1, m2)
 			return nil
@@ -649,6 +647,9 @@ func (h *handoff) fail(leg *handoffLeg, err error) {
 func (h *handoff) isReview(hdr format.Header) bool {
 	ctx := handoffContext(hdr)
 	if hdr.Kind != format.KindReviewRequest || !slices.Equal(hdr.To, []string{h.reviewer.Handle}) || ctx["reviewer"] != participantLabel(h.reviewer) || ctx["commit"] != h.commit {
+		return false
+	}
+	if h.requesterLabel != "" && ctx["requester"] != h.requesterLabel {
 		return false
 	}
 	if h.bead != "" {

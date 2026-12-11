@@ -2,20 +2,16 @@ package cli
 
 import (
 	"cmp"
-	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
-	"time"
-
-	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"os"
+	"slices"
+	"strings"
+	"time"
 )
 
 // reviewerPool distinguishes an absent pool from a configured empty one.
@@ -86,8 +82,8 @@ func recordedReviewer(name string, root *fsq.DeliveryRoot, sourceSession string)
 
 // resolveReviewer runs under the handoff lock. Retry selection precedes all
 // capacity reads.
-func (h *handoff) resolveReviewer(root *fsq.DeliveryRoot, sourceSession string) error {
-	pool, err := readReviewerPool(root)
+func (h *handoff) resolveReviewer(source, authority *fsq.DeliveryRoot, sourceSession string) error {
+	pool, err := readReviewerPool(authority)
 	if err != nil {
 		return WithExitCode(ExitActionRequired, err)
 	}
@@ -97,16 +93,20 @@ func (h *handoff) resolveReviewer(root *fsq.DeliveryRoot, sourceSession string) 
 		}
 		return nil
 	}
-	found, ok, err := h.findSent(root, func(hdr format.Header) bool {
+	found, ok, err := h.findSent(source, func(hdr format.Header) bool {
 		ctx := handoffContext(hdr)
-		return hdr.Kind == format.KindReviewRequest && ctx["commit"] == h.commit &&
-			(h.bead != "" && ctx["bead"] == h.bead || h.bead == "" && ctx["request"] == h.request)
+		assignmentMatches := h.bead != "" && ctx["bead"] == h.bead || h.bead == "" && ctx["request"] == h.request
+		if hdr.Kind != format.KindReviewRequest || ctx["commit"] != h.commit ||
+			!assignmentMatches || (h.requesterLabel == "" || ctx["requester"] != h.requesterLabel) {
+			return false
+		}
+		return h.reviewer.Handle == "" || ctx["reviewer"] == participantLabel(h.reviewer)
 	})
 	if err != nil {
 		return err
 	}
 	if ok {
-		reviewer, valid := recordedReviewer(found.Name, root, sourceSession)
+		reviewer, valid := recordedReviewer(found.Name, source, sourceSession)
 		if !valid {
 			return fmt.Errorf("recorded handoff review %s has no valid reviewer", found.ID)
 		}
@@ -120,10 +120,13 @@ func (h *handoff) resolveReviewer(root *fsq.DeliveryRoot, sourceSession string) 
 		return WithExitCode(ExitActionRequired, errors.New("no eligible reviewer: dispatch.reviewers is empty"))
 	}
 	if h.reviewer.Handle != "" {
+		if h.reviewer.Project != "" || h.reviewer.Session != sourceSession {
+			return UsageError("configured reviewer pool is local to session %q; --session and --project are unavailable", sourceSession)
+		}
 		if !slices.Contains(pool.handles, h.reviewer.Handle) {
 			return UsageError("reviewer %s is outside dispatch.reviewers: %s", h.reviewer.Handle, strings.Join(pool.handles, ", "))
 		}
-		model, err := h.reviewerCapacity(root, sourceSession)
+		model, err := h.reviewerCapacity(authority, sourceSession)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "reviewer capacity warning:", err)
 			return nil
@@ -136,7 +139,10 @@ func (h *handoff) resolveReviewer(root *fsq.DeliveryRoot, sourceSession string) 
 		}
 		return nil
 	}
-	model, err := h.reviewerCapacity(root, sourceSession)
+	if h.reviewer.Project != "" || h.reviewer.Session != "" && h.reviewer.Session != sourceSession {
+		return UsageError("automatic reviewer selection is local; omit --session and --project")
+	}
+	model, err := h.reviewerCapacity(authority, sourceSession)
 	if err != nil {
 		return err
 	}
@@ -147,18 +153,9 @@ func (h *handoff) resolveReviewer(root *fsq.DeliveryRoot, sourceSession string) 
 	var eligible []candidate
 	var exclusions []string
 	for _, handle := range pool.handles {
-		reason := ""
-		switch {
-		case handle == h.me:
-			reason = "builder"
-		case participantLabel(thread.Participant{Session: sourceSession, Handle: handle}) == h.requesterLabel || handle == h.requesterLabel:
-			reason = "work requester"
-		}
-		if reason == "" {
-			reason = h.reviewerExclusion(model, sourceSession, handle)
-			if station := reviewerStation(model, sourceSession, handle); reason == "" && station != nil {
-				eligible = append(eligible, candidate{reviewer: thread.Participant{Session: sourceSession, Handle: handle}, reviews: model.OpenReviews(*station)})
-			}
+		reason := h.reviewerExclusion(model, sourceSession, handle)
+		if station := reviewerStation(model, sourceSession, handle); reason == "" && station != nil {
+			eligible = append(eligible, candidate{reviewer: thread.Participant{Session: sourceSession, Handle: handle}, reviews: model.OpenReviews(*station)})
 		}
 		if reason != "" {
 			exclusions = append(exclusions, fmt.Sprintf("%s: %s", handle, reason))
@@ -205,6 +202,10 @@ func (h *handoff) reviewerExclusion(model board.Model, sourceSession, handle str
 		return "blocking dialog: " + station.StateWhy
 	case station.State == board.StationLimit:
 		return "plan limit: " + station.StateWhy
+	case station.State == board.StationModelError:
+		return "model error: " + station.StateWhy
+	case station.State == board.StationStalled:
+		return "stalled: " + station.StateWhy
 	case !station.Wake.Live:
 		return "no live wake: " + station.StateWhy
 	case station.State == board.StationOff || station.State == board.StationUnknown:
@@ -213,36 +214,18 @@ func (h *handoff) reviewerExclusion(model board.Model, sourceSession, handle str
 	return ""
 }
 
-func (h *handoff) reviewerCapacity(root *fsq.DeliveryRoot, sourceSession string) (board.Model, error) {
-	base := root.Base()
-	identity, err := fsq.StableTreeIdentity(base)
+func (h *handoff) reviewerCapacity(authority *fsq.DeliveryRoot, sourceSession string) (board.Model, error) {
+	state, release, err := readDispatchModelSnapshot(authority)
 	if err != nil {
 		return board.Model{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
 	}
-	home, err := amqhome.EnsureDir()
-	if err != nil {
-		return board.Model{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
-	}
-	host, err := readBoardHostID(filepath.Join(home, "board-host-id"))
-	if err != nil {
-		return board.Model{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
-	}
-	store, err := board.NewStore(base, identity, host)
-	if err != nil {
-		return board.Model{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	state, err := store.ReadView(ctx)
-	if err != nil {
+	defer release()
+	if err := state.EvidenceError(); err != nil {
 		return board.Model{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
 	}
 	now := time.Now().UTC()
-	fresh := store.Freshness()
-	if err := board.CheckFreshnessAt(state, board.DefaultConfig(), now, fresh); err != nil {
-		return board.Model{}, WithExitCode(ExitActionRequired, fmt.Errorf("reviewer capacity: %w", err))
-	}
-	model := state.ProjectFresh(board.DefaultConfig(), now, "handoff", fresh)
+	cfg := state.Input.Config
+	model := state.ProjectCheck(cfg, now, board.Freshness{})
 	var amqSource *board.SourceView
 	for i := range model.Sources {
 		if model.Sources[i].Name == "amq" {
@@ -250,7 +233,7 @@ func (h *handoff) reviewerCapacity(root *fsq.DeliveryRoot, sourceSession string)
 			break
 		}
 	}
-	if amqSource == nil || amqSource.Status != board.StatusOK || amqSource.Partial || amqSource.ReadFailed || amqSource.ObservedAt.IsZero() || amqSource.ObservedAt.After(now) || now.Sub(amqSource.ObservedAt) > board.FreshnessWindow(board.DefaultConfig()) {
+	if amqSource == nil || amqSource.Status != board.StatusOK || amqSource.Partial || amqSource.ReadFailed || amqSource.ObservedAt.IsZero() || amqSource.ObservedAt.After(now) || now.Sub(amqSource.ObservedAt) > board.FreshnessWindow(cfg) {
 		return board.Model{}, WithExitCode(ExitActionRequired, errors.New("reviewer capacity: AMQ source evidence is missing, incomplete, or stale"))
 	}
 	return model, nil

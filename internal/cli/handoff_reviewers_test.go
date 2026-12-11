@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -19,7 +20,7 @@ import (
 
 func TestHandoffSelectsFreeAllowedReviewerAndReusesIt(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "queue")
-	publishReviewerBoard(t, root, false)
+	publishReviewerBoard(t, root, reviewerBoardFixture{root: root})
 	args := []string{"--root", root, "--me", "builder", "--id", "assignment", "--commit", strings.Repeat("a", 40), "--body", "ready"}
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -59,7 +60,7 @@ func TestHandoffSelectsFreeAllowedReviewerAndReusesIt(t *testing.T) {
 
 func TestHandoffRefusesWhenEveryAllowedReviewerIsExcluded(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "queue")
-	publishReviewerBoard(t, root, false)
+	publishReviewerBoard(t, root, reviewerBoardFixture{root: root})
 	args := []string{"--root", root, "--me", "builder", "--id", "assignment", "--commit", strings.Repeat("a", 40), "--body", "ready"}
 	writeTestContext(t, root, `{"dispatch":{"reviewers":["builder","claude","codex"]}}`)
 	stderr, err := captureHandoffStderr(t, args)
@@ -94,7 +95,7 @@ func TestHandoffReviewerPoolRefusalsAndCompatibility(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := filepath.Join(t.TempDir(), "queue")
-			publishReviewerBoard(t, root, tc.name == "stale board")
+			publishReviewerBoard(t, root, reviewerBoardFixture{root: root, stale: tc.name == "stale board"})
 			if tc.config != "" {
 				writeTestContext(t, root, tc.config)
 			}
@@ -113,7 +114,7 @@ func TestHandoffReviewerPoolRefusalsAndCompatibility(t *testing.T) {
 
 	t.Run("explicit blocked reviewer only warns", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "queue")
-		publishReviewerBoard(t, root, false)
+		publishReviewerBoard(t, root, reviewerBoardFixture{root: root})
 		stderr, err := captureHandoffStderr(t, []string{"--root", root, "--me", "builder", "--id", "assignment", "--to", "codex", "--commit", strings.Repeat("a", 40), "--body", "ready"})
 		if err != nil || !strings.Contains(stderr, "reviewer capacity warning: codex: blocking dialog") {
 			t.Fatalf("explicit handoff = %v; stderr = %s", err, stderr)
@@ -125,12 +126,117 @@ func TestHandoffReviewerPoolRefusalsAndCompatibility(t *testing.T) {
 
 	t.Run("explicit target outside pool", func(t *testing.T) {
 		root := filepath.Join(t.TempDir(), "queue")
-		publishReviewerBoard(t, root, false)
+		publishReviewerBoard(t, root, reviewerBoardFixture{root: root})
 		_, err := captureHandoffStderr(t, []string{"--root", root, "--me", "builder", "--id", "assignment", "--to", "outsider", "--commit", strings.Repeat("a", 40), "--body", "ready"})
 		if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "outside dispatch.reviewers") {
 			t.Fatalf("outside-pool error = %v", err)
 		}
 	})
+}
+
+func TestHandoffUsesBaseReviewerAuthorityForNamedSession(t *testing.T) {
+	base := filepath.Join(t.TempDir(), ".agent-mail")
+	root := filepath.Join(base, "session1")
+	publishReviewerBoard(t, root, reviewerBoardFixture{root: root, base: base, session: "session1"})
+	writeTestContext(t, root, `{"agents":["builder","claude","codex-lead","codex","agy"]}`)
+	args := []string{"--root", root, "--me", "builder", "--id", "assignment", "--commit", strings.Repeat("a", 40), "--body", "ready"}
+	stderr, err := captureHandoffStderr(t, args)
+	if err != nil {
+		t.Fatalf("named-session automatic handoff: %v; %s", err, stderr)
+	}
+	if got := sentMessages(t, root, "builder"); len(got) != 1 || got[0].To[0] != "codex-lead" {
+		t.Fatalf("base pool selected review = %+v", got)
+	}
+	if !strings.Contains(stderr, "Selected reviewer codex-lead@session1") {
+		t.Fatalf("selection = %q", stderr)
+	}
+	_, err = captureHandoffStderr(t, append(args[:len(args)-2], "--to", "codex", "--session", "other", "--body", "ready"))
+	if GetExitCode(err) != ExitUsage || !strings.Contains(err.Error(), "configured reviewer pool is local") {
+		t.Fatalf("explicit --session error = %v", err)
+	}
+}
+
+func TestHandoffExcludesUnusableStationEvidence(t *testing.T) {
+	for _, tc := range []struct{ name, handle, want string }{
+		{name: "model error", handle: "codex-lead", want: "model error"},
+		{name: "plan limit", handle: "codex-lead", want: "plan limit"},
+		{name: "stalled", handle: "codex-lead", want: "stalled"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := filepath.Join(t.TempDir(), "queue")
+			publishReviewerBoard(t, root, reviewerBoardFixture{root: root, unusable: tc.handle, unusableKind: tc.name})
+			stderr, err := captureHandoffStderr(t, []string{"--root", root, "--me", "builder", "--id", "assignment", "--commit", strings.Repeat("a", 40), "--body", "ready"})
+			if err != nil {
+				t.Fatalf("handoff: %v; %s", err, stderr)
+			}
+			if !strings.Contains(stderr, tc.handle+": "+tc.want) || !strings.Contains(stderr, "Selected reviewer agy") {
+				t.Fatalf("exclusion/selection = %q", stderr)
+			}
+		})
+	}
+}
+
+func TestHandoffRetryRequiresSameRequester(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "queue")
+	publishReviewerBoard(t, root, reviewerBoardFixture{root: root})
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	writeQueuedTestMessage(t, root, thread.Entry{ID: "other-request", From: "agy", To: []string{"builder"}, Thread: "work/other", Kind: "todo", Created: now, Context: map[string]any{"bead": "example"}})
+	// Publish the same bead/head from a different requester into the sent box.
+	raw, err := (format.Message{Header: format.Header{ID: "other-handoff", From: "builder", To: []string{"codex-lead"}, Kind: "review_request", Created: now, Context: map[string]any{"handoff": map[string]any{"bead": "example", "request": "other-request", "requester": "agy", "commit": strings.Repeat("a", 40), "reviewer": "codex-lead"}}}, Body: "other\n"}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "agents", "builder", "outbox", "sent", "other-handoff.md"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(root, "extensions", "board")); err != nil {
+		t.Fatal(err)
+	}
+	_, err = captureHandoffStderr(t, []string{"--root", root, "--me", "builder", "--id", "assignment", "--commit", strings.Repeat("a", 40), "--body", "ready"})
+	if GetExitCode(err) != ExitActionRequired || !strings.Contains(err.Error(), "board") {
+		t.Fatalf("different-requester retry must read capacity: %v", err)
+	}
+}
+
+func TestHandoffSelectionStaysInsideDeliveryLock(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "queue")
+	publishReviewerBoard(t, root, reviewerBoardFixture{root: root})
+	identity, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	authority, err := fsq.OpenDeliveryRoot(root, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, err := lockHandoffs(authority, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := captureHandoffStderr(t, []string{"--root", root, "--me", "builder", "--id", "assignment", "--commit", strings.Repeat("a", 40), "--body", "ready"})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		release()
+		_ = authority.Close()
+		t.Fatalf("handoff completed outside the delivery lock: %v", err)
+	case <-time.After(150 * time.Millisecond):
+	}
+	release()
+	if err := authority.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("handoff did not resume after the delivery lock was released")
+	}
 }
 
 func captureHandoffStderr(t *testing.T, args []string) (string, error) {
@@ -156,10 +262,31 @@ func writeTestContext(t *testing.T, root, raw string) {
 	}
 }
 
-func publishReviewerBoard(t *testing.T, root string, stale bool) {
+type reviewerBoardFixture struct {
+	root, base, session string
+	stale               bool
+	unusable            string
+	unusableKind        string
+}
+
+func publishReviewerBoard(t *testing.T, root string, fixture reviewerBoardFixture) {
 	t.Helper()
+	if fixture.root != "" {
+		root = fixture.root
+	}
+	base := fixture.base
+	if base == "" {
+		base = root
+	}
+	session := fixture.session
+	stale := fixture.stale
 	now := time.Now().UTC().Truncate(time.Second)
-	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+	for _, dir := range []string{filepath.Join(root, "meta"), filepath.Join(base, "meta"), filepath.Join(base, "agents")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "agents", "builder", "outbox", "sent"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, agent := range []string{"builder", "claude", "codex-lead", "codex", "agy"} {
@@ -167,10 +294,10 @@ func publishReviewerBoard(t *testing.T, root string, stale bool) {
 			t.Fatal(err)
 		}
 	}
-	writeTestContext(t, root, `{"dispatch":{"reviewers":["builder","claude","codex-lead","codex","agy"]}}`)
+	writeTestContext(t, base, `{"dispatch":{"reviewers":["builder","claude","codex-lead","codex","agy"]}}`)
 	writeQueuedTestMessage(t, root, thread.Entry{ID: "assignment", From: "claude", To: []string{"builder"}, Thread: "work/example", Kind: "todo", Created: now.Add(-time.Minute).Format(time.RFC3339Nano), Context: map[string]any{"bead": "example"}})
 	writeQueuedTestMessage(t, root, thread.Entry{ID: "existing-review", From: "builder", To: []string{"agy"}, Thread: "work/other", Kind: "review_request", Created: now.Add(-time.Minute).Format(time.RFC3339Nano), Context: map[string]any{"commit": strings.Repeat("b", 40), "bead": "other"}})
-	identity, err := fsq.StableTreeIdentity(root)
+	identity, err := fsq.StableTreeIdentity(base)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +311,7 @@ func publishReviewerBoard(t *testing.T, root string, stale bool) {
 	if err := os.WriteFile(filepath.Join(home, ".amq", "board-host-id"), []byte("0123456789abcdef0123456789abcdef"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	store, err := board.NewStore(root, identity, "0123456789abcdef0123456789abcdef")
+	store, err := board.NewStore(base, identity, "0123456789abcdef0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -197,7 +324,7 @@ func publishReviewerBoard(t *testing.T, root string, stale bool) {
 	}
 	roster := make([]board.RosterEntry, 0, 5)
 	for _, handle := range []string{"builder", "claude", "codex-lead", "codex", "agy"} {
-		entry := board.RosterEntry{Session: sessionRootName(root), Handle: handle, ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now}
+		entry := board.RosterEntry{Session: session, Handle: handle, ValidHandle: true, Counted: true, PresenceSource: "notifier_live", LastReadAt: now}
 		if handle == "codex" {
 			entry.Dialog = &board.RosterDialog{State: "open", What: "permission"}
 		}
@@ -207,7 +334,7 @@ func publishReviewerBoard(t *testing.T, root string, stale bool) {
 	if stale {
 		observedAt = now.Add(-board.FreshnessWindow(board.DefaultConfig()) - time.Hour)
 	}
-	acquisition := board.Acquisition{ProjectID: initial.ProjectID, Input: board.Input{Dir: root, Now: now, Config: board.DefaultConfig(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: observedAt, AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: sessionRootName(root), Path: root}}}, Roster: roster}}}}}
+	acquisition := board.Acquisition{ProjectID: initial.ProjectID, UsageState: "ready", Input: board.Input{Dir: root, Now: now, Config: board.DefaultConfig(), Results: []board.NamedResult{{Name: "amq", Result: board.Result{Status: board.StatusOK, ObservedAt: observedAt, AMQ: &board.AMQContext{Sessions: []board.SessionInfo{{Name: session, Path: root}}}, Roster: roster}}}}}
 	for _, id := range []string{"assignment", "existing-review"} {
 		raw, err := os.ReadFile(filepath.Join(root, "agents", map[string]string{"assignment": "builder", "existing-review": "agy"}[id], "inbox", "new", id+".md"))
 		if err != nil {
@@ -220,12 +347,40 @@ func publishReviewerBoard(t *testing.T, root string, stale bool) {
 		entry := headerTestEntry(message.Header, message.Body)
 		evidence, err := json.Marshal(entry)
 		digest := sha256.Sum256(evidence)
-		acquisition.Messages = append(acquisition.Messages, board.MessageFromEntry(root, root, sessionRootName(root), entry, hex.EncodeToString(digest[:])))
+		acquisition.Messages = append(acquisition.Messages, board.MessageFromEntry(base, root, session, entry, hex.EncodeToString(digest[:])))
 		if err != nil {
 			t.Fatal(err)
 		}
 		acquisition.Evidence = append(acquisition.Evidence, evidence)
 	}
+	for i := range roster {
+		if roster[i].Handle != fixture.unusable {
+			continue
+		}
+		switch fixture.unusableKind {
+		case "plan limit":
+			roster[i].PresenceAgeSeconds = (3 * time.Hour).Seconds()
+			roster[i].LastReadAt = now.Add(-3 * time.Hour)
+		case "stalled":
+			roster[i].UnreadCount, roster[i].EligibleCount = 1, 1
+			roster[i].OldestEligibleUnreadAt = now.Add(-3 * time.Hour)
+			roster[i].LastReadAt = now.Add(-4 * time.Hour)
+		}
+	}
+	if fixture.unusable != "" {
+		switch fixture.unusableKind {
+		case "plan limit":
+			resets := now.Add(time.Hour)
+			acquisition.Usage = &board.UsageView{Accounts: []board.AccountUsage{{
+				Key: "limited", Limits: []usage.Limit{{Kind: "reached", Name: "five_hour", AsOf: now.Add(-2 * time.Hour), ResetsAt: &resets}},
+				Workers: []board.WorkerUsage{{Session: session, Handle: fixture.unusable, Usage: []board.Usage{{Window: usage.Window5h, AsOf: now.Add(-2 * time.Hour)}}}},
+			}}}
+		case "model error":
+			acquisition.Input.Results[0].Result.AMQ.Conversations = []board.Conversation{{Session: session, Handle: fixture.unusable, Provider: usage.Pi, ID: "native", State: "ready", SessionFile: "transcript"}}
+			acquisition.Usage = &board.UsageView{ModelStops: map[string]usage.PiModelStop{"transcript": {SessionID: "native", Detail: "provider timeout", At: now}}}
+		}
+	}
+	acquisition.Input.Results[0].Result.Roster = roster
 	if err := store.Commit(t.Context(), acquisition); err != nil {
 		t.Fatal(err)
 	}
@@ -265,8 +420,4 @@ func sentMessages(t *testing.T, root, agent string) []format.Header {
 		}
 	}
 	return out
-}
-
-func sessionRootName(root string) string {
-	return ""
 }
