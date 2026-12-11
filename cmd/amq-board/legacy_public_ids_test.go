@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"os/exec"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -20,6 +22,25 @@ func legacyNativeAliasForTest(raw string) (string, bool) {
 	namespace := rest[:separator]
 	sum := sha256.Sum256([]byte("container\x00" + source + "\x00" + namespace))
 	return source + ":" + hex.EncodeToString(sum[:6]) + rest[separator:], true
+}
+
+func TestClaudeHomeRefreshViewShowsCurrentBindingCommand(t *testing.T) {
+	sweep := newPrivacySweep(t)
+	cmd := exec.CommandContext(t.Context(), sweep.exe, "--html")
+	cmd.Dir, cmd.Env = sweep.dir, sweep.env
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("amq-board --html: %v: %s", err, out)
+	}
+	match := regexp.MustCompile(`--home (container:[0-9a-f]{12})`).FindSubmatch(out)
+	if len(match) != 2 {
+		t.Fatalf("HTML view has no current Claude bind command: %s", out)
+	}
+	sum := sha256.Sum256([]byte("container\x00claude-home\x00" + sweep.claudeHome))
+	legacy := "container:" + hex.EncodeToString(sum[:6])
+	if string(match[1]) == legacy || bytes.Contains(out, []byte(legacy)) {
+		t.Fatalf("HTML view still prints retired home reference %q", legacy)
+	}
 }
 
 func TestLegacyTaskRefreshCommandFindsCurrentAlias(t *testing.T) {

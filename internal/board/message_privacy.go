@@ -101,7 +101,7 @@ func resolvePublicMessageKey(messages map[string]Message, key string, labelKey [
 	}
 	match := ""
 	for raw := range messages {
-		if publicMessageKey(raw, labelKey) != key {
+		if opaquePublicMessageKey(raw) || publicMessageKey(raw, labelKey) != key {
 			continue
 		}
 		if match != "" {
@@ -130,6 +130,9 @@ func (s Snapshot) ResolvePublicMessageKey(key string) (string, bool) {
 func publicMessageKeyIndex(messages map[string]Message, labelKey []byte) map[string]string {
 	index := make(map[string]string, len(messages))
 	for raw := range messages {
+		if opaquePublicMessageKey(raw) {
+			continue
+		}
 		public := publicMessageKey(raw, labelKey)
 		if _, exists := index[public]; exists {
 			index[public] = ""
@@ -213,6 +216,7 @@ func publicMessageAttachments(bindings []ModelAttachment, labelKey []byte) []Mod
 	}
 	out := slices.Clone(bindings)
 	for i := range out {
+		out[i].Unit.ID = publicEvidenceUnitID(labelKey, out[i].Unit.ID)
 		out[i].Unit.MessageKey = publicMessageKey(out[i].Unit.MessageKey, labelKey)
 	}
 	return out

@@ -26,6 +26,23 @@ func TestLabelKeyLossRotatesLabelsWithoutUnsaltedFallback(t *testing.T) {
 	}
 }
 
+func TestPublicEvidenceUnitIDUsesInstallKey(t *testing.T) {
+	const rawID = "unit-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	bindings := []ModelAttachment{{Unit: EvidenceUnit{ID: rawID, MessageKey: "/r/base#message-1"}}}
+	first := publicMessageAttachments(bindings, testLabelKey)
+	if first[0].Unit.ID == rawID || !strings.HasPrefix(first[0].Unit.ID, "unit-v1-") {
+		t.Fatalf("unsalted evidence unit reached public attachment: %+v", first[0].Unit)
+	}
+	other := publicMessageAttachments(bindings, []byte("abcdef0123456789abcdef0123456789"))
+	if first[0].Unit.ID == other[0].Unit.ID {
+		t.Fatal("different installs produced the same evidence unit ID")
+	}
+	again := publicMessageAttachments(first, testLabelKey)
+	if again[0].Unit.ID != first[0].Unit.ID {
+		t.Fatal("public evidence unit projection is not idempotent")
+	}
+}
+
 func TestLegacyPublicMessageIDRefusedWithRefreshInstruction(t *testing.T) {
 	const raw = "/r/base-a#2026-12-10T00-00-00.000Z_pid1_cccccccc"
 	state := withLabelKeySnapshot(Snapshot{Messages: map[string]Message{raw: {Key: raw, ID: "2026-12-10T00-00-00.000Z_pid1_cccccccc"}}}, testLabelKey)
@@ -37,6 +54,12 @@ func TestLegacyPublicMessageIDRefusedWithRefreshInstruction(t *testing.T) {
 	}
 	if _, ok := state.ResolvePublicMessageKey(legacy); ok {
 		t.Fatal("legacy unsalted input resolved to a private record")
+	}
+	state.Messages[legacy] = Message{Key: legacy, ID: "2026-12-10T00-00-00.000Z_pid1_cccccccc"}
+	state.evidence.publicKeys = publicMessageKeyIndex(state.Messages, testLabelKey)
+	store := Store{labelKey: testLabelKey}
+	if _, err := store.verifyMessage(t.Context(), state.Messages, legacy, nil); err == nil || err.Error() != "this ID is from an older board version; run amq-board --json to get the current one" {
+		t.Fatalf("legacy owner-path error = %v", err)
 	}
 	if err := state.PublicMessageKeyError(legacy); err == nil || err.Error() != "this ID is from an older board version; run amq-board --json to get the current one" {
 		t.Fatalf("legacy error = %v", err)

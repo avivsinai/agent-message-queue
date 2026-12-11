@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -152,6 +153,13 @@ func publicClaudeBindingRef(key []byte, source, raw string) string {
 		return "container:" + keyedLabel(key, source, source, raw)[:12]
 	}
 	return claudeBindingRef(source, raw)
+}
+
+func publicEvidenceUnitID(key []byte, id string) string {
+	if !strings.HasPrefix(id, "unit-") || strings.HasPrefix(id, "unit-v1-") {
+		return id
+	}
+	return "unit-v1-" + keyedLabel(key, "evidence-unit", "unit", id)[:32]
 }
 
 func publicRequestEvidenceDigest(key []byte, rawDigest string) string {

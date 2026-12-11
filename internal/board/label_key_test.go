@@ -242,27 +242,43 @@ func TestBoardLabelKeyParentMustBePrivate(t *testing.T) {
 }
 
 func TestStoreRefusesLabelKeyReplacedWhileRunning(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	base := t.TempDir()
-	identity, err := fsq.StableTreeIdentity(base)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := NewStore(base, identity, "host-test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyPath := filepath.Join(home, ".amq", "board-label-key")
-	replacement := filepath.Join(home, ".amq", "replacement")
-	if err := os.WriteFile(replacement, bytes.Repeat([]byte{0x99}, boardLabelKeySize), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(replacement, keyPath); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.Read(); err == nil || !strings.Contains(err.Error(), "changed while the board was running") {
-		t.Fatalf("replaced running key was accepted: %v", err)
+	for _, test := range []struct {
+		name    string
+		replace func(replacement, path string) error
+	}{
+		{name: "rename", replace: os.Rename},
+		{name: "same inode overwrite", replace: func(replacement, path string) error {
+			data, err := os.ReadFile(replacement)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, data, 0o600)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			base := t.TempDir()
+			identity, err := fsq.StableTreeIdentity(base)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := NewStore(base, identity, "host-test")
+			if err != nil {
+				t.Fatal(err)
+			}
+			keyPath := filepath.Join(home, ".amq", "board-label-key")
+			replacement := filepath.Join(home, ".amq", "replacement")
+			if err := os.WriteFile(replacement, bytes.Repeat([]byte{0x99}, boardLabelKeySize), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := test.replace(replacement, keyPath); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := store.Read(); err == nil || !strings.Contains(err.Error(), "changed while the board was running") {
+				t.Fatalf("replaced running key was accepted: %v", err)
+			}
+		})
 	}
 }
 

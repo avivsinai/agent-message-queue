@@ -81,7 +81,7 @@ func TestClaudeBindingRefusesRetiredHomeReference(t *testing.T) {
 	if legacyHome == publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home) {
 		t.Fatal("retired and current home references must differ")
 	}
-	if _, err := store.BindClaudeList(context.Background(), legacyHome, listRef, false); err == nil || err.Error() != "this ID is from an older board version; run amq-board catalogue to get the current one" {
+	if _, err := store.BindClaudeList(context.Background(), legacyHome, listRef, false); err == nil || err.Error() != "this ID is from an older board version; run amq-board --html and use its current Claude binding command" {
 		t.Fatalf("retired home reference error = %v", err)
 	}
 	state, err := store.Read()

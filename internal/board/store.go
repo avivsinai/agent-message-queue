@@ -290,6 +290,13 @@ func (s Store) validateBoardLabelKey() error {
 	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || !validBoardLabelKeyMode(info.Mode()) || info.Size() != int64(boardLabelKeySize) || !os.SameFile(s.labelKeyInfo, info) {
 		return fmt.Errorf("board label key %s changed while the board was running; restart amq-board with one stable key", s.labelKeyPath)
 	}
+	current, err := os.ReadFile(s.labelKeyPath)
+	if err != nil {
+		return fmt.Errorf("board label key %s is unavailable while the board is running: %w; restart amq-board with one stable key", s.labelKeyPath, err)
+	}
+	if !bytes.Equal(current, s.labelKey) {
+		return fmt.Errorf("board label key %s changed while the board was running; restart amq-board with one stable key", s.labelKeyPath)
+	}
 	return nil
 }
 
@@ -468,7 +475,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	if reused {
 		if held.bodyless && !verify {
 			held.evidence = newMessageSource(ctx, s)
-			held.evidence.publicKeys = publicMessageKeyIndex(held.Messages)
+			held.evidence.publicKeys = publicMessageKeyIndex(held.Messages, s.labelKey)
 		}
 		return held, nil
 	}

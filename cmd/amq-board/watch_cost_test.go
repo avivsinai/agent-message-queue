@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -73,6 +74,31 @@ func publicationFiles(t *testing.T, store board.Store) map[string]time.Time {
 		}
 	}
 	return out
+}
+
+func TestWatchPassKeysClaudeHomeReference(t *testing.T) {
+	run, _ := watchFixture(t)
+	state, err := run.pass(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := filepath.Join(run.dir, "claude-none")
+	sum := sha256.Sum256([]byte("container\x00claude-home\x00" + home))
+	legacy := "container:" + hex.EncodeToString(sum[:6])
+	for _, result := range state.Input.Results {
+		if result.Name != "claude-tasks" {
+			continue
+		}
+		detail := result.Result.Detail
+		if !strings.Contains(detail, "Claude home container:") || !strings.Contains(detail, " is absent") {
+			t.Fatalf("sync did not publish a current Claude home reference: %q", detail)
+		}
+		if strings.Contains(detail, legacy) || strings.Contains(detail, home) {
+			t.Fatalf("sync published a retired or raw Claude home reference: %q", detail)
+		}
+		return
+	}
+	t.Fatal("sync omitted the Claude source")
 }
 
 func TestUnchangedWatchPassPublishesNothingButFreshness(t *testing.T) {
