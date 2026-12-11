@@ -4,13 +4,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/relay"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mirror"
 )
 
@@ -89,7 +92,10 @@ func buzzText(text string) string {
 	return mirror.CutAt(text, lo)
 }
 
-// recordFinal records what a final post proves and returns its result.
+// recordFinal records what a final post proves, logs a post that failed,
+// and returns its result. Only the call that records the state logs it, so
+// one post gives one line. An uncertain post is also reported to the agent
+// (reportUncertain).
 func (s *Agent) recordFinal(eventID, result string, err error) string {
 	state := finalPostAccepted
 	switch {
@@ -98,10 +104,55 @@ func (s *Agent) recordFinal(eventID, result string, err error) string {
 	case err != nil:
 		state = finalPostUncertain
 	}
-	if _, err := createExclusive(s.finalStatePath(eventID, state), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n")); err != nil {
-		return result + "; record post state: " + err.Error()
+	won, cerr := createExclusive(s.finalStatePath(eventID, state), []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"))
+	switch {
+	case cerr != nil:
+		// With no state marker the post is neither retried nor reported.
+		fmt.Fprintf(os.Stderr, "machine agent: final post of event %s: record its post state %s: %v\n", eventID, state, cerr)
+		return result + "; record post state: " + cerr.Error()
+	case !won:
+	case state == finalPostUnsent:
+		fmt.Fprintf(os.Stderr, "machine agent: final post of event %s was not sent (cause=%s)\n", eventID, mailboxPostFailureCause(result))
+	case state == finalPostUncertain:
+		s.reportUncertain(eventID, writeOutcome(err))
 	}
 	return result
+}
+
+// reportUncertain makes the loss of a final post the relay did not confirm
+// visible. The post is never made again, so the owner may never see it:
+// one log line with ids only, and for a mailbox reply one notice to the
+// replying handle. The notice is not from buzz: a message from buzz is an
+// owner message that the agent answers with `amq reply`, and the mirror
+// then takes that turn as answered in Buzz (fromBuzz).
+func (s *Agent) reportUncertain(eventID string, outcome buzzop.Outcome) {
+	fmt.Fprintf(os.Stderr, "machine agent: final post of event %s is uncertain (outcome=%s); not posted again\n", eventID, outcome)
+	b, claim, ok := s.mailboxEvent(eventID)
+	if !ok {
+		return
+	}
+	out, ok := s.mailboxAnswered(eventID)
+	if !ok || out.ReplyID == "" {
+		return // not the agent's reply
+	}
+	now := time.Now()
+	id, err := format.NewMessageID(now)
+	if err == nil {
+		err = publishPromptAt(b.Root, id, now, mailprompt.Prompt{
+			To:      b.Handle,
+			From:    mailprompt.LocalCarrier,
+			Thread:  claim.Thread,
+			Subject: "Buzz reply not confirmed",
+			Refs:    []string{out.ReplyID},
+			Labels:  []string{"buzz", "post-uncertain", "nostr:" + eventID},
+			Body: fmt.Sprintf("Your reply %s to the owner's Buzz message %s may not show in Buzz: the relay did not confirm the post (outcome %s), and it is never posted again. "+
+				"A second `amq reply` to that message is dropped. To reach the owner now, send the answer with `amq send --to user --kind question --body <text>`.",
+				out.ReplyID, claim.MessageID, outcome),
+		})
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: final post of event %s: the uncertain-post notice to %s was not delivered: %v\n", eventID, b.Handle, err)
+	}
 }
 
 // post is publish that also returns the post's error. key names the post.

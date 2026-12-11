@@ -345,6 +345,21 @@ type lateClaim struct {
 	unsentReply string
 }
 
+// mailboxEvent returns the binding and first-delivery claim of eventID when
+// it is this agent's own mailbox event: another agent posts its own replies.
+func (s *Agent) mailboxEvent(eventID string) (binding.Binding, mailboxClaim, bool) {
+	dir := s.eventDir()
+	var rec eventClaim
+	if raw, err := readSmallRegular(filepath.Join(dir, eventID+".json")); err != nil || json.Unmarshal(raw, &rec) != nil || rec.Valid() != nil || !rec.Mailbox() || !s.ownsClaim(rec) {
+		return binding.Binding{}, mailboxClaim{}, false
+	}
+	var claim mailboxClaim
+	if raw, err := readSmallRegular(filepath.Join(dir, eventID+".mailbox.json")); err != nil || json.Unmarshal(raw, &claim) != nil || claim.MessageID == "" {
+		return binding.Binding{}, mailboxClaim{}, false
+	}
+	return rec.binding(), claim, true
+}
+
 // loadLateClaim returns the event's claim when the sweep may post for it
 // now; keep is false when the event leaves the sweep for good.
 func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) {
@@ -365,16 +380,11 @@ func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) 
 		}
 		c.unsentReply = out.ReplyID
 	}
-	dir := s.eventDir()
-	// Only this agent's own claim: another agent posts its own replies.
-	var rec eventClaim
-	if raw, err := readSmallRegular(filepath.Join(dir, eventID+".json")); err != nil || json.Unmarshal(raw, &rec) != nil || rec.Valid() != nil || !rec.Mailbox() || !s.ownsClaim(rec) {
+	b, claim, ok := s.mailboxEvent(eventID)
+	if !ok {
 		return nil, false
 	}
-	c.b = rec.binding()
-	if raw, err := readSmallRegular(filepath.Join(dir, eventID+".mailbox.json")); err != nil || json.Unmarshal(raw, &c.claim) != nil || c.claim.MessageID == "" {
-		return nil, false
-	}
+	c.b, c.claim = b, claim
 	created, err := time.Parse(time.RFC3339Nano, c.claim.Created)
 	if err != nil || now.Sub(created) > lateReplyHorizon {
 		return nil, false
