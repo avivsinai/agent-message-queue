@@ -113,8 +113,8 @@ func (s *serveLimits) collectHistory(ctx context.Context, cfg boardusage.Config)
 	return s.history.publishHistoryView(ctx, cfg, fx, store)
 }
 
-func storeFailure(err error) usagefacts.Result {
+func storeFailure(_ error) usagefacts.Result {
 	return usagefacts.Result{Failures: []usagefacts.Fact[usagefacts.Failure]{{
-		Value: usagefacts.Failure{Code: usagefacts.FailCacheRead, Detail: err.Error()},
+		Value: usagefacts.Failure{Code: usagefacts.FailCacheRead, Detail: "usage cache unreadable"},
 	}}}
 }

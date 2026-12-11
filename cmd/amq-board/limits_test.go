@@ -2,10 +2,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -99,5 +101,16 @@ func TestWatchHistoryDoesNotRunFactsCommands(t *testing.T) {
 	bucket := view.Merge.Buckets[0]
 	if bucket.CostKind != "" || bucket.Counts.Cost != nil || bucket.Counts.Unpriced != 3 {
 		t.Fatalf("unpriced transcript acquired a recorded or zero-dollar figure: %+v", bucket)
+	}
+}
+
+func TestStoreFailureUsesFixedPublicDetail(t *testing.T) {
+	const private = "/private/usage/cache"
+	result := storeFailure(errors.New("open " + private + ": permission denied"))
+	if len(result.Failures) != 1 || result.Failures[0].Value.Detail != "usage cache unreadable" {
+		t.Fatalf("failures = %+v", result.Failures)
+	}
+	if strings.Contains(result.Failures[0].Value.Detail, private) {
+		t.Fatal("raw cache error reached the public failure detail")
 	}
 }
