@@ -246,16 +246,17 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 	// duplicate-filename shortcut are unchanged. Only the per-file header
 	// reads run concurrently: each read is pure I/O with no shared state,
 	// and its result lands in an indexed slot. Assembly replays the slots
-	// in walk order, so entries, occurrences, and onError calls match the
-	// serial scan exactly.
+	// in walk order. If a first copy fails, its duplicates are read lazily
+	// until one succeeds, preserving the serial scan's recovery behavior.
 	type pendingRead struct {
 		occurrence Occurrence
-		dupes      []Occurrence
+		dupes      []*pendingRead
 		path       string
 		rel        string
 		isRegular  bool
 		known      KnownEntry
 		knownOK    bool
+		prepared   bool
 		cached     CachedHeader
 		cachedOK   bool
 		header     format.Header
@@ -267,6 +268,15 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 	// occurrence to the slot and is resolved during assembly.
 	slotOf := func(idx int) int { return -1 - idx }
 	read := func(pr *pendingRead) {
+		if !pr.prepared {
+			pr.prepared = true
+			filenameID := strings.TrimSuffix(filepath.Base(pr.path), ".md")
+			if k, ok := known[filenameID]; ok && pr.isRegular {
+				pr.known, pr.knownOK = k, true
+			} else if cached, ok := cachedHeader(cache, pr.rel, pr.path); ok && pr.isRegular {
+				pr.cached, pr.cachedOK = cached, true
+			}
+		}
 		switch {
 		case pr.knownOK:
 			pr.header = format.Header{ID: pr.known.ID, Thread: pr.known.Thread, Created: pr.known.Created}
@@ -346,21 +356,16 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 					// Every copy of a message is named <id>.md, so a copy of an
 					// id already read is recorded without opening it again.
 					filenameID := strings.TrimSuffix(name, ".md")
+					pr := &pendingRead{occurrence: occurrence, path: path, isRegular: file.Type().IsRegular()}
+					pr.rel, _ = filepath.Rel(scanRoot.Root, path)
 					if idx, ok := byID[filenameID]; ok {
 						if idx >= 0 {
 							result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
 						} else {
 							slot := pending[slotOf(idx)]
-							slot.dupes = append(slot.dupes, occurrence)
+							slot.dupes = append(slot.dupes, pr)
 						}
 						continue
-					}
-					pr := &pendingRead{occurrence: occurrence, path: path, isRegular: file.Type().IsRegular()}
-					pr.rel, _ = filepath.Rel(scanRoot.Root, path)
-					if k, ok := known[filenameID]; ok && file.Type().IsRegular() {
-						pr.known, pr.knownOK = k, true
-					} else if cached, ok := cachedHeader(cache, pr.rel, path); ok && file.Type().IsRegular() {
-						pr.cached, pr.cachedOK = cached, true
 					}
 					byID[filenameID] = -1 - len(pending)
 					pending = append(pending, pr)
@@ -369,36 +374,40 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 		}
 	}
 	readHeaderSlots(pending)
-	for _, pr := range pending {
-		occurrences := append([]Occurrence{pr.occurrence}, pr.dupes...)
-		// A serial scan dedups by filename before reading: when an entry
-		// with this file's name already exists, the file was never opened,
-		// so its read error and file version must not surface here.
-		fid := strings.TrimSuffix(filepath.Base(pr.path), ".md")
-		if idx, ok := byID[fid]; ok && idx >= 0 {
-			for i := range occurrences {
-				occurrences[i].Version = fsq.FileVersion{}
+	for _, first := range pending {
+		chain := append([]*pendingRead{first}, first.dupes...)
+		for i, pr := range chain {
+			filenameID := strings.TrimSuffix(filepath.Base(pr.path), ".md")
+			// Once this filename has produced an entry, later copies were
+			// never opened by the serial scan: record them without errors
+			// or file versions, even if a speculative read was attempted.
+			if idx, ok := byID[filenameID]; ok && idx >= 0 {
+				occurrence := pr.occurrence
+				occurrence.Version = fsq.FileVersion{}
+				result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
+				continue
 			}
-			result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrences...)
-			continue
-		}
-		if pr.err != nil {
-			if onError == nil {
-				return ScanResult{}, fmt.Errorf("parse message %s: %w", pr.path, pr.err)
+			if i > 0 {
+				read(pr)
 			}
-			if cbErr := onError(pr.path, pr.err); cbErr != nil {
-				return ScanResult{}, cbErr
+			if pr.err != nil {
+				if onError == nil {
+					return ScanResult{}, fmt.Errorf("parse message %s: %w", pr.path, pr.err)
+				}
+				if cbErr := onError(pr.path, pr.err); cbErr != nil {
+					return ScanResult{}, cbErr
+				}
+				continue
 			}
-			continue
+			if idx, ok := byID[pr.header.ID]; ok && idx >= 0 {
+				result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, pr.occurrence)
+				continue
+			}
+			entry := EntryFromHeader(pr.header)
+			entry.Occurrences = []Occurrence{pr.occurrence}
+			byID[pr.header.ID] = len(result.Entries)
+			result.Entries = append(result.Entries, entry)
 		}
-		if idx, ok := byID[pr.header.ID]; ok && idx >= 0 {
-			result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrences...)
-			continue
-		}
-		entry := EntryFromHeader(pr.header)
-		entry.Occurrences = occurrences
-		byID[pr.header.ID] = len(result.Entries)
-		result.Entries = append(result.Entries, entry)
 	}
 	format.SortByTimestamp(result.Entries)
 	return result, nil
