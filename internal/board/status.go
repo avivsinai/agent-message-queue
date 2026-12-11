@@ -127,9 +127,7 @@ func StatusFromModel(m Model, problems []Problem) StatusView {
 		v.Missing = append(v.Missing, statusMissingTeamRoles)
 	}
 	v.Missing = append(v.Missing, statusMissingLocalFacts, statusMissingAskLink)
-	for _, src := range m.Sources {
-		v.Coverage = append(v.Coverage, src)
-	}
+	v.Coverage = append(v.Coverage, m.Sources...)
 	v.CoverageIncomplete = !hasEnabledSources(m.Sources) || slices.ContainsFunc(m.Sources, func(src SourceView) bool {
 		return !statusAbsentTool(src) && sourceReadIncomplete(src, m.Config, m.GeneratedAt)
 	})
