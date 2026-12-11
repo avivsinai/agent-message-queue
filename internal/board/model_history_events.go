@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"strings"
 	"time"
 
@@ -284,7 +285,14 @@ func decodeModelEvent(m Message) (modelEvent, error) {
 			err = errors.New("reviewed findings must be an array, including when empty")
 		} else {
 			result.verdict, result.round, result.falseDone = wire.Verdict, *wire.Round, *wire.FalseDone
-			result.reviewer = strings.TrimSpace(wire.Reviewer)
+			if reviewer := strings.TrimSpace(wire.Reviewer); reviewer != "" && fsq.ValidateHandle(reviewer) == nil {
+				result.reviewer = reviewer
+			}
+			// An optional merge SHA binds a land-recorded review to its delivery
+			// regardless of timestamp order; older reviews omit it.
+			if wire.SHA != "" && validModelSHA(wire.SHA) == nil {
+				result.sha = wire.SHA
+			}
 			result.findings, err = parseModelEventFindings(wire.Findings)
 		}
 	}

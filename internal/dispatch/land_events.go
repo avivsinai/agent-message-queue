@@ -10,8 +10,10 @@ import (
 // emitLandingEvents records the typed delivered and reviewed task events for a
 // verified land so the board retro joins CI and review without a hand-typed
 // delivery event. It is best-effort: the PR is already merged and settled, so a
-// failed retro event must not fail the land. Old readers ignore the new
-// optional fields and new readers treat events without them as before.
+// failed retro event must not fail the land. The review is recorded only once
+// its delivery is recorded or sent, so a review never precedes its delivery.
+// Old readers ignore the new optional fields and new readers treat events
+// without them as before.
 func (o *operation) emitLandingEvents(pr source.DispatchPR, reviews []approval) {
 	if len(reviews) == 0 || pr.Number == 0 || !format.IsValidCommitOID(pr.Commit) {
 		return
@@ -43,43 +45,70 @@ func (o *operation) emitLandingEvents(pr source.DispatchPR, reviews []approval) 
 		if repository != "" {
 			delivered["repository"] = repository
 		}
-		o.sendTaskEvent("delivered", delivered)
+		// Withhold the review until the delivery is durably recorded.
+		haveDelivered = o.sendTaskEvent("delivered", delivered)
+	}
+	if !haveDelivered || haveReviewed {
+		return
 	}
 
-	// round counts the review verdicts recorded against this item's PR across
-	// all revisions, so the retro shows which review cycle the verified GO
-	// belongs to. The reviewer is the seat whose GO the land verified, not the
-	// landing actor. Only this item's verdicts count, never unrelated threads.
+	reviewed := map[string]any{
+		"event": "reviewed", "task": o.Item, "verdict": "pass", "round": o.reviewRound(),
+		"reviewer": chosen.response.From, "false_done": false, "findings": []any{},
+		"sha": pr.Commit,
+	}
+	o.sendTaskEvent("reviewed", reviewed)
+}
+
+// reviewRound counts the review verdicts recorded against this item's PR across
+// all revisions, so the retro shows which review cycle the verified GO belongs
+// to. A verdict is bound to this item through its referenced review request
+// (which carries the task_ref), through the item thread, or through its own
+// task_ref; unrelated verdicts never count.
+func (o *operation) reviewRound() int {
+	// Index this item's review requests by ID so a P2P verdict that references
+	// its request resolves to the item even though the verdict itself carries
+	// only review_verdict and a ref.
+	requests := map[string]bool{}
+	for _, entry := range o.h.reviews {
+		if entry.Kind != format.KindReviewRequest {
+			continue
+		}
+		task, _, err := format.ParseTaskRef(entry.Context)
+		if entry.Thread == o.Result.Thread || (err == nil && task == o.Item) {
+			requests[entry.ID] = true
+		}
+	}
 	round := 0
 	for _, entry := range o.h.reviews {
 		if entry.Kind != format.KindReviewResponse {
 			continue
 		}
 		task, _, err := format.ParseTaskRef(entry.Context)
-		if entry.Thread == o.Result.Thread || (err == nil && task == o.Item) {
+		switch {
+		case entry.Thread == o.Result.Thread, err == nil && task == o.Item:
+			round++
+		case len(entry.Refs) > 0 && requests[entry.Refs[len(entry.Refs)-1]]:
 			round++
 		}
 	}
 	if round < 1 {
 		round = 1
 	}
-	if !haveReviewed {
-		reviewed := map[string]any{
-			"event": "reviewed", "task": o.Item, "verdict": "pass", "round": round,
-			"reviewer": chosen.response.From, "false_done": false, "findings": []any{},
-			"sha": pr.Commit,
-		}
-		o.sendTaskEvent("reviewed", reviewed)
-	}
+	return round
 }
 
 // recordedLandingEvents reports which of the delivered and reviewed events for
 // this exact merge commit are already recorded on the item thread. It keys on
 // the merge SHA so a retried land of the same PR+merge is idempotent while a
-// re-land of a new head records a fresh pair.
+// re-land of a new head records a fresh pair. Only typed task evidence for this
+// item counts: an unlabelled free-form context never suppresses emission.
 func (o *operation) recordedLandingEvents(mergeSHA string) (delivered, reviewed bool) {
 	for _, entry := range o.h.messages {
-		if entry.Context == nil {
+		if entry.Context == nil || !hasTaskLabel(entry.Labels, o.Item) {
+			continue
+		}
+		if task, _ := entry.Context["task"].(string); task != o.Item {
 			continue
 		}
 		event, _ := entry.Context["event"].(string)
@@ -99,17 +128,29 @@ func (o *operation) recordedLandingEvents(mergeSHA string) (delivered, reviewed 
 	return delivered, reviewed
 }
 
-// sendTaskEvent emits a retro task event from the landing actor. A failure is
-// deliberately dropped: the land already committed, and the retro is derived
-// evidence that a later land or backfill can re-record.
-func (o *operation) sendTaskEvent(event string, context map[string]any) {
-	if o.Send == nil {
-		return
+func hasTaskLabel(labels []string, item string) bool {
+	want := "task:" + item
+	for _, label := range labels {
+		if label == want {
+			return true
+		}
 	}
-	_, _ = o.Send(o.Result.Thread, Message{
+	return false
+}
+
+// sendTaskEvent emits a retro task event from the landing actor and reports
+// whether it was durably recorded. A failure is not fatal to the land: the PR
+// already committed, and the retro is derived evidence a later land or backfill
+// can re-record.
+func (o *operation) sendTaskEvent(event string, context map[string]any) bool {
+	if o.Send == nil {
+		return false
+	}
+	id, err := o.Send(o.Result.Thread, Message{
 		To: o.Actor, Kind: format.KindStatus, Subject: o.Item,
 		Label: "task:" + o.Item, Notify: format.NotifyPassive, Context: context,
 	})
+	return err == nil && id != ""
 }
 
 // deliverySize buckets the PR's changed-line count: S under 50, M under 300,

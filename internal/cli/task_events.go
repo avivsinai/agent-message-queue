@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
@@ -106,6 +107,12 @@ func validateTaskEvent(context map[string]any, labels []string) error {
 		}
 		if _, ok := context["false_done"].(bool); !ok {
 			return fmt.Errorf("context.false_done: want true or false")
+		}
+		if reviewer, present := context["reviewer"]; present {
+			handle, _ := reviewer.(string)
+			if fsq.ValidateHandle(handle) != nil {
+				return fmt.Errorf("context.reviewer: want a valid seat handle")
+			}
 		}
 		return validateTaskEventFindings(context)
 	case "audited":

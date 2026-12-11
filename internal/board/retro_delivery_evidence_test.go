@@ -611,3 +611,37 @@ func TestRetroDeliveryRejectsCredentialedRepositoryEvidence(t *testing.T) {
 		}
 	}
 }
+
+// A land-recorded review binds to its delivery by merge SHA, so a review
+// recorded before its delivery (a retried partial send) still joins and the
+// retro does not report not_reviewed.
+func TestRetroDeliveryReviewBeforeDeliveryJoinsBySHA(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-order", "alpha", "codex-lead", "status", 30, modelHistoryDelivery("t-order", mergeSHA, "S"), "task:t-order")
+	review := modelHistoryReview("t-order", "pass", 1, false)
+	review["reviewer"] = "alpha-lead"
+	review["sha"] = mergeSHA
+	modelHistoryEvent(t, &state, created, "r-order", "alpha", "codex-lead", "status", 29, review, "task:t-order")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-order")
+	if row.Review == nil || row.Review.Reviewer != "alpha-lead" {
+		t.Fatalf("review recorded before delivery did not join by SHA: %+v", row)
+	}
+}
+
+// A reviewer value that is not a valid handle is dropped, never attributed.
+func TestRetroDeliveryInvalidReviewerNotAttributed(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-bad-rev", "alpha", "codex-lead", "status", 30, modelHistoryDelivery("t-bad-rev", mergeSHA, "S"), "task:t-bad-rev")
+	review := modelHistoryReview("t-bad-rev", "pass", 1, false)
+	review["reviewer"] = "Not A Valid Handle!"
+	review["sha"] = mergeSHA
+	modelHistoryEvent(t, &state, created, "r-bad-rev", "alpha", "codex-lead", "status", 29, review, "task:t-bad-rev")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-bad-rev")
+	if row.Review != nil && row.Review.Reviewer == "Not A Valid Handle!" {
+		t.Fatalf("invalid reviewer was attributed: %+v", row.Review)
+	}
+}

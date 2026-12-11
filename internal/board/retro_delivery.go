@@ -72,6 +72,13 @@ type RetroDeliveryCoverage struct {
 
 type retroDeliveryTaskKey = modelTaskKey
 
+// retroDeliverySHAKey binds a land-recorded review to its delivery by the
+// merge SHA both carry, so the join does not depend on timestamp order.
+type retroDeliverySHAKey struct {
+	task retroDeliveryTaskKey
+	sha  string
+}
+
 type retroDeliveryClaimKey struct {
 	task retroDeliveryTaskKey
 	at   time.Time
@@ -158,6 +165,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	repoIndex := newRetroDeliveryRepoIndex(s)
 	repos := map[retroDeliveryRepoKey]retroDeliveryRepo{}
 	current := map[retroDeliveryTaskKey]int{}
+	deliveryBySHA := map[retroDeliverySHAKey]int{}
 	deliveryClaims := map[retroDeliveryClaimKey]bool{}
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
@@ -180,6 +188,32 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		}
 		return a.namespace < b.namespace
 	})
+	// Pre-pass: assign the row index each in-window, joinable delivery will
+	// occupy, keyed by task+merge SHA. Rows are appended only for in-window
+	// deliveries in timestamp order, so the indices are stable. This lets a
+	// land-recorded review bind to its delivery even when the review's
+	// timestamp precedes the delivery's (a retried partial send).
+	{
+		rowIndex := 0
+		seen := map[retroDeliveryClaimKey]bool{}
+		for _, event := range events {
+			if event.kind != modelEventDelivered || !event.at.Before(through) {
+				continue
+			}
+			claim := retroDeliveryClaimKey{task: event.taskKey(), at: event.at, seat: event.seat, sha: event.sha}
+			if seen[claim] {
+				continue
+			}
+			seen[claim] = true
+			inWindow := !event.at.Before(since) && event.at.Before(until)
+			if inWindow && event.taskLink && event.namespace != "" && event.sha != "" {
+				deliveryBySHA[retroDeliverySHAKey{task: event.taskKey(), sha: event.sha}] = rowIndex
+			}
+			if inWindow {
+				rowIndex++
+			}
+		}
+	}
 	for _, event := range events {
 		// Model history retains later reviews for settled quality. This report
 		// cannot use evidence that was not available at the caller's clock.
@@ -216,6 +250,9 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			joinable := event.taskLink && event.namespace != ""
 			if joinable {
 				current[key] = len(report.Rows)
+				if event.sha != "" {
+					deliveryBySHA[retroDeliverySHAKey{task: key, sha: event.sha}] = len(report.Rows)
+				}
 			} else {
 				if !event.taskLink {
 					row.Reasons = append(row.Reasons, "task_link_unavailable")
@@ -261,9 +298,17 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				row.CI = result.ci
 				row.Reasons = append(row.Reasons, result.reasons...)
 			}
-			reviews[len(report.Rows)] = &retroDeliveryReviewState{
-				joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
-				rounds: map[int]*retroDeliveryReviewRound{},
+			if prior := reviews[len(report.Rows)]; prior != nil {
+				// A review recorded before its delivery already attached here;
+				// keep its rounds while filling in the delivery facts.
+				prior.joinable = joinable
+				prior.ambiguousDelivery = ambiguousDeliveries[key]
+				prior.deliveredAt = event.at
+			} else {
+				reviews[len(report.Rows)] = &retroDeliveryReviewState{
+					joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
+					rounds: map[int]*retroDeliveryReviewRound{},
+				}
 			}
 			report.Rows = append(report.Rows, row)
 		case modelEventReviewed:
@@ -280,6 +325,18 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			}
 			for _, scope := range scopes {
 				scopeKey := retroDeliveryTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
+				// A land-recorded review carries its merge SHA: bind it to that
+				// exact delivery so a review recorded before its delivery (a
+				// retried partial send) still joins, independent of clock order.
+				if event.sha != "" {
+					if index, ok := deliveryBySHA[retroDeliverySHAKey{task: scopeKey, sha: event.sha}]; ok {
+						if reviews[index] == nil {
+							reviews[index] = &retroDeliveryReviewState{joinable: true, rounds: map[int]*retroDeliveryReviewRound{}}
+						}
+						reviews[index].add(event)
+						break
+					}
+				}
 				index, ok := current[scopeKey]
 				if !ok {
 					continue
