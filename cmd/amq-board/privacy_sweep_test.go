@@ -75,8 +75,9 @@ func buildPrivacyBoard() string {
 	privacyBoardOnce.Do(func() {
 		privacyBoardExe = amqTestDir + string(filepath.Separator) + "amq-board"
 		build := exec.Command("go", "build", "-o", privacyBoardExe, ".")
+		build.Dir = amqBoardTestPackageDir()
 		if out, err := build.CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "build amq-board for privacy test: %v: %s\n", err, out)
+			fmt.Fprintf(os.Stderr, "build amq-board for privacy test in %s: %v: %s\n", build.Dir, err, out)
 			os.Exit(1)
 		}
 	})
@@ -253,6 +254,17 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			t.Fatal(err)
 		}
 	}
+	resolvedAMQ, err := filepath.EvalSymlinks(filepath.Join(tools, "amq"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	builtAMQ, err := filepath.EvalSymlinks(amqTestExe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resolvedAMQ != builtAMQ {
+		t.Fatalf("privacy test PATH amq resolves to %q, want tree-built %q", resolvedAMQ, builtAMQ)
+	}
 	for _, name := range []string{"launchctl", "systemctl", "gh", "bd"} {
 		body := "#!/bin/sh\nexit 1\n"
 		if err := os.WriteFile(filepath.Join(tools, name), []byte(body), 0o700); err != nil {
@@ -261,6 +273,11 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	env := []string{"HOME=" + home, "USERPROFILE=" + home, "PATH=" + tools, "AM_ROOT=" + f.rootDir,
 		"AM_ME=user", "AMQ_NO_UPDATE_CHECK=1", "AMQ_NO_SELF_UPGRADE=1", "SystemRoot=" + os.Getenv("SystemRoot")}
+	for _, entry := range env {
+		if strings.HasPrefix(entry, "PATH=") && entry != "PATH="+tools {
+			t.Fatalf("privacy test PATH must contain only its built tools, got %q", entry)
+		}
+	}
 	gitRun := func(args ...string) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
@@ -552,7 +569,7 @@ func (p privacySweep) commandSpec(name, child string) (privacyCommandSpec, bool)
 
 func checkCommandRegistry(t *testing.T) {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), "main.go", nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(amqBoardTestPackageDir(), "main.go"), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -631,6 +648,12 @@ func checkCommandRegistry(t *testing.T) {
 }
 
 func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
+	fakeTools := t.TempDir()
+	fakeAMQ := "#!/bin/sh\necho 'privacy sweep executed fake PATH amq' >&2\nexit 97\n"
+	if err := os.WriteFile(filepath.Join(fakeTools, "amq"), []byte(fakeAMQ), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeTools+string(os.PathListSeparator)+os.Getenv("PATH"))
 	checkCommandRegistry(t)
 	if len(knownPrivacyLeaks) != knownPrivacyLeakEntries {
 		t.Fatalf("known privacy leak count = %d, want %d; shrink the list and its count together", len(knownPrivacyLeaks), knownPrivacyLeakEntries)
@@ -983,7 +1006,7 @@ func privacyFormat(args []string) string {
 // automatically joins this sweep without a copied public-route catalogue.
 func liveRouteNames(t *testing.T) []string {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "..", "internal", "board", "serve.go"), nil, 0)
+	file, err := parser.ParseFile(token.NewFileSet(), filepath.Join(amqBoardTestPackageDir(), "..", "..", "internal", "board", "serve.go"), nil, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
