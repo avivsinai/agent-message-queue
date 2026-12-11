@@ -178,12 +178,12 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		if probeErr != nil {
 			err = errors.Join(probeErr, err)
 		}
-		logf("snapshot not reloaded: %v", err)
+		logf("%s", board.PublicCommandDetail("snapshot not reloaded", err))
 		if errors.Is(err, board.ErrProjectChanged) {
 			stop()
 		}
 	} else if probeErr != nil {
-		logf("snapshot generation not probed: %v", probeErr)
+		logf("%s", board.PublicCommandDetail("snapshot generation not probed", probeErr))
 		if errors.Is(probeErr, board.ErrProjectChanged) {
 			stop()
 		}
@@ -193,7 +193,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
 	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
-		logf("snapshot evidence not revalidated: %v", evidenceErr)
+		logf("%s", board.PublicCommandDetail("snapshot evidence not revalidated", evidenceErr))
 		err = evidenceErr
 	}
 	if c.history != nil {
@@ -240,7 +240,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		// retain its error bytes once the publication recovers; force the
 		// next request to reload instead of serving the degraded page.
 		c.generation = 0
-		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: "Published snapshot could not be reloaded: " + err.Error()})
+		model.Sources = append(model.Sources, board.SourceView{Name: "board-state", Status: board.StatusDegraded, Partial: true, Detail: board.PublicCommandDetail("Published snapshot could not be reloaded", err)})
 	} else {
 		c.state, c.cfg = retained, cfg.Board
 		c.fresh = fresh

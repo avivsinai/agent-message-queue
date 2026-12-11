@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -12,6 +14,52 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
+
+func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if err := store.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	initial, err := store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	private := filepath.Join(t.TempDir(), "private-store")
+	if err := os.MkdirAll(filepath.Join(private, "snapshot.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store.Dir = private
+	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
+	var logs bytes.Buffer
+	logf := func(format string, args ...any) { fmt.Fprintf(&logs, format+"\n", args...) }
+	model := cache.load(ctx, board.DefaultFileConfig(), logf, func() {})
+	const want = "Published snapshot could not be reloaded"
+	modelJSON, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneJSON, err := board.PaneJSON(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for face, data := range map[string][]byte{"model.json": modelJSON, "pane.json": paneJSON, "log": logs.Bytes()} {
+		if bytes.Contains(data, []byte(private)) {
+			t.Errorf("%s exposes private path %q", face, private)
+		}
+	}
+	if !bytes.Contains(modelJSON, []byte(want)) || !bytes.Contains(paneJSON, []byte(want)) {
+		t.Fatalf("fixed reload reason missing from public faces: %s", modelJSON)
+	}
+}
 
 // Peer review, 2026-11-29: an unchanged cached model skipped the generation
 // probe, hiding a publication in the same clock bucket.
