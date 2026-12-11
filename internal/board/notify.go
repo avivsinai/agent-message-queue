@@ -305,7 +305,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if pr := problem.review; pr != nil {
 				if reviewer := plan.reviewRecipient(report.Model, pr.repo); reviewer != "" {
 					pair := plan.deliveredPair("review_request/"+incident, reviewer)
-					if err := plan.deliverReview(ctx, state, *pr, reviewer, pair, delivered, now); err == nil {
+					if err := plan.deliverReview(ctx, state, *pr, reviewer, pair, delivered, origins, now); err == nil {
 						continue
 					} else {
 						failures = append(failures, err)
@@ -847,11 +847,7 @@ func (s Store) readDelivered() (map[deliveredEntry]time.Time, error) {
 	return set, nil
 }
 
-func (s Store) writeDelivered(set map[deliveredEntry]time.Time, origins ...map[deliveredEntry]deliveredEntry) error {
-	var originIndex map[deliveredEntry]deliveredEntry
-	if len(origins) > 0 {
-		originIndex = origins[0]
-	}
+func (s Store) writeDelivered(set map[deliveredEntry]time.Time, originIndex map[deliveredEntry]deliveredEntry) error {
 	entries := make([]deliveredEntry, 0, len(set))
 	for entry, sentAt := range set {
 		if origin, ok := originIndex[deliveryKey(entry)]; ok {

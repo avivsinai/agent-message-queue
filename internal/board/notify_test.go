@@ -507,7 +507,7 @@ func TestNotifyReadErrorRetainsDeliveredPairs(t *testing.T) {
 	ctx := context.Background()
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	pairs := deliveredSet{Sent: []deliveredEntry{plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead"), plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "alt")}}
-	if err := plan.Store.writeDelivered(map[deliveredEntry]time.Time{pairs.Sent[0]: {}, pairs.Sent[1]: {}}); err != nil {
+	if err := plan.Store.writeDelivered(map[deliveredEntry]time.Time{pairs.Sent[0]: {}, pairs.Sent[1]: {}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	state, err := plan.Store.ReadContext(ctx)
@@ -976,7 +976,7 @@ func TestNotifySilentRequestMigratesLegacyIncidentWithRawKey(t *testing.T) {
 	lead := old
 	lead.To = "lead"
 	sent := now.Add(-plan.Config.ReadyGrace)
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}, nil); err != nil {
 		t.Fatal(err)
 	}
 	model := Model{
@@ -1445,7 +1445,7 @@ func TestNotifyReviewRouteKeepsActiveReviewerWhenOtherSessionDegradesAMQ(t *test
 	// then run Notify while AMQ is degraded on another session.
 	problem := Problem{Kind: ProblemPRUnreviewed, CardID: "demo/project#1965@" + head}
 	pair := plan.deliveredPair("review_request/"+problem.Incident(), "reviewer")
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: radarNow.Add(-4 * time.Minute)}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: radarNow.Add(-4 * time.Minute)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
@@ -1997,4 +1997,85 @@ func TestNotifyAtomicRemoteDeliveryRetiresAfterRestart(t *testing.T) {
 			t.Fatalf("origin cannot retire committed notice after interrupted owner write: %+v", e)
 		}
 	}
+}
+
+func TestNotifyReviewDispatchPreservesOtherDeliveryOrigin(t *testing.T) {
+	store := noticeStore(t)
+	plan, _ := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "reviewer", ValidHandle: true})
+	plan.Config.ReviewRoutes = map[string]string{"demo/project": "s1/reviewer"}
+
+	head := strings.Repeat("f", 40)
+	card := radarCard(head, "", "SUCCESS")
+	card.Items = card.Items[:1]
+	card.Related, card.Authority = nil, ""
+	card.Items[0].Owner = Owner{Kind: OwnerContributor, Display: "external contributor"}
+	card.Items[0].Evidence = append(card.Items[0].Evidence,
+		Evidence{Field: "headReview", Value: "unreviewed"},
+		Evidence{Field: "author", Text: "contributor"},
+	)
+
+	model := Model{
+		Generation: 1,
+		Schema:     Schema,
+		Forge:      []Card{card},
+		openWork: []openWorkAsk{{
+			Key:     "/base#rev-1965",
+			Kind:    "review_request",
+			Subject: "Review demo/project#1965",
+			Owner:   Participant{Session: "s1", Handle: "reviewer"},
+			Opened:  radarNow.Add(-4 * time.Minute),
+		}},
+		Sources: []SourceView{
+			{Name: "github", Status: StatusOK},
+			{Name: "beads", Status: StatusOK},
+			{Name: "amq", Status: StatusDegraded, Detail: "doctor failed for session other: timeout"},
+		},
+		Stations: []Station{{
+			Session: "s1",
+			Handle:  "reviewer",
+			State:   StationNotMeasured,
+			Counted: true,
+			Wake:    StationWake{Live: true},
+		}},
+	}
+	if got := plan.reviewRecipient(model, "demo/project"); got != "reviewer" {
+		t.Fatalf("reviewRecipient with counted active reviewer and other-session AMQ degradation = %q, want %q", got, "reviewer")
+	}
+
+	remote := deliveredEntry{Incident: (Problem{Kind: ProblemPRUnreviewed, CardID: "demo/project#2000@" + head}).Incident(), To: "other", Session: "s2", OriginSession: "s3", OriginSet: true}
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{remote: radarNow}, nil); err != nil {
+		t.Fatal(err)
+	}
+	plan.Env.Run = reviewDispatchProbeRunner{}
+	plan.Projected = func(_ Snapshot, at time.Time) Model { model.PublishedAt, model.GeneratedAt = at, at; return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(t.Context(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatal(report.Err, report.NoticeErr)
+	}
+	ledger, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ledger[remote]; !ok {
+		t.Fatalf("independent review dispatch lost existing origin: %+v", ledger)
+	}
+}
+
+type reviewDispatchProbeRunner struct{}
+
+func (r reviewDispatchProbeRunner) WithInput(io.Reader) Runner { return r }
+func (r reviewDispatchProbeRunner) Run(ctx context.Context, dir string, args []string) ([]byte, error) {
+	if args[1] == "list" {
+		return []byte("[]"), nil
+	}
+	if args[1] == "send" && slices.Contains(args, "review_request") {
+		return []byte(`{"id":"probe","thread":"review/demo/project/1965","to":["reviewer"],"outbox":{"written":true}}`), nil
+	}
+	return nil, fmt.Errorf("unexpected command: %v", args)
+}
+func (r reviewDispatchProbeRunner) RunLimited(ctx context.Context, dir string, args []string, n int) ([]byte, error) {
+	return r.Run(ctx, dir, args)
 }
