@@ -238,3 +238,55 @@ func TestNotifyDeadWakesOneOwnerNotice(t *testing.T) {
 		t.Fatalf("a new dead set must notify again, got %d calls: %+v", len(runner.calls), runner.calls)
 	}
 }
+
+// A base-session (empty Session) wake incident must deliver once from the
+// base observer, never from a named session's notifier: with the ordinary
+// seat routing an empty session matched every observer and each one sent
+// its own lead and owner copy.
+func TestNotifyDeadWakeBaseSessionDeliversOnlyFromBaseObserver(t *testing.T) {
+	at := time.Date(2026, 12, 11, 6, 40, 0, 0, time.UTC)
+	baseModel := func() Model {
+		return Model{Schema: Schema, Generation: 1, PublishedAt: at, GeneratedAt: at,
+			Stations: []Station{{
+				Session: "", Handle: "builder", State: StationOff, Counted: true,
+				Now: []string{"one"}, StartedAt: at.Add(-4 * time.Hour), EvidenceAt: at.Add(-3 * time.Hour),
+			}},
+			Columns: []ColumnView{{ID: "doing", Cards: []Card{{ID: "one", Title: "First card", Stage: StageInProgress}}}}}
+	}
+	t.Run("base observer delivers", func(t *testing.T) {
+		plan, runner := noticeTestPlan(t, noticeStore(t))
+		plan.Session = ""
+		plan.Recipients = []string{"lead"}
+		plan.Roster = []RosterEntry{
+			{Session: "", Handle: "floor", ValidHandle: true},
+			{Session: "", Handle: "lead", ValidHandle: true},
+			{Session: "", Handle: reservedHuman, ValidHandle: true},
+		}
+		plan.Now = func() time.Time { return at }
+		plan.Projected = func(_ Snapshot, _ time.Time) Model { return baseModel() }
+		report := Notify(t.Context(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+		}
+		if len(runner.calls) != 2 {
+			t.Fatalf("base observer must deliver lead and owner copies, got %+v", runner.calls)
+		}
+	})
+	t.Run("named session observer stays silent on the base incident", func(t *testing.T) {
+		plan, runner := noticeTestPlan(t, noticeStore(t))
+		plan.Session = "s1"
+		plan.Recipients = []string{"lead"}
+		plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: reservedHuman, ValidHandle: true})
+		plan.Now = func() time.Time { return at }
+		plan.Projected = func(_ Snapshot, _ time.Time) Model { return baseModel() }
+		report := Notify(t.Context(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+		}
+		for _, call := range runner.calls {
+			if strings.Contains(call.body, "lost its wake") {
+				t.Fatalf("named session must not deliver the base wake incident: %+v", call)
+			}
+		}
+	})
+}
