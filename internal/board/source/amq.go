@@ -892,18 +892,6 @@ func toOwner(p participant) board.Owner {
 	return o
 }
 
-// errLine keeps the first line of a command error for the sources strip.
-func errLine(err error) string {
-	s := strings.TrimSpace(err.Error())
-	if i := strings.IndexByte(s, '\n'); i >= 0 {
-		s = s[:i]
-	}
-	if len(s) > 200 {
-		s = s[:200] + "..."
-	}
-	return s
-}
-
 // CheckQuestionOpen uses the same reducer as a typed thread-open command.
 // Include the base and sibling sessions because a closing reply may live there.
 func CheckQuestionOpen(ctx context.Context, env board.Env, base string, plan board.QuestionPlan) error {

@@ -593,7 +593,12 @@ face names the last complete reading time instead of mixing the two reads.
 Accounts group under their provider. Current logins list first with their
 active harness home; after a login switch the retained account reads
 `inactive` with its reading age and reset detail. Each account prints its
-key for use under `usage.accounts` in `~/.amq/board.json`. A declared
+key for use under `usage.accounts` in `~/.amq/board.json`. Homes under the
+user's home print as `provider@~/relative`; other homes print as
+`provider@container:<opaque>`. The board falls back to the opaque alias when
+the home-relative form does not round-trip through settings. Both forms are
+accepted and declare the same account without publishing its absolute path.
+A declared
 internal account reports tokens rather than a public-price total. A
 subscription's dollar estimate is explicitly not billed. A session without
 a structural login identity is labeled unattributed instead of being merged

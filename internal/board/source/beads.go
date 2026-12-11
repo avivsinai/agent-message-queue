@@ -162,12 +162,14 @@ func parseBeadRows(data []byte) ([]beadRow, error) {
 	return rows, nil
 }
 
+const beadsSchemaRecoveryGuidance = "; if the tracker schema differs, one designated seat must migrate and push the shared tracker; every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"
+
 // Build maps one `bd list --json` output into a result. It is pure.
 func (b Beads) Build(out []byte, runErr error, now time.Time) board.Result {
 	res := board.Result{Status: board.StatusOK, ObservedAt: now, Feeds: beadsFeeds}
 	if runErr != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("bd list failed", runErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("bd list failed", runErr)+beadsSchemaRecoveryGuidance
 		return res
 	}
 	rows, err := parseBeadRows(out)

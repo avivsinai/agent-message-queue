@@ -219,7 +219,7 @@ func publicDetailSegment(name, detail string) bool {
 	case name == "amq":
 		return publicAMQReason(detail)
 	case name == "beads":
-		for _, reason := range []string{"bd not on PATH", "no beads home in this project", "beads backend identity unreadable", "beads backend changed during acquisition", "bd list output unreadable"} {
+		for _, reason := range []string{"bd not on PATH", "no beads home in this project", "beads backend identity unreadable", "beads backend changed during acquisition", "bd list output unreadable", "if the tracker schema differs, one designated seat must migrate and push the shared tracker", "every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"} {
 			if detail == reason {
 				return true
 			}

@@ -158,7 +158,7 @@ func TestBeadsErrorsUseFixedPublicReasons(t *testing.T) {
 				return nil, errors.New("unexpected command")
 			}
 		})})
-		requirePublicSourceDetail(t, "beads", result, "bd list failed", private)
+		requirePublicSourceDetail(t, "beads", result, "bd list failed; if the tracker schema differs, one designated seat must migrate and push the shared tracker; every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)", private)
 	})
 }
 
