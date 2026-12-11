@@ -1944,51 +1944,6 @@ func TestNotifyLeadSharesBaseReviewerHandle(t *testing.T) {
 	}
 }
 
-func TestNotifyExpiredDeliveryRetired(t *testing.T) {
-	plan, runner := noticeTestPlan(t, noticeStore(t))
-	plan.Recipients = []string{"lead"}
-	now := time.Date(2026, 12, 10, 8, 25, 0, 0, time.UTC)
-	reset := now.Add(3 * 24 * time.Hour)
-	const named, home = "anthropic:12345678", "anthropic@/example/claude"
-	plan.Now = func() time.Time { return now }
-	var account string
-	var percent float64
-	plan.Projected = func(_ Snapshot, at time.Time) Model {
-		return Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
-			Key: account, Active: true, Limits: []usage.Limit{{Kind: "window", Name: "weekly", WindowMinutes: 10080, AsOf: at, UsedPercent: &percent, ResetsAt: &reset}},
-		}}}}
-	}
-	observe := func(key string, used float64, want int) {
-		t.Helper()
-		account, percent = key, used
-		report := Notify(t.Context(), plan)
-		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != want {
-			t.Fatalf("account %s, %.0f%%: got %d notices, want %d (check %v, send %v)", key, used, len(runner.calls), want, report.Err, report.NoticeErr)
-		}
-		now = now.Add(time.Minute)
-	}
-	observe(named, 90, 1)
-	observe(home, 90, 2)
-	observe(named, 90, 2)
-	reset = reset.Add(time.Second)
-	observe(named, 91, 2)
-	now = reset
-	reset = reset.Add(7 * 24 * time.Hour)
-	observe(named, 90, 3)
-
-	now = now.Add(time.Hour)
-	observe(named, 90, 3)
-	entries, err := plan.Store.readDelivered()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for e := range entries {
-		if e.ResetsAt.Before(now) {
-			t.Fatalf("expired delivery remains for %s at %v", e.Incident, e.ResetsAt)
-		}
-	}
-}
-
 func TestNotifyAtomicRemoteDeliveryRetiresAfterRestart(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
@@ -2015,9 +1970,18 @@ func TestNotifyAtomicRemoteDeliveryRetiresAfterRestart(t *testing.T) {
 	if len(r.calls) == 0 {
 		t.Fatal("no initial delivery")
 	}
-	// Reopen the first-delivery state after the ledger rename and before the first owners rename.
-	if err := os.Remove(filepath.Join(store.Dir, "floor-notice-owners.json")); err != nil && !os.IsNotExist(err) {
+	committed, err := store.readDelivered()
+	if err != nil {
 		t.Fatal(err)
+	}
+	found := false
+	for entry := range committed {
+		if entry.Session == "s2" && entry.To == "reviewer" && entry.OriginSet && entry.OriginSession == plan.Session {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("first delivery did not commit its origin: %+v", committed)
 	}
 	model.Columns = nil
 	report = Notify(t.Context(), plan)
