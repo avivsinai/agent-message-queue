@@ -92,6 +92,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"init",
 			"integration",
 			"instruction",
+			"instruction answer",
 			"instruction show",
 			"launch",
 			"list",
@@ -142,6 +143,7 @@ func TestOwnerProofCommandRegistryIsExhaustive(t *testing.T) {
 			"watch",
 			"who",
 			"board catalogue",
+			"board serve",
 		}},
 	} {
 		for _, path := range group.paths {
@@ -229,6 +231,7 @@ type boardOwnerGraph struct {
 	transitive map[string]bool
 	present    map[string]bool
 	main       *ast.File
+	commands   ast.Node
 }
 
 func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
@@ -276,6 +279,9 @@ func loadBoardOwnerGraph(t *testing.T, dir string) boardOwnerGraph {
 						if i < len(value.Values) {
 							bodies[name.Name] = append(bodies[name.Name], value.Values[i])
 							graph.present[name.Name] = true
+							if name.Name == "boardCommands" {
+								graph.commands = value.Values[i]
+							}
 						}
 					}
 				}
@@ -401,8 +407,8 @@ func boardOwnerWriteArgv(literal *ast.CompositeLit) bool {
 
 func assertBoardOwnerWriterSets(t *testing.T, graph boardOwnerGraph) {
 	t.Helper()
-	direct := []string{"assignRetroFix", "dispatchOwnerLaunch", "ownerAnswer", "runOwner", "runOwnerActionWithExec"}
-	transitive := []string{"assignRetroFix", "dispatchOwnerLaunch", "main", "ownerAnswer", "run", "runOwner", "runOwnerAction", "runOwnerActionWithExec", "runRetro", "runRetroAssign", "runServe", "runWithIO", "submitAnswer", "submitOwnerDispatch", "submitOwnerLaunch", "submitOwnerSend"}
+	direct := []string{"assignRetroFix", "dispatchOwnerLaunch", "ownerAnswer", "ownerCoderRemovalSpec", "runOwner", "runOwnerActionWithExec"}
+	transitive := []string{"assignRetroFix", "boardCommands", "dispatchBoardCommand", "dispatchOwnerLaunch", "main", "ownerAnswer", "ownerCoderRemovalSpec", "ownerCommand", "run", "runOwner", "runOwnerAction", "runOwnerActionWithExec", "runRetro", "runRetroAssign", "runServe", "runWithIO", "submitAnswer", "submitOwnerCoderRemoval", "submitOwnerDispatch", "submitOwnerLaunch", "submitOwnerSend"}
 	if graph.present["submitTeamCreate"] {
 		direct = append(direct, "submitAnswer", "submitTeamCreate", "teamSaveProgress")
 		transitive = append(transitive, "continueTeamCreate", "createTeamSession", "prepareTeamSetup", "runTeamLaunch", "runTeamMission", "runTeamSetup", "submitTeamCreate", "teamSaveProgress", "teamSetupArgs", "teamSetupPreflight")
@@ -432,7 +438,44 @@ func assertBoardOwnerWriterSets(t *testing.T, graph boardOwnerGraph) {
 
 func boardOwnerDispatchPaths(t *testing.T, graph boardOwnerGraph) []string {
 	t.Helper()
-	var commands []string
+	seen := map[string]bool{}
+	add := func(name string) {
+		if !seen[name] {
+			seen[name] = true
+		}
+	}
+	if graph.commands != nil {
+		ast.Inspect(graph.commands, func(node ast.Node) bool {
+			literal, ok := node.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			name := ""
+			for _, element := range literal.Elts {
+				field, ok := element.(*ast.KeyValueExpr)
+				if !ok {
+					continue
+				}
+				key, ok := field.Key.(*ast.Ident)
+				if !ok || key.Name != "name" {
+					continue
+				}
+				value, ok := field.Value.(*ast.BasicLit)
+				if !ok {
+					t.Errorf("board owner dispatch has a nonliteral command")
+					return false
+				}
+				name, _ = strconv.Unquote(value.Value)
+			}
+			if name == "" {
+				return true
+			}
+			if boardOwnerReferencesWriter(literal, graph.transitive, nil) {
+				add("board " + name)
+			}
+			return false
+		})
+	}
 	ast.Inspect(graph.main, func(node ast.Node) bool {
 		clause, ok := node.(*ast.CaseClause)
 		if !ok {
@@ -463,13 +506,18 @@ func boardOwnerDispatchPaths(t *testing.T, graph boardOwnerGraph) []string {
 				t.Errorf("board owner dispatch command: %v", err)
 				continue
 			}
-			commands = append(commands, "board "+name)
+			add("board " + name)
 		}
 		return false
 	})
-	if len(commands) == 0 {
+	if len(seen) == 0 {
 		t.Fatal("no board owner dispatch found")
 	}
+	commands := make([]string, 0, len(seen))
+	for command := range seen {
+		commands = append(commands, command)
+	}
+	slices.Sort(commands)
 	return commands
 }
 
@@ -495,7 +543,7 @@ func checkBoardOwnerGuardOrder(t *testing.T, path, function string, writers map[
 		if !ok {
 			return true
 		}
-		if name, ok := call.Fun.(*ast.Ident); ok && (name.Name == "guardBoardOwnerWrite" || name.Name == "boardOwnerWriteRefusal") && !guard.IsValid() {
+		if name, ok := call.Fun.(*ast.Ident); ok && (name.Name == "guardBoardOwnerWrite" || name.Name == "guardBoardOwnerRoot" || name.Name == "boardOwnerWriteRefusal" || name.Name == "resolveOwnerStore" || name.Name == "resolveOwnerBoardContext") && !guard.IsValid() {
 			guard = call.Pos()
 		}
 		if !write.IsValid() && boardOwnerWriteCall(call, writers) {

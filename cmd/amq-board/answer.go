@@ -103,8 +103,8 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
-	// Every owner message write needs this confused-agent guard. An exact
-	// option label is not an exception. Separate owner actions have their flows.
+	// Owner-audit dispositions also reject markers in the explicit child
+	// environment. The process-wide owner guard above covers every write.
 	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
 	// owner proof must resist a hostile same-user process, not just confusion.
 	if sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {

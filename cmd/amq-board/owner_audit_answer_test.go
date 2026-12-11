@@ -204,13 +204,11 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	runner := plain.env.Run.(execRunner)
-	runner.amqEnv = append(runner.amqEnv, "CLAUDE_CODE_SESSION_ID=agent-session")
-	plain.env.Run = runner
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "agent-session")
 	result := submitAnswer(t.Context(), plain.store, plain.env, state,
 		board.AnswerRequest{Action: "answer", Item: plain.key, Option: "Later"}, func(context.Context) bool { return true })
-	if result.Reason != refusal || result.ID != "" || result.CheckThread != "" || len(plain.answers(t)) != 0 {
-		t.Fatalf("marked board accepted an option-label answer: %+v", result)
+	if result.Reason != boardOwnerIdentityRefusal || result.ID != "" || len(plain.answers(t)) != 0 {
+		t.Fatalf("marked board allowed a plain answer: %+v", result)
 	}
 }
 

@@ -64,7 +64,7 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		{name: "retro assign", args: []string{"retro", "--assign", "closed", "--target", "2", "--owner", "worker"}},
 	}
 	identities := boardOwnerIdentities(base)
-	run := func(env []string, args []string) (int, string) {
+	run := func(home string, env []string, args []string) (int, string) {
 		t.Helper()
 		command := exec.Command(boardExe, args...)
 		command.Dir = fixture.projectDir
@@ -82,11 +82,14 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 	for _, identity := range identities {
 		for _, command := range commands {
 			t.Run(identity.name+"/"+command.name, func(t *testing.T) {
+				freshHome := t.TempDir()
 				before := boardOwnerTreeDigest(t, base)
-				code, output := run(identity.env, command.args)
+				beforeHome := boardOwnerTreeDigest(t, freshHome)
+				code, output := run(freshHome, identity.env, command.args)
 				after := boardOwnerTreeDigest(t, base)
-				if code != 5 || before != after {
-					t.Fatalf("exit=%d changed=%v output=%s", code, before != after, output)
+				afterHome := boardOwnerTreeDigest(t, freshHome)
+				if code != 5 || before != after || beforeHome != afterHome {
+					t.Fatalf("exit=%d queue_changed=%v home_changed=%v output=%s", code, before != after, beforeHome != afterHome, output)
 				}
 			})
 		}
@@ -95,7 +98,7 @@ func TestBoardOwnerCommandsEnforceOwnerProofIdentity(t *testing.T) {
 		{"dismiss", "--message", fixture.key},
 		{"reopen", "--scope", "action", "--message", fixture.key},
 	} {
-		if code, output := run(nil, args); code != 0 {
+		if code, output := run(home, nil, args); code != 0 {
 			t.Fatalf("plain owner terminal %v: exit=%d output=%s", args, code, output)
 		}
 	}
