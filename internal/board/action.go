@@ -360,14 +360,18 @@ func OpenPR(ref Ref) (Action, bool) {
 
 // ShowBead builds `bd show` for an exact member of the bead vocabulary.
 func ShowBead(id string, known map[string]string) (Action, bool) {
-	return ShowBeadProject("", "", id, known)
+	return ShowBeadProject("", "", Item{Ref: Ref{Kind: RefBead, ID: id}}, "", known)
 }
 
-// ShowBeadProject builds a read-only bead command. bd discovers the same
-// project database as acquisition; the private database path is not a public
-// command argument. A project route also proves that the board is not stale.
-func ShowBeadProject(sessionRoot, session, id string, known map[string]string) (Action, bool) {
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) || !validProjectRoute(sessionRoot, session) {
+// ShowBeadProject builds a read-only bead command only when the item belongs
+// to the database acquisition discovered for this project. bd rediscovers that
+// database from the project; its private path is not a public command argument.
+func ShowBeadProject(sessionRoot, session string, item Item, projectDatabase string, known map[string]string) (Action, bool) {
+	id := item.Ref.ID
+	if item.Ref.Kind != RefBead || item.Namespace != projectDatabase || !validProjectRoute(sessionRoot, session) {
+		return Action{}, false
+	}
+	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
 		return Action{}, false
 	}
 	argv := []string{"bd", "--readonly", "--sandbox", "show", id}
@@ -379,14 +383,17 @@ func ShowBeadProject(sessionRoot, session, id string, known map[string]string) (
 
 // ClaimBead builds the atomic, actor-bound claim command for an open, unowned bead.
 func ClaimBead(id string, known map[string]string) (Action, bool) {
-	return ClaimBeadProject("", "", id, known)
+	return ClaimBeadProject("", "", Item{Ref: Ref{Kind: RefBead, ID: id}}, "", known)
 }
 
-// ClaimBeadProject builds an actor-bound claim through the project route.
-// The database path stays in private source identity; bd rediscovers it from
-// the project instead of receiving an absolute public --db argument.
-func ClaimBeadProject(sessionRoot, session, id string, known map[string]string) (Action, bool) {
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) || !validProjectRoute(sessionRoot, session) {
+// ClaimBeadProject builds an actor-bound claim only for the acquired project
+// database. The database path stays in private source identity.
+func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase string, known map[string]string) (Action, bool) {
+	id := item.Ref.ID
+	if item.Ref.Kind != RefBead || item.Namespace != projectDatabase || !validProjectRoute(sessionRoot, session) {
+		return Action{}, false
+	}
+	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
 		return Action{}, false
 	}
 	suffix := []string{"update", id, "--claim"}
@@ -400,7 +407,25 @@ func ClaimBeadProject(sessionRoot, session, id string, known map[string]string) 
 }
 
 func validProjectRoute(sessionRoot, session string) bool {
-	return sessionRoot == "" && session == "" || filepath.IsAbs(sessionRoot) && !hasControl(sessionRoot) && (session == "" || validHandle(session))
+	return (sessionRoot == "" && session == "") || filepath.IsAbs(sessionRoot) && !hasControl(sessionRoot) && (session == "" || validHandle(session))
+}
+
+const beadDatabaseActionRefused = "bead database is not verified for this project"
+
+// projectBeadDatabase returns the one database acquisition discovered for the
+// project. Different bead sources are ambiguous and authorize no command.
+func projectBeadDatabase(results []NamedResult) (string, bool) {
+	database, found := "", false
+	for _, result := range results {
+		if result.Name != "beads" {
+			continue
+		}
+		if found && result.Result.Namespace != database {
+			return "", false
+		}
+		database, found = result.Result.Namespace, true
+	}
+	return database, true
 }
 
 // BindClaudeList builds the command that binds a Claude task list to this

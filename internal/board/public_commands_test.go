@@ -2,6 +2,7 @@ package board
 
 import (
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -59,6 +60,70 @@ func TestPublicCopyCommandsOmitAbsoluteRoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			assertPublicCommand(t, tc.argv, tc.command, root)
 		})
+	}
+}
+
+func TestBeadActionsRequireTheAcquiredProjectDatabase(t *testing.T) {
+	root := t.TempDir()
+	defaultDB := filepath.Join(t.TempDir(), "default", "beads.db")
+	otherDB := filepath.Join(t.TempDir(), "other", "beads.db")
+	known := map[string]string{"demo-r1": "open"}
+	item := Item{Source: "beads", Namespace: otherDB, Ref: Ref{Kind: RefBead, ID: "demo-r1"}, Title: "Same id in two databases", State: StateOpenUnowned}
+	if action, ok := ShowBeadProject(root, "", item, defaultDB, known); ok {
+		t.Fatalf("foreign database produced a show action: %+v", action)
+	}
+	if action, ok := ClaimBeadProject(root, "", item, defaultDB, known); ok {
+		t.Fatalf("foreign database produced a claim action: %+v", action)
+	}
+
+	now := time.Now()
+	alias := "beads:" + otherDB + ":demo-r1"
+	snapshot := Snapshot{
+		BaseRoot: root,
+		Input: Input{Known: known, Results: []NamedResult{
+			{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: defaultDB}},
+			{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{BaseRoot: root}}},
+		}},
+		Facts: map[string]AliasFact{alias: {Fact: item, ObservedAt: now}},
+		Tasks: map[string]Task{"bead:demo-r1": {ID: "bead:demo-r1", Title: item.Title, Authority: alias, Aliases: []string{alias}, Fact: item, ObservedAt: now}},
+	}
+	assertRefused := func(t *testing.T, model Model) {
+		t.Helper()
+		for _, column := range model.Columns {
+			for _, card := range column.Cards {
+				if card.ID != "bead:demo-r1" {
+					continue
+				}
+				if len(card.Actions) != 0 {
+					t.Fatalf("unverified database produced actions: %+v", card.Actions)
+				}
+				foundReason := false
+				for _, mark := range card.Marks {
+					foundReason = foundReason || mark == beadDatabaseActionRefused
+				}
+				if !foundReason {
+					t.Fatalf("missing fixed refusal reason: %+v", card.Marks)
+				}
+				return
+			}
+		}
+		t.Fatal("bead card is missing")
+	}
+	t.Run("foreign saved namespace", func(t *testing.T) {
+		assertRefused(t, snapshot.Project(DefaultConfig(), now, "test"))
+	})
+	t.Run("ambiguous acquisition", func(t *testing.T) {
+		ambiguous := snapshot
+		ambiguousItem := item
+		ambiguousItem.Namespace = defaultDB
+		ambiguous.Input.Results = append([]NamedResult(nil), snapshot.Input.Results...)
+		ambiguous.Input.Results = append(ambiguous.Input.Results, NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: otherDB}})
+		ambiguous.Facts = map[string]AliasFact{alias: {Fact: ambiguousItem, ObservedAt: now}}
+		ambiguous.Tasks = map[string]Task{"bead:demo-r1": {ID: "bead:demo-r1", Title: item.Title, Authority: alias, Aliases: []string{alias}, Fact: ambiguousItem, ObservedAt: now}}
+		assertRefused(t, ambiguous.Project(DefaultConfig(), now, "test"))
+	})
+	if snapshot.Facts[alias].Fact.Namespace != otherDB {
+		t.Fatal("public projection changed the private bead namespace")
 	}
 }
 

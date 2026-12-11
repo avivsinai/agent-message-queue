@@ -1675,6 +1675,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		measurements[result.Name] = result.Result.ObservedAt
 	}
 	input.Results = append([]NamedResult(nil), s.Input.Results...)
+	beadDatabase, beadDatabaseOK := projectBeadDatabase(input.Results)
 	input.Config = cfg
 	input.Now = now
 	input.Version = version
@@ -1816,11 +1817,17 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			if strings.HasPrefix(alias, "beads:") {
 				fact := s.Facts[alias].Fact
 				card.Refs = append(card.Refs, fact.Ref)
-				if action, ok := ShowBeadProject(s.BaseRoot, "", fact.Ref.ID, input.Known); ok {
+				if !beadDatabaseOK || fact.Namespace != beadDatabase {
+					if !slices.Contains(card.Marks, beadDatabaseActionRefused) {
+						card.Marks = append(card.Marks, beadDatabaseActionRefused)
+					}
+					continue
+				}
+				if action, ok := ShowBeadProject(s.BaseRoot, "", fact, beadDatabase, input.Known); ok {
 					card.Actions = append(card.Actions, action)
 				}
 				if alias == task.Authority && col == ColumnUnclaimed && fact.State == StateOpenUnowned && (fact.Owner.Kind == OwnerNone || fact.Owner.Kind == "") {
-					if action, ok := ClaimBeadProject(s.BaseRoot, "", fact.Ref.ID, input.Known); ok {
+					if action, ok := ClaimBeadProject(s.BaseRoot, "", fact, beadDatabase, input.Known); ok {
 						card.Actions = append(card.Actions, action)
 					}
 				}

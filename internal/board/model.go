@@ -439,6 +439,9 @@ func Build(in Input) Model {
 		}
 		for _, it := range r.Items {
 			it.Source = nr.Name
+			if nr.Name == "beads" {
+				it.Namespace = r.Namespace
+			}
 			items = append(items, it)
 		}
 	}
@@ -630,7 +633,12 @@ func buildCard(g group, col Column, idx int, in Input, observed map[string]time.
 		}
 	}
 	c.Summary = cardSummary(g.items)
-	c.Actions = cardActions(g.items, col, in.Known, sessionPaths, peers)
+	database, databaseOK := projectBeadDatabase(in.Results)
+	actions, actionProblem := cardActions(g.items, col, in.Known, sessionPaths, peers, database, databaseOK)
+	c.Actions = actions
+	if actionProblem != "" {
+		c.Marks = append(c.Marks, actionProblem)
+	}
 	return c
 }
 
@@ -659,8 +667,9 @@ func cardSummary(items []Item) string {
 // maxActions is the most copy commands a card offers.
 const maxActions = 3
 
-func cardActions(items []Item, col Column, known map[string]string, sessionPaths map[string]string, peers map[string]bool) []Action {
+func cardActions(items []Item, col Column, known map[string]string, sessionPaths map[string]string, peers map[string]bool, database string, databaseOK bool) ([]Action, string) {
 	out := []Action{}
+	actionProblem := ""
 	add := func(a Action, ok bool) {
 		if ok && len(out) < maxActions {
 			out = append(out, a)
@@ -691,12 +700,16 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 		if it.Ref.Kind != RefBead {
 			continue
 		}
-		add(ShowBeadProject(sessionPaths[""], "", it.Ref.ID, known))
+		if !databaseOK || it.Namespace != database {
+			actionProblem = beadDatabaseActionRefused
+			continue
+		}
+		add(ShowBeadProject(sessionPaths[""], "", it, database, known))
 		if col == ColumnUnclaimed && it.State == StateOpenUnowned && (it.Owner.Kind == OwnerNone || it.Owner.Kind == "") {
-			add(ClaimBeadProject(sessionPaths[""], "", it.Ref.ID, known))
+			add(ClaimBeadProject(sessionPaths[""], "", it, database, known))
 		}
 	}
-	return out
+	return out, actionProblem
 }
 
 func sortCards(col Column, cards []Card) {

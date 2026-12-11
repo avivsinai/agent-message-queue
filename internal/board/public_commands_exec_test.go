@@ -43,12 +43,13 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		show, showOK := ShowBeadProject(sessionRoot, "s1", "demo-r1", known)
-		claim, claimOK := ClaimBeadProject(sessionRoot, "s1", "demo-r1", known)
+		privateDB := filepath.Join(p.dir, "private\n\u0085", "grandparent", "beads.db")
+		item := Item{Ref: Ref{Kind: RefBead, ID: "demo-r1"}, Namespace: privateDB}
+		show, showOK := ShowBeadProject(sessionRoot, "s1", item, privateDB, known)
+		claim, claimOK := ClaimBeadProject(sessionRoot, "s1", item, privateDB, known)
 		if !showOK || !claimOK {
 			t.Fatal("project bead actions are unavailable")
 		}
-		privateDB := filepath.Join(p.dir, "private\n\u0085", "grandparent", "beads.db")
 		for _, tc := range []struct {
 			name, wantArg string
 			action        Action

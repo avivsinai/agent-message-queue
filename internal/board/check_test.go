@@ -985,7 +985,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	// A project route with a control character or invalid session yields no
 	// action. The private bead database path is never a command argument.
 	for _, route := range []struct{ root, session string }{{root: "/tmp/bad\nroot"}, {root: "/tmp/root", session: "-bad"}} {
-		if a, ok := ClaimBeadProject(route.root, route.session, "demo-r1", map[string]string{"demo-r1": "open"}); ok {
+		if a, ok := ClaimBeadProject(route.root, route.session, Item{Ref: Ref{Kind: RefBead, ID: "demo-r1"}}, "", map[string]string{"demo-r1": "open"}); ok {
 			t.Fatalf("ClaimBeadProject(%q, %q) = %+v, want refused", route.root, route.session, a)
 		}
 	}
