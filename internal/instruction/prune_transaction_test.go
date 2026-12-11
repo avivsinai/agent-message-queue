@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -139,8 +141,12 @@ func TestPruneCrashStagingConflictKeepsBothCopies(t *testing.T) {
 	if _, err := root.WriteFileAtomic(filepath.Dir(stage), filepath.Base(stage), []byte("conflicting staged bytes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var logs bytes.Buffer
+	oldWriter := retentionLogger.Writer()
+	retentionLogger.SetOutput(&logs)
+	t.Cleanup(func() { retentionLogger.SetOutput(oldWriter) })
 	paths, err := pruneEvidence(root, cfg, input.ObservedAt, "", false, nil)
-	if err == nil || len(paths) != 0 {
+	if err != nil || len(paths) != 0 {
 		t.Fatalf("conflicting recovery = %v, %v", paths, err)
 	}
 	if got := readPruneBytes(t, root, sent); !bytes.Equal(got, original) {
@@ -148,5 +154,209 @@ func TestPruneCrashStagingConflictKeepsBothCopies(t *testing.T) {
 	}
 	if got := readPruneBytes(t, root, stage); string(got) != "conflicting staged bytes" {
 		t.Fatal("recovery conflict removed the staged copy")
+	}
+	for _, path := range []string{filepath.Join(root.Base(), sent), filepath.Join(root.Base(), stage)} {
+		if !strings.Contains(logs.String(), path) {
+			t.Fatalf("recovery log %q omits %s", logs.String(), path)
+		}
+	}
+	next := input
+	next.EventID = "next-owner-capture"
+	next.Words = "new owner words"
+	result, err := CaptureTerminal(root, next)
+	if err != nil || !result.Captured {
+		t.Fatalf("capture after recovery conflict = %#v, %v", result, err)
+	}
+}
+
+func TestPruneRemovalFailureRestoresRemainingCopies(t *testing.T) {
+	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
+	injected := errors.New("injected removal failure")
+	oldHook := pruneEvidenceRemoveHook
+	pruneEvidenceRemoveHook = func(_ *fsq.DeliveryRoot, _ string, index int) error {
+		if index == 0 {
+			return injected
+		}
+		return nil
+	}
+	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if !errors.Is(err, injected) || len(paths) != 0 {
+		t.Fatalf("removal failure = %v, %v", paths, err)
+	}
+	for _, path := range []string{inbox, sent} {
+		if got := readPruneBytes(t, root, path); !bytes.Equal(got, original) {
+			t.Fatalf("%s was not restored after removal failure", path)
+		}
+	}
+}
+
+func TestPruneFailedRemovalIsNotReportedRemoved(t *testing.T) {
+	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
+	injected := errors.New("injected last removal failure")
+	oldHook := pruneEvidenceRemoveHook
+	pruneEvidenceRemoveHook = func(_ *fsq.DeliveryRoot, _ string, index int) error {
+		if index == 1 {
+			return injected
+		}
+		return nil
+	}
+	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if !errors.Is(err, injected) {
+		t.Fatalf("last removal error = %v", err)
+	}
+	if len(paths) != 1 || paths[0] != inbox {
+		t.Fatalf("reported removed paths = %v, want only %s", paths, inbox)
+	}
+	if got := readPruneBytes(t, root, sent); !bytes.Equal(got, original) {
+		t.Fatal("failed removal was not restored")
+	}
+}
+
+func TestPruneRollbackDoesNotReplaceNewOriginal(t *testing.T) {
+	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
+	injected := errors.New("injected removal failure")
+	newDelivery := []byte("new delivery")
+	oldHook := pruneEvidenceRemoveHook
+	pruneEvidenceRemoveHook = func(directory *fsq.DeliveryRoot, _ string, index int) error {
+		if index == 0 {
+			if _, err := directory.WriteFileAtomic(".", filepath.Base(inbox), newDelivery, 0o600); err != nil {
+				return err
+			}
+			return injected
+		}
+		return nil
+	}
+	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if !errors.Is(err, injected) || len(paths) != 0 {
+		t.Fatalf("rollback conflict = %v, %v", paths, err)
+	}
+	stage := filepath.Join(filepath.Dir(inbox), pruneStageName(filepath.Base(inbox)))
+	for _, path := range []string{filepath.Join(root.Base(), inbox), filepath.Join(root.Base(), stage)} {
+		if !strings.Contains(err.Error(), path) {
+			t.Fatalf("rollback error %q omits %s", err, path)
+		}
+	}
+	if got := readPruneBytes(t, root, inbox); !bytes.Equal(got, newDelivery) {
+		t.Fatal("rollback replaced a new original")
+	}
+	if got := readPruneBytes(t, root, stage); !bytes.Equal(got, original) {
+		t.Fatal("rollback conflict lost the staged original")
+	}
+	if got := readPruneBytes(t, root, sent); !bytes.Equal(got, original) {
+		t.Fatal("rollback did not restore the other copy")
+	}
+}
+
+func TestPruneSuccessDoesNotReportReplacedOriginal(t *testing.T) {
+	root, cfg, input, inbox, sent, _ := duplicatePruneFixture(t)
+	newDelivery := []byte("new delivery")
+	oldHook := pruneEvidenceStagedHook
+	pruneEvidenceStagedHook = func(directory *fsq.DeliveryRoot, _ string, index int) error {
+		if index == 0 {
+			_, err := directory.WriteFileAtomic(".", filepath.Base(inbox), newDelivery, 0o600)
+			return err
+		}
+		return nil
+	}
+	t.Cleanup(func() { pruneEvidenceStagedHook = oldHook })
+	paths, err := pruneEvidence(root, cfg, input.ObservedAt.Add(2*time.Second), "", false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(paths) != 1 || paths[0] != sent {
+		t.Fatalf("reported removed paths = %v, want only %s", paths, sent)
+	}
+	if got := readPruneBytes(t, root, inbox); !bytes.Equal(got, newDelivery) {
+		t.Fatal("prune removed the new original")
+	}
+	if _, err := root.Stat(sent); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("successfully removed copy still exists: %v", err)
+	}
+}
+
+func TestPruneCapturesSerializesConcurrentWriters(t *testing.T) {
+	root, cfg, input, _, _, _ := duplicatePruneFixture(t)
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	entered := make(chan struct{})
+	secondDone := make(chan struct{})
+	var calls atomic.Int32
+	oldHook := pruneEvidenceRemoveHook
+	pruneEvidenceRemoveHook = func(_ *fsq.DeliveryRoot, _ string, _ int) error {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-secondDone
+		}
+		return nil
+	}
+	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
+	firstResult := make(chan error, 1)
+	go func() {
+		_, err := pruneCaptures(root, input.ObservedAt.Add(2*time.Second), false, nil)
+		firstResult <- err
+	}()
+	<-entered
+	_, secondErr := pruneCaptures(root, input.ObservedAt.Add(2*time.Second), false, nil)
+	close(secondDone)
+	firstErr := <-firstResult
+	if secondErr == nil || !strings.Contains(secondErr.Error(), "owner-evidence lock is busy") {
+		t.Fatalf("concurrent prune error = %v, want lock busy", secondErr)
+	}
+	if firstErr != nil {
+		t.Fatalf("first prune after concurrent attempt: %v", firstErr)
+	}
+}
+
+func TestCaptureRecoversBeforeExistingRecordLookup(t *testing.T) {
+	root, _, input, inbox, sent, original := duplicatePruneFixture(t)
+	for _, path := range []string{inbox, sent} {
+		stage := filepath.Join(filepath.Dir(path), pruneStageName(filepath.Base(path)))
+		if err := root.RenameNoReplace(path, stage); err != nil {
+			t.Fatal(err)
+		}
+	}
+	next := input
+	next.Words = "different words for the same source event"
+	result, err := CaptureTerminal(root, next)
+	if err == nil || !strings.Contains(err.Error(), "different existing owner record") {
+		t.Fatalf("same-ID capture after crash = %#v, %v", result, err)
+	}
+	if got := readPruneBytes(t, root, sent); !bytes.Equal(got, original) {
+		t.Fatal("same-ID capture overwrote recovered evidence")
+	}
+}
+
+func TestPruneRecoveryIgnoresUnsafeStagedEntries(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires additional Windows privileges")
+	}
+	root, _, _, _, sent, _ := duplicatePruneFixture(t)
+	directory := filepath.Dir(sent)
+	linkOriginal := "unsafe-link.md"
+	linkStage := filepath.Join(directory, pruneStageName(linkOriginal))
+	if err := os.Symlink("/etc/hosts", filepath.Join(root.Base(), linkStage)); err != nil {
+		t.Fatal(err)
+	}
+	controlOriginal := "unsafe\nname.md"
+	controlStage := filepath.Join(directory, pruneStageName(controlOriginal))
+	if _, err := root.WriteFileAtomic(directory, filepath.Base(controlStage), []byte("staged"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := recoverStagedPruneEvidence(root, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, stage := range []string{linkStage, controlStage} {
+		if _, err := root.Lstat(stage); err != nil {
+			t.Fatalf("unsafe staged entry was removed: %v", err)
+		}
+	}
+	for _, original := range []string{filepath.Join(directory, linkOriginal), filepath.Join(directory, controlOriginal)} {
+		if _, err := root.Lstat(original); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unsafe staged entry restored %q: %v", original, err)
+		}
 	}
 }

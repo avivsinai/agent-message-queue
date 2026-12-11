@@ -310,6 +310,11 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 			From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: CaptureThread,
 			Created: proof.CapturedAt, Kind: format.KindEvent, Priority: format.PriorityLow,
 			Context: map[string]any{CaptureContext: proof}}, Body: input.Words}
+		// Restore crash-staged evidence before deciding whether this source event
+		// already exists. Otherwise a same-ID capture could overwrite its outbox.
+		if err := recoverStagedPruneEvidence(root, false); err != nil {
+			return err
+		}
 		existing, err := Lookup(root, root.Base(), input.EventID)
 		if err == nil {
 			if existing.Words == input.Words && existing.Kind == format.KindEvent && existing.Capture != nil && reflect.DeepEqual(existing.Capture.Source, proof.Source) {
