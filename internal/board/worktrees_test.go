@@ -43,7 +43,12 @@ func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
 	if command, ok := removeWorktreeCommand(t.TempDir(), ancestor); ok || command != "" {
 		t.Fatalf("native-ID ancestor acquired an executable public command %q", command)
 	}
-	for _, path := range []string{filepath.Join(home, "worktrees", "bad\npath"), filepath.Join(home, "proj", ".worktrees", "bad\npath")} {
+	for _, path := range []string{
+		filepath.Join(home, "worktrees", "bad\npath"),
+		filepath.Join(home, "proj", ".worktrees", "bad\npath"),
+		filepath.Join(home, "worktrees", "bad\n"),
+		filepath.Join(home, "worktrees", "bad\u0085"),
+	} {
 		if command, ok := removeWorktreeCommand(filepath.Join(home, "proj"), path); ok || command != "" || strings.ContainsAny(command, "\r\n") {
 			t.Fatalf("control path acquired an executable public command %q", command)
 		}

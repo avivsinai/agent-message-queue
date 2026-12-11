@@ -114,33 +114,22 @@ func removeWorktreeCommand(projectDir, path string) (string, bool) {
 		return "", false
 	}
 	projectRoot := canonicalWorktreePath(projectDir)
-	if hasControl(projectRoot) {
-		return "", false
-	}
 	if projectRoot != "" {
 		if rel, err := filepath.Rel(projectRoot, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			if hasControl(rel) || worktreePathHasNativeID(rel) {
+			if worktreePathHasNativeID(rel) {
 				return "", false
 			}
 			argv := workspace.RemoveCommandArgv(projectDir, path)
 			if argv != nil {
-				for _, arg := range argv {
-					if hasControl(arg) {
-						return "", false
-					}
-				}
 				return Quote(argv), true
 			}
 		}
 	}
 	home, _ := os.UserHomeDir()
 	home = canonicalWorktreePath(home)
-	if hasControl(home) {
-		return "", false
-	}
 	if home != "" {
 		if rel, err := filepath.Rel(home, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			if hasControl(rel) || worktreePathHasNativeID(rel) {
+			if worktreePathHasNativeID(rel) {
 				return "", false
 			}
 			return `git worktree remove -- "$HOME"/` + Quote([]string{filepath.ToSlash(rel)}), true
@@ -149,11 +138,6 @@ func removeWorktreeCommand(projectDir, path string) (string, bool) {
 	argv := workspace.RemoveCommandArgv(projectDir, path)
 	if argv == nil {
 		return "", false
-	}
-	for _, arg := range argv {
-		if hasControl(arg) {
-			return "", false
-		}
 	}
 	return Quote(argv), true
 }

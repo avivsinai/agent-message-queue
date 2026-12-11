@@ -1156,7 +1156,7 @@ ref. Message namespaces, roots and copy roots use opaque references too.
 Owner attach, detach, dismiss, cancel, reopen, answer, overrule and
 standing-order withdrawal actions resolve these public keys against the
 private exact keys; legacy raw keys still work. Source anchors use their own
-source path's basename, such as `beads:.beads:task-1`, and resolve through
+source path's basename, such as `beads:beads.db:task-1`, and resolve through
 `--task`. Printed thread and settlement commands route through
 `amq env --session` and the project identity check, not a raw queue root;
 they are built before public message projection.
