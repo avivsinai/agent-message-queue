@@ -503,6 +503,9 @@ func pruneEvidenceWithReserve(root *fsq.DeliveryRoot, cfg CaptureConfig, now tim
 			return strings.Compare(a.MessageID, b.MessageID)
 		})
 		for _, candidate := range candidates {
+			if candidate.MessageID == newID {
+				continue
+			}
 			if !removeIDs[candidate.MessageID] {
 				removeIDs[candidate.MessageID] = true
 				surviving--
