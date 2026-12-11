@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -181,7 +182,8 @@ func CodexGoalsUnsupportedFormat(file string) string {
 	base := filepath.Base(file)
 	digits, ok := strings.CutPrefix(base, "goals_")
 	digits, suffix := strings.CutSuffix(digits, ".sqlite")
-	if ok && suffix && digits != "" && !strings.ContainsFunc(digits, func(r rune) bool { return r < '0' || r > '9' }) {
+	_, err := strconv.ParseUint(digits, 10, 32)
+	if ok && suffix && digits != "" && err == nil {
 		return "format goals_" + digits + ".sqlite not supported"
 	}
 	return codexGoalsFormatUnsupported
@@ -214,9 +216,22 @@ func opaqueClaudeDetailRef(ref string) bool {
 	return ok && kind == "container" && isOpaqueContainerID(id)
 }
 
+func opaqueClaudeDetailRefs(refs string) bool {
+	parts := strings.Split(refs, " in ")
+	if len(parts) < 1 || len(parts) > 2 {
+		return false
+	}
+	for _, part := range parts {
+		if !opaqueClaudeDetailRef(part) {
+			return false
+		}
+	}
+	return true
+}
+
 func opaqueClaudeDetailAllowed(part string) bool {
 	for _, prefix := range []string{BoundClaudeListMissingGap, "native list unreadable ", "native task unreadable ", "native task incomplete ", "native task schema unsupported "} {
-		if ref, ok := strings.CutPrefix(part, prefix); ok && opaqueClaudeDetailRef(ref) {
+		if refs, ok := strings.CutPrefix(part, prefix); ok && opaqueClaudeDetailRefs(refs) {
 			return true
 		}
 	}
@@ -278,6 +293,8 @@ func publicNativeSource(source SourceView) SourceView {
 	return source
 }
 
+const privateWorktreeDisplayReason = "No copy command: the worktree path has display-unsafe characters. Run `git worktree list` in the project folder."
+
 func publicPathModel(m Model) Model {
 	project := m.Project
 	m.Project = projectLabel(project, m.Dir)
@@ -310,8 +327,9 @@ func publicPathModel(m Model) Model {
 	m.RemovableWorktrees = append([]RemovableWorktree(nil), m.RemovableWorktrees...)
 	for i := range m.RemovableWorktrees {
 		m.RemovableWorktrees[i].Label = publicWorktreeLabel(m.RemovableWorktrees[i])
-		if hasControl(m.RemovableWorktrees[i].RemoveCommand) {
+		if clean(m.RemovableWorktrees[i].RemoveCommand) != m.RemovableWorktrees[i].RemoveCommand {
 			m.RemovableWorktrees[i].RemoveCommand = ""
+			m.RemovableWorktrees[i].RemoveReason = privateWorktreeDisplayReason
 		}
 		if worktreePathHasNativeID(m.RemovableWorktrees[i].Path) {
 			m.RemovableWorktrees[i].RemoveCommand = ""

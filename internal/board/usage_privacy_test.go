@@ -237,13 +237,22 @@ func TestAccountUnattributedStatusUsesTypedFact(t *testing.T) {
 func TestPublicAccountSelectorFallsBackWhenHomeLabelDoesNotRoundTrip(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	path := filepath.Join(home, "work", "@codex")
-	got := publicAccountKey("openai@" + path)
-	if want := usage.AccountHomeAlias("openai", path); got != want {
-		t.Fatalf("non-round-trip home label = %q, want opaque selector %q", got, want)
+	for _, name := range []string{"@codex", "co\u200bdex", "co\u202edex"} {
+		path := filepath.Join(home, "work", name)
+		got := publicAccountKey("openai@" + path)
+		if want := usage.AccountHomeAlias("openai", path); got != want {
+			t.Fatalf("non-round-trip home label = %q, want opaque selector %q", got, want)
+		}
+		if normalized, ok := usage.NormalizeAccountDeclarationKey(got, home); !ok || normalized != got {
+			t.Fatalf("displayed selector failed settings validation: %q -> %q, %v", got, normalized, ok)
+		}
+		if hasDisplayControl(got) {
+			t.Fatalf("displayed selector retained invisible text: %q", got)
+		}
 	}
-	if normalized, ok := usage.NormalizeAccountDeclarationKey(got, home); !ok || normalized != got {
-		t.Fatalf("displayed selector failed settings validation: %q -> %q, %v", got, normalized, ok)
+	path := filepath.Join(home, "work", "codex")
+	if got := publicAccountKey("OpenAI@" + path); got != "" {
+		t.Fatalf("invalid provider produced selector %q", got)
 	}
 }
 
@@ -266,6 +275,13 @@ func TestPublicAccountNearCapLabelsPrivateCheckOutput(t *testing.T) {
 		if public.Account != publicAccountKey(key) || strings.Contains(public.Account+public.Text, "private-user") {
 			t.Fatalf("public near-cap problem exposes its home: %+v", public)
 		}
+	}
+	outside := "openai@" + filepath.Join(t.TempDir(), ".codex")
+	account := AccountUsage{Key: outside, Unattributed: true}
+	public := PublicProblems([]Problem{{Account: outside, unattributed: true, Text: "account " + accountName(publicAccountUsageKey(account))}})[0]
+	want := publicAccountUsageKey(account)
+	if public.Account != want || !strings.Contains(public.Text, "#unattributed") {
+		t.Fatalf("typed unattributed Check output = %+v, want %q", public, want)
 	}
 }
 

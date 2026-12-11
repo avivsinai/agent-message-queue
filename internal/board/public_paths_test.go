@@ -279,11 +279,33 @@ func TestCodexGoalsUnsupportedFormatUsesOnlyNumericVersion(t *testing.T) {
 		{file: "goals_2.sqlite", want: "format goals_2.sqlite not supported"},
 		{file: "goals_002.sqlite", want: "format goals_002.sqlite not supported"},
 		{file: "goals_secret.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_" + strings.Repeat("9", 5000) + ".sqlite", want: "codex goals database format is not supported"},
 		{file: "goals_2.sqlite.exe", want: "codex goals database format is not supported"},
 		{file: "/private/goals_3.sqlite", want: "format goals_3.sqlite not supported"},
 	} {
 		if got := CodexGoalsUnsupportedFormat(tc.file); got != tc.want {
 			t.Errorf("format detail for %q = %q, want %q", tc.file, got, tc.want)
+		}
+	}
+}
+
+func TestPublicProjectionKeepsOpaqueClaudeDetails(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "private-home")
+	const list = "private-list"
+	listRef := ClaudeListGapRef(home, list)
+	homeRef := ClaudeHomeGapRef(home)
+	details := []string{
+		"Claude home " + homeRef + " is absent", "Claude home " + homeRef + " unavailable",
+		"Claude task lists unreadable in " + homeRef, UnboundClaudeListGap(home, list),
+		BoundClaudeListMissingGap + listRef, "native list unreadable " + listRef,
+		"native task unreadable " + listRef, "native task incomplete " + listRef,
+		"native task schema unsupported " + listRef,
+	}
+	for _, detail := range details {
+		model := Model{Sources: []SourceView{{Name: "claude-tasks", Detail: detail}}}
+		if got := publicPathModel(model).Sources[0].Detail; got != detail {
+			t.Errorf("opaque Claude detail %q became %q", detail, got)
 		}
 	}
 }
@@ -306,6 +328,37 @@ func TestPublicProjectionKeepsNativeSourceFixedText(t *testing.T) {
 		if !bytes.Contains(data, []byte(detail)) {
 			t.Fatalf("Check hid fixed source text %q: %s", detail, data)
 		}
+	}
+}
+
+func TestPublicWorktreeCommandIsExactOrHidden(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "wt\u202ecod.exe")
+	command, ok := removeWorktreeCommand(root, path)
+	if !ok || command == "" || clean(command) == command {
+		t.Fatalf("probe command does not change under display cleanup: %q", command)
+	}
+	now := time.Now()
+	model := Model{Dir: root, PublishedAt: now, GeneratedAt: now, RemovableWorktrees: []RemovableWorktree{{Path: path, RemoveCommand: command}}}
+	public := publicPathModel(model)
+	if public.RemovableWorktrees[0].RemoveCommand != "" || public.RemovableWorktrees[0].RemoveReason != privateWorktreeDisplayReason {
+		t.Fatalf("display-unsafe command was not replaced by its reason: %+v", public.RemovableWorktrees[0])
+	}
+	for name, render := range nativeFaceRenderers(model) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if bytes.Contains(data, []byte(command)) || bytes.Contains(data, []byte(clean(command))) || bytes.Contains(data, []byte("worktree remove")) {
+			t.Errorf("%s shows a different removal command: %s", name, data)
+		}
+	}
+	data, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(privateWorktreeDisplayReason)) {
+		t.Fatalf("model JSON lost the fixed reason: %s", data)
 	}
 }
 

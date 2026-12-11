@@ -50,10 +50,10 @@ func accountNearCap(m Model, now time.Time) []Problem {
 			total = "100%"
 		}
 		out = append(out, Problem{
-			Kind: ProblemAccountNearCap, Account: a.Key,
+			Kind: ProblemAccountNearCap, Account: a.Key, unattributed: a.Unattributed,
 			ResetsAt: l.ResetsAt,
 			Text: fmt.Sprintf("account %s: %s of %s used (%s left)%s",
-				accountName(publicAccountKey(a.Key)), used, total, nearCapLeftText(left), resets),
+				accountName(publicAccountUsageKey(a)), used, total, nearCapLeftText(left), resets),
 		})
 	}
 	return out
