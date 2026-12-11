@@ -39,7 +39,7 @@ func TestNewsOverdueProjection(t *testing.T) {
 	opened := now.Add(-2 * time.Hour)
 	m := requestMessage("news", "todo", "request", "lead", []string{"worker"}, "s1", opened)
 	m.NewsBy = now.Add(-time.Hour).Format(time.RFC3339)
-	model := requestSnapshot(m).Project(DefaultConfig(), now, "test")
+	model := requestSnapshot(m).ProjectCheck(DefaultConfig(), now, Freshness{})
 	model.PublishedAt = now
 	if len(model.Asks) != 1 || model.Asks[0].NewsBy.IsZero() {
 		t.Fatalf("news-only ask lost: %+v", model.Asks)
@@ -52,7 +52,7 @@ func TestNewsOverdueProjection(t *testing.T) {
 		t.Fatalf("problems = %+v", got)
 	}
 	reply := requestMessage("news-reply", "status", "request", "worker", []string{"lead"}, "s1", now.Add(-90*time.Minute), m.ID)
-	model = requestSnapshot(m, reply).Project(DefaultConfig(), now, "test")
+	model = requestSnapshot(m, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
 	model.PublishedAt = now
 	got, err = Check(model, DefaultConfig(), now)
 	if err != nil {

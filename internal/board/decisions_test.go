@@ -79,7 +79,7 @@ func TestDecisionsClassifyOwnerResponsesAndRecords(t *testing.T) {
 			t.Fatalf("order = %v, want %v", ids, wantOrder)
 		}
 	}
-	if row := byID["two"]; row.State != DecisionWithout || row.InboxAnchor != inboxAnchor("decided/"+twoWay.Key) {
+	if row := byID["two"]; row.State != DecisionWithout || row.InboxAnchor != inboxAnchor("decided/"+publicMessageKey(twoWay.Key)) {
 		t.Fatalf("decided row = %+v", row)
 	}
 	if row := byID["by-owner"]; row.State != DecisionByOwner {

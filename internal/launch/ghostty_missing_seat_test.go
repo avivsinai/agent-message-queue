@@ -257,6 +257,9 @@ func (a ghosttyTestClaude) PlanFresh(r PlanRequest) (AgentPlan, error) {
 func newGhosttyRecoveryFixture(t *testing.T, handles ...string) *ghosttyRecoveryFixture {
 	t.Helper()
 	b, fake := newFakeGhosttyBackend(t)
+	// Success paths return as soon as health is confirmed. Scheduling latency
+	// must not turn a healthy fake replacement into an acknowledgement timeout.
+	b.healthTimeout, b.healthPoll = 10*time.Second, time.Millisecond
 	r := reconcileFixture(t, b)
 	r.Root = tmuxTestRoot(t, handles...)
 	r.HostIdentity = b.Detect().HostIdentity

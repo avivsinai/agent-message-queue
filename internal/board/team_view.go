@@ -89,6 +89,14 @@ func (s Snapshot) fillTeam(m *Model) {
 			modelUsage, requests, requestErr != nil)
 		out.Sessions = append(out.Sessions, page)
 	}
+	for i := range out.Sessions {
+		for j := range out.Sessions[i].Agents {
+			key := usage.RosterKey{Session: out.Sessions[i].Session, Handle: out.Sessions[i].Agents[j].Handle}
+			if observed, ok := s.ObservedModel(key, m.GeneratedAt); ok {
+				out.Sessions[i].Agents[j].ObservedModel = &observed
+			}
+		}
+	}
 	m.TeamPage = out
 }
 
@@ -116,7 +124,8 @@ func attachTeamModelChanges(page *TeamSessionPage, choices []string, catalogue [
 	}
 	for i := range page.Agents {
 		agent := &page.Agents[i]
-		agent.ModelIDs = reportedCoderModels(modelUsage[usage.RosterKey{Session: page.Session, Handle: agent.Handle}])
+		key := usage.RosterKey{Session: page.Session, Handle: agent.Handle}
+		agent.ModelIDs = reportedCoderModels(modelUsage[key])
 		if unavailable || !teamCoder(agent.Role) || page.OwnerSendHandle == "" {
 			continue
 		}
@@ -178,8 +187,13 @@ func fillTeamReadErrors(page *TeamSessionPage, sources []SourceView, bodyReadErr
 	}
 }
 
-func teamRepoLabel(project, root string) string {
+// projectLabel is the only public fallback for an unnamed project. Raw
+// directories stay private; labels never expose a hierarchy or native ID.
+func projectLabel(project, root string) string {
 	if name := strings.TrimSpace(project); name != "" {
+		if filepath.IsAbs(name) {
+			return projectLabel("", name)
+		}
 		return clean(name)
 	}
 	if root == "" {
@@ -189,7 +203,12 @@ func teamRepoLabel(project, root string) string {
 	if base == "." || base == string(filepath.Separator) {
 		return ""
 	}
-	return clean(base)
+	home, _ := os.UserHomeDir()
+	return teamCwd(root, home)
+}
+
+func teamRepoLabel(project, root string) string {
+	return projectLabel(project, root)
 }
 
 func teamViewFields(m Model) map[string]any {

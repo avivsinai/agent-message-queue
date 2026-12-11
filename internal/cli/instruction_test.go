@@ -101,3 +101,88 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 		t.Fatalf("lookup claimed mail: %v", err)
 	}
 }
+
+// The owner's base-root sender copy carries a bare handle. Only the queue
+// holding the direct delivery can bind that handle to the intended recipient.
+func TestInstructionAnswerVerifiesOnlyTheDirectRecipient(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "team")
+	other := filepath.Join(base, "other")
+	for _, q := range []string{base, root, other} {
+		if err := fsq.EnsureRootDirs(q); err != nil {
+			t.Fatal(err)
+		}
+		if err := fsq.EnsureAgentDirs(q, "reader"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fsq.EnsureAgentDirs(base, thread.HumanHandle); err != nil {
+		t.Fatal(err)
+	}
+	id := "2026-01-02T03-04-05.006Z_pid123_abcd1234"
+	words := "Use the first option.\nKeep the original words.\n"
+	msg := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id,
+		From: thread.HumanHandle, To: []string{"reader"}, Thread: "options", Kind: format.KindAnswer,
+		Created: "2026-01-02T03:04:05.006Z"}, Body: words}
+	data, err := msg.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	inbox := filepath.Join(fsq.AgentInboxNew(root, "reader"), id+".md")
+	if err := os.WriteFile(inbox, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(base, thread.HumanHandle), id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{root, other} {
+		rootID, baseID := treeIdentityTokens(q, base)
+		t.Setenv(envRoot, q)
+		t.Setenv(envBaseRoot, base)
+		t.Setenv(envRootID, rootID)
+		t.Setenv(envBaseRootID, baseID)
+		t.Setenv(envSession, filepath.Base(q))
+		t.Setenv(envMe, "reader")
+		var result error
+		stdout, _ := captureOutput(t, func() error {
+			result = runInstruction([]string{"answer", id, "--json"})
+			return nil
+		})
+		if q == other {
+			if result == nil || GetExitCode(result) != ExitActionRequired || stdout != "" {
+				t.Fatalf("same handle in another queue got %q, %v", stdout, result)
+			}
+			continue
+		}
+		var out struct {
+			Record       instruction.Record       `json:"record"`
+			Verification instruction.Verification `json:"verification"`
+			Permission   string                   `json:"permission_to_execute"`
+		}
+		if result != nil || json.Unmarshal([]byte(stdout), &out) != nil || out.Record.Words != words ||
+			out.Record.ID != instruction.QualifiedID(base, id) || out.Verification.State != "missing_provenance" ||
+			out.Verification.OwnerVerified || out.Permission != "not_granted" {
+			t.Fatalf("answer = %q, error = %v", stdout, result)
+		}
+	}
+	// Review regression: equivalent spellings of the sessionless root must
+	// resolve a qualified ID and must not search one sender mailbox twice.
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(base, "reader"), id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setDoctorIdentityPin(t, base)
+	t.Setenv(envRoot, base)
+	t.Setenv(envBaseRoot, base+string(filepath.Separator))
+	for _, ref := range []string{id, instruction.QualifiedID(base, id)} {
+		_, _, err := captureEnvOutput(t, func() error {
+			return runInstruction([]string{"answer", ref, "--json"})
+		})
+		if err != nil {
+			t.Errorf("sessionless answer %q: %v", ref, err)
+		}
+	}
+
+	if _, err := os.Stat(inbox); err != nil {
+		t.Fatalf("lookup moved the message: %v", err)
+	}
+}

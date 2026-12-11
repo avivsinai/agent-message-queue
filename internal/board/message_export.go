@@ -31,6 +31,7 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 // FillCard checks every adopted quote against its recorded byte span. A JSON
 // card additionally exposes complete attached messages.
 func (s Snapshot) FillCard(card *Card, bodies bool) error {
+	defer publicMessageCard(card)
 	if s.evidence == nil {
 		return nil
 	}
@@ -51,6 +52,12 @@ func (s Snapshot) FillCard(card *Card, bodies bool) error {
 // The context bounds companion reads. Only JSON includes the full request and
 // attachment bodies.
 func (s Snapshot) FillModel(ctx context.Context, m *Model, bodies bool) error {
+	if bodies && s.evidence != nil {
+		if err := s.evidence.preload(s, modelMessageKeys(*m)); err != nil {
+			return err
+		}
+	}
+	defer publicMessageReferences(m)
 	// Each registered view prepares its publication once. The Inbox keeps
 	// its existing evidence verification; Decisions needs this same read.
 	for _, view := range boardViews {
@@ -88,6 +95,46 @@ func (s Snapshot) FillModel(ctx context.Context, m *Model, bodies bool) error {
 		}
 	}
 	return s.EvidenceError()
+}
+
+func modelMessageKeys(m Model) []string {
+	keys := make(map[string]bool)
+	add := func(key string) { keys[key] = true }
+	for _, rows := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
+		for _, row := range rows {
+			add(row.Message.Key)
+		}
+	}
+	for _, row := range m.Inbox.Decided {
+		add(row.replyKey)
+	}
+	for _, row := range m.Inbox.Answered {
+		add(row.ID)
+	}
+	for _, row := range m.Orders {
+		add(row.Key)
+	}
+	lists := [][]Card{m.Historical, m.Forge}
+	for _, col := range m.Columns {
+		lists = append(lists, col.Cards)
+	}
+	for _, cards := range lists {
+		for _, card := range cards {
+			for _, attachment := range card.ModelAttachments {
+				add(attachment.Unit.MessageKey)
+			}
+			for _, attachment := range card.Attachments {
+				add(attachment.Message.Key)
+			}
+		}
+	}
+	out := make([]string, 0, len(keys))
+	for key := range keys {
+		if key != "" {
+			out = append(out, key)
+		}
+	}
+	return out
 }
 
 // CheckQuotes verifies the adopted spans selected for a card or catalogue row.

@@ -27,12 +27,15 @@
           {{range $team.Agents}}<div class="team-agent"><div class="team-agent-line">
             <div class="team-agent-who"><span class="team-agent-name">{{.Handle}}</span><span class="team-model">{{teamRole .}}</span>
               {{if and (ne .Role "lead") (ne .RoleLabel "Coder") .Model}}<span class="team-model">{{.Model}}</span>{{end}}
-              {{if eq .RoleLabel "Coder"}}{{with .ModelIDs}}<span class="team-model">{{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}}</span>{{end}}{{end}}
+              {{if eq .RoleLabel "Coder"}}{{with .ModelIDs}}<span class="team-model">{{range $i, $id := .}}{{if $i}}, {{end}}{{$id}}{{end}}</span>{{end}}{{with .ObservedModel}}<span class="team-observed">{{observedModelText .}}</span>{{end}}{{end}}
               {{if teamAskLine .Waiting}}<span class="team-ask-line">{{teamAskLine .Waiting}}</span>{{end}}
               {{if and (eq .State "unknown") .Why}}<span class="team-model">{{.Why}}</span>{{end}}
             </div>
-            <div class="team-agent-side"><span class="station-word station-{{if .Waiting}}waits{{else}}{{.State}}{{end}}"><span aria-hidden="true">{{if .Waiting}}●{{else}}{{.Glyph}}{{end}}</span> {{teamAgentState .}}</span>{{if $.WriteToken}}{{template "model-change-toggle" .}}{{end}}</div>
-          </div>{{if $.WriteToken}}{{template "model-change-panel" .}}{{end}}</div>{{end}}
+            <div class="team-agent-side"><span class="station-word station-{{if .Waiting}}waits{{else}}{{.State}}{{end}}"><span aria-hidden="true">{{if .Waiting}}●{{else}}{{.Glyph}}{{end}}</span> {{teamAgentState .}}</span>{{if $.WriteToken}}{{template "model-change-toggle" .}}{{end}}
+              {{if and $.WriteToken (not $.AnswerNotice) (canRemoveCoder $team .)}}<button type="button" class="coders-change-open team-coder-remove" data-coder-remove data-session="{{$team.Session}}" data-handle="{{.Handle}}">Ask to remove {{.Handle}}</button>{{end}}</div>
+          </div>
+          {{if and $.WriteToken (not $.AnswerNotice) (canRemoveCoder $team .)}}<div class="team-coder-remove-feedback" data-coder-remove-area><span data-coder-remove-result role="status" aria-live="polite" hidden></span> <button type="button" class="copy" data-coder-remove-thread hidden>Copy thread command</button> <button type="button" class="coders-change-open" data-coder-remove-retry hidden>Ask again</button></div>{{end}}
+          {{if $.WriteToken}}{{template "model-change-panel" .}}{{end}}</div>{{end}}
           {{if eq (teamCoderCount $team.Agents) 0}}<p class="team-small team-no-coders">No coders yet.</p>{{end}}
         </section>
       </aside>

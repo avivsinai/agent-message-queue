@@ -11,6 +11,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 type drainResult struct {
@@ -222,7 +223,11 @@ func writeDrainItemText(item inboxItem, includeBody bool) error {
 		if len(recipe.Labels) > 0 {
 			labels = " --labels " + strings.Join(recipe.Labels, ",")
 		}
-		if err := writeStdout("  Close with: amq reply --id %s --kind %s%s --body @<file>\n", shellQuoteArg(item.ID), recipe.Kind, labels); err != nil {
+		notify := thread.CompletionNotify(recipe.Labels)
+		if notify != "" {
+			notify = " --notify " + notify
+		}
+		if err := writeStdout("  Close with: amq reply --id %s --kind %s%s%s --body @<file>\n", shellQuoteArg(item.ID), recipe.Kind, labels, notify); err != nil {
 			return err
 		}
 	}

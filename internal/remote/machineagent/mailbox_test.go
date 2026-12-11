@@ -9,10 +9,12 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/relay"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
@@ -488,6 +490,63 @@ func TestBuzzAnswerIsPostedIntoTheDMChannel(t *testing.T) {
 	posts, state := f.agentTexts(machineChanA), f.s.finalPostState(in.Event.ID.Hex())
 	if want := []string{"agent: on it", "hi back"}; !slices.Equal(posts, want) || state != finalPostAccepted {
 		t.Fatalf("posts=%q final post %q; want the status reply, then the final", posts, state)
+	}
+}
+
+// A reply must not become a Buzz mention: an unknown name refuses the post,
+// and a known name would ping that member.
+func TestMailboxReplyDoesNotMention(t *testing.T) {
+	f, b := mailboxRoute(t)
+	f.machine(t)
+	in := f.ownerSays(t, machineChanA, "hi")
+	done := f.s.Owner(in)
+	id, prompt := promptOf(t, b)
+	replyAs(t, b.Root, prompt.Header.Thread, id, format.KindStatus, "working with @nobody")
+	f.waitAgentPosts(t, machineChanA, 1)
+	replyAs(t, b.Root, prompt.Header.Thread, id, format.KindAnswer, "done @nobody")
+	waitClosed(t, done)
+	want := []string{"agent: working with @\u2060nobody", "done @\u2060nobody"}
+	if posts := f.agentTexts(machineChanA); !slices.Equal(posts, want) {
+		t.Fatalf("posts=%q; want replies with mentions disabled %q", posts, want)
+	}
+}
+
+// The machine agent's own final texts (command acknowledgements and the
+// like) pass the final path unchanged: only session replies are cleaned.
+func TestMachineFinalTextIsPostedUnchanged(t *testing.T) {
+	f, _ := mailboxRoute(t)
+	f.machine(t)
+	const ack = "Mirror on for claude · proj/alpha @ box."
+	f.s.publishFinal(strings.Repeat("ab", 32), machineChanA, ack)
+	f.waitAgentPosts(t, machineChanA, 1)
+	if posts := f.agentTexts(machineChanA); !slices.Equal(posts, []string{ack}) {
+		t.Fatalf("posts=%q; want the machine text unchanged %q", posts, ack)
+	}
+}
+
+// An oversized reply must reach the owner as a bounded post, not be refused
+// by the Buzz content check on every attempt.
+func TestMailboxOversizedFinalReplyIsCutAndPosted(t *testing.T) {
+	f, b := mailboxRoute(t)
+	f.machine(t)
+	in := f.ownerSays(t, machineChanA, "hi")
+	done := f.s.Owner(in)
+	id, prompt := promptOf(t, b)
+	text := strings.Repeat("é", relay.DefaultMaxOutbound)
+	if got := buzzText(text); !utf8.ValidString(got) {
+		t.Fatal("buzzText split a multi-byte rune at the cut point")
+	}
+	replyAs(t, b.Root, prompt.Header.Thread, id, format.KindAnswer, text)
+	waitClosed(t, done)
+	posts := f.agentTexts(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("%d posts of the oversized reply; want one bounded post (state=%q)", len(posts), f.s.finalPostState(in.Event.ID.Hex()))
+	}
+	if got := posts[0]; len(got) > relay.DefaultMaxOutbound || !utf8.ValidString(got) || !strings.HasSuffix(got, "… (cut; the full answer is in the session)") {
+		t.Fatalf("post len=%d validUTF8=%v suffix=%q; want a valid bounded cut with a session note", len(got), utf8.ValidString(got), got[len(got)-min(len(got), 80):])
+	}
+	if state := f.s.finalPostState(in.Event.ID.Hex()); state != finalPostAccepted {
+		t.Fatalf("final post state=%q; want accepted", state)
 	}
 }
 

@@ -3,10 +3,21 @@ package board
 import (
 	"crypto/sha256"
 	"encoding/base64"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
+
+func actionButtonLabel(action Action, label string) string {
+	if hint := action.ProjectHint(); hint != "" {
+		return label + " (" + hint + ")"
+	}
+	return label
+}
 
 // pageInbox is the Inbox view: the headline sentence, the first viewLimit
 // owner items in the model's order (blocking first, then oldest), and the
@@ -15,7 +26,8 @@ import (
 type pageInbox struct {
 	Headline, More string
 	Count          int
-	Items          []pageInboxItem
+	Items          []inboxTemplateItem
+	Older          *pageOlderObligations
 	Answered       []pageAnswered
 	Decided        []pageDecided
 	DecidedWindow  string
@@ -27,6 +39,26 @@ type pageInbox struct {
 	MaxAge  string
 	// shown holds the anchors of the rendered items.
 	shown map[string]bool
+}
+
+type inboxTemplateItem struct {
+	pageInboxItem
+	WriteToken  string
+	AnswerLimit string
+}
+
+type pageOlderObligations struct {
+	Window       string
+	Total        int
+	Owner        []inboxTemplateItem
+	Live         int
+	OffOrDormant int
+	Unknown      int
+	Agents       []OlderAgent
+}
+
+func newInboxTemplateItem(it OwnerItem, now time.Time, writeToken string, answerLimit string) inboxTemplateItem {
+	return inboxTemplateItem{pageInboxItem: buildInboxItem(it, now), WriteToken: writeToken, AnswerLimit: answerLimit}
 }
 
 // pageAnswered is one closed-history row: the chosen words, when, and the
@@ -90,6 +122,7 @@ type pageInboxItem struct {
 	// the row shows "Open pull request" instead of copy buttons.
 	Link    string
 	Options []pageOption
+	Audit   *pageOwnerAudit
 	IfLater string
 	// Buttons are the visible copy actions: one per option, the recommended
 	// first, then the free answer; a request without answers shows its read
@@ -111,6 +144,17 @@ type pageOption struct {
 }
 
 type pageButton struct{ Label, Command string }
+
+type pageOwnerAudit struct {
+	Task, ReviewedEvent string
+	Findings            []pageOwnerAuditFinding
+}
+
+type pageOwnerAuditFinding struct {
+	Number, Index int
+	Label, Link   string
+	Summary       string
+}
 
 type pageMail struct {
 	ID, Session, Counts string
@@ -146,7 +190,7 @@ func buildDecidedPage(rec DecidedRecord, now time.Time) pageDecided {
 		pd.OverruleKey = rec.ID
 	}
 	for _, a := range rec.Overrule {
-		pd.Buttons = append(pd.Buttons, pageButton{Label: a.Label, Command: a.Command})
+		pd.Buttons = append(pd.Buttons, pageButton{Label: actionButtonLabel(a, a.Label), Command: a.Command})
 		pd.Commands = append(pd.Commands, a)
 	}
 	if rec.Read != nil {
@@ -164,7 +208,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 			blocking++
 		}
 		if i < viewLimit {
-			item := buildInboxItem(it, now)
+			item := newInboxTemplateItem(it, now, "", answerTextLimit())
 			p.shown[item.ID] = true
 			p.Items = append(p.Items, item)
 		}
@@ -202,6 +246,13 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 	for _, mail := range inbox.Mail {
 		pm := pageMail{ID: inboxAnchor("mail/" + mail.Session), Session: clean(sessionLabel(mail.Session)), Counts: pluralize(mail.Unread, "unread message") + ", oldest " + age(seconds(mail.OldestAgeSeconds)), Read: mail.Read}
 		p.Mail = append(p.Mail, pm)
+	}
+	if inbox.Older != nil {
+		older := &pageOlderObligations{Window: formatConfiguredDuration(inbox.Older.Window), Total: inbox.Older.Total, Live: inbox.Older.Live, OffOrDormant: inbox.Older.OffOrDormant, Unknown: inbox.Older.Unknown, Agents: inbox.Older.Agents}
+		for _, it := range inbox.Older.Owner {
+			older.Owner = append(older.Owner, newInboxTemplateItem(it, now, "", answerTextLimit()))
+		}
+		p.Older = older
 	}
 	if inbox.OldMail != nil {
 		om := &pageOldMail{
@@ -258,6 +309,28 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 	if it.question != nil && it.Read != nil {
 		pi.QuestionKey = it.ID
 		pi.CheckThread = it.Read.Command
+	}
+	if it.Audit != nil {
+		pi.Audit = &pageOwnerAudit{Task: it.Audit.Task, ReviewedEvent: it.Audit.ReviewedEvent}
+		reviewLink := ""
+		if it.Audit.review != nil {
+			reviewLink = "review?event=" + url.QueryEscape(it.Audit.ReviewedEvent) + "&session=" + url.QueryEscape(it.Audit.Session)
+		}
+		for _, finding := range it.Audit.Findings {
+			brief := "Not in the brief"
+			if finding.InBrief {
+				brief = "The brief asked for this"
+			}
+			name, _ := reviewaudit.MissName(finding.Miss)
+			label := finding.Severity + " / " + name + " · " + brief
+			pi.Audit.Findings = append(pi.Audit.Findings, pageOwnerAuditFinding{Number: finding.Index + 1, Index: finding.Index, Label: label, Link: reviewLink, Summary: finding.Summary})
+		}
+		if it.question != nil {
+			answer := it.question.copy("complete: review audit", format.KindDecision, "Owner review dispositions.")
+			answer.Argv = append(answer.Argv, "--labels", "done", "--context", "@dispositions.json")
+			answer.Command += " --labels done --context @dispositions.json"
+			it.Answer = []Action{answer}
+		}
 	}
 	pi.Prefix, pi.Title = commitPrefix(cleanTitle(it.Title))
 	if pi.Title == "" {
@@ -323,7 +396,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		if len(it.Options) > 0 {
 			label = "Copy free answer"
 		}
-		pi.Buttons = append(pi.Buttons, pageButton{Label: label, Command: a.Command})
+		pi.Buttons = append(pi.Buttons, pageButton{Label: actionButtonLabel(a, label), Command: a.Command})
 		pi.Commands = append(pi.Commands, a)
 	}
 	pi.Commands = append(pi.Commands, acknowledge...)

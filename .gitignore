@@ -4,6 +4,7 @@
 /amq-bridge
 /amq-acp
 /.agent-mail/
+.amq-cli-test-home-*/
 /bin/
 /dist/
 *.exe

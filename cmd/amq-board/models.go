@@ -113,6 +113,7 @@ func modelsPublishedAt(opts modelsOptions, state board.Snapshot, cfg board.FileC
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
 		return exitGeneral
 	}
+	now = state.SourceObservedAt(fresh)
 	if err := state.EvidenceError(); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
 		return exitGeneral

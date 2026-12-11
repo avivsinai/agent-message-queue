@@ -18,6 +18,7 @@ var teamPageFuncs = template.FuncMap{
 	"teamRole":       teamRoleLine,
 	"teamAskLine":    teamAskLine,
 	"teamAgentState": teamAgentStateWord,
+	"canRemoveCoder": teamCanRemoveCoder,
 	"teamMessages":   func(count int) string { return teamCountLabel(count, "message") },
 	"teamThreads":    func(count int) string { return teamCountLabel(count, "AMQ thread") },
 	"teamTimeline":   func(conversation TeamConversation) []TeamTimelineEntry { return conversation.events },
@@ -55,22 +56,23 @@ type TeamSessionPage struct {
 }
 
 type teamAgentFace struct {
-	Handle       string                 `json:"handle"`
-	Role         string                 `json:"role"`
-	RoleLabel    string                 `json:"-"`
-	Directory    string                 `json:"cwd"`
-	Model        string                 `json:"model"`
-	Harness      string                 `json:"harness,omitempty"`
-	State        string                 `json:"state"`
-	StateWord    string                 `json:"-"`
-	Glyph        string                 `json:"-"`
-	Why          string                 `json:"state_why,omitempty"`
-	Activity     *presence.HookActivity `json:"activity,omitempty"`
-	Spend        *Usage                 `json:"spend,omitempty"`
-	Waiting      []TeamOwnerQuestion    `json:"-"`
-	ModelIDs     []string               `json:"model_ids,omitempty"`
-	ModelRequest *CoderModelRequest     `json:"model_request,omitempty"`
-	ModelChange  *CoderRow              `json:"-"`
+	Handle        string                 `json:"handle"`
+	Role          string                 `json:"role"`
+	RoleLabel     string                 `json:"-"`
+	Directory     string                 `json:"cwd"`
+	Model         string                 `json:"model"`
+	Harness       string                 `json:"harness,omitempty"`
+	State         string                 `json:"state"`
+	StateWord     string                 `json:"-"`
+	Glyph         string                 `json:"-"`
+	Why           string                 `json:"state_why,omitempty"`
+	Activity      *presence.HookActivity `json:"activity,omitempty"`
+	Spend         *Usage                 `json:"spend,omitempty"`
+	Waiting       []TeamOwnerQuestion    `json:"-"`
+	ModelIDs      []string               `json:"model_ids,omitempty"`
+	ObservedModel *ObservedModel         `json:"observed_model,omitempty"`
+	ModelRequest  *CoderModelRequest     `json:"model_request,omitempty"`
+	ModelChange   *CoderRow              `json:"-"`
 }
 
 func teamSessionID(session string) string {

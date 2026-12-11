@@ -471,3 +471,172 @@ func TestModelHistoryFixOfDoesNotCrossSessionRoots(t *testing.T) {
 		}
 	}
 }
+
+func modelHistoryTaskForSeat(tasks []ModelTask, id, seat string) *ModelTask {
+	for i := range tasks {
+		if tasks[i].Task == id && tasks[i].Seat == seat {
+			return &tasks[i]
+		}
+	}
+	return nil
+}
+
+func TestModelHistoryDiagnosticsKeepReviewLineageInSession(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	modelHistoryEvent(t, &state, created, "r-alpha-note", "alpha", "alpha-lead", "review_response", 31, modelHistoryReview("t-shared-note", "fix", 1, false), "task:t-shared-note")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#r-alpha-note", "/session-roots/alpha", "alpha")
+	modelHistoryEvent(t, &state, created, "a-beta-note", "beta", "beta-lead", "status", 32, map[string]any{"event": "audited", "task": "t-shared-note", "sha": strings.Repeat("b", 40)})
+	modelHistorySetScope(t, &state, state.BaseRoot+"#a-beta-note", "/session-roots/beta", "beta")
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewNote := false
+	for _, note := range history.Report.Notes {
+		if strings.HasPrefix(note, "delivery_missing=") {
+			t.Fatalf("alpha review marked beta placeholder as reviewed lineage: %v", history.Report.Notes)
+		}
+		reviewNote = reviewNote || strings.HasPrefix(note, "review_before_delivery=1:")
+	}
+	if !reviewNote {
+		t.Fatalf("canonical review-before-delivery diagnosis is missing: %v", history.Report.Notes)
+	}
+}
+
+func TestModelHistoryAuditJoinsThroughDeliveryCopy(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-audit-copy", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-audit-copy", sha, "S"), "task:t-audit-copy")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-audit-copy", "/session-roots/alpha", "alpha")
+	modelHistoryEvent(t, &state, created, "a-audit-copy", "beta", "beta-lead", "status", 31, map[string]any{"event": "audited", "task": "t-audit-copy", "sha": sha})
+	audit := modelHistorySetScope(t, &state, state.BaseRoot+"#a-audit-copy", "/session-roots/beta", "beta")
+	audit.Copies = []MessageCopy{{Root: "/session-roots/beta", Session: "beta"}, {Root: "/session-roots/alpha", Session: "alpha"}}
+	state.Messages[audit.Key] = audit
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task := modelHistoryTaskForSeat(history.Tasks, "t-audit-copy", "alpha-1"); task == nil || !task.Audited {
+		t.Fatalf("copied audit did not mark alpha delivery: %+v", history.Tasks)
+	}
+	for _, task := range history.Tasks {
+		if task.Task == "t-audit-copy" && task.DeliveredAt == nil {
+			t.Fatalf("copied audit created an orphan in another session: %+v", history.Tasks)
+		}
+	}
+}
+
+func TestModelHistoryAuditJoinSkipsMismatchedSHA(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-audit-sha-alpha", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-audit-sha", sha, "S"), "task:t-audit-sha")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-audit-sha-alpha", "/session-roots/alpha", "alpha")
+	modelHistoryEvent(t, &state, created, "d-audit-sha-beta", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-audit-sha", strings.Repeat("b", 40), "M"), "task:t-audit-sha")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-audit-sha-beta", "/session-roots/beta", "beta")
+	modelHistoryEvent(t, &state, created, "a-audit-sha", "beta", "beta-lead", "status", 32, map[string]any{"event": "audited", "task": "t-audit-sha", "sha": sha})
+	audit := modelHistorySetScope(t, &state, state.BaseRoot+"#a-audit-sha", "/session-roots/beta", "beta")
+	audit.Copies = append(audit.Copies, MessageCopy{Root: "/session-roots/alpha", Session: "alpha"})
+	state.Messages[audit.Key] = audit
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha, beta := modelHistoryTaskForSeat(history.Tasks, "t-audit-sha", "alpha-1"), modelHistoryTaskForSeat(history.Tasks, "t-audit-sha", "beta-1")
+	if alpha == nil || !alpha.Audited || beta == nil || beta.Audited {
+		t.Fatalf("audit did not skip the canonical SHA mismatch: %+v", history.Tasks)
+	}
+}
+
+func TestModelHistoryLateAuditJoinsThroughDeliveryCopy(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-audit-late", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-audit-late", sha, "S"), "task:t-audit-late")
+	modelHistorySetScope(t, &state, state.BaseRoot+"#d-audit-late", "/session-roots/alpha", "alpha")
+	modelHistoryEvent(t, &state, created, "a-audit-late", "beta", "beta-lead", "status", 100, map[string]any{"event": "audited", "task": "t-audit-late", "sha": sha})
+	audit := modelHistorySetScope(t, &state, state.BaseRoot+"#a-audit-late", "/session-roots/beta", "beta")
+	audit.Copies = append(audit.Copies, MessageCopy{Root: "/session-roots/alpha", Session: "alpha"})
+	state.Messages[audit.Key] = audit
+	history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task := modelHistoryTaskForSeat(history.Tasks, "t-audit-late", "alpha-1"); task == nil || !task.Audited {
+		t.Fatalf("late copied audit lost the retained delivery: %+v", history.Tasks)
+	}
+	if len(history.Tasks) != 1 {
+		t.Fatalf("late copied audit created a placeholder: %+v", history.Tasks)
+	}
+}
+
+func TestModelHistoryCopiedAuditSettlesOneDeliveryInStableOrder(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		copies []string
+	}{{name: "alpha first", copies: []string{"gamma", "alpha", "beta"}}, {name: "beta first", copies: []string{"beta", "gamma", "alpha"}}} {
+		t.Run(test.name, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			sha := strings.Repeat("a", 40)
+			modelHistoryEvent(t, &state, created, "d-audit-alpha", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-audit-order", sha, "S"), "task:t-audit-order")
+			modelHistorySetScope(t, &state, state.BaseRoot+"#d-audit-alpha", "/session-roots/alpha", "alpha")
+			modelHistoryEvent(t, &state, created, "d-audit-beta", "beta", "beta-1", "handoff", 31, modelHistoryDelivery("t-audit-order", sha, "M"), "task:t-audit-order")
+			modelHistorySetScope(t, &state, state.BaseRoot+"#d-audit-beta", "/session-roots/beta", "beta")
+			modelHistoryEvent(t, &state, created, "a-audit-order", "gamma", "gamma-lead", "status", 32, map[string]any{"event": "audited", "task": "t-audit-order", "sha": sha})
+			audit := modelHistorySetScope(t, &state, state.BaseRoot+"#a-audit-order", "/session-roots/gamma", "gamma")
+			audit.Copies = nil
+			for _, session := range test.copies {
+				audit.Copies = append(audit.Copies, MessageCopy{Root: "/session-roots/" + session, Session: session})
+			}
+			state.Messages[audit.Key] = audit
+			history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+			if err != nil {
+				t.Fatal(err)
+			}
+			audited := 0
+			for _, task := range history.Tasks {
+				if task.Audited {
+					audited++
+				}
+				if task.DeliveredAt == nil {
+					t.Fatalf("unmatched canonical audit made a placeholder: %+v", history.Tasks)
+				}
+			}
+			alpha, beta := modelHistoryTaskForSeat(history.Tasks, "t-audit-order", "alpha-1"), modelHistoryTaskForSeat(history.Tasks, "t-audit-order", "beta-1")
+			if audited != 1 || alpha == nil || !alpha.Audited || beta == nil || beta.Audited {
+				t.Fatalf("audit assignment is not stable and singular: %+v", history.Tasks)
+			}
+		})
+	}
+}
+
+func TestModelHistoryLegacyAndCurrentScopesProjectSamePublicHistory(t *testing.T) {
+	projections := map[bool]string{}
+	for _, legacy := range []bool{true, false} {
+		state, created := modelHistoryFixture(t)
+		modelHistoryEvent(t, &state, created, "d-legacy-scope", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-legacy-scope", strings.Repeat("a", 40), "S"), "task:t-legacy-scope")
+		modelHistoryEvent(t, &state, created, "r-legacy-scope", "beta", "beta-lead", "review_response", 31, modelHistoryReview("t-legacy-scope", "pass", 1, false), "task:t-legacy-scope")
+		if !legacy {
+			modelHistorySetScope(t, &state, state.BaseRoot+"#d-legacy-scope", "/session-roots/alpha", "alpha")
+			modelHistorySetScope(t, &state, state.BaseRoot+"#r-legacy-scope", "/session-roots/beta", "beta")
+		}
+		history, err := state.ModelHistory(created.Add(10*time.Minute), created.Add(90*time.Minute))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if task := modelHistoryTaskForSeat(history.Tasks, "t-legacy-scope", "alpha-1"); task == nil || task.FinalVerdict != nil {
+			t.Fatalf("review crossed old or current session scopes: legacy=%t tasks=%+v", legacy, history.Tasks)
+		}
+		// Each fixture has a different temporary checkout path. It is not part
+		// of the legacy session-scope behavior under test.
+		for i := range history.Tasks {
+			history.Tasks[i].Repo = nil
+		}
+		raw, err := json.Marshal(history)
+		if err != nil {
+			t.Fatal(err)
+		}
+		projections[legacy] = string(raw)
+	}
+	if projections[true] != projections[false] {
+		t.Fatalf("legacy and current public projections differ:\nlegacy=%s\ncurrent=%s", projections[true], projections[false])
+	}
+}

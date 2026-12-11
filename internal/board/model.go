@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // Schema names the JSON face.
@@ -15,9 +16,16 @@ const Schema = "amq/board/v3"
 // MarshalJSON publishes usage aggregates without the native session IDs
 // retained in the private snapshot for Floor evidence.
 func (m Model) MarshalJSON() ([]byte, error) {
+	m = publicPathModel(m)
 	m.Usage = publicUsageView(m.Usage)
 	type publicModel Model
 	return json.Marshal(publicModel(m))
+}
+
+// OwnerAuditSettings controls manual owner-audit proposals. Disabled is the default.
+type OwnerAuditSettings struct {
+	Enabled     bool
+	MaxFindings int
 }
 
 // Config holds the board's display settings.
@@ -46,6 +54,7 @@ type Config struct {
 	// DialogWait is how long an open prompt marker must wait before the
 	// floor problem and the blocking Inbox row appear.
 	DialogWait time.Duration
+	OwnerAudit OwnerAuditSettings
 }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the
@@ -55,7 +64,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
 }
 
 // NamedResult is one source's read, in source order.
@@ -81,8 +90,8 @@ type Input struct {
 
 // Model is the board: what every face renders.
 type Model struct {
-	// BaseRoot pins a copy command to the authenticated queue, never the
-	// shell where its reader happens to run.
+	// BaseRoot identifies the authenticated queue. Public copy commands resolve
+	// it from the owner's project folder instead of exposing its absolute path.
 	BaseRoot string `json:"-"`
 	// Known contains resolved bead statuses so stopped-seat notices can
 	// draft moves only for work a bead source proves is still open.
@@ -104,7 +113,10 @@ type Model struct {
 	Asks []Ask `json:"asks"`
 	// openWork records every non-human open todo and review_request obligation
 	// (timed or untimed) so idle-seat and silence checks see active work.
-	openWork     []openWorkAsk
+	openWork []openWorkAsk
+	// obligations is the retained reduction used by Requests and the folded
+	// older-obligation presentation. It never becomes current open work.
+	obligations  map[string][]*thread.Obligation
 	requestedPRs map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
 	reviewedPRs  map[string]amqPRReview // Open PR refs with AMQ review_response observations.
 	// UnreachableRequesters groups the asks whose requester project cannot
@@ -137,9 +149,10 @@ type Model struct {
 	Projects    *ProjectSet `json:"projects,omitempty"`
 	GeneratedAt time.Time   `json:"generated_at"`
 	Version     string      `json:"version"`
-	Dir         string      `json:"dir"`
-	Project     string      `json:"project,omitempty"`
-	Sessions    []string    `json:"sessions"`
+	// Dir is private routing evidence. Public faces use projectLabel instead.
+	Dir      string   `json:"-"`
+	Project  string   `json:"project,omitempty"`
+	Sessions []string `json:"sessions"`
 	// LaunchSessions carries managed launch facts for team actions.
 	LaunchSessions []SessionInfo `json:"launch_sessions,omitempty"`
 	Sources        []SourceView  `json:"sources"`
@@ -151,6 +164,9 @@ type Model struct {
 	Roster     []RosterSession     `json:"roster"`
 	RosterNote string              `json:"roster_note,omitempty"`
 	Usage      *UsageView          `json:"usage,omitempty"`
+	// usageMeasuredAt is the acquisition clock for the usage view. It is
+	// private check evidence; zero means the read's age is unknown.
+	usageMeasuredAt time.Time
 	// MachineHistoryData is local-only history. It contains source attribution
 	// and must never enter project JSON. MachineHistory is its safe projection.
 	MachineHistoryData *usage.HistoryViewSnapshot `json:"-"`
@@ -202,13 +218,15 @@ type SourceView struct {
 	// ReadFailed says the read of this source failed in this pass (for
 	// several homes, at least one home read failed); its cards may be from
 	// an earlier pass or absent.
-	ReadFailed bool      `json:"read_failed,omitempty"`
-	HomeAbsent bool      `json:"home_absent,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	Partial    bool      `json:"partial"`
-	Coverage   Coverage  `json:"coverage"`
-	ObservedAt time.Time `json:"observed_at"`
-	Version    string    `json:"version,omitempty"`
+	ReadFailed         bool      `json:"read_failed,omitempty"`
+	HomeAbsent         bool      `json:"home_absent,omitempty"`
+	Detail             string    `json:"detail,omitempty"`
+	Partial            bool      `json:"partial"`
+	Coverage           Coverage  `json:"coverage"`
+	ObservedAt         time.Time `json:"observed_at"`
+	Version            string    `json:"version,omitempty"`
+	unboundClaudeLists []ClaudeUnboundList
+	baseRoot           string
 }
 
 // ColumnView is one attention column.
@@ -347,10 +365,12 @@ type RosterAgent struct {
 	ReadySessionID string `json:"-"`
 }
 
-// MarshalJSON leaves private harness hook facts available in memory while
-// keeping the native session ID out of the public roster.
+// MarshalJSON keeps private harness hook facts and the launch working directory
+// available in memory without publishing them. Snapshot.Input keeps the
+// original roster for identity joins and later projections.
 func (a RosterAgent) MarshalJSON() ([]byte, error) {
 	a.HookActivity = publicHookActivity(a.HookActivity)
+	a.Cwd = ""
 	type publicRosterAgent RosterAgent
 	return json.Marshal(publicRosterAgent(a))
 }
@@ -416,7 +436,7 @@ func Build(in Input) Model {
 		r := nr.Result
 		m.Sources = append(m.Sources, SourceView{
 			Name: nr.Name, Feeds: r.Feeds, Status: r.Status, ReadFailed: r.ReadFailed, HomeAbsent: r.HomeAbsent, Detail: r.Detail, Partial: r.Coverage.Partial(),
-			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version,
+			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version, unboundClaudeLists: r.UnboundClaudeLists,
 		})
 		observed[nr.Name] = r.ObservedAt
 		if nr.Name == "amq" {
@@ -526,8 +546,8 @@ func Build(in Input) Model {
 	return m
 }
 
-// amqRoutes are the session roots and the .amqrc peer projects of the AMQ
-// context, which every copy command routes by.
+// amqRoutes are the session roots and .amqrc peer projects used to build
+// commands. Public commands expose only named routes, never absolute roots.
 func amqRoutes(amqCtx *AMQContext) (map[string]string, map[string]bool) {
 	sessionPaths := map[string]string{}
 	peers := map[string]bool{}
@@ -666,9 +686,9 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 				add(a, true)
 			}
 		}
-		add(ShowThread(sessionPaths[o.OwnerSession], o.Thread))
+		add(ShowThread(sessionPaths[o.OwnerSession], o.OwnerSession, o.Thread))
 		if it.Owner.Kind == OwnerAgent && it.Owner.Session != "" {
-			add(MessageAgent(sessionPaths[it.Owner.Session], it.Owner.Session, it.Owner.Handle))
+			add(MessageAgent(sessionPaths[""], it.Owner.Session, it.Owner.Handle))
 		}
 	}
 	for _, it := range items {

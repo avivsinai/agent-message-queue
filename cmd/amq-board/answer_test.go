@@ -40,6 +40,8 @@ type answerFixture struct {
 	actor        string
 	sourceRoster []board.RosterEntry
 	useAMQRead   bool
+	// reviewedEvent binds the fake audit question to a real CLI-sent review.
+	reviewedEvent string
 }
 
 func buildAnswerCLI(t *testing.T) string {
@@ -113,10 +115,10 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		agents = "asker,user"
 	}
 	f.run("init", "--root", base, "--agents", agents)
+	if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if sourceOnlyWorker {
-		if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.Mkdir(filepath.Join(dir, ".amq"), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -147,6 +149,20 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 			recipients = "user,asker"
 		}
 		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", recipients, "--kind", "decision", "--body", "Went with Later", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}],"decided":"Later","door":"two-way","undo":"move the date back"}}`, "--json"}
+	} else if scenario == "owner_audit" {
+		document := ownerAuditTestDocument()
+		reviewContext := `{"event":"reviewed","task":"demo-1","verdict":"fix","round":1,"findings":[{"sev":"high","miss":"X1","in_brief":true,"summary":"` + ownerAuditSummaryForHTML + `"},{"sev":"med","miss":"X2","in_brief":false}],"false_done":false}`
+		reviewRaw := f.run("send", "--from-session", "source", "--session", "source", "--me", "asker", "--to", "worker", "--kind", "review_response", "--thread", "review-task", "--labels", "task:demo-1", "--body", "Finding 1: the changed branch has no test.\nFinding 2: an unavailable source must not produce an empty audit.", "--context", reviewContext, "--json")
+		var review struct{ ID string }
+		if err := json.Unmarshal(reviewRaw, &review); err != nil {
+			t.Fatal(err)
+		}
+		f.reviewedEvent = review.ID
+		document.Batch.ReviewedEvent = review.ID
+		document.Batch.Session = "source"
+		document = board.NewOwnerAuditQuestion(document.Batch)
+		context, _ := json.Marshal(document.Context)
+		openerArgs = []string{"send", "--from-session", "source", "--session", "owner", "--me", "asker", "--to", "user", "--kind", "question", "--subject", document.Subject, "--labels", board.OwnerAuditLabel, "--body", document.QuestionText, "--thread", "publish", "--context", string(context), "--json"}
 	} else {
 		openerArgs = []string{"send", "--from-session", openerFromSession, "--session", openerToSession, "--me", "asker", "--to", "user", "--kind", "question", "--body", "When?", "--thread", "publish", "--context", `{"decision":{"options":[{"label":"Today"},{"label":"Later"}]}}`, "--json"}
 	}
@@ -228,6 +244,9 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 	if history.Status != board.StatusOK {
 		t.Fatalf("history: %s", history.Detail)
 	}
+	if scenario == "owner_audit" {
+		f.sourceRoster = append(f.sourceRoster, board.RosterEntry{Session: "source", Handle: "asker", Role: "lead"})
+	}
 	amqResult.Roster = append(amqResult.Roster, f.sourceRoster...)
 	if len(f.sourceRoster) > 0 && amqResult.AMQ == nil {
 		amqResult.AMQ = &board.AMQContext{BaseRoot: store.BaseRoot, Sessions: []board.SessionInfo{{Path: store.BaseRoot}}}
@@ -283,7 +302,18 @@ func newAnswerFixture(t *testing.T, exe, replyStartedURL string, opts ...func(*a
 }
 
 func (f *answerFixture) request(body string) *http.Request {
-	key, _ := json.Marshal(f.key)
+	selection := f.key
+	for _, item := range f.model.Inbox.Items {
+		if strings.HasSuffix(item.ID, "#"+f.opener) {
+			selection = item.ID
+		}
+	}
+	for _, item := range f.model.Inbox.Decided {
+		if strings.HasSuffix(item.ID, "#"+f.opener) {
+			selection = item.ID
+		}
+	}
+	key, _ := json.Marshal(selection)
 	r := httptest.NewRequest("POST", "http://"+actionHost+"/read/actions", strings.NewReader(strings.ReplaceAll(body, `"$ITEM"`, string(key))))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Origin", "http://"+actionHost)
@@ -308,6 +338,60 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 }
 
 // A board started by a seat must refuse owner answers before delivery.
+func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
+	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
+	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
+	state := board.Snapshot{Messages: map[string]board.Message{
+		a + "#" + id: {Key: a + "#" + id, ID: id},
+		b + "#" + id: {Key: b + "#" + id, ID: id},
+	}}
+	public := board.PublicMessageKey(a + "#" + id)
+	for _, action := range []string{"answer", "overrule", "withdraw-order"} {
+		t.Run(action, func(t *testing.T) {
+			_, err := planOwnerMessage("/r/base", state, board.Model{}, board.AnswerRequest{Action: action, Item: public})
+			if err == nil || !strings.Contains(err.Error(), "message not found") {
+				t.Fatalf("ambiguous public key reached owner planning: %v", err)
+			}
+		})
+	}
+}
+
+func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail","obligation_max_age":"1ns"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := board.DefaultConfig()
+	cfg.ObligationMaxAge = "1ns"
+	model := state.ProjectFresh(cfg, time.Now(), "test", f.store.Freshness())
+	publicKey := board.PublicMessageKey(f.key)
+	if model.Inbox.Older == nil || len(model.Inbox.Older.Owner) != 1 || model.Inbox.Older.Owner[0].ID != publicKey {
+		t.Fatalf("older owner projection = %+v", model.Inbox.Older)
+	}
+	result := submitAnswer(t.Context(), f.store, f.env, state, board.AnswerRequest{Action: "answer", Item: publicKey, Option: "Later"}, func(context.Context) bool { return true })
+	if result.ID == "" {
+		t.Fatalf("older public-key answer failed: %+v", result)
+	}
+	raw := f.run("thread", "--root", filepath.Join(f.store.BaseRoot, "owner"), "--id", "publish", "--agents", "user", "--include-body", "--json")
+	var entries []thread.Entry
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		t.Fatal(err)
+	}
+	answered := false
+	for _, entry := range entries {
+		if entry.Kind == "answer" && entry.From == thread.HumanHandle {
+			answered = true
+		}
+	}
+	if !answered {
+		t.Fatalf("older public-key answer was not delivered: %s", raw)
+	}
+}
+
 func TestOwnerAnswerRefusesSeatActor(t *testing.T) {
 	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) { f.actor = "asker" })
 	page := httptest.NewRecorder()
@@ -620,10 +704,13 @@ func TestAnswerReceiptBelongsToExactAnswer(t *testing.T) {
 	}
 	byID := map[string]board.AnsweredItem{}
 	for _, item := range next.Project(board.DefaultConfig(), now, "test").Inbox.Answered {
-		byID[item.ID] = item
+		separator := strings.LastIndexByte(item.ID, '#')
+		if separator < 0 {
+			t.Fatalf("public answered ID has no message separator: %q", item.ID)
+		}
+		byID[item.ID[separator+1:]] = item
 	}
-	base := filepath.Dir(f.rootDir)
-	if len(byID) != 2 || byID[base+"#"+first].ReadBy != "" || byID[base+"#"+second].ReadBy != "asker" {
+	if len(byID) != 2 || byID[first].ReadBy != "" || byID[second].ReadBy != "asker" {
 		t.Fatalf("read evidence did not stay with the answer it describes: %+v", byID)
 	}
 }
@@ -642,7 +729,7 @@ func TestOwnerOverruleRecheckUsesDirectParent(t *testing.T) {
 	})
 	var first *board.DecidedRecord
 	for i := range f.model.Inbox.Decided {
-		if f.model.Inbox.Decided[i].ID == f.key {
+		if strings.HasSuffix(f.model.Inbox.Decided[i].ID, "#"+f.opener) {
 			first = &f.model.Inbox.Decided[i]
 		}
 	}
@@ -828,8 +915,11 @@ func TestOwnerAnswerAndOverruleRefusalsLeaveMailAlone(t *testing.T) {
 // commands as its static fallback.
 func TestOwnerOverrulePageRendersLiveAndStaticControls(t *testing.T) {
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
+	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].ID == f.key || strings.Contains(f.model.Inbox.Decided[0].ID, f.rootDir) {
+		t.Fatal("decision fixture did not project an opaque public selection key")
+	}
 	page := f.serve(httptest.NewRequest("GET", "http://"+actionHost+"/read/", nil)).Body.String()
-	for _, want := range []string{`data-overrule="` + f.key + `"`, `data-overrule-option="Today"`, "Overrule: choose Today"} {
+	for _, want := range []string{`data-overrule="` + f.model.Inbox.Decided[0].ID + `"`, `data-overrule-option="Today"`, "Overrule: choose Today"} {
 		if !strings.Contains(page, want) {
 			t.Errorf("live page lacks %q", want)
 		}

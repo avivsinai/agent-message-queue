@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -271,6 +272,13 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	var idleSeats []Station
 	var idleLabels []string
 	seenIdleLabel := map[string]bool{}
+	recordIdle := func(st Station, seat string) {
+		idleSeats = append(idleSeats, st)
+		if !seenIdleLabel[seat] {
+			seenIdleLabel[seat] = true
+			idleLabels = append(idleLabels, seat)
+		}
+	}
 	for _, st := range m.Stations {
 		seat := st.Handle
 		if st.HandleSessions == 0 && st.Session != "" {
@@ -314,22 +322,16 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			} else if owed := len(openWorkForSeat(m, st)); owed > 0 {
 				add(st, ProblemSeatAtLimit, "", fmt.Sprintf("%s is at its plan limit and owes %d open request(s)", seat, owed))
 			}
+		case StationWorking:
+			hasStarted, hasReady := seatCardState(cards, st)
+			if seatIdleForPull(m, st, hasStarted, hasReady, cfg, readyGrace, now) {
+				recordIdle(st, seat)
+			}
 		case StationQuiet, StationOff, StationNotMeasured:
 			// A free seat has no card in progress. A seat whose work is not
 			// measured never reads as neglecting ready work; its unread-mail
 			// stall, above, is evidence by itself.
-			hasStarted := seatHoldsTrackerCard(cards, st.Handle)
-			hasReady := false
-			for _, id := range st.Now {
-				if card, ok := cards[id]; ok {
-					switch card.Stage {
-					case StageInProgress:
-						hasStarted = true
-					case StageReady:
-						hasReady = true
-					}
-				}
-			}
+			hasStarted, hasReady := seatCardState(cards, st)
 			for _, id := range st.Now {
 				card, ok := cards[id]
 				if !ok {
@@ -351,16 +353,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 					}
 				}
 			}
-			availableBuilder := st.Role != "lead" && st.Role != "coordinator" && st.Role != "reviewer"
-			if availableBuilder && st.Wake.Live && (st.State == StationQuiet || st.State == StationNotMeasured) && st.Eligible == 0 && !hasStarted && !hasReady && !hasOpenWork(m, st) && !st.hasProvenDoorbellWork() {
-				idleSeats = append(idleSeats, st)
-				if !seenIdleLabel[seat] {
-					seenIdleLabel[seat] = true
-					idleLabels = append(idleLabels, seat)
-				}
+			if seatIdleForPull(m, st, hasStarted, hasReady, cfg, readyGrace, now) {
+				recordIdle(st, seat)
 			}
 		}
-		if silent, ok := checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now); ok {
+		for _, silent := range checkSeatSilentOnWork(m, st, seat, dialogSeat, cards, cfg, now) {
 			silent.Text += ownerWithdrawalAction(silent.Request, st, m.openWork)
 			if silent.CardID != "" && silent.Request == "" {
 				if added := add(st, ProblemSeatSilentOnWork, silent.CardID, silent.Text); added != nil {
@@ -383,7 +380,11 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 				if dispatchNext {
 					remedy = "Run `amq dispatch next`"
 				}
-				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, st.State.Title(), cleanTitle(top.Title), remedy))
+				stateLabel := st.State.Title()
+				if st.State == StationWorking {
+					stateLabel = "idle"
+				}
+				add(st, ProblemIdleSeatReadyWork, top.ID, fmt.Sprintf("%s is %s with no active work while ready work waits: %s (%s)", seat, stateLabel, cleanTitle(top.Title), remedy))
 			}
 		} else if beadsSourceHealthy(m.Sources) {
 			slices.Sort(idleLabels)
@@ -630,6 +631,44 @@ func hasOpenWork(m Model, st Station) bool {
 	return len(openWorkForSeat(m, st)) > 0
 }
 
+func seatCardState(cards map[string]*Card, st Station) (hasStarted, hasReady bool) {
+	hasStarted = seatHoldsTrackerCard(cards, st.Handle)
+	for _, id := range st.Now {
+		if card, ok := cards[id]; ok {
+			switch card.Stage {
+			case StageInProgress:
+				hasStarted = true
+			case StageReady:
+				hasReady = true
+			}
+		}
+	}
+	return hasStarted, hasReady
+}
+
+// seatIdleForPull reports whether a live builder holds no card, unread mail,
+// open request, or active turn and is eligible to pull ready work. A measured
+// Working seat qualifies once its latest non-presence evidence is at least
+// readyGrace old; in_progress_not_worked keeps LivenessWindow.
+func seatIdleForPull(m Model, st Station, hasStarted, hasReady bool, cfg Config, readyGrace time.Duration, now time.Time) bool {
+	availableBuilder := st.Role != "lead" && st.Role != "coordinator" && st.Role != "reviewer"
+	if !availableBuilder || !st.Wake.Live || !st.Counted || st.Eligible != 0 || hasStarted || hasReady || hasOpenWork(m, st) || st.hasProvenDoorbellWork() {
+		return false
+	}
+	if st.State == StationWorking {
+		grace := readyGrace
+		if grace <= 0 {
+			grace = DefaultConfig().ReadyGrace
+		}
+		latest := seatLatestEvidence(st)
+		if latest.IsZero() || now.Sub(latest) < grace || st.hasActiveHookTurn(now, FreshnessWindow(cfg)) {
+			return false
+		}
+		return true
+	}
+	return st.State == StationQuiet || st.State == StationNotMeasured
+}
+
 func workKindLabel(kind string) string {
 	if kind == "review_request" {
 		return "review request"
@@ -727,20 +766,20 @@ func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) string {
 		return ""
 	}
 	for _, ask := range asks {
-		if ask.Key == key && participantMatchesSeat(ask.Owner, st) && ask.Thread != "" && ask.Requester != "" {
-			return "; withdraw (owner): " + Quote([]string{"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread, "--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>"})
+		if ask.Key == key && participantMatchesSeat(ask.Owner, st) && ask.Thread != "" && ask.Requester != "" && filepath.IsAbs(ask.root) && !hasControl(ask.root) {
+			return "; withdraw (owner): " + projectCommand(ask.root, ask.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread, "--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>"}) + " (" + projectFolderHint + ")"
 		}
 	}
 	return ""
 }
 
-func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) (Problem, bool) {
+func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) []Problem {
 	switch st.State {
 	case StationDialog, StationModelError, StationLimit, StationStalled:
-		return Problem{}, false
+		return nil
 	case StationUnknown:
 		if !st.Counted {
-			return Problem{}, false
+			return nil
 		}
 	}
 	workAsks := openWorkForSeat(m, st)
@@ -749,7 +788,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 		expiredCard, leaseExp = nil, time.Time{}
 	}
 	if len(workAsks) == 0 && expiredCard == nil {
-		return Problem{}, false
+		return nil
 	}
 	// A seat that stays in one turn past liveness_window without draining
 	// wake-eligible unread mail stays Working (or NotMeasured/Unknown) and
@@ -758,40 +797,44 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 		if oldestEligible, undrained := seatUndrainedMail(st, cfg, now); undrained {
 			unread := unreadLine(st.Eligible, oldestEligible, st.Passive)
 			if len(workAsks) > 0 {
-				ask := workAsks[0]
-				kind := workKindLabel(ask.Kind)
-				subject := cleanTitle(ask.Subject)
-				return Problem{
-					Kind:      ProblemSeatSilentOnWork,
-					Session:   st.Session,
-					Handle:    st.Handle,
-					Request:   ask.Key,
-					Text:      fmt.Sprintf("%s holds open %s %q with %s undrained (no drain since mail arrived)", dialogSeat, kind, subject, unread),
-					seatNudge: fmt.Sprintf("Open %s %q: %s undrained. Run `amq drain --for-turn`, then reply with status.", kind, subject, unread),
-				}, true
+				var out []Problem
+				for _, ask := range workAsks {
+					kind := workKindLabel(ask.Kind)
+					subject := cleanTitle(ask.Subject)
+					out = append(out, Problem{
+						Kind:      ProblemSeatSilentOnWork,
+						Session:   st.Session,
+						Handle:    st.Handle,
+						Request:   ask.Key,
+						Text:      fmt.Sprintf("%s holds open %s %q with %s undrained (no drain since mail arrived)", dialogSeat, kind, subject, unread),
+						seatNudge: fmt.Sprintf("Open %s %q: %s undrained. Run `amq drain --for-turn`, then reply with status.", kind, subject, unread),
+					})
+				}
+				return out
 			}
 			title := cleanTitle(expiredCard.Title)
-			return Problem{
+			return []Problem{{
 				Kind:      ProblemSeatSilentOnWork,
 				Session:   st.Session,
 				Handle:    st.Handle,
 				CardID:    expiredCard.ID,
 				Text:      fmt.Sprintf("%s holds %s (bead lease expired %s ago) with %s undrained (no drain since mail arrived)", seat, title, age(now.Sub(leaseExp)), unread),
 				seatNudge: fmt.Sprintf("Bead lease for %s expired %s ago; %s undrained. Finish or pause the turn, run `amq drain --for-turn`, and post status.", title, age(now.Sub(leaseExp)), unread),
-			}, true
+			}}
 		}
 	}
 	if st.State == StationWorking {
-		return Problem{}, false
+		return nil
 	}
 	latest := seatLatestEvidence(st)
 	if !latest.IsZero() && now.Sub(latest) <= cfg.LivenessWindow {
-		return Problem{}, false
+		return nil
 	}
 	silenceClause := "with no activity observed"
 	if !latest.IsZero() {
 		silenceClause = "and shows no mail or usage for " + age(now.Sub(latest))
 	}
+	var out []Problem
 	for _, ask := range workAsks {
 		if ask.Opened.IsZero() || now.Sub(ask.Opened) <= cfg.LivenessWindow {
 			continue
@@ -799,28 +842,31 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 		kind := workKindLabel(ask.Kind)
 		subject := cleanTitle(ask.Subject)
 		openedAge := age(now.Sub(ask.Opened))
-		return Problem{
+		out = append(out, Problem{
 			Kind:      ProblemSeatSilentOnWork,
 			Session:   st.Session,
 			Handle:    st.Handle,
 			Request:   ask.Key,
 			Text:      fmt.Sprintf("%s holds open %s %q (%s) %s", dialogSeat, kind, subject, openedAge, silenceClause),
 			seatNudge: fmt.Sprintf("Open %s %q, opened %s ago. Run `amq drain --for-turn`, post status, or report a blocker.", kind, subject, openedAge),
-		}, true
+		})
+	}
+	if len(out) > 0 {
+		return out
 	}
 	if expiredCard != nil {
 		title := cleanTitle(expiredCard.Title)
 		expiredAge := age(now.Sub(leaseExp))
-		return Problem{
+		return []Problem{{
 			Kind:      ProblemSeatSilentOnWork,
 			Session:   st.Session,
 			Handle:    st.Handle,
 			CardID:    expiredCard.ID,
 			Text:      fmt.Sprintf("%s holds %s with bead lease expired %s ago %s", seat, title, expiredAge, silenceClause),
 			seatNudge: fmt.Sprintf("Bead lease for %s expired %s ago, inactive. Heartbeat or post status, or unclaim if stopped.", title, expiredAge),
-		}, true
+		}}
 	}
-	return Problem{}, false
+	return nil
 }
 
 func claimBeadCommand(card Card) string {
