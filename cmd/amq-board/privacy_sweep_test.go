@@ -106,6 +106,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	)
 	claudeHome := filepath.Join(home, "claude")
 	codexHome := filepath.Join(home, "codex")
+	legacyCodexHome := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
 	if err := os.MkdirAll(claudeHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -215,9 +216,11 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	acquisition.Input.Now = now
 	acquisition.Input.Results = append(acquisition.Input.Results,
 		board.NamedResult{Name: "codex-goals", Result: board.Result{
-			Status: board.StatusOK, ObservedAt: now,
+			Status: board.StatusUnavailable, ObservedAt: now, HomeAbsent: true,
+			Detail:       "codex home " + legacyCodexHome + " is absent",
 			Items:        []board.Item{{Source: "codex-goals", Ref: board.Ref{Kind: "codex-goal", ID: codexGoal}, Container: codexThread, Namespace: codexHome, Title: "Native goal", State: board.StateActive, Structural: true, UpdatedAt: now}},
 			NativeScopes: map[string]board.NativeScope{codexHome: {Complete: true}},
+			Coverage:     board.Coverage{Unresolved: 1},
 		}},
 		board.NamedResult{Name: "claude-tasks", Result: board.Result{
 			Status: board.StatusDegraded, ObservedAt: now,
@@ -291,7 +294,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{
 		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
-		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt",
+		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt", "legacy-codex-home": legacyCodexHome,
 	}}
 }
 
@@ -402,6 +405,9 @@ func privacyLeakFace(name string) string {
 }
 
 func privacyLeakFollowUp(face, field, class string) string {
+	if strings.HasPrefix(class, "legacy-") || class == "claude-version" {
+		return privacyFollowPlanPaths
+	}
 	if strings.Contains(field, "RemovableWorktree.RemoveCommand") || strings.Contains(field, ".remove_command") {
 		return privacyFollowArgvRoot
 	}

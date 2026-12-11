@@ -111,9 +111,25 @@ func publicWorktreeLabel(worktree RemovableWorktree) string {
 	return base
 }
 
+func publicCodexSource(source SourceView) SourceView {
+	const prefix, suffix = "codex home ", " is absent"
+	path, found := strings.CutPrefix(source.Detail, prefix)
+	path, absent := strings.CutSuffix(path, suffix)
+	if found && absent && filepath.IsAbs(path) {
+		source.Detail = prefix + projectLabel("", path) + suffix
+	}
+	return source
+}
+
 func publicPathModel(m Model) Model {
 	project := m.Project
 	m.Project = projectLabel(project, m.Dir)
+	m.Sources = append([]SourceView(nil), m.Sources...)
+	for i := range m.Sources {
+		if m.Sources[i].Name == "codex-goals" {
+			m.Sources[i] = publicCodexSource(m.Sources[i])
+		}
+	}
 	m.Catalogue = append([]TaskCatalogueEntry(nil), m.Catalogue...)
 	for i, entry := range m.Catalogue {
 		m.Catalogue[i] = publicCatalogueEntryPaths(project, entry)

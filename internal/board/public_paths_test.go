@@ -158,6 +158,37 @@ func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
 	}
 }
 
+func TestPublicProjectionLabelsLegacyCodexHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
+	raw := "codex home " + home + " is absent"
+	snapshot := Snapshot{Input: Input{Results: []NamedResult{{Name: "codex-goals", Result: Result{
+		Status: StatusUnavailable, HomeAbsent: true, Detail: raw,
+	}}}}}
+	model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+	public := publicPathModel(model)
+	if got, want := public.Sources[0].Detail, "codex home legacy-codex-home is absent"; got != want {
+		t.Fatalf("legacy Codex detail = %q, want %q", got, want)
+	}
+	for _, private := range []string{home, "legacy-codex-parent"} {
+		if strings.Contains(public.Sources[0].Detail, private) {
+			t.Errorf("public Codex detail contains private path segment %q", private)
+		}
+	}
+	if model.Sources[0].Detail != raw {
+		t.Fatal("public projection changed the private legacy source")
+	}
+	if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
+		t.Fatalf("second projection changed the Codex source: %+v", again.Sources[0])
+	}
+	data, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(home)) || bytes.Contains(data, []byte("legacy-codex-parent")) {
+		t.Fatalf("public JSON contains the legacy Codex home: %s", data)
+	}
+}
+
 func TestPublicProjectionIdempotent(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "repo")
 	namespace := filepath.Join(root, ".beads", "beads.db")
