@@ -102,6 +102,9 @@ func TestKeyedLabelVectorAndDomainSeparation(t *testing.T) {
 	if !ok || claudePublic != wantClaude || claudePublic == claudeTasksSource+":"+opaqueContainerRef(claudeTasksSource, claudeNamespace).ID {
 		t.Fatalf("Claude namespace lost its keyed domain: got %q want %q", claudePublic, wantClaude)
 	}
+	if got, want := publicRequestEvidenceDigest(key, "raw-digest"), keyedLabel(key, "request-evidence", "request", "raw-digest"); got != want {
+		t.Fatalf("request evidence lost its domain: got %q want %q", got, want)
+	}
 	if got, want := publicWorktreeSuffix(key, "/home/alice/worktrees/demo"), keyedLabel(key, "worktree", "", "/home/alice/worktrees/demo")[:8]; got != want {
 		t.Fatalf("worktree call site lost its domain: got %q want %q", got, want)
 	}

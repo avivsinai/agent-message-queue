@@ -43,6 +43,27 @@ func requestSnapshot(messages ...Message) Snapshot {
 	return s
 }
 
+func TestRequestEvidenceDigestKeyedOnlyForPathEvidence(t *testing.T) {
+	absolute := requestMessage("absolute", "todo", "work", "lead", []string{"worker"}, "s1", requestNow)
+	first := requestSnapshot(absolute).RequestView(requestNow).Recent[0].EvidenceDigest
+	otherState := requestSnapshot(absolute)
+	otherState.labelKey = []byte("abcdef0123456789abcdef0123456789")
+	second := otherState.RequestView(requestNow).Recent[0].EvidenceDigest
+	if first == second {
+		t.Fatal("path-bearing request evidence ignored the install key")
+	}
+	relative := requestMessage("relative", "todo", "work", "lead", []string{"worker"}, "s1", requestNow)
+	relative.Namespace, relative.Key, relative.Root = "base", "base#relative", "base/s1"
+	relative.Copies = []MessageCopy{{Root: "base/s1", Session: "s1", Agents: []string{"lead", "worker"}}}
+	legacyFirst := requestSnapshot(relative).RequestView(requestNow).Recent[0].EvidenceDigest
+	otherState = requestSnapshot(relative)
+	otherState.labelKey = []byte("abcdef0123456789abcdef0123456789")
+	legacySecond := otherState.RequestView(requestNow).Recent[0].EvidenceDigest
+	if legacyFirst != legacySecond {
+		t.Fatal("relative-only request evidence changed with the install key")
+	}
+}
+
 func TestRequestScopeNeedsTheRootThatNamesTheHandle(t *testing.T) {
 	ask := requestMessage("ask", "todo", "work", "lead", []string{"worker"}, "", requestNow.Add(-time.Hour))
 	ask.Copies = []MessageCopy{{Root: "/base", Session: "", Agents: []string{"lead"}}, {Root: "/base/s1", Session: "s1", Agents: []string{"worker"}}}

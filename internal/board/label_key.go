@@ -144,6 +144,10 @@ func publicContainerRef(key []byte, source, raw string) Ref {
 	return Ref{Kind: "container", ID: keyedLabel(key, source, source, raw)[:12]}
 }
 
+func publicRequestEvidenceDigest(key []byte, rawDigest string) string {
+	return keyedLabel(key, "request-evidence", "request", rawDigest)
+}
+
 func publicWorktreeSuffix(key []byte, path string) string {
 	return keyedLabel(key, "worktree", "", filepath.Clean(path))[:8]
 }
