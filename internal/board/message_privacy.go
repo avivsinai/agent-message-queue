@@ -88,7 +88,8 @@ func (s Snapshot) PublicMessageKeyError(key string) error {
 		if opaquePublicMessageKey(raw) {
 			continue
 		}
-		if legacyPublicMessageKey(raw) == key {
+		legacy := legacyPublicMessageKey(raw)
+		if legacy != raw && legacy == key {
 			return fmt.Errorf("this ID is from an older board version; run amq-board --json to get the current one")
 		}
 	}
@@ -97,7 +98,8 @@ func (s Snapshot) PublicMessageKeyError(key string) error {
 
 func retiredPublicMessageInput(messages map[string]Message, key string) bool {
 	for raw := range messages {
-		if !opaquePublicMessageKey(raw) && legacyPublicMessageKey(raw) == key {
+		legacy := legacyPublicMessageKey(raw)
+		if !opaquePublicMessageKey(raw) && legacy != raw && legacy == key {
 			return true
 		}
 	}
