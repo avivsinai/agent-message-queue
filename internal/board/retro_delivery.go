@@ -233,18 +233,31 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			if repo.declared {
 				row.RepoLabel = modelStringPointer(repo.label)
 			}
-			if repo.repository != "" {
-				row.Repository = modelStringPointer(repo.repository)
+			// The land target recorded on the event is authoritative for the CI
+			// join; the seat declaration is only the fallback for older events.
+			repository := repo.repository
+			repoReason := repo.reason
+			if event.repository != "" {
+				repository, repoReason = event.repository, ""
+			}
+			if repository != "" {
+				row.Repository = modelStringPointer(repository)
 			}
 			if event.sha == "" {
 				row.Reasons = append(row.Reasons, "sha_unavailable")
 			} else {
 				row.SHA = modelStringPointer(event.sha)
 			}
-			if repo.reason != "" {
-				row.Reasons = append(row.Reasons, repo.reason)
-			} else if row.SHA != nil {
-				result := ci.lookup(repo.repository, event.sha)
+			// CI runs on the reviewed head, not the squash-merge commit, so a
+			// recorded head joins its checks; older events keep the merge SHA.
+			ciSHA := event.sha
+			if event.head != "" {
+				ciSHA = event.head
+			}
+			if repoReason != "" {
+				row.Reasons = append(row.Reasons, repoReason)
+			} else if ciSHA != "" && repository != "" {
+				result := ci.lookup(repository, ciSHA)
 				row.CI = result.ci
 				row.Reasons = append(row.Reasons, result.reasons...)
 			}
@@ -400,7 +413,11 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 	}
 	cycle.verdict = event.verdict
 	if !event.at.Before(cycle.at) {
-		cycle.at, cycle.reviewer = event.at, event.seat.Handle
+		reviewer := event.seat.Handle
+		if event.reviewer != "" {
+			reviewer = event.reviewer
+		}
+		cycle.at, cycle.reviewer = event.at, reviewer
 	}
 	cycle.ids = append(cycle.ids, event.messageID)
 	if event.round > r.latestRound {
