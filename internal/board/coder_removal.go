@@ -92,6 +92,12 @@ func CoderRemovalScope(payload json.RawMessage) (OwnerModelChange, bool) {
 	return scope, validCoderRemovalScope(scope)
 }
 
+func validCoderRemovalSentResult(record OwnerActionRecord, scope OwnerModelChange) bool {
+	return !record.Terminal && record.Result.ActionID == record.ActionID && record.Result.ID != "" &&
+		record.Result.Recipient == scope.Lead && record.Result.Thread == ownerRecipientThread(scope.Lead) &&
+		!record.Result.Indeterminate
+}
+
 func (s Store) lookupOwnerCoderRemoval(q AnswerRequest) (OwnerActionRecord, bool, error) {
 	record, found, err := s.readOwnerAction(q.ActionID)
 	if err != nil || !found {
@@ -111,7 +117,7 @@ func (s Store) lookupOwnerCoderRemoval(q AnswerRequest) (OwnerActionRecord, bool
 	if record.Result.Thread != "" && record.Result.Thread != ownerRecipientThread(scope.Lead) {
 		return OwnerActionRecord{}, true, ErrOwnerSendIndeterminate
 	}
-	if record.State == OwnerSendSent && (record.Result.ID == "" || record.Result.Recipient != scope.Lead || record.Result.Thread == "" || record.Result.Indeterminate) {
+	if record.State == OwnerSendSent && !validCoderRemovalSentResult(record, scope) {
 		return OwnerActionRecord{}, true, ErrOwnerSendIndeterminate
 	}
 	return record, true, nil
@@ -151,6 +157,9 @@ func (s Store) FindOwnerCoderRemoval(scope OwnerModelChange) (OwnerActionRecord,
 			savedScope.IdentityObservedAt != scope.IdentityObservedAt || savedScope.RecordCreatedUTC != scope.RecordCreatedUTC {
 			continue
 		}
+		if savedScope.Lead != scope.Lead {
+			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation lead changed")
+		}
 		request := AnswerRequest{Action: ActionRemoveCoder, ActionID: id, Session: scope.Session, Handle: scope.Handle, Kind: "question"}
 		if record.Fingerprint != coderRemovalFingerprint(request) {
 			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation fingerprint changed")
@@ -161,8 +170,7 @@ func (s Store) FindOwnerCoderRemoval(scope OwnerModelChange) (OwnerActionRecord,
 			}
 			return OwnerActionRecord{}, false, errors.New("owner coder-removal reservation state is invalid")
 		}
-		if record.State == OwnerSendSent && (record.Result.ID == "" || record.Result.Recipient != savedScope.Lead ||
-			record.Result.Thread != ownerRecipientThread(savedScope.Lead) || record.Result.Indeterminate) {
+		if record.State == OwnerSendSent && !validCoderRemovalSentResult(record, savedScope) {
 			return OwnerActionRecord{}, false, errors.New("owner coder-removal sent result is invalid")
 		}
 		if match != nil {

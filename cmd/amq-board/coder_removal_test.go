@@ -584,6 +584,25 @@ func TestOwnerCoderRemovalJournalGuardFailuresRefuse(t *testing.T) {
 				record.Result = board.AnswerResult{ActionID: record.ActionID, ID: "message-1", Recipient: "source-lead", Thread: "wrong-thread"}
 			})
 		}},
+		{name: "terminal sent result", prepare: func(t *testing.T, f *answerFixture) {
+			mutateCoderRemovalJournal(t, f, modelChangeTestID("000000000009"), func(record *board.OwnerActionRecord) {
+				record.State = board.OwnerSendSent
+				record.Terminal = true
+				record.Result = board.AnswerResult{ActionID: record.ActionID, ID: "message-1", Recipient: "source-lead", Thread: "p2p/source-lead__user"}
+			})
+		}},
+		{name: "different generation lead", prepare: func(t *testing.T, f *answerFixture) {
+			mutateCoderRemovalJournal(t, f, modelChangeTestID("000000000010"), func(record *board.OwnerActionRecord) {
+				scope, valid := board.CoderRemovalScope(record.Payload)
+				if !valid {
+					t.Fatal("invalid fixture scope")
+				}
+				scope.Lead = "other-lead"
+				record.Payload, _ = json.Marshal(scope)
+				record.State = board.OwnerSendSent
+				record.Result = board.AnswerResult{ActionID: record.ActionID, ID: "message-1", Recipient: "other-lead", Thread: "p2p/other-lead__user"}
+			})
+		}},
 		{name: "duplicate generation", prepare: func(t *testing.T, f *answerFixture) {
 			for _, suffix := range []string{"000000000007", "000000000008"} {
 				q := coderRemovalRequest(modelChangeTestID(suffix))
@@ -603,6 +622,20 @@ func TestOwnerCoderRemovalJournalGuardFailuresRefuse(t *testing.T) {
 			}
 			requireNoCoderRemovalSideEffects(t, f, id)
 		})
+	}
+}
+
+// Regression: PR #2213 review, a sent result must keep its reservation identity.
+func TestOwnerCoderRemovalSentResultActionIDMustMatch(t *testing.T) {
+	f := newModelChangeFixture(t)
+	id := modelChangeTestID("456745674566")
+	mutateCoderRemovalJournal(t, f, id, func(record *board.OwnerActionRecord) {
+		record.State = board.OwnerSendSent
+		record.Result = board.AnswerResult{ActionID: "different-action", ID: "message-1", Recipient: "source-lead", Thread: "p2p/source-lead__user"}
+	})
+	response := f.serve(f.request(coderRemovalBody(id)))
+	if response.Code != http.StatusBadGateway || len(ownerModelInbox(t, f)) != 0 {
+		t.Fatalf("mismatched sent result was accepted: HTTP %d: %s", response.Code, response.Body.String())
 	}
 }
 
