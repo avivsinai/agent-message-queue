@@ -24,9 +24,11 @@ func TestWatchOverflowReconcilesImmediatelyAndResumes(t *testing.T) {
 		return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot, RootID: "root-id", BaseRootID: "root-id"}, nil
 	}
 	var watches atomic.Pointer[fakeDirectoryWatch]
+	var opened atomic.Int32
 	s.open = func([]string) (directoryWatch, error) {
 		watch := &fakeDirectoryWatch{changed: make(chan string, 1), errors: make(chan error, 1)}
 		watches.Store(watch)
+		opened.Add(1)
 		return watch, nil
 	}
 	if err := s.rebuild(state); err != nil {
@@ -52,33 +54,32 @@ func TestWatchOverflowReconcilesImmediatelyAndResumes(t *testing.T) {
 		}
 		return state, nil
 	}
-	delays := make(chan time.Duration, 1)
+	type timerRecord struct {
+		delay  time.Duration
+		passes int32
+	}
+	delays := make(chan timerRecord, 4)
 	s.timer = func(delay time.Duration) (<-chan time.Time, func()) {
-		delays <- delay
+		delays <- timerRecord{delay, passes.Load()}
 		return make(chan time.Time), func() {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() { done <- s.await(ctx) }()
 	<-firstPass
-	if got := <-delays; got != watchFloorGap {
+	if got := <-delays; got.delay != watchFloorGap || got.passes != 1 {
 		cancel()
-		t.Fatalf("initial floor wait = %s", got)
+		t.Fatalf("initial wait = %s after %d passes", got.delay, got.passes)
 	}
 	watches.Load().errors <- fmt.Errorf("native watch: %w", dirwatch.ErrOverflow)
-	select {
-	case <-secondPass:
-	case got := <-delays:
+	<-secondPass
+	if got := <-delays; got.delay != watchFloorGap || got.passes != 2 {
 		cancel()
-		t.Fatalf("overflow selected timer %s after %d acquisition(s)", got, passes.Load())
+		t.Fatalf("post-reconciliation wait = %s after %d passes", got.delay, got.passes)
 	}
-	if got := <-delays; got != watchFloorGap {
+	if opened.Load() != 2 || watches.Load().closed.Load() != 0 {
 		cancel()
-		t.Fatalf("post-reconciliation wait = %s, want ordinary floor", got)
-	}
-	if passes.Load() != 2 || watches.Load().closed.Load() != 0 {
-		cancel()
-		t.Fatalf("passes = %d, resumed watch closed = %d", passes.Load(), watches.Load().closed.Load())
+		t.Fatalf("opened = %d, resumed watch closed = %d", opened.Load(), watches.Load().closed.Load())
 	}
 	cancel()
 	<-done

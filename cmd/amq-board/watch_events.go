@@ -510,17 +510,11 @@ func partialAMQRead(state board.Snapshot) bool {
 		if result.Result.AMQ == nil {
 			return true
 		}
-		if result.Result.AMQ.BaseRoot == "" && len(result.Result.AMQ.Sessions) != 0 {
-			return false
+		if result.Result.AMQ.BaseRoot == "" {
+			return len(result.Result.AMQ.Sessions) == 0
 		}
-		if result.Result.AMQ.BaseRoot != "" && filepath.Clean(result.Result.AMQ.BaseRoot) != filepath.Clean(state.BaseRoot) {
+		if filepath.Clean(result.Result.AMQ.BaseRoot) != filepath.Clean(state.BaseRoot) {
 			return false
-		}
-		base := filepath.Clean(result.Result.AMQ.BaseRoot)
-		if base != filepath.Clean(state.BaseRoot) {
-			return !slices.ContainsFunc(result.Result.AMQ.Sessions, func(session board.SessionInfo) bool {
-				return session.Name == "" && filepath.Clean(session.Path) == filepath.Clean(state.BaseRoot)
-			})
 		}
 	}
 	return false
