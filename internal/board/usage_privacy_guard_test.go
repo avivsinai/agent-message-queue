@@ -90,8 +90,51 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 
 func nativeOwnerAuditMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
 	audit := markNativeStrings(reflect.ValueOf(OwnerAudit{}), "OwnerAudit", marked).Interface().(OwnerAudit)
+	batch := OwnerAuditBatch{
+		Version: 1, Task: "demo-1", ReviewedEvent: ownerAuditMessageID(1), Session: "owner",
+		Findings: []OwnerAuditBatchFinding{{Index: 0, Severity: "med", Miss: "X2", InBrief: true, Summary: "The failed read path is untested."}},
+		root:     "/fixture/base/owner",
+		review:   &Message{Root: "/fixture/base/owner", Namespace: "/fixture/base", Subject: "private review title", Body: "private review prose " + fixtureNativeSessionID},
+	}
+	batch = markNativeStrings(reflect.ValueOf(batch), "OwnerAuditBatch", marked).Interface().(OwnerAuditBatch)
+	question := markNativeStrings(reflect.ValueOf(NewOwnerAuditQuestion(batch)), "OwnerAuditQuestion", marked).Interface().(OwnerAuditQuestion)
+	item := OwnerItem{ID: "owner-audit", Kind: "question", Title: "Owner review audit", Audit: &batch}
+	model := Model{Inbox: Inbox{Items: []OwnerItem{item}}, Config: DefaultConfig(), Version: "fixture", GeneratedAt: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
+	// The unexported source pointer survives the public projection. Check its
+	// evidence explicitly because reflection cannot plant markers in it.
+	guard := func(name string, render func() ([]byte, error)) func() ([]byte, error) {
+		return func() ([]byte, error) {
+			data, err := render()
+			if err != nil {
+				return nil, err
+			}
+			for _, private := range []string{"/fixture/base", "private review title", "private review prose", fixtureNativeSessionID} {
+				if bytes.Contains(data, []byte(private)) {
+					return nil, fmt.Errorf("%s exposed private review evidence", name)
+				}
+			}
+			return data, nil
+		}
+	}
 	return map[string]func() ([]byte, error){
-		"retro-owner-audits/json": func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+		"retro-owner-audits/json":      func() ([]byte, error) { return json.Marshal([]OwnerAudit{audit}) },
+		"retro-owner-audit-batch/json": guard("owner-audit batch JSON", func() ([]byte, error) { return json.Marshal(question) }),
+		"inbox-owner-audit/json":       guard("owner-audit inbox JSON", func() ([]byte, error) { return json.Marshal(item) }),
+		"inbox-owner-audit/html": guard("owner-audit inbox HTML", func() ([]byte, error) {
+			var out strings.Builder
+			err := WriteHTML(&out, model, "fixture")
+			return []byte(out.String()), err
+		}),
+	}
+}
+
+func nativeCoderRemovalMarkerFaces(marked map[string]bool) map[string]func() ([]byte, error) {
+	_ = markNativeStrings(reflect.ValueOf(OwnerModelChange{}), "CoderRemovalJournal", marked)
+	evidence := markNativeStrings(reflect.ValueOf(CoderRemovalEvidence{}), "CoderRemovalEvidence", marked).Interface().(CoderRemovalEvidence)
+	return map[string]func() ([]byte, error){
+		"coder-removal-context/json": func() ([]byte, error) {
+			return json.Marshal(map[string]any{"coder_removal": evidence})
+		},
 	}
 }
 
@@ -397,6 +440,8 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	addNativeMarkerTaskContainers(t, &snapshot)
 	marked := map[string]bool{}
 	retroFaces := nativeRetroReviewFaces(t, &snapshot, marked)
+	unboundResult := Result{UnboundClaudeLists: []ClaudeUnboundList{{Home: "/fixture/private-claude", List: "fixture-private-list"}}}
+	_ = markNativeStrings(reflect.ValueOf(&unboundResult).Elem(), "Snapshot.Input.Results[0].Result", marked)
 	changed := markNativeStrings(reflect.ValueOf(&snapshot).Elem(), "Snapshot", marked)
 	if !changed.CanInterface() {
 		t.Fatal("root marker value is not addressable")
@@ -449,6 +494,9 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	modelHistorySnapshot := fixtureNativeTeamSnapshot(t)
 	markNativeModelHistoryFace(t, modelHistorySnapshot, faces, marked)
 	for name, render := range nativeOwnerAuditMarkerFaces(marked) {
+		faces[name] = render
+	}
+	for name, render := range nativeCoderRemovalMarkerFaces(marked) {
 		faces[name] = render
 	}
 	for name, render := range faces {

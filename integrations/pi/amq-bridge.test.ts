@@ -129,7 +129,7 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 	// custom messages, which never touch sendUserMessage.
 	const customSent: { content: unknown; options: unknown }[] = [];
 	const execCalls: { command: string; args: string[]; options: unknown }[] = [];
-	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false };
+	const state = { idle: true, pending: false, idleChecks: 0, aborts: 0, lookups: 0, throwSend: false, editor: "", shutdowns: 0 };
 	const notices: string[] = [];
 	// armedAtSend records, for each sendUserMessage, whether a guard file of
 	// this process existed at that moment.
@@ -192,7 +192,9 @@ function harness(host?: (root: string) => AmqBridgeOptions, shared?: string, mod
 				confirmations.push({ title, message });
 				return (await answer(title))?.toLowerCase() === "yes";
 			},
+			getEditorText: () => state.editor,
 		},
+		shutdown: () => { state.shutdowns++; },
 		isIdle: () => {
 			state.idleChecks++;
 			return state.idle;
@@ -1158,7 +1160,7 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 10);
+		assert.equal(live.bridge_revision, 11);
 		assert.equal("urgent_steer" in live, false);
 		assert.equal("session_file" in live, false);
 
@@ -2869,7 +2871,7 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	await h.start();
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
-		assert.equal(live.bridge_revision, 10);
+		assert.equal(live.bridge_revision, 11);
 		assert.equal(live.session_file, sessionFile);
 
 		sessionFile = "relative/path.jsonl";
@@ -2976,4 +2978,45 @@ test("a waiting pi does not report seat activity", async () => {
 		if (previous === undefined) delete process.env.AMQ_SEAT_STATUS;
 		else process.env.AMQ_SEAT_STATUS = previous;
 	}
+});
+
+test("conditional shutdown writes terminal evidence before stopping an idle clean TUI", async () => {
+	const h = harness();
+	try {
+		await h.start();
+		h.write(REF, {
+			protocol: "amq:pi-bridge:v1", ref: REF, kind: "shutdown", bridge_revision: 11,
+			session_generation: h.generation(), created_at: new Date().toISOString(),
+			not_after: new Date(Date.now() + 60_000).toISOString(),
+		});
+		await h.waitFor(() => h.state.shutdowns === 1);
+		assert.equal(h.state.shutdowns, 1);
+		assert.equal(h.hasReceipt(REF), false);
+		const events = h.events(REF);
+		assert.equal(events.at(-1)?.event, "completed");
+		assert.equal(events.at(-1)?.kind, "shutdown");
+		assert.equal(events.at(-1)?.session_generation, h.generation());
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).live, false);
+	} finally { await h.done(); }
+});
+
+test("conditional shutdown refuses an expired request without stopping pi", async () => {
+	const h = harness();
+	try {
+		await h.start();
+		h.write(REF, {
+			protocol: "amq:pi-bridge:v1", ref: REF, kind: "shutdown", bridge_revision: 11,
+			session_generation: h.generation(), created_at: new Date(Date.now() - 2_000).toISOString(),
+			not_after: new Date(Date.now() - 1_000).toISOString(),
+		});
+		await h.waitFor(() => h.events(REF).some((e) => e.event === "refused"));
+		// Ordinary discovery must not reinterpret a shutdown refusal as an
+		// invalid prompt and overwrite the shutdown exchange (PR #2253 review).
+		await h.emit("agent_end");
+		await new Promise((resolve) => setTimeout(resolve, 300));
+		assert.equal(h.state.shutdowns, 0);
+		assert.equal(h.events(REF).length, 1);
+		assert.equal(h.events(REF).at(-1)?.reason, "expired");
+		assert.equal(h.hasReceipt(REF), false);
+	} finally { await h.done(); }
 });

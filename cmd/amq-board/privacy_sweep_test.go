@@ -103,6 +103,14 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		nativeSession  = "41111111-2222-4333-8444-555555555555"
 		conversationID = "51111111-2222-4333-8444-555555555555"
 		unboundList    = "61111111-2222-4333-8444-555555555555"
+		brokenList     = "71111111-2222-4333-8444-555555555555"
+		missingList    = "81111111-2222-4333-8444-555555555555"
+		lockedList     = "91111111-2222-4333-8444-555555555555"
+		lockedTaskList = "a1111111-2222-4333-8444-555555555555"
+		oversizedList  = "b1111111-2222-4333-8444-555555555555"
+		budgetList     = "zz-budget-exhausted"
+		absentList     = "c1111111-2222-4333-8444-555555555555"
+		lockedHomeList = "d1111111-2222-4333-8444-555555555555"
 	)
 	claudeHome := filepath.Join(home, "claude")
 	codexHome := filepath.Join(home, "codex")
@@ -114,6 +122,84 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	if _, err := f.store.BindClaudeList(t.Context(), claudeHome, claudeList, false); err != nil {
 		t.Fatal(err)
+	}
+	boundLists := []string{brokenList, missingList, lockedList, lockedTaskList, oversizedList, budgetList}
+	for _, list := range boundLists {
+		if _, err := f.store.BindClaudeList(t.Context(), claudeHome, list, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	absentHome := filepath.Join(home, "absent-claude-home")
+	if err := os.MkdirAll(absentHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.BindClaudeList(t.Context(), absentHome, absentList, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(absentHome); err != nil {
+		t.Fatal(err)
+	}
+	lockedHome := filepath.Join(home, "locked-claude-home")
+	if err := os.MkdirAll(filepath.Join(lockedHome, "tasks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.store.BindClaudeList(t.Context(), lockedHome, lockedHomeList, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, list := range []string{claudeList, brokenList, lockedList, lockedTaskList, oversizedList} {
+		if err := os.MkdirAll(filepath.Join(claudeHome, "tasks", list), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	validPayload := []byte(`{"id":"1","subject":"Native task","description":"Native outcome","status":"in_progress","blocks":[],"blockedBy":[]}`)
+	if err := os.WriteFile(filepath.Join(claudeHome, "tasks", claudeList, "1.json"), validPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeHome, "tasks", brokenList, "1.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const injectedGap = "unbound native task list container:000000000000 in container:000000000000"
+	for _, name := range []string{nativeSession + ".json", "x; " + injectedGap + ".json", "y\x1b]0;owned\x07.json"} {
+		if err := os.WriteFile(filepath.Join(claudeHome, "tasks", brokenList, name), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lockedTask := filepath.Join(claudeHome, "tasks", lockedTaskList, nativeSession+".json")
+	if err := os.WriteFile(lockedTask, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeHome, "tasks", oversizedList, "1.json"), make([]byte, (1<<20)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 16; i++ {
+		list := fmt.Sprintf("budget-%02d", i)
+		boundLists = append(boundLists, list)
+		if _, err := f.store.BindClaudeList(t.Context(), claudeHome, list, false); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(claudeHome, "tasks", list), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		size := 1 << 20
+		if i == 15 {
+			size -= 2 + len(validPayload)
+		}
+		if err := os.WriteFile(filepath.Join(claudeHome, "tasks", list, "1.json"), make([]byte, size), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(claudeHome, "tasks", budgetList), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(claudeHome, "tasks", budgetList, "1.json"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{filepath.Join(claudeHome, "tasks", lockedList), lockedTask, filepath.Join(lockedHome, "tasks")} {
+		if err := os.Chmod(path, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		path := path
+		t.Cleanup(func() { _ = os.Chmod(path, 0o700) })
 	}
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Publish weekly digest", "--thread", "standing-orders", "--labels", "standing-order", "--context", `{"decision":{"options":[{"label":"Digest"},{"label":"Skip"}],"decided":"Digest","door":"two-way"}}`)
 	f.run("send", "--root", f.rootDir, "--me", "user", "--to", "worker", "--kind", "decision", "--body", "Choose the concise design", "--thread", "plain-decision", "--context", `{"decision":{"options":[{"label":"Concise"},{"label":"Verbose"}],"decided":"Concise","door":"two-way"}}`)
@@ -128,8 +214,31 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if err != nil {
 		t.Fatal(err)
 	}
-	binding := state.ClaudeLists[board.ClaudeListKey(claudeHome, claudeList)]
-	claudeNS := board.ClaudeListKey(claudeHome, claudeList)
+	boundResult := (source.ClaudeTasks{Home: claudeHome, Bindings: state.ClaudeLists}).Read(t.Context(), f.env)
+	absentResult := (source.ClaudeTasks{Home: absentHome, Bindings: map[string]board.ClaudeListBinding{board.ClaudeListKey(absentHome, absentList): state.ClaudeLists[board.ClaudeListKey(absentHome, absentList)]}}).Read(t.Context(), f.env)
+	lockedResult := (source.ClaudeTasks{Home: lockedHome, Bindings: map[string]board.ClaudeListBinding{board.ClaudeListKey(lockedHome, lockedHomeList): state.ClaudeLists[board.ClaudeListKey(lockedHome, lockedHomeList)]}}).Read(t.Context(), f.env)
+	for _, next := range []board.Result{absentResult, lockedResult} {
+		boundResult.Coverage.Unresolved += next.Coverage.Unresolved
+		boundResult.Coverage.Detail = strings.TrimPrefix(boundResult.Coverage.Detail+"; "+next.Coverage.Detail, "; ")
+		boundResult.Detail = strings.TrimPrefix(boundResult.Detail+"; "+next.Detail, "; ")
+		boundResult.ReadFailed = boundResult.ReadFailed || next.ReadFailed
+		if next.ReadFailed {
+			boundResult.Status = board.StatusDegraded
+		}
+		for key, scope := range next.NativeScopes {
+			boundResult.NativeScopes[key] = scope
+		}
+	}
+	publicClaudeResult := boundResult.Detail + "; " + boundResult.Coverage.Detail
+	for _, reason := range []string{"native task schema unsupported", "native list unreadable", "native task unreadable", "native task incomplete", "bound native list missing or unsupported", "Claude home", "Claude task lists unreadable"} {
+		if !strings.Contains(publicClaudeResult, reason) {
+			t.Fatalf("Claude privacy fixture did not produce %q: %+v", reason, boundResult)
+		}
+	}
+	boundResult.Coverage.Unresolved++
+	boundResult.Coverage.Detail = strings.TrimPrefix(board.UnboundClaudeListGap(claudeHome, unboundList)+"; "+boundResult.Coverage.Detail, "; ")
+	boundResult.NativeScopes[board.ClaudeListKey(claudeHome, unboundList)] = board.NativeScope{Complete: false}
+	boundResult.UnboundClaudeLists = []board.ClaudeUnboundList{{Home: claudeHome, List: unboundList}}
 	acquisition := board.Acquisition{ProjectID: f.store.ProjectID, Input: state.Input, Messages: messages, Evidence: evidence, AnswerReceipts: receipts}
 	for i := range acquisition.Input.Results {
 		if acquisition.Input.Results[i].Name == "amq-history" {
@@ -213,24 +322,36 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		}
 	}
 	acquisition.Input.Now = now
+	boundResult.ObservedAt = now
 	acquisition.Input.Results = append(acquisition.Input.Results,
 		board.NamedResult{Name: "codex-goals", Result: board.Result{
 			Status: board.StatusOK, ObservedAt: now,
 			Items:        []board.Item{{Source: "codex-goals", Ref: board.Ref{Kind: "codex-goal", ID: codexGoal}, Container: codexThread, Namespace: codexHome, Title: "Native goal", State: board.StateActive, Structural: true, UpdatedAt: now}},
 			NativeScopes: map[string]board.NativeScope{codexHome: {Complete: true}},
 		}},
-		board.NamedResult{Name: "claude-tasks", Result: board.Result{
-			Status: board.StatusDegraded, ObservedAt: now,
-			Coverage:     board.Coverage{Unresolved: 1, Detail: board.UnboundClaudeListGap(claudeHome, unboundList)},
-			Items:        []board.Item{{Source: "claude-tasks", Ref: board.Ref{Kind: "claude-task", ID: "1"}, Namespace: claudeNS, BindingRevision: binding.Revision, Title: "Native task", State: board.StateActive, Structural: true, UpdatedAt: now}},
-			NativeScopes: map[string]board.NativeScope{claudeNS: {Complete: false, BindingRevision: binding.Revision}},
-		}},
+		board.NamedResult{Name: "claude-tasks", Result: boundResult},
 	)
 	state, err = f.store.CommitStateFrom(t.Context(), acquisition, state)
 	if err != nil {
 		t.Fatal(err)
 	}
 	model := state.ProjectFresh(board.DefaultConfig(), now, "privacy-sweep", f.store.Freshness())
+	projectedClaude := false
+	for _, source := range model.Sources {
+		if source.Name != "claude-tasks" {
+			continue
+		}
+		public := source.Detail + "; " + source.Coverage.Detail
+		for _, reason := range []string{"native list unreadable", "native task unreadable", "Claude task lists unreadable"} {
+			if !strings.Contains(public, reason) {
+				t.Fatalf("Claude projection lost %q: %+v", reason, source)
+			}
+		}
+		projectedClaude = true
+	}
+	if !projectedClaude {
+		t.Fatalf("Claude coverage missing after projection: %+v", model.Sources)
+	}
 	if model.Project != "" {
 		t.Fatalf("privacy fixture project = %q, want an empty name", model.Project)
 	}
@@ -288,11 +409,16 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if err := os.Symlink(gitPath, filepath.Join(tools, "git")); err != nil {
 		t.Fatal(err)
 	}
-	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: map[string]string{
+	markers := map[string]string{
 		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
-		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt",
-	}}
+		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt", "absent-list": absentList,
+		"native-gap-injection": injectedGap, "native-control": "\x1b", lockedHomeList: lockedHomeList,
+	}
+	for _, list := range boundLists {
+		markers[list] = list
+	}
+	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: markers}
 }
 
 const (
@@ -765,15 +891,21 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			t.Run(route, func(t *testing.T) {
 				t.Parallel()
 				method, status := http.MethodGet, http.StatusOK
+				requestPath := route
 				var body io.Reader
 				switch route {
+				case "review":
+					// This general fixture has no owner audit. A bound but unknown
+					// event must not expose a review from another source.
+					requestPath = "review?event=missing&session=source"
+					status = http.StatusNotFound
 				case "actions":
 					method, status = http.MethodPost, http.StatusOK
 					body = strings.NewReader(`{"action":"send.handle","action_id":"A-12345678-abcdefabcdef","session":"owner","kind":"todo","handle":"worker","text":"safe response"}`)
 				case "refresh":
 					status = http.StatusAccepted
 				}
-				request := httptest.NewRequest(method, "http://board.test/privacy-route/"+route, body)
+				request := httptest.NewRequest(method, "http://board.test/privacy-route/"+requestPath, body)
 				request.Header.Set("Origin", "http://board.test")
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("X-AMQ-Write-Token", "privacy-write-token")
@@ -975,6 +1107,113 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 		}
 		if err := json.Unmarshal(out, &selected); err != nil || selected.Task.ID != sourceTask {
 			t.Fatalf("source anchor --task resolution = %q, %v, want %q", selected.Task.ID, err, sourceTask)
+		}
+	})
+	t.Run("legacy check commands and notification", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "legacy-claude-publication.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var legacy board.Snapshot
+		if err := json.Unmarshal(raw, &legacy); err != nil {
+			t.Fatal(err)
+		}
+		state, err := sweep.store.ReadContext(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		acquisition := board.Acquisition{ProjectID: state.ProjectID, Input: state.Input}
+		now := time.Now()
+		acquisition.Input.Now = now
+		legacyResult := legacy.Input.Results[0]
+		legacyResult.Result.ObservedAt = now
+		replaced := false
+		for i := range acquisition.Input.Results {
+			if acquisition.Input.Results[i].Name == "claude-tasks" {
+				acquisition.Input.Results[i] = legacyResult
+				replaced = true
+			}
+		}
+		if !replaced {
+			acquisition.Input.Results = append(acquisition.Input.Results, legacyResult)
+		}
+		state, err = sweep.store.CommitStateFrom(t.Context(), acquisition, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storedLegacy := false
+		for _, result := range state.Input.Results {
+			if result.Name == "claude-tasks" && strings.Contains(result.Result.Coverage.Detail, "41111111-2222-4333-8444-555555555555") {
+				storedLegacy = true
+			}
+		}
+		if !storedLegacy {
+			t.Fatal("legacy publication did not retain its raw private fixture")
+		}
+		home := legacy.Input.Results[0].Result.Namespace
+		rawValues := []string{
+			home, filepath.Join(filepath.Dir(home), "locked-home"),
+			"51111111-2222-4333-8444-555555555555", "61111111-2222-4333-8444-555555555555", "91111111-2222-4333-8444-555555555555",
+			"41111111-2222-4333-8444-555555555555", "unbound native task list container:000000000000 in container:000000000000", "\x1b",
+		}
+		assertClean := func(label string, output []byte) {
+			t.Helper()
+			for _, value := range rawValues {
+				if bytes.Contains(output, []byte(value)) {
+					t.Errorf("%s publishes legacy value %q", label, value)
+				}
+			}
+			if !bytes.Contains(output, []byte("Claude task lists unreadable")) {
+				t.Errorf("%s lost the generic Claude failure", label)
+			}
+		}
+		for _, args := range [][]string{{"check"}, {"check", "--json"}} {
+			out, code := sweep.runInput(t, "", args...)
+			if code != 6 {
+				t.Fatalf("%v exited %d, want 6: %s", args, code, out)
+			}
+			if len(args) == 2 {
+				var document checkDocument
+				if err := json.Unmarshal(out, &document); err != nil {
+					t.Fatalf("check --json: %v", err)
+				}
+			}
+			assertClean(strings.Join(args, " "), out)
+		}
+		recipientRoot := filepath.Join(sweep.store.BaseRoot, "source")
+		drainExisting := exec.Command(amqTestExe, "drain", "--root", recipientRoot, "--me", "worker", "--limit", "0", "--json")
+		drainExisting.Dir, drainExisting.Env = sweep.dir, sweep.env
+		if existing, err := drainExisting.CombinedOutput(); err != nil {
+			t.Fatalf("drain worker before floor notice: %v: %s", err, existing)
+		}
+		out, code := sweep.runInput(t, "", "check", "--notify", "worker", "--as", "user")
+		if code != 6 {
+			t.Fatalf("check --notify exited %d, want 6: %s", code, out)
+		}
+		assertClean("check --notify", out)
+		drain := exec.Command(amqTestExe, "drain", "--root", recipientRoot, "--me", "worker", "--include-body", "--limit", "0", "--json")
+		drain.Dir, drain.Env = sweep.dir, sweep.env
+		var drainStderr bytes.Buffer
+		drain.Stderr = &drainStderr
+		delivered, err := drain.Output()
+		if err != nil {
+			t.Fatalf("drain delivered floor notice: %v: %s", err, drainStderr.String())
+		}
+		var drained struct {
+			Drained []struct{ Body string }
+		}
+		if err := json.Unmarshal(delivered, &drained); err != nil {
+			t.Fatalf("decode delivered floor notice: %v: %s", err, delivered)
+		}
+		found := false
+		for _, message := range drained.Drained {
+			if strings.Contains(message.Body, "source claude-tasks did not read") {
+				found = true
+				assertClean("delivered floor notice", []byte(message.Body))
+			}
+		}
+		if !found {
+			t.Fatalf("worker inbox has no Claude floor notice: %s", delivered)
 		}
 	})
 }

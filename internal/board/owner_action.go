@@ -207,6 +207,8 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 	switch q.Action {
 	case ActionChangeModel:
 		return modelChangeFingerprint(q), nil
+	case ActionRemoveCoder:
+		return coderRemovalFingerprint(q), nil
 	case ActionSendHandle:
 		return ownerSendFingerprint(q), nil
 	case ActionCloseSession, ActionResumeSession:
@@ -223,6 +225,9 @@ func ownerActionFingerprint(q AnswerRequest) (string, error) {
 func (s Store) LookupOwnerAction(q AnswerRequest) (OwnerActionRecord, bool, error) {
 	if q.Action == ActionChangeModel {
 		return s.lookupOwnerModelChange(q)
+	}
+	if q.Action == ActionRemoveCoder {
+		return s.lookupOwnerCoderRemoval(q)
 	}
 	fingerprint, err := ownerActionFingerprint(q)
 	if err != nil {
@@ -248,7 +253,7 @@ func (s Store) ReserveOwnerAction(q AnswerRequest, state string) (OwnerActionRec
 	if strings.TrimSpace(state) == "" {
 		return OwnerActionRecord{}, false, errors.New("owner action initial state is blank")
 	}
-	if state == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionChangeModel {
+	if state == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionChangeModel && q.Action != ActionRemoveCoder {
 		return OwnerActionRecord{}, false, errors.New("owner action state sent is reserved for send.handle")
 	}
 	record, found, err := s.LookupOwnerAction(q)
@@ -269,7 +274,7 @@ func (s Store) CommitOwnerAction(q AnswerRequest, from, to string, result Answer
 	if strings.TrimSpace(from) == "" || strings.TrimSpace(to) == "" || len(payload) > 0 && !json.Valid(payload) {
 		return errors.New("owner action transition or payload is invalid")
 	}
-	if to == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionChangeModel {
+	if to == OwnerSendSent && q.Action != ActionSendHandle && q.Action != ActionChangeModel && q.Action != ActionRemoveCoder {
 		return errors.New("owner action state sent is reserved for send.handle")
 	}
 	record, found, err := s.readOwnerAction(q.ActionID)
@@ -282,6 +287,9 @@ func (s Store) CommitOwnerAction(q AnswerRequest, from, to string, result Answer
 	}
 	if record.Terminal || record.State == OwnerSendSent {
 		return errors.New("owner action is already terminal")
+	}
+	if q.Action == ActionRemoveCoder && len(payload) == 0 {
+		payload = record.Payload
 	}
 	record.State, record.Result, record.Payload, record.Terminal = to, result, payload, terminal
 	if err := s.writeOwnerAction(record); err != nil {

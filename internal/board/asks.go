@@ -113,6 +113,7 @@ type openWorkAsk struct {
 	root     string
 	inspect  string
 	progress *RequestProgress
+	blocked  bool
 
 	Key       string
 	Kind      string
@@ -131,11 +132,22 @@ type openWorkAsk struct {
 // every non-human open todo/review_request obligation (timed or untimed), and
 // the asks shown on the board (human obligations and timed agent obligations).
 func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation) {
+	open, asks, openWork, obligations, _ := s.projectAsksAndDoors(cutoff)
+	return open, asks, openWork, obligations
+}
+
+// projectAsksAndDoors reduces request namespaces once for both asks and
+// answered one-way-door questions. Reduction's cutoff only marks open
+// obligations expired and never changes Closed or ClosedBy, so answered doors
+// are collected from the same pass before dismissal filtering.
+func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation, map[string]bool) {
 	open := map[string]bool{}
 	obligations := map[string][]*thread.Obligation{}
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
+	answeredDoors := map[string]bool{}
 	for key, ob := range s.allObligations(cutoff) {
+		s.recordAnsweredDoor(answeredDoors, key, ob)
 		if s.Dismissed[key] {
 			continue
 		}
@@ -220,7 +232,7 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
-	return open, asks, openWork, obligations
+	return open, asks, openWork, obligations, answeredDoors
 }
 
 func replyTime(m Message) time.Time {

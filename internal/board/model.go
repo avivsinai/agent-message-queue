@@ -22,6 +22,12 @@ func (m Model) MarshalJSON() ([]byte, error) {
 	return json.Marshal(publicModel(m))
 }
 
+// OwnerAuditSettings controls manual owner-audit proposals. Disabled is the default.
+type OwnerAuditSettings struct {
+	Enabled     bool
+	MaxFindings int
+}
+
 // Config holds the board's display settings.
 type Config struct {
 	// Pages is the ordered set of HTML views. Empty keeps every registered view.
@@ -48,6 +54,7 @@ type Config struct {
 	// DialogWait is how long an open prompt marker must wait before the
 	// floor problem and the blocking Inbox row appear.
 	DialogWait time.Duration
+	OwnerAudit OwnerAuditSettings
 }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the
@@ -57,7 +64,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
 }
 
 // NamedResult is one source's read, in source order.
@@ -211,13 +218,15 @@ type SourceView struct {
 	// ReadFailed says the read of this source failed in this pass (for
 	// several homes, at least one home read failed); its cards may be from
 	// an earlier pass or absent.
-	ReadFailed bool      `json:"read_failed,omitempty"`
-	HomeAbsent bool      `json:"home_absent,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	Partial    bool      `json:"partial"`
-	Coverage   Coverage  `json:"coverage"`
-	ObservedAt time.Time `json:"observed_at"`
-	Version    string    `json:"version,omitempty"`
+	ReadFailed         bool      `json:"read_failed,omitempty"`
+	HomeAbsent         bool      `json:"home_absent,omitempty"`
+	Detail             string    `json:"detail,omitempty"`
+	Partial            bool      `json:"partial"`
+	Coverage           Coverage  `json:"coverage"`
+	ObservedAt         time.Time `json:"observed_at"`
+	Version            string    `json:"version,omitempty"`
+	unboundClaudeLists []ClaudeUnboundList
+	baseRoot           string
 }
 
 // ColumnView is one attention column.
@@ -427,7 +436,7 @@ func Build(in Input) Model {
 		r := nr.Result
 		m.Sources = append(m.Sources, SourceView{
 			Name: nr.Name, Feeds: r.Feeds, Status: r.Status, ReadFailed: r.ReadFailed, HomeAbsent: r.HomeAbsent, Detail: r.Detail, Partial: r.Coverage.Partial(),
-			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version,
+			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version, unboundClaudeLists: r.UnboundClaudeLists,
 		})
 		observed[nr.Name] = r.ObservedAt
 		if nr.Name == "amq" {

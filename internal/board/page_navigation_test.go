@@ -11,13 +11,13 @@ import (
 // Page-selection review: the configured default must apply in JavaScript,
 // while a person's saved navigation choice still wins.
 func TestPageScriptNavigationDefault(t *testing.T) {
-	block := pageScriptBlock(t, `  var navigation = document.getElementById("navigation");`, "\n\n  function manualCopy")
+	block := pageScriptBlock(t, `  var placement = document.body.dataset.navigation || "top";`, "\n\n  function manualCopy")
 	harness := `
 const vm = require("vm");
 function run(configured, saved) {
   const navigation = {value:"", addEventListener(){}};
   const context = {
-    document:{body:{dataset:{navigation:configured}}, getElementById(){return navigation;}},
+    document:{body:{dataset:{navigation:configured}}, getElementById(){return navigation;}, addEventListener(){}},
     window:{localStorage:{getItem(){return saved;}}},
     placeSecondary(){}
   };
@@ -35,7 +35,7 @@ if (run("sidebar", "top") !== "top:top") throw new Error("saved navigation choic
 // Page-selection review: a view saved before it left the page set must fall
 // back to the configured landing view, not the first registered section.
 func TestPageScriptHiddenSavedViewUsesLanding(t *testing.T) {
-	block := pageScriptBlock(t, "  function selectView(focus) {", "\n  views.forEach(function (view) {")
+	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
 	harness := `
 const vm = require("vm");
 const decisions = {dataset:{view:"decisions"}, hidden:false, querySelector(){return null;}};
@@ -58,7 +58,7 @@ if (context.current !== "home" || root.attributes["data-view"] !== "home" || hom
 }
 
 func TestPageScriptTeamRouteSelectsTheViewAndScrollsItsTitle(t *testing.T) {
-	block := pageScriptBlock(t, "  function selectView(focus) {", "\n  views.forEach(function (view) {")
+	block := pageScriptBlock(t, "  function selectView(focus, preserveScroll) {", "\n  function restoreFocus() {")
 	harness := `
 const vm = require("vm");
 function run(hash, hasArticle) {

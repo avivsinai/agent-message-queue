@@ -16,11 +16,13 @@ import (
 	"unicode/utf8"
 
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
 )
 
 const (
 	ActionSendHandle     = "send.handle"
 	ActionChangeModel    = "model.change.request"
+	ActionRemoveCoder    = "team.coder.remove.request"
 	ActionCloseSession   = "close.session"
 	ActionResumeSession  = "resume.session"
 	ActionDispatchAssign = "dispatch.assign"
@@ -95,6 +97,9 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 	if match == nil {
 		return QuestionPlan{}, "", errors.New("question is no longer open")
 	}
+	if match.Audit != nil {
+		return q.selectReviewAudit(*match)
+	}
 	if q.Text != "" {
 		return *match.question, q.Text, nil
 	}
@@ -104,6 +109,57 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 		}
 	}
 	return QuestionPlan{}, "", errors.New("answer does not match the current options")
+}
+
+// selectReviewAudit requires one complete a1 batch decision or an explicit
+// decline. Client text and alternate options cannot change the reply's shape.
+func (q AnswerRequest) selectReviewAudit(item OwnerItem) (QuestionPlan, string, error) {
+	if item.Audit == nil || item.Audit.review == nil {
+		return QuestionPlan{}, "", errors.New("audit review is unavailable in this session")
+	}
+	if q.Disposition == "declined" {
+		if q.Option != "" || q.Text != "" || len(q.Context) != 0 {
+			return QuestionPlan{}, "", errors.New("decline accepts no other answer")
+		}
+		return *item.question, "Declined this review audit.", nil
+	}
+	if q.Disposition != "" || q.Option != "" || q.Text != "" {
+		return QuestionPlan{}, "", errors.New("an audit accepts one batch decision or a decline")
+	}
+	var context map[string]any
+	if err := json.Unmarshal(q.Context, &context); err != nil || context == nil {
+		return QuestionPlan{}, "", errors.New("audit decision must be a JSON object")
+	}
+	decision, err := reviewaudit.ParseDecision(context)
+	if err != nil || decision.Task != item.Audit.Task || decision.ReviewedEvent != item.Audit.ReviewedEvent || len(decision.Dispositions) != len(item.Audit.Findings) {
+		return QuestionPlan{}, "", errors.New("audit decision does not match the current batch")
+	}
+	chosen := map[int]string{}
+	for _, finding := range item.Audit.Findings {
+		chosen[finding.Index] = ""
+	}
+	for _, disposition := range decision.Dispositions {
+		if _, ok := chosen[disposition.Index]; !ok {
+			return QuestionPlan{}, "", errors.New("audit decision names an unknown finding index")
+		}
+		chosen[disposition.Index] = disposition.Disposition
+	}
+	for _, disposition := range chosen {
+		if disposition == "" {
+			return QuestionPlan{}, "", errors.New("audit decision requires every sampled finding")
+		}
+	}
+	// Never forward request context: parsed fields alone form the owner record.
+	canonical, err := json.Marshal(map[string]any{
+		"event": reviewaudit.DecisionEvent, "version": 1,
+		"task": decision.Task, "reviewed_event": decision.ReviewedEvent,
+		"dispositions": decision.Dispositions,
+	})
+	if err != nil {
+		return QuestionPlan{}, "", errors.New("audit decision could not be encoded")
+	}
+	item.question.DecisionContext = canonical
+	return *item.question, "Owner review dispositions.", nil
 }
 
 // selectOverrule resolves a decided record's option not taken into its
@@ -195,6 +251,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		// The question body and its command error never enter this diagnostic.
 		l.Logf("model-change action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
 	}
+	if request.Action == ActionRemoveCoder && result.Indeterminate && l.Logf != nil {
+		l.Logf("coder-removal action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
+	}
 	if request.Action == ActionSendHandle && result.Indeterminate && l.Logf != nil {
 		// Do not log text or command errors: a failed delivery needs a durable
 		// owner-visible decision without copying the message into server logs.
@@ -215,6 +274,55 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	write(status, result)
 }
 
+func uniqueJSONKeys(raw []byte) bool {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	if !uniqueJSONValue(d, 0) {
+		return false
+	}
+	_, err := d.Token()
+	return err == io.EOF
+}
+
+func uniqueJSONValue(d *json.Decoder, depth int) bool {
+	if depth > 16 {
+		return false
+	}
+	token, err := d.Token()
+	if err != nil {
+		return false
+	}
+	delim, ok := token.(json.Delim)
+	if !ok {
+		return true
+	}
+	switch delim {
+	case '{':
+		keys := map[string]bool{}
+		for d.More() {
+			token, err := d.Token()
+			key, ok := token.(string)
+			if err != nil || !ok || keys[key] || !uniqueJSONValue(d, depth+1) {
+				return false
+			}
+			keys[key] = true
+		}
+	case '[':
+		for d.More() {
+			if !uniqueJSONValue(d, depth+1) {
+				return false
+			}
+		}
+	default:
+		return false
+	}
+	end, err := d.Token()
+	expected := json.Delim(']')
+	if delim == '{' {
+		expected = '}'
+	}
+	return err == nil && end == expected
+}
+
 // Read exact, unique string fields. The default struct decoder accepts
 // duplicate keys, case-insensitive keys and null string values.
 func decodeAnswer(raw []byte) (AnswerRequest, bool) {
@@ -226,6 +334,7 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return AnswerRequest{}, false
 	}
 	fields := map[string]string{}
+	var rawContext json.RawMessage
 	emptyOptional := false
 	for d.More() {
 		k, err := d.Token()
@@ -241,9 +350,15 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		}
 		fields[key] = "set"
 		switch key {
-		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect", "audience_role", "audience_session":
+		case "action", "item", "option", "text", "action_id", "session", "handle", "kind", "model", "current_model", "generation", "reason", "disposition", "pr", "expect", "audience_role", "audience_session", "context":
 		default:
 			return AnswerRequest{}, false
+		}
+		if key == "context" {
+			if err := d.Decode(&rawContext); err != nil || !uniqueJSONKeys(rawContext) {
+				return AnswerRequest{}, false
+			}
+			continue
 		}
 		v, err := d.Token()
 		value, ok := v.(string)
@@ -263,13 +378,16 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		ActionID: fields["action_id"], Session: fields["session"], Handle: fields["handle"], Kind: fields["kind"], Generation: fields["generation"],
 		Model: fields["model"], CurrentModel: fields["current_model"],
 		Reason: fields["reason"], Disposition: fields["disposition"], PR: fields["pr"], Expect: fields["expect"],
-		AudienceRole: fields["audience_role"], AudienceSession: fields["audience_session"]}
+		AudienceRole: fields["audience_role"], AudienceSession: fields["audience_session"], Context: rawContext}
 	// Empty text and current alias are meaningful only to a model request.
 	// Every legacy request keeps its original non-empty field validation.
 	if q.Action != ActionChangeModel && emptyOptional {
 		return AnswerRequest{}, false
 	}
 	standardFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.Disposition == "" && q.PR == "" && q.Expect == ""
+	if q.Action != "answer" && len(q.Context) > 0 {
+		return AnswerRequest{}, false
+	}
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && (q.AudienceRole == "" || q.AudienceSession == "") && validOrderAudience(q.AudienceRole) && validOrderAudience(q.AudienceSession) && standardFieldsEmpty
 	}
@@ -278,15 +396,28 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	}
 	switch q.Action {
 	case "withdraw-order":
-		return q, q.Item != "" && q.Option == "" && q.Text == "" && standardFieldsEmpty
+		return q, q.Item != "" && q.Option == "" && q.Text == "" && q.Disposition == "" && standardFieldsEmpty
 	case "answer":
-		return q, q.Item != "" && standardFieldsEmpty && (q.Option != "") != (q.Text != "")
+		// Disposition has its own audit-decline validation below.
+		answerFieldsEmpty := q.ActionID == "" && q.Session == "" && q.Handle == "" && q.Kind == "" && q.Generation == "" && q.Model == "" && q.CurrentModel == "" && q.Reason == "" && q.PR == "" && q.Expect == ""
+		if q.Item == "" || !answerFieldsEmpty {
+			return AnswerRequest{}, false
+		}
+		if q.Disposition != "" {
+			return q, q.Disposition == "declined" && q.Option == "" && q.Text == ""
+		}
+		if len(q.Context) > 0 {
+			return q, q.Option == "" && q.Text == ""
+		}
+		return q, (q.Option != "") != (q.Text != "")
 	case "overrule":
-		return q, q.Item != "" && standardFieldsEmpty && q.Option != "" && q.Text == ""
+		return q, q.Item != "" && standardFieldsEmpty && q.Disposition == "" && q.Option != "" && q.Text == ""
 	case ActionSendHandle:
 		return q, validOwnerSendShape(q)
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
+	case ActionRemoveCoder:
+		return q, validCoderRemovalShape(q)
 	case ActionCloseSession, ActionResumeSession:
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
