@@ -151,9 +151,13 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 		captured := requestMessage("captured-go", format.KindEvent, instruction.CaptureThread, reservedHuman, []string{"lead"}, "s1", now, "ask")
 		captured.Body = "go"
 		captured.Context = map[string]any{instruction.CaptureContext: proof}
-		before := len(s.answeredDoorQuestions())
+		answeredDoorCount := func() int {
+			_, _, _, _, answered := s.projectAsksAndDoors(time.Time{})
+			return len(answered)
+		}
+		before := answeredDoorCount()
 		s.Messages[captured.Key] = captured
-		if got := len(s.answeredDoorQuestions()); got != before {
+		if got := answeredDoorCount(); got != before {
 			t.Fatalf("verified raw capture answered %d door questions", got)
 		}
 
