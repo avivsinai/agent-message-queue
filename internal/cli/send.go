@@ -674,10 +674,43 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		defer admission.Release()
 	}
 	m.admission = admission
-	m.allAdmissionHandles = allHandles
-	// The owner releases every handle AFTER delivery but BEFORE any wait
-	// (receipt wait, monitor wait, wake sleep, user prompt, wake spawn, exec).
-	// The release happens inside sendOutgoing, just before the wait.
+	// sendOutgoing never releases. The owner releases all handles after
+	// delivery and before any wait. For --wait-for, we split: deliver,
+	// release, then wait inside sendOutgoing's wait section.
+	if m.waitFor != "" {
+		// Deliver without the wait: temporarily clear waitFor so
+		// sendOutgoing delivers and returns before the receipt wait.
+		waitFor := m.waitFor
+		m.waitFor = ""
+		var outcome outgoingOutcome
+		var deliverErr error
+		if deliver != nil {
+			deliverErr = deliver(m)
+		} else {
+			outcome, deliverErr = sendOutgoing(m)
+		}
+		// Release all handles before the receipt wait.
+		for _, h := range allHandles {
+			h.Release()
+		}
+		if deliverErr != nil {
+			return deliverErr
+		}
+		// Now wait for the receipt (no handles held).
+		m.waitFor = waitFor
+		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, outcome.ID, m.recipients[0], waitFor, m.waitTimeout, 1*time.Second)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			outcome.Wait = &waitForResult{Event: "timeout", Stage: waitFor, Timeout: m.waitTimeout.String()}
+			outcome.WaitErr = TimeoutError("%s --wait-for %s timed out after %s%s", m.command, waitFor, m.waitTimeout, m.waitTimeoutHint)
+		} else if err != nil {
+			outcome.Wait = &waitForResult{Event: "error", Stage: waitFor, Detail: err.Error()}
+			outcome.WaitErr = fmt.Errorf("%s --wait-for: %w", m.command, err)
+		} else {
+			outcome.Wait = &waitForResult{Event: "matched", Stage: waitFor, Receipt: &r}
+		}
+		_ = printOutgoing(m, outcome)
+		return outcome.WaitErr
+	}
 	if deliver != nil {
 		return deliver(m)
 	}

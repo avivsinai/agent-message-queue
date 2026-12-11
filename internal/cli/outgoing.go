@@ -104,11 +104,6 @@ type outgoingMessage struct {
 	// it: the embedding command admitted at its root and passes the handle
 	// here so nested work never re-reads the gate.
 	admission *zapgate.Handle
-
-	// allAdmissionHandles holds every handle the owner acquired (source +
-	// delivery). sendOutgoing releases them all before any wait. The owner
-	// sets this; sendOutgoing never releases a handle it does not own.
-	allAdmissionHandles []*zapgate.Handle
 }
 
 // outgoingOutcome is what sendOutgoing did after delivery: the message id,
@@ -293,13 +288,9 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
 
-	// Release all admission handles before any wait. The owner set these;
-	// sendOutgoing releases them here so delivery completes under admission
-	// but the wait does not hold it.
+	// sendOutgoing never releases admission handles. The owner releases
+	// after deliver and before wait. See waitForReceipt.
 	if m.waitFor != "" {
-		for _, h := range m.allAdmissionHandles {
-			h.Release()
-		}
 		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, id, m.recipients[0], m.waitFor, m.waitTimeout, 1*time.Second)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
 			o.Wait = &waitForResult{Event: "timeout", Stage: m.waitFor, Timeout: m.waitTimeout.String()}

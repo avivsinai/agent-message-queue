@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 	"github.com/avivsinai/agent-message-queue/internal/zapgate"
@@ -515,12 +517,39 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		allHandles = []*zapgate.Handle{admission}
 		m.admission = admission
 	}
-	m.allAdmissionHandles = allHandles
 	defer func() {
 		for _, h := range allHandles {
 			h.Release()
 		}
 	}()
+	// Split: deliver, release handles, then wait (if --wait-for).
+	if m.waitFor != "" {
+		waitFor := m.waitFor
+		m.waitFor = ""
+		var outcome outgoingOutcome
+		var deliverErr error
+		if deliver != nil {
+			deliverErr = deliver(m)
+		} else {
+			outcome, deliverErr = sendOutgoing(m)
+		}
+		for _, h := range allHandles {
+			h.Release()
+		}
+		if deliverErr != nil {
+			return deliverErr
+		}
+		m.waitFor = waitFor
+		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, outcome.ID, m.recipients[0], waitFor, m.waitTimeout, 1*time.Second)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return TimeoutError("reply --wait-for %s timed out after %s", waitFor, m.waitTimeout)
+		} else if err != nil {
+			return fmt.Errorf("reply --wait-for: %w", err)
+		}
+		_ = r
+		warnProgressReplyDoesNotClose(&originalMsg, me, kind, labels)
+		return nil
+	}
 	if deliver != nil {
 		return deliver(m)
 	}
