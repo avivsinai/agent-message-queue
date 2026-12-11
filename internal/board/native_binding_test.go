@@ -3,9 +3,12 @@ package board
 import (
 	"bytes"
 	"context"
+	"encoding/json"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -221,6 +224,95 @@ func TestPublicClaudeBindingCommandExecutesInProject(t *testing.T) {
 	}
 	if got := bound.ClaudeLists[wantKey]; got.Home != home || got.List != fixtureClaudeList {
 		t.Fatalf("binding command wrote %+v, want exact private home and list", got)
+	}
+}
+
+func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
+	raw, err := os.ReadFile("testdata/legacy-claude-publication.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var legacy Snapshot
+	if err := json.Unmarshal(raw, &legacy); err != nil {
+		t.Fatal(err)
+	}
+	if len(legacy.Input.Results) != 1 || legacy.Input.Results[0].Name != claudeTasksSource {
+		t.Fatalf("legacy fixture lost its real Claude result: %+v", legacy.Input.Results)
+	}
+	snapshot := fixtureNativeTeamSnapshot(t)
+	snapshot.Input.Results = append(snapshot.Input.Results, legacy.Input.Results[0])
+	snapshot.ClaudeLists = legacy.ClaudeLists
+	index := len(snapshot.Input.Results) - 1
+	snapshot.Input.Results[index].Result.Coverage.Detail += "; future Claude detail 61111111-2222-4333-8444-555555555555"
+	privateResult := snapshot.Input.Results[index].Result
+	privateBindings, err := json.Marshal(snapshot.ClaudeLists)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	if _, err := SelectView(t.Context(), "status", snapshot, &model, false); err != nil {
+		t.Fatal(err)
+	}
+	var public SourceView
+	for _, src := range model.Sources {
+		if src.Name == claudeTasksSource {
+			public = src
+		}
+	}
+	home := legacy.Input.Results[0].Result.Namespace
+	wantUnbound := UnboundClaudeListGap(home, "61111111-2222-4333-8444-555555555555")
+	if !strings.Contains(public.Coverage.Detail, wantUnbound) || !strings.Contains(public.Detail, "Claude task lists unreadable") || strings.Contains(public.Detail, "permission denied") {
+		t.Fatalf("legacy Claude projection is not safely converted: %+v", public)
+	}
+	if again := publicClaudeSource(snapshot, public); !reflect.DeepEqual(again, public) {
+		t.Fatalf("sanitizing sanitized output changed it:\nfirst: %+v\nagain: %+v", public, again)
+	}
+	if !reflect.DeepEqual(snapshot.Input.Results[index].Result, privateResult) {
+		t.Fatal("public projection changed the private legacy result")
+	}
+	afterBindings, err := json.Marshal(snapshot.ClaudeLists)
+	if err != nil || !bytes.Equal(afterBindings, privateBindings) {
+		t.Fatal("public projection changed private Claude bindings")
+	}
+
+	faces := nativeFaceRenderers(model, snapshot)
+	const token, host = "fixture-route-token", "board.fixture:4444"
+	var livePage strings.Builder
+	if err := writeLiveHTML(&livePage, model, token, ""); err != nil {
+		t.Fatal(err)
+	}
+	pane, err := PaneJSON(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := (&Live{model: model, page: []byte(livePage.String()), paneJSON: pane, windowViews: map[string]liveView{}}).Handler(token, host)
+	for _, path := range []string{"/", "/model.json", "/pane.json"} {
+		path := path
+		faces["served"+path] = func() ([]byte, error) {
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, httptest.NewRequest("GET", "http://"+host+"/"+token+path, nil))
+			if response.Code != 200 {
+				t.Errorf("served %s: HTTP %d", path, response.Code)
+			}
+			return response.Body.Bytes(), nil
+		}
+	}
+	rawValues := []string{
+		home, filepath.Join(filepath.Dir(home), "locked-home"),
+		"51111111-2222-4333-8444-555555555555", "61111111-2222-4333-8444-555555555555", "91111111-2222-4333-8444-555555555555",
+		"41111111-2222-4333-8444-555555555555", "unbound native task list container:000000000000 in container:000000000000", "\x1b", "future Claude detail",
+	}
+	for name, render := range faces {
+		body, err := render()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		for _, value := range rawValues {
+			if bytes.Contains(body, []byte(value)) {
+				t.Errorf("%s publishes legacy value %q", name, value)
+			}
+		}
 	}
 }
 

@@ -1675,6 +1675,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		measurements[result.Name] = result.Result.ObservedAt
 	}
 	input.Results = append([]NamedResult(nil), s.Input.Results...)
+	if !checkOnly {
+		for i := range input.Results {
+			input.Results[i] = publicClaudeResult(s, input.Results[i])
+		}
+	}
 	input.Config = cfg
 	input.Now = now
 	input.Version = version
