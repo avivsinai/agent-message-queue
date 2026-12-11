@@ -311,7 +311,7 @@ func TestPublicProjectionPreservesEmptyCollections(t *testing.T) {
 }
 
 func TestCleanPreservesJoinersAndReplacesTagCharacters(t *testing.T) {
-	for _, text := range []string{"👨‍💻", "می‌خواهم"} {
+	for _, text := range []string{"👨\u200d💻", "می\u200cخواهم"} {
 		if got := clean(text); got != text {
 			t.Fatalf("clean changed valid joined text %q to %q", text, got)
 		}
