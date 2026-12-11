@@ -842,7 +842,11 @@ The board never edits the template.
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
   without a drain. A local request for a closed Beads card no longer counts
-  as active work. A recipient's latest direct status with label `blocked` or
+  as active work. The closed-bead link is the request's `context.task_ref`
+  or a full bead id mentioned in its subject, labels, or thread name,
+  verified against a fully-read Beads source; a reopened, unlinked, or
+  partially-covered request keeps normal silence detection. The Requests
+  view offers the `amq thread settle` remedy for the verified-closed row. A recipient's latest direct status with label `blocked` or
   `blocked-*` holds only that request's silence reminders; the request stays
   open and other notices continue. Later direct non-blocked status re-arms
   them. Each open request has its own incident and owner-only
