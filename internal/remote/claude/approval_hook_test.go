@@ -302,6 +302,13 @@ func TestGateDialogExpiresWithReservation(t *testing.T) {
 	if len(requests) != 1 || requests[0].Status != actiongate.Denied {
 		t.Fatalf("expired reservation = %+v", requests)
 	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	late, _, err := dialog.ReadResolved(dir, request.ID)
+	if err != nil || late.Outcome != dialog.OutcomeExpired {
+		t.Fatalf("late answer changed the expired outcome: %+v, %v", late, err)
+	}
 }
 
 func TestGateLateAllowAcrossExpiryUsesStoreDecision(t *testing.T) {
@@ -315,7 +322,7 @@ func TestGateLateAllowAcrossExpiryUsesStoreDecision(t *testing.T) {
 	h := permissionHook{poll: 5 * time.Millisecond, maxPoll: 10 * time.Millisecond}
 	h.now = func() time.Time {
 		if id := dialogID.Load().(string); id != "" {
-			if _, ok, _ := dialog.ReadResolved(dir, id); ok {
+			if _, ok, _ := dialog.ReadOwnerDecision(dir, id); ok {
 				return expires.Add(time.Millisecond)
 			}
 			return expires.Add(-time.Millisecond)
@@ -342,6 +349,42 @@ func TestGateLateAllowAcrossExpiryUsesStoreDecision(t *testing.T) {
 	if err != nil || !ok || resolved.Outcome != dialog.OutcomeExpired || decisionOf(t, output.String())["behavior"] != "deny" {
 		t.Fatalf("late allow resolution = %+v, output = %q, %v", resolved, output.String(), err)
 	}
+}
+
+func TestGateOutcomeFailureClosesDialogAndCancelsApproval(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
+	h.resolveDialog = func(resolved dialog.Resolved) (bool, error) {
+		if resolved.Outcome == dialog.OutcomeAllowed {
+			return false, fmt.Errorf("injected outcome write failure")
+		}
+		return dialog.Resolve(dir, resolved)
+	}
+	var output bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		h.run(strings.NewReader(input), &output, make(chan struct{}))
+		close(done)
+	}()
+	request := openRequest(t, dir)
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("outcome failure left the hook running")
+	}
+	resolved, ok, err := dialog.ReadResolved(dir, request.ID)
+	requests := pendingGateRequests(t, home)
+	if err != nil || !ok || resolved.Outcome != dialog.OutcomeExpired || decisionOf(t, output.String())["behavior"] != "deny" ||
+		len(requests) != 1 || requests[0].Status != actiongate.Expired || requests[0].ActiveAttempt != "" {
+		t.Fatalf("outcome failure resolution = %+v, requests = %+v, output = %q, %v", resolved, requests, output.String(), err)
+	}
+	requireNoGateDialog(t, dir)
 }
 
 func TestGateParallelHooksKeepPublishedReservation(t *testing.T) {

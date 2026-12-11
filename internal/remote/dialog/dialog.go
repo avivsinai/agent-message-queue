@@ -7,6 +7,7 @@
 //	<binding store dir>/dialogs/<binding name>/
 //	  requests/<id>.json  the seam: one open dialog
 //	  answers/<id>.json   the Buzz agent: the owner's answer
+//	  decisions/<id>.json the seam: private proof for the approval store
 //	  resolved/<id>.json  whoever closed the dialog first
 //	  events/<event>      the Buzz agent: the one dialog an owner message answers
 //	  owner.json          the Buzz agent: whose messages command the session
@@ -200,7 +201,7 @@ func Root() (string, error) {
 }
 
 // DirFor returns the dialogs directory of a binding, creating it and its
-// requests/, answers/, resolved/ and events/ subdirectories.
+// requests/, answers/, decisions/, resolved/ and events/ subdirectories.
 func DirFor(bindingName string) (string, error) {
 	if bindingName != binding.LegacyName {
 		if err := binding.ValidName(bindingName); err != nil {
@@ -212,7 +213,7 @@ func DirFor(bindingName string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(root, bindingName)
-	for _, sub := range []string{"requests", "answers", "resolved", "events"} {
+	for _, sub := range []string{"requests", "answers", "decisions", "resolved", "events"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			return "", err
 		}
@@ -649,36 +650,24 @@ func RejectAnswer(dir, id string) error {
 	return err
 }
 
-// Resolve writes resolved/<id>.json; false when the dialog was resolved first
-// by someone else.
-func Resolve(dir string, r Resolved) (bool, error) {
-	return createExclusive(filepath.Join(dir, "resolved"), r.ID, r)
+// RecordOwnerDecision writes the private owner evidence used by the gate.
+// The mirror does not publish decisions/. The receiver writes resolved/ only
+// after the authoritative store accepts or denies this evidence.
+func RecordOwnerDecision(dir string, r Resolved) (bool, error) {
+	return createExclusive(filepath.Join(dir, "decisions"), r.ID, r)
 }
 
-// ExpireAllowedResolution corrects a provisional owner Allow after the
-// authoritative approval store refuses it at expiry. It replaces only the
-// exact Allowed outcome, label, and channel; every other resolution stays
-// untouched.
-func ExpireAllowedResolution(dir, id, label, by, reason string, at time.Time) (bool, error) {
-	if !idRe.MatchString(id) || at.IsZero() {
-		return false, fmt.Errorf("invalid expired resolution")
-	}
-	current, found, err := ReadResolved(dir, id)
-	if err != nil || !found {
-		return false, err
-	}
-	if current.Outcome != OutcomeAllowed || current.Label != label || current.By != by {
-		return false, nil
-	}
-	if reason == "" {
-		reason = "one-way approval expired"
-	}
-	raw, err := json.Marshal(Resolved{ID: id, Outcome: OutcomeExpired, Label: reason, By: ByTimeout, At: at.UTC()})
-	if err != nil {
-		return false, err
-	}
-	_, err = fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), "resolved", id+".json"), raw, 0o600)
-	return err == nil, err
+// ReadOwnerDecision reads private owner evidence written by the receiver.
+func ReadOwnerDecision(dir, id string) (Resolved, bool, error) {
+	var r Resolved
+	ok, err := readID(dir, "decisions", id, &r)
+	return r, ok, err
+}
+
+// Resolve writes resolved/<id>.json; false when the dialog was resolved first
+// by someone else. This is the owner-visible outcome, not gate proof.
+func Resolve(dir string, r Resolved) (bool, error) {
+	return createExclusive(filepath.Join(dir, "resolved"), r.ID, r)
 }
 
 // Phase is where one dialog is in its lifecycle.

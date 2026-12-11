@@ -83,12 +83,23 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 	if err != nil {
 		return ownerDecision{}, err
 	}
-	_, request, answer, resolved, err := dialog.Lookup(dir, dialogID)
+	_, request, answer, outcome, err := dialog.Lookup(dir, dialogID)
 	if err != nil {
 		return ownerDecision{}, err
 	}
 	if request.ID != dialogID || request.ApprovalRequest != requestID || request.ToolCallID != toolCallID {
 		return ownerDecision{}, fmt.Errorf("%w: dialog ID, approval request, or tool call", errOwnerEvidenceMismatch)
+	}
+	evidence, found, err := dialog.ReadOwnerDecision(dir, dialogID)
+	if err != nil {
+		return ownerDecision{}, err
+	}
+	resolved := &evidence
+	if !found {
+		// State written before decisions/ used the visible resolution as proof.
+		// New requests never take this path; the mirror can move that outcome
+		// before the gate has decided.
+		resolved = outcome
 	}
 	if resolved == nil {
 		return ownerDecision{}, fmt.Errorf("%w: owner decision is not resolved", fs.ErrNotExist)

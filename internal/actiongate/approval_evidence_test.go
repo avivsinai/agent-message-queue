@@ -38,12 +38,12 @@ func TestApprovalReuseRevalidatesOwnerEvidence(t *testing.T) {
 		reason string
 	}{
 		{name: "deleted decision", alter: func(t *testing.T, dir, dialogID string) {
-			if err := os.Remove(filepath.Join(dir, "resolved", dialogID+".json")); err != nil {
+			if err := os.Remove(filepath.Join(dir, "decisions", dialogID+".json")); err != nil {
 				t.Fatal(err)
 			}
 		}, reason: "missing"},
 		{name: "owner revoked approval", alter: func(t *testing.T, dir, dialogID string) {
-			path := filepath.Join(dir, "resolved", dialogID+".json")
+			path := filepath.Join(dir, "decisions", dialogID+".json")
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatal(err)
@@ -122,7 +122,7 @@ func TestActiveApprovalReuseRevalidatesOwnerEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Remove(filepath.Join(dir, "resolved", mustDialogID(t, s, first.RequestID)+".json")); err != nil {
+	if err := os.Remove(filepath.Join(dir, "decisions", mustDialogID(t, s, first.RequestID)+".json")); err != nil {
 		t.Fatal(err)
 	}
 	auth, err := s.Prepare(call, testTime.Add(5*time.Second))
@@ -134,7 +134,7 @@ func TestActiveApprovalReuseRevalidatesOwnerEvidence(t *testing.T) {
 
 func TestApprovalRefusalReasonFitsAuditAndOmitsPath(t *testing.T) {
 	s, _, _, dir, dialogID := failedBuzzApproval(t)
-	path := filepath.Join(dir, "resolved", dialogID+".json")
+	path := filepath.Join(dir, "decisions", dialogID+".json")
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -242,7 +242,7 @@ func TestApprovalReuseChecksDecisionTimeAndDialogIdentity(t *testing.T) {
 			s, _, _, dir, dialogID := failedBuzzApproval(t)
 			kind, name := "requests", field
 			if field == "resolved_at" {
-				kind, name = "resolved", "at"
+				kind, name = "decisions", "at"
 			}
 			path := filepath.Join(dir, kind, dialogID+".json")
 			raw, err := os.ReadFile(path)
@@ -428,7 +428,7 @@ func TestLinkedApprovalReuseBindsCredentialAndDocument(t *testing.T) {
 			if won, err := dialog.WriteAnswer(dir, answer); err != nil || !won {
 				t.Fatalf("linked answer = %t, %v", won, err)
 			}
-			if won, err := dialog.Resolve(dir, dialog.Resolved{ID: id, Outcome: dialog.OutcomeAllowed, Label: "Allow once", By: dialog.ByLink, At: answer.At}); err != nil || !won {
+			if won, err := dialog.RecordOwnerDecision(dir, dialog.Resolved{ID: id, Outcome: dialog.OutcomeAllowed, Label: "Allow once", By: dialog.ByLink, At: answer.At}); err != nil || !won {
 				t.Fatalf("linked resolution = %t, %v", won, err)
 			}
 			if auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second)); err != nil || auth.Decision != gate.Allow {

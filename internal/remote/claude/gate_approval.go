@@ -172,6 +172,12 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 	return true, true, auth.Reason
 }
 
+func (g *gateApproval) cancelExecution(now time.Time) {
+	if err := completeHarnessTool(g.scope.Store(), g.identity, false, false, true, now); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "gate outcome cancellation: %v\n", err)
+	}
+}
+
 func (g *gateApproval) nativeResult(succeeded bool, now time.Time) {
 	if err := completeHarnessTool(g.scope.Store(), g.identity, succeeded, false, false, now); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gate tool completion: %v\n", err)

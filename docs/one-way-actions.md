@@ -149,9 +149,10 @@ digest. Expired undecided requests are not candidates. Zero or multiple matching
 reservations deny. The receiver binds the final request before publishing it
 once, never publishes an expired reservation, and closes the dialog when the
 reservation TTL expires. A parallel hook that loses the bind leaves the live
-reservation untouched. If an owner answer races the TTL, the store result is
-authoritative: a provisional Allow becomes an expired resolution when the
-store denies it. Check `amq gate status` for adapters outside Claude.
+reservation untouched. The receiver records owner proof privately in
+`decisions/`, then writes the owner-visible `resolved/` outcome only after the
+store decides. An answer that races the TTL therefore publishes only the
+store's final outcome. Check `amq gate status` for adapters outside Claude.
 
 Success spends the approval. `PostToolUseFailure` is the harness evidence that
 an exact reserved execution started and then failed, so the same fingerprint

@@ -130,12 +130,13 @@ type Binder func(Seat) (string, error)
 // polls every poll, doubling the wait after each poll up to maxPoll (zero:
 // no growth), so a dialog nobody answers costs little.
 type permissionHook struct {
-	now        func() time.Time
-	poll       time.Duration
-	maxPoll    time.Duration
-	parentGone func() bool // nil: no parent check
-	bind       Binder      // nil: a session no binding serves answers in the terminal
-	openDialog func(string, dialog.Request) error
+	now           func() time.Time
+	poll          time.Duration
+	maxPoll       time.Duration
+	parentGone    func() bool // nil: no parent check
+	bind          Binder      // nil: a session no binding serves answers in the terminal
+	openDialog    func(string, dialog.Request) error
+	resolveDialog func(dialog.Resolved) (bool, error)
 }
 
 func (h permissionHook) open(dir string, req dialog.Request) error {
@@ -143,6 +144,13 @@ func (h permissionHook) open(dir string, req dialog.Request) error {
 		return h.openDialog(dir, req)
 	}
 	return dialog.Open(dir, req)
+}
+
+func (h permissionHook) resolveOutcome(dir string, resolved dialog.Resolved) (bool, error) {
+	if h.resolveDialog != nil {
+		return h.resolveDialog(resolved)
+	}
+	return dialog.Resolve(dir, resolved)
 }
 
 // RunPermissionHook is the hook body. done closes when the process gets
@@ -321,7 +329,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	resolve := func(outcome, label, by string) bool {
-		won, err := dialog.Resolve(dir, dialog.Resolved{ID: req.ID, Outcome: outcome, Label: label, By: by, At: h.now().UTC()})
+		won, err := h.resolveOutcome(dir, dialog.Resolved{ID: req.ID, Outcome: outcome, Label: label, By: by, At: h.now().UTC()})
 		return won && err == nil
 	}
 	// answerBy carries the answer's own by into the resolution it becomes:
@@ -414,24 +422,52 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 				if opt.Deny {
 					outcome = dialog.OutcomeDenied
 				}
-				// The first resolution decides: print only after winning it.
-				if resolve(outcome, opt.Label, answerBy(a)) {
-					handled, allowed, reason := false, false, ""
-					if approval != nil {
-						handled, allowed, reason = approval.answer(opt, h.now())
-						if handled && !allowed && outcome == dialog.OutcomeAllowed && approval.request.StatusAt(h.now()) == actiongate.Expired {
-							if _, err := dialog.ExpireAllowedResolution(dir, req.ID, opt.Label, answerBy(a), reason, h.now()); err != nil {
-								_, _ = fmt.Fprintf(os.Stderr, "gate expired resolution: %v\n", err)
-							}
-						}
+				if approval == nil {
+					if resolve(outcome, opt.Label, answerBy(a)) {
+						_ = writeDecision(stdout, opt.Value, sessionRules, nil, "")
 					}
-					value := opt.Value
-					if handled {
-						value = valueDeny
-						if allowed {
-							value = valueAllow
-						}
+					return 0
+				}
+				// The owner answer is proof, not the published outcome. The mirror
+				// watches resolved/, so it cannot publish before the store decides.
+				evidence := dialog.Resolved{ID: req.ID, Outcome: outcome, Label: opt.Label, By: answerBy(a), At: h.now().UTC()}
+				won, err := dialog.RecordOwnerDecision(dir, evidence)
+				if err != nil || !won {
+					expire("owner decision could not be recorded")
+					denyPending("owner decision could not be recorded")
+					_ = writeDecision(stdout, valueDeny, nil, nil, "owner decision could not be recorded")
+					return 0
+				}
+				handled, allowed, reason := approval.answer(opt, h.now())
+				value, finalOutcome, finalLabel, finalBy := opt.Value, outcome, opt.Label, answerBy(a)
+				if handled {
+					value, finalOutcome, finalLabel = valueDeny, dialog.OutcomeDenied, reason
+					if allowed {
+						value, finalOutcome, finalLabel = valueAllow, dialog.OutcomeAllowed, opt.Label
+					} else if approval.request.StatusAt(h.now()) == actiongate.Expired {
+						finalOutcome, finalBy = dialog.OutcomeExpired, dialog.ByTimeout
+					} else if opt.Deny {
+						finalLabel = opt.Label
 					}
+				}
+				if finalLabel == "" {
+					finalLabel = opt.Label
+				}
+				final := dialog.Resolved{ID: req.ID, Outcome: finalOutcome, Label: finalLabel, By: finalBy, At: h.now().UTC()}
+				won, err = h.resolveOutcome(dir, final)
+				if err != nil {
+					if phase, _, _, _, lookupErr := dialog.Lookup(dir, req.ID); lookupErr == nil && phase == dialog.PhaseResolved {
+						won, err = true, nil
+					}
+				}
+				if err != nil {
+					approval.cancelExecution(h.now())
+					_, _ = h.resolveOutcome(dir, dialog.Resolved{ID: req.ID, Outcome: dialog.OutcomeExpired,
+						Label: "approval outcome could not be published", By: dialog.ByTimeout, At: h.now().UTC()})
+					_ = writeDecision(stdout, valueDeny, nil, nil, "approval outcome could not be published")
+					return 0
+				}
+				if won {
 					_ = writeDecision(stdout, value, sessionRules, nil, reason)
 				}
 				return 0

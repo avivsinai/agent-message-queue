@@ -77,7 +77,7 @@ func resolveDialog(t *testing.T, dir, id string, channel string, approved bool, 
 	if !approved {
 		outcome, label = dialog.OutcomeDenied, "Deny"
 	}
-	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: id, By: channel, Outcome: outcome, Label: label, At: at}); err != nil {
+	if _, err := dialog.RecordOwnerDecision(dir, dialog.Resolved{ID: id, By: channel, Outcome: outcome, Label: label, At: at}); err != nil {
 		t.Fatal(err)
 	}
 }
