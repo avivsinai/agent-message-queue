@@ -163,7 +163,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			t.Fatal(err)
 		}
 	}
-	lockedTask := filepath.Join(claudeHome, "tasks", lockedTaskList, "1.json")
+	lockedTask := filepath.Join(claudeHome, "tasks", lockedTaskList, nativeSession+".json")
 	if err := os.WriteFile(lockedTask, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}

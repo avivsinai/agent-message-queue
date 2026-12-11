@@ -95,7 +95,7 @@ func TestClaudeBoundCoverageKeepsOnlyOpaqueListReferences(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	lockedTask := filepath.Join(home, "tasks", unreadableTask, "1.json")
+	lockedTask := filepath.Join(home, "tasks", unreadableTask, privateFiles[0])
 	if err = os.WriteFile(lockedTask, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
