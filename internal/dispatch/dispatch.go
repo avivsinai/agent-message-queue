@@ -268,6 +268,7 @@ func (o *operation) todo(predecessor string) error {
 	if strings.TrimSpace(o.Body) == "" {
 		return exitcode.UsageError("dispatch requires a non-empty brief; supply --body")
 	}
+	o.Body = strings.TrimRight(o.Body, "\n") + "\n\nBead: " + o.Item + "\n"
 	if o.Subject == "" {
 		o.Subject = o.Item
 	}

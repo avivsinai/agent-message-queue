@@ -46,7 +46,7 @@ func TestDispatchAssignStandaloneBrief(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Tracker != "none" || first.Opener != m.Header.ID || second.Opener != first.Opener || m.Header.Context[format.TaskRefKey] != args[1] || strings.TrimSuffix(m.Body, "\n") != "Build the parser." || !strings.HasPrefix(m.Header.Thread, "work/") {
+	if first.Tracker != "none" || first.Opener != m.Header.ID || second.Opener != first.Opener || m.Header.Context[format.TaskRefKey] != args[1] || strings.TrimSuffix(m.Body, "\n") != "Build the parser.\n\nBead: équipe/提案" || !strings.HasPrefix(m.Header.Thread, "work/") {
 		t.Fatalf("assignment %+v, retry %+v, message %+v", first, second, m)
 	}
 }
@@ -72,7 +72,7 @@ func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser." || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress", "--if-status", "open", "--if-assignee", ""}) {
+	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser.\n\nBead: work-123" || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress", "--if-status", "open", "--if-assignee", ""}) {
 		t.Fatalf("card assignment %+v, message %+v, updates %v", res, m, updates)
 	}
 }

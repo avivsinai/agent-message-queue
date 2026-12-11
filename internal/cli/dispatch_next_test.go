@@ -20,20 +20,36 @@ import (
 func TestDispatchNextReportsPullToRequester(t *testing.T) {
 	root := pullTestQueue(t)
 	cards := pullTestCards{{ID: "work-123", Title: "Parser", Description: "Build the parser.", Status: "open", Labels: []string{"fleet"}}}
-	result := dispatchResult(t, root, cards.run, "next", "--me", "seat")
-	if result.Item != cards[0].ID || cards[0].Assignee != "seat" {
-		t.Fatalf("pull %+v, card %+v", result, cards[0])
+	stdout, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"next", "--root", root, "--me", "seat"}, cards.run, syncSharedPR)
+	})
+	if err != nil || !strings.Contains(stdout, "End the PR body with: Bead: work-123\n") {
+		t.Fatalf("dispatch next output = %q, err = %v", stdout, err)
 	}
-	opener, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "seat"), result.Opener+".md"))
+	if cards[0].Assignee != "seat" {
+		t.Fatalf("card %+v", cards[0])
+	}
+	files, err := os.ReadDir(fsq.AgentInboxNew(root, "seat"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("seat inbox = %v, %v", files, err)
+	}
+	opener, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "seat"), files[0].Name()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	notice, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "lead"), result.Notice+".md"))
+	files, err = os.ReadDir(fsq.AgentInboxNew(root, "lead"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("lead inbox = %v, %v", files, err)
+	}
+	notice, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "lead"), files[0].Name()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if opener.Header.From != "seat" || opener.Header.Subject != "Parser" || opener.Header.Thread != format.DispatchThreadID(cards[0].ID) || notice.Header.Thread != opener.Header.Thread || !slices.Equal(notice.Header.Refs, []string{result.Opener}) {
+	if opener.Header.From != "seat" || opener.Header.Subject != "Parser" || opener.Header.Thread != format.DispatchThreadID(cards[0].ID) || notice.Header.Thread != opener.Header.Thread || !slices.Equal(notice.Header.Refs, []string{opener.Header.ID}) {
 		t.Fatalf("opener %+v, notice %+v", opener.Header, notice.Header)
+	}
+	if !strings.HasSuffix(opener.Body, "\nBead: work-123\n") || !strings.HasSuffix(notice.Body, "\nBead: work-123\n") {
+		t.Fatalf("assignment bodies lack the PR trailer: opener=%q notice=%q", opener.Body, notice.Body)
 	}
 	// The assignment notice must leave the seat's work open; a later result goes to the lead.
 	roots := []thread.ScanRoot{threadOpenScanRoot(root)}
@@ -50,7 +66,7 @@ func TestDispatchNextReportsPullToRequester(t *testing.T) {
 	}
 	checkPull(false)
 	_, _, err = captureEnvOutput(t, func() error {
-		return runReply([]string{"--root", root, "--me", "seat", "--id", result.Opener, "--kind", "status", "--labels", "done", "--body", "Parser delivered."})
+		return runReply([]string{"--root", root, "--me", "seat", "--id", opener.Header.ID, "--kind", "status", "--labels", "done", "--body", "Parser delivered."})
 	})
 	if err != nil {
 		t.Fatal(err)
