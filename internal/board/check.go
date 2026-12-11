@@ -118,13 +118,13 @@ type Problem struct {
 	Source  string      `json:"source,omitempty"`
 	// Account and ResetsAt carry an account problem's identity: one
 	// notice per account per reset period.
-	Account string `json:"account,omitempty"`
-	// unattributed is typed account state, never inferred from the raw key.
-	unattributed bool
-	ResetsAt     *time.Time `json:"resets_at,omitempty"`
-	Text         string     `json:"text"`
+	Account  string     `json:"account,omitempty"`
+	ResetsAt *time.Time `json:"resets_at,omitempty"`
+	Text     string     `json:"text"`
 	// summary puts the reply deadline and subject ahead of routing detail.
 	summary string
+	// unattributed is typed account state, never inferred from the raw key.
+	unattributed bool
 	// noticeText overrides Text for floor mail notices when check --json
 	// retains a fuller list than the short message body should carry.
 	noticeText       string
