@@ -276,6 +276,14 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			recipients, seatTargeted := plan.Recipients, false
 			switch problem.Kind {
+			case ProblemFleetDark:
+				// A fleet-wide wake loss is the owner's event, not a seat's: the
+				// seats cannot read mail with their wakes dead. Notify the owner
+				// of the routed session only.
+				if problem.Session != plan.Session {
+					continue
+				}
+				recipients = []string{reservedHuman}
 			case ProblemSeatAtLimit:
 				problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
 				fallthrough

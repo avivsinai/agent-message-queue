@@ -60,6 +60,12 @@ const (
 	// liveness_window, or keeps wake-eligible unread mail past liveness_window
 	// without draining.
 	ProblemSeatSilentOnWork ProblemKind = "seat_silent_on_work"
+	// ProblemFleetDark: two or more seats of one session that hold open work
+	// or unread mail lost their wake and show no evidence inside the liveness
+	// window at the same time. One aggregated owner-facing problem instead of
+	// per-seat noise: a simultaneous drop is a fleet event, not seat churn.
+	// Check never restarts a wake; the text names the wake-check remedy.
+	ProblemFleetDark ProblemKind = "fleet_dark"
 )
 
 // Incident identifies one delivered observation. Changing rendered prose,
@@ -96,6 +102,10 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.CardID)
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
+	case ProblemFleetDark:
+		// One incident per session: the seat set goes into CardID sorted so a
+		// seat returning or dropping changes the incident and re-notifies.
+		parts = append(parts, p.Session, p.CardID)
 	case ProblemBoardStale, ProblemReadyQueueLow:
 	default:
 		return ""
@@ -368,6 +378,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			}
 		}
 	}
+	problems = append(problems, fleetDarkProblems(m)...)
 	if len(idleSeats) > 0 {
 		if len(readyBeads) > 0 {
 			top := readyBeads[0]
@@ -509,6 +520,8 @@ func problemSeverity(k ProblemKind) int {
 		return 3
 	case ProblemSeatWaitsOnDialog:
 		return 4
+	case ProblemFleetDark:
+		return 4
 	case ProblemSeatAtLimit, ProblemSeatModelError:
 		return 5
 	case ProblemAccountNearCap:
@@ -551,6 +564,52 @@ func beadsSourceHealthy(sources []SourceView) bool {
 		}
 	}
 	return false
+}
+
+// fleetDarkProblems reports one aggregated problem per session where two or
+// more stations that hold open work or unread mail are Off at once: their
+// wakes died and no evidence landed inside the liveness window. A single Off
+// seat is ordinary churn and stays silent. The seat set goes into CardID
+// sorted, so the incident changes when a seat returns or joins the drop.
+// Detection only: recovery stays with the owner through amq wake check, and
+// restart_capability=agent_safe is the wake layer's contract, not the board's.
+func fleetDarkProblems(m Model) []Problem {
+	dark := map[string][]Station{}
+	for _, st := range m.Stations {
+		if st.State != StationOff || st.Wake.Live {
+			continue
+		}
+		if len(st.Now) == 0 && st.Unread == 0 && !hasOpenWork(m, st) {
+			continue
+		}
+		dark[st.Session] = append(dark[st.Session], st)
+	}
+	sessions := make([]string, 0, len(dark))
+	for session := range dark {
+		sessions = append(sessions, session)
+	}
+	slices.Sort(sessions)
+	var problems []Problem
+	for _, session := range sessions {
+		stations := dark[session]
+		if len(stations) < 2 {
+			continue
+		}
+		slices.SortFunc(stations, func(a, b Station) int { return cmp.Compare(a.Handle, b.Handle) })
+		seats := make([]string, 0, len(stations))
+		for _, st := range stations {
+			seats = append(seats, st.Handle)
+		}
+		joined := strings.Join(seats, ", ")
+		problems = append(problems, Problem{
+			Kind:    ProblemFleetDark,
+			Session: session,
+			CardID:  joined,
+			Text: fmt.Sprintf("%s: %d seats with open work or unread mail lost their wake and show no activity inside the liveness window: %s. Fleet wakes may have died together; inspect each with `amq wake check --me <handle> --json` and relaunch the seats. The board never restarts a wake.",
+				session, len(stations), joined),
+		})
+	}
+	return problems
 }
 
 func participantMatchesSeat(p Participant, st Station) bool {

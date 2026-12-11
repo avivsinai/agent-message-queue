@@ -837,6 +837,16 @@ The board never edits the template.
   the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
   arrived. The notice includes the doorbell state and its measured age when available.
+- `fleet_dark`: two or more seats of one session that hold open work or unread
+  mail lost their wake and show no evidence inside `liveness_window` at the
+  same time. One aggregated owner-facing problem per session instead of
+  per-seat noise: a simultaneous drop is a fleet event, not seat churn. The
+  text names every dark seat and the `amq wake check --me <handle> --json`
+  remedy. Detection only: the board never restarts a wake, and
+  `restart_capability=agent_safe` stays the wake layer's contract. A single
+  Off seat, a live wake, or an Off seat with no work and no mail raises
+  nothing. `check --notify` delivers one deduplicated notice to the owner
+  mailbox (`user`) of the affected session.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
   an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
   mail or usage past `liveness_window`, or holds an open request / expired
@@ -935,6 +945,8 @@ owner mailbox (`user`) also receives `seat_waits_on_dialog`, `seat_stalled`,
 When a prompt in the routed session has waited 15 minutes, the owner receives
 one notice for that prompt, including its recorded tool or prompt name when
 available. The configured `dialog_wait` still controls notices to the listed recipients.
+A `fleet_dark` incident goes only to the owner mailbox (`user`) of the
+affected session: the dark seats cannot read mail with their wakes dead.
 For `ready_not_started`, `idle_seat_ready_work`, and `seat_silent_on_work`, an eligible seat in the observer's session gets the
 notice first (`ready_not_started` at `ready_grace`; `idle_seat_ready_work` with `run amq dispatch next` when the project config names a registered `dispatch.lead` and Beads reports ready, unassigned work labeled `fleet`; otherwise the listed recipients receive the incident; `seat_silent_on_work` once when silence or undrained mail past `liveness_window` is observed). The listed recipients get the same incident one
 `ready_grace` after the seat notice was sent if the incident still exists. The
