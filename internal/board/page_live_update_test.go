@@ -2,7 +2,6 @@ package board
 
 import (
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -13,101 +12,170 @@ func TestPageScriptNewerSnapshotReplacesCardsInPlace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The pre-fix source has no restoration helper. Keep the harness boundary
-	// compatible so the same behavioral assertion fails on that source.
-	restorationEnd := "  restoreContentState(false);"
-	if !strings.Contains(string(data), restorationEnd) {
-		restorationEnd = "  // A click on a view link opens the view itself"
-	}
-	updateEnd := "  refreshButtons.forEach(function (button) { button.addEventListener"
-	if !strings.Contains(string(data), updateEnd) {
-		updateEnd = "  function check() {"
-	}
-	block := pageScriptBlock(t, "  function save() {", "  var olderToggle") + "\n" +
-		pageScriptBlock(t, "  function selectView", restorationEnd) + "\n" +
-		pageScriptBlock(t, "  var states =", updateEnd)
-	harness := `
-const vm = require("vm");
+	harness := `const vm = require("vm");
 const assert = require("assert");
-let stored = "", activeElement, currentViews, modelElement, currentTime = {dateTime:"2026-12-11T12:00:00Z", dataset:{confirmed:"2026-12-11T12:00:00Z"}, replaceWith(next){currentTime = next;}}, reloads = 0;
+let stored = "", activeElement, modelElement, currentTime;
+let reloads = 0, poll;
 const scrolls = [], statuses = [], fetches = [];
+const deniedStorage = {getItem(){throw new Error("denied");}, setItem(){throw new Error("denied");}, removeItem(){throw new Error("denied");}};
+function element(properties = {}) {
+  return Object.assign({dataset:{}, hidden:false, textContent:"", value:"", classList:{add(){},remove(){},toggle(){}},
+    setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(){return false;}, getAttribute(){return null;},
+    addEventListener(){}, getClientRects(){return [1];}, focus(){activeElement = this;},
+    matches(){return false;}, closest(){return null;}, querySelector(){return null;}, querySelectorAll(){return [];}}, properties);
+}
 function search(view) {
-  return {id:"flow-search", value:"", view,
-    matches(s){return s === ".view-search";}, closest(s){return s === ".view" ? this.view : null;},
-    focus(){activeElement = this;}, getClientRects(){return [1];}, addEventListener(){}};
+  return element({id:"flow-search", view, matches(s){return s === ".view-search";},
+    closest(s){return s === ".view" ? this.view : null;}});
 }
-function disclosure(view) {
-  return {id:"record-details", open:true, view,
-    matches(s){return s === "details";}, closest(s){return s === ".view" ? this.view : null;}, addEventListener(){}};
-}
-function focusedButton(view) {
-  return {id:"card-action", view,
-    matches(){return false;}, closest(s){return s === ".view" ? this.view : null;},
-    focus(){activeElement = this;}, getClientRects(){return [1];}};
-}
-function view(title) {
-  const node = {id:"view-flow", dataset:{view:"flow"}, hidden:false, title,
-    matches(s){return s === ".view";}, closest(){return null;},
-    querySelector(s){if (s === ".view-search") return node.search; return null;},
-    querySelectorAll(){return [];},
-    replaceWith(next){currentViews[currentViews.indexOf(node)] = next;}};
-  node.search = search(node);
-  node.details = disclosure(node);
-  node.button = focusedButton(node);
+function disclosure(view, id) {
+  const summary = element({view, closest(s){if (s === "summary") return this; if (s === ".view") return this.view; return null;}});
+  const node = element({id:id === undefined ? "record-details" : id, open:false, view, summary,
+    matches(s){return s === "details" || s === ".item-details" || s === "details.item-details";},
+    closest(s){return s === ".view" ? this.view : null;},
+    querySelector(s){return s === "summary" ? summary : null;}});
+  summary.parentElement = node;
   return node;
 }
-const oldView = view("Old card"), newView = view("New card");
-currentViews = [oldView];
-oldView.search.value = "needle";
-const currentContent = {querySelector(){return null;}, prepend(){}};
-const nextContent = {querySelector(){return null;}};
-const nextTime = {dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}};
+function focusedButton(view) {
+  return element({id:"card-action", view, closest(s){return s === ".view" ? this.view : null;}});
+}
+function sendForm(view, handle) {
+  const text = element({value:view.title + " default"});
+  const kind = element({value:"todo"});
+  return element({view, dataset:{ownerSend:"", session:"", handle}, text, kind,
+    querySelector(s){if (s === "[data-owner-send-text]") return text; if (s === "[data-owner-send-kind]") return kind; return null;}});
+}
+function inboxRow() {
+  const controls = element();
+  const result = element(), note = element();
+  return element({dataset:{question:"question-1"}, staleCalls:0,
+    querySelector(s){if (s === ".answer-controls") return controls; if (s === ".answer-result") {this.staleCalls++; return result;} if (s === ".answer-note") return note; return null;},
+    querySelectorAll(){return [];}});
+}
+function launchRow(view) {
+  const result = element();
+  const start = element({addEventListener(type, fn){if (type === "click") row.launchBound++;}});
+  const row = element({view, dataset:{session:"session-1"}, launchBound:0,
+    querySelector(s){return s === ".session-launch-result" ? result : null;},
+    querySelectorAll(s){return s === "[data-launch-start]" ? [start] : [];}});
+  return row;
+}
+let currentViews = [];
+function view(title) {
+  let node;
+  node = element({id:"view-flow", dataset:{view:"flow", writeToken:title === "Old card" ? "old-token" : "new-token"}, title,
+    matches(s){return s === ".view";},
+    querySelector(s){if (s === ".view-search") return node.search; if (s === ".view:not([hidden])") return node; return null;},
+    querySelectorAll(s){
+      if (s === ".item-details") return [node.details, node.openDetails];
+      if (s === "[data-owner-send-form]") return [node.send, node.sameSend];
+      if (s === ".session-launch") return [node.launch];
+      if (s === ".item-details[open]") return node.openDetails.open ? [node.openDetails] : [];
+      return [];
+    },
+    replaceWith(next){currentViews[currentViews.indexOf(node)] = next;}});
+  node.search = search(node);
+  node.details = disclosure(node, node.title === "Old card" ? "record-details" : "");
+  node.button = focusedButton(node);
+  node.send = sendForm(node, "reviewer");
+  node.openDetails = disclosure(node, title === "Old card" ? "open-details" : "open-details-" + title);
+  node.openDetails.open = title === "Old card";
+  node.sameSend = sendForm(node, "same-reviewer");
+  node.launch = launchRow(node);
+  return node;
+}
+const oldView = view("Old card"), newView = view("New card"), thirdView = view("Third card");
+currentViews.push(oldView);
+
+oldView.send.text.value = "unsent owner draft";
+oldView.send.dataset.actionId = "A-01234567-abcdef012345";
+oldView.send.dataset.draft = "todo\nunsent owner draft";
+oldView.sameSend.text.value = "same target draft";
+oldView.sameSend.dataset.actionId = "A-01234567-abcdef012345";
+oldView.sameSend.dataset.draft = "todo\nsame target draft";
+newView.send.dataset.handle = "different-reviewer";
+const row = inboxRow();
+function inboxView(rows) {
+  let node;
+  node = element({id:"view-inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
+    matches(s){return s === ".view";},
+    querySelectorAll(s){return s.includes("[data-question]") ? rows : [];},
+    replaceWith(next){currentViews[currentViews.indexOf(node)] = next;}});
+  return node;
+}
+const inbox = inboxView([row]), nextInbox = inboxView([inboxRow()]), thirdInbox = inboxView([inboxRow()]);
+currentViews.push(inbox);
+newView.dataset.writeToken = "new-token";
+const currentContent = element({querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; return null;}, prepend(){}, querySelectorAll(s){if (s === "[data-question], [data-overrule]") return currentViews[1].rows; return [];}});
+const nextContent = element({querySelector(){return null;}});
+const nextTime = element({dateTime:"2026-12-11T12:01:00Z", dataset:{confirmed:"2026-12-11T12:01:00Z"}, replaceWith(){}});
 const nextModel = {generation:2, published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", catalogue:[]};
 const nextDocument = {
   body:{dataset:{defaultView:"flow"}}, documentElement:{},
   querySelector(s){if (s === ".mast-gen time") return nextTime; return null;},
-  querySelectorAll(s){return s === "main#content > section.view" ? [newView] : [];},
-  getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; return {replaceWith(){}};}
+  querySelectorAll(s){return s === "main#content > section.view" ? (nextModel.generation === 2 ? [newView, nextInbox] : [thirdView, thirdInbox]) : [];},
+  getElementById(id){if (id === "model") return {textContent:JSON.stringify(nextModel)}; if (id === "content") return nextContent; if (id === "view-inbox") return currentViews[1]; return element({replaceWith(){}});}
 };
 const document = {
-  body:{dataset:{defaultView:"flow"}}, documentElement:{classList:{toggle(){}}},
+  body:{dataset:{defaultView:"flow"}}, documentElement:{classList:{toggle(){},add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
   get activeElement(){return activeElement;}, set activeElement(node){activeElement = node;},
-  querySelector(s){if (s === ".view:not([hidden]) .view-search") return currentViews[0].search; if (s === ".mast-gen time") return currentTime; if (["#publication-warning", ".board-identity", ".header-freshness", "#site-nav", "#page-tools", ".sidebar-meta time"].includes(s)) return {replaceWith(){}}; return null;},
+  querySelector(s){
+    if (s === ".view:not([hidden]) .view-search") return currentViews[0].search;
+    if (s === ".view:not([hidden])") return currentViews.find(v => !v.hidden) || currentViews[0];
+    if (s === ".mast-gen time") return currentTime;
+    if (s === "[data-write-token]") return currentViews[0];
+    if (s === "#refresh" || s === "#sidebar-refresh") return refresh;
+    if (["#publication-warning", ".board-identity", ".header-freshness", "#site-nav", "#page-tools", ".sidebar-meta time"].includes(s)) return element({replaceWith(){}});
+    return null;
+  },
   querySelectorAll(s){
     if (s === ".view" || s === "main#content > section.view") return currentViews;
-    if (s === ".item-details[open]") return currentViews[0].details.open ? [currentViews[0].details] : [];
-    if (s === "[data-dispatch-form]") return [];
+    if (s === "#view-inbox [data-question], #view-inbox [data-overrule]") return currentViews[1].rows;
+    if (s === ".view-search") return [currentViews[0].search];
+    if (s === "#refresh, #sidebar-refresh") return [refresh];
+    if (s === "#live-state, #sidebar-live-state") return [liveState];
+    if (s === ".item-details[open]") return currentViews[0].openDetails.open ? [currentViews[0].openDetails] : [];
+    if (s === ".view:not([hidden])") return currentViews.find(v => !v.hidden) || currentViews[0];
+    if (s === "[data-owner-send-form]") return [currentViews[0].send, currentViews[0].sameSend];
+    if (s === ".session-launch") return [currentViews[0].launch];
     return [];
   },
   getElementById(id){
     if (id === "content") return currentContent;
     if (id === "view-flow") return currentViews[0];
-    if (id === "flow-search") return currentViews[0].search;
+    if (id === "view-inbox") return currentViews[1];
+    if (id === "flow-search" || id === "search-flow") return currentViews[0].search;
     if (id === "card-action") return currentViews[0].button;
     if (id === "record-details") return currentViews[0].details;
+    if (id.startsWith("open-details")) return currentViews[0].openDetails;
+    if (id === "card-action") return currentViews[0].button;
     if (["model", "freshness-window", "board-tasks"].includes(id)) return modelElement;
     return null;
-  }
+  },
+  addEventListener(){}
 };
-modelElement = {replaceWith(next){modelElement = next;}};
+const refresh = element({addEventListener(type, fn){if (type === "click") poll = fn;}});
+const liveState = element({set textContent(value){statuses.push(value);}, get textContent(){return statuses[statuses.length - 1] || "";}});
+currentTime = element({dateTime:"2026-12-11T12:00:00Z", dataset:{confirmed:"2026-12-11T12:00:00Z"}, replaceWith(next){currentTime = next;}});
+modelElement = element({replaceWith(next){modelElement = next;}});
 const window = {
   location:{hash:"#view-flow", reload(){reloads++;}},
-  sessionStorage:{getItem(){return stored;}, setItem(key, value){stored = value;}},
+  sessionStorage:deniedStorage, localStorage:deniedStorage,
   scrollX:12, scrollY:240, pageXOffset:12, pageYOffset:240,
   scrollTo(x, y){scrolls.push([x, y]); this.scrollX = x; this.scrollY = y;},
-  setTimeout(fn){fn();}
+  setTimeout(){return 0;}, setInterval(fn, ms){if (ms === 15000) poll = fn; return 0;},
+  addEventListener(){},
+  matchMedia(){return {matches:false, addEventListener(){}};}
 };
 const context = {
-  storageKey:"test", writeAuthority:null, writeToken:"", document, window, root:{classList:{add(){}}, setAttribute(){}}, links:[], current:"flow",
-  olderToggle:null, olderGroup:null, secondary:null, snapshot:{generation:1, published_at:"2026-12-11T12:00:00Z"},
-  saved:{}, views:currentViews, attachableTasks:new Map(), taskLabels:new Map(),
-  filter(){}, placeSecondary(){}, hashTarget(){return null;}, restoreReplacedControls(){}, addTask(){},
-  timeNode:{replaceWith(){}}, publishedAt:0, confirmedAt:0, staleNode:null, freshnessNode:{replaceWith(){}}, freshnessWindow:1800,
-  tick(){}, stateError(value){if (value) console.log("STATE_ERROR");}, stateText(value){statuses.push(value); console.log("STATUS", value);},
+  document, window, console, Map, WeakMap, JSON, Date, Promise, Error, history:{},
+  root:{classList:{add(){}}, setAttribute(){}, removeAttribute(){}, style:{setProperty(){}}, hasAttribute(name){return name === "data-live";}},
+  navigator:{onLine:true, clipboard:null},
   DOMParser:function(){this.parseFromString = function(){return nextDocument;};},
   fetch(url){
     fetches.push(url);
-    if (url === "pane.json") return Promise.resolve({ok:true, json(){return Promise.resolve({generation:2, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:[]});}});
+    if (url === "pane.json") return Promise.resolve({ok:true, json(){return Promise.resolve({generation:nextModel.generation, generated_at:"2026-12-11T12:01:00Z", published_at:"2026-12-11T12:01:00Z", confirmed_at:"2026-12-11T12:01:00Z", stale:false, published_age_seconds:0, sources:[]});}});
     if (url === "") return Promise.resolve({ok:true, text(){return Promise.resolve("<html></html>");}});
     throw new Error("unexpected fetch " + url);
   }
@@ -115,19 +183,39 @@ const context = {
 vm.createContext(context);
 vm.runInContext(SOURCE, context);
 (async function(){
+  oldView.search.value = "needle";
   activeElement = oldView.button;
-  await context.check();
+  assert.strictEqual(typeof poll, "function", "live poll was not registered");
+  await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
-  assert.strictEqual(currentViews[0].title, "New card", "newer generation did not replace the card");
-  assert.strictEqual(currentViews[0].search.value, "needle", "search text was lost");
-  assert.strictEqual(currentViews[0].details.open, true, "open disclosure was closed");
-  assert.strictEqual(activeElement, currentViews[0].button, "focused control was not restored");
+  assert.strictEqual(currentViews[0], newView, "newer generation did not replace the card");
+  assert.strictEqual(newView.search.value, "needle", "search was not restored");
+  assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
+  assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
+  activeElement = newView.details.summary;
+  nextModel.generation = 3;
+  await poll();
+  await new Promise(function(resolve){setTimeout(resolve, 0);});
+  assert.strictEqual(newView.details.open, false, "saving state reopened the closed disclosure");
+  assert.strictEqual(currentViews[0], thirdView, "second generation did not replace the card");
+  assert.strictEqual(currentViews[0].details.open, false, "closed disclosure was reopened");
+  assert.strictEqual(activeElement, currentViews[0].details.summary, "focused summary was not restored");
   assert.deepStrictEqual(scrolls[scrolls.length - 1], [12, 240], "scroll was not restored");
   assert.strictEqual(reloads, 0, "the update reloaded the page");
-  assert.deepStrictEqual(fetches, ["pane.json", ""], "the update did not fetch the rendered generation");
+  assert.strictEqual(newView.launch.launchBound, 1, "first replacement launch control was not bound");
+  assert.strictEqual(thirdView.launch.launchBound, 1, "second replacement launch control was not bound");
+  assert.strictEqual(nextInbox.rows[0].staleCalls, 1, "first replacement inbox row was not restored");
+  assert.strictEqual(thirdInbox.rows[0].staleCalls, 1, "second replacement inbox row was not restored");
+  assert.strictEqual(thirdView.sameSend.text.value, "same target draft", "owner draft was lost without storage");
+  assert.strictEqual(thirdView.sameSend.dataset.actionId, "A-01234567-abcdef012345", "exact owner retry ID was lost");
+  assert.strictEqual(thirdView.sameSend.dataset.draft, "todo\nsame target draft", "owner retry draft was lost");
+  assert.strictEqual(thirdView.send.dataset.actionId, undefined, "changed target inherited an old retry ID");
+  assert.strictEqual(thirdView.send.text.value, "Third card default", "changed target inherited an old draft");
+  assert.strictEqual(currentViews[0].dataset.writeToken, "new-token", "write token was not refreshed");
+  assert.deepStrictEqual(fetches, ["pane.json", "", "pane.json", ""], "the updates did not fetch the rendered generations");
 })().catch(function(error){console.error(error.stack); process.exitCode = 1;});
 `
-	runPageScript(t, harness, block)
+	runPageScript(t, harness, string(data))
 }
 
 // A replacement must not turn an indeterminate dispatch into a new action ID.
@@ -163,7 +251,7 @@ const context = {
   },
   window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}},
   writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test",
-  save(){}, restoreReplacedControls(){}, restoreContentState(){}, tick(){}, stateError(){}, stateText(){},
+  save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, restoreContentState(){}, tick(){}, stateError(){}, stateText(){},
   attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
   staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null
 };

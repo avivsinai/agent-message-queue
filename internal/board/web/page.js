@@ -33,14 +33,19 @@
       if (input) { queries[view.dataset.view] = input.value; }
     });
     var focused = document.activeElement;
-    var focusedDetails = focused && focused.closest && focused.closest(".item-details");
     var focusedSummary = focused && focused.closest && focused.closest("summary");
-    if (focusedSummary && !focused.id && focusedSummary.parentElement.id) { focusedSummary.id = focusedSummary.parentElement.id + "--summary"; }
-    if (focusedDetails && !focusedDetails.open && focusedSummary) { focusedDetails.open = true; }
+    var focusedView = focused && focused.closest && focused.closest(".view");
+    var focus = focused ? focused.id : "";
+    var focusDetails = -1;
+    if (focusedSummary && focusedSummary.parentElement.matches(".item-details")) {
+      focus = focusedSummary.parentElement.id;
+      if (!focus && focusedView) { focusDetails = Array.prototype.slice.call(focusedView.querySelectorAll(".item-details")).indexOf(focusedSummary.parentElement); }
+    }
     var open = Array.prototype.slice.call(document.querySelectorAll(".item-details[open]")).map(function (node) { return node.id; });
     var focusView = focused && focused.matches(".view-search") ? focused.closest(".view").dataset.view : "";
     var scroll = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0};
-    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, older:olderToggle ? olderToggle.checked : false, focus:focused ? focused.id : "", focusView:focusView, scroll:scroll})); } catch (e) { /* navigation and copy work without storage */ }
+    saved = {view:current, queries:queries, open:open, older:olderToggle ? olderToggle.checked : false, focus:focus, focusDetails:focusDetails, focusView:focusView, scroll:scroll};
+    try { window.sessionStorage.setItem(storageKey, JSON.stringify(saved)); } catch (e) { /* navigation and copy work without storage */ }
   }
   var olderToggle = document.getElementById("include-older");
   var olderGroup = document.querySelector(".request-older-group");
@@ -145,8 +150,13 @@
     save();
   }
   function restoreFocus() {
-    if (saved.focus) {
+    if (saved.focus || saved.focusDetails >= 0) {
       var previous = document.getElementById(saved.focus);
+      if (!previous && saved.focusDetails >= 0) {
+        var focusedView = document.querySelector(".view:not([hidden])");
+        if (focusedView) { previous = focusedView.querySelectorAll(".item-details")[saved.focusDetails]; }
+      }
+      if (previous && previous.matches("details.item-details")) { previous = previous.querySelector("summary"); }
       if (previous && previous.getClientRects().length) { previous.focus({preventScroll:true}); }
     } else if (saved.focusView === current) {
       var search = document.querySelector(".view:not([hidden]) .view-search");
@@ -166,9 +176,10 @@
     if (olderToggle && olderGroup && saved.older === true && !olderToggle.checked) { olderToggle.checked = true; olderGroup.hidden = false; }
     root.classList.add("enhanced");
     if (preserveScroll) {
-      var focus = saved.focus, focusView = saved.focusView;
+      var focus = saved.focus, focusDetails = saved.focusDetails, focusView = saved.focusView;
       selectView(false, true);
       saved.focus = focus;
+      saved.focusDetails = focusDetails;
       saved.focusView = focusView;
     } else { selectView(false); }
     restoreFocus();
@@ -385,6 +396,9 @@
   }
   syncStaleOffset(); tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
+  var restoreReplacedControls = function () {};
+  var restoreReplacedInbox = function () {};
+  var sendForms = new Map();
   var writeAuthority = document.querySelector("[data-write-token]");
   var writeToken = writeAuthority ? writeAuthority.dataset.writeToken : "";
   var orders = document.getElementById("view-orders");
@@ -907,6 +921,32 @@
       var form = event.target && event.target.closest && event.target.closest("[data-dispatch-form]");
       if (form) { delete form.dataset.actionId; delete form.dataset.draft; }
     });
+  restoreReplacedControls = function () {
+    document.querySelectorAll("[data-owner-send-form]").forEach(function (form) {
+      var stored = readSend(form), current = sendForms.get(form.dataset.session + "/" + form.dataset.handle);
+      var text = current ? current.text : (typeof stored.working_text === "string" ? stored.working_text : stored.text);
+      var kind = current ? current.kind : (stored.working_kind || stored.kind);
+      if (typeof text === "string") { form.querySelector("[data-owner-send-text]").value = text; }
+      if (kind === "todo" || kind === "question") { form.querySelector("[data-owner-send-kind]").value = kind; }
+      if (current && current.id) { form.dataset.actionId = current.id; }
+      var draft = current ? current.draft : stored.draft;
+      if (typeof draft === "string") { form.dataset.draft = draft; }
+      syncSendIdentity(form);
+    });
+    document.querySelectorAll("form[data-model-change]").forEach(function (form) {
+      var stored = readModel(form);
+      if (typeof stored.current_model === "string") { form.dataset.currentModel = stored.current_model; }
+      if (validActionId(stored.id) && typeof stored.target === "string") { form.dataset.actionId = stored.id; form.dataset.savedTarget = stored.target; }
+      restoreModelTarget(form, typeof stored.working_target === "string" ? stored.working_target : stored.target);
+      if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
+      syncModelIdentity(form);
+    });
+    document.querySelectorAll("[data-model-change-open]").forEach(function (open) { if (open.id) { open.hidden = false; } });
+    document.querySelectorAll("[data-coder-remove]").forEach(function (button) {
+      try { var id = window.sessionStorage.getItem(removeCoderKey(button)) || ""; if (validActionId(id)) { button.dataset.actionId = id; } } catch (_) { /* storage is optional */ }
+    });
+    document.querySelectorAll(".session-launch").forEach(bindSessionLaunch);
+  };
     document.addEventListener("submit", async function (event) {
       var form = event.target.closest("[data-dispatch-form]");
       if (!form) { return; }
@@ -977,8 +1017,10 @@
       else { syncModelIdentity(form); }
     });
     content.querySelectorAll("[data-coder-remove]").forEach(function (button) {
-      var id = window.sessionStorage.getItem(removeCoderKey(button)) || "";
-      if (validActionId(id)) { button.dataset.actionId = id; }
+      try {
+        var id = window.sessionStorage.getItem(removeCoderKey(button)) || "";
+        if (validActionId(id)) { button.dataset.actionId = id; }
+      } catch (_) { /* storage is optional */ }
     });
     function rows() { return content.querySelectorAll("[data-question], [data-overrule]"); }
     function auditContext(row) {
@@ -1011,18 +1053,6 @@
       row.querySelector(".answer-note").textContent = "";
       return true;
     }
-    rows().forEach(function (row) {
-      if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
-      var copies = row.querySelector(".owner-actions");
-      if (copies) { copies.hidden = true; }
-      if (row.dataset.overrule) {
-        row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
-      }
-      row.querySelector(".answer-controls").hidden = false;
-      row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline]").forEach(function (node) { node.hidden = false; });
-      stale(row);
-    });
-    window.setInterval(function () { rows().forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
     content.addEventListener("click", function (event) {
       var button = event.target.closest("[data-audit-disposition]");
       if (!button) { return; }
@@ -1128,6 +1158,21 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
+    restoreReplacedInbox = function () {
+      rows().forEach(function (row) {
+        if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
+        var copies = row.querySelector(".owner-actions");
+        if (copies) { copies.hidden = true; }
+        if (row.dataset.overrule) {
+          row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
+        }
+        row.querySelector(".answer-controls").hidden = false;
+        row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline]").forEach(function (node) { node.hidden = false; });
+        stale(row);
+      });
+    };
+    restoreReplacedInbox();
+    window.setInterval(function () { rows().forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
   }
   var states = Array.prototype.slice.call(document.querySelectorAll("#live-state, #sidebar-live-state"));
   var refreshButtons = Array.prototype.slice.call(document.querySelectorAll("#refresh, #sidebar-refresh"));
@@ -1163,53 +1208,18 @@
       return {document:next, model:nextModel, views:nextViews};
     });
   }
-  function restoreReplacedControls() {
+  function restoreOrderControls() {
     var currentOrders = document.getElementById("view-orders");
     if (currentOrders) { currentOrders.querySelectorAll("form").forEach(function (form) { form.hidden = false; }); }
-    if (!writeAuthority) { return; }
-    document.querySelectorAll("[data-owner-send-form]").forEach(function (form) {
-      var stored = readSend(form);
-      var text = typeof stored.working_text === "string" ? stored.working_text : stored.text;
-      var kind = stored.working_kind || stored.kind;
-      if (typeof text === "string") { form.querySelector("[data-owner-send-text]").value = text; }
-      if (kind === "todo" || kind === "question") { form.querySelector("[data-owner-send-kind]").value = kind; }
-      if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
-      syncSendIdentity(form);
-    });
-    document.querySelectorAll("form[data-model-change]").forEach(function (form) {
-      var stored = readModel(form);
-      if (typeof stored.current_model === "string") { form.dataset.currentModel = stored.current_model; }
-      if (validActionId(stored.id) && typeof stored.target === "string") {
-        form.dataset.actionId = stored.id;
-        form.dataset.savedTarget = stored.target;
-      }
-      restoreModelTarget(form, typeof stored.working_target === "string" ? stored.working_target : stored.target);
-      if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
-      syncModelIdentity(form);
-    });
-    document.querySelectorAll("[data-model-change-open]").forEach(function (open) { if (open.id) { open.hidden = false; } });
-    document.querySelectorAll("[data-coder-remove]").forEach(function (button) {
-      try {
-        var id = window.sessionStorage.getItem(removeCoderKey(button)) || "";
-        if (validActionId(id)) { button.dataset.actionId = id; }
-      } catch (_) { /* storage is optional */ }
-    });
-    document.querySelectorAll(".session-launch").forEach(bindSessionLaunch);
-    document.querySelectorAll("#view-inbox [data-question], #view-inbox [data-overrule]").forEach(function (row) {
-      if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
-      var copies = row.querySelector(".owner-actions");
-      if (copies) { copies.hidden = true; }
-      if (row.dataset.overrule) { row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; }); }
-      row.querySelector(".answer-controls").hidden = false;
-      row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline]").forEach(function (node) { node.hidden = false; });
-      stale(row);
-    });
   }
   function applyFreshPage(page) {
     var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     save();
-    saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "{}");
     var dispatchForms = new Map();
+    sendForms = new Map();
+    document.querySelectorAll("[data-owner-send-form]").forEach(function (form) {
+      sendForms.set(form.dataset.session + "/" + form.dataset.handle, {text:form.querySelector("[data-owner-send-text]").value, kind:form.querySelector("[data-owner-send-kind]").value, id:form.dataset.actionId || "", draft:form.dataset.draft || ""});
+    });
     document.querySelectorAll("[data-dispatch-form]").forEach(function (form) {
       dispatchForms.set([form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000"), form);
     });
@@ -1222,6 +1232,7 @@
       });
       view.replaceWith(nextView);
     });
+    views = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
     writeAuthority = document.querySelector("[data-write-token]");
     writeToken = writeAuthority ? writeAuthority.dataset.writeToken : "";
     var currentContent = document.getElementById("content");
@@ -1264,7 +1275,9 @@
     document.querySelectorAll("#board-tasks option").forEach(function (option) {
       if (attachableTasks.has(option.dataset.taskId)) { taskLabels.set(option.value, option.dataset.taskId); }
     });
+    restoreOrderControls();
     restoreReplacedControls();
+    restoreReplacedInbox();
     restoreContentState(true);
     tick();
     stateError(false);
