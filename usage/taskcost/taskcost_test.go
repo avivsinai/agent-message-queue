@@ -1,6 +1,7 @@
 package taskcost
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -14,6 +15,21 @@ func TestTaskCostRequiresValidStart(t *testing.T) {
 	got := TaskCost(rows, "worker", start, time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC))
 	if got.Status != StatusUnavailable || got.USD != nil || got.AcceptedRows != 0 {
 		t.Fatalf("TaskCost accepted a zero start: %+v", got)
+	}
+}
+
+func TestSortedTaskCostMatchesLinearScan(t *testing.T) {
+	start := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
+	one := 1.0
+	rows := []edge.HistoryLine{
+		{Session: "worker", At: start.Add(-time.Minute), Counts: edge.HistoryCounts{Cost: &one}},
+		{Session: "worker", At: start.Add(time.Minute), Counts: edge.HistoryCounts{Cost: &one}},
+		{Session: "worker", At: start.Add(2 * time.Minute)},
+		{Session: "worker", At: start.Add(time.Hour), Counts: edge.HistoryCounts{Cost: &one}},
+	}
+	end := start.Add(time.Hour)
+	if got, want := SortedTaskCost(rows, "worker", start, end), TaskCost(rows, "worker", start, end); !reflect.DeepEqual(got, want) {
+		t.Fatalf("SortedTaskCost = %+v, want %+v", got, want)
 	}
 }
 

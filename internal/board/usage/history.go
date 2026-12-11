@@ -152,7 +152,10 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 	}
 	family := historyModelFamilies(prices, selected)
 	groups := map[string]*HistoryBucket{}
-	responses := map[SessionRef][]edge.HistoryLine{}
+	var responses map[SessionRef][]edge.HistoryLine
+	if !listPrices {
+		responses = map[SessionRef][]edge.HistoryLine{}
+	}
 	for _, row := range selected {
 		session, cwd, model := row.strings[0], row.strings[1], row.strings[2]
 		harness := row.harness
@@ -187,9 +190,11 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 			counts, _ = prices.price(event{model: model, prompt: row.prompt, Counts: historyCosts})
 		}
 		at := time.Unix(0, row.at).UTC()
-		ref := SessionRef{Harness: harness, ID: session}
-		responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
-			Counts: historyCounts(counts), UnknownVersion: row.unknownVersion})
+		if !listPrices {
+			ref := SessionRef{Harness: harness, ID: session}
+			responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
+				Counts: historyCounts(counts), UnknownVersion: row.unknownVersion})
+		}
 		at = at.Truncate(time.Hour)
 		key := strings.Join([]string{at.Format(time.RFC3339Nano), model, cwd, session, harness, boolString(row.subagent), counts.CostKind}, "\x00")
 		bucket := groups[key]

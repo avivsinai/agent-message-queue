@@ -17,7 +17,7 @@ func TestComposeTaskCostEveryStatusCombination(t *testing.T) {
 	}{
 		{"ok/ok includes both", workerOK, leadOK, true, StatusOK, "", money(4), 5, 5},
 		{"ok/partial includes both lower bounds", workerOK, leadPartial, true, StatusPartial, ReasonUnpricedRows, money(2.75), 3, 5},
-		{"ok/unavailable retains partial worker cost", workerOK, unavailable(), true, StatusPartial, ReasonNoRows, money(1.5), 2, 2},
+		{"ok/idle lead keeps complete worker cost", workerOK, unavailable(), true, StatusOK, "", money(1.5), 2, 2},
 		{"partial/ok includes both", workerPartial, leadOK, true, StatusPartial, ReasonUnpricedRows, money(3.25), 4, 5},
 		{"partial/partial includes both lower bounds", workerPartial, leadPartial, true, StatusPartial, ReasonUnpricedRows, money(2), 2, 5},
 		{"partial/unavailable keeps missing prices visible", workerPartial, unavailable(), true, StatusPartial, ReasonUnpricedRows, money(0.75), 1, 2},

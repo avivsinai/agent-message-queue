@@ -247,6 +247,13 @@ func TestModelsCommandReadsPublishedHistory(t *testing.T) {
 	if _, err := fixture.store.CommitState(t.Context(), acquisition); err != nil {
 		t.Fatal(err)
 	}
+	configDir := filepath.Join(os.Getenv("HOME"), ".amq")
+	if err := os.MkdirAll(configDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, board.ConfigFile), []byte(`{"usage":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(fixture.projectDir)
 	code := 0
 	output := captureTestStdout(t, func() {
@@ -263,6 +270,10 @@ func TestModelsCommandReadsPublishedHistory(t *testing.T) {
 	if report.Schema != 1 || changeReport == nil || !changeReport.Current.Verified || changeReport.Current.Rate == nil ||
 		*changeReport.Current.Rate != 1 || changeReport.Current.N != 1 || changeReport.TasksSinceStart != 1 || !changeReport.ReviewDue || !changeReport.Current.Until.Equal(started.Add(7*24*time.Hour)) {
 		t.Fatalf("models command report = %s", output)
+	}
+
+	if _, err := os.Lstat(filepath.Join(configDir, "usage", "history-v1")); !os.IsNotExist(err) {
+		t.Fatalf("models read created history state: %v", err)
 	}
 
 	if err := os.MkdirAll(filepath.Join(fixture.projectDir, ".amq"), 0o700); err != nil {

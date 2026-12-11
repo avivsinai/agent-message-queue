@@ -13,12 +13,11 @@ import (
 )
 
 const (
-	modelCostReasonPartialCoverage       = "partial_coverage"
-	modelCostReasonHistoryPartial        = "usage_history_incomplete"
-	modelCostReasonStartUnknown          = "start_unknown"
-	modelCostReasonEndUnknown            = "end_unknown"
-	modelCostReasonTakeoverUnmeasured    = "takeover_unmeasured"
-	modelCostReasonFinalReviewUnmeasured = "lead_final_review_unmeasured"
+	modelCostReasonPartialCoverage    = "partial_coverage"
+	modelCostReasonHistoryPartial     = "usage_history_incomplete"
+	modelCostReasonStartUnknown       = "start_unknown"
+	modelCostReasonEndUnknown         = "end_unknown"
+	modelCostReasonTakeoverUnmeasured = "takeover_unmeasured"
 )
 
 // WithModelCostHistory attaches exact, deduplicated response rows to an
@@ -58,7 +57,20 @@ type modelCostEventIndex struct {
 	events       map[modelCostSeatKey][]taskcost.TaskEvent
 	participants map[modelCostTaskKey]map[modelCostSeatKey]bool
 	leads        map[modelCostTaskKey]map[modelCostSeatKey]bool
-	bad          map[modelCostSeatKey]bool
+	bad          map[modelCostTaskKey]map[modelCostSeatKey]bool
+}
+
+func (index *modelCostEventIndex) markBad(task modelCostTaskKey, seats ...modelCostSeatKey) {
+	if index.bad[task] == nil {
+		index.bad[task] = map[modelCostSeatKey]bool{}
+	}
+	for _, seat := range seats {
+		index.bad[task][seat] = true
+	}
+}
+
+func (index modelCostEventIndex) isBad(task modelCostTaskKey, seat modelCostSeatKey) bool {
+	return index.bad[task][seat]
 }
 
 func modelCostMessageRoot(message Message) string {
@@ -90,7 +102,7 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 	index := modelCostEventIndex{
 		events:       make(map[modelCostSeatKey][]taskcost.TaskEvent),
 		participants: make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
-		bad:          make(map[modelCostSeatKey]bool),
+		bad:          make(map[modelCostTaskKey]map[modelCostSeatKey]bool),
 	}
 	keys := make([]string, 0, len(messages))
 	for key := range messages {
@@ -179,8 +191,21 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 			}
 			if !valid {
 				// Unreadable or conflicting work history cannot prove exclusivity.
-				for _, seat := range seats {
-					index.bad[seat] = true
+				// Scope the refusal to its explicit task, or to the assignments
+				// it touched when its task identity is not trustworthy.
+				if taskKey.id != "" {
+					index.markBad(taskKey, seats...)
+				} else {
+					for activeKey, current := range active {
+						if !current.open {
+							continue
+						}
+						for _, seat := range seats {
+							if current.workers[seat] || leadParticipants[activeKey][seat] {
+								index.markBad(activeKey, seat)
+							}
+						}
+					}
 				}
 				continue
 			}
@@ -238,9 +263,9 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 			case modelCostRecordDelivers:
 				if sender.Handle != "" {
 					if current.open && len(current.workers) > 0 && !current.workers[senderSeat] {
-						index.bad[senderSeat] = true
+						index.markBad(taskKey, senderSeat)
 						for seat := range current.workers {
-							index.bad[seat] = true
+							index.markBad(taskKey, seat)
 						}
 					}
 					workerEvents[senderSeat] = append(workerEvents[senderSeat], event)
@@ -504,7 +529,24 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		}
 		return refs[i].ID < refs[j].ID
 	})
+	costRows := make(map[usage.SessionRef][]edge.HistoryLine, len(s.modelCostHistory))
+	for ref, lines := range s.modelCostHistory {
+		costRows[ref] = slices.Clone(lines)
+		sort.SliceStable(costRows[ref], func(i, j int) bool { return costRows[ref][i].At.Before(costRows[ref][j].At) })
+	}
 	accepted := map[modelCostTaskKey]bool{}
+	intervalCache := map[modelCostSeatKey]map[string]taskcost.IntervalResult{}
+	intervalsFor := func(seat modelCostSeatKey, taskID string) taskcost.IntervalResult {
+		byTask, cached := intervalCache[seat]
+		if !cached {
+			byTask = taskcost.ExclusiveIntervalsByTask(index.events[seat])
+			intervalCache[seat] = byTask
+		}
+		if result, found := byTask[taskID]; found {
+			return result
+		}
+		return taskcost.IntervalResult{Valid: true, StartUnknown: true}
+	}
 	for _, task := range SettledModelTasks(h.Tasks, h.Report.Window) {
 		accepted[modelCostTaskKey{root: task.seatRoot, id: task.Task}] = true
 	}
@@ -519,12 +561,12 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNotExclusive}
 			continue
 		}
-		workerIntervals := taskcost.ExclusiveIntervals(index.events[workerSeat], task.Task)
+		workerIntervals := intervalsFor(workerSeat, task.Task)
 		switch {
 		case workerIntervals.StartUnknown:
 			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: modelCostReasonStartUnknown}
 			continue
-		case index.bad[workerSeat] || !workerIntervals.Valid:
+		case index.isBad(taskKey, workerSeat):
 			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNotExclusive}
 			continue
 		}
@@ -532,17 +574,20 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		leadSeat, leadKnown := modelCostSeatKey{}, false
 		selfLed := false
 		leadIntervals := taskcost.IntervalResult{}
+		leadInvalid := false
+		leadTaskKey := modelCostTaskKey{}
 		if task.Lead != nil {
-			leadTaskKey := modelCostTaskKey{root: task.leadRoot, id: task.Task}
+			leadTaskKey = modelCostTaskKey{root: task.leadRoot, id: task.Task}
 			leadSeat, leadKnown = index.leadInTask(leadTaskKey, *task.Lead)
 			selfLed = leadKnown && leadSeat == workerSeat
 			if leadKnown && !selfLed {
-				leadIntervals = taskcost.ExclusiveIntervals(index.events[leadSeat], task.Task)
+				leadIntervals = intervalsFor(leadSeat, task.Task)
+				leadInvalid = !leadIntervals.Valid
 			}
 		}
 		parts := make([]taskcost.TaskCostResult, 0, len(workerIntervals.Spans))
 		for i, span := range workerIntervals.Spans {
-			worker := modelCostForSeatSpan(workerSeat.seat, span, mapping, refs, s.modelCostHistory)
+			worker := modelCostForSeatSpan(workerSeat.seat, span, mapping, refs, costRows)
 			lead := taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNoRows}
 			leadExclusive := false
 			switch {
@@ -550,9 +595,9 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 				lead = taskcost.TaskCostResult{Status: taskcost.StatusOK}
 				leadExclusive = true
 			case leadKnown:
-				lead = modelCostForSeatSpan(leadSeat.seat, span, mapping, refs, s.modelCostHistory)
+				lead = modelCostForSeatSpan(leadSeat.seat, span, mapping, refs, costRows)
 				for j, leadSpan := range leadIntervals.Spans {
-					if leadSpan == span && leadIntervals.Valid && !index.bad[leadSeat] && j < len(leadIntervals.Exclusive) {
+					if leadSpan == span && !index.isBad(leadTaskKey, leadSeat) && j < len(leadIntervals.Exclusive) {
 						leadExclusive = leadIntervals.Exclusive[j]
 					}
 				}
@@ -564,17 +609,17 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 			composed = modelTaskCostWithPartialHistory(composed)
 		}
 		task.Cost = ModelCost{
-			Status: composed.Status, USD: composed.USD, Reason: composed.Reason,
+			Status: composed.Status, USD: composed.USD, Reason: composed.Reason, CostKind: composed.CostKind,
 			PricedRows: composed.PricedRows, AcceptedRows: composed.AcceptedRows,
 		}
-		if task.Cost.Status != taskcost.StatusUnavailable {
+		if (!workerIntervals.Valid || leadInvalid) && task.Cost.Status != taskcost.StatusUnavailable {
+			task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, taskcost.ReasonNotExclusive
+		} else if task.Cost.Status != taskcost.StatusUnavailable {
 			switch {
 			case task.FinalVerdict != nil && *task.FinalVerdict == "takeover":
 				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonTakeoverUnmeasured
 			case workerIntervals.EndUnknown:
 				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
-			case task.Cost.Status == taskcost.StatusOK && task.FinalVerdict != nil:
-				task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonFinalReviewUnmeasured
 			}
 		} else if workerIntervals.EndUnknown && task.Cost.Reason == taskcost.ReasonNoRows {
 			task.Cost.Status, task.Cost.Reason = taskcost.StatusPartial, modelCostReasonEndUnknown
@@ -591,6 +636,7 @@ func combineModelCostIntervals(parts []taskcost.TaskCostResult) taskcost.TaskCos
 		result.AcceptedRows += part.AcceptedRows
 		result.PricedRows += part.PricedRows
 		result.Reason = mergeModelCostReason(result.Reason, part.Reason)
+		result.CostKind = mergeModelCostKind(result.CostKind, part.CostKind)
 		allOK = allOK && part.Status == taskcost.StatusOK
 		if part.USD != nil {
 			total += *part.USD
@@ -619,7 +665,7 @@ func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[
 		if mapping[ref] != seat {
 			continue
 		}
-		part := taskcost.TaskCost(rows[ref], ref.ID, span.Start, span.End)
+		part := taskcost.SortedTaskCost(rows[ref], ref.ID, span.Start, span.End)
 		if part.AcceptedRows == 0 {
 			continue
 		}
@@ -633,6 +679,7 @@ func modelCostForSeatSpan(seat usage.RosterKey, span taskcost.Span, mapping map[
 			*result.USD += *part.USD
 		}
 		result.Reason = mergeModelCostReason(result.Reason, part.Reason)
+		result.CostKind = mergeModelCostKind(result.CostKind, part.CostKind)
 	}
 	if result.AcceptedRows == 0 || result.PricedRows == 0 {
 		result.Status = taskcost.StatusUnavailable
@@ -656,6 +703,16 @@ func modelTaskCostWithPartialHistory(result taskcost.TaskCostResult) taskcost.Ta
 	return result
 }
 
+func mergeModelCostKind(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" || a == b {
+		return a
+	}
+	return taskcost.CostKindMixed
+}
+
 func mergeModelCostReason(a, b string) string {
 	if a == "" {
 		return b
@@ -672,6 +729,7 @@ func (group *modelQualityAggregate) addModelTaskCost(task ModelTask) {
 	cost.AcceptedRows += task.Cost.AcceptedRows
 	cost.PricedRows += task.Cost.PricedRows
 	cost.Reason = mergeModelCostReason(cost.Reason, task.Cost.Reason)
+	cost.CostKind = mergeModelCostKind(cost.CostKind, task.Cost.CostKind)
 	cost.Incomplete = cost.Incomplete || task.Cost.Status != taskcost.StatusOK
 	if task.Cost.USD == nil {
 		return
@@ -683,7 +741,7 @@ func (group *modelQualityAggregate) addModelTaskCost(task ModelTask) {
 
 func (group *modelQualityAggregate) finishModelTaskCost() {
 	cost := group.modelCost
-	result := ModelCost{Status: taskcost.StatusUnavailable, Reason: cost.Reason,
+	result := ModelCost{Status: taskcost.StatusUnavailable, Reason: cost.Reason, CostKind: cost.CostKind,
 		AcceptedTasks: cost.AcceptedTasks, AcceptedRows: cost.AcceptedRows,
 		PricedRows: cost.PricedRows, CoveredTasks: cost.CoveredTasks}
 	if cost.AcceptedTasks > 0 && cost.HasUSD {
@@ -718,8 +776,6 @@ func modelCostTextReason(reason string) string {
 		return "task end unknown"
 	case modelCostReasonTakeoverUnmeasured:
 		return "takeover work unmeasured"
-	case modelCostReasonFinalReviewUnmeasured:
-		return "final lead review unmeasured"
 	default:
 		return "some turns unpriced"
 	}

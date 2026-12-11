@@ -1,5 +1,6 @@
 {
   "paths": {
+    "ModelHistory.Report.Models[0].CostPerAccepted.CostKind": true,
     "ModelHistory.Report.Models[0].CostPerAccepted.Reason": true,
     "ModelHistory.Report.Models[0].CostPerAccepted.Status": true,
     "ModelHistory.Report.Models[0].Model": true,
@@ -15,6 +16,7 @@
     "ModelHistory.Report.Notes[1]": true,
     "ModelHistory.Report.Unattributed.Reasons.mapKey[\"seat_not_declared\"]": true,
     "ModelHistory.Report.Window.UnknownCode": true,
+    "ModelHistory.Tasks[0].Cost.CostKind": true,
     "ModelHistory.Tasks[0].Cost.Reason": true,
     "ModelHistory.Tasks[0].Cost.Status": true,
     "ModelHistory.Tasks[0].Model": true,
@@ -27,6 +29,7 @@
     "ModelHistory.Tasks[0].Size": true,
     "ModelHistory.Tasks[0].Task": true,
     "ModelHistory.Tasks[0].Team": true,
+    "ModelHistory.Tasks[1].Cost.CostKind": true,
     "ModelHistory.Tasks[1].Cost.Reason": true,
     "ModelHistory.Tasks[1].Cost.Status": true,
     "ModelHistory.Tasks[1].Model": true,

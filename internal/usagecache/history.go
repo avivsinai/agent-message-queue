@@ -34,8 +34,12 @@ type HistoryRow = edge.HistoryRow
 type HistoryRecord = edge.HistoryRecord
 
 // HistoryStore keeps derived transcript response keys under the existing
-// usage store, separate from plan facts and their journal.
-type HistoryStore struct{ dir string }
+// usage store, separate from plan facts and their journal. Opening a store is
+// read-only; the first write creates its directory.
+type HistoryStore struct {
+	dir      string
+	dirReady bool
+}
 
 // History returns history-v1 behind the public persistence contract.
 func (s Store) History() (edge.HistoryPersistence, error) {
@@ -43,14 +47,35 @@ func (s Store) History() (edge.HistoryPersistence, error) {
 }
 
 func newHistoryStore(dir string) (*HistoryStore, error) {
-	if _, err := New(dir); err != nil {
+	info, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &HistoryStore{dir: dir}, nil
+	}
+	if err != nil {
 		return nil, err
 	}
-	return &HistoryStore{dir: dir}, nil
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a plain directory; refusing", dir)
+	}
+	return &HistoryStore{dir: dir, dirReady: true}, nil
+}
+
+func (s *HistoryStore) ensureDir() error {
+	if s.dirReady {
+		return nil
+	}
+	if _, err := New(s.dir); err != nil {
+		return err
+	}
+	s.dirReady = true
+	return nil
 }
 
 // TryLock takes only history-v1/collector.lock, never the facts collector lock.
 func (s *HistoryStore) TryLock() (func(), bool, error) {
+	if err := s.ensureDir(); err != nil {
+		return nil, false, err
+	}
 	return (Store{dir: s.dir}).TryLock()
 }
 
@@ -581,6 +606,9 @@ func (s *HistoryStore) setAside(name string) error {
 	if filepath.Base(name) != name || strings.Contains(name, ".unreadable") {
 		return errors.New("invalid history recovery name")
 	}
+	if err := s.ensureDir(); err != nil {
+		return err
+	}
 	kept := filepath.Join(s.dir, name+".unreadable")
 	if err := os.Remove(kept); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -634,6 +662,9 @@ func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64
 const historyIndexCapacityReserve = 1 << 10
 
 func (s *HistoryStore) save(name string, limit int64, value any) error {
+	if err := s.ensureDir(); err != nil {
+		return err
+	}
 	data, err := json.Marshal(value)
 	if err != nil {
 		return err

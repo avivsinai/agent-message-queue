@@ -78,6 +78,7 @@ type ModelCost struct {
 	Status        string   `json:"status"`
 	USD           *float64 `json:"usd"`
 	Reason        string   `json:"reason,omitempty"`
+	CostKind      string   `json:"cost_kind,omitempty"`
 	PricedRows    int      `json:"priced_rows,omitempty"`
 	AcceptedRows  int      `json:"accepted_rows,omitempty"`
 	CoveredTasks  int      `json:"covered_tasks,omitempty"`
@@ -326,6 +327,12 @@ func modelsCost(cost ModelCost) modelMetric {
 		metric.Value = "$" + strconv.FormatFloat(*cost.USD, 'f', 2, 64)
 		if cost.Status == "partial" {
 			metric.Detail = "lower bound · " + modelCostTextReason(cost.Reason)
+		}
+		if cost.CostKind != "" {
+			if metric.Detail != "" {
+				metric.Detail += " · "
+			}
+			metric.Detail += cost.CostKind
 		}
 		setCostCoverage(&metric, cost)
 		return metric

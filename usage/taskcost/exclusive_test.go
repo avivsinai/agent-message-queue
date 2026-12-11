@@ -1,6 +1,7 @@
 package taskcost
 
 import (
+	"strconv"
 	"testing"
 	"time"
 )
@@ -40,8 +41,8 @@ func TestExclusiveIntervals(t *testing.T) {
 			event("task-b", start.Add(90*time.Minute), false), event("task-b", start.Add(100*time.Minute), true)), spans: 2, want: []bool{true, true}, valid: true},
 		{name: "only the overlapping round is excluded", events: concatEvents(rework,
 			event("task-b", start.Add(150*time.Minute), false), event("task-b", start.Add(4*hour), true)), spans: 2, want: []bool{true, false}, valid: true},
-		{name: "delivery without a known assignment fails closed", events: concatEvents(base,
-			event("unknown-task", start.Add(-hour), true))},
+		{name: "delivery without a known assignment is scoped to its task", events: concatEvents(base,
+			event("unknown-task", start.Add(-hour), true)), spans: 1, want: []bool{true}, valid: true},
 		{name: "open rework retains closed rounds and marks the end unknown", events: concatEvents(base,
 			event("task-a", start.Add(2*hour), false)), spans: 1, want: []bool{true}, valid: true, endOpen: true},
 		{name: "move close precedes same-time reopen", events: []TaskEvent{
@@ -53,9 +54,9 @@ func TestExclusiveIntervals(t *testing.T) {
 		{name: "missing assignment is start unknown", events: []TaskEvent{event("task-a", start.Add(hour), true)}, start: true},
 		{name: "empty history is start unknown", start: true, valid: true},
 		{name: "empty task identity fails closed", events: concatEvents(base,
-			event("", start.Add(30*time.Minute), false))},
-		{name: "zero event time fails closed", events: concatEvents(base,
-			event("finished", time.Time{}, false), event("finished", start.Add(-hour), true))},
+			event("", start.Add(30*time.Minute), false)), spans: 1, want: []bool{true}},
+		{name: "zero event time is scoped to its task", events: concatEvents(base,
+			event("finished", time.Time{}, false), event("finished", start.Add(-hour), true)), spans: 1, want: []bool{true}, valid: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -72,6 +73,46 @@ func TestExclusiveIntervals(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestExclusiveIntervalsByTaskScopesInvalidRecords(t *testing.T) {
+	start := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
+	got := ExclusiveIntervalsByTask([]TaskEvent{
+		{ID: "task-a", At: start},
+		{ID: "task-a", At: start.Add(time.Hour), Delivered: true},
+		{ID: "task-a", At: start.Add(2 * time.Hour), Delivered: true},
+		{ID: "unknown", At: start.Add(3 * time.Hour), Delivered: true},
+		{ID: "bad-time"},
+		{ID: "task-b", At: start.Add(4 * time.Hour)},
+		{ID: "task-b", At: start.Add(5 * time.Hour), Delivered: true},
+	})
+	if got["task-a"].Valid || len(got["task-a"].Spans) != 1 || !got["task-a"].Exclusive[0] {
+		t.Fatalf("repeated delivery erased a known interval: %+v", got["task-a"])
+	}
+	if !got["task-b"].Valid || len(got["task-b"].Spans) != 1 || !got["task-b"].Exclusive[0] {
+		t.Fatalf("another task's invalid records poisoned task-b: %+v", got["task-b"])
+	}
+	if got["unknown"].Valid || !got["unknown"].StartUnknown {
+		t.Fatalf("unknown assignment did not fail closed: %+v", got["unknown"])
+	}
+	if got["bad-time"].Valid {
+		t.Fatalf("zero-time record was accepted: %+v", got["bad-time"])
+	}
+}
+
+func TestExclusiveIntervalsByTaskAllocationScalesWithEvents(t *testing.T) {
+	events := make([]TaskEvent, 0, 20000)
+	start := time.Date(2026, time.January, 2, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 10000; i++ {
+		id := strconv.Itoa(i)
+		at := start.Add(time.Duration(i*2) * time.Second)
+		events = append(events, TaskEvent{ID: id, At: at}, TaskEvent{ID: id, At: at.Add(time.Second), Delivered: true})
+	}
+	small := testing.AllocsPerRun(3, func() { ExclusiveIntervalsByTask(events[:2000]) })
+	large := testing.AllocsPerRun(3, func() { ExclusiveIntervalsByTask(events) })
+	if large > small*40 {
+		t.Fatalf("allocations grew faster than the event count: 1k tasks=%v 10k tasks=%v", small, large)
 	}
 }
 

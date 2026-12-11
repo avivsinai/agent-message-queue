@@ -4,6 +4,7 @@
 package taskcost
 
 import (
+	"sort"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/usage/edge"
@@ -22,6 +23,8 @@ const (
 	ReasonUnpricedRows = "unpriced_rows"
 	ReasonWorkerOnly   = "worker_only"
 	ReasonNotExclusive = "not_exclusive"
+
+	CostKindMixed = "mixed estimates and billed"
 )
 
 // TaskCostResult reports coverage and money for one task interval.
@@ -31,6 +34,7 @@ type TaskCostResult struct {
 	Status       string   `json:"status"`
 	USD          *float64 `json:"usd"`
 	Reason       string   `json:"reason,omitempty"`
+	CostKind     string   `json:"cost_kind,omitempty"`
 	PricedRows   int      `json:"priced_rows"`
 	AcceptedRows int      `json:"accepted_rows"`
 }
@@ -41,6 +45,22 @@ type TaskCostResult struct {
 // interval is invalid, the cost is unavailable. Callers must establish seat
 // exclusivity before treating this cost as attributable to one task.
 func TaskCost(rows []edge.HistoryLine, conversationID string, start, end time.Time) TaskCostResult {
+	return taskCostRows(rows, conversationID, start, end)
+}
+
+// SortedTaskCost is TaskCost for rows already sorted by At. It selects the
+// half-open time range with two binary searches instead of rescanning the
+// conversation for every task.
+func SortedTaskCost(rows []edge.HistoryLine, conversationID string, start, end time.Time) TaskCostResult {
+	if conversationID == "" || start.IsZero() || !start.Before(end) {
+		return TaskCostResult{Status: StatusUnavailable, Reason: ReasonNoRows}
+	}
+	first := sort.Search(len(rows), func(i int) bool { return !rows[i].At.Before(start) })
+	last := sort.Search(len(rows), func(i int) bool { return !rows[i].At.Before(end) })
+	return taskCostRows(rows[first:last], conversationID, start, end)
+}
+
+func taskCostRows(rows []edge.HistoryLine, conversationID string, start, end time.Time) TaskCostResult {
 	result := TaskCostResult{Status: StatusUnavailable, Reason: ReasonNoRows}
 	if conversationID == "" || start.IsZero() || !start.Before(end) {
 		return result
@@ -57,6 +77,7 @@ func TaskCost(rows []edge.HistoryLine, conversationID string, start, end time.Ti
 			continue
 		}
 		result.PricedRows++
+		result.CostKind = mergeCostKind(result.CostKind, row.Counts.CostKind)
 		total += *row.Counts.Cost
 	}
 	if result.AcceptedRows == 0 {
@@ -72,4 +93,14 @@ func TaskCost(rows []edge.HistoryLine, conversationID string, start, end time.Ti
 		result.Reason = ""
 	}
 	return result
+}
+
+func mergeCostKind(a, b string) string {
+	if a == "" {
+		return b
+	}
+	if b == "" || a == b {
+		return a
+	}
+	return CostKindMixed
 }

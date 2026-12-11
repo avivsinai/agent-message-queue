@@ -88,6 +88,31 @@ func requireModelTaskCostUSD(t *testing.T, cost ModelCost, want float64) {
 	}
 }
 
+func TestModelTaskCostLabelsMixedEstimatesAndBilled(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	two, one := 2.0, 1.0
+	f.rows[usage.SessionRef{Harness: "native-harness", ID: "native-worker-private"}] = append(f.rows[usage.SessionRef{Harness: "native-harness", ID: "native-worker-private"}],
+		edge.HistoryLine{Session: "native-worker-private", At: f.at.Add(6 * time.Minute), Counts: edge.HistoryCounts{Cost: &two, CostKind: "provider-billed"}})
+	f.rows[usage.SessionRef{Harness: "native-harness", ID: "native-lead-private"}] = append(f.rows[usage.SessionRef{Harness: "native-harness", ID: "native-lead-private"}],
+		edge.HistoryLine{Session: "native-lead-private", At: f.at.Add(7 * time.Minute), Counts: edge.HistoryCounts{Cost: &one, CostKind: "catalog estimate"}})
+	history, _ := f.history(t, false)
+	cost := history.Tasks[0].Cost
+	requireModelTaskCostUSD(t, cost, 3)
+	if cost.Status != taskcost.StatusOK || cost.CostKind != taskcost.CostKindMixed {
+		t.Fatalf("mixed cost = %#v", cost)
+	}
+	if got := history.Report.Models[0].CostPerAccepted.CostKind; got != taskcost.CostKindMixed {
+		t.Fatalf("aggregate cost kind = %q", got)
+	}
+	var text strings.Builder
+	if err := WriteModelsText(&text, Model{Models: &history.Report}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(text.String(), taskcost.CostKindMixed) {
+		t.Fatalf("mixed cost text = %s", text.String())
+	}
+}
+
 func settledModelCostFixture(t *testing.T, session, worker, lead string) *modelTaskCostFixture {
 	t.Helper()
 	f := newModelTaskCostFixture(t)
@@ -121,7 +146,7 @@ func TestModelTaskCostSumsWorkingIntervalsAndPreservesPrivacy(t *testing.T) {
 	}
 	cost := history.Tasks[0].Cost
 	requireModelTaskCostUSD(t, cost, 4.5)
-	if cost.Status != taskcost.StatusPartial || cost.Reason != taskcost.ReasonNoRows || cost.AcceptedRows != 3 || cost.PricedRows != 3 {
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" || cost.AcceptedRows != 3 || cost.PricedRows != 3 {
 		t.Fatalf("rework cost coverage = %#v", cost)
 	}
 	if len(history.Report.Models) != 1 {
@@ -129,7 +154,7 @@ func TestModelTaskCostSumsWorkingIntervalsAndPreservesPrivacy(t *testing.T) {
 	}
 	aggregate := history.Report.Models[0].CostPerAccepted
 	requireModelTaskCostUSD(t, aggregate, 4.5)
-	if aggregate.Status != taskcost.StatusPartial || aggregate.AcceptedTasks != 1 || aggregate.CoveredTasks != 1 || aggregate.AcceptedRows != 3 || aggregate.PricedRows != 3 {
+	if aggregate.Status != taskcost.StatusOK || aggregate.AcceptedTasks != 1 || aggregate.CoveredTasks != 1 || aggregate.AcceptedRows != 3 || aggregate.PricedRows != 3 {
 		t.Fatalf("aggregate cost = %#v", aggregate)
 	}
 
@@ -223,9 +248,9 @@ func TestModelTaskCostOpenReviewWindow(t *testing.T) {
 	f.row("native-lead", 13, modelTaskCostPrice(100))
 	history, _ := f.history(t, false)
 	y := modelHistoryTasksByID(history.Tasks)["t-y"].Cost
-	requireModelTaskCostUSD(t, y, 2)
-	if y.AcceptedRows != 1 {
-		t.Fatalf("open review leaked into the next task: %#v", y)
+	requireModelTaskCostUSD(t, y, 102)
+	if y.AcceptedRows != 2 {
+		t.Fatalf("open review poisoned the next task: %#v", y)
 	}
 }
 
@@ -243,9 +268,9 @@ func TestModelTaskCostReviewStartsAtFirstDelivery(t *testing.T) {
 	f.row("native-lead", 13, modelTaskCostPrice(100))
 	history, _ := f.history(t, false)
 	y := modelHistoryTasksByID(history.Tasks)["t-y"].Cost
-	requireModelTaskCostUSD(t, y, 2)
-	if y.AcceptedRows != 1 {
-		t.Fatalf("later delivery restarted the review window: %#v", y)
+	requireModelTaskCostUSD(t, y, 102)
+	if y.AcceptedRows != 2 {
+		t.Fatalf("later delivery poisoned the next task: %#v", y)
 	}
 }
 
@@ -383,7 +408,7 @@ func TestModelTaskCostSupportsBaseSession(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := history.Tasks[0].Cost
 	requireModelTaskCostUSD(t, cost, 3)
-	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" {
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" {
 		t.Fatalf("base-session cost = %#v", cost)
 	}
 }
@@ -394,7 +419,7 @@ func TestModelTaskCostDoesNotDoubleCountSelfLead(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := history.Tasks[0].Cost
 	requireModelTaskCostUSD(t, cost, 2)
-	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" || cost.AcceptedRows != 1 || cost.PricedRows != 1 {
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" || cost.AcceptedRows != 1 || cost.PricedRows != 1 {
 		t.Fatalf("self-led cost = %#v", cost)
 	}
 }
@@ -412,7 +437,7 @@ func TestModelTaskCostUsesDispatchAndFixProtocol(t *testing.T) {
 		history, _ := f.history(t, false)
 		cost := modelHistoryTasksByID(history.Tasks)["t-doc"].Cost
 		requireModelTaskCostUSD(t, cost, 3)
-		if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" {
+		if cost.Status != taskcost.StatusOK || cost.Reason != "" {
 			t.Fatalf("documented dispatch cost = %#v", cost)
 		}
 	})
@@ -432,7 +457,7 @@ func TestModelTaskCostUsesDispatchAndFixProtocol(t *testing.T) {
 		history, _ := f.history(t, false)
 		cost := modelHistoryTasksByID(history.Tasks)["t-fix"].Cost
 		requireModelTaskCostUSD(t, cost, 3.75)
-		if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" || cost.AcceptedRows != 4 {
+		if cost.Status != taskcost.StatusOK || cost.Reason != "" || cost.AcceptedRows != 4 {
 			t.Fatalf("fix-round cost = %#v", cost)
 		}
 	})
@@ -456,7 +481,7 @@ func TestModelTaskCostAllowsOtherWorkDuringReviewWait(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := modelHistoryTasksByID(history.Tasks)["t-wait"].Cost
 	requireModelTaskCostUSD(t, cost, 4)
-	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" || cost.AcceptedRows != 4 {
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" || cost.AcceptedRows != 4 {
 		t.Fatalf("review-gap cost = %#v", cost)
 	}
 }
@@ -492,6 +517,11 @@ func TestModelTaskCostAuditAddsNoParticipants(t *testing.T) {
 		f.row("native-peer-private", 7, modelTaskCostPrice(5))
 		if withAudit {
 			f.event("late-audit", "alpha", "alpha-2", "status", 80, map[string]any{"event": "audited", "task": "t-cost", "sha": strings.Repeat("a", 40)})
+			taskKey := modelCostTaskKey{root: filepath.Join(f.state.BaseRoot, "alpha"), id: "t-cost"}
+			auditor := modelCostSeatKey{root: taskKey.root, seat: usage.RosterKey{Session: "alpha", Handle: "alpha-2"}}
+			if newModelCostEventIndex(f.state.Messages).participants[taskKey][auditor] {
+				t.Fatal("audit added the auditor as a task participant")
+			}
 		}
 		history, _ := f.history(t, false)
 		return modelHistoryTasksByID(history.Tasks)["t-peer"].Cost
@@ -607,9 +637,49 @@ func TestModelTaskCostInvalidRecordFailsClosed(t *testing.T) {
 		t.Fatalf("invalid lifecycle record did not fail closed: %#v", cost)
 	}
 	later := tasks["t-after-invalid"].Cost
-	requireModelTaskCostUSD(t, later, 4)
-	if later.Reason != taskcost.ReasonWorkerOnly {
-		t.Fatalf("invalid record recipient retained lead cost: %#v", later)
+	requireModelTaskCostUSD(t, later, 5)
+	if later.Status != taskcost.StatusOK || later.Reason != "" {
+		t.Fatalf("invalid record poisoned a later task: %#v", later)
+	}
+}
+
+func TestModelTaskCostRepeatedDeliveryKeepsKnownIntervals(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.event("t-cost-delivery-retry", "alpha", "alpha-1", "handoff", 11, modelHistoryDelivery("t-cost", strings.Repeat("a", 40), "S"), "alpha-lead")
+	f.task("t-next", "alpha", "alpha-1", "alpha-lead", 20, 30, 32)
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-worker-private", 25, modelTaskCostPrice(5))
+	history, _ := f.history(t, false)
+	tasks := modelHistoryTasksByID(history.Tasks)
+	repeated := tasks["t-cost"].Cost
+	requireModelTaskCostUSD(t, repeated, 2)
+	if repeated.Status != taskcost.StatusPartial || repeated.Reason != taskcost.ReasonNotExclusive {
+		t.Fatalf("repeated delivery did not retain its known interval: %#v", repeated)
+	}
+	later := tasks["t-next"].Cost
+	requireModelTaskCostUSD(t, later, 5)
+	if later.Status != taskcost.StatusOK || later.Reason != "" {
+		t.Fatalf("repeated delivery poisoned a later task: %#v", later)
+	}
+}
+
+func TestModelTaskCostOpenRecordsKeepLaterTasksIndependent(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.event("abandoned-assignment", "alpha", "alpha-lead", "status", 1, map[string]any{"event": "assigned", "task": "t-abandoned"}, "alpha-1")
+	f.event("unreviewed-assignment", "alpha", "alpha-lead", "status", 2, map[string]any{"event": "assigned", "task": "t-unreviewed"}, "alpha-1")
+	f.event("unreviewed-delivery", "alpha", "alpha-1", "handoff", 3, modelHistoryDelivery("t-unreviewed", strings.Repeat("d", 40), "S"), "alpha-lead")
+	f.task("t-next", "alpha", "alpha-1", "alpha-lead", 60, 70, 72)
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 7, modelTaskCostPrice(1))
+	f.row("native-worker-private", 65, modelTaskCostPrice(5))
+	f.row("native-lead-private", 66, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	for id, want := range map[string]float64{"t-cost": 3, "t-next": 6} {
+		cost := modelHistoryTasksByID(history.Tasks)[id].Cost
+		requireModelTaskCostUSD(t, cost, want)
+		if cost.Status != taskcost.StatusOK || cost.Reason != "" {
+			t.Fatalf("open record poisoned %s: %#v", id, cost)
+		}
 	}
 }
 
@@ -625,7 +695,7 @@ func TestModelTaskCostOrdersEventsByTimestamp(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
 	requireModelTaskCostUSD(t, cost, 3)
-	if cost.Status != taskcost.StatusPartial || cost.Reason != "lead_final_review_unmeasured" {
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" {
 		t.Fatalf("timestamp-ordered cost = %#v", cost)
 	}
 }
@@ -642,7 +712,7 @@ func TestModelTaskCostAttributesDispatchPullLead(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := modelHistoryTasksByID(history.Tasks)["t-pull"].Cost
 	requireModelTaskCostUSD(t, cost, 3)
-	if cost.Reason != "lead_final_review_unmeasured" {
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" {
 		t.Fatalf("dispatch pull lead cost = %#v", cost)
 	}
 	f.event("pull-only-open", "alpha", "alpha-1", "todo", 15, map[string]any{"task_ref": "t-pull-only", "dispatch_pull_requester": "alpha-lead"}, "alpha-1")
@@ -671,6 +741,25 @@ func TestModelTaskCostDeliveryRecipientIsLead(t *testing.T) {
 	}
 }
 
+func TestModelTaskCostDispatchCloseRejectsConflictingRefs(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.event("close-a-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-close-a"}, "alpha-1")
+	f.event("close-b-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-close-b"}, "alpha-1")
+	f.event("close-conflict", "alpha", "alpha-lead", "decision", 6, map[string]any{"dispatch_finish": "withdrawn"}, "alpha-1")
+	key := f.state.BaseRoot + "#close-conflict"
+	message := f.state.Messages[key]
+	message.Refs = []string{"close-a-open", "close-b-open"}
+	f.state.Messages[key] = message
+	index := newModelCostEventIndex(f.state.Messages)
+	root := filepath.Join(f.state.BaseRoot, "alpha")
+	worker := modelCostSeatKey{root: root, seat: usage.RosterKey{Session: "alpha", Handle: "alpha-1"}}
+	for _, id := range []string{"t-close-a", "t-close-b"} {
+		if !index.isBad(modelCostTaskKey{root: root, id: id}, worker) {
+			t.Fatalf("conflicting close did not fail closed for %s", id)
+		}
+	}
+}
+
 func TestModelTaskCostDispatchCloseAllowsReassignment(t *testing.T) {
 	f := newModelTaskCostFixture(t)
 	f.event("close-open", "alpha", "alpha-lead", "todo", 5, map[string]any{"task_ref": "t-cost"}, "alpha-1")
@@ -689,7 +778,7 @@ func TestModelTaskCostDispatchCloseAllowsReassignment(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
 	requireModelTaskCostUSD(t, cost, 3)
-	if cost.Reason != "lead_final_review_unmeasured" {
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" {
 		t.Fatalf("settlement blocked reassignment: %#v", cost)
 	}
 }
@@ -708,7 +797,7 @@ func TestModelTaskCostDispatchFinishClosesWork(t *testing.T) {
 	history, _ := f.history(t, false)
 	cost := modelHistoryTasksByID(history.Tasks)["t-after-finish"].Cost
 	requireModelTaskCostUSD(t, cost, 4)
-	if cost.Status != taskcost.StatusPartial || cost.Reason == taskcost.ReasonNotExclusive {
+	if cost.Status != taskcost.StatusOK || cost.Reason != "" {
 		t.Fatalf("dispatch finish left the old assignment open: %#v", cost)
 	}
 }
@@ -735,12 +824,12 @@ func TestModelTaskCostDispatchMoveSeparatesSeatTimelines(t *testing.T) {
 	tasks := modelHistoryTasksByID(history.Tasks)
 	moved := tasks["t-move"].Cost
 	requireModelTaskCostUSD(t, moved, 3.5)
-	if moved.Status != taskcost.StatusPartial || moved.Reason != "lead_final_review_unmeasured" {
+	if moved.Status != taskcost.StatusOK || moved.Reason != "" {
 		t.Fatalf("moved task cost = %#v", moved)
 	}
 	later := tasks["t-after-move"].Cost
 	requireModelTaskCostUSD(t, later, 4)
-	if later.Status != taskcost.StatusPartial || later.Reason == taskcost.ReasonNotExclusive {
+	if later.Status != taskcost.StatusOK || later.Reason != "" {
 		t.Fatalf("previous seat inherited the moved task: %#v", later)
 	}
 }

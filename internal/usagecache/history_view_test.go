@@ -2,12 +2,40 @@ package usagecache
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/usage/edge"
 )
+
+func TestHistoryStoreReadsDoNotCreateDirectory(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "history-v1")
+	store, err := newHistoryStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadIndex(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.LoadJournal(); err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := store.LoadHistoryView(); err != nil || found {
+		t.Fatalf("missing view = found %t, %v", found, err)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatalf("read created history directory: %v", err)
+	}
+	if err := store.SaveHistoryView([]byte(`{"schema":1}`)); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+		t.Fatalf("write did not create history directory: %v", err)
+	}
+}
 
 func TestHistoryViewPersistsSeparatelyFromTranscriptRecords(t *testing.T) {
 	store, err := newHistoryStore(t.TempDir())

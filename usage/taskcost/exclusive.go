@@ -26,10 +26,9 @@ type Span struct {
 // IntervalResult reports the closed intervals for one task and whether the
 // seat was exclusive in each. StartUnknown and EndUnknown distinguish missing
 // boundaries from overlap with another task. Valid is false for incomplete or
-// conflicting event history, including another task's delivery without an
-// assignment. Reviews and audit records are not TaskEvents and cannot open an
-// interval here; callers normalize only assignment, fix-verdict, and delivery
-// records into this input.
+// conflicting event history for this task. Reviews and audit records are not
+// TaskEvents and cannot open an interval here; callers normalize only
+// assignment, fix-verdict, and delivery records into this input.
 type IntervalResult struct {
 	Spans        []Span
 	Exclusive    []bool
@@ -38,23 +37,59 @@ type IntervalResult struct {
 	Valid        bool
 }
 
-// ExclusiveIntervals derives working intervals from assignment/fix opening
-// events and their next deliveries. It tests exclusivity independently for
-// every interval: other work during a review wait does not overlap either
-// adjacent round, and one shared round does not invalidate the other rounds.
-// Input order does not matter and the input slice is not mutated.
+type openTaskInterval struct {
+	start time.Time
+	cap   time.Time
+}
+
+type taskIntervalRef struct {
+	taskID string
+	index  int
+	span   Span
+}
+
+type intervalEndpoint struct {
+	at    time.Time
+	delta int
+}
+
+// ExclusiveIntervals derives one task from the same per-seat index as
+// ExclusiveIntervalsByTask. Input order does not matter and the input slice is
+// not mutated.
 func ExclusiveIntervals(seatTasks []TaskEvent, taskID string) IntervalResult {
-	result := IntervalResult{Valid: true}
 	if taskID == "" {
-		result.StartUnknown, result.Valid = true, false
-		return result
+		return IntervalResult{StartUnknown: true}
 	}
-	ordered := append([]TaskEvent(nil), seatTasks...)
-	for _, event := range ordered {
-		if event.ID == "" || event.At.IsZero() {
-			result.Valid = false
-			return result
+	result, found := ExclusiveIntervalsByTask(seatTasks)[taskID]
+	if !found {
+		return IntervalResult{Valid: true, StartUnknown: true}
+	}
+	return result
+}
+
+// ExclusiveIntervalsByTask derives every task's working intervals with one
+// event sort and one overlap sweep per seat. A bad record invalidates only its
+// task. An open interval can overlap earlier work, but its effect on later
+// assignments ends at the next assignment; its own EndUnknown remains set.
+func ExclusiveIntervalsByTask(seatTasks []TaskEvent) map[string]IntervalResult {
+	results := map[string]IntervalResult{}
+	globalValid := true
+	ordered := make([]TaskEvent, 0, len(seatTasks))
+	for _, event := range seatTasks {
+		if event.ID == "" {
+			// An unnamed record cannot be assigned to one task. Keep the old
+			// fail-closed behavior for the seat rather than guessing its owner.
+			globalValid = false
+			continue
 		}
+		result := results[event.ID]
+		result.Valid = true
+		if event.At.IsZero() {
+			result.Valid = false
+		} else {
+			ordered = append(ordered, event)
+		}
+		results[event.ID] = result
 	}
 	sort.SliceStable(ordered, func(i, j int) bool {
 		if ordered[i].At.Equal(ordered[j].At) {
@@ -63,53 +98,119 @@ func ExclusiveIntervals(seatTasks []TaskEvent, taskID string) IntervalResult {
 		}
 		return ordered[i].At.Before(ordered[j].At)
 	})
-	open := map[string]time.Time{}
+
+	open := map[string]openTaskInterval{}
+	pendingCap := map[string]bool{}
 	intervals := map[string][]Span{}
 	assigned := map[string]bool{}
 	for _, event := range ordered {
 		if !taskEventCloses(event) {
+			for id := range pendingCap {
+				if current, found := open[id]; found {
+					current.cap = event.At
+					open[id] = current
+				}
+			}
+			clear(pendingCap)
 			assigned[event.ID] = true
 			if _, found := open[event.ID]; !found {
-				open[event.ID] = event.At
+				open[event.ID] = openTaskInterval{start: event.At}
+				pendingCap[event.ID] = true
 			}
 			continue
 		}
-		start, found := open[event.ID]
-		if !found || !start.Before(event.At) {
+		current, found := open[event.ID]
+		if !found || !current.start.Before(event.At) {
+			result := results[event.ID]
 			result.Valid = false
-			if event.ID == taskID && !assigned[taskID] {
+			if !assigned[event.ID] {
 				result.StartUnknown = true
 			}
-			return result
+			results[event.ID] = result
+			continue
 		}
-		intervals[event.ID] = append(intervals[event.ID], Span{Start: start, End: event.At})
+		intervals[event.ID] = append(intervals[event.ID], Span{Start: current.start, End: event.At})
 		delete(open, event.ID)
+		delete(pendingCap, event.ID)
 	}
-	result.Spans = intervals[taskID]
-	_, result.EndUnknown = open[taskID]
-	result.StartUnknown = !assigned[taskID] && len(result.Spans) == 0
-	for id, start := range open {
-		intervals[id] = append(intervals[id], Span{Start: start})
-	}
-	result.Exclusive = make([]bool, len(result.Spans))
-	for i, candidate := range result.Spans {
-		result.Exclusive[i] = true
-		for id, spans := range intervals {
-			if id == taskID {
-				continue
-			}
-			for _, other := range spans {
-				if spansOverlap(candidate, other) {
-					result.Exclusive[i] = false
-					break
-				}
-			}
-			if !result.Exclusive[i] {
-				break
-			}
+
+	refs := make([]taskIntervalRef, 0, len(ordered)/2)
+	for id, spans := range intervals {
+		for i, span := range spans {
+			refs = append(refs, taskIntervalRef{taskID: id, index: i, span: span})
 		}
 	}
-	return result
+	for id, current := range open {
+		refs = append(refs, taskIntervalRef{taskID: id, index: -1, span: Span{Start: current.start, End: current.cap}})
+		result := results[id]
+		result.EndUnknown = true
+		results[id] = result
+	}
+	for id, result := range results {
+		spans := intervals[id]
+		result.Valid = result.Valid && globalValid
+		result.Spans = spans
+		result.StartUnknown = result.StartUnknown || !assigned[id] && len(spans) == 0
+		result.Exclusive = make([]bool, len(spans))
+		for i := range result.Exclusive {
+			result.Exclusive[i] = true
+		}
+		results[id] = result
+	}
+
+	contested := contestedSpans(refs)
+	for _, ref := range refs {
+		i := sort.Search(len(contested), func(i int) bool {
+			return contested[i].End.IsZero() || ref.span.Start.Before(contested[i].End)
+		})
+		if i == len(contested) || !spansOverlap(ref.span, contested[i]) {
+			continue
+		}
+		if ref.index < 0 {
+			continue
+		}
+		result := results[ref.taskID]
+		result.Exclusive[ref.index] = false
+		results[ref.taskID] = result
+	}
+	return results
+}
+
+// contestedSpans returns the union of timeline segments occupied by at least
+// two intervals. One task cannot have two open intervals at once, so an
+// intersection with this union proves another task overlapped the candidate.
+func contestedSpans(refs []taskIntervalRef) []Span {
+	endpoints := make([]intervalEndpoint, 0, len(refs)*2)
+	for _, ref := range refs {
+		if !ref.span.End.IsZero() && !ref.span.Start.Before(ref.span.End) {
+			continue
+		}
+		endpoints = append(endpoints, intervalEndpoint{at: ref.span.Start, delta: 1})
+		if !ref.span.End.IsZero() {
+			endpoints = append(endpoints, intervalEndpoint{at: ref.span.End, delta: -1})
+		}
+	}
+	sort.SliceStable(endpoints, func(i, j int) bool { return endpoints[i].at.Before(endpoints[j].at) })
+	var contested []Span
+	active := 0
+	var previous time.Time
+	for i := 0; i < len(endpoints); {
+		at := endpoints[i].at
+		if !previous.IsZero() && active >= 2 {
+			contested = append(contested, Span{Start: previous, End: at})
+		}
+		delta := 0
+		for i < len(endpoints) && endpoints[i].at.Equal(at) {
+			delta += endpoints[i].delta
+			i++
+		}
+		active += delta
+		previous = at
+	}
+	if !previous.IsZero() && active >= 2 {
+		contested = append(contested, Span{Start: previous})
+	}
+	return contested
 }
 
 func taskEventCloses(event TaskEvent) bool {

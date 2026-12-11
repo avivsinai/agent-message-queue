@@ -11,6 +11,7 @@ func ComposeTaskCost(worker, lead TaskCostResult, workerExclusive, leadExclusive
 	result := TaskCostResult{
 		Status:       StatusUnavailable,
 		Reason:       worker.Reason,
+		CostKind:     worker.CostKind,
 		PricedRows:   worker.PricedRows,
 		AcceptedRows: worker.AcceptedRows,
 	}
@@ -26,6 +27,7 @@ func ComposeTaskCost(worker, lead TaskCostResult, workerExclusive, leadExclusive
 	if leadExclusive {
 		result.PricedRows += lead.PricedRows
 		result.AcceptedRows += lead.AcceptedRows
+		result.CostKind = mergeCostKind(result.CostKind, lead.CostKind)
 	}
 	switch {
 	case !leadExclusive:
@@ -34,7 +36,11 @@ func ComposeTaskCost(worker, lead TaskCostResult, workerExclusive, leadExclusive
 	case worker.Status != StatusOK || lead.Status != StatusOK:
 		result.Status = StatusPartial
 		switch {
-		case worker.Status == StatusPartial || lead.Status == StatusPartial:
+		case worker.Status == StatusOK && lead.AcceptedRows == 0 && lead.Reason == ReasonNoRows:
+			// No lead responses in this working interval is idle work, not an
+			// unpriced response. Do not contradict a complete worker price.
+			result.Status, result.Reason = StatusOK, ""
+		case worker.Status == StatusPartial || lead.Status == StatusPartial || lead.AcceptedRows > 0:
 			result.Reason = ReasonUnpricedRows
 		default:
 			result.Reason = lead.Reason

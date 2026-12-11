@@ -544,7 +544,7 @@ type modelQualityAggregate struct {
 
 type modelCostAggregate struct {
 	USD                         float64
-	Reason                      string
+	Reason, CostKind            string
 	AcceptedTasks, CoveredTasks int
 	AcceptedRows, PricedRows    int
 	HasUSD, Incomplete          bool

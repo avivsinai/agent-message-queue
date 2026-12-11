@@ -265,8 +265,8 @@ func TestHistoryMergeListPricesIgnoreRecordedCostAcrossCacheModes(t *testing.T) 
 		t.Fatalf("existing merger changed its recorded-cost behavior: %+v, %v", recordedMerge, err)
 	}
 	view, err := merger.MergeListPrices(shipped)
-	if err != nil || view.Stats.CacheHit || len(view.Buckets) != 1 {
-		t.Fatalf("list-price merge reused the recorded-cost cache: %+v, %v", view, err)
+	if err != nil || view.Stats.CacheHit || len(view.Buckets) != 1 || view.Responses != nil {
+		t.Fatalf("list-price merge reused the recorded-cost cache or built responses: %+v, %v", view, err)
 	}
 	bucket := view.Buckets[0]
 	if bucket.Counts.Cost == nil || *bucket.Counts.Cost <= 0 || bucket.CostKind != ListPrice {

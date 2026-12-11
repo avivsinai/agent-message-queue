@@ -234,8 +234,10 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		} else if publication == nil {
 			publication = c.historyPublication
 		}
-		if modelCostErr != nil && (historyErr == nil || modelCostErr.Error() != historyErr.Error()) {
-			historyErr = errors.Join(historyErr, modelCostErr)
+		if modelCostErr != nil {
+			// Exact task cost is an optional projection. Its read failure must
+			// not discard a valid, independently published Usage history view.
+			logf("task cost history unavailable: %v", modelCostErr)
 		}
 		historyErr = errors.Join(historyErr, publicationErr)
 		c.historyUnavailable = historyErr != nil

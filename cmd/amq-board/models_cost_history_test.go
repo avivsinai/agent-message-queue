@@ -317,7 +317,7 @@ func TestModelCostHistoryPricesRealCLIProtocol(t *testing.T) {
 	}
 	task := report.Tasks[0]
 	cost := task.Cost
-	if task.Task != "t-cli" || task.Seat != "worker" || cost.USD == nil || *cost.USD != 3 || cost.AcceptedRows != 2 || cost.Status != "partial" || cost.Reason != "lead_final_review_unmeasured" {
+	if task.Task != "t-cli" || task.Seat != "worker" || cost.USD == nil || *cost.USD != 3 || cost.AcceptedRows != 2 || cost.Status != "ok" || cost.Reason != "" {
 		t.Fatalf("real CLI task cost = %#v, task=%#v", cost, task)
 	}
 }
@@ -383,7 +383,7 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 		t.Fatalf("server model quality = %#v", model.Models)
 	}
 	cost := model.Models.Models[0].CostPerAccepted
-	if cost.USD == nil || *cost.USD != 1.25 || cost.Status != "partial" || cost.Reason != "lead_final_review_unmeasured" || cost.AcceptedTasks != 1 || cost.CoveredTasks != 1 {
+	if cost.USD == nil || *cost.USD != 1.25 || cost.Status != "ok" || cost.Reason != "" || cost.AcceptedTasks != 1 || cost.CoveredTasks != 1 {
 		t.Fatalf("server exact cost = %#v", cost)
 	}
 	var html strings.Builder
