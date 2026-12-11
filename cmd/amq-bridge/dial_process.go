@@ -156,10 +156,13 @@ func (d *dialProcess) finish(stdin io.Closer, stdout io.Closer) {
 
 // startDialProcess starts one transport child. Supervised children lead their
 // own process group so a failed exchange can kill descendants that hold the
-// protocol or stderr pipes. A foreground child stays in the caller's
-// foreground process group so transport prompts (ssh unknown-host key,
-// password, key passphrase) reach the operator's terminal; the timeout kills
-// the child itself. input == nil leaves stdin as a pipe the caller drives.
+// protocol or stderr pipes. A foreground child with a controlling terminal
+// runs in its own process group made the terminal's foreground group, so
+// transport prompts (ssh unknown-host key, password, key passphrase) reach
+// the operator's terminal; cancellation kills the whole group. Without a
+// terminal the child stays in the caller's foreground group and cancellation
+// kills the child itself. input == nil leaves stdin as a pipe the caller
+// drives.
 func startDialProcess(ctx context.Context, cfg bridge.DialConfig, args []string, input io.Reader, stdout io.Writer, foreground bool) (*dialProcess, io.WriteCloser, io.ReadCloser, error) {
 	cmd := exec.CommandContext(ctx, cfg.Argv[0], args...)
 	cmd.Env = append([]string{"PATH=" + cfg.Path}, nonPathEnvironment()...)

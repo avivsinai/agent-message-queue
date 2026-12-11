@@ -108,7 +108,6 @@ func applyForegroundDialProcess(cmd *exec.Cmd, holder *foregroundDialTTY) {
 		setForegroundDialProcess(cmd)
 		return
 	}
-	cmd.ExtraFiles = []*os.File{holder.tty}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		Setpgid:    true,
 		Foreground: true,

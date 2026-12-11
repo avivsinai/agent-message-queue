@@ -453,6 +453,75 @@ func TestPeerPairRefusesDifferentExistingRemotePin(t *testing.T) {
 	assertNoPeerPin(t, local, "linux")
 }
 
+func TestPeerPairRefusesRemoteTrustDriftWithSameX25519(t *testing.T) {
+	// The complete-trust check must fire independently of X25519: pair,
+	// then break only the remote trusted record while the peer entry
+	// (allow list and x25519) stays identical. A rerun must refuse with
+	// the removal remedy instead of declaring a no-op match.
+	for _, tc := range []struct {
+		name       string
+		breakTrust func(t *testing.T, remote string)
+	}{
+		{
+			name: "missing trusted record",
+			breakTrust: func(t *testing.T, remote string) {
+				t.Helper()
+				if err := os.Remove(bridge.TrustedPath(remote, "mac")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "stale generation",
+			breakTrust: func(t *testing.T, remote string) {
+				t.Helper()
+				trusted, _, err := bridge.LoadTrusted(remote, "mac")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := bridge.ReplaceTrusted(remote, "mac", trusted, "2"); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bin := buildBridgeBinary(t)
+			local := newBridgeRoot(t, "local")
+			remote := newBridgeRoot(t, "remote")
+			ensureHostID(t, local, "mac")
+			ensureHostID(t, remote, "linux")
+			if err := bridge.WriteIdentity(local, testHostKey("mac", "1")); err != nil {
+				t.Fatal(err)
+			}
+			if err := bridge.WriteIdentity(remote, testHostKey("linux", "1")); err != nil {
+				t.Fatal(err)
+			}
+			pairBothEnds(t, local, remote, bin)
+			tc.breakTrust(t, remote)
+			old := pairStdinIsTerminal
+			pairStdinIsTerminal = func() bool { return true }
+			defer func() { pairStdinIsTerminal = old }()
+			err := runPeerPair([]string{"--root", local, "--dial", "linux", "--allow-in", "codex", "--remote-allow-in", "claude", "--remote-root", remote, "--remote-bin", bin, "--", pairTransport(t, remote)})
+			if err == nil || !strings.Contains(err.Error(), "already pins this host") || !strings.Contains(err.Error(), "amq-bridge peer remove") {
+				t.Fatalf("error = %v, want the remote different-pin refusal naming the remedy", err)
+			}
+		})
+	}
+}
+
+// pairTransport writes the stdin-forwarding fake transport the pair tests
+// drive through the built binary.
+func pairTransport(t *testing.T, remote string) string {
+	t.Helper()
+	transport := filepath.Join(t.TempDir(), "fake-transport")
+	body := fmt.Sprintf("#!/bin/sh\nin=$(cat)\nprintf '%%s\\n' \"$in\" | AM_ROOT=%q \"$@\"\n", remote)
+	if err := os.WriteFile(transport, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return transport
+}
+
 func assertPaired(t *testing.T, root, hostName, allow string, publicKey []byte) {
 	t.Helper()
 	host, err := xferv3.ParseHost(hostName)

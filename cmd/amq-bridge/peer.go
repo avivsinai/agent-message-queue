@@ -167,7 +167,15 @@ func runPeerList(args []string) error {
 			allow = append(allow, handle.String())
 		}
 		xPublic := peer.X25519Public()
-		fmt.Printf("host=%s allow_in=%s x25519=%s\n", peer.Host().String(), strings.Join(allow, ","), hex.EncodeToString(xPublic[:]))
+		// The trusted record is the signing half of the pin: list it next
+		// to the peer entry so a rerun can compare complete trust, not just
+		// the allow list and x25519. A peer file without its trusted record
+		// prints empty fields and never matches.
+		trusted, generation, err := bridge.LoadTrusted(*root, peer.Host().String())
+		if err != nil {
+			trusted, generation = nil, ""
+		}
+		fmt.Printf("host=%s allow_in=%s x25519=%s trusted=%x generation=%s\n", peer.Host().String(), strings.Join(allow, ","), hex.EncodeToString(xPublic[:]), trusted, generation)
 	}
 	return nil
 }
