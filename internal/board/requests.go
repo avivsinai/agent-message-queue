@@ -558,17 +558,31 @@ func (x requestIndex) digest(r Request) string {
 
 // Bare task references belong to the sender's project. Only a local request
 // can use this snapshot's verified Beads status as evidence of closure.
+// A request also links a bead when its subject, labels, or thread name
+// mention one: handoffs written before context.task_ref existed (and manual
+// dispatches) carry only that mention, and an unsettled thread otherwise
+// nags its seat forever after the bead closed.
 func (s Snapshot) closedRequestBead(m Message) string {
 	if m.FromProject != "" || m.ReplyProject != "" || m.ContextError != "" {
 		return ""
 	}
-	ref, ok, _ := format.ParseTaskRef(m.Context)
-	if !ok {
-		return ""
-	}
+	var closed map[string]string
 	for _, nr := range s.Input.Results {
-		if nr.Name == "beads" && nr.Result.Status == StatusOK && nr.Result.BeadIDs[ref] == "closed" {
-			return ref
+		if nr.Name == "beads" && nr.Result.Status == StatusOK {
+			closed = nr.Result.BeadIDs
+		}
+	}
+	if ref, ok, _ := format.ParseTaskRef(m.Context); ok && closed[ref] == "closed" {
+		return ref
+	}
+	texts := append([]string{m.Subject, m.Thread}, m.Labels...)
+	for _, text := range texts {
+		for _, tok := range BeadTokens(text) {
+			for _, cand := range BeadCandidates(tok) {
+				if closed[cand] == "closed" {
+					return cand
+				}
+			}
 		}
 	}
 	return ""
