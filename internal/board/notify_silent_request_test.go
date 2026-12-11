@@ -17,11 +17,11 @@ func TestNotifySeatSilentOnWorkHonorsBlockedProgress(t *testing.T) {
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	start := time.Date(2026, time.December, 11, 6, 0, 0, 0, time.UTC)
 	copies := []MessageCopy{{Root: store.BaseRoot, Session: "s1", Agents: []string{"lead", "builder"}}}
-	request := Message{Namespace: store.BaseRoot, Key: store.BaseRoot + "#blocked-request", Root: store.BaseRoot, Session: "s1", ID: "blocked-request", Thread: "work/blocked-request", From: "lead", To: []string{"builder"}, Subject: "wait for evidence", Kind: "todo", Created: start.Add(-time.Hour).Format(time.RFC3339), Copies: copies}
-	progress := Message{Namespace: store.BaseRoot, Key: store.BaseRoot + "#blocked-progress", Root: store.BaseRoot, Session: "s1", ID: "blocked-progress", Thread: "work/blocked-request", From: "builder", To: []string{"lead"}, Subject: "waiting for retained evidence", Kind: "status", Labels: []string{"blocked-evidence"}, Created: start.Add(-time.Minute).Format(time.RFC3339), Refs: []string{"blocked-request"}, Copies: copies}
+	request := Message{ReplyProject: "remote-project", ReplyTo: "lead@remote-session", Namespace: store.BaseRoot, Key: store.BaseRoot + "#blocked-request", Root: store.BaseRoot, Session: "s1", ID: "blocked-request", Thread: "work/blocked-request", From: "lead", To: []string{"builder"}, Subject: "wait for evidence", Kind: "todo", Created: start.Add(-time.Hour).Format(time.RFC3339), Copies: copies}
+	progress := Message{ReplyProject: "local-project", ReplyTo: "builder@s1", Namespace: store.BaseRoot, Key: store.BaseRoot + "#blocked-progress", Root: store.BaseRoot, Session: "s1", ID: "blocked-progress", Thread: "work/blocked-request", From: "builder", To: []string{"lead"}, Subject: "waiting for retained evidence", Kind: "status", Labels: []string{"blocked-evidence"}, Created: start.Add(-time.Minute).Format(time.RFC3339), Refs: []string{"blocked-request"}, Copies: copies}
 	other := request
 	other.Key, other.ID, other.Subject, other.Thread = store.BaseRoot+"#other-request", "other-request", "unrelated open work", "work/other-request"
-	snapshot := Snapshot{Schema: SnapshotSchema, Generation: 1, Messages: map[string]Message{request.Key: request, progress.Key: progress, other.Key: other}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: start}}}}}
+	snapshot := Snapshot{Schema: SnapshotSchema, Generation: 1, Messages: map[string]Message{request.Key: request, progress.Key: progress, other.Key: other}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: start}}, {Name: "amq", Result: Result{Status: StatusOK, AMQ: &AMQContext{Project: "local-project"}}}}}}
 	builder := Station{Session: "s1", Handle: "builder", Counted: true, State: StationQuiet, EvidenceAt: start.Add(-plan.Config.LivenessWindow - time.Minute), lastReadAt: start.Add(-time.Hour), Wake: StationWake{Live: true}}
 	builder.Eligible = 1
 	builder.eligibleArrived = start.Add(-plan.Config.LivenessWindow - time.Minute)
@@ -233,5 +233,22 @@ func TestNotifySeatSilentOnWorkDoesNotRepeatOpenRequest(t *testing.T) {
 	Notify(context.Background(), plan)
 	if len(runner.calls) != 6 || runner.calls[5].argv[5] != "builder2" {
 		t.Fatalf("owner change should re-arm only the new owner: %+v", runner.calls)
+	}
+}
+
+func TestReviewBlockedRequestKeepsUnrelatedExpiredLease(t *testing.T) {
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	cfg := DefaultConfig()
+	st := Station{State: StationWorking, Handle: "builder", Session: "s1", Counted: true, Eligible: 1, eligibleArrived: now.Add(-2 * cfg.LivenessWindow), Now: []string{"other-bead"}}
+	item := Item{Ref: Ref{Kind: RefBead, ID: "other-bead"}, State: StateActive, Evidence: []Evidence{{Field: FieldLeaseExpiresAt, At: now.Add(-time.Hour)}}}
+	card := Card{ID: "other-bead", Stage: StageInProgress, Title: "independent work", Items: []Item{item}}
+	cards := map[string]*Card{card.ID: &card}
+	m := Model{}
+	if p := checkSeatSilentOnWork(m, st, "builder", "builder", cards, cfg, now); len(p) != 1 || p[0].CardID != card.ID {
+		t.Fatalf("invalid lease fixture: %+v", p)
+	}
+	m.openWork = []openWorkAsk{{Key: "different-request", Owner: Participant{Session: "s1", Handle: "builder"}, blocked: true, Opened: now.Add(-time.Hour), Kind: "todo"}}
+	if p := checkSeatSilentOnWork(m, st, "builder", "builder", cards, cfg, now); len(p) != 1 || p[0].CardID != card.ID {
+		t.Fatalf("blocked request suppressed expired lease: %+v", p)
 	}
 }
