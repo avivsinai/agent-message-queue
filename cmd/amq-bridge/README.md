@@ -46,11 +46,29 @@ fingerprint matches. Agents do not run `peer add`,
 For first-time pairing, `amq peer pair --dial <host> --allow-in <local>
 --remote-allow-in <remote> --remote-root <dir> --remote-bin <path> -- <argv>`
 uses the supplied transport without saving a dial record. With an existing
-record, omit the remote flags and argv. The CLI execs the bridge with the TTY
-attached. It reads the remote line with bounded output and empty child stdin,
-displays both fingerprints, asks once, validates both handle lists, and pins
-both ends. Ordinary `sync --dial` still requires a pinned peer. Pairing and
-sync use the same per-peer exchange lock and bounded child lifetime.
+record, omit the remote flags and argv. The CLI execs the bridge in the
+caller's foreground process group with the TTY attached, so a transport that
+prompts (an ssh unknown-host-key question) reaches the operator instead of a
+stopped child. It reads the remote line with bounded output and empty child
+stdin, displays both fingerprints — the remote one is as reported over the
+dial; verify it independently with `amq-bridge peer line --fingerprint` on
+the remote host (trust on first use) — discards type-ahead, asks once,
+validates both handle lists, and pins both ends. Rerunning against the same
+line is a no-op; a different pin for either host is refused until you remove
+it with `amq-bridge peer remove --root <root> --host <host> --confirm-host
+<host>` on that side. On success the command prints the next step in full
+(with `--peer`, `--remote-root`, `--remote-bin`, and the transport argv
+shell-quoted) when it ran in first-time mode; a saved-record rerun prints
+nothing:
+
+```sh
+amq-bridge dial set --root "$AM_ROOT" --peer <host> \
+  --remote-root <remote-root> --remote-bin <remote-bin> \
+  -- <transport argv>
+```
+
+Ordinary `sync --dial` still requires a pinned peer. Pairing and sync use
+the same per-peer exchange lock and bounded child lifetime.
 
 `amq-bridge up` is the singleton supervisor: it refuses an empty v3 ledger
 beside a non-empty Maildir, holds `bridge/up.pid`, watches `bridge/tx/`,
@@ -191,7 +209,9 @@ Each `sync --dial` starts one child with the configured argv followed by
 --timeout <t>`. It is a per-exchange process, never restarted or supervised.
 The child receives protocol pipes, not the caller's stdin. Its own process
 group is killed at the timeout; the error includes its last stderr line.
-Transport missing exits 3 and timeout exits 4. A second exchange for the same
+Transport missing exits 3 and timeout exits 4. The transport's own exit
+code passes through: a normal exit N exits N, a signal death exits 128+N. A
+second exchange for the same
 root and peer refuses immediately with `bridge exchange busy` and exit 1: the
 next interval or the other side's exchange can finish it, so no operator action
 is required. Both sync and listen hold this per-peer lock wherever the platform

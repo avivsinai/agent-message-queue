@@ -213,7 +213,8 @@ func init() {
 			Description: "Operator-only pairing",
 			LongDescription: []string{
 				"amq peer pair pins a peer line, or pairs both ends through an operator dial record.",
-				"Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints.",
+				"Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints; the remote fingerprint is as reported over the dial, so verify it independently on the remote host before trusting it (trust on first use).",
+				"Rerunning against the same line is a no-op; a different pin is refused until it is removed with amq-bridge peer remove.",
 				"Agents do not run peer pair, peer add, or peer remove.",
 			},
 			Examples: []string{
