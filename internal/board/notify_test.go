@@ -1900,3 +1900,134 @@ func TestNotifySameReviewerGetsOneNoticeAcrossNotifiers(t *testing.T) {
 		t.Fatalf("same PR head sent %d times to reviewer in s2", n)
 	}
 }
+
+func TestNotifyLeadSharesBaseReviewerHandle(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "", Handle: "lead", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "", Handle: "lead"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+
+	plan.Session = ""
+	plan.Roster = append(plan.Roster, RosterEntry{Handle: "floor", ValidHandle: true})
+	report = Notify(t.Context(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("base notifier: %v %v", report.Err, report.NoticeErr)
+	}
+	n := 0
+	for _, c := range r.calls {
+		if c.argv[5] == "lead" && strings.Contains(c.body, "Re-review the current head") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("expected forwarding notice to s1/lead and direct notice to base/lead; got %d", n)
+	}
+}
+
+func TestNotifyExpiredDeliveryRetired(t *testing.T) {
+	plan, runner := noticeTestPlan(t, noticeStore(t))
+	plan.Recipients = []string{"lead"}
+	now := time.Date(2026, 12, 10, 8, 25, 0, 0, time.UTC)
+	reset := now.Add(3 * 24 * time.Hour)
+	const named, home = "anthropic:12345678", "anthropic@/example/claude"
+	plan.Now = func() time.Time { return now }
+	var account string
+	var percent float64
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		return Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
+			Key: account, Active: true, Limits: []usage.Limit{{Kind: "window", Name: "weekly", WindowMinutes: 10080, AsOf: at, UsedPercent: &percent, ResetsAt: &reset}},
+		}}}}
+	}
+	observe := func(key string, used float64, want int) {
+		t.Helper()
+		account, percent = key, used
+		report := Notify(t.Context(), plan)
+		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != want {
+			t.Fatalf("account %s, %.0f%%: got %d notices, want %d (check %v, send %v)", key, used, len(runner.calls), want, report.Err, report.NoticeErr)
+		}
+		now = now.Add(time.Minute)
+	}
+	observe(named, 90, 1)
+	observe(home, 90, 2)
+	observe(named, 90, 2)
+	reset = reset.Add(time.Second)
+	observe(named, 91, 2)
+	now = reset
+	reset = reset.Add(7 * 24 * time.Hour)
+	observe(named, 90, 3)
+
+	now = now.Add(time.Hour)
+	observe(named, 90, 3)
+	entries, err := plan.Store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for e := range entries {
+		if e.ResetsAt.Before(now) {
+			t.Fatalf("expired delivery remains for %s at %v", e.Incident, e.ResetsAt)
+		}
+	}
+}
+
+func TestNotifyAtomicRemoteDeliveryRetiresAfterRestart(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s2", Handle: "reviewer", ValidHandle: true})
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-cross-session",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}},
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("cross-session delivery: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+
+	if len(r.calls) == 0 {
+		t.Fatal("no initial delivery")
+	}
+	// Reopen the first-delivery state after the ledger rename and before the first owners rename.
+	if err := os.Remove(filepath.Join(store.Dir, "floor-notice-owners.json")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	model.Columns = nil
+	report = Notify(t.Context(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatal(report.Err, report.NoticeErr)
+	}
+	ledger, err := store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for e := range ledger {
+		if e.Session == "s2" && e.To == "reviewer" {
+			t.Fatalf("origin cannot retire committed notice after interrupted owner write: %+v", e)
+		}
+	}
+}

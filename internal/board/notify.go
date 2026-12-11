@@ -58,18 +58,18 @@ type NotifyReport struct {
 }
 
 type deliveredEntry struct {
-	Incident string    `json:"incident"`
-	To       string    `json:"to"`
-	Session  string    `json:"session"`
-	SentAt   time.Time `json:"sent_at,omitzero"`
-	ResetsAt time.Time `json:"resets_at,omitzero"`
+	Incident      string    `json:"incident"`
+	To            string    `json:"to"`
+	Session       string    `json:"session"`
+	OriginSession string    `json:"origin_session,omitempty"`
+	OriginSet     bool      `json:"origin_set,omitempty"`
+	SentAt        time.Time `json:"sent_at,omitzero"`
+	ResetsAt      time.Time `json:"resets_at,omitzero"`
 }
 
 type deliveredSet struct {
 	Sent []deliveredEntry `json:"sent"`
 }
-
-type deliveryOwners map[deliveredEntry]string
 
 // SessionDescription names the base queue or one named session in diagnostics.
 func SessionDescription(name string) string {
@@ -147,10 +147,6 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		if err != nil {
 			return err
 		}
-		owners, err := plan.Store.readDeliveryOwners()
-		if err != nil {
-			return err
-		}
 		stale := readErr != nil || report.Err != nil
 		problems := slices.Clone(report.Problems)
 		if stale {
@@ -187,11 +183,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				sentAt = plan.Now()
 			}
 			delivered[pair] = sentAt
-			if err := plan.Store.writeDelivered(delivered); err != nil {
-				return err
-			}
-			owners[pair] = plan.Session
-			return plan.Store.writeDeliveryOwners(owners)
+			return plan.Store.writeDelivered(delivered)
 		}
 		type pullResult struct {
 			lead string
@@ -285,6 +277,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 			recipients, seatTargeted := plan.Recipients, false
+			directReview := false
 			switch problem.Kind {
 			case ProblemSeatAtLimit:
 				problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
@@ -295,11 +288,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					recipients = append(slices.Clone(recipients), reservedHuman)
 				}
 			case ProblemPRUnreviewed:
+				directReview = true
 				if problem.Handle != "" {
 					recipients = plan.amqReviewRecipients(problem)
 					if problem.Session == "" && plan.Session != "" && len(recipients) > 0 {
 						problem.Text = fmt.Sprintf("Lead: forward this re-review to base-session reviewer %s. %s", problem.Handle, problem.Text)
 						recipients = slices.Clone(plan.Recipients)
+						directReview = false
 					}
 				}
 			case ProblemPRCIFailed:
@@ -358,7 +353,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 			for _, recipient := range recipients {
-				pair := plan.problemDeliveredPair(problem, recipient)
+				pair := plan.problemDeliveredPair(problem, recipient, directReview)
+				pair = deliveredOrigin(delivered, pair)
 				if problem.Kind == ProblemAccountNearCap && problem.ResetsAt != nil {
 					period := pair
 					period.ResetsAt = problem.ResetsAt.UTC()
@@ -380,11 +376,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					failures = append(failures, err)
 				}
 			}
-			_, seatDelivered := delivered[plan.deliveredPair(incident, problem.Handle)]
+			seatPair := deliveredOrigin(delivered, plan.deliveredPair(incident, problem.Handle))
+			_, seatDelivered := delivered[seatPair]
 			if seatTargeted && !seatDelivered {
 				// Failed seat delivery cannot withhold the incident from the lead.
 				for _, recipient := range plan.Recipients {
-					pair := plan.deliveredPair(incident, recipient)
+					pair := deliveredOrigin(delivered, plan.deliveredPair(incident, recipient))
 					if _, sent := delivered[pair]; sent {
 						continue
 					}
@@ -414,7 +411,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				active[incident] = true
-				if _, sent := delivered[plan.deliveredPair(incident, reservedHuman)]; !sent {
+				pair := deliveredOrigin(delivered, plan.deliveredPair(incident, reservedHuman))
+				if _, sent := delivered[pair]; !sent {
 					if err := deliver(problem, plan.deliveredPair(incident, reservedHuman), false); err != nil {
 						failures = append(failures, err)
 					}
@@ -430,8 +428,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			reconciliationUnknown := !reconciliationSourcesReady(report.Model, plan.Config, now)
 
 			for entry := range delivered {
-				owner, owned := owners[entry]
-				if !owned && entry.Session != plan.Session || owned && owner != plan.Session {
+				owner := entry.Session
+				if entry.OriginSet {
+					owner = entry.OriginSession
+				}
+				if owner != plan.Session {
 					continue
 				}
 				if reconciliationUnknown && strings.HasPrefix(entry.Incident, `["`+string(ProblemMergedPROpenBead)+`",`) {
@@ -446,15 +447,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
 					delete(delivered, entry)
-					delete(owners, entry)
 					changed = true
 				}
 			}
 			if changed {
 				if err := plan.Store.writeDelivered(delivered); err != nil {
-					failures = append(failures, err)
-				}
-				if err := plan.Store.writeDeliveryOwners(owners); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -653,10 +650,33 @@ func (plan NotifyPlan) deliveredPair(incident, recipient string) deliveredEntry 
 	return deliveredEntry{Incident: incident, To: recipient, Session: plan.Session}
 }
 
-func (plan NotifyPlan) problemDeliveredPair(problem Problem, recipient string) deliveredEntry {
+func deliveredOrigin(set map[deliveredEntry]time.Time, pair deliveredEntry) deliveredEntry {
+	if _, ok := set[pair]; ok {
+		return pair
+	}
+	wanted := pair
+	wanted.OriginSession = ""
+	wanted.OriginSet = false
+	if _, ok := set[wanted]; ok {
+		return wanted
+	}
+	for entry := range set {
+		candidate := entry
+		candidate.OriginSession = ""
+		candidate.OriginSet = false
+		if candidate == wanted {
+			return entry
+		}
+	}
+	return pair
+}
+
+func (plan NotifyPlan) problemDeliveredPair(problem Problem, recipient string, seatTargeted bool) deliveredEntry {
 	pair := plan.deliveredPair(problem.Incident(), recipient)
-	if problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != plan.Session {
+	if seatTargeted && problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != plan.Session {
 		pair.Session = problem.Session
+		pair.OriginSession = plan.Session
+		pair.OriginSet = true
 	}
 	return pair
 }
@@ -793,54 +813,6 @@ func (s Store) writeDelivered(set map[deliveredEntry]time.Time) error {
 	}
 	if _, err := s.writeFile("floor-notices.json", append(raw, '\n'), 0o600); err != nil {
 		return fmt.Errorf("floor notification delivery set: %w", err)
-	}
-	return nil
-}
-
-func (s Store) readDeliveryOwners() (deliveryOwners, error) {
-	raw, err := fsq.ReadRegularNoFollowBounded(filepath.Join(s.Dir, "floor-notice-owners.json"), 64<<20)
-	if errors.Is(err, os.ErrNotExist) {
-		return deliveryOwners{}, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var doc struct {
-		Owners map[string]string `json:"owners"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("floor notification delivery owners: %w", err)
-	}
-	owners := deliveryOwners{}
-	for key, owner := range doc.Owners {
-		var entry deliveredEntry
-		if err := json.Unmarshal([]byte(key), &entry); err != nil || fsq.ValidateHandle(owner) != nil && owner != "" {
-			return nil, errors.New("floor notification delivery owners has an invalid entry")
-		}
-		owners[entry] = owner
-	}
-	return owners, nil
-}
-
-func (s Store) writeDeliveryOwners(owners deliveryOwners) error {
-	doc := struct {
-		Owners map[string]string `json:"owners"`
-	}{Owners: map[string]string{}}
-	for entry, owner := range owners {
-		if _, delivered := func() (time.Time, bool) { return time.Time{}, true }(); delivered {
-			key, err := json.Marshal(entry)
-			if err != nil {
-				return err
-			}
-			doc.Owners[string(key)] = owner
-		}
-	}
-	raw, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return err
-	}
-	if _, err := s.writeFile("floor-notice-owners.json", append(raw, '\n'), 0o600); err != nil {
-		return fmt.Errorf("floor notification delivery owners: %w", err)
 	}
 	return nil
 }
