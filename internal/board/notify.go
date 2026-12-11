@@ -177,7 +177,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 				for i := range report.Model.Stations {
 					st := &report.Model.Stations[i]
-					if st.Session == problem.Session && st.Handle == problem.Handle && st.Dialog == nil {
+					if st.Session == problem.Session && st.Handle == problem.Handle && (st.Dialog == nil || st.Dialog.State != "open" && st.Dialog.State != "unconfirmed") {
 						st.Dialog = &SeatDialog{State: "unconfirmed", OpenedAt: opened}
 						break
 					}
@@ -375,9 +375,6 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			for _, recipient := range recipients {
 				pair := plan.deliveredPair(incident, recipient)
-				if pair.To == reservedHuman {
-					ownerAttempted[pair.Incident] = true
-				}
 				if problem.Kind == ProblemAccountNearCap && problem.ResetsAt != nil {
 					period := pair
 					period.ResetsAt = problem.ResetsAt.UTC()
@@ -394,6 +391,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 				if _, sent := delivered[pair]; sent {
 					continue
+				}
+				if pair.To == reservedHuman {
+					ownerAttempted[pair.Incident] = true
 				}
 				if err := deliver(problem, pair, seatTargeted); err != nil {
 					failures = append(failures, err)

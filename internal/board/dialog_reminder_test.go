@@ -190,4 +190,27 @@ func TestDialogOwnerFailureDoesNotRetryInSamePass(t *testing.T) {
 	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 3 {
 		t.Fatalf("later owner reminder did not run once: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 	}
+
+	// With user in the ordinary recipients, a successful first owner delivery
+	// must not suppress the independent hourly schedule on later passes.
+	store, projectID = acquisitionTestStore(t)
+	plan, runner = noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead", reservedHuman}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: reservedHuman, ValidHandle: true})
+	at = opened.Add(16 * time.Minute)
+	plan.Now = func() time.Time { return at }
+	state, err = store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Published = &state
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
+		t.Fatalf("initial owner delivery: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	at = at.Add(time.Hour)
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 3 {
+		t.Fatalf("hourly owner reminder after success: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
 }

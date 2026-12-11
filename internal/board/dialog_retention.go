@@ -129,7 +129,7 @@ func dialogInspectionNotice(text string, st Station) string {
 		return text
 	}
 	command := "amq wake check --me " + st.Handle + " --json --locate-seat"
-	if st.Session != "" {
+	if st.Session != "" && validHandle(st.Session) {
 		command += " --session " + st.Session
 	}
 	return text + "; inspect the seat's terminal pane: `" + command + "`"
