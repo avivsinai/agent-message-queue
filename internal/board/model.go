@@ -221,6 +221,7 @@ type SourceView struct {
 	Version            string    `json:"version,omitempty"`
 	unboundClaudeLists []ClaudeUnboundList
 	baseRoot           string
+	labelKey           []byte
 }
 
 // ColumnView is one attention column.

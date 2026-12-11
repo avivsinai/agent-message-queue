@@ -71,11 +71,11 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			// not a failed read. Any other home error stays a failed read.
 			result.Status = board.StatusUnavailable
 			result.HomeAbsent = true
-			result.Detail = "Claude home " + board.ClaudeHomeGapRef(absolute) + " is absent"
+			result.Detail = "Claude home " + board.ClaudeHomeGapRef(env.LabelKey, absolute) + " is absent"
 			result.Coverage.Unresolved++
 			return result
 		}
-		fail("Claude home " + board.ClaudeHomeGapRef(absolute) + " unavailable")
+		fail("Claude home " + board.ClaudeHomeGapRef(env.LabelKey, absolute) + " unavailable")
 		return result
 	}
 	home = real
@@ -96,7 +96,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 		return result // no task list: Claude recorded no filesystem task
 	}
 	if err != nil {
-		fail("Claude task lists unreadable in " + board.ClaudeHomeGapRef(home))
+		fail("Claude task lists unreadable in " + board.ClaudeHomeGapRef(env.LabelKey, home))
 		return result
 	}
 	hosts, hostErr := claudeTaskHosts(ctx, env)
@@ -130,7 +130,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			// Keep the raw key private so an opaque remedy can resolve the list.
 			result.NativeScopes[key] = board.NativeScope{Complete: false}
 			result.UnboundClaudeLists = append(result.UnboundClaudeLists, board.ClaudeUnboundList{Home: home, List: list})
-			gap(board.UnboundClaudeListGap(home, list))
+			gap(board.UnboundClaudeListGap(env.LabelKey, home, list))
 			continue
 		}
 		revision := ""
@@ -142,7 +142,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 		if err != nil {
 			scope.Complete = false
 			result.NativeScopes[key] = scope
-			gap("native list unreadable " + board.ClaudeListGapRef(home, list))
+			gap("native list unreadable " + board.ClaudeListGapRef(env.LabelKey, home, list))
 			continue
 		}
 		for _, file := range files {
@@ -164,14 +164,14 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			f, info, err := fsq.OpenRegularNoFollowBounded(path, 1<<20)
 			if err != nil {
 				scope.Complete = false
-				gap("native task unreadable " + board.ClaudeListGapRef(home, list))
+				gap("native task unreadable " + board.ClaudeListGapRef(env.LabelKey, home, list))
 				continue
 			}
 			raw, err := io.ReadAll(io.LimitReader(claudeBudgetReader{reader: f, budget: budget}, (1<<20)+1))
 			_ = f.Close()
 			if err != nil || len(raw) > 1<<20 {
 				scope.Complete = false
-				gap("native task incomplete " + board.ClaudeListGapRef(home, list))
+				gap("native task incomplete " + board.ClaudeListGapRef(env.LabelKey, home, list))
 				continue
 			}
 			var task struct {
@@ -188,7 +188,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			var fields map[string]json.RawMessage
 			if json.Unmarshal(raw, &task) != nil || json.Unmarshal(raw, &fields) != nil || task.ID != strings.TrimSuffix(file.Name(), ".json") || task.Subject == "" || fields["description"] == nil || fields["blocks"] == nil || fields["blockedBy"] == nil || len(fields["description"]) == 0 || fields["description"][0] != '"' || len(fields["blocks"]) == 0 || fields["blocks"][0] != '[' || len(fields["blockedBy"]) == 0 || fields["blockedBy"][0] != '[' {
 				scope.Complete = false
-				gap("native task schema unsupported " + board.ClaudeListGapRef(home, list))
+				gap("native task schema unsupported " + board.ClaudeListGapRef(env.LabelKey, home, list))
 				continue
 			}
 			_, _, err = board.CanonicalClaudeList(home, task.ID)
@@ -244,7 +244,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 		if binding.Home == home {
 			if _, ok := result.NativeScopes[key]; !ok {
 				result.NativeScopes[key] = board.NativeScope{Complete: false, BindingRevision: binding.Revision}
-				gap(board.BoundClaudeListMissingGap + board.ClaudeListGapRef(home, binding.List))
+				gap(board.BoundClaudeListMissingGap + board.ClaudeListGapRef(env.LabelKey, home, binding.List))
 			}
 		}
 	}

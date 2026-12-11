@@ -60,7 +60,7 @@ func projectionRaceModel() Model {
 			Older:   []Request{{Message: projectionRaceMessage()}},
 			Undated: []Request{{Message: projectionRaceMessage(), Recipients: []RequestRecipient{{DirectReplies: []string{projectionRaceKey}}}}},
 		},
-		Sources: []SourceView{{Name: "claude-tasks", Detail: UnboundClaudeListGap("/projection/home", "list"), Coverage: Coverage{Detail: UnboundClaudeListGap("/projection/home", "list")}}},
+		Sources: []SourceView{{Name: "claude-tasks", Detail: UnboundClaudeListGap(testLabelKey, "/projection/home", "list"), Coverage: Coverage{Detail: UnboundClaudeListGap(testLabelKey, "/projection/home", "list")}}},
 	}
 }
 

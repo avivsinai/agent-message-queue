@@ -252,6 +252,12 @@ func NewStore(base, identity, hostID string) (Store, error) {
 	return Store{Dir: filepath.Join(real, "extensions", "board"), BaseRoot: real, BaseRootID: identity, HostID: hostID, labelKey: key, labelKeyPath: keyPath, labelKeyInfo: keyInfo}, nil
 }
 
+// LabelEnv binds source-side public path references to this store's identity.
+func (s Store) LabelEnv(env Env) Env {
+	env.LabelKey = s.labelKey
+	return env
+}
+
 func (s Store) validateBoardLabelKey() error {
 	if s.labelKeyInfo == nil {
 		return nil
@@ -1745,6 +1751,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.BaseRoot = s.BaseRoot
 	for i := range m.Sources {
 		m.Sources[i].baseRoot = s.BaseRoot
+		m.Sources[i].labelKey = s.labelKey
 	}
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.

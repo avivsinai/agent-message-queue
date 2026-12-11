@@ -131,7 +131,7 @@ func TestPageClarityRoundTwo(t *testing.T) {
 	if !strings.Contains(cost, "cost-summary") || strings.Count(cost, limit) != 1 || strings.Contains(floor, ">Fleet usage<") || strings.Contains(floor, ">Plan limits<") {
 		t.Fatal("Cost retains the one Floor plan disclosure next to usage")
 	}
-	html = renderClarityPage(t, Model{Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: UnboundClaudeListGap("/h/.claude", "a")}}}})
+	html = renderClarityPage(t, Model{Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: UnboundClaudeListGap(testLabelKey, "/h/.claude", "a")}}}})
 	if !strings.Contains(html, "1 unbound native task list") {
 		t.Fatal("missing unbound list count")
 	}
@@ -222,9 +222,9 @@ func TestPageClaritySurface(t *testing.T) {
 
 func TestPageClaritySourcesPutsTaskIdentityInDetails(t *testing.T) {
 	// Defect 10: the primary card names the count, while Read details retains the exact task-list identity and home.
-	m := Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: UnboundClaudeListGap("/h/.claude", "team-a")}}}}
+	m := Model{GeneratedAt: time.Now(), Sources: []SourceView{{Name: "claude-tasks", Status: StatusOK, Partial: true, Coverage: Coverage{Detail: UnboundClaudeListGap(testLabelKey, "/h/.claude", "team-a")}}}}
 	html := renderClarityPage(t, m)
-	want := `<p>1 unbound native task list</p>` + `<details><summary>Read details</summary><p>` + UnboundClaudeListGap("/h/.claude", "team-a") + `</p></details>`
+	want := `<p>1 unbound native task list</p>` + `<details><summary>Read details</summary><p>` + UnboundClaudeListGap(testLabelKey, "/h/.claude", "team-a") + `</p></details>`
 	if !strings.Contains(html, want) {
 		t.Fatalf("the Sources card lacks a count with its identity in details: %s", html)
 	}

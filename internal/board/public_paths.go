@@ -150,6 +150,10 @@ func publicPathModel(m Model) Model {
 		m.RemovableWorktrees[i].Path = projectLabel("", m.RemovableWorktrees[i].Path)
 	}
 	publicMessageReferences(&m)
+	m.Sources = append([]SourceView(nil), m.Sources...)
+	for i := range m.Sources {
+		m.Sources[i].labelKey = m.labelKey
+	}
 	return m
 }
 

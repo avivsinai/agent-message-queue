@@ -123,7 +123,7 @@ func TestStatusCoverageOmitsNativeListLocations(t *testing.T) {
 	now := time.Date(2026, time.December, 10, 10, 0, 0, 0, time.UTC)
 	m := statusFixture(now)
 	const home, list = "/private/claude-home", "private-list"
-	gap := UnboundClaudeListGap(home, list) + "; two unreadable lists"
+	gap := UnboundClaudeListGap(testLabelKey, home, list) + "; two unreadable lists"
 	m.Sources = []SourceView{{Name: "claude-tasks", Status: StatusDegraded, Partial: true, Detail: gap, Coverage: Coverage{Detail: gap}}}
 	v := StatusFromModel(m, nil)
 	raw, err := json.Marshal(v)

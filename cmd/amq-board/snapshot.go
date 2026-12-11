@@ -308,7 +308,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 		return memoProvider{External: e, memo: memo}
 	}
 	projectID := state.ProjectID
-	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
+	acquisition := acquireBoard(ctx, store.LabelEnv(newEnv(dir, runner)), cfg, opt)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch

@@ -23,6 +23,8 @@ import (
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
 
+var testLabelKey = bytes.Repeat([]byte{0x5a}, 32)
+
 // The CLI owns .amqrc resolution for both a quiet check and a notify pass;
 // Check stays pure and its default claim remedy remains backward-compatible.
 func TestFloorDispatchNextReadsProjectLead(t *testing.T) {

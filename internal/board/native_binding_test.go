@@ -24,7 +24,7 @@ func commitUnboundClaudeList(t *testing.T, store Store, projectID, home, list st
 			Status:             StatusOK,
 			NativeScopes:       map[string]NativeScope{key: {Complete: false}},
 			UnboundClaudeLists: []ClaudeUnboundList{{Home: home, List: list}},
-			Coverage:           Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(home, list)},
+			Coverage:           Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(testLabelKey, home, list)},
 		},
 	}}}})
 	if err != nil {
@@ -51,7 +51,7 @@ func TestClaudeListBindingResolvesOpaqueReference(t *testing.T) {
 	home := nativeBindingHome(t)
 	state := commitUnboundClaudeList(t, store, projectID, home, fixtureClaudeList)
 	ref := "container:" + opaqueContainerRef(claudeTasksSource, fixtureClaudeList).ID
-	homeRef := "container:" + opaqueContainerRef("claude-home", home).ID
+	homeRef := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home)
 
 	key, err := store.BindClaudeList(context.Background(), homeRef, ref, false)
 	if err != nil {
@@ -69,6 +69,27 @@ func TestClaudeListBindingResolvesOpaqueReference(t *testing.T) {
 	}
 	if len(state.ClaudeLists) != 0 {
 		t.Fatal("the unbound fixture unexpectedly had a binding")
+	}
+}
+
+func TestClaudeBindingRefusesRetiredHomeReference(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	home := nativeBindingHome(t)
+	commitUnboundClaudeList(t, store, projectID, home, fixtureClaudeList)
+	legacyHome := claudeBindingRef(claudeHomeRefSource, home)
+	listRef := claudeBindingRef(claudeTasksSource, fixtureClaudeList)
+	if legacyHome == publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home) {
+		t.Fatal("retired and current home references must differ")
+	}
+	if _, err := store.BindClaudeList(context.Background(), legacyHome, listRef, false); err == nil || err.Error() != "this ID is from an older board version; run amq-board catalogue to get the current one" {
+		t.Fatalf("retired home reference error = %v", err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.ClaudeLists) != 0 {
+		t.Fatalf("retired reference wrote a binding: %+v", state.ClaudeLists)
 	}
 }
 
@@ -104,7 +125,7 @@ func TestClaudeListBindingRejectsListFromDifferentHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	homeRef := "container:" + opaqueContainerRef(claudeHomeRefSource, homeB).ID
+	homeRef := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, homeB)
 	listRef := "container:" + opaqueContainerRef(claudeTasksSource, fixtureClaudeList).ID
 	if _, err := store.BindClaudeList(context.Background(), homeRef, listRef, false); err == nil || !strings.Contains(err.Error(), "unknown Claude container reference") {
 		t.Fatalf("cross-home reference error = %v", err)
@@ -139,7 +160,7 @@ func TestClaudeListBindingRejectsUnknownOpaqueHome(t *testing.T) {
 	store, projectID := acquisitionTestStore(t)
 	home := nativeBindingHome(t)
 	commitUnboundClaudeList(t, store, projectID, home, fixtureClaudeList)
-	unknownHome := "container:" + opaqueContainerRef("claude-home", nativeBindingHome(t)).ID
+	unknownHome := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, nativeBindingHome(t))
 	listRef := "container:" + opaqueContainerRef(claudeTasksSource, fixtureClaudeList).ID
 
 	if _, err := store.BindClaudeList(context.Background(), unknownHome, listRef, false); err == nil || !strings.Contains(err.Error(), "unknown Claude home reference") {
@@ -264,7 +285,7 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 			public = src
 		}
 	}
-	wantUnbound := UnboundClaudeListGap(home, unboundList)
+	wantUnbound := UnboundClaudeListGap(testLabelKey, home, unboundList)
 	if !strings.Contains(public.Coverage.Detail, wantUnbound) || !strings.Contains(public.Coverage.Detail, legacyClaudePublicDetail) || !strings.Contains(public.Detail, "Claude task lists unreadable") || strings.Contains(public.Detail, "permission denied") {
 		t.Fatalf("legacy Claude projection is not safely converted: %+v", public)
 	}
@@ -351,7 +372,7 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			problemData, err := json.Marshal(PublicProblems(problems))
+			problemData, err := json.Marshal(PublicProblems(problems, projected))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -365,7 +386,7 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 }
 
 func TestBoundClaudeListMissingDoesNotClaimNoOwnerStep(t *testing.T) {
-	source := SourceView{Status: StatusOK, Coverage: Coverage{Detail: BoundClaudeListMissingGap + ClaudeListGapRef("claude-tasks", "missing-list")}}
+	source := SourceView{Status: StatusOK, Coverage: Coverage{Detail: BoundClaudeListMissingGap + ClaudeListGapRef(testLabelKey, "claude-tasks", "missing-list")}}
 	steps, noStep := ownerSteps(source)
 	if noStep || len(steps) != 0 {
 		t.Fatalf("bound-list-missing remedy state = steps %+v, noStep %v", steps, noStep)
@@ -378,7 +399,7 @@ func TestUnboundClaudeListGapIsOpaqueAcrossFaces(t *testing.T) {
 	state := commitUnboundClaudeList(t, store, projectID, home, fixtureClaudeList)
 	model := state.Project(DefaultConfig(), state.PublishedAt, "fixture")
 	wantRef := "container:" + opaqueContainerRef(claudeTasksSource, fixtureClaudeList).ID
-	wantHomeRef := "container:" + opaqueContainerRef("claude-home", home).ID
+	wantHomeRef := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home)
 
 	for name, render := range nativeFaceRenderers(model, state) {
 		body, err := render()
