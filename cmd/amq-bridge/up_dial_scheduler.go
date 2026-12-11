@@ -240,8 +240,10 @@ var newUpDialer = func(root string) (*upDialScheduler, error) {
 // rescan picks up dial records the operator added or re-set while up runs,
 // on the owed-mail interval. The dial record is fully hot: a record found
 // here dials on the next tick, with the transport the record holds then.
-// A peer already scheduled is left alone here; its own next attempt reloads
-// its record, so rescan never repeats a refusal for it.
+// A peer already scheduled reloads a changed record on its next attempt.
+// A confirmed removal retires an idle peer so a later record starts fresh;
+// an unreadable listing removes nothing and a running exchange keeps its
+// peer and context until it finishes.
 func (s *upDialScheduler) rescan() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -249,7 +251,21 @@ func (s *upDialScheduler) rescan() {
 		return
 	}
 	setChanged := false
-	for _, name := range s.configuredPeers() {
+	listed := s.configuredPeers()
+	present := make(map[string]bool, len(listed))
+	for _, name := range listed {
+		present[name] = true
+	}
+	for name, p := range s.peers {
+		if present[name] || p.running {
+			continue
+		}
+		delete(s.peers, name)
+		delete(s.lastRefusals, name)
+		s.logf("dial peer=%s record removed; not dialing", name)
+		setChanged = true
+	}
+	for _, name := range listed {
 		if _, ok := s.peers[name]; ok {
 			continue
 		}

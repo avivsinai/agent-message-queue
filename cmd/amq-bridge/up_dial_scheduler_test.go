@@ -803,6 +803,68 @@ func TestUpDialTickerHookFollowsRecordExistence(t *testing.T) {
 	}
 }
 
+func TestReviewRecordReaddedBetweenPulls(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newBridgeRoot(t, "mac")
+	host, err := xferv3.ParseHost("linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	_, err = bridge.SaveDialConfig(bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/opt/amq/amq-bridge",
+		Argv: []string{"/bin/true"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var logs []string
+	dialed := make(chan struct{}, 2)
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{
+		root: root, peers: []string{"linux"}, now: func() time.Time { return now },
+		dial: func(context.Context, string, string, bridge.DialConfig) error {
+			dialed <- struct{}{}
+			return nil
+		},
+		logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+	})
+	defer scheduler.close()
+	scheduler.tick(now)
+	<-dialed
+	waitUpDialIdle(t, scheduler, "linux")
+
+	cfg, err := bridge.LoadDialConfig(root, "linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.ClearDialConfig(root, "linux"); err != nil {
+		t.Fatal(err)
+	}
+	scheduler.rescan()
+	if scheduler.hasPeers() {
+		t.Fatal("confirmed removal kept the fast ticker armed")
+	}
+	if _, err := bridge.SaveDialConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	scheduler.rescan()
+	scheduler.tick(now.Add(11 * time.Second))
+	select {
+	case <-dialed:
+	case <-time.After(time.Second):
+		t.Fatalf("re-added record missed the next tick; logs=%v", logs)
+	}
+	waitUpDialIdle(t, scheduler, "linux")
+	if len(logs) != 2 || !strings.Contains(logs[0], "record removed") || !strings.Contains(logs[1], "record added") {
+		t.Fatalf("rescan transition logs = %v, want removal then addition", logs)
+	}
+}
+
 func TestUpDialPeerNameOnlyTransferFiles(t *testing.T) {
 	root := string(filepath.Separator) + filepath.Join("srv", "amq")
 	tx := filepath.Join(root, "bridge", "tx")
