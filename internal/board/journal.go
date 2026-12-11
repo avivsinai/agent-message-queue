@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"sort"
 	"strconv"
 )
@@ -292,27 +293,59 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
+// Each field uses its Snapshot tag, including omission and custom encoders.
+// A member added to or removed from the hot object also changes one comma.
+func diffHotFields(before, after Snapshot) (ops []journalOp, delta int, err error) {
+	a, b := reflect.ValueOf(&before).Elem(), reflect.ValueOf(&after).Elem()
+	for _, field := range compactFields {
+		if field.name == "messages" || field.name == "message_observations" {
+			continue
+		}
+		x, y := a.Field(field.index), b.Field(field.index)
+		if reflect.DeepEqual(x.Interface(), y.Interface()) {
+			continue
+		}
+		encode := func(v reflect.Value) ([]byte, error) {
+			wrapper := reflect.New(field.wrapper).Elem()
+			wrapper.Field(0).Set(v)
+			return json.Marshal(wrapper.Interface())
+		}
+		oldBytes, err := encode(x)
+		if err != nil {
+			return nil, 0, err
+		}
+		newBytes, err := encode(y)
+		if err != nil {
+			return nil, 0, err
+		}
+		if bytes.Equal(oldBytes, newBytes) {
+			continue
+		}
+		delta += len(newBytes) - len(oldBytes)
+		if len(oldBytes) == 2 {
+			delta++
+		}
+		if len(newBytes) == 2 {
+			delta--
+		}
+		ops, err = diffRaw(oldBytes, newBytes, nil, ops)
+		if err != nil {
+			return nil, 0, err
+		}
+	}
+	return ops, delta, nil
+}
+
 // acquisitionJournal compares the normal wire representation of the board
 // apart from its two history maps. A source acquisition can add messages or
 // update their copy lists. An observation can also change on first bootstrap.
 // Compaction and pruning use the full document writer.
 func acquisitionJournal(before, after Snapshot) ([]byte, int, error) {
-	oldSmall, newSmall := before, after
-	oldSmall.Messages, newSmall.Messages = nil, nil
-	oldSmall.Observations, newSmall.Observations = nil, nil
-	oldJSON, err := json.Marshal(oldSmall)
+	ops, change, err := diffHotFields(before, after)
 	if err != nil {
 		return nil, 0, err
 	}
-	newJSON, err := json.Marshal(newSmall)
-	if err != nil {
-		return nil, 0, err
-	}
-	ops, err := diffRaw(oldJSON, newJSON, nil, nil)
-	if err != nil {
-		return nil, 0, err
-	}
-	size := before.layout.encodedSize + len(newJSON) - len(oldJSON)
+	size := before.layout.encodedSize + change
 	// Both old maps are nonempty. A new member therefore costs its quoted
 	// key, colon, value and comma. Updates change only the value's size.
 	member := func(field, key string, oldOK bool, oldValue, newValue any) error {
