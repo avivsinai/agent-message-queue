@@ -13,7 +13,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/config"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
-	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runSession(args []string) error {
@@ -117,13 +116,6 @@ func runSessionCreate(args []string) error {
 	}
 	if agents == nil {
 		agents = []string{}
-	}
-	// If the base is a registered zap slot, stamp the new child with the
-	// same binding.
-	if admission.Env() != "" {
-		if err := zapgate.StampChild(base, created, admission.Env(), admission.Incarnation()); err != nil {
-			return fmt.Errorf("stamp child binding: %w", err)
-		}
 	}
 	result := sessionCreateResult{Name: name, Path: created, Agents: agents}
 	if common.JSON {

@@ -29,8 +29,9 @@ func TestSlotLifecycle(t *testing.T) {
 	if _, present, err := LoadMarker(base); err != nil || !present {
 		t.Fatalf("base marker: present=%v err=%v", present, err)
 	}
-	if _, present, err := LoadMarker(child); err != nil || !present {
-		t.Fatalf("child marker: present=%v err=%v", present, err)
+	// Child has no marker; the binding is at the family base only.
+	if _, present, err := LoadMarker(child); err != nil || present {
+		t.Fatalf("child marker should not exist: present=%v err=%v", present, err)
 	}
 
 	// Second add refuses.
@@ -200,32 +201,24 @@ func TestResumeRefusesTransferFence(t *testing.T) {
 	}
 }
 
-// TestSlotAddPartialRollback: a child that already has a marker refuses
-// before anything is written (P1-3).
+// TestSlotAddPartialRollback: a base that already has a marker refuses
+// before anything is written.
 func TestSlotAddPartialRollback(t *testing.T) {
 	base := t.TempDir()
 	control := t.TempDir()
-	child := filepath.Join(base, "existing")
-	if err := os.MkdirAll(filepath.Join(child, "agents"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.MkdirAll(filepath.Join(child, "meta"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(base, "agents"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// Pre-existing marker on the child.
-	if err := os.WriteFile(BindingPath(child), []byte(`{"env":"other"}`), 0o600); err != nil {
+	// Pre-existing marker on the base.
+	if err := os.WriteFile(BindingPath(base), []byte(`{"env":"other"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	err := SlotAdd(base, control, "env-1", "inc-1")
 	if !errors.Is(err, ErrAlreadyBound) {
-		t.Fatalf("SlotAdd with existing child marker = %v, want ErrAlreadyBound", err)
-	}
-	// Base must NOT have a marker (nothing written).
-	if _, present, _ := LoadMarker(base); present {
-		t.Fatal("base marker must not exist after refused SlotAdd")
+		t.Fatalf("SlotAdd with existing base marker = %v, want ErrAlreadyBound", err)
 	}
 	// Gate must NOT exist.
 	if _, err := os.Stat(filepath.Join(control, GateName)); !os.IsNotExist(err) {
