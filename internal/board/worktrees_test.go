@@ -45,10 +45,6 @@ func TestRemoveWorktreeCommandPreservesExactPaths(t *testing.T) {
 			if !ok || command != want {
 				t.Fatalf("command = %q, %v; want exact target %q", command, ok, want)
 			}
-			other := "git worktree remove -- ./wt"
-			if path != filepath.Join(project, "wt") && command == other {
-				t.Fatalf("command names the sibling without the space: %q", command)
-			}
 		})
 	}
 }
@@ -561,8 +557,10 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 
 	plainSpace := filepath.Join(project, "wts", "space")
 	trailingSpace := plainSpace + " "
+	controlPath := filepath.Join(project, "wts", "bad\tpath")
 	runGit(repo, "worktree", "add", "--detach", plainSpace, "origin/main")
 	runGit(repo, "worktree", "add", "--detach", trailingSpace, "origin/main")
+	runGit(repo, "worktree", "add", "--detach", controlPath, "origin/main")
 	spaceModel := Model{Dir: project, GeneratedAt: now}
 	if _, err := SelectView(ctx, "floor", state, &spaceModel, false); err != nil {
 		t.Fatal(err)
@@ -575,6 +573,28 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	}
 	if want := "git worktree remove -- './wts/space '"; spaceCommand != want {
 		t.Fatalf("trailing-space remove command = %q, want %q", spaceCommand, want)
+	}
+	var controlRow *RemovableWorktree
+	for i := range spaceModel.RemovableWorktrees {
+		if spaceModel.RemovableWorktrees[i].Path == controlPath {
+			controlRow = &spaceModel.RemovableWorktrees[i]
+		}
+	}
+	if controlRow == nil || controlRow.RemoveCommand != "" || controlRow.RemoveReason != unsafeWorktreePathReason {
+		t.Fatalf("control-path row = %+v, want visible fixed refusal", controlRow)
+	}
+	unsafeModel := Model{Dir: plainSpace, GeneratedAt: now}
+	if _, err := SelectView(ctx, "floor", state, &unsafeModel, false); err != nil {
+		t.Fatal(err)
+	}
+	var unsafeRow *RemovableWorktree
+	for i := range unsafeModel.RemovableWorktrees {
+		if unsafeModel.RemovableWorktrees[i].Path == plainSpace {
+			unsafeRow = &unsafeModel.RemovableWorktrees[i]
+		}
+	}
+	if unsafeRow == nil || unsafeRow.RemoveCommand != "" || unsafeRow.RemoveReason != unsafeWorktreePathReason {
+		t.Fatalf("no-command row = %+v, want visible fixed refusal", unsafeRow)
 	}
 	remove = exec.Command("/bin/sh", "-c", spaceCommand)
 	remove.Dir = project
@@ -590,10 +610,14 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 }
 
 func TestRemovableWorktreeLabelsDisambiguateSameParentNames(t *testing.T) {
-	worktrees := []RemovableWorktree{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt"}}
-	labelRemovableWorktrees(worktrees)
-	if worktrees[0].Label == worktrees[1].Label || !strings.Contains(worktrees[0].Label, "parent/wt · ") || !strings.Contains(worktrees[1].Label, "parent/wt · ") {
-		t.Fatalf("colliding labels = %q and %q", worktrees[0].Label, worktrees[1].Label)
+	for _, worktrees := range [][]RemovableWorktree{
+		{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt"}},
+		{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt "}},
+	} {
+		labelRemovableWorktrees(worktrees)
+		if worktrees[0].Label == worktrees[1].Label || !strings.Contains(worktrees[0].Label, " · ") || !strings.Contains(worktrees[1].Label, " · ") {
+			t.Fatalf("colliding labels = %q and %q", worktrees[0].Label, worktrees[1].Label)
+		}
 	}
 }
 
@@ -610,7 +634,7 @@ func TestAttachRemovableWorktreesSkipsResolvedDispatchEvidenceAndMatchesCandidat
 	origin := filepath.Join(tmp, "origin.git")
 	repo := filepath.Join(tmp, "repo")
 	wtA := filepath.Join(tmp, "wt-a")
-	wtB := filepath.Join(tmp, "wt-b")
+	wtB := filepath.Join(tmp, "wt-b ")
 	wtZ := filepath.Join(tmp, "wt-z")
 	wtConflict := filepath.Join(tmp, "wt-conflict")
 
@@ -649,7 +673,7 @@ func TestAttachRemovableWorktreesSkipsResolvedDispatchEvidenceAndMatchesCandidat
 	runGit(repo, "worktree", "add", "--detach", wtB, "HEAD~1")
 	runGit(repo, "worktree", "add", "--detach", wtA, "origin/main")
 
-	baseRoot := filepath.Join(tmp, "amq-root")
+	baseRoot := filepath.Join(tmp, "amq-root ")
 	journalDir := filepath.Join(baseRoot, "meta", "launch")
 	if err := os.MkdirAll(journalDir, 0o700); err != nil {
 		t.Fatal(err)

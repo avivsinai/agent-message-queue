@@ -64,9 +64,6 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 	}
 	removable := make([]RemovableWorktree, 0, len(candidates))
 	for _, entry := range candidates {
-		if hasControl(audit.RepoRoot) || hasControl(entry.Path) {
-			continue
-		}
 		removeCommand, ok := removeWorktreeCommand(m.Dir, entry.Path)
 		item := RemovableWorktree{
 			Path:          entry.Path,
@@ -151,10 +148,10 @@ func labelRemovableWorktrees(worktrees []RemovableWorktree) {
 		if parent != "." && parent != string(filepath.Separator) && parent != base {
 			worktrees[i].Label = parent + "/" + base
 		}
-		counts[worktrees[i].Label]++
+		counts[strings.TrimSpace(worktrees[i].Label)]++
 	}
 	for i := range worktrees {
-		if counts[worktrees[i].Label] > 1 {
+		if counts[strings.TrimSpace(worktrees[i].Label)] > 1 {
 			sum := sha256.Sum256([]byte(filepath.Clean(worktrees[i].Path)))
 			worktrees[i].Label += " · " + hex.EncodeToString(sum[:4])
 		}
