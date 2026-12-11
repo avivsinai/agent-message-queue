@@ -192,7 +192,9 @@ type launchPreviewSessionRunner struct {
 
 func (r launchPreviewSessionRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
 	if strings.HasPrefix(strings.Join(argv, " "), "amq launch close --session ") {
+		callsMu.Lock()
 		*r.calls = append(*r.calls, r.session)
+		callsMu.Unlock()
 		if argv[4] != r.session {
 			r.t.Errorf("preview session = %q, runner session = %q", argv[4], r.session)
 		}
@@ -209,7 +211,7 @@ func TestLaunchClosePreviewUsesSessionEnvironment(t *testing.T) {
 		pinned.Run = launchPreviewSessionRunner{fakeRunner: fakeRunner{t: t, outputs: outputs("thread-open.json")}, session: session, calls: &calls}
 		return pinned, nil
 	}}).Read(context.Background(), env)
-	if !slices.Equal(calls, []string{"s1", "s2"}) {
+	if !slices.Equal(calls, []string{"s1", "s2"}) && !slices.Equal(calls, []string{"s2", "s1"}) {
 		t.Fatalf("session-scoped previews = %v", calls)
 	}
 	if result.AMQ.Sessions[0].Close.Outcome != "would_close" || result.AMQ.Sessions[1].Close.Outcome != "action_required" {
@@ -218,6 +220,57 @@ func TestLaunchClosePreviewUsesSessionEnvironment(t *testing.T) {
 	if runner.calls["amq launch close --session s1 --dry-run --json"] != 0 || runner.calls["amq launch close --session s2 --dry-run --json"] != 0 {
 		t.Fatalf("base runner received a session preview: %v", runner.calls)
 	}
+}
+
+func TestLaunchClosePreviewsDoNotSerializeIntoSourceTimeout(t *testing.T) {
+	started := make(chan struct{}, 2)
+	release := make(chan struct{})
+	runner := launchPreviewConcurrentRunner{fakeRunner: fakeRunner{t: t, outputs: outputs("thread-open.json")}, started: started, release: release}
+	done := make(chan board.Result, 1)
+	go func() {
+		done <- (source.AMQ{}).Read(t.Context(), board.Env{Dir: "/fixture", Run: runner, Now: time.Now})
+	}()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("session previews serialized behind the first read")
+		}
+	}
+	close(release)
+	var result board.Result
+	select {
+	case result = <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("AMQ read did not finish after previews completed")
+	}
+	if result.AMQ == nil || len(result.AMQ.Sessions) != 2 {
+		t.Fatalf("AMQ sessions = %+v", result.AMQ)
+	}
+	wantOutcome := map[string]string{"s1": "would_close", "s2": "action_required"}
+	for _, session := range result.AMQ.Sessions {
+		if session.Close == nil || session.Close.Outcome != wantOutcome[session.Name] {
+			t.Errorf("session %s close preview = %+v, want successful %s", session.Name, session.Close, wantOutcome[session.Name])
+		}
+	}
+}
+
+type launchPreviewConcurrentRunner struct {
+	fakeRunner
+	started chan struct{}
+	release chan struct{}
+}
+
+func (r launchPreviewConcurrentRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	if strings.HasPrefix(strings.Join(argv, " "), "amq launch close --session ") {
+		r.started <- struct{}{}
+		select {
+		case <-r.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return r.fakeRunner.Run(ctx, dir, argv)
 }
 
 func TestLaunchClosePreviewHasItsOwnReadTimeout(t *testing.T) {
@@ -330,10 +383,13 @@ func TestBoardPlacesCapturedAMQAndBeadsPayloads(t *testing.T) {
 	// Pro finding 4: the complete action answers T5 in s1, where the
 	// requester is, with --kind from completion; a todo completes with
 	// --labels done, and acknowledge is a separate command.
-	if got := actionCommand(cards[refT5], "complete"); got != `(amq_context="$(amq env --root /fixture/.agent-mail/s2 --me user --shell sh)" && eval "$amq_context" && amq reply --me user --id 2026-10-22T08-00-00.000Z_pid101_aa11bb22 --kind answer --body -)` {
-		t.Errorf("T5 complete = %q", got)
+	gotAction := actionCommand(cards[refT5], "complete")
+	for _, want := range []string{"AMQ_GLOBAL_ROOT", "amq env --session s2 --me user --shell sh", "$AM_BASE_ROOT_ID", "amq reply --me user --id 2026-10-22T08-00-00.000Z_pid101_aa11bb22 --kind answer --body -"} {
+		if !strings.Contains(gotAction, want) {
+			t.Errorf("T5 complete = %q, missing %q", gotAction, want)
+		}
 	}
-	if got := actionCommand(cards[refTodo], "complete"); !strings.Contains(got, "--kind status --labels done --body -") {
+	if got := actionCommand(cards[refTodo], "complete"); !strings.Contains(got, "--kind status --labels done --notify wake --body -") {
 		t.Errorf("todo complete = %q", got)
 	}
 	if got := actionCommand(cards[refTodo], "acknowledge"); !strings.Contains(got, "--kind status --body -") {

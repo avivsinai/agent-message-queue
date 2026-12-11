@@ -435,13 +435,14 @@ func set(xs []string) map[string]bool {
 // Handler serves the live view. Every route lives under the token:
 // /<token>/ (the page), /<token>/model.json (the last built model, the same
 // JSON as `amq-board --json`), /<token>/pane.json (the bounded pane DTO),
-// /<token>/refresh (a press of refresh), and POST /<token>/actions. A
+// /<token>/refresh (a press of refresh), /<token>/review?event=<id> (the
+// retained source of a current owner-audit question), and POST /<token>/actions. A
 // path without the exact token is 404, a Host other than host (the address
 // the view listens on) is refused against DNS rebinding. An authenticated
-// action rechecks its published authority. The one direct-recipient exception
-// is send.handle: only a base or published child-session roster handle, todo or question, with literal
-// text on stdin from the verified owner. With
-// ReadRequests each of the three read routes rebuilds first.
+// action rechecks its published authority. Owner messages use literal stdin
+// to checked base or team handles. Model changes also require an exact declared
+// team and append their model history through the team package.
+// With ReadRequests each of the three read routes rebuilds first.
 func (l *Live) Handler(token, host string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
@@ -510,6 +511,8 @@ func (l *Live) Handler(token, host string) http.Handler {
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 			h.Set("Content-Type", "application/json")
 			_, _ = w.Write(data)
+		case "review":
+			l.writeOwnerAuditReview(w, r)
 		case "refresh":
 			h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'")
 			h.Set("Content-Type", "application/json")

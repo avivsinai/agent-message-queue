@@ -86,6 +86,8 @@ func (d wakeDoorbellDelivery) description() string {
 		label = "oldest unread "
 	case "started":
 		label = "started "
+	case "turn_updated":
+		label = "last updated "
 	}
 	if label == "" {
 		return summary

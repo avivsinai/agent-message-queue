@@ -39,14 +39,7 @@ func TestDLQListRefusesImplicitGlobalRootBeforeReadingForeignDLQ(t *testing.T) {
 	}
 	beforeState := snapshotDLQFileState(t, globalRoot, "alice")
 
-	oldDir, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chdir(oldDir) })
-	if err := os.Chdir(repoProject); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(repoProject)
 	pinSendSessionForTest(t, globalBase, globalRoot, "session1")
 
 	stdout, stderr, err := captureEnvOutput(t, func() error {

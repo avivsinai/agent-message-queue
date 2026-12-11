@@ -3,6 +3,7 @@ package usage
 import (
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -19,19 +20,67 @@ type ModelObservation struct {
 }
 
 // ModelObservations retains model transitions from the already-read native
-// usage events. Repeated observations of one model add no rows. Accounts with
-// partial reads stay unconfirmed rather than exporting a selected history.
+// usage events. Repeated observations of one model add no rows. A conversation
+// is exported only when every account partition that can contain it has known
+// complete coverage; independent complete conversations survive unrelated
+// partial accounts.
 func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
-	var observations []ModelObservation
+	incomplete := map[SessionRef]bool{}
+	homes := map[SessionRef]string{}
 	for _, account := range r.Accounts {
-		if account.Partial() {
-			return nil
+		home := CanonicalHome(account.Home)
+		for _, session := range account.Sessions {
+			ref := SessionRef{Harness: session.Harness, ID: session.ID}
+			sessionHome, known := sessionHome(session)
+			if !known && home != "" {
+				sessionHome, known = home, true
+			}
+			if known {
+				if previous, exists := homes[ref]; exists && previous != sessionHome {
+					incomplete[ref] = true
+				}
+				homes[ref] = sessionHome
+			}
+		}
+	}
+	for _, account := range r.Accounts {
+		harness := account.Harness
+		if harness == "" && len(account.Sessions) > 0 {
+			harness = account.Sessions[0].Harness
+		}
+		unknownCoverage := account.Unlisted || account.Read != account.Files || account.Skipped > 0 || account.Unverified > 0
+		if unknownCoverage {
+			home := CanonicalHome(account.Home)
+			for ref, sessionHome := range homes {
+				if ref.Harness == harness && sessionHome == home {
+					incomplete[ref] = true
+				}
+			}
+		}
+		for _, id := range account.ListedIDs {
+			ref := SessionRef{Harness: harness, ID: id}
+			if _, mapped := mapping[ref]; mapped && unknownCoverage {
+				incomplete[ref] = true
+			}
 		}
 		for _, session := range account.Sessions {
-			if session.CoveragePartial || session.Unknown != "" {
+			ref := SessionRef{Harness: session.Harness, ID: session.ID}
+			if _, mapped := mapping[ref]; !mapped {
 				continue
 			}
-			seat, ok := mapping[SessionRef{Harness: session.Harness, ID: session.ID}]
+			if unknownCoverage || session.CoveragePartial || session.Unknown != "" {
+				incomplete[ref] = true
+			}
+		}
+	}
+	var observations []ModelObservation
+	for _, account := range r.Accounts {
+		for _, session := range account.Sessions {
+			ref := SessionRef{Harness: session.Harness, ID: session.ID}
+			if incomplete[ref] {
+				continue
+			}
+			seat, ok := mapping[ref]
 			if !ok {
 				continue
 			}
@@ -74,4 +123,13 @@ func (r Report) ModelObservations(mapping Mapping) []ModelObservation {
 			a.Harness == b.Harness && a.ConversationID == b.ConversationID &&
 			a.Model == b.Model
 	})
+}
+
+// sessionHome returns physical-home evidence already present in the scan.
+func sessionHome(session Session) (string, bool) {
+	home, ok := strings.CutPrefix(session.AccountKey, ProviderForHarness(session.Harness)+"@")
+	if !ok || home == "" || strings.HasSuffix(home, "#unattributed") {
+		return "", false
+	}
+	return home, true
 }

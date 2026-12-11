@@ -56,6 +56,13 @@ type wakeDoorbellState struct {
 	// announced or parked ladder already covered. A live hold-policy change
 	// recomputes holdUntil with it, so covered messages do not count again.
 	holdSkip map[string]*wakeFileIdentity
+	// reRingBase is the first terminal attempt's time while one delayed
+	// undrained re-ring is pending. Zero means no pending re-ring.
+	reRingBase   time.Time
+	reRingCohort map[string]*wakeFileIdentity
+	// SHORTCUT: the once-only cap is process-local. Persist reRingUsed per
+	// cohort if duplicate re-rings after a wake restart become a problem.
+	reRingUsed bool
 }
 
 type wakeDoorbellPlan struct {
@@ -114,6 +121,7 @@ func (state *wakeDoorbellState) planHeld(
 		switch {
 		case state.phase == wakeDoorbellParked && urgent:
 			state.reviveParkedCohortForUrgent(current)
+			state.supersedeUndrainedReRing()
 			state.nextAttempt = now
 		case state.phase == wakeDoorbellParked:
 			parked := state.cohort
@@ -133,6 +141,7 @@ func (state *wakeDoorbellState) planHeld(
 					state.holdUntil = added
 				}
 			case urgent:
+				state.supersedeUndrainedReRing()
 				state.nextAttempt = now
 			case !state.holdsAddition(added, now):
 				state.pullForwardForAddition(now)
@@ -325,8 +334,47 @@ func (state *wakeDoorbellState) recordDeferredInputAttempt(now time.Time) {
 // can park the acknowledged cohort here without changing the budget model.
 func (state *wakeDoorbellState) parkCurrentCohort(now time.Time) {
 	state.phase = wakeDoorbellParked
+	state.reRingBase = time.Time{}
+	state.reRingCohort = nil
 	state.nextAttempt = time.Time{}
 	state.nextParkedOffer = now.Add(wakeDoorbellAttentionRetryMax)
+}
+
+// scheduleUndrainedReRing allows one full doorbell after a terminal write
+// that reached the transport but left its message undrained. The next
+// attempt consumes the remaining budget and parks the cohort again.
+// SHORTCUT: a coop restart drops the pending re-ring. Persist the pending
+// delay if restarts must preserve it.
+func (state *wakeDoorbellState) scheduleUndrainedReRing(now time.Time, after time.Duration) {
+	if after <= 0 {
+		state.parkCurrentCohort(now)
+		return
+	}
+	state.reRingBase = now
+	state.reRingCohort = state.cohort
+	state.reRingUsed = true
+	state.attemptBudget = state.reminderAttempts + 1
+	state.nextAttempt = now.Add(after)
+	state.nextParkedOffer = time.Time{}
+}
+
+// retimeUndrainedReRing applies a live delay change to the same first
+// attempt. Disabling it cancels the pending write and parks the cohort.
+func (state *wakeDoorbellState) retimeUndrainedReRing(now time.Time, after time.Duration) {
+	if state.reRingBase.IsZero() {
+		return
+	}
+	if after <= 0 {
+		state.cohort = state.reRingCohort
+		state.parkCurrentCohort(now)
+		return
+	}
+	state.attemptBudget = state.reminderAttempts + 1
+	state.nextAttempt = state.reRingBase.Add(after)
+}
+
+func (state wakeDoorbellState) reRingPending() bool {
+	return !state.reRingBase.IsZero()
 }
 
 // Parked offers are separate from the reminder lifetime budget. Presence
@@ -408,10 +456,19 @@ func (state *wakeDoorbellState) recordAttemptWithBase(
 	))
 }
 
+// supersedeUndrainedReRing keeps an earlier full addition deadline out of
+// later re-ring edits. The addition, not the old delayed re-ring, now owns
+// the schedule. Held additions do not call this and retain the pending delay.
+func (state *wakeDoorbellState) supersedeUndrainedReRing() {
+	state.reRingBase = time.Time{}
+	state.reRingCohort = nil
+}
+
 func (state *wakeDoorbellState) pullForwardForAddition(now time.Time) {
 	if state.additionAttemptFloor.IsZero() {
 		return
 	}
+	state.supersedeUndrainedReRing()
 	deadline := state.additionAttemptFloor
 	if deadline.Before(now) {
 		deadline = now

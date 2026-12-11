@@ -149,11 +149,7 @@ func TestCrossProjectSendFromOutsideTree(t *testing.T) {
 
 	// chdir OUTSIDE the project tree.
 	outsideDir := t.TempDir()
-	oldDir, _ := os.Getwd()
-	if err := os.Chdir(outsideDir); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chdir(oldDir) }()
+	t.Chdir(outsideDir)
 	resetAmqrcCache()
 	defer resetAmqrcCache()
 

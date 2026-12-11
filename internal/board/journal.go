@@ -115,26 +115,26 @@ func (n *jnode) decode() error {
 	}
 	switch kind(n.raw) {
 	case '{':
-		var m map[string]json.RawMessage
-		if err := json.Unmarshal(n.raw, &m); err != nil {
+		obj := map[string]*jnode{}
+		if err := scanJSONObject(n.raw, func(k string, v []byte) error {
+			if prev, exists := obj[k]; exists && !json.Valid(prev.raw) {
+				return errors.New("invalid json in overwritten object key")
+			}
+			obj[k] = &jnode{raw: v}
+			return nil
+		}); err != nil {
 			return err
 		}
-		n.obj = make(map[string]*jnode, len(m))
-		for k, v := range m {
-			n.obj[k] = &jnode{raw: v}
-		}
+		n.obj = obj
 	case '[':
-		var a []json.RawMessage
-		if err := json.Unmarshal(n.raw, &a); err != nil {
+		arr := []*jnode{}
+		if err := scanJSONArray(n.raw, func(v []byte) error {
+			arr = append(arr, &jnode{raw: v})
+			return nil
+		}); err != nil {
 			return err
 		}
-		n.arr = make([]*jnode, len(a))
-		for i, v := range a {
-			n.arr[i] = &jnode{raw: v}
-		}
-		if n.arr == nil {
-			n.arr = []*jnode{}
-		}
+		n.arr = arr
 	default:
 		return errors.New("journal path crosses a scalar")
 	}
@@ -142,9 +142,29 @@ func (n *jnode) decode() error {
 	return nil
 }
 
+func (n *jnode) validRaw() bool {
+	if n.raw != nil {
+		return json.Valid(n.raw)
+	}
+	for _, c := range n.obj {
+		if !c.validRaw() {
+			return false
+		}
+	}
+	for _, c := range n.arr {
+		if !c.validRaw() {
+			return false
+		}
+	}
+	return true
+}
+
 func (n *jnode) apply(op journalOp) error {
 	if len(op.Path) == 0 {
 		return errors.New("journal op has an empty path")
+	}
+	if !op.Delete && len(op.Value) == 0 {
+		return errors.New("journal op has an empty value")
 	}
 	for _, key := range op.Path[:len(op.Path)-1] {
 		if err := n.decode(); err != nil {
@@ -162,11 +182,18 @@ func (n *jnode) apply(op journalOp) error {
 	last := op.Path[len(op.Path)-1]
 	if n.obj != nil {
 		if op.Delete {
-			if _, ok := n.obj[last]; !ok {
+			prev, ok := n.obj[last]
+			if !ok {
 				return fmt.Errorf("journal deletes missing key %q", last)
+			}
+			if !prev.validRaw() {
+				return fmt.Errorf("journal deletes invalid json at %q", last)
 			}
 			delete(n.obj, last)
 			return nil
+		}
+		if prev, ok := n.obj[last]; ok && !prev.validRaw() {
+			return fmt.Errorf("journal replaces invalid json at %q", last)
 		}
 		n.obj[last] = &jnode{raw: op.Value}
 		return nil
@@ -174,6 +201,9 @@ func (n *jnode) apply(op journalOp) error {
 	i, err := strconv.Atoi(last)
 	if err != nil || i < 0 || i >= len(n.arr) || op.Delete {
 		return fmt.Errorf("journal op on array index %q is invalid", last)
+	}
+	if prev := n.arr[i]; !prev.validRaw() {
+		return fmt.Errorf("journal replaces invalid json at index %q", last)
 	}
 	n.arr[i] = &jnode{raw: op.Value}
 	return nil
@@ -201,11 +231,9 @@ func (n *jnode) encode(b *bytes.Buffer) error {
 			if i > 0 {
 				b.WriteByte(',')
 			}
-			key, err := json.Marshal(k)
-			if err != nil {
+			if err := writeJSONKey(b, k); err != nil {
 				return err
 			}
-			b.Write(key)
 			b.WriteByte(':')
 			if err := n.obj[k].encode(b); err != nil {
 				return err
@@ -262,4 +290,82 @@ func sortedKeys[V any](m map[string]V) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// acquisitionJournal compares the normal wire representation of the board
+// apart from its two history maps. A source acquisition can add messages or
+// update their copy lists. An observation can also change on first bootstrap.
+// Compaction and pruning use the full document writer.
+func acquisitionJournal(before, after Snapshot) ([]byte, int, error) {
+	oldSmall, newSmall := before, after
+	oldSmall.Messages, newSmall.Messages = nil, nil
+	oldSmall.Observations, newSmall.Observations = nil, nil
+	oldJSON, err := json.Marshal(oldSmall)
+	if err != nil {
+		return nil, 0, err
+	}
+	newJSON, err := json.Marshal(newSmall)
+	if err != nil {
+		return nil, 0, err
+	}
+	ops, err := diffRaw(oldJSON, newJSON, nil, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	size := before.layout.encodedSize + len(newJSON) - len(oldJSON)
+	// Both old maps are nonempty. A new member therefore costs its quoted
+	// key, colon, value and comma. Updates change only the value's size.
+	member := func(field, key string, oldOK bool, oldValue, newValue any) error {
+		path := []string{field, key}
+		b, err := json.Marshal(newValue)
+		if err != nil {
+			return err
+		}
+		if !oldOK {
+			k, _ := json.Marshal(key)
+			size += len(k) + 2 + len(b)
+			ops = append(ops, journalOp{Path: path, Value: b})
+			return nil
+		}
+		a, err := json.Marshal(oldValue)
+		if err != nil {
+			return err
+		}
+		size += len(b) - len(a)
+		ops, err = diffRaw(a, b, path, ops)
+		return err
+	}
+	for _, key := range sortedKeys(after.changedMessages) {
+		old, ok := before.Messages[key]
+		next := after.Messages[key]
+		old.Body, next.Body = "", ""
+		if err := member("messages", key, ok, old, next); err != nil {
+			return nil, 0, err
+		}
+	}
+	var changed []string
+	for key, next := range after.Observations {
+		if old, ok := before.Observations[key]; !ok || old != next {
+			changed = append(changed, key)
+		}
+	}
+	sort.Strings(changed)
+	for _, key := range changed {
+		old, ok := before.Observations[key]
+		if err := member("message_observations", key, ok, old, after.Observations[key]); err != nil {
+			return nil, 0, err
+		}
+	}
+	// diffRaw emits removed top-level fields first and then visits each
+	// surviving field by key. Keep its existing order within each field.
+	sort.SliceStable(ops, func(i, j int) bool {
+		a, b := ops[i], ops[j]
+		ad, bd := a.Delete && len(a.Path) == 1, b.Delete && len(b.Path) == 1
+		if ad != bd {
+			return ad
+		}
+		return a.Path[0] < b.Path[0]
+	})
+	record, err := json.Marshal(journalRecord{Generation: after.Generation, Ops: ops})
+	return append(record, '\n'), size, err
 }

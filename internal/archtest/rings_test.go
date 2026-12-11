@@ -15,7 +15,7 @@ import (
 var layerMembers = map[string]string{
 	"bus": `
 		internal/agentidentity internal/amqhome internal/config internal/exitcode internal/followup
-		internal/format internal/fsq internal/lock internal/ownedfile internal/presence
+		internal/format internal/fsq internal/jsonkeys internal/lock internal/ownedfile internal/presence
 		internal/receipt internal/reviewaudit internal/roster internal/route internal/thread`,
 	"runtime": `
 		internal/acp internal/acp/acpwire internal/acp/host internal/agyidentity internal/bridge
@@ -48,7 +48,7 @@ var layerMembers = map[string]string{
 		internal/board internal/board/source internal/board/usage internal/dispatch internal/swarm internal/team`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
-		cmd/amq-remote internal/cli scripts/amq-bot-envelope-hop-probe-tool`,
+		cmd/amq-remote cmd/amq-zap internal/cli scripts/amq-bot-envelope-hop-probe-tool`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake
 		internal/testenv`,
@@ -91,6 +91,12 @@ func checkLayer(t *testing.T, from string, allowed ...string) {
 func TestBusImportsOnlyBus(t *testing.T)             { checkLayer(t, "bus") }
 func TestRuntimeImportsOnlyInnerLayers(t *testing.T) { checkLayer(t, "runtime", "bus", "workspace") }
 func TestWorkspaceImportsOnlyBus(t *testing.T)       { checkLayer(t, "workspace", "bus") }
+
+func TestJSONKeysHasNoModuleDependencies(t *testing.T) {
+	if deps := loadImportGraph(t).deps[module+"/internal/jsonkeys"]; len(deps) != 0 {
+		t.Errorf("internal/jsonkeys must use only the standard library, imports %v", deps)
+	}
+}
 
 // Literal Git commands use os/exec or the board's argv-based runner. Limit
 // the board to the read operations it needs to discover repository facts.

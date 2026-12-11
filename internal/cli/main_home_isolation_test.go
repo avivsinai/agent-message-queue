@@ -79,21 +79,14 @@ func TestWalkCeilingStopsAncestorEscapes(t *testing.T) {
 	t.Cleanup(func() { _ = os.Remove(boundary) })
 
 	oldHome := os.Getenv("HOME")
-	oldCWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	siblingHome := t.TempDir() // sibling of the probe cwd, like the fixtures
 	probeCWD := t.TempDir()
 	if err := os.Setenv("HOME", siblingHome); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(probeCWD); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(probeCWD)
 	t.Cleanup(func() {
 		_ = os.Setenv("HOME", oldHome)
-		_ = os.Chdir(oldCWD)
 		resetAmqrcCache()
 	})
 	resetAmqrcCache()

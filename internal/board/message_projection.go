@@ -30,7 +30,12 @@ func (s Snapshot) messageSummary(key string) string { return s.messageDerived(ke
 // evidence results and deadline belong to this request.
 func (s Snapshot) ViewContext(ctx context.Context) Snapshot {
 	if s.evidence != nil {
+		publicKeys := s.evidence.publicKeys
+		if publicKeys == nil {
+			publicKeys = publicMessageKeyIndex(s.Messages)
+		}
 		s.evidence = newMessageSource(ctx, s.evidence.store)
+		s.evidence.publicKeys = publicKeys
 	}
 	return s
 }

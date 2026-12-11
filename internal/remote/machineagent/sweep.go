@@ -273,7 +273,7 @@ func (s *Agent) sweepLateReplies(now time.Time) {
 				continue
 			}
 			if won {
-				_ = s.publishFinal(c.eventID, c.claim.Channel, text)
+				_ = s.publishFinal(c.eventID, c.claim.Channel, buzzText(text))
 			}
 			l.drop(c.eventID)
 		}
@@ -417,7 +417,7 @@ func (s *Agent) resendFinal(c *lateClaim) {
 		if err := fsq.SyncDir(filepath.Dir(sending)); err != nil {
 			return err
 		}
-		result, err := s.post(finalKey(c.eventID), c.claim.Channel, text)
+		result, err := s.post(finalKey(c.eventID), c.claim.Channel, buzzText(text))
 		if notSent(err) {
 			if err := os.Rename(sending, unsent); err != nil {
 				return err

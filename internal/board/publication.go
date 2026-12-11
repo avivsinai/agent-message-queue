@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -43,14 +44,6 @@ func (p rawPublication) content() publicationContent {
 	return content
 }
 
-func journalContent(before, appendRecord []byte) (digest [sha256.Size]byte) {
-	h := sha256.New()
-	_, _ = h.Write(before)
-	_, _ = h.Write(appendRecord)
-	h.Sum(digest[:0])
-	return digest
-}
-
 func (s Store) matchesPublication(held Snapshot, content publicationContent) bool {
 	return held.Generation != 0 &&
 		held.publication == (publicationIdentity{content: content, generation: held.Generation, directory: s.Dir}) &&
@@ -80,11 +73,61 @@ func (s Store) readRawPublication() (rawPublication, error) {
 	return rawPublication{base: base, journal: journal}, nil
 }
 
+// checkPending runs under the publication lock before either hashing or reading.
+func (s Store) checkPending() error {
+	if _, err := os.Lstat(filepath.Join(s.Dir, "write-pending")); !os.IsNotExist(err) {
+		return errors.New("board publication interrupted; recovery required")
+	}
+	return nil
+}
+
+// pendingContent verifies the same exact bytes as rawPublication.content while
+// keeping the read buffer independent of the publication size.
+func (s Store) pendingContent() (publicationContent, error) {
+	content, _, err := s.pendingAppend(nil)
+	return content, err
+}
+
+// pendingAppend also computes the journal hash that a successful append will
+// publish, without reading the journal a second time.
+func (s Store) pendingAppend(record []byte) (content publicationContent, appended [sha256.Size]byte, err error) {
+	if err = s.checkPending(); err != nil {
+		return
+	}
+	for _, name := range []string{"snapshot.json", journalName} {
+		path := filepath.Join(s.Dir, name)
+		f, _, openErr := fsq.OpenRegularNoFollowBounded(path, snapshotLimit)
+		if name == journalName && os.IsNotExist(openErr) {
+			return content, sha256.Sum256(record), nil
+		}
+		if openErr != nil {
+			return content, appended, fmt.Errorf("board snapshot recovery required: %w", openErr)
+		}
+		h := sha256.New()
+		n, readErr := io.Copy(h, io.LimitReader(f, snapshotLimit+1))
+		_ = f.Close()
+		if readErr != nil {
+			return content, appended, fmt.Errorf("board snapshot recovery required: %w", readErr)
+		}
+		if n > snapshotLimit {
+			return content, appended, fmt.Errorf("board snapshot recovery required: %s exceeds size bound", path)
+		}
+		if name == "snapshot.json" {
+			h.Sum(content.base[:0])
+			continue
+		}
+		h.Sum(content.journal[:0])
+		_, _ = h.Write(record)
+		h.Sum(appended[:0])
+	}
+	return content, appended, nil
+}
+
 // readPendingPublication captures the raw pair under the caller's publish lock
 // and refuses any interrupted swap before using retained state.
 func (s Store) readPendingPublication() (rawPublication, error) {
-	if _, err := os.Lstat(filepath.Join(s.Dir, "write-pending")); !os.IsNotExist(err) {
-		return rawPublication{}, errors.New("board publication interrupted; recovery required")
+	if err := s.checkPending(); err != nil {
+		return rawPublication{}, err
 	}
 	raw, err := s.readRawPublication()
 	if err != nil {

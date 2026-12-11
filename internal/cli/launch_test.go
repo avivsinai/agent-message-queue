@@ -63,14 +63,8 @@ func (launchFixtureAdapter) CaptureIdentity(launch.CaptureRequest) launch.Captur
 
 func launchCLIFixture(t *testing.T, sessions ...string) (string, string) {
 	t.Helper()
-	oldCWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
 	project := t.TempDir()
-	if err := os.Chdir(project); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(project)
 	t.Setenv("HOME", t.TempDir())
 	for _, key := range []string{envRoot, envBaseRoot, envRootID, envBaseRootID, envSession, envGlobalRoot} {
 		value, present := os.LookupEnv(key)
@@ -134,7 +128,6 @@ func launchCLIFixture(t *testing.T, sessions ...string) (string, string) {
 	}
 	launchHostname = func() (string, error) { return "host:test", nil }
 	t.Cleanup(func() {
-		_ = os.Chdir(oldCWD)
 		launchIsTerminal = func() bool { return false }
 		launchInput = func() *bufio.Reader { return bufio.NewReader(os.Stdin) }
 		launchStateDir = launch.DefaultLaunchStateDir
@@ -244,9 +237,7 @@ func TestLaunchCloseFromSymlinkPreservesEnvSessionPin(t *testing.T) {
 	if err := os.Symlink(project, alias); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(alias); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(alias)
 	t.Setenv("PWD", alias)
 	stdout, _, err := captureEnvOutput(t, func() error { return runEnv([]string{"--session", "collab", "--json"}) })
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -74,7 +75,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		fs.StringVar(&r.Reason, "reason", "", "Reason for reassignment or disposition")
 	}
 	if action == "land" {
-		fs.StringVar(&r.Head, "head", "", "Full reviewed commit ID")
+		fs.StringVar(&r.Head, "head", "", "Full reviewed commit ID. When dispatch.require_different_review_model is enabled in base-root meta/config.json, a bound GO must confirm a different model.")
 	}
 	if action == "finish" || action == "land" {
 		fs.IntVar(&r.PR, "pr", 0, "Associated pull request number")
@@ -184,6 +185,22 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		r.Root = threadOpenScanRoot(absPath(auth.deliveryRoot))
 		if err := checkAssignmentProject(auth.deliveryRoot); err != nil {
 			return err
+		}
+		if action == "land" {
+			pin, err := loadSessionPin()
+			if err != nil {
+				return err
+			}
+			base, id := localMailboxConfigAuthority(auth.deliveryRoot, pin, false)
+			authority := auth.deliveryFS
+			if base != "" && base != authority.Base() {
+				authority, err = openConfigAuthority(base, id)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = authority.Close() }()
+			}
+			svc.LoadReviewModels = func() (*board.Snapshot, error) { return loadDispatchReviewModels(authority) }
 		}
 		if body != "" {
 			r.Body, err = readBody(body, false)

@@ -270,8 +270,11 @@ func TestServeTwoServerPromotionDoesNotLeakAdoptionSecrets(t *testing.T) {
 	writeRec(survivingPID, "http://127.0.0.1:2", "new")
 	public := publicServeRecord(serveRecord{
 		URL: "http://127.0.0.1:1", Token: "old-secret", PID: stoppedPID,
-		StartedAt: time.Now().UTC(),
+		StartedAt: time.Now().UTC(), ProcessStart: "private-process", WriteToken: "private-write",
 	})
+	if public.ProcessStart != "" || public.WriteToken != "" || publicServeRecord(public) != public {
+		t.Fatalf("public serve record is not redacted and idempotent: %+v", public)
+	}
 	data, _ := json.MarshalIndent(public, "", "  ")
 	if err := os.WriteFile(filepath.Join(dir, serveFile), append(data, '\n'), 0o600); err != nil {
 		t.Fatal(err)

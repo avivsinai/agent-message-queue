@@ -41,7 +41,7 @@ func TestInboxListsDecidedRecordsForOverrule(t *testing.T) {
 	// thread, referencing the record.
 	cmd := rec.Overrule[0].Command
 	for _, want := range []string{
-		"(amq_context=\"$(amq env --root /base/s1 --me user --shell sh)\" && eval \"$amq_context\" && ",
+		"(unset AM_ROOT AM_BASE_ROOT AM_SESSION AM_ROOT_ID AM_BASE_ROOT_ID AMQ_GLOBAL_ROOT; amq_context=\"$(amq env --session s1 --me user --shell sh)\" && eval \"$amq_context\" && ",
 		"printf '%s' " + Quote([]string{"Overrule: choose One retry"}) + " | ",
 		"amq reply --me user --id rec --kind todo --body -",
 	} {
@@ -90,11 +90,11 @@ func TestInboxOverruleMatchesOnlyDirectParent(t *testing.T) {
 	for _, row := range model.Inbox.Decided {
 		byID[row.ID] = row
 	}
-	firstRow := byID[first.Key]
+	firstRow := byID[publicMessageKey(first.Key)]
 	if firstRow.Replied != "" || len(firstRow.Overrule) == 0 {
 		t.Fatalf("overrule for a descendant closed the first decision: %+v", firstRow)
 	}
-	if secondRow := byID[second.Key]; secondRow.Replied != "Overrule: choose B" {
+	if secondRow := byID[publicMessageKey(second.Key)]; secondRow.Replied != "Overrule: choose B" {
 		t.Fatalf("direct owner overrule was not observed: %+v", secondRow)
 	}
 }
@@ -150,7 +150,7 @@ func TestInboxDecidedOnlyListsRecordsForTheOwner(t *testing.T) {
 	forUser := mk("for-user", "lead", []string{reservedHuman})
 	s := requestSnapshot(own, agentToAgent, forUser)
 	m := s.Project(DefaultConfig(), requestNow, "test")
-	if len(m.Inbox.Decided) != 1 || m.Inbox.Decided[0].ID != "/base#for-user" {
+	if len(m.Inbox.Decided) != 1 || m.Inbox.Decided[0].ID != publicMessageKey("/base#for-user") {
 		t.Fatalf("decided = %+v, want only the record addressed to the owner", m.Inbox.Decided)
 	}
 }

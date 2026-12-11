@@ -49,13 +49,9 @@ func TestRouteExplainFromCWD(t *testing.T) {
 	})
 
 	outsideDir := t.TempDir()
-	oldWd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(oldWd) })
 	t.Setenv(envRoot, "")
 	t.Setenv(envGlobalRoot, "")
-	if err := os.Chdir(outsideDir); err != nil {
-		t.Fatalf("chdir outside: %v", err)
-	}
+	t.Chdir(outsideDir)
 	resetAmqrcCache()
 	t.Cleanup(resetAmqrcCache)
 
@@ -87,13 +83,9 @@ func TestRouteExplainNamesRouteProvenance(t *testing.T) {
 		"peers":   map[string]string{"project-b": filepath.Join(projectB, ".agent-mail")},
 	})
 
-	oldWd, _ := os.Getwd()
-	t.Cleanup(func() { _ = os.Chdir(oldWd) })
 	t.Setenv(envRoot, "")
 	t.Setenv(envGlobalRoot, "")
-	if err := os.Chdir(t.TempDir()); err != nil {
-		t.Fatalf("chdir outside: %v", err)
-	}
+	t.Chdir(t.TempDir())
 	resetAmqrcCache()
 	t.Cleanup(resetAmqrcCache)
 

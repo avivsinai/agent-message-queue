@@ -1,0 +1,172 @@
+package board
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// ProjectLabel exposes the public project label to board commands. Raw paths
+// remain available to the operation; only its public result uses this label.
+func ProjectLabel(project, root string) string { return projectLabel(project, root) }
+
+// publicSourceAlias replaces only the beads database namespace. Native
+// container aliases and AMQ admission anchors belong to their own projections.
+func publicSourceAlias(project, alias string) string {
+	source, rest, ok := strings.Cut(alias, ":")
+	if !ok || source != "beads" {
+		return alias
+	}
+	separator := strings.LastIndexByte(rest, ':')
+	if separator <= 0 || separator == len(rest)-1 {
+		return alias
+	}
+	path := rest[:separator]
+	if !filepath.IsAbs(path) {
+		return alias
+	}
+	label := projectLabel(project, path)
+	if label == "" {
+		return alias
+	}
+	return source + ":" + label + rest[separator:]
+}
+
+func publicItemPaths(project string, item Item) Item {
+	if (item.Source == "beads" || item.Ref.Kind == RefBead) && filepath.IsAbs(item.Namespace) {
+		item.Namespace = projectLabel(project, item.Namespace)
+	}
+	return item
+}
+
+func publicAliasFactPaths(project string, fact AliasFact) AliasFact {
+	fact.Alias = publicSourceAlias(project, fact.Alias)
+	fact.Fact = publicItemPaths(project, fact.Fact)
+	return fact
+}
+
+func publicCardPaths(project string, card Card) Card {
+	card.Authority = publicSourceAlias(project, card.Authority)
+	card.Aliases = append([]string(nil), card.Aliases...)
+	for i, alias := range card.Aliases {
+		card.Aliases[i] = publicSourceAlias(project, alias)
+	}
+	card.Items = append([]Item(nil), card.Items...)
+	for i, item := range card.Items {
+		card.Items[i] = publicItemPaths(project, item)
+	}
+	card.SourceFacts = append([]AliasFact(nil), card.SourceFacts...)
+	for i, fact := range card.SourceFacts {
+		card.SourceFacts[i] = publicAliasFactPaths(project, fact)
+	}
+	return card
+}
+
+// PublicCard returns the selected-card presentation without mutating the
+// private card used to resolve aliases or build its actions.
+func PublicCard(m Model, card Card) Card {
+	card = publicCardPaths(m.Project, card)
+	publicMessageCard(&card)
+	return card
+}
+
+func publicCatalogueEntryPaths(project string, entry TaskCatalogueEntry) TaskCatalogueEntry {
+	entry.Authority = publicSourceAlias(project, entry.Authority)
+	entry.Aliases = append([]string(nil), entry.Aliases...)
+	for i, alias := range entry.Aliases {
+		entry.Aliases[i] = publicSourceAlias(project, alias)
+	}
+	entry.AdmissionAnchors = append([]string(nil), entry.AdmissionAnchors...)
+	for i, anchor := range entry.AdmissionAnchors {
+		// An anchor labels its own source path, not the containing project.
+		entry.AdmissionAnchors[i] = publicSourceAlias("", anchor)
+	}
+	entry.Facts = append([]AliasFact(nil), entry.Facts...)
+	for i, fact := range entry.Facts {
+		entry.Facts[i] = publicAliasFactPaths(project, fact)
+	}
+	return entry
+}
+
+func publicWorktreePathLabel(path string) string {
+	home, _ := os.UserHomeDir()
+	return teamCwd(canonicalWorktreePath(path), canonicalWorktreePath(home))
+}
+
+func publicWorktreeLabel(worktree RemovableWorktree) string {
+	label, suffix, disambiguated := strings.Cut(worktree.Label, " · ")
+	base := publicWorktreePathLabel(worktree.Path)
+	parent := publicWorktreePathLabel(filepath.Dir(worktree.Path))
+	if !filepath.IsAbs(worktree.Path) {
+		base = projectLabel("", filepath.Base(label))
+		parent = projectLabel("", filepath.Dir(label))
+	}
+	if strings.Contains(label, "/") && parent != "" {
+		base = parent + "/" + base
+	}
+	if disambiguated {
+		base += " · " + suffix
+	}
+	return base
+}
+
+func publicPathModel(m Model) Model {
+	project := m.Project
+	m.Project = projectLabel(project, m.Dir)
+	m.Catalogue = append([]TaskCatalogueEntry(nil), m.Catalogue...)
+	for i, entry := range m.Catalogue {
+		m.Catalogue[i] = publicCatalogueEntryPaths(project, entry)
+	}
+	m.Columns = append([]ColumnView(nil), m.Columns...)
+	for i, column := range m.Columns {
+		column.Cards = append([]Card(nil), column.Cards...)
+		for j, card := range column.Cards {
+			column.Cards[j] = publicCardPaths(project, card)
+		}
+		m.Columns[i] = column
+	}
+	m.Historical = append([]Card(nil), m.Historical...)
+	for i, card := range m.Historical {
+		m.Historical[i] = publicCardPaths(project, card)
+	}
+	m.Forge = append([]Card(nil), m.Forge...)
+	for i, card := range m.Forge {
+		m.Forge[i] = publicCardPaths(project, card)
+	}
+	m.RemovableWorktrees = append([]RemovableWorktree(nil), m.RemovableWorktrees...)
+	for i := range m.RemovableWorktrees {
+		m.RemovableWorktrees[i].Label = publicWorktreeLabel(m.RemovableWorktrees[i])
+		if hasControl(m.RemovableWorktrees[i].RemoveCommand) {
+			m.RemovableWorktrees[i].RemoveCommand = ""
+		}
+		if worktreePathHasNativeID(m.RemovableWorktrees[i].Path) {
+			m.RemovableWorktrees[i].RemoveCommand = ""
+			if m.RemovableWorktrees[i].RemoveReason == "" {
+				m.RemovableWorktrees[i].RemoveReason = privateWorktreeIDReason
+			}
+		}
+		m.RemovableWorktrees[i].Path = projectLabel("", m.RemovableWorktrees[i].Path)
+	}
+	publicMessageReferences(&m)
+	return m
+}
+
+func (s Snapshot) configuredProject() string {
+	for _, result := range s.Input.Results {
+		if result.Name == "amq" && result.Result.AMQ != nil {
+			return result.Result.AMQ.Project
+		}
+	}
+	return ""
+}
+
+// PublicClaudeBindingKey hides both the native home and native list ID while
+// retaining a copyable key for UnbindClaudeListKey.
+func PublicClaudeBindingKey(key string) string {
+	var parts [2]string
+	if json.Unmarshal([]byte(key), &parts) != nil || !filepath.IsAbs(parts[0]) || !nativeName.MatchString(parts[1]) || len(parts[1]) > 256 {
+		return key
+	}
+	return ClaudeListKey(projectLabel("", parts[0]), opaqueContainerRef(claudeTasksSource, parts[1]).ID)
+}

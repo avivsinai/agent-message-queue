@@ -295,6 +295,11 @@ func stampFrom(payload []byte, peer Host, handle Handle) ([]byte, error) {
 		return nil, err
 	}
 	msg.Header.From = peer.s + "/" + handle.s
+	// Remote routing metadata never selects a local route. The qualified
+	// sender and preserved thread are sufficient for the reply path.
+	msg.Header.ReplyProject = ""
+	msg.Header.ReplyTo = ""
+	msg.Header.FromProject = ""
 	return msg.Marshal()
 }
 

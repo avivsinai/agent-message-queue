@@ -55,6 +55,8 @@ func runInstruction(args []string) error {
 	switch args[0] {
 	case "configure":
 		return runInstructionConfigure(args[1:])
+	case "answer":
+		return runInstructionAnswer(args[1:])
 	case "show":
 		return runInstructionShow(args[1:])
 	case "promote":

@@ -267,7 +267,7 @@ func (s *Agent) sayReply(r *boundTurn, replyID, text string) (remoteturn.Result,
 	case !won:
 		return s.answeredResult(r, final)
 	default:
-		r.Meta.Posted = s.publishFinal(r.EventID, r.postChannel(), text)
+		r.Meta.Posted = s.publishFinal(r.EventID, r.postChannel(), buzzText(text))
 	}
 	return remoteturn.Result{StopReason: remoteturn.StopReasonEndTurn, Meta: remoteturn.ResultMeta{Remote: r.Meta}}, nil
 }
@@ -334,7 +334,7 @@ func (s *Agent) mailboxClaim(eventID, threadID, channel string, deadline time.Ti
 func (s *Agent) postProgress(eventID, channel, text string) {
 	_ = s.withPostLock(eventID, func() error {
 		if _, final := s.mailboxAnswered(eventID); !final {
-			s.publish(channel, text)
+			s.publish(channel, buzzText(text))
 		}
 		return nil
 	})

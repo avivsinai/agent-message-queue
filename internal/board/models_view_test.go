@@ -46,9 +46,9 @@ func TestModelsHTMLUsesFrozenJSONContract(t *testing.T) {
 		"Coverage: complete", "Unmatched messages: 4%",
 		"example/large", "team alpha · size all", "n=24 delivered",
 		"20 of 24 confirmed", "4 declared unconfirmed",
-		">58.3%</strong>", "n=24 · 14 passed first", ">1.6 rounds</strong>",
-		">4.2%</strong>", "n=24 · 1 takeover", ">8.3%</strong>", "n=24 · 2 escapes",
-		"n=24 · 1 false done", ">$1.85</strong>", "lower bound · some turns unpriced",
+		">58.3%</strong>", "n=24 (0 awaiting review) · 14 passed first", ">1.6 rounds</strong>",
+		">4.2%</strong>", "n=24 (0 awaiting review) · 1 takeover", ">8.3%</strong>", "n=24 (0 awaiting review) · 2 escapes",
+		"n=24 (0 awaiting review) · 1 false done", ">$1.85</strong>", "lower bound · some turns unpriced",
 		"example/small", ">100%</strong>", ">1 round</strong>", ">0%</strong>", ">$0.42</strong>",
 		"X1</span> Tests missing or weak", "7 findings", "t-example-3",
 		`title="fedcba9876543210fedcba9876543210fedcba98">fedcba987654</code>`,
@@ -73,7 +73,7 @@ func TestModelsHTMLUsesFrozenJSONContract(t *testing.T) {
 	if got := strings.Count(idle, ">unavailable</strong>"); got != 6 {
 		t.Fatalf("idle model has %d unavailable metrics, want 6: %s", got, idle)
 	}
-	if strings.Contains(idle, ">0%</strong>") || !strings.Contains(idle, ">n=0</span>") {
+	if strings.Contains(idle, ">0%</strong>") || !strings.Contains(idle, ">n=0 (0 awaiting review)</span>") {
 		t.Fatal("null rates became zero or lost their delivered-task count")
 	}
 }
@@ -88,13 +88,13 @@ func TestModelsTextAndJSONShareFixtureData(t *testing.T) {
 		"Window: 2 Dec 2026 21:00 UTC – 9 Dec 2026 21:00 UTC · coverage complete · unmatched 4%",
 		"example/large (team alpha, size all)",
 		"Attribution: 20 of 24 confirmed (4 declared unconfirmed)",
-		"First pass: 58.3% (n=24 · 14 passed first)",
-		"Rework: 1.6 rounds (n=24)",
+		"First pass: 58.3% (n=24 (0 awaiting review) · 14 passed first)",
+		"Rework: 1.6 rounds (n=24 (0 awaiting review))",
 		"Cost per accepted task: $1.85 (lower bound · some turns unpriced)",
 		"X1 Tests missing or weak: 7 findings",
 		"t-example-3 · fedcba987654 · fix · med severity · in brief · team alpha · repo example-repo",
-		"First pass: unavailable (n=0)", "Cost per accepted task: unavailable",
-		"Takeover: 0% (n=3 · 0 takeover)",
+		"First pass: unavailable (n=0 (0 awaiting review))", "Cost per accepted task: unavailable",
+		"Takeover: 0% (n=3 (0 awaiting review) · 0 takeover)",
 	} {
 		if !strings.Contains(text.String(), wanted) {
 			t.Errorf("Models text lacks %q", wanted)

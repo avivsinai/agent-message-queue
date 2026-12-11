@@ -3,6 +3,8 @@ package machineagent
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -21,6 +23,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	remoteturn "github.com/avivsinai/agent-message-queue/internal/remote/turn"
+
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 )
 
 // remoteEndpoint runs a real endpoint socket with att and returns the AMQ
@@ -327,5 +331,123 @@ func TestRecoveredBusyRefusalDoesNotHideTheAnswer(t *testing.T) {
 	deliver(4 * time.Second)
 	if got := f.posts(machineChanA, "the answer"); got != 1 {
 		t.Fatalf("answer posted %d times, want once", got)
+	}
+}
+
+// Regression: macOS CI run 48478368272 dropped a mailbox claim read error.
+func TestMailboxClaimReadErrorIsReturned(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "event.json")
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_, found, err := readClaim(path)
+	if !found || err == nil || !strings.Contains(err.Error(), path) || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("readClaim found=%v err=%v", found, err)
+	}
+}
+
+type failingPosts struct{ posts }
+
+func (failingPosts) Send(context.Context, buzzop.Message) buzzop.Result {
+	return buzzop.Result{Outcome: buzzop.NotSent, Reason: "private-sentinel\n\x1b too many open files"}
+}
+
+// Regression: macOS CI run 48478368272 dropped a mailbox status post error.
+func TestMailboxStatusPostErrorIsReturnedAndLogged(t *testing.T) {
+	s := &Agent{stateDir: t.TempDir(), posts: failingPosts{}}
+	eventID := strings.Repeat("a", 64)
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	t.Cleanup(func() {
+		os.Stderr = old
+		_ = r.Close()
+		_ = w.Close()
+	})
+	var result string
+	func() {
+		defer func() { os.Stderr = old }()
+		result = s.postOnce(eventID, postStatus, []byte("x\n"), machineChanA, "No final reply yet")
+	}()
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(result, "private-sentinel\n\x1b too many open files") {
+		t.Fatalf("postOnce result = %q", result)
+	}
+	for _, want := range []string{eventID, "channel=\"" + machineChanA + "\"", "cause=fd_exhausted"} {
+		if !strings.Contains(string(logged), want) {
+			t.Errorf("status post log lacks %q: %q", want, logged)
+		}
+	}
+	for _, unwanted := range []string{"private-sentinel", "\x1b"} {
+		if strings.Contains(string(logged), unwanted) {
+			t.Errorf("status post log contains %q: %q", unwanted, logged)
+		}
+	}
+	if lines := strings.Count(string(logged), "\n"); lines != 1 {
+		t.Errorf("status post log has %d lines: %q", lines, logged)
+	}
+}
+
+type failingWorking struct {
+	Transport
+	called chan struct{}
+}
+
+func (f failingWorking) Working(context.Context, string) error {
+	close(f.called)
+	return errors.New("working-private-sentinel\n\x1b")
+}
+
+func TestWorkingFailureLogRedactsRemoteReason(t *testing.T) {
+	s := &Agent{direct: failingWorking{called: make(chan struct{})}}
+	old := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	t.Cleanup(func() {
+		os.Stderr = old
+		_ = r.Close()
+		_ = w.Close()
+	})
+	stop := s.showWorking(machineChanA)
+	defer stop()
+	select {
+	case <-s.direct.(failingWorking).called:
+	case <-time.After(time.Second):
+		t.Fatal("working indication was not attempted")
+	}
+	stop()
+	os.Stderr = old
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	logged, err := io.ReadAll(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, unwanted := range []string{"working-private-sentinel", "\x1b"} {
+		if strings.Contains(string(logged), unwanted) {
+			t.Errorf("working log contains %q: %q", unwanted, logged)
+		}
+	}
+	if !strings.Contains(string(logged), "cause=send_failed") || strings.Count(string(logged), "\n") != 1 {
+		t.Errorf("working log = %q", logged)
 	}
 }

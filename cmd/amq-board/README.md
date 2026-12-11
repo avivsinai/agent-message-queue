@@ -25,6 +25,8 @@ amq-board check                     # one line per floor problem (exit 6 when an
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
+amq-board retro --gate owner-audit --json
+amq-board retro --owner-audit-batch --json
 ```
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
@@ -73,7 +75,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
-| `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
+| `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
 The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
 
@@ -185,6 +187,15 @@ one reply; the overrule reaches the decider as an open todo. An
 undisputed two-way-door decision leaves the lane quietly once the
 window passes.
 
+`older_obligations` folds unresolved obligations from before
+`obligation_max_age` without adding them to the current items or headline.
+It names the configured window, owner questions with their existing answer
+controls, and counts for agent seats grouped by full participant identity.
+Seat counts distinguish live wakes, off or dormant seats, and unknown
+station evidence. Older owner answers use the same selection and settlement
+revalidation as current questions. Older obligations never become current
+work, blocking, overdue, or floor alerts merely because they appear here.
+
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
 
@@ -272,12 +283,27 @@ reset time shows only when it was read. The board records managed launch `role`,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
+Project names come from the configured project, then the root folder name.
+An exact home directory is `Home`; a native-ID folder uses its opaque reference.
+The raw `Model.Dir` remains private routing evidence and is absent from model
+JSON. The pane JSON `dir` field keeps its name but carries this project label,
+not a filesystem path. Public bead aliases and source facts use the project
+label when named, or the bead database filename when unnamed. A removable
+worktree, service unit,
+executable, discovery record, and binding home uses its own basename, `Home`,
+or native-ID reference, never the project's name. Service operations still use
+the real installed paths. Private snapshots retain source identity.
+
+The raw launch working directory stays private. Where a seat needs a folder
+label, Team and Coders show its basename, or `Home` for the home directory.
+A native-ID folder becomes an opaque `container:` reference. Usage home labels
+likewise use a basename, or `Home` for the current home, not an absolute path.
 The Floor wake line shows `bridge not loaded` when doctor reports an
 unloaded pi bridge for new mail. When doctor reports positive,
 generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
 `queued behind current turn`, `claimed, start unobserved`, or
 `doorbell turn running` with the measured age source (`enqueued`,
-`oldest unread`, or `started`) and a read-only `amq wake check` inspection
+`oldest unread`, `started`, or `last updated`) and a read-only `amq wake check` inspection
 action for named sessions; an otherwise quiet seat with a proven `queued` or
 `turn_running` doorbell is not offered for idle work, while dialog,
 model-error, and limit states retain their precedence.
@@ -311,6 +337,11 @@ named-session send accepts only the selected team's uniquely declared lead.
 It rechecks the Team projection, shared records, and the live identity
 records in the current rosters. A closed team, a session that is not a team,
 or a recipient who is not the sole live lead returns HTTP 409 without sending.
+With live owner write authority, each non-lead coder row in Agents also offers
+`Change model`. Its label pairs the declared alias with any exactly reported
+model ids. Lead, coordinator and unknown-role rows have no model control.
+Static HTML and seat-pinned boards have no model control either. The action
+and its recovery contract are described under Coders below.
 A saved result still replays by its original action id. Base-root sends keep
 their existing recipient checks.
 
@@ -371,6 +402,74 @@ Read failures use their own sources: `Questions: <detail>.` for owner asks,
 are unknown: <detail>.` for presence failures. An unavailable tool raises no
 warning. Hook activity has no separate source status, so no fourth failure
 line is printed.
+
+## Coders
+
+Coders uses the shared Team seat projection. The declared launch alias and
+reported per-seat model IDs stay separate from each other and from request
+outcomes. Last-message history uses already-loaded messages and exports only
+a subject and timestamp, never a body. The columns are Coder, Model, Team,
+State and Last message to its team lead. Coders is read-only. Configured Team
+or Floor links stay inside the same page.
+
+With authenticated browser write authority, a coder's row in Team → Agents
+offers `Change model`. Unknown roles, coordinators, leads and teams without one
+declared lead have no controls. The narrow-card layout stacks the selector and
+its `Ask to set the model` button without dropping access on a phone.
+
+A declared coder row also offers `Ask to remove <handle>`. This sends a fixed
+question to the current team lead. The lead must stop the seat and confirm in
+the thread; the board does not stop the seat or change the team record. Team
+history changes only on a later real team event. The action rechecks the open
+record, live coder role, roster and unique lead, and requires an unpinned owner
+terminal. The browser cannot supply a lead, route, prose or context. An
+identical action ID replays its saved result. The per-coder guard also keys on
+the identity observation and team-record creation times, so a re-added coder
+is a new generation and gets a new question. For the same generation, a new ID
+replays a sent result. For a pending request, it recovers the marked question
+or supersedes the undelivered pending record before sending once. An uncertain
+result offers a read-only thread command and `Ask again`; that button clears
+the saved browser ID but cannot bypass the marker and generation guards. Only named team sessions are eligible. Consultants,
+leads, static pages and seat-pinned boards do not get this control.
+
+The Models list omits aliases declared only by a coordinator. Other declared
+aliases remain listed when no coder declares them.
+
+The selector pairs each alias with any exactly reported model IDs and offers
+only aliases declared in the same team. Owner prose and arbitrary metadata
+are refused. If there is no alternate, the panel points to the team's launch
+declaration. Another model alias can be added to the declaration in the
+project's `.amq/launch.json`. The action rechecks the exact
+coder, session, current alias and one declared lead, then rechecks both coder
+and lead in the exact queue root's live roster and identity records before reserving
+an action. An open team record supplies the displayed current alias through
+`team.ModelAt`; launch identity aliases remain the fallback when no record
+applies. A missing, closed or changed declaration refuses with HTTP 409 before
+a journal reservation exists.
+
+The action updates only that seat's `Seat.Model` through `team.EnsureRecord`,
+which appends the change to `team.ModelAt` history. The old model remains in
+force before the change time. Clearing a model is not offered. A known local
+write failure saves a terminal refusal, not an indeterminate delivery. The
+action then sends one lead question with literal stdin and a fixed action-ID
+marker. It does not restart the seat or change the running provider.
+
+A matching saved outbox report shows `Requested <alias> from <lead>`; a replay
+does not send another question. If the declaration is already in history but
+the journal is pending, an identical retry reads the exact local thread. The
+matching action marker completes the saved result without a new history entry
+or message. If its history ends at the target and no matching marker exists,
+retry sends only the missing notification. Other pending states remain unknown;
+there is no blind duplicate execution. A declaration change is not proof that
+the provider's reported model IDs changed.
+
+The owner's durable journal preserves the request fingerprint and checked
+scope, never owner prose. Changed reuse of an action ID is refused.
+Pending or ambiguous delivery shows `Result unknown; inspect saved thread`.
+Its saved status shows `Answer arrives in thread <thread>` with only the AMQ
+thread ID, never a local command or base-root path. Corrupt journal state
+disables new requests and reports that model requests were not read. Static
+HTML has no model-change forms or execution authority.
 
 ## Cost
 
@@ -548,20 +647,27 @@ you. The section also reports requests to agents with no direct reply
 is the agents' bookkeeping, not unfinished work.
 
 An unclosed request older than `obligation_max_age` expires, as in
-`amq thread open`, and leaves both Needs you and the overdue check.
+`amq thread open`, and leaves both Needs you and the overdue check. It stays
+visible in Older with obligation state `expired` and the words "open before
+the obligation window"; eligible owner withdrawal uses the existing settle
+path. The folded Inbox retains the same unresolved records for action.
 
 ## Standing orders
 
 Open **More → Standing orders** on the live board to add an order or withdraw
-an active one. Changes appear with the next board publication. Read the same
-orders with `amq-board --view orders` or `amq-board --view orders --json`.
+an active one. An order can name an informational audience: all project seats,
+one role, or one session. Text, JSON and HTML show the audience; legacy orders
+remain project-wide. Scope does not change message delivery or authorization.
+Changes appear with the next board publication. Read the same orders with
+`amq-board --view orders` or `amq-board --view orders --json`.
 
 An order is a local decision message from the reserved owner handle `user`
 with the label `standing-order`. To withdraw one, the owner sends a decision
 labeled `standing-order-withdrawn` whose `refs` includes the order's message
 ID. The live board sends these messages to the owner's base mailbox with
-passive delivery in the `standing-orders` thread. Agents can read the view
-and decide how to act on the orders.
+passive delivery in the `standing-orders` thread. Optional `order_audience_role`
+or `order_audience_session` context records the audience. Agents can read the
+view and decide how to act on the orders.
 
 ## Projects
 
@@ -617,12 +723,30 @@ read-only.
 Open **More → Models** to compare delivered-task quality and cost by model,
 team and task size for the report's window. The table shows first-pass rate,
 mean rework rounds, takeover rate, escapes, false done, and cost per accepted
-task. Every rate carries its delivered-task count. Each model's top miss types
+task. `tasks.delivered` is the delivery cohort; `tasks.awaiting_review` counts
+its tasks whose last verdict is absent or fix. Text shows these counts as
+`n=<delivered> (<k> awaiting review)`. Only settled tasks, whose last verdict
+is pass or takeover, enter rates and miss counts. All findings from all their
+review rounds count, including reviews recorded after the report window.
+A miss rate is findings divided by settled tasks, not the percentage of tasks
+with findings. It can exceed 100%: 31 findings over 30 settled tasks is 103.3%.
+Text shows the finding and settled-task counts beside each quality-change rate.
+Each model's top miss types
 open inline with task, commit, verdict, severity, and brief-coverage examples.
 Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
 table. A null rate or unavailable cost displays **unavailable**, never zero;
 a partial cost is marked as a lower bound.
+
+Task evidence joins only within its native session root and actual message
+copies. Equal task and message IDs in another session stay separate. Reviews
+and audits use the same scoped join. An audit also requires an exact SHA and
+marks at most one delivery. Unmatched in-window evidence keeps a canonical
+order diagnosis. An unmatched review retains reviewer evidence but verifies
+no commit. A `fix-of` resolves only within its own scope. If the original has no
+earlier delivery there, a scoped placeholder retains the escape and
+`original_delivery_missing`; it never changes another session. Session roots
+and reviewer owner roots never enter public JSON.
 
 Use `amq-board --view models` for the same data as text or add `--json` for
 the typed report nested under `models`, with the report schema preserved.
@@ -665,13 +789,25 @@ miss, and count when due.
 One open todo labelled `quality-change` tracks the approved template edit. Its
 flat context carries `event`, `model`, `miss`, `template`, `edit`,
 `baseline_rate`, `baseline_n`, `baseline_since`, `baseline_until`, `started`
-and `window_seconds`. The baseline ends exactly at `started`, and the current
-measurement uses `[started, started+window_seconds)`, with no skipped period
-as in retro's calendar-aligned cohorts. The report's `quality_change` shows
-the baseline and current miss rate. Current is unknown until that whole window
-has complete history and at least one delivered task. The keep-or-rollback
-cue appears after 30 post-change tasks or 14 days, whichever comes first.
-The lead decides and closes the todo; the board never edits the template.
+and `window_seconds`. The baseline ends exactly at `started`; `window_seconds`
+records the baseline duration. The current measurement covers
+`[started, started+window_seconds)`, so it has the same length as the baseline.
+Thirty settled tasks or `started+14d` makes `review_due` true; neither closes
+the fixed window. Record a rate only when `current.verified` is true, with
+`n = current.n` settled tasks. The report's `quality_change` shows the baseline
+and current miss rate. At verification time the baseline is recomputed over
+`[baseline_since, baseline_until)` from observed history. The todo's original
+values are shown only as the recorded baseline; missing baseline history makes
+the recomputed baseline unknown. Baseline and current rates use settled tasks,
+whose last verdict is `pass` or `takeover`, and all findings from every round
+on those tasks. A later review still joins its task's delivery cohort. Both
+sides use one review rule: until 72 hours after that side's window closes,
+unsettled tasks leave its rate in progress. After 72 hours, at most 10% of its
+delivered tasks may be excluded as unsettled; text shows the settled count and
+the excluded count. More than 10% makes that side unknown. While the current
+window is open, text shows settled-task progress and `unknown`. `pending_reviews`
+counts selected tasks that have not settled. The lead decides and closes the todo.
+The board never edits the template.
 
 ## Check the floor
 
@@ -695,19 +831,22 @@ The lead decides and closes the todo; the board never edits the template.
   A provider error alone does not identify which request failed or prove that
   the seat exited.
 - `seat_stalled`: a seat has unread mail and shows no activity since it
-  arrived.
+  arrived. The notice includes the doorbell state and its measured age when available.
 - `seat_silent_on_work`: a seat holds an open `todo` or `review_request` (or
   an `in_progress` bead whose `bd` `lease_expires_at` has passed) and shows no
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
   without a drain. A local request for a closed Beads card no longer counts
-  as active work.
+  as active work. Each open request has its own incident and owner-only
+  `amq thread settle --me user ...` remedy.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: an active harness account's freshest cap or
   weekly-or-longer current window shows 90 percent or more used. The newest
   fact for each cap/window decides before the threshold: an older 95-percent
   reading beside a newer half-used one raises nothing. A future reset keeps
-  that reading current. A rolling plan window needs its reset; a cap without
+  that reading current. Each recipient gets one notice for that account until
+  its known reset, even if the account disappears from an intermediate read.
+  Accounts with different keys keep separate notices. A rolling plan window needs its reset; a cap without
   one uses the 15-minute limit bound. Retained inactive identities do not
   raise rolling-window alerts; legacy cap snapshots keep their cap rule.
   Claude Code reads percent-left windows from the owner-wired terminal status line;
@@ -723,6 +862,11 @@ The lead decides and closes the todo; the board never edits the template.
 - `ready_queue_low`: zero unassigned ready beads remain (with a healthy
   `beads` source) while at least one live seat sits idle with no active card
   or open `todo` or `review_request`.
+- `merged_pr_open_bead` alerts the configured lead when a bead is still in
+  progress more than ten minutes after a linked default-branch merge and has
+  no open linked PR. The notice lists the candidate PRs so the lead can verify
+  acceptance, finish the bead, or track a repair. Both Beads and GitHub must
+  have fresh, complete readings.
 - `in_progress_not_worked`: a card has been in progress longer than
   `liveness_window`. The owner has measured usage and shows no activity
   during that window. Sent mail and read receipts count as activity. For
@@ -732,6 +876,23 @@ The lead decides and closes the todo; the board never edits the template.
   agy permission and question dialogs, the Codex permission requests,
   the pi prompts, and the coop exec Startup markers of Claude Code,
   Codex and Cursor.
+
+The Floor and plain-text `amq-board check` group `seat_silent_on_work`
+incidents into one bounded dormant summary when the obligation itself and the
+seat's newest mail, usage, presence, or recorded start are all more than 48
+hours old and no wake is live. It omits an unconfirmed prompt marker only
+when that marker itself is more than 48 hours old. Confirmed `state=open`
+dialogs, recent or undated unconfirmed markers, and live or recently active
+seats stay active. Dormancy also requires a fresh complete AMQ read and a
+fresh, complete, non-held usage read mapped to the seat; missing, partial,
+stale, disabled, or unlisted measurements stay active. A missing live wake
+alone never proves dormancy. `amq-board check --json` is the complete
+drill-down: it retains every known open obligation, owning session, and
+owner-only withdrawal remedy. Both text and JSON exit 6 when any underlying
+problem exists. Plain check, the Floor, the health count, and notification
+routing share one active row per live session/handle: its first silent-work
+request. JSON still contains every request. Dormant incidents are not re-sent,
+but their notification history is retained until the incident resolves.
 - `reply_overdue`: an overdue agent reply, owner question or ruling
   is past its time; the sender reads the thread, follows up on an
   unanswered question, or takes the stated default for an unanswered
@@ -874,9 +1035,74 @@ Retro JSON also has an `owner_audits` list. Each row identifies a retained
 review finding by `reviewed_event` and zero-based `index`. A decided row has
 `disposition` and `decision_message_id`; an unknown row has `reason_code`:
 `unaudited`, `missing_ref`, `duplicate`, `not_owner`, or `conflict`. Only the
-owner's exact `user/outbox/sent` decision qualifies. A matching reviewed event
-and task are required, and multiple conflicting decisions stay unknown. The
+owner's exact `user/outbox/sent` decision qualifies. Review and decision IDs
+join only within the decision's proved session root, including when one base
+root contains identical IDs from two sessions. A matching reviewed event and
+task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
+
+### Propose an owner review audit
+
+This is opt-in through the user's `~/.amq/board.json`, not project config:
+
+```json
+{"owner_audit":{"enabled":false,"max_findings":5}}
+```
+
+The cap is 1–10; an invalid value retains the off-by-default settings with a
+warning. `amq-board retro --gate owner-audit --json` returns 0 when due, 3
+when not due, and 1 when the publication or its evidence cannot be read.
+Incomplete history returns 3 with `history_incomplete`. A not-due JSON
+object gives `disabled`, `history_incomplete`, `open_quality_question`,
+`open_batch`, `cooldown`, `declined_batch`, or `no_findings` as its reason.
+
+When due, `amq-board retro --owner-audit-batch --json` deterministically
+selects unaudited findings from one reviewed event and emits its
+`amq/board-owner-audit-batch/v1` batch, subject, context, and exact question text.
+The first batch prefers pass reviews; later batches alternate preference
+using the previous batch's reviewed verdict. It includes finding metadata,
+not review prose. Its public `session` and `context.owner_audit.session`
+carry the same session handle, empty for the base root and never a filesystem
+path. These commands only read the published board; `sync` never proposes
+or sends a batch. The lead sends from that session to the session containing
+`user`, preserving the subject, context, and exact question text through
+`amq send --from-session '<batch session>' --session '<owner session>' --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>'`.
+Omit `--from-session` for the base root, and `--session` for a base-root owner.
+
+An audit question requires the `owner-audit` label, valid batch context, the
+unique declared lead as its sender, and a retained question and review copy
+for the emitted session. Context alone does not create audit controls. A
+coder, missing lead declaration, or foreign-session review fails closed.
+The exact owner sent record proves an owner decision. An audit answer then
+follows its exact question reference back to the batch's review root, and
+the question must have an owner copy in the proved sent root. Unlinked
+decisions keep their sent-root join. Retained copies of one evidence record
+produce one ledger row; equal IDs under a shared base do not join sessions.
+New proposals require a unique declared lead in the batch session. A later
+roster change never rewrites a proved decision. Every recognized open or
+closed audit question still suppresses a duplicate proposal, even when its
+session no longer has a unique lead.
+
+Harness markers stop confused agents, not a hostile same-user process;
+`env -i` can remove them. An owner-only credential is the upgrade path if
+that stronger boundary is required. Never strip the markers.
+
+Inbox numbers findings from 1 and shows each finding's severity and the
+miss name from the task-tag reference, not the bare miss code. A finding's
+optional plain-text summary appears below that metadata; an absent summary
+adds no paragraph. Its link
+opens the exact retained review with `GET /<token>/review?event=<id>`,
+HTML-escaped with whitespace preserved. Only a unique source matching the
+current batch's task and findings qualifies; otherwise the route is 404.
+
+The Inbox then presents `agree`, `false_alarm`, and `not_worth_it` for every
+sampled finding and sends one a1 `review_disposition` decision with only
+schema fields. The question
+text provides the equivalent typed CLI reply. Declining is a typed decision
+with labels `owner-audit-declined,done`, without a disposition payload. An
+open audit or quality-loop question suppresses proposal. A completed,
+answered, or declined batch retains a seven-day cooldown; expiry drops the
+declined state and selects remaining findings normally.
 
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
@@ -1016,7 +1242,16 @@ permanent project-local task ID. Each admitted task has one card.
 Native references and exact AMQ messages are evidence on the card.
 Delivery copies share one logical message key: canonical base
 namespace plus message ID. A title match, thread membership or
-mentioned bead ID does not merge tasks or admit new work.
+mentioned bead ID does not merge tasks or admit new work. Public keys replace
+the base with an opaque reference before `#`, so delivery copies share one
+ref. Message namespaces, roots and copy roots use opaque references too.
+Owner attach, detach, dismiss, cancel, reopen, answer, overrule and
+standing-order withdrawal actions resolve these public keys against the
+private exact keys; legacy raw keys still work. Source anchors use their own
+source path's basename, such as `beads:beads.db:task-1`, and resolve through
+`--task`. Printed thread and settlement commands route through
+`amq env --session` and the project identity check, not a raw queue root;
+they are built before public message projection.
 
 To move a retained attachment, use `detach` on its source and `attach` on
 its destination. Stored redirects, aliases, attachments and the read-only
@@ -1030,11 +1265,11 @@ and native task admissions remain owned by the configured binding. To end a
 tracked outcome, update the owning tracker, not the board.
 
 ```sh
-amq-board attach --task task-ID --message '/canonical/base#message-id'
-amq-board detach --task task-ID --message '/canonical/base#message-id'
-amq-board dismiss --message '/canonical/base#message-id'
-amq-board cancel --scope action --message '/canonical/base#message-id'
-amq-board reopen --scope action --message '/canonical/base#message-id'
+amq-board attach --task task-ID --message '0123456789ab#message-id'
+amq-board detach --task task-ID --message '0123456789ab#message-id'
+amq-board dismiss --message '0123456789ab#message-id'
+amq-board cancel --scope action --message '0123456789ab#message-id'
+amq-board reopen --scope action --message '0123456789ab#message-id'
 ```
 
 Attach adds that exact message to the named task without changing other bindings.
@@ -1074,12 +1309,20 @@ custom lists need an explicit project-local snapshot binding:
 
 ```sh
 amq-board bind-claude-list --home /absolute/claude-home --list native-list
+amq-board bind-claude-list --home container:0123456789ab --list container:0123456789ab
 amq-board unbind-claude-list --home /absolute/claude-home --list native-list
-amq-board unbind-claude-list --binding-key '["/absolute/claude-home","native-list"]'
+amq-board unbind-claude-list --binding-key '<printed-public-key>'
 ```
 
-Binding changes share the serialized owner path. Revocation accepts the exact
-stored key even when the native home or its path alias has disappeared. Acquisition with a removed
+An unbound-list remedy prints opaque home and list references. Its
+project-routed bind command resolves both to exact raw values only from the
+private snapshot and refuses an unknown, ambiguous or foreign reference.
+Neither the native UUID nor its home enters public coverage text or the copy
+command. Binding changes share the serialized owner path. Bind and unbind
+print a public key with a home label and opaque list reference. `--binding-key`
+accepts that printed key or the exact stored key. An ambiguous public key
+changes nothing. Revocation accepts the exact stored key even when the native
+home or its path alias has disappeared. Acquisition with a removed
 or replaced binding cannot admit tasks at commit. Native task owners remain
 separate from AMQ container attribution. The source reads filesystem task
 lists and states that storageV5 is not read as its scope. A list with no task
@@ -1116,9 +1359,21 @@ not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
 full snapshot. The HTML selection does not limit `--view`, selected text, or
 selected JSON; those machine faces keep every registered view, including
 CLI-only IDs. These faces redact native session IDs used by usage, hooks and retry,
-transcript paths, per-file model stops and usage-listing IDs; the private board
-snapshot retains the evidence needed for Floor attribution and retry decisions.
-Without these keys, the
+transcript paths, per-file model stops, usage-listing IDs and raw roster working
+directories; the private board snapshot retains the evidence needed for Floor
+attribution, retry decisions and launch identity joins.
+Native container IDs in items, source facts, catalogue facts and related records
+are `container:<12 hex>` references. The hash input is `container`, the source
+kind and the raw ID, separated by NUL bytes. Native namespaces become
+`<source>:<opaque ID>`, without a config home. Claude namespace hashes cover
+the complete home/list key, so equal list IDs in different homes stay distinct;
+the container reference still hashes the raw list ID. Aliases and admission
+anchors have the form `<source>:<opaque ID>:<task ID>`. Alias slices are copied before projection;
+private task joins and source evidence stay raw.
+The work-item ID itself is unchanged. A previously saved Claude alias with a
+raw list ID or Codex alias with a raw goal namespace reports `task not found`
+from `--task`. Use the `task-...` card ID or the new public alias printed by
+the board. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the
@@ -1134,7 +1389,7 @@ the named `nav-new-team` or `nav-teams` template hooks; these templates
 render nothing until such a view is registered.
 
 Codex plan limits use its installed app-server interface and the
-existing bounded collector cache; Claude Code and pi publish no
+existing bounded collector cache; Claude Code, pi and agy publish no
 pre-limit figures. `amq presence set` and `amq presence list` read
 freshness but never write a source-pinned fact. `usage.homes` adds a
 harness home for a harness that writes no record; for example

@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -215,6 +216,28 @@ func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
 			}
 		})
 	}
+	t.Run("public bead alias", func(t *testing.T) {
+		root := t.TempDir()
+		rawAlias := "beads:" + filepath.Join(root, ".beads") + ":next-123"
+		m.Dir = root
+		m.Columns[0].Cards[0].Aliases = []string{rawAlias}
+		var out strings.Builder
+		if err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "", "beads:.beads:next-123", true); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), root) || !strings.Contains(out.String(), `"id": "current"`) {
+			t.Fatalf("public alias result = %s", out.String())
+		}
+	})
+	t.Run("ambiguous public bead alias", func(t *testing.T) {
+		otherRoot := t.TempDir()
+		m.Historical = append(m.Historical, board.Card{ID: "other-bead", Aliases: []string{"beads:" + filepath.Join(otherRoot, ".beads") + ":next-123"}})
+		var out strings.Builder
+		err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "", "beads:.beads:next-123", true)
+		if exitcode.GetExitCode(err) != exitcode.ExitUsage || out.Len() != 0 {
+			t.Fatalf("ambiguous public alias returned %q, %v", out.String(), err)
+		}
+	})
 	t.Run("ambiguous forge number", func(t *testing.T) {
 		other, _ := board.GitHubRepoRef("example/another", 1664)
 		m.Historical = append(m.Historical, board.Card{ID: "historical-pr", Refs: []board.Ref{other}})

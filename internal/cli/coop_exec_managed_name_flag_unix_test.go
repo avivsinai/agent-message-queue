@@ -94,14 +94,7 @@ func TestManagedCoopExecNameCheckReadsProviderArgsNotWrapperArgs(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			oldCWD, err := os.Getwd()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Chdir(project); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = os.Chdir(oldCWD) })
+			t.Chdir(project)
 			t.Setenv(launch.InternalLaunchNonceEnv, nonce)
 			self := os.Getpid()
 			owner := wakeOwner{PID: self, ProcessStart: "12345", BootID: "11111111-1111-1111-1111-111111111111", SessionID: 99}

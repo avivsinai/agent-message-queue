@@ -42,14 +42,18 @@ type TeamSeat struct {
 	Spend    *Usage                 `json:"spend,omitempty"`
 }
 
-// readTeam is the seat projection shared by the Team and Coders views. With
-// no known home prefix it uses only the folder name, never a raw absolute
-// path. readTeamWithHome also replaces that exact prefix with "~".
+// readTeam is the seat projection shared by the Team and Coders views.
+// Working directories are private. Only their basename is a useful label;
+// the home directory itself is Home, never its private path.
 func readTeam(roster []RosterSession, stations []Station, usage *UsageView) TeamView {
 	return readTeamWithHome(roster, stations, usage, "")
 }
 
 func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageView, home string) TeamView {
+	return readTeamWithRecords(roster, stations, usage, home, nil)
+}
+
+func readTeamWithRecords(roster []RosterSession, stations []Station, usage *UsageView, home string, records map[string]teamRecordFacts) TeamView {
 	stationIndex := make(map[usagefacts.RosterKey]Station, len(stations))
 	for _, station := range stations {
 		stationIndex[usagefacts.RosterKey{Session: station.Session, Handle: station.Handle}] = station
@@ -94,6 +98,11 @@ func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageVi
 			// No recent station is off, not an unmeasured state. An existing
 			// station with no reading is the distinct unknown case.
 			seat := TeamSeat{Session: agent.Session, Handle: agent.Handle, Role: agent.Role, Cwd: teamCwd(agent.Cwd, home), Model: agent.Model, Harness: agent.Harness, State: StationOff, StateWhy: "no recent seat evidence"}
+			if record, ok := records[seat.Session]; ok && !record.closed {
+				if model, declared := record.models[key]; declared {
+					seat.Model = model
+				}
+			}
 			if measured {
 				seat.State, seat.StateWhy = station.State, station.StateWhy
 				if seat.State == "" {
@@ -139,8 +148,8 @@ func readTeamWithHome(roster []RosterSession, stations []Station, usage *UsageVi
 	return out
 }
 
-// teamCwd uses only a known home prefix. Other absolute paths expose their
-// folder name rather than a foreign home or user-specific absolute path.
+// teamCwd never publishes a working-directory hierarchy. Home identifies
+// only an exact home-directory match. A child or unrelated path is a label.
 func teamCwd(cwd, home string) string {
 	if cwd == "" {
 		return ""
@@ -149,10 +158,13 @@ func teamCwd(cwd, home string) string {
 		rel, err := filepath.Rel(filepath.Clean(home), filepath.Clean(cwd))
 		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			if rel == "." {
-				return "~"
+				return "Home"
 			}
-			return "~" + string(filepath.Separator) + rel
 		}
 	}
-	return filepath.Base(strings.ReplaceAll(cwd, "\\", "/"))
+	base := filepath.Base(strings.ReplaceAll(cwd, "\\", "/"))
+	if ValidHarnessID(base) {
+		return opaqueContainerRef("cwd", base).String()
+	}
+	return base
 }

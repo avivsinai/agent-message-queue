@@ -197,9 +197,38 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			fmt.Fprintf(os.Stderr, "amq-bridge: %v\n", err)
 		}
 	}
+	dialer, err := newUpDialer(root)
+	if err != nil {
+		return false, err
+	}
+	defer dialer.close()
+	// The 100 ms dial tick exists only while at least one dial record is
+	// scheduled: an up with none must cost nothing. The scheduler reports
+	// the transitions; the tick starts on the first record and stops after
+	// the last one is cleared.
+	var dialC <-chan time.Time
+	var dialTicker *time.Ticker
+	dialer.onPeersChanged = func(hasPeers bool) {
+		if hasPeers && dialTicker == nil {
+			dialTicker = time.NewTicker(100 * time.Millisecond)
+			dialC = dialTicker.C
+		}
+		if !hasPeers && dialTicker != nil {
+			dialTicker.Stop()
+			dialTicker, dialC = nil, nil
+		}
+	}
+	if dialer.hasPeers() {
+		dialer.onPeersChanged(true)
+	}
 	cleanTick()
 	timer := time.NewTimer(jitter(interval))
 	defer timer.Stop()
+	// The rescan cadence is independent of the tx cleanup interval and of
+	// tx traffic: one readdir every 5 s is the only cost with no records,
+	// and a new, changed, or refused record is re-read at that rescan.
+	rescanTicker := time.NewTicker(5 * time.Second)
+	defer rescanTicker.Stop()
 	refreshTicker := time.NewTicker(refreshInterval)
 	defer refreshTicker.Stop()
 	for {
@@ -214,16 +243,26 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 					_ = watcher.add(ev.Name)
 				}
 			}
+			// Only a new transfer file arms the tx dial: consumption and
+			// refusal notes are this host's own exchange output, and each
+			// sending exchange must not trigger a second connection.
+			if ev.Op&(fsnotify.Create|fsnotify.Write) != 0 {
+				dialer.txChanged(upDialPeerName(ev.Name, root))
+			}
 			cleanTick()
 			resetTimer(timer, interval)
 		case <-timer.C:
 			_ = watchTxTree(watcher, tx)
 			cleanTick()
 			resetTimer(timer, interval)
+		case <-rescanTicker.C:
+			dialer.rescan()
 		case err := <-watcher.errors:
 			if err != nil {
 				return false, err
 			}
+		case now := <-dialC:
+			dialer.tick(now)
 		case <-refreshTicker.C:
 			if refresh != nil {
 				if err := refresh.settle(); err != nil {
@@ -232,6 +271,9 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 				}
 			}
 		case <-pass.Done():
+			return false, nil
+		}
+		if pass.Err() != nil {
 			return false, nil
 		}
 		if refresh == nil {
@@ -250,6 +292,7 @@ func watchUpPass(ctx context.Context, root string, interval time.Duration, refre
 			closed = true
 			refreshTicker.Stop()
 			stop()
+			dialer.close()
 			replace()
 			return true, nil
 		}

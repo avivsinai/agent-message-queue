@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -197,7 +198,7 @@ func TestDispatchFinishExpectedAssignmentAfterBuilderDone(t *testing.T) {
 		case argv[0] == "gh" && slices.Contains(argv, "list"):
 			return []byte("[]"), nil
 		case argv[0] == "gh" && slices.Contains(argv, "view"):
-			return []byte(`{"number":7,"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"}}`), nil
+			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","mergeCommit":{"oid":"1111111111111111111111111111111111111111"},"mergedAt":%q}`, time.Now().UTC().Format(time.RFC3339))), nil
 		default:
 			return card.run(argv)
 		}

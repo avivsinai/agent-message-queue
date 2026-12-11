@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
@@ -70,8 +72,39 @@ func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser." || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress"}) {
+	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser." || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress", "--if-status", "open", "--if-assignee", ""}) {
 		t.Fatalf("card assignment %+v, message %+v, updates %v", res, m, updates)
+	}
+}
+
+// Regression: agent-message-queue-lipf — two queues read one card before
+// either wrote; the losing tracker write must not overwrite the winner.
+func TestDispatchAssignRefusesStaleCardGeneration(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "seat")
+	cmd := exec.Command("sh", "-c", "exit 13")
+	runErr := cmd.Run()
+	var exit *exec.ExitError
+	if !errors.As(runErr, &exit) || exit.ExitCode() != 13 {
+		t.Skipf("shell exit helper unavailable: %v", runErr)
+	}
+	run := func(argv []string) ([]byte, error) {
+		switch {
+		case slices.Contains(argv, "where"):
+			return []byte(`{"path":"/project/.beads"}`), nil
+		case slices.Contains(argv, "list"):
+			return []byte(`[{"id":"work-race","status":"open"}]`), nil
+		case argv[1] == "update":
+			return nil, runErr
+		default:
+			return nil, fmt.Errorf("unexpected command %v", argv)
+		}
+	}
+	out, _, err := captureEnvOutput(t, func() error {
+		return dispatchWithTools([]string{"assign", "work-race", "--me", "lead", "--to", "seat", "--body", "Ship.", "--tracker", "beads", "--root", root, "--json"}, run, syncSharedPR)
+	})
+	var result dispatch.Result
+	if GetExitCode(err) != ExitActionRequired || json.Unmarshal([]byte(out), &result) != nil || result.FailedLeg != "tracker" || result.TrackerError == "" {
+		t.Fatalf("stale assignment output=%q err=%v result=%+v", out, err, result)
 	}
 }
 
@@ -89,9 +122,9 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 					return []byte(fmt.Sprintf(`[{"id":"work-6enc","status":%q,"assignee":%q}]`, status, assignee)), nil
 				case argv[1] == "update":
 					updates = append(updates, argv)
-					// bd does not allow a holder overwrite without --force.
-					if holder == "predecessor" && assignee == "first" && !slices.Contains(argv, "--force") {
-						return nil, fmt.Errorf("cannot reassign work-6enc: held by first (in_progress)")
+					// The holder precondition authorizes transfer and enforces CAS.
+					if holder == "predecessor" && assignee == "first" && !slices.Contains(argv, "--if-assignee") {
+						return nil, fmt.Errorf("cannot reassign work-6enc without holder precondition")
 					}
 					for i, arg := range argv {
 						if arg == "--assignee" {
@@ -122,7 +155,7 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || len(updates) != 2 || !slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" {
+			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": ""}[holder] {
 				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
 			}
 			dispatchResult(t, root, run, args...)
@@ -354,7 +387,7 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 				case slices.Contains(argv, "list"):
 					return []byte(`[{"number":7,"body":"Bead: work-123"},{"number":8,"body":"Bead: work-123"}]`), nil
 				case slices.Contains(argv, "view") && (argv[3] == "7" || argv[3] == "8"):
-					return []byte(fmt.Sprintf(`{"number":%s,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q}}`, argv[3], oid)), nil
+					return []byte(fmt.Sprintf(`{"number":%s,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q},"mergedAt":%q}`, argv[3], oid, time.Now().UTC().Format(time.RFC3339))), nil
 				default:
 					return nil, fmt.Errorf("unexpected command %v", argv)
 				}
@@ -398,7 +431,7 @@ func TestDispatchFinishRecordsMergeAndRequesterClosesOpenTodo(t *testing.T) {
 		case argv[0] == "gh" && slices.Contains(argv, "list"):
 			return []byte(`[]`), nil
 		case argv[0] == "gh" && slices.Contains(argv, "view"):
-			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":%q,"mergeCommit":{"oid":%q}}`, body, oid)), nil
+			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":%q,"mergeCommit":{"oid":%q},"mergedAt":%q}`, body, oid, time.Now().UTC().Format(time.RFC3339))), nil
 		case slices.Contains(argv, "where"):
 			return []byte(`{}`), nil
 		case slices.Contains(argv, "list"):
@@ -488,47 +521,55 @@ func TestDispatchLandRecoversLostMergeReply(t *testing.T) {
 	})
 }
 
+const landingTestHead = "1111111111111111111111111111111111111111"
+const landingTestMerge = "2222222222222222222222222222222222222222"
+
+type landingTestForge struct {
+	state, mergeError string
+	readUnavailable   bool
+	steps             []string
+}
+
+func (f *landingTestForge) run(args []string) ([]byte, error) {
+	switch {
+	case args[0] == "git":
+		return []byte("https://github.com/example/project"), nil
+	case args[1] == "api":
+		return []byte(`{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequest":{"state":"` + f.state + `","baseRefName":"main","headRefOid":"` + landingTestHead + `","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"oid":"` + landingTestHead + `","statusCheckRollup":{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"build","databaseId":1,"conclusion":"CANCELLED","isRequired":true},{"name":"build","databaseId":2,"conclusion":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
+	case args[2] == "view":
+		if f.state == "MERGED" && f.readUnavailable {
+			return nil, fmt.Errorf("PR read unavailable")
+		}
+		return []byte(`{"number":7,"state":"` + f.state + `","headRefOid":"` + landingTestHead + `","baseRefName":"main","mergeCommit":{"oid":"` + landingTestMerge + `"},"mergedAt":"` + time.Now().UTC().Format(time.RFC3339) + `"}`), nil
+	case slices.Equal(args, []string{"gh", "pr", "merge", "7", "--repo", "example/project", "--squash", "--match-head-commit", landingTestHead}):
+		f.state = "MERGED"
+		f.steps = append(f.steps, "merge")
+		if f.mergeError != "" {
+			return nil, errors.New(f.mergeError)
+		}
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("unexpected command %v", args)
+	}
+}
+
 func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, retry bool) {
 	t.Helper()
 	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer")
-	const head = "1111111111111111111111111111111111111111"
-	const merged = "2222222222222222222222222222222222222222"
+	const head = landingTestHead
+	const merged = landingTestMerge
 	assigned := dispatchResult(t, root, dispatchTool, "assign", "item", "--me", "lead", "--to", "builder", "--body", "Build", "--tracker", "none")
 	review := runSendJSONForTest(t, "--root", root, "--me", "reviewer", "--to", "builder", "--thread", assigned.Thread, "--kind", "review_response", "--body", "GO "+head, "--json")["id"]
-	state := "OPEN"
-	readUnavailable := retry
-	var steps []string
-	run := func(args []string) ([]byte, error) {
-		switch {
-		case args[0] == "git":
-			return []byte("https://github.com/example/project"), nil
-		case args[1] == "api":
-			return []byte(`{"data":{"repository":{"defaultBranchRef":{"name":"main"},"pullRequest":{"state":"` + state + `","baseRefName":"main","headRefOid":"` + head + `","mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"oid":"` + head + `","statusCheckRollup":{"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":false},"nodes":[{"name":"build","databaseId":1,"conclusion":"CANCELLED","isRequired":true},{"name":"build","databaseId":2,"conclusion":"SUCCESS","isRequired":true}]}}}}]}}}}}`), nil
-		case args[2] == "view":
-			if state == "MERGED" && readUnavailable {
-				return nil, fmt.Errorf("PR read unavailable")
-			}
-			return []byte(`{"number":7,"state":"` + state + `","headRefOid":"` + head + `","baseRefName":"main","mergeCommit":{"oid":"` + merged + `"}}`), nil
-		case slices.Equal(args, []string{"gh", "pr", "merge", "7", "--repo", "example/project", "--squash", "--match-head-commit", head}):
-			state = "MERGED"
-			steps = append(steps, "merge")
-			if mergeError != "" {
-				return nil, errors.New(mergeError)
-			}
-			return nil, nil
-		default:
-			return nil, fmt.Errorf("unexpected command %v", args)
-		}
-	}
+	forge := landingTestForge{state: "OPEN", readUnavailable: retry, mergeError: mergeError}
 	sync := func(pr source.DispatchPR) error {
 		if pr.Commit != merged || pr.Base != "main" || pr.Repo != "example/project" {
 			t.Fatalf("sync %+v", pr)
 		}
-		steps = append(steps, "sync")
+		forge.steps = append(forge.steps, "sync")
 		return syncErr
 	}
 	land := func() error {
-		return dispatchWithTools([]string{"land", "item", "--me", "lead", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, run, sync)
+		return dispatchWithTools([]string{"land", "item", "--me", "lead", "--root", root, "--pr", "7", "--head", head, "--tracker", "none", "--json"}, forge.run, sync)
 	}
 	if retry {
 		out, _, err := captureEnvOutput(t, land)
@@ -536,7 +577,7 @@ func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, ret
 		if err == nil || json.Unmarshal([]byte(out), &result) != nil || result.Landing == nil || result.Landing.Merged || result.BusCommitted {
 			t.Fatalf("unconfirmed merge: %s, %v", out, err)
 		}
-		readUnavailable = false
+		forge.readUnavailable = false
 	}
 	out, _, err := captureEnvOutput(t, land)
 	if err != nil {
@@ -547,10 +588,54 @@ func checkDispatchLandFinish(t *testing.T, syncErr error, mergeError string, ret
 		t.Fatal(err)
 	}
 	got := result.Landing
-	if got == nil || got.Review != review || !got.Evidence || !got.Merged || got.Synced != (syncErr == nil) || !got.Finished || !result.BusClosed || result.Settlement == "" || !slices.Equal(steps, []string{"merge", "sync"}) {
-		t.Fatalf("steps %v, result %+v, landing %+v", steps, result, got)
+	if got == nil || got.Review != review || !got.Evidence || !got.Merged || got.Synced != (syncErr == nil) || !got.Finished || !result.BusClosed || result.Settlement == "" || !slices.Equal(forge.steps, []string{"merge", "sync"}) {
+		t.Fatalf("steps %v, result %+v, landing %+v", forge.steps, result, got)
 	}
 	if syncErr != nil && got.SyncError != syncErr.Error() {
 		t.Errorf("sync error = %q, want %q", got.SyncError, syncErr)
+	}
+}
+
+// Regression (agent-message-queue-6pot): after a reopen, a third-party finish must not reuse the previous
+// assignment's merge; a merge belonging to the new assignment still finishes.
+func TestDispatchFinishRejectsPreviousAssignmentMerge(t *testing.T) {
+	root := initializedSendMailboxRoot(t, "lead", "builder", "reviewer")
+	const oid = "1111111111111111111111111111111111111111"
+	mergedAt := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	run := func(argv []string) ([]byte, error) {
+		switch {
+		case argv[0] == "git":
+			return []byte("https://github.com/example/project.git"), nil
+		case argv[0] == "gh" && slices.Contains(argv, "list"):
+			return []byte(`[{"number":7,"body":"Bead: work-123"}]`), nil
+		case argv[0] == "gh" && slices.Contains(argv, "view"):
+			return []byte(fmt.Sprintf(`{"number":7,"state":"MERGED","body":"Bead: work-123","mergeCommit":{"oid":%q},"mergedAt":%q}`, oid, mergedAt)), nil
+		default:
+			return dispatchTool(argv)
+		}
+	}
+	first := dispatchResult(t, root, run, "assign", "work-123", "--body", "Build", "--me", "lead", "--to", "builder", "--tracker", "none")
+	if err := runReply([]string{"--root", root, "--me", "lead", "--id", first.Opener, "--kind", "status", "--labels", "done", "--body", "First generation complete."}); err != nil {
+		t.Fatal(err)
+	}
+	second := dispatchResult(t, root, run, "assign", "work-123", "--body", "Build again", "--me", "lead", "--to", "builder", "--tracker", "none", "--reopen")
+	finish := func() (dispatch.Result, error) {
+		out, _, err := captureEnvOutput(t, func() error {
+			return dispatchWithTools([]string{"finish", "work-123", "--root", root, "--me", "reviewer", "--pr", "7", "--tracker", "none", "--json"}, run, syncSharedPR)
+		})
+		var result dispatch.Result
+		if json.Unmarshal([]byte(out), &result) != nil {
+			t.Fatalf("invalid finish result %q", out)
+		}
+		return result, err
+	}
+	result, err := finish()
+	if GetExitCode(err) != ExitActionRequired || result.BusCommitted || !strings.Contains(err.Error(), "before the current assignment") {
+		t.Fatalf("stale finish = %+v, %v", result, err)
+	}
+	mergedAt = time.Now().UTC().Add(time.Second).Format(time.RFC3339)
+	result, err = finish()
+	if err != nil || !result.BusCommitted || result.Notice == "" || result.Opener != second.Opener {
+		t.Fatalf("current finish = %+v, %v", result, err)
 	}
 }

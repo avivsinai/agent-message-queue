@@ -149,6 +149,7 @@ func TestEventSchedulerKeepsUnchangedDirectoriesAndReopensOnMembership(t *testin
 	}
 	state.BaseRoot = root
 	identity, err := fsq.StableTreeIdentity(root)
+	state.BaseRootID = identity
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +161,9 @@ func TestEventSchedulerKeepsUnchangedDirectoriesAndReopensOnMembership(t *testin
 		t.Fatal(err)
 	}
 	scheduler := &eventScheduler{run: &syncRun{store: store, held: state}, now: time.Now,
-		root: func() (boardContext, error) { return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot}, nil }}
+		root: func() (boardContext, error) {
+			return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot, RootID: identity, BaseRootID: identity}, nil
+		}}
 	var watches []*fakeDirectoryWatch
 	scheduler.open = func(paths []string) (directoryWatch, error) {
 		watch := &fakeDirectoryWatch{changed: make(chan string, 2), errors: make(chan error)}
@@ -264,7 +267,9 @@ func TestWatchNoteChangeDuringAcquisitionRequestsNextPass(t *testing.T) {
 	s.run.held = state
 	watch := &fakeDirectoryWatch{changed: make(chan string, 1), errors: make(chan error)}
 	s.open = func([]string) (directoryWatch, error) { return watch, nil }
-	s.root = func() (boardContext, error) { return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot}, nil }
+	s.root = func() (boardContext, error) {
+		return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot, RootID: state.BaseRootID, BaseRootID: state.BaseRootID}, nil
+	}
 	var now atomic.Int64
 	now.Store(time.Now().UnixNano())
 	s.now = func() time.Time { return time.Unix(0, now.Load()) }

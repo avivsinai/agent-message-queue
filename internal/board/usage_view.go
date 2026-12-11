@@ -1,6 +1,7 @@
 package board
 
 import (
+	"os"
 	"slices"
 	"sort"
 	"time"
@@ -208,6 +209,8 @@ type WorkerUsage struct {
 	Handle   string   `json:"handle"`
 	Usage    []Usage  `json:"usage"`
 	Sessions []string `json:"harness_sessions,omitempty"`
+	// Models sums exact per-seat model ids over the trailing windows.
+	Models []ModelUsage `json:"models,omitempty"`
 }
 
 // Public usage types are allow-listed. The private snapshot retains native
@@ -312,12 +315,20 @@ func publicUsageView(view *UsageView) *UsageView {
 			ActiveHomes: account.ActiveHomes, Unattributed: account.Unattributed,
 			Unlisted: account.Unlisted, Listed: account.Listed,
 		}
+		if account.ActiveHomes != nil {
+			outAccount.ActiveHomes = make([]string, len(account.ActiveHomes))
+			home, _ := os.UserHomeDir()
+			for i, path := range account.ActiveHomes {
+				outAccount.ActiveHomes[i] = teamCwd(path, home)
+			}
+		}
 		if account.Workers != nil {
 			outAccount.Workers = make([]WorkerUsage, 0, len(account.Workers))
 		}
 		for _, worker := range account.Workers {
 			outAccount.Workers = append(outAccount.Workers, WorkerUsage{
 				Session: worker.Session, Handle: worker.Handle, Usage: publicUsages(worker.Usage),
+				Models: publicModelUsages(worker.Models),
 			})
 		}
 		out.Accounts = append(out.Accounts, outAccount)
@@ -386,8 +397,15 @@ func UsageSessionFiles(convs []Conversation) map[string][]string {
 // the fleet sums every session over the trailing windows instead: a sum
 // never mixes window definitions. It is pure; r.Now dates the windows.
 func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
+	return WithUsageModelObservations(m, r, mapping, r.ModelObservations(mapping))
+}
+
+// WithUsageModelObservations accepts native evidence derived before plan
+// enrichment splits physical homes into account groups. The usage projection
+// and its private observations therefore retain their distinct scan facts.
+func WithUsageModelObservations(m Model, r usage.Report, mapping usage.Mapping, observations []usage.ModelObservation) Model {
 	view := &UsageView{Accounts: []AccountUsage{}, FleetModels: []ModelUsage{}, PricesAsOf: r.PricesAsOf,
-		modelObservations: r.ModelObservations(mapping)}
+		modelObservations: slices.Clone(observations)}
 	for _, c := range m.Conversations {
 		stop, ok := r.PiModelStops[c.SessionFile]
 		if !ok || c.State != "ready" || c.Provider != usage.Pi || stop.SessionID != c.ID {
@@ -431,6 +449,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 		otherSpend := spendState{}
 		workerSpend := map[usage.RosterKey]*spendState{}
 		workerCounts := map[usage.RosterKey][]usage.Counts{}
+		workerModels := map[usage.RosterKey]modelSums{}
 		workerAsOf := map[usage.RosterKey][]time.Time{}
 		workerLast := map[usage.RosterKey]*lastCounts{}
 		models := modelSums{}
@@ -450,6 +469,10 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			key, mapped := mapping[usage.SessionRef{Harness: s.Harness, ID: s.ID}]
 			var t *usage.Turns
 			if mapped {
+				if workerModels[key] == nil {
+					workerModels[key] = modelSums{}
+				}
+				addModelSpend(s, trailing, au.Partial, workerModels[key])
 				t = s.Turns(trailing[len(trailing)-1].from, trailing[len(trailing)-1].to)
 			}
 			if t != nil {
@@ -498,6 +521,7 @@ func WithUsage(m Model, r usage.Report, mapping usage.Mapping) Model {
 			}
 		}
 		for key, w := range workers {
+			w.Models = workerModels[key].view(trailing)
 			for i, win := range windows {
 				w.Usage = append(w.Usage, makeUsage(win, workerCounts[key][i], workerAsOf[key][i], au.Partial, workerSpend[key].unknown()))
 			}
@@ -1001,7 +1025,7 @@ func turnCoverage(unmeasured map[usage.RosterKey]bool, named map[usage.RosterKey
 		names[harness[key]] = true
 	}
 	var out []string
-	for _, h := range []string{usage.Claude, usage.Codex, usage.Pi} {
+	for _, h := range []string{usage.Claude, usage.Codex, usage.Pi, usage.Agy} {
 		if names[h] {
 			out = append(out, h)
 			delete(names, h)
