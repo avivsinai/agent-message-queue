@@ -127,7 +127,7 @@ func TestCodexGoalsReadVersionedStore(t *testing.T) {
 				return
 			}
 			if name == "busy database" {
-				if got.Status != board.StatusDegraded || !strings.Contains(got.Detail, "database is locked") || len(got.Items) != 0 {
+				if got.Status != board.StatusDegraded || !strings.Contains(got.Detail, "could not be read") || len(got.Items) != 0 {
 					t.Fatalf("busy database result: %+v", got)
 				}
 				return
@@ -235,8 +235,8 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	if result.Status != board.StatusUnavailable || result.ReadFailed || !result.HomeAbsent {
 		t.Fatalf("absent home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
-	// The absence names the configured absolute path, not a symlink target.
-	if !strings.Contains(result.Detail, missing) {
+	// The absence names only the configured home's public label.
+	if result.Detail != "codex home no-such-codex-home is absent" || strings.Contains(result.Detail, missing) {
 		t.Fatalf("absence detail %q does not name the configured path %q", result.Detail, missing)
 	}
 	locked, err := filepath.EvalSymlinks(t.TempDir())
@@ -248,7 +248,7 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	result = (CodexGoals{Home: locked}).Read(context.Background(), env)
-	if result.Status == board.StatusUnavailable || !result.ReadFailed || result.HomeAbsent {
-		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v", result.Status, result.ReadFailed, result.HomeAbsent)
+	if result.Status == board.StatusUnavailable || !result.ReadFailed || result.HomeAbsent || strings.Contains(result.Detail, locked) {
+		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
 }

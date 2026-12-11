@@ -246,7 +246,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			// disabled has no source error of its own.
 			continue
 		}
-		text := fmt.Sprintf("source %s did not read: %s; the board may miss its cards", src.Name, clean(sourceGap(src).Gap))
+		text := fmt.Sprintf("source %s did not read: %s; the board may miss its cards", src.Name, clean(sourceGap(publicNativeSource(src)).Gap))
 		problems = append(problems, Problem{Kind: ProblemSourceFailed, Source: src.Name, Text: text})
 	}
 	problems = append(problems, accountNearCap(m, now)...)

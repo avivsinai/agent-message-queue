@@ -222,8 +222,8 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	acquisition.Input.Now = now
 	acquisition.Input.Results = append(acquisition.Input.Results,
 		board.NamedResult{Name: "codex-goals", Result: board.Result{
-			Status: board.StatusUnavailable, ObservedAt: now, HomeAbsent: true,
-			Detail:       "codex home " + legacyCodexHome + " is absent",
+			Status: board.StatusDegraded, ObservedAt: now, ReadFailed: true,
+			Detail:       "lstat " + legacyCodexHome + ": permission denied",
 			Items:        []board.Item{{Source: "codex-goals", Ref: board.Ref{Kind: "codex-goal", ID: codexGoal}, Container: codexThread, Namespace: codexHome, Title: "Native goal", State: board.StateActive, Structural: true, UpdatedAt: now}},
 			NativeScopes: map[string]board.NativeScope{codexHome: {Complete: true}},
 			Coverage:     board.Coverage{Unresolved: 1},

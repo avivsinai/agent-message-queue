@@ -166,7 +166,7 @@ func TestPublicProjectionLabelsLegacyCodexHome(t *testing.T) {
 	}}}}}
 	model := snapshot.Project(DefaultConfig(), time.Now(), "test")
 	public := publicPathModel(model)
-	if got, want := public.Sources[0].Detail, "codex home legacy-codex-home is absent"; got != want {
+	if got, want := public.Sources[0].Detail, "codex home is not present"; got != want {
 		t.Fatalf("legacy Codex detail = %q, want %q", got, want)
 	}
 	for _, private := range []string{home, "legacy-codex-parent"} {
@@ -186,6 +186,50 @@ func TestPublicProjectionLabelsLegacyCodexHome(t *testing.T) {
 	}
 	if bytes.Contains(data, []byte(home)) || bytes.Contains(data, []byte("legacy-codex-parent")) {
 		t.Fatalf("public JSON contains the legacy Codex home: %s", data)
+	}
+}
+
+func TestPublicProjectionHidesLegacyNativeHomeErrors(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "private-user", ".codex")
+	for _, tc := range []struct {
+		name, detail, want string
+		status             SourceStatus
+		readFailed         bool
+	}{
+		{name: "codex-goals", detail: "lstat " + home + ": permission denied", want: "codex goals could not be read", status: StatusDegraded, readFailed: true},
+		{name: "codex-goals", detail: "codex home " + home + " is absent", want: "codex home is not present", status: StatusUnavailable},
+		{name: "claude-tasks", detail: "Claude home " + home + " is absent", want: "Claude home is not present", status: StatusUnavailable},
+		{name: "claude-tasks", detail: "Claude home " + home + " unavailable", want: "Claude tasks could not be read", status: StatusDegraded, readFailed: true},
+	} {
+		t.Run(tc.name+tc.want, func(t *testing.T) {
+			timeNow := time.Now()
+			model := Model{Sources: []SourceView{{Name: tc.name, Detail: tc.detail, Status: tc.status, ReadFailed: tc.readFailed, HomeAbsent: tc.status == StatusUnavailable}}, PublishedAt: timeNow, GeneratedAt: timeNow}
+			if got := publicPathModel(model).Sources[0].Detail; got != tc.want {
+				t.Fatalf("legacy detail = %q, want %q", got, tc.want)
+			}
+			modelJSON, err := json.Marshal(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paneJSON, err := PaneJSON(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(modelJSON, []byte("private-user")) || bytes.Contains(paneJSON, []byte("private-user")) {
+				t.Fatalf("legacy home reached public output: model=%s pane=%s", modelJSON, paneJSON)
+			}
+			problems, err := Check(model, DefaultConfig(), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			problemJSON, err := json.Marshal(PublicProblems(problems))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(problemJSON, []byte("private-user")) {
+				t.Fatalf("legacy home reached Check output: %s", problemJSON)
+			}
+		})
 	}
 }
 

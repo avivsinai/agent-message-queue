@@ -54,7 +54,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 	if home == "" {
 		dir, err := harness.UserClaudeConfigDir()
 		if err != nil {
-			fail("Claude home unknown: " + err.Error())
+			fail("Claude home is unavailable")
 			return result
 		}
 		home = dir
@@ -71,11 +71,11 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			// not a failed read. Any other home error stays a failed read.
 			result.Status = board.StatusUnavailable
 			result.HomeAbsent = true
-			result.Detail = "Claude home " + absolute + " is absent"
+			result.Detail = "Claude home " + board.ProjectLabel("", absolute) + " is absent"
 			result.Coverage.Unresolved++
 			return result
 		}
-		fail("Claude home " + absolute + " unavailable")
+		fail("Claude home " + board.ProjectLabel("", absolute) + " is unavailable")
 		return result
 	}
 	home = real
@@ -88,7 +88,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 	}
 	worktrees, err := projectWorktrees(ctx, env)
 	if err != nil {
-		fail("project worktrees unknown: " + err.Error())
+		fail("project worktrees are unavailable")
 		return result
 	}
 	entries, err := os.ReadDir(filepath.Join(home, "tasks"))
@@ -96,7 +96,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 		return result // no task list: Claude recorded no filesystem task
 	}
 	if err != nil {
-		fail("Claude task lists unreadable: " + err.Error())
+		fail("Claude task lists are unreadable")
 		return result
 	}
 	hosts, hostErr := claudeTaskHosts(ctx, env)

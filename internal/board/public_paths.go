@@ -161,12 +161,21 @@ func publicAccountKeyPaths(view *UsageView) *UsageView {
 	return &out
 }
 
-func publicCodexSource(source SourceView) SourceView {
-	const prefix, suffix = "codex home ", " is absent"
-	path, found := strings.CutPrefix(source.Detail, prefix)
-	path, absent := strings.CutSuffix(path, suffix)
-	if found && absent && filepath.IsAbs(path) {
-		source.Detail = prefix + projectLabel("", path) + suffix
+func publicNativeSource(source SourceView) SourceView {
+	if !source.ReadFailed && !source.HomeAbsent {
+		return source
+	}
+	switch source.Name {
+	case "codex-goals":
+		source.Detail = "codex goals could not be read"
+		if source.HomeAbsent {
+			source.Detail = "codex home is not present"
+		}
+	case "claude-tasks":
+		source.Detail = "Claude tasks could not be read"
+		if source.HomeAbsent {
+			source.Detail = "Claude home is not present"
+		}
 	}
 	return source
 }
@@ -178,9 +187,7 @@ func publicPathModel(m Model) Model {
 	m.Sources = slices.Clone(m.Sources)
 	for i := range m.Sources {
 		m.Sources[i].Version = clean(m.Sources[i].Version)
-		if m.Sources[i].Name == "codex-goals" {
-			m.Sources[i] = publicCodexSource(m.Sources[i])
-		}
+		m.Sources[i] = publicNativeSource(m.Sources[i])
 	}
 	m.Catalogue = append([]TaskCatalogueEntry(nil), m.Catalogue...)
 	for i, entry := range m.Catalogue {

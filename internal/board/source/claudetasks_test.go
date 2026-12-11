@@ -192,7 +192,7 @@ func TestClaudeAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
 	result = (ClaudeTasks{Home: locked}).Read(context.Background(), env)
-	if result.Status == board.StatusUnavailable || !result.ReadFailed || result.HomeAbsent {
-		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v", result.Status, result.ReadFailed, result.HomeAbsent)
+	if result.Status == board.StatusUnavailable || !result.ReadFailed || result.HomeAbsent || strings.Contains(result.Detail, locked) {
+		t.Fatalf("unreadable home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
 }
