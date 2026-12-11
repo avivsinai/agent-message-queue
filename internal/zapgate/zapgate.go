@@ -132,10 +132,11 @@ func VerifyBinding(root string, m Marker) error {
 // single-use: pass it to nested work; never read the gate again.
 // One owner releases it; callees never do.
 type Handle struct {
-	lockFile *os.File
-	root     string
-	env      string
-	released bool
+	lockFile    *os.File
+	root        string
+	env         string
+	incarnation string
+	released    bool
 }
 
 // Root returns the root this handle admitted.
@@ -212,7 +213,7 @@ func admitWithMarker(root string, m Marker) (*Handle, error) {
 		_ = f.Close()
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
 	}
-	return &Handle{lockFile: f, root: root, env: m.Env}, nil
+	return &Handle{lockFile: f, root: root, env: m.Env, incarnation: m.Incarnation}, nil
 }
 
 // ReadGate reads C/gate.
@@ -573,4 +574,39 @@ func AcquireWriterLease(root string) (*WriterLease, error) {
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
 	}
 	return &WriterLease{file: f, root: root}, nil
+}
+
+// Incarnation returns the marker's incarnation id ("" if unregistered).
+func (h *Handle) Incarnation() string { return h.incarnation }
+
+// StampChild writes a binding marker into a newly created child root,
+// copying the base's env, incarnation, and control. The child's own
+// canonical path and tree identity are computed. Used by session create
+// and coop parent-start after the child directory is provisioned.
+func StampChild(base, child, env, incarnation string) error {
+	m, present, err := LoadMarker(base)
+	if err != nil {
+		return err
+	}
+	if !present {
+		return nil // base not registered; nothing to stamp
+	}
+	if err := os.MkdirAll(filepath.Join(child, "meta"), 0o700); err != nil {
+		return err
+	}
+	token, err := fsq.StableTreeIdentity(child)
+	if err != nil {
+		return err
+	}
+	childCanonical, err := filepath.EvalSymlinks(child)
+	if err != nil {
+		return err
+	}
+	return writeMarker(child, Marker{
+		Env:         env,
+		Incarnation: incarnation,
+		Control:     m.Control,
+		RootPath:    childCanonical,
+		RootToken:   token,
+	})
 }
