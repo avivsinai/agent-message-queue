@@ -78,7 +78,9 @@ func publicHistoryReason(detail string) bool {
 
 func publicBeadsCoverageReason(detail string) bool {
 	if strings.HasSuffix(detail, " mentioned bead ids over the lookup cap") {
-		return true
+		count := strings.TrimSuffix(detail, " mentioned bead ids over the lookup cap")
+		n, err := strconv.Atoi(count)
+		return err == nil && n >= 0
 	}
 	base := detail
 	if i := strings.Index(base, " (exit "); i >= 0 {

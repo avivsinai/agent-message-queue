@@ -121,7 +121,7 @@ func (c *serveSnapshot) reportHistoryProblem(logf func(string, ...any), err erro
 	}
 	if text := err.Error(); text != c.historyProblem {
 		c.historyProblem = text
-		logf("history view not reloaded: %v", err)
+		logf("%s", board.PublicCommandDetail("history view not reloaded", err))
 	}
 }
 

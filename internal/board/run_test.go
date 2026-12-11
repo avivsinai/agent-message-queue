@@ -123,6 +123,22 @@ func TestAcquireBeadResolutionErrorsStayOutOfPublicFaces(t *testing.T) {
 	}
 }
 
+type panicSource struct{ value any }
+
+func (panicSource) Name() string                { return "panic" }
+func (panicSource) Discover(Env) (bool, string) { return true, "" }
+func (s panicSource) Read(context.Context, Env) Result {
+	panic(s.value)
+}
+
+func TestReadIsolatedDoesNotPublishPanicText(t *testing.T) {
+	const private = "/private/source/state"
+	result := readIsolated(context.Background(), Env{}, panicSource{value: errors.New("open " + private)})
+	if result.Detail != "source failed" || !result.ReadFailed {
+		t.Fatalf("panic result = %+v", result)
+	}
+}
+
 type failingSource struct{}
 
 func (failingSource) Name() string                { return "flaky" }

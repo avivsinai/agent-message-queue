@@ -8,6 +8,18 @@ import (
 	"time"
 )
 
+func TestLegacyBeadsCoverageRequiresNumericCount(t *testing.T) {
+	for _, test := range []struct{ detail, want string }{
+		{"3 mentioned bead ids over the lookup cap", "3 mentioned bead ids over the lookup cap"},
+		{"/private mentioned bead ids over the lookup cap", "source coverage unavailable"},
+	} {
+		src := publicSourceFailure(SourceView{Name: "beads", ReadFailed: true, Coverage: Coverage{Detail: test.detail}})
+		if src.Coverage.Detail != test.want {
+			t.Errorf("coverage %q became %q, want %q", test.detail, src.Coverage.Detail, test.want)
+		}
+	}
+}
+
 func TestLegacyReadErrorsArePublicAndIdempotent(t *testing.T) {
 	const private = "/private/project/.agent-mail"
 	rawDetail := "thread open failed: base root not found at " + private
