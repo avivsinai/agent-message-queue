@@ -92,7 +92,7 @@ func inboxMessages(t *testing.T, root, agent string) []format.Message {
 
 // A moved builder must not create a second candidate for its old assignment.
 func TestHandoffRefusesAfterAssignmentMoved(t *testing.T) {
-	root := initializedSendMailboxRoot(t, "lead", "first", "second", "carol")
+	root := initializedSendMailboxRoot(t, "lead", "first", "second", "third", "carol")
 	card := &generationCard{status: "open"}
 	assigned, err := generationCommand(t, root, card, "assign", "demo-v32g", "--to", "first", "--body", "Build.")
 	if err != nil {
@@ -102,21 +102,31 @@ func TestHandoffRefusesAfterAssignmentMoved(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stop, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "first"), moved.Notice+".md"))
+	latest, err := generationCommand(t, root, card, "move", "demo-v32g", "--to", "third", "--reason", "Transfer again", "--expect", moved.Opener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settlement, err := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "second"), latest.Settlement+".md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	var runErr error
-	_, stderr := captureOutput(t, func() error {
-		runErr = runHandoff([]string{"--root", root, "--me", "first", "--bead", "demo-v32g", "--to", "carol", "--commit", handoffTestCommit, "--body", "stale candidate"})
-		return runErr
-	})
-	if GetExitCode(runErr) != ExitActionRequired || !strings.Contains(runErr.Error(), "second") || !strings.Contains(runErr.Error(), stop.Header.Created) {
-		t.Fatalf("stale handoff error = %v (exit %d), want current assignee and move time", runErr, GetExitCode(runErr))
-	}
-	if len(inboxMessages(t, root, "carol")) != 0 || len(inboxMessages(t, root, "lead")) != 0 {
-		t.Fatalf("stale handoff wrote a review or notice; stderr=%q", stderr)
+	for _, selector := range []string{"--bead", "--id"} {
+		value := "demo-v32g"
+		if selector == "--id" {
+			value = assigned.Opener
+		}
+		var runErr error
+		_, stderr := captureOutput(t, func() error {
+			runErr = runHandoff([]string{"--root", root, "--me", "first", selector, value, "--to", "carol", "--commit", handoffTestCommit, "--body", "stale candidate"})
+			return runErr
+		})
+		if GetExitCode(runErr) != ExitActionRequired || !strings.Contains(runErr.Error(), "third") || !strings.Contains(runErr.Error(), settlement.Header.Created) {
+			t.Fatalf("%s stale handoff error = %v (exit %d), want current assignee and latest move time", selector, runErr, GetExitCode(runErr))
+		}
+		if len(inboxMessages(t, root, "carol")) != 0 || len(inboxMessages(t, root, "lead")) != 0 {
+			t.Fatalf("%s stale handoff wrote a review or notice; stderr=%q", selector, stderr)
+		}
 	}
 }
 
@@ -251,6 +261,47 @@ func TestHandoffRefusalsAndReruns(t *testing.T) {
 			}
 			if count(t, root, "carol") != 1 || count(t, root, "alice") != 1 {
 				t.Fatal("a rerun sent a message again")
+			}
+		}},
+		{"linked requests keep separate retry identities", func(t *testing.T) {
+			root, request := handoffFixture(t)
+			second := handoffSend(t, root, "alice", "bob", "todo", "another request")
+			for _, id := range []string{request, second} {
+				var messages = inboxMessages(t, root, "alice")
+				for _, msg := range messages {
+					if msg.Header.ID != id {
+						continue
+					}
+					msg.Header.Thread = format.DispatchThreadID("demo-v32g")
+					msg.Header.Context = map[string]any{format.TaskRefKey: "demo-v32g"}
+					data, err := msg.Marshal()
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, path := range []string{filepath.Join(fsq.AgentInboxNew(root, "bob"), id+".md"), filepath.Join(fsq.AgentOutboxSent(root, "alice"), id+".md")} {
+						if err := os.WriteFile(path, data, 0o600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			firstOut, err := runHandoffAs(t, root, "bob", request, "carol")
+			if err != nil {
+				t.Fatal(err)
+			}
+			secondOut, err := runHandoffAs(t, root, "bob", second, "carol")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(secondOut, ": already sent") {
+				t.Fatalf("second request reused first review: %q; first %q", secondOut, firstOut)
+			}
+			retryOut, err := runHandoffAs(t, root, "bob", request, "carol")
+			if err != nil || strings.Count(retryOut, ": already sent\n") != 2 {
+				t.Fatalf("retry = %q, err %v", retryOut, err)
+			}
+			if count(t, root, "carol") != 2 {
+				t.Fatalf("reviews = %d, want two", count(t, root, "carol"))
 			}
 		}},
 		{"a run that stopped after the review is completed by the rerun", func(t *testing.T) {

@@ -185,6 +185,24 @@ func runHandoff(args []string) error {
 	}
 	mine := thread.Participant{Session: scanRoot.Session, Handle: me}
 	ob, err := findOwedRequest(scan.Entries, red.Obligations, request, mine)
+	if err != nil && request != "" {
+		for _, candidate := range red.Obligations {
+			if candidate.Opener.ID != request || candidate.Owner != mine || !candidate.Closed {
+				continue
+			}
+			item, ok, parseErr := format.ParseTaskRef(candidate.Opener.Context)
+			if parseErr != nil || !ok {
+				continue
+			}
+			history, collectErr := thread.CollectAll([]thread.ScanRoot{scanRoot}, time.Time{}, nil, nil)
+			if collectErr != nil {
+				return collectErr
+			}
+			if assignmentErr := checkHandoffAssignment(history.Entries, me, item); assignmentErr != nil {
+				return assignmentErr
+			}
+		}
+	}
 	if err != nil {
 		return err
 	}
@@ -216,15 +234,16 @@ func runHandoff(args []string) error {
 	if ob != nil {
 		request = ob.Opener.ID
 	}
-	if bead == "" && ob != nil {
-		bead, _, _ = format.ParseTaskRef(ob.Opener.Context)
+	assignmentItem := bead
+	if assignmentItem == "" && ob != nil {
+		assignmentItem, _, _ = format.ParseTaskRef(ob.Opener.Context)
 	}
-	if bead != "" {
+	if assignmentItem != "" {
 		history, err := thread.CollectAll([]thread.ScanRoot{scanRoot}, time.Time{}, nil, nil)
 		if err != nil {
 			return err
 		}
-		if err := checkHandoffAssignment(history.Entries, me, bead); err != nil {
+		if err := checkHandoffAssignment(history.Entries, me, assignmentItem); err != nil {
 			return err
 		}
 	}
@@ -361,51 +380,52 @@ func lockHandoffs(root *fsq.DeliveryRoot, me string) (func(), error) {
 	}, nil
 }
 
-// checkHandoffAssignment refuses work transferred to another seat, including
-// a bead handoff after the predecessor's original request was closed.
+// checkHandoffAssignment follows authoritative replacements from the caller's
+// settled assignment. A stop notice is optional evidence, never the authority.
 func checkHandoffAssignment(entries []thread.Entry, me, bead string) error {
 	threadID := format.DispatchThreadID(bead)
-	var moved *thread.Entry
-	for i := range entries {
-		e := &entries[i]
-		if e.Thread != threadID || e.FromProject != "" || e.ReplyProject != "" {
-			continue
-		}
-		if e.Kind == format.KindTodo && e.From != me && slices.Equal(e.To, []string{me}) {
-			if ref, ok, err := format.ParseTaskRef(e.Context); err == nil && ok && ref == bead && e.ContextError == "" {
-				moved = nil
-			}
-		}
-		if e.Kind == format.KindStatus && slices.Equal(e.To, []string{me}) &&
-			slices.Contains(e.Labels, "moved") && e.ReplyTo == "" {
-			moved = e
+	var messages []thread.Entry
+	for _, e := range entries {
+		if e.Thread == threadID {
+			messages = append(messages, e)
 		}
 	}
-	if moved == nil {
+	red := thread.ReduceObligations([]thread.ScanRoot{{Root: "."}}, messages, time.Time{}, nil)
+	byID := make(map[string]*thread.Obligation, len(red.Obligations))
+	for _, ob := range red.Obligations {
+		byID[ob.Opener.ID] = ob
+	}
+	var current *thread.Obligation
+	for _, ob := range red.Obligations {
+		if ob.Owner.Handle != me || ob.Owner.Project != "" || ob.Opener.Kind != format.KindTodo || ob.Opener.ContextError != "" || len(ob.Opener.To) != 1 {
+			continue
+		}
+		ref, ok, err := format.ParseTaskRef(ob.Opener.Context)
+		if err == nil && ok && ref == bead && (current == nil || ob.Opener.RawTime.After(current.Opener.RawTime)) {
+			current = ob
+		}
+	}
+	if current == nil || !current.Closed {
 		return nil
 	}
-	for i := range entries {
-		e := &entries[i]
-		if e.Kind != format.KindDecision || len(moved.Refs) == 0 ||
-			len(e.Refs) == 0 || e.Refs[len(e.Refs)-1] != moved.Refs[len(moved.Refs)-1] ||
-			e.Thread != threadID || e.ReplyTo != "" || e.ReplyProject != "" ||
-			!slices.Contains(e.Labels, thread.SettledThrough) {
-			continue
+	movedAt := current.ClosedBy.Created
+	seen := map[string]bool{}
+	for {
+		successor, _ := thread.ReplacementID(current.Opener, current.ClosedBy)
+		if successor == "" || seen[successor] {
+			break
 		}
-		successor, _ := e.Context[thread.SupersededBy].(string)
-		for j := range entries {
-			next := &entries[j]
-			if next.ID != successor || next.Kind != format.KindTodo || next.FromProject != "" ||
-				next.ReplyProject != "" || len(next.To) != 1 {
-				continue
-			}
-			ref, ok, err := format.ParseTaskRef(next.Context)
-			if err == nil && ok && ref == bead && next.ContextError == "" {
-				return ActionRequiredError("work item %s moved from %s to %s at %s; stop this handoff and send %s your branch and worktree", bead, me, next.To[0], moved.Created, next.To[0])
-			}
+		seen[successor] = true
+		next := byID[successor]
+		if next == nil || !thread.ValidSuccessor(current.Opener, next.Opener) {
+			break
 		}
+		current, movedAt = next, current.ClosedBy.Created
 	}
-	return nil
+	if current.Owner.Handle == me {
+		return nil
+	}
+	return ActionRequiredError("work item %s moved from %s to %s at %s; stop this handoff and send %s your branch and worktree", bead, me, current.Owner.Handle, movedAt, current.Owner.Handle)
 }
 
 // findOwedRequest returns the open obligation of the opener id that mine
