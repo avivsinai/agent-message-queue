@@ -173,6 +173,113 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 	t.Fatalf("trace does not contain withdrawal marker: %s", stdout)
 }
 
+func TestThreadSettleAllRequestersIsDryRunUntilYes(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	root, openers := buildOwnerWithdrawalFixture(t)
+	// A different requester in another thread and another seat's ask keep
+	// bulk withdrawal from reusing one requester or owner for the whole root.
+	extra := openers[1]
+	extra.id = settleTestID(time.Now().UTC().Add(-2*time.Hour), 0, "pid_other_requester")
+	extra.from, extra.to = "gamma", "beta"
+	writeSettleTestOpener(t, root, extra, "p2p/beta__gamma")
+	otherOwner := openers[2]
+	otherOwner.id = settleTestID(time.Now().UTC().Add(-2*time.Hour), 0, "pid_other_owner")
+	otherOwner.from, otherOwner.to = "alpha", "gamma"
+	writeSettleTestOpener(t, root, otherOwner, "p2p/alpha__gamma")
+
+	preview, errout := captureOutput(t, func() error {
+		return runThread([]string{"settle", "--root", root, "--me", "user", "--owed-by", "beta", "--all-requesters", "--reason", "seat retired"})
+	})
+	for _, id := range []string{openers[0].id, extra.id} {
+		if !strings.Contains(preview, id) {
+			t.Fatalf("dry run omits %s: %s", id, preview)
+		}
+	}
+	if errout != "" || !strings.Contains(preview, "p2p/alpha__beta") || !strings.Contains(preview, "p2p/beta__gamma") || strings.Contains(preview, otherOwner.id) {
+		t.Fatalf("bulk dry-run selection: %s; stderr: %s", preview, errout)
+	}
+	files, err := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, "beta"), "*.md"))
+	if err != nil || len(files) != 2 {
+		t.Fatalf("dry run wrote a withdrawal: %d files, %v", len(files), err)
+	}
+
+	written, errout := captureOutput(t, func() error {
+		return runThread([]string{"settle", "--root", root, "--me", "user", "--owed-by", "beta", "--all-requesters", "--yes", "--reason", "seat retired"})
+	})
+	if errout != "" || !strings.Contains(written, openers[0].id) || !strings.Contains(written, extra.id) {
+		t.Fatalf("bulk write results: %s; stderr: %s", written, errout)
+	}
+	stdout, _ := captureOutput(t, func() error {
+		return runThread([]string{"open", "--root", root, "--json", "--max-age", "336h"})
+	})
+	var remaining threadOpenResult
+	if err := json.Unmarshal([]byte(stdout), &remaining); err != nil {
+		t.Fatal(err)
+	}
+	var betaOpen, otherOwnerOpen int
+	for _, ob := range remaining.Obligations {
+		if ob.OwedBy.Handle == "beta" {
+			betaOpen++
+		}
+		if ob.Opener.ID == otherOwner.id {
+			otherOwnerOpen++
+		}
+	}
+	if betaOpen != 0 || otherOwnerOpen != 1 {
+		t.Fatalf("bulk withdrawal left selected=%d other owner=%d: %s", betaOpen, otherOwnerOpen, stdout)
+	}
+	for _, requester := range []string{"alpha", "gamma"} {
+		var found bool
+		for _, path := range []string{fsq.AgentInboxNew(root, "beta"), fsq.AgentOutboxSent(root, "user")} {
+			matches, err := filepath.Glob(filepath.Join(path, "*.md"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, match := range matches {
+				raw, err := os.ReadFile(match)
+				if err != nil {
+					t.Fatal(err)
+				}
+				msg, err := format.ParseMessage(raw)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if msg.Header.Context["settled_for"] == requester && msg.Header.Context["settlement_reason"] == "seat retired" {
+					found = true
+				}
+			}
+		}
+		if !found {
+			t.Fatalf("no withdrawal evidence for %s", requester)
+		}
+	}
+}
+
+func writeSettleTestOpener(t *testing.T, root string, opener testOpener, threadID string) {
+	t.Helper()
+	created, err := time.Parse(time.RFC3339Nano, opener.created)
+	if err != nil {
+		t.Fatal(err)
+	}
+	message := format.Message{Header: format.Header{
+		Schema: format.CurrentSchema, ID: opener.id, From: opener.from, To: []string{opener.to},
+		Thread: threadID, Subject: opener.subject, Created: created.Format(time.RFC3339Nano),
+		Priority: format.PriorityNormal, Kind: opener.kind,
+	}}
+	raw, err := message.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{
+		filepath.Join(fsq.AgentInboxNew(root, opener.to), opener.id+".md"),
+		filepath.Join(fsq.AgentOutboxSent(root, opener.from), opener.id+".md"),
+	} {
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestThreadSettleRejectsSeatRequesterOverride(t *testing.T) {
 	t.Setenv("AM_ME", "beta")
 	err := runThread([]string{"settle", "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0", "--reason", "not an owner"})

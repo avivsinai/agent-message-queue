@@ -134,6 +134,8 @@ type Problem struct {
 	Text     string     `json:"text"`
 	// summary puts the reply deadline and subject ahead of routing detail.
 	summary string
+	// unattributed is typed account state, never inferred from the raw key.
+	unattributed bool
 	// noticeText overrides Text for floor mail notices when check --json
 	// retains a fuller list than the short message body should carry.
 	noticeText       string
@@ -257,7 +259,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			// disabled has no source error of its own.
 			continue
 		}
-		text := fmt.Sprintf("source %s did not read: %s; the board may miss its cards", src.Name, clean(sourceGap(src).Gap))
+		text := fmt.Sprintf("source %s did not read: %s; the board may miss its cards", src.Name, clean(sourceGap(publicNativeSource(src)).Gap))
 		problems = append(problems, Problem{Kind: ProblemSourceFailed, Source: src.Name, Text: text})
 	}
 	problems = append(problems, accountNearCap(m, now)...)
@@ -915,18 +917,32 @@ func overdueAge(d time.Duration) string {
 // ownerWithdrawalAction copies the command for the permitted project owner.
 // Silence selects the advice only; the withdrawal itself is named for the
 // original requester and bound to the silent seat on multi-recipient requests.
+// Three or more silent asks select the dry-run-first, all-requester withdrawal.
 // The board does not infer that the seat is dead or run any obligation action
 // on its own.
 func ownerWithdrawalAction(key string, st Station, asks []openWorkAsk) string {
 	if key == "" {
 		return ""
 	}
-	for _, ask := range asks {
-		if ask.Key == key && participantMatchesSeat(ask.Owner, st) && ask.Thread != "" && ask.Requester != "" && filepath.IsAbs(ask.root) && !hasControl(ask.root) {
-			return "; withdraw (owner): " + projectCommand(ask.root, ask.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--requester", ask.Requester, "--thread", ask.Thread, "--owed-by", ask.Owner.Handle, "--older-than", "0", "--reason", "<reason>"}) + " (" + projectFolderHint + ")"
+	count := 0
+	var selected *openWorkAsk
+	for i := range asks {
+		ask := &asks[i]
+		if participantMatchesSeat(ask.Owner, st) && ask.Thread != "" && ask.Requester != "" && filepath.IsAbs(ask.root) && !hasControl(ask.root) {
+			count++
+			if ask.Key == key {
+				selected = ask
+			}
 		}
 	}
-	return ""
+	if selected == nil {
+		return ""
+	}
+	if count >= 3 {
+		command := projectCommand(selected.root, selected.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--owed-by", selected.Owner.Handle, "--all-requesters", "--reason", "<reason>"})
+		return "; withdraw all (owner): " + command + " (dry run; append --yes to write)"
+	}
+	return "; withdraw (owner): " + projectCommand(selected.root, selected.Owner.Session, reservedHuman, []string{"amq", "thread", "settle", "--me", "user", "--requester", selected.Requester, "--thread", selected.Thread, "--owed-by", selected.Owner.Handle, "--older-than", "0", "--reason", "<reason>"}) + " (" + projectFolderHint + ")"
 }
 
 func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards map[string]*Card, cfg Config, now time.Time) []Problem {
