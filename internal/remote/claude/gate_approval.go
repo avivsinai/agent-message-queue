@@ -125,14 +125,14 @@ func (g *gateApproval) deny(reason string, now time.Time) (bool, bool, string) {
 	return true, false, reason
 }
 
-// answer consumes the already-resolved dialog. handled is false only when the
-// gate is now disabled, so the receiver's ordinary permission choice stands.
+// answer consumes private owner proof. handled is false only when the gate is
+// now disabled, so the receiver's ordinary permission choice stands.
 func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowed bool, reason string) {
 	if g.request.StatusAt(now) == actiongate.Expired {
 		return g.deny("one-way approval expired; retry the tool", now)
 	}
 	if opt.Deny {
-		auth, err := g.scope.Store().ResolveOwner(g.request.ID, g.identity.ToolCallID, now)
+		auth, err := g.scope.Store().ResolveOwnerPrivate(g.request.ID, g.identity.ToolCallID, now)
 		if err != nil || auth.Decision != gate.Deny {
 			return g.deny("owner denial could not be verified", now)
 		}
@@ -162,7 +162,7 @@ func (g *gateApproval) answer(opt dialog.Option, now time.Time) (handled, allowe
 	if err != nil || fingerprint != g.request.Fingerprint {
 		return g.deny("one-way policy or repository changed; retry the tool", now)
 	}
-	auth, err := g.scope.Store().ResolveOwner(g.request.ID, g.identity.ToolCallID, now)
+	auth, err := g.scope.Store().ResolveOwnerPrivate(g.request.ID, g.identity.ToolCallID, now)
 	if err != nil {
 		return g.deny("owner decision could not be verified", now)
 	}

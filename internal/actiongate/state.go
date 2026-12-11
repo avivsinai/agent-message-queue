@@ -76,6 +76,7 @@ type Request struct {
 	DialogBinding        string `json:"dialog_binding,omitempty"`
 	DialogID             string `json:"dialog_id,omitempty"`
 	DialogDigest         string `json:"dialog_digest,omitempty"`
+	PrivateDecision      bool   `json:"private_decision,omitempty"`
 }
 
 // Attempt is the audit record for one execution attempt. It never contains

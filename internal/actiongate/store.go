@@ -199,7 +199,7 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 					}
 				}
 			} else {
-				proof, err := readOwnerDecision(selected.DialogBinding, selected.DialogID, selected.ID, selected.ToolCallID)
+				proof, err := readOwnerDecisionForRequest(*selected)
 				if err == nil {
 					err = validateOwnerDecisionForRequest(proof, *selected)
 				}
@@ -501,6 +501,16 @@ func (s *Store) BindDialog(requestID, toolCallID, bindingName string, req dialog
 // reserves this harness tool call in the same state transaction.
 // A timeout, missing answer, wrong channel, or wrong tool call is a denial.
 func (s *Store) ResolveOwner(requestID, toolCallID string, now time.Time) (Authorization, error) {
+	return s.resolveOwner(requestID, toolCallID, false, now)
+}
+
+// ResolveOwnerPrivate requires decisions/ proof on the first resolution.
+// Legacy resolved/ proof is never sufficient for a new receiver decision.
+func (s *Store) ResolveOwnerPrivate(requestID, toolCallID string, now time.Time) (Authorization, error) {
+	return s.resolveOwner(requestID, toolCallID, true, now)
+}
+
+func (s *Store) resolveOwner(requestID, toolCallID string, requirePrivate bool, now time.Time) (Authorization, error) {
 	if now.IsZero() || !validID(toolCallID) {
 		return denied("invalid tool-call metadata")
 	}
@@ -511,7 +521,7 @@ func (s *Store) ResolveOwner(requestID, toolCallID string, now time.Time) (Autho
 			return fmt.Errorf("approval and tool call do not match")
 		}
 		var err error
-		auth, err = s.resolveOwnerState(state, r, now)
+		auth, err = s.resolveOwnerState(state, r, requirePrivate, now)
 		return err
 	}); err != nil {
 		log.Printf("actiongate: owner resolution failed: %v", err)
@@ -523,11 +533,11 @@ func (s *Store) ResolveOwner(requestID, toolCallID string, now time.Time) (Autho
 // resolveOwnerState records a new resolution once. An identical replay of an
 // already-applied board decision returns the active reservation without
 // adding an execution or an audit entry.
-func (s *Store) resolveOwnerState(state *State, r Request, now time.Time) (Authorization, error) {
+func (s *Store) resolveOwnerState(state *State, r Request, requirePrivate bool, now time.Time) (Authorization, error) {
 	if !gate.PermissionModeAsks(r.PermissionMode) {
 		return denyNoPromptApproval(state, r, r.ToolCallID, now)
 	}
-	proof, err := readOwnerDecision(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID)
+	proof, err := readOwnerDecisionMode(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID, requirePrivate || r.PrivateDecision)
 	if err == nil {
 		err = validateOwnerDecisionForRequest(proof, r)
 	}
@@ -571,6 +581,7 @@ func (s *Store) resolveOwnerState(state *State, r Request, now time.Time) (Autho
 		return Authorization{}, fmt.Errorf("approval state conflicts with the dialog resolution")
 	}
 	r.DecidedAt, r.EvidenceChannel = at(proof.At), proof.Channel
+	r.PrivateDecision = proof.Private
 	r.OwnerKeyDigest, r.OwnerChannel = proof.OwnerKeyDigest, proof.OwnerChannel
 	r.OwnerProofBy = proof.OwnerProofBy
 	r.LinkCredentialDigest, r.LinkDocumentDigest = proof.LinkCredentialDigest, proof.LinkDocumentDigest

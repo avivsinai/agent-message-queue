@@ -197,6 +197,27 @@ func TestApprovalRefusalReasonFitsAuditAndOmitsPath(t *testing.T) {
 	}
 }
 
+func TestPrivateResolutionDoesNotFallBackToResolved(t *testing.T) {
+	s := newTestStore(t)
+	call := classified("private-resolution-required")
+	first, err := s.Prepare(call, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := openDialog(t, s, call, first.RequestID, dialog.ByBuzz, testTime.Add(time.Second))
+	id := mustDialogID(t, s, first.RequestID)
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dialog.Resolve(dir, dialog.Resolved{ID: id, Outcome: dialog.OutcomeAllowed, Label: "Allow once", By: dialog.ByBuzz, At: testTime.Add(2 * time.Second)}); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := s.ResolveOwnerPrivate(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second))
+	if err == nil || auth.Decision != gate.Deny {
+		t.Fatalf("resolved outcome replaced private proof: %+v, %v", auth, err)
+	}
+}
+
 func TestResolveOwnerRefusalOmitsEvidencePath(t *testing.T) {
 	s := newTestStore(t)
 	call := classified("resolution-path-refusal")

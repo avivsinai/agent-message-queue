@@ -23,6 +23,7 @@ type ownerDecision struct {
 	OwnerChannel         string
 	OwnerProofBy         string
 	DecisionLabel        string
+	Private              bool
 	LinkCredentialDigest string
 	LinkDocumentDigest   string
 }
@@ -79,7 +80,15 @@ func validateOwnerDecisionForRequest(proof ownerDecision, request Request) error
 	return nil
 }
 
+func readOwnerDecisionForRequest(request Request) (ownerDecision, error) {
+	return readOwnerDecisionMode(request.DialogBinding, request.DialogID, request.ID, request.ToolCallID, request.PrivateDecision)
+}
+
 func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (ownerDecision, error) {
+	return readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID, false)
+}
+
+func readOwnerDecisionMode(bindingName, dialogID, requestID, toolCallID string, requirePrivate bool) (ownerDecision, error) {
 	dir, err := dialog.DirRead(bindingName)
 	if err != nil {
 		return ownerDecision{}, err
@@ -96,6 +105,9 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 		return ownerDecision{}, err
 	}
 	resolved := &evidence
+	if !found && requirePrivate {
+		return ownerDecision{}, fmt.Errorf("%w: private owner decision is missing", fs.ErrNotExist)
+	}
 	if !found {
 		// State written before decisions/ used the visible resolution as proof.
 		// New requests never take this path; the mirror can move that outcome
@@ -123,7 +135,7 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 	default:
 		return ownerDecision{}, fmt.Errorf("%w: dialog result is not an owner approval choice", errOwnerEvidenceMalformed)
 	}
-	proof := ownerDecision{Approved: approved, At: resolved.At, Dialog: request, DecisionLabel: resolved.Label}
+	proof := ownerDecision{Approved: approved, At: resolved.At, Dialog: request, DecisionLabel: resolved.Label, Private: found}
 	switch resolved.By {
 	case dialog.ByBuzz:
 		// Owner is installed only after an authenticated owner command in this
