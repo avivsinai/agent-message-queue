@@ -99,14 +99,29 @@ func TestPiInputPromptVisible(t *testing.T) {
 }
 
 func TestPiNativeReadyReportReleasesInputWait(t *testing.T) {
-	cfg := &wakeConfig{piBridgeLivenessRead: func(time.Time) (wakePiBridgeLiveness, bool) {
-		return wakePiBridgeLiveness{
-			PID: os.Getpid(), Generation: "generation", Surface: "tui", Doorbell: true,
-		}, true
-	}}
-	ready, err := cfg.piInputPromptReady()
-	if err != nil || !ready {
-		t.Fatalf("model-ready native report: ready=%v err=%v", ready, err)
+	for _, test := range []struct {
+		name  string
+		live  wakePiBridgeLiveness
+		ready bool
+	}{
+		{name: "model ready", live: wakePiBridgeLiveness{PID: os.Getpid(), Generation: "generation", Surface: "tui", Doorbell: true}, ready: true},
+		{name: "model not ready", live: wakePiBridgeLiveness{PID: os.Getpid(), State: piBridgeLivenessNotReady}},
+		{name: "process identity changed", live: wakePiBridgeLiveness{PID: os.Getpid(), ProcessStart: "different-process", Generation: "generation", Surface: "tui", Doorbell: true}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Setenv("TMUX", "")
+			t.Setenv("TMUX_PANE", "")
+			cfg := &wakeConfig{piBridgeLivenessRead: func(time.Time) (wakePiBridgeLiveness, bool) {
+				return test.live, true
+			}}
+			ready, err := cfg.piInputPromptReady()
+			if ready != test.ready {
+				t.Fatalf("native report readiness = %v, want %v (err=%v)", ready, test.ready, err)
+			}
+			if test.ready && err != nil {
+				t.Fatalf("ready native report: %v", err)
+			}
+		})
 	}
 }
 
