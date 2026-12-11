@@ -229,6 +229,32 @@ func ensureModelTaskProjection(byID map[modelTaskKey]*modelTaskProjection, key m
 	return projection
 }
 
+func modelEventJoinScopes(event modelEvent) []modelEventScope {
+	if len(event.scopes) > 0 {
+		return event.scopes
+	}
+	root := event.root
+	if root == "" {
+		root = event.namespace
+	}
+	return []modelEventScope{{root: root}}
+}
+
+func joinedModelTaskProjection(byID map[modelTaskKey]*modelTaskProjection, retained map[modelTaskKey]bool, event modelEvent, late, requireSHA bool) *modelTaskProjection {
+	for _, scope := range modelEventJoinScopes(event) {
+		key := modelTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
+		projection := byID[key]
+		if projection == nil || late && !retained[key] && !retained[projection.fixOf] {
+			continue
+		}
+		if requireSHA && (projection.task.SHA == nil || event.sha != *projection.task.SHA) {
+			continue
+		}
+		return projection
+	}
+	return nil
+}
+
 func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, covered bool) ([]ModelTask, []ModelFinding, []retroReviewCycle) {
 	retained := map[modelTaskKey]bool{}
 	for _, event := range events {
@@ -242,49 +268,33 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 		// its fix lineages. Late reviews are checked against each candidate
 		// projection below, so another session's lineage cannot admit them.
 		late := !event.at.Before(window.Until)
-		if late && event.kind != modelEventReviewed && !retained[event.taskKey()] && !retained[event.keyForTask(event.fixOf)] {
+		if late && event.kind != modelEventReviewed && event.kind != modelEventAudited && !retained[event.taskKey()] && !retained[event.keyForTask(event.fixOf)] {
 			continue
 		}
 		if event.kind == modelEventFixOf {
 			s.noteModelEscape(byID, event)
 			continue
 		}
-		if event.kind == modelEventReviewed {
-			joined := false
-			scopes := event.scopes
-			if len(scopes) == 0 {
-				root := event.root
-				if root == "" {
-					root = event.namespace
+		if event.kind == modelEventReviewed || event.kind == modelEventAudited {
+			projection := joinedModelTaskProjection(byID, retained, event, late, event.kind == modelEventAudited)
+			if projection != nil {
+				if event.kind == modelEventReviewed {
+					projection.noteModelReview(s, event)
+				} else {
+					projection.task.Audited = true
 				}
-				scopes = []modelEventScope{{root: root}}
-			}
-			for _, scope := range scopes {
-				key := modelTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
-				projection := byID[key]
-				if projection == nil || late && !retained[key] && !retained[projection.fixOf] {
-					continue
+			} else if !late {
+				// No existing delivery has a copy of this evidence. Preserve the
+				// order diagnosis in its canonical session only.
+				projection = ensureModelTaskProjection(byID, event.taskKey())
+				if event.kind == modelEventReviewed {
+					projection.noteModelReview(s, event)
 				}
-				projection.noteModelReview(s, event)
-				joined = true
-				break
-			}
-			if !joined && !late {
-				// No existing delivery has a copy of this review. Preserve the
-				// review-before-delivery diagnosis in its canonical session only.
-				ensureModelTaskProjection(byID, event.taskKey()).noteModelReview(s, event)
 			}
 			continue
 		}
 		projection := ensureModelTaskProjection(byID, event.taskKey())
-		switch event.kind {
-		case modelEventAudited:
-			if projection.task.SHA != nil && event.sha == *projection.task.SHA {
-				projection.task.Audited = true
-			}
-		case modelEventDelivered:
-			s.noteModelDelivery(byID, projection, event)
-		}
+		s.noteModelDelivery(byID, projection, event)
 	}
 	projections := make([]*modelTaskProjection, 0, len(byID))
 	for _, projection := range byID {

@@ -27,10 +27,10 @@ func modelHistoryDiagnostics(history ModelHistory, events []modelEvent) ([]strin
 	byReason := map[string]int{}
 	missingLineage := map[string]int{}
 	findings := 0
-	reviewedTasks := map[string]bool{}
+	reviewedTasks := map[modelTaskKey]bool{}
 	for _, event := range events {
 		if event.kind == modelEventReviewed && modelTimeInWindow(event.at, history.Report.Window) {
-			reviewedTasks[event.task] = true
+			reviewedTasks[event.taskKey()] = true
 		}
 	}
 	for _, finding := range history.Findings {
@@ -41,7 +41,7 @@ func modelHistoryDiagnostics(history ModelHistory, events []modelEvent) ([]strin
 	deliveredTasks, unattributed := 0, 0
 	for _, task := range history.Tasks {
 		if task.DeliveredAt == nil {
-			if reviewedTasks[task.Task] {
+			if reviewedTasks[task.key] {
 				missingLineage[modelHistoryTaskReason(task)]++
 			}
 			continue
