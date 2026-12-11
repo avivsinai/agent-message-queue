@@ -189,6 +189,40 @@ func TestPublicProjectionLabelsLegacyCodexHome(t *testing.T) {
 	}
 }
 
+func TestPublicProjectionCleansLegacyClaudeVersion(t *testing.T) {
+	raw := "Claude Code 2.1.\x1b]0;legacy\a<script>legacy</script> filesystem"
+	snapshot := Snapshot{Input: Input{Results: []NamedResult{{Name: "claude-tasks", Result: Result{
+		Status: StatusOK, Version: raw,
+	}}}}}
+	model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+	public := publicPathModel(model)
+	if got, want := public.Sources[0].Version, clean(raw); got != want {
+		t.Fatalf("legacy Claude version = %q, want clean value %q", got, want)
+	}
+	if model.Sources[0].Version != raw {
+		t.Fatal("public projection changed the private legacy version")
+	}
+	if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
+		t.Fatal("second projection changed the Claude version")
+	}
+	data, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("<script>")) {
+		t.Fatalf("JSON emitted literal markup: %s", data)
+	}
+	var decoded struct {
+		Sources []SourceView `json:"sources"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := decoded.Sources[0].Version, clean(raw); got != want {
+		t.Fatalf("decoded Claude version = %q, want clean value %q", got, want)
+	}
+}
+
 func TestPublicProjectionIdempotent(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "repo")
 	namespace := filepath.Join(root, ".beads", "beads.db")

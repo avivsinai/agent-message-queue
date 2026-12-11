@@ -156,6 +156,7 @@ func publicPathModel(m Model) Model {
 	m.Usage = publicAccountKeyPaths(m.Usage)
 	m.Sources = append([]SourceView(nil), m.Sources...)
 	for i := range m.Sources {
+		m.Sources[i].Version = clean(m.Sources[i].Version)
 		if m.Sources[i].Name == "codex-goals" {
 			m.Sources[i] = publicCodexSource(m.Sources[i])
 		}

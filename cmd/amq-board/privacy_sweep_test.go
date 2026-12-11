@@ -108,6 +108,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	codexHome := filepath.Join(home, "codex")
 	legacyCodexHome := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
 	legacyAccountHome := filepath.Join(t.TempDir(), "legacy-account-parent", ".codex")
+	legacyClaudeVersion := "Claude Code 2.1.\x1b]0;legacy\a<script>legacy</script> filesystem"
 	if err := os.MkdirAll(claudeHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +228,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			Coverage:     board.Coverage{Unresolved: 1},
 		}},
 		board.NamedResult{Name: "claude-tasks", Result: board.Result{
-			Status: board.StatusDegraded, ObservedAt: now,
+			Status: board.StatusDegraded, ObservedAt: now, Version: legacyClaudeVersion,
 			Coverage:     board.Coverage{Unresolved: 1, Detail: board.UnboundClaudeListGap(claudeHome, unboundList)},
 			Items:        []board.Item{{Source: "claude-tasks", Ref: board.Ref{Kind: "claude-task", ID: "1"}, Namespace: claudeNS, BindingRevision: binding.Revision, Title: "Native task", State: board.StateActive, Structural: true, UpdatedAt: now}},
 			NativeScopes: map[string]board.NativeScope{claudeNS: {Complete: false, BindingRevision: binding.Revision}},
@@ -299,7 +300,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
 		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt", "legacy-codex-home": legacyCodexHome,
-		"legacy-account-home": legacyAccountHome,
+		"legacy-account-home": legacyAccountHome, "claude-version": legacyClaudeVersion,
 	}}
 }
 
