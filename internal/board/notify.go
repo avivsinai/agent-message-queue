@@ -24,6 +24,11 @@ type InputRunner interface {
 	WithInput(io.Reader) Runner
 }
 
+const (
+	dialogOwnerReminderInterval = time.Hour
+	dialogOwnerNoticeLimit      = 3
+)
+
 // NotifyPlan carries an independently resolved live route and the snapshot's
 // store. Sender and Recipients are explicit handles, not ambient seats.
 // Published may hold a just-committed snapshot; Notify uses it only while the
@@ -164,6 +169,22 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				return err
 			}
 		}
+		if !stale {
+			for entry := range delivered {
+				problem, opened, ok := retainedDialogNotice(entry, report.Model)
+				if !ok {
+					continue
+				}
+				for i := range report.Model.Stations {
+					st := &report.Model.Stations[i]
+					if st.Session == problem.Session && st.Handle == problem.Handle && st.Dialog == nil {
+						st.Dialog = &SeatDialog{State: "unconfirmed", OpenedAt: opened}
+						break
+					}
+				}
+				report.Problems = append(report.Problems, problem)
+			}
+		}
 		active := map[string]bool{}
 		seenActiveSilentSeat := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
@@ -179,6 +200,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			sentAt := time.Now()
 			if plan.Now != nil {
 				sentAt = plan.Now()
+			}
+			if problem.Kind == ProblemSeatWaitsOnDialog && pair.To == reservedHuman {
+				if previous, old := delivered[pair]; old && !previous.IsZero() {
+					history := pair
+					history.Incident += "#reminder-" + previous.UTC().Format("20060102T150405.000000000Z")
+					delivered[history] = previous
+				}
 			}
 			delivered[pair] = sentAt
 			return plan.Store.writeDelivered(delivered)
@@ -280,6 +308,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
 				fallthrough
 			case ProblemSeatWaitsOnDialog, ProblemSeatStalled, ProblemNotWorked:
+				if problem.Kind == ProblemSeatWaitsOnDialog {
+					if st, found := stForProblem(report.Model, problem); found {
+						problem.noticeText = dialogInspectionNotice(problem.Text, st)
+					}
+				}
 				localSeat := !problem.ambiguousSession && problem.Session == plan.Session
 				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
@@ -386,20 +419,20 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if !ok {
 					continue
 				}
+				problem.noticeText = dialogInspectionNotice(problem.Text, st)
 				incident := problem.Incident()
 				if dormantProblem(report.Model, problem, now) {
 					active[incident] = true
 					continue
 				}
-				if active[incident] && (slices.Contains(plan.Recipients, reservedHuman) || slices.Contains(plan.Recipients, st.Handle)) {
-					// The ordinary recipient loop already attempted the owner this pass.
+				active[incident] = true
+				pair := plan.deliveredPair(incident, reservedHuman)
+				sentAt, sent := delivered[pair]
+				if dialogOwnerNoticeCount(delivered, incident, reservedHuman) >= dialogOwnerNoticeLimit || sent && (sentAt.IsZero() || now.Before(sentAt.Add(dialogOwnerReminderInterval))) {
 					continue
 				}
-				active[incident] = true
-				if _, sent := delivered[plan.deliveredPair(incident, reservedHuman)]; !sent {
-					if err := deliver(problem, plan.deliveredPair(incident, reservedHuman), false); err != nil {
-						failures = append(failures, err)
-					}
+				if err := deliver(problem, pair, false); err != nil {
+					failures = append(failures, err)
 				}
 			}
 			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
@@ -425,7 +458,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					}
 					continue
 				}
-				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[dialogBaseIncident(entry.Incident)] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
 					delete(delivered, entry)
 					changed = true
 				}

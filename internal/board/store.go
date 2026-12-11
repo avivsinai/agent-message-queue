@@ -1489,6 +1489,26 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			known[id] = status
 		}
 		a.Input.Known = known
+		delivered, deliveredErr := s.readDelivered()
+		if deliveredErr != nil {
+			return deliveredErr
+		}
+		for i := range a.Input.Results {
+			if a.Input.Results[i].Name != "amq" {
+				continue
+			}
+			a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
+			previousModel := state.ProjectCheck(a.Input.Config, a.Input.Now, Freshness{})
+			var previous []RosterEntry
+			for _, old := range state.Input.Results {
+				if old.Name != "amq" {
+					continue
+				}
+				previous = slices.Clone(old.Result.Roster)
+				break
+			}
+			retainDialogIncidents(previous, previousModel.Stations, a.Input.Results[i].Result.Roster, delivered)
+		}
 		state.Input = a.Input
 		// The manual sync publishes next's view beside the watch's stored
 		// one. mergePublishedUsage picks the published spend side,

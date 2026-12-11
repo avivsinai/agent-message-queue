@@ -480,6 +480,13 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 			}
 		}
 		st.Dialog = d
+		if a.RetainedDialog {
+			d.State = "unconfirmed"
+			st.DialogMay = "may still show a prompt" + dialogguard.Bracket(d.What) + "; its marker disappeared without later seat activity"
+			if !d.OpenedAt.IsZero() {
+				st.DialogMay += ", opened " + age(now.Sub(d.OpenedAt)) + " ago"
+			}
+		}
 		if d.State == "open" {
 			// The table's first row: a confirmed prompt outranks every
 			// other state rule.
