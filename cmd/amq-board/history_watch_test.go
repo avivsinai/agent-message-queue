@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -132,6 +133,37 @@ func TestWatchHistoryReportsRecoveryErrorAfterCancellation(t *testing.T) {
 	scheduler.history(ctx)
 	if !strings.Contains(messages.String(), "history view is invalid") || !strings.Contains(messages.String(), context.Canceled.Error()) {
 		t.Fatalf("cancellation discarded the recovery error: %q", messages.String())
+	}
+}
+
+type historyNilCauseError struct{}
+
+func (historyNilCauseError) Error() string { return "nil cause" }
+func (historyNilCauseError) Unwrap() error { return nil }
+
+type historyEmptyJoinError struct{}
+
+func (historyEmptyJoinError) Error() string   { return "empty join" }
+func (historyEmptyJoinError) Unwrap() []error { return nil }
+
+func TestHistoryCancellationOnly(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{name: "plain cancellation", err: context.Canceled, want: true},
+		{name: "wrapped cancellation", err: fmt.Errorf("history: %w", context.Canceled), want: true},
+		{name: "joined recovery error", err: errors.Join(context.Canceled, errors.New("bad")), want: false},
+		{name: "deadline", err: context.DeadlineExceeded, want: false},
+		{name: "nil cause leaf", err: historyNilCauseError{}, want: false},
+		{name: "empty join leaf", err: historyEmptyJoinError{}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := historyCancellationOnly(tc.err); got != tc.want {
+				t.Fatalf("historyCancellationOnly(%v) = %t, want %t", tc.err, got, tc.want)
+			}
+		})
 	}
 }
 

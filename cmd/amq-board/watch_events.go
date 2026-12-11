@@ -752,7 +752,11 @@ func historyCancellationOnly(err error) bool {
 		return true
 	}
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		for _, part := range joined.Unwrap() {
+		parts := joined.Unwrap()
+		if len(parts) == 0 {
+			return errors.Is(err, context.Canceled)
+		}
+		for _, part := range parts {
 			if !historyCancellationOnly(part) {
 				return false
 			}
@@ -760,7 +764,11 @@ func historyCancellationOnly(err error) bool {
 		return true
 	}
 	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		return historyCancellationOnly(wrapped.Unwrap())
+		cause := wrapped.Unwrap()
+		if cause == nil {
+			return errors.Is(err, context.Canceled)
+		}
+		return historyCancellationOnly(cause)
 	}
 	return errors.Is(err, context.Canceled)
 }
