@@ -1,7 +1,6 @@
 package actiongate
 
 import (
-	"strings"
 	"testing"
 	"time"
 
@@ -39,7 +38,7 @@ func TestSessionScopedOwnerChoiceCannotApproveOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(time.Second))
-	if err == nil || auth.Decision == gate.Allow || !strings.Contains(err.Error(), "allow-once") {
+	if err == nil || auth.Decision != gate.Deny || auth.Reason != "owner decision could not be verified" {
 		t.Fatalf("session choice became exact approval: %+v, %v", auth, err)
 	}
 }
