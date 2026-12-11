@@ -98,7 +98,8 @@ func resolveClaudeHomeContainer(state Snapshot, ref string) (string, error) {
 			for namespace := range result.Result.NativeScopes {
 				var key [2]string
 				if json.Unmarshal([]byte(namespace), &key) == nil && claudeBindingRef(claudeHomeRefSource, key[0]) == ref {
-					return "", errors.New("this ID is from an older board version; run amq-board --html and use its current Claude binding command")
+					current := publicClaudeBindingRef(state.labelKey, claudeHomeRefSource, key[0])
+					return "", errors.New("this ID is from an older board version; use current Claude home reference " + current)
 				}
 			}
 		}

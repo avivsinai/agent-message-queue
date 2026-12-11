@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,42 @@ func TestLabelKeyLossRotatesLabelsWithoutUnsaltedFallback(t *testing.T) {
 	}
 	if got, ok := second.ResolvePublicMessageKey(raw); !ok || got != raw {
 		t.Fatalf("raw private value did not survive key loss: %q, %v", got, ok)
+	}
+}
+
+func TestPublicMessageHitCostDoesNotGrowWithMessageCount(t *testing.T) {
+	for _, mode := range []string{"raw", "indexed"} {
+		t.Run(mode, func(t *testing.T) {
+			var smallAllocations float64
+			for i, count := range []int{1000, 10000} {
+				messages := make(map[string]Message, count)
+				for n := range count {
+					key := fmt.Sprintf("/r/root-%d#message-%d", n, n)
+					messages[key] = Message{Key: key, ID: fmt.Sprintf("message-%d", n)}
+				}
+				state := withLabelKeySnapshot(Snapshot{Messages: messages}, testLabelKey)
+				state.evidence = &messageSource{publicKeys: publicMessageKeyIndex(messages, testLabelKey)}
+				raw := "/r/root-0#message-0"
+				current := publicMessageKey(raw, testLabelKey)
+				allocations := testing.AllocsPerRun(50, func() {
+					var resolved string
+					var ok bool
+					if mode == "raw" {
+						resolved, ok = resolvePublicMessageKey(messages, raw, testLabelKey)
+					} else {
+						resolved, ok = state.ResolvePublicMessageKey(current)
+					}
+					if !ok || resolved != raw {
+						t.Fatalf("%s resolution failed: %q, %v", mode, resolved, ok)
+					}
+				})
+				if i == 0 {
+					smallAllocations = allocations
+				} else if allocations > smallAllocations {
+					t.Fatalf("%s hit allocations grew from %v at 1k to %v at 10k", mode, smallAllocations, allocations)
+				}
+			}
+		})
 	}
 }
 

@@ -78,10 +78,12 @@ func TestClaudeBindingRefusesRetiredHomeReference(t *testing.T) {
 	commitUnboundClaudeList(t, store, projectID, home, fixtureClaudeList)
 	legacyHome := claudeBindingRef(claudeHomeRefSource, home)
 	listRef := claudeBindingRef(claudeTasksSource, fixtureClaudeList)
-	if legacyHome == publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home) {
+	currentHome := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home)
+	if legacyHome == currentHome {
 		t.Fatal("retired and current home references must differ")
 	}
-	if _, err := store.BindClaudeList(context.Background(), legacyHome, listRef, false); err == nil || err.Error() != "this ID is from an older board version; run amq-board --html and use its current Claude binding command" {
+	wantError := "this ID is from an older board version; use current Claude home reference " + currentHome
+	if _, err := store.BindClaudeList(context.Background(), legacyHome, listRef, false); err == nil || err.Error() != wantError {
 		t.Fatalf("retired home reference error = %v", err)
 	}
 	state, err := store.Read()
@@ -90,6 +92,23 @@ func TestClaudeBindingRefusesRetiredHomeReference(t *testing.T) {
 	}
 	if len(state.ClaudeLists) != 0 {
 		t.Fatalf("retired reference wrote a binding: %+v", state.ClaudeLists)
+	}
+	key, err := store.BindClaudeList(context.Background(), currentHome, listRef, false)
+	if err != nil {
+		t.Fatalf("printed current reference did not bind: %v", err)
+	}
+	if _, err := store.BindClaudeList(context.Background(), legacyHome, listRef, true); err == nil || err.Error() != wantError {
+		t.Fatalf("retired unbind reference error = %v", err)
+	}
+	state, err = store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := state.ClaudeLists[key]; !ok {
+		t.Fatal("retired unbind reference removed the current binding")
+	}
+	if _, err := store.BindClaudeList(context.Background(), currentHome, listRef, true); err != nil {
+		t.Fatalf("printed current reference did not unbind: %v", err)
 	}
 }
 

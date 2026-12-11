@@ -96,26 +96,13 @@ func (s Snapshot) PublicMessageKeyError(key string) error {
 	return fmt.Errorf("message not found: %s", key)
 }
 
-func retiredPublicMessageInput(messages map[string]Message, key string) bool {
-	for raw := range messages {
-		legacy := legacyPublicMessageKey(raw)
-		if !opaquePublicMessageKey(raw) && legacy != raw && legacy == key {
-			return true
-		}
-	}
-	return false
-}
-
 func resolvePublicMessageKey(messages map[string]Message, key string, labelKey []byte) (string, bool) {
-	if retiredPublicMessageInput(messages, key) {
-		return "", false
-	}
 	if _, ok := messages[key]; ok && !opaquePublicMessageKey(key) {
 		return key, true
 	}
 	match := ""
 	for raw := range messages {
-		if publicMessageKey(raw, labelKey) != key {
+		if opaquePublicMessageKey(raw) || publicMessageKey(raw, labelKey) != key {
 			continue
 		}
 		if match != "" {
@@ -123,21 +110,26 @@ func resolvePublicMessageKey(messages map[string]Message, key string, labelKey [
 		}
 		match = raw
 	}
-	return match, match != ""
+	if match != "" {
+		if _, ambiguous := messages[key]; ambiguous && opaquePublicMessageKey(key) {
+			return "", false
+		}
+		return match, true
+	}
+	return "", false
 }
 
 // ResolvePublicMessageKey returns the exact private key for a raw or printed
 // public key. Unknown and ambiguous references fail closed.
 func (s Snapshot) ResolvePublicMessageKey(key string) (string, bool) {
-	if retiredPublicMessageInput(s.Messages, key) {
-		return "", false
-	}
 	if _, ok := s.Messages[key]; ok && !opaquePublicMessageKey(key) {
 		return key, true
 	}
 	if s.evidence != nil && s.evidence.publicKeys != nil {
-		raw, ok := s.evidence.publicKeys[key]
-		return raw, ok && raw != ""
+		if raw, ok := s.evidence.publicKeys[key]; ok {
+			return raw, raw != ""
+		}
+		return "", false
 	}
 	return resolvePublicMessageKey(s.Messages, key, s.labelKey)
 }
@@ -147,12 +139,20 @@ func (s Snapshot) ResolvePublicMessageKey(key string) (string, bool) {
 func publicMessageKeyIndex(messages map[string]Message, labelKey []byte) map[string]string {
 	index := make(map[string]string, len(messages))
 	for raw := range messages {
+		if opaquePublicMessageKey(raw) {
+			continue
+		}
 		public := publicMessageKey(raw, labelKey)
 		if _, exists := index[public]; exists {
 			index[public] = ""
 			continue
 		}
 		index[public] = raw
+	}
+	for raw := range messages {
+		if _, current := index[raw]; opaquePublicMessageKey(raw) && current {
+			index[raw] = ""
+		}
 	}
 	return index
 }
