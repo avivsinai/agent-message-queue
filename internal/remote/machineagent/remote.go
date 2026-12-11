@@ -158,8 +158,9 @@ func mailboxPostFailureCause(result string) string {
 // cannot leave the state dir. Without an event id
 // it just posts; without a channel it posts nothing and records nothing.
 func (s *Agent) postOnce(eventID, kind string, record []byte, channel, text string) (result string) {
+	recorded := false // recordFinal logs the final posts it records
 	defer func() {
-		if strings.HasPrefix(result, "error: ") {
+		if !recorded && strings.HasPrefix(result, "error: ") {
 			fmt.Fprintf(os.Stderr, "machine agent: mailbox post event=%q kind=%q channel=%q cause=%s\n", eventID, kind, channel, mailboxPostFailureCause(result))
 		}
 	}()
@@ -174,6 +175,7 @@ func (s *Agent) postOnce(eventID, kind string, record []byte, channel, text stri
 		case !won:
 			return "duplicate: this event already posted its " + kind + " text"
 		}
+		recorded = true
 		return s.publishFinal(eventID, channel, text)
 	}
 	dir := s.eventDir()
