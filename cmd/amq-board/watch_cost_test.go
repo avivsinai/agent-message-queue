@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // watchFixture acquires no installed tools: every source is unavailable and
@@ -218,5 +221,78 @@ func TestWatchRetainedPublicationAvoidsReplay(t *testing.T) {
 	// ordinary record would allocate for each of its 512 independent paths.
 	if allocs > 200 {
 		t.Fatalf("unchanged publication allocated %.0f times, want no journal replay", allocs)
+	}
+}
+
+// The fleet watcher kept a verified body for every message between source passes.
+func TestWatchKeepsMessageMetadataBetweenPasses(t *testing.T) {
+	run, _ := watchFixture(t)
+	entry := thread.Entry{ID: "retained", Thread: "review", From: "worker", To: []string{"lead"}, Body: "Read the full request.", Created: time.Now().UTC().Format(time.RFC3339Nano)}
+	raw, err := json.Marshal(entry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	msg := board.MessageFromEntry(run.store.BaseRoot, run.store.BaseRoot, "", entry, hex.EncodeToString(sum[:]))
+	ctx := context.Background()
+	if err := run.store.Commit(ctx, board.Acquisition{ProjectID: run.held.ProjectID, Messages: []board.Message{msg}, Evidence: [][]byte{raw}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run.loadState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m := run.held.Messages[msg.Key]
+	if m.Body != "" || m.Derived == nil || m.EvidenceHash != msg.EvidenceHash {
+		t.Fatal("watch must retain verified metadata and release the message body")
+	}
+}
+
+// The active fleet rewrote its entire publication for a single new message.
+func TestWatchAllocationForOneNewMessage(t *testing.T) {
+	run, _ := watchFixture(t)
+	ctx := context.Background()
+	now := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	message := func(i int) (board.Message, []byte) {
+		entry := thread.Entry{ID: fmt.Sprintf("event-%04d", i), Thread: "review", From: "worker", To: []string{"lead"}, Body: "Please review.", Created: now.Format(time.RFC3339)}
+		raw, err := json.Marshal(entry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256(raw)
+		return board.MessageFromEntry(run.store.BaseRoot, run.store.BaseRoot, "", entry, hex.EncodeToString(sum[:])), raw
+	}
+	publish := func(a board.Acquisition) {
+		var err error
+		run.held, err = run.store.PublishPass(ctx, a, run.held, func() time.Time { return now })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = run.loadState(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const history = 64
+	a := board.Acquisition{ProjectID: run.held.ProjectID}
+	for i := range history {
+		m, b := message(i)
+		a.Messages = append(a.Messages, m)
+		a.Evidence = append(a.Evidence, b)
+	}
+	publish(a)
+	n := history
+	allocs := testing.AllocsPerRun(1, func() {
+		m, b := message(n)
+		n++
+		publish(board.Acquisition{ProjectID: a.ProjectID, Messages: []board.Message{m}, Evidence: [][]byte{b}})
+	})
+	if allocs > 3500 {
+		t.Fatalf("one new message with %d existing messages allocated %.0f objects", history, allocs)
+	}
+	reopened, err := run.store.ReadContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reopened.Messages) != n || reopened.Messages[run.store.BaseRoot+"#event-0065"].Body != "Please review." {
+		t.Fatal("cold read lost a published message")
 	}
 }

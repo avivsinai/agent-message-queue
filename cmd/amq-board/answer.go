@@ -12,6 +12,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -57,6 +58,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionChangeModel {
 		return submitOwnerModelChange(ctx, store, env, state, q, versionMatches)
 	}
+	if q.Action == board.ActionRemoveCoder {
+		return submitOwnerCoderRemoval(ctx, store, env, state, q, versionMatches)
+	}
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
 		return submitOwnerLaunch(ctx, store, env, state, q, versionMatches)
 	}
@@ -66,6 +70,13 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	refuse := func(reason string) board.AnswerResult { return board.AnswerResult{Reason: reason} }
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
+	}
+	// Only owner-proof dispositions need this confused-agent guard. Ordinary
+	// answers, sends, dispatch, and retro fixes retain their existing behavior.
+	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
+	// owner proof must resist a hostile same-user process, not just confusion.
+	if q.Action == "answer" && (q.Disposition == "declined" || len(q.Context) > 0) && sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+		return refuse("Restart the board from the service or an owner terminal")
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {
 		if !versionMatches(ctx) {
@@ -221,6 +232,13 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 	m := ownerMessage{question: plan, root: plan.Root, session: o.OwnerSession, thread: o.Thread, recipient: o.Destination.Handle, opener: o.OpenerID, body: body, argv: plan.AnswerArgv()}
 	if q.Action == "overrule" {
 		m.argv = plan.OverruleArgv()
+	}
+	if q.Action == "answer" && q.Disposition == "declined" {
+		m.argv = plan.DecisionArgv()
+		m.argv = append(m.argv, "--labels", board.OwnerAuditDeclinedLabel+",done")
+	} else if q.Action == "answer" && len(q.Context) > 0 {
+		m.argv = plan.DecisionArgv()
+		m.argv = append(m.argv, "--labels", "done", "--context", string(m.question.DecisionContext))
 	}
 	return m, nil
 }

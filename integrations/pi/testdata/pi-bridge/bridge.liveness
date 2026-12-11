@@ -1,1 +1,1 @@
-{"protocol":"amq:pi-bridge:v1","live":true,"at":"2000-01-01T00:00:00.000Z","pid":4242,"process_start":"12345.000000000","surface":"tui","session_generation":"golden-generation","bridge_revision":10,"urgent_steer":10,"doorbell":true,"gate":true,"session_id":"pi-session-1","activity":2}
+{"protocol":"amq:pi-bridge:v1","live":true,"at":"2000-01-01T00:00:00.000Z","pid":4242,"process_start":"12345.000000000","surface":"tui","session_generation":"golden-generation","bridge_revision":11,"urgent_steer":10,"doorbell":true,"gate":true,"session_id":"pi-session-1","activity":2}

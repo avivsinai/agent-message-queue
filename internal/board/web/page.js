@@ -582,6 +582,89 @@
         form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
       }
     });
+    function removeCoderKey(button) { return storageKey + ":remove-coder:" + (button.dataset.session || "") + "/" + button.dataset.handle; }
+    document.querySelectorAll("[data-coder-remove]").forEach(function (button) {
+      try {
+        var saved = window.sessionStorage.getItem(removeCoderKey(button)) || "";
+        if (validActionId(saved)) { button.dataset.actionId = saved; }
+      } catch (_) { /* storage is optional */ }
+    });
+    document.addEventListener("click", async function (event) {
+      var retry = event.target.closest("[data-coder-remove-retry]");
+      if (retry) {
+        event.preventDefault();
+        var retryRow = retry.closest(".team-agent");
+        var retryButton = retryRow.querySelector("[data-coder-remove]");
+        delete retryButton.dataset.actionId;
+        try { window.sessionStorage.removeItem(removeCoderKey(retryButton)); } catch (_) { /* storage is optional */ }
+        var retryOutput = retryRow.querySelector("[data-coder-remove-result]");
+        retryOutput.hidden = true;
+        retryOutput.textContent = "";
+        retry.hidden = true;
+        say("Saved request cleared. Ask again when ready.");
+        retryButton.focus();
+        return;
+      }
+      var button = event.target.closest("[data-coder-remove]");
+      if (!button || button.dataset.busy) { return; }
+      event.preventDefault();
+      var area = button.closest(".team-agent").querySelector("[data-coder-remove-area]");
+      var output = area.querySelector("[data-coder-remove-result]");
+      var threadButton = area.querySelector("[data-coder-remove-thread]");
+      var retryButton = area.querySelector("[data-coder-remove-retry]");
+      function report(message, error) {
+        output.hidden = !message;
+        output.textContent = message;
+        output.classList.toggle("is-error", error);
+        say(message);
+      }
+      function showThread(thread) {
+        threadButton.hidden = !thread;
+        if (!thread) { return; }
+        var command = "amq thread --id " + thread;
+        if (button.dataset.session) { command += " --session " + button.dataset.session; }
+        threadButton.dataset.command = command;
+      }
+      var savedAttempt = validActionId(button.dataset.actionId);
+      if (!savedAttempt && Date.now() - confirmedAt > freshnessWindow * 1000) {
+        report("Update the published board before asking.", true);
+        return;
+      }
+      button.dataset.actionId = button.dataset.actionId || newActionId();
+      try { window.sessionStorage.setItem(removeCoderKey(button), button.dataset.actionId); } catch (_) { /* storage is optional */ }
+      button.dataset.busy = "true";
+      button.disabled = true;
+      button.setAttribute("aria-busy", "true");
+      var payload = {action: "team.coder.remove.request", action_id: button.dataset.actionId, handle: button.dataset.handle, kind: "question"};
+      if (button.dataset.session) { payload.session = button.dataset.session; }
+      report("Asking the team lead…", false);
+      showThread("");
+      retryButton.hidden = true;
+      try {
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+        var reply = await response.json().catch(function () { return null; });
+        if (response.ok && reply && reply.id && reply.recipient) {
+          report("Asked " + reply.recipient + " to remove " + button.dataset.handle + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ".", false);
+          showThread(reply.thread);
+          delete button.dataset.actionId;
+          try { window.sessionStorage.removeItem(removeCoderKey(button)); } catch (_) { /* storage is optional */ }
+        } else if (reply && reply.indeterminate) {
+          report("Result unknown. Inspect the thread, retry the same request, or ask again with a new id.", true);
+          showThread(reply.thread);
+          retryButton.hidden = false;
+        } else {
+          report((reply && reply.reason) || "No response. Retry the same request; the board prevents a duplicate send.", true);
+          if (reply) { showThread(reply.thread); }
+        }
+      } catch (_) {
+        report("No response. Retry the same id or ask again; the board prevents a duplicate send.", true);
+        retryButton.hidden = false;
+      } finally {
+        delete button.dataset.busy;
+        button.disabled = false;
+        button.removeAttribute("aria-busy");
+      }
+    });
     document.addEventListener("submit", async function (event) {
       var form = event.target.closest("[data-owner-send-form]");
       if (!form) { return; }
@@ -843,7 +926,22 @@
   var inbox = document.getElementById("view-inbox");
   if (inbox && inbox.dataset.writeToken) {
     var rows = inbox.querySelectorAll("[data-question], [data-overrule]");
-    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], .own-words textarea"); }
+    var auditChoices = new WeakMap();
+    var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
+    function auditContext(row) {
+      var choices = auditChoices.get(row) || {};
+      var findings = [];
+      var complete = true;
+      row.querySelectorAll(".audit-finding[data-finding-index]").forEach(function (finding) {
+        var index = Number(finding.dataset.findingIndex);
+        var disposition = choices[index];
+        if (!Number.isInteger(index) || validAuditDispositions.indexOf(disposition) < 0) { complete = false; return; }
+        findings.push({index: index, disposition: disposition});
+      });
+      if (!complete || !findings.length) { return null; }
+      return {event: "review_disposition", version: 1, task: row.dataset.auditTask, reviewed_event: row.dataset.reviewedEvent, dispositions: findings};
+    }
+    function controls(row) { return row.querySelectorAll("[data-option], [data-answer], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline], .own-words textarea"); }
     function disable(row, disabled) { controls(row).forEach(function (node) { node.disabled = disabled; }); }
     function result(row, message, note, error) {
       var line = row.querySelector(".answer-result");
@@ -861,23 +959,46 @@
       return true;
     }
     rows.forEach(function (row) {
+      if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
       var copies = row.querySelector(".owner-actions");
       if (copies) { copies.hidden = true; }
       if (row.dataset.overrule) {
         row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; });
       }
       row.querySelector(".answer-controls").hidden = false;
-      row.querySelectorAll("[data-option], [data-overrule-option]").forEach(function (node) { node.hidden = false; });
+      row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline]").forEach(function (node) { node.hidden = false; });
       stale(row);
     });
     window.setInterval(function () { rows.forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
+    inbox.addEventListener("click", function (event) {
+      var button = event.target.closest("[data-audit-disposition]");
+      if (!button) { return; }
+      var row = button.closest("[data-question]");
+      if (!row || !row.hasAttribute("data-owner-audit") || button.disabled || row.dataset.delivery || stale(row)) { return; }
+      var index = Number(button.dataset.findingIndex);
+      var disposition = button.dataset.auditDisposition;
+      if (!Number.isInteger(index) || validAuditDispositions.indexOf(disposition) < 0) { return; }
+      auditChoices.get(row)[index] = disposition;
+      var chosen = 0;
+      row.querySelectorAll("[data-audit-disposition]").forEach(function (choice) {
+        var selected = choice === button;
+        if (choice.dataset.findingIndex === button.dataset.findingIndex) { choice.setAttribute("aria-pressed", String(selected)); }
+        if (choice.getAttribute("aria-pressed") === "true") { chosen++; }
+      });
+      var total = row.querySelectorAll(".audit-finding").length;
+      row.querySelector(".audit-choice-status").textContent = chosen + " of " + total + " findings chosen.";
+    });
     inbox.addEventListener("click", async function (event) {
-      var button = event.target.closest("[data-option], [data-answer]");
+      var button = event.target.closest("[data-option], [data-answer], [data-audit-submit], [data-audit-decline]");
       if (!button) { return; }
       var row = button.closest("[data-question]");
       if (!row || button.disabled || row.dataset.delivery || stale(row)) { return; }
       var payload = {action: "answer", item: row.dataset.question};
       if (button.hasAttribute("data-option")) { payload.option = button.dataset.option; }
+      else if (button.hasAttribute("data-audit-submit")) {
+        payload.context = auditContext(row);
+        if (!payload.context) { result(row, "Choose a disposition for every finding.", "", true); return; }
+      } else if (button.hasAttribute("data-audit-decline")) { payload.disposition = "declined"; }
       else {
         payload.text = row.querySelector(".own-words textarea").value;
         if (!payload.text.trim()) { result(row, "Enter an answer.", "", true); return; }
@@ -905,9 +1026,10 @@
         var reply = await response.json();
         if (response.ok && reply.id) {
           row.dataset.delivery = "sent";
-          row.querySelectorAll(".options, .own-words").forEach(function (node) { node.hidden = true; });
+          row.querySelectorAll(".options, .own-words, .audit-choices, .audit-batch-actions").forEach(function (node) { node.hidden = true; });
           var clock = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", hour12: false});
-          result(row, "Sent to " + reply.recipient + ": " + (payload.option || payload.text) + ". " + clock + ".", "It moves to Answered at the next update.", false);
+          var answer = payload.context ? "review dispositions" : (payload.disposition || payload.option || payload.text);
+          result(row, "Sent to " + reply.recipient + ": " + answer + ". " + clock + ".", "It moves to Answered at the next update.", false);
         } else if (response.status >= 400 && response.status < 500 && reply.reason) {
           delete row.dataset.delivery;
           disable(row, false);

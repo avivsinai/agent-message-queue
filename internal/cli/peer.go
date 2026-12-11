@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 var lookAmqBridge = findAmqBridge
@@ -74,6 +77,12 @@ func runPeerPair(args []string) error {
 		cmd := exec.Command(bridgeBin, args...)
 		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
+			var exitErr *exec.ExitError
+			if errors.As(err, &exitErr) {
+				// The bridge child's exit codes carry meaning: 2 usage,
+				// 3 transport missing, 4 dial timeout. Pass them through.
+				return exitcode.WithExitCode(exitErr.ExitCode(), fmt.Errorf("amq-bridge peer pair --dial: %w", err))
+			}
 			return fmt.Errorf("amq-bridge peer pair --dial: %w", err)
 		}
 		return nil
