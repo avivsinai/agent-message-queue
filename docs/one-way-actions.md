@@ -152,7 +152,12 @@ reservation TTL expires. A parallel hook that loses the bind leaves the live
 reservation untouched. The receiver records owner proof privately in
 `decisions/`, then writes the owner-visible `resolved/` outcome only after the
 store decides. An answer that races the TTL therefore publishes only the
-store's final outcome. Check `amq gate status` for adapters outside Claude.
+store's final outcome. Reuse also requires that published outcome: Buzz or
+linked approval needs `Allowed`, while a bound terminal approval accepts
+`Allowed` or the normal terminal outcome. A missing or expired outcome closes
+the approval without retry and the next exact call asks again. Private
+decision files prune with their resolved requests. Check `amq gate status`
+for adapters outside Claude.
 
 Success spends the approval. `PostToolUseFailure` is the harness evidence that
 an exact reserved execution started and then failed, so the same fingerprint
