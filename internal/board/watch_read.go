@@ -17,6 +17,22 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
+// readWatchView returns a compact verified publication with a lazy evidence
+// source bound to ctx. Watcher floor recovery (empty held or concurrent
+// publication) stays on the compact index instead of reading a full Messages
+// map, while preserving on-demand evidence verification and EvidenceError.
+func (s Store) readWatchView(ctx context.Context, held Snapshot) (Snapshot, error) {
+	state, err := s.ReadWatchState(ctx, held)
+	if err != nil {
+		return Snapshot{}, err
+	}
+	if state.bodyless || state.watch != nil {
+		state.evidence = newMessageSource(ctx, s)
+		state.evidence.publicKeys = publicMessageKeyIndex(state.Messages)
+	}
+	return state, nil
+}
+
 // ReadWatchState returns one verified publication with its history in a
 // compact index. A base is replaced by rename and a journal is append-only.
 // Pin both descriptors and their published lengths during the same swap lock,

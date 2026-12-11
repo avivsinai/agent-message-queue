@@ -250,7 +250,8 @@ type Acquisition struct {
 	// usage read off; see Snapshot.UsageState.
 	UsageState     string
 	Messages       []Message
-	ProjectsDigest string `json:"-"`
+	Observed       *ObservedHistory `json:"-"`
+	ProjectsDigest string           `json:"-"`
 	AnswerReceipts map[string]AnswerReceipt
 	Evidence       [][]byte
 }
@@ -2031,7 +2032,7 @@ const (
 // ProjectSummary omits request classification digests from displays that
 // never expose them. Full model JSON and classifiers use ProjectFresh.
 func (s Snapshot) ProjectSummary(cfg Config, now time.Time, version string, fresh Freshness) Model {
-	return projectSnapshot(s, cfg, now, version, fresh, nil, summaryProjection)
+	return projectSnapshot(s, cfg, now, version, fresh, nil, nil, summaryProjection)
 }
 
 // Project is pure: one admitted task produces one card, regardless of source
@@ -2039,30 +2040,36 @@ func (s Snapshot) ProjectSummary(cfg Config, now time.Time, version string, fres
 // WIP counts. Forge items that no task claims as the same work become Flow
 // cards, never tasks.
 func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
-	return projectSnapshot(s, cfg, now, version, Freshness{}, nil, fullProjection)
+	return projectSnapshot(s, cfg, now, version, Freshness{}, nil, nil, fullProjection)
 }
 
 // ProjectFresh lets current successful reads age from this watch's last
 // completed pass. Its stamp must name this exact generation. Failed reads
 // remain at their last successful observation.
 func (s Snapshot) ProjectFresh(cfg Config, now time.Time, version string, fresh Freshness) Model {
-	return projectSnapshot(s, cfg, now, version, fresh, nil, fullProjection)
+	return projectSnapshot(s, cfg, now, version, fresh, nil, nil, fullProjection)
 }
 
 // ProjectFreshCached reuses one reader's request index for a generation;
 // the snapshot remains a value and never owns that process memory.
 func (s Snapshot) ProjectFreshCached(cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo) Model {
-	return projectSnapshot(s, cfg, now, version, fresh, memo, fullProjection)
+	return projectSnapshot(s, cfg, now, version, fresh, memo, nil, fullProjection)
 }
 
 // ProjectCheck projects private exact facts for Check, retention, and notice
 // joins. Check problems keep private request IDs until their public rendering.
 // Flow still places the cards that seat and one-way door checks use.
 func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model {
-	return projectSnapshot(s, cfg, now, "notice", fresh, nil, checkProjection)
+	return projectSnapshot(s, cfg, now, "notice", fresh, nil, nil, checkProjection)
 }
 
-func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, mode projectionMode) Model {
+// ProjectCheckWith runs ProjectCheck using a caller-owned ObligationState to
+// reuse per-thread reductions across watch passes.
+func (s Snapshot) ProjectCheckWith(cfg Config, now time.Time, fresh Freshness, obs *ObligationState) Model {
+	return projectSnapshot(s, cfg, now, "notice", fresh, nil, obs, checkProjection)
+}
+
+func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode) Model {
 	checkOnly := mode == checkProjection
 	s = s.projectionSnapshot()
 	input := s.Input
@@ -2234,6 +2241,24 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		for _, key := range task.Attachments {
 			message, ok := s.Messages[key]
 			if !ok {
+				if hr := snapshotHistoryReader(s); hr != nil {
+					if _, exists := hr.HistoryMeta(key); exists {
+						ctx := context.Background()
+						if s.evidence != nil && s.evidence.ctx != nil {
+							ctx = s.evidence.ctx
+						}
+						loaded, err := loadHistoryEnvelope(ctx, hr, key)
+						if err != nil {
+							if s.evidence != nil && s.evidence.err == nil {
+								s.evidence.err = err
+							}
+							continue
+						}
+						message, ok = loaded, true
+					}
+				}
+			}
+			if !ok {
 				continue
 			}
 			message.Derived = nil
@@ -2256,7 +2281,16 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 		}
 	}
-	open, asks, openWork, obligations, answeredDoors := s.projectAsksAndDoors(cfg.obligationCutoff(now))
+	var open map[string]bool
+	var asks []Ask
+	var openWork []openWorkAsk
+	var obligations map[string][]*thread.Obligation
+	var answeredDoors map[string]bool
+	if checkOnly && obs != nil {
+		open, asks, openWork, answeredDoors = obs.projectAsksAndDoors(s, cfg.obligationCutoff(now))
+	} else {
+		open, asks, openWork, obligations, answeredDoors = s.projectAsksAndDoors(cfg.obligationCutoff(now))
+	}
 	m.Asks = asks
 	m.obligations = obligations
 	m.openWork = openWork
@@ -2264,18 +2298,21 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	m.AnsweredDoors = answeredDoors
 	// One direct-reference reduction serves every recipient. The latest
 	// nonclosing status controls the hold; its labels leave the request open.
-	index := newNoticeRequestIndex(s)
-	for i := range openWork {
-		msg := s.messageEnvelope(openWork[i].Key)
-		recipient := RequestRecipient{Session: openWork[i].Owner.Session, Handle: openWork[i].Owner.Handle, Scoped: true}
-		recipient.DirectReplies = index.directReplies(msg, recipient.participant())
-		progress := index.resolveRecipientProgress(msg, recipient)
-		if progress != nil {
-			for _, key := range index.lastRef[msg.Namespace+"#"+msg.ID] {
-				rm := index.s.messageEnvelope(key)
-				if rm.ID == progress.MessageID && (slices.Contains(rm.Labels, "blocked") || slices.ContainsFunc(rm.Labels, func(label string) bool { return strings.HasPrefix(label, "blocked-") })) {
-					openWork[i].blocked = true
-					break
+	// ObligationState already computes openWork[i].blocked per component.
+	if !checkOnly || obs == nil {
+		index := newNoticeRequestIndex(s)
+		for i := range openWork {
+			msg := s.messageEnvelope(openWork[i].Key)
+			recipient := RequestRecipient{Session: openWork[i].Owner.Session, Handle: openWork[i].Owner.Handle, Scoped: true}
+			recipient.DirectReplies = index.directReplies(msg, recipient.participant())
+			progress := index.resolveRecipientProgress(msg, recipient)
+			if progress != nil {
+				for _, key := range index.lastRef[msg.Namespace+"#"+msg.ID] {
+					rm := index.s.messageEnvelope(key)
+					if rm.ID == progress.MessageID && (slices.Contains(rm.Labels, "blocked") || slices.ContainsFunc(rm.Labels, func(label string) bool { return strings.HasPrefix(label, "blocked-") })) {
+						openWork[i].blocked = true
+						break
+					}
 				}
 			}
 		}

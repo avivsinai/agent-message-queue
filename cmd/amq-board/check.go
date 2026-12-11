@@ -138,6 +138,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 	if len(recipients) == 0 {
 		return nil
 	}
+	obligations := board.NewObligationState()
 	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error, afterGap bool) (board.NotifyReport, error) {
 		var published *board.Snapshot
 		if passErr == nil {
@@ -152,7 +153,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve project dispatch lead: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, AfterServiceGap: afterGap, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
 	}, log: log}
 }
 

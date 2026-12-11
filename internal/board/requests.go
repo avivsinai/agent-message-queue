@@ -954,8 +954,10 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 		}
 		if cand.Deviation {
 			cand.Summary = rm.Subject
+		} else if rm.Derived != nil {
+			cand.Summary = rm.Derived.Summary
 		} else {
-			cand.Summary = x.s.messageSummary(replyKey)
+			cand.Summary = derivedFromEntry(thread.Entry{Subject: rm.Subject, Body: rm.Body, Refs: rm.Refs}).Summary
 		}
 		if dated {
 			cand.Created = rt
