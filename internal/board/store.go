@@ -1489,25 +1489,33 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			known[id] = status
 		}
 		a.Input.Known = known
-		delivered, deliveredErr := s.readDelivered()
-		if deliveredErr != nil {
-			return deliveredErr
-		}
-		for i := range a.Input.Results {
-			if a.Input.Results[i].Name != "amq" {
-				continue
-			}
-			a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
-			previousModel := state.ProjectCheck(a.Input.Config, a.Input.Now, Freshness{})
-			var previous []RosterEntry
-			for _, old := range state.Input.Results {
-				if old.Name != "amq" {
-					continue
-				}
-				previous = slices.Clone(old.Result.Roster)
+		var previousRoster, nextRoster []RosterEntry
+		for _, old := range state.Input.Results {
+			if old.Name == "amq" {
+				previousRoster = old.Result.Roster
 				break
 			}
-			retainDialogIncidents(previous, previousModel.Stations, a.Input.Results[i].Result.Roster, delivered)
+		}
+		for i := range a.Input.Results {
+			if a.Input.Results[i].Name == "amq" {
+				nextRoster = a.Input.Results[i].Result.Roster
+				break
+			}
+		}
+		if lostDialogCandidate(previousRoster, nextRoster) {
+			delivered, deliveredErr := s.readDelivered()
+			if deliveredErr != nil {
+				return deliveredErr
+			}
+			confirmedAt := held.SourceObservedAt(s.Freshness())
+			mergedUsage := mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+			for i := range a.Input.Results {
+				if a.Input.Results[i].Name != "amq" {
+					continue
+				}
+				a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
+				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered)
+			}
 		}
 		state.Input = a.Input
 		// The manual sync publishes next's view beside the watch's stored

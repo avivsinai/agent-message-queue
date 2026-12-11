@@ -192,7 +192,7 @@ func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
 					got = append(got, call.argv[5]+" "+call.body)
 				}
 				var want []string
-				inspection := "; inspect the seat's terminal pane: `amq wake check --me worker --json --locate-seat`"
+				inspection := "; inspect the seat's terminal pane: `amq wake check --me worker --json --locate-seat --session s1`"
 				switch {
 				case elapsed == 15*time.Minute:
 					want = []string{"user s1/worker waits on a prompt, 15 min" + inspection + " (approval)"}

@@ -10,23 +10,19 @@ import (
 // the exact seat has no usage, sent-mail, or drain fact newer than its open.
 // Marker disappearance is not activity. Retained markers are unconfirmed:
 // they preserve recovery evidence, never proof that the prompt is still open.
-func retainDialogIncidents(previous []RosterEntry, stations []Station, next []RosterEntry, delivered map[deliveredEntry]time.Time) {
+func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []RosterEntry, delivered map[deliveredEntry]time.Time) {
 	current := make(map[string]int, len(next))
 	for i := range next {
 		current[next[i].Session+"\x00"+next[i].Handle] = i
 	}
 	for i := range previous {
 		old := &previous[i]
-		if old.RetainedDialog && old.Dialog != nil {
-			old.Dialog.State = "unconfirmed"
-			old.Dialog.AgeSeconds = 0
-		}
 		j, ok := current[old.Session+"\x00"+old.Handle]
 		if !ok || !dialogHoldsSeat(old.Dialog) || dialogHoldsSeat(next[j].Dialog) {
 			continue
 		}
 		opened, err := time.Parse(time.RFC3339, old.Dialog.OpenedAt)
-		if err != nil || opened.IsZero() || seatActivityAfter(stations, next[j], opened) {
+		if err != nil || opened.IsZero() || seatActivityAfter(usage, next[j], opened) {
 			continue
 		}
 		problem := Problem{Kind: ProblemSeatWaitsOnDialog, Session: old.Session, Handle: old.Handle, CardID: opened.UTC().Format(time.RFC3339)}
@@ -42,13 +38,23 @@ func retainDialogIncidents(previous []RosterEntry, stations []Station, next []Ro
 	}
 }
 
-func seatActivityAfter(stations []Station, seat RosterEntry, opened time.Time) bool {
+func seatActivityAfter(usage *UsageView, seat RosterEntry, opened time.Time) bool {
 	if seat.LastSentAt.After(opened) || seat.LastReadAt.After(opened) {
 		return true
 	}
-	for _, st := range stations {
-		if st.Session == seat.Session && st.Handle == seat.Handle {
-			return st.WorkActivity.After(opened)
+	if usage == nil {
+		return false
+	}
+	for _, account := range usage.Accounts {
+		for _, worker := range account.Workers {
+			if worker.Session != seat.Session || worker.Handle != seat.Handle {
+				continue
+			}
+			for _, row := range worker.Usage {
+				if row.AsOf.After(opened) {
+					return true
+				}
+			}
 		}
 	}
 	return false
@@ -66,8 +72,8 @@ func incidentDelivered(delivered map[deliveredEntry]time.Time, incident string) 
 // retainedDialogNotice reconstructs a notified marker when an older snapshot
 // already dropped it. A newer snapshot records the marker at acquisition;
 // this read-only join keeps the existing daemon's next check recoverable.
-func retainedDialogNotice(entry deliveredEntry, model Model) (Problem, time.Time, bool) {
-	if entry.To != reservedHuman {
+func retainedDialogNotice(entry deliveredEntry, session string, model Model) (Problem, time.Time, bool) {
+	if entry.To != reservedHuman || entry.Session != session {
 		return Problem{}, time.Time{}, false
 	}
 	var parts []string
@@ -79,7 +85,7 @@ func retainedDialogNotice(entry deliveredEntry, model Model) (Problem, time.Time
 		return Problem{}, time.Time{}, false
 	}
 	for _, st := range model.Stations {
-		if st.Session == parts[1] && st.Handle == parts[2] && st.Dialog == nil && !stationActivityAfter(st, opened) {
+		if st.Session == parts[1] && st.Handle == parts[2] && (st.Dialog == nil || st.Dialog.State != "open" && st.Dialog.State != "unconfirmed") && !stationActivityAfter(st, opened) {
 			st.Dialog = &SeatDialog{State: "unconfirmed", OpenedAt: opened}
 			problem, ok := st.waitingDialogProblem(model.GeneratedAt)
 			return problem, opened, ok
@@ -89,7 +95,7 @@ func retainedDialogNotice(entry deliveredEntry, model Model) (Problem, time.Time
 }
 
 func stationActivityAfter(st Station, opened time.Time) bool {
-	return st.WorkActivity.After(opened) || st.lastReadAt.After(opened) ||
+	return st.WorkActivity.After(opened) || st.lastReadAt.After(opened) || st.lastSentAt.After(opened) ||
 		(st.ActivitySource == "sent" || st.ActivitySource == "read mail") && st.LastActivity.After(opened)
 }
 
@@ -119,5 +125,30 @@ func dialogBaseIncident(incident string) string {
 }
 
 func dialogInspectionNotice(text string, st Station) string {
-	return text + "; inspect the seat's terminal pane: `amq wake check --me " + st.Handle + " --json --locate-seat`"
+	if !validHandle(st.Handle) {
+		return text
+	}
+	command := "amq wake check --me " + st.Handle + " --json --locate-seat"
+	if st.Session != "" {
+		command += " --session " + st.Session
+	}
+	return text + "; inspect the seat's terminal pane: `" + command + "`"
+}
+
+// lostDialogCandidate keeps ordinary commits off the ledger and usage joins.
+// Retention matters only when a previously held marker is absent in the next
+// roster for the same exact seat.
+func lostDialogCandidate(previous, next []RosterEntry) bool {
+	current := make(map[string]bool, len(next))
+	for _, seat := range next {
+		if dialogHoldsSeat(seat.Dialog) {
+			current[seat.Session+"\x00"+seat.Handle] = true
+		}
+	}
+	for _, old := range previous {
+		if dialogHoldsSeat(old.Dialog) && !current[old.Session+"\x00"+old.Handle] {
+			return true
+		}
+	}
+	return false
 }

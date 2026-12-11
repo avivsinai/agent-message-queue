@@ -171,7 +171,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		if !stale {
 			for entry := range delivered {
-				problem, opened, ok := retainedDialogNotice(entry, report.Model)
+				problem, opened, ok := retainedDialogNotice(entry, plan.Session, report.Model)
 				if !ok {
 					continue
 				}
@@ -186,6 +186,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		active := map[string]bool{}
+		ownerAttempted := map[string]bool{}
 		seenActiveSilentSeat := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
 			if err := plan.Store.writeDelivered(delivered); err != nil {
@@ -374,6 +375,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			for _, recipient := range recipients {
 				pair := plan.deliveredPair(incident, recipient)
+				if pair.To == reservedHuman {
+					ownerAttempted[pair.Incident] = true
+				}
 				if problem.Kind == ProblemAccountNearCap && problem.ResetsAt != nil {
 					period := pair
 					period.ResetsAt = problem.ResetsAt.UTC()
@@ -426,11 +430,15 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					continue
 				}
 				active[incident] = true
+				if ownerAttempted[incident] {
+					continue
+				}
 				pair := plan.deliveredPair(incident, reservedHuman)
 				sentAt, sent := delivered[pair]
 				if dialogOwnerNoticeCount(delivered, incident, reservedHuman) >= dialogOwnerNoticeLimit || sent && (sentAt.IsZero() || now.Before(sentAt.Add(dialogOwnerReminderInterval))) {
 					continue
 				}
+				ownerAttempted[incident] = true
 				if err := deliver(problem, pair, false); err != nil {
 					failures = append(failures, err)
 				}

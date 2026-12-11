@@ -188,8 +188,9 @@ type Station struct {
 	// ModelStop holds the exact stopped assistant event and its retry class.
 	ModelStop ModelStop `json:"model_stop,omitzero"`
 
-	// lastReadAt and eligibleArrived keep the seat's drain and oldest
-	// wake-eligible unread timestamps for silence checks without changing JSON.
+	// lastSentAt, lastReadAt and eligibleArrived keep direct mail and the
+	// oldest wake-eligible unread timestamps for silence checks, outside JSON.
+	lastSentAt      time.Time
 	lastReadAt      time.Time
 	eligibleArrived time.Time
 }
@@ -456,6 +457,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	st.WorkMeasured, st.WorkWhyMissing = workWhy == "", workWhy
 	st.EvidenceAt = newestEvidence(a)
 	st.StartedAt = a.StartedAt
+	st.lastSentAt = a.LastSentAt
 	st.lastReadAt = a.LastReadAt
 	for i := range a.Usage {
 		if a.Usage[i].Window == usage.Window5h {
@@ -482,10 +484,6 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 		st.Dialog = d
 		if a.RetainedDialog {
 			d.State = "unconfirmed"
-			st.DialogMay = "may still show a prompt" + dialogguard.Bracket(d.What) + "; its marker disappeared without later seat activity"
-			if !d.OpenedAt.IsZero() {
-				st.DialogMay += ", opened " + age(now.Sub(d.OpenedAt)) + " ago"
-			}
 		}
 		if d.State == "open" {
 			// The table's first row: a confirmed prompt outranks every

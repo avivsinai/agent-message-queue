@@ -76,7 +76,6 @@ func TestDialogIncidentSurvivesMarkerLossUntilSeatActivity(t *testing.T) {
 		t.Fatalf("owner reminder lacks pane inspection: %q", got)
 	}
 
-	beforeRecovery := len(runner.calls)
 	for _, tc := range []struct {
 		name     string
 		activity func(*Acquisition, time.Time)
@@ -90,6 +89,41 @@ func TestDialogIncidentSurvivesMarkerLossUntilSeatActivity(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			store, projectID := acquisitionTestStore(t)
+			input := input
+			input.Results = slices.Clone(input.Results)
+			input.Results[0].Result.Roster = slices.Clone(input.Results[0].Result.Roster)
+			input.Results[0].Result.AMQ = &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: store.BaseRoot}}}
+			state, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: input})
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, runner := noticeTestPlan(t, store)
+			plan.Recipients = []string{"lead"}
+			at := opened.Add(16 * time.Minute)
+			plan.Now = func() time.Time { return at }
+			plan.Published = &state
+			report := Notify(context.Background(), plan)
+			if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
+				t.Fatalf("setup owner notice: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+			}
+			lost := input
+			lost.Results = slices.Clone(input.Results)
+			lost.Results[0].Result.Roster = slices.Clone(input.Results[0].Result.Roster)
+			lost.Now = opened.Add(17 * time.Minute)
+			lost.Results[0].Result.ObservedAt = lost.Now
+			lost.Results[0].Result.Roster[0].Dialog = &RosterDialog{State: "none"}
+			state, err = store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: lost})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := state.Input.Results[0].Result.Roster[0].Dialog.State; got != "unconfirmed" {
+				t.Fatalf("recovery setup has dialog state %q", got)
+			}
+			if got := len(state.Project(DefaultConfig(), lost.Now, "test").Inbox.Items); got != 1 {
+				t.Fatalf("recovery setup has %d Inbox items", got)
+			}
+
 			recovered := lost
 			recovered.Results = slices.Clone(lost.Results)
 			recovered.Results[0].Result.Roster = slices.Clone(lost.Results[0].Result.Roster)
@@ -111,15 +145,49 @@ func TestDialogIncidentSurvivesMarkerLossUntilSeatActivity(t *testing.T) {
 			at = recovered.Now
 			plan.Published = &state
 			report = Notify(context.Background(), plan)
-			if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != beforeRecovery {
+			if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
 				t.Fatalf("activity did not close incident: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 			}
-			// Restore the retained incident for the next independent activity kind.
-			state, err = store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: lost})
-			if err != nil {
-				t.Fatal(err)
-			}
-			plan.Published = &state
 		})
+	}
+}
+
+// Review finding on #2276: an ordinary-loop failure must not cause a second
+// owner attempt in the same pass; a later pass still owns the hourly retry.
+func TestDialogOwnerFailureDoesNotRetryInSamePass(t *testing.T) {
+	opened := time.Date(2026, time.December, 11, 12, 0, 0, 0, time.UTC)
+	at := opened.Add(16 * time.Minute)
+	store, projectID := acquisitionTestStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead", reservedHuman}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: reservedHuman, ValidHandle: true})
+	plan.Now = func() time.Time { return at }
+	input := Input{Now: at, Results: []NamedResult{{Name: "amq", Result: Result{
+		Status: StatusOK, ObservedAt: at,
+		AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: store.BaseRoot}}},
+		Roster: []RosterEntry{{
+			Session: "s1", Handle: "worker", ValidHandle: true, Counted: true,
+			PresenceSource: "notifier_live", LastSentAt: opened.Add(-time.Hour),
+			Dialog: &RosterDialog{State: "open", OpenedAt: opened.Format(time.RFC3339), What: "select"},
+		}},
+	}}}}
+	state, err := store.CommitState(context.Background(), Acquisition{ProjectID: projectID, Input: input})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.Published = &state
+	runner.failTo = reservedHuman
+	report := Notify(context.Background(), plan)
+	if len(runner.calls) != 2 {
+		t.Fatalf("failed owner delivery retried in one pass: calls=%+v report=%+v", runner.calls, report)
+	}
+	if report.NoticeErr == nil {
+		t.Fatal("failed owner delivery was not reported")
+	}
+	runner.failTo = ""
+	at = at.Add(time.Hour)
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 3 {
+		t.Fatalf("later owner reminder did not run once: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 	}
 }
