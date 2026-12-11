@@ -473,7 +473,7 @@ type document struct {
 	baseFile string
 	baseHash [sha256.Size]byte
 
-	record       []byte
+	record       *io.SectionReader
 	encodedSize  int
 	state        Snapshot
 	reuseState   bool
@@ -875,12 +875,13 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 		}
 		if state.changedMessages != nil {
 			if !state.newBase && len(state.RetiredEvidence) == 0 {
-				doc.record, doc.encodedSize, err = acquisitionJournal(held, state)
+				release, err := s.stageAcquisition(ctx, held, state, &doc)
 				if err != nil {
 					return err
 				}
+				defer release()
 			}
-			if doc.record == nil || doc.encodedSize > snapshotLimit-snapshotReserve || doc.journalBytes+int64(len(doc.record)) > doc.baseBytes/4 {
+			if doc.record == nil || doc.encodedSize > snapshotLimit-snapshotReserve || doc.journalBytes+doc.record.Size() > doc.baseBytes/4 {
 				full, err := s.readPendingDocument()
 				if err != nil {
 					return err
@@ -994,11 +995,13 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 		if err != nil {
 			return err
 		}
-		if record, err = json.Marshal(journalRecord{Generation: state.Generation, Ops: ops}); err != nil {
+		raw, err := json.Marshal(journalRecord{Generation: state.Generation, Ops: ops})
+		if err != nil {
 			return err
 		}
-		record = append(record, '\n')
-		compact = prev.journalBytes+int64(len(record)) > prev.baseBytes/4
+		raw = append(raw, '\n')
+		record = io.NewSectionReader(bytes.NewReader(raw), 0, int64(len(raw)))
+		compact = prev.journalBytes+record.Size() > prev.baseBytes/4
 	}
 	// A retired hash is stamped with the generation that first publishes it.
 	// Retired evidence the old base no longer names goes with this base: the
@@ -1022,6 +1025,13 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 	// The swap runs under the publish lock (writer.lock, EXCLUSIVE): readers
 	// take it SHARED only for this span, so every reader sees one committed
 	// pair of published bytes.
+	var recordBytes int64
+	if record != nil {
+		recordBytes = record.Size()
+	}
+	if compact {
+		record = nil
+	}
 	var publishedContent publicationContent
 	swapErr := s.withPublishSwap(context.Background(), func() error {
 		// Revalidate before the first durable step: if the published document
@@ -1100,7 +1110,7 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 	if prev.record != nil || prev.baseFile != "" {
 		size = prev.encodedSize
 	}
-	state.layout = watchLayout{canonical: true, base: prev.base, baseBytes: prev.baseBytes, journalBytes: prev.journalBytes + int64(len(record)), encodedSize: size}
+	state.layout = watchLayout{canonical: true, base: prev.base, baseBytes: prev.baseBytes, journalBytes: prev.journalBytes + recordBytes, encodedSize: size}
 	if compact {
 		state.layout.base = publicationHeader{Schema: state.Schema, Generation: state.Generation, BaseRoot: state.BaseRoot, BaseRootID: state.BaseRootID, HostID: state.HostID, ProjectID: state.ProjectID}
 		state.layout.baseBytes = int64(size + 1)
@@ -1307,12 +1317,12 @@ func (s Store) linkBackup(name, backup string) error {
 	return err
 }
 
-func (s Store) appendJournal(record []byte) error {
+func (s Store) appendJournal(record *io.SectionReader) error {
 	f, err := os.OpenFile(filepath.Join(s.Dir, journalName), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err = f.Write(record); err != nil {
+	if _, err = io.CopyN(f, record, record.Size()); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -2623,6 +2633,11 @@ func (s Store) verifyEntry(message Message, entry thread.Entry, key string) (Mes
 	}
 	if !reflect.DeepEqual(metadata, expectedMetadata) || (message.Body != "" && message.Body != entry.Body) {
 		return Message{}, fmt.Errorf("message evidence does not match snapshot: %s", key)
+	}
+	// Share the verified strings with the acquisition while it is being published.
+	expected.Subject = message.Subject
+	if message.Body != "" {
+		expected.Body = message.Body
 	}
 	return expected, nil
 }
