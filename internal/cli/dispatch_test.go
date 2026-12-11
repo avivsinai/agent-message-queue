@@ -46,7 +46,7 @@ func TestDispatchAssignStandaloneBrief(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first.Tracker != "none" || first.Opener != m.Header.ID || second.Opener != first.Opener || m.Header.Context[format.TaskRefKey] != args[1] || strings.TrimSuffix(m.Body, "\n") != "Build the parser." || !strings.HasPrefix(m.Header.Thread, "work/") {
+	if first.Tracker != "none" || first.Opener != m.Header.ID || second.Opener != first.Opener || m.Header.Context[format.TaskRefKey] != args[1] || strings.TrimSuffix(m.Body, "\n") != "Build the parser.\n\nBead: équipe/提案" || !strings.HasPrefix(m.Header.Thread, "work/") {
 		t.Fatalf("assignment %+v, retry %+v, message %+v", first, second, m)
 	}
 }
@@ -72,7 +72,7 @@ func TestDispatchAssignHydratesAndUpdatesCard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser." || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress", "--if-status", "open", "--if-assignee", ""}) {
+	if res.Tracker != "beads" || m.Header.Subject != "Parser" || strings.TrimSuffix(m.Body, "\n") != "Implement the parser.\n\nBead: work-123" || len(updates) != 1 || !slices.Equal(updates[0], []string{"bd", "update", "work-123", "--assignee", "seat", "--status", "in_progress", "--if-status", "open", "--if-assignee", ""}) {
 		t.Fatalf("card assignment %+v, message %+v, updates %v", res, m, updates)
 	}
 }
@@ -157,6 +157,14 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 			}
 			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": ""}[holder] {
 				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
+			}
+			entries, readErr := os.ReadDir(fsq.AgentInboxNew(root, "second"))
+			if readErr != nil || len(entries) != 1 {
+				t.Fatalf("%s destination: entries=%v err=%v", holder, entries, readErr)
+			}
+			moved, readErr := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "second"), entries[0].Name()))
+			if readErr != nil || strings.Count(moved.Body, "Bead: work-6enc") != 1 {
+				t.Fatalf("%s moved body = %q, err = %v", holder, moved.Body, readErr)
 			}
 			dispatchResult(t, root, run, args...)
 			if len(updates) != 2 {

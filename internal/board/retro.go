@@ -55,6 +55,8 @@ type RetroView struct {
 	OwnerAudits []OwnerAudit       `json:"owner_audits"`
 	// Reviews is nil unless the caller explicitly opts into typed review data.
 	Reviews *RetroReviewReport `json:"reviews,omitempty"`
+	// Delivery records exact delivery, CI, and review evidence for this cohort.
+	Delivery *RetroDeliveryReport `json:"delivery,omitempty"`
 }
 
 type retroSamples struct {
@@ -66,7 +68,10 @@ type retroSamples struct {
 // Retro measures the requests opened at or after since. It is pure; now is
 // the caller's clock and cfg carries the resolved board settings.
 func (s Snapshot) Retro(since, now time.Time, cfg Config) RetroView {
-	return s.retroRange(since, now, time.Time{}, cfg)
+	view := s.retroRange(since, now, time.Time{}, cfg)
+	delivery := s.deliveryHistory(since, now, now)
+	view.Delivery = &delivery
+	return view
 }
 
 // retroRange optionally closes the opening-time cohort at until. Owner wait
@@ -269,6 +274,19 @@ func (s Snapshot) ownerWait(since, until, now time.Time, cfg Config) *RetroOwner
 func (s Snapshot) WriteRetroText(w io.Writer, view RetroView, period string) error {
 	if _, err := fmt.Fprintf(w, "Retro since %s (%s) · %d requests\n", view.Since.Format(time.RFC3339), clean(period), view.Requests); err != nil {
 		return err
+	}
+	if view.Delivery != nil {
+		outcome := "unknown (" + view.Delivery.HistoryReason + ")"
+		if view.Delivery.HistoryCovered {
+			noun := "deliveries"
+			if len(view.Delivery.Rows) == 1 {
+				noun = "delivery"
+			}
+			outcome = fmt.Sprintf("%d %s", len(view.Delivery.Rows), noun)
+		}
+		if _, err := fmt.Fprintf(w, "Delivery cohort [%s, %s): %s\n", view.Delivery.Since.UTC().Format(time.RFC3339Nano), view.Delivery.Until.UTC().Format(time.RFC3339Nano), outcome); err != nil {
+			return err
+		}
 	}
 	if err := WriteRetroEscapes(w, view.Escapes); err != nil {
 		return err

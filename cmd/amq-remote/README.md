@@ -850,6 +850,16 @@ answer; a `kind: status` reply is progress. No endpoint, hook, or wake is
 needed; noticing the message is the handle owner's business. A session that
 is not on AMQ is refused and pointed at `--native`.
 
+The answer is posted at most once: when the relay does not confirm the post,
+it is never posted again, and the owner may not see it. The machine agent then
+logs one line with the event id and sends the handle one message from
+`amq-remote` labelled `post-uncertain`. A second `amq reply` to the same message
+is dropped. To reach the owner, send the answer, starting with "May be a
+repeat:", as `amq send --to user --kind question` (see
+[Requests to the owner](#requests-to-the-owner)). Do not close that request:
+only open requests are posted, so one closed before it is posted is never
+shown. The owner's reply closes it.
+
 For a Codex mailbox session, attach first checks whether the app-server daemon
 has its thread loaded. Otherwise it records the nearest invoking ancestor whose
 kernel executable is Codex, with its process start identity checked against the

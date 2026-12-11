@@ -45,7 +45,7 @@ const Kind = "mailbox"
 // owner's message, amq-remote for every other origin.
 const (
 	buzzCarrier  = "buzz"
-	localCarrier = "amq-remote"
+	localCarrier = mailprompt.LocalCarrier
 )
 
 const (
