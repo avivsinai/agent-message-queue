@@ -10,7 +10,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 type Snapshot struct {
@@ -63,26 +62,6 @@ func Decide(snap Snapshot, signed Signed) Outcome {
 func Lookup(root string, snap Snapshot, id ID) (Outcome, error) {
 	var out Outcome
 	err := withIDLock(root, id, func() error {
-		// Terminal read-only fast path: when the ledger already shows a
-		// terminal state, return it without rebuilding staging state.
-		state, err := lookupTerminalLocked(root, id)
-		if err != nil {
-			if errors.Is(err, ErrUncertain) {
-				out = Outcome{Decision: DecideNo, Reason: ReasonUncertain}
-				return nil
-			}
-			return err
-		}
-		if state == StatePublished || state == StateUncertain || state == StateDiscard {
-			if state == StatePublished {
-				out = Outcome{Decision: DecideStored}
-			} else {
-				out = Outcome{Decision: DecideNo, Reason: ReasonUncertain}
-			}
-			return nil
-		}
-		// Non-terminal (intent or empty): full recovery repairs torn tails
-		// and publishes staged copies.
 		state, recErr := recoverLocked(root, snap, id)
 		if recErr != nil {
 			if errors.Is(recErr, ErrUncertain) {
@@ -101,35 +80,11 @@ func Lookup(root string, snap Snapshot, id ID) (Outcome, error) {
 	return out, err
 }
 
-// lookupTerminalLocked reads the ledger and returns its terminal state
-// without repairing torn tails or rebuilding staging state. It is the
-// read-only half of recoverLocked for the Lookup query path.
-func lookupTerminalLocked(root string, id ID) (string, error) {
-	path := ledgerPath(root, id)
-	facts, _, err := readLedger(path)
-	if err != nil {
-		return "", err
-	}
-	return foldState(facts), nil
-}
-
 func File(root string, snap Snapshot, signed Signed, payload []byte, localKey ed25519.PrivateKey) (SignedReceipt, error) {
-	// The v3 receive path admits before batch commit: publish fact plus
-	// rename plus ledger. A closed gate maps to terminal reason PARKED.
-	admission, err := zapgate.Admit(root)
-	if err != nil {
-		var refusal *zapgate.Refusal
-		if errors.As(err, &refusal) {
-			return SignedReceipt{}, fmt.Errorf("%w: %s", ErrNO, ReasonParked)
-		}
-		return SignedReceipt{}, err
-	}
-	defer admission.Release()
-
 	rec := signed.Record()
 	id := rec.ID()
 	var receipt SignedReceipt
-	err = withIDLock(root, id, func() error {
+	err := withIDLock(root, id, func() error {
 		state, recErr := recoverLocked(root, snap, id)
 		if recErr != nil {
 			return recErr

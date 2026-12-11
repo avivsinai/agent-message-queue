@@ -35,7 +35,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
-	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // Kind is the manifest kind of this adapter.
@@ -628,12 +627,6 @@ func (a *Attachment) locked(ref string, wait bool, fn func(*fsq.DeliveryRoot) er
 	if !lock.AdvisoryLockAvailable() {
 		return errors.New("mailbox: refusing to deliver without an advisory file lock")
 	}
-	// The remote carrier admits before each write to the portable root.
-	admission, err := zapgate.Admit(a.base)
-	if err != nil {
-		return err
-	}
-	defer admission.Release()
 	root, err := a.open()
 	if err != nil {
 		return err

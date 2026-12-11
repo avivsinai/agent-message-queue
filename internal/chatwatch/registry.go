@@ -15,7 +15,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
-	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 const (
@@ -53,12 +52,6 @@ func (r Registry) openRoot() (*fsq.DeliveryRoot, error) {
 }
 
 func (r Registry) withLock(filename string, fn func(*fsq.DeliveryRoot) error) error {
-	// chatwatch admits before each write to the portable root.
-	admission, err := zapgate.Admit(r.BaseRoot)
-	if err != nil {
-		return err
-	}
-	defer admission.Release()
 	root, err := r.openRoot()
 	if err != nil {
 		return err
