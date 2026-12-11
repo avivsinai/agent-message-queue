@@ -262,6 +262,13 @@ func Pause(root string) error {
 	if g.State == StateClosed && g.Reason == ReasonManualPause {
 		return nil // idempotent
 	}
+	// Writer lease check: refuse WRITERS_ACTIVE if any family root has a
+	// held writer lease.
+	if activeRoot, err := TryWritersActive(root); err != nil {
+		return err
+	} else if activeRoot != "" {
+		return &WritersActiveError{Root: activeRoot}
+	}
 	g.State = StateClosing
 	g.Reason = ReasonManualPause
 	g.Generation++
@@ -481,4 +488,89 @@ func TryWritersActive(root string) (activeRoot string, err error) {
 		_ = f.Close()
 	}
 	return "", nil
+}
+
+// WritersActiveError is a typed WRITERS_ACTIVE refusal.
+type WritersActiveError struct {
+	Root string
+	Name string // hint: which companion holds the lease
+}
+
+func (e *WritersActiveError) Error() string {
+	if e.Name != "" {
+		return fmt.Sprintf("WRITERS_ACTIVE: %s; stop %s", e.Root, e.Name)
+	}
+	return fmt.Sprintf("WRITERS_ACTIVE: %s; stop the companion serving this root", e.Root)
+}
+
+// WriterLease holds a shared lock on zap-writers.lock for the process
+// lifetime. A long-running companion takes one lease per root it serves.
+type WriterLease struct {
+	file *os.File
+	root string
+}
+
+// Root returns the root this lease covers.
+func (l *WriterLease) Root() string { return l.root }
+
+// Release drops the writer lease. It is idempotent and nil-safe.
+func (l *WriterLease) Release() {
+	if l == nil || l.file == nil {
+		return
+	}
+	_ = lock.Unlock(l.file)
+	_ = l.file.Close()
+	l.file = nil
+}
+
+// AcquireWriterLease takes LOCK_SH on <root>/meta/zap-writers.lock and
+// checks the gate. An unregistered root returns a lease with no file
+// (Release is a no-op). A registered root whose gate is not open returns
+// a *Refusal. The lease is held for the process lifetime; the companion
+// does no per-unit gate check in the roots it leases.
+func AcquireWriterLease(root string) (*WriterLease, error) {
+	m, present, err := LoadMarker(root)
+	if err != nil {
+		return nil, err
+	}
+	if !present {
+		return &WriterLease{root: root}, nil
+	}
+	if err := VerifyBinding(root, m); err != nil {
+		return nil, err
+	}
+	// Check the gate before taking the lease.
+	g, err := ReadGate(m.Control)
+	if err != nil {
+		return nil, err
+	}
+	if g.State != StateOpen {
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+	}
+	// Take the lifetime writer lease.
+	lockPath := filepath.Join(root, "meta", WritersLockName)
+	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("zapgate: open writer lease: %w", err)
+	}
+	if err := lock.LockShared(f); err != nil {
+		_ = f.Close()
+		return nil, fmt.Errorf("zapgate: take writer lease: %w", err)
+	}
+	// Re-check the gate under the lease.
+	g, err = ReadGate(m.Control)
+	if err != nil {
+		_ = lock.Unlock(f)
+		_ = f.Close()
+		return nil, err
+	}
+	if g.State != StateOpen {
+		_ = lock.Unlock(f)
+		_ = f.Close()
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+	}
+	return &WriterLease{file: f, root: root}, nil
 }

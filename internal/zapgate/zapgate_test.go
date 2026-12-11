@@ -285,3 +285,58 @@ func TestDirectChildRootsPredicate(t *testing.T) {
 		t.Fatalf("expected 5 children, got %d: %v", len(children), children)
 	}
 }
+
+// TestWriterLeaseBlocksPause: a held writer lease makes pause refuse
+// WRITERS_ACTIVE with no gate change.
+func TestWriterLeaseBlocksPause(t *testing.T) {
+	base := t.TempDir()
+	control := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Acquire a writer lease.
+	lease, err := AcquireWriterLease(base)
+	if err != nil {
+		t.Fatalf("AcquireWriterLease: %v", err)
+	}
+	// Pause refuses WRITERS_ACTIVE.
+	err = Pause(base)
+	var wa *WritersActiveError
+	if !errors.As(err, &wa) {
+		t.Fatalf("Pause with writer = %v, want *WritersActiveError", err)
+	}
+	// Gate unchanged.
+	g, _, _ := Status(base)
+	if g.State != StateOpen {
+		t.Fatalf("gate changed: %+v", g)
+	}
+	// Release the lease; pause succeeds.
+	lease.Release()
+	if err := Pause(base); err != nil {
+		t.Fatalf("Pause after release: %v", err)
+	}
+}
+
+// TestWriterLeaseRefusesClosedGate: a lease holder's start function exits
+// on a closed gate.
+func TestWriterLeaseRefusesClosedGate(t *testing.T) {
+	base := t.TempDir()
+	control := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Pause(base); err != nil {
+		t.Fatal(err)
+	}
+	_, err := AcquireWriterLease(base)
+	var refusal *Refusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("AcquireWriterLease closed = %v, want *Refusal", err)
+	}
+}

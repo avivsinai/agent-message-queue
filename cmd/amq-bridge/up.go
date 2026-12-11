@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/bridge/xferv3"
 	"github.com/avivsinai/agent-message-queue/internal/loginservice"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 var (
@@ -57,6 +58,12 @@ func runUp(args []string) error {
 	if strings.TrimSpace(*root) == "" {
 		return fmt.Errorf("bridge root is required")
 	}
+	lease, err := zapgate.AcquireWriterLease(*root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return err
+	}
+	defer lease.Release()
 	if err := xferv3.CheckEmptyLedger(*root, *ack); err != nil {
 		return err
 	}
