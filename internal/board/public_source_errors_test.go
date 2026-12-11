@@ -18,7 +18,7 @@ func TestPublicErrorSnapshotPreservesFreshResults(t *testing.T) {
 		{Name: "github", Result: Result{Detail: "3 repos configured; at most 100", Coverage: Coverage{Detail: "merged PRs and closed issues before 2026-12-01T00:00:00Z; 2 more PRs not fetched", Window: "merged PRs and closed issues since 2026-12-01T00:00:00Z"}}},
 		{Name: "github", Result: Result{Detail: "GitHub refresh failed at 2026-12-10T00:00:00Z: review request search failed (exit 2); showing data from 2026-12-09T00:00:00Z"}},
 		{Name: "ext:demo", Result: Result{Detail: "provider reported degraded status", Coverage: Coverage{Detail: "2 items over the 2000 cap"}}},
-		{Name: "codex-goals", Result: Result{Detail: "codex goals database could not be read; the next sync reads it again"}},
+		{Name: "codex-goals", Result: Result{Detail: "codex goals database could not be read; the next sync reads it again", Coverage: Coverage{Detail: "no eligible native goal containers; payload scope not assessed"}}},
 		{Name: "claude-tasks", Result: Result{Detail: "Claude home container:0123456789ab unavailable", Coverage: Coverage{Scope: "filesystem task lists; storageV5 is not read", Detail: "unbound native task list container:0123456789ab in container:ba9876543210"}}},
 		{Name: "amq-history", Result: Result{Detail: "message history publication stopped: " + errEvidenceBound.Error(), Coverage: Coverage{Detail: "history export failed (exit 2)"}}},
 	}}, Usage: &UsageView{Accounts: []AccountUsage{{Limits: []usage.Limit{

@@ -18,7 +18,10 @@ const (
 	genericLimitFailure    = "plan limit reason unavailable"
 )
 
-var containerRef = regexp.MustCompile(`^container:[0-9a-f]{12}$`)
+var (
+	containerRef = regexp.MustCompile(`^container:[0-9a-f]{12}$`)
+	messageIDRef = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+)
 
 func publicExitReason(detail, prefix string) bool {
 	if detail == prefix {
@@ -95,8 +98,26 @@ func publicAMQReason(detail string) bool {
 }
 
 func publicHistoryReason(detail string) bool {
-	if detail == "message history publication stopped" || detail == "message history publication stopped: "+errEvidenceBound.Error() {
+	for _, fixed := range []string{
+		"message history publication stopped", "message history publication stopped: " + errEvidenceBound.Error(),
+		"history enumeration schema or root not accepted", "history acquisition bound reached", "history root has no enumerated message identities",
+		"history root outside canonical base", "history root has no agents", "history message identity exceeds argument bound",
+		"history acquisition deadline reached", "history export unreadable", "history body bound reached", "history message identity not accepted",
+	} {
+		if detail == fixed {
+			return true
+		}
+	}
+	if numberedReason(detail, "history enumeration skipped %d records") {
 		return true
+	}
+	if id, ok := strings.CutPrefix(detail, "conflicting content for message ID: "); ok {
+		return messageIDRef.MatchString(id)
+	}
+	if rest, ok := strings.CutPrefix(detail, "enumerated message body missing in "); ok {
+		scope, id, found := strings.Cut(rest, ": ")
+		session, named := strings.CutPrefix(scope, "session ")
+		return found && messageIDRef.MatchString(id) && (scope == "base session" || named && validHandle(session))
 	}
 	return publicExitReason(detail, "history enumeration failed") || publicExitReason(detail, "history export failed")
 }
@@ -208,13 +229,16 @@ func publicDetailSegment(name, detail string) bool {
 		}
 		return publicExitReason(detail, "provider failed")
 	case name == "codex-goals", name == "claude-tasks":
-		return publicNativeReason(detail) || publicNativeRefReason(detail)
+		return publicNativeReason(detail) || publicNativeRefReason(detail) || publicNativeCoverageReason(detail)
 	default:
 		return false
 	}
 }
 
 func fixedSourceReason(name, detail string) string {
+	if strings.HasPrefix(detail, "source failed") {
+		return "source failed"
+	}
 	prefixes := map[string][]string{
 		"amq":         {"env failed", "env output unreadable", "session list failed", "session list unreadable", "who failed", "who output unreadable", "thread open failed", "thread open output not accepted"},
 		"beads":       {"beads backend command failed", "beads backend path unavailable", "beads backend identity unavailable", "beads backend identity unreadable", "bd list failed", "bd list output unreadable"},
@@ -334,7 +358,10 @@ func publicGitHubCoverageReason(detail string) bool {
 func publicNativeCoverageReason(detail string) bool {
 	for _, reason := range []string{
 		"no eligible native goal containers; payload scope not assessed", "native fact identity or scope rejected",
-		"aggregate native acquisition byte budget reached", "native home bound reached", "host attribution unavailable",
+		"aggregate native acquisition byte budget reached", "native home bound reached", "native task file bound reached", "host attribution unavailable",
+		"unsupported list filename", "native task ID unsupported", "native task status unsupported",
+		"a Claude task list binding changed during the read", "the next sync reads it again", "a task record had no valid identity or scope and was skipped",
+		"context canceled", "context deadline exceeded", "Claude home is absent", "Claude home unavailable",
 		"Claude list binding changed during acquisition", "Claude task detail unavailable",
 	} {
 		if detail == reason {
@@ -350,7 +377,8 @@ func publicNativeCoverageReason(detail string) bool {
 			list, home, found := strings.Cut(rest, " in ")
 			return found && containerRef.MatchString(list) && containerRef.MatchString(home)
 		}
-		return containerRef.MatchString(rest)
+		list, home, found := strings.Cut(rest, " in ")
+		return found && containerRef.MatchString(list) && containerRef.MatchString(home)
 	}
 	return false
 }
@@ -376,6 +404,9 @@ func publicSourceCoverage(name, detail string) string {
 		default:
 			return false
 		}
+	}
+	if valid(detail) {
+		return detail
 	}
 	parts := strings.Split(detail, "; ")
 	for i, part := range parts {
@@ -404,15 +435,12 @@ func publicPlanFailureText(detail string) bool {
 		"not_installed", "unsupported_platform", "unsupported_version", "timeout", "output_limit", "exit", "malformed", "rpc_error",
 		"not_logged_in", "home_mismatch", "journal_unreadable", "journal_recovered", "reservation_failed", "cache_unreadable", "cache_write_failed", "lock_unavailable", "unknown",
 	} {
-		if publicPlanFailureReason(usageFactFailure(code)) == detail {
+		if publicPlanFailureReason(facts.Failure{Code: code}) == detail {
 			return true
 		}
 	}
 	return false
 }
-
-// usageFactFailure keeps the saved-reason validator independent of error text.
-func usageFactFailure(code string) facts.Failure { return facts.Failure{Code: code} }
 
 func publicSavedLimitReason(reason string) string {
 	if reason == "" {
@@ -465,7 +493,7 @@ func publicErrorSnapshot(s Snapshot) Snapshot {
 		result := &s.Input.Results[i].Result
 		result.Detail = PublicSourceDetail(name, result.Detail)
 		result.Coverage.Detail = publicSourceCoverage(name, result.Coverage.Detail)
-		if result.Coverage.Scope != "" && name != "claude-tasks" || name == "claude-tasks" && result.Coverage.Scope != "" && result.Coverage.Scope != "filesystem task lists; storageV5 is not read" {
+		if result.Coverage.Scope != "" && (name != "claude-tasks" || result.Coverage.Scope != "filesystem task lists; storageV5 is not read") {
 			result.Coverage.Scope = genericCoverageFailure
 		}
 		if result.Coverage.Window != "" && (name != "github" || !timestampReason(result.Coverage.Window, "merged PRs and closed issues since ", false)) {

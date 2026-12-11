@@ -1678,7 +1678,6 @@ func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model
 func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, mode projectionMode) Model {
 	checkOnly := mode == checkProjection
 	s = s.projectionSnapshot()
-	s = publicErrorSnapshot(s)
 	input := s.Input
 	measurements := make(map[string]time.Time, len(input.Results))
 	for _, result := range input.Results {
@@ -1688,6 +1687,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	for i := range input.Results {
 		input.Results[i] = publicClaudeResult(s, input.Results[i])
 	}
+	s.Input = input
+	s = publicErrorSnapshot(s)
+	input = s.Input
 	input.Config = cfg
 	input.Now = now
 	input.Version = version
