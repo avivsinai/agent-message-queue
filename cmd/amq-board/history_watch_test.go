@@ -71,7 +71,8 @@ func TestWatchDisabledUsageDoesNotTouchHistory(t *testing.T) {
 	}
 }
 
-func TestWatchHistoryReportsDerivedViewRecovery(t *testing.T) {
+func newHistoryRecoveryScheduler(t *testing.T) (*eventScheduler, *strings.Builder) {
+	t.Helper()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -95,10 +96,15 @@ func TestWatchHistoryReportsDerivedViewRecovery(t *testing.T) {
 		cfg.Usage.Config.Homes = map[string][]string{boardusage.Claude: {source}}
 		return cfg, nil
 	}
-	var messages strings.Builder
+	messages := &strings.Builder{}
 	scheduler := startEventScheduler(run, nil, func(format string, args ...any) {
-		_, _ = fmt.Fprintf(&messages, format, args...)
+		_, _ = fmt.Fprintf(messages, format, args...)
 	}, time.Now)
+	return scheduler, messages
+}
+
+func TestWatchHistoryReportsDerivedViewRecovery(t *testing.T) {
+	scheduler, messages := newHistoryRecoveryScheduler(t)
 	// The history call returns as soon as its work completes. This is only a
 	// hang guard, not a performance assertion under a loaded CI worker.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -106,5 +112,15 @@ func TestWatchHistoryReportsDerivedViewRecovery(t *testing.T) {
 	scheduler.history(ctx)
 	if !strings.Contains(messages.String(), "history view is invalid") {
 		t.Fatalf("derived-view recovery was silent: %q", messages.String())
+	}
+}
+
+func TestWatchHistoryReportsRecoveryErrorAfterDeadline(t *testing.T) {
+	scheduler, messages := newHistoryRecoveryScheduler(t)
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	scheduler.history(ctx)
+	if !strings.Contains(messages.String(), "history view is invalid") || !strings.Contains(messages.String(), context.DeadlineExceeded.Error()) {
+		t.Fatalf("deadline discarded the recovery error: %q", messages.String())
 	}
 }
