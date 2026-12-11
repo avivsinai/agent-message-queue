@@ -14,6 +14,33 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
+func TestWakeCommandEnvKeepsPiTmuxProbeEnvironment(t *testing.T) {
+	tty := "/dev/ttys-pi-test"
+	calls := installStaticPiTmux(t, tty, "────────────────────\n\n────────────────────\n~/project\n0.0%/200000(auto)  model-id\n")
+	t.Setenv("WAKE_TEST_SECRET", "do-not-inherit")
+	child, err := wakeCommandEnv(os.Environ(), "/tmp/amq-root", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"PATH", "TMUX", "TMUX_PANE"} {
+		value, ok := lookupEnv(child, key)
+		if !ok {
+			t.Fatalf("wake child dropped %s", key)
+		}
+		t.Setenv(key, value)
+	}
+	if _, ok := lookupEnv(child, "WAKE_TEST_SECRET"); ok {
+		t.Fatal("wake child inherited an unrelated secret")
+	}
+	ready, err := readPiTmuxInputPrompt(tty)
+	if err != nil || !ready {
+		t.Fatalf("probe through wake child environment: ready=%v err=%v", ready, err)
+	}
+	if got := readPiTmuxCalls(t, calls); got != 1 {
+		t.Fatalf("pane reads through wake child environment = %d, want 1", got)
+	}
+}
+
 func TestWakePiFirstPasteWaitsForDelayedPrompt(t *testing.T) {
 	h := newWakeHoldHarness(t, wakeHoldPolicy{})
 	h.cfg.harness = harness.Pi
