@@ -1042,11 +1042,9 @@ func claimCommandForSeat(card Card, handle string) string {
 		if a.Label != "claim bead" || !a.IsContext() {
 			continue
 		}
-		if validHandle(handle) && len(a.Argv) >= 7 && a.Argv[0] == "sh" && a.Argv[1] == "-c" && a.Argv[2] == seatClaimExec {
-			argv := make([]string, 0, 3+len(a.Argv)-4)
-			argv = append(argv, "bd", "--actor", handle)
-			argv = append(argv, a.Argv[4:]...)
-			return Quote(argv)
+		if validHandle(handle) && a.sessionRoot != "" && len(a.Argv) >= 7 && a.Argv[0] == "sh" && a.Argv[1] == "-c" && a.Argv[2] == seatClaimExec {
+			command := "bd --actor " + seatActorLiteral + " " + Quote(a.Argv[3:])
+			return projectBeadCommand(a.sessionRoot, a.session, handle, command)
 		}
 		return a.Command
 	}

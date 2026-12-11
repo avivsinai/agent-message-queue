@@ -2012,7 +2012,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			if strings.HasPrefix(alias, "beads:") {
 				fact := s.Facts[alias].Fact
 				card.Refs = append(card.Refs, fact.Ref)
-				if !beadDatabaseOK || beadDatabase == "" || fact.Namespace == "" || fact.Namespace != beadDatabase {
+				if !beadDatabaseOK || !validBeadDatabase(fact, beadDatabase) {
 					if !slices.Contains(card.Marks, beadDatabaseActionRefused) {
 						card.Marks = append(card.Marks, beadDatabaseActionRefused)
 					}

@@ -40,7 +40,7 @@ func TestNextActionsUseRecordedStateAndPriority(t *testing.T) {
 		{Name: "beads", Result: Result{Status: StatusOK, Namespace: database, Items: items}},
 		{Name: "claude-permissions", Result: Result{Status: StatusOK, Items: []Item{waiting}}},
 		{Name: "amq", Result: Result{Status: StatusOK,
-			AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: "/fixture/s1"}}}}}},
+			AMQ: &AMQContext{BaseRoot: "/fixture", Sessions: []SessionInfo{{Name: "s1", Path: "/fixture/s1"}}}}}},
 		Known: known, Now: now, Config: DefaultConfig()})
 	want := []NextAction{
 		{CardID: waitRef.String(), Reason: "Needs your input"},

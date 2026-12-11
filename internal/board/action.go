@@ -23,11 +23,13 @@ const (
 )
 
 type Action struct {
-	Purpose ActionPurpose `json:"purpose"`
-	Label   string        `json:"label"`
-	Argv    []string      `json:"argv"`
-	Command string        `json:"command"`
-	project bool
+	Purpose     ActionPurpose `json:"purpose"`
+	Label       string        `json:"label"`
+	Argv        []string      `json:"argv"`
+	Command     string        `json:"command"`
+	project     bool
+	sessionRoot string
+	session     string
 }
 
 const projectFolderHint = "Run from the project folder"
@@ -361,29 +363,38 @@ func OpenPR(ref Ref) (Action, bool) {
 	return newAction("open PR", "gh", "pr", "view", n, "--repo", repo, "--web"), true
 }
 
+func validBeadDatabase(item Item, projectDatabase string) bool {
+	return item.Ref.Kind == RefBead && item.Namespace != "" && projectDatabase != "" && item.Namespace == projectDatabase
+}
+
+// projectBeadCommand runs bd from the verified project root with no ambient
+// database override. AM_BASE_ROOT is set and checked by wrapProjectCommand.
+func projectBeadCommand(sessionRoot, session, me, command string) string {
+	return wrapProjectCommand(sessionRoot, session, me, `(unset BEADS_DIR BEADS_DB; cd -P -- "$AM_BASE_ROOT/.." && `+command+`)`)
+}
+
 // ShowBeadProject builds a read-only bead command only when the item belongs
 // to the database acquisition discovered for this project. bd rediscovers that
-// database from the project; its private path is not a public command argument.
+// database from the verified project root; its private path is never printed.
 func ShowBeadProject(sessionRoot, session string, item Item, projectDatabase string, known map[string]string) (Action, bool) {
 	id := item.Ref.ID
-	if item.Ref.Kind != RefBead || item.Namespace == "" || projectDatabase == "" || item.Namespace != projectDatabase || !validProjectRoute(sessionRoot, session) {
+	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
 	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
 		return Action{}, false
 	}
 	argv := []string{"bd", "--readonly", "--sandbox", "show", id}
-	if sessionRoot == "" {
-		return newAction("show bead", argv...), true
-	}
-	return newProjectAction(sessionRoot, session, "", "show bead", argv...), true
+	action := newProjectAction(sessionRoot, session, "", "show bead", argv...)
+	action.Command = projectBeadCommand(sessionRoot, session, "", Quote(argv))
+	return action, true
 }
 
 // ClaimBeadProject builds an actor-bound claim only for the acquired project
 // database. The database path stays in private source identity.
 func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase string, known map[string]string) (Action, bool) {
 	id := item.Ref.ID
-	if item.Ref.Kind != RefBead || item.Namespace == "" || projectDatabase == "" || item.Namespace != projectDatabase || !validProjectRoute(sessionRoot, session) {
+	if !validBeadDatabase(item, projectDatabase) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
 	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
@@ -391,16 +402,13 @@ func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase st
 	}
 	suffix := []string{"update", id, "--claim"}
 	argv := append([]string{"sh", "-c", seatClaimExec, "sh"}, suffix...)
-	action := Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: "bd --actor " + seatActorLiteral + " " + Quote(suffix)}
-	if sessionRoot != "" {
-		action.Command = wrapProjectCommand(sessionRoot, session, reservedHuman, action.Command)
-		action.project = true
-	}
+	command := "bd --actor " + seatActorLiteral + " " + Quote(suffix)
+	action := Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: projectBeadCommand(sessionRoot, session, "", command), project: true, sessionRoot: sessionRoot, session: session}
 	return action, true
 }
 
 func validProjectRoute(sessionRoot, session string) bool {
-	return (sessionRoot == "" && session == "") || filepath.IsAbs(sessionRoot) && !hasControl(sessionRoot) && (session == "" || validHandle(session))
+	return filepath.IsAbs(sessionRoot) && !hasControl(sessionRoot) && (session == "" || validHandle(session))
 }
 
 const beadDatabaseActionRefused = "bead database is not verified for this project"

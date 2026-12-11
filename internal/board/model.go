@@ -709,7 +709,7 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 		if it.Ref.Kind != RefBead {
 			continue
 		}
-		if !databaseOK || database == "" || it.Namespace == "" || it.Namespace != database {
+		if !databaseOK || !validBeadDatabase(it, database) {
 			actionProblem = beadDatabaseActionRefused
 			continue
 		}

@@ -86,6 +86,35 @@ func TestBeadActionsRequireTheAcquiredProjectDatabase(t *testing.T) {
 	if _, ok := projectBeadDatabase(nil); ok {
 		t.Fatal("missing bead acquisition authorized a project database")
 	}
+	validItem := item
+	validItem.Namespace = defaultDB
+	for _, test := range []struct {
+		name, root, session string
+		item                Item
+		known               map[string]string
+	}{
+		{name: "relative project root", root: "relative", item: validItem, known: known},
+		{name: "empty project root", root: "", item: validItem, known: known},
+		{name: "invalid session", root: root, session: "-bad", item: validItem, known: known},
+		{name: "control in project root", root: "/tmp/bad\nroot", item: validItem, known: known},
+		{name: "not a bead", root: root, item: Item{Ref: Ref{Kind: "claude-task", ID: "demo-r1"}, Namespace: defaultDB}, known: known},
+		{name: "unknown bead", root: root, item: Item{Ref: Ref{Kind: RefBead, ID: "demo-r2"}, Namespace: defaultDB}, known: known},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if action, ok := ShowBeadProject(test.root, test.session, test.item, defaultDB, test.known); ok {
+				t.Fatalf("show action = %+v, want refused", action)
+			}
+			if action, ok := ClaimBeadProject(test.root, test.session, test.item, defaultDB, test.known); ok {
+				t.Fatalf("claim action = %+v, want refused", action)
+			}
+		})
+	}
+	if action, ok := ShowBeadProject(root, "", validItem, defaultDB, known); !ok || !strings.Contains(action.Command, `cd -P -- "$AM_BASE_ROOT/.."`) || !strings.Contains(action.Command, "unset BEADS_DIR BEADS_DB") {
+		t.Fatalf("valid show action is not database-bound: %+v", action)
+	}
+	if action, ok := ClaimBeadProject(root, "", validItem, defaultDB, known); !ok || !strings.Contains(action.Command, `cd -P -- "$AM_BASE_ROOT/.."`) || strings.Contains(action.Command, "--me "+reservedHuman) {
+		t.Fatalf("valid claim action is not seat- and database-bound: %+v", action)
+	}
 
 	now := time.Now()
 	alias := "beads:" + otherDB + ":demo-r1"
@@ -122,6 +151,22 @@ func TestBeadActionsRequireTheAcquiredProjectDatabase(t *testing.T) {
 	}
 	t.Run("foreign saved namespace", func(t *testing.T) {
 		assertRefused(t, snapshot.Project(DefaultConfig(), now, "test"))
+	})
+	t.Run("single acquisition copies the namespace", func(t *testing.T) {
+		input := validItem
+		input.Namespace = ""
+		model := Build(Input{Known: known, Now: now, Results: []NamedResult{
+			{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: defaultDB, Items: []Item{input}}},
+			{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{BaseRoot: root}}},
+		}})
+		for _, column := range model.Columns {
+			for _, card := range column.Cards {
+				if card.ID == "bead:demo-r1" && len(card.Actions) > 0 {
+					return
+				}
+			}
+		}
+		t.Fatal("one acquired database did not authorize bead actions")
 	})
 	t.Run("ambiguous acquisition", func(t *testing.T) {
 		ambiguous := snapshot

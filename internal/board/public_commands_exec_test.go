@@ -33,13 +33,17 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 
 	t.Run("bead actions", func(t *testing.T) {
 		p := newPublicExecProject(t, exe, "s1", "s2")
-		bd := "#!/bin/sh\nprintf 'root=%s\\nactor=%s\\n' \"$AM_ROOT\" \"$AM_ME\"\nprintf 'arg=%s\\n' \"$@\"\n"
+		bd := "#!/bin/sh\nprintf 'pwd=%s\\nroot=%s\\nactor=%s\\nbeads_dir=%s\\nbeads_db=%s\\n' \"$PWD\" \"${AM_ROOT-}\" \"${AM_ME-}\" \"${BEADS_DIR-}\" \"${BEADS_DB-}\"\nprintf 'arg=%s\\n' \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(p.binDir, "bd"), []byte(bd), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		known := map[string]string{"demo-r1": "open"}
 		sessionRoot := filepath.Join(p.base, "s1")
 		canonicalSessionRoot, err := filepath.EvalSymlinks(sessionRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		canonicalProject, err := filepath.EvalSymlinks(p.dir)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -50,21 +54,59 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 		if !showOK || !claimOK {
 			t.Fatal("project bead actions are unavailable")
 		}
-		for _, tc := range []struct {
+		actions := []struct {
 			name, wantArg string
 			action        Action
-		}{{name: "show", wantArg: "arg=show\n", action: show}, {name: "claim", wantArg: "arg=update\n", action: claim}} {
+		}{{name: "show", wantArg: "arg=show\n", action: show}, {name: "claim", wantArg: "arg=update\n", action: claim}}
+		for _, tc := range actions {
+			for _, value := range append([]string{tc.action.Command}, tc.action.Argv...) {
+				if strings.Contains(value, p.dir) || strings.Contains(value, privateDB) {
+					t.Fatalf("public bead action exposes its project or database: %+v", tc.action)
+				}
+			}
+		}
+		foreign := t.TempDir()
+		rawConfig, err := json.Marshal(map[string]string{"root": p.base})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".amqrc"), rawConfig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		nested := filepath.Join(p.dir, "nested", "copy-location")
+		nestedBeads := filepath.Join(p.dir, "sub", ".beads")
+		for _, tc := range []struct{ name, dir string }{
+			{name: "hostile beads environment", dir: nested},
+			{name: "unrelated directory with global config", dir: foreign},
+			{name: "nested beads directory", dir: nestedBeads},
+		} {
 			t.Run(tc.name, func(t *testing.T) {
-				for _, value := range append([]string{tc.action.Command}, tc.action.Argv...) {
-					if strings.Contains(value, p.dir) || strings.Contains(value, privateDB) {
-						t.Fatalf("public bead action exposes its project or database: %+v", tc.action)
+				if err := os.MkdirAll(tc.dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				for _, action := range actions {
+					out, err := p.runPrintedBeadAt(t, action.action.Command, tc.dir, "builder")
+					if err != nil {
+						t.Fatalf("%s failed: %v\n%s", action.name, err, out)
+					}
+					for _, want := range []string{"pwd=" + canonicalProject + "\n", "actor=builder\n", "beads_dir=\n", "beads_db=\n", action.wantArg} {
+						if !strings.Contains(string(out), want) {
+							t.Errorf("%s output lacks %q:\n%s", action.name, want, out)
+						}
+					}
+					if !strings.Contains(string(out), "root="+sessionRoot+"\n") && !strings.Contains(string(out), "root="+canonicalSessionRoot+"\n") {
+						t.Errorf("%s selected another queue:\n%s", action.name, out)
 					}
 				}
-				out, err := p.runPrinted(t, tc.action.Command, "s2", "")
-				if err != nil || !strings.Contains(string(out), "root="+canonicalSessionRoot+"\n") || !strings.Contains(string(out), tc.wantArg) || strings.Contains(string(out), "--db") {
-					t.Fatalf("printed bead command selected the wrong project: %v\n%s", err, out)
-				}
 			})
+		}
+		if out, err := p.runPrintedBeadAt(t, claim.Command, nested, ""); err == nil {
+			t.Fatalf("claim without AM_ME succeeded:\n%s", out)
+		}
+		seatClaim := claimCommandForSeat(Card{Actions: []Action{claim}}, "builder")
+		out, err := p.runPrintedBeadAt(t, seatClaim, foreign, "")
+		if err != nil || !strings.Contains(string(out), "actor=builder\n") || !strings.Contains(string(out), "pwd="+canonicalProject+"\n") {
+			t.Fatalf("seat claim lost its identity: %v\n%s", err, out)
 		}
 	})
 
@@ -453,6 +495,27 @@ func (p publicExecProject) runPrintedAt(t *testing.T, command, dir, poisonSessio
 		"PATH=" + p.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"AMQ_NO_UPDATE_CHECK=1", "AMQ_GLOBAL_ROOT=" + poison, "AM_ROOT=" + poison, "AM_BASE_ROOT=" + poison,
 		"AM_SESSION=wrong", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong",
+	}
+	return cmd.CombinedOutput()
+}
+
+func (p publicExecProject) runPrintedBeadAt(t *testing.T, command, dir, seat string) ([]byte, error) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd.Dir = dir
+	poison := filepath.Join(p.base, "s2")
+	cmd.Env = []string{
+		"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"),
+		"PATH=" + p.binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"AMQ_NO_UPDATE_CHECK=1", "AMQ_GLOBAL_ROOT=" + poison, "AM_ROOT=" + poison, "AM_BASE_ROOT=" + poison,
+		"AM_SESSION=wrong", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong",
+		"BEADS_DIR=" + filepath.Join(p.dir, "other", ".beads"), "BEADS_DB=" + filepath.Join(p.dir, "other.db"),
+	}
+	if seat != "" {
+		cmd.Env = append(cmd.Env, "AM_ME="+seat)
 	}
 	return cmd.CombinedOutput()
 }
