@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -182,9 +183,16 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 				}
 			} else {
 				proof, err := readOwnerDecision(selected.DialogBinding, selected.DialogID, selected.ID, selected.ToolCallID)
+				if err == nil {
+					err = validateOwnerDecisionForRequest(proof, *selected)
+				}
+				if err == nil && proof.Dialog.Tool != call.Facts.ToolName {
+					err = fmt.Errorf("%w: dialog tool changed", errOwnerEvidenceMismatch)
+				}
 				switch {
 				case err != nil:
-					reason = "owner approval evidence could not be verified: " + err.Error()
+					log.Printf("actiongate: owner approval evidence rejected: %v", err)
+					reason = ownerEvidenceRefusalReason(err)
 				case !proof.Approved:
 					reason = "owner approval was revoked or denied"
 				case proof.Channel != selected.EvidenceChannel:
@@ -416,6 +424,9 @@ func (s *Store) ResolveOwner(requestID, toolCallID string, now time.Time) (Autho
 // adding an execution or an audit entry.
 func (s *Store) resolveOwnerState(state *State, r Request, now time.Time) (Authorization, error) {
 	proof, err := readOwnerDecision(r.DialogBinding, r.DialogID, r.ID, r.ToolCallID)
+	if err == nil {
+		err = validateOwnerDecisionForRequest(proof, r)
+	}
 	if err != nil {
 		return Authorization{}, err
 	}

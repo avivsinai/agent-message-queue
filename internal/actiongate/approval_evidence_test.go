@@ -41,7 +41,7 @@ func TestApprovalReuseRevalidatesOwnerEvidence(t *testing.T) {
 			if err := os.Remove(filepath.Join(dir, "resolved", dialogID+".json")); err != nil {
 				t.Fatal(err)
 			}
-		}, reason: "could not be verified"},
+		}, reason: "missing"},
 		{name: "owner revoked approval", alter: func(t *testing.T, dir, dialogID string) {
 			path := filepath.Join(dir, "resolved", dialogID+".json")
 			raw, err := os.ReadFile(path)
@@ -88,6 +88,185 @@ func TestApprovalReuseRevalidatesOwnerEvidence(t *testing.T) {
 			auth, err := s.Prepare(classified("evidence-retry"), testTime.Add(5*time.Second))
 			if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" || !strings.Contains(auth.Reason, test.reason) {
 				t.Fatalf("evidence reuse = %+v, %v", auth, err)
+			}
+		})
+	}
+}
+
+func requireDeniedAttempt(t *testing.T, s *Store, id string) Attempt {
+	t.Helper()
+	var found Attempt
+	err := s.transaction(time.Now(), func(state *State) error {
+		attempt := state.attempt(id)
+		if attempt == nil || attempt.Decision != gate.Deny || attempt.Reason == "" {
+			t.Fatalf("denied attempt = %+v", attempt)
+		}
+		found = *attempt
+		return errReadOnly
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func TestActiveApprovalReuseRevalidatesOwnerEvidence(t *testing.T) {
+	s := newTestStore(t)
+	call := classified("active-evidence")
+	first, err := s.Prepare(call, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approve(t, s, call, first.RequestID, dialog.ByBuzz)
+	dir, err := dialog.DirFor("test-binding")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "resolved", mustDialogID(t, s, first.RequestID)+".json")); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := s.Prepare(call, testTime.Add(5*time.Second))
+	if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" {
+		t.Fatalf("active evidence reuse = %+v, %v", auth, err)
+	}
+	requireDeniedAttempt(t, s, auth.AttemptID)
+}
+
+func TestApprovalRefusalReasonFitsAuditAndOmitsPath(t *testing.T) {
+	s, _, _, dir, dialogID := failedBuzzApproval(t)
+	path := filepath.Join(dir, "resolved", dialogID+".json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := s.Prepare(classified("long-error-retry"), testTime.Add(5*time.Second))
+	if err != nil || auth.Decision != gate.Deny || auth.Reason != "owner approval evidence is unreadable" ||
+		strings.Contains(auth.Reason, dir) || len(auth.Reason) > 128 {
+		t.Fatalf("path-length refusal = %+v, %v", auth, err)
+	}
+	attempt := requireDeniedAttempt(t, s, auth.AttemptID)
+	if attempt.Reason != auth.Reason || strings.Contains(attempt.Reason, dir) {
+		t.Fatalf("stored refusal = %+v", attempt)
+	}
+}
+
+func TestTerminalApprovalReuseRequiresTerminalAttempt(t *testing.T) {
+	s := newTestStore(t)
+	call := classified("terminal-evidence-a")
+	first, err := s.Prepare(call, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found, err := s.FailStartedNativeTool(call.toolIdentity(), testTime.Add(time.Second)); err != nil || !found {
+		t.Fatalf("terminal started failure = %t, %v", found, err)
+	}
+	if auth, err := s.Prepare(classified("terminal-evidence-b"), testTime.Add(2*time.Second)); err != nil || auth.Decision != gate.Allow {
+		t.Fatalf("legal terminal retry = %+v, %v", auth, err)
+	}
+	if err := s.Finish(first.RequestID, "terminal-evidence-b", false, testTime.Add(3*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.transaction(testTime.Add(3*time.Second), func(state *State) error {
+		r := state.Requests[first.RequestID]
+		state.attempt(r.Attempt).Channel = "buzz"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := s.Prepare(classified("terminal-evidence-c"), testTime.Add(4*time.Second))
+	if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" {
+		t.Fatalf("tampered terminal retry = %+v, %v", auth, err)
+	}
+	requireDeniedAttempt(t, s, auth.AttemptID)
+}
+
+func TestBindDialogChecksEachApprovalIDSource(t *testing.T) {
+	for _, source := range []string{"receiver", "stored"} {
+		for _, field := range []string{"approval_request", "tool_call_id"} {
+			t.Run(source+" "+field, func(t *testing.T) {
+				s := newTestStore(t)
+				call := classified("bind-id-source")
+				first, err := s.Prepare(call, testTime)
+				if err != nil {
+					t.Fatal(err)
+				}
+				dir, err := dialog.DirFor("test-binding")
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := dialog.Request{ID: dialog.NewID(), Harness: call.Facts.Harness, Session: call.Facts.Session, Tool: call.Facts.ToolName,
+					OpenedAt: testTime, ApprovalRequest: first.RequestID, ToolCallID: call.ToolCallID,
+					Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}}}
+				if err := dialog.Open(dir, req); err != nil {
+					t.Fatal(err)
+				}
+				bound := req
+				if source == "receiver" {
+					if field == "approval_request" {
+						bound.ApprovalRequest = "different-request"
+					} else {
+						bound.ToolCallID = "different-call"
+					}
+				} else {
+					path := filepath.Join(dir, "requests", req.ID+".json")
+					raw, err := os.ReadFile(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					var stored map[string]any
+					if err := json.Unmarshal(raw, &stored); err != nil {
+						t.Fatal(err)
+					}
+					stored[field] = "different"
+					raw, err = json.Marshal(stored)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := os.WriteFile(path, raw, 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := s.BindDialog(first.RequestID, call.ToolCallID, "test-binding", bound, call.Facts.ToolInput, testTime); err == nil {
+					t.Fatal("mismatched dialog identity bound")
+				}
+			})
+		}
+	}
+}
+
+func TestApprovalReuseChecksDecisionTimeAndDialogIdentity(t *testing.T) {
+	for _, field := range []string{"id", "session", "harness", "tool", "resolved_at"} {
+		t.Run(field, func(t *testing.T) {
+			s, _, _, dir, dialogID := failedBuzzApproval(t)
+			kind, name := "requests", field
+			if field == "resolved_at" {
+				kind, name = "resolved", "at"
+			}
+			path := filepath.Join(dir, kind, dialogID+".json")
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var stored map[string]any
+			if err := json.Unmarshal(raw, &stored); err != nil {
+				t.Fatal(err)
+			}
+			stored[name] = "forged"
+			if field == "resolved_at" {
+				stored[name] = testTime.Add(30 * time.Minute).Format(time.RFC3339Nano)
+			}
+			raw, err = json.Marshal(stored)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, raw, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			auth, err := s.Prepare(classified("identity-evidence-retry"), testTime.Add(5*time.Second))
+			if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" || !strings.Contains(auth.Reason, "does not match") {
+				t.Fatalf("changed %s = %+v, %v", field, auth, err)
 			}
 		})
 	}

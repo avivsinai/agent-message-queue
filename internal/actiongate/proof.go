@@ -1,7 +1,10 @@
 package actiongate
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
@@ -14,6 +17,38 @@ type ownerDecision struct {
 	Approved bool
 	Channel  string
 	At       time.Time
+	Dialog   dialog.Request
+}
+
+var (
+	errOwnerEvidenceMismatch  = errors.New("owner evidence does not match")
+	errOwnerEvidenceMalformed = errors.New("owner evidence is malformed")
+)
+
+func ownerEvidenceRefusalReason(err error) string {
+	var syntax *json.SyntaxError
+	var valueType *json.UnmarshalTypeError
+	switch {
+	case errors.Is(err, errOwnerEvidenceMismatch):
+		return "owner approval evidence does not match the request"
+	case errors.Is(err, fs.ErrNotExist):
+		return "owner approval evidence is missing"
+	case errors.Is(err, errOwnerEvidenceMalformed), errors.As(err, &syntax), errors.As(err, &valueType):
+		return "owner approval evidence is malformed"
+	default:
+		return "owner approval evidence is unreadable"
+	}
+}
+
+func validateOwnerDecisionForRequest(proof ownerDecision, request Request) error {
+	if proof.Dialog.ID != request.DialogID || proof.Dialog.Session != request.HarnessSession ||
+		proof.Dialog.Harness != request.Harness {
+		return fmt.Errorf("%w: dialog identity changed", errOwnerEvidenceMismatch)
+	}
+	if proof.Approved && request.DecidedAt != nil && !proof.At.Equal(*request.DecidedAt) {
+		return fmt.Errorf("%w: decision time changed", errOwnerEvidenceMismatch)
+	}
+	return nil
 }
 
 func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (ownerDecision, error) {
@@ -25,14 +60,20 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 	if err != nil {
 		return ownerDecision{}, err
 	}
-	if request.ApprovalRequest != requestID || request.ToolCallID != toolCallID {
-		return ownerDecision{}, fmt.Errorf("owner dialog does not match the approval request and tool call")
+	if request.ID != dialogID || request.ApprovalRequest != requestID || request.ToolCallID != toolCallID {
+		return ownerDecision{}, fmt.Errorf("%w: dialog ID, approval request, or tool call", errOwnerEvidenceMismatch)
 	}
-	if resolved == nil || resolved.ID != dialogID || resolved.At.IsZero() {
-		return ownerDecision{}, fmt.Errorf("owner decision is not resolved")
+	if resolved == nil {
+		return ownerDecision{}, fmt.Errorf("%w: owner decision is not resolved", fs.ErrNotExist)
+	}
+	if resolved.ID != dialogID {
+		return ownerDecision{}, fmt.Errorf("%w: resolution ID", errOwnerEvidenceMismatch)
+	}
+	if resolved.At.IsZero() {
+		return ownerDecision{}, fmt.Errorf("%w: resolution time is zero", errOwnerEvidenceMalformed)
 	}
 	if answer != nil && answer.ID != dialogID {
-		return ownerDecision{}, fmt.Errorf("owner answer differs from the dialog")
+		return ownerDecision{}, fmt.Errorf("%w: owner answer differs from the dialog", errOwnerEvidenceMismatch)
 	}
 	var approved bool
 	switch resolved.Outcome {
@@ -41,9 +82,9 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 	case dialog.OutcomeDenied:
 		approved = false
 	default:
-		return ownerDecision{}, fmt.Errorf("dialog result is not an owner approval choice")
+		return ownerDecision{}, fmt.Errorf("%w: dialog result is not an owner approval choice", errOwnerEvidenceMalformed)
 	}
-	proof := ownerDecision{Approved: approved, At: resolved.At}
+	proof := ownerDecision{Approved: approved, At: resolved.At, Dialog: request}
 	switch resolved.By {
 	case dialog.ByBuzz:
 		// Owner is installed only after an authenticated owner command in this
@@ -53,7 +94,7 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 			return ownerDecision{}, fmt.Errorf("verified owner record: %w", err)
 		}
 		if owner.PubKey == "" || owner.Channel == "" {
-			return ownerDecision{}, fmt.Errorf("verified owner record is incomplete")
+			return ownerDecision{}, fmt.Errorf("%w: verified owner record is incomplete", errOwnerEvidenceMalformed)
 		}
 		proof.Channel = "buzz"
 	case dialog.ByLink:
@@ -62,18 +103,18 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 			return ownerDecision{}, fmt.Errorf("verified linked-owner record: %w", err)
 		}
 		if owner.PubKey == "" || owner.Channel == "" {
-			return ownerDecision{}, fmt.Errorf("verified linked-owner record is incomplete")
+			return ownerDecision{}, fmt.Errorf("%w: verified linked-owner record is incomplete", errOwnerEvidenceMalformed)
 		}
 		if answer == nil || answer.By != dialog.ByLink || answer.Credential == "" || answer.DocumentDigest == "" || answer.ID != dialogID {
-			return ownerDecision{}, fmt.Errorf("linked-owner evidence is incomplete")
+			return ownerDecision{}, fmt.Errorf("%w: linked-owner evidence is incomplete", errOwnerEvidenceMalformed)
 		}
 		proof.Channel = "buzz"
 	default:
-		return ownerDecision{}, fmt.Errorf("owner channel is not permitted")
+		return ownerDecision{}, fmt.Errorf("%w: owner channel is not permitted", errOwnerEvidenceMismatch)
 	}
 	if proof.Approved {
 		if err := validateOnceApproval(request, answer, resolved); err != nil {
-			return ownerDecision{}, err
+			return ownerDecision{}, fmt.Errorf("%w: %v", errOwnerEvidenceMalformed, err)
 		}
 	}
 	return proof, nil

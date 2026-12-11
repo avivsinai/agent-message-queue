@@ -131,7 +131,9 @@ Every reuse re-reads the Buzz or linked-owner resolution. Its dialog request
 must carry the same approval-request ID and original tool-call ID. Deleted,
 altered, revoked, or mismatched evidence denies reuse and records the reason.
 Terminal started-failure reuse instead requires the current terminal approval
-attempt, because that path has no separate owner-resolution file.
+attempt, because that path has no separate owner-resolution file. A refused
+reuse keeps the prior approved record until its TTL; later exact retries deny
+and do not open a replacement request.
 
 A real Claude `PermissionRequest` has no `tool_use_id`. AMQ binds it only when
 exactly one pending reservation matches the actor, session, harness, and tool
