@@ -88,15 +88,30 @@ func notifyRoster(ctx context.Context, env board.Env) ([]board.RosterEntry, erro
 	if err != nil {
 		return nil, err
 	}
+	baseRoot, err := filepath.EvalSymlinks(bc.BaseRoot)
+	if err != nil {
+		return nil, err
+	}
 	var roster []board.RosterEntry
 	for _, scope := range scopes {
-		if scope.Root != root && scope.Root != bc.Root {
+		scopeRoot, err := filepath.EvalSymlinks(scope.Root)
+		if err != nil {
+			return nil, err
+		}
+		local := scopeRoot == root
+		sessionScope := scope.Scope == "session" && scope.Name != "" && filepath.Dir(scopeRoot) == baseRoot
+		if !local && !sessionScope {
 			continue
 		}
 		for _, agent := range scope.Agents {
-			if fsq.ValidateHandle(agent.Handle) == nil {
-				roster = append(roster, board.RosterEntry{Session: bc.Session, Handle: agent.Handle, ValidHandle: true})
+			if fsq.ValidateHandle(agent.Handle) != nil {
+				continue
 			}
+			session := scope.Name
+			if local {
+				session = bc.Session
+			}
+			roster = append(roster, board.RosterEntry{Session: session, Handle: agent.Handle, ValidHandle: true})
 		}
 	}
 	return roster, nil

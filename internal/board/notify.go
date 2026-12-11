@@ -344,7 +344,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				}
 			}
 			for _, recipient := range recipients {
-				pair := plan.deliveredPair(incident, recipient)
+				pair := plan.problemDeliveredPair(problem, recipient)
 				if problem.Kind == ProblemAccountNearCap && problem.ResetsAt != nil {
 					period := pair
 					period.ResetsAt = problem.ResetsAt.UTC()
@@ -632,6 +632,14 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 
 func (plan NotifyPlan) deliveredPair(incident, recipient string) deliveredEntry {
 	return deliveredEntry{Incident: incident, To: recipient, Session: plan.Session}
+}
+
+func (plan NotifyPlan) problemDeliveredPair(problem Problem, recipient string) deliveredEntry {
+	pair := plan.deliveredPair(problem.Incident(), recipient)
+	if problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != plan.Session {
+		pair.Session = problem.Session
+	}
+	return pair
 }
 
 // openSilentRequests uses open obligations, not the currently quiet subset.

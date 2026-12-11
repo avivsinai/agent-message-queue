@@ -249,6 +249,7 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 	byPR := map[string]bool{}
 	allByPR := map[string]bool{}
 	byMessage := map[string]bool{}
+	allByMessage := map[string]bool{}
 	for _, ask := range m.openWork {
 		if ask.Kind != "review_request" || s.ActionCancelled[ask.Key] {
 			continue
@@ -265,10 +266,13 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 				}
 			}
 		} else {
-			byMessage[ask.Key] = true
+			allByMessage[ask.Key] = true
+			if live[ask.Owner] {
+				byMessage[ask.Key] = true
+			}
 		}
 	}
-	if len(allByPR)+len(byPR)+len(byMessage) == 0 {
+	if len(allByPR)+len(byPR)+len(byMessage)+len(allByMessage) == 0 {
 		return
 	}
 	m.requestedPRs = map[string]bool{}
@@ -288,7 +292,13 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 			attached := len(refs) == 1 && slices.ContainsFunc(c.Attachments, func(a Attachment) bool {
 				return !a.Cancelled && byMessage[a.Message.Key]
 			})
+			openAttached := len(refs) == 1 && slices.ContainsFunc(c.Attachments, func(a Attachment) bool {
+				return !a.Cancelled && allByMessage[a.Message.Key]
+			})
 			for _, ref := range refs {
+				if allByPR[ref] || openAttached {
+					m.openReviewPRs[ref] = true
+				}
 				if byPR[ref] || attached {
 					m.requestedPRs[ref] = true
 					c.Facts = append(c.Facts, "Review requested (AMQ) for "+strings.TrimPrefix(ref, "github.com/"))
@@ -326,7 +336,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		}
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
 		openReview := m.openReviewPRs["github.com/"+id]
-		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead && amqRev.priorHead == nil && !sharedLoginReview
+		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !openReview && !fleetReview && !amqRev.reviewedHead && amqRev.priorHead == nil && !sharedLoginReview
 		switch {
 		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
 			pr.headReview != "reviewed" && !amqRev.reviewedHead && !sharedLoginReview && (old || pr.previousReview != ""):

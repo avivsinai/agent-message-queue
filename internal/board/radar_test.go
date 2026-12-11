@@ -555,7 +555,6 @@ func TestAMQReviewOnEarlierHeadRequestsReReview(t *testing.T) {
 		t.Fatal("an earlier-head AMQ verdict must not make the replacement head merge-ready")
 	}
 }
-
 func TestOpenAMQReviewRequestSuppressesDuplicateReReview(t *testing.T) {
 	now := radarNow
 	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
@@ -567,14 +566,17 @@ func TestOpenAMQReviewRequestSuppressesDuplicateReReview(t *testing.T) {
 		Created: now.Add(-time.Hour), ResponseID: "resp-old",
 	}}
 	req := requestMessage("req-open-review", format.KindReviewRequest, "Review PR #1965", "builder", []string{"reviewer"}, "s2", now.Add(-30*time.Minute))
-	req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": headB, "reviewer": "reviewer", "pull_request": "https://github.com/demo/project/pull/1965"}}
-	req.Copies = []MessageCopy{{Session: "s2", Agents: []string{"builder", "reviewer"}}}
-	m := Model{Columns: []ColumnView{{Cards: []Card{card}}}, openWork: []openWorkAsk{{
-		Key: req.Key, Kind: format.KindReviewRequest, Subject: req.Subject,
-		Owner: Participant{Session: "s2", Handle: "reviewer"}, Opened: now.Add(-30 * time.Minute),
-	}}}
-	s := Snapshot{Messages: map[string]Message{req.Key: req}, ActionCancelled: map[string]bool{}}
-	s.attachOpenReviews(&m)
+	req.Copies = []MessageCopy{{Root: "/base/s2", Session: "s2", Agents: []string{"builder", "reviewer"}}}
+	pr := card.Items[0]
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-open-review"}, State: StateActive}
+	pr.Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+	s := requestSnapshot(req)
+	s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead, Attachments: []string{req.Key}}}
+	s.Input.Results = []NamedResult{
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}},
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s2", Path: "/base/s2"}}}}},
+	}
+	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	if !m.openReviewPRs["github.com/demo/project#1965"] || len(m.requestedPRs) != 0 {
 		t.Fatalf("request maps: all=%v live=%v", m.openReviewPRs, m.requestedPRs)
 	}
