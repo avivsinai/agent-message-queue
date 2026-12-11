@@ -320,7 +320,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			sharedLoginReview = true
 		}
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
-		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead && !sharedLoginReview
+		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !fleetReview && !amqRev.reviewedHead && amqRev.priorHead == nil && !sharedLoginReview
 		switch {
 		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
 			pr.headReview != "reviewed" && !amqRev.reviewedHead && !sharedLoginReview && (old || pr.previousReview != ""):
@@ -331,6 +331,9 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 				problem.Text = fmt.Sprintf("Review required for %s at %s; designated reviewer %s: %s", id, pr.head, route, pr.url)
 			}
 			out = append(out, problem)
+		case amqRev.priorHead != nil && !amqRev.reviewedHead && !fleetReview && pr.reviewRequests == 0 && pr.submittedReviews == 0 && pr.reviewsComplete && !sharedLoginReview:
+			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key, Handle: amqRev.priorSeat.Handle, Session: amqRev.priorSeat.Session,
+				Text: fmt.Sprintf("PR #%d on %s has moved to head %.10s after your earlier AMQ review. Re-review the current head: %s", pr.number, pr.repo, pr.head, pr.url)})
 		case initial:
 			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("PR #%d on %s by %s has waited %s with no reviews. Lead: find a reviewer: %s", pr.number, pr.repo, personWords(pr.owner), age(now.Sub(pr.createdAt)), pr.url)})

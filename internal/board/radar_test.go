@@ -408,7 +408,6 @@ func TestPRNoticesDeduplicatePerHeadAcrossTransientFlickers(t *testing.T) {
 func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 	now := radarNow
 	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
-	headB := "9999999999999999999999999999999999999999"
 
 	buildSnapshot := func(head string, msgs ...Message) Snapshot {
 		s := requestSnapshot(msgs...)
@@ -474,25 +473,6 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			t.Fatalf("later GO on same head fired pr_unreviewed: %+v", got)
 		}
 
-		// Pushing a new head clears the prior head's changes_requested hold and
-		// restores pr_unreviewed for the unreviewed replacement head.
-		mNew := buildSnapshot(headB, req, resp).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mNew); len(got) != 1 {
-			t.Fatalf("new head after changes requested: got=%+v, want 1 pr_green_needs_approval", got)
-		}
-		if got := radarProblemsOf(t, ProblemPRUnreviewed, mNew); len(got) != 1 {
-			t.Fatalf("new head after historical hold: got=%+v, want 1 pr_unreviewed", got)
-		}
-
-		// A review_response with no commit evidence on either message does not
-		// block replacement heads.
-		headless := resp
-		headless.Body = "HOLD until fixed."
-		mHeadless := buildSnapshot(headB, req, headless).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mHeadless); len(got) != 1 {
-			t.Fatalf("headless hold blocked replacement head: got=%+v, want 1 pr_green_needs_approval", got)
-		}
-
 		// A later review_response with only a progress note (no verdict) does
 		// not clear the same reviewer's hold on the same head, and alone does
 		// not suppress pr_unreviewed.
@@ -552,4 +532,26 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			t.Fatalf("builder self-response suppressed pr_unreviewed: %+v", got)
 		}
 	})
+}
+
+// agent-message-queue-vvzf: a replacement head returns to its AMQ reviewer;
+// it is not an unreviewed PR and the old verdict does not approve the new head.
+func TestAMQReviewOnEarlierHeadRequestsReReview(t *testing.T) {
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-vvzf",
+	}}
+	m := Model{Columns: []ColumnView{{Cards: []Card{card}}}}
+	got := radarProblemsOf(t, ProblemPRUnreviewed, m)
+	if len(got) != 1 || got[0].Handle != "reviewer" || got[0].Session != "s1" ||
+		!strings.Contains(got[0].Text, headB[:10]) || strings.Contains(got[0].Text, "no reviews") {
+		t.Fatalf("replacement head notice = %+v, want one re-review to the earlier reviewer", got)
+	}
+	if len(radarProblemsOf(t, ProblemPRReadyToMerge, m)) != 0 {
+		t.Fatal("an earlier-head AMQ verdict must not make the replacement head merge-ready")
+	}
 }

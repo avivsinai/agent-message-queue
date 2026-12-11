@@ -30,10 +30,19 @@ func (a amqSeatVerdict) newerThan(b amqSeatVerdict) bool {
 type amqPRReview struct {
 	reviewedHead bool
 	bySeat       map[Participant]amqSeatVerdict
+	priorHead    *amqSeatVerdict
+	priorSeat    Participant
 }
 
-func (r *amqPRReview) recordHeadVerdict(seat Participant, v amqSeatVerdict) {
+func (r *amqPRReview) recordVerdict(seat Participant, v amqSeatVerdict, current bool) {
 	if !format.IsValidReviewVerdict(v.verdict) {
+		return
+	}
+	if r.priorHead == nil || v.newerThan(*r.priorHead) {
+		r.priorHead = &v
+		r.priorSeat = seat
+	}
+	if !current {
 		return
 	}
 	r.reviewedHead = true
@@ -59,6 +68,8 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 	out := amqPRReview{}
 	if stored, ok := m.reviewedPRs[id]; ok {
 		out.reviewedHead = stored.reviewedHead
+		out.priorHead = stored.priorHead
+		out.priorSeat = stored.priorSeat
 		if len(stored.bySeat) > 0 {
 			out.bySeat = make(map[Participant]amqSeatVerdict, len(stored.bySeat))
 			for seat, v := range stored.bySeat {
@@ -73,13 +84,11 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 		if pr.builder.Handle != "" && v.Seat.Handle == pr.builder.Handle && (pr.builder.Session == "" || pr.builder.Session == v.Seat.Session) {
 			continue
 		}
-		if !v.Historical && v.Commit != "" && strings.EqualFold(v.Commit, pr.head) {
-			out.recordHeadVerdict(v.Seat, amqSeatVerdict{
-				verdict:    v.Verdict,
-				created:    v.Created,
-				responseID: v.ResponseID,
-			})
+		if v.Commit == "" {
+			continue
 		}
+		verdict := amqSeatVerdict{verdict: v.Verdict, created: v.Created, responseID: v.ResponseID}
+		out.recordVerdict(v.Seat, verdict, !v.Historical && strings.EqualFold(v.Commit, pr.head))
 	}
 	return out
 }
@@ -204,15 +213,9 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 			if pr.builder.Handle != "" && msg.From == pr.builder.Handle && (pr.builder.Session == "" || pr.builder.Session == msg.Session) {
 				continue
 			}
-			if !reviewCommitMatchesHead(commit, pr.head) {
-				continue
-			}
 			rec := reviewed[refID]
-			rec.recordHeadVerdict(seat, amqSeatVerdict{
-				verdict:    verdict,
-				created:    created,
-				responseID: msg.ID,
-			})
+			recorded := amqSeatVerdict{verdict: verdict, created: created, responseID: msg.ID}
+			rec.recordVerdict(seat, recorded, reviewCommitMatchesHead(commit, pr.head))
 			reviewed[refID] = rec
 		}
 	}
