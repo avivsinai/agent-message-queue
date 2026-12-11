@@ -19,8 +19,9 @@ const (
 )
 
 var (
-	containerRef = regexp.MustCompile(`^container:[0-9a-f]{12}$`)
-	messageIDRef = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	containerRef   = regexp.MustCompile(`^container:[0-9a-f]{12}$`)
+	messageIDRef   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+	codexFormatRef = regexp.MustCompile(`^format goals_[0-9]+\.sqlite not supported$`)
 )
 
 func publicExitReason(detail, prefix string) bool {
@@ -144,8 +145,15 @@ func publicGitHubCachedReason(detail string) bool {
 	if middle, ok := strings.CutSuffix(rest, "; no cached data"); ok {
 		return PublicSourceDetail("github", middle) == middle
 	}
-	middle, stamp, ok := strings.Cut(rest, "; showing data from ")
-	return ok && timestampReason(stamp, "", false) && PublicSourceDetail("github", middle) == middle
+	middle, tail, ok := strings.Cut(rest, "; showing data from ")
+	if !ok {
+		return false
+	}
+	stamp, trailing, hasTrailing := strings.Cut(tail, "; ")
+	if !timestampReason(stamp, "", false) || PublicSourceDetail("github", middle) != middle {
+		return false
+	}
+	return !hasTrailing || PublicSourceDetail("github", trailing) == trailing
 }
 
 func publicGitHubReason(detail string) bool {
@@ -183,7 +191,7 @@ func publicNativeReason(detail string) bool {
 			return true
 		}
 	}
-	return timestampReason(detail, "database freshness ", true)
+	return timestampReason(detail, "database freshness ", true) || codexFormatRef.MatchString(detail)
 }
 
 func publicNativeRefReason(detail string) bool {
@@ -221,6 +229,8 @@ func publicDetailSegment(name, detail string) bool {
 		return publicGitHubReason(detail)
 	case name == "amq-history":
 		return publicHistoryReason(detail)
+	case name == "board-capacity":
+		return detail == "board snapshot capacity reached; ingestion stopped"
 	case strings.HasPrefix(name, "ext:"):
 		for _, reason := range []string{"provider output unreadable", "provider output too large", "provider schema not supported", "provider status not supported", "provider reported degraded status"} {
 			if detail == reason {
@@ -255,6 +265,9 @@ func fixedSourceReason(name, detail string) string {
 	}
 	if strings.HasPrefix(name, "ext:") && strings.HasPrefix(detail, "provider failed") {
 		return "provider failed"
+	}
+	if name == "claude-tasks" {
+		return legacyClaudePublicDetail
 	}
 	if name == "amq" {
 		for _, prefix := range []string{"doctor failed for session ", "doctor reported an error for session ", "doctor output unreadable for session "} {
@@ -397,6 +410,8 @@ func publicSourceCoverage(name, detail string) string {
 			return publicGitHubCoverageReason(part)
 		case name == "amq-history":
 			return publicHistoryReason(part)
+		case name == "board-capacity":
+			return part == "board snapshot capacity reached; ingestion stopped"
 		case strings.HasPrefix(name, "ext:"):
 			return numberedReason(part, "%d items failed validation") || numberedReason(part, "%d items over the 2000 cap")
 		case name == "codex-goals", name == "claude-tasks":
@@ -489,6 +504,7 @@ func publicUsageErrorView(view *UsageView) *UsageView {
 func publicErrorSnapshot(s Snapshot) Snapshot {
 	s.Input.Results = append(s.Input.Results[:0:0], s.Input.Results...)
 	for i := range s.Input.Results {
+		s.Input.Results[i] = publicClaudeResult(s, s.Input.Results[i])
 		name := s.Input.Results[i].Name
 		result := &s.Input.Results[i].Result
 		result.Detail = PublicSourceDetail(name, result.Detail)

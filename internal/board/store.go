@@ -391,7 +391,8 @@ func (s Store) ReadView(ctx context.Context) (Snapshot, error) {
 	return s.readPublication(ctx, Snapshot{}, false)
 }
 
-func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (Snapshot, error) {
+func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (state Snapshot, err error) {
+	defer func() { state = publicErrorSnapshot(state) }()
 	if err := s.validateIdentity(ctx); err != nil {
 		if stopped := readContextError(ctx, "checking the board identity"); stopped != nil {
 			return Snapshot{}, stopped
@@ -404,7 +405,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	var raw rawPublication
 	var content publicationContent
 	var reused bool
-	err := lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
+	err = lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
 		if err := s.validateIdentity(ctx); err != nil {
 			return err
 		}
@@ -1876,9 +1877,6 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	for i := range input.Results {
 		input.Results[i] = publicClaudeResult(s, input.Results[i])
 	}
-	s.Input = input
-	s = publicErrorSnapshot(s)
-	input = s.Input
 	input.Config = cfg
 	input.Now = now
 	input.Version = version

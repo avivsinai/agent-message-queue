@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"slices"
@@ -106,11 +108,19 @@ func TestWatchHistoryDoesNotRunFactsCommands(t *testing.T) {
 
 func TestStoreFailureUsesFixedPublicDetail(t *testing.T) {
 	const private = "/private/usage/cache"
+	var logs bytes.Buffer
+	previous, flags := log.Writer(), log.Flags()
+	log.SetOutput(&logs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
 	result := storeFailure(errors.New("open " + private + ": permission denied"))
 	if len(result.Failures) != 1 || result.Failures[0].Value.Detail != "usage cache unreadable" {
 		t.Fatalf("failures = %+v", result.Failures)
 	}
 	if strings.Contains(result.Failures[0].Value.Detail, private) {
 		t.Fatal("raw cache error reached the public failure detail")
+	}
+	if !strings.Contains(logs.String(), private) {
+		t.Fatalf("private usage cache log lost the raw cause: %q", logs.String())
 	}
 }

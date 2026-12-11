@@ -2,6 +2,7 @@ package board
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"reflect"
 	"strings"
@@ -21,6 +22,7 @@ func TestPublicErrorSnapshotPreservesFreshResults(t *testing.T) {
 		{Name: "codex-goals", Result: Result{Detail: "codex goals database could not be read; the next sync reads it again", Coverage: Coverage{Detail: "no eligible native goal containers; payload scope not assessed"}}},
 		{Name: "claude-tasks", Result: Result{Detail: "Claude home container:0123456789ab unavailable", Coverage: Coverage{Scope: "filesystem task lists; storageV5 is not read", Detail: "unbound native task list container:0123456789ab in container:ba9876543210"}}},
 		{Name: "amq-history", Result: Result{Detail: "message history publication stopped: " + errEvidenceBound.Error(), Coverage: Coverage{Detail: "history export failed (exit 2)"}}},
+		{Name: "board-capacity", Result: Result{Detail: "board snapshot capacity reached; ingestion stopped", Coverage: Coverage{Detail: "board snapshot capacity reached; ingestion stopped"}}},
 	}}, Usage: &UsageView{Accounts: []AccountUsage{{Limits: []usage.Limit{
 		{Reason: usage.SessionFormatUnknown}, {Reason: usage.ClaudeRelayOff}, {Reason: "plan facts not read (usage cache unreadable)"},
 		{Reason: "last app-server read failed (command timed out)"}, {Reason: "windows not reported by this plan"},
@@ -39,9 +41,38 @@ func TestPublicSourceDetailPreservesGitHubReplayReasons(t *testing.T) {
 	for _, detail := range []string{
 		"GitHub GraphQL query failed", "review request search failed", "3 repos configured; at most 100",
 		"GitHub refresh failed: gh api graphql failed; no cached data",
+		"GitHub refresh failed: gh api graphql failed; showing data from 2026-12-09T00:00:00Z; failure not recorded: permission denied",
 	} {
 		if got := PublicSourceDetail("github", detail); got != detail {
 			t.Errorf("fresh GitHub detail %q became %q", detail, got)
+		}
+	}
+}
+
+func TestGuardRejectsMalformedCachedNativeAndSeatReasons(t *testing.T) {
+	const codexFormat = "format goals_7.sqlite not supported"
+	if got := PublicSourceDetail("codex-goals", codexFormat); got != codexFormat {
+		t.Fatalf("current Codex format reason became %q", got)
+	}
+	const cached = "GitHub refresh failed: gh api graphql failed; no cached data"
+	if !publicGitHubCachedReason(cached) || publicGitHubCachedReason("GitHub refresh failed: root=/private; no cached data") {
+		t.Fatal("cached reason validator accepted raw text or rejected a current reason")
+	}
+	for _, detail := range []string{
+		"Claude home container:ABCDEF012345 unavailable",
+		"Claude home /private unavailable",
+	} {
+		if got := PublicSourceDetail("claude-tasks", detail); got != legacyClaudePublicDetail {
+			t.Errorf("invalid native ref %q became %q", detail, got)
+		}
+	}
+	for _, test := range []struct{ detail, want string }{
+		{"1 mailbox not counted: s1/worker", "1 mailbox not counted: s1/worker"},
+		{"1 mailbox not counted: s1/INVALID", genericCoverageFailure},
+		{"1 mailbox not counted: s1/worker/extra", genericCoverageFailure},
+	} {
+		if got := publicSourceCoverage("amq", test.detail); got != test.want {
+			t.Errorf("seat coverage %q became %q, want %q", test.detail, got, test.want)
 		}
 	}
 }
@@ -87,7 +118,8 @@ func TestLegacySnapshotErrorsAreGuardedBeforeProjection(t *testing.T) {
 		{Reason: "limit unknown (open " + private + ")"},
 		{Reason: usage.ClaudeRelayOff},
 	}}}}}
-	model := state.Project(DefaultConfig(), now, "test")
+	loaded := publicErrorSnapshot(state) // simulate the Store load boundary
+	model := loaded.Project(DefaultConfig(), now, "test")
 	model.PublishedAt = now
 	if state.Input.Results[0].Result.Detail != rawDetail || state.Input.Results[0].Result.Roster[0].CountError != rawCount || strings.Contains(state.Usage.Accounts[0].Limits[0].Reason, private) == false {
 		t.Fatal("projection changed private snapshot evidence")
@@ -151,10 +183,44 @@ func TestLegacySnapshotErrorsAreGuardedBeforeProjection(t *testing.T) {
 	}
 }
 
+func TestLoadedLegacyHistoryErrorStaysOutOfRetro(t *testing.T) {
+	store, projectID := acquisitionTestStore(t)
+	const private = "/private/project/.agent-mail"
+	now := time.Now()
+	raw := "history enumeration failed: amq: open " + private + "/agents: permission denied; root=" + private
+	input := Input{Now: now, Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: now, Detail: raw, Coverage: Coverage{Unresolved: 1, Detail: raw}}}}}
+	if err := store.Commit(context.Background(), Acquisition{ProjectID: projectID, Input: input}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := RetroView{Since: now.Add(-time.Hour), Requests: 1}
+	var retro bytes.Buffer
+	if err := loaded.WriteRetroText(&retro, view, "1h"); err != nil {
+		t.Fatal(err)
+	}
+	comparison := RetroComparison{
+		Current:  RetroWindow{Since: view.Since, Until: now, Retro: &view},
+		Previous: RetroWindow{Since: view.Since.Add(-time.Hour), Until: view.Since, Retro: &view},
+	}
+	var compared bytes.Buffer
+	if err := loaded.WriteRetroComparison(&compared, comparison, "1h"); err != nil {
+		t.Fatal(err)
+	}
+	for face, text := range map[string]string{"retro": retro.String(), "compare": compared.String()} {
+		if strings.Contains(text, private) || !strings.Contains(text, "history enumeration failed") {
+			t.Errorf("%s exposes or loses the legacy history reason: %s", face, text)
+		}
+	}
+}
+
 func TestLegacyRosterNoteUsesGuardedDetail(t *testing.T) {
 	const private = "/private/project/.agent-mail"
 	now := time.Now()
 	state := Snapshot{Input: Input{Results: []NamedResult{{Name: "amq", Result: Result{Status: StatusDegraded, Detail: "thread open failed: " + private, AMQ: &AMQContext{Sessions: []SessionInfo{}}}}}}}
+	state = publicErrorSnapshot(state) // simulate the Store load boundary
 	model := state.Project(DefaultConfig(), now, "test")
 	if model.RosterNote != "AMQ unavailable: roster, liveness, and agent mapping not shown (thread open failed)" || strings.Contains(model.RosterNote, private) {
 		t.Fatalf("roster note = %q", model.RosterNote)

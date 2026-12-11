@@ -446,7 +446,7 @@ func TestNativeFieldMarkersMatchReviewedVisibility(t *testing.T) {
 	if !changed.CanInterface() {
 		t.Fatal("root marker value is not addressable")
 	}
-	markedSnapshot := changed.Interface().(Snapshot)
+	markedSnapshot := publicErrorSnapshot(changed.Interface().(Snapshot)) // simulate the Store load boundary
 	model := markedSnapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
 	// Start from a fully populated retained-history fixture. Plant a native
 	// session ID, then mark every source string before the public projection.

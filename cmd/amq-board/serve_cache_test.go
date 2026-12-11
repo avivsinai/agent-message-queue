@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -39,9 +41,16 @@ func TestServeReloadErrorUsesFixedPublicReason(t *testing.T) {
 	}
 	store.Dir = private
 	cache := &serveSnapshot{store: &store, now: time.Now, generation: initial.Generation, state: initial}
-	var logs bytes.Buffer
+	var logs, privateLogs bytes.Buffer
+	previousLog, previousFlags := log.Writer(), log.Flags()
+	log.SetOutput(&privateLogs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previousLog); log.SetFlags(previousFlags) })
 	logf := func(format string, args ...any) { fmt.Fprintf(&logs, format+"\n", args...) }
 	model := cache.load(ctx, board.DefaultFileConfig(), logf, func() {})
+	if !strings.Contains(privateLogs.String(), private) {
+		t.Fatalf("private snapshot reload log lost the raw path: %q", privateLogs.String())
+	}
 	const want = "Published snapshot could not be reloaded"
 	modelJSON, err := json.Marshal(model)
 	if err != nil {
@@ -162,8 +171,16 @@ func TestServeReadRecoversWithinClockBucket(t *testing.T) {
 	if err := os.WriteFile(writePending, []byte("journal append pending\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	var privateLogs bytes.Buffer
+	previousLog, previousFlags := log.Writer(), log.Flags()
+	log.SetOutput(&privateLogs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previousLog); log.SetFlags(previousFlags) })
 	if m := get(); !hasDegradedBoardSource(m) {
 		t.Fatal("interrupted publication was not shown as degraded")
+	}
+	if !strings.Contains(privateLogs.String(), "board publication interrupted") {
+		t.Fatalf("private generation probe log lost the raw cause: %q", privateLogs.String())
 	}
 	if err := os.Remove(writePending); err != nil {
 		t.Fatal(err)

@@ -127,6 +127,16 @@ func (c *serveSnapshot) reportHistoryProblem(logf func(string, ...any), err erro
 	}
 }
 
+func logSnapshotProbe(logf func(string, ...any), err error) {
+	log.Printf("amq-board: snapshot generation probe: %v", err)
+	logf("%s", board.PublicCommandDetail("snapshot generation not probed", err))
+}
+
+func logSnapshotEvidence(logf func(string, ...any), err error) {
+	log.Printf("amq-board: snapshot evidence: %v", err)
+	logf("%s", board.PublicCommandDetail("snapshot evidence not revalidated", err))
+}
+
 func requestFromServe(cache *serveSnapshot) func(board.Model) error {
 	return func(model board.Model) error {
 		now := cache.now()
@@ -186,8 +196,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 			stop()
 		}
 	} else if probeErr != nil {
-		log.Printf("amq-board: snapshot generation probe: %v", probeErr)
-		logf("%s", board.PublicCommandDetail("snapshot generation not probed", probeErr))
+		logSnapshotProbe(logf, probeErr)
 		if errors.Is(probeErr, board.ErrProjectChanged) {
 			stop()
 		}
@@ -197,8 +206,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 	model := state.ProjectFreshCached(cfg.Board, at, version, fresh, c.memo)
 	if evidenceErr := state.FillModel(ctx, &model, true); evidenceErr != nil {
 		model = c.model // Serve only a previously verified model after a failed refresh.
-		log.Printf("amq-board: snapshot evidence: %v", evidenceErr)
-		logf("%s", board.PublicCommandDetail("snapshot evidence not revalidated", evidenceErr))
+		logSnapshotEvidence(logf, evidenceErr)
 		err = evidenceErr
 	}
 	if c.history != nil {
