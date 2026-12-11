@@ -47,9 +47,11 @@ REGISTRY_URL="${REGISTRY_URL%/}"
 # Command bodies never contain a temporary path. Local paths with an
 # apostrophe or backslash cannot turn into shell source on a later failure.
 TEMP_RESPONSE_FILE=""
+TEMP_HEADERS_FILE=""
 TEMP_OUTPUT_FILE=""
 cleanup_publication() {
     [[ -z $TEMP_RESPONSE_FILE ]] || rm -f -- "$TEMP_RESPONSE_FILE"
+    [[ -z $TEMP_HEADERS_FILE ]] || rm -f -- "$TEMP_HEADERS_FILE"
     [[ -z $TEMP_OUTPUT_FILE ]] || rm -f -- "$TEMP_OUTPUT_FILE"
 }
 trap cleanup_publication EXIT
@@ -58,16 +60,20 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 HTTP_STATUS=""
 HTTP_BODY=""
+HTTP_CACHE_HEADERS=""
 request_json() {
   local method="$1"
   local url="$2"
   local body="${3:-}"
   local response_file
+  local headers_file
   local status
   local -a args
 
   response_file="$(mktemp "${TMPDIR:-/tmp}/amq-skild-response.XXXXXX")"
+  headers_file="$(mktemp "${TMPDIR:-/tmp}/amq-skild-headers.XXXXXX")"
   TEMP_RESPONSE_FILE=$response_file
+  TEMP_HEADERS_FILE=$headers_file
   args=(
     --silent
     --show-error
@@ -76,23 +82,42 @@ request_json() {
     --header "accept: application/json"
     --header "authorization: Bearer $TOKEN"
     --output "$response_file"
+    --dump-header "$headers_file"
     --write-out '%{http_code}'
   )
+  if [[ "$method" == "GET" && "$url" == *"/versions/"* ]]; then
+    args+=(--header "cache-control: no-cache" --header "pragma: no-cache")
+  fi
   if [[ -n "$body" ]]; then
     args+=(--header "content-type: application/json" --data "$body")
   fi
 
   if ! status="$($CURL_BIN "${args[@]}" "$url")"; then
-    rm -f "$response_file"
+    rm -f "$response_file" "$headers_file"
+    TEMP_RESPONSE_FILE=""
+    TEMP_HEADERS_FILE=""
     die "Skild registry request failed"
   fi
   [[ "$status" =~ ^[0-9]{3}$ ]] || {
-    rm -f "$response_file"
+    rm -f "$response_file" "$headers_file"
+    TEMP_RESPONSE_FILE=""
+    TEMP_HEADERS_FILE=""
     die "Skild registry returned a malformed HTTP status"
   }
   HTTP_STATUS="$status"
   HTTP_BODY="$(<"$response_file")"
-  rm -f "$response_file"
+  HTTP_CACHE_HEADERS=""
+  while IFS= read -r header; do
+    header="${header%$'\r'}"
+    case "${header,,}" in
+      age:*|cache-control:*|cf-cache-status:*|x-cache:*|date:*)
+        HTTP_CACHE_HEADERS+="${HTTP_CACHE_HEADERS:+$'\n'}$header"
+        ;;
+    esac
+  done < "$headers_file"
+  rm -f "$response_file" "$headers_file"
+  TEMP_RESPONSE_FILE=""
+  TEMP_HEADERS_FILE=""
 }
 
 valid_error_response() {
@@ -105,13 +130,36 @@ valid_error_response() {
   ' >/dev/null 2>&1 <<<"$HTTP_BODY"
 }
 
+VERIFY_RETRY_INTERVAL_SECONDS=5
+VERIFY_RETRY_LIMIT_SECONDS=120
+
 verify_version() {
   local skill="$1"
   local canonical="@$PUBLISHER/$skill"
+  local started_at
+  local elapsed
+  local cache_headers_printed=false
 
-  request_json GET "$REGISTRY_URL/skills/$PUBLISHER/$skill/versions/$VERSION"
-  [[ "$HTTP_STATUS" == "200" ]] ||
-    die "canonical version verification failed for $canonical@$VERSION (HTTP $HTTP_STATUS)"
+  started_at="$(date +%s)"
+  while true; do
+    request_json GET "$REGISTRY_URL/skills/$PUBLISHER/$skill/versions/$VERSION"
+    if [[ "$HTTP_STATUS" == "200" ]]; then
+      break
+    fi
+    if [[ "$cache_headers_printed" == false && -n "$HTTP_CACHE_HEADERS" ]]; then
+      printf 'Canonical version verification HTTP %s cache headers:\n%s\n' \
+        "$HTTP_STATUS" "$HTTP_CACHE_HEADERS" >&2
+      cache_headers_printed=true
+    fi
+    [[ "$HTTP_STATUS" == "404" ]] ||
+      die "canonical version verification failed for $canonical@$VERSION (HTTP $HTTP_STATUS)"
+    elapsed="$(( $(date +%s) - started_at ))"
+    if (( elapsed >= VERIFY_RETRY_LIMIT_SECONDS )); then
+      die "canonical version verification failed for $canonical@$VERSION (HTTP 404); waited ${elapsed}s"
+    fi
+    echo "Canonical version $canonical@$VERSION is not visible yet; retrying in ${VERIFY_RETRY_INTERVAL_SECONDS}s" >&2
+    sleep "$VERIFY_RETRY_INTERVAL_SECONDS"
+  done
   jq -e --arg canonical "$canonical" --arg version "$VERSION" '
     type == "object" and
     .ok == true and

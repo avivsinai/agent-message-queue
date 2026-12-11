@@ -27,6 +27,13 @@ run_case() {
   cp "$FAKE_CURL" "$case_dir/bin/curl"
   chmod +x "$case_dir/bin/npx" "$case_dir/bin/curl"
 
+  # Advance five seconds per read and record waits without delaying the test.
+  if [[ "$scenario" == delayed-visibility || "$scenario" == not-found ]]; then
+    cp "$FAKE_DATE" "$case_dir/bin/date"
+    cp "$FAKE_SLEEP" "$case_dir/bin/sleep"
+    chmod +x "$case_dir/bin/date" "$case_dir/bin/sleep"
+  fi
+
   if env \
     HOME="$case_dir/home" \
     PATH="$case_dir/bin:$PATH" \
@@ -65,6 +72,8 @@ TEST_ROOT="$(mktemp -d "${TMPDIR:-/tmp}/amq-skild-test.XXXXXX")"
 trap 'rm -rf "$TEST_ROOT"' EXIT
 FAKE_NPX="$TEST_ROOT/fake-npx"
 FAKE_CURL="$TEST_ROOT/fake-curl"
+FAKE_DATE="$TEST_ROOT/fake-date"
+FAKE_SLEEP="$TEST_ROOT/fake-sleep"
 
 cat >"$FAKE_NPX" <<'FAKE'
 #!/usr/bin/env bash
@@ -83,44 +92,71 @@ case "$FAKE_PUBLISH_MODE" in
 esac
 FAKE
 
+cat >"$FAKE_DATE" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+elapsed=0
+if [[ -r "$FAKE_STATE_DIR/elapsed" ]]; then
+  elapsed="$(<"$FAKE_STATE_DIR/elapsed")"
+fi
+printf '%s' "$elapsed"
+printf '%s' "$((elapsed + 5))" >"$FAKE_STATE_DIR/elapsed"
+FAKE
+
+cat >"$FAKE_SLEEP" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$1" >>"$FAKE_STATE_DIR/sleep.log"
+FAKE
+
 cat >"$FAKE_CURL" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
 mkdir -p "$FAKE_STATE_DIR"
 method=GET
 output=""
+headers_output=""
 data=""
 url=""
+headers=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --request) method="$2"; shift 2 ;;
     --output) output="$2"; shift 2 ;;
+    --dump-header) headers_output="$2"; shift 2 ;;
     --data) data="$2"; shift 2 ;;
-    --header|--max-time|--write-out) shift 2 ;;
+    --header) headers+=("$2"); shift 2 ;;
+    --max-time|--write-out) shift 2 ;;
     --silent|--show-error) shift ;;
     *) url="$1"; shift ;;
   esac
 done
 printf '%s\t%s\t%s\n' "$method" "$url" "$data" >>"$FAKE_STATE_DIR/curl.log"
+printf '%s\t%s\t%s\n' "$method" "$url" "${headers[*]}" >>"$FAKE_STATE_DIR/headers.log"
 count="$(wc -l <"$FAKE_STATE_DIR/curl.log" | tr -d ' ')"
 status=200
 body='{}'
 
 case "$FAKE_SCENARIO:$count" in
-  fresh:1|exists:1|wrong-alias:1|wrong-conflict:1|target-alias:1|malformed:1|migration:1|rollback:1)
+  fresh:1|exists:1|wrong-alias:1|wrong-conflict:1|target-alias:1|malformed:1|migration:1|rollback:1|delayed-visibility:3)
     body='{"ok":true,"name":"@avivsinai/amq-spec","version":"0.57.0","integrity":"sha256","tarballUrl":"/tarball"}'
     ;;
   network:1)
     exit 7
     ;;
-  not-found:1)
+  forbidden:1)
+    status=403
+    body='{"ok":false,"error":"Forbidden."}'
+    ;;
+  not-found:*|delayed-visibility:1|delayed-visibility:2)
     status=404
     body='{"ok":false,"error":"Skill not found."}'
+    printf '%s\r\n' 'age: 120' 'cf-cache-status: HIT' >"$headers_output"
     ;;
-  fresh:2|exists:2)
+  fresh:2|exists:2|delayed-visibility:4)
     body='{"ok":true,"name":"@avivsinai/amq-spec","alias":"amq-spec"}'
     ;;
-  fresh:3|exists:3|migration:7)
+  fresh:3|exists:3|migration:7|delayed-visibility:5)
     body='{"ok":true,"alias":"amq-spec","type":"registry","spec":"@avivsinai/amq-spec"}'
     ;;
   wrong-alias:2|target-alias:2|migration:2|rollback:2)
@@ -174,11 +210,20 @@ run_case version_exists exists exists success "" 3
 run_case wrong_alias_409 wrong-alias exists failure "" 2
 run_case wrong_conflict_409 wrong-conflict exists failure spec 2
 run_case target_has_other_alias target-alias exists failure spec 4
-run_case not_found not-found fresh failure "" 1
 run_case malformed malformed fresh failure "" 2
 run_case network network fresh failure "" 1
+run_case forbidden forbidden fresh failure "" 1
 run_case migration migration exists success spec 7
 run_case rollback rollback exists failure spec 7
+# Registry read-after-write lag must not abort the first release attempt.
+run_case delayed_visibility delayed-visibility fresh success "" 5
+run_case not_found not-found fresh failure "" 24
+[[ "$(wc -l <"$TEST_ROOT/delayed_visibility/state/sleep.log" | tr -d ' ')" == "2" ]] ||
+  fail "delayed version did not wait twice"
+grep -Fxq '5' "$TEST_ROOT/delayed_visibility/state/sleep.log" ||
+  fail "version verification used the wrong retry interval"
+grep -Fq 'canonical version verification failed for @avivsinai/amq-spec@0.57.0 (HTTP 404); waited 120s' \
+  "$TEST_ROOT/not_found/stderr" || fail "version timeout omitted its elapsed wait"
 
 assert_curl_line() {
   local case_name="$1"
@@ -192,6 +237,22 @@ assert_curl_line() {
 }
 
 assert_curl_line fresh 1 $'GET\thttps://registry.test/skills/avivsinai/amq-spec/versions/0.57.0\t'
+[[ "$(sed -n '1p' "$TEST_ROOT/fresh/state/headers.log")" == $'GET\thttps://registry.test/skills/avivsinai/amq-spec/versions/0.57.0\taccept: application/json authorization: Bearer test-secret cache-control: no-cache pragma: no-cache' ]] ||
+  fail "verification did not request fresh registry data"
+[[ "$(sed -n '2p' "$TEST_ROOT/fresh/state/headers.log")" != *'cache-control: no-cache'* ]] ||
+  fail "alias mutation received verification-only cache headers"
+[[ "$(sed -n '1p' "$TEST_ROOT/not_found/state/headers.log")" == *'authorization: Bearer test-secret'* ]] ||
+  fail "fake curl did not exercise authenticated verification"
+grep -Fq 'age: 120' "$TEST_ROOT/not_found/stderr" ||
+  fail "missing age response header diagnostic"
+grep -Fq 'cf-cache-status: HIT' "$TEST_ROOT/not_found/stderr" ||
+  fail "missing CDN cache response header diagnostic"
+[[ "$(grep -Fc 'cache headers:' "$TEST_ROOT/not_found/stderr")" == "1" ]] ||
+  fail "cache headers must be printed once per failed skill verification"
+! grep -Fqi 'authorization' "$TEST_ROOT/not_found/stderr" ||
+  fail "cache diagnostics leaked the authorization header"
+! grep -Fq 'retrying in' "$TEST_ROOT/forbidden/stderr" ||
+  fail "non-404 verification retried"
 assert_curl_line fresh 2 $'POST\thttps://registry.test/publisher/skills/avivsinai/amq-spec/alias\t{"alias":"amq-spec"}'
 assert_curl_line fresh 3 $'GET\thttps://registry.test/resolve?alias=amq-spec\t'
 
