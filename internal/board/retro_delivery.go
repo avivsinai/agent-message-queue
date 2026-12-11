@@ -72,6 +72,13 @@ type RetroDeliveryCoverage struct {
 
 type retroDeliveryTaskKey = modelTaskKey
 
+// retroDeliverySHAKey binds a land-recorded review to its delivery by the
+// merge SHA both carry, so the join does not depend on timestamp order.
+type retroDeliverySHAKey struct {
+	task retroDeliveryTaskKey
+	sha  string
+}
+
 type retroDeliveryClaimKey struct {
 	task retroDeliveryTaskKey
 	at   time.Time
@@ -158,6 +165,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 	repoIndex := newRetroDeliveryRepoIndex(s)
 	repos := map[retroDeliveryRepoKey]retroDeliveryRepo{}
 	current := map[retroDeliveryTaskKey]int{}
+	deliveryBySHA := map[retroDeliverySHAKey]int{}
 	deliveryClaims := map[retroDeliveryClaimKey]bool{}
 	lastDeliveries := map[retroDeliveryTaskKey]modelEvent{}
 	ambiguousDeliveries := map[retroDeliveryTaskKey]bool{}
@@ -180,6 +188,32 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 		}
 		return a.namespace < b.namespace
 	})
+	// Pre-pass: assign the row index each in-window, joinable delivery will
+	// occupy, keyed by task+merge SHA. Rows are appended only for in-window
+	// deliveries in timestamp order, so the indices are stable. This lets a
+	// land-recorded review bind to its delivery even when the review's
+	// timestamp precedes the delivery's (a retried partial send).
+	{
+		rowIndex := 0
+		seen := map[retroDeliveryClaimKey]bool{}
+		for _, event := range events {
+			if event.kind != modelEventDelivered || !event.at.Before(through) {
+				continue
+			}
+			claim := retroDeliveryClaimKey{task: event.taskKey(), at: event.at, seat: event.seat, sha: event.sha}
+			if seen[claim] {
+				continue
+			}
+			seen[claim] = true
+			inWindow := !event.at.Before(since) && event.at.Before(until)
+			if inWindow && event.taskLink && event.namespace != "" && event.sha != "" {
+				deliveryBySHA[retroDeliverySHAKey{task: event.taskKey(), sha: event.sha}] = rowIndex
+			}
+			if inWindow {
+				rowIndex++
+			}
+		}
+	}
 	for _, event := range events {
 		// Model history retains later reviews for settled quality. This report
 		// cannot use evidence that was not available at the caller's clock.
@@ -216,6 +250,9 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			joinable := event.taskLink && event.namespace != ""
 			if joinable {
 				current[key] = len(report.Rows)
+				if event.sha != "" {
+					deliveryBySHA[retroDeliverySHAKey{task: key, sha: event.sha}] = len(report.Rows)
+				}
 			} else {
 				if !event.taskLink {
 					row.Reasons = append(row.Reasons, "task_link_unavailable")
@@ -233,24 +270,45 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			if repo.declared {
 				row.RepoLabel = modelStringPointer(repo.label)
 			}
-			if repo.repository != "" {
-				row.Repository = modelStringPointer(repo.repository)
+			// The land target recorded on the event is authoritative for the CI
+			// join; the seat declaration is only the fallback for older events.
+			repository := repo.repository
+			repoReason := repo.reason
+			if event.repository != "" {
+				repository, repoReason = event.repository, ""
+			}
+			if repository != "" {
+				row.Repository = modelStringPointer(repository)
 			}
 			if event.sha == "" {
 				row.Reasons = append(row.Reasons, "sha_unavailable")
 			} else {
 				row.SHA = modelStringPointer(event.sha)
 			}
-			if repo.reason != "" {
-				row.Reasons = append(row.Reasons, repo.reason)
-			} else if row.SHA != nil {
-				result := ci.lookup(repo.repository, event.sha)
+			// CI runs on the reviewed head, not the squash-merge commit, so a
+			// recorded head joins its checks; older events keep the merge SHA.
+			ciSHA := event.sha
+			if event.head != "" {
+				ciSHA = event.head
+			}
+			if repoReason != "" {
+				row.Reasons = append(row.Reasons, repoReason)
+			} else if ciSHA != "" && repository != "" {
+				result := ci.lookup(repository, ciSHA)
 				row.CI = result.ci
 				row.Reasons = append(row.Reasons, result.reasons...)
 			}
-			reviews[len(report.Rows)] = &retroDeliveryReviewState{
-				joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
-				rounds: map[int]*retroDeliveryReviewRound{},
+			if prior := reviews[len(report.Rows)]; prior != nil {
+				// A review recorded before its delivery already attached here;
+				// keep its rounds while filling in the delivery facts.
+				prior.joinable = joinable
+				prior.ambiguousDelivery = ambiguousDeliveries[key]
+				prior.deliveredAt = event.at
+			} else {
+				reviews[len(report.Rows)] = &retroDeliveryReviewState{
+					joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
+					rounds: map[int]*retroDeliveryReviewRound{},
+				}
 			}
 			report.Rows = append(report.Rows, row)
 		case modelEventReviewed:
@@ -267,6 +325,23 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			}
 			for _, scope := range scopes {
 				scopeKey := retroDeliveryTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
+				// A land-recorded review carries its merge SHA: bind it only to the
+				// delivery with that exact merge, so a review recorded before its
+				// delivery (a retried partial send) still joins, and a review for a
+				// different merge never falls back to time ownership. Legacy
+				// reviews without a SHA keep the time-scoped behavior.
+				if event.sha != "" {
+					if index, ok := deliveryBySHA[retroDeliverySHAKey{task: scopeKey, sha: event.sha}]; ok {
+						if reviews[index] == nil {
+							reviews[index] = &retroDeliveryReviewState{joinable: true, rounds: map[int]*retroDeliveryReviewRound{}}
+						}
+						reviews[index].add(event)
+						break
+					}
+					// No delivery in this scope matches the SHA: try the next
+					// scope, never the time-scoped fallback.
+					continue
+				}
 				index, ok := current[scopeKey]
 				if !ok {
 					continue
@@ -400,7 +475,11 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 	}
 	cycle.verdict = event.verdict
 	if !event.at.Before(cycle.at) {
-		cycle.at, cycle.reviewer = event.at, event.seat.Handle
+		reviewer := event.seat.Handle
+		if event.reviewer != "" {
+			reviewer = event.reviewer
+		}
+		cycle.at, cycle.reviewer = event.at, reviewer
 	}
 	cycle.ids = append(cycle.ids, event.messageID)
 	if event.round > r.latestRound {
