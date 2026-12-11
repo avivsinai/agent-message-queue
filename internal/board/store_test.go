@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -50,6 +51,17 @@ func TestApplyRefusesUnknownMessageKeys(t *testing.T) {
 				t.Fatalf("%s with unknown key %q wrote a snapshot", kind, key)
 			}
 		}
+	}
+}
+
+func TestHistoryPublicationDetailRefusesWrappedFilesystemErrors(t *testing.T) {
+	const private = "/private/project/evidence.json"
+	err := fmt.Errorf("read %s: %w", private, evidenceBoundError{excess: 1})
+	if got := historyPublicationDetail(err); got != "message history publication stopped" || strings.Contains(got, private) {
+		t.Fatalf("history publication detail = %q", got)
+	}
+	if got := historyPublicationDetail(evidenceBoundError{excess: 1}); !strings.Contains(got, errEvidenceBound.Error()) {
+		t.Fatalf("safe evidence-bound reason was lost: %q", got)
 	}
 }
 

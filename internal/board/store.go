@@ -49,6 +49,10 @@ const evidenceLimit = 256 << 20
 
 var errEvidenceBound = errors.New("board evidence bound reached; ingestion stopped")
 
+func historyPublicationDetail(err error) string {
+	return PublicCommandDetail("message history publication stopped", err)
+}
+
 // evidenceBoundError is errEvidenceBound with the bytes by which staging
 // would pass the bound.
 type evidenceBoundError struct{ excess int64 }
@@ -1271,14 +1275,14 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					r.Status = StatusDegraded
 					r.ReadFailed = true
 					r.ObservedAt = time.Now().UTC()
-					r.Detail = err.Error()
+					r.Detail = historyPublicationDetail(err)
 					r.Coverage.Unresolved++
-					r.Coverage.Detail = err.Error()
+					r.Coverage.Detail = historyPublicationDetail(err)
 					found = true
 				}
 			}
 			if !found {
-				state.Input.Results = append(state.Input.Results, NamedResult{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: time.Now().UTC(), Detail: err.Error(), Coverage: Coverage{Unresolved: 1, Detail: err.Error()}}})
+				state.Input.Results = append(state.Input.Results, NamedResult{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: time.Now().UTC(), Detail: historyPublicationDetail(err), Coverage: Coverage{Unresolved: 1, Detail: historyPublicationDetail(err)}}})
 			}
 			return nil
 		}
