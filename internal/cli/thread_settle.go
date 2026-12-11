@@ -21,6 +21,7 @@ const threadSettleSchema = "amq/thread-settle/v1"
 
 type threadSettleGroup struct {
 	Thread       string
+	Requester    string
 	OwnerProject string
 	OwnerSession string
 	OwnerHandle  string
@@ -58,15 +59,18 @@ func runThreadSettle(args []string) error {
 	threadFlag := fs.String("thread", "", "Restrict to one thread id")
 	dryRunFlag := fs.Bool("dry-run", false, "Report but do not send markers")
 	requesterFlag := fs.String("requester", "", "Withdraw this requester's asks; requires --me user")
+	allRequestersFlag := fs.Bool("all-requesters", false, "Withdraw every requester's asks to one --owed-by handle; requires --me user")
+	yesFlag := fs.Bool("yes", false, "Write the withdrawals selected by --all-requesters; otherwise preview only")
 	successorID := fs.String("superseded-by", "", "Newer request replacing the selected request")
 	reasonFlag := fs.String("reason", "", "Reason for a withdrawal or replacement")
 	jsonSchemaFlag := fs.Int("json-schema", 0, "JSON schema 1")
 	// --me is provided by addCommonFlags.
-	fsUsage := usageWithFlags(fs, "amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]",
+	fsUsage := usageWithFlags(fs, "amq thread settle [--older-than <dur>] [--superseded-by <message-id>] [--owed-by <handles>] [--thread <id>] [--dry-run] [--json] [--me user --requester <h> --reason <text>] [--me user --owed-by <h> --all-requesters --reason <text> [--yes]] [--root <path>] | --stale-resolved [--owed-by <handles>] [--dry-run] [--json]",
 		"With --stale-resolved, reply to each board request already resolved by done or merged work, closing only that exact obligation. Other owners' commands are reported as not yours. The published board request projection is read only; write authorization and delivery remain reply's.",
 		"Without --stale-resolved, send one decision labelled settled-through from me to each owner of my open requests older than the bound, per (thread, owner). An explicit --requester requires --me user to withdraw that requester's asks in one --thread. Without --requester, preserve ordinary self-settlement. Selection is one scanned root. A follow-up timer on the anchor cancels with the marker; any other pending true timer still fires. The passive marker does not wake the owner.",
 		"Ordinary requesters settle only their own asks; --requester for a different handle requires --me user and otherwise exits 2.",
 		"Owner withdrawal: amq thread settle --me user --requester <handle> --thread <id> --older-than 0 --reason 'both seats retired' [--owed-by <owner>].",
+		"Bulk owner withdrawal: amq thread settle --me user --owed-by <handle> --all-requesters --reason '<reason>'. This defaults to a dry run listing requester, thread, opener and age; add --yes to write one withdrawal per requester/thread/owner group.",
 		"This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.",
 		"Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.",
 		"Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.")
@@ -87,6 +91,19 @@ func runThreadSettle(args []string) error {
 			replacing = true
 		}
 	})
+	if *allRequestersFlag {
+		if *requesterFlag != "" || *threadFlag != "" || replacing || *staleResolvedFlag || strings.TrimSpace(*owedByFlag) == "" {
+			return UsageError("--all-requesters requires exactly one --owed-by handle and cannot be combined with --requester, --thread, --superseded-by or --stale-resolved")
+		}
+		if *yesFlag && *dryRunFlag {
+			return UsageError("--yes cannot be combined with --dry-run")
+		}
+		if *olderThanFlag == "" {
+			*olderThanFlag = "0"
+		}
+	} else if *yesFlag {
+		return UsageError("--yes requires --all-requesters")
+	}
 	if replacing {
 		if *successorID == "" || fsq.ValidateMessageFilename(*successorID+".md") != nil ||
 			*threadFlag == "" || strings.TrimSpace(*reasonFlag) == "" || len(strings.TrimSpace(*reasonFlag)) > 1024 {
@@ -115,6 +132,9 @@ func runThreadSettle(args []string) error {
 		if err != nil {
 			return UsageError("--owed-by: %v", err)
 		}
+		if *allRequestersFlag && len(parsed) != 1 {
+			return UsageError("--all-requesters requires exactly one --owed-by handle")
+		}
 		for _, h := range parsed {
 			allowedOwners[h] = true
 		}
@@ -135,17 +155,23 @@ func runThreadSettle(args []string) error {
 		return err
 	}
 	requesterHandle := me
-	ownerWithdrawal := me == thread.HumanHandle && *requesterFlag != "" && *requesterFlag != me
+	ownerWithdrawal := me == thread.HumanHandle && ((*requesterFlag != "" && *requesterFlag != me) || *allRequestersFlag)
 	reason := strings.TrimSpace(*reasonFlag)
 	if *requesterFlag != "" && *requesterFlag != me && me != thread.HumanHandle {
 		return UsageError("--requester other than --me requires --me user")
 	}
+	if *allRequestersFlag && me != thread.HumanHandle {
+		return UsageError("--all-requesters requires --me user")
+	}
 	if ownerWithdrawal {
-		if err := fsq.ValidateHandle(*requesterFlag); err != nil {
-			return UsageError("owner withdrawal requires --requester: %v", err)
-		}
-		if *threadFlag == "" {
-			return UsageError("owner withdrawal requires --thread")
+		if !*allRequestersFlag {
+			if err := fsq.ValidateHandle(*requesterFlag); err != nil {
+				return UsageError("owner withdrawal requires --requester: %v", err)
+			}
+			if *threadFlag == "" {
+				return UsageError("owner withdrawal requires --thread")
+			}
+			requesterHandle = *requesterFlag
 		}
 		if len(reason) > 1024 {
 			return UsageError("--reason must not exceed 1024 characters")
@@ -153,7 +179,6 @@ func runThreadSettle(args []string) error {
 		if reason == "" {
 			return UsageError("owner withdrawal requires non-empty --reason")
 		}
-		requesterHandle = *requesterFlag
 	} else if reason != "" && !replacing {
 		return UsageError("--reason requires --superseded-by or owner withdrawal with --me user --requester")
 	}
@@ -210,7 +235,7 @@ func runThreadSettle(args []string) error {
 		}
 		// The marker is delivered into this root, so an owner outside it
 		// is not reached and its rows are not selected.
-		if ob.Requester != mine || ob.Owner.Project != mine.Project || ob.Owner.Session != mine.Session || !threadMatch(ob.Opener.Thread) {
+		if (!*allRequestersFlag && ob.Requester != mine) || ob.Requester.Project != mine.Project || ob.Requester.Session != mine.Session || ob.Owner.Project != mine.Project || ob.Owner.Session != mine.Session || !threadMatch(ob.Opener.Thread) {
 			return false
 		}
 		if len(allowedOwners) > 0 && !allowedOwners[ob.Owner.Handle] {
@@ -224,7 +249,7 @@ func runThreadSettle(args []string) error {
 	var result threadSettleResult
 	result.Schema = threadSettleSchema
 	result.GeneratedAt = now.Format(time.RFC3339)
-	result.DryRun = *dryRunFlag
+	result.DryRun = *dryRunFlag || (*allRequestersFlag && !*yesFlag)
 	result.OlderThanSeconds = int64(bound / time.Second)
 	result.Settled = []threadSettleEntryJSON{}
 	var originalID string
@@ -245,10 +270,11 @@ func runThreadSettle(args []string) error {
 			}
 			originalID = ob.Opener.ID
 		}
-		key := ob.Opener.Thread + "\x00" + ob.Owner.Project + "\x00" + ob.Owner.Session + "\x00" + ob.Owner.Handle
+		key := ob.Requester.Handle + "\x00" + ob.Opener.Thread + "\x00" + ob.Owner.Project + "\x00" + ob.Owner.Session + "\x00" + ob.Owner.Handle
 		if groups[key] == nil {
 			groups[key] = &threadSettleGroup{
 				Thread:       ob.Opener.Thread,
+				Requester:    ob.Requester.Handle,
 				OwnerProject: ob.Owner.Project,
 				OwnerSession: ob.Owner.Session,
 				OwnerHandle:  ob.Owner.Handle,
@@ -287,11 +313,11 @@ func runThreadSettle(args []string) error {
 			openerIDs = append(openerIDs, ob.Opener.ID)
 		}
 		subject := fmt.Sprintf("Settled: %d %s through %q", len(g.Openers), pluralRequest(len(g.Openers)), anc.Opener.Subject)
-		body := fmt.Sprintf("These requests from %s need nothing more from you; each one in this thread up to and including %s is closed.\n", requesterHandle, anc.Opener.ID)
+		body := fmt.Sprintf("These requests from %s need nothing more from you; each one in this thread up to and including %s is closed.\n", g.Requester, anc.Opener.ID)
 		var context map[string]any
 		if ownerWithdrawal {
 			body = fmt.Sprintf("Owner withdrawn by user: %s\n\n%s", reason, body)
-			context = map[string]any{thread.SettledForContextKey: requesterHandle, "settlement_reason": reason}
+			context = map[string]any{thread.SettledForContextKey: g.Requester, "settlement_reason": reason}
 		}
 		if successor != nil {
 			if context == nil {
@@ -305,10 +331,15 @@ func runThreadSettle(args []string) error {
 		to := participantLabel(participant{Session: g.OwnerSession, Handle: g.OwnerHandle})
 		text := fmt.Sprintf("settled %d %s to %s in %s through %s (%q) as %%s",
 			len(g.Openers), pluralRequest(len(g.Openers)), to, anc.Opener.Thread, anc.Opener.ID, anc.Opener.Subject)
-		if *dryRunFlag {
+		if result.DryRun {
 			if !common.JSON {
-				_ = writeStdout("would settle %d %s to %s in %s through %s (%q)\n",
-					len(g.Openers), pluralRequest(len(g.Openers)), to, anc.Opener.Thread, anc.Opener.ID, anc.Opener.Subject)
+				if *allRequestersFlag {
+					for _, ob := range g.Openers {
+						_ = writeStdout("would settle request from %s to %s in %s: opener %s, age %s\n", g.Requester, to, ob.Opener.Thread, ob.Opener.ID, time.Duration(now.Sub(ob.Opener.RawTime)).Round(time.Second))
+					}
+				} else {
+					_ = writeStdout("would settle %d %s to %s in %s through %s (%q)\n", len(g.Openers), pluralRequest(len(g.Openers)), to, anc.Opener.Thread, anc.Opener.ID, anc.Opener.Subject)
+				}
 			}
 			result.Settled = append(result.Settled, threadSettleEntryJSON{
 				Thread:    g.Thread,
@@ -358,7 +389,13 @@ func runThreadSettle(args []string) error {
 			continue
 		}
 		if !common.JSON {
-			_ = writeStdout("%s\n", fmt.Sprintf(text, msgID))
+			if *allRequestersFlag {
+				for _, ob := range g.Openers {
+					_ = writeStdout("settled request from %s to %s in %s: opener %s as %s\n", g.Requester, to, ob.Opener.Thread, ob.Opener.ID, msgID)
+				}
+			} else {
+				_ = writeStdout("%s\n", fmt.Sprintf(text, msgID))
+			}
 		}
 	}
 	if len(result.Settled) == 0 && firstErr == nil {

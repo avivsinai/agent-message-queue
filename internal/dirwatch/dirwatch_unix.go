@@ -229,7 +229,7 @@ func (w *unixWatch) update(key int, changed, lost bool) error {
 			select {
 			case w.changed <- d.name:
 			default:
-				return errOverflow
+				return ErrOverflow
 			}
 		}
 	}

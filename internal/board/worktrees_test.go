@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -66,6 +67,44 @@ func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
 	}
 	if command, ok := removeWorktreeCommand(t.TempDir(), link); ok || command != "" || hasControl(command) {
 		t.Fatalf("symlink control path acquired an executable public command %q", command)
+	}
+}
+
+func TestRemoveWorktreeCommandKeepsDisplayOnlyCharacters(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix shell command")
+	}
+	tmp := t.TempDir()
+	origin := filepath.Join(tmp, "origin.git")
+	project := filepath.Join(tmp, "project\u202e")
+	worktree := filepath.Join(project, "wt")
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid", "GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+	}
+	runGit(tmp, "init", "--bare", "-b", "main", origin)
+	runGit(tmp, "clone", origin, project)
+	runGit(project, "commit", "--allow-empty", "-m", "base")
+	runGit(project, "worktree", "add", "--detach", worktree, "HEAD")
+	if clean(project) == project || hasControl(project) {
+		t.Fatalf("probe root does not separate display cleanup from exact validation: %q", project)
+	}
+	command, ok := removeWorktreeCommand(project, worktree)
+	if !ok || command == "" {
+		t.Fatal("display-only project root lost its removal command")
+	}
+	cmd := exec.Command("sh", "-c", command)
+	cmd.Dir = project
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("removal command %q failed: %v: %s", command, err, out)
+	}
+	if _, err := os.Stat(worktree); !os.IsNotExist(err) {
+		t.Fatalf("removal command left the worktree in place: %v", err)
 	}
 }
 
