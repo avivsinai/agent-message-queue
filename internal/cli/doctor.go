@@ -209,6 +209,15 @@ func runDoctor(args []string) error {
 		result.Checks = append(result.Checks, checkConfig(configRoot))
 	}
 
+	// Zap gate: doctor --fix mutates portable state.
+	if (*fixMailboxesFlag || *fixWakeLocksFlag) && root != "" {
+		admission, err := admitZapGate(root)
+		if err != nil {
+			return err
+		}
+		defer admission.Release()
+	}
+
 	// Check 5: Mailbox permissions
 	if root != "" {
 		mailboxes, repair, check := inspectDoctorMailboxes(root, baseRoot, *fixMailboxesFlag, *ignoreSessionPinFlag)

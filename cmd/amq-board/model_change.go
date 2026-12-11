@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func submitOwnerModelChange(ctx context.Context, store board.Store, env board.Env, state board.Snapshot, q board.AnswerRequest, versionMatches func(context.Context) bool) board.AnswerResult {
@@ -231,6 +232,12 @@ func recordModelChange(base string, plan ownerActionPlan, q board.AnswerRequest)
 	for i := range record.Coders {
 		if record.Coders[i].Handle == q.Handle {
 			record.Coders[i].Model = q.Model
+			// Zap gate: team.EnsureRecord mutates portable state.
+			admission, err := zapgate.Admit(base)
+			if err != nil {
+				return err
+			}
+			defer admission.Release()
 			return team.EnsureRecord(base, record)
 		}
 	}

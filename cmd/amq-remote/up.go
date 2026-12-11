@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/manifest"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 // spawner is the interface for launching a serve child process. The default
@@ -191,6 +192,12 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		return 0, fmt.Errorf("canonicalize root %s: %w", c.root, err)
 	}
 	c.root = canonical
+	// Zap gate: amq-remote up mutates portable state.
+	admission, err := zapgate.Admit(c.root)
+	if err != nil {
+		return 0, err
+	}
+	defer admission.Release()
 	stderr = logSink(filepath.Join(c.root, stateDirName), stderr)
 	entryID := registry.EntryID(c.root, *me, "remote", c.root)
 

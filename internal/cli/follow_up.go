@@ -19,10 +19,17 @@ func promoteFollowUps(root *fsq.DeliveryRoot, me string) {
 
 // promoteFollowUpsAtPath is promoteFollowUps for a process that holds only
 // the root path. A mailbox with no follow-ups directory costs one lstat.
+// A closed zap gate skips the pass: the durable timer keeps the work pending.
 func promoteFollowUpsAtPath(root, me string, now time.Time) error {
 	if _, err := os.Lstat(fsq.AgentFollowUps(root, me)); os.IsNotExist(err) {
 		return nil
 	}
+	admission, err := admitZapGate(root)
+	if err != nil {
+		// A closed gate skips the pass; the process keeps running.
+		return nil
+	}
+	defer admission.Release()
 	identity, err := fsq.SnapshotDeliveryRoot(root)
 	if err != nil {
 		return err

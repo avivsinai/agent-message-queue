@@ -474,12 +474,6 @@ func slotAddLocked(base, control, env, incarnation string) error {
 		return err
 	}
 	gateWritten := false
-	markerWritten := false
-	defer func() {
-		if gateWritten || markerWritten {
-			// Rollback is handled by the error return path below.
-		}
-	}()
 
 	// Write gate under admission lock.
 	if err := lock.WithExclusiveFileLock(filepath.Join(absControl, AdmissionLockName), func() error {
@@ -500,7 +494,6 @@ func slotAddLocked(base, control, env, incarnation string) error {
 		slotAddRollback(absControl, gateWritten, nil)
 		return err
 	}
-	markerWritten = true
 	return nil
 }
 

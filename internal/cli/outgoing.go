@@ -288,11 +288,8 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
 
-	// N4: release admission before the receipt wait. --wait-timeout 0
-	// must not block a pause.
-	if m.admission != nil {
-		m.admission.Release()
-	}
+	// The caller releases admission before any wait. sendOutgoing never
+	// releases a handle it does not own.
 	if m.waitFor != "" {
 		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, id, m.recipients[0], m.waitFor, m.waitTimeout, 1*time.Second)
 		if errors.Is(err, os.ErrDeadlineExceeded) {
