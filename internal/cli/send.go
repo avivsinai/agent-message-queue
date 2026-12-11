@@ -76,7 +76,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		"Receipt example:",
 		"  amq send --to codex --body \"please review\" --wait-for drained --wait-timeout 60s",
 		"",
-		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
+		"Owner writes require an unpinned owner terminal outside an agent session.",
 		"",
 		"Cross-project examples:",
 		"  amq send --to codex --project infra-lib --body \"hello from here\"",
