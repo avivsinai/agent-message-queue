@@ -213,44 +213,32 @@ func load(root *fsq.DeliveryRoot) (State, error) {
 	return s, nil
 }
 
-// retireLegacyRecords expires only records that predate newly required
-// binding fields. It keeps the rest of the store available. Nonempty malformed
-// fields remain corruption and fail State.Validate.
+// retireLegacyRecords removes requests that predate newly required binding
+// fields together with all their attempts. It keeps the rest of the store
+// available. Nonempty malformed fields remain corruption and fail validation.
 func retireLegacyRecords(s *State) {
+	retired := map[string]bool{}
 	for id, r := range s.Requests {
 		legacy := r.ToolName == "" || r.DialogID != "" && r.DialogDigest == ""
 		if r.Status == Approved && r.EvidenceChannel != "terminal" {
 			legacy = legacy || r.OwnerKeyDigest == "" || r.OwnerChannel == "" || r.OwnerProofBy == "" ||
 				r.OwnerProofBy == "link" && (r.LinkCredentialDigest == "" || r.LinkDocumentDigest == "")
 		}
-		if !legacy {
-			continue
+		if legacy {
+			retired[id] = true
+			delete(s.Requests, id)
 		}
-		if r.ActiveAttempt != "" {
-			for i, attempt := range s.Attempts {
-				if attempt.ID != r.ActiveAttempt || attempt.Outcome != "" {
-					continue
-				}
-				finished := r.ExpiresAt
-				if finished.Before(attempt.Started) {
-					finished = attempt.Started
-				}
-				attempt.Outcome = outcomeNoResult
-				attempt.Finished = at(finished)
-				attempt.Reason = "legacy approval record expired"
-				s.Attempts[i] = attempt
-			}
-		}
-		if r.ToolName == "" {
-			r.ToolName = "legacy"
-		}
-		r.Status = Expired
-		r.ActiveAttempt = ""
-		r.DecidedAt = nil
-		r.SpentAt = nil
-		r.EvidenceChannel = ""
-		s.Requests[id] = r
 	}
+	if len(retired) == 0 {
+		return
+	}
+	kept := s.Attempts[:0]
+	for _, attempt := range s.Attempts {
+		if !retired[attempt.Request] {
+			kept = append(kept, attempt)
+		}
+	}
+	s.Attempts = kept
 }
 
 func (s *State) expire(now time.Time) error {
@@ -392,7 +380,7 @@ func (s State) Validate() error {
 			r.Action == "" || len(r.Action) > maxSummary || !validSummary(r.Target) {
 			return fmt.Errorf("invalid approval request %q", id)
 		}
-		if r.DialogID != "" && r.Status != Expired && !digest(r.DialogDigest) {
+		if r.DialogID != "" && !digest(r.DialogDigest) {
 			return fmt.Errorf("approval request has no bound dialog content")
 		}
 		current, ok := ids[r.Attempt]

@@ -15,6 +15,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
@@ -293,11 +294,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		_, _ = fmt.Fprintf(os.Stderr, "gate permission: %v\n", err)
 		reason := "one-way approval could not be verified"
 		if approval != nil {
-			// A hook that failed to bind another hook's dialog must not deny
-			// the reservation that is still waiting for that owner.
-			if approval.request.DialogID == "" || approval.request.DialogID == req.ID {
-				_, _, reason = approval.deny(reason, h.now())
-			}
+			_, _, reason = approval.deny(reason, h.now())
 			approval.Close()
 		}
 		_ = writeDecision(stdout, valueDeny, nil, nil, reason)
@@ -422,6 +419,11 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 					handled, allowed, reason := false, false, ""
 					if approval != nil {
 						handled, allowed, reason = approval.answer(opt, h.now())
+						if handled && !allowed && outcome == dialog.OutcomeAllowed && approval.request.StatusAt(h.now()) == actiongate.Expired {
+							if _, err := dialog.ExpireAllowedResolution(dir, req.ID, opt.Label, answerBy(a), reason, h.now()); err != nil {
+								_, _ = fmt.Fprintf(os.Stderr, "gate expired resolution: %v\n", err)
+							}
+						}
 					}
 					value := opt.Value
 					if handled {

@@ -301,7 +301,7 @@ func TestApprovalReuseRejectsChangedOwnerIdentity(t *testing.T) {
 	}
 }
 
-func TestLegacyOwnerIdentityExpiresWithoutWedgingStore(t *testing.T) {
+func TestLegacyOwnerIdentityRetiresWithoutWedgingStore(t *testing.T) {
 	s, _, first, _, _ := failedBuzzApproval(t)
 	path := filepath.Join(s.root.Base(), statePath)
 	raw, err := os.ReadFile(path)
@@ -325,8 +325,8 @@ func TestLegacyOwnerIdentityExpiresWithoutWedgingStore(t *testing.T) {
 	if auth, err := s.Prepare(classified("legacy-owner-retry"), testTime.Add(5*time.Second)); err != nil || auth.Decision != gate.Ask {
 		t.Fatalf("fresh request after legacy owner expiry = %+v, %v", auth, err)
 	}
-	if request, err := s.View(first.RequestID, testTime.Add(5*time.Second)); err != nil || request.Status != Expired {
-		t.Fatalf("legacy owner request = %+v, %v", request, err)
+	if _, err := s.View(first.RequestID, testTime.Add(5*time.Second)); err == nil {
+		t.Fatal("legacy owner request remained available")
 	}
 }
 
@@ -352,7 +352,11 @@ func TestApprovalReuseRejectsSymlinkOwnerEvidence(t *testing.T) {
 				t.Fatal(err)
 			}
 			auth, err := s.Prepare(classified("symlink-owner-retry"), testTime.Add(5*time.Second))
-			if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" {
+			reason := "owner approval evidence is unreadable"
+			if dangling {
+				reason = "owner approval evidence is missing"
+			}
+			if err != nil || auth.Decision != gate.Deny || auth.AttemptID == "" || auth.Reason != reason {
 				t.Fatalf("symlink owner evidence = %+v, %v", auth, err)
 			}
 		})

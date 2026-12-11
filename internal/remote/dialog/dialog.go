@@ -655,6 +655,32 @@ func Resolve(dir string, r Resolved) (bool, error) {
 	return createExclusive(filepath.Join(dir, "resolved"), r.ID, r)
 }
 
+// ExpireAllowedResolution corrects a provisional owner Allow after the
+// authoritative approval store refuses it at expiry. It replaces only the
+// exact Allowed outcome, label, and channel; every other resolution stays
+// untouched.
+func ExpireAllowedResolution(dir, id, label, by, reason string, at time.Time) (bool, error) {
+	if !idRe.MatchString(id) || at.IsZero() {
+		return false, fmt.Errorf("invalid expired resolution")
+	}
+	current, found, err := ReadResolved(dir, id)
+	if err != nil || !found {
+		return false, err
+	}
+	if current.Outcome != OutcomeAllowed || current.Label != label || current.By != by {
+		return false, nil
+	}
+	if reason == "" {
+		reason = "one-way approval expired"
+	}
+	raw, err := json.Marshal(Resolved{ID: id, Outcome: OutcomeExpired, Label: reason, By: ByTimeout, At: at.UTC()})
+	if err != nil {
+		return false, err
+	}
+	_, err = fsq.WriteStateFile(filepath.Dir(dir), filepath.Join(filepath.Base(dir), "resolved", id+".json"), raw, 0o600)
+	return err == nil, err
+}
+
 // Phase is where one dialog is in its lifecycle.
 type Phase string
 

@@ -20,6 +20,7 @@ type gateApproval struct {
 	facts    gate.Facts
 	identity actiongate.ToolIdentity
 	binding  string
+	dialogID string
 	request  actiongate.Request
 }
 
@@ -55,7 +56,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 		return nil, err
 	}
 	g := &gateApproval{
-		scope: scope, binding: name, facts: facts,
+		scope: scope, binding: name, dialogID: req.ID, facts: facts,
 		identity: actiongate.ToolIdentity{Actor: scope.actor, Session: in.SessionID, Harness: harnessClaude,
 			ToolName: in.ToolName, ToolCallID: in.ToolUseID, Input: in.ToolInput},
 	}
@@ -117,7 +118,7 @@ func openGateApproval(home string, in permissionInput, name string, req dialog.R
 func (g *gateApproval) Close() { g.scope.Close() }
 
 func (g *gateApproval) deny(reason string, now time.Time) (bool, bool, string) {
-	if err := g.scope.Store().DenyTool(g.request.ID, g.identity.ToolCallID, reason, now); err != nil {
+	if err := g.scope.Store().DenyToolDialog(g.request.ID, g.identity.ToolCallID, g.dialogID, reason, now); err != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gate denial: %v\n", err)
 		return true, false, "approval state unavailable"
 	}

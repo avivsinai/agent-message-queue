@@ -206,7 +206,7 @@ func TestPendingApprovalRejectsNoPromptReuse(t *testing.T) {
 	}
 }
 
-func TestLegacyMissingToolExpiresWithoutWedgingStore(t *testing.T) {
+func TestLegacyMissingToolRetiresWithoutWedgingStore(t *testing.T) {
 	s := newTestStore(t)
 	call := classified("legacy-missing-tool")
 	first, err := s.Prepare(call, testTime)
@@ -236,8 +236,8 @@ func TestLegacyMissingToolExpiresWithoutWedgingStore(t *testing.T) {
 	if auth, err := s.Prepare(classified("legacy-missing-tool-retry"), testTime.Add(4*time.Second)); err != nil || auth.Decision != gate.Ask {
 		t.Fatalf("fresh request after legacy expiry = %+v, %v", auth, err)
 	}
-	if request, err := s.View(first.RequestID, testTime.Add(4*time.Second)); err != nil || request.Status != Expired {
-		t.Fatalf("legacy request = %+v, %v", request, err)
+	if _, err := s.View(first.RequestID, testTime.Add(4*time.Second)); err == nil {
+		t.Fatal("legacy request remained available")
 	}
 	if auth, _ := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(4*time.Second)); auth.Decision == gate.Allow {
 		t.Fatalf("legacy resolution = %+v", auth)

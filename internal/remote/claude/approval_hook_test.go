@@ -246,16 +246,32 @@ func TestGatePublicationFailureClosesDialog(t *testing.T) {
 }
 
 func TestGateExpiredReservationPublishesNoDialog(t *testing.T) {
-	_, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
-	published := 0
-	h := permissionHook{now: func() time.Time { return time.Now().Add(2 * time.Hour) }, poll: 5 * time.Millisecond,
-		openDialog: func(dir string, req dialog.Request) error { published++; return dialog.Open(dir, req) }}
-	var output bytes.Buffer
-	h.run(strings.NewReader(input), &output, make(chan struct{}))
-	if published != 0 || decisionOf(t, output.String())["behavior"] != "deny" {
-		t.Fatalf("expired reservation published %d dialogs, output = %q", published, output.String())
+	for _, withToolCallID := range []bool{false, true} {
+		t.Run(map[bool]string{false: "without tool call ID", true: "with tool call ID"}[withToolCallID], func(t *testing.T) {
+			_, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+			if withToolCallID {
+				var payload map[string]any
+				if err := json.Unmarshal([]byte(input), &payload); err != nil {
+					t.Fatal(err)
+				}
+				payload["tool_use_id"] = "toolu_fixture"
+				raw, err := json.Marshal(payload)
+				if err != nil {
+					t.Fatal(err)
+				}
+				input = string(raw)
+			}
+			published := 0
+			h := permissionHook{now: func() time.Time { return time.Now().Add(2 * time.Hour) }, poll: 5 * time.Millisecond,
+				openDialog: func(dir string, req dialog.Request) error { published++; return dialog.Open(dir, req) }}
+			var output bytes.Buffer
+			h.run(strings.NewReader(input), &output, make(chan struct{}))
+			if published != 0 || decisionOf(t, output.String())["behavior"] != "deny" {
+				t.Fatalf("expired reservation published %d dialogs, output = %q", published, output.String())
+			}
+			requireNoGateDialog(t, dir)
+		})
 	}
-	requireNoGateDialog(t, dir)
 }
 
 func TestGateDialogExpiresWithReservation(t *testing.T) {
@@ -285,6 +301,96 @@ func TestGateDialogExpiresWithReservation(t *testing.T) {
 	requests := pendingGateRequests(t, home)
 	if len(requests) != 1 || requests[0].Status != actiongate.Denied {
 		t.Fatalf("expired reservation = %+v", requests)
+	}
+}
+
+func TestGateLateAllowAcrossExpiryUsesStoreDecision(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	expires := pendingGateRequests(t, home)[0].ExpiresAt
+	var dialogID atomic.Value
+	dialogID.Store("")
+	h := permissionHook{poll: 5 * time.Millisecond, maxPoll: 10 * time.Millisecond}
+	h.now = func() time.Time {
+		if id := dialogID.Load().(string); id != "" {
+			if _, ok, _ := dialog.ReadResolved(dir, id); ok {
+				return expires.Add(time.Millisecond)
+			}
+			return expires.Add(-time.Millisecond)
+		}
+		return time.Now()
+	}
+	var output bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		h.run(strings.NewReader(input), &output, make(chan struct{}))
+		close(done)
+	}()
+	request := openRequest(t, dir)
+	dialogID.Store(request.ID)
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("late allow did not settle")
+	}
+	resolved, ok, err := dialog.ReadResolved(dir, request.ID)
+	if err != nil || !ok || resolved.Outcome != dialog.OutcomeExpired || decisionOf(t, output.String())["behavior"] != "deny" {
+		t.Fatalf("late allow resolution = %+v, output = %q, %v", resolved, output.String(), err)
+	}
+}
+
+func TestGateParallelHooksKeepPublishedReservation(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	start := make(chan struct{})
+	finished := make(chan int, 2)
+	outputs := [2]bytes.Buffer{}
+	for i := range outputs {
+		h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
+		go func(i int) {
+			<-start
+			h.run(strings.NewReader(input), &outputs[i], make(chan struct{}))
+			finished <- i
+		}(i)
+	}
+	close(start)
+	request := openRequest(t, dir)
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("neither parallel hook lost its duplicate bind")
+	}
+	records := pendingGateRequests(t, home)
+	if len(records) != 1 || records[0].Status != actiongate.Pending {
+		t.Fatalf("parallel bind damaged the reservation: %+v", records)
+	}
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-finished:
+	case <-time.After(3 * time.Second):
+		t.Fatal("parallel owner answer did not settle")
+	}
+	allowed, denied := 0, 0
+	for i := range outputs {
+		switch decisionOf(t, outputs[i].String())["behavior"] {
+		case "allow":
+			allowed++
+		case "deny":
+			denied++
+		}
+	}
+	resolved, _, _ := dialog.ReadResolved(dir, request.ID)
+	if allowed != 1 || denied != 1 || resolved.Outcome != dialog.OutcomeAllowed {
+		t.Fatalf("parallel outputs allow=%d deny=%d resolution=%+v", allowed, denied, resolved)
 	}
 }
 

@@ -135,9 +135,9 @@ tool, a SHA-256 digest of the owner public key, the owner channel, and digests
 of any linked credential and document. All must match the current evidence.
 Deleted, altered, revoked, or mismatched evidence denies and records the reason.
 Raw owner keys, credential IDs, and dialog text are not stored in gate state.
-Records written before these binding fields were required expire individually
-when loaded. They cannot approve or reuse an action and do not block unrelated
-requests. Other malformed state still fails closed.
+Requests written before these binding fields were required retire individually
+with all their attempts when loaded. They cannot approve or reuse an action and
+do not block unrelated requests. Other malformed state still fails closed.
 Terminal started-failure reuse instead requires the current terminal approval
 attempt, because that path has no separate owner-resolution file. A refused
 reuse keeps the prior approved record until its TTL; later exact retries deny
@@ -148,7 +148,10 @@ exactly one pending reservation matches the actor, session, harness, and tool
 digest. Expired undecided requests are not candidates. Zero or multiple matching
 reservations deny. The receiver binds the final request before publishing it
 once, never publishes an expired reservation, and closes the dialog when the
-reservation TTL expires. Check `amq gate status` for adapters outside Claude.
+reservation TTL expires. A parallel hook that loses the bind leaves the live
+reservation untouched. If an owner answer races the TTL, the store result is
+authoritative: a provisional Allow becomes an expired resolution when the
+store denies it. Check `amq gate status` for adapters outside Claude.
 
 Success spends the approval. `PostToolUseFailure` is the harness evidence that
 an exact reserved execution started and then failed, so the same fingerprint

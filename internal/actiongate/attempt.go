@@ -116,6 +116,20 @@ func (s *Store) PendingTool(identity ToolIdentity, now time.Time) (Request, bool
 // DenyTool closes a pending call when the gate, rather than an owner approval,
 // refuses it. It never cancels a granted approval or an active execution.
 func (s *Store) DenyTool(requestID, toolCallID, reason string, now time.Time) error {
+	return s.denyTool(requestID, toolCallID, "", reason, now)
+}
+
+// DenyToolDialog closes a reservation only if its currently bound dialog is
+// dialogID. An unbound reservation can be denied by the hook that selected it.
+// A different bound dialog means another hook owns the live owner question.
+func (s *Store) DenyToolDialog(requestID, toolCallID, dialogID, reason string, now time.Time) error {
+	if !validID(dialogID) {
+		return fmt.Errorf("invalid denial dialog")
+	}
+	return s.denyTool(requestID, toolCallID, dialogID, reason, now)
+}
+
+func (s *Store) denyTool(requestID, toolCallID, dialogID, reason string, now time.Time) error {
 	if now.IsZero() || !validID(requestID) || !validID(toolCallID) {
 		return fmt.Errorf("invalid denial metadata")
 	}
@@ -127,6 +141,9 @@ func (s *Store) DenyTool(requestID, toolCallID, reason string, now time.Time) er
 		r, ok := state.Requests[requestID]
 		if !ok || r.ToolCallID != toolCallID {
 			return fmt.Errorf("pending approval and tool call do not match")
+		}
+		if dialogID != "" && r.DialogID != "" && r.DialogID != dialogID {
+			return nil
 		}
 		if r.Status == Denied {
 			return nil
