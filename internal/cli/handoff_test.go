@@ -267,8 +267,8 @@ func TestHandoffRefusalsAndReruns(t *testing.T) {
 			root, request := handoffFixture(t)
 			second := handoffSend(t, root, "alice", "bob", "todo", "another request")
 			for _, id := range []string{request, second} {
-				var messages = inboxMessages(t, root, "alice")
-				for _, msg := range messages {
+				rewritten := false
+				for _, msg := range inboxMessages(t, root, "bob") {
 					if msg.Header.ID != id {
 						continue
 					}
@@ -283,6 +283,10 @@ func TestHandoffRefusalsAndReruns(t *testing.T) {
 							t.Fatal(err)
 						}
 					}
+					rewritten = true
+				}
+				if !rewritten {
+					t.Fatalf("linked request %s was not rewritten", id)
 				}
 			}
 			firstOut, err := runHandoffAs(t, root, "bob", request, "carol")

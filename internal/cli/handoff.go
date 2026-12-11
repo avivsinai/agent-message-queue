@@ -198,7 +198,7 @@ func runHandoff(args []string) error {
 			if collectErr != nil {
 				return collectErr
 			}
-			if assignmentErr := checkHandoffAssignment(history.Entries, me, item); assignmentErr != nil {
+			if assignmentErr := checkHandoffAssignment(scanRoot, history.Entries, me, item); assignmentErr != nil {
 				return assignmentErr
 			}
 		}
@@ -243,7 +243,7 @@ func runHandoff(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := checkHandoffAssignment(history.Entries, me, assignmentItem); err != nil {
+		if err := checkHandoffAssignment(scanRoot, history.Entries, me, assignmentItem); err != nil {
 			return err
 		}
 	}
@@ -382,7 +382,7 @@ func lockHandoffs(root *fsq.DeliveryRoot, me string) (func(), error) {
 
 // checkHandoffAssignment follows authoritative replacements from the caller's
 // settled assignment. A stop notice is optional evidence, never the authority.
-func checkHandoffAssignment(entries []thread.Entry, me, bead string) error {
+func checkHandoffAssignment(root thread.ScanRoot, entries []thread.Entry, me, bead string) error {
 	threadID := format.DispatchThreadID(bead)
 	var messages []thread.Entry
 	for _, e := range entries {
@@ -390,7 +390,7 @@ func checkHandoffAssignment(entries []thread.Entry, me, bead string) error {
 			messages = append(messages, e)
 		}
 	}
-	red := thread.ReduceObligations([]thread.ScanRoot{{Root: "."}}, messages, time.Time{}, nil)
+	red := thread.ReduceObligations([]thread.ScanRoot{root}, messages, time.Time{}, nil)
 	byID := make(map[string]*thread.Obligation, len(red.Obligations))
 	for _, ob := range red.Obligations {
 		byID[ob.Opener.ID] = ob
