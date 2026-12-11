@@ -195,5 +195,5 @@ func (o *operation) recordPull() error {
 	if o.Result.Notice != "" {
 		return nil
 	}
-	return o.send("assignment_notice", Message{To: o.PullLead, Kind: format.KindStatus, Ref: o.Result.Opener, Label: "assigned", Notify: format.NotifyWake, Subject: o.Subject, Body: fmt.Sprintf("%s claimed %s: %s", o.Actor, o.Item, o.Subject), Context: map[string]any{format.TaskRefKey: o.Item}}, &o.Result.Notice)
+	return o.send("assignment_notice", Message{To: o.PullLead, Kind: format.KindStatus, Ref: o.Result.Opener, Label: "assigned", Notify: format.NotifyWake, Subject: o.Subject, Body: fmt.Sprintf("%s claimed %s: %s\n\nBead: %s", o.Actor, o.Item, o.Subject, o.Item), Context: map[string]any{format.TaskRefKey: o.Item}}, &o.Result.Notice)
 }

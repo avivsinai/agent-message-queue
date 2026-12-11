@@ -755,11 +755,14 @@ func amount(s string) string {
 }
 
 func accountName(key string) string {
-	harness, home, _ := strings.Cut(key, ":")
+	harness, home, byHome := strings.Cut(key, "@")
+	if !byHome {
+		harness, home, _ = strings.Cut(key, ":")
+	}
 	switch harness {
-	case usage.Claude:
+	case usage.Claude, "anthropic":
 		harness = "Claude"
-	case usage.Codex:
+	case usage.Codex, "openai":
 		harness = "Codex"
 	case usage.Pi:
 		harness = "pi"
@@ -809,7 +812,10 @@ func accountDisplayName(a AccountUsage) string {
 		return clean(a.Label)
 	}
 	provider := accountProvider(a)
-	key := strings.TrimSuffix(a.Key, "#unattributed")
+	key := a.Key
+	if a.Unattributed {
+		key = strings.TrimSuffix(key, "#unattributed")
+	}
 	_, home, byHome := strings.Cut(key, "@")
 	if !byHome {
 		_, id, _ := strings.Cut(key, ":")
@@ -827,7 +833,7 @@ func accountDisplayName(a AccountUsage) string {
 		home = filepath.Base(home)
 	}
 	name := provider + " (" + home + ")"
-	if a.Unattributed || strings.HasSuffix(a.Key, "#unattributed") {
+	if a.Unattributed {
 		name += " · unattributed"
 	}
 	return clean(name)
@@ -845,7 +851,7 @@ func accountLabel(a AccountUsage) string {
 }
 
 func accountState(a AccountUsage, now time.Time) string {
-	if strings.HasSuffix(a.Key, "#unattributed") {
+	if a.Unattributed {
 		return ""
 	}
 	source := ""

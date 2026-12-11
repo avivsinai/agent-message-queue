@@ -307,6 +307,9 @@ type RosterEntry struct {
 	// incarnations. It suppresses model confirmation without erasing an
 	// independent team declaration or inventing a lower time bound.
 	LaunchIdentityConflict bool `json:"launch_identity_conflict,omitempty"`
+	// RetainedDialog records that the marker disappeared without later seat
+	// activity. Projection keeps its incident explicitly unconfirmed.
+	RetainedDialog bool `json:"retained_dialog,omitempty"`
 	// Note is the agent's own presence note: a self-report, never a fact
 	// about its work.
 	Note string `json:"note,omitempty"`
@@ -446,6 +449,12 @@ type Result struct {
 	// Feeds lists the columns this source can fill, so an empty column names
 	// the sources that did not fully assess it.
 	Feeds []Column
+	// CommitChecks retains the source's typed per-commit CI evidence for
+	// history projections. It is not a task or repository declaration.
+	CommitChecks []CommitChecks `json:"commit_checks,omitempty"`
+	// RepositoryRoots maps declared local roots to their canonical forge
+	// repository. The roots are private snapshot evidence, never board output.
+	RepositoryRoots map[string]string `json:"repository_roots,omitempty"`
 }
 
 // Runner runs one argv in dir and returns stdout. It never uses a shell.

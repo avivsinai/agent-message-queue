@@ -93,6 +93,18 @@ func zapRead(t *testing.T, path string) string {
 	return string(raw)
 }
 
+// zapAtManifest reads the artifact manifest and returns an --at map that
+// places each worktree at its recorded path.
+func zapAtManifest(t *testing.T, artifact string) map[string]string {
+	t.Helper()
+	m := zapReadManifest(t, artifact)
+	at := make(map[string]string, len(m.Worktrees))
+	for _, w := range m.Worktrees {
+		at[w.ID] = w.Path
+	}
+	return at
+}
+
 func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T) {
 	ctx := zapTestContext(t)
 	repo := zapInitRepo(t)
@@ -137,7 +149,7 @@ func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v: %s", err, out)
 	}
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, []string{"delta"}, nil); err != nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, []string{"delta"}, zapAtManifest(t, artifact)); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	restored := filepath.Join(dest, "delta")
@@ -392,11 +404,11 @@ func TestZapWorktreeImportRefusesDestinationCollisions(t *testing.T) {
 		t.Fatalf("clone: %v: %s", err, out)
 	}
 	// First import succeeds.
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err != nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, zapAtManifest(t, artifact)); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	// Second import refuses: the path exists.
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err == nil || !strings.Contains(err.Error(), "DEST_EXISTS") {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, zapAtManifest(t, artifact)); err == nil || !strings.Contains(err.Error(), "DEST_EXISTS") {
 		t.Fatalf("second import must refuse: %v", err)
 	}
 }
@@ -428,7 +440,7 @@ func TestZapWorktreeImportRefusesCorruptArtifact(t *testing.T) {
 	if err := os.WriteFile(artifact, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err == nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, zapAtManifest(t, artifact)); err == nil {
 		t.Fatalf("corrupt artifact must refuse")
 	} else if !ZapActionRequired(err) {
 		t.Fatalf("refusal must be typed: %v", err)

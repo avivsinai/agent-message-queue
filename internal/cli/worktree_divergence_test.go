@@ -57,6 +57,24 @@ func TestDoctorOpsWarnsWhenPeerPresenceIsFresherInSameSessionOtherWorktree(t *te
 	}
 }
 
+func TestListGitWorktreesPreservesTrailingSpace(t *testing.T) {
+	primary, linked := createGitWorktreeFixture(t)
+	spaced := linked + " "
+	runGitForTest(t, primary, "worktree", "add", "-b", "spaced", spaced)
+	worktrees, err := listGitWorktrees(primary)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plainExact, spacedExact bool
+	for _, path := range worktrees {
+		plainExact = plainExact || path == canonicalDiagnosticPath(linked)
+		spacedExact = spacedExact || path == spaced
+	}
+	if !plainExact || !spacedExact {
+		t.Fatalf("listGitWorktrees() = %q, want distinct %q and %q", worktrees, linked, spaced)
+	}
+}
+
 func createGitWorktreeFixture(t *testing.T) (primary, linked string) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {

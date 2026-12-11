@@ -4,7 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 // ProjectLabel exposes the public project label to board commands. Raw paths
@@ -111,9 +116,195 @@ func publicWorktreeLabel(worktree RemovableWorktree) string {
 	return base
 }
 
+func publicAccountKey(key string) string {
+	for _, separator := range []string{"@", ":"} {
+		prefix, path, found := strings.Cut(key, separator)
+		if !found || !filepath.IsAbs(path) {
+			continue
+		}
+		provider := prefix
+		if separator == ":" {
+			provider = usage.ProviderForHarness(prefix)
+		}
+		candidate := ""
+		home, homeErr := os.UserHomeDir()
+		if homeErr == nil {
+			if rel, err := filepath.Rel(home, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				label := "~"
+				if rel != "." {
+					label += "/" + filepath.ToSlash(rel)
+				}
+				candidate = provider + "@" + label
+			}
+		}
+		normalized, valid := usage.NormalizeAccountDeclarationKey(candidate, home)
+		if !valid || normalized != usage.AccountKey("", provider, path, "") || clean(candidate) != candidate {
+			candidate = usage.AccountHomeAlias(provider, path)
+		}
+		if candidate == usage.AccountHomeAlias(provider, path) {
+			normalized, valid = usage.NormalizeAccountDeclarationKey(candidate, home)
+			if !valid || normalized != candidate {
+				return ""
+			}
+		}
+		return candidate
+	}
+	return clean(key)
+}
+
+func publicAccountUsageKey(account AccountUsage) string {
+	key := publicAccountKey(account.Key)
+	if account.Unattributed && key != "" && !strings.HasSuffix(key, "#unattributed") {
+		key += "#unattributed"
+	}
+	return key
+}
+
+// publicAccountKeyPaths labels display keys while retaining the private
+// listing and model-stop evidence that HTML Floor rendering still reads.
+func publicAccountKeyPaths(view *UsageView) *UsageView {
+	if view == nil {
+		return nil
+	}
+	out := *view
+	out.Accounts = slices.Clone(view.Accounts)
+	for i := range out.Accounts {
+		out.Accounts[i].Key = publicAccountUsageKey(out.Accounts[i])
+	}
+	return &out
+}
+
+const codexGoalsFormatUnsupported = "codex goals database format is not supported"
+
+// CodexGoalsUnsupportedFormat renders only a recognized numeric database
+// version. Every other filename gets one fixed public reason.
+func CodexGoalsUnsupportedFormat(file string) string {
+	base := filepath.Base(file)
+	digits, ok := strings.CutPrefix(base, "goals_")
+	digits, suffix := strings.CutSuffix(digits, ".sqlite")
+	_, err := strconv.ParseUint(digits, 10, 32)
+	canonical := digits != "" && len(digits) <= 10 && (len(digits) == 1 || digits[0] != '0')
+	if ok && suffix && canonical && err == nil {
+		return "format goals_" + digits + ".sqlite not supported"
+	}
+	return codexGoalsFormatUnsupported
+}
+
+var nativeSourceFixedDetails = map[string][]string{
+	"codex-goals": {
+		"codex home is unavailable", "codex home path is invalid", "codex home is absent",
+		"codex sqlite home override is outside the supported home scope", "goals_1.sqlite not found", SQLite3Missing,
+		"codex goals database is unreadable", "codex goal owners are unavailable", "codex goal sessions are unavailable",
+		codexGoalsFormatUnsupported,
+		"codex goals database could not be read; the next sync reads it again",
+		"the goals database changed during the read; the next sync reads it again", "codex goals data is unreadable",
+	},
+	"claude-tasks": {
+		legacyClaudePublicDetail,
+		"Claude home is unavailable", "Claude home path invalid", "Claude home is absent",
+		"project worktrees are unavailable", "Claude task lists are unreadable",
+		"Claude home unknown", "Claude home unavailable", "project worktrees unknown", "Claude task lists unreadable",
+		"host attribution unavailable", "aggregate native acquisition byte budget reached", "native home bound reached",
+		"native task file bound reached", "unsupported list filename", "native task ID unsupported", "native task status unsupported",
+		"a Claude task list binding changed during the read", "the next sync reads it again", "Claude list binding changed during acquisition",
+		"a task record had no valid identity or scope and was skipped", "native fact identity or scope rejected",
+		"context canceled", "context deadline exceeded",
+	},
+}
+
+func opaqueClaudeDetailRef(ref string) bool {
+	kind, id, ok := strings.Cut(ref, ":")
+	return ok && kind == "container" && isOpaqueContainerID(id)
+}
+
+func opaqueClaudeDetailRefs(refs string) bool {
+	parts := strings.Split(refs, " in ")
+	if len(parts) < 1 || len(parts) > 2 {
+		return false
+	}
+	for _, part := range parts {
+		if !opaqueClaudeDetailRef(part) {
+			return false
+		}
+	}
+	return true
+}
+
+func opaqueClaudeDetailAllowed(part string) bool {
+	for _, prefix := range []string{BoundClaudeListMissingGap, "native list unreadable ", "native task unreadable ", "native task incomplete ", "native task schema unsupported "} {
+		if refs, ok := strings.CutPrefix(part, prefix); ok && opaqueClaudeDetailRefs(refs) {
+			return true
+		}
+	}
+	if refs, ok := strings.CutPrefix(part, unboundClaudeListPrefix); ok {
+		parts := strings.Split(refs, " in ")
+		return len(parts) == 2 && opaqueClaudeDetailRef(parts[0]) && opaqueClaudeDetailRef(parts[1])
+	}
+	for _, rule := range []struct{ prefix, suffix string }{
+		{prefix: "Claude home ", suffix: " is absent"},
+		{prefix: "Claude home ", suffix: " unavailable"},
+		{prefix: "Claude task lists unreadable in "},
+	} {
+		ref, ok := strings.CutPrefix(part, rule.prefix)
+		ref, suffix := strings.CutSuffix(ref, rule.suffix)
+		if ok && suffix && opaqueClaudeDetailRef(ref) {
+			return true
+		}
+	}
+	return false
+}
+
+func nativeSourceDetailAllowed(name, detail string) bool {
+	fixed := nativeSourceFixedDetails[name]
+	for _, part := range strings.Split(detail, "; ") {
+		if part == "" || slices.Contains(fixed, part) {
+			continue
+		}
+		if name == "codex-goals" {
+			if stamp, ok := strings.CutPrefix(part, "database freshness "); ok {
+				_, err := time.Parse(time.RFC3339Nano, stamp)
+				if err == nil {
+					continue
+				}
+			}
+			if file, ok := strings.CutPrefix(part, "format "); ok {
+				file, supported := strings.CutSuffix(file, " not supported")
+				if supported && CodexGoalsUnsupportedFormat(file) == part {
+					continue
+				}
+			}
+		}
+		if name == "claude-tasks" && opaqueClaudeDetailAllowed(part) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func publicNativeSource(source SourceView) SourceView {
+	if source.Name != "codex-goals" && source.Name != "claude-tasks" || nativeSourceDetailAllowed(source.Name, source.Detail) {
+		return source
+	}
+	if source.Name == "codex-goals" {
+		source.Detail = "codex goals could not be read"
+	} else {
+		source.Detail = "Claude tasks could not be read"
+	}
+	return source
+}
+
+const privateWorktreeDisplayReason = "No copy command: the worktree path has display-unsafe characters. Run `git worktree list` in the project folder."
+
 func publicPathModel(m Model) Model {
 	project := m.Project
 	m.Project = projectLabel(project, m.Dir)
+	m.Usage = publicAccountKeyPaths(m.Usage)
+	m.Sources = slices.Clone(m.Sources)
+	for i := range m.Sources {
+		m.Sources[i].Version = clean(m.Sources[i].Version)
+		m.Sources[i] = publicNativeSource(m.Sources[i])
+	}
 	m.Catalogue = append([]TaskCatalogueEntry(nil), m.Catalogue...)
 	for i, entry := range m.Catalogue {
 		m.Catalogue[i] = publicCatalogueEntryPaths(project, entry)
@@ -137,8 +328,9 @@ func publicPathModel(m Model) Model {
 	m.RemovableWorktrees = append([]RemovableWorktree(nil), m.RemovableWorktrees...)
 	for i := range m.RemovableWorktrees {
 		m.RemovableWorktrees[i].Label = publicWorktreeLabel(m.RemovableWorktrees[i])
-		if hasControl(m.RemovableWorktrees[i].RemoveCommand) {
+		if clean(m.RemovableWorktrees[i].RemoveCommand) != m.RemovableWorktrees[i].RemoveCommand {
 			m.RemovableWorktrees[i].RemoveCommand = ""
+			m.RemovableWorktrees[i].RemoveReason = privateWorktreeDisplayReason
 		}
 		if worktreePathHasNativeID(m.RemovableWorktrees[i].Path) {
 			m.RemovableWorktrees[i].RemoveCommand = ""

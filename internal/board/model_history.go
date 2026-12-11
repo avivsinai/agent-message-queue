@@ -68,6 +68,11 @@ type ModelHistory struct {
 	// outside the frozen report and task JSON envelopes.
 	Issues        []string `json:"-"`
 	InvalidEvents int      `json:"-"`
+
+	// events retain exact native joins for delivery history without changing
+	// the frozen report, task, and finding JSON envelopes.
+	events           []modelEvent
+	deliveryAttempts []modelEvent
 	// reviewCycles is internal evidence for the optional retro review report.
 	// Findings has tagged finding-level rows and cannot represent an empty pass.
 	reviewCycles []retroReviewCycle

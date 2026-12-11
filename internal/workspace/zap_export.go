@@ -231,11 +231,9 @@ func zapMembershipExcluded(path string) bool {
 	if path == ".amqrc" || path == ".amq/launch.json" {
 		return true
 	}
-	if strings.HasPrefix(path, ".agent-mail/") {
-		rel := strings.TrimPrefix(path, ".agent-mail/")
-		if rel == "meta/config.json" || rel == "meta/config.json.lock" ||
-			rel == "bridge/identity" || rel == "bridge/host-id" ||
-			strings.HasPrefix(rel, "agents/") {
+	// Exclude everything under .agent-mail/ at any depth.
+	for _, component := range strings.Split(path, "/") {
+		if component == ".agent-mail" {
 			return true
 		}
 	}
@@ -245,6 +243,42 @@ func zapMembershipExcluded(path string) bool {
 // zapIsAMQRoot reports whether a directory holds AMQ root storage.
 func zapIsAMQRoot(dir string) bool {
 	return zapFileExists(filepath.Join(dir, "meta", "config.json")) && zapFileExists(filepath.Join(dir, "agents"))
+}
+
+// zapFindAMQRoots walks the worktree and returns slash-relative paths of
+// directories that hold AMQ root storage (both meta/config.json and
+// agents/ on disk).
+func zapFindAMQRoots(worktree string) []string {
+	var roots []string
+	_ = filepath.WalkDir(worktree, func(path string, d os.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if name == ".git" || name == "node_modules" {
+			return filepath.SkipDir
+		}
+		if zapIsAMQRoot(path) {
+			rel, relErr := filepath.Rel(worktree, path)
+			if relErr == nil && rel != "." {
+				roots = append(roots, filepath.ToSlash(rel))
+			}
+			return filepath.SkipDir // don't descend into AMQ roots
+		}
+		return nil
+	})
+	return roots
+}
+
+// zapUnderAMQRoot reports whether a slash path falls under any of the
+// given AMQ root prefixes.
+func zapUnderAMQRoot(name string, roots []string) bool {
+	for _, root := range roots {
+		if strings.HasPrefix(name, root+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // zapSnapshotWorktree refuses unsafe states, then records the worktree's
@@ -453,10 +487,17 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 			modes[field] = ""
 		}
 	}
+	// Find alternate AMQ root subtrees so their storage stays out of the
+	// export (P1a). An AMQ root has both meta/config.json and agents/.
+	amqRoots := zapFindAMQRoots(worktree)
 	names := make([]string, 0, len(modes))
 	for name := range modes {
 		// Membership applies to every selected worktree, at any depth.
 		if zapMembershipExcluded(name) {
+			continue
+		}
+		// Exclude paths under any AMQ root subtree.
+		if zapUnderAMQRoot(name, amqRoots) {
 			continue
 		}
 		names = append(names, name)
@@ -482,19 +523,11 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 // zapRefuseNameCollisions refuses two selected paths that the destination
 // filesystem could not tell apart: case folding or Unicode normalization.
 func zapRefuseNameCollisions(worktree string, names []string) error {
-	type fold struct {
-		lower string
-		nfc   string
-		nfd   string
-	}
-	seen := map[fold]string{}
+	// Key on NFC(lowercase) alone: two names that differ only in Unicode
+	// normalization (NFC vs NFD) or case fold to the same key.
+	seen := map[string]string{}
 	for _, name := range names {
-		lower := strings.ToLower(name)
-		key := fold{
-			lower: lower,
-			nfc:   normNFC(lower),
-			nfd:   normNFD(lower),
-		}
+		key := normNFC(strings.ToLower(name))
 		if first, ok := seen[key]; ok && first != name {
 			return zapRefuse("NAME_COLLISION", "%s: %s and %s are not distinguishable on the destination filesystem", worktree, first, name)
 		}
@@ -637,17 +670,26 @@ func zapReportOmissions(ctx context.Context, repoRoot string, worktrees []string
 		add("%d non-sample Git %s", hooks, what)
 	}
 	for i, entry := range entries {
-		var ignored []string
-		var err error
+		wtPath := filepath.Join(repoRoot, filepath.FromSlash(entry.Path))
 		if i < len(worktrees) {
-			ignored, err = zapIgnoredPaths(ctx, worktrees[i])
-		} else {
-			ignored, err = zapIgnoredPaths(ctx, filepath.Join(repoRoot, filepath.FromSlash(entry.Path)))
+			wtPath = worktrees[i]
 		}
+		// Report AMQ root subtrees that export excludes. An AMQ root
+		// that is also git-ignored is listed once (as AMQ root), not twice.
+		amqRoots := zapFindAMQRoots(wtPath)
+		for _, root := range amqRoots {
+			add("%s: AMQ root %s does not move", entry.Path, root)
+		}
+		ignored, err := zapIgnoredPaths(ctx, wtPath)
 		if err != nil {
 			return nil, err
 		}
 		for _, path := range ignored {
+			// Suppress the ignored entry when the same path is already
+			// reported as an AMQ root.
+			if zapUnderAMQRoot(path, amqRoots) {
+				continue
+			}
 			add("%s: ignored path %s does not move", entry.Path, path)
 		}
 	}
@@ -887,11 +929,8 @@ func zapWriteArtifact(path string, manifest *ZapWorktreeManifest, bundle []byte,
 	return nil
 }
 
-// normNFC and normNFD normalize one path for the destination-filesystem
-// collision check.
+// normNFC normalizes one path for the destination-filesystem collision key.
 func normNFC(s string) string { return norm.NFC.String(s) }
-
-func normNFD(s string) string { return norm.NFD.String(s) }
 
 // zapRefuseSymlinkAncestor refuses any collected path whose parent chain
 // contains a symlink: the working bytes would be read through it.

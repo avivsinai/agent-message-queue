@@ -134,6 +134,8 @@ type Problem struct {
 	Text     string     `json:"text"`
 	// summary puts the reply deadline and subject ahead of routing detail.
 	summary string
+	// unattributed is typed account state, never inferred from the raw key.
+	unattributed bool
 	// noticeText overrides Text for floor mail notices when check --json
 	// retains a fuller list than the short message body should carry.
 	noticeText       string
@@ -257,7 +259,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 			// disabled has no source error of its own.
 			continue
 		}
-		text := fmt.Sprintf("source %s did not read: %s; the board may miss its cards", src.Name, clean(sourceGap(src).Gap))
+		text := fmt.Sprintf("source %s did not read: %s; the board may miss its cards", src.Name, clean(sourceGap(publicNativeSource(src)).Gap))
 		problems = append(problems, Problem{Kind: ProblemSourceFailed, Source: src.Name, Text: text})
 	}
 	problems = append(problems, accountNearCap(m, now)...)

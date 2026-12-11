@@ -109,7 +109,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	req.Claude, req.Codex = collect.Claude{}, collect.Codex{}
 	collect.Run(ctx, req, fx)
 	if err := ctx.Err(); err != nil {
-		return err
+		return errors.Join(err, previousErr)
 	}
 	if p.merger == nil {
 		p.merger = boardusage.NewHistoryMerger(store)

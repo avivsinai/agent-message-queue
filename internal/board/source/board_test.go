@@ -36,7 +36,7 @@ func (f fakeRunner) RunLimited(ctx context.Context, dir string, argv []string, _
 	return f.Run(ctx, dir, argv)
 }
 
-func (f fakeRunner) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+func (f fakeRunner) Run(_ context.Context, dir string, argv []string) ([]byte, error) {
 	if f.failAMQ && argv[0] == "amq" {
 		return nil, errors.New("amq: base root not found")
 	}
@@ -58,6 +58,9 @@ func (f fakeRunner) Run(_ context.Context, _ string, argv []string) ([]byte, err
 		callsMu.Lock()
 		f.calls[key]++
 		callsMu.Unlock()
+	}
+	if key == "git worktree list --porcelain -z" {
+		return []byte("worktree " + dir + "\x00"), nil
 	}
 	if err := f.fail[key]; err != nil {
 		if strings.HasPrefix(key, "amq launch close --session ") && f.outputs[key] != "" {

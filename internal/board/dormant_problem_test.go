@@ -258,7 +258,7 @@ func TestNotifyDoesNotSendDormantSilentRequest(t *testing.T) {
 	}
 	incident := silentRequestIncident("s1", "old-request", "builder")
 	pair := plan.deliveredPair(incident, "lead")
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}, nil); err != nil {
 		t.Fatal(err)
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model { model.PublishedAt, model.GeneratedAt = at, at; return model }
@@ -309,7 +309,7 @@ func TestNotifyDoesNotSendDormantDialogToOwner(t *testing.T) {
 	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
 		t.Fatalf("dormant owner notification: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 	}
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}, nil); err != nil {
 		t.Fatal(err)
 	}
 	report = Notify(context.Background(), plan)

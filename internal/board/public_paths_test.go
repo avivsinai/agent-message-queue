@@ -158,6 +158,285 @@ func TestPublicPageHeaderUsesLabelForEmptyProject(t *testing.T) {
 	}
 }
 
+func TestPublicProjectionLabelsLegacyCodexHome(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
+	raw := "codex home " + home + " is absent"
+	snapshot := Snapshot{Input: Input{Results: []NamedResult{{Name: "codex-goals", Result: Result{
+		Status: StatusUnavailable, HomeAbsent: true, Detail: raw,
+	}}}}}
+	model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+	public := publicPathModel(model)
+	if got, want := public.Sources[0].Detail, "codex goals could not be read"; got != want {
+		t.Fatalf("legacy Codex detail = %q, want %q", got, want)
+	}
+	for _, private := range []string{home, "legacy-codex-parent"} {
+		if strings.Contains(public.Sources[0].Detail, private) {
+			t.Errorf("public Codex detail contains private path segment %q", private)
+		}
+	}
+	if model.Sources[0].Detail != raw {
+		t.Fatal("public projection changed the private legacy source")
+	}
+	if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
+		t.Fatalf("second projection changed the Codex source: %+v", again.Sources[0])
+	}
+	data, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(home)) || bytes.Contains(data, []byte("legacy-codex-parent")) {
+		t.Fatalf("public JSON contains the legacy Codex home: %s", data)
+	}
+}
+
+func TestPre1645NativeSourcePublicationIsSafe(t *testing.T) {
+	raw, err := os.ReadFile("testdata/legacy_native_sources_pre1645.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var results []NamedResult
+	if err := json.Unmarshal(raw, &results); err != nil {
+		t.Fatal(err)
+	}
+	model := (Snapshot{Input: Input{Results: results}}).Project(DefaultConfig(), time.Now(), "test")
+	public := publicPathModel(model)
+	for _, source := range public.Sources {
+		if source.ReadFailed || source.HomeAbsent {
+			t.Fatalf("pre-#1645 fixture unexpectedly has newer flags: %+v", source)
+		}
+		want := "Claude home unavailable"
+		if source.Name == "codex-goals" {
+			want = "codex goals could not be read"
+		}
+		if source.Detail != want {
+			t.Errorf("%s legacy detail = %q, want %q", source.Name, source.Detail, want)
+		}
+	}
+	modelJSON, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paneJSON, err := PaneJSON(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(modelJSON, []byte("private-user")) || bytes.Contains(paneJSON, []byte("private-user")) {
+		t.Fatalf("real pre-#1645 output leaked its home: model=%s pane=%s", modelJSON, paneJSON)
+	}
+}
+
+func TestPublicProjectionHidesLegacyNativeHomeErrors(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "private-user", ".codex")
+	for _, tc := range []struct {
+		name, detail, want string
+		status             SourceStatus
+		readFailed         bool
+	}{
+		{name: "codex-goals", detail: "lstat " + home + ": permission denied", want: "codex goals could not be read", status: StatusDegraded, readFailed: true},
+		{name: "codex-goals", detail: "codex home " + home + " is absent", want: "codex goals could not be read", status: StatusUnavailable},
+		{name: "claude-tasks", detail: "Claude home " + home + " is absent", want: "Claude tasks could not be read", status: StatusUnavailable},
+		{name: "claude-tasks", detail: "Claude home " + home + " unavailable", want: "Claude tasks could not be read", status: StatusDegraded, readFailed: true},
+		{name: "codex-goals", detail: "lstat " + home + ": permission denied", want: "codex goals could not be read", status: StatusDegraded},
+		{name: "codex-goals", detail: "format goals_secret.sqlite not supported", want: "codex goals could not be read", status: StatusDegraded},
+		{name: "claude-tasks", detail: "Claude home " + home + " unavailable", want: "Claude tasks could not be read", status: StatusDegraded},
+	} {
+		t.Run(tc.name+tc.want, func(t *testing.T) {
+			timeNow := time.Now()
+			model := Model{Sources: []SourceView{{Name: tc.name, Detail: tc.detail, Status: tc.status, ReadFailed: tc.readFailed, HomeAbsent: tc.status == StatusUnavailable}}, PublishedAt: timeNow, GeneratedAt: timeNow}
+			if got := publicPathModel(model).Sources[0].Detail; got != tc.want {
+				t.Fatalf("legacy detail = %q, want %q", got, tc.want)
+			}
+			modelJSON, err := json.Marshal(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			paneJSON, err := PaneJSON(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(modelJSON, []byte("private-user")) || bytes.Contains(paneJSON, []byte("private-user")) {
+				t.Fatalf("legacy home reached public output: model=%s pane=%s", modelJSON, paneJSON)
+			}
+			problems, err := Check(model, DefaultConfig(), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			problemJSON, err := json.Marshal(PublicProblems(problems))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(problemJSON, []byte("private-user")) {
+				t.Fatalf("legacy home reached Check output: %s", problemJSON)
+			}
+		})
+	}
+}
+
+func TestCodexGoalsUnsupportedFormatUsesOnlyNumericVersion(t *testing.T) {
+	for _, tc := range []struct {
+		file, want string
+	}{
+		{file: "goals_0.sqlite", want: "format goals_0.sqlite not supported"},
+		{file: "goals_2.sqlite", want: "format goals_2.sqlite not supported"},
+		{file: "goals_4294967295.sqlite", want: "format goals_4294967295.sqlite not supported"},
+		{file: "goals_4294967296.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_002.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_secret.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_" + strings.Repeat("9", 5000) + ".sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_" + strings.Repeat("0", 5000) + "2.sqlite", want: "codex goals database format is not supported"},
+		{file: "goals_2.sqlite.exe", want: "codex goals database format is not supported"},
+		{file: "/private/goals_3.sqlite", want: "format goals_3.sqlite not supported"},
+	} {
+		if got := CodexGoalsUnsupportedFormat(tc.file); got != tc.want {
+			t.Errorf("format detail for %q = %q, want %q", tc.file, got, tc.want)
+		}
+	}
+}
+
+func TestPublicProjectionKeepsOpaqueClaudeDetails(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "private-home")
+	const list = "private-list"
+	listRef := ClaudeListGapRef(home, list)
+	homeRef := ClaudeHomeGapRef(home)
+	details := []string{
+		"Claude home " + homeRef + " is absent", "Claude home " + homeRef + " unavailable",
+		"Claude task lists unreadable in " + homeRef, UnboundClaudeListGap(home, list),
+		BoundClaudeListMissingGap + listRef, "native list unreadable " + listRef,
+		"native task unreadable " + listRef, "native task incomplete " + listRef,
+		"native task schema unsupported " + listRef,
+	}
+	for _, detail := range details {
+		model := Model{Sources: []SourceView{{Name: "claude-tasks", Detail: detail}}}
+		if got := publicPathModel(model).Sources[0].Detail; got != detail {
+			t.Errorf("opaque Claude detail %q became %q", detail, got)
+		}
+	}
+	threeRefs := "native list unreadable " + homeRef + " in " + homeRef + " in " + homeRef
+	model := Model{Sources: []SourceView{{Name: "claude-tasks", Detail: threeRefs}}}
+	if got := publicPathModel(model).Sources[0].Detail; got != "Claude tasks could not be read" {
+		t.Fatalf("three opaque refs were accepted: %q", got)
+	}
+}
+
+func TestPublicProjectionKeepsNativeSourceFixedText(t *testing.T) {
+	for _, detail := range []string{"format goals_2.sqlite not supported", "database freshness 2026-10-24T12:00:00Z", "codex home is absent", SQLite3Missing} {
+		now := time.Now()
+		model := Model{Sources: []SourceView{{Name: "codex-goals", Detail: detail, Status: StatusDegraded, ReadFailed: true}}, PublishedAt: now, GeneratedAt: now}
+		if got := publicPathModel(model).Sources[0].Detail; got != detail {
+			t.Fatalf("fixed source text %q became %q", detail, got)
+		}
+		problems, err := Check(model, DefaultConfig(), now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(PublicProblems(problems))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(data, []byte(detail)) {
+			t.Fatalf("Check hid fixed source text %q: %s", detail, data)
+		}
+	}
+}
+
+func TestPublicWorktreeCommandIsExactOrHidden(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "wt\u202ecod.exe")
+	command, ok := removeWorktreeCommand(root, path)
+	if !ok || command == "" || clean(command) == command {
+		t.Fatalf("probe command does not change under display cleanup: %q", command)
+	}
+	now := time.Now()
+	model := Model{Dir: root, PublishedAt: now, GeneratedAt: now, RemovableWorktrees: []RemovableWorktree{{Path: path, RemoveCommand: command}}}
+	public := publicPathModel(model)
+	if public.RemovableWorktrees[0].RemoveCommand != "" || public.RemovableWorktrees[0].RemoveReason != privateWorktreeDisplayReason {
+		t.Fatalf("display-unsafe command was not replaced by its reason: %+v", public.RemovableWorktrees[0])
+	}
+	for name, render := range nativeFaceRenderers(model) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if bytes.Contains(data, []byte(command)) || bytes.Contains(data, []byte(clean(command))) || bytes.Contains(data, []byte("worktree remove")) {
+			t.Errorf("%s shows a different removal command: %s", name, data)
+		}
+	}
+	data, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(privateWorktreeDisplayReason)) {
+		t.Fatalf("model JSON lost the fixed reason: %s", data)
+	}
+}
+
+func TestPublicProjectionPreservesEmptyCollections(t *testing.T) {
+	model := Model{Usage: &UsageView{Accounts: []AccountUsage{}}, Sources: []SourceView{}}
+	public := publicPathModel(model)
+	if public.Usage.Accounts == nil || public.Sources == nil {
+		t.Fatalf("empty public collections became nil: %+v", public)
+	}
+	data, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte(`"accounts":[]`)) || !bytes.Contains(data, []byte(`"sources":[]`)) {
+		t.Fatalf("empty public collections changed JSON shape: %s", data)
+	}
+	if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
+		t.Fatal("second projection changed empty collections")
+	}
+}
+
+func TestCleanPreservesJoinersAndReplacesTagCharacters(t *testing.T) {
+	for _, text := range []string{"👨\u200d💻", "می\u200cخواهم"} {
+		if got := clean(text); got != text {
+			t.Fatalf("clean changed valid joined text %q to %q", text, got)
+		}
+	}
+	if got := clean("visible\U000e0001hidden"); got != "visible?hidden" {
+		t.Fatalf("tag character survived cleaning: %q", got)
+	}
+}
+
+func TestPublicProjectionCleansLegacyClaudeVersion(t *testing.T) {
+	raw := "Claude Code 2.1.\x1b]0;legacy\a\u202eRLO\u2066LRI\u2069PDF\u200bZW\ufeff<script>legacy</script> filesystem"
+	snapshot := Snapshot{Input: Input{Results: []NamedResult{{Name: "claude-tasks", Result: Result{
+		Status: StatusOK, Version: raw,
+	}}}}}
+	model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+	public := publicPathModel(model)
+	if got, want := public.Sources[0].Version, clean(raw); got != want {
+		t.Fatalf("legacy Claude version = %q, want clean value %q", got, want)
+	}
+	if model.Sources[0].Version != raw {
+		t.Fatal("public projection changed the private legacy version")
+	}
+	if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
+		t.Fatal("second projection changed the Claude version")
+	}
+	data, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("<script>")) {
+		t.Fatalf("JSON emitted literal markup: %s", data)
+	}
+	var decoded Model
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := decoded.Sources[0].Version, clean(raw); got != want {
+		t.Fatalf("decoded Claude version = %q, want clean value %q", got, want)
+	}
+	for _, r := range []rune{'\x1b', '\a', '\u202e', '\u2066', '\u2069', '\u200b', '\ufeff'} {
+		if strings.ContainsRune(decoded.Sources[0].Version, r) {
+			t.Errorf("decoded Claude version retains unsafe character %U", r)
+		}
+	}
+}
+
 func TestPublicProjectionIdempotent(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "repo")
 	namespace := filepath.Join(root, ".beads", "beads.db")

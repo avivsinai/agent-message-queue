@@ -1161,6 +1161,14 @@ func ProviderForHarness(harness string) string {
 	}
 }
 
+// AccountHomeAlias is the stable public declaration key for a provider home
+// whose absolute path must stay private. Config resolves this alias during
+// declaration joins; it never appears in the stored account identity.
+func AccountHomeAlias(provider, home string) string {
+	sum := sha256.Sum256([]byte("container\x00account-home\x00" + provider + "\x00" + CanonicalHome(home)))
+	return provider + "@container:" + hex.EncodeToString(sum[:6])
+}
+
 // AccountKey names a known login, a physical provider home, or an explicit
 // recorded-file source for which no harness home is configured.
 func AccountKey(harness, provider, home, remote string) string {

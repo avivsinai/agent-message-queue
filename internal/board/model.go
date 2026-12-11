@@ -116,9 +116,10 @@ type Model struct {
 	openWork []openWorkAsk
 	// obligations is the retained reduction used by Requests and the folded
 	// older-obligation presentation. It never becomes current open work.
-	obligations  map[string][]*thread.Obligation
-	requestedPRs map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
-	reviewedPRs  map[string]amqPRReview // Open PR refs with AMQ review_response observations.
+	obligations   map[string][]*thread.Obligation
+	requestedPRs  map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
+	openReviewPRs map[string]bool        // Linked PR refs with an open, uncancelled AMQ review request.
+	reviewedPRs   map[string]amqPRReview // Open PR refs with AMQ review_response observations.
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an

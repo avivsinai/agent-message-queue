@@ -12,6 +12,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -32,20 +33,14 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	if err != nil {
 		return nil, err
 	}
-	if err := zapValidateManifest(manifest); err != nil {
-		return nil, err
-	}
-	if err := zapCheckBundleDigest(bundle, manifest); err != nil {
+	// Single validation pass: manifest fields, bundle digest, OID lengths,
+	// picked paths, --at destinations, and name collisions — all before
+	// the first effect.
+	if err := zapValidateImport(ctx, repoRoot, manifest, bundle, selected, at); err != nil {
 		return nil, err
 	}
 	picked, err := zapSelectEntries(manifest, selected)
 	if err != nil {
-		return nil, err
-	}
-	// Refuse everything that can be refused before the first effect:
-	// artifact paths, --at destinations, destination collisions, branch
-	// conflicts, and every sidecar digest and size.
-	if err := zapValidatePickedPaths(picked, at); err != nil {
 		return nil, err
 	}
 	destinations := make(map[string]string, len(picked))
@@ -58,6 +53,26 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	for _, entry := range picked {
 		if err := zapVerifySidecars(entry, sidecars); err != nil {
 			return nil, err
+		}
+	}
+	// A picked id without --at refuses; an unknown --at id refuses.
+	for _, entry := range picked {
+		if _, hasAt := at[entry.ID]; !hasAt {
+			if _, hasPathAt := at[entry.Path]; !hasPathAt {
+				return nil, zapRefuse("AT_REQUIRED", "worktree %s (id %s) requires --at %s=PATH", entry.Path, entry.ID, entry.ID)
+			}
+		}
+	}
+	for id := range at {
+		found := false
+		for _, entry := range picked {
+			if entry.ID == id || entry.Path == id {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, ZapUsageError(fmt.Sprintf("--at: unknown worktree id %q", id))
 		}
 	}
 	// The lock precedes every repository effect, including the bundle fetch.
@@ -186,6 +201,26 @@ func zapDestinationRelPath(entry ZapWorktreeEntry, at map[string]string) string 
 	return entry.Path
 }
 
+// zapValidateImport runs every validation that must pass before the
+// first repository effect: manifest fields, bundle digest, OID lengths,
+// picked entry paths, --at destinations, and name collisions.
+func zapValidateImport(ctx context.Context, repoRoot string, manifest *ZapWorktreeManifest, bundle []byte, selected []string, at map[string]string) error {
+	if err := zapValidateManifest(ctx, repoRoot, manifest); err != nil {
+		return err
+	}
+	if err := zapCheckBundleDigest(bundle, manifest); err != nil {
+		return err
+	}
+	if err := zapValidateOIDLengths(ctx, repoRoot, manifest); err != nil {
+		return err
+	}
+	picked, err := zapSelectEntries(manifest, selected)
+	if err != nil {
+		return err
+	}
+	return zapValidatePickedPaths(picked, at)
+}
+
 // zapValidatePickedPaths runs the artifact path validator over every path
 // the import will act on, before the first effect. A file path that lies
 // under a symlink declared by the same artifact is refused: the write would
@@ -199,6 +234,14 @@ func zapValidatePickedPaths(picked []ZapWorktreeEntry, at map[string]string) err
 		}
 		if len(entry.Files) > zapMaxEntries {
 			return zapRefuse("TOO_MANY_FILES", "%s has more than %d selected files", entry.Path, zapMaxEntries)
+		}
+		// Refuse filename collisions (case-fold and Unicode normalization).
+		var names []string
+		for _, file := range entry.Files {
+			names = append(names, file.Path)
+		}
+		if err := zapRefuseNameCollisions(entry.Path, names); err != nil {
+			return err
 		}
 	}
 	for id, dest := range at {
@@ -280,6 +323,13 @@ func zapRefuseDestinationCollisions(ctx context.Context, repoRoot string, entrie
 		}
 		if _, err := os.Lstat(dest); err == nil {
 			return zapRefuse("DEST_EXISTS", "%s already exists in the destination", destinations[entry.ID])
+		}
+		// P0: refuse a symlink in any existing component of the destination
+		// path from the repository root. os.MkdirAll and git worktree move
+		// follow symlinks; a committed link -> ../outside would write outside
+		// the repository.
+		if err := zapRefuseParentSymlinks(repoRoot, dest); err != nil {
+			return err
 		}
 		if registered[dest] {
 			return zapRefuse("DEST_EXISTS", "%s is a registered worktree of the destination", destinations[entry.ID])
@@ -484,6 +534,10 @@ func zapBuildStagedWorktree(ctx context.Context, repoRoot, stage, tx string, ent
 // already registered while staged, so `git worktree move` repoints the
 // registration at the destination.
 func zapPublishStaged(ctx context.Context, repoRoot, stage, dest string, entry ZapWorktreeEntry, branches map[string]string) error {
+	// Defense in depth: refuse symlinked parents before MkdirAll follows them.
+	if err := zapRefuseParentSymlinks(repoRoot, dest); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return zapRefuse("IMPORT_FAILED", "cannot create the parent of %s: %v", entry.Path, err)
 	}
@@ -674,4 +728,63 @@ func zapSidecarMode(gitMode string) os.FileMode {
 		return 0o755
 	}
 	return 0o644
+}
+
+// zapRefuseParentSymlinks walks each existing component of dest from
+// repoRoot and refuses if any is a symlink. This prevents os.MkdirAll and
+// git worktree move from writing outside the repository through a committed
+// symlink (e.g. link -> ../outside).
+func zapRefuseParentSymlinks(repoRoot, dest string) error {
+	rel, err := filepath.Rel(repoRoot, dest)
+	if err != nil {
+		return zapRefuse("UNSAFE_PATH", "cannot resolve %s relative to the repository", dest)
+	}
+	current := repoRoot
+	for _, component := range strings.Split(filepath.Dir(rel), string(filepath.Separator)) {
+		if component == "." || component == "" {
+			continue
+		}
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			// Remaining components do not exist yet; MkdirAll will create
+			// them as real directories.
+			return nil
+		}
+		if err != nil {
+			return zapRefuse("UNSAFE_PATH", "cannot inspect %s: %v", current, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return zapRefuse("UNSAFE_PATH", "destination parent %s is a symlink; refusing to write through it", current)
+		}
+		if !info.IsDir() {
+			return zapRefuse("UNSAFE_PATH", "destination parent %s is not a directory", current)
+		}
+	}
+	return nil
+}
+
+// zapValidateOIDLengths checks that every OID in the manifest matches the
+// destination repository's hash length (40 for SHA-1, 64 for SHA-256).
+// A 64-hex OID in a SHA-1 repo would silently truncate to the wrong tree.
+func zapValidateOIDLengths(ctx context.Context, repoRoot string, manifest *ZapWorktreeManifest) error {
+	out, err := runZapGit(ctx, repoRoot, "rev-parse", "--show-object-format")
+	if err != nil {
+		return zapRefuse("NOT_A_REPOSITORY", "cannot read object format of %s: %v", repoRoot, err)
+	}
+	format := strings.TrimSpace(out.String())
+	wantLen := 40
+	if format == "sha256" {
+		wantLen = 64
+	}
+	for _, entry := range manifest.Worktrees {
+		for _, oid := range []string{entry.HeadOID, entry.IndexTree} {
+			if oid != "" && len(oid) != wantLen {
+				return zapRefuse("ARTIFACT_CORRUPT",
+					"worktree %s: OID length %d does not match repository hash format %s (%d hex)",
+					entry.Path, len(oid), format, wantLen)
+			}
+		}
+	}
+	return nil
 }

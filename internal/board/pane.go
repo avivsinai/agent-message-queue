@@ -95,6 +95,7 @@ func paneCommand(command string) bool {
 
 // ProjectPane retains complete current counts while bounding display rows.
 func ProjectPane(model Model) PaneModel {
+	model = publicPathModel(model)
 	label := paneText(projectLabel(model.Project, model.Dir), 160)
 	p := PaneModel{Schema: PaneSchema, Generation: model.Generation, GeneratedAt: model.GeneratedAt, PublishedAt: model.PublishedAt, ConfirmedAt: model.ConfirmedAt, Stale: model.Stale, PublishedAgeSeconds: model.PublishedAgeSeconds, Dir: label, Project: label, Columns: []PaneColumn{}, Waiting: []PaneStrip{}, Sources: []PaneSource{}}
 	// Needs you counts every Inbox item on every face, in its own order.

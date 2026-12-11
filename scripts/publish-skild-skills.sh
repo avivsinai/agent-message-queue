@@ -49,10 +49,12 @@ REGISTRY_URL="${REGISTRY_URL%/}"
 TEMP_RESPONSE_FILE=""
 TEMP_HEADERS_FILE=""
 TEMP_OUTPUT_FILE=""
+TEMP_ERROR_FILE=""
 cleanup_publication() {
     [[ -z $TEMP_RESPONSE_FILE ]] || rm -f -- "$TEMP_RESPONSE_FILE"
     [[ -z $TEMP_HEADERS_FILE ]] || rm -f -- "$TEMP_HEADERS_FILE"
     [[ -z $TEMP_OUTPUT_FILE ]] || rm -f -- "$TEMP_OUTPUT_FILE"
+    [[ -z $TEMP_ERROR_FILE ]] || rm -f -- "$TEMP_ERROR_FILE"
 }
 trap cleanup_publication EXIT
 trap 'exit 129' HUP
@@ -336,20 +338,35 @@ for dir in "$SKILLS_DIR"/*/; do
     die "skill '$skill' cannot be used as a Skild alias"
   canonical="@$PUBLISHER/$skill"
   output_file="$(mktemp "${TMPDIR:-/tmp}/amq-skild-publish.XXXXXX")"
+  error_file="$(mktemp "${TMPDIR:-/tmp}/amq-skild-publish-error.XXXXXX")"
   TEMP_OUTPUT_FILE=$output_file
+  TEMP_ERROR_FILE=$error_file
 
-  echo "Publishing $canonical@$VERSION"
-  if "$NPX_BIN" skild publish --dir "$dir" --name "$canonical" --skill-version "$VERSION" >"$output_file" 2>&1; then
+  echo "Publishing $canonical@$VERSION to $REGISTRY_URL"
+  if "$NPX_BIN" skild publish --json --registry "$REGISTRY_URL" --dir "$dir" --name "$canonical" --skill-version "$VERSION" >"$output_file" 2>"$error_file"; then
+    sed -n '1,80p' "$error_file"
+    sed -n '1,80p' "$output_file"
+    jq -s -e --arg canonical "$canonical" --arg version "$VERSION" '
+      length == 1 and
+      (.[0] | type == "object" and
+        .ok == true and
+        .name == $canonical and
+        .version == $version and
+        (.integrity | type == "string" and length > 0))
+    ' >/dev/null 2>&1 <"$output_file" || {
+      echo "ERROR: publish did not report a stored version for $canonical@$VERSION" >&2
+      exit 1
+    }
     echo "Published $canonical@$VERSION"
-  elif grep -Fqx '{"ok":false,"error":"Version already exists."}' "$output_file"; then
+  elif grep -Fqx '{"ok":false,"error":"Version already exists."}' "$error_file"; then
     echo "$canonical@$VERSION already exists"
   else
     echo "Publish failed for $canonical@$VERSION" >&2
+    sed -n '1,80p' "$error_file" >&2
     sed -n '1,80p' "$output_file" >&2
-    rm -f "$output_file"
     exit 1
   fi
-  rm -f "$output_file"
+  rm -f "$output_file" "$error_file"
 
 
   verify_version "$skill"

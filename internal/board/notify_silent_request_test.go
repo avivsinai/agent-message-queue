@@ -81,7 +81,7 @@ func TestNotifySeatSilentOnWorkUpgradeKeepsLegacyRequestNotice(t *testing.T) {
 	lead := old
 	lead.To = "lead"
 	sent := now.Add(-plan.Config.ReadyGrace)
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{old: sent, lead: sent}, nil); err != nil {
 		t.Fatal(err)
 	}
 	model := Model{
@@ -113,7 +113,7 @@ func TestNotifySeatSilentOnWorkSettlementAndCrossSessionPrune(t *testing.T) {
 	now := time.Date(2026, time.December, 10, 2, 19, 0, 0, time.UTC)
 	foreign := deliveredEntry{Incident: silentRequestIncident("s2", "pending", "owner"), To: "lead", Session: "s2"}
 	current := deliveredEntry{Incident: silentRequestIncident("s1", "resolved", "builder"), To: "lead", Session: "s1"}
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{foreign: now.Add(-time.Hour), current: now.Add(-time.Hour)}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{foreign: now.Add(-time.Hour), current: now.Add(-time.Hour)}, nil); err != nil {
 		t.Fatal(err)
 	}
 	model := Model{GeneratedAt: now, PublishedAt: now}

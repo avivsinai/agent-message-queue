@@ -193,6 +193,9 @@ func zapPrintJSON(manifest *workspace.ZapWorktreeManifest) int {
 
 func zapReportError(err error) int {
 	fmt.Fprintln(os.Stderr, err)
+	if workspace.ZapUsage(err) {
+		return exitcode.ExitUsage
+	}
 	if workspace.ZapActionRequired(err) {
 		return exitcode.ExitActionRequired
 	}

@@ -114,6 +114,9 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	)
 	claudeHome := filepath.Join(home, "claude")
 	codexHome := filepath.Join(home, "codex")
+	legacyCodexHome := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
+	legacyAccountHome := filepath.Join(t.TempDir(), "legacy-account-parent", ".codex")
+	legacyClaudeVersion := "Claude Code 2.1.\x1b]0;legacy\a\u202eRLO\u2066LRI\u2069PDF\u200bZW\ufeff<script>legacy</script> filesystem"
 	if err := os.MkdirAll(claudeHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -284,6 +287,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		}
 	}
 	price := 1.25
+	nearCap := 95.0
 	row := board.Usage{Window: boardusage.Window7d, WindowFrom: now.Add(-time.Hour), WindowTo: now, In: 20, Out: 10, ListPriceUSD: &price, ListPriceKind: "table", AsOf: now}
 	models := []board.ModelUsage{{Model: "privacy-model", Harness: "pi", Usage: []board.Usage{row}}}
 	acquisition.Usage = &board.UsageView{
@@ -295,6 +299,9 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		Accounts: []board.AccountUsage{{
 			Harness: "pi", Models: models, ActiveHomes: []string{privateHome}, ListedIDs: []string{nativeSession},
 			Workers: []board.WorkerUsage{{Session: "owner", Handle: "worker", Usage: []board.Usage{row}, Sessions: []string{nativeSession}}},
+		}, {
+			Key: "openai@" + legacyAccountHome, Harness: "codex", Provider: "openai", Label: "Legacy Codex",
+			Limits: []boardusage.Limit{{Kind: "unknown", Name: "legacy limit"}, {Kind: "cap", Name: "legacy cap", Status: "fresh", AsOf: now.Add(-time.Minute), UsedPercent: &nearCap}}, Other: []board.Usage{row}, OtherSessions: 1,
 		}},
 	}
 	lead := "OWNER"
@@ -323,11 +330,14 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	}
 	acquisition.Input.Now = now
 	boundResult.ObservedAt = now
+	boundResult.Version = legacyClaudeVersion
 	acquisition.Input.Results = append(acquisition.Input.Results,
 		board.NamedResult{Name: "codex-goals", Result: board.Result{
-			Status: board.StatusOK, ObservedAt: now,
+			Status: board.StatusDegraded, ObservedAt: now, ReadFailed: true,
+			Detail:       "lstat " + legacyCodexHome + ": permission denied",
 			Items:        []board.Item{{Source: "codex-goals", Ref: board.Ref{Kind: "codex-goal", ID: codexGoal}, Container: codexThread, Namespace: codexHome, Title: "Native goal", State: board.StateActive, Structural: true, UpdatedAt: now}},
 			NativeScopes: map[string]board.NativeScope{codexHome: {Complete: true}},
+			Coverage:     board.Coverage{Unresolved: 1},
 		}},
 		board.NamedResult{Name: "claude-tasks", Result: boundResult},
 	)
@@ -414,6 +424,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
 		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt", "absent-list": absentList,
 		"native-gap-injection": injectedGap, "native-control": "\x1b", lockedHomeList: lockedHomeList,
+		"legacy-codex-home": legacyCodexHome, "legacy-account-home": legacyAccountHome, "claude-version": legacyClaudeVersion,
 	}
 	for _, list := range boundLists {
 		markers[list] = list
