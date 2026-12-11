@@ -26,6 +26,9 @@
   document.addEventListener("pointerdown", function () { keyboardNav = false; }, true);
 
   function say(text) { if (announce) { announce.textContent = text; } }
+  function dispatchKey(form) {
+    return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");
+  }
   function save() {
     var queries = {};
     views.forEach(function (view) {
@@ -37,14 +40,25 @@
     var focusedView = focused && focused.closest && focused.closest(".view");
     var focus = focused ? focused.id : "";
     var focusDetails = -1;
+    var focusDispatch = "";
     if (focusedSummary && focusedSummary.parentElement.matches(".item-details")) {
       focus = focusedSummary.parentElement.id;
-      if (!focus && focusedView) { focusDetails = Array.prototype.slice.call(focusedView.querySelectorAll(".item-details")).indexOf(focusedSummary.parentElement); }
+      if (!focus && focusedView) {
+        focusDetails = Array.prototype.slice.call(focusedView.querySelectorAll(".item-details")).indexOf(focusedSummary.parentElement);
+        var focusForm = focusedSummary.parentElement.querySelector("[data-dispatch-form]");
+        if (focusForm) { focusDispatch = dispatchKey(focusForm); }
+      }
     }
-    var open = Array.prototype.slice.call(document.querySelectorAll(".item-details[open]")).map(function (node) { return node.id; });
+    var open = [];
+    var openDispatch = [];
+    Array.prototype.slice.call(document.querySelectorAll(".item-details[open]")).forEach(function (node) {
+      if (node.id) { open.push(node.id); return; }
+      var form = node.querySelector("[data-dispatch-form]");
+      if (form) { openDispatch.push(dispatchKey(form)); }
+    });
     var focusView = focused && focused.matches(".view-search") ? focused.closest(".view").dataset.view : "";
     var scroll = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0};
-    saved = {view:current, queries:queries, open:open, older:olderToggle ? olderToggle.checked : false, focus:focus, focusDetails:focusDetails, focusView:focusView, scroll:scroll};
+    saved = {view:current, queries:queries, open:open, openDispatch:openDispatch, older:olderToggle ? olderToggle.checked : false, focus:focus, focusDetails:focusDetails, focusDispatch:focusDispatch, focusView:focusView, scroll:scroll};
     try { window.sessionStorage.setItem(storageKey, JSON.stringify(saved)); } catch (e) { /* navigation and copy work without storage */ }
   }
   var olderToggle = document.getElementById("include-older");
@@ -151,7 +165,14 @@
   }
   function restoreFocus() {
     if (saved.focus || saved.focusDetails >= 0) {
-      var previous = document.getElementById(saved.focus);
+      var previous = saved.focus ? document.getElementById(saved.focus) : null;
+      if (!previous && saved.focusDispatch) {
+        var focusForm = null;
+        document.querySelectorAll("[data-dispatch-form]").forEach(function (form) {
+          if (dispatchKey(form) === saved.focusDispatch) { focusForm = form; }
+        });
+        if (focusForm) { previous = focusForm.closest(".item-details"); }
+      }
       if (!previous && saved.focusDetails >= 0) {
         var focusedView = document.querySelector(".view:not([hidden])");
         if (focusedView) { previous = focusedView.querySelectorAll(".item-details")[saved.focusDetails]; }
@@ -173,14 +194,16 @@
       if (input) { input.value = saved.queries && saved.queries[view.dataset.view] || ""; }
     });
     (saved.open || []).forEach(function (id) { var detail = document.getElementById(id); if (detail && detail.matches("details")) { detail.open = true; } });
+    document.querySelectorAll("[data-dispatch-form]").forEach(function (form) {
+      var detail = form.closest(".item-details");
+      if (detail && (saved.openDispatch || []).indexOf(dispatchKey(form)) >= 0) { detail.open = true; }
+    });
     if (olderToggle && olderGroup && saved.older === true && !olderToggle.checked) { olderToggle.checked = true; olderGroup.hidden = false; }
     root.classList.add("enhanced");
     if (preserveScroll) {
-      var focus = saved.focus, focusDetails = saved.focusDetails, focusView = saved.focusView;
+      var before = saved;
       selectView(false, true);
-      saved.focus = focus;
-      saved.focusDetails = focusDetails;
-      saved.focusView = focusView;
+      saved = before;
     } else { selectView(false); }
     restoreFocus();
     if (preserveScroll && saved.scroll) { window.scrollTo(saved.scroll.x || 0, saved.scroll.y || 0); }
@@ -1011,17 +1034,6 @@
     var auditChoices = new WeakMap();
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
     var content = document.getElementById("content");
-    content.querySelectorAll("[data-model-change-open]").forEach(function (open) { if (open.id) { open.hidden = false; } });
-    content.querySelectorAll("[data-owner-send-form], [data-model-change]").forEach(function (form) {
-      if (form.matches("[data-owner-send-form]")) { syncSendIdentity(form); }
-      else { syncModelIdentity(form); }
-    });
-    content.querySelectorAll("[data-coder-remove]").forEach(function (button) {
-      try {
-        var id = window.sessionStorage.getItem(removeCoderKey(button)) || "";
-        if (validActionId(id)) { button.dataset.actionId = id; }
-      } catch (_) { /* storage is optional */ }
-    });
     function rows() { return content.querySelectorAll("[data-question], [data-overrule]"); }
     function auditContext(row) {
       var choices = auditChoices.get(row) || {};
@@ -1221,12 +1233,12 @@
       sendForms.set(form.dataset.session + "/" + form.dataset.handle, {text:form.querySelector("[data-owner-send-text]").value, kind:form.querySelector("[data-owner-send-kind]").value, id:form.dataset.actionId || "", draft:form.dataset.draft || ""});
     });
     document.querySelectorAll("[data-dispatch-form]").forEach(function (form) {
-      dispatchForms.set([form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000"), form);
+      dispatchForms.set(dispatchKey(form), form);
     });
     currentViews.forEach(function (view, i) {
       var nextView = page.views[i];
       nextView.querySelectorAll("[data-dispatch-form]").forEach(function (nextForm) {
-        var key = [nextForm.dataset.dispatchForm, nextForm.dataset.item, nextForm.dataset.session || "", nextForm.dataset.expect || ""].join("\u0000");
+        var key = dispatchKey(nextForm);
         var currentForm = dispatchForms.get(key);
         if (currentForm) { nextForm.replaceWith(currentForm); }
       });

@@ -33,7 +33,8 @@ function disclosure(view, id) {
   const node = element({id:id === undefined ? "record-details" : id, open:false, view, summary,
     matches(s){return s === "details" || s === ".item-details" || s === "details.item-details";},
     closest(s){return s === ".view" ? this.view : null;},
-    querySelector(s){return s === "summary" ? summary : null;}});
+    querySelector(s){if (s === "summary") return summary; if (s === "[data-dispatch-form]") return node.dispatch; return null;}});
+  node.dispatch = {dataset:{dispatchForm:"dispatch.assign",item:"item-1",session:"",expect:""},closest(s){return s === ".item-details" ? node : null;}};
   summary.parentElement = node;
   return node;
 }
@@ -74,12 +75,12 @@ function view(title) {
       if (s === ".item-details[open]") return node.openDetails.open ? [node.openDetails] : [];
       return [];
     },
-    replaceWith(next){currentViews[currentViews.indexOf(node)] = next;}});
+    replaceWith(next){currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
   node.search = search(node);
   node.details = disclosure(node, node.title === "Old card" ? "record-details" : "");
   node.button = focusedButton(node);
   node.send = sendForm(node, "reviewer");
-  node.openDetails = disclosure(node, title === "Old card" ? "open-details" : "open-details-" + title);
+  node.openDetails = disclosure(node, "open-details");
   node.openDetails.open = title === "Old card";
   node.sameSend = sendForm(node, "same-reviewer");
   node.launch = launchRow(node);
@@ -101,7 +102,7 @@ function inboxView(rows) {
   node = element({id:"view-inbox", dataset:{view:"inbox", writeToken:"old-token"}, rows,
     matches(s){return s === ".view";},
     querySelectorAll(s){return s.includes("[data-question]") ? rows : [];},
-    replaceWith(next){currentViews[currentViews.indexOf(node)] = next;}});
+    replaceWith(next){currentViews[currentViews.indexOf(node)] = next; window.scrollY = 0;}});
   return node;
 }
 const inbox = inboxView([row]), nextInbox = inboxView([inboxRow()]), thirdInbox = inboxView([inboxRow()]);
@@ -135,9 +136,10 @@ const document = {
     if (s === ".view-search") return [currentViews[0].search];
     if (s === "#refresh, #sidebar-refresh") return [refresh];
     if (s === "#live-state, #sidebar-live-state") return [liveState];
-    if (s === ".item-details[open]") return currentViews[0].openDetails.open ? [currentViews[0].openDetails] : [];
+    if (s === ".item-details[open]") return [currentViews[0].details, currentViews[0].openDetails].filter(n => n.open);
     if (s === ".view:not([hidden])") return currentViews.find(v => !v.hidden) || currentViews[0];
     if (s === "[data-owner-send-form]") return [currentViews[0].send, currentViews[0].sameSend];
+    if (s === "[data-dispatch-form]") return [currentViews[0].details.dispatch];
     if (s === ".session-launch") return [currentViews[0].launch];
     return [];
   },
@@ -148,7 +150,7 @@ const document = {
     if (id === "flow-search" || id === "search-flow") return currentViews[0].search;
     if (id === "card-action") return currentViews[0].button;
     if (id === "record-details") return currentViews[0].details;
-    if (id.startsWith("open-details")) return currentViews[0].openDetails;
+    if (id === currentViews[0].openDetails.id) return currentViews[0].openDetails;
     if (id === "card-action") return currentViews[0].button;
     if (["model", "freshness-window", "board-tasks"].includes(id)) return modelElement;
     return null;
@@ -192,14 +194,16 @@ vm.runInContext(SOURCE, context);
   assert.strictEqual(newView.search.value, "needle", "search was not restored");
   assert.strictEqual(newView.openDetails.open, true, "open disclosure was closed");
   assert.strictEqual(activeElement, newView.button, "ordinary focused button was not restored");
+  newView.details.open = true;
   activeElement = newView.details.summary;
   nextModel.generation = 3;
   await poll();
   await new Promise(function(resolve){setTimeout(resolve, 0);});
-  assert.strictEqual(newView.details.open, false, "saving state reopened the closed disclosure");
+  assert.strictEqual(newView.details.open, true, "dispatch disclosure closed before replacement");
   assert.strictEqual(currentViews[0], thirdView, "second generation did not replace the card");
-  assert.strictEqual(currentViews[0].details.open, false, "closed disclosure was reopened");
+  assert.strictEqual(currentViews[0].details.open, true, "open dispatch disclosure was not restored");
   assert.strictEqual(activeElement, currentViews[0].details.summary, "focused summary was not restored");
+  assert.strictEqual(window.scrollY, 240, "pre-swap scroll was overwritten by selectView");
   assert.deepStrictEqual(scrolls[scrolls.length - 1], [12, 240], "scroll was not restored");
   assert.strictEqual(reloads, 0, "the update reloaded the page");
   assert.strictEqual(newView.launch.launchBound, 1, "first replacement launch control was not bound");
@@ -252,6 +256,7 @@ const context = {
   window:{sessionStorage:{getItem(){return JSON.stringify({view:"flow", focus:"card-action", focusView:"", scroll:{x:12,y:240}});}, setItem(){}}},
   writeAuthority:null, writeToken:"", snapshot:{}, saved:{}, current:"flow", storageKey:"test",
   save(){}, restoreOrderControls(){}, restoreReplacedControls(){}, restoreReplacedInbox(){}, restoreContentState(){}, tick(){}, stateError(){}, stateText(){},
+  dispatchKey(form){return [form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000");},
   attachableTasks:new Map(), taskLabels:new Map(), addTask(){}, publishedAt:0, confirmedAt:0,
   staleNode:null, freshnessNode:null, freshnessWindow:1800, timeNode:null, secondary:null
 };
