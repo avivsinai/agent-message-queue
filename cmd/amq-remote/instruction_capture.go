@@ -1,0 +1,90 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/remote/core"
+	"github.com/avivsinai/agent-message-queue/internal/remote/ipc"
+)
+
+// captureOwnerPrompt observes the same prompt report as grant handoff. It
+// never changes its reply, and it requires the live bound terminal as well as
+// the operator's enabled capture configuration before writing owner evidence.
+func captureOwnerPrompt(verify func(core.PromptReport) bool, root, seat string, stderr io.Writer) func(ipc.PromptRequest) {
+	if stderr == nil {
+		stderr = io.Discard
+	}
+	return func(req ipc.PromptRequest) {
+		if req.Words == "" || req.StubID != "" {
+			return
+		}
+		warn := func(err error) { _, _ = fmt.Fprintf(stderr, "owner-input capture %s: %v\n", req.EventID, err) }
+		if req.EventID == "" || req.SourceBodySHA256 == "" {
+			warn(errors.New("refusing incomplete native evidence"))
+			return
+		}
+		if req.SourceBodySHA256 != instruction.Digest(req.Words) {
+			warn(errors.New("refusing words that differ from the source digest"))
+			return
+		}
+		at, err := time.Parse(time.RFC3339Nano, req.ObservedAt)
+		if err != nil || at.IsZero() {
+			warn(errors.New("refusing an invalid observation time"))
+			return
+		}
+		identity, err := fsq.SnapshotDeliveryRoot(root)
+		if err != nil {
+			warn(err)
+			return
+		}
+		deliveryRoot, err := fsq.OpenDeliveryRoot(root, identity)
+		if err != nil {
+			warn(err)
+			return
+		}
+		defer func() { _ = deliveryRoot.Close() }()
+		cfg, err := instruction.ReadCaptureConfig(deliveryRoot, seat)
+		if err != nil {
+			warn(fmt.Errorf("cannot read capture settings: %w", err))
+			return
+		}
+		if !cfg.Enabled {
+			return
+		}
+		report := promptReport(req)
+		if !verify(report) {
+			warn(errors.New("refusing an unverified terminal binding"))
+			return
+		}
+		result, err := instruction.CaptureTerminal(deliveryRoot, instruction.TerminalInput{
+			Harness: "claude", NativeSession: req.NativeSession, Seat: seat,
+			TargetID: req.TargetID, Instance: req.Instance, EventID: req.EventID,
+			Interactive: true, Words: req.Words, ObservedAt: at,
+			SourceBodySHA256: req.SourceBodySHA256,
+		})
+		if err != nil {
+			warn(err)
+			return
+		}
+		if result.Captured {
+			_, _ = fmt.Fprintf(stderr, "owner-input capture %s: saved evidence %s\n", req.EventID, result.ID)
+		}
+		if result.Reason == "amq_injected_input" && instruction.HasInjectedWakeLine(req.Words) {
+			warn(errors.New("skipped amq_injected_input: wake line present"))
+			return
+		}
+		if !result.Captured && result.Reason != "capture_disabled" && result.Reason != "amq_injected_input" && result.Reason != "amq_wake_notice" && result.Reason != "empty_prompt" {
+			warn(fmt.Errorf("capture was not recorded: %s", result.Reason))
+		}
+	}
+}
+
+func promptReport(req ipc.PromptRequest) core.PromptReport {
+	return core.PromptReport{TargetID: req.TargetID, Instance: req.Instance,
+		Prompt: core.Prompt{NativeSession: req.NativeSession, Mode: req.Mode}, StubID: req.StubID}
+}

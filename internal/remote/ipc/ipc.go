@@ -84,13 +84,20 @@ type Request struct {
 // instance its locator named, the native session, the permission mode the
 // harness gave the hook, the id of a granted stub when the prompt is one,
 // and how long the hook still waits.
+// The prompt carries exact native input for an opted-in owner terminal. Its
+// bytes, source identity, observed time and body digest are separate facts;
+// none changes the granted-stub reply contract.
 type PromptRequest struct {
-	TargetID      string `json:"target_id"`
-	Instance      string `json:"instance"`
-	NativeSession string `json:"native_session"`
-	Mode          string `json:"mode"`
-	StubID        string `json:"stub_id,omitempty"`
-	WaitMS        int    `json:"wait_ms,omitempty"`
+	TargetID         string `json:"target_id"`
+	Instance         string `json:"instance"`
+	NativeSession    string `json:"native_session"`
+	Mode             string `json:"mode"`
+	Words            string `json:"words,omitempty"`
+	EventID          string `json:"event_id,omitempty"`
+	ObservedAt       string `json:"observed_at,omitempty"`
+	SourceBodySHA256 string `json:"source_body_sha256,omitempty"`
+	StubID           string `json:"stub_id,omitempty"`
+	WaitMS           int    `json:"wait_ms,omitempty"`
 }
 
 // PromptReply carries the text of the granted request, or nothing.
@@ -157,6 +164,10 @@ type LinkHandler func(ctx context.Context, req LinkRequest) (json.RawMessage, er
 // The socket is the owner's alone (0600), so that larger read is the owner's
 // own cost.
 const LinkRecordBytes = 4<<20 + 64*1024
+
+// PromptRecordBytes admits exact interactive evidence alongside the small
+// ordinary prompt grant report. Every other operation keeps MaxRecordBytes.
+const PromptRecordBytes = 4<<20 + 64*1024
 
 // linkSlack is added to a link.v1 wait for the client's read deadline.
 const linkSlack = 10 * time.Second
@@ -339,8 +350,8 @@ func (s *Server) Serve(ctx context.Context) error {
 func (s *Server) handle(ctx context.Context, conn net.Conn) {
 	defer func() { _ = conn.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(30 * time.Second))
-	req, n, err := readRecordLimit[Request](conn, LinkRecordBytes)
-	if err == nil && req.Link == nil && n > MaxRecordBytes {
+	req, n, err := readRecordLimit[Request](conn, max(LinkRecordBytes, PromptRecordBytes))
+	if err == nil && req.Link == nil && req.Prompt == nil && n > MaxRecordBytes {
 		err = fmt.Errorf("record exceeds %d bytes", MaxRecordBytes)
 	}
 	if err != nil {

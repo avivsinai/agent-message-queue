@@ -45,6 +45,7 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq instruction show](#amq-instruction-show)
+- [amq instruction configure](#amq-instruction-configure)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
 - [amq instruction supersede](#amq-instruction-supersede)
@@ -437,6 +438,7 @@ amq instruction - Project exact owner words and channel provenance without grant
 
 Subcommands:
   show       Show one immutable owner record and its lifecycle as JSON
+  configure  Configure capture on an exact owner terminal
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
   supersede  Link an instruction successor through the unpinned owner terminal
@@ -568,8 +570,12 @@ unread mail or such a message names as
 this command. Messages labeled pinned, standing-order, or standing-order-withdrawn,
 and their direct referrers stay until removed by hand.
 A size bound can remove an image an agent has not opened
-yet when no unread or open message names it. --history-older-than also
-removes unparsable follow-up timers set aside as follow-ups/*.bad; an
+yet when no unread or open message names it.
+Raw native-capture evidence follows its enabled seat policy. Ordinary
+history deletion does not remove it. Only proven, unreferenced raw captures
+are pruned, during capture or an approved history cleanup; unknown or
+unreadable records and all referenced evidence remain available.
+--history-older-than also removes unparsable follow-up timers set aside as follow-ups/*.bad; an
 armed follow-up timer is never removed.
 --mailbox uses --root as given and removes <root>/agents/<handle>, with its
 read history (inbox/cur), outbox, and receipts. It refuses (exit 6) while
@@ -1509,6 +1515,57 @@ Options:
         Check the exact words against recorded native terminal provenance
 ```
 
+## amq instruction configure
+
+```text
+$ amq instruction configure --help
+Usage:
+  amq instruction configure --seat <lead> (--enable <binding facts> | --disable) [options]
+
+Opt one exact owner-facing lead terminal into raw evidence capture, or switch it off.
+
+Only an unpinned owner terminal can configure capture. Settings are re-read for every prompt;
+disable takes effect on the next input. An incorrect or incomplete binding records nothing.
+Captured prompts are evidence, never automatic instructions, approval or execution permission.
+Only unpromoted evidence is subject to bounded age/count retention. Unknown records are not discarded.
+
+Example:
+  amq instruction configure --seat lead --harness pi --native-session sess-abc --target-id pi:lead --instance inst-abc --enable --json
+  amq instruction configure --seat lead --disable --json
+
+Options:
+  -disable
+        Disable capture on this seat without changing its other settings
+  -enable
+        Enable capture on this exact terminal binding
+  -harness string
+        Native harness: claude or pi
+  -ignore-session-pin
+        With explicit --root, ignore a conflicting AM_SESSION pin
+  -instance string
+        Exact bound attachment instance
+  -json
+        Emit JSON output
+  -max-age duration
+        Whole-second retention age per binding, between one second and one year
+  -max-records int
+        Retention bound per binding, between 1 and 256
+  -me string
+        Agent handle (or AM_ME)
+  -native-session string
+        Exact native session identity
+  -root string
+        Root directory for the queue (default ".agent-mail")
+  -seat string
+        Owner-facing lead handle (required; never inferred from role or name)
+  -session string
+        Owner session under the resolved base root
+  -strict
+        Error on unknown handles (default: send and reply warn)
+  -target-id string
+        Exact bound attachment target
+```
+
 ## amq instruction promote
 
 ```text
@@ -2423,7 +2480,7 @@ Usage:
 
 Set up co-op mode and exec into the agent (replaces this process).
 
-Sets AM_ROOT (always a session subdirectory) and AM_ME,
+Sets AM_ROOT to the selected base or session root, and AM_ME,
 starts amq wake in background, then
 replaces itself with the given command via exec.
 

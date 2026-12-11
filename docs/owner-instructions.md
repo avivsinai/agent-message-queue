@@ -25,6 +25,83 @@ queue files; a hostile process with the same OS-user access is out of scope.
 A legacy owner `todo` or `decision` may be a meaningful record while its
 provenance remains `missing_provenance`.
 
+## Observe an owner terminal
+
+Capture is opt-in for one exact terminal. The owner names the queue root, seat,
+harness, native session, attachment target, and instance. AMQ never infers
+owner authority from a name, role, paragraph, or the reserved `user` handle.
+Run the configuration command outside an agent session, with `AM_ME` unset
+or set to `user`:
+
+```sh
+amq instruction configure --root /path/to/queue --me user \
+  --seat lead --harness pi --native-session sess-abc \
+  --target-id pi:lead --instance inst-abc --enable --json
+```
+
+Settings live in `agents/<seat>/extensions/instructions/capture.json`. This is
+binding and retention metadata, not an instruction store. AMQ traverses its
+path and the owner outbox through direct, non-symlink child directories of the
+authorized delivery root. A missing file means capture is disabled. Malformed,
+conflicting, unknown, or unreadable settings are not silently treated as off.
+The setting is re-read for each native input. `--disable` stops new evidence at
+the next input without changing the saved binding or retention settings.
+
+The private `__instruction-capture` receiver accepts only structured requests
+from the Pi extension with a canonical `AM_ME` matching the captured seat. A
+marked agent session without that pin cannot write owner evidence, and an
+agent can never act as `user`. Every managed co-op launch sets
+`AMQ_MANAGED_SESSION=1`; managed Pi launch also sets `AMQ_PI_SESSION_ID` to
+the exact native session. A pinned lead's own tool shell can invoke the Pi
+receiver as that lead. The channel binding proves the seat and root, not a
+separate human process. Claude Code prompts use only the live endpoint's in-process
+`UserPromptSubmit` handler; the generic receiver cannot mint Claude evidence.
+Configuration is owner-only and rejects an agent asserting the reserved
+`user` identity.
+
+A configured Pi terminal accepts only `input` events with `source=interactive`
+in `ctx.mode=tui`, from the serving bridge and known native session. A Claude
+terminal must match its live target, instance, native session, and
+`UserPromptSubmit` report. Ordinary prompt and grant handling continues even
+when capture is disabled or fails.
+
+AMQ never records injected input as owner words. Text beginning with
+`<cross-session-message` is skipped as `amq_injected_input`. This covers native
+wake messages, text submitted through `amq-remote` including Buzz answers, and
+injected continuations received after a cleared stub. Native adapters skip this
+receipt and the fixed Pi urgent-steer line quietly. Capturing or the configured
+seat alone does not promote these words to instructions, approvals, or permission.
+
+Leading whitespace and BOM markers are ignored only for the injection-class
+comparison. A wake or urgent-steer line inside other typed input is still dropped
+and gets a reason-only `amq_injected_input` capture-log notice. Capture rejects a future
+observation timestamp before writing any evidence file. Native `owner_input`
+proof is accepted only from the reserved owner's `outbox/sent`, never from an
+inbox copy alone.
+
+Capture preserves the exact prompt body, including CRLF, trailing spaces,
+Unicode, and a missing final newline. AMQ marshals and parses the complete
+message and checks its words and proof before writing. It then reads the actual
+owner message back and verifies its origin. Every capture is a low-priority,
+passive `event`. Capture notices and errors use event IDs and reasons, not a
+copy of the prompt text.
+
+Raw evidence uses per-seat retention bounds. `--max-records` defaults to 256
+and accepts 1–256. `--max-age` defaults to 168h and accepts whole seconds from
+1s to one year. Capture and approved history cleanup can remove only complete,
+re-checked, verified, unpromoted, unreferenced raw evidence. References linked
+by lifecycle messages protect evidence. Unknown, unreadable, unverified,
+conflicting, or referenced records remain. Every lifecycle action is also
+protected by its message ID and filename. Real history deletion is restricted
+to the paths selected by its preview. Agent-authored messages without
+lifecycle context retain ordinary history bounds even when they contain
+owner-input-shaped metadata.
+
+Unrelated history is header-scanned. Full record lookup is limited to candidate
+outbox evidence. An identical replay of a source event returns its existing
+record. Changed words or conflicting copies are refused rather than rewritten.
+Capture and lifecycle commits share the owner-evidence lock described below.
+
 ## Inspect one record
 
 Run this operation from an unpinned owner terminal. Passing `--me user` from an
@@ -73,7 +150,10 @@ the exact record ID and body digest against the stored source facts. These
 include the matching root, owner-facing seat, terminal channel, native session,
 target, instance, method, and timestamps. Proof checks describe origin only.
 They do not turn quotations into owner words, approve an action, or authorize a
-tool call.
+tool call. With `--verify-owner`, AMQ prints the complete JSON result and then
+returns exit 6 (`action required`) unless `owner_verified` is true. The JSON
+preserves the record and the missing or invalid proof state. This exit reports
+the requested origin check only and never grants execution permission.
 
 See the [generated CLI reference](cli.md#amq-instruction) for the complete flag
 and argument syntax.
@@ -81,7 +161,7 @@ and argument syntax.
 ## Promote and resolve
 
 Mutations require an explicit actor through `--me` or `AM_ME`. Owner changes use
-`--me user` outside a Claude or Codex session. The captured lead seat or an unpinned owner terminal explicitly promotes
+`--me user` outside a Claude, Codex, or Pi agent session. The captured lead seat or an unpinned owner terminal explicitly promotes
 verified raw evidence. `--assignee` is optional; its default is the promoting
 seat:
 
@@ -147,9 +227,34 @@ owner evidence and its linked records.
 A writer that commits lifecycle references protecting raw evidence must use
 `instruction.WithOwnerEvidenceLock(root, commit)` with the authorized delivery
 root. Publishing the reference and changing evidence therefore use one shared
-serialization boundary. Lock acquisition has a bounded wait. Failure to acquire
-or commit is returned to the caller; uncertain history is not treated as
-permission or completion.
+serialization boundary. Lock acquisition has a bounded wait. Terminal capture
+waits up to two seconds on its asynchronous observation path, below the Pi
+receiver's four-second command timeout. Other evidence writers keep the short
+default. Failure to acquire or commit is returned to the caller; uncertain
+history is not treated as permission or completion.
+
+For native capture, lifecycle mutations, reserved-owner sends, and destructive
+capture cleanup, a set `AM_ME` must be a valid canonical handle and the actor
+must match it. A set empty value, surrounding whitespace, malformed value, or
+mismatched actor fails with a context mismatch. When `AM_ROOT` names a
+session, an explicit `--root` and a root resolved through `--session` must
+name that same session. A matching actor may select a direct child session of
+an `AM_ROOT` base; sibling and unrelated root changes are refused. A marked agent session without an identity pin cannot perform an
+owner-proof write. Full managed-session pins also require `AM_ME`; only
+`AM_ROOT` alone has the plain-terminal fallback. An agent can never act as
+`user`, even with `AM_ME=user` and no harness-specific marker. Destructive cleanup with owner-evidence
+candidates requires an owner terminal; a matching non-owner pin is not enough.
+Read-only preview and lookup do not use this write guard.
+
+`AM_ME` unset with no harness marker is the documented plain-owner-terminal
+path. **SHORTCUT:** a process that strips every marker is indistinguishable
+from that terminal. The upgrade path is owner evidence accepted only from the
+live owner hook process, never from a shell command.
+
+**SHORTCUT:** a pinned lead's own tool shell can use the Pi receiver to mint
+owner evidence as that lead. This cannot widen the lead to `user` or grant
+execution permission, but it does not prove separate human authorship. The
+upgrade path is capture only from a process the agent cannot drive.
 
 The lock coordinates storage operations only. It does not promote a raw event,
 modify message text, create an approval, or permit execution. Read-only lookup

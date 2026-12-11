@@ -125,7 +125,36 @@ func TestLookupVerifiesNativePromptAgainstExactBody(t *testing.T) {
 	}
 }
 
-// F1 staged review: timestamp verification must not tolerate sub-millisecond drift.
+func TestLookupRejectsIncompleteTerminalProvenance(t *testing.T) {
+	// Native-channel, method, non-owner seat, and session are independently mandatory.
+	f := newOwnerFixture(t, format.KindEvent, "exact owner words\n")
+	f.capture(t)
+	r, err := Lookup(f.root, f.path, testMessageID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*Source)
+	}{
+		{name: "non-terminal channel", change: func(s *Source) { s.Channel = "relay" }},
+		{name: "absent method", change: func(s *Source) { s.Method = "" }},
+		{name: "reserved owner as terminal seat", change: func(s *Source) { s.Seat = thread.HumanHandle }},
+		{name: "absent native session", change: func(s *Source) { s.NativeSession = "" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := r.Capture.Source
+			tc.change(&r.Capture.Source)
+			defer func() { r.Capture.Source = original }()
+			proof := r.Verify()
+			if proof.OwnerVerified || proof.State != "invalid_provenance" {
+				t.Fatalf("verification = %#v", proof)
+			}
+		})
+	}
+}
+
+// Timestamp verification must not tolerate sub-millisecond drift.
 func TestLookupRejectsShiftedCaptureTimestamp(t *testing.T) {
 	f := newOwnerFixture(t, format.KindEvent, "exact timestamp\n")
 	f.capture(t)
@@ -204,6 +233,85 @@ func TestLookupSentRequiresOwnerOutboxOrigin(t *testing.T) {
 	f.write(t, filepath.Join("agents", thread.HumanHandle, "outbox", "sent"), data)
 	if _, err := LookupSent(f.root, "", testMessageID); !errors.Is(err, ErrNotOwner) {
 		t.Fatalf("agent-sent copy error = %v", err)
+	}
+}
+
+// #2147 introduced general inbox lookup; #2141 must not let it upgrade owner evidence.
+func TestLookupGeneralRejectsNativeEvidenceFromInboxCopies(t *testing.T) {
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxCur, fsq.MailboxInboxNew} {
+		t.Run(string(leaf), func(t *testing.T) {
+			f := newOwnerFixture(t, format.KindEvent, "typed owner words\n")
+			f.capture(t) // The outbox positive control has complete, valid proof.
+			sent := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")
+			capturedBytes, err := f.root.ReadRegularNoFollow(sent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(filepath.Join(f.path, sent)); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.root.EnsureAgentDir(thread.HumanHandle, leaf); err != nil {
+				t.Fatal(err)
+			}
+			f.write(t, filepath.Join("agents", thread.HumanHandle, string(leaf)), capturedBytes)
+			_, err = Lookup(f.root, "", testMessageID)
+			if !errors.Is(err, ErrInvalidProof) || !strings.Contains(err.Error(), "native evidence is outside owner outbox/sent") {
+				t.Fatalf("general lookup accepted %s owner evidence: %v", leaf, err)
+			}
+		})
+	}
+}
+
+func TestLookupRejectsCopyChangedAfterHeaderSelection(t *testing.T) {
+	f := newOwnerFixture(t, format.KindEvent, "outbox owner words\n")
+	f.capture(t)
+	sent := filepath.Join("agents", thread.HumanHandle, "outbox", "sent", testMessageID+".md")
+	original, err := f.root.ReadRegularNoFollow(sent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged, err := format.ParseMessage(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	forged.Body = "forged inbox words\n"
+	var proof Capture
+	if err := decodeCapture(forged.Header.Context, &proof); err != nil {
+		t.Fatal(err)
+	}
+	proof.BodySHA256 = Digest(forged.Body)
+	proof.Source.Instance = "forged-inbox-instance"
+	forged.Header.Context = map[string]any{CaptureContext: proof}
+	forgedBytes, err := forged.MarshalPreserveBody()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The first header read selected the original outbox message. Model an
+	// inbox-only collection followed by restoration of that outbox message.
+	// Each copy has self-consistent proof, so only their comparison distinguishes them.
+	collect := func(root *fsq.DeliveryRoot, threadID string, agents, ids []string, includeBody bool) ([]thread.Entry, error) {
+		if err := root.EnsureAgentDir(thread.HumanHandle, fsq.MailboxInboxNew); err != nil {
+			return nil, err
+		}
+		if _, err := fsq.DeliverToInbox(root, thread.HumanHandle, testMessageID+".md", forgedBytes); err != nil {
+			return nil, err
+		}
+		if err := os.Remove(filepath.Join(f.path, sent)); err != nil {
+			return nil, err
+		}
+		entries, err := thread.CollectNamedRoot(root, threadID, agents, ids, includeBody)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := root.WriteFileAtomic(filepath.Dir(sent), filepath.Base(sent), original, 0o600); err != nil {
+			return nil, err
+		}
+		return entries, nil
+	}
+	record, err := lookup(f.root, "", testMessageID, false, collect)
+	if !errors.Is(err, ErrInvalidProof) || !strings.Contains(err.Error(), "native evidence differs from owner outbox/sent") {
+		t.Fatalf("changed collected copy = %#v, verification = %#v, %v", record, record.Verify(), err)
 	}
 }
 

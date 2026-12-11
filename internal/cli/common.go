@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -319,22 +320,49 @@ func defaultMe() string {
 	return ""
 }
 
-// guardReservedOwnerHandle stops a seat from acting as the owner while its
-// own AM_ME pin is set. It is not a security boundary: unsetting AM_ME or
-// using a plain terminal bypasses it by design.
-func guardReservedOwnerHandle(me string) error {
-	raw := os.Getenv(envMe)
-	if strings.TrimSpace(raw) == "" || me != reservedHumanHandle {
-		return nil
+// guardOwnerProofWrite binds every owner-proof writer to the shell's exact
+// identity and root. A flag may narrow those pins, never replace or widen them.
+// An unset AM_ME is the documented plain-terminal path only outside a marked
+// agent session. This confused-agent guard is not a boundary against a process
+// that deliberately strips its markers and pins.
+func guardOwnerProofWrite(root, me string) error {
+	actor, actorErr := normalizeHandle(me)
+	raw, pinned := os.LookupEnv(envMe)
+	if pinned {
+		seat, err := normalizeHandle(raw)
+		if err != nil || seat != raw {
+			if me == reservedHumanHandle {
+				return ContextMismatchError("refusing to act as reserved owner handle %q with malformed AM_ME or noncanonical value %q; use an unpinned owner terminal", me, raw)
+			}
+			return ContextMismatchError("instruction owner evidence requires a valid, canonical AM_ME pin %q; use an unpinned owner terminal", raw)
+		}
+		if actorErr != nil || actor != seat {
+			if me == reservedHumanHandle {
+				return ContextMismatchError("refusing to act as reserved owner handle %q from seat %q (AM_ME); use an unpinned owner terminal", me, seat)
+			}
+			return ContextMismatchError("instruction owner evidence actor %q does not match AM_ME pin %q; use an unpinned owner terminal", me, seat)
+		}
 	}
-	pinned, err := normalizeHandle(raw)
-	if err != nil {
-		return ContextMismatchError("refusing to act as reserved owner handle %q with malformed AM_ME: %v; use an unpinned owner terminal", me, err)
+	managedPins := strings.TrimSpace(os.Getenv(envBaseRoot)) != "" || strings.TrimSpace(os.Getenv(envRootID)) != "" || strings.TrimSpace(os.Getenv(envBaseRootID)) != ""
+	if !pinned && managedPins {
+		return ContextMismatchError("owner-proof writes with managed session pins require AM_ME; use an unpinned owner terminal")
 	}
-	if pinned == reservedHumanHandle {
-		return nil
+	if sessionguard.InAgentSession() && (!pinned || actor == reservedHumanHandle) {
+		return ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session")
 	}
-	return ContextMismatchError("refusing to act as reserved owner handle %q from seat %q (AM_ME); use an unpinned owner terminal", me, pinned)
+	if rawRoot, rootPinned := os.LookupEnv(envRoot); rootPinned {
+		if strings.TrimSpace(rawRoot) == "" || strings.TrimSpace(root) == "" {
+			return ContextMismatchError("owner-proof writes require nonempty AM_ROOT and --root values")
+		}
+		target, source := absPath(resolveRoot(root)), absPath(resolveRoot(rawRoot))
+		// A base pin covers its direct child sessions. A session pin does
+		// not cover a sibling; the final routed root is checked as well.
+		baseChild := sameTreeIdentity(filepath.Dir(target), source)
+		if target != source && !sameTreeIdentity(target, source) && !baseChild {
+			return ContextMismatchError("owner-proof write root %q does not match AM_ROOT %q; use the pinned root or an unpinned owner terminal", root, rawRoot)
+		}
+	}
+	return nil
 }
 
 func requireMe(handle string) error {

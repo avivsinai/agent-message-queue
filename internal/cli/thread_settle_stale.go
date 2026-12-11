@@ -45,8 +45,10 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 	if err := requireMe(me); err != nil {
 		return err
 	}
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
+			return err
+		}
 	}
 	var owedBy []string
 	if rawOwedBy != "" {
@@ -63,6 +65,11 @@ func runStaleResolvedSettlements(common *commonFlags, rawOwedBy string, dryRun b
 
 	if err := guardPinnedSourceContext("settle --stale-resolved", root, false, false, common.rootExplicit()); err != nil {
 		return err
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
 	}
 	session := threadOpenScanRoot(root).Session
 	base := baseRootOf(root)

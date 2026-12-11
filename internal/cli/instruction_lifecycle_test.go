@@ -52,9 +52,7 @@ type instructionCLIResult struct {
 }
 
 func TestInstructionLifecycleCLI(t *testing.T) {
-	t.Setenv(envClaudeSession, "")
-	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
-	t.Setenv("CODEX_THREAD_ID", "")
+	clearInstructionAgentMarkers(t)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
@@ -111,7 +109,7 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("default assignee = %#v, %v", successorPromotion, err)
 	}
 
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, input.EventID,
 		"--body-sha256", shown.Record.BodySHA256, "--successor", successor.EventID, "--json")
 	if err != nil || superseded.Lifecycle.State != instruction.StateSuperseded || superseded.Lifecycle.SuccessorID != successor.EventID ||

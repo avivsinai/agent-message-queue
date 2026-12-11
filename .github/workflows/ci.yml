@@ -98,7 +98,7 @@ jobs:
       - name: pi extension test
         run: |
           npm ci --legacy-peer-deps --ignore-scripts
-          npm test
+          go build -o "$RUNNER_TEMP/amq" ./cmd/amq && AMQ_CAPTURE_BINARY="$RUNNER_TEMP/amq" npm test
       - name: Smoke test
         run: make smoke
       - name: Module, contract, and hook checks

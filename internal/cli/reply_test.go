@@ -66,9 +66,10 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 	for _, tc := range []struct {
 		name, actor, wantText string
 		ignorePin             bool
+		unsetPin              bool
 		wantRefusal           bool
 	}{
-		{name: "plain terminal"},
+		{name: "plain terminal", unsetPin: true},
 		{name: "owner terminal", actor: reservedHumanHandle},
 		{name: "seat terminal", actor: "alpha", wantRefusal: true},
 		{name: "malformed seat pin fails closed", actor: "Alpha", wantRefusal: true, wantText: "malformed AM_ME"},
@@ -82,7 +83,11 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 			}
 			sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle, "--kind", "question", "--body", "Choose", "--json")
 			t.Setenv(envRoot, root)
-			t.Setenv(envMe, tc.actor)
+			if tc.unsetPin {
+				setOptionalEnv(t, envMe, "", false)
+			} else {
+				t.Setenv(envMe, tc.actor)
+			}
 			args := []string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--kind", "answer", "--body", "Yes"}
 			if tc.ignorePin {
 				args = append(args, "--ignore-session-pin")

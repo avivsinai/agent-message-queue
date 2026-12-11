@@ -5,6 +5,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 // The whole slice on a projected snapshot: a one-way-door bead carries its
@@ -134,6 +137,26 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 		if n := doorProblems(m); n != 1 {
 			t.Fatalf("door_without_go = %d, want exactly 1: %+v", n, problemsOf(m))
 		}
+		// Verified raw evidence never answers a one-way-door question.
+		proof := instruction.Capture{Schema: instruction.CaptureSchema, Type: "terminal_capture",
+			CapturedAt: now.Format(time.RFC3339Nano), BodySHA256: instruction.Digest("go"),
+			Source: instruction.Source{Channel: instruction.ChannelTerminal, Harness: "pi", NativeSession: "session-1",
+				Seat: "lead", RootNamespace: "/base", TargetID: "pi:lead", Instance: "pi-1",
+				EventID: "captured-go", Method: "input.interactive"}}
+		record := instruction.Record{ID: "/base#captured-go", Namespace: "/base", MessageID: "captured-go",
+			Words: "go", Kind: format.KindEvent, Type: "terminal_capture", Created: proof.CapturedAt, Capture: &proof}
+		if got := record.Verify(); !got.OwnerVerified {
+			t.Fatalf("capture fixture did not verify: %#v", got)
+		}
+		captured := requestMessage("captured-go", format.KindEvent, instruction.CaptureThread, reservedHuman, []string{"lead"}, "s1", now, "ask")
+		captured.Body = "go"
+		captured.Context = map[string]any{instruction.CaptureContext: proof}
+		before := len(s.answeredDoorQuestions())
+		s.Messages[captured.Key] = captured
+		if got := len(s.answeredDoorQuestions()); got != before {
+			t.Fatalf("verified raw capture answered %d door questions", got)
+		}
+
 		// The owner's answer closes the question; the problem leaves.
 		answer := requestMessage("answer", "answer", "p2p/lead__user", reservedHuman, []string{"lead"}, "s1", now, "ask")
 		answer.Refs = []string{"ask"}

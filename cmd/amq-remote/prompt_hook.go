@@ -18,7 +18,7 @@ const promptHookBudget = 4 * time.Second
 // stub) to every endpoint that serves the session, and prints the text the
 // first endpoint gives as the prompt's added context. It always returns 0
 // and prints nothing on any error, so a prompt is never blocked.
-func promptHook(home string, stdin io.Reader, stdout io.Writer) int {
+func promptHook(home string, stdin io.Reader, stdout io.Writer, newMessageID func(time.Time) (string, error)) int {
 	defer func() { _ = recover() }()
 	deadline := time.Now().Add(promptHookBudget)
 	read := make(chan claude.PromptHookInput, 1)
@@ -41,6 +41,14 @@ func promptHook(home string, stdin io.Reader, stdout io.Writer) int {
 	case <-timer.C:
 		return 0
 	}
+	if in.Words != "" {
+		at := time.Now().UTC()
+		id, err := newMessageID(at)
+		if err == nil {
+			in.EventID = id
+			in.ObservedAt = at.Format(time.RFC3339Nano)
+		}
+	}
 	reportPrompt(home, in, stdout, deadline)
 	return 0
 }
@@ -60,6 +68,7 @@ func reportPrompt(home string, in claude.PromptHookInput, stdout io.Writer, dead
 		reply, err := ipc.Prompt(ep.StateDir, ipc.PromptRequest{
 			TargetID: ep.Target, Instance: ep.Instance, NativeSession: in.SessionID,
 			Mode: in.Mode, StubID: stub, WaitMS: int(left / time.Millisecond),
+			Words: in.Words, EventID: in.EventID, ObservedAt: in.ObservedAt, SourceBodySHA256: in.SourceBodySHA256,
 		}, left)
 		if err != nil || reply.Text == "" || stub == "" {
 			continue

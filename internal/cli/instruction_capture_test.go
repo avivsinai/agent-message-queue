@@ -1,0 +1,204 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+func TestInstructionRetentionFlagsRejectInvalidValues(t *testing.T) {
+	t.Setenv("AM_ME", "")
+	cases := []struct {
+		name    string
+		disable bool
+		extra   []string
+	}{
+		{name: "zero record bound", extra: []string{"--max-records", "0"}},
+		{name: "fractional age", extra: []string{"--max-age", "2500ms"}},
+		{name: "explicit zero with disable", disable: true, extra: []string{"--max-records", "0"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := fsq.EnsureRootDirs(root); err != nil {
+				t.Fatal(err)
+			}
+			args := []string{"--root", root, "--seat", "lead", "--json"}
+			if tc.disable {
+				args = append(args, "--disable")
+			} else {
+				args = append(args, "--enable", "--harness", "pi", "--native-session", "sess-abc", "--target-id", "pi:lead", "--instance", "inst-abc")
+			}
+			args = append(args, tc.extra...)
+			if err := runInstructionConfigure(args); err == nil {
+				t.Fatal("invalid retention flags were accepted")
+			}
+			if _, err := os.Stat(filepath.Join(root, "agents", "lead", "extensions", "instructions", "capture.json")); !os.IsNotExist(err) {
+				t.Fatalf("invalid flags changed capture settings: %v", err)
+			}
+		})
+	}
+}
+
+func TestInstructionCaptureConfigureRoundTrip(t *testing.T) {
+	setOptionalEnv(t, envMe, "", false) // An owner configures from an unpinned owner terminal.
+	clearInstructionAgentMarkers(t)
+	root := t.TempDir()
+	if err := fsq.EnsureRootDirs(root); err != nil {
+		t.Fatal(err)
+	}
+	_, stderr := captureOutput(t, func() error {
+		return runInstruction([]string{"configure", "--root", root, "--seat", "lead", "--harness", "pi",
+			"--native-session", "sess-abc", "--target-id", "pi:lead", "--instance", "inst-abc",
+			"--max-records", "2", "--max-age", "168h", "--enable", "--json"})
+	})
+	if stderr != "" {
+		t.Fatalf("configure stderr = %q", stderr)
+	}
+	const id = "2026-01-02T03-04-05.006Z_pid123_abcd1234"
+	input := instruction.TerminalInput{Harness: "pi", Seat: "lead", NativeSession: "sess-abc",
+		TargetID: "pi:lead", Instance: "inst-abc", EventID: id,
+		Interactive: true, ObservedAt: time.Date(2026, 1, 2, 3, 4, 5, 6000, time.UTC)}
+	input.Words = "exact first line\nwithout a final newline"
+	wire, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr := captureOutput(t, func() error {
+		return runNativeInstructionCapture([]string{"--root", root}, bytes.NewReader(wire))
+	})
+	var captured instruction.CaptureResult
+	if err := json.Unmarshal([]byte(stdout), &captured); err != nil {
+		t.Fatalf("capture output %q, stderr %q: %v", stdout, stderr, err)
+	}
+	if !captured.Captured || captured.ID != root+"#"+id {
+		t.Fatalf("capture = %#v", captured)
+	}
+	wordsJSON, err := json.Marshal(input.Words)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains([]byte(stdout), wordsJSON) {
+		t.Fatalf("capture notice exposed the prompt: %s", stdout)
+	}
+
+	stdout, stderr = captureOutput(t, func() error {
+		return runInstruction([]string{"show", captured.ID, "--root", root, "--json", "--verify-owner"})
+	})
+	var show struct {
+		Record       instruction.Record       `json:"record"`
+		Verification instruction.Verification `json:"verification"`
+		Permission   string                   `json:"permission_to_execute"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &show); err != nil {
+		t.Fatalf("show output %q, stderr %q: %v", stdout, stderr, err)
+	}
+	if show.Record.Words != input.Words || !show.Verification.OwnerVerified || show.Permission != "not_granted" || show.Record.Type != "terminal_capture" {
+		t.Fatalf("show = %#v", show)
+	}
+	if show.Record.Kind == "todo" || show.Record.Kind == "decision" {
+		t.Fatalf("raw capture became an instruction: %#v", show.Record)
+	}
+
+	stdout, stderr = captureOutput(t, func() error {
+		return runInstruction([]string{"configure", "--root", root, "--seat", "lead", "--disable", "--json"})
+	})
+	var disabled struct {
+		Configuration instruction.CaptureConfig `json:"configuration"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &disabled); err != nil {
+		t.Fatalf("disable output %q, stderr %q: %v", stdout, stderr, err)
+	}
+	if disabled.Configuration.Enabled || disabled.Configuration.NativeSession != "sess-abc" {
+		t.Fatalf("off switch = %#v", disabled)
+	}
+	input.EventID = "2026-01-02T03-04-06.006Z_pid123_abcd5678"
+	wire, err = json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr = captureOutput(t, func() error {
+		return runNativeInstructionCapture([]string{"--root", root}, bytes.NewReader(wire))
+	})
+	if err := json.Unmarshal([]byte(stdout), &captured); err != nil {
+		t.Fatalf("off capture output %q, stderr %q: %v", stdout, stderr, err)
+	}
+	if captured.Captured || captured.Reason != "capture_disabled" {
+		t.Fatalf("off capture = %#v", captured)
+	}
+	delivery, err := fsq.SnapshotDeliveryRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := fsq.OpenDeliveryRoot(root, delivery)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pinned.Close() }()
+	if _, err := instruction.Lookup(pinned, "", input.EventID); !errors.Is(err, instruction.ErrNotFound) {
+		t.Fatalf("disabled capture still wrote evidence: %v", err)
+	}
+
+	// A dry-run history pass plans this old raw capture but leaves every byte.
+	recordPath := filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), show.Record.MessageID+".md")
+	original, err := os.ReadFile(recordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plan struct {
+		Candidates []string `json:"candidates"`
+	}
+	stdout, _ = captureOutput(t, func() error {
+		return runCleanup([]string{"--root", root, "--history-older-than", "1ns", "--dry-run", "--json"})
+	})
+	if err := json.Unmarshal([]byte(stdout), &plan); err != nil || len(plan.Candidates) == 0 || filepath.Base(plan.Candidates[0]) != show.Record.MessageID+".md" {
+		t.Fatalf("dry-run did not plan the raw capture: %s (%v)", stdout, err)
+	}
+	unchanged, err := os.ReadFile(recordPath)
+	if err != nil || !bytes.Equal(original, unchanged) {
+		t.Fatalf("dry-run changed raw evidence: %v", err)
+	}
+
+	// Owner-input metadata alone is never verification. An invalid proof is
+	// protected from both ordinary history deletion and native retention.
+	proof := show.Record.Capture.BodySHA256
+	if proof == "" || bytes.Count(original, []byte(proof)) != 1 {
+		t.Fatal("fixture has no unique source digest")
+	}
+	changed := bytes.Replace(original, []byte(proof), []byte(instruction.Digest("different words")), 1)
+	if err := os.WriteFile(recordPath, changed, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := instruction.Lookup(pinned, "", show.Record.MessageID); err != nil || got.Verify().OwnerVerified {
+		t.Fatalf("tamper fixture unexpectedly verifies: %v, %#v", err, got)
+	}
+	var verifyErr error
+	_, _ = captureOutput(t, func() error {
+		verifyErr = runInstruction([]string{"show", "--root", root, show.Record.MessageID, "--json", "--verify-owner"})
+		return nil
+	})
+	if verifyErr == nil || GetExitCode(verifyErr) != ExitActionRequired {
+		t.Fatalf("invalid verification exit = %v", verifyErr)
+	}
+	stdout, _ = captureOutput(t, func() error {
+		return runCleanup([]string{"--root", root, "--history-older-than", "1ns", "--yes", "--json"})
+	})
+	var removed struct {
+		Removed int `json:"removed"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &removed); err != nil || removed.Removed != 0 {
+		t.Fatalf("invalid capture was discarded by history cleanup: %s (%v)", stdout, err)
+	}
+	after, err := os.ReadFile(recordPath)
+	if err != nil || !bytes.Equal(changed, after) {
+		t.Fatalf("history cleanup changed invalid evidence: %v", err)
+	}
+}

@@ -130,8 +130,10 @@ func runThreadSettle(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
+			return err
+		}
 	}
 	requesterHandle := me
 	ownerWithdrawal := me == thread.HumanHandle && *requesterFlag != "" && *requesterFlag != me
@@ -159,6 +161,11 @@ func runThreadSettle(args []string) error {
 	root := absPath(resolveRoot(common.Root))
 	if !dirExists(root) {
 		return NotFoundError("root not found at %s", root)
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
 	}
 	scanRoots := []thread.ScanRoot{threadOpenScanRoot(root)}
 	// The caller as a participant of the scanned root. A request is the

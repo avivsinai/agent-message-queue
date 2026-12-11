@@ -108,6 +108,31 @@ when `signal` aborted, when the dialog expired, or when Buzz failed: the
 terminal then keeps the decision. While an `openDialog` is open, the bridge
 posts no option-less copy of a pi prompt beside it.
 
+## Owner terminal evidence
+
+Owner input capture is opt-in through `amq instruction configure`. The bridge
+requires the current serving TUI, an `interactive` input source, and a known
+native session. It sends the exact text, session, seat, root, target, bridge
+generation, event ID, observation time, and body digest to the private AMQ
+capture receiver. RPC, extension-mode, and non-TUI inputs do not become owner
+terminal evidence. Text beginning with `<cross-session-message` is also
+discarded quietly. This includes native wakes, submitted Buzz answers, and
+injected stub continuations.
+
+The receiver validates the exact enabled binding, writes a raw owner `event`,
+and reads it back before reporting success. It does not change prompt routing,
+classify the text as an instruction, answer a request, or grant execution
+permission. Backend capture runs independently of ordinary input delivery.
+Success gives the operator the source event ID; failure or an uncertain result
+is reported without copying the words into the notice. Read and retain the
+record as described in [Owner instruction evidence](../../docs/owner-instructions.md).
+
+An embedding host may pass `AmqBridgeOptions.captureInput` as its native
+transport. Its `OwnerPromptCapture` argument contains those source facts and
+the exact words. The host must copy and read back evidence before resolving.
+Throw or reject for a refusal, failure, or uncertain outcome. The transport
+never supplies execution authority.
+
 ## Doorbell guard
 
 While pi asks "Trust project folder?" at startup, and while an extension
@@ -202,4 +227,14 @@ The end-to-end test builds and invokes the real `amq gate check` helper. Run
 ```bash
 npm ci --legacy-peer-deps --ignore-scripts
 npm test
+```
+
+To include the real native-to-CLI round trip, build the CLI and give its
+location to the test. The test uses a temporary fake identity and queue; it
+does not read or deliver to a real owner queue.
+
+```bash
+out="$(mktemp -d)"
+go build -o "$out/amq" ./cmd/amq
+AMQ_CAPTURE_BINARY="$out/amq" npm test
 ```

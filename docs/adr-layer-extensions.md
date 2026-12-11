@@ -140,8 +140,9 @@ launcher built on AMQ, implements this extension contract.
 AMQ guarantees:
 
 - Core AMQ does not create files inside these directories, except under the
-  reserved `pi-bridge` layer that the `amq wake` pi bridge owns and the
-  `claude-adoption` layer where a live-bound `amq coop join` writes source proof.
+  reserved `pi-bridge` layer that the `amq wake` pi bridge owns, the
+  `claude-adoption` layer where a live-bound `amq coop join` writes source proof,
+  and the owner-controlled `instructions/capture.json` settings file.
 - Cleanup does not remove extension directories.
 - Doctor commands may inspect manifests, report unknown extension files, and
   warn about malformed extension metadata.
@@ -150,6 +151,9 @@ Layer guidance:
 
 - Store layer metadata under the reserved extension namespace, not directly
   beside `inbox`, `outbox`, `receipts`, `dlq`, or future AMQ-owned files.
+  Native owner-capture settings use the per-agent `instructions/` layer, with
+  `capture.json`; the immutable evidence itself remains an ordinary AMQ owner
+  message in the reserved owner's outbox, not an extension-side ledger.
 - Use the per-agent directory for launch records, role metadata, restore state,
   and agent-local indexes.
 - Use the root or session directory for layer-wide indexes or manifests.
@@ -162,9 +166,11 @@ the ordinary launch journal owns the resulting claim and acknowledgement.
 
 ### Layer Security Expectations
 
-AMQ does not interpret extension file contents. Layers that render extension
-data into agent prompts, shell commands, or UI must validate or escape it. AMQ
-provides no automatic sanitization for layer-owned data.
+AMQ does not treat arbitrary layer contents as instructions or owner
+authority. Its reserved, versioned readers apply their documented checks.
+Layers that render other extension data into agent prompts, shell commands,
+or UI must validate or escape it. Capture settings are binding and retention
+metadata; they are never execution permission.
 
 ## Passive Extension Manifest
 

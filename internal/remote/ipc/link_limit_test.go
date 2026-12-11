@@ -8,10 +8,11 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
-// Every operation other than link.v1 keeps the 1 MiB record limit, although
-// the server reads up to the link limit before it knows the operation.
+// Every operation other than link.v1, which has its documented larger frame,
+// and native prompt evidence keeps the 1 MiB record limit.
 func TestNonLinkRecordOverOneMiBIsRefused(t *testing.T) {
 	dir, err := os.MkdirTemp("", "ipcl")
 	if err != nil {
@@ -41,5 +42,35 @@ func TestNonLinkRecordOverOneMiBIsRefused(t *testing.T) {
 	var resp Response
 	if err := json.Unmarshal(line, &resp); err != nil || resp.Error == nil || resp.Error.Code != "invalid" || !strings.Contains(resp.Error.Message, "exceeds") {
 		t.Fatalf("response %s; want invalid: record exceeds", line)
+	}
+}
+
+func TestPromptReportCarriesExactMultilineInput(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ipcp")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	srv, err := Listen(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = srv.Serve(ctx) }()
+	words := "line one\nlast line\n" + strings.Repeat("x", 1100*1024)
+	var got PromptRequest
+	srv.SetPromptHandler(func(req PromptRequest) PromptReply {
+		got = req
+		return PromptReply{}
+	})
+	req := PromptRequest{TargetID: "cc-example", Instance: "inst-1", NativeSession: "sess-abc",
+		Mode: "default", Words: words, EventID: "event-abc", ObservedAt: "2026-12-09T18:20:00Z",
+		SourceBodySHA256: "source-digest"}
+	if _, err := Prompt(dir, req, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got.Words != words || got.EventID != req.EventID || got.SourceBodySHA256 != req.SourceBodySHA256 {
+		t.Fatalf("prompt report changed exact input or source facts: %d bytes", len(got.Words))
 	}
 }

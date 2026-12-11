@@ -39,6 +39,7 @@ func init() {
 			Handler:     runInstruction,
 			Children: []CommandInfo{
 				{Name: "show", Summary: "Show one immutable owner record and its lifecycle as JSON"},
+				{Name: "configure", Summary: "Configure capture on an exact owner terminal"},
 				{Name: "promote", Summary: "Classify captured owner evidence and record its assignee"},
 				{Name: "resolve", Summary: "Record an assignee or owner done/deviated resolution"},
 				{Name: "supersede", Summary: "Link an instruction successor through the unpinned owner terminal"},

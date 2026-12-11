@@ -18,6 +18,10 @@ const CaptureThread = "owner-instructions"
 // under this same lock. It grants no capture, promotion, or execution authority.
 // Lock acquisition has a bounded wait; the callback runs only after acquisition.
 func WithOwnerEvidenceLock(root *fsq.DeliveryRoot, commit func() error) error {
+	return withOwnerEvidenceLock(root, 750*time.Millisecond, commit)
+}
+
+func withOwnerEvidenceLock(root *fsq.DeliveryRoot, wait time.Duration, commit func() error) error {
 	if err := root.EnsureAgentDirsSynced(thread.HumanHandle); err != nil {
 		return err
 	}
@@ -26,7 +30,7 @@ func WithOwnerEvidenceLock(root *fsq.DeliveryRoot, commit func() error) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	deadline := time.Now().Add(750 * time.Millisecond)
+	deadline := time.Now().Add(wait)
 	for {
 		locked, err := lock.TryLock(f)
 		if err != nil {
