@@ -268,7 +268,11 @@ func (o *operation) todo(predecessor string) error {
 	if strings.TrimSpace(o.Body) == "" {
 		return exitcode.UsageError("dispatch requires a non-empty brief; supply --body")
 	}
-	o.Body = strings.TrimRight(o.Body, "\n") + "\n\nBead: " + o.Item + "\n"
+	trailer := "Bead: " + o.Item
+	body := strings.TrimRight(o.Body, "\n")
+	if body != trailer && !strings.HasSuffix(body, "\n"+trailer) {
+		o.Body = body + "\n\n" + trailer + "\n"
+	}
 	if o.Subject == "" {
 		o.Subject = o.Item
 	}

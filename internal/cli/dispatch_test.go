@@ -158,6 +158,14 @@ func TestDispatchMoveTransfersHeldCard(t *testing.T) {
 			if err != nil || len(updates) != 2 || slices.Contains(updates[1], "--force") || slices.Contains(updates[0], "--force") || assignee != "second" || !slices.Contains(updates[1], "--if-status") || !slices.Contains(updates[1], "--if-assignee") || updates[1][len(updates[1])-1] != map[string]string{"predecessor": "first", "unheld": ""}[holder] {
 				t.Fatalf("%s holder: output=%q err=%v updates=%v assignee=%q", holder, out, err, updates, assignee)
 			}
+			entries, readErr := os.ReadDir(fsq.AgentInboxNew(root, "second"))
+			if readErr != nil || len(entries) != 1 {
+				t.Fatalf("%s destination: entries=%v err=%v", holder, entries, readErr)
+			}
+			moved, readErr := format.ReadMessageFile(filepath.Join(fsq.AgentInboxNew(root, "second"), entries[0].Name()))
+			if readErr != nil || strings.Count(moved.Body, "Bead: work-6enc") != 1 {
+				t.Fatalf("%s moved body = %q, err = %v", holder, moved.Body, readErr)
+			}
 			dispatchResult(t, root, run, args...)
 			if len(updates) != 2 {
 				t.Fatalf("%s replay: calls=%v", holder, updates)
