@@ -369,8 +369,8 @@ func guardOwnerProofWrite(root, me string) error {
 	if sessionguard.InAgentSession() && (!pinned || actor == reservedHumanHandle) {
 		return ContextMismatchError("owner-proof writes require an unpinned owner terminal outside an agent session")
 	}
-	if rawRoot, rootPinned := os.LookupEnv(envRoot); rootPinned {
-		if strings.TrimSpace(rawRoot) == "" || strings.TrimSpace(root) == "" {
+	if rawRoot, rootPinned := os.LookupEnv(envRoot); rootPinned && strings.TrimSpace(rawRoot) != "" {
+		if strings.TrimSpace(root) == "" {
 			return ContextMismatchError("owner-proof writes require nonempty AM_ROOT and --root values")
 		}
 		target, source := absPath(resolveRoot(root)), absPath(resolveRoot(rawRoot))
