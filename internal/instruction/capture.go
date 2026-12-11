@@ -368,7 +368,7 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 
 // unchangedEvidenceFile compares the complete record and the file identity
 // after the original stat and read. A replacement retaining size or mtime does
-// not pass. History cleanup calls this immediately before its remove decision.
+// not pass. History cleanup calls this for the original and staged decisions.
 func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHeader format.Header, expectedBody string, original os.FileInfo) error {
 	msg, err := format.ReadMessageFileRoot(directory, name)
 	if err != nil || !reflect.DeepEqual(msg.Header, expectedHeader) || msg.Body != expectedBody {
@@ -384,11 +384,10 @@ func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHea
 // pruneEvidence removes only proven terminal evidence with no reference from
 // another owner message. Unknown records are retained, never assumed disposable.
 func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, dryRun bool, approved map[string]bool) ([]string, error) {
-	type fileEvidence struct {
-		id, path string
-		header   format.Header
+	if err := recoverStagedPruneEvidence(root, dryRun); err != nil {
+		return nil, err
 	}
-	all := []fileEvidence{}
+	all := []pruneEvidenceFile{}
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
 		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
@@ -407,7 +406,7 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 					// Omit it from prune candidates, not from the filesystem.
 					continue
 				}
-				all = append(all, fileEvidence{id: header.ID, path: filepath.Join(dir, name), header: header})
+				all = append(all, pruneEvidenceFile{id: header.ID, path: filepath.Join(dir, name), header: header})
 			}
 			return nil
 		}, strings.Split(dir, string(filepath.Separator))...)
@@ -490,29 +489,13 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 	if surviving > cfg.MaxRecords-reserve {
 		return nil, ErrCaptureLimit
 	}
-	paths := []string{}
+	var selected []pruneEvidenceFile
 	for _, f := range all {
 		if f.id == newID || !removeIDs[f.id] || approved != nil && !approved[f.path] {
 			continue
 		}
-		name := filepath.Base(f.path)
-		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
-			info, err := directory.Stat(name)
-			if err != nil {
-				return err
-			}
-			if err := unchangedEvidenceFile(directory, name, f.header, candidatesByID[f.id].Words, info); err != nil {
-				return err
-			}
-			if dryRun {
-				return nil
-			}
-			return directory.Remove(name)
-		}, strings.Split(filepath.Dir(f.path), string(filepath.Separator))...)
-		if err != nil {
-			return paths, err
-		}
-		paths = append(paths, f.path)
+		f.words = candidatesByID[f.id].Words
+		selected = append(selected, f)
 	}
-	return paths, nil
+	return pruneEvidenceCopies(root, selected, dryRun)
 }

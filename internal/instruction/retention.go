@@ -16,7 +16,7 @@ import (
 
 // PruneCaptures returns the evidence paths selected by each enabled binding's
 // retention policy. With dryRun it only reads a snapshot; otherwise one shared
-// owner lock revalidates settings and the complete files before each removal.
+// owner lock revalidates settings and the complete set before staged removal.
 func PruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool) ([]string, error) {
 	return pruneCaptures(root, now, dryRun, nil)
 }

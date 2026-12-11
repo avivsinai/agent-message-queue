@@ -1,0 +1,178 @@
+package instruction
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
+)
+
+const (
+	pruneStagePrefix = ".amq-prune-"
+	pruneStageSuffix = ".staged"
+)
+
+// pruneEvidenceStagedHook is a named crash-point seam for deterministic
+// retention tests. Production leaves it nil.
+var pruneEvidenceStagedHook func(directory *fsq.DeliveryRoot, stagedName string, index int) error
+
+type pruneEvidenceFile struct {
+	id, path string
+	header   format.Header
+	words    string
+	original os.FileInfo
+}
+
+func pruneStageName(original string) string {
+	return pruneStagePrefix + original + pruneStageSuffix
+}
+
+func pruneOriginalName(staged string) (string, bool) {
+	if !strings.HasPrefix(staged, pruneStagePrefix) || !strings.HasSuffix(staged, pruneStageSuffix) {
+		return "", false
+	}
+	original := strings.TrimSuffix(strings.TrimPrefix(staged, pruneStagePrefix), pruneStageSuffix)
+	if original == "" || filepath.Base(original) != original || !strings.HasSuffix(original, ".md") || strings.HasPrefix(original, ".") {
+		return "", false
+	}
+	return original, true
+}
+
+// recoverStagedPruneEvidence restores crash-interrupted renames before any
+// new selection. A dry run leaves the staged copy in place and never counts it
+// as removed. A conflicting original and staged copy are both preserved.
+func recoverStagedPruneEvidence(root *fsq.DeliveryRoot, dryRun bool) error {
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
+		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
+		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
+			entries, err := directory.ReadDir(".")
+			if err != nil {
+				return err
+			}
+			for _, entry := range entries {
+				original, ok := pruneOriginalName(entry.Name())
+				if entry.IsDir() || !ok || dryRun {
+					continue
+				}
+				if _, err := directory.Stat(original); err == nil {
+					return fmt.Errorf("retention staging and original both exist for %s", original)
+				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				if err := directory.RenameNoReplace(entry.Name(), original); err != nil {
+					return fmt.Errorf("restore staged retention evidence %s: %w", original, err)
+				}
+			}
+			return nil
+		}, strings.Split(dir, string(filepath.Separator))...)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func visitPruneEvidenceFile(root *fsq.DeliveryRoot, path string, visit func(*fsq.DeliveryRoot) error) error {
+	return withCapturePath(root, false, visit, strings.Split(filepath.Dir(path), string(filepath.Separator))...)
+}
+
+// pruneEvidenceCopies validates the whole set, stages the whole set, then
+// validates it again before any removal. Every failure before a successful
+// staged removal restores all remaining originals.
+func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryRun bool) ([]string, error) {
+	var paths []string
+	for i := range files {
+		f := &files[i]
+		name := filepath.Base(f.path)
+		err := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
+			info, err := directory.Stat(name)
+			if err != nil {
+				return err
+			}
+			f.original = info
+			return unchangedEvidenceFile(directory, name, f.header, f.words, info)
+		})
+		if err != nil {
+			return paths, err
+		}
+		if dryRun {
+			paths = append(paths, f.path)
+		}
+	}
+	if dryRun {
+		return paths, nil
+	}
+
+	rollback := func(attempted []pruneEvidenceFile, cause error) ([]string, error) {
+		var restoreErrors []error
+		for i := len(attempted) - 1; i >= 0; i-- {
+			f := attempted[i]
+			original, staged := filepath.Base(f.path), pruneStageName(filepath.Base(f.path))
+			err := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
+				return directory.RenameNoReplace(staged, original)
+			})
+			if errors.Is(err, os.ErrNotExist) {
+				// A failed stage may not have renamed this candidate. Its
+				// original must still exist for that case to be harmless.
+				if statErr := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
+					_, err := directory.Stat(original)
+					return err
+				}); statErr == nil {
+					continue
+				}
+			}
+			if err != nil {
+				restoreErrors = append(restoreErrors, fmt.Errorf("restore %s: %w", f.path, err))
+			}
+		}
+		return paths, errors.Join(append([]error{cause}, restoreErrors...)...)
+	}
+
+	var staged []pruneEvidenceFile
+	for i := range files {
+		f := files[i]
+		original, stage := filepath.Base(f.path), pruneStageName(filepath.Base(f.path))
+		staged = append(staged, f)
+		err := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
+			if err := directory.RenameNoReplace(original, stage); err != nil {
+				return err
+			}
+			if pruneEvidenceStagedHook != nil {
+				return pruneEvidenceStagedHook(directory, stage, len(staged)-1)
+			}
+			return nil
+		})
+		if err != nil {
+			return rollback(staged, err)
+		}
+	}
+	for _, f := range staged {
+		stage := pruneStageName(filepath.Base(f.path))
+		err := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
+			return unchangedEvidenceFile(directory, stage, f.header, f.words, f.original)
+		})
+		if err != nil {
+			return rollback(staged, err)
+		}
+	}
+
+	for i, f := range staged {
+		stage := pruneStageName(filepath.Base(f.path))
+		err := visitPruneEvidenceFile(root, f.path, func(directory *fsq.DeliveryRoot) error {
+			return directory.Remove(stage)
+		})
+		if err != nil {
+			return rollback(staged[i:], err)
+		}
+		paths = append(paths, f.path)
+	}
+	return paths, nil
+}
