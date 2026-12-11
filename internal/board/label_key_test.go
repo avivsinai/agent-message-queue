@@ -34,31 +34,31 @@ func TestMain(m *testing.M) {
 func TestKeyedLabelVectorAndDomainSeparation(t *testing.T) {
 	key := bytes.Repeat([]byte{0x5a}, boardLabelKeySize)
 	h := hmac.New(sha256.New, key)
-	for _, part := range []string{"amq-board-public-v1", "amq", "amq", "/Users/alice/.amq"} {
+	for _, part := range []string{"amq-board-public-v1", "amq", "amq", "/home/alice/.amq"} {
 		var size [8]byte
 		binary.BigEndian.PutUint64(size[:], uint64(len(part)))
 		_, _ = h.Write(size[:])
 		_, _ = h.Write([]byte(part))
 	}
 	want := h.Sum(nil)
-	if got := keyedLabel(key, "amq", "amq", "/Users/alice/.amq"); got != hex.EncodeToString(want) {
+	if got := keyedLabel(key, "amq", "amq", "/home/alice/.amq"); got != hex.EncodeToString(want) {
 		t.Fatalf("keyed label = %q, want %x", got, want)
 	}
-	if keyedLabel(key, "amq", "amq", "/Users/alice/.amq") == keyedLabel(key, "codex-goals", "codex-goals", "/Users/alice/.amq") {
+	if keyedLabel(key, "amq", "amq", "/home/alice/.amq") == keyedLabel(key, "codex-goals", "codex-goals", "/home/alice/.amq") {
 		t.Fatal("domain separation failed")
 	}
-	if publicContainerRef(key, "amq", "/Users/alice/.amq").ID == opaqueContainerRef("amq", "/Users/alice/.amq").ID {
+	if publicContainerRef(key, "amq", "/home/alice/.amq").ID == opaqueContainerRef("amq", "/home/alice/.amq").ID {
 		t.Fatal("a guessed AMQ path kept its unsalted reference")
 	}
-	if publicContainerRef(key, "codex-goals", "/Users/alice/.codex").ID == opaqueContainerRef("codex-goals", "/Users/alice/.codex").ID {
+	if publicContainerRef(key, "codex-goals", "/home/alice/.codex").ID == opaqueContainerRef("codex-goals", "/home/alice/.codex").ID {
 		t.Fatal("a guessed Codex path kept its unsalted reference")
 	}
-	worktreeHash := sha256.Sum256([]byte("/Users/alice/worktrees/demo"))
-	if publicWorktreeSuffix(key, "/Users/alice/worktrees/demo") == hex.EncodeToString(worktreeHash[:4]) {
+	worktreeHash := sha256.Sum256([]byte("/home/alice/worktrees/demo"))
+	if publicWorktreeSuffix(key, "/home/alice/worktrees/demo") == hex.EncodeToString(worktreeHash[:4]) {
 		t.Fatal("a guessed worktree path kept its unsalted suffix")
 	}
 	other := bytes.Repeat([]byte{0xa5}, boardLabelKeySize)
-	if publicContainerRef(key, "amq", "/Users/alice/.amq").ID == publicContainerRef(other, "amq", "/Users/alice/.amq").ID {
+	if publicContainerRef(key, "amq", "/home/alice/.amq").ID == publicContainerRef(other, "amq", "/home/alice/.amq").ID {
 		t.Fatal("different installs produced the same test label")
 	}
 	random := "4e4c7a4d-0000-4000-8000-000000000000"
@@ -72,9 +72,9 @@ func TestKeyedLabelVectorAndDomainSeparation(t *testing.T) {
 }
 
 func TestPublicFacesContainNoLabelKeyOrLegacyAnchor(t *testing.T) {
-	const rawKey = "/Users/alice/.amq#message-1"
+	const rawKey = "/home/alice/.amq#message-1"
 	model := withTestLabelKeyModel(Model{Requests: RequestView{Recent: []Request{{Message: Message{
-		Namespace: "/Users/alice/.amq", Root: "/Users/alice/.amq", Key: rawKey, ID: "message-1",
+		Namespace: "/home/alice/.amq", Root: "/home/alice/.amq", Key: rawKey, ID: "message-1",
 	}}}}})
 	jsonBytes, err := json.Marshal(model)
 	if err != nil {
