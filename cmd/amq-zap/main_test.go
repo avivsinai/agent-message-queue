@@ -48,33 +48,95 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 		{"-C", repo, "config", "user.name", "zap"},
 		{"-C", repo, "commit", "-qm", "init", "--allow-empty"},
 		{"-C", repo, "worktree", "add", "-b", "side", filepath.Join(dir, "delta")},
+		{"-C", repo, "worktree", "add", "-b", "other", filepath.Join(dir, "gamma")},
 	} {
 		if out, err := zapTestGit(args...); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
 		}
 	}
+	// Add one commit per worktree so the export carries objects the
+	// destination clone does not have.
 	dirty := filepath.Join(dir, "delta", "dirty.txt")
 	if err := os.WriteFile(dirty, []byte("working bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := zapTestGit("-C", filepath.Join(dir, "delta"), "add", "dirty.txt"); err != nil {
+		t.Fatalf("git add: %v\n%s", err, out)
+	}
+	if out, err := zapTestGit("-C", filepath.Join(dir, "delta"), "commit", "-qm", "delta work"); err != nil {
+		t.Fatalf("git commit: %v\n%s", err, out)
+	}
+	// gamma's file stays uncommitted to prove uncommitted edits travel.
+	dirty2 := filepath.Join(dir, "gamma", "gamma.txt")
+	if err := os.WriteFile(dirty2, []byte("gamma bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	artifact := filepath.Join(dir, "artifact.tar")
 	if code := run([]string{"worktree", "export", "--repo", repo, artifact}); code != 0 {
 		t.Fatalf("export exit code = %d, want 0", code)
 	}
+	// Clone only the base branch with --no-local so the destination has
+	// an independent object store that lacks the worktree commits.
 	clone := filepath.Join(dir, "clone")
-	if out, err := zapTestGit("clone", "-q", "--no-local", repo, clone); err != nil {
+	if out, err := zapTestGit("clone", "-q", "--no-local", "--single-branch", "--branch", "main", repo, clone); err != nil {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
-	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--at", "delta=placed", artifact})
+	// Assert the destination does NOT have the worktree HEAD before import.
+	deltaHead, err := zapTestGit("-C", filepath.Join(dir, "delta"), "rev-parse", "HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := zapTestGit("-C", clone, "cat-file", "-e", strings.TrimSpace(string(deltaHead))); err == nil {
+		t.Fatal("destination already has the delta HEAD; object store is not independent")
+	}
+
+	// Install a reference-transaction hook sentinel in the import
+	// destination. This hook fires on ref updates (git update-ref), which
+	// the import uses to create branches and transaction refs. The
+	// core.hooksPath override must neutralize it.
+	hookSentinel := filepath.Join(dir, "hook-fired")
+	hookDir := filepath.Join(clone, ".git", "hooks")
+	if err := os.MkdirAll(hookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := filepath.Join(hookDir, "reference-transaction")
+	if err := os.WriteFile(hookScript, []byte("#!/bin/sh\ntouch "+hookSentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Note: a smudge-filter sentinel via .git/info/attributes is not
+	// testable here because the import uses worktree add --no-checkout
+	// and read-tree, not checkout. The smudge filter only fires on
+	// checkout. The reference-transaction hook above is the provable
+	// sentinel: it fires on git update-ref, which the import uses to
+	// create branches and transaction refs.
+
+	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--worktree", "gamma", "--at", "delta=placed-delta", "--at", "gamma=placed-gamma", artifact})
 	if code != 0 {
 		t.Fatalf("import exit code = %d, want 0", code)
 	}
-	raw, err := os.ReadFile(filepath.Join(clone, "placed", "dirty.txt"))
+
+	// Verify both worktrees imported.
+	raw, err := os.ReadFile(filepath.Join(clone, "placed-delta", "dirty.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(raw) != "working bytes" {
-		t.Fatalf("imported dirty bytes = %q", raw)
+		t.Fatalf("imported delta dirty bytes = %q", raw)
+	}
+	raw2, err := os.ReadFile(filepath.Join(clone, "placed-gamma", "gamma.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw2) != "gamma bytes" {
+		t.Fatalf("imported gamma bytes = %q", raw2)
+	}
+
+	// The reference-transaction hook must not fire: core.hooksPath
+	// neutralizes it. Proven red by removing the override in a scratch
+	// copy (the hook fires and the test fails).
+	if _, err := os.Stat(hookSentinel); err == nil {
+		t.Fatal("reference-transaction hook fired during import")
 	}
 }
 
@@ -86,6 +148,40 @@ func TestZapRunMalformedAtExitsTwo(t *testing.T) {
 		if code != 2 {
 			t.Fatalf("--at %q: exit code = %d, want 2", at, code)
 		}
+	}
+}
+
+// TestZapRunUnknownAtExitsTwo proves an unknown --at id is a usage error:
+// exit 2, not a typed action refusal on exit 6.
+func TestZapRunUnknownAtExitsTwo(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "config", "user.email", "zap@example.invalid"},
+		{"-C", repo, "config", "user.name", "zap"},
+		{"-C", repo, "commit", "-qm", "init", "--allow-empty"},
+		{"-C", repo, "worktree", "add", "-b", "side", filepath.Join(dir, "delta")},
+	} {
+		if out, err := zapTestGit(args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	artifact := filepath.Join(dir, "artifact.tar")
+	if code := run([]string{"worktree", "export", "--repo", repo, artifact}); code != 0 {
+		t.Fatalf("export exit code = %d, want 0", code)
+	}
+	clone := filepath.Join(dir, "clone")
+	if out, err := zapTestGit("clone", "-q", "--no-local", "--single-branch", "--branch", "main", repo, clone); err != nil {
+		t.Fatalf("clone: %v\n%s", err, out)
+	}
+	// Select only the delta worktree and pass --at for it plus an unknown id.
+	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--at", "delta=placed", "--at", "nonexistent=wt", artifact})
+	if code != 2 {
+		t.Fatalf("unknown --at exit code = %d, want 2", code)
 	}
 }
 

@@ -24,6 +24,11 @@ type InputRunner interface {
 	WithInput(io.Reader) Runner
 }
 
+const (
+	dialogOwnerReminderInterval = time.Hour
+	dialogOwnerNoticeLimit      = 3
+)
+
 // NotifyPlan carries an independently resolved live route and the snapshot's
 // store. Sender and Recipients are explicit handles, not ambient seats.
 // Published may hold a just-committed snapshot; Notify uses it only while the
@@ -147,6 +152,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		if err != nil {
 			return err
 		}
+		origins := deliveryOrigins(delivered)
+		for entry, sentAt := range delivered {
+			if entry.OriginSet {
+				delete(delivered, entry)
+				delivered[deliveryKey(entry)] = sentAt
+			}
+		}
 		stale := readErr != nil || report.Err != nil
 		problems := slices.Clone(report.Problems)
 		if stale {
@@ -162,18 +174,35 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		canPrune := !stale
 		if !stale && migrateLegacyModelErrorDeliveries(delivered, report.Problems, plan.Session) {
-			if err := plan.Store.writeDelivered(delivered); err != nil {
+			if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 				return err
+			}
+		}
+		if !stale {
+			for entry := range delivered {
+				problem, opened, ok := retainedDialogNotice(entry, plan.Session, report.Model)
+				if !ok {
+					continue
+				}
+				for i := range report.Model.Stations {
+					st := &report.Model.Stations[i]
+					if st.Session == problem.Session && st.Handle == problem.Handle && (st.Dialog == nil || st.Dialog.State != "open" && st.Dialog.State != "unconfirmed") {
+						st.Dialog = &SeatDialog{State: "unconfirmed", OpenedAt: opened}
+						break
+					}
+				}
+				report.Problems = append(report.Problems, problem)
 			}
 		}
 		active := map[string]bool{}
 		seenActiveSilentSeat := map[string]bool{}
 		if !stale && migrateLegacySilentRequestDeliveries(delivered, report.Model.openWork, plan.Session) {
-			if err := plan.Store.writeDelivered(delivered); err != nil {
+			if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 				return err
 			}
 		}
 		var failures []error
+		ownerAttempted := map[string]bool{}
 		deliver := func(problem Problem, pair deliveredEntry, seatTargeted bool) error {
 			if err := notifySend(ctx, plan, pair.To, problem, seatTargeted); err != nil {
 				return err
@@ -182,8 +211,18 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if plan.Now != nil {
 				sentAt = plan.Now()
 			}
-			delivered[pair] = sentAt
-			return plan.Store.writeDelivered(delivered)
+			if problem.Kind == ProblemSeatWaitsOnDialog && pair.To == reservedHuman {
+				if previous, old := delivered[pair]; old && !previous.IsZero() {
+					history := pair
+					history.Incident += "#reminder-" + previous.UTC().Format("20060102T150405.000000000Z")
+					delivered[history] = previous
+				}
+			}
+			delivered[deliveryKey(pair)] = sentAt
+			if pair.OriginSet {
+				origins[deliveryKey(pair)] = pair
+			}
+			return plan.Store.writeDelivered(delivered, origins)
 		}
 		type pullResult struct {
 			lead string
@@ -283,6 +322,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				problem.noticeText = atLimitOpenWorkNotice(problem.Text, report.Model, problem, now, plan.Sender)
 				fallthrough
 			case ProblemSeatWaitsOnDialog, ProblemSeatStalled, ProblemNotWorked:
+				if problem.Kind == ProblemSeatWaitsOnDialog {
+					if st, found := stForProblem(report.Model, problem); found {
+						problem.noticeText = dialogInspectionNotice(problem.Text, st)
+					}
+				}
 				localSeat := !problem.ambiguousSession && problem.Session == plan.Session
 				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
@@ -354,34 +398,43 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			for _, recipient := range recipients {
 				pair := plan.problemDeliveredPair(problem, recipient, directReview)
-				pair = deliveredOrigin(delivered, pair)
+				lookupPair := deliveryKey(pair)
+				if origin, ok := origins[lookupPair]; ok {
+					pair.OriginSession = origin.OriginSession
+					pair.OriginSet = true
+				}
+				lookupPair = deliveryKey(pair)
 				if problem.Kind == ProblemAccountNearCap && problem.ResetsAt != nil {
 					period := pair
 					period.ResetsAt = problem.ResetsAt.UTC()
 					// Older deliveries lack a reset. Bind the existing notice to
 					// the observed window on first sight, without sending it again.
-					if sentAt, old := delivered[pair]; old {
-						delete(delivered, pair)
+					if sentAt, old := delivered[lookupPair]; old {
+						delete(delivered, lookupPair)
 						delivered[period] = sentAt
-						if err := plan.Store.writeDelivered(delivered); err != nil {
+						if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 							return err
 						}
 					}
 					pair = nearCapDelivery(delivered, period)
+					lookupPair = deliveryKey(pair)
 				}
-				if _, sent := delivered[pair]; sent {
+				if _, sent := delivered[lookupPair]; sent {
 					continue
+				}
+				if pair.To == reservedHuman {
+					ownerAttempted[pair.Incident] = true
 				}
 				if err := deliver(problem, pair, seatTargeted); err != nil {
 					failures = append(failures, err)
 				}
 			}
-			seatPair := deliveredOrigin(delivered, plan.deliveredPair(incident, problem.Handle))
+			seatPair := plan.deliveredPair(incident, problem.Handle)
 			_, seatDelivered := delivered[seatPair]
 			if seatTargeted && !seatDelivered {
 				// Failed seat delivery cannot withhold the incident from the lead.
 				for _, recipient := range plan.Recipients {
-					pair := deliveredOrigin(delivered, plan.deliveredPair(incident, recipient))
+					pair := plan.deliveredPair(incident, recipient)
 					if _, sent := delivered[pair]; sent {
 						continue
 					}
@@ -401,21 +454,24 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if !ok {
 					continue
 				}
+				problem.noticeText = dialogInspectionNotice(problem.Text, st)
 				incident := problem.Incident()
 				if dormantProblem(report.Model, problem, now) {
 					active[incident] = true
 					continue
 				}
-				if active[incident] && (slices.Contains(plan.Recipients, reservedHuman) || slices.Contains(plan.Recipients, st.Handle)) {
-					// The ordinary recipient loop already attempted the owner this pass.
+				active[incident] = true
+				if ownerAttempted[incident] {
 					continue
 				}
-				active[incident] = true
-				pair := deliveredOrigin(delivered, plan.deliveredPair(incident, reservedHuman))
-				if _, sent := delivered[pair]; !sent {
-					if err := deliver(problem, plan.deliveredPair(incident, reservedHuman), false); err != nil {
-						failures = append(failures, err)
-					}
+				pair := plan.deliveredPair(incident, reservedHuman)
+				sentAt, sent := delivered[pair]
+				if dialogOwnerNoticeCount(delivered, incident, reservedHuman) >= dialogOwnerNoticeLimit || sent && (sentAt.IsZero() || now.Before(sentAt.Add(dialogOwnerReminderInterval))) {
+					continue
+				}
+				ownerAttempted[incident] = true
+				if err := deliver(problem, pair, false); err != nil {
+					failures = append(failures, err)
 				}
 			}
 			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
@@ -429,8 +485,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 
 			for entry := range delivered {
 				owner := entry.Session
-				if entry.OriginSet {
-					owner = entry.OriginSession
+				if origin, ok := origins[entry]; ok {
+					owner = origin.OriginSession
 				}
 				if owner != plan.Session {
 					continue
@@ -445,13 +501,14 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					}
 					continue
 				}
-				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[entry.Incident] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
+				if drainClearsSilentRequest(entry, delivered[entry], report.Model.Stations) || !active[dialogBaseIncident(entry.Incident)] && !retainedSilence[entry.Incident] && !prHeadNoticeRetained(entry.Incident, openHeads, githubIncomplete) && !modelErrorNoticeRetained(entry.Incident, report.Model) {
 					delete(delivered, entry)
+					delete(origins, entry)
 					changed = true
 				}
 			}
 			if changed {
-				if err := plan.Store.writeDelivered(delivered); err != nil {
+				if err := plan.Store.writeDelivered(delivered, origins); err != nil {
 					failures = append(failures, err)
 				}
 			}
@@ -650,25 +707,20 @@ func (plan NotifyPlan) deliveredPair(incident, recipient string) deliveredEntry 
 	return deliveredEntry{Incident: incident, To: recipient, Session: plan.Session}
 }
 
-func deliveredOrigin(set map[deliveredEntry]time.Time, pair deliveredEntry) deliveredEntry {
-	if _, ok := set[pair]; ok {
-		return pair
-	}
-	wanted := pair
-	wanted.OriginSession = ""
-	wanted.OriginSet = false
-	if _, ok := set[wanted]; ok {
-		return wanted
-	}
+func deliveryKey(entry deliveredEntry) deliveredEntry {
+	entry.OriginSession = ""
+	entry.OriginSet = false
+	return entry
+}
+
+func deliveryOrigins(set map[deliveredEntry]time.Time) map[deliveredEntry]deliveredEntry {
+	origins := make(map[deliveredEntry]deliveredEntry)
 	for entry := range set {
-		candidate := entry
-		candidate.OriginSession = ""
-		candidate.OriginSet = false
-		if candidate == wanted {
-			return entry
+		if entry.OriginSet {
+			origins[deliveryKey(entry)] = entry
 		}
 	}
-	return pair
+	return origins
 }
 
 func (plan NotifyPlan) problemDeliveredPair(problem Problem, recipient string, seatTargeted bool) deliveredEntry {
@@ -795,9 +847,17 @@ func (s Store) readDelivered() (map[deliveredEntry]time.Time, error) {
 	return set, nil
 }
 
-func (s Store) writeDelivered(set map[deliveredEntry]time.Time) error {
+func (s Store) writeDelivered(set map[deliveredEntry]time.Time, origins ...map[deliveredEntry]deliveredEntry) error {
+	var originIndex map[deliveredEntry]deliveredEntry
+	if len(origins) > 0 {
+		originIndex = origins[0]
+	}
 	entries := make([]deliveredEntry, 0, len(set))
 	for entry, sentAt := range set {
+		if origin, ok := originIndex[deliveryKey(entry)]; ok {
+			entry.OriginSession = origin.OriginSession
+			entry.OriginSet = true
+		}
 		entry.SentAt = sentAt
 		entries = append(entries, entry)
 	}

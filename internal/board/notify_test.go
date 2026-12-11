@@ -192,13 +192,16 @@ func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
 					got = append(got, call.argv[5]+" "+call.body)
 				}
 				var want []string
+				inspection := "; inspect the seat's terminal pane: `amq wake check --me worker --json --locate-seat --session s1`"
 				switch {
 				case elapsed == 15*time.Minute:
-					want = []string{"user s1/worker waits on a prompt, 15 min (approval)"}
+					want = []string{"user s1/worker waits on a prompt, 15 min" + inspection + " (approval)"}
 				case elapsed == 14*time.Minute && leadWait == DialogWaitDefault:
-					want = []string{"lead s1/worker waits on a prompt, 14 min"}
+					want = []string{"lead s1/worker waits on a prompt, 14 min" + inspection}
 				case elapsed == 3*time.Hour && leadWait > 15*time.Minute:
-					want = []string{"lead s1/worker waits on a prompt, 3 h"}
+					want = []string{"lead s1/worker waits on a prompt, 3 h" + inspection, "user s1/worker waits on a prompt, 3 h" + inspection + " (approval)"}
+				case elapsed == 3*time.Hour:
+					want = []string{"user s1/worker waits on a prompt, 3 h" + inspection + " (approval)"}
 				}
 				if !slices.Equal(got, want) {
 					t.Fatalf("after %s: got %q, want %q", elapsed, got, want)
