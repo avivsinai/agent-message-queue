@@ -71,11 +71,11 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			// not a failed read. Any other home error stays a failed read.
 			result.Status = board.StatusUnavailable
 			result.HomeAbsent = true
-			result.Detail = "Claude home " + board.ProjectLabel("", absolute) + " is absent"
+			result.Detail = "Claude home is absent"
 			result.Coverage.Unresolved++
 			return result
 		}
-		fail("Claude home " + board.ProjectLabel("", absolute) + " is unavailable")
+		fail("Claude home is unavailable")
 		return result
 	}
 	home = real

@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
@@ -161,21 +162,53 @@ func publicAccountKeyPaths(view *UsageView) *UsageView {
 	return &out
 }
 
+var nativeSourceFixedDetails = map[string][]string{
+	"codex-goals": {
+		"codex home is unavailable", "codex home path is invalid", "codex home is absent",
+		"codex sqlite home override is outside the supported home scope", "goals_1.sqlite not found", SQLite3Missing,
+		"codex goals database is unreadable", "codex goal owners are unavailable", "codex goal sessions are unavailable",
+		"codex goals database could not be read; the next sync reads it again",
+		"the goals database changed during the read; the next sync reads it again", "codex goals data is unreadable",
+	},
+	"claude-tasks": {
+		"Claude home is unavailable", "Claude home path invalid", "Claude home is absent",
+		"project worktrees are unavailable", "Claude task lists are unreadable",
+	},
+}
+
+func nativeSourceDetailAllowed(name, detail string) bool {
+	fixed := nativeSourceFixedDetails[name]
+	for _, part := range strings.Split(detail, "; ") {
+		if part == "" || slices.Contains(fixed, part) {
+			continue
+		}
+		if name == "codex-goals" {
+			if stamp, ok := strings.CutPrefix(part, "database freshness "); ok {
+				_, err := time.Parse(time.RFC3339Nano, stamp)
+				if err == nil {
+					continue
+				}
+			}
+			if file, ok := strings.CutPrefix(part, "format "); ok {
+				file, supported := strings.CutSuffix(file, " not supported")
+				if supported && strings.HasPrefix(file, "goals_") && strings.HasSuffix(file, ".sqlite") && !strings.ContainsAny(file, "/\\") && !hasControl(file) {
+					continue
+				}
+			}
+		}
+		return false
+	}
+	return true
+}
+
 func publicNativeSource(source SourceView) SourceView {
-	if !source.ReadFailed && !source.HomeAbsent {
+	if source.Name != "codex-goals" && source.Name != "claude-tasks" || nativeSourceDetailAllowed(source.Name, source.Detail) {
 		return source
 	}
-	switch source.Name {
-	case "codex-goals":
+	if source.Name == "codex-goals" {
 		source.Detail = "codex goals could not be read"
-		if source.HomeAbsent {
-			source.Detail = "codex home is not present"
-		}
-	case "claude-tasks":
+	} else {
 		source.Detail = "Claude tasks could not be read"
-		if source.HomeAbsent {
-			source.Detail = "Claude home is not present"
-		}
 	}
 	return source
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -168,6 +169,26 @@ func (r claudePermRunner) Run(_ context.Context, _ string, argv []string) ([]byt
 
 func (r claudePermRunner) RunLimited(_ context.Context, _ string, argv []string, _ int) ([]byte, error) {
 	return r(argv)
+}
+
+func TestClaudeUnreadableTaskDirectoryHasPublicReason(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix directory permissions")
+	}
+	home := t.TempDir()
+	if err := os.Mkdir(filepath.Join(home, "tasks"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Join(home, "tasks"), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(home, "tasks"), 0o700) })
+	project := t.TempDir()
+	env := board.Env{Dir: project, Now: time.Now, Run: captureRunner{"git worktree list --porcelain -z": []byte("worktree " + project + "\x00\x00")}}
+	result := (ClaudeTasks{Home: home}).Read(context.Background(), env)
+	if result.Detail != "Claude task lists are unreadable" || !result.ReadFailed || strings.Contains(result.Detail, home) {
+		t.Fatalf("unreadable task directory exposed its path or lost its fixed reason: %+v", result)
+	}
 }
 
 // A machine with no Claude home at all is a source that is not present, not

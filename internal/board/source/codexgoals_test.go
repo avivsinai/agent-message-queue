@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -224,6 +225,25 @@ func TestCodexGoalSessionsSkipUnreadableRollout(t *testing.T) {
 	}
 }
 
+func TestCodexUnreadableGoalsDatabaseHasPublicReason(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix file permissions")
+	}
+	home := t.TempDir()
+	db := filepath.Join(home, "goals_1.sqlite")
+	if err := os.WriteFile(db, []byte("goals"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(db, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(db, 0o600) })
+	result := (CodexGoals{Home: home}).Read(context.Background(), board.Env{Dir: t.TempDir(), Now: time.Now})
+	if result.Detail != "codex goals database is unreadable" || !result.ReadFailed || strings.Contains(result.Detail, home) {
+		t.Fatalf("unreadable database exposed its path or lost its fixed reason: %+v", result)
+	}
+}
+
 // A machine with no Codex home at all is a source that is not present, not
 // a failed read: check must not report `source_failed` for it. A permission
 // error on an existing home stays a failed read.
@@ -236,7 +256,7 @@ func TestCodexAbsentHomeIsUnavailableNotFailed(t *testing.T) {
 		t.Fatalf("absent home: status=%s readFailed=%v homeAbsent=%v detail=%q", result.Status, result.ReadFailed, result.HomeAbsent, result.Detail)
 	}
 	// The absence names only the configured home's public label.
-	if result.Detail != "codex home no-such-codex-home is absent" || strings.Contains(result.Detail, missing) {
+	if result.Detail != "codex home is absent" || strings.Contains(result.Detail, missing) {
 		t.Fatalf("absence detail %q does not name the configured path %q", result.Detail, missing)
 	}
 	locked, err := filepath.EvalSymlinks(t.TempDir())

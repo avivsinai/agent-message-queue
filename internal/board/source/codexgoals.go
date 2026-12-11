@@ -54,20 +54,17 @@ func (source CodexGoals) Read(ctx context.Context, env board.Env) board.Result {
 	if err != nil {
 		return fail("codex home path is invalid")
 	}
-	// Absence reports the absolute path the operator configured, before a
-	// symlink resolution can point the message elsewhere.
-	absolute := home
 	home, err = filepath.EvalSymlinks(home)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			// No Codex home on this machine: the source is not present,
 			// not a failed read. Any other home error stays a failed read.
-			res.Status, res.Detail = board.StatusUnavailable, "codex home "+board.ProjectLabel("", absolute)+" is absent"
+			res.Status, res.Detail = board.StatusUnavailable, "codex home is absent"
 			res.HomeAbsent = true
 			res.Coverage.Unresolved++
 			return res
 		}
-		return fail("codex home " + board.ProjectLabel("", absolute) + " is unavailable")
+		return fail("codex home is unavailable")
 	}
 	res.Namespace = home
 	if override := os.Getenv("CODEX_SQLITE_HOME"); override != "" {

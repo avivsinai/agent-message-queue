@@ -194,8 +194,8 @@ func isControl(r rune) bool {
 		return true
 	}
 	switch r {
-	case '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff':
+	case '\u200b', '\u2060', '\ufeff':
 		return true
 	}
-	return false
+	return r >= 0xe0000 && r <= 0xe007f
 }
