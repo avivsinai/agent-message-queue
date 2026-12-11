@@ -4,7 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -28,6 +30,16 @@ func TestCleanupWithoutCaptureCandidatesDoesNotRecoverOwnerEvidence(t *testing.T
 	if err := root.Close(); err != nil {
 		t.Fatal(err)
 	}
+	ordinary := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: "ordinary-history",
+		From: thread.HumanHandle, To: []string{"lead"}, Thread: "p2p/lead__user",
+		Created: time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339Nano)}, Body: "ordinary history\n"}
+	data, err := ordinary.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxCur(rootPath, thread.HumanHandle), "ordinary-history.md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	directory := fsq.AgentOutboxSent(rootPath, thread.HumanHandle)
 	staged := filepath.Join(directory, ".amq-prune-orphan.md.staged")
 	original := filepath.Join(directory, "orphan.md")
@@ -37,9 +49,14 @@ func TestCleanupWithoutCaptureCandidatesDoesNotRecoverOwnerEvidence(t *testing.T
 	clearRoutingEnv()
 	t.Setenv(envMe, "restore-after-test")
 	_ = os.Unsetenv(envMe)
+	var runErr error
 	_, _ = captureOutput(t, func() error {
-		return runCleanup([]string{"--root", rootPath, "--history-older-than", "1ns", "--yes"})
+		runErr = runCleanup([]string{"--root", rootPath, "--history-older-than", "1ns", "--yes"})
+		return nil
 	})
+	if runErr != nil {
+		t.Fatalf("history cleanup with no capture candidates: %v", runErr)
+	}
 	if got, err := os.ReadFile(staged); err != nil || string(got) != "staged owner words" {
 		t.Fatalf("empty capture cleanup changed staging: %q, %v", got, err)
 	}
