@@ -466,6 +466,13 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 		s.closeWatch()
 		return err
 	}
+	for _, result := range state.Input.Results {
+		if result.Name == "amq" && !result.Result.ReadFailed && result.Result.AMQ != nil && result.Result.AMQ.BaseRoot != "" &&
+			filepath.Clean(result.Result.AMQ.BaseRoot) != filepath.Clean(state.BaseRoot) {
+			s.closeWatch()
+			return errors.New("completed AMQ membership contradicts the pinned base root")
+		}
+	}
 	if dirs.MembershipIncomplete {
 		if s.validated == nil || s.watcher == nil || !sameWatchRoot(s.validated.root, root, state) {
 			s.closeWatch()
@@ -504,6 +511,9 @@ func partialAMQRead(state board.Snapshot) bool {
 			return true
 		}
 		if result.Result.AMQ.BaseRoot == "" && len(result.Result.AMQ.Sessions) != 0 {
+			return false
+		}
+		if result.Result.AMQ.BaseRoot != "" && filepath.Clean(result.Result.AMQ.BaseRoot) != filepath.Clean(state.BaseRoot) {
 			return false
 		}
 		base := filepath.Clean(result.Result.AMQ.BaseRoot)

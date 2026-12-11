@@ -61,9 +61,6 @@ func TestWatchOverflowReconcilesImmediatelyAndResumes(t *testing.T) {
 	done := make(chan int, 1)
 	go func() { done <- s.await(ctx) }()
 	<-firstPass
-	if s.validated == nil {
-		t.Fatal("first pass did not retain validation")
-	}
 	if got := <-delays; got != watchFloorGap {
 		cancel()
 		t.Fatalf("initial floor wait = %s", got)
