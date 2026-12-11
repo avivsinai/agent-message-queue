@@ -255,7 +255,7 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 			}
 		}
 		if recErr != nil {
-			res.Detail += "; " + publicCommandDetail("failure not recorded", recErr)
+			res.Detail += "; " + board.PublicCommandDetail("failure not recorded", recErr)
 		}
 		return res
 	}
@@ -271,7 +271,7 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 		err = g.putRecord(login, githubViewerSchema, now, githubViewerRecord{Viewer: viewer})
 	}
 	if err != nil {
-		res.Detail = publicCommandDetail("cache not written", err)
+		res.Detail = board.PublicCommandDetail("cache not written", err)
 	}
 	return res
 }
@@ -286,7 +286,7 @@ func (g GitHub) fetch(ctx context.Context, env board.Env, repos []string) (board
 	out, pageErr := githubAttentionPages(ctx, env, repos, out)
 	res := g.Build(out, repos, now, nil)
 	if pageErr != nil && res.Status == board.StatusOK {
-		res.Status, res.Detail = board.StatusDegraded, publicCommandDetail("review request search failed", pageErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("review request search failed", pageErr)
 	}
 	return res, out
 }
@@ -616,7 +616,7 @@ func (g GitHub) Build(resp []byte, repos []string, fetchedAt time.Time, runErr e
 	res := board.Result{Status: board.StatusOK, ObservedAt: fetchedAt, Feeds: githubFeeds, Version: GitHubQuerySchema}
 	if runErr != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, publicCommandDetail("gh api graphql failed", runErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("gh api graphql failed", runErr)
 		return res
 	}
 	var r ghResponse

@@ -55,7 +55,7 @@ func (Beads) Discover(env board.Env) (bool, string) {
 func (b Beads) Read(ctx context.Context, env board.Env) board.Result {
 	namespace, err := beadsNamespace(ctx, env)
 	if err != nil {
-		return board.Result{Status: board.StatusDegraded, ObservedAt: env.Now(), ReadFailed: true, Detail: publicCommandDetail("beads backend identity unavailable", err), Coverage: board.Coverage{Unresolved: 1}, Feeds: beadsFeeds}
+		return board.Result{Status: board.StatusDegraded, ObservedAt: env.Now(), ReadFailed: true, Detail: board.PublicCommandDetail("beads backend identity unavailable", err), Coverage: board.Coverage{Unresolved: 1}, Feeds: beadsFeeds}
 	}
 	out, err := env.Run.Run(ctx, env.Dir, []string{"bd", "--readonly", "--sandbox", "list", "--json", "--all", "--limit", "0"})
 	result := b.Build(out, err, env.Now())
@@ -154,7 +154,7 @@ func (b Beads) Build(out []byte, runErr error, now time.Time) board.Result {
 	res := board.Result{Status: board.StatusOK, ObservedAt: now, Feeds: beadsFeeds}
 	if runErr != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, publicCommandDetail("bd list failed", runErr)
+		res.Status, res.Detail = board.StatusDegraded, board.PublicCommandDetail("bd list failed", runErr)
 		return res
 	}
 	rows, err := parseBeadRows(out)
