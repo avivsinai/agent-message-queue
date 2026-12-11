@@ -836,7 +836,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 	}
 	var out []Problem
 	for _, ask := range workAsks {
-		if ask.Opened.IsZero() || now.Sub(ask.Opened) <= cfg.LivenessWindow {
+		if ask.blocked || ask.Opened.IsZero() || now.Sub(ask.Opened) <= cfg.LivenessWindow {
 			continue
 		}
 		kind := workKindLabel(ask.Kind)

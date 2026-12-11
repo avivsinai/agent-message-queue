@@ -113,6 +113,7 @@ type openWorkAsk struct {
 	root     string
 	inspect  string
 	progress *RequestProgress
+	blocked  bool
 
 	Key       string
 	Kind      string
@@ -175,6 +176,7 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 				Opened:    ob.Opener.RawTime.UTC(),
 				Requester: ob.Requester.Handle,
 				Thread:    ob.Opener.Thread,
+				blocked:   requestExplicitlyBlocked(m, Participant(ob.Owner), s),
 			})
 		}
 		due, news := replyTime(m), deadlineTime(m.NewsBy)

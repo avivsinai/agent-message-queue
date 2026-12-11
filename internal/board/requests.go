@@ -49,7 +49,8 @@ type RequestProgress struct {
 	Seat      Participant `json:"seat"`
 	Created   time.Time   `json:"created,omitzero"`
 	Summary   string      `json:"summary,omitempty"`
-	Read      *Action     `json:"read,omitempty"`
+	labels    []string
+	Read      *Action `json:"read,omitempty"`
 }
 
 // RequestRecipient is one addressee and what was observed from it. Session
@@ -592,6 +593,26 @@ func settledRequestReason(x requestIndex, r Request) string {
 	return ""
 }
 
+// An explicit blocker label on the recipient's latest direct progress holds
+// silence reminders only. A later non-blocked direct reply removes the hold;
+// neither kind of progress settles the request.
+func requestExplicitlyBlocked(msg Message, owner Participant, s Snapshot) bool {
+	index := requestIndex{s: s}
+	recipient := RequestRecipient{Session: owner.Session, Handle: owner.Handle, Scoped: true}
+	for key, reply := range s.Messages {
+		if reply.Namespace != msg.Namespace || len(reply.Refs) == 0 || reply.Refs[len(reply.Refs)-1] != msg.ID {
+			continue
+		}
+		if sender, ok := index.senderOf(reply); ok && sender == owner {
+			recipient.DirectReplies = append(recipient.DirectReplies, key)
+		}
+	}
+	progress := index.resolveRecipientProgress(msg, recipient)
+	return progress != nil && (slices.Contains(progress.labels, "blocked") || slices.ContainsFunc(progress.labels, func(label string) bool {
+		return strings.HasPrefix(label, "blocked-")
+	}))
+}
+
 func settledParticipants(rows []*thread.Obligation) []Participant {
 	var result []Participant
 	for _, ob := range rows {
@@ -940,6 +961,7 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 			MessageID: rm.ID,
 			Seat:      rec.participant(),
 			Deviation: slices.Contains(rm.Labels, "deviation"),
+			labels:    rm.Labels,
 			Read:      progressReadAction(rm),
 		}
 		if cand.Deviation {

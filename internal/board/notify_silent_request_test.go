@@ -2,9 +2,61 @@ package board
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 )
+
+// Regression: an explicit blocked progress reply suppresses only its own
+// silence notice; the request stays open and unrelated work still notifies.
+func TestNotifySeatSilentOnWorkHonorsBlockedProgress(t *testing.T) {
+	ctx := context.Background()
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	start := time.Date(2026, time.December, 11, 6, 0, 0, 0, time.UTC)
+	copies := []MessageCopy{{Root: store.BaseRoot, Session: "s1", Agents: []string{"lead", "builder"}}}
+	request := Message{Namespace: store.BaseRoot, Key: store.BaseRoot + "#blocked-request", Root: store.BaseRoot, Session: "s1", ID: "blocked-request", Thread: "work/blocked-request", From: "lead", To: []string{"builder"}, Subject: "wait for evidence", Kind: "todo", Created: start.Add(-time.Hour).Format(time.RFC3339), Copies: copies}
+	progress := Message{Namespace: store.BaseRoot, Key: store.BaseRoot + "#blocked-progress", Root: store.BaseRoot, Session: "s1", ID: "blocked-progress", Thread: "work/blocked-request", From: "builder", To: []string{"lead"}, Subject: "waiting for retained evidence", Kind: "status", Labels: []string{"blocked-evidence"}, Created: start.Add(-time.Minute).Format(time.RFC3339), Refs: []string{"blocked-request"}, Copies: copies}
+	other := request
+	other.Key, other.ID, other.Subject, other.Thread = store.BaseRoot+"#other-request", "other-request", "unrelated open work", "work/other-request"
+	snapshot := Snapshot{Schema: SnapshotSchema, Generation: 1, Messages: map[string]Message{request.Key: request, progress.Key: progress, other.Key: other}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: start}}}}}
+	builder := Station{Session: "s1", Handle: "builder", Counted: true, State: StationQuiet, EvidenceAt: start.Add(-plan.Config.LivenessWindow - time.Minute), lastReadAt: start.Add(-time.Hour), Wake: StationWake{Live: true}}
+	var currentProgress = progress
+	var projected Model
+	plan.Projected = func(s Snapshot, at time.Time) Model {
+		snapshot.Messages[progress.Key] = currentProgress
+		projected = snapshot.ProjectCheck(plan.Config, at, Freshness{})
+		projected.GeneratedAt, projected.PublishedAt = at, at
+		projected.Stations = []Station{builder}
+		return projected
+	}
+	plan.Now = func() time.Time { return start }
+	report := Notify(ctx, plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 || runner.calls[0].argv[5] != "builder" || !strings.Contains(runner.calls[0].body, "unrelated open work") {
+		t.Fatalf("blocked request hid unrelated notice: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	if len(projected.openWork) != 2 {
+		t.Fatalf("blocked status changed the request obligations: %+v", projected.openWork)
+	}
+
+	currentProgress.Labels = nil
+	currentProgress.Subject = "evidence arrived; investigating"
+	plan.Now = func() time.Time { return start.Add(time.Minute) }
+	Notify(ctx, plan)
+	if len(runner.calls) != 2 || !strings.Contains(runner.calls[1].body, "wait for evidence") {
+		t.Fatalf("ordinary progress did not re-arm the request: %+v", runner.calls)
+	}
+	currentProgress = progress
+	currentProgress.From = "another-builder"
+	currentProgress.Copies = []MessageCopy{{Root: store.BaseRoot, Session: "s1", Agents: []string{"lead", "another-builder"}}}
+	plan.Now = func() time.Time { return start.Add(2 * time.Minute) }
+	Notify(ctx, plan)
+	if len(runner.calls) != 2 {
+		t.Fatalf("another recipient's blocker suppressed the request: %+v", runner.calls)
+	}
+}
 
 // Repeated passes had pruned the seat-only reservation, then delivered it
 // again to the same lead. An open request does not become new with an age
