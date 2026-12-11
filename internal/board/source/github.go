@@ -215,7 +215,8 @@ func (g GitHub) failedRecently(login CacheKey, repos []string, now time.Time) (b
 			return board.Result{}, false
 		}
 	}
-	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+f.Detail), true
+	detail := board.PublicCommandFailureReason("gh api graphql failed", f.Detail)
+	return g.lastAs(login, repos, now, "GitHub refresh failed at "+failedAt.UTC().Format(time.RFC3339)+": "+detail), true
 }
 
 // lastAs is the last entry for login at any age, degraded with detail, or a

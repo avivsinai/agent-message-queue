@@ -204,7 +204,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	if c.EnvErr != nil {
 		fail("%s", board.PublicCommandDetail("env failed", c.EnvErr))
 	} else if err := json.Unmarshal(c.Env, &env); err != nil {
-		fail("env output unreadable: %v", err)
+		fail("env output unreadable")
 	} else {
 		res.AMQ.BaseRoot = env.BaseRoot
 		res.AMQ.Project = env.Project
@@ -225,7 +225,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	}
 	sessions, err := parseSessionList(c.SessionList)
 	if err != nil {
-		fail("session list unreadable: %v", err)
+		fail("session list unreadable")
 		res.ReadFailed = true
 		return res
 	}
@@ -248,7 +248,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	if c.WhoErr != nil {
 		fail("%s", board.PublicCommandDetail("who failed", c.WhoErr))
 	} else if w, err := parseWho(c.Who); err != nil {
-		fail("who output unreadable: %v", err)
+		fail("who output unreadable")
 	} else {
 		who = w
 	}
@@ -322,7 +322,7 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 	}
 	items, cov, version, err := parseThreadOpen(c.ThreadOpen)
 	if err != nil {
-		fail("thread open output not accepted: %v", err)
+		fail("thread open output not accepted")
 		res.ReadFailed = true
 		return res
 	}

@@ -209,6 +209,7 @@ func publicHookActivity(activity *presence.HookActivity) *presence.HookActivity 
 // MarshalJSON retains native session IDs in memory for retry and evidence,
 // while publishing only their derived state, class and human-readable detail.
 func (s Station) MarshalJSON() ([]byte, error) {
+	s = publicStationCountError(s)
 	s.ModelStop.SessionID = ""
 	s.ModelStop.Model = ""
 	s.HookActivity = publicHookActivity(s.HookActivity)

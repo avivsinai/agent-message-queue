@@ -9,6 +9,17 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
+func TestPublicCommandFailureReasonRejectsSavedText(t *testing.T) {
+	const prefix = "gh api graphql failed"
+	if got := PublicCommandFailureReason(prefix, "gh api graphql failed: open /private/cache"); got != prefix {
+		t.Fatalf("saved raw failure = %q", got)
+	}
+	const typed = "gh api graphql failed (exit 2)"
+	if got := PublicCommandFailureReason(prefix, typed); got != typed {
+		t.Fatalf("typed saved failure = %q", got)
+	}
+}
+
 func TestPublicCommandDetailUsesOnlyTypedFacts(t *testing.T) {
 	for _, test := range []struct {
 		name, want string

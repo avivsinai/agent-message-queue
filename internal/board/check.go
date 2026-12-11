@@ -241,6 +241,7 @@ func check(m Model, cfg Config, readyGrace time.Duration, now time.Time, dispatc
 	}
 	problems := []Problem{}
 	for _, src := range m.Sources {
+		src = publicSourceFailure(src)
 		if !src.ReadFailed {
 			// Partial coverage is a successful read with named limits;
 			// disabled has no source error of its own.

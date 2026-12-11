@@ -160,7 +160,7 @@ func (b Beads) Build(out []byte, runErr error, now time.Time) board.Result {
 	rows, err := parseBeadRows(out)
 	if err != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "bd list output unreadable: "+err.Error()
+		res.Status, res.Detail = board.StatusDegraded, "bd list output unreadable"
 		return res
 	}
 	humans := map[string]bool{reservedHuman: true}
