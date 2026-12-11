@@ -36,8 +36,8 @@ func writeOwnerAuditReviewPage(w io.Writer, message Message) error {
 
 func (l *Live) writeOwnerAuditReview(w http.ResponseWriter, r *http.Request) {
 	values := r.URL.Query()
-	event := values.Get("event")
-	if len(values) != 1 || len(values["event"]) != 1 || event == "" {
+	event, session := values.Get("event"), values.Get("session")
+	if len(values) != 2 || len(values["event"]) != 1 || len(values["session"]) != 1 || event == "" {
 		http.NotFound(w, r)
 		return
 	}
@@ -45,9 +45,13 @@ func (l *Live) writeOwnerAuditReview(w http.ResponseWriter, r *http.Request) {
 	var match Message
 	found := false
 	for _, item := range l.model.Inbox.Items {
-		if item.Audit != nil && item.Audit.ReviewedEvent == event && item.Audit.review != nil {
+		if item.Audit != nil && item.Audit.ReviewedEvent == event && item.Audit.Session == session && item.Audit.review != nil {
+			if found {
+				l.mu.Unlock()
+				http.NotFound(w, r)
+				return
+			}
 			match, found = *item.Audit.review, true
-			break
 		}
 	}
 	l.mu.Unlock()

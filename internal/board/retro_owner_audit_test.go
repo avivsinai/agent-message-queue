@@ -161,6 +161,21 @@ func TestProjectOwnerAuditsResolvesAnswerAtAuditRoot(t *testing.T) {
 			}
 		})
 	}
+	t.Run("legacy question inherits retained session", func(t *testing.T) {
+		state := lead.state
+		state.Messages = maps.Clone(lead.state.Messages)
+		question := state.Messages["shared-base#"+questionID]
+		question.Context = maps.Clone(question.Context)
+		batchContext := maps.Clone(question.Context["owner_audit"].(map[string]any))
+		delete(batchContext, "session")
+		question.Context["owner_audit"] = batchContext
+		state.Messages[question.Key] = question
+		decisionCopy := state.Messages[owner.root+"#"+decisionID]
+		root, ok := state.answeredAuditRoot(decisionCopy, owner.root)
+		if !ok || root != lead.root {
+			t.Fatalf("legacy answer did not resolve at retained question root %q: %q, %t", lead.root, root, ok)
+		}
+	})
 	t.Run("roster change preserves history", func(t *testing.T) {
 		state := lead.state
 		state.Input.Results = nil

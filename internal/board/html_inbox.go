@@ -279,7 +279,7 @@ func buildInboxItem(it OwnerItem, now time.Time) pageInboxItem {
 		pi.Audit = &pageOwnerAudit{Task: it.Audit.Task, ReviewedEvent: it.Audit.ReviewedEvent}
 		reviewLink := ""
 		if it.Audit.review != nil {
-			reviewLink = "review?event=" + url.QueryEscape(it.Audit.ReviewedEvent)
+			reviewLink = "review?event=" + url.QueryEscape(it.Audit.ReviewedEvent) + "&session=" + url.QueryEscape(it.Audit.Session)
 		}
 		for _, finding := range it.Audit.Findings {
 			brief := "Not in the brief"

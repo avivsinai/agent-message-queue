@@ -240,8 +240,8 @@ func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 	if strings.Contains(body, "The <unsafe>") || strings.Count(body, `class="audit-finding-summary"`) != 1 {
 		t.Fatal("summary must be escaped once, and absent for the legacy finding")
 	}
-	reviewURL := "review?event=" + url.QueryEscape(f.reviewedEvent)
-	if !strings.Contains(body, `href="`+reviewURL+`" target="_blank" rel="noopener"`) {
+	reviewURL := "review?event=" + url.QueryEscape(f.reviewedEvent) + "&session=source"
+	if !strings.Contains(body, `href="`+strings.ReplaceAll(reviewURL, "&", "&amp;")+`" target="_blank" rel="noopener"`) {
 		t.Fatalf("audit does not link the exact review:\n%s", body)
 	}
 	review := httptest.NewRecorder()

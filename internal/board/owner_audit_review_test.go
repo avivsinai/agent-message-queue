@@ -2,6 +2,8 @@ package board
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +78,40 @@ func TestOwnerAuditOpenerRequiresOwingSession(t *testing.T) {
 	ob := &thread.Obligation{Owner: thread.Participant{Session: "owner"}, Opener: &thread.Entry{ID: "batch", Thread: "audit", From: "lead"}}
 	if _, found := state.ownerAuditOpener(ob); found {
 		t.Fatal("an opener from another session matched the owner obligation")
+	}
+}
+
+func TestOwnerAuditReviewRouteBindsSession(t *testing.T) {
+	finding := []OwnerAuditBatchFinding{{Index: 0, Severity: "high", Miss: "X1", InBrief: true}}
+	alpha := OwnerAuditBatch{Version: 1, Task: "task-a", ReviewedEvent: "shared-event", Session: "alpha", Findings: finding,
+		review: &Message{Subject: "Alpha review", Body: "alpha private review"}}
+	beta := OwnerAuditBatch{Version: 1, Task: "task-b", ReviewedEvent: "shared-event", Session: "beta", Findings: finding,
+		review: &Message{Subject: "Beta review", Body: "beta private review"}}
+	alphaPage := buildInboxItem(OwnerItem{ID: "alpha", Audit: &alpha}, time.Time{})
+	betaPage := buildInboxItem(OwnerItem{ID: "beta", Audit: &beta}, time.Time{})
+	if alphaPage.Audit.Findings[0].Link == betaPage.Audit.Findings[0].Link {
+		t.Fatal("reviews in different sessions share one route")
+	}
+	live := Live{model: Model{Inbox: Inbox{Items: []OwnerItem{{ID: "alpha", Audit: &alpha}, {ID: "beta", Audit: &beta}}}}}
+	response := httptest.NewRecorder()
+	request := httptest.NewRequest(http.MethodGet, "/read/"+betaPage.Audit.Findings[0].Link, nil)
+	live.writeOwnerAuditReview(response, request)
+	body := response.Body.String()
+	if response.Code != http.StatusOK || !strings.Contains(body, "beta private review") || strings.Contains(body, "alpha private review") {
+		t.Fatalf("session-bound review route returned the wrong body: code=%d", response.Code)
+	}
+	for _, path := range []string{"review?event=shared-event", "review?event=shared-event&session=beta&event=duplicate"} {
+		refused := httptest.NewRecorder()
+		live.writeOwnerAuditReview(refused, httptest.NewRequest(http.MethodGet, "/read/"+path, nil))
+		if refused.Code != http.StatusNotFound {
+			t.Fatalf("invalid review query %q returned %d", path, refused.Code)
+		}
+	}
+	live.model.Inbox.Items = append(live.model.Inbox.Items, OwnerItem{ID: "beta-duplicate", Audit: &beta})
+	ambiguous := httptest.NewRecorder()
+	live.writeOwnerAuditReview(ambiguous, httptest.NewRequest(http.MethodGet, "/read/"+betaPage.Audit.Findings[0].Link, nil))
+	if ambiguous.Code != http.StatusNotFound {
+		t.Fatalf("ambiguous review route returned %d", ambiguous.Code)
 	}
 }
 

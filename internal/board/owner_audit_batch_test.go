@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
@@ -141,6 +142,65 @@ func TestSelectOwnerAuditBatchDeterminismAndQuestionText(t *testing.T) {
 	next, ok := f.state.SelectOwnerAuditBatch(5)
 	if !ok || next.Task != "fix-task" || next.ReviewedEvent != fix {
 		t.Fatalf("next batch = %#v, %v; want retained fix review", next, ok)
+	}
+}
+
+func TestOwnerAuditOnlyOwnerDecisionsConsumeFindings(t *testing.T) {
+	f := newOwnerAuditFixture(t)
+	eventID := ownerAuditMessageID(1)
+	f.reviewedVerdict(eventID, "demo-1", "pass", "2026-01-01T00:00:00Z", 1)
+	f.state.Input.Results = []NamedResult{{Result: Result{Roster: []RosterEntry{{Session: "", Handle: "lead", Role: "lead"}}}}}
+	if batch, ok := f.state.SelectOwnerAuditBatch(1); !ok || batch.ReviewedEvent != eventID {
+		t.Fatalf("fixture has no selectable finding: %#v, %v", batch, ok)
+	}
+	f.decision(ownerAuditMessageID(90), eventID, "demo-1", "agent", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+	batch, ok := f.state.SelectOwnerAuditBatch(1)
+	if !ok || batch.ReviewedEvent != eventID {
+		t.Fatalf("non-owner disposition consumed the finding: batch=%#v ok=%v", batch, ok)
+	}
+	f.decision(ownerAuditMessageID(91), eventID, "demo-1", "user", reviewaudit.Disposition{Index: 0, Disposition: reviewaudit.Agree})
+	if batch, ok := f.state.SelectOwnerAuditBatch(1); ok {
+		t.Fatalf("valid owner decision left the finding selectable: %#v", batch)
+	}
+}
+
+func TestOwnerAuditLegacyBatchWithoutSessionSuppressesDuplicate(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		message func(root string, batch OwnerAuditBatch) Message
+	}{
+		{name: "retained base question", message: func(root string, batch OwnerAuditBatch) Message {
+			return Message{Namespace: root, Root: root, Session: "", Context: batch.Context()}
+		}},
+		{name: "missing root evidence", message: func(root string, batch OwnerAuditBatch) Message {
+			return Message{Namespace: root, Session: "missing", Context: batch.Context()}
+		}},
+		{name: "ambiguous root evidence", message: func(root string, batch OwnerAuditBatch) Message {
+			return Message{Namespace: root, Root: "/alpha-one", Session: "alpha", Context: batch.Context(), Copies: []MessageCopy{{Root: "/alpha-one", Session: "alpha"}, {Root: "/alpha-two", Session: "alpha"}}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwnerAuditFixture(t)
+			f.state.Input.Results = []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK, Roster: []RosterEntry{{Session: "", Handle: "lead", Role: "lead"}}}}}
+			f.reviewedVerdict(ownerAuditMessageID(1), "demo-1", "pass", "2026-01-01T00:00:00Z", 1)
+			batch, ok := f.state.SelectOwnerAuditBatch(1)
+			if !ok {
+				t.Fatal("fixture has no owner-audit batch")
+			}
+			question := tc.message(f.root, batch)
+			delete(question.Context["owner_audit"].(map[string]any), "session")
+			now := time.Date(2026, 1, 10, 0, 0, 0, 0, time.UTC)
+			question.Key, question.ID, question.Thread = f.root+"#legacy-batch", "legacy-batch", "owner-audit"
+			question.From, question.To, question.Kind = "lead", []string{"user"}, "question"
+			question.Created, question.Labels = now.Add(-time.Hour).Format(time.RFC3339), []string{OwnerAuditLabel}
+			f.state.Messages[question.Key] = question
+			cfg := DefaultConfig()
+			cfg.OwnerAudit.Enabled = true
+			decision, proposed := f.state.OwnerAuditGate(cfg, now)
+			if decision.Due || decision.Reason != "open_batch" || proposed.ReviewedEvent != "" {
+				t.Fatalf("legacy open batch did not suppress a duplicate: decision=%+v proposed=%#v", decision, proposed)
+			}
+		})
 	}
 }
 

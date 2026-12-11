@@ -79,16 +79,23 @@ func ownerAuditSessionRoots(message Message) []string {
 }
 
 func ownerAuditRootForSession(message Message, session string) (string, bool) {
+	roots := map[string]bool{}
 	for _, copy := range message.Copies {
 		if copy.Session == session && copy.Root != "" {
-			return copy.Root, true
+			roots[copy.Root] = true
 		}
 	}
 	if message.Session == session && message.Root != "" {
-		return message.Root, true
+		roots[message.Root] = true
 	}
 	if session == "" && message.Session == "" && message.Root == "" && message.Namespace != "" {
-		return message.Namespace, true
+		roots[message.Namespace] = true
+	}
+	if len(roots) != 1 {
+		return "", false
+	}
+	for root := range roots {
+		return root, true
 	}
 	return "", false
 }
@@ -129,10 +136,11 @@ func (s Snapshot) selectOwnerAuditBatch(maxFindings int, preferredVerdict string
 	decided := map[ownerAuditSampleRef]bool{}
 	for _, audit := range s.ProjectOwnerAudits() {
 		ref := ownerAuditSampleRef{identity: ownerAuditSampleIdentity(audit.root, audit.evidenceHash), reviewedEvent: audit.ReviewedEvent, index: audit.Index}
-		if audit.ReasonCode == "unaudited" {
+		switch audit.ReasonCode {
+		case "unaudited", "not_owner", "missing_ref", "duplicate", "conflict":
 			unaudited[ref] = true
 		}
-		if audit.Disposition != "" {
+		if audit.Disposition != "" && audit.ReasonCode == "" {
 			decided[ref] = true
 		}
 	}
@@ -284,7 +292,20 @@ func ParseOwnerAuditBatch(context map[string]any) (OwnerAuditBatch, bool) {
 // parseOwnerAuditQuestion binds public batch metadata to one retained session
 // copy. The filesystem root stays private and never enters batch JSON.
 func parseOwnerAuditQuestion(message Message) (OwnerAuditBatch, bool) {
-	batch, ok := ParseOwnerAuditBatch(message.Context)
+	context := message.Context
+	if raw, ok := context["owner_audit"].(map[string]any); ok {
+		if _, present := raw["session"]; !present {
+			// Batches from before the session field inherit only the retained
+			// question's typed identity. Do not infer it from another copy.
+			legacy := make(map[string]any, len(raw)+1)
+			for key, value := range raw {
+				legacy[key] = value
+			}
+			legacy["session"] = message.Session
+			context = map[string]any{"owner_audit": legacy}
+		}
+	}
+	batch, ok := ParseOwnerAuditBatch(context)
 	if !ok {
 		return OwnerAuditBatch{}, false
 	}
@@ -294,6 +315,29 @@ func parseOwnerAuditQuestion(message Message) (OwnerAuditBatch, bool) {
 	}
 	batch.root = root
 	return batch, true
+}
+
+// isLegacyOwnerAuditQuestion recognizes only the previous batch shape. Even
+// when its retained identity is missing or ambiguous, the gate holds its open
+// obligation rather than proposing a duplicate. It never enables controls.
+func isLegacyOwnerAuditQuestion(message Message) bool {
+	if message.Kind != format.KindQuestion || !slices.Contains(message.Labels, OwnerAuditLabel) {
+		return false
+	}
+	raw, ok := message.Context["owner_audit"].(map[string]any)
+	if !ok {
+		return false
+	}
+	if _, present := raw["session"]; present {
+		return false
+	}
+	legacy := make(map[string]any, len(raw)+1)
+	for key, value := range raw {
+		legacy[key] = value
+	}
+	legacy["session"] = message.Session
+	_, valid := ParseOwnerAuditBatch(map[string]any{"owner_audit": legacy})
+	return valid
 }
 
 // isOwnerAuditQuestion is the only Inbox and gate recognition rule.
