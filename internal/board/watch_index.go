@@ -590,12 +590,13 @@ func (s Store) publishWatchChange(ctx context.Context, held Snapshot, state *Sna
 				before.Observations[key] = old
 			}
 		}
-		doc.record, doc.encodedSize, err = acquisitionJournal(before, *state)
+		release, err := s.stageAcquisition(ctx, before, *state, &doc)
 		if err != nil {
 			return err
 		}
+		defer release()
 	}
-	if doc.record == nil || doc.encodedSize > snapshotLimit-snapshotReserve || doc.journalBytes+int64(len(doc.record)) > doc.baseBytes/4 {
+	if doc.record == nil || doc.encodedSize > snapshotLimit-snapshotReserve || doc.journalBytes+doc.record.Size() > doc.baseBytes/4 {
 		stage := func() (int64, error) {
 			var size int64
 			doc.baseFile, doc.baseHash, size, err = s.watchBaseFile(ctx, state)
