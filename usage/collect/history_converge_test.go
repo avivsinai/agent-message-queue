@@ -1,0 +1,128 @@
+package collect_test
+
+import (
+	"bytes"
+	"context"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
+	"github.com/avivsinai/agent-message-queue/internal/usagecache"
+	collect "github.com/avivsinai/agent-message-queue/usage/collect"
+	"github.com/avivsinai/agent-message-queue/usage/edge"
+)
+
+// Observed defect: an expiring wall deadline made every pass stop during
+// discovery and before indexing any file, save More, and re-run the same
+// incomplete scan forever, logging "N transcript reads could not finish"
+// each time. The scan must make forward progress on every pass and converge.
+func TestHistoryExpiredDeadlineMakesProgress(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "pi")
+	content := `{"type":"session","version":3,"id":"pi-session","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"one","timestamp":"2026-12-08T10:00:00Z","message":{"role":"assistant","model":"model","usage":{"input":1,"output":1}}}` + "\n"
+	for i := 0; i < 3; i++ {
+		path := filepath.Join(home, "agent", "sessions", "demo", string(rune('a'+i))+".jsonl")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store, err := usagecache.New(filepath.Join(dir, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, _ := store.History()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	fx := edge.Effects{Clock: func() time.Time { return now }, Store: store, History: boardusage.NewHistoryDecoder()}
+	// A nanosecond wall deadline expires immediately, reproducing the live
+	// repeated-incomplete-scan loop.
+	req := collect.Request{Interval: time.Minute, Deadline: time.Second,
+		History: collect.History{Homes: map[string][]string{"pi": {home}}, Bytes: 1 << 20, Deadline: time.Nanosecond}}
+	indexed := 0
+	for pass := 0; pass < 3; pass++ {
+		now = now.Add(5 * time.Second)
+		collect.Run(context.Background(), req, fx)
+		index, err := history.LoadIndex()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(index.Files) <= indexed {
+			t.Fatalf("pass %d made no forward progress: files=%d (was %d)", pass, len(index.Files), indexed)
+		}
+		indexed = len(index.Files)
+	}
+	index, _ := history.LoadIndex()
+	if len(index.Files) != 3 {
+		t.Fatalf("scan did not converge: files=%d, want 3", len(index.Files))
+	}
+	// Once every file is indexed, the next pass settles More.
+	now = now.Add(5 * time.Second)
+	collect.Run(context.Background(), req, fx)
+	index, _ = history.LoadIndex()
+	if index.More && len(index.Files) == 3 {
+		// More may remain while cursors append, but no file may be stuck.
+		for path, file := range index.Files {
+			if file.Missing {
+				t.Fatalf("indexed file marked missing after convergence: %s", path)
+			}
+		}
+	}
+}
+
+// A genuinely unreadable transcript must keep honest cache_unreadable
+// coverage even while the scan converges on the readable files.
+func TestHistoryUnreadableFileKeepsCoverageWhileConverging(t *testing.T) {
+	dir := t.TempDir()
+	home := filepath.Join(dir, "pi")
+	content := `{"type":"session","version":3,"id":"pi-session","cwd":"/work/demo"}` + "\n" +
+		`{"type":"message","id":"one","timestamp":"2026-12-08T10:00:00Z","message":{"role":"assistant","model":"model","usage":{"input":1,"output":1}}}` + "\n"
+	readable := filepath.Join(home, "agent", "sessions", "demo", "readable.jsonl")
+	if err := os.MkdirAll(filepath.Dir(readable), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(readable, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	unreadable := filepath.Join(home, "agent", "sessions", "demo", "unreadable.jsonl")
+	if err := os.WriteFile(unreadable, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store, err := usagecache.New(filepath.Join(dir, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, _ := store.History()
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	fx := edge.Effects{Clock: func() time.Time { return now }, Store: store, History: boardusage.NewHistoryDecoder()}
+	// Discovery canonicalizes the home, so the Open stub must match the
+	// resolved transcript path (macOS maps /var to /private/var).
+	resolved, err := filepath.EvalSymlinks(unreadable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fx.History = &historyUnreadableFile{HistoryDecoder: fx.History, path: resolved}
+	req := collect.Request{Interval: time.Minute, Deadline: time.Second,
+		History: collect.History{Homes: map[string][]string{"pi": {home}}, Bytes: 1 << 20, Deadline: time.Second}}
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	defer log.SetOutput(previous)
+	collect.Run(context.Background(), req, fx)
+	if !strings.Contains(logs.String(), "transcript reads could not finish") {
+		t.Fatalf("genuine unreadable transcript lost its coverage warning: %s", logs.String())
+	}
+	resolvedReadable, err := filepath.EvalSymlinks(readable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found, err := history.LoadRecord(resolvedReadable); err != nil || !found {
+		t.Fatalf("readable transcript was not indexed while an unreadable one was skipped: found=%t err=%v", found, err)
+	}
+}

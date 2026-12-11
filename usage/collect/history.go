@@ -230,6 +230,9 @@ type historyPass struct {
 	bytes       int64
 	skipped     int
 	beforeWrite func() error
+	// progressed records that this pass attempted a file scan, so a spent
+	// budget stops after one guaranteed file rather than before any.
+	progressed bool
 	// afterScan is a named read-to-stat fault-injection seam.
 	// No production caller sets it.
 	afterScan func() error
@@ -572,12 +575,29 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			index.Files[file.path] = current
 			indexChanged = true
 		}
+		_, indexed := index.Files[file.path]
 		if pass.spent() {
-			stats.more = true
-			break
+			// The one-guaranteed-file floor exists only while some file has
+			// never been indexed: it pulls the cold backlog forward one
+			// file per pass so an expiring wall deadline cannot livelock on
+			// an empty scan. Once the backlog is indexed, a spent budget
+			// stops the pass as before, so append re-reads are not skipped.
+			if !pass.progressed && backlogRemains(files, index.Files) {
+				if indexed {
+					// Skip the already-indexed prefix without rescanning so
+					// the guaranteed step reaches a not-yet-indexed file.
+					continue
+				}
+			} else {
+				stats.more = true
+				break
+			}
 		}
 		before, beforeSkipped := pass.bytes, pass.skipped
 		mode, updated, err := collectHistoryFile(file, index.Files[file.path], store, pass, decoder)
+		if !indexed && err == nil {
+			pass.progressed = true
+		}
 		stats.bytesRead += before - pass.bytes
 		if err != nil {
 			if errors.Is(err, errHistoryFull) {
@@ -730,7 +750,16 @@ func historyPaths(config History, pass *historyPass, decoder edge.HistoryDecoder
 	failures := 0
 	for _, harness := range []string{"claude", "pi"} {
 		for _, home := range config.Homes[harness] {
-			paths, incomplete := decoder.Paths(harness, home, pass.deadline.Sub(pass.clock()))
+			// Discovery gets its own bounded minimum budget even when the
+			// scan wall deadline has expired. Sharing the expired deadline
+			// made every pass stop during listing, save More, and re-run the
+			// same incomplete scan without ever indexing a file. A bounded
+			// listing budget lets each pass index a prefix and converge.
+			budget := pass.deadline.Sub(pass.clock())
+			if budget < historyDiscoveryBudget {
+				budget = historyDiscoveryBudget
+			}
+			paths, incomplete := decoder.Paths(harness, home, budget)
 			if incomplete {
 				failures++
 			}
@@ -744,6 +773,20 @@ func historyPaths(config History, pass *historyPass, decoder edge.HistoryDecoder
 	}
 	slices.SortFunc(out, func(a, b historyPath) int { return strings.Compare(a.path, b.path) })
 	return out, failures
+}
+
+// historyDiscoveryBudget bounds each discovery listing independently of the
+// scan wall deadline, so an expired scan cannot livelock on re-listing.
+const historyDiscoveryBudget = 2 * time.Second
+
+// backlogRemains reports whether any discovered file is not yet indexed.
+func backlogRemains(files []historyPath, indexed map[string]edge.HistoryFile) bool {
+	for _, file := range files {
+		if _, ok := indexed[file.path]; !ok {
+			return true
+		}
+	}
+	return false
 }
 
 type historyFileUpdate struct {
@@ -1012,13 +1055,18 @@ func historyScan(pass *historyPass, f *os.File, offset int64, key []byte, fn fun
 // next newline so the file cursor can advance and later rows can be read.
 func historyReadLine(r *bufio.Reader, pass *historyPass) (line []byte, n int64, complete, tooLong bool, err error) {
 	var out []byte
+	// The first line must advance even after the wall deadline: the scan
+	// guarantees one line of progress per file so repeated passes converge
+	// instead of re-running an empty scan forever.
+	first := true
 	for {
-		if pass.expired() {
+		if pass.expired() && !first {
 			if err := pass.ctx.Err(); err != nil {
 				return nil, n, false, tooLong, err
 			}
 			return nil, n, false, tooLong, context.DeadlineExceeded
 		}
+		first = false
 		chunk, readErr := r.ReadSlice('\n')
 		pass.bytes -= int64(len(chunk))
 		n += int64(len(chunk))
