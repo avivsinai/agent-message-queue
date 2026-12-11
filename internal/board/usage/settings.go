@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -157,19 +158,29 @@ func accountHashPart(key string) string {
 }
 
 func accountDeclarationKey(key, home string) (string, string) {
-	provider, selector, ok := strings.Cut(key, ":")
-	if !ok {
-		provider, selector, ok = strings.Cut(key, "@")
-		if !ok {
-			return "", "key must name provider:hash or provider@home"
+	provider, selector, ok := strings.Cut(key, "@")
+	if ok {
+		if provider == "" || strings.ContainsAny(provider, ":@\x00") || provider != strings.ToLower(strings.TrimSpace(provider)) {
+			return "", "invalid provider-scoped home key"
+		}
+		if id, alias := strings.CutPrefix(selector, "container:"); alias {
+			decoded, err := hex.DecodeString(id)
+			if len(id) != 12 || len(decoded) != 6 || err != nil {
+				return "", "invalid opaque home key"
+			}
+			return key, ""
 		}
 		p, err := expandHome(selector, home)
-		if err != nil || provider == "" || strings.ContainsAny(p, "@\x00") || strings.ContainsAny(provider, ":@\x00") || provider != strings.ToLower(strings.TrimSpace(provider)) {
+		if err != nil || strings.ContainsAny(p, "@\x00") {
 			return "", "invalid provider-scoped home key"
 		}
 		return AccountKey("", provider, p, ""), ""
 	}
-	if !ok || provider == "" || provider != strings.ToLower(strings.TrimSpace(provider)) || strings.ContainsAny(provider, "@\x00") {
+	provider, selector, ok = strings.Cut(key, ":")
+	if !ok {
+		return "", "key must name provider:hash or provider@home"
+	}
+	if provider == "" || provider != strings.ToLower(strings.TrimSpace(provider)) || strings.ContainsAny(provider, "@\x00") {
 		return "", "invalid provider"
 	}
 	if len(selector) != 8 && len(selector) != 32 {

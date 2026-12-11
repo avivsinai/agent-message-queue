@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -111,15 +113,17 @@ func TestPublicUsageAllowListKeepsPublicFacts(t *testing.T) {
 }
 
 func TestPublicUsageLabelsLegacyAccountHomeKeys(t *testing.T) {
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
 	for _, tc := range []struct {
 		name, key, want string
 	}{
-		{name: "provider", key: "openai@", want: "openai@.codex"},
-		{name: "legacy harness", key: "codex:", want: "codex:.codex"},
-		{name: "unattributed", key: "openai@", want: "openai@.codex#unattributed"},
+		{name: "provider", key: "openai@", want: "openai@~/legacy-account-parent/.codex"},
+		{name: "legacy harness", key: "codex:", want: "openai@~/legacy-account-parent/.codex"},
+		{name: "unattributed", key: "openai@", want: "openai@~/legacy-account-parent/.codex#unattributed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			home := filepath.Join(t.TempDir(), "legacy-account-parent", ".codex")
+			home := filepath.Join(userHome, "legacy-account-parent", ".codex")
 			key := tc.key + home
 			if tc.name == "unattributed" {
 				key += "#unattributed"
@@ -136,9 +140,9 @@ func TestPublicUsageLabelsLegacyAccountHomeKeys(t *testing.T) {
 			if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
 				t.Fatal("second path projection changed the account key")
 			}
-			usage := publicUsageView(model.Usage)
-			if got := usage.Accounts[0].Key; got != tc.want || !reflect.DeepEqual(publicUsageView(usage), usage) {
-				t.Fatalf("JSON account projection = %+v", usage.Accounts[0])
+			projectedUsage := publicUsageView(model.Usage)
+			if got := projectedUsage.Accounts[0].Key; got != tc.want || !reflect.DeepEqual(publicUsageView(projectedUsage), projectedUsage) {
+				t.Fatalf("JSON account projection = %+v", projectedUsage.Accounts[0])
 			}
 			if model.Usage.Accounts[0].Key != key {
 				t.Fatal("public projection changed the private legacy key")
@@ -147,10 +151,90 @@ func TestPublicUsageLabelsLegacyAccountHomeKeys(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if bytes.Contains(data, []byte(home)) || bytes.Contains(data, []byte("legacy-account-parent")) {
+			if bytes.Contains(data, []byte(home)) {
 				t.Fatalf("public JSON contains the legacy account home: %s", data)
 			}
 		})
+	}
+}
+
+func TestPublicAccountLabelsStayUniqueAndConfigurable(t *testing.T) {
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	aHome := filepath.Join(t.TempDir(), "alice", ".codex")
+	bHome := filepath.Join(t.TempDir(), "bob", ".codex")
+	aKey, bKey := publicAccountKey("openai@"+aHome), publicAccountKey("openai@"+bHome)
+	if aKey == bKey || aKey != usage.AccountHomeAlias("openai", aHome) || bKey != usage.AccountHomeAlias("openai", bHome) {
+		t.Fatalf("same-basename keys collide: %q %q", aKey, bKey)
+	}
+	if publicAccountKey(aKey) != aKey || publicAccountKey(bKey) != bKey {
+		t.Fatal("opaque account labels are not idempotent")
+	}
+	if strings.Contains(aKey, "alice") || strings.Contains(bKey, "bob") {
+		t.Fatal("opaque account label exposes a user folder")
+	}
+	rows := []Usage{{Window: usage.Window7d, In: 100, Out: 10}}
+	model := Model{GeneratedAt: time.Now(), Usage: &UsageView{
+		Fleet:       rows,
+		FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: rows}, {Kind: usage.KindMetered, Usage: rows}},
+		Accounts: []AccountUsage{
+			{Key: "openai@" + aHome, Provider: "openai", Kind: usage.KindSubscription, Workers: []WorkerUsage{{Session: "s", Handle: "w", Usage: rows}}},
+			{Key: "openai@" + bHome, Provider: "openai", Kind: usage.KindMetered, Workers: []WorkerUsage{{Session: "s", Handle: "w", Usage: rows}}},
+		},
+	}}
+	page := buildCostPage(publicPathModel(model).Usage, model.GeneratedAt)
+	if len(page.Seats) != 2 {
+		t.Fatalf("same-basename accounts merged into %d seat rows", len(page.Seats))
+	}
+	for _, key := range []string{aKey, bKey} {
+		path := filepath.Join(t.TempDir(), "board.json")
+		body := fmt.Sprintf(`{"usage":{"accounts":{%q:{"kind":"metered"}}}}`, key)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		settings, err := usage.LoadSettings(path, t.TempDir())
+		if err != nil || len(settings.Warnings) != 0 || settings.Config.Accounts[key].Kind != usage.KindMetered {
+			t.Fatalf("printed key %q is not configurable: %+v %v", key, settings, err)
+		}
+	}
+	report := &usage.Report{Accounts: []usage.Account{{Harness: usage.Codex, Provider: "openai", Home: aHome}}, Declared: map[string]usage.AccountConfig{aKey: {Kind: usage.KindMetered}}}
+	applyDeclarations(report)
+	if got := report.Accounts[0].Kind; got != usage.KindMetered {
+		t.Fatalf("opaque declaration did not reach its private home: %q", got)
+	}
+	inside := filepath.Join(userHome, "work", ".codex")
+	printed := publicAccountKey("openai@" + inside)
+	path := filepath.Join(t.TempDir(), "board.json")
+	body := fmt.Sprintf(`{"usage":{"accounts":{%q:{"kind":"metered"}}}}`, printed)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := usage.LoadSettings(path, userHome)
+	raw := usage.AccountKey("", "openai", inside, "")
+	if err != nil || len(settings.Warnings) != 0 || settings.Config.Accounts[raw].Kind != usage.KindMetered {
+		t.Fatalf("home-relative key %q is not configurable: %+v %v", printed, settings, err)
+	}
+}
+
+func TestPublicAccountNearCapLabelsPrivateCheckOutput(t *testing.T) {
+	now := time.Now()
+	pct := 95.0
+	home := filepath.Join(t.TempDir(), "private-user", ".codex")
+	for _, key := range []string{"codex:" + home, "openai@" + home} {
+		model := Model{PublishedAt: now.Add(-time.Minute), Usage: &UsageView{Accounts: []AccountUsage{{
+			Key: key, Harness: usage.Codex, Limits: []usage.Limit{{Kind: "cap", Status: "fresh", AsOf: now.Add(-time.Minute), UsedPercent: &pct}},
+		}}}}
+		problems, err := Check(model, DefaultConfig(), now)
+		if err != nil || len(problems) != 1 {
+			t.Fatalf("near-cap Check = %+v, %v", problems, err)
+		}
+		if problems[0].Account != key {
+			t.Fatal("private Check lost its exact delivered-dedup key")
+		}
+		public := PublicProblems(problems)[0]
+		if public.Account != publicAccountKey(key) || strings.Contains(public.Account+public.Text, "private-user") {
+			t.Fatalf("public near-cap problem exposes its home: %+v", public)
+		}
 	}
 }
 

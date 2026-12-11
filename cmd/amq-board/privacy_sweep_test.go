@@ -178,6 +178,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		}
 	}
 	price := 1.25
+	nearCap := 95.0
 	row := board.Usage{Window: boardusage.Window7d, WindowFrom: now.Add(-time.Hour), WindowTo: now, In: 20, Out: 10, ListPriceUSD: &price, ListPriceKind: "table", AsOf: now}
 	models := []board.ModelUsage{{Model: "privacy-model", Harness: "pi", Usage: []board.Usage{row}}}
 	acquisition.Usage = &board.UsageView{
@@ -191,7 +192,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 			Workers: []board.WorkerUsage{{Session: "owner", Handle: "worker", Usage: []board.Usage{row}, Sessions: []string{nativeSession}}},
 		}, {
 			Key: "openai@" + legacyAccountHome, Harness: "codex", Provider: "openai", Label: "Legacy Codex",
-			Limits: []boardusage.Limit{{Kind: "unknown", Name: "legacy limit"}}, Other: []board.Usage{row}, OtherSessions: 1,
+			Limits: []boardusage.Limit{{Kind: "unknown", Name: "legacy limit"}, {Kind: "cap", Name: "legacy cap", Status: "fresh", AsOf: now.Add(-time.Minute), UsedPercent: &nearCap}}, Other: []board.Usage{row}, OtherSessions: 1,
 		}},
 	}
 	lead := "OWNER"

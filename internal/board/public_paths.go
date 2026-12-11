@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
 
 // ProjectLabel exposes the public project label to board commands. Raw paths
@@ -119,12 +121,30 @@ func publicAccountKey(key string) string {
 	}
 	for _, separator := range []string{"@", ":"} {
 		prefix, path, found := strings.Cut(key, separator)
-		if found && filepath.IsAbs(path) {
-			key = prefix + separator + projectLabel("", path)
-			break
+		if !found || !filepath.IsAbs(path) {
+			continue
 		}
+		provider := prefix
+		if separator == ":" {
+			provider = usage.ProviderForHarness(prefix)
+		}
+		label := ""
+		if home, err := os.UserHomeDir(); err == nil {
+			if rel, err := filepath.Rel(home, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				label = "~"
+				if rel != "." {
+					label += "/" + filepath.ToSlash(rel)
+				}
+			}
+		}
+		if label == "" || clean(label) != label {
+			key = usage.AccountHomeAlias(provider, path)
+		} else {
+			key = provider + "@" + label
+		}
+		break
 	}
-	return key + suffix
+	return clean(key + suffix)
 }
 
 // publicAccountKeyPaths labels display keys while retaining the private

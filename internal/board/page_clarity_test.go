@@ -124,7 +124,7 @@ func TestPageClarityRoundTwo(t *testing.T) {
 	if strings.Count(source, detail) != 1 || !strings.Contains(source, "<p>"+detail+"</p>") || strings.Contains(source, "<details><summary>Read details</summary>") {
 		t.Fatal("the only visible source gap is singular; the other occurrence is the embedded model")
 	}
-	const limit = "Claude h: other sessions"
+	limit := accountName(publicAccountKey("claude:/h")) + ": other sessions"
 	html = renderClarityPage(t, Model{Usage: &UsageView{Fleet: []Usage{{Window: usage.Window7d}}, Accounts: []AccountUsage{{Key: "claude:/h", Harness: usage.Claude, OtherSessions: 1}}}})
 	cost := html[before(html, `<section class="view view-cost"`):before(html, `<section class="view" id="view-history"`)]
 	floor := html[before(html, `<section class="view view-floor"`):before(html, `<section class="view view-cost"`)]

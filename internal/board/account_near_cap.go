@@ -53,7 +53,7 @@ func accountNearCap(m Model, now time.Time) []Problem {
 			Kind: ProblemAccountNearCap, Account: a.Key,
 			ResetsAt: l.ResetsAt,
 			Text: fmt.Sprintf("account %s: %s of %s used (%s left)%s",
-				accountName(a.Key), used, total, nearCapLeftText(left), resets),
+				accountName(publicAccountKey(a.Key)), used, total, nearCapLeftText(left), resets),
 		})
 	}
 	return out

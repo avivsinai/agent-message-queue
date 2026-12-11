@@ -755,11 +755,14 @@ func amount(s string) string {
 }
 
 func accountName(key string) string {
-	harness, home, _ := strings.Cut(key, ":")
+	harness, home, byHome := strings.Cut(key, "@")
+	if !byHome {
+		harness, home, _ = strings.Cut(key, ":")
+	}
 	switch harness {
-	case usage.Claude:
+	case usage.Claude, "anthropic":
 		harness = "Claude"
-	case usage.Codex:
+	case usage.Codex, "openai":
 		harness = "Codex"
 	case usage.Pi:
 		harness = "pi"

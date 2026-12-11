@@ -52,6 +52,7 @@ func PublicProblems(problems []Problem) []Problem {
 	out := append([]Problem{}, problems...)
 	for i := range out {
 		out[i].Request = PublicMessageKey(out[i].Request)
+		out[i].Account = publicAccountKey(out[i].Account)
 	}
 	return out
 }
