@@ -107,6 +107,8 @@ func readShutdown(dir, ref, generation string) ShutdownResult {
 				reason = "stop_preconditions_unproven"
 			}
 			return ShutdownResult{Reason: reason, Err: fmt.Errorf("pi bridge refused shutdown (%s): %s", ev.Reason, ev.Error)}
+		case "failed", "cancelled", "uncertain":
+			return ShutdownResult{Reason: "stop_indeterminate", Err: fmt.Errorf("pi bridge published unexpected shutdown terminal %q", ev.Event)}
 		}
 	}
 	return ShutdownResult{}

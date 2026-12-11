@@ -1303,7 +1303,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 function shutdownRefusal(b: Bridge, ref: string, req: Record<string, unknown>): EventFields | null {
 	const refuse = (reason: string, error: string): EventFields => ({ event: "refused", reason, error });
 	if (req.protocol !== PROTOCOL || req.ref !== ref || req.kind !== "shutdown") return refuse("invalid", "invalid shutdown request");
-	if (req.bridge_revision !== SHUTDOWN_REVISION || req.bridge_revision > BRIDGE_REVISION) return refuse("revision", `shutdown needs bridge_revision ${SHUTDOWN_REVISION}`);
+	if (typeof req.bridge_revision !== "number" || req.bridge_revision < SHUTDOWN_REVISION || req.bridge_revision > BRIDGE_REVISION) return refuse("revision", `shutdown needs bridge_revision ${SHUTDOWN_REVISION} or later`);
 	if (req.session_generation !== b.generation) return refuse("generation", "session_generation does not match the live bridge generation");
 	const deadline = typeof req.not_after === "string" ? Date.parse(req.not_after) : NaN;
 	if (!Number.isFinite(deadline)) return refuse("invalid", "not_after is not an RFC 3339 time");
@@ -1768,6 +1768,12 @@ function discover(b: Bridge): void {
 		const ref = m[1];
 		listed.add(ref);
 		if (b.handled.has(ref) || b.pending.has(ref)) continue;
+		try {
+			const request = JSON.parse(fs.readFileSync(path.join(reqDir, name), "utf8"));
+			if (request?.kind === "shutdown") continue;
+		} catch {
+			// Ordinary examination reports an unreadable request invalid.
+		}
 		const receipt = exists(path.join(b.dir, "receipts", `${ref}.json`));
 		if (receipt || hasTerminal(b.dir, ref)) {
 			if (receipt && later) b.orphans?.add(ref);

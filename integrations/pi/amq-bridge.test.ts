@@ -3010,7 +3010,12 @@ test("conditional shutdown refuses an expired request without stopping pi", asyn
 			not_after: new Date(Date.now() - 1_000).toISOString(),
 		});
 		await h.waitFor(() => h.events(REF).some((e) => e.event === "refused"));
+		// Ordinary discovery must not reinterpret a shutdown refusal as an
+		// invalid prompt and overwrite the shutdown exchange (PR #2253 review).
+		await h.emit("agent_end");
+		await new Promise((resolve) => setTimeout(resolve, 300));
 		assert.equal(h.state.shutdowns, 0);
+		assert.equal(h.events(REF).length, 1);
 		assert.equal(h.events(REF).at(-1)?.reason, "expired");
 		assert.equal(h.hasReceipt(REF), false);
 	} finally { await h.done(); }

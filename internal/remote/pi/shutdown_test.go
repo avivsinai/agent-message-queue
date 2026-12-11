@@ -69,6 +69,28 @@ func TestShutdownAcceptsMatchingTerminalEvidence(t *testing.T) {
 	}
 }
 
+func TestShutdownUnexpectedTerminalIsIndeterminate(t *testing.T) {
+	root := t.TempDir()
+	ref := protocol.EncodeRef("amq-launch", "pi-shutdown", "4e357c5d-876b-453b-b521-cce00a49c6ad")
+	generation := "4e357c5d-876b-453b-b521-cce00a49c6ad"
+	dir := bridgePath(root, "seat", piWire)
+	event := shutdownEvent{Protocol: piWire.protocol, Ref: ref, Event: "uncertain", Kind: "shutdown", SessionGeneration: generation}
+	data, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "events"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "events", ref+".jsonl"), append(data, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := readShutdown(dir, ref, generation)
+	if result.Reason != "stop_indeterminate" {
+		t.Fatalf("result = %+v", result)
+	}
+}
+
 func TestShutdownExpiredRequestProducesNoTerminalProof(t *testing.T) {
 	root := t.TempDir()
 	dir := bridgePath(root, "seat", piWire)

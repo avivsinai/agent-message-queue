@@ -201,8 +201,8 @@ func (p *closeStopPlan) Apply(
 				if state != launch.LeaseValid {
 					return item.handle, "stop_indeterminate", fmt.Errorf("process exit for %s could not be verified (%s)", item.handle, why)
 				}
-				if ctx != nil && ctx.Err() != nil {
-					return item.handle, "stop_timed_out", fmt.Errorf("pi seat %s has not exited: %w", item.handle, ctx.Err())
+				if (ctx != nil && ctx.Err() != nil) || !time.Now().Before(deadline) {
+					return item.handle, "stop_timed_out", fmt.Errorf("pi seat %s has not exited before the stop deadline", item.handle)
 				}
 				if ctx != nil {
 					select {
