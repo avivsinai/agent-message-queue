@@ -269,6 +269,9 @@ func TestClaudeUnboundListKeepsOnlyPrivateNativeIdentity(t *testing.T) {
 	if !ok || scope.Complete {
 		t.Fatalf("private scope does not retain the unbound list for resolution: %+v", result.NativeScopes)
 	}
+	if len(result.UnboundClaudeLists) != 1 || result.UnboundClaudeLists[0].Home != home || result.UnboundClaudeLists[0].List != list {
+		t.Fatalf("fresh reader did not produce structured unbound evidence: %+v", result.UnboundClaudeLists)
+	}
 }
 
 // amq-board showed claude-tasks degraded on the owner's Mac (2026-10-29):

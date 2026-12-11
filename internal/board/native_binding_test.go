@@ -21,9 +21,10 @@ func commitUnboundClaudeList(t *testing.T, store Store, projectID, home, list st
 	err := store.Commit(context.Background(), Acquisition{ProjectID: projectID, Input: Input{Results: []NamedResult{{
 		Name: claudeTasksSource,
 		Result: Result{
-			Status:       StatusOK,
-			NativeScopes: map[string]NativeScope{key: {Complete: false}},
-			Coverage:     Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(home, list)},
+			Status:             StatusOK,
+			NativeScopes:       map[string]NativeScope{key: {Complete: false}},
+			UnboundClaudeLists: []ClaudeUnboundList{{Home: home, List: list}},
+			Coverage:           Coverage{Unresolved: 1, Detail: UnboundClaudeListGap(home, list)},
 		},
 	}}}})
 	if err != nil {
@@ -243,6 +244,9 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 	snapshot.Input.Results = append(snapshot.Input.Results, legacy.Input.Results[0])
 	snapshot.ClaudeLists = legacy.ClaudeLists
 	index := len(snapshot.Input.Results) - 1
+	home := legacy.Input.Results[0].Result.Namespace
+	unboundList := "61111111-2222-4333-8444-555555555555"
+	snapshot.Input.Results[index].Result.NativeScopes[ClaudeListKey(home, unboundList)] = NativeScope{Complete: false}
 	snapshot.Input.Results[index].Result.Coverage.Detail += "; future Claude detail 61111111-2222-4333-8444-555555555555"
 	privateResult := snapshot.Input.Results[index].Result
 	privateBindings, err := json.Marshal(snapshot.ClaudeLists)
@@ -260,12 +264,12 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 			public = src
 		}
 	}
-	home := legacy.Input.Results[0].Result.Namespace
-	if !strings.Contains(public.Coverage.Detail, legacyClaudePublicDetail) || !strings.Contains(public.Detail, "Claude task lists unreadable") || strings.Contains(public.Detail, "permission denied") {
+	wantUnbound := UnboundClaudeListGap(home, unboundList)
+	if !strings.Contains(public.Coverage.Detail, wantUnbound) || !strings.Contains(public.Coverage.Detail, legacyClaudePublicDetail) || !strings.Contains(public.Detail, "Claude task lists unreadable") || strings.Contains(public.Detail, "permission denied") {
 		t.Fatalf("legacy Claude projection is not safely converted: %+v", public)
 	}
 	if steps, _ := ownerSteps(public); len(steps) != 0 {
-		t.Fatalf("legacy unbound list without a private scope offered an unusable command: %+v", steps)
+		t.Fatalf("legacy text with a known private scope offered a bind command: %+v", steps)
 	}
 	sanitizedResult := publicClaudeResult(snapshot, snapshot.Input.Results[index])
 	if again := publicClaudeResult(snapshot, sanitizedResult); !reflect.DeepEqual(again, sanitizedResult) {
@@ -315,6 +319,9 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 			if bytes.Contains(body, []byte(value)) {
 				t.Errorf("%s publishes legacy value %q", name, value)
 			}
+		}
+		if bytes.Contains(body, []byte("bind-claude-list")) {
+			t.Errorf("%s derives a bind action from legacy display text", name)
 		}
 	}
 	projections := []struct {

@@ -172,30 +172,21 @@ func ownerSteps(s SourceView) (steps []ownerStep, noStep bool) {
 		return []ownerStep{{Text: "Install sqlite3"}}, false
 	}
 	known := s.Status == StatusOK
-	for _, part := range strings.Split(s.Coverage.Detail, "; ") {
-		if rest, ok := strings.CutPrefix(part, unboundClaudeListPrefix); ok {
-			list, home, _ := strings.Cut(rest, " in ")
-			// The gap is joined text: a home or list that holds a separator
-			// cannot be read back exactly, so it gets no command.
-			if action, ok := BindClaudeList(home, list); ok && unambiguousGapField(home) && unambiguousGapField(list) {
-				action.Command = projectCommand(s.baseRoot, "", "", action.Argv)
-				action.project = true
-				steps = append(steps, ownerStep{Command: &action})
-			} else {
-				// An unbound list needs the owner even when no safe command can name it.
-				known = false
-			}
-			continue
+	for _, unbound := range s.unboundClaudeLists {
+		if action, ok := BindClaudeList(unbound.Home, unbound.List); ok {
+			action.Command = projectCommand(s.baseRoot, "", "", action.Argv)
+			action.project = true
+			steps = append(steps, ownerStep{Command: &action})
+		} else {
+			known = false
 		}
-		if strings.HasPrefix(part, BoundClaudeListMissingGap) {
+	}
+	// Coverage is display text. It never creates an owner mutation, including
+	// when a legacy publication happens to match a private native scope.
+	for _, part := range strings.Split(s.Coverage.Detail, "; ") {
+		if strings.HasPrefix(part, unboundClaudeListPrefix) || strings.HasPrefix(part, BoundClaudeListMissingGap) {
 			known = false
 		}
 	}
 	return steps, known && len(steps) == 0
-}
-
-// unambiguousGapField reports that a value holds neither the "; " that joins
-// gaps nor the " in " that joins a list to its home.
-func unambiguousGapField(v string) bool {
-	return !strings.Contains(v, ";") && !strings.Contains(v, " in ")
 }

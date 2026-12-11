@@ -129,6 +129,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 		if !bound && !claudeDefaultList(ctx, home, list, worktrees, budget) {
 			// Keep the raw key private so an opaque remedy can resolve the list.
 			result.NativeScopes[key] = board.NativeScope{Complete: false}
+			result.UnboundClaudeLists = append(result.UnboundClaudeLists, board.ClaudeUnboundList{Home: home, List: list})
 			gap(board.UnboundClaudeListGap(home, list))
 			continue
 		}
@@ -356,6 +357,7 @@ func (source ClaudeTasks) Read(ctx context.Context, env board.Env) board.Result 
 		}
 		next := (ClaudeTasks{Home: home, Bindings: source.Bindings}).readHome(ctx, env, budget)
 		result.Items = append(result.Items, next.Items...)
+		result.UnboundClaudeLists = append(result.UnboundClaudeLists, next.UnboundClaudeLists...)
 		for key, scope := range next.NativeScopes {
 			result.NativeScopes[key] = scope
 		}

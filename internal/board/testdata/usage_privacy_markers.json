@@ -201,6 +201,8 @@
     "Snapshot.Input.Results[0].Result.Roster[1].PresenceStatus": false,
     "Snapshot.Input.Results[0].Result.Roster[1].Role": false,
     "Snapshot.Input.Results[0].Result.Roster[1].Session": false,
+    "Snapshot.Input.Results[0].Result.UnboundClaudeLists[0].Home": false,
+    "Snapshot.Input.Results[0].Result.UnboundClaudeLists[0].List": false,
     "Snapshot.Input.Results[0].Result.Status": true,
     "Snapshot.Input.Results[0].Result.Version": true,
     "Snapshot.Input.Version": false,

@@ -219,11 +219,11 @@ func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 	}{
 		{"beads", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 238, Detail: "238 mentioned bead ids over the lookup cap"}},
 			`<span class="gap"><span class="gap-name">beads</span> partly read</span></summary><div class="coverage-body"><div class="coverage-gap"><p><span class="gap-name">beads</span> partly read: 238 mentioned bead ids over the lookup cap.</p></div><p>Nothing for you to do.</p>` + sources},
-		{"claude-tasks", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap("/h/.claude", "team-a")}},
+		{"claude-tasks", Result{Status: StatusOK, UnboundClaudeLists: []ClaudeUnboundList{{Home: "/h/.claude", List: "team-a"}}, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap("/h/.claude", "team-a")}},
 			bindStep("/h/.claude", "team-a")},
 		// Opaque fields keep a home containing the old text separator from
 		// corrupting the copy-ready command.
-		{"claude-tasks", Result{Status: StatusOK, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap("/h in alias", "team-a")}},
+		{"claude-tasks", Result{Status: StatusOK, UnboundClaudeLists: []ClaudeUnboundList{{Home: "/h in alias", List: "team-a"}}, Coverage: Coverage{Unresolved: 1, Detail: UnboundClaudeListGap("/h in alias", "team-a")}},
 			bindStep("/h in alias", "team-a")},
 		{"codex-goals", Result{Status: StatusUnavailable, Detail: SQLite3Missing},
 			`<p><span class="gap-name">codex-goals</span> unavailable.</p><p>Install sqlite3.</p></div>` + sources},
