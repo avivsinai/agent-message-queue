@@ -67,7 +67,7 @@ run_case() {
   [[ "$(wc -l <"$case_dir/state/npx.log" | tr -d ' ')" == "1" ]] ||
     fail "$name did not call skild publish exactly once"
   if [[ -n "$expected_curl_calls" ]]; then
-    [[ "$(wc -l <"$case_dir/state/curl.log" | tr -d ' ')" == "$expected_curl_calls" ]] ||
+    [[ ! -f "$case_dir/state/curl.log" ]] || [[ "$(wc -l <"$case_dir/state/curl.log" | tr -d ' ')" == "$expected_curl_calls" ]] ||
       fail "$name made an unexpected number of registry calls"
   fi
 }
@@ -86,7 +86,12 @@ mkdir -p "$FAKE_STATE_DIR"
 printf '%q ' "$@" >>"$FAKE_STATE_DIR/npx.log"
 printf '\n' >>"$FAKE_STATE_DIR/npx.log"
 case "$FAKE_PUBLISH_MODE" in
-  fresh) echo "published" ;;
+  fresh)
+    echo '{"ok":true,"name":"@avivsinai/amq-spec","version":"0.57.0","integrity":"sha256:test"}'
+    ;;
+  unconfirmed)
+    echo '{"ok":true,"status":"pending"}'
+    ;;
   exists)
     echo "Publish failed (409)"
     echo '{"ok":false,"error":"Version already exists."}'
@@ -239,6 +244,12 @@ run_case fresh fresh fresh success "" 3
 grep -Fq -- '--name @avivsinai/amq-spec ' "$TEST_ROOT/fresh/state/npx.log" ||
   fail "publish did not specify the canonical skill name"
 run_case version_exists exists exists success "" 3
+# Live run 48819715366 hid the registry body and verified an unconfirmed publish.
+run_case unconfirmed_publish delayed-visibility unconfirmed failure "" 0
+grep -Fq '{"ok":true,"status":"pending"}' "$TEST_ROOT/unconfirmed_publish/stdout" ||
+  fail "unconfirmed publish hid the registry response"
+grep -Fq 'publish did not report a stored version' "$TEST_ROOT/unconfirmed_publish/stderr" ||
+  fail "unconfirmed publish did not fail before verification"
 run_case wrong_alias_409 wrong-alias exists failure "" 2
 run_case wrong_conflict_409 wrong-conflict exists failure spec 2
 run_case target_has_other_alias target-alias exists failure spec 4

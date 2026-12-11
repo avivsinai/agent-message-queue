@@ -339,14 +339,24 @@ for dir in "$SKILLS_DIR"/*/; do
   TEMP_OUTPUT_FILE=$output_file
 
   echo "Publishing $canonical@$VERSION"
-  if "$NPX_BIN" skild publish --dir "$dir" --name "$canonical" --skill-version "$VERSION" >"$output_file" 2>&1; then
+  if "$NPX_BIN" skild publish --json --dir "$dir" --name "$canonical" --skill-version "$VERSION" >"$output_file" 2>&1; then
+    sed -n '1,80p' "$output_file"
+    jq -e --arg canonical "$canonical" --arg version "$VERSION" '
+      type == "object" and
+      .ok == true and
+      .name == $canonical and
+      .version == $version and
+      (.integrity | type == "string" and length > 0)
+    ' >/dev/null 2>&1 <"$output_file" || {
+      echo "ERROR: publish did not report a stored version for $canonical@$VERSION" >&2
+      exit 1
+    }
     echo "Published $canonical@$VERSION"
   elif grep -Fqx '{"ok":false,"error":"Version already exists."}' "$output_file"; then
     echo "$canonical@$VERSION already exists"
   else
     echo "Publish failed for $canonical@$VERSION" >&2
     sed -n '1,80p' "$output_file" >&2
-    rm -f "$output_file"
     exit 1
   fi
   rm -f "$output_file"
