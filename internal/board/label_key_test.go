@@ -22,11 +22,6 @@ func withTestLabelKeyModel(m Model) Model {
 	return m
 }
 
-func withTestLabelKeySnapshot(s Snapshot) Snapshot {
-	s.labelKey = testLabelKey
-	return s
-}
-
 func TestMain(m *testing.M) {
 	key, err := loadBoardLabelKey()
 	if err != nil {
