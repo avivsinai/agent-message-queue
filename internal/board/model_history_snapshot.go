@@ -30,7 +30,10 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		history.Report.Window.UnknownCode = "history_incomplete"
 	}
 	var events []modelEvent
-	seenMessages := map[string]bool{}
+	type messageIdentity struct {
+		namespace, root, id string
+	}
+	seenMessages := map[messageIdentity]bool{}
 	seen, unmatched := 0, 0
 	keys := make([]string, 0, len(s.Messages))
 	for key := range s.Messages {
@@ -50,10 +53,11 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 		}
 		// Later review events can settle an in-window task. They are not
 		// source events in the report window or part of its unmatched rate.
-		if !modelEventCandidate(message) || seenMessages[message.ID] {
+		identity := messageIdentity{namespace: message.Namespace, root: modelMessageRoot(message), id: message.ID}
+		if !modelEventCandidate(message) || seenMessages[identity] {
 			continue
 		}
-		seenMessages[message.ID] = true
+		seenMessages[identity] = true
 		inWindow := at.Before(until) && !at.Before(since)
 		if inWindow {
 			seen++
@@ -70,6 +74,9 @@ func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
 			}
 			continue
 		}
+		event.namespace = message.Namespace
+		event.root = modelMessageRoot(message)
+		event.scopes = modelMessageScopes(message)
 		events = append(events, event)
 	}
 	if len(s.Messages) == 0 && baseline.IsZero() && s.modelHistorySourceComplete() {
@@ -193,6 +200,7 @@ type modelTaskProjection struct {
 	task                ModelTask
 	attribution         ModelAttribution
 	deliveries          []modelDelivery
+	fixOf               modelTaskKey
 	claimKeys           map[string]bool
 	reviews             []modelReview
 	cycles              map[modelReviewCycle]string
@@ -204,47 +212,89 @@ type modelTaskProjection struct {
 	hadFix, hadTakeover bool
 }
 
-func newModelTaskProjection(id string) *modelTaskProjection {
+func newModelTaskProjection(key modelTaskKey) *modelTaskProjection {
 	return &modelTaskProjection{
-		task:        ModelTask{Task: id, ModelStatus: ModelUnknown, ModelReason: "delivery_missing", Cost: ModelCost{Status: "unavailable"}},
+		task:        ModelTask{Task: key.task, key: key, ModelStatus: ModelUnknown, ModelReason: "delivery_missing", Cost: ModelCost{Status: "unavailable"}},
 		attribution: ModelAttribution{Status: ModelUnknown, Reason: "delivery_missing"},
 		claimKeys:   map[string]bool{}, cycles: map[modelReviewCycle]string{},
 	}
 }
 
+func ensureModelTaskProjection(byID map[modelTaskKey]*modelTaskProjection, key modelTaskKey) *modelTaskProjection {
+	if projection := byID[key]; projection != nil {
+		return projection
+	}
+	projection := newModelTaskProjection(key)
+	byID[key] = projection
+	return projection
+}
+
+func modelEventJoinScopes(event modelEvent) []modelEventScope {
+	if len(event.scopes) > 0 {
+		return event.scopes
+	}
+	root := event.root
+	if root == "" {
+		root = event.namespace
+	}
+	return []modelEventScope{{root: root}}
+}
+
+func joinedModelTaskProjection(byID map[modelTaskKey]*modelTaskProjection, retained map[modelTaskKey]bool, event modelEvent, late, requireSHA bool) *modelTaskProjection {
+	for _, scope := range modelEventJoinScopes(event) {
+		key := modelTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
+		projection := byID[key]
+		if projection == nil || late && !retained[key] && !retained[projection.fixOf] {
+			continue
+		}
+		if requireSHA && (projection.task.SHA == nil || event.sha != *projection.task.SHA) {
+			continue
+		}
+		return projection
+	}
+	return nil
+}
+
 func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, covered bool) ([]ModelTask, []ModelFinding, []retroReviewCycle) {
-	retained := map[string]bool{}
+	retained := map[modelTaskKey]bool{}
 	for _, event := range events {
 		if event.kind == modelEventDelivered && event.fixOf == "" && modelTimeInWindow(event.at, window) {
-			retained[event.task] = true
+			retained[event.taskKey()] = true
 		}
 	}
-	byID := map[string]*modelTaskProjection{}
+	byID := map[modelTaskKey]*modelTaskProjection{}
 	for _, event := range events {
-		// Later evidence belongs only to the delivery cohort and its fix
-		// lineages. A later new delivery cannot enter the earlier cohort.
-		if !event.at.Before(window.Until) && !retained[event.task] && !retained[event.fixOf] {
+		// Later non-review evidence belongs only to the delivery cohort and
+		// its fix lineages. Late reviews are checked against each candidate
+		// projection below, so another session's lineage cannot admit them.
+		late := !event.at.Before(window.Until)
+		if late && event.kind != modelEventReviewed && event.kind != modelEventAudited && !retained[event.taskKey()] && !retained[event.keyForTask(event.fixOf)] {
 			continue
 		}
 		if event.kind == modelEventFixOf {
 			s.noteModelEscape(byID, event)
 			continue
 		}
-		projection := byID[event.task]
-		if projection == nil {
-			projection = newModelTaskProjection(event.task)
-			byID[event.task] = projection
-		}
-		switch event.kind {
-		case modelEventAudited:
-			if projection.task.SHA != nil && event.sha == *projection.task.SHA {
-				projection.task.Audited = true
+		if event.kind == modelEventReviewed || event.kind == modelEventAudited {
+			projection := joinedModelTaskProjection(byID, retained, event, late, event.kind == modelEventAudited)
+			if projection != nil {
+				if event.kind == modelEventReviewed {
+					projection.noteModelReview(s, event)
+				} else {
+					projection.task.Audited = true
+				}
+			} else if !late {
+				// No existing delivery has a copy of this evidence. Preserve the
+				// order diagnosis in its canonical session only.
+				projection = ensureModelTaskProjection(byID, event.taskKey())
+				if event.kind == modelEventReviewed {
+					projection.noteModelReview(s, event)
+				}
 			}
-		case modelEventDelivered:
-			s.noteModelDelivery(byID, projection, event)
-		case modelEventReviewed:
-			projection.noteModelReview(s, event)
+			continue
 		}
+		projection := ensureModelTaskProjection(byID, event.taskKey())
+		s.noteModelDelivery(byID, projection, event)
 	}
 	projections := make([]*modelTaskProjection, 0, len(byID))
 	for _, projection := range byID {
@@ -262,7 +312,17 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 		if a != nil && b != nil && !a.Equal(*b) {
 			return a.Before(*b)
 		}
-		return projections[i].task.Task < projections[j].task.Task
+		if projections[i].task.Task != projections[j].task.Task {
+			return projections[i].task.Task < projections[j].task.Task
+		}
+		aKey, bKey := projections[i].task.key, projections[j].task.key
+		if aKey.namespace != bKey.namespace {
+			return aKey.namespace < bKey.namespace
+		}
+		if aKey.root != bKey.root {
+			return aKey.root < bKey.root
+		}
+		return aKey.session < bKey.session
 	})
 	tasks := make([]ModelTask, 0, len(projections))
 	var findings []ModelFinding
@@ -285,7 +345,7 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 					ModelReason: projection.task.ModelReason, LeadModel: review.reviewer.Model, LeadModelStatus: review.reviewer.Status,
 					Miss: tag.miss, MsgID: review.event.messageID, Round: review.event.round, Severity: tag.severity,
 					InBrief: &inBrief, Lead: review.event.seat.Handle, ReviewedAt: &at,
-					delivery: review.cycle.delivery, verdict: review.event.verdict,
+					key: projection.task.key, delivery: review.cycle.delivery, verdict: review.event.verdict,
 				})
 			}
 		}
@@ -299,22 +359,19 @@ func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, c
 	return tasks, findings, reviewCycles
 }
 
-func (s Snapshot) noteModelEscape(byID map[string]*modelTaskProjection, event modelEvent) {
+func (s Snapshot) noteModelEscape(byID map[modelTaskKey]*modelTaskProjection, event modelEvent) {
 	if event.fixOf == "" {
 		return
 	}
-	original := byID[event.fixOf]
-	if original == nil {
-		original = newModelTaskProjection(event.fixOf)
-		byID[event.fixOf] = original
-	}
+	original := ensureModelTaskProjection(byID, event.keyForTask(event.fixOf))
 	original.escaped = true
 	if len(original.deliveries) == 0 || !original.deliveries[0].event.at.Before(event.at) {
 		original.markOrderUnknown("original_delivery_missing")
 	}
 }
 
-func (s Snapshot) noteModelDelivery(byID map[string]*modelTaskProjection, projection *modelTaskProjection, event modelEvent) {
+func (s Snapshot) noteModelDelivery(byID map[modelTaskKey]*modelTaskProjection, projection *modelTaskProjection, event modelEvent) {
+	projection.fixOf = event.keyForTask(event.fixOf)
 	if event.fixOf != "" {
 		s.noteModelEscape(byID, event)
 	}
@@ -329,6 +386,7 @@ func (s Snapshot) noteModelDelivery(byID map[string]*modelTaskProjection, projec
 		projection.task.SHA = modelStringPointer(event.sha)
 		projection.task.Size = event.size
 		projection.task.Seat = event.seat.Handle
+		projection.task.seatRoot = event.root
 		projection.attribution = s.ModelAt(event.seat, event.at)
 		projection.claimAttribution()
 	} else if event.at.Equal(projection.deliveries[0].event.at) {
@@ -381,6 +439,7 @@ func (projection *modelTaskProjection) noteModelReview(s Snapshot, event modelEv
 			if projection.task.FirstVerdict == nil {
 				projection.task.FirstVerdict = modelStringPointer(event.verdict)
 				projection.task.Lead = modelStringPointer(event.seat.Handle)
+				projection.task.leadRoot = event.root
 			}
 			projection.cycles[review.cycle] = event.verdict
 		}
@@ -509,7 +568,7 @@ func aggregateModelQuality(history ModelHistory) []ModelQuality {
 			continue
 		}
 		for _, task := range history.Tasks {
-			if task.Task != finding.Task || task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, history.Report.Window) || !modelTaskSettled(task) || task.Model != finding.Model || task.ModelStatus != finding.ModelStatus {
+			if task.Task != finding.Task || task.key != finding.key || task.DeliveredAt == nil || !modelTimeInWindow(*task.DeliveredAt, history.Report.Window) || !modelTaskSettled(task) || task.Model != finding.Model || task.ModelStatus != finding.ModelStatus {
 				continue
 			}
 			key := NormalizeModelID(task.Model) + "\x00" + task.Team
@@ -561,7 +620,7 @@ func (group *modelQualityAggregate) addTask(task ModelTask) {
 }
 
 func (group *modelQualityAggregate) addFinding(finding ModelFinding, task ModelTask) {
-	key := fmt.Sprintf("%s\x00%d\x00%d\x00%s", finding.Task, finding.delivery, finding.Round, finding.Miss)
+	key := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%d\x00%d\x00%s", finding.key.namespace, finding.key.root, finding.key.session, finding.Task, finding.delivery, finding.Round, finding.Miss)
 	if group.seenFindings[key] {
 		return
 	}

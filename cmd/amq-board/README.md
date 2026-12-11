@@ -721,6 +721,16 @@ The window's coverage and the unmatched-message rate stay visible above the
 table. A null rate or unavailable cost displays **unavailable**, never zero;
 a partial cost is marked as a lower bound.
 
+Task evidence joins only within its native session root and actual message
+copies. Equal task and message IDs in another session stay separate. Reviews
+and audits use the same scoped join. An audit also requires an exact SHA and
+marks at most one delivery. Unmatched in-window evidence keeps a canonical
+order diagnosis. An unmatched review retains reviewer evidence but verifies
+no commit. A `fix-of` resolves only within its own scope. If the original has no
+earlier delivery there, a scoped placeholder retains the escape and
+`original_delivery_missing`; it never changes another session. Session roots
+and reviewer owner roots never enter public JSON.
+
 Use `amq-board --view models` for the same data as text or add `--json` for
 the typed report nested under `models`, with the report schema preserved.
 Empty lists remain `[]`. The HTML view uses the report attached by the
