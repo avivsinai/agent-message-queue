@@ -674,8 +674,10 @@ func zapReportOmissions(ctx context.Context, repoRoot string, worktrees []string
 		if i < len(worktrees) {
 			wtPath = worktrees[i]
 		}
-		// Report AMQ root subtrees that export excludes.
-		for _, root := range zapFindAMQRoots(wtPath) {
+		// Report AMQ root subtrees that export excludes. An AMQ root
+		// that is also git-ignored is listed once (as AMQ root), not twice.
+		amqRoots := zapFindAMQRoots(wtPath)
+		for _, root := range amqRoots {
 			add("%s: AMQ root %s does not move", entry.Path, root)
 		}
 		ignored, err := zapIgnoredPaths(ctx, wtPath)
@@ -683,6 +685,11 @@ func zapReportOmissions(ctx context.Context, repoRoot string, worktrees []string
 			return nil, err
 		}
 		for _, path := range ignored {
+			// Suppress the ignored entry when the same path is already
+			// reported as an AMQ root.
+			if zapUnderAMQRoot(path, amqRoots) {
+				continue
+			}
 			add("%s: ignored path %s does not move", entry.Path, path)
 		}
 	}

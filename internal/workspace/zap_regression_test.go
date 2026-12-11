@@ -160,13 +160,15 @@ func TestZapImportRefusesMismatchedOIDLength(t *testing.T) {
 	}
 }
 
-// TestZapExportOmitsAlternateAMQRoot proves that an alternate AMQ root
-// subtree (meta/config.json + agents/) is excluded from the export.
+// TestZapExportOmitsAlternateAMQRoot proves that alternate AMQ root
+// subtrees (meta/config.json + agents/) are excluded from the export,
+// that the omission list names each root once, and that a git-ignored
+// AMQ root is listed as "AMQ root" only (not also as "ignored path").
 func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
 	ctx := zapTestContext(t)
 	repo := zapInitRepo(t)
 	wt := zapAddWorktree(t, repo, "altroot")
-	// Create an alternate AMQ root inside the worktree.
+	// Create a non-ignored AMQ root.
 	altDir := filepath.Join(wt, "altroot")
 	if err := os.MkdirAll(filepath.Join(altDir, "meta"), 0o755); err != nil {
 		t.Fatal(err)
@@ -176,6 +178,17 @@ func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
 	}
 	zapWrite(t, filepath.Join(altDir, "meta", "config.json"), "{}\n", 0o644)
 	zapWrite(t, filepath.Join(altDir, "agents", "bob", "inbox", "new", "m"), "msg\n", 0o644)
+	// Create a git-ignored AMQ root.
+	queueDir := filepath.Join(wt, "queue")
+	if err := os.MkdirAll(filepath.Join(queueDir, "meta"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(queueDir, "agents", "carol", "inbox", "new"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	zapWrite(t, filepath.Join(queueDir, "meta", "config.json"), "{}\n", 0o644)
+	zapWrite(t, filepath.Join(queueDir, "agents", "carol", "inbox", "new", "m"), "msg\n", 0o644)
+	zapWrite(t, filepath.Join(wt, ".gitignore"), "queue/\n", 0o644)
 	// Also create a normal file that must be exported.
 	if err := os.MkdirAll(filepath.Join(wt, "src", "agents"), 0o755); err != nil {
 		t.Fatal(err)
@@ -188,8 +201,8 @@ func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
 	}
 	manifest := zapReadManifest(t, artifact)
 	for _, f := range manifest.Worktrees[0].Files {
-		if strings.HasPrefix(f.Path, "altroot/") {
-			t.Fatalf("altroot path %q must not be exported", f.Path)
+		if strings.HasPrefix(f.Path, "altroot/") || strings.HasPrefix(f.Path, "queue/") {
+			t.Fatalf("AMQ root path %q must not be exported", f.Path)
 		}
 	}
 	// src/agents/x.go must NOT be omitted (it's not an AMQ root).
@@ -203,15 +216,21 @@ func TestZapExportOmitsAlternateAMQRoot(t *testing.T) {
 	if !found {
 		t.Fatal("src/agents/x.go must be exported (not an AMQ root)")
 	}
-	// The omission list must name the AMQ root as a worktree-relative path.
-	foundOmission := false
+	// Count omission entries by category.
+	amqRootCount := 0
+	ignoredQueueCount := 0
 	for _, line := range result.Omitted {
-		if strings.Contains(line, "altroot") && strings.Contains(line, "AMQ root") {
-			foundOmission = true
-			break
+		if strings.Contains(line, "AMQ root") {
+			amqRootCount++
+		}
+		if strings.Contains(line, "ignored path queue") {
+			ignoredQueueCount++
 		}
 	}
-	if !foundOmission {
-		t.Fatalf("omission list must name the AMQ root; got %v", result.Omitted)
+	if amqRootCount != 2 {
+		t.Fatalf("expected 2 AMQ root omissions, got %d: %v", amqRootCount, result.Omitted)
+	}
+	if ignoredQueueCount != 0 {
+		t.Fatalf("git-ignored AMQ root must not also appear as ignored path; got %d: %v", ignoredQueueCount, result.Omitted)
 	}
 }
