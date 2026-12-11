@@ -4,7 +4,6 @@ package main
 
 import (
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 	"time"
@@ -15,11 +14,7 @@ import (
 
 func TestDialExchangeBetweenDistinctPinnedRoots(t *testing.T) {
 	dir := t.TempDir()
-	bin := filepath.Join(dir, "amq-bridge")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build bridge: %v\n%s", err, output)
-	}
+	bin := buildBridgeBinary(t)
 	mac := newBridgeRoot(t, "codex")
 	linux := newBridgeRoot(t, "grok")
 	ensureHostID(t, mac, "mac")
