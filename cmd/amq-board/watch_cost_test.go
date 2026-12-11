@@ -23,8 +23,6 @@ import (
 func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 	t.Helper()
 	home := t.TempDir()
-	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, "claude-none"))
-	t.Setenv("CODEX_HOME", filepath.Join(home, "codex-none"))
 	root := filepath.Join(home, ".agent-mail")
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		t.Fatal(err)
@@ -55,7 +53,7 @@ func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 	if err = os.WriteFile(script, []byte(body), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	runner := execRunner{amqExe: script, amqEnv: []string{"HOME=" + home}, amqValidate: func(context.Context) error { return nil }}
+	runner := execRunner{amqExe: script, amqEnv: []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, "claude-none"), "CODEX_HOME=" + filepath.Join(home, "codex-none")}, amqValidate: func(context.Context) error { return nil }}
 	env := board.Env{Dir: home, Now: time.Now, Run: runner, LookPath: func(string) (string, error) { return "", errors.New("not installed") }}
 	cfg := board.DefaultFileConfig()
 	cfg.SourceGitHub = false

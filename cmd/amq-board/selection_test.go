@@ -14,6 +14,7 @@ import (
 )
 
 func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
+	t.Parallel()
 	record := board.Message{
 		ID: "untitled", Key: "/base#untitled", Kind: format.KindDecision,
 		From: "lead", Created: "2026-11-01T12:00:00Z",
@@ -50,6 +51,7 @@ func TestBoardDecisionsJSONWrapsAndPreservesEmptySubject(t *testing.T) {
 }
 
 func TestBoardModelsJSONPreservesReportSchema(t *testing.T) {
+	t.Parallel()
 	m := board.Model{Schema: board.Schema, Models: &board.ModelsReport{Schema: 1, Models: []board.ModelQuality{}}}
 	var out strings.Builder
 	if err := writeSelection(t.Context(), &out, board.Snapshot{}, m, "models", "", true); err != nil {
@@ -70,6 +72,7 @@ func TestBoardModelsJSONPreservesReportSchema(t *testing.T) {
 }
 
 func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 11, 1, 12, 0, 0, 0, time.UTC)
 	card := board.Card{ID: "pr-42", Title: "Fix startup", UpdatedAt: now}
 	m := board.Model{
@@ -188,6 +191,7 @@ func TestBoardViewShowsOnlyTheRequestedSection(t *testing.T) {
 
 // x36b.13: the published bead and forge identities could not be reopened with --task.
 func TestBoardTaskResolvesPublishedIDs(t *testing.T) {
+	t.Parallel()
 	bead, _ := board.Bead("agent-message-queue-m0ef")
 	forge, _ := board.GitHubRepoRef("avivsinai/agent-message-queue", 1664)
 	m := board.Model{Columns: []board.ColumnView{{Cards: []board.Card{{ID: "current", Aliases: []string{"tracker:42"}, Refs: []board.Ref{bead}}}}}, Forge: []board.Card{{ID: forge.String(), Refs: []board.Ref{forge}}},

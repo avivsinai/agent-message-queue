@@ -27,6 +27,7 @@ func (s *historyWriteRefusal) SaveHistoryView(data []byte) error {
 }
 
 func TestHistoryPublicationRecordsFailedWriteAndRecovery(t *testing.T) {
+	t.Parallel()
 	home, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

@@ -50,6 +50,7 @@ func ownerLaunchTestQuestion(action, id, generation string) board.AnswerRequest 
 }
 
 func TestDispatchOwnerLaunchCloseAndResume(t *testing.T) {
+	t.Parallel()
 	closePreview := `{"schema":"amq/launch-close/v1","session":"collab","generation":"generation-1","dry_run":true,"outcome":"would_close","exit_code":0}`
 	closedPreview := `{"schema":"amq/launch-close/v1","session":"collab","dry_run":true,"outcome":"already_closed","exit_code":0}`
 	for _, test := range []struct {
@@ -113,6 +114,7 @@ func TestDispatchOwnerLaunchCloseAndResume(t *testing.T) {
 }
 
 func TestOwnerLaunchPreflightRefusalDoesNotReserve(t *testing.T) {
+	t.Parallel()
 	store := board.Store{Dir: t.TempDir()}
 	q := ownerLaunchTestQuestion(board.ActionCloseSession, "A-0123456789af", "generation-1")
 	runner := &ownerLaunchFakeRunner{t: t, errs: map[string]error{
@@ -130,6 +132,7 @@ func TestOwnerLaunchPreflightRefusalDoesNotReserve(t *testing.T) {
 }
 
 func TestOwnerLaunchRefusesChangedGenerations(t *testing.T) {
+	t.Parallel()
 	for _, test := range []struct {
 		name, action, id string
 		replies          map[string][]byte
@@ -159,6 +162,7 @@ func TestOwnerLaunchRefusesChangedGenerations(t *testing.T) {
 }
 
 func TestOwnerLaunchRefusesResumeWithoutEverySavedConversation(t *testing.T) {
+	t.Parallel()
 	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-000000000013", "")
 	runner := &ownerLaunchFakeRunner{t: t, replies: map[string][]byte{
 		"amq launch close --session collab --dry-run --json": []byte(`{"schema":"amq/launch-close/v1","session":"collab","dry_run":true,"outcome":"already_closed","exit_code":0}`),
@@ -173,6 +177,7 @@ func TestOwnerLaunchRefusesResumeWithoutEverySavedConversation(t *testing.T) {
 }
 
 func TestOwnerLaunchLogsIndeterminateResult(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	q := ownerLaunchTestQuestion(board.ActionCloseSession, "A-000000000014", "selected")
 	if _, found, err := f.store.ReserveOwnerAction(q, board.OwnerActionPending); err != nil || found {
@@ -189,6 +194,7 @@ func TestOwnerLaunchLogsIndeterminateResult(t *testing.T) {
 }
 
 func TestOwnerLaunchUnexpectedOutcomeStaysIndeterminate(t *testing.T) {
+	t.Parallel()
 	store := board.Store{Dir: t.TempDir()}
 	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-0123456789b0", "generation-1")
 	apply := []string{"amq", "launch", "resume", "--session", "collab", "--if-generation", "generation-1", "--json"}
@@ -211,6 +217,7 @@ func TestOwnerLaunchUnexpectedOutcomeStaysIndeterminate(t *testing.T) {
 }
 
 func TestOwnerLaunchRebootPreviewRefusesFailedRunner(t *testing.T) {
+	t.Parallel()
 	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-0123456789b2", "generation-1")
 	key := "amq launch resume --session collab --if-generation generation-1 --dry-run --json"
 	runner := &ownerLaunchFakeRunner{t: t, replies: map[string][]byte{
@@ -222,6 +229,7 @@ func TestOwnerLaunchRebootPreviewRefusesFailedRunner(t *testing.T) {
 }
 
 func TestOwnerLaunchRejectsFreshSessionResume(t *testing.T) {
+	t.Parallel()
 	raw := json.RawMessage(`{"session":"collab","outcome":"created","aggregate_code":0,"agents":[{"code":0,"conversation_disposition":"fresh_after_stale"}]}`)
 	q := ownerLaunchTestQuestion(board.ActionResumeSession, "A-0123456789b1", "")
 	if outcome, err := checkOwnerLaunchSessionResumeResult(q)(raw, nil); err == nil || outcome != "" {

@@ -15,6 +15,7 @@ import (
 )
 
 func TestOwnerLaunchPreviewReadsStructuredNonzeroExit(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "amq")
 	const script = `#!/bin/sh
@@ -37,6 +38,7 @@ exit 6
 }
 
 func TestOwnerSendRefusesReceiptFromNonzeroCommand(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	runner := f.env.Run.(execRunner)
 	exe := filepath.Join(t.TempDir(), "amq")

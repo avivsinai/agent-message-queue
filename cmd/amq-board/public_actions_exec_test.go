@@ -19,6 +19,7 @@ import (
 // wrote a different queue. Execute the printed text with a poisoned parent
 // routing environment so the command must establish its own route.
 func TestPublicReadCommandsKeepTheirSession(t *testing.T) {
+	t.Parallel()
 	f := newDecisionRecordFixture(t, buildAnswerCLI(t))
 	f.run("send", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--me", "worker", "--to", "asker", "--kind", "status", "--thread", "publish", "--body", "Wrong session status")
 	if len(f.model.Inbox.Decided) != 1 || f.model.Inbox.Decided[0].Read == nil {
@@ -30,7 +31,7 @@ func TestPublicReadCommandsKeepTheirSession(t *testing.T) {
 	}
 	poison := filepath.Join(f.model.Dir, ".agent-mail", "source")
 	read := f.model.Inbox.Decided[0].Read.Command
-	out, err := runPrintedCommand(t, read, subdir, poison, "")
+	out, err := runPrintedCommand(t, read, subdir, poison, "", f.home)
 	if err != nil {
 		t.Fatalf("run read command: %v\n%s", err, out)
 	}
@@ -46,13 +47,14 @@ func TestPublicReadCommandsKeepTheirSession(t *testing.T) {
 	if !ok {
 		t.Fatal("named show-thread action is unavailable")
 	}
-	out, err = runPrintedCommand(t, show.Command, subdir, poison, "")
+	out, err = runPrintedCommand(t, show.Command, subdir, poison, "", f.home)
 	if err != nil || !strings.Contains(string(out), "Went with Later") || strings.Contains(string(out), "Wrong session status") {
 		t.Fatalf("show thread selected the wrong session: %v\n%s", err, out)
 	}
 }
 
 func TestPublicBaseAnswerRefusesAnotherProject(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		anotherProject bool
@@ -69,7 +71,7 @@ func TestPublicBaseAnswerRefusesAnotherProject(t *testing.T) {
 			}
 			dir := filepath.Join(f.projectDir, "nested", "answer-location")
 			if tc.anotherProject {
-				dir = initPublicCommandProject(t)
+				dir = initPublicCommandProject(t, f.home)
 			}
 			if !tc.anotherProject {
 				if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -77,7 +79,7 @@ func TestPublicBaseAnswerRefusesAnotherProject(t *testing.T) {
 				}
 			}
 			poison := filepath.Join(f.model.Dir, "wrong-queue")
-			out, err := runPrintedCommand(t, f.model.Inbox.Items[0].Answer[0].Command, dir, poison, "")
+			out, err := runPrintedCommand(t, f.model.Inbox.Items[0].Answer[0].Command, dir, poison, "", f.home)
 			if tc.wantExit != 0 {
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != tc.wantExit || !strings.Contains(string(out), "run this from the project folder") {
@@ -105,6 +107,7 @@ func TestPublicBaseAnswerRefusesAnotherProject(t *testing.T) {
 }
 
 func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, session string
 		base, foreign bool
@@ -121,12 +124,12 @@ func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
 			}
 			dir := filepath.Join(f.projectDir, "nested", "send-location")
 			if tc.foreign {
-				dir = initPublicCommandProject(t)
+				dir = initPublicCommandProject(t, f.home)
 			} else if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
 			poison := filepath.Join(f.model.Dir, ".agent-mail", "owner")
-			out, err := runPrintedCommand(t, action.Command, dir, poison, "Copied command body")
+			out, err := runPrintedCommand(t, action.Command, dir, poison, "Copied command body", f.home)
 			if tc.foreign {
 				var exit *exec.ExitError
 				if !errors.As(err, &exit) || exit.ExitCode() != 3 || !strings.Contains(string(out), "run this from the project folder") {
@@ -159,6 +162,7 @@ func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
 }
 
 func TestWebAnswerCheckThreadExecutesInAnswerSession(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	f.run("send", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--me", "asker", "--to", "user", "--kind", "question", "--thread", "publish", "--body", "Wrong web-answer session")
 	runner := f.env.Run.(execRunner)
@@ -181,18 +185,22 @@ func TestWebAnswerCheckThreadExecutesInAnswerSession(t *testing.T) {
 	if err := os.MkdirAll(subdir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	out, err := runPrintedCommand(t, result.CheckThread, subdir, filepath.Join(f.model.Dir, ".agent-mail", "source"), "")
+	out, err := runPrintedCommand(t, result.CheckThread, subdir, filepath.Join(f.model.Dir, ".agent-mail", "source"), "", f.home)
 	if err != nil || !strings.Contains(string(out), "When?") || strings.Contains(string(out), "Wrong web-answer session") {
 		t.Fatalf("web-answer recovery selected the wrong session: %v\n%s", err, out)
 	}
 }
 
-func initPublicCommandProject(t *testing.T) string {
+func initPublicCommandProject(t *testing.T, home ...string) string {
 	t.Helper()
 	dir := t.TempDir()
 	base := filepath.Join(dir, ".agent-mail")
 	cmd := exec.Command(buildAnswerCLI(t), "init", "--root", base, "--agents", "asker,user,worker")
-	cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=" + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1"}
+	userHome := os.Getenv("HOME")
+	if len(home) > 0 {
+		userHome = home[0]
+	}
+	cmd.Env = []string{"HOME=" + userHome, "PATH=" + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1"}
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("init other project: %v\n%s", err, out)
 	}

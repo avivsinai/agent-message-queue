@@ -13,7 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-func runPrintedCommand(t *testing.T, command, dir, poisonRoot, stdin string) ([]byte, error) {
+func runPrintedCommand(t *testing.T, command, dir, poisonRoot, stdin string, home ...string) ([]byte, error) {
 	t.Helper()
 	exe := buildAnswerCLI(t)
 	binDir := t.TempDir()
@@ -24,8 +24,12 @@ func runPrintedCommand(t *testing.T, command, dir, poisonRoot, stdin string) ([]
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(stdin)
+	userHome := os.Getenv("HOME")
+	if len(home) > 0 {
+		userHome = home[0]
+	}
 	cmd.Env = []string{
-		"HOME=" + os.Getenv("HOME"), "USERPROFILE=" + os.Getenv("USERPROFILE"),
+		"HOME=" + userHome, "USERPROFILE=" + userHome,
 		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"AMQ_NO_UPDATE_CHECK=1", "AMQ_GLOBAL_ROOT=" + poisonRoot, "AM_ROOT=" + poisonRoot, "AM_BASE_ROOT=" + poisonRoot,
 		"AM_SESSION=wrong", "AM_ROOT_ID=wrong", "AM_BASE_ROOT_ID=wrong",
@@ -43,6 +47,7 @@ func shellQuote(value string) string {
 // decider receives: from the owner, in the record's thread, referencing the
 // record, asking for the option that was not taken.
 func TestOverruleCommandDeliversToTheDecider(t *testing.T) {
+	t.Parallel()
 	exe := buildAnswerCLI(t)
 	f := newDecisionRecordFixture(t, exe)
 	rec := f.model.Inbox.Decided
@@ -60,7 +65,7 @@ func TestOverruleCommandDeliversToTheDecider(t *testing.T) {
 		t.Fatal(err)
 	}
 	poison := filepath.Join(f.model.Dir, ".agent-mail", "source")
-	out, err := runPrintedCommand(t, cmd, subdir, poison, "")
+	out, err := runPrintedCommand(t, cmd, subdir, poison, "", f.home)
 	if err != nil {
 		t.Fatalf("run overrule command: %v\n%s", err, out)
 	}
