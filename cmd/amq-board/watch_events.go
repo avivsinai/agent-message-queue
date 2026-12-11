@@ -148,10 +148,9 @@ func WatchDirectories(state board.Snapshot, root boardContext, current string) (
 			}
 			if !answer.Agents[filepath.Clean(sessionRoot)] {
 				// A valid named roster session missing from a completed session
-				// list is unknown membership. Do not guess at its root: an absent
-				// base marker still cannot validate it without the base identity.
-				if result.Result.AMQ != nil && seat.Session != "" &&
-					(filepath.Clean(state.BaseRoot) != canonical || result.Result.AMQ.BaseRoot == "") {
+				// list is unknown membership. rebuild requires a validated watch
+				// with the same root identity before it retains the old directory set.
+				if result.Result.AMQ != nil && seat.Session != "" {
 					answer.MembershipIncomplete = true
 					continue
 				}
@@ -300,9 +299,11 @@ type watchFallback struct {
 // retained board source fact. The immediate pass publishes that fact rather
 // than waiting for another fallback; a later storm updates the same source.
 func (s *eventScheduler) recordFallback(now time.Time, cause string) {
-	if len(s.fallbacks) > 0 && now.Sub(s.fallbacks[0].at) >= time.Hour {
-		s.fallbacks = s.fallbacks[:0]
+	firstCurrent := 0
+	for firstCurrent < len(s.fallbacks) && now.Sub(s.fallbacks[firstCurrent].at) >= time.Hour {
+		firstCurrent++
 	}
+	s.fallbacks = append([]watchFallback(nil), s.fallbacks[firstCurrent:]...)
 	s.fallbacks = append(s.fallbacks, watchFallback{at: now, cause: cause})
 	if len(s.fallbacks) < 3 {
 		return
@@ -493,8 +494,23 @@ func (s *eventScheduler) rebuild(state board.Snapshot) error {
 
 func partialAMQRead(state board.Snapshot) bool {
 	for _, result := range state.Input.Results {
-		if result.Name == "amq" && result.Result.ReadFailed {
+		if result.Name != "amq" {
+			continue
+		}
+		if result.Result.ReadFailed {
 			return true
+		}
+		if result.Result.AMQ == nil {
+			return true
+		}
+		if result.Result.AMQ.BaseRoot == "" && len(result.Result.AMQ.Sessions) != 0 {
+			return false
+		}
+		base := filepath.Clean(result.Result.AMQ.BaseRoot)
+		if base != filepath.Clean(state.BaseRoot) {
+			return !slices.ContainsFunc(result.Result.AMQ.Sessions, func(session board.SessionInfo) bool {
+				return session.Name == "" && filepath.Clean(session.Path) == filepath.Clean(state.BaseRoot)
+			})
 		}
 	}
 	return false
@@ -504,6 +520,37 @@ func sameWatchRoot(validated, current boardContext, state board.Snapshot) bool {
 	return current.BaseRoot == state.BaseRoot && current.Root == validated.Root && current.BaseRoot == validated.BaseRoot &&
 		current.RootID != "" && current.RootID == validated.RootID && current.BaseRootID != "" && current.BaseRootID == validated.BaseRootID &&
 		state.BaseRootID != "" && state.BaseRootID == current.BaseRootID
+}
+
+// reopenValidated reopens only the directory set whose root and identity
+// were already validated. Overflow cannot use a partial publication to build
+// a new set, but the complete acquisition immediately after this must still
+// see directory changes that arrive during its source reads.
+func (s *eventScheduler) reopenValidated() error {
+	validated := s.validated
+	if validated == nil {
+		s.closeWatch()
+		return errors.New("directory watch overflow has no validated membership")
+	}
+	root, err := s.root()
+	if err != nil {
+		s.closeWatch()
+		return err
+	}
+	if !sameWatchRoot(validated.root, root, s.run.held) {
+		s.closeWatch()
+		return errors.New("directory watch overflow root or identity changed")
+	}
+	s.closeWatch()
+	watcher, err := s.open(validated.dirs.Paths)
+	if err != nil {
+		return err
+	}
+	s.validated = validated
+	s.watcher, s.events, s.watchErr = watcher, watcher.Events(), watcher.Errors()
+	s.watchPaths, s.mailboxes = validated.dirs.Paths, validated.dirs.Mailboxes
+	s.lastCause = ""
+	return nil
 }
 
 func (s *eventScheduler) close() { s.closeWatch() }
@@ -673,8 +720,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 				// directory set before reconciliation so changes during the pass
 				// remain queued; the resulting publication then refreshes it.
 				s.report("amq-board: directory watch overflow; running one immediate full reconciliation\n")
-				s.closeWatch()
-				if err := s.rebuild(s.run.held); err != nil {
+				if err := s.reopenValidated(); err != nil {
 					s.failCause(err.Error())
 					s.nextPass = s.now().Add(watchRetryGap)
 					s.recordFallback(s.now(), err.Error())

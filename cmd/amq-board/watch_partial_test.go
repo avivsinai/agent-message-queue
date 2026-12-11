@@ -57,7 +57,7 @@ func TestPartialAMQReadMissingRosterSessionRetainsValidatedWatch(t *testing.T) {
 	root := boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot, RootID: "root-id", BaseRootID: "root-id"}
 	s.root = func() (boardContext, error) { return root, nil }
 	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
-		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
+		AMQ:    &board.AMQContext{BaseRoot: state.BaseRoot, Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
 		Roster: []board.RosterEntry{{Handle: "lead", ValidHandle: true}},
 	}}}
 	if err := s.rebuild(state); err != nil {
@@ -66,7 +66,7 @@ func TestPartialAMQReadMissingRosterSessionRetainsValidatedWatch(t *testing.T) {
 	watcher := s.watcher
 	partial := state
 	partial.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
-		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
+		AMQ:    &board.AMQContext{BaseRoot: state.BaseRoot, Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
 		Roster: []board.RosterEntry{{Session: "new-session", Handle: "worker", ValidHandle: true}},
 	}}}
 	if err := s.rebuild(partial); err != nil {

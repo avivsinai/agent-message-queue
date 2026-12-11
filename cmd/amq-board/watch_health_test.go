@@ -19,8 +19,8 @@ func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
 	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
 	s := &eventScheduler{run: run, now: func() time.Time { return now },
 		log: func(format string, args ...any) { _, _ = fmt.Fprintf(&log, format, args...) }}
-	for i, cause := range []string{"directory watch failed: permission denied", "directory watch failed: permission denied", "directory watch failed: permission denied"} {
-		s.recordFallback(now.Add(time.Duration(i)*time.Minute), cause)
+	for _, offset := range []int{0, 40, 61, 62} {
+		s.recordFallback(now.Add(time.Duration(offset)*time.Minute), "directory watch failed: permission denied")
 	}
 	if strings.Count(log.String(), "full pass runs each minute") != 1 {
 		t.Fatalf("health transition count = %q", log.String())
@@ -32,7 +32,7 @@ func TestRepeatedWatchFallbackPublishesOneSourceHealthFact(t *testing.T) {
 	if got := results[0].Result.Detail; !strings.Contains(got, "full pass runs each minute: directory watch failed: permission denied") {
 		t.Fatalf("source reason = %q", got)
 	}
-	if !s.nextPass.Equal(now.Add(2 * time.Minute)) {
+	if !s.nextPass.Equal(now.Add(62 * time.Minute)) {
 		t.Fatalf("health publication was not requested immediately: %v", s.nextPass)
 	}
 	model := board.Build(board.Input{Now: now, Results: results, Config: board.DefaultConfig()})

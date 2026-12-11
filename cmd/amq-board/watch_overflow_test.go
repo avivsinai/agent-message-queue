@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -10,58 +11,77 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dirwatch"
 )
 
-// Fleet regression: an overflow must reconcile immediately and resume watching,
-// rather than enter minute-scale fallback.
+// Fleet regression: an overflow after a partial publication must reopen the
+// validated set and reconcile immediately, then resume ordinary floor timing.
 func TestWatchOverflowReconcilesImmediatelyAndResumes(t *testing.T) {
 	s, state := newWatchFixture(t, nil)
-	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
-	s.now = func() time.Time { return now }
-	s.log = func(format string, args ...any) { t.Logf(format, args...) }
+	state.BaseRootID = "root-id"
+	s.run.held = state
+	state.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ: &board.AMQContext{BaseRoot: state.BaseRoot, Sessions: []board.SessionInfo{{Path: state.BaseRoot}}},
+	}}}
+	s.root = func() (boardContext, error) {
+		return boardContext{BaseRoot: state.BaseRoot, Root: state.BaseRoot, RootID: "root-id", BaseRootID: "root-id"}, nil
+	}
 	var watches atomic.Pointer[fakeDirectoryWatch]
-	firstOpened := make(chan struct{})
-	var opened atomic.Int32
 	s.open = func([]string) (directoryWatch, error) {
 		watch := &fakeDirectoryWatch{changed: make(chan string, 1), errors: make(chan error, 1)}
 		watches.Store(watch)
-		if opened.Add(1) == 1 {
-			close(firstOpened)
-		}
 		return watch, nil
 	}
-	secondPass := make(chan struct{}, 1)
-	type timerRecord struct {
-		delay  time.Duration
-		passes int32
+	if err := s.rebuild(state); err != nil {
+		t.Fatal(err)
 	}
-	delays := make(chan timerRecord, 4)
+	partial := state
+	partial.Input.Results = []board.NamedResult{{Name: "amq", Result: board.Result{ReadFailed: true, AMQ: &board.AMQContext{}}}}
+	if err := s.rebuild(partial); err != nil {
+		t.Fatal(err)
+	}
+	s.run.held = partial
+	now := time.Date(2026, 12, 11, 15, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	s.log = func(format string, args ...any) { t.Logf(format, args...) }
+	firstPass := make(chan struct{})
+	secondPass := make(chan struct{})
 	var passes atomic.Int32
 	s.acquire = func(context.Context) (board.Snapshot, error) {
-		if passes.Add(1) == 2 {
-			secondPass <- struct{}{}
+		if passes.Add(1) == 1 {
+			close(firstPass)
+		} else {
+			close(secondPass)
 		}
 		return state, nil
 	}
+	delays := make(chan time.Duration, 1)
 	s.timer = func(delay time.Duration) (<-chan time.Time, func()) {
-		delays <- timerRecord{delay, passes.Load()}
+		delays <- delay
 		return make(chan time.Time), func() {}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan int, 1)
 	go func() { done <- s.await(ctx) }()
-	<-firstOpened
-	if got := <-delays; got.delay != watchFloorGap || got.passes != 1 {
-		cancel()
-		t.Fatalf("initial wait = %s after %d passes", got.delay, got.passes)
+	<-firstPass
+	if s.validated == nil {
+		t.Fatal("first pass did not retain validation")
 	}
-	watches.Load().errors <- dirwatch.ErrOverflow
-	<-secondPass
-	if got := <-delays; got.delay != watchFloorGap || got.passes != 2 {
+	if got := <-delays; got != watchFloorGap {
 		cancel()
-		t.Fatalf("post-reconciliation floor wait = %s after %d passes, want ordinary cadence", got.delay, got.passes)
+		t.Fatalf("initial floor wait = %s", got)
 	}
-	if passes.Load() != 2 || opened.Load() != 2 {
+	watches.Load().errors <- fmt.Errorf("native watch: %w", dirwatch.ErrOverflow)
+	select {
+	case <-secondPass:
+	case got := <-delays:
 		cancel()
-		t.Fatalf("passes = %d, opened = %d; want one immediate pass and one resumed watch", passes.Load(), opened.Load())
+		t.Fatalf("overflow selected timer %s after %d acquisition(s)", got, passes.Load())
+	}
+	if got := <-delays; got != watchFloorGap {
+		cancel()
+		t.Fatalf("post-reconciliation wait = %s, want ordinary floor", got)
+	}
+	if passes.Load() != 2 || watches.Load().closed.Load() != 0 {
+		cancel()
+		t.Fatalf("passes = %d, resumed watch closed = %d", passes.Load(), watches.Load().closed.Load())
 	}
 	cancel()
 	<-done
