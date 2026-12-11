@@ -67,7 +67,9 @@ run_case() {
   [[ "$(wc -l <"$case_dir/state/npx.log" | tr -d ' ')" == "1" ]] ||
     fail "$name did not call skild publish exactly once"
   if [[ -n "$expected_curl_calls" ]]; then
-    [[ ! -f "$case_dir/state/curl.log" ]] || [[ "$(wc -l <"$case_dir/state/curl.log" | tr -d ' ')" == "$expected_curl_calls" ]] ||
+    curl_calls=0
+    [[ ! -f "$case_dir/state/curl.log" ]] || curl_calls="$(wc -l <"$case_dir/state/curl.log" | tr -d ' ')"
+    [[ "$curl_calls" == "$expected_curl_calls" ]] ||
       fail "$name made an unexpected number of registry calls"
   fi
 }
@@ -87,14 +89,15 @@ printf '%q ' "$@" >>"$FAKE_STATE_DIR/npx.log"
 printf '\n' >>"$FAKE_STATE_DIR/npx.log"
 case "$FAKE_PUBLISH_MODE" in
   fresh)
+    echo '- Publishing @avivsinai/amq-spec@0.57.0...' >&2
     echo '{"ok":true,"name":"@avivsinai/amq-spec","version":"0.57.0","integrity":"sha256:test"}'
     ;;
   unconfirmed)
     echo '{"ok":true,"status":"pending"}'
     ;;
   exists)
-    echo "Publish failed (409)"
-    echo '{"ok":false,"error":"Version already exists."}'
+    echo "Publish failed (409)" >&2
+    echo '{"ok":false,"error":"Version already exists."}' >&2
     exit 1
     ;;
   *) echo "unexpected publish failure" >&2; exit 1 ;;

@@ -338,8 +338,8 @@ for dir in "$SKILLS_DIR"/*/; do
   output_file="$(mktemp "${TMPDIR:-/tmp}/amq-skild-publish.XXXXXX")"
   TEMP_OUTPUT_FILE=$output_file
 
-  echo "Publishing $canonical@$VERSION to $REGISTRY_URL"
-  if "$NPX_BIN" skild publish --json --registry "$REGISTRY_URL" --dir "$dir" --name "$canonical" --skill-version "$VERSION" >"$output_file" 2>&1; then
+  echo "Publishing $canonical@$VERSION"
+  if "$NPX_BIN" skild publish --json --dir "$dir" --name "$canonical" --skill-version "$VERSION" >"$output_file" 2>&1; then
     sed -n '1,80p' "$output_file"
     jq -e --arg canonical "$canonical" --arg version "$VERSION" '
       type == "object" and
