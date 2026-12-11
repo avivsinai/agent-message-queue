@@ -529,9 +529,9 @@ func unresolvedTrailerWords(it Item, in Input) string {
 	if ref.ID == "" {
 		return ""
 	}
-	if _, ok := in.Known[ref.ID]; ok {
-		return ""
-	}
+	// Do not consult in.Known here: CommitState retains statuses across
+	// acquisitions, so a bead removed by the latest complete read can remain
+	// known. A resolved trailer has already joined the bead's card above.
 	complete := false
 	for _, nr := range in.Results {
 		if nr.Name == "beads" && beadsComplete(nr.Result) {
