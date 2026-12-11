@@ -43,10 +43,10 @@ const text = {value:"lost response"}, kind = {value:"todo"};
 const output = {textContent:"", classList:{toggle(){}}};
 const check = {hidden:true, querySelector(s){ return s === "input" ? {value:""} : {dataset:{}}; }};
 const form = {dataset:{handle:"worker", session:"", ownerSendMaxBytes:"65536", ownerSendLimit:"64 KiB"},
-  addEventListener(){}, closest(){return this;},
+  addEventListener(){}, closest(selector){return selector === "[data-owner-send-form]" ? this : null;},
   querySelector(s) { return {"[data-owner-send-text]":text, "[data-owner-send-kind]":kind, "button[type=submit]":button, ".owner-send-result":output, ".check-thread":check}[s]; },
   querySelectorAll(){return [button, text, kind];}};
-const context = {writeAuthority:{dataset:{writeToken:"t"}}, storageKey:"test", confirmedAt:0, freshnessWindow:60,
+const context = {writeAuthority:{}, writeToken:"t", storageKey:"test", confirmedAt:0, freshnessWindow:60,
   TextEncoder, Date:{now(){return 24*60*60*1000;}}, say(){},
   document:{querySelectorAll(){return [form];}, addEventListener(name, fn){if(name === "submit") submissions.push(fn);}},
   window:{sessionStorage:{getItem(k){return store.get(k) || null;}, setItem(k,v){store.set(k,v);}, removeItem(k){store.delete(k);}}},
@@ -58,7 +58,9 @@ const id = "A-01234567-abcdef012345";
 form.dataset.actionId = id;
 form.dataset.draft = context.ownerSignature(form);
 (async function(){
-  for (let i=0; i<2; i++) { await submissions[0]({target:form, preventDefault(){}}); }
+  const ownerSubmit = submissions.find(function(fn){return fn.toString().includes("form.dataset.ownerSendMaxBytes");});
+  if (!ownerSubmit) throw new Error("owner-send submit listener not found");
+  for (let i=0; i<2; i++) { await ownerSubmit({target:form, preventDefault(){}}); }
   if (requests.length !== 2) throw new Error("stale identical retries made " + requests.length + " requests, want 2");
   if (form.dataset.actionId !== id) throw new Error("a lost response lost the action id");
   for (const request of requests) {
@@ -66,7 +68,7 @@ form.dataset.draft = context.ownerSignature(form);
     if (payload.action_id !== id || payload.text !== text.value || payload.kind !== kind.value) throw new Error("retry changed its saved request");
   }
   kind.value = "question";
-  await submissions[0]({target:form, preventDefault(){}});
+  await ownerSubmit({target:form, preventDefault(){}});
   if (requests.length !== 2) throw new Error("a changed stale draft bypassed freshness");
   if (form.dataset.actionId) throw new Error("a changed draft borrowed the saved action id");
   if (!output.textContent.includes("Update the published board")) throw new Error("a changed stale draft did not request an update");

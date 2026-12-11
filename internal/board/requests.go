@@ -193,6 +193,16 @@ func (x requestIndex) timeOfKey(key string) (time.Time, bool) {
 	return t, ok
 }
 
+func newNoticeRequestIndex(s Snapshot) requestIndex {
+	x := requestIndex{s: s, project: s.configuredProject(), lastRef: map[string][]string{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
+	for key, m := range s.Messages {
+		if n := len(m.Refs); n > 0 && m.Refs[n-1] != "" {
+			x.lastRef[m.Namespace+"#"+m.Refs[n-1]] = append(x.lastRef[m.Namespace+"#"+m.Refs[n-1]], key)
+		}
+	}
+	return x
+}
+
 func bindingOrder(binding string) int {
 	switch binding {
 	case "owner attachment":
@@ -548,20 +558,49 @@ func (x requestIndex) digest(r Request) string {
 
 // Bare task references belong to the sender's project. Only a local request
 // can use this snapshot's verified Beads status as evidence of closure.
+// A request also links a bead when its subject, labels, or thread name
+// mention one: handoffs written before context.task_ref existed (and manual
+// dispatches) carry only that mention, and an unsettled thread otherwise
+// nags its seat forever after the bead closed.
 func (s Snapshot) closedRequestBead(m Message) string {
 	if m.FromProject != "" || m.ReplyProject != "" || m.ContextError != "" {
 		return ""
 	}
-	ref, ok, _ := format.ParseTaskRef(m.Context)
-	if !ok {
-		return ""
-	}
+	var statuses map[string]string
 	for _, nr := range s.Input.Results {
-		if nr.Name == "beads" && nr.Result.Status == StatusOK && nr.Result.BeadIDs[ref] == "closed" {
-			return ref
+		if nr.Name == "beads" && nr.Result.Status == StatusOK && !nr.Result.Coverage.Partial() {
+			statuses = nr.Result.BeadIDs
 		}
 	}
-	return ""
+	// An explicit task_ref is authoritative: malformed or open work must not
+	// borrow a closed state from incidental subject, thread, or label text.
+	if ref, present, err := format.ParseTaskRef(m.Context); present {
+		if err == nil && statuses[ref] == "closed" {
+			return ref
+		}
+		return ""
+	}
+	texts := append([]string{m.Subject, m.Thread}, m.Labels...)
+	var closed string
+	for _, text := range texts {
+		for _, tok := range BeadTokens(text) {
+			for _, cand := range BeadCandidates(tok) {
+				status, known := statuses[cand]
+				if !known {
+					continue
+				}
+				// The longest candidate owns the mention: a closed parent
+				// cannot hide its open child. Exactly one distinct closed bead
+				// may suppress silence; multiple beads require a human ruling.
+				if status != "closed" || (closed != "" && closed != cand) {
+					return ""
+				}
+				closed = cand
+				break
+			}
+		}
+	}
+	return closed
 }
 
 func settledRequestReason(x requestIndex, r Request) string {

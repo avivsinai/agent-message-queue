@@ -434,6 +434,20 @@ requests from the default 14-day window, even when no new mail arrives. Each
 line gives the request age and, if a deadline applies, how long until news or
 a reply is due, or how long it is overdue.
 
+### Tracker schema upgrade
+
+A new `bd` release can require a newer database schema. Before upgrading any
+seat, compare the installed `bd version` with the migration plan from
+`bd migrate --dry-run` (or `bd migrate --inspect`). Do not run
+`bd migrate schema` as a probe: that subcommand applies pending migrations.
+
+When the plan needs a schema upgrade, keep every other seat on its current
+`bd`. Name exactly one seat to back up the tracker, run `bd migrate schema`,
+verify reads, and run `bd dolt push`. After the push lands, every other seat
+runs `bd dolt pull` before upgrading its binary. Other seats never migrate
+their own clones. AMQ never runs a migration. If the floor reports a schema
+version mismatch, follow this procedure rather than retrying reads.
+
 ### Brief the builder and check the floor
 
 **Lead.** Write the outcome, permitted files and worktree, expected completion
