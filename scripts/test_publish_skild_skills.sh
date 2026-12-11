@@ -27,13 +27,16 @@ run_case() {
   cp "$FAKE_CURL" "$case_dir/bin/curl"
   chmod +x "$case_dir/bin/npx" "$case_dir/bin/curl"
 
-  # Advance five seconds per read and record waits without delaying the test.
-  if [[ "$scenario" == delayed-visibility || "$scenario" == not-found ]]; then
+  # Advance fake time through request durations and sleeps, never real delays.
+  if [[ "$scenario" == delayed-visibility || "$scenario" == not-found || "$scenario" == late-success ]]; then
     cp "$FAKE_DATE" "$case_dir/bin/date"
     cp "$FAKE_SLEEP" "$case_dir/bin/sleep"
     chmod +x "$case_dir/bin/date" "$case_dir/bin/sleep"
   fi
-
+  if [[ "$name" == late_success_after_deadline ]]; then
+    mkdir -p "$case_dir/state"
+    printf '1' >"$case_dir/state/elapsed"
+  fi
   if env \
     HOME="$case_dir/home" \
     PATH="$case_dir/bin:$PATH" \
@@ -41,6 +44,7 @@ run_case() {
     FAKE_SCENARIO="$scenario" \
     FAKE_PUBLISH_MODE="$publish_mode" \
     FAKE_STATE_DIR="$case_dir/state" \
+    FAKE_CASE="$name" \
     "$SCRIPT" 0.57.0 "$alias_from" >"$case_dir/stdout" 2>"$case_dir/stderr"; then
     status=0
   else
@@ -95,18 +99,18 @@ FAKE
 cat >"$FAKE_DATE" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
-elapsed=0
-if [[ -r "$FAKE_STATE_DIR/elapsed" ]]; then
-  elapsed="$(<"$FAKE_STATE_DIR/elapsed")"
+if [[ ! -r "$FAKE_STATE_DIR/elapsed" ]]; then
+  printf '0' >"$FAKE_STATE_DIR/elapsed"
 fi
-printf '%s' "$elapsed"
-printf '%s' "$((elapsed + 5))" >"$FAKE_STATE_DIR/elapsed"
+printf '%s' "$(<"$FAKE_STATE_DIR/elapsed")"
 FAKE
 
 cat >"$FAKE_SLEEP" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
 printf '%s\n' "$1" >>"$FAKE_STATE_DIR/sleep.log"
+elapsed="$(<"$FAKE_STATE_DIR/elapsed")"
+printf '%s' "$((elapsed + $1))" >"$FAKE_STATE_DIR/elapsed"
 FAKE
 
 cat >"$FAKE_CURL" <<'FAKE'
@@ -119,6 +123,7 @@ headers_output=""
 data=""
 url=""
 headers=()
+max_time=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --request) method="$2"; shift 2 ;;
@@ -126,19 +131,46 @@ while [[ $# -gt 0 ]]; do
     --dump-header) headers_output="$2"; shift 2 ;;
     --data) data="$2"; shift 2 ;;
     --header) headers+=("$2"); shift 2 ;;
-    --max-time|--write-out) shift 2 ;;
+    --max-time) max_time="$2"; shift 2 ;;
+    --write-out) shift 2 ;;
     --silent|--show-error) shift ;;
     *) url="$1"; shift ;;
   esac
 done
 printf '%s\t%s\t%s\n' "$method" "$url" "$data" >>"$FAKE_STATE_DIR/curl.log"
 printf '%s\t%s\t%s\n' "$method" "$url" "${headers[*]}" >>"$FAKE_STATE_DIR/headers.log"
+printf '%s\n' "$max_time" >>"$FAKE_STATE_DIR/timeouts.log"
 count="$(wc -l <"$FAKE_STATE_DIR/curl.log" | tr -d ' ')"
+request_duration=0
+case "$FAKE_SCENARIO" in
+  delayed-visibility) request_duration=5 ;;
+  late-success)
+    if [[ "$FAKE_CASE" == late_success_at_deadline ]]; then
+      if [[ "$count" == "6" ]]; then
+        request_duration=11
+      elif [[ "$count" == "7" ]]; then
+        request_duration=4
+      else
+        request_duration=15
+      fi
+    else
+      request_duration=15
+    fi
+    ;;
+esac
+if (( request_duration > max_time )); then
+  request_duration="$max_time"
+fi
+elapsed=0
+if [[ -r "$FAKE_STATE_DIR/elapsed" ]]; then
+  elapsed="$(<"$FAKE_STATE_DIR/elapsed")"
+fi
+printf '%s' "$((elapsed + request_duration))" >"$FAKE_STATE_DIR/elapsed"
 status=200
 body='{}'
 
 case "$FAKE_SCENARIO:$count" in
-  fresh:1|exists:1|wrong-alias:1|wrong-conflict:1|target-alias:1|malformed:1|migration:1|rollback:1|delayed-visibility:3)
+  fresh:1|exists:1|wrong-alias:1|wrong-conflict:1|target-alias:1|malformed:1|migration:1|rollback:1|delayed-visibility:3|late-success:7)
     body='{"ok":true,"name":"@avivsinai/amq-spec","version":"0.57.0","integrity":"sha256","tarballUrl":"/tarball"}'
     ;;
   network:1)
@@ -148,7 +180,7 @@ case "$FAKE_SCENARIO:$count" in
     status=403
     body='{"ok":false,"error":"Forbidden."}'
     ;;
-  not-found:*|delayed-visibility:1|delayed-visibility:2)
+  not-found:*|delayed-visibility:1|delayed-visibility:2|late-success:1|late-success:2|late-success:3|late-success:4|late-success:5|late-success:6)
     status=404
     body='{"ok":false,"error":"Skill not found."}'
     printf '%s\r\n' 'age: 120' 'cf-cache-status: HIT' >"$headers_output"
@@ -203,6 +235,10 @@ printf '%s' "$status"
 FAKE
 
 run_case fresh fresh fresh success "" 3
+# PR #2260 review: Bash 3.2 must accept response-header comparisons.
+bash32_version_output="$(/bin/bash "$SCRIPT" 2>&1 || true)"
+grep -Fq "version '' is not semver" <<<"$bash32_version_output" ||
+  fail "publisher does not run with macOS Bash 3.2"
 # The unscoped v0.250.0 publish failed when the registry omitted its publisher handle.
 grep -Fq -- '--name @avivsinai/amq-spec ' "$TEST_ROOT/fresh/state/npx.log" ||
   fail "publish did not specify the canonical skill name"
@@ -217,6 +253,19 @@ run_case migration migration exists success spec 7
 run_case rollback rollback exists failure spec 7
 # Registry read-after-write lag must not abort the first release attempt.
 run_case delayed_visibility delayed-visibility fresh success "" 5
+# PR #2260 review: a GET and the following sleep must fit the wall deadline.
+run_case late_success_at_deadline late-success fresh failure "" 7
+grep -Fq 'late HTTP 200 arrived after 120s' "$TEST_ROOT/late_success_at_deadline/stderr" ||
+  fail "a version response at the deadline was accepted"
+[[ "$(tail -1 "$TEST_ROOT/late_success_at_deadline/state/timeouts.log")" == "4" ]] ||
+  fail "the last GET was not bounded to the remaining deadline"
+[[ "$(tail -1 "$TEST_ROOT/late_success_at_deadline/state/sleep.log")" == "5" ]] ||
+  fail "the deadline scenario used an unexpected retry interval"
+run_case late_success_after_deadline late-success fresh failure "" 6
+grep -Fq '(HTTP 404); waited 120s' "$TEST_ROOT/late_success_after_deadline/stderr" ||
+  fail "a new GET started after the verification deadline"
+[[ "$(wc -l <"$TEST_ROOT/late_success_after_deadline/state/curl.log" | tr -d ' ')" == "6" ]] ||
+  fail "the all-404 scenario started an extra GET after the deadline"
 run_case not_found not-found fresh failure "" 24
 [[ "$(wc -l <"$TEST_ROOT/delayed_visibility/state/sleep.log" | tr -d ' ')" == "2" ]] ||
   fail "delayed version did not wait twice"

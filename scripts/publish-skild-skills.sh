@@ -65,6 +65,7 @@ request_json() {
   local method="$1"
   local url="$2"
   local body="${3:-}"
+  local max_time="${4:-15}"
   local response_file
   local headers_file
   local status
@@ -77,7 +78,7 @@ request_json() {
   args=(
     --silent
     --show-error
-    --max-time 15
+    --max-time "$max_time"
     --request "$method"
     --header "accept: application/json"
     --header "authorization: Bearer $TOKEN"
@@ -109,8 +110,8 @@ request_json() {
   HTTP_CACHE_HEADERS=""
   while IFS= read -r header; do
     header="${header%$'\r'}"
-    case "${header,,}" in
-      age:*|cache-control:*|cf-cache-status:*|x-cache:*|date:*)
+    case "$header" in
+      [Aa][Gg][Ee]:*|[Cc][Aa][Cc][Hh][Ee]-[Cc][Oo][Nn][Tt][Rr][Oo][Ll]:*|[Cc][Ff]-[Cc][Aa][Cc][Hh][Ee]-[Ss][Tt][Aa][Tt][Uu][Ss]:*|[Xx]-[Cc][Aa][Cc][Hh][Ee]:*|[Dd][Aa][Tt][Ee]:*)
         HTTP_CACHE_HEADERS+="${HTTP_CACHE_HEADERS:+$'\n'}$header"
         ;;
     esac
@@ -138,12 +139,28 @@ verify_version() {
   local canonical="@$PUBLISHER/$skill"
   local started_at
   local elapsed
+  local remaining
+  local request_timeout
+  local retry_delay
   local cache_headers_printed=false
 
   started_at="$(date +%s)"
   while true; do
-    request_json GET "$REGISTRY_URL/skills/$PUBLISHER/$skill/versions/$VERSION"
+    elapsed="$(( $(date +%s) - started_at ))"
+    remaining="$(( VERIFY_RETRY_LIMIT_SECONDS - elapsed ))"
+    if (( remaining <= 0 )); then
+      die "canonical version verification failed for $canonical@$VERSION (HTTP 404); waited ${elapsed}s"
+    fi
+    request_timeout=15
+    if (( remaining < request_timeout )); then
+      request_timeout="$remaining"
+    fi
+    request_json GET "$REGISTRY_URL/skills/$PUBLISHER/$skill/versions/$VERSION" "" "$request_timeout"
+    elapsed="$(( $(date +%s) - started_at ))"
     if [[ "$HTTP_STATUS" == "200" ]]; then
+      if (( elapsed >= VERIFY_RETRY_LIMIT_SECONDS )); then
+        die "canonical version verification timed out for $canonical@$VERSION; late HTTP 200 arrived after ${elapsed}s"
+      fi
       break
     fi
     if [[ "$cache_headers_printed" == false && -n "$HTTP_CACHE_HEADERS" ]]; then
@@ -153,12 +170,16 @@ verify_version() {
     fi
     [[ "$HTTP_STATUS" == "404" ]] ||
       die "canonical version verification failed for $canonical@$VERSION (HTTP $HTTP_STATUS)"
-    elapsed="$(( $(date +%s) - started_at ))"
-    if (( elapsed >= VERIFY_RETRY_LIMIT_SECONDS )); then
+    remaining="$(( VERIFY_RETRY_LIMIT_SECONDS - elapsed ))"
+    if (( remaining <= 0 )); then
       die "canonical version verification failed for $canonical@$VERSION (HTTP 404); waited ${elapsed}s"
     fi
-    echo "Canonical version $canonical@$VERSION is not visible yet; retrying in ${VERIFY_RETRY_INTERVAL_SECONDS}s" >&2
-    sleep "$VERIFY_RETRY_INTERVAL_SECONDS"
+    retry_delay="$VERIFY_RETRY_INTERVAL_SECONDS"
+    if (( remaining < retry_delay )); then
+      retry_delay="$remaining"
+    fi
+    echo "Canonical version $canonical@$VERSION is not visible yet; retrying in ${retry_delay}s" >&2
+    sleep "$retry_delay"
   done
   jq -e --arg canonical "$canonical" --arg version "$VERSION" '
     type == "object" and
