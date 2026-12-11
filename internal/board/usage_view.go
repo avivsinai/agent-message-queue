@@ -1,6 +1,7 @@
 package board
 
 import (
+	"os"
 	"slices"
 	"sort"
 	"time"
@@ -313,6 +314,13 @@ func publicUsageView(view *UsageView) *UsageView {
 			Provider: account.Provider, Label: account.Label, Active: account.Active,
 			ActiveHomes: account.ActiveHomes, Unattributed: account.Unattributed,
 			Unlisted: account.Unlisted, Listed: account.Listed,
+		}
+		if account.ActiveHomes != nil {
+			outAccount.ActiveHomes = make([]string, len(account.ActiveHomes))
+			home, _ := os.UserHomeDir()
+			for i, path := range account.ActiveHomes {
+				outAccount.ActiveHomes[i] = teamCwd(path, home)
+			}
 		}
 		if account.Workers != nil {
 			outAccount.Workers = make([]WorkerUsage, 0, len(account.Workers))

@@ -374,11 +374,11 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 func runOwner(kind string, args []string) int {
 	flags := flag.NewFlagSet("amq-board "+kind, flag.ContinueOnError)
 	task := flags.String("task", "", "permanent task ID")
-	message := flags.String("message", "", "exact root#messageID from the published history")
+	message := flags.String("message", "", "key the board prints (<ref>#id); a legacy root#id also works")
 	scope := flags.String("scope", "", "action for cancel/reopen")
-	home := flags.String("home", "", "canonical native home")
-	list := flags.String("list", "", "exact native task list ID")
-	bindingKey := flags.String("binding-key", "", "exact stored Claude list binding key for revocation")
+	home := flags.String("home", "", "canonical native home or opaque container reference")
+	list := flags.String("list", "", "exact native task list ID or opaque container reference")
+	bindingKey := flags.String("binding-key", "", "public or exact stored Claude list binding key for revocation")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -395,7 +395,7 @@ func runOwner(kind string, args []string) int {
 	switch kind {
 	case "attach", "detach", "dismiss":
 		if *message == "" {
-			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the exact root#messageID the card shows\n", kind)
+			fmt.Fprintf(os.Stderr, "amq-board %s: --message KEY is required: the key the board prints (<ref>#id); a legacy root#id also works\n", kind)
 			return exitUsage
 		}
 	}
@@ -454,12 +454,12 @@ func runOwner(kind string, args []string) int {
 		var key string
 		if kind == "unbind-claude-list" && *bindingKey != "" {
 			key = *bindingKey
-			err = store.UnbindClaudeListKey(ctx, key)
+			key, err = store.UnbindClaudeListKey(ctx, key)
 		} else {
 			key, err = store.BindClaudeList(ctx, *home, *list, kind == "unbind-claude-list")
 		}
 		if err == nil {
-			fmt.Println(key)
+			fmt.Println(board.PublicClaudeBindingKey(key))
 		}
 	default:
 		var id string

@@ -57,7 +57,7 @@ func TestThreadSettleStaleResolvedUsesBoardAuthority(t *testing.T) {
 	if len(preview.Settled) != 3 || !preview.DryRun || preview.Settled[0].Status != "would settle" || preview.Settled[1].Status != "not yours" || preview.Settled[2].Status != "not yours" {
 		t.Fatalf("dry-run candidates = %+v", preview.Settled)
 	}
-	if !strings.Contains(preview.Settled[1].SettleCommand, "--me 'other-seat'") || preview.Settled[0].Reason != "Completed work done" {
+	if !strings.Contains(preview.Settled[1].SettleCommand, "--me other-seat") || preview.Settled[0].Reason != "Completed work done" {
 		t.Fatalf("dry-run omitted board resolution authority: %+v", preview.Settled)
 	}
 	if got := staleInboxIDs(t, root, "requester"); len(got) != 0 {

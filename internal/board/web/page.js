@@ -370,6 +370,15 @@
       var add = form.hasAttribute("data-add-order");
       var payload = add ? {action: "add-order", text: form.elements.text.value} :
         {action: "withdraw-order", item: form.dataset.withdrawOrder};
+      if (add) {
+        var kind = form.elements.audience_kind.value;
+        var name = form.elements.audience_name.value;
+        if ((kind && !name.trim()) || (!kind && name.trim())) {
+          status.textContent = "Choose an audience type and enter its name, or leave both empty for all project seats.";
+          return;
+        }
+        if (kind) { payload[kind === "role" ? "audience_role" : "audience_session"] = name; }
+      }
       button.disabled = true;
       status.textContent = "Sending…";
       try {
@@ -899,7 +908,7 @@
           check();
         } else if (reply && reply.indeterminate) {
           report(reply.reason || "Dispatch state is unconfirmed. Inspect the thread before retrying.", true);
-          if (reply.check_thread) { checkBox.querySelector("input").value = reply.check_thread; checkBox.querySelector("button").dataset.command = reply.check_thread; checkBox.hidden = false; }
+          if (reply.check_thread) { checkBox.querySelector("input").value = reply.check_thread; checkBox.querySelector("button").dataset.command = reply.check_thread; checkBox.querySelector("button").textContent = "Copy thread command (Run from the project folder)"; checkBox.hidden = false; }
         } else if (reply && reply.reason) {
           report(reply.reason, true);
           delete form.dataset.actionId; delete form.dataset.draft;
@@ -970,6 +979,7 @@
         row.dataset.delivery = "unconfirmed";
         var check = row.querySelector(".check-thread");
         if (command) { check.querySelector("input").value = command; check.querySelector("button").dataset.command = command; }
+        check.querySelector("button").textContent = "Copy thread command (Run from the project folder)";
         check.hidden = false;
         result(row, "Delivery unconfirmed. Check the thread:", "", true);
       }

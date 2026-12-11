@@ -73,7 +73,7 @@ recovery does not resend notices for ongoing incidents.
 | `--view history` | Historical tasks, with the newest cards first in text and the full history in JSON. |
 | `--view sources` | Source status, observation times, coverage. |
 | `--view next` | Ranked actions and the cards they name. |
-| `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference or a PR/issue number (`#1664` or `1664`). Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
+| `--task ID` | A full card from current work, history or the forge. Accepts a bead ID, a forge reference, a PR/issue number (`#1664` or `1664`), or a printed admission anchor. Exact card IDs beat aliases. Ambiguous exits 2 and lists matches; missing exits 3. A consolidated ID reports its destination and returns `redirected_from` in JSON. |
 
 The Usage view keeps machine-history reading, pending, failed and stale states distinct from recorded totals. Missing or unusable totals are null, not zero; unavailable-price tokens keep their count. A full history index warns in the main flow that new sessions are not counted, while scan details stay under History status.
 
@@ -185,6 +185,15 @@ one reply; the overrule reaches the decider as an open todo. An
 undisputed two-way-door decision leaves the lane quietly once the
 window passes.
 
+`older_obligations` folds unresolved obligations from before
+`obligation_max_age` without adding them to the current items or headline.
+It names the configured window, owner questions with their existing answer
+controls, and counts for agent seats grouped by full participant identity.
+Seat counts distinguish live wakes, off or dormant seats, and unknown
+station evidence. Older owner answers use the same selection and settlement
+revalidation as current questions. Older obligations never become current
+work, blocking, overdue, or floor alerts merely because they appear here.
+
 After the items, the owner's unread mail is one line per session with
 count, oldest age and the `amq drain` command. Mail is not an item.
 
@@ -272,6 +281,21 @@ reset time shows only when it was read. The board records managed launch `role`,
 note and notifier mode, doorbell-parked and roster JSON keys from
 `amq who --json` and `amq doctor --ops --json` at sync; `--json` carries
 `stations` and `dormant_mailboxes` for every seat and dormant mailbox.
+Project names come from the configured project, then the root folder name.
+An exact home directory is `Home`; a native-ID folder uses its opaque reference.
+The raw `Model.Dir` remains private routing evidence and is absent from model
+JSON. The pane JSON `dir` field keeps its name but carries this project label,
+not a filesystem path. Public bead aliases and source facts use the project
+label when named, or the bead database filename when unnamed. A removable
+worktree, service unit,
+executable, discovery record, and binding home uses its own basename, `Home`,
+or native-ID reference, never the project's name. Service operations still use
+the real installed paths. Private snapshots retain source identity.
+
+The raw launch working directory stays private. Where a seat needs a folder
+label, Team and Coders show its basename, or `Home` for the home directory.
+A native-ID folder becomes an opaque `container:` reference. Usage home labels
+likewise use a basename, or `Home` for the current home, not an absolute path.
 The Floor wake line shows `bridge not loaded` when doctor reports an
 unloaded pi bridge for new mail. When doctor reports positive,
 generation-bound pi-bridge `doorbell_delivery` evidence, the Floor row shows
@@ -621,20 +645,27 @@ you. The section also reports requests to agents with no direct reply
 is the agents' bookkeeping, not unfinished work.
 
 An unclosed request older than `obligation_max_age` expires, as in
-`amq thread open`, and leaves both Needs you and the overdue check.
+`amq thread open`, and leaves both Needs you and the overdue check. It stays
+visible in Older with obligation state `expired` and the words "open before
+the obligation window"; eligible owner withdrawal uses the existing settle
+path. The folded Inbox retains the same unresolved records for action.
 
 ## Standing orders
 
 Open **More → Standing orders** on the live board to add an order or withdraw
-an active one. Changes appear with the next board publication. Read the same
-orders with `amq-board --view orders` or `amq-board --view orders --json`.
+an active one. An order can name an informational audience: all project seats,
+one role, or one session. Text, JSON and HTML show the audience; legacy orders
+remain project-wide. Scope does not change message delivery or authorization.
+Changes appear with the next board publication. Read the same orders with
+`amq-board --view orders` or `amq-board --view orders --json`.
 
 An order is a local decision message from the reserved owner handle `user`
 with the label `standing-order`. To withdraw one, the owner sends a decision
 labeled `standing-order-withdrawn` whose `refs` includes the order's message
 ID. The live board sends these messages to the owner's base mailbox with
-passive delivery in the `standing-orders` thread. Agents can read the view
-and decide how to act on the orders.
+passive delivery in the `standing-orders` thread. Optional `order_audience_role`
+or `order_audience_session` context records the audience. Agents can read the
+view and decide how to act on the orders.
 
 ## Projects
 
@@ -1134,7 +1165,16 @@ permanent project-local task ID. Each admitted task has one card.
 Native references and exact AMQ messages are evidence on the card.
 Delivery copies share one logical message key: canonical base
 namespace plus message ID. A title match, thread membership or
-mentioned bead ID does not merge tasks or admit new work.
+mentioned bead ID does not merge tasks or admit new work. Public keys replace
+the base with an opaque reference before `#`, so delivery copies share one
+ref. Message namespaces, roots and copy roots use opaque references too.
+Owner attach, detach, dismiss, cancel, reopen, answer, overrule and
+standing-order withdrawal actions resolve these public keys against the
+private exact keys; legacy raw keys still work. Source anchors use their own
+source path's basename, such as `beads:beads.db:task-1`, and resolve through
+`--task`. Printed thread and settlement commands route through
+`amq env --session` and the project identity check, not a raw queue root;
+they are built before public message projection.
 
 To move a retained attachment, use `detach` on its source and `attach` on
 its destination. Stored redirects, aliases, attachments and the read-only
@@ -1148,11 +1188,11 @@ and native task admissions remain owned by the configured binding. To end a
 tracked outcome, update the owning tracker, not the board.
 
 ```sh
-amq-board attach --task task-ID --message '/canonical/base#message-id'
-amq-board detach --task task-ID --message '/canonical/base#message-id'
-amq-board dismiss --message '/canonical/base#message-id'
-amq-board cancel --scope action --message '/canonical/base#message-id'
-amq-board reopen --scope action --message '/canonical/base#message-id'
+amq-board attach --task task-ID --message '0123456789ab#message-id'
+amq-board detach --task task-ID --message '0123456789ab#message-id'
+amq-board dismiss --message '0123456789ab#message-id'
+amq-board cancel --scope action --message '0123456789ab#message-id'
+amq-board reopen --scope action --message '0123456789ab#message-id'
 ```
 
 Attach adds that exact message to the named task without changing other bindings.
@@ -1192,12 +1232,20 @@ custom lists need an explicit project-local snapshot binding:
 
 ```sh
 amq-board bind-claude-list --home /absolute/claude-home --list native-list
+amq-board bind-claude-list --home container:0123456789ab --list container:0123456789ab
 amq-board unbind-claude-list --home /absolute/claude-home --list native-list
-amq-board unbind-claude-list --binding-key '["/absolute/claude-home","native-list"]'
+amq-board unbind-claude-list --binding-key '<printed-public-key>'
 ```
 
-Binding changes share the serialized owner path. Revocation accepts the exact
-stored key even when the native home or its path alias has disappeared. Acquisition with a removed
+An unbound-list remedy prints opaque home and list references. Its
+project-routed bind command resolves both to exact raw values only from the
+private snapshot and refuses an unknown, ambiguous or foreign reference.
+Neither the native UUID nor its home enters public coverage text or the copy
+command. Binding changes share the serialized owner path. Bind and unbind
+print a public key with a home label and opaque list reference. `--binding-key`
+accepts that printed key or the exact stored key. An ambiguous public key
+changes nothing. Revocation accepts the exact stored key even when the native
+home or its path alias has disappeared. Acquisition with a removed
 or replaced binding cannot admit tasks at commit. Native task owners remain
 separate from AMQ container attribution. The source reads filesystem task
 lists and states that storageV5 is not read as its scope. A list with no task
@@ -1234,9 +1282,21 @@ not an access boundary: `model.json`, `pane.json`, and `/actions` keep the
 full snapshot. The HTML selection does not limit `--view`, selected text, or
 selected JSON; those machine faces keep every registered view, including
 CLI-only IDs. These faces redact native session IDs used by usage, hooks and retry,
-transcript paths, per-file model stops and usage-listing IDs; the private board
-snapshot retains the evidence needed for Floor attribution and retry decisions.
-Without these keys, the
+transcript paths, per-file model stops, usage-listing IDs and raw roster working
+directories; the private board snapshot retains the evidence needed for Floor
+attribution, retry decisions and launch identity joins.
+Native container IDs in items, source facts, catalogue facts and related records
+are `container:<12 hex>` references. The hash input is `container`, the source
+kind and the raw ID, separated by NUL bytes. Native namespaces become
+`<source>:<opaque ID>`, without a config home. Claude namespace hashes cover
+the complete home/list key, so equal list IDs in different homes stay distinct;
+the container reference still hashes the raw list ID. Aliases and admission
+anchors have the form `<source>:<opaque ID>:<task ID>`. Alias slices are copied before projection;
+private task joins and source evidence stay raw.
+The work-item ID itself is unchanged. A previously saved Claude alias with a
+raw list ID or Codex alias with a raw goal namespace reports `task not found`
+from `--task`. Use the `task-...` card ID or the new public alias printed by
+the board. Without these keys, the
 registry, Inbox landing, and top navigation stay unchanged. With `pages` set, Inbox, Requests,
 Decisions, and Standing orders show their waiting, open, total, and active
 counts in the navigation. Every configured page has an icon, and the

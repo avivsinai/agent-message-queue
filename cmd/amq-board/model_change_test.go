@@ -180,6 +180,16 @@ func TestOwnerModelChangePendingNeverRetries(t *testing.T) {
 	if !result.Indeterminate || result.Thread != "" || !strings.Contains(result.CheckThread, "p2p/source-lead__user") || strings.Contains(result.CheckThread, "p2p/model-coder__user") || result.Replayed {
 		t.Fatalf("pending model request did not fail closed: %+v", result)
 	}
+	f.run("send", "--root", f.rootDir, "--me", "source-lead", "--to", "user", "--thread", "p2p/source-lead__user", "--body", "Source model request")
+	f.run("send", "--root", filepath.Join(f.store.BaseRoot, "owner"), "--me", "source-lead", "--to", "user", "--thread", "p2p/source-lead__user", "--body", "Wrong owner-action session")
+	subdir := filepath.Join(f.projectDir, "nested", "owner-action-recovery")
+	if err := os.MkdirAll(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runPrintedCommand(t, result.CheckThread, subdir, filepath.Join(f.store.BaseRoot, "owner"), "")
+	if err != nil || !strings.Contains(string(out), "Source model request") || strings.Contains(string(out), "Wrong owner-action session") {
+		t.Fatalf("owner-action recovery selected the wrong session: %v\n%s", err, out)
+	}
 	logs := f.log.String()
 	if !strings.Contains(logs, "model-change action="+q.ActionID) || !strings.Contains(logs, "coder=source-1") {
 		t.Fatalf("pending diagnostic is missing scope or leaks the note: %s", logs)

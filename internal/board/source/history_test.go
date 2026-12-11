@@ -3,6 +3,7 @@ package source
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 type captureRunner map[string][]byte
@@ -25,6 +27,16 @@ func (r captureRunner) RunLimited(ctx context.Context, dir string, argv []string
 	return r.Run(ctx, dir, argv)
 }
 
+type historyRunnerFunc func([]string) ([]byte, error)
+
+func (f historyRunnerFunc) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+	return f(argv)
+}
+
+func (f historyRunnerFunc) RunLimited(_ context.Context, _ string, argv []string, _ int) ([]byte, error) {
+	return f(argv)
+}
+
 // Wave1 review found that unioning IDs across roots hid a missing base copy
 // when the same ID hydrated from a session. Each root owns its coverage.
 func TestHistoryVerifiesEachRootAndNormalizesEvidence(t *testing.T) {
@@ -33,8 +45,8 @@ func TestHistoryVerifiesEachRootAndNormalizesEvidence(t *testing.T) {
 	runner := captureRunner{"amq thread list --all-sessions --json": []byte(metadata), "amq thread --id work --agents user --message-ids ask --include-body --json --root /base": []byte(`[]`), "amq thread --id work --agents worker --message-ids ask --include-body --json --root /base/session": []byte(body)}
 	env := board.Env{Dir: "/project", Now: time.Now, Run: runner}
 	result, messages, evidence, _ := ReadHistory(context.Background(), env, "/base", nil, nil)
-	if !result.Coverage.Partial() || !strings.Contains(result.Coverage.Detail, "/base: ask") || len(messages) != 1 {
-		t.Fatalf("missing root copy hidden: %+v", result.Coverage)
+	if !result.Coverage.Partial() || result.Coverage.Detail != "enumerated message body missing in base session: ask" || strings.Contains(result.Coverage.Detail, "/base") || len(messages) != 1 {
+		t.Fatalf("missing root copy hidden or root path exposed: %+v", result.Coverage)
 	}
 	message := messages[0]
 	if message.Body != "Exact request" || len(message.Labels) != 1 || len(message.Refs) != 1 || message.ReplyTo != "user" || message.ReplyProject != "peer" || message.FromProject != "origin" || message.Context["path"] != "file.go" {
@@ -47,6 +59,32 @@ func TestHistoryVerifiesEachRootAndNormalizesEvidence(t *testing.T) {
 	_, again, nextEvidence, _ := ReadHistory(context.Background(), env, "/base", nil, nil)
 	if len(again) != 1 || again[0].EvidenceHash != message.EvidenceHash || len(nextEvidence) != 1 || string(nextEvidence[0]) != string(evidence[0]) {
 		t.Fatal("acquisition timestamp changed evidence identity")
+	}
+}
+
+func TestHistoryCoverageErrorsHideRoots(t *testing.T) {
+	metadata := `{"schema":"amq/thread-list/v1","base_root":"/base","threads":[{"thread_id":"work","message_ids":["ask"],"roots":[{"root":"/base","session":"","agents":["user"],"message_ids":["ask"]}]}],"coverage":{"complete":true}}`
+	for _, tc := range []struct {
+		name, want string
+		run        historyRunnerFunc
+	}{
+		{name: "enumeration", want: "history enumeration failed (exit 3)", run: func([]string) ([]byte, error) {
+			return nil, exitcode.WithExitCode(exitcode.ExitNotFound, errors.New("root not found at /base"))
+		}},
+		{name: "export", want: "history export failed (exit 1)", run: func(argv []string) ([]byte, error) {
+			if len(argv) > 2 && argv[1] == "thread" && argv[2] == "list" {
+				return []byte(metadata), nil
+			}
+			return nil, errors.New("read /base: export failed")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := board.Env{Dir: "/project", Now: time.Now, Run: tc.run}
+			result, _, _, _ := ReadHistory(context.Background(), env, "/base", nil, nil)
+			if !strings.Contains(result.Coverage.Detail, tc.want) || strings.Contains(result.Coverage.Detail, "/base") {
+				t.Fatalf("coverage = %q, want %q without a root", result.Coverage.Detail, tc.want)
+			}
+		})
 	}
 }
 

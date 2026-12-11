@@ -46,10 +46,14 @@ type outgoingMessage struct {
 	sourceProject string
 	targetProject string
 	targetSession string
+	// targetHost is a pinned host/agent destination. Bridge transfer is the
+	// delivery stage; local receipts and reminder clocks are unavailable.
+	targetHost string
 
 	sourceFS     *fsq.DeliveryRoot
 	deliveryFS   *fsq.DeliveryRoot
 	deliveryRoot string
+	sourceRoot   string
 	strict       bool
 
 	// localAuthorization, when set, prepares local mailboxes and must still
@@ -233,6 +237,13 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 				return o, reportDeliveryError(id, err)
 			}
 		}
+	} else if m.targetHost != "" {
+		if err := m.sourceFS.VerifyBase(); err != nil {
+			return o, err
+		}
+		if err := queueBridgeMessage(m.sourceRoot, m.targetHost, m.me, data); err != nil {
+			return o, err
+		}
 	} else {
 		if m.targetSession != "" {
 			if err := m.sourceFS.VerifyBase(); err != nil {
@@ -339,6 +350,9 @@ func outgoingJSONResult(m outgoingMessage, id string) map[string]any {
 		out["source_project"] = m.sourceProject
 		out["target_project"] = m.targetProject
 	}
+	if m.targetHost != "" {
+		out["bridge"] = map[string]any{"destination": m.targetHost, "state": "queued_for_exchange"}
+	}
 	if m.targetSession != "" {
 		out["cross_session"] = true
 		out["source_session"] = m.sourceSessionDisplay
@@ -352,7 +366,7 @@ func outgoingJSONResult(m outgoingMessage, id string) map[string]any {
 func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 	id := o.ID
 	var held []string
-	if m.targetProject == "" && m.sourceFS.Base() == m.deliveryFS.Base() {
+	if m.targetProject == "" && m.targetHost == "" && m.sourceFS.Base() == m.deliveryFS.Base() {
 		now := time.Now()
 		for _, handle := range m.recipients {
 			if _, warning := inspectWakeHolds(m.deliveryFS.Base(), handle, now, senderHoldView).senderText(handle); warning != "" {
@@ -401,6 +415,10 @@ func printOutgoing(m outgoingMessage, o outgoingOutcome) error {
 			if err := writeStdout("%s %s to %s; wait error: %s\n", m.verb, id, recipient, waitResult.Detail); err != nil {
 				return err
 			}
+		}
+	} else if m.targetHost != "" {
+		if err := writeStdout("%s %s; queued for %s on next exchange\n", m.verb, id, m.targetHost); err != nil {
+			return err
 		}
 	} else if err := writeStdout("%s %s to %s (session: %s, root: %s)\n", m.verb, id, strings.Join(m.recipients, ","), m.displaySession, m.deliveryRoot); err != nil {
 		return err

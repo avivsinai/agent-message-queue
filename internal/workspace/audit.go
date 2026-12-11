@@ -45,12 +45,18 @@ func (e WorktreeAuditEntry) Removable() bool {
 	return !e.Primary && !e.Bare && !e.Prunable && !e.Locked && e.Err == "" && e.Merged && !e.Dirty
 }
 
-// RemoveCommandArgv returns the non-force git command to remove a worktree.
-func RemoveCommandArgv(repoRoot, path string) []string {
-	if repoRoot != "" {
-		return []string{"git", "-C", repoRoot, "worktree", "remove", path}
+// RemoveCommandArgv returns the non-force command to run from projectDir.
+// An explicit project-relative path prevents Git's worktree suffix matching.
+func RemoveCommandArgv(projectDir, path string) []string {
+	base := filepath.Clean(projectDir)
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
 	}
-	return []string{"git", "worktree", "remove", path}
+	target, err := filepath.Rel(base, path)
+	if err != nil || target == "." {
+		return nil
+	}
+	return []string{"git", "worktree", "remove", "--", "./" + filepath.ToSlash(target)}
 }
 
 // AuditWorktrees inspects every worktree registered in projectRoot's Git

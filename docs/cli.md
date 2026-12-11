@@ -45,6 +45,7 @@ options not repeated here.
 - [amq launch resume](#amq-launch-resume)
 - [amq launch seat](#amq-launch-seat)
 - [amq instruction show](#amq-instruction-show)
+- [amq instruction answer](#amq-instruction-answer)
 - [amq instruction promote](#amq-instruction-promote)
 - [amq instruction resolve](#amq-instruction-resolve)
 - [amq instruction supersede](#amq-instruction-supersede)
@@ -290,6 +291,8 @@ Usage:
 
 After local delivery, held in JSON or a warning names a dialog holding the typed doorbell for ten minutes.
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
+Use host/agent for one pinned cross-host recipient; delivery is queued for the next exchange.
+Host recipients do not support --project, --session, --wait-for, --follow-up or --news-within.
 
 Cross-session example:
   amq send --to codex --session auth --thread xsession/auth-review --body "..."
@@ -435,6 +438,7 @@ amq instruction - Project exact owner words and channel provenance without grant
 
 Subcommands:
   show       Show one immutable owner record and its lifecycle as JSON
+  answer     Verify an original owner answer delivered to this seat
   promote    Classify captured owner evidence and record its assignee
   resolve    Record an assignee or owner done/deviated resolution
   supersede  Link an instruction successor through the unpinned owner terminal
@@ -738,6 +742,7 @@ After local delivery, held in JSON or a warning names a dialog holding the typed
 With --json, a delivery that reached only some recipients prints a result with a delivery object and exits nonzero; read it before sending again.
 Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
+A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
 To follow up on a sent cross-session message, use amq send --session instead.
 A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
 
@@ -1222,12 +1227,12 @@ Use "amq session <subcommand> --help" for details.
 $ amq peer --help
 amq peer - Operator-only pairing
 
-amq peer pair execs amq-bridge peer add and prints the local pairing line.
-It writes nothing until --confirm-fingerprint matches the peer line.
+amq peer pair pins a peer line, or pairs both ends through an operator dial record.
+Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints.
 Agents do not run peer pair, peer add, or peer remove.
 
 Subcommands:
-  pair  Pin a peer line and print the local line
+  pair  Pin a peer line or pair both ends over dial
 
 Examples:
   amq peer pair --confirm-fingerprint abcdefghijklmnopqrstuvwxyz --allow-in codex 'amq1:box:...'
@@ -1504,6 +1509,22 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -verify-owner
         Check the exact words against recorded native terminal provenance
+```
+
+## amq instruction answer
+
+```text
+$ amq instruction answer --help
+Usage:
+  amq instruction answer <message-id> --json
+
+Read an owner answer delivered to this pinned seat. A qualified ID can name its queue or base.
+
+Options:
+  -id string
+        Original owner answer ID
+  -json
+        Emit the original answer and its provenance
 ```
 
 ## amq instruction promote
@@ -3082,16 +3103,26 @@ Options:
         comma-separated local handles that this peer may deliver to
   -confirm-fingerprint string
         26-character fingerprint that must match before the pin is written
+  -dial string
+        peer host in the operator dial record
   -from-line string
         pairing line from amq-bridge peer line
   -json
         Emit JSON output
   -me string
         Agent handle (or AM_ME)
+  -remote-allow-in string
+        remote handles this host may deliver to
+  -remote-bin string
+        absolute remote amq-bridge path for first-time pairing
+  -remote-root string
+        remote AMQ root for first-time pairing
   -root string
         Root directory for the queue (default ".agent-mail")
   -strict
         Error on unknown handles (default: send and reply warn)
+  -timeout duration
+        remote command timeout (default 1m0s)
 ```
 
 ## amq route explain

@@ -39,6 +39,7 @@ func init() {
 			Handler:     runInstruction,
 			Children: []CommandInfo{
 				{Name: "show", Summary: "Show one immutable owner record and its lifecycle as JSON"},
+				{Name: "answer", Summary: "Verify an original owner answer delivered to this seat"},
 				{Name: "promote", Summary: "Classify captured owner evidence and record its assignee"},
 				{Name: "resolve", Summary: "Record an assignee or owner done/deviated resolution"},
 				{Name: "supersede", Summary: "Link an instruction successor through the unpinned owner terminal"},
@@ -211,8 +212,8 @@ func init() {
 			Summary:     "Pair a peer host through amq-bridge",
 			Description: "Operator-only pairing",
 			LongDescription: []string{
-				"amq peer pair execs amq-bridge peer add and prints the local pairing line.",
-				"It writes nothing until --confirm-fingerprint matches the peer line.",
+				"amq peer pair pins a peer line, or pairs both ends through an operator dial record.",
+				"Line pairing writes nothing until --confirm-fingerprint matches. Dial pairing requires a TTY and confirmation of both fingerprints.",
 				"Agents do not run peer pair, peer add, or peer remove.",
 			},
 			Examples: []string{
@@ -220,7 +221,7 @@ func init() {
 			},
 			Handler: runPeer,
 			Children: []CommandInfo{
-				{Name: "pair", Summary: "Pin a peer line and print the local line"},
+				{Name: "pair", Summary: "Pin a peer line or pair both ends over dial"},
 			},
 		},
 		{Name: "who", Summary: "Show sessions and agents in current project", Handler: runWho},

@@ -1,6 +1,6 @@
 ---
 name: amq-lead
-version: 0.252.0 # x-release-please-version
+version: 0.254.0 # x-release-please-version
 description: "Lead an AMQ fleet when assigning work, checking stalled seats, reviewing a worker result, deciding whether to merge, running a retrospective, or escalating a decision to the owner. Not for sending one message (use amq-cli) or for reading the board alone (use amq-board)."
 metadata:
   short-description: The lead's loop for a fleet of agents on AMQ
@@ -78,7 +78,7 @@ Close the todo normally and put the result in the closing reply context. Use `ro
 ```sh
 amq reply --id <todo-id> --kind status --labels done \
   --context '{"event":"quality-change-result","outcome":"kept","rate":0.1,"n":30}' \
-  --body "Kept: X1 fell from 0.75 to 0.10 over 30 settled tasks."
+  --notify wake --body "Kept: X1 fell from 0.75 to 0.10 over 30 settled tasks."
 ```
 
 ## Owner decisions (`user`)

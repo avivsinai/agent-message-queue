@@ -1,6 +1,6 @@
 ---
 name: amq-reviewer
-version: 0.252.0 # x-release-please-version
+version: 0.254.0 # x-release-please-version
 description: "Work as the reviewer seat of an AMQ fleet. Use when a seat is told to act as the reviewer or receives a review request or a builder's hand-off: review a change it did not build and return findings to the seat that asked. Not for leading a fleet (use amq-lead) or for AMQ command mechanics (use amq-cli)."
 metadata:
   short-description: The reviewer seat of an AMQ fleet
@@ -14,7 +14,14 @@ Review a change you did not build at its exact commit head and return findings t
 ## Boundaries
 
 - **Independence.** Review only changes you did not build.
-- **Exact head and evidence.** Read the diff and run checks on the exact commit, not from a report. A finding requires a failing reproducer on that head (a command or test) or a deviation from a controlling ruling. Opinions and style are not findings.
+- **Exact head and evidence.** Read the diff and run checks on the exact commit, not from a report. A finding requires a failing reproducer on that head (a command or test), a deviation from a controlling ruling, or a breach of the host project's written engineering rules that cites the rule. Opinions and style are not findings.
+- **Pristine change.** Withhold GO, and name the code or rule, when the change:
+  - fixes a symptom outside the layer that owns the defect;
+  - writes a new helper or rule where the repository already has one;
+  - adds a special case where the shared rule should change once;
+  - leaves code, parameters, flags or fallbacks that nothing uses;
+  - adds a production flag, export or wrapper only for tests;
+  - has a comment that tells history instead of the invariant.
 - **Later rounds.** Review only the fix diff, state which earlier results still hold, and re-run only checks the fix can affect.
 - **Readable findings.** For a task-tagged `reviewed` event, an optional
   finding `summary` follows the [task-tag reference](../amq-lead/references/task-tags.md):

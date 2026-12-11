@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -16,12 +17,13 @@ type DispatchPR struct {
 	Linked              bool // The card reference or the current PR body links the item.
 	Repo, State, Commit string
 	Origin, Head, Base  string
+	MergedAt            time.Time
 }
 
 type dispatchPRRow struct {
-	Number                               int
-	Body, State, HeadRefOid, BaseRefName string
-	MergeCommit                          *struct{ OID string }
+	Number                                         int
+	Body, State, HeadRefOid, BaseRefName, MergedAt string
+	MergeCommit                                    *struct{ OID string }
 }
 
 // ReadDispatchPR resolves the project origin and checks the exact linked pull request.
@@ -98,7 +100,7 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 	if linked == 0 {
 		return result, nil
 	}
-	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName"})
+	raw, err = run([]string{"gh", "pr", "view", strconv.Itoa(linked), "--repo", repo, "--json", "number,state,body,mergeCommit,headRefOid,baseRefName,mergedAt"})
 	if err != nil {
 		return result, err
 	}
@@ -124,6 +126,11 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 			return result, fmt.Errorf("missing merge commit for %s#%d", repo, linked)
 		}
 		result.Commit = row.MergeCommit.OID
+		mergedAt, err := time.Parse(time.RFC3339, row.MergedAt)
+		if err != nil {
+			return result, fmt.Errorf("missing or invalid merge time for %s#%d", repo, linked)
+		}
+		result.MergedAt = mergedAt
 	}
 	return result, nil
 }

@@ -278,9 +278,10 @@ func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr 
 
 func writeCheck(asJSON bool, now time.Time, model board.Model, problems []board.Problem, err error) int {
 	if asJSON && err == nil {
+		publicProblems := board.PublicProblems(problems)
 		enc := json.NewEncoder(os.Stdout)
 		enc.SetIndent("", "  ")
-		err = enc.Encode(checkDocument{Schema: "amq/board-check/v1", GeneratedAt: now, PublishedAt: model.PublishedAt, Problems: problems})
+		err = enc.Encode(checkDocument{Schema: "amq/board-check/v1", GeneratedAt: now, PublishedAt: model.PublishedAt, Problems: publicProblems})
 	} else if err == nil {
 		for _, p := range board.ActiveProblems(model, problems, now) {
 			_, err = fmt.Fprintf(os.Stdout, "%s: %s\n", p.Kind, p.Text)

@@ -122,6 +122,8 @@ type Request struct {
 	Ruling         bool          `json:"ruling,omitempty"`
 	Tasks          []RequestTask `json:"tasks,omitempty"`
 	EvidenceDigest string        `json:"evidence_digest"`
+	// read retains the executable private route for HTML after Message is public.
+	read *Action
 }
 
 // RequestCoverage is the AMQ history coverage the observations rest on.
@@ -593,7 +595,7 @@ func settledRequestReason(x requestIndex, r Request) string {
 func settledParticipants(rows []*thread.Obligation) []Participant {
 	var result []Participant
 	for _, ob := range rows {
-		if ob.Open() {
+		if unresolvedObligation(ob) {
 			result = append(result, Participant{Project: ob.Owner.Project, Session: ob.Owner.Session, Handle: ob.Owner.Handle})
 		}
 	}
@@ -618,14 +620,14 @@ func SettledReplyBody() string { return settledRequestBody }
 
 // settleCommand emits one exact passive reply, never thread settle: the
 // latter would close every unrelated still-active todo on the same thread.
-// Every open recipient is identified; the command exists only for one.
+// Every unresolved recipient is identified; the command exists only for one.
 func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settlement) {
 	if len(settledParticipants(obligations)) != 1 || len(m.Copies) != 1 || m.Copies[0].Root == "" {
 		return "", nil
 	}
 	copy := m.Copies[0]
 	for _, ob := range obligations {
-		if !ob.Open() || ob.Opener.ID != m.ID ||
+		if !unresolvedObligation(ob) || ob.Opener.ID != m.ID ||
 			ob.Requester.Project != ob.Owner.Project ||
 			ob.Requester.Session != ob.Owner.Session ||
 			copy.Session != ob.Requester.Session ||
@@ -633,13 +635,8 @@ func settleCommand(obligations []*thread.Obligation, m Message) (string, *Settle
 			!slices.Contains(copy.Agents, ob.Owner.Handle) {
 			continue
 		}
-		words := []string{"amq", "reply", "--id", ob.Opener.ID, "--root", m.Copies[0].Root, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--ignore-session-pin", "--body", "'" + settledRequestBody + "'"}
-		for i, word := range words {
-			if i > 0 && (words[i-1] == "--root" || words[i-1] == "--me" || words[i-1] == "--id") {
-				words[i] = "'" + strings.ReplaceAll(word, "'", "'\\''") + "'"
-			}
-		}
-		return strings.Join(words, " "), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
+		argv := []string{"amq", "reply", "--id", ob.Opener.ID, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--body", settledRequestBody}
+		return projectCommand(copy.Root, copy.Session, ob.Owner.Handle, argv), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle}
 	}
 	return "", nil
 }
@@ -661,6 +658,7 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 	v := RequestView{Recent: []Request{}, Older: []Request{}, Undated: []Request{}, Coverage: x.coverage}
 	for _, key := range x.candidates() {
 		r := memo.request(x, key, now)
+		r.read = progressReadAction(r.Message)
 		r.ReplacedBy = x.replacement(r, obligations[key])
 		if digests {
 			r.EvidenceDigest = memo.digest(s.Generation, key, func() string { return x.digest(r) })
@@ -668,7 +666,8 @@ func (s Snapshot) requestViewWithMemo(now time.Time, open map[string]bool, memo 
 		r.Open = open[key]
 		r.ObligationState = requestObligationState(r, obligations[key])
 		r.SettleReason = settledRequestReason(x, r)
-		if r.Open && r.SettleReason != "" {
+		unresolved := olderRequestUnresolved(obligations[key])
+		if (r.Open || unresolved) && r.SettleReason != "" {
 			r.StaleResolved = true
 			r.SettleBy = settledParticipants(obligations[key])
 			r.SettleCommand, r.Settlement = settleCommand(obligations[key], r.Message)
@@ -1068,7 +1067,7 @@ func formatObligationState(r Request) string {
 	case ObligationClosed:
 		return "obligation closed"
 	case ObligationExpired:
-		return "obligation out of window"
+		return "open before the obligation window"
 	default:
 		return "obligation unknown"
 	}
