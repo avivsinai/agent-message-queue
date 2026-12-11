@@ -204,7 +204,7 @@ func TestPre1645NativeSourcePublicationIsSafe(t *testing.T) {
 		if source.ReadFailed || source.HomeAbsent {
 			t.Fatalf("pre-#1645 fixture unexpectedly has newer flags: %+v", source)
 		}
-		want := "Claude tasks could not be read"
+		want := "Claude home unavailable"
 		if source.Name == "codex-goals" {
 			want = "codex goals could not be read"
 		}

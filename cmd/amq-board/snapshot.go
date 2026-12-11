@@ -376,8 +376,8 @@ func runOwner(kind string, args []string) int {
 	task := flags.String("task", "", "permanent task ID")
 	message := flags.String("message", "", "key the board prints (<ref>#id); a legacy root#id also works")
 	scope := flags.String("scope", "", "action for cancel/reopen")
-	home := flags.String("home", "", "canonical native home")
-	list := flags.String("list", "", "exact native task list ID")
+	home := flags.String("home", "", "canonical native home or opaque container reference")
+	list := flags.String("list", "", "exact native task list ID or opaque container reference")
 	bindingKey := flags.String("binding-key", "", "public or exact stored Claude list binding key for revocation")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

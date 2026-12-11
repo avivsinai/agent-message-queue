@@ -197,9 +197,45 @@ var nativeSourceFixedDetails = map[string][]string{
 		"the goals database changed during the read; the next sync reads it again", "codex goals data is unreadable",
 	},
 	"claude-tasks": {
+		legacyClaudePublicDetail,
 		"Claude home is unavailable", "Claude home path invalid", "Claude home is absent",
 		"project worktrees are unavailable", "Claude task lists are unreadable",
+		"Claude home unknown", "Claude home unavailable", "project worktrees unknown", "Claude task lists unreadable",
+		"host attribution unavailable", "aggregate native acquisition byte budget reached", "native home bound reached",
+		"native task file bound reached", "unsupported list filename", "native task ID unsupported", "native task status unsupported",
+		"a Claude task list binding changed during the read", "the next sync reads it again", "Claude list binding changed during acquisition",
+		"a task record had no valid identity or scope and was skipped", "native fact identity or scope rejected",
+		"context canceled", "context deadline exceeded",
 	},
+}
+
+func opaqueClaudeDetailRef(ref string) bool {
+	kind, id, ok := strings.Cut(ref, ":")
+	return ok && kind == "container" && isOpaqueContainerID(id)
+}
+
+func opaqueClaudeDetailAllowed(part string) bool {
+	for _, prefix := range []string{BoundClaudeListMissingGap, "native list unreadable ", "native task unreadable ", "native task incomplete ", "native task schema unsupported "} {
+		if ref, ok := strings.CutPrefix(part, prefix); ok && opaqueClaudeDetailRef(ref) {
+			return true
+		}
+	}
+	if refs, ok := strings.CutPrefix(part, unboundClaudeListPrefix); ok {
+		parts := strings.Split(refs, " in ")
+		return len(parts) == 2 && opaqueClaudeDetailRef(parts[0]) && opaqueClaudeDetailRef(parts[1])
+	}
+	for _, rule := range []struct{ prefix, suffix string }{
+		{prefix: "Claude home ", suffix: " is absent"},
+		{prefix: "Claude home ", suffix: " unavailable"},
+		{prefix: "Claude task lists unreadable in "},
+	} {
+		ref, ok := strings.CutPrefix(part, rule.prefix)
+		ref, suffix := strings.CutSuffix(ref, rule.suffix)
+		if ok && suffix && opaqueClaudeDetailRef(ref) {
+			return true
+		}
+	}
+	return false
 }
 
 func nativeSourceDetailAllowed(name, detail string) bool {
@@ -221,6 +257,9 @@ func nativeSourceDetailAllowed(name, detail string) bool {
 					continue
 				}
 			}
+		}
+		if name == "claude-tasks" && opaqueClaudeDetailAllowed(part) {
+			continue
 		}
 		return false
 	}

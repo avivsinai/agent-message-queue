@@ -1675,6 +1675,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		measurements[result.Name] = result.Result.ObservedAt
 	}
 	input.Results = append([]NamedResult(nil), s.Input.Results...)
+	for i := range input.Results {
+		input.Results[i] = publicClaudeResult(s, input.Results[i])
+	}
 	input.Config = cfg
 	input.Now = now
 	input.Version = version
@@ -1694,6 +1697,9 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	}
 	m := Build(input)
 	m.BaseRoot = s.BaseRoot
+	for i := range m.Sources {
+		m.Sources[i].baseRoot = s.BaseRoot
+	}
 	// A stored usage view is immutable; a read shares it and attachUsage
 	// marks a copy.
 	m.Usage = s.Usage
