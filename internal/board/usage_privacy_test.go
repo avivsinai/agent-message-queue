@@ -110,6 +110,50 @@ func TestPublicUsageAllowListKeepsPublicFacts(t *testing.T) {
 	}
 }
 
+func TestPublicUsageLabelsLegacyAccountHomeKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name, key, want string
+	}{
+		{name: "provider", key: "openai@", want: "openai@.codex"},
+		{name: "legacy harness", key: "codex:", want: "codex:.codex"},
+		{name: "unattributed", key: "openai@", want: "openai@.codex#unattributed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := filepath.Join(t.TempDir(), "legacy-account-parent", ".codex")
+			key := tc.key + home
+			if tc.name == "unattributed" {
+				key += "#unattributed"
+			}
+			snapshot := Snapshot{Usage: &UsageView{Accounts: []AccountUsage{{Key: key, ListedIDs: []string{"private-listing"}}}}}
+			model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+			public := publicPathModel(model)
+			if got := public.Usage.Accounts[0].Key; got != tc.want {
+				t.Fatalf("public account key = %q, want %q", got, tc.want)
+			}
+			if !reflect.DeepEqual(public.Usage.Accounts[0].ListedIDs, []string{"private-listing"}) {
+				t.Fatal("path projection discarded private Floor listing evidence")
+			}
+			if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
+				t.Fatal("second path projection changed the account key")
+			}
+			usage := publicUsageView(model.Usage)
+			if got := usage.Accounts[0].Key; got != tc.want || !reflect.DeepEqual(publicUsageView(usage), usage) {
+				t.Fatalf("JSON account projection = %+v", usage.Accounts[0])
+			}
+			if model.Usage.Accounts[0].Key != key {
+				t.Fatal("public projection changed the private legacy key")
+			}
+			data, err := json.Marshal(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(data, []byte(home)) || bytes.Contains(data, []byte("legacy-account-parent")) {
+				t.Fatalf("public JSON contains the legacy account home: %s", data)
+			}
+		})
+	}
+}
+
 func fixtureNativeSnapshot() Snapshot {
 	at := time.Date(2026, 12, 10, 2, 0, 0, 0, time.UTC)
 	result := Result{

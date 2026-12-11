@@ -111,6 +111,35 @@ func publicWorktreeLabel(worktree RemovableWorktree) string {
 	return base
 }
 
+func publicAccountKey(key string) string {
+	suffix := ""
+	if strings.HasSuffix(key, "#unattributed") {
+		key, suffix = strings.TrimSuffix(key, "#unattributed"), "#unattributed"
+	}
+	for _, separator := range []string{"@", ":"} {
+		prefix, path, found := strings.Cut(key, separator)
+		if found && filepath.IsAbs(path) {
+			key = prefix + separator + projectLabel("", path)
+			break
+		}
+	}
+	return key + suffix
+}
+
+// publicAccountKeyPaths labels display keys while retaining the private
+// listing and model-stop evidence that HTML Floor rendering still reads.
+func publicAccountKeyPaths(view *UsageView) *UsageView {
+	if view == nil {
+		return nil
+	}
+	out := *view
+	out.Accounts = append([]AccountUsage(nil), view.Accounts...)
+	for i := range out.Accounts {
+		out.Accounts[i].Key = publicAccountKey(out.Accounts[i].Key)
+	}
+	return &out
+}
+
 func publicCodexSource(source SourceView) SourceView {
 	const prefix, suffix = "codex home ", " is absent"
 	path, found := strings.CutPrefix(source.Detail, prefix)
@@ -124,6 +153,7 @@ func publicCodexSource(source SourceView) SourceView {
 func publicPathModel(m Model) Model {
 	project := m.Project
 	m.Project = projectLabel(project, m.Dir)
+	m.Usage = publicAccountKeyPaths(m.Usage)
 	m.Sources = append([]SourceView(nil), m.Sources...)
 	for i := range m.Sources {
 		if m.Sources[i].Name == "codex-goals" {

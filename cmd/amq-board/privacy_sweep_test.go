@@ -107,6 +107,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	claudeHome := filepath.Join(home, "claude")
 	codexHome := filepath.Join(home, "codex")
 	legacyCodexHome := filepath.Join(t.TempDir(), "legacy-codex-parent", "legacy-codex-home")
+	legacyAccountHome := filepath.Join(t.TempDir(), "legacy-account-parent", ".codex")
 	if err := os.MkdirAll(claudeHome, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -187,6 +188,9 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		Accounts: []board.AccountUsage{{
 			Harness: "pi", Models: models, ActiveHomes: []string{privateHome}, ListedIDs: []string{nativeSession},
 			Workers: []board.WorkerUsage{{Session: "owner", Handle: "worker", Usage: []board.Usage{row}, Sessions: []string{nativeSession}}},
+		}, {
+			Key: "openai@" + legacyAccountHome, Harness: "codex", Provider: "openai", Label: "Legacy Codex",
+			Limits: []boardusage.Limit{{Kind: "unknown", Name: "legacy limit"}}, Other: []board.Usage{row}, OtherSessions: 1,
 		}},
 	}
 	lead := "OWNER"
@@ -295,6 +299,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
 		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt", "legacy-codex-home": legacyCodexHome,
+		"legacy-account-home": legacyAccountHome,
 	}}
 }
 
@@ -374,6 +379,8 @@ func privacyLeakLocations(output []byte, marker, class string) []string {
 			fields = append(fields, "field:Action.Command")
 		case strings.HasPrefix(trimmed, "source "):
 			fields = append(fields, "field:Item.Namespace")
+		case class == "legacy-account-home":
+			fields = append(fields, "field:AccountUsage.Key")
 		case strings.Contains(line, ".plist"):
 			fields = append(fields, "field:Service.PlanPath")
 		case strings.HasPrefix(trimmed, "Board route is the base session of "):
