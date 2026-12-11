@@ -47,16 +47,6 @@ func publicClaudeResult(s Snapshot, nr NamedResult) NamedResult {
 	return nr
 }
 
-func publicClaudeSource(s Snapshot, src SourceView) SourceView {
-	if src.Name != claudeTasksSource {
-		return src
-	}
-	translations, homes := claudeDetailTranslations(s)
-	src.Detail = sanitizeClaudeDetail(src.Detail, translations, homes)
-	src.Coverage.Detail = sanitizeClaudeDetail(src.Coverage.Detail, translations, homes)
-	return src
-}
-
 func claudeDetailTranslations(s Snapshot) (map[string]string, map[string]bool) {
 	type listScope struct{ home, list string }
 	scopes := map[listScope]bool{}

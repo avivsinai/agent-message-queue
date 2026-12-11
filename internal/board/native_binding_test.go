@@ -265,8 +265,9 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 	if !strings.Contains(public.Coverage.Detail, wantUnbound) || !strings.Contains(public.Detail, "Claude task lists unreadable") || strings.Contains(public.Detail, "permission denied") {
 		t.Fatalf("legacy Claude projection is not safely converted: %+v", public)
 	}
-	if again := publicClaudeSource(snapshot, public); !reflect.DeepEqual(again, public) {
-		t.Fatalf("sanitizing sanitized output changed it:\nfirst: %+v\nagain: %+v", public, again)
+	sanitizedResult := publicClaudeResult(snapshot, snapshot.Input.Results[index])
+	if again := publicClaudeResult(snapshot, sanitizedResult); !reflect.DeepEqual(again, sanitizedResult) {
+		t.Fatalf("sanitizing sanitized output changed it:\nfirst: %+v\nagain: %+v", sanitizedResult, again)
 	}
 	if !reflect.DeepEqual(snapshot.Input.Results[index].Result, privateResult) {
 		t.Fatal("public projection changed the private legacy result")
