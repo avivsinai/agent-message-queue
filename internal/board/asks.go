@@ -113,6 +113,7 @@ type openWorkAsk struct {
 	root     string
 	inspect  string
 	progress *RequestProgress
+	blocked  bool
 
 	Key       string
 	Kind      string
