@@ -402,6 +402,9 @@ func SlotAdd(root, control, env, incarnation string) error {
 	if err := os.MkdirAll(control, 0o700); err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		return err
+	}
 	// Serialize registration on the register lock, then gate transitions
 	// under control.lock.
 	return lock.WithExclusiveFileLock(filepath.Join(base, "meta", RegisterLockName), func() error {
@@ -436,8 +439,13 @@ func slotAddLocked(base, control, env, incarnation string) error {
 	}
 	absControl = canonical
 
-	// Check B for an existing marker.
-	canonicalRoot, err := filepath.EvalSymlinks(base)
+	// Check B for an existing marker. Canonicalize to an absolute path so
+	// a relative --root never stores a relative root_path.
+	absBase, err := filepath.Abs(base)
+	if err != nil {
+		return fmt.Errorf("zapgate: resolve base path: %w", err)
+	}
+	canonicalRoot, err := filepath.EvalSymlinks(absBase)
 	if err != nil {
 		return fmt.Errorf("zapgate: canonicalize root: %w", err)
 	}
@@ -454,19 +462,11 @@ func slotAddLocked(base, control, env, incarnation string) error {
 		return err
 	}
 
-	// Refuse if a writer lease is held on the family base.
-	writerLockPath := filepath.Join(base, "meta", WritersLockName)
-	wf, err := os.OpenFile(writerLockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err == nil {
-		ok, tryErr := lock.TryLock(wf)
-		if tryErr == nil && !ok {
-			_ = wf.Close()
-			return &WritersActiveError{Root: base}
-		}
-		if tryErr == nil && ok {
-			_ = lock.Unlock(wf)
-		}
-		_ = wf.Close()
+	// Refuse if a writer lease is held in any family root.
+	if activeRoot, err := TryWritersActive(base); err != nil {
+		return err
+	} else if activeRoot != "" {
+		return &WritersActiveError{Root: activeRoot}
 	}
 
 	// All checks pass. Write gate and marker atomically.
@@ -614,25 +614,8 @@ func (l *WriterLease) Release() {
 // does no per-unit gate check in the roots it leases.
 func AcquireWriterLease(root string) (*WriterLease, error) {
 	base := FamilyBase(root)
-	m, present, err := LoadMarker(base)
-	if err != nil {
-		return nil, err
-	}
-	if !present {
-		return &WriterLease{root: root}, nil
-	}
-	if err := VerifyBinding(base, m); err != nil {
-		return nil, err
-	}
-	// Check the gate before taking the lease.
-	g, err := ReadGate(m.Control)
-	if err != nil {
-		return nil, err
-	}
-	if g.State != StateOpen {
-		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
-	}
-	// Take the lifetime writer lease on the family base.
+	// Always take the writer lock, registered or not. A companion that
+	// starts before slot add must be visible to a later pause.
 	lockPath := filepath.Join(base, "meta", WritersLockName)
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
 		return nil, err
@@ -645,8 +628,23 @@ func AcquireWriterLease(root string) (*WriterLease, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("zapgate: take writer lease: %w", err)
 	}
-	// Re-check the gate under the lease.
-	g, err = ReadGate(m.Control)
+	m, present, err := LoadMarker(base)
+	if err != nil {
+		_ = lock.Unlock(f)
+		_ = f.Close()
+		return nil, err
+	}
+	if !present {
+		// Unregistered: the lease is held but no gate check is needed.
+		return &WriterLease{file: f, root: root}, nil
+	}
+	if err := VerifyBinding(base, m); err != nil {
+		_ = lock.Unlock(f)
+		_ = f.Close()
+		return nil, err
+	}
+	// Check the gate under the lease.
+	g, err := ReadGate(m.Control)
 	if err != nil {
 		_ = lock.Unlock(f)
 		_ = f.Close()
@@ -678,12 +676,18 @@ func AdmitAll(roots ...string) ([]*Handle, error) {
 	var entries []entry
 	seen := map[string]bool{}
 	for _, root := range roots {
-		m, present, err := LoadMarker(root)
+		base := FamilyBase(root)
+		m, present, err := LoadMarker(base)
 		if err != nil {
 			return nil, err
 		}
 		env := ""
 		if present {
+			// Verify binding BEFORE dedup: a copied root in the same env
+			// must not skip the BINDING_COPIED check.
+			if err := VerifyBinding(base, m); err != nil {
+				return nil, err
+			}
 			env = m.Env
 		}
 		key := env

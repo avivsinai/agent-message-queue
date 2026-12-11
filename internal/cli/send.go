@@ -647,13 +647,15 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	// clocks; nested work receives it through outgoingMessage.admission
 	// and never re-reads the gate.
 	var admission *zapgate.Handle
+	var allHandles []*zapgate.Handle
 	if filepath.Clean(sourceRoot) != filepath.Clean(deliveryRoot) {
 		handles, aerr := zapgate.AdmitAll(sourceRoot, deliveryRoot)
 		if aerr != nil {
 			return aerr
 		}
+		allHandles = handles
 		defer func() {
-			for _, h := range handles {
+			for _, h := range allHandles {
 				h.Release()
 			}
 		}()
@@ -668,13 +670,16 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		if aerr != nil {
 			return aerr
 		}
+		allHandles = []*zapgate.Handle{admission}
 		defer admission.Release()
 	}
 	m.admission = admission
 	// The owner releases every handle before any wait (receipt wait,
 	// monitor wait, wake sleep, user prompt, wake spawn, exec).
-	if m.waitFor != "" && admission != nil {
-		admission.Release()
+	if m.waitFor != "" {
+		for _, h := range allHandles {
+			h.Release()
+		}
 	}
 	if deliver != nil {
 		return deliver(m)

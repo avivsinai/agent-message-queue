@@ -1,0 +1,144 @@
+package cli
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
+)
+
+func probeZapRoot(t *testing.T) (root, control string) {
+	t.Helper()
+	clearSendMailboxTestEnv(t)
+	root = t.TempDir()
+	control = t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "alice,bob"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(root, control, "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	return root, control
+}
+
+func countDir(t *testing.T, dir string) int {
+	entries, _ := os.ReadDir(dir)
+	return len(entries)
+}
+
+// init --root <base>/<new> under a paused base admits the (unregistered) new
+// path and creates a child root with agents/ and no marker.
+func TestProbeInitNewChildUnderPausedBase(t *testing.T) {
+	root, _ := probeZapRoot(t)
+	if err := zapgate.Pause(root); err != nil {
+		t.Fatal(err)
+	}
+	child := filepath.Join(root, "late")
+	err := runInit([]string{"--root", child, "--agents", "alice"})
+	_, statErr := os.Stat(filepath.Join(child, "agents"))
+	_, markerErr := os.Stat(zapgate.BindingPath(child))
+	t.Logf("init err=%v agents stat=%v marker stat=%v", err, statErr, markerErr)
+	if err == nil {
+		t.Errorf("BUG: init created a child root under a paused base")
+	}
+}
+
+// Wake follow-up promotion has no admission: a due follow-up is delivered
+// into a paused root.
+func TestProbeFollowUpPromotionWritesPausedRoot(t *testing.T) {
+	root, _ := probeZapRoot(t)
+	if err := runSend([]string{"--root", root, "--me", "alice", "--to", "bob", "--kind", "todo", "--subject", "x", "--body", "y", "--follow-up", "1m"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.Pause(root); err != nil {
+		t.Fatal(err)
+	}
+	before := countDir(t, fsq.AgentInboxNew(root, "alice"))
+	err := promoteFollowUpsAtPath(root, "alice", time.Now().Add(2*time.Hour))
+	after := countDir(t, fsq.AgentInboxNew(root, "alice"))
+	t.Logf("promote err=%v alice inbox/new %d -> %d", err, before, after)
+	if after != before {
+		t.Errorf("BUG: follow-up promotion delivered into a paused root")
+	}
+}
+
+// sendOutgoing releases the caller's handle; a second send in the same
+// admitted unit (thread settle loop) runs after a pause completed.
+func TestProbeSendOutgoingReleasesCallerHandle(t *testing.T) {
+	root, _ := probeZapRoot(t)
+	var pauseErr error
+	pauseDone := make(chan struct{})
+	err := runSendStep([]string{"--root", root, "--me", "alice", "--to", "bob", "--subject", "x", "--body", "y"}, nil, func(m outgoingMessage) error {
+		if _, err := sendOutgoing(m); err != nil {
+			return err
+		}
+		go func() { pauseErr = zapgate.Pause(root); close(pauseDone) }()
+		select {
+		case <-pauseDone:
+		case <-time.After(2 * time.Second):
+			t.Logf("pause blocked as it should")
+			return nil
+		}
+		g, _, _ := zapgate.Status(root)
+		before := countDir(t, fsq.AgentInboxNew(root, "bob"))
+		_, err := sendOutgoing(m)
+		after := countDir(t, fsq.AgentInboxNew(root, "bob"))
+		t.Logf("pause=%v gate=%+v second send err=%v bob new %d -> %d", pauseErr, g, err, before, after)
+		if after > before {
+			t.Errorf("BUG: second send in one admitted unit wrote into a closed gate")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Cross-project send --wait-for: AdmitAll's second handle (the registered
+// target) is never released before the receipt wait, so pause on the target
+// blocks for the whole wait (forever with --wait-timeout 0), holding
+// control.lock, while the recipient's drain refuses on the closing gate.
+func TestProbeCrossProjectWaitHoldsTargetAdmission(t *testing.T) {
+	t.Setenv("AM_ROOT", "")
+	t.Setenv("AM_BASE_ROOT", "")
+	srcProjectDir := filepath.Join(t.TempDir(), "src-project")
+	srcSessionRoot := filepath.Join(srcProjectDir, ".agent-mail", "collab")
+	peerBaseRoot := filepath.Join(t.TempDir(), "peer-project", ".agent-mail")
+	peerSessionRoot := filepath.Join(peerBaseRoot, "collab")
+	for _, agent := range []string{"claude", "codex"} {
+		if err := fsq.EnsureAgentDirs(peerSessionRoot, agent); err != nil {
+			t.Fatal(err)
+		}
+		if err := fsq.EnsureAgentDirs(srcSessionRoot, agent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rc := []byte(`{"root":".agent-mail","project":"src-project","peers":{"peer-project":"` + peerBaseRoot + `"}}`)
+	if err := os.WriteFile(filepath.Join(srcProjectDir, ".amqrc"), rc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := zapgate.SlotAdd(peerBaseRoot, t.TempDir(), "e", "i"); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir())
+	resetAmqrcCache()
+	defer resetAmqrcCache()
+	sendDone := make(chan error, 1)
+	go func() {
+		sendDone <- runSend([]string{"--me", "claude", "--root", srcSessionRoot, "--to", "codex", "--project", "peer-project", "--body", "hi", "--wait-for", "drained", "--wait-timeout", "4s"})
+	}()
+	for i := 0; i < 200 && countDir(t, fsq.AgentInboxNew(peerSessionRoot, "codex")) == 0; i++ {
+		time.Sleep(10 * time.Millisecond)
+	}
+	start := time.Now()
+	pauseErr := zapgate.Pause(peerBaseRoot)
+	pauseDuration := time.Since(start)
+	t.Logf("pause err=%v took %s", pauseErr, pauseDuration)
+	t.Logf("send err=%v", <-sendDone)
+	if pauseDuration > 2*time.Second {
+		t.Errorf("BUG: pause on target blocked for the sender's receipt wait (took %s)", pauseDuration)
+	}
+}
