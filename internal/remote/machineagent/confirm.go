@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
@@ -25,10 +26,10 @@ const uncertainHorizon = lateReplyHorizon + 2*confirmWindow
 // unresolvedPost returns the event's uncertain marker until the agent was
 // told (the reported marker). A marker with no signed event to look up comes
 // back with no EventID, so the agent is told at once: one whose report did
-// not run (a crash after recordFinal), or one that cannot be read. ok is
-// false for a marker that does not decode: an older build's timestamp line,
-// whose post machineRun.replay has sent again since. Markers are written
-// whole (fsq.CreateNewFile), so this build's own markers always decode.
+// not run (a crash after recordFinal), or one that cannot be read or
+// decoded. ok is false for an older build's marker, a timestamp line: its
+// post has no event id to look up, and machineRun.replay has sent it again
+// since.
 func (s *Agent) unresolvedPost(eventID string) (u uncertainPost, ok bool) {
 	if _, err := os.Lstat(s.finalStatePath(eventID, finalPostReported)); err == nil {
 		return u, false
@@ -38,7 +39,8 @@ func (s *Agent) unresolvedPost(eventID string) (u uncertainPost, ok bool) {
 		return uncertainPost{}, true
 	}
 	if json.Unmarshal(raw, &u) != nil {
-		return uncertainPost{}, false
+		_, terr := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(raw)))
+		return uncertainPost{}, terr != nil
 	}
 	return u, true
 }

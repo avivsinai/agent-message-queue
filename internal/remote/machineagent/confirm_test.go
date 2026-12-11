@@ -200,16 +200,19 @@ func TestRefusedReplyIsReportedAtOnce(t *testing.T) {
 
 // After a restart the sweep finds an uncertain marker with no reported
 // marker. A marker of this build whose report did not run is reported once,
-// with the recorded outcome. A timestamp line from an older build is left
-// alone: its post has no event id to look up.
+// with the recorded outcome; a damaged one is reported once as unknown. A
+// timestamp line from an older build is left alone: its post has no event
+// id to look up.
 func TestUnreportedUncertainMarkerAfterARestart(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		marker  func(json []byte) []byte
 		notices int
+		outcome buzzop.Outcome
 	}{
-		{"report did not run", func(json []byte) []byte { return json }, 1},
-		{"older build", func([]byte) []byte { return timestampLine() }, 0},
+		{"report did not run", func(json []byte) []byte { return json }, 1, buzzop.Rejected},
+		{"damaged", func([]byte) []byte { return []byte("{") }, 1, buzzop.Unknown},
+		{"older build", func([]byte) []byte { return timestampLine() }, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLostReply(t)
@@ -237,8 +240,8 @@ func TestUnreportedUncertainMarkerAfterARestart(t *testing.T) {
 				t.Fatalf("new notices = %d; want %d", len(n), tc.notices)
 			}
 			for _, m := range n {
-				if !strings.Contains(m.Body, "outcome rejected") {
-					t.Fatalf("notice body = %q; want the recorded outcome rejected", m.Body)
+				if !strings.Contains(m.Body, "(outcome "+string(tc.outcome)+")") {
+					t.Fatalf("notice body = %q; want outcome %s", m.Body, tc.outcome)
 				}
 			}
 			if got := l.probe.lookups.Load(); got != 0 {
