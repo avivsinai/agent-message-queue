@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -75,6 +76,35 @@ func PublicProblems(problems []Problem, m Model) []Problem {
 func opaquePublicMessageKey(key string) bool {
 	separator := strings.LastIndexByte(key, '#')
 	return separator > 0 && isOpaqueContainerID(key[:separator])
+}
+
+func legacyPublicMessageKey(key string) string {
+	separator := strings.LastIndexByte(key, '#')
+	if separator <= 0 || separator+1 >= len(key) {
+		return key
+	}
+	root := key[:separator]
+	if !filepath.IsAbs(root) && !isOpaqueContainerID(root) {
+		return key
+	}
+	if isOpaqueContainerID(root) {
+		return key
+	}
+	return opaqueContainerRef("amq", root).ID + key[separator:]
+}
+
+// PublicMessageKeyError distinguishes a retired unsalted input without
+// resolving it to a private record or accepting it for an owner action.
+func (s Snapshot) PublicMessageKeyError(key string) error {
+	for raw := range s.Messages {
+		if opaquePublicMessageKey(raw) {
+			continue
+		}
+		if legacyPublicMessageKey(raw) == key {
+			return fmt.Errorf("this ID is from an older board version; run amq-board --json to get the current one")
+		}
+	}
+	return fmt.Errorf("message not found: %s", key)
 }
 
 func resolvePublicMessageKey(messages map[string]Message, key string, labelKey []byte) (string, bool) {

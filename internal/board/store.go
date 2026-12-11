@@ -1575,7 +1575,7 @@ func (s Store) Apply(ctx context.Context, a OwnerAction) (string, error) {
 		resolveMessage := func() error {
 			key, ok := state.ResolvePublicMessageKey(a.MessageKey)
 			if !ok {
-				return errors.New("message not found")
+				return state.PublicMessageKeyError(a.MessageKey)
 			}
 			a.MessageKey = key
 			return nil
@@ -2136,7 +2136,7 @@ func derivedFromEntry(entry thread.Entry) *MessageDerived {
 func (s Store) verifyMessage(ctx context.Context, messages map[string]Message, key string, entries map[string]thread.Entry) (Message, error) {
 	resolved, ok := resolvePublicMessageKey(messages, key, s.labelKey)
 	if !ok {
-		return Message{}, fmt.Errorf("message not found: %s", key)
+		return Message{}, (Snapshot{Messages: messages, labelKey: s.labelKey}).PublicMessageKeyError(key)
 	}
 	return s.verifyResolvedMessage(ctx, messages, resolved, key, entries)
 }
@@ -2264,7 +2264,7 @@ func (s *messageSource) preload(snapshot Snapshot, keys []string) error {
 		if !ok {
 			seen[key] = true
 			if _, read := s.reads[key]; !read {
-				s.reads[key] = messageRead{err: fmt.Errorf("message not found: %s", key)}
+				s.reads[key] = messageRead{err: snapshot.PublicMessageKeyError(key)}
 			}
 			continue
 		}
@@ -2325,7 +2325,7 @@ func (s Snapshot) verifiedMessageStatus(key string) (Message, bool) {
 			if result, cached := source.reads[requested]; cached {
 				source.err = result.err
 			} else {
-				source.err = fmt.Errorf("message not found: %s", requested)
+				source.err = s.PublicMessageKeyError(requested)
 			}
 		}
 		return Message{}, false

@@ -34,6 +34,21 @@ type TaskCatalogueEntry struct {
 	CopiedIDs        []string          `json:"copied_ids"`
 }
 
+// IsLegacyPublicTaskAlias identifies the retired unsalted spelling only to
+// refuse it with a refresh instruction. It never resolves task authority.
+func (s Snapshot) IsLegacyPublicTaskAlias(id string) bool {
+	for _, task := range s.Tasks {
+		for _, aliases := range [][]string{task.Aliases, task.AdmissionAnchors} {
+			for _, alias := range aliases {
+				if opaqueContainerAlias(alias) == id {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func (s Snapshot) ResolveTaskID(id string) (string, error) {
 	seen := map[string]bool{}
 	for {

@@ -96,7 +96,8 @@ func keyedLabel(key []byte, parts ...string) string {
 }
 
 func publicContainerRef(key []byte, source, raw string) Ref {
-	if source != "amq" && source != "codex-goals" {
+	pathDerived := source == "amq" || source == "codex-goals" && !ValidHarnessID(raw)
+	if !pathDerived {
 		ref := opaqueContainerRef(source, raw)
 		ref.Kind = "container"
 		return ref
