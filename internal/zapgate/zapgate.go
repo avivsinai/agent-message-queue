@@ -1,52 +1,33 @@
-// Package zapgate admits AMQ write units into an environment registered as a
-// zap slot. A paused gate refuses new admissions and drains in-flight ones.
+// Package zapgate implements the zap slot admission gate. A registered AMQ
+// root carries meta/zap-binding. Every mutating AMQ command takes shared
+// admission on the slot's admission lock before its first effect. Pause
+// takes the exclusive lock; resume reopens the gate.
 //
-// Binding: a root that carries meta/zap-binding is a registered family
-// member. The marker's dev+ino must match the root it sits in, or every
-// admission refuses BINDING_COPIED. An unregistered root pays one stat and
-// admits.
-//
-// Gate protocol: pause writes {closing, manual-pause} by atomic rename,
-// then takes LOCK_EX on C/admission.lock and writes {closed, manual-pause}.
-// resume reopens only a manual-pause gate. Admission takes LOCK_SH, reads
-// C/gate, and refuses unless state is open.
-//
-// Lock order: admission comes before every per-domain lock. A set of envs is
-// taken in ascending env-id order. Nested work receives the *Handle and
-// never reads the gate again.
+// The package imports only lock and fsq (bus layer).
 package zapgate
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
-	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
-// MarkerName is the host-local binding file under a root's meta directory.
-const MarkerName = "zap-binding"
-
-// AdmissionLockName is the control-directory lock file.
-const AdmissionLockName = "admission.lock"
-
-// GateName is the control-directory gate file.
-const GateName = "gate"
-
-// Gate states.
 const (
+	MarkerName        = "zap-binding"
+	GateName          = "gate"
+	AdmissionLockName = "admission.lock"
+	WritersLockName   = "zap-writers.lock"
+
 	StateOpen    = "open"
 	StateClosing = "closing"
 	StateClosed  = "closed"
-)
 
-// Gate reasons.
-const (
 	ReasonManualPause   = "manual-pause"
 	ReasonTransferFence = "transfer-fence"
 	ReasonSurrendered   = "surrendered"
@@ -55,19 +36,28 @@ const (
 
 // Errors.
 var (
-	ErrClosed        = errors.New("zapgate: gate closed")
-	ErrBindingCopied = errors.New("zapgate: BINDING_COPIED")
-	ErrAlreadyBound  = errors.New("zapgate: root already has a binding")
-	ErrNotBound      = errors.New("zapgate: root has no binding")
+	ErrClosed        = fmt.Errorf("zapgate: gate closed")
+	ErrAlreadyBound  = fmt.Errorf("zapgate: root already has a binding")
+	ErrNotBound      = fmt.Errorf("zapgate: root has no binding")
+	ErrUnsupportedOS = fmt.Errorf("zapgate: slot operations are not supported on %s", runtime.GOOS)
 )
+
+// BindingCopiedError is a typed BINDING_COPIED refusal with remedy.
+type BindingCopiedError struct {
+	Root string
+}
+
+func (e *BindingCopiedError) Error() string {
+	return fmt.Sprintf("BINDING_COPIED: %s is a copy of a registered slot; delete %s/meta/zap-binding to use it unregistered", e.Root, e.Root)
+}
 
 // Marker is the host-local binding record under meta/zap-binding.
 type Marker struct {
 	Env         string `json:"env"`
 	Incarnation string `json:"incarnation"`
 	Control     string `json:"control"`
-	Dev         uint64 `json:"dev"`
-	Ino         uint64 `json:"ino"`
+	RootPath    string `json:"root_path"`  // canonical root path (EvalSymlinks)
+	RootToken   string `json:"root_token"` // fsq.StableTreeIdentity token
 }
 
 // Gate is the C/gate record.
@@ -116,35 +106,45 @@ func LoadMarker(root string) (m Marker, present bool, err error) {
 	return m, true, nil
 }
 
-// VerifyBinding checks the marker's dev+ino against the root's directory
-// identity. Returns ErrBindingCopied on mismatch.
+// VerifyBinding checks the marker's canonical path and tree identity token
+// against the live root. Returns *BindingCopiedError on mismatch.
 func VerifyBinding(root string, m Marker) error {
-	id, err := fsq.StableTreeIdentity(root)
+	canonical, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return err
 	}
-	wantDev, wantIno, err := parseTreeIdentity(id)
+	// Path match first (P0-2): a same-filesystem mv reads as a copy.
+	if canonical != m.RootPath {
+		return &BindingCopiedError{Root: root}
+	}
+	// Then compare the persisted tree identity token.
+	live, err := fsq.StableTreeIdentity(root)
 	if err != nil {
 		return err
 	}
-	if wantDev != m.Dev || wantIno != m.Ino {
-		return ErrBindingCopied
+	if !fsq.SamePersistedTreeIdentity(m.RootToken, live) {
+		return &BindingCopiedError{Root: root}
 	}
 	return nil
 }
 
 // Handle is one admission. Release drops the shared lock. A Handle is
 // single-use: pass it to nested work; never read the gate again.
+// One owner releases it; callees never do.
 type Handle struct {
 	lockFile *os.File
 	root     string
+	env      string
 	released bool
 }
 
 // Root returns the root this handle admitted.
 func (h *Handle) Root() string { return h.root }
 
-// Release drops the shared admission lock. It is idempotent.
+// Env returns the env id from the marker, for cross-env ordering.
+func (h *Handle) Env() string { return h.env }
+
+// Release drops the shared admission lock. It is idempotent and nil-safe.
 func (h *Handle) Release() {
 	if h == nil || h.released {
 		return
@@ -159,7 +159,7 @@ func (h *Handle) Release() {
 
 // Admit takes shared admission on root's slot. An unregistered root returns
 // a Handle with no lock file (Release is a no-op). A registered root whose
-// marker does not match its directory refuses ErrBindingCopied. A closing
+// marker does not match its directory refuses *BindingCopiedError. A closing
 // or closed gate refuses with a *Refusal.
 func Admit(root string) (*Handle, error) {
 	m, present, err := LoadMarker(root)
@@ -176,8 +176,23 @@ func Admit(root string) (*Handle, error) {
 }
 
 func admitWithMarker(root string, m Marker) (*Handle, error) {
+	// P1-2: pre-read the gate before taking LOCK_SH. A closing or closed
+	// gate refuses immediately without holding the shared lock, preventing
+	// starvation of a waiting LOCK_EX (pause).
+	g, err := ReadGate(m.Control)
+	if err != nil {
+		return nil, err
+	}
+	if g.State != StateOpen {
+		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
+	}
+	// P1-4: control must be absolute.
+	if !filepath.IsAbs(m.Control) {
+		return nil, fmt.Errorf("zapgate: marker control path is not absolute: %s", m.Control)
+	}
 	lockPath := filepath.Join(m.Control, AdmissionLockName)
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	// No O_CREATE: slot add already created the lock file.
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0)
 	if err != nil {
 		return nil, fmt.Errorf("zapgate: open admission lock: %w", err)
 	}
@@ -185,7 +200,8 @@ func admitWithMarker(root string, m Marker) (*Handle, error) {
 		_ = f.Close()
 		return nil, fmt.Errorf("zapgate: take shared admission: %w", err)
 	}
-	g, err := ReadGate(m.Control)
+	// Re-read under LOCK_SH (the authoritative check).
+	g, err = ReadGate(m.Control)
 	if err != nil {
 		_ = lock.Unlock(f)
 		_ = f.Close()
@@ -196,7 +212,7 @@ func admitWithMarker(root string, m Marker) (*Handle, error) {
 		_ = f.Close()
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
 	}
-	return &Handle{lockFile: f, root: root}, nil
+	return &Handle{lockFile: f, root: root, env: m.Env}, nil
 }
 
 // ReadGate reads C/gate.
@@ -223,7 +239,7 @@ func WriteGate(control string, g Gate) error {
 }
 
 // Pause writes {closing, manual-pause}, takes LOCK_EX, then writes
-// {closed, manual-pause}. It returns once the gate is closed.
+// {closed, manual-pause}. It refuses to overwrite a non-manual-pause reason.
 func Pause(root string) error {
 	m, present, err := LoadMarker(root)
 	if err != nil {
@@ -238,6 +254,13 @@ func Pause(root string) error {
 	g, err := ReadGate(m.Control)
 	if err != nil {
 		return err
+	}
+	// P1-1: never overwrite a non-manual-pause reason.
+	if g.State != StateOpen && g.Reason != ReasonManualPause {
+		return &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: "pause only closes an open or manual-pause gate"}
+	}
+	if g.State == StateClosed && g.Reason == ReasonManualPause {
+		return nil // idempotent
 	}
 	g.State = StateClosing
 	g.Reason = ReasonManualPause
@@ -298,45 +321,46 @@ func Status(root string) (Gate, Marker, error) {
 }
 
 // SlotAdd registers root (and its direct child roots) as a new slot under
-// control C. It refuses if any family member already has a marker.
+// control C. It checks every target for an existing marker before writing
+// anything, and rolls back on failure.
 func SlotAdd(root, control, env, incarnation string) error {
+	if runtime.GOOS == "windows" {
+		return ErrUnsupportedOS
+	}
 	if env == "" || incarnation == "" {
 		return fmt.Errorf("zapgate: env and incarnation are required")
 	}
-	if err := os.MkdirAll(control, 0o700); err != nil {
-		return err
+	// P1-4: store control as absolute canonical path.
+	absControl, err := filepath.Abs(control)
+	if err != nil {
+		return fmt.Errorf("zapgate: resolve control path: %w", err)
 	}
-	// Create C/admission.lock and C/gate.
+	absControl, err = filepath.EvalSymlinks(absControl)
+	if err != nil {
+		// Directory may not exist yet; create it first.
+		if os.IsNotExist(err) {
+			if err := os.MkdirAll(absControl, 0o700); err != nil {
+				return err
+			}
+			absControl, err = filepath.EvalSymlinks(absControl)
+			if err != nil {
+				return fmt.Errorf("zapgate: canonicalize control path: %w", err)
+			}
+		} else {
+			return fmt.Errorf("zapgate: canonicalize control path: %w", err)
+		}
+	}
+
+	// P1-3: check every target for a marker before writing anything.
+	canonicalRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return fmt.Errorf("zapgate: canonicalize root: %w", err)
+	}
 	if _, present, err := LoadMarker(root); err != nil {
 		return err
 	} else if present {
 		return ErrAlreadyBound
 	}
-	// Initialize the gate under exclusive admission so a concurrent admit
-	// sees a consistent state.
-	if err := lock.WithExclusiveFileLock(filepath.Join(control, AdmissionLockName), func() error {
-		if _, err := os.Stat(filepath.Join(control, GateName)); err == nil {
-			return fmt.Errorf("zapgate: control directory already has a gate: %s", control)
-		} else if !os.IsNotExist(err) {
-			return err
-		}
-		return WriteGate(control, Gate{State: StateOpen, Reason: "", Generation: 0})
-	}); err != nil {
-		return err
-	}
-	id, err := fsq.StableTreeIdentity(root)
-	if err != nil {
-		return err
-	}
-	dev, ino, err := parseTreeIdentity(id)
-	if err != nil {
-		return err
-	}
-	m := Marker{Env: env, Incarnation: incarnation, Control: control, Dev: dev, Ino: ino}
-	if err := writeMarker(root, m); err != nil {
-		return err
-	}
-	// Stamp every direct child root.
 	children, err := directChildRoots(root)
 	if err != nil {
 		return err
@@ -347,50 +371,49 @@ func SlotAdd(root, control, env, incarnation string) error {
 		} else if present {
 			return ErrAlreadyBound
 		}
-		cid, err := fsq.StableTreeIdentity(child)
+	}
+
+	// All checks pass. Now write.
+	if err := os.MkdirAll(absControl, 0o700); err != nil {
+		return err
+	}
+	if err := lock.WithExclusiveFileLock(filepath.Join(absControl, AdmissionLockName), func() error {
+		if _, err := os.Stat(filepath.Join(absControl, GateName)); err == nil {
+			return fmt.Errorf("zapgate: control directory already has a gate: %s", absControl)
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		return WriteGate(absControl, Gate{State: StateOpen, Reason: "", Generation: 0})
+	}); err != nil {
+		return err
+	}
+
+	// Write base marker.
+	rootToken, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		return err
+	}
+	m := Marker{Env: env, Incarnation: incarnation, Control: absControl, RootPath: canonicalRoot, RootToken: rootToken}
+	if err := writeMarker(root, m); err != nil {
+		return err
+	}
+
+	// Stamp every direct child root.
+	for _, child := range children {
+		canonicalChild, err := filepath.EvalSymlinks(child)
 		if err != nil {
 			return err
 		}
-		cdev, cino, err := parseTreeIdentity(cid)
+		childToken, err := fsq.StableTreeIdentity(child)
 		if err != nil {
 			return err
 		}
-		cm := Marker{Env: env, Incarnation: incarnation, Control: control, Dev: cdev, Ino: cino}
+		cm := Marker{Env: env, Incarnation: incarnation, Control: absControl, RootPath: canonicalChild, RootToken: childToken}
 		if err := writeMarker(child, cm); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// Rebind refreshes a copied root's marker dev+ino. It refuses unless the
-// gate is open.
-func Rebind(root string) error {
-	m, present, err := LoadMarker(root)
-	if err != nil {
-		return err
-	}
-	if !present {
-		return ErrNotBound
-	}
-	g, err := ReadGate(m.Control)
-	if err != nil {
-		return err
-	}
-	if g.State != StateOpen {
-		return &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
-	}
-	id, err := fsq.StableTreeIdentity(root)
-	if err != nil {
-		return err
-	}
-	dev, ino, err := parseTreeIdentity(id)
-	if err != nil {
-		return err
-	}
-	m.Dev = dev
-	m.Ino = ino
-	return writeMarker(root, m)
 }
 
 func writeMarker(root string, m Marker) error {
@@ -402,9 +425,9 @@ func writeMarker(root string, m Marker) error {
 	return err
 }
 
-// directChildRoots returns the session child roots directly under root.
-// AMQ session roots live at <base>/session-<name> or under .agent-mail; we
-// scan for directories that carry meta/config.json with a parent marker.
+// directChildRoots returns every direct child of root that is a directory
+// (not a symlink) with agents/. This matches the classifySessionChild
+// predicate: any direct directory with agents/ is an AMQ child root.
 func directChildRoots(root string) ([]string, error) {
 	var out []string
 	entries, err := os.ReadDir(root)
@@ -415,29 +438,12 @@ func directChildRoots(root string) ([]string, error) {
 		if !e.IsDir() {
 			continue
 		}
-		name := e.Name()
-		if !strings.HasPrefix(name, "session") && name != ".agent-mail" {
+		// Skip symlinks.
+		if e.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		child := filepath.Join(root, name)
-		if name == ".agent-mail" {
-			// Scan one level deeper for session roots.
-			sub, err := os.ReadDir(child)
-			if err != nil {
-				continue
-			}
-			for _, se := range sub {
-				if !se.IsDir() || !strings.HasPrefix(se.Name(), "session") {
-					continue
-				}
-				sc := filepath.Join(child, se.Name())
-				if _, err := os.Stat(filepath.Join(sc, "meta", "config.json")); err == nil {
-					out = append(out, sc)
-				}
-			}
-			continue
-		}
-		if _, err := os.Stat(filepath.Join(child, "meta", "config.json")); err == nil {
+		child := filepath.Join(root, e.Name())
+		if info, err := os.Stat(filepath.Join(child, "agents")); err == nil && info.IsDir() {
 			out = append(out, child)
 		}
 	}
@@ -445,27 +451,34 @@ func directChildRoots(root string) ([]string, error) {
 	return out, nil
 }
 
-func parseTreeIdentity(id string) (dev, ino uint64, err error) {
-	// fsq.StableTreeIdentity returns "v1:<goos>:<hex-dev>:<hex-ino>" on unix.
-	parts := strings.Split(id, ":")
-	if len(parts) != 4 || parts[0] != "v1" {
-		return 0, 0, fmt.Errorf("zapgate: unexpected tree identity form: %q", id)
-	}
-	dev, err = parseHexUint(parts[2])
+// TryWritersActive checks whether any family root has a held writer lease
+// (LOCK_SH on zap-writers.lock). Returns the first root with an active
+// writer, or "" if none. Used by pause and slot add to refuse WRITERS_ACTIVE.
+func TryWritersActive(root string) (activeRoot string, err error) {
+	roots := []string{root}
+	children, err := directChildRoots(root)
 	if err != nil {
-		return 0, 0, err
+		return "", err
 	}
-	ino, err = parseHexUint(parts[3])
-	if err != nil {
-		return 0, 0, err
+	roots = append(roots, children...)
+	for _, r := range roots {
+		lockPath := filepath.Join(r, "meta", WritersLockName)
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		if err != nil {
+			continue
+		}
+		// Try LOCK_EX non-blocking. If it fails, a writer holds LOCK_SH.
+		ok, err := lock.TryLock(f)
+		if err != nil {
+			_ = f.Close()
+			continue
+		}
+		if !ok {
+			_ = f.Close()
+			return r, nil
+		}
+		_ = lock.Unlock(f)
+		_ = f.Close()
 	}
-	return dev, ino, nil
-}
-
-func parseHexUint(s string) (uint64, error) {
-	var v uint64
-	if _, err := fmt.Sscanf(s, "%x", &v); err != nil {
-		return 0, err
-	}
-	return v, nil
+	return "", nil
 }

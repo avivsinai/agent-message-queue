@@ -115,8 +115,6 @@ func runSlot(args []string) int {
 		switch args[1] {
 		case "add":
 			return zapRunSlotAdd(args[2:], jsonOut)
-		case "rebind":
-			return zapRunSlotRebind(args[2:], jsonOut)
 		default:
 			zapUsage()
 			return 2
@@ -138,7 +136,6 @@ func zapUsageText() string {
   amq-zap worktree export --repo DIR [--worktree PATH ...] FILE
   amq-zap worktree import --repo DIR [--at PATH ...] FILE
   amq-zap slot add --root R --control C
-  amq-zap slot rebind --root R
   amq-zap pause --root R
   amq-zap resume --root R
   amq-zap status --root R
@@ -312,7 +309,8 @@ func zapSlotError(err error) int {
 	}
 	fmt.Fprintln(os.Stderr, err)
 	var refusal *zapgate.Refusal
-	if errors.As(err, &refusal) || errors.Is(err, zapgate.ErrBindingCopied) || errors.Is(err, zapgate.ErrAlreadyBound) {
+	var copied *zapgate.BindingCopiedError
+	if errors.As(err, &refusal) || errors.As(err, &copied) || errors.Is(err, zapgate.ErrAlreadyBound) || errors.Is(err, zapgate.ErrUnsupportedOS) {
 		return exitcode.ExitActionRequired
 	}
 	return 1
@@ -349,32 +347,6 @@ func zapRunSlotAdd(args []string, jsonOut bool) int {
 		return zapPrintSlotJSON(res)
 	}
 	fmt.Printf("slot added: root %s control %s env %s incarnation %s state %s\n", *root, *control, env, incarnation, g.State)
-	return 0
-}
-
-func zapRunSlotRebind(args []string, jsonOut bool) int {
-	fs := flag.NewFlagSet("slot rebind", flag.ContinueOnError)
-	fs.SetOutput(os.Stderr)
-	root, _ := zapSlotFlags(fs)
-	if err := fs.Parse(args); err != nil {
-		return 2
-	}
-	if *root == "" {
-		zapUsage()
-		return 2
-	}
-	if err := zapgate.Rebind(*root); err != nil {
-		return zapSlotError(err)
-	}
-	g, m, err := zapgate.Status(*root)
-	if err != nil {
-		return zapSlotError(err)
-	}
-	res := slotResult{Root: *root, Control: m.Control, Env: m.Env, Incarnation: m.Incarnation, Gate: g, Marker: &m}
-	if jsonOut {
-		return zapPrintSlotJSON(res)
-	}
-	fmt.Printf("rebound: root %s env %s state %s\n", *root, m.Env, g.State)
 	return 0
 }
 

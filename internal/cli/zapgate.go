@@ -9,7 +9,7 @@ import (
 // admitZapGate takes shared admission on root's zap slot. An unregistered
 // root admits with no lock. A closed gate returns ActionRequiredError with
 // the one-line ZAP_GATE_CLOSED text. A copied binding returns
-// ActionRequiredError with BINDING_COPIED and the rebind remedy.
+// ActionRequiredError with BINDING_COPIED and the remedy.
 //
 // Every admitted one-shot command calls this once at its root before any
 // state mutation, holds the handle for the whole unit of work, and releases
@@ -23,8 +23,9 @@ func admitZapGate(root string) (*zapgate.Handle, error) {
 	if errors.As(err, &refusal) {
 		return nil, ActionRequiredError("%s", refusal.Error())
 	}
-	if errors.Is(err, zapgate.ErrBindingCopied) {
-		return nil, ActionRequiredError("BINDING_COPIED: %s; run amq-zap slot rebind --root %s", root, root)
+	var copied *zapgate.BindingCopiedError
+	if errors.As(err, &copied) {
+		return nil, ActionRequiredError("%s", copied.Error())
 	}
 	return nil, err
 }
