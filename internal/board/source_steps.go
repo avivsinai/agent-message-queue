@@ -145,22 +145,6 @@ func sanitizeLegacyClaudePart(part string, translations map[string]string, homes
 			return "Claude home unavailable"
 		}
 	}
-	if rest, ok := strings.CutPrefix(part, unboundClaudeListPrefix); ok {
-		list, homeRef, found := strings.Cut(rest, " in ")
-		if found {
-			if claudeContainerRef.MatchString(list) && claudeContainerRef.MatchString(homeRef) {
-				for home := range homes {
-					if ClaudeHomeGapRef(home) == homeRef {
-						return part
-					}
-				}
-			}
-			if nativeName.MatchString(list) && len(list) <= 256 && homes[homeRef] {
-				return UnboundClaudeListGap(homeRef, list)
-			}
-		}
-		return legacyClaudePublicDetail
-	}
 	for _, prefix := range []string{BoundClaudeListMissingGap, "native list unreadable ", "native task unreadable ", "native task incomplete ", "native task schema unsupported "} {
 		if rest, ok := strings.CutPrefix(part, prefix); ok {
 			list, _, _ := strings.Cut(rest, "/")

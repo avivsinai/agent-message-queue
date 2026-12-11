@@ -1095,6 +1095,113 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			t.Fatalf("source anchor --task resolution = %q, %v, want %q", selected.Task.ID, err, sourceTask)
 		}
 	})
+	t.Run("legacy check commands and notification", func(t *testing.T) {
+		raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "board", "testdata", "legacy-claude-publication.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var legacy board.Snapshot
+		if err := json.Unmarshal(raw, &legacy); err != nil {
+			t.Fatal(err)
+		}
+		state, err := sweep.store.ReadContext(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		acquisition := board.Acquisition{ProjectID: state.ProjectID, Input: state.Input}
+		now := time.Now()
+		acquisition.Input.Now = now
+		legacyResult := legacy.Input.Results[0]
+		legacyResult.Result.ObservedAt = now
+		replaced := false
+		for i := range acquisition.Input.Results {
+			if acquisition.Input.Results[i].Name == "claude-tasks" {
+				acquisition.Input.Results[i] = legacyResult
+				replaced = true
+			}
+		}
+		if !replaced {
+			acquisition.Input.Results = append(acquisition.Input.Results, legacyResult)
+		}
+		state, err = sweep.store.CommitStateFrom(t.Context(), acquisition, state)
+		if err != nil {
+			t.Fatal(err)
+		}
+		storedLegacy := false
+		for _, result := range state.Input.Results {
+			if result.Name == "claude-tasks" && strings.Contains(result.Result.Coverage.Detail, "41111111-2222-4333-8444-555555555555") {
+				storedLegacy = true
+			}
+		}
+		if !storedLegacy {
+			t.Fatal("legacy publication did not retain its raw private fixture")
+		}
+		home := legacy.Input.Results[0].Result.Namespace
+		rawValues := []string{
+			home, filepath.Join(filepath.Dir(home), "locked-home"),
+			"51111111-2222-4333-8444-555555555555", "61111111-2222-4333-8444-555555555555", "91111111-2222-4333-8444-555555555555",
+			"41111111-2222-4333-8444-555555555555", "unbound native task list container:000000000000 in container:000000000000", "\x1b",
+		}
+		assertClean := func(label string, output []byte) {
+			t.Helper()
+			for _, value := range rawValues {
+				if bytes.Contains(output, []byte(value)) {
+					t.Errorf("%s publishes legacy value %q", label, value)
+				}
+			}
+			if !bytes.Contains(output, []byte("Claude task lists unreadable")) {
+				t.Errorf("%s lost the generic Claude failure", label)
+			}
+		}
+		for _, args := range [][]string{{"check"}, {"check", "--json"}} {
+			out, code := sweep.runInput(t, "", args...)
+			if code != 6 {
+				t.Fatalf("%v exited %d, want 6: %s", args, code, out)
+			}
+			if len(args) == 2 {
+				var document checkDocument
+				if err := json.Unmarshal(out, &document); err != nil {
+					t.Fatalf("check --json: %v", err)
+				}
+			}
+			assertClean(strings.Join(args, " "), out)
+		}
+		recipientRoot := filepath.Join(sweep.store.BaseRoot, "source")
+		drainExisting := exec.Command("amq", "drain", "--root", recipientRoot, "--me", "worker", "--limit", "0", "--json")
+		drainExisting.Dir, drainExisting.Env = sweep.dir, sweep.env
+		if existing, err := drainExisting.CombinedOutput(); err != nil {
+			t.Fatalf("drain worker before floor notice: %v: %s", err, existing)
+		}
+		out, code := sweep.runInput(t, "", "check", "--notify", "worker", "--as", "user")
+		if code != 6 {
+			t.Fatalf("check --notify exited %d, want 6: %s", code, out)
+		}
+		assertClean("check --notify", out)
+		drain := exec.Command("amq", "drain", "--root", recipientRoot, "--me", "worker", "--include-body", "--limit", "0", "--json")
+		drain.Dir, drain.Env = sweep.dir, sweep.env
+		var drainStderr bytes.Buffer
+		drain.Stderr = &drainStderr
+		delivered, err := drain.Output()
+		if err != nil {
+			t.Fatalf("drain delivered floor notice: %v: %s", err, drainStderr.String())
+		}
+		var drained struct {
+			Drained []struct{ Body string }
+		}
+		if err := json.Unmarshal(delivered, &drained); err != nil {
+			t.Fatalf("decode delivered floor notice: %v: %s", err, delivered)
+		}
+		found := false
+		for _, message := range drained.Drained {
+			if strings.Contains(message.Body, "source claude-tasks did not read") {
+				found = true
+				assertClean("delivered floor notice", []byte(message.Body))
+			}
+		}
+		if !found {
+			t.Fatalf("worker inbox has no Claude floor notice: %s", delivered)
+		}
+	})
 }
 
 func privacyFormat(args []string) string {

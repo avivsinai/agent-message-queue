@@ -261,9 +261,11 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 		}
 	}
 	home := legacy.Input.Results[0].Result.Namespace
-	wantUnbound := UnboundClaudeListGap(home, "61111111-2222-4333-8444-555555555555")
-	if !strings.Contains(public.Coverage.Detail, wantUnbound) || !strings.Contains(public.Detail, "Claude task lists unreadable") || strings.Contains(public.Detail, "permission denied") {
+	if !strings.Contains(public.Coverage.Detail, legacyClaudePublicDetail) || !strings.Contains(public.Detail, "Claude task lists unreadable") || strings.Contains(public.Detail, "permission denied") {
 		t.Fatalf("legacy Claude projection is not safely converted: %+v", public)
+	}
+	if steps, _ := ownerSteps(public); len(steps) != 0 {
+		t.Fatalf("legacy unbound list without a private scope offered an unusable command: %+v", steps)
 	}
 	sanitizedResult := publicClaudeResult(snapshot, snapshot.Input.Results[index])
 	if again := publicClaudeResult(snapshot, sanitizedResult); !reflect.DeepEqual(again, sanitizedResult) {
@@ -314,6 +316,44 @@ func TestLegacyClaudePublicationIsSanitizedAcrossPublicFaces(t *testing.T) {
 				t.Errorf("%s publishes legacy value %q", name, value)
 			}
 		}
+	}
+	projections := []struct {
+		name    string
+		project func() Model
+	}{
+		{"ProjectSummary", func() Model {
+			return snapshot.ProjectSummary(DefaultConfig(), snapshot.PublishedAt, "fixture", Freshness{})
+		}},
+		{"Project", func() Model { return snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture") }},
+		{"ProjectFresh", func() Model {
+			return snapshot.ProjectFresh(DefaultConfig(), snapshot.PublishedAt, "fixture", Freshness{})
+		}},
+		{"ProjectFreshCached", func() Model {
+			return snapshot.ProjectFreshCached(DefaultConfig(), snapshot.PublishedAt, "fixture", Freshness{}, nil)
+		}},
+		{"ProjectCheck", func() Model { return snapshot.ProjectCheck(DefaultConfig(), snapshot.PublishedAt, Freshness{}) }},
+	}
+	for _, projection := range projections {
+		t.Run(projection.name, func(t *testing.T) {
+			projected := projection.project()
+			data, err := json.Marshal(projected)
+			if err != nil {
+				t.Fatal(err)
+			}
+			problems, err := Check(projected, DefaultConfig(), snapshot.PublishedAt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			problemData, err := json.Marshal(PublicProblems(problems))
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range rawValues {
+				if bytes.Contains(data, []byte(value)) || bytes.Contains(problemData, []byte(value)) {
+					t.Errorf("%s publishes legacy value %q in its model or check problems", projection.name, value)
+				}
+			}
+		})
 	}
 }
 
