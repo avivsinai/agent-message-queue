@@ -1004,6 +1004,14 @@ review request for the linked PR. The handoff can name the PR directly, or
 the request can be attached to a task with a single open PR. The card shows
 the AMQ request separately from the GitHub approval decision.
 
+When the PR author and reviewer share one GitHub login, the reviewer may
+write `exact-head review by \`seat\`` (or `re-check by \`seat\``) in the
+review body. An exact-head review with that attribution counts as review
+routing evidence, names the seat and its commit, and suppresses
+`pr_unreviewed`. An unattributed author comment does not count as a review.
+This convention never changes GitHub `reviewDecision`, approval or merge
+readiness; those still require GitHub's independent approval.
+
 To request reviews for unassigned contributor PRs, set a route in the user's
 `~/.amq/board.json` (one lowercase repository name per entry):
 
