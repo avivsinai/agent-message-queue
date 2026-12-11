@@ -33,9 +33,14 @@
       if (input) { queries[view.dataset.view] = input.value; }
     });
     var focused = document.activeElement;
+    var focusedDetails = focused && focused.closest && focused.closest(".item-details");
+    var focusedSummary = focused && focused.closest && focused.closest("summary");
+    if (focusedSummary && !focused.id && focusedSummary.parentElement.id) { focusedSummary.id = focusedSummary.parentElement.id + "--summary"; }
+    if (focusedDetails && !focusedDetails.open && focusedSummary) { focusedDetails.open = true; }
     var open = Array.prototype.slice.call(document.querySelectorAll(".item-details[open]")).map(function (node) { return node.id; });
     var focusView = focused && focused.matches(".view-search") ? focused.closest(".view").dataset.view : "";
-    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, older:olderToggle ? olderToggle.checked : false, focus:focused ? focused.id : "", focusView:focusView})); } catch (e) { /* navigation and copy work without storage */ }
+    var scroll = {x:window.scrollX || window.pageXOffset || 0, y:window.scrollY || window.pageYOffset || 0};
+    try { window.sessionStorage.setItem(storageKey, JSON.stringify({view:current, queries:queries, open:open, older:olderToggle ? olderToggle.checked : false, focus:focused ? focused.id : "", focusView:focusView, scroll:scroll})); } catch (e) { /* navigation and copy work without storage */ }
   }
   var olderToggle = document.getElementById("include-older");
   var olderGroup = document.querySelector(".request-older-group");
@@ -76,7 +81,7 @@
     var node = id ? document.getElementById(id) : null;
     return node && !node.matches(".view") && node.closest(".view") ? node : null;
   }
-  function selectView(focus) {
+  function selectView(focus, preserveScroll) {
     var requested = window.location.hash.replace(/^#view-/, "");
     var target = hashTarget();
     var teamRequested = false;
@@ -101,8 +106,8 @@
     // scrolls to a fragment's element before hashchange fires, and a young
     // document keeps retrying that jump, so the scroll is set here after
     // the view is shown and again on the next turn for the retries.
-    window.scrollTo(0, 0);
-    if (target) {
+    if (!preserveScroll) { window.scrollTo(0, 0); }
+    if (target && !preserveScroll) {
       keyboardNav = false;
       // A selected Team article starts below its shared title. Scroll the
       // view so a Projects, Roadmap, or Teams link never cuts off that title.
@@ -113,7 +118,7 @@
       var title = target.querySelector("h2") || target;
       target.scrollIntoView({block:"start"});
       title.tabIndex = -1; title.focus({preventScroll:true});
-    } else if (focus) {
+    } else if (focus && !preserveScroll) {
       var fromKeyboard = keyboardNav;
       keyboardNav = false;
       var heading = chosen.querySelector("h1");
@@ -134,23 +139,53 @@
     // (it retries while the document is young); one more turn puts the
     // page back where this function decided it belongs.
     window.setTimeout(function () {
-      if (target) { target.scrollIntoView({block:"start"}); } else { window.scrollTo(0, 0); }
+      if (preserveScroll && saved.scroll) { window.scrollTo(saved.scroll.x || 0, saved.scroll.y || 0); }
+      else if (target) { target.scrollIntoView({block:"start"}); } else { window.scrollTo(0, 0); }
     }, 0);
     save();
   }
-  views.forEach(function (view) {
-    var input = view.querySelector(".view-search");
-    if (input) {
-      input.value = saved.queries && saved.queries[view.dataset.view] || "";
-      input.addEventListener("input", function () { filter(view); save(); });
+  function restoreFocus() {
+    if (saved.focus) {
+      var previous = document.getElementById(saved.focus);
+      if (previous && previous.getClientRects().length) { previous.focus({preventScroll:true}); }
+    } else if (saved.focusView === current) {
+      var search = document.querySelector(".view:not([hidden]) .view-search");
+      if (search) { search.focus({preventScroll:true}); }
     }
-    var clear = view.querySelector(".clear-search");
-    if (clear) { clear.addEventListener("click", function () { input.value = ""; filter(view); input.focus(); save(); }); }
+  }
+  function restoreContentState(preserveScroll) {
+    views = Array.prototype.slice.call(document.querySelectorAll(".view"));
+    links = Array.prototype.slice.call(document.querySelectorAll("[data-view-link]"));
+    olderToggle = document.getElementById("include-older");
+    olderGroup = document.querySelector(".request-older-group");
+    views.forEach(function (view) {
+      var input = view.querySelector(".view-search");
+      if (input) { input.value = saved.queries && saved.queries[view.dataset.view] || ""; }
+    });
+    (saved.open || []).forEach(function (id) { var detail = document.getElementById(id); if (detail && detail.matches("details")) { detail.open = true; } });
+    if (olderToggle && olderGroup && saved.older === true && !olderToggle.checked) { olderToggle.checked = true; olderGroup.hidden = false; }
+    root.classList.add("enhanced");
+    if (preserveScroll) {
+      var focus = saved.focus, focusView = saved.focusView;
+      selectView(false, true);
+      saved.focus = focus;
+      saved.focusView = focusView;
+    } else { selectView(false); }
+    restoreFocus();
+    if (preserveScroll && saved.scroll) { window.scrollTo(saved.scroll.x || 0, saved.scroll.y || 0); }
+  }
+  restoreContentState(false);
+  document.addEventListener("input", function (event) {
+    if (!event.target.matches(".view-search")) { return; }
+    var view = event.target.closest(".view");
+    if (view) { filter(view); save(); }
   });
-  (saved.open || []).forEach(function (id) { var detail = document.getElementById(id); if (detail && detail.matches("details")) { detail.open = true; } });
-  if (olderToggle && olderGroup && saved.older === true && !olderToggle.checked) { olderToggle.checked = true; olderGroup.hidden = false; }
-  root.classList.add("enhanced");
-  selectView(false);
+  document.addEventListener("click", function (event) {
+    var clear = event.target.closest(".clear-search");
+    if (!clear) { return; }
+    var view = clear.closest(".view"), input = view && view.querySelector(".view-search");
+    if (input) { input.value = ""; filter(view); input.focus(); save(); }
+  });
   // A click on a view link opens the view itself and keeps the page at the
   // top. pushState records the address without a fragment navigation: a
   // young document keeps retrying the jump for a fragment set through
@@ -171,23 +206,15 @@
   // the top once that scroll has happened.
   window.addEventListener("load", function () { window.setTimeout(function () { if (window.location.hash === "#view-" + current) { window.scrollTo(0, 0); document.body.setAttribute("tabindex", "-1"); document.body.focus({preventScroll: true}); document.body.removeAttribute("tabindex"); } }, 0); });
   document.addEventListener("toggle", function (event) { if (event.target.matches(".item-details")) { save(); } }, true);
-  if (saved.focus) {
-    var previous = document.getElementById(saved.focus);
-    if (previous && previous.getClientRects().length) { previous.focus({preventScroll:true}); }
-  } else if (saved.focusView === current) {
-    var search = document.querySelector(".view:not([hidden]) .view-search");
-    if (search) { search.focus({preventScroll:true}); }
-  }
 
   // Include older than 14 days folds the old Older-requests view into
   // Requests: one checkbox shows or hides its group.
-  if (olderToggle && olderGroup) {
-    olderToggle.addEventListener("change", function () {
-      olderGroup.hidden = !olderToggle.checked;
-      filter(olderGroup.closest(".view"));
-      save();
-    });
-  }
+  document.addEventListener("change", function (event) {
+    if (!olderToggle || event.target !== olderToggle || !olderGroup) { return; }
+    olderGroup.hidden = !olderToggle.checked;
+    filter(olderGroup.closest(".view"));
+    save();
+  });
   // More is persistent content only for the selected desktop sidebar. The
   // default and every narrower viewport keep a dismissible top-bar menu.
   function sidebarActive() { return wide.matches && document.body.dataset.navigation === "sidebar"; }
@@ -231,33 +258,34 @@
     }
   });
 
-  var appearance = document.getElementById("appearance");
   var theme = "system";
   try { theme = window.localStorage.getItem("amq-board-appearance") || theme; } catch (e) { /* use the system theme */ }
   function applyTheme(value) {
     if (value === "light" || value === "dark") { root.setAttribute("data-theme", value); }
     else { value = "system"; root.removeAttribute("data-theme"); }
-    appearance.value = value;
+    var appearance = document.getElementById("appearance");
+    if (appearance) { appearance.value = value; }
   }
   applyTheme(theme);
-  appearance.addEventListener("change", function () {
-    applyTheme(appearance.value);
-    try { window.localStorage.setItem("amq-board-appearance", appearance.value); } catch (e) { /* theme still applies to this view */ }
+  document.addEventListener("change", function (event) {
+    if (!event.target.matches("#appearance")) { return; }
+    applyTheme(event.target.value);
+    try { window.localStorage.setItem("amq-board-appearance", event.target.value); } catch (e) { /* theme still applies to this view */ }
   });
-
-  var navigation = document.getElementById("navigation");
   var placement = document.body.dataset.navigation || "top";
   try { placement = window.localStorage.getItem("amq-board-navigation") || placement; } catch (e) { /* use the top bar */ }
   function applyNavigation(value, fromControl) {
     if (value !== "sidebar") { value = "top"; }
     document.body.dataset.navigation = value;
-    navigation.value = value;
+    var navigation = document.getElementById("navigation");
+    if (navigation) { navigation.value = value; }
     placeSecondary(fromControl);
   }
   applyNavigation(placement, false);
-  navigation.addEventListener("change", function () {
-    applyNavigation(navigation.value, true);
-    try { window.localStorage.setItem("amq-board-navigation", navigation.value); } catch (e) { /* the choice still applies to this view */ }
+  document.addEventListener("change", function (event) {
+    if (!event.target.matches("#navigation")) { return; }
+    applyNavigation(event.target.value, true);
+    try { window.localStorage.setItem("amq-board-navigation", event.target.value); } catch (e) { /* the choice still applies to this view */ }
   });
 
   function manualCopy(button, command) {
@@ -357,12 +385,17 @@
   }
   syncStaleOffset(); tick(); window.setInterval(tick, 30000);
   if (!live) { return; }
+  var writeAuthority = document.querySelector("[data-write-token]");
+  var writeToken = writeAuthority ? writeAuthority.dataset.writeToken : "";
   var orders = document.getElementById("view-orders");
   if (orders && orders.dataset.writeToken) {
     orders.querySelectorAll("form").forEach(function (form) { form.hidden = false; });
-    orders.addEventListener("submit", async function (event) {
-      event.preventDefault();
+  }
+  if (writeAuthority) {
+    document.addEventListener("submit", async function (event) {
       var form = event.target;
+      if (!form.matches || !form.closest("#view-orders")) { return; }
+      event.preventDefault();
       var button = form.querySelector("button");
       var status = form.querySelector('[role="status"]');
       if (button.disabled) { return; }
@@ -382,7 +415,7 @@
       button.disabled = true;
       status.textContent = "Sending…";
       try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": orders.dataset.writeToken}, body: JSON.stringify(payload)});
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json();
         if (response.ok && reply.id) {
           status.textContent = add ? "Order added." : "Order withdrawn.";
@@ -398,8 +431,8 @@
       }
     });
   }
-  var writeAuthority = document.querySelector("[data-write-token]");
-  // Drafts survive Update. An id stays paired with its exact text and kind,
+  if (writeAuthority) {
+  // Drafts survive an in-place snapshot replacement. An id stays paired with its exact text and kind,
   // even while the visible draft changes, so edit-back is the same attempt.
   if (writeAuthority) {
     function modelToggleFor(form) { return document.getElementById(form.dataset.panel + "--toggle"); }
@@ -418,13 +451,10 @@
       slot.hidden = !visible && !notice && !response.textContent;
       if (visible && form) { form.querySelector("[data-model-target]").focus({preventScroll:true}); }
     }
-    var modelToggles = [];
     document.querySelectorAll("[data-model-change-open]").forEach(function (open) {
-      if (!open.id) { return; }
-      modelToggles.push(open);
-      open.hidden = false;
+      if (open.id) { open.hidden = false; }
     });
-    if (modelToggles.length > 0) document.addEventListener("click", function (event) {
+    document.addEventListener("click", function (event) {
       var open = event.target.closest("[data-model-change-open]");
       if (!open || open.disabled) { return; }
       var panel = document.getElementById(open.getAttribute("aria-controls"));
@@ -468,8 +498,15 @@
       if (kind === "todo" || kind === "question") { form.querySelector("[data-owner-send-kind]").value = kind; }
       if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
       if (validActionId(stored.id) && (stored.draft === undefined || stored.draft === signature(form))) { form.dataset.actionId = stored.id; }
-      form.addEventListener("input", function () { syncSendIdentity(form); });
-      form.addEventListener("change", function () { syncSendIdentity(form); });
+      syncSendIdentity(form);
+    });
+    document.addEventListener("input", function (event) {
+      var form = event.target.closest && event.target.closest("[data-owner-send-form]");
+      if (form) { syncSendIdentity(form); }
+    });
+    document.addEventListener("change", function (event) {
+      var form = event.target.closest && event.target.closest("[data-owner-send-form]");
+      if (form) { syncSendIdentity(form); }
     });
     function modelKey(form) { return storageKey + ":model:" + form.dataset.session + "/" + form.dataset.handle; }
     function modelSignature(form) {
@@ -516,10 +553,8 @@
       }
       persistModel(form, false);
     }
-    var modelForms = [];
     document.querySelectorAll("form[data-model-change]").forEach(function (form) {
       if (!form.querySelector("[data-model-target]")) { return; }
-      modelForms.push(form);
       var stored = readModel(form);
       if (stored.session !== undefined && (stored.session !== (form.dataset.session || "") || stored.handle !== form.dataset.handle)) { stored = {}; }
       if (typeof stored.current_model === "string") { form.dataset.currentModel = stored.current_model; }
@@ -530,11 +565,17 @@
       restoreModelTarget(form, typeof stored.working_target === "string" ? stored.working_target : stored.target);
       if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
       if (!stored.draft || stored.draft !== modelSignature(form)) { delete form.dataset.actionId; }
-      persistModel(form, false);
-      form.addEventListener("input", function () { syncModelIdentity(form); });
-      form.addEventListener("change", function () { syncModelIdentity(form); });
+      syncModelIdentity(form);
     });
-    if (modelForms.length > 0) document.addEventListener("submit", async function (event) {
+    document.addEventListener("input", function (event) {
+      var form = event.target.closest && event.target.closest("form[data-model-change]");
+      if (form) { syncModelIdentity(form); }
+    });
+    document.addEventListener("change", function (event) {
+      var form = event.target.closest && event.target.closest("form[data-model-change]");
+      if (form) { syncModelIdentity(form); }
+    });
+    document.addEventListener("submit", async function (event) {
       var form = event.target.closest("form[data-model-change]");
       if (!form) { return; }
       event.preventDefault();
@@ -563,7 +604,7 @@
       if (form.dataset.currentModel) { payload.current_model = form.dataset.currentModel; }
       report("Sending request…", false);
       try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json().catch(function () { return null; });
         if (response.ok && reply && reply.id) {
           form.dataset.delivery = "sent";
@@ -641,7 +682,7 @@
       showThread("");
       retryButton.hidden = true;
       try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json().catch(function () { return null; });
         if (response.ok && reply && reply.id && reply.recipient) {
           report("Asked " + reply.recipient + " to remove " + button.dataset.handle + ": " + reply.id + (reply.replayed ? " (saved result)" : "") + ".", false);
@@ -696,7 +737,7 @@
       if (form.dataset.session) { payload.session = form.dataset.session; }
       report("Sending…", false);
       try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json().catch(function () { return null; });
         if (response.ok && reply && reply.id) {
           report((reply.replayed ? "Already sent; saved result replayed: " : "Sent to " + reply.recipient + ": ") + reply.id, false);
@@ -710,7 +751,7 @@
         form.querySelectorAll("button, select, textarea").forEach(function (node) { node.disabled = false; });
       }
     });
-    document.querySelectorAll(".session-launch").forEach(function (row) {
+    function bindSessionLaunch(row) {
       var output = row.querySelector(".session-launch-result");
       if (!output) { return; }
       var key = storageKey + ":close-ask:" + row.dataset.session;
@@ -722,7 +763,7 @@
         if (row.dataset.busy) { return; }
         row.dataset.busy = "true"; busy(true); button.setAttribute("aria-busy", "true");
         try {
-          var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(payload)});
+          var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
           var reply = await response.json().catch(function () { return null; });
           if (response.ok && reply && reply.id) {
             if (payload.action === "close.session" || payload.action === "resume.session") {
@@ -757,7 +798,7 @@
         }
       }
       row.querySelectorAll("[data-launch-start]").forEach(function (button) {
-        button.addEventListener("click", function () {
+        button.addEventListener("click", function (event) {
           if (button.disabled || row.dataset.busy) { return; }
           if (stale()) { report("Update the published board before changing a session.", true); return; }
           if (!button.dataset.confirmed) {
@@ -787,7 +828,7 @@
             report("Waiting for the team to exit. Close becomes available when every seat is vacant.", false);
           }
         } catch (_) { /* storage is optional */ }
-        ask.addEventListener("click", function () {
+        ask.addEventListener("click", function (event) {
           if (ask.disabled || row.dataset.busy) { return; }
           if (stale()) { report("Update the published board before asking the lead.", true); return; }
           ask.dataset.actionId = validActionId(ask.dataset.actionId) ? ask.dataset.actionId : newActionId();
@@ -796,7 +837,8 @@
           return dispatch(ask, {action: "send.handle", action_id: ask.dataset.actionId, session: session, handle: ask.dataset.lead, kind: "todo", text: text});
         });
       }
-    });
+    }
+    document.querySelectorAll(".session-launch").forEach(bindSessionLaunch);
     function dispatchPayload(form) {
       var action = form.dataset.dispatchForm, item = form.dataset.item;
       var payload = {action: action, item: item};
@@ -891,7 +933,7 @@
       button.setAttribute("aria-busy", "true");
       report("Dispatching…", false);
       try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeAuthority.dataset.writeToken}, body: JSON.stringify(built.payload)});
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(built.payload)});
         var reply = await response.json().catch(function () { return null; });
         if (response.ok && reply && reply.ok) {
           var summary = "Done: " + (reply.item || built.payload.item);
@@ -923,11 +965,22 @@
       }
     });
   }
+  }
   var inbox = document.getElementById("view-inbox");
   if (inbox && inbox.dataset.writeToken) {
-    var rows = inbox.querySelectorAll("[data-question], [data-overrule]");
     var auditChoices = new WeakMap();
     var validAuditDispositions = ["agree", "false_alarm", "not_worth_it"];
+    var content = document.getElementById("content");
+    content.querySelectorAll("[data-model-change-open]").forEach(function (open) { if (open.id) { open.hidden = false; } });
+    content.querySelectorAll("[data-owner-send-form], [data-model-change]").forEach(function (form) {
+      if (form.matches("[data-owner-send-form]")) { syncSendIdentity(form); }
+      else { syncModelIdentity(form); }
+    });
+    content.querySelectorAll("[data-coder-remove]").forEach(function (button) {
+      var id = window.sessionStorage.getItem(removeCoderKey(button)) || "";
+      if (validActionId(id)) { button.dataset.actionId = id; }
+    });
+    function rows() { return content.querySelectorAll("[data-question], [data-overrule]"); }
     function auditContext(row) {
       var choices = auditChoices.get(row) || {};
       var findings = [];
@@ -958,7 +1011,7 @@
       row.querySelector(".answer-note").textContent = "";
       return true;
     }
-    rows.forEach(function (row) {
+    rows().forEach(function (row) {
       if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
       var copies = row.querySelector(".owner-actions");
       if (copies) { copies.hidden = true; }
@@ -969,8 +1022,8 @@
       row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline]").forEach(function (node) { node.hidden = false; });
       stale(row);
     });
-    window.setInterval(function () { rows.forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
-    inbox.addEventListener("click", function (event) {
+    window.setInterval(function () { rows().forEach(function (row) { if (!row.dataset.delivery) { stale(row); } }); }, 30000);
+    content.addEventListener("click", function (event) {
       var button = event.target.closest("[data-audit-disposition]");
       if (!button) { return; }
       var row = button.closest("[data-question]");
@@ -988,7 +1041,7 @@
       var total = row.querySelectorAll(".audit-finding").length;
       row.querySelector(".audit-choice-status").textContent = chosen + " of " + total + " findings chosen.";
     });
-    inbox.addEventListener("click", async function (event) {
+    content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-option], [data-answer], [data-audit-submit], [data-audit-decline]");
       if (!button) { return; }
       var row = button.closest("[data-question]");
@@ -1022,7 +1075,7 @@
         result(row, "Delivery unconfirmed. Check the thread:", "", true);
       }
       try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": inbox.dataset.writeToken}, body: JSON.stringify(payload)});
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json();
         if (response.ok && reply.id) {
           row.dataset.delivery = "sent";
@@ -1038,7 +1091,7 @@
       } catch (_) { uncertain(); }
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
-    inbox.addEventListener("click", async function (event) {
+    content.addEventListener("click", async function (event) {
       var button = event.target.closest("[data-overrule-option]");
       if (!button) { return; }
       var row = button.closest("[data-overrule]");
@@ -1060,7 +1113,7 @@
         result(row, "Delivery unconfirmed. Check the thread:", "", true);
       }
       try {
-        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": inbox.dataset.writeToken}, body: JSON.stringify({action: "overrule", item: row.dataset.overrule, option: option})});
+        var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify({action: "overrule", item: row.dataset.overrule, option: option})});
         var reply = await response.json();
         if (response.ok && reply.id) {
           row.dataset.delivery = "sent";
@@ -1076,15 +1129,6 @@
       finally { button.textContent = label; button.removeAttribute("aria-busy"); }
     });
   }
-  function applyFreshPane(model) {
-    // pane.json is a bounded freshness face, not the whole board model.
-    // A newer pane that is only available changes the Update affordance
-    // and the command data, and nothing else: the header time and the
-    // banner still describe the shown cards until Update replaces them.
-    if (model.dir) { snapshot.dir = model.dir; }
-    if (model.generation) { snapshot.generation = model.generation; }
-    snapshot.confirmed_at = model.confirmed_at || null;
-  }
   var states = Array.prototype.slice.call(document.querySelectorAll("#live-state, #sidebar-live-state"));
   var refreshButtons = Array.prototype.slice.call(document.querySelectorAll("#refresh, #sidebar-refresh"));
   function stateText(value) { states.forEach(function (node) { node.textContent = value; }); }
@@ -1096,13 +1140,141 @@
       else { button.removeAttribute("aria-busy"); }
     });
   }
-  var pending = false;
-  var checking = false;
-  // Both Refresh controls share the same pending-update state.
-  function setPending(value) {
-    pending = value;
-    refreshButtons.forEach(function (button) { button.textContent = value ? "Update" : "Refresh"; });
+  function freshPage(expected) {
+    return fetch("", {cache:"no-store", credentials:"same-origin"}).then(function (response) {
+      if (!response.ok) { throw new Error("page read failed"); }
+      return response.text();
+    }).then(function (html) {
+      var next = new DOMParser().parseFromString(html, "text/html");
+      if (!next || !next.documentElement || next.querySelector("parsererror")) { throw new Error("invalid page"); }
+      var nextModelElement = next.getElementById("model");
+      var nextModel = nextModelElement && JSON.parse(nextModelElement.textContent);
+      if (!nextModel || nextModel.generation !== expected.generation ||
+          (nextModel.published_at || nextModel.generated_at) !== (expected.published_at || expected.generated_at) ||
+          (nextModel.confirmed_at || null) !== (expected.confirmed_at || null)) {
+        throw new Error("page generation changed");
+      }
+      var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
+      var nextViews = Array.prototype.slice.call(next.querySelectorAll("main#content > section.view"));
+      if (!nextViews.length || currentViews.length !== nextViews.length ||
+          currentViews.some(function (view, i) { return view.id !== nextViews[i].id || view.dataset.view !== nextViews[i].dataset.view; })) {
+        throw new Error("page views changed");
+      }
+      return {document:next, model:nextModel, views:nextViews};
+    });
   }
+  function restoreReplacedControls() {
+    var currentOrders = document.getElementById("view-orders");
+    if (currentOrders) { currentOrders.querySelectorAll("form").forEach(function (form) { form.hidden = false; }); }
+    if (!writeAuthority) { return; }
+    document.querySelectorAll("[data-owner-send-form]").forEach(function (form) {
+      var stored = readSend(form);
+      var text = typeof stored.working_text === "string" ? stored.working_text : stored.text;
+      var kind = stored.working_kind || stored.kind;
+      if (typeof text === "string") { form.querySelector("[data-owner-send-text]").value = text; }
+      if (kind === "todo" || kind === "question") { form.querySelector("[data-owner-send-kind]").value = kind; }
+      if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
+      syncSendIdentity(form);
+    });
+    document.querySelectorAll("form[data-model-change]").forEach(function (form) {
+      var stored = readModel(form);
+      if (typeof stored.current_model === "string") { form.dataset.currentModel = stored.current_model; }
+      if (validActionId(stored.id) && typeof stored.target === "string") {
+        form.dataset.actionId = stored.id;
+        form.dataset.savedTarget = stored.target;
+      }
+      restoreModelTarget(form, typeof stored.working_target === "string" ? stored.working_target : stored.target);
+      if (typeof stored.draft === "string") { form.dataset.draft = stored.draft; }
+      syncModelIdentity(form);
+    });
+    document.querySelectorAll("[data-model-change-open]").forEach(function (open) { if (open.id) { open.hidden = false; } });
+    document.querySelectorAll("[data-coder-remove]").forEach(function (button) {
+      try {
+        var id = window.sessionStorage.getItem(removeCoderKey(button)) || "";
+        if (validActionId(id)) { button.dataset.actionId = id; }
+      } catch (_) { /* storage is optional */ }
+    });
+    document.querySelectorAll(".session-launch").forEach(bindSessionLaunch);
+    document.querySelectorAll("#view-inbox [data-question], #view-inbox [data-overrule]").forEach(function (row) {
+      if (row.dataset.ownerAudit !== undefined) { auditChoices.set(row, {}); }
+      var copies = row.querySelector(".owner-actions");
+      if (copies) { copies.hidden = true; }
+      if (row.dataset.overrule) { row.querySelectorAll(":scope > .overrule-details .copy").forEach(function (node) { node.hidden = true; }); }
+      row.querySelector(".answer-controls").hidden = false;
+      row.querySelectorAll("[data-option], [data-overrule-option], [data-audit-disposition], [data-audit-submit], [data-audit-decline]").forEach(function (node) { node.hidden = false; });
+      stale(row);
+    });
+  }
+  function applyFreshPage(page) {
+    var currentViews = Array.prototype.slice.call(document.querySelectorAll("main#content > section.view"));
+    save();
+    saved = JSON.parse(window.sessionStorage.getItem(storageKey) || "{}");
+    var dispatchForms = new Map();
+    document.querySelectorAll("[data-dispatch-form]").forEach(function (form) {
+      dispatchForms.set([form.dataset.dispatchForm, form.dataset.item, form.dataset.session || "", form.dataset.expect || ""].join("\u0000"), form);
+    });
+    currentViews.forEach(function (view, i) {
+      var nextView = page.views[i];
+      nextView.querySelectorAll("[data-dispatch-form]").forEach(function (nextForm) {
+        var key = [nextForm.dataset.dispatchForm, nextForm.dataset.item, nextForm.dataset.session || "", nextForm.dataset.expect || ""].join("\u0000");
+        var currentForm = dispatchForms.get(key);
+        if (currentForm) { nextForm.replaceWith(currentForm); }
+      });
+      view.replaceWith(nextView);
+    });
+    writeAuthority = document.querySelector("[data-write-token]");
+    writeToken = writeAuthority ? writeAuthority.dataset.writeToken : "";
+    var currentContent = document.getElementById("content");
+    var nextContent = page.document.getElementById("content");
+    var notice = currentContent.querySelector("[data-answer-notice]");
+    var nextNotice = nextContent.querySelector("[data-answer-notice]");
+    if (nextNotice) {
+      if (notice) { notice.replaceWith(nextNotice); }
+      else { currentContent.prepend(nextNotice); }
+    } else if (notice) { notice.remove(); }
+    var currentNavigation = document.querySelector("nav.navigation");
+    var nextNavigation = page.document.querySelector("nav.navigation");
+    if (currentNavigation && nextNavigation) { currentNavigation.replaceWith(nextNavigation); }
+    [".mast-gen time", ".sidebar-meta time"].forEach(function (selector) {
+      var before = document.querySelector(selector), after = page.document.querySelector(selector);
+      if (before && after) { before.replaceWith(after); }
+    });
+    var health = document.querySelector(".fleet-health"), nextHealth = page.document.querySelector(".fleet-health");
+    if (health && nextHealth) { health.replaceWith(nextHealth); }
+    else if (nextHealth && !health) { document.querySelector(".mast").appendChild(nextHealth); }
+    else if (health) { health.remove(); }
+    var currentStale = document.querySelector(".snapshot-stale"), nextStale = page.document.querySelector(".snapshot-stale");
+    if (currentStale && nextStale) { currentStale.replaceWith(nextStale); }
+    ["freshness-window", "board-tasks", "model"].forEach(function (id) {
+      var before = document.getElementById(id), after = page.document.getElementById(id);
+      if (before && after) { before.replaceWith(after); }
+    });
+    document.body.dataset.defaultView = page.document.body.dataset.defaultView;
+    snapshot = page.model;
+    secondary = document.querySelector(".secondary-nav");
+    timeNode = document.querySelector(".mast-gen time");
+    publishedAt = timeNode ? Date.parse(timeNode.dateTime) : NaN;
+    confirmedAt = timeNode && timeNode.dataset.confirmed ? Date.parse(timeNode.dataset.confirmed) : publishedAt;
+    staleNode = document.querySelector(".snapshot-stale");
+    freshnessNode = document.getElementById("freshness-window");
+    freshnessWindow = freshnessNode ? Number(freshnessNode.textContent) : Infinity;
+    attachableTasks = new Map();
+    (snapshot.catalogue || []).forEach(addTask);
+    taskLabels = new Map();
+    document.querySelectorAll("#board-tasks option").forEach(function (option) {
+      if (attachableTasks.has(option.dataset.taskId)) { taskLabels.set(option.value, option.dataset.taskId); }
+    });
+    restoreReplacedControls();
+    restoreContentState(true);
+    tick();
+    stateError(false);
+    stateText("");
+  }
+  function updateSnapshot(model) {
+    stateError(false); stateText("Updating snapshot…");
+    return freshPage(model).then(function (page) { applyFreshPage(page, model); });
+  }
+  var checking = false;
   function check() {
     if (checking) { return Promise.resolve(); }
     checking = true;
@@ -1112,33 +1284,17 @@
     }).then(function (model) {
       if (typeof model.generated_at !== "string") { throw new Error("invalid snapshot"); }
       var publicationError = (model.sources || []).find(function (source) { return source.name === "board-state" && source.status === "degraded"; });
-      if (publicationError) {
-        setPending(false);
-        stateError(true); stateText(publicationError.detail);
-        return;
-      }
+      if (publicationError) { stateError(true); stateText(publicationError.detail); return; }
       if (typeof model.stale !== "boolean" || !Number.isFinite(model.published_age_seconds)) { throw new Error("invalid freshness"); }
       var previousPublication = snapshot.published_at || snapshot.generated_at;
       var newer = model.generation !== snapshot.generation || (model.published_at || model.generated_at) !== previousPublication || (model.confirmed_at || null) !== (snapshot.confirmed_at || null);
-      stateError(false);
-      if (newer) {
-        setPending(true);
-        stateText(model.generation !== snapshot.generation ? "New snapshot available." : "A fresh confirmed view is available.");
-        applyFreshPane(model);
-      } else if (!pending) {
-        // Idle shows no status sentence.
-        stateText("");
-      }
+      if (newer) { return updateSnapshot(model); }
+      stateError(false); stateText("");
     }).catch(function () {
-      // A failed poll keeps a waiting update: the button still applies it.
       stateError(true); stateText("Refresh failed. Showing the existing snapshot.");
     }).finally(function () { checking = false; });
   }
-  function applyUpdate() {
-    save(); window.location.reload();
-  }
   refreshButtons.forEach(function (button) { button.addEventListener("click", function () {
-    if (pending) { applyUpdate(); return; }
     refreshBusy(true); stateError(false); stateText("Checking for updates…");
     fetch("refresh", {cache:"no-store"}).then(function (response) {
       if (!response.ok) { throw new Error("refresh failed"); }
