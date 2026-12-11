@@ -182,6 +182,22 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 				if current == nil || current.Decision != gate.Allow || current.Channel != "terminal" {
 					reason = "terminal approval evidence is invalid"
 				}
+				if reason == "" && selected.DialogID != "" {
+					outcome, outcomeErr := readPublishedApprovalOutcome(selected.DialogBinding, selected.DialogID)
+					switch {
+					case errors.Is(outcomeErr, fs.ErrNotExist):
+						reason = "owner approval outcome is missing"
+					case outcomeErr != nil:
+						log.Printf("actiongate: terminal approval outcome rejected: %v", outcomeErr)
+						reason = "owner approval outcome is unavailable"
+					case outcome.ID != selected.DialogID || outcome.Outcome != dialog.OutcomeAllowed && outcome.Outcome != dialog.OutcomeTerminal:
+						reason = "owner approval outcome is not allowed"
+					}
+					if reason != "" {
+						auth, err = refuseUnpublishedApproval(state, *selected, call, fp, now, reason)
+						return err
+					}
+				}
 			} else {
 				proof, err := readOwnerDecision(selected.DialogBinding, selected.DialogID, selected.ID, selected.ToolCallID)
 				if err == nil {
@@ -195,6 +211,23 @@ func (s *Store) Prepare(call Call, now time.Time) (Authorization, error) {
 					reason = "owner approval was revoked or denied"
 				case proof.Channel != selected.EvidenceChannel:
 					reason = "owner approval evidence channel changed"
+				}
+				if reason == "" {
+					outcome, outcomeErr := readPublishedApprovalOutcome(selected.DialogBinding, selected.DialogID)
+					switch {
+					case errors.Is(outcomeErr, fs.ErrNotExist):
+						reason = "owner approval outcome is missing"
+					case outcomeErr != nil:
+						log.Printf("actiongate: owner approval outcome rejected: %v", outcomeErr)
+						reason = "owner approval outcome is unavailable"
+					case outcome.ID != selected.DialogID || outcome.Outcome != dialog.OutcomeAllowed ||
+						outcome.Label != proof.DecisionLabel || outcome.By != proof.OwnerProofBy:
+						reason = "owner approval outcome is not allowed"
+					}
+					if reason != "" {
+						auth, err = refuseUnpublishedApproval(state, *selected, call, fp, now, reason)
+						return err
+					}
 				}
 			}
 			if reason != "" {
@@ -386,6 +419,23 @@ func denyOwnerEvidenceMismatch(state *State, r Request, now time.Time) (Authoriz
 		RequestID: r.ID, AttemptID: a.ID, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}, nil
 }
 
+func refuseUnpublishedApproval(state *State, r Request, call Call, fingerprint string, now time.Time, reason string) (Authorization, error) {
+	id, err := newAttemptID()
+	if err != nil {
+		return Authorization{}, err
+	}
+	if r.ActiveAttempt != "" {
+		if current := state.attempt(r.Attempt); current != nil && current.Outcome == "" {
+			current.Outcome, current.Finished, current.Reason = outcomeCanceled, at(now), reason
+		}
+	}
+	r.Status, r.ActiveAttempt = Expired, ""
+	state.Requests[r.ID] = r
+	a := appendAttempt(state, r, call.ToolCallID, now, gate.Deny, reason, "", id)
+	return Authorization{Decision: gate.Deny, Reason: reason, Action: r.Action, Target: r.Target,
+		RequestID: r.ID, AttemptID: a.ID, Fingerprint: fingerprint, ExpiresAt: r.ExpiresAt}, nil
+}
+
 func refuseApprovalReuse(state *State, r Request, call Call, fingerprint string, now time.Time, reason string) (Authorization, error) {
 	id, err := newAttemptID()
 	if err != nil {
@@ -464,7 +514,8 @@ func (s *Store) ResolveOwner(requestID, toolCallID string, now time.Time) (Autho
 		auth, err = s.resolveOwnerState(state, r, now)
 		return err
 	}); err != nil {
-		return denied("owner decision could not be recorded: " + err.Error())
+		log.Printf("actiongate: owner resolution failed: %v", err)
+		return denied("owner decision could not be verified")
 	}
 	return auth, nil
 }

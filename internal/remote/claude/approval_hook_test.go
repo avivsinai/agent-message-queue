@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -434,6 +435,60 @@ func TestGateParallelHooksKeepPublishedReservation(t *testing.T) {
 	resolved, _, _ := dialog.ReadResolved(dir, request.ID)
 	if allowed != 1 || denied != 1 || resolved.Outcome != dialog.OutcomeAllowed {
 		t.Fatalf("parallel outputs allow=%d deny=%d resolution=%+v", allowed, denied, resolved)
+	}
+}
+
+func TestGateConcurrentAnswersApplyOnlyWinner(t *testing.T) {
+	for i := 0; i < 10; i++ {
+		home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+		if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+			t.Fatal(err)
+		}
+		h := permissionHook{now: time.Now, poll: 5 * time.Millisecond}
+		var output bytes.Buffer
+		done := make(chan struct{})
+		go func() {
+			h.run(strings.NewReader(input), &output, make(chan struct{}))
+			close(done)
+		}()
+		request := openRequest(t, dir)
+		var wg sync.WaitGroup
+		var won [2]bool
+		var errs [2]error
+		start := make(chan struct{})
+		for option := 1; option <= 2; option++ {
+			wg.Add(1)
+			go func(option int) {
+				defer wg.Done()
+				<-start
+				won[option-1], errs[option-1] = dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: option, By: dialog.ByBuzz})
+			}(option)
+		}
+		close(start)
+		wg.Wait()
+		if errs[0] != nil || errs[1] != nil || won[0] == won[1] {
+			t.Fatalf("answer race won = %v, errors = %v", won, errs)
+		}
+		select {
+		case <-done:
+		case <-time.After(3 * time.Second):
+			t.Fatal("answer race left the hook running")
+		}
+		files, err := filepath.Glob(filepath.Join(dir, "decisions", "*.json"))
+		if err != nil || len(files) != 1 {
+			t.Fatalf("decision files = %v, %v", files, err)
+		}
+		evidence, _, err := dialog.ReadOwnerDecision(dir, request.ID)
+		final, _, err := dialog.ReadResolved(dir, request.ID)
+		wantOutcome, wantStatus, wantDecision := dialog.OutcomeDenied, actiongate.Denied, "deny"
+		if won[0] {
+			wantOutcome, wantStatus, wantDecision = dialog.OutcomeAllowed, actiongate.Approved, "allow"
+		}
+		requests := pendingGateRequests(t, home)
+		if err != nil || evidence.Outcome != wantOutcome || final.Outcome != wantOutcome ||
+			len(requests) != 1 || requests[0].Status != wantStatus || decisionOf(t, output.String())["behavior"] != wantDecision {
+			t.Fatalf("winner allow=%t: evidence=%+v final=%+v requests=%+v output=%q", won[0], evidence, final, requests, output.String())
+		}
 	}
 }
 

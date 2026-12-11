@@ -22,6 +22,7 @@ type ownerDecision struct {
 	OwnerKeyDigest       string
 	OwnerChannel         string
 	OwnerProofBy         string
+	DecisionLabel        string
 	LinkCredentialDigest string
 	LinkDocumentDigest   string
 }
@@ -122,7 +123,7 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 	default:
 		return ownerDecision{}, fmt.Errorf("%w: dialog result is not an owner approval choice", errOwnerEvidenceMalformed)
 	}
-	proof := ownerDecision{Approved: approved, At: resolved.At, Dialog: request}
+	proof := ownerDecision{Approved: approved, At: resolved.At, Dialog: request, DecisionLabel: resolved.Label}
 	switch resolved.By {
 	case dialog.ByBuzz:
 		// Owner is installed only after an authenticated owner command in this
@@ -164,6 +165,21 @@ func readOwnerDecision(bindingName, dialogID, requestID, toolCallID string) (own
 		}
 	}
 	return proof, nil
+}
+
+func readPublishedApprovalOutcome(bindingName, dialogID string) (dialog.Resolved, error) {
+	dir, err := dialog.DirRead(bindingName)
+	if err != nil {
+		return dialog.Resolved{}, err
+	}
+	outcome, found, err := dialog.ReadResolved(dir, dialogID)
+	if err != nil {
+		return dialog.Resolved{}, err
+	}
+	if !found {
+		return dialog.Resolved{}, fs.ErrNotExist
+	}
+	return outcome, nil
 }
 
 func validateOnceApproval(request dialog.Request, answer *dialog.Answer, resolved *dialog.Resolved) error {

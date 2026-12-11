@@ -31,6 +31,51 @@ func failedBuzzApproval(t *testing.T) (*Store, Call, Authorization, string, stri
 	return s, call, first, dir, mustDialogID(t, s, first.RequestID)
 }
 
+func TestApprovalReuseRequiresAllowedPublishedOutcome(t *testing.T) {
+	for _, active := range []bool{false, true} {
+		for _, missing := range []bool{false, true} {
+			t.Run(map[bool]string{false: "idle", true: "active"}[active]+"/"+map[bool]string{false: "expired", true: "missing"}[missing], func(t *testing.T) {
+				s := newTestStore(t)
+				call := classified("outcome-reuse")
+				first, err := s.Prepare(call, testTime)
+				if err != nil {
+					t.Fatal(err)
+				}
+				approve(t, s, call, first.RequestID, dialog.ByBuzz)
+				if !active {
+					if err := s.Finish(first.RequestID, call.ToolCallID, false, testTime.Add(4*time.Second)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				dir, err := dialog.DirFor("test-binding")
+				if err != nil {
+					t.Fatal(err)
+				}
+				dialogID := mustDialogID(t, s, first.RequestID)
+				path := filepath.Join(dir, "resolved", dialogID+".json")
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if !missing {
+					if _, err := dialog.Resolve(dir, dialog.Resolved{ID: dialogID, Outcome: dialog.OutcomeExpired,
+						Label: "one-way approval expired", By: dialog.ByTimeout, At: testTime.Add(4 * time.Second)}); err != nil {
+						t.Fatal(err)
+					}
+				}
+				auth, err := s.Prepare(classified("outcome-retry"), testTime.Add(5*time.Second))
+				request, viewErr := s.View(first.RequestID, testTime.Add(5*time.Second))
+				if err != nil || auth.Decision != gate.Deny || viewErr != nil || request.Status != Expired || request.ActiveAttempt != "" {
+					t.Fatalf("outcome refusal = %+v, request = %+v, %v / %v", auth, request, err, viewErr)
+				}
+				next, err := s.Prepare(classified("outcome-fresh-retry"), testTime.Add(6*time.Second))
+				if err != nil || next.Decision != gate.Ask {
+					t.Fatalf("fresh request after outcome refusal = %+v, %v", next, err)
+				}
+			})
+		}
+	}
+}
+
 func TestApprovalReuseRevalidatesOwnerEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name   string
@@ -149,6 +194,62 @@ func TestApprovalRefusalReasonFitsAuditAndOmitsPath(t *testing.T) {
 	attempt := requireDeniedAttempt(t, s, auth.AttemptID)
 	if attempt.Reason != auth.Reason || strings.Contains(attempt.Reason, dir) {
 		t.Fatalf("stored refusal = %+v", attempt)
+	}
+}
+
+func TestResolveOwnerRefusalOmitsEvidencePath(t *testing.T) {
+	s := newTestStore(t)
+	call := classified("resolution-path-refusal")
+	first, err := s.Prepare(call, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := openDialog(t, s, call, first.RequestID, dialog.ByBuzz, testTime.Add(time.Second))
+	id := mustDialogID(t, s, first.RequestID)
+	resolveDialog(t, dir, id, dialog.ByBuzz, true, testTime.Add(2*time.Second))
+	path := filepath.Join(dir, "owner.json")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(3*time.Second))
+	if err == nil || auth.Decision != gate.Deny || auth.Reason != "owner decision could not be verified" || strings.Contains(auth.Reason, dir) {
+		t.Fatalf("resolution refusal = %+v, %v", auth, err)
+	}
+}
+
+func TestTerminalApprovalReuseRequiresNonExpiredOutcome(t *testing.T) {
+	for _, outcome := range []string{dialog.OutcomeTerminal, dialog.OutcomeExpired} {
+		t.Run(outcome, func(t *testing.T) {
+			s := newTestStore(t)
+			call := classified("terminal-outcome")
+			first, err := s.Prepare(call, testTime)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dir := openDialog(t, s, call, first.RequestID, dialog.ByBuzz, testTime.Add(time.Second))
+			id := mustDialogID(t, s, first.RequestID)
+			by := dialog.ByTerminal
+			if outcome == dialog.OutcomeExpired {
+				by = dialog.ByTimeout
+			}
+			if _, err := dialog.Resolve(dir, dialog.Resolved{ID: id, Outcome: outcome, By: by, At: testTime.Add(time.Second)}); err != nil {
+				t.Fatal(err)
+			}
+			if found, err := s.FailStartedNativeTool(call.toolIdentity(), testTime.Add(2*time.Second)); err != nil || !found {
+				t.Fatalf("terminal failure = %t, %v", found, err)
+			}
+			auth, err := s.Prepare(classified("terminal-outcome-retry"), testTime.Add(3*time.Second))
+			want := gate.Allow
+			if outcome == dialog.OutcomeExpired {
+				want = gate.Deny
+			}
+			if err != nil || auth.Decision != want {
+				t.Fatalf("terminal outcome retry = %+v, %v", auth, err)
+			}
+		})
 	}
 }
 

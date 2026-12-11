@@ -467,9 +467,15 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 					_ = writeDecision(stdout, valueDeny, nil, nil, "approval outcome could not be published")
 					return 0
 				}
-				if won {
-					_ = writeDecision(stdout, value, sessionRules, nil, reason)
+				if !won {
+					phase, _, _, existing, _ := dialog.Lookup(dir, req.ID)
+					if allowed && (phase != dialog.PhaseResolved || existing == nil || existing.Outcome != dialog.OutcomeAllowed) {
+						approval.cancelExecution(h.now())
+						_ = writeDecision(stdout, valueDeny, nil, nil, "owner approval outcome is not allowed")
+					}
+					return 0
 				}
+				_ = writeDecision(stdout, value, sessionRules, nil, reason)
 				return 0
 			}
 		}
