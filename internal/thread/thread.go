@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -218,6 +219,12 @@ func Collect(root, threadID string, agents []string, includeBody bool, onError f
 	return entries, nil
 }
 
+// scanReadConcurrency bounds the concurrent header reads in one CollectAll
+// scan. The scan is I/O-bound (open, read, lstat per message file), so a
+// small pool overlaps syscall latency without exhausting file descriptors
+// on large fleets.
+const scanReadConcurrency = 16
+
 // CollectAll reads the header of every message under roots, in every thread
 // and every agent mailbox, and returns one record per message id with every
 // copy it saw. A file whose name starts with an id stamp older than cutoff is
@@ -234,6 +241,79 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 	result := ScanResult{Entries: []Entry{}, Pruned: map[string]int{}}
 	byID := make(map[string]int)
 	leaves := []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent}
+	// The walk is serial and deterministic: roots, agents, leaves, files in
+	// the same order as a serial read, so occurrence order and the
+	// duplicate-filename shortcut are unchanged. Only the per-file header
+	// reads run concurrently: each read is pure I/O with no shared state,
+	// and its result lands in an indexed slot. Assembly replays the slots
+	// in walk order, so entries, occurrences, and onError calls match the
+	// serial scan exactly.
+	type pendingRead struct {
+		occurrence Occurrence
+		dupes      []Occurrence
+		path       string
+		rel        string
+		isRegular  bool
+		known      KnownEntry
+		knownOK    bool
+		cached     CachedHeader
+		cachedOK   bool
+		header     format.Header
+		err        error
+	}
+	var pending []*pendingRead
+	// byID values below zero point at a pending slot (-1-i) whose header
+	// is not read yet; a duplicate copy of that filename appends its
+	// occurrence to the slot and is resolved during assembly.
+	slotOf := func(idx int) int { return -1 - idx }
+	read := func(pr *pendingRead) {
+		switch {
+		case pr.knownOK:
+			pr.header = format.Header{ID: pr.known.ID, Thread: pr.known.Thread, Created: pr.known.Created}
+		case pr.cachedOK:
+			pr.header = pr.cached.Header
+			// The cache hit was validated against the current settled
+			// version by cachedHeader; retain it for persistence.
+			pr.occurrence.Version = pr.cached.Version
+		default:
+			version, stable, versionErr := fsq.LstatVersion(pr.path, time.Now())
+			if stable && versionErr == nil && pr.isRegular {
+				pr.occurrence.Version = version
+			}
+			pr.header, pr.err = format.ReadHeaderFile(pr.path)
+		}
+	}
+	readHeaderSlots := func(slots []*pendingRead) {
+		// Bounded worker pool: header reads are independent pure I/O, so
+		// concurrency only overlaps syscall latency (the dominant cost on
+		// a loaded or scanned filesystem); results stay in walk order.
+		workers := scanReadConcurrency
+		if len(slots) < workers {
+			workers = len(slots)
+		}
+		if workers <= 1 {
+			for _, pr := range slots {
+				read(pr)
+			}
+			return
+		}
+		var wg sync.WaitGroup
+		next := make(chan *pendingRead)
+		wg.Add(workers)
+		for i := 0; i < workers; i++ {
+			go func() {
+				defer wg.Done()
+				for pr := range next {
+					read(pr)
+				}
+			}()
+		}
+		for _, pr := range slots {
+			next <- pr
+		}
+		close(next)
+		wg.Wait()
+	}
 	for _, scanRoot := range roots {
 		agents, err := fsq.ListAgents(scanRoot.Root)
 		if err != nil {
@@ -267,46 +347,58 @@ func collectAll(roots []ScanRoot, cutoff time.Time, known map[string]KnownEntry,
 					// id already read is recorded without opening it again.
 					filenameID := strings.TrimSuffix(name, ".md")
 					if idx, ok := byID[filenameID]; ok {
-						result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
+						if idx >= 0 {
+							result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
+						} else {
+							slot := pending[slotOf(idx)]
+							slot.dupes = append(slot.dupes, occurrence)
+						}
 						continue
 					}
-					var header format.Header
-					var err error
-					rel, _ := filepath.Rel(scanRoot.Root, path)
+					pr := &pendingRead{occurrence: occurrence, path: path, isRegular: file.Type().IsRegular()}
+					pr.rel, _ = filepath.Rel(scanRoot.Root, path)
 					if k, ok := known[filenameID]; ok && file.Type().IsRegular() {
-						header = format.Header{ID: k.ID, Thread: k.Thread, Created: k.Created}
-					} else if cached, ok := cachedHeader(cache, rel, path); ok && file.Type().IsRegular() {
-						header = cached.Header
-						// The cache hit was validated against the current settled
-						// version by cachedHeader; retain it for persistence.
-						occurrence.Version = cached.Version
-					} else {
-						version, stable, versionErr := fsq.LstatVersion(path, time.Now())
-						if stable && versionErr == nil && file.Type().IsRegular() {
-							occurrence.Version = version
-						}
-						header, err = format.ReadHeaderFile(path)
+						pr.known, pr.knownOK = k, true
+					} else if cached, ok := cachedHeader(cache, pr.rel, path); ok && file.Type().IsRegular() {
+						pr.cached, pr.cachedOK = cached, true
 					}
-					if err != nil {
-						if onError == nil {
-							return ScanResult{}, fmt.Errorf("parse message %s: %w", path, err)
-						}
-						if cbErr := onError(path, err); cbErr != nil {
-							return ScanResult{}, cbErr
-						}
-						continue
-					}
-					if idx, ok := byID[header.ID]; ok {
-						result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrence)
-						continue
-					}
-					entry := EntryFromHeader(header)
-					entry.Occurrences = []Occurrence{occurrence}
-					byID[header.ID] = len(result.Entries)
-					result.Entries = append(result.Entries, entry)
+					byID[filenameID] = -1 - len(pending)
+					pending = append(pending, pr)
 				}
 			}
 		}
+	}
+	readHeaderSlots(pending)
+	for _, pr := range pending {
+		occurrences := append([]Occurrence{pr.occurrence}, pr.dupes...)
+		// A serial scan dedups by filename before reading: when an entry
+		// with this file's name already exists, the file was never opened,
+		// so its read error and file version must not surface here.
+		fid := strings.TrimSuffix(filepath.Base(pr.path), ".md")
+		if idx, ok := byID[fid]; ok && idx >= 0 {
+			for i := range occurrences {
+				occurrences[i].Version = fsq.FileVersion{}
+			}
+			result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrences...)
+			continue
+		}
+		if pr.err != nil {
+			if onError == nil {
+				return ScanResult{}, fmt.Errorf("parse message %s: %w", pr.path, pr.err)
+			}
+			if cbErr := onError(pr.path, pr.err); cbErr != nil {
+				return ScanResult{}, cbErr
+			}
+			continue
+		}
+		if idx, ok := byID[pr.header.ID]; ok && idx >= 0 {
+			result.Entries[idx].Occurrences = append(result.Entries[idx].Occurrences, occurrences...)
+			continue
+		}
+		entry := EntryFromHeader(pr.header)
+		entry.Occurrences = occurrences
+		byID[pr.header.ID] = len(result.Entries)
+		result.Entries = append(result.Entries, entry)
 	}
 	format.SortByTimestamp(result.Entries)
 	return result, nil
