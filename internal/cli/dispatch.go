@@ -200,7 +200,7 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 				}
 				defer func() { _ = authority.Close() }()
 			}
-			svc.LoadReviewModels = func() (*board.Snapshot, error) { return loadDispatchReviewModels(authority) }
+			svc.LoadReviewModels = func() (*board.Snapshot, func(), error) { return loadDispatchReviewModels(authority) }
 		}
 		if body != "" {
 			r.Body, err = readBody(body, false)

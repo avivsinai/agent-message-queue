@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -155,14 +154,8 @@ func TestClaudeListBindingRejectsUnknownOpaqueHome(t *testing.T) {
 }
 
 func TestPublicClaudeBindingCommandExecutesInProject(t *testing.T) {
-	dir := t.TempDir()
-	amqExe := filepath.Join(dir, "amq")
-	boardExe := filepath.Join(dir, "amq-board")
-	for _, build := range []struct{ exe, pkg string }{{amqExe, "../../cmd/amq"}, {boardExe, "../../cmd/amq-board"}} {
-		if out, err := exec.Command("go", "build", "-o", build.exe, build.pkg).CombinedOutput(); err != nil {
-			t.Fatalf("build %s: %v\n%s", build.pkg, err, out)
-		}
-	}
+	amqExe := sharedExecBinary(t, "amq")
+	boardExe := sharedExecBinary(t, "amq-board")
 	configHome := t.TempDir()
 	t.Setenv("HOME", configHome)
 	t.Setenv("USERPROFILE", configHome)
