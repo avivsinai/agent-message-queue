@@ -86,7 +86,7 @@ const button = {dataset:{session:"source", handle:"coder-1"}, disabled:false,
 const key = "test:remove-coder:source/coder-1";
 store.set(key, id);
 let mode = "sent";
-const context = {writeAuthority:{dataset:{writeToken:"t"}}, storageKey:"test", confirmedAt:24*60*60*1000, freshnessWindow:60,
+const context = {writeAuthority:{}, writeToken:"t", storageKey:"test", confirmedAt:24*60*60*1000, freshnessWindow:60,
   TextEncoder, Date:{now(){return 24*60*60*1000;}}, say(){},
   document:{querySelectorAll(s){return s === "[data-coder-remove]" ? [button] : [];},
     addEventListener(name, fn){if(name === "click") clicks.push(fn);}},
@@ -101,7 +101,7 @@ vm.createContext(context);
 ` + "vm.runInContext(" + strconv.Quote(block) + ", context);\n" + `
 (async function(){
   if (button.dataset.actionId !== id) throw new Error("saved action id was not restored");
-  await clicks[0]({target:button, preventDefault(){}});
+  await clicks[clicks.length - 1]({target:button, preventDefault(){}});
   if (requests.length !== 1) throw new Error("successful request did not dispatch once");
   const payload = JSON.parse(requests[0].init.body);
   const keys = Object.keys(payload).sort().join(",");
@@ -111,16 +111,16 @@ vm.createContext(context);
   if (thread.dataset.command !== "amq thread --id p2p/source-lead__user --session source") throw new Error("wrong read-only thread command");
   button.dataset.actionId = id;
   mode = "replayed";
-  await clicks[0]({target:button, preventDefault(){}});
+  await clicks[clicks.length - 1]({target:button, preventDefault(){}});
   if (requests.length !== 2 || !output.textContent.includes("saved result")) throw new Error("replayed result is not visible inline");
   button.dataset.actionId = id;
   context.confirmedAt = 0;
   mode = "indeterminate";
-  await clicks[0]({target:button, preventDefault(){}});
+  await clicks[clicks.length - 1]({target:button, preventDefault(){}});
   if (requests.length !== 3 || JSON.parse(requests[2].init.body).action_id !== id) throw new Error("indeterminate retry changed its id");
   if (button.dataset.actionId !== id || store.get(key) !== id) throw new Error("indeterminate result lost its saved id");
   if (output.hidden || !output.textContent.includes("Result unknown") || thread.hidden || retry.hidden) throw new Error("indeterminate result lacks inline recovery");
-  await clicks[0]({target:retry, preventDefault(){}});
+  await clicks[clicks.length - 1]({target:retry, preventDefault(){}});
   if (button.dataset.actionId || store.has(key)) throw new Error("Ask again did not clear the saved id");
   if (!retry.hidden || !output.hidden || requests.length !== 3) throw new Error("Ask again did not reset only the browser state");
 })().catch(function(err){console.error(err);process.exit(1);});
