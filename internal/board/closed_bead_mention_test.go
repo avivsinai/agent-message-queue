@@ -30,6 +30,7 @@ func TestClosedRequestBeadFromMention(t *testing.T) {
 		beadsRead  SourceStatus
 		beadState  string
 		fromProj   string
+		context    map[string]any
 		wantClosed string
 	}{
 		{name: "thread name mention", subject: "PR1 store gate after peer @ 22f591e4", thread: "beads/demo-proj-32u3", beadsRead: StatusOK, beadState: "closed", wantClosed: "demo-proj-32u3"},
@@ -39,6 +40,9 @@ func TestClosedRequestBeadFromMention(t *testing.T) {
 		{name: "partial tracker coverage keeps nudging", subject: "demo-proj-32u3 PR1 store gate", thread: "p2p/a__b", beadsRead: StatusDegraded, beadState: "closed"},
 		{name: "foreign project request keeps nudging", subject: "demo-proj-32u3 PR1 store gate", thread: "p2p/a__b", beadsRead: StatusOK, beadState: "closed", fromProj: "other"},
 		{name: "unlinked request keeps nudging", subject: "store gate after peer", thread: "p2p/a__b", beadsRead: StatusOK, beadState: "closed"},
+		{name: "invalid task_ref ignores closed mention", subject: "demo-proj-32u3 PR1 store gate", thread: "p2p/a__b", beadsRead: StatusOK, beadState: "closed", context: map[string]any{"task_ref": "bad ref"}},
+		{name: "open task_ref ignores closed mention", subject: "demo-proj-32u3 PR1 store gate", thread: "p2p/a__b", beadsRead: StatusOK, beadState: "closed", context: map[string]any{"task_ref": "demo-proj-live"}},
+		{name: "closed task_ref wins without mention", subject: "PR1 store gate", thread: "p2p/a__b", beadsRead: StatusOK, beadState: "closed", context: map[string]any{"task_ref": "demo-proj-32u3"}, wantClosed: "demo-proj-32u3"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -46,12 +50,44 @@ func TestClosedRequestBeadFromMention(t *testing.T) {
 			ask.Subject = tc.subject
 			ask.Labels = tc.labels
 			ask.FromProject = tc.fromProj
+			ask.Context = tc.context
 			s := newSnapshot(tc.beadsRead, tc.beadState)
+			s.Input.Results[2].Result.BeadIDs["demo-proj-live"] = "open"
 			got := s.closedRequestBead(ask)
 			if got != tc.wantClosed {
 				t.Fatalf("closedRequestBead = %q, want %q", got, tc.wantClosed)
 			}
 		})
+	}
+}
+
+// Regression: PR 2259 review head 3c299e8d found mention resolution chose
+// the parent's closed state over the child's open state.
+func TestClosedRequestBeadPrefersChildStatus(t *testing.T) {
+	ask := requestMessage("ask-1", "review_request", "p2p/a__b", "lead", []string{"worker"}, "s1", time.Now().Add(-time.Hour))
+	ask.Subject = "demo-proj-ypx9.1 child of demo-proj-ypx9"
+	s := requestSnapshot()
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "beads", Result: Result{Status: StatusOK, BeadIDs: map[string]string{
+		"demo-proj-ypx9.1": "open",
+		"demo-proj-ypx9":   "closed",
+	}}})
+	if got := s.closedRequestBead(ask); got != "" {
+		t.Fatalf("closedRequestBead = %q, want empty while mentioned child is open", got)
+	}
+}
+
+// Regression: PR 2259 review head 3c299e8d found one closed mention
+// suppressed silence for a request that still had an open related bead.
+func TestClosedRequestBeadRequiresEveryMentionClosed(t *testing.T) {
+	ask := requestMessage("ask-1", "review_request", "p2p/a__b", "lead", []string{"worker"}, "s1", time.Now().Add(-time.Hour))
+	ask.Subject = "demo-proj-ypx9.1 and demo-proj-ypx9"
+	s := requestSnapshot()
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "beads", Result: Result{Status: StatusOK, BeadIDs: map[string]string{
+		"demo-proj-ypx9.1": "open",
+		"demo-proj-ypx9":   "closed",
+	}}})
+	if got := s.closedRequestBead(ask); got != "" {
+		t.Fatalf("closedRequestBead = %q, want empty while one mentioned bead is open", got)
 	}
 }
 

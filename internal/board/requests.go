@@ -566,26 +566,43 @@ func (s Snapshot) closedRequestBead(m Message) string {
 	if m.FromProject != "" || m.ReplyProject != "" || m.ContextError != "" {
 		return ""
 	}
-	var closed map[string]string
+	var statuses map[string]string
 	for _, nr := range s.Input.Results {
-		if nr.Name == "beads" && nr.Result.Status == StatusOK {
-			closed = nr.Result.BeadIDs
+		if nr.Name == "beads" && nr.Result.Status == StatusOK && !nr.Result.Coverage.Partial() {
+			statuses = nr.Result.BeadIDs
 		}
 	}
-	if ref, ok, _ := format.ParseTaskRef(m.Context); ok && closed[ref] == "closed" {
-		return ref
+	// An explicit task_ref is authoritative: malformed or open work must not
+	// borrow a closed state from incidental subject, thread, or label text.
+	if ref, present, err := format.ParseTaskRef(m.Context); present {
+		if err == nil && statuses[ref] == "closed" {
+			return ref
+		}
+		return ""
 	}
 	texts := append([]string{m.Subject, m.Thread}, m.Labels...)
+	var closed string
 	for _, text := range texts {
 		for _, tok := range BeadTokens(text) {
 			for _, cand := range BeadCandidates(tok) {
-				if closed[cand] == "closed" {
-					return cand
+				status, known := statuses[cand]
+				if !known {
+					continue
 				}
+				// The longest candidate owns the mention: a closed parent
+				// cannot hide its open child. Every known mention must close
+				// before the request leaves silence detection.
+				if status != "closed" {
+					return ""
+				}
+				if closed == "" {
+					closed = cand
+				}
+				break
 			}
 		}
 	}
-	return ""
+	return closed
 }
 
 func settledRequestReason(x requestIndex, r Request) string {
