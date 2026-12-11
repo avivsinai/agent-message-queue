@@ -88,6 +88,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	t.Helper()
 	bin := buildPrivacyBoard()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	f.env = f.store.LabelEnv(f.env)
 	if err := os.WriteFile(filepath.Join(f.projectDir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -207,7 +207,7 @@ func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 	now := time.Date(2026, 11, 2, 12, 0, 0, 0, time.UTC)
 	sources := `<p><a href="#view-sources">Sources</a> says why.</p></div></details>`
 	bindStep := func(home, list string) string {
-		homeRef := claudeBindingRef(claudeHomeRefSource, home)
+		homeRef := publicClaudeBindingRef(testLabelKey, claudeHomeRefSource, home)
 		listRef := claudeBindingRef(claudeTasksSource, list)
 		command := projectCommand("", "", "", []string{"amq-board", "bind-claude-list", "--home", homeRef, "--list", listRef})
 		return `<label class="cmd-label">Bind Claude task list ` + listRef + ` in ` + homeRef + ` (` + projectFolderHint + `)<textarea readonly rows="2" spellcheck="false">` + html.EscapeString(command) + `</textarea>`
@@ -232,7 +232,7 @@ func TestHTMLCoverageNamesTheGaps(t *testing.T) {
 	}
 	for _, row := range rows {
 		row.result.ObservedAt = now
-		m := Build(Input{Results: []NamedResult{{Name: row.name, Result: row.result}}, Config: DefaultConfig(), Now: now})
+		m := withTestLabelKeyModel(Build(Input{Results: []NamedResult{{Name: row.name, Result: row.result}}, Config: DefaultConfig(), Now: now}))
 		var page strings.Builder
 		if err := WriteHTML(&page, m, "amq-board --html"); err != nil {
 			t.Fatal(err)
