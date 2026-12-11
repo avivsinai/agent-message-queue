@@ -13,11 +13,12 @@ import (
 )
 
 const (
-	modelCostReasonPartialCoverage    = "partial_coverage"
-	modelCostReasonHistoryPartial     = "usage_history_incomplete"
-	modelCostReasonStartUnknown       = "start_unknown"
-	modelCostReasonEndUnknown         = "end_unknown"
-	modelCostReasonTakeoverUnmeasured = "takeover_unmeasured"
+	modelCostReasonPartialCoverage       = "partial_coverage"
+	modelCostReasonHistoryPartial        = "usage_history_incomplete"
+	modelCostReasonStartUnknown          = "start_unknown"
+	modelCostReasonEndUnknown            = "end_unknown"
+	modelCostReasonTakeoverUnmeasured    = "takeover_unmeasured"
+	modelCostReasonLeadHistoryUnmeasured = "lead_history_unavailable"
 )
 
 // WithModelCostHistory attaches exact, deduplicated response rows to an
@@ -585,6 +586,12 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 				leadInvalid = !leadIntervals.Valid
 			}
 		}
+		leadMapped := false
+		if leadKnown {
+			for _, ref := range refs {
+				leadMapped = leadMapped || mapping[ref] == leadSeat.seat
+			}
+		}
 		parts := make([]taskcost.TaskCostResult, 0, len(workerIntervals.Spans))
 		for i, span := range workerIntervals.Spans {
 			worker := modelCostForSeatSpan(workerSeat.seat, span, mapping, refs, costRows)
@@ -594,6 +601,8 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 			case selfLed:
 				lead = taskcost.TaskCostResult{Status: taskcost.StatusOK}
 				leadExclusive = true
+			case leadKnown && !leadMapped:
+				lead = taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: modelCostReasonLeadHistoryUnmeasured}
 			case leadKnown:
 				lead = modelCostForSeatSpan(leadSeat.seat, span, mapping, refs, costRows)
 				for j, leadSpan := range leadIntervals.Spans {
@@ -776,6 +785,8 @@ func modelCostTextReason(reason string) string {
 		return "task end unknown"
 	case modelCostReasonTakeoverUnmeasured:
 		return "takeover work unmeasured"
+	case modelCostReasonLeadHistoryUnmeasured:
+		return "lead history unavailable"
 	default:
 		return "some turns unpriced"
 	}

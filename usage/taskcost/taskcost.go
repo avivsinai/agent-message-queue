@@ -45,7 +45,7 @@ type TaskCostResult struct {
 // interval is invalid, the cost is unavailable. Callers must establish seat
 // exclusivity before treating this cost as attributable to one task.
 func TaskCost(rows []edge.HistoryLine, conversationID string, start, end time.Time) TaskCostResult {
-	return taskCostRows(rows, conversationID, start, end)
+	return taskCostRows(rows, conversationID, start, end, true)
 }
 
 // SortedTaskCost is TaskCost for rows already sorted by At. It selects the
@@ -57,17 +57,17 @@ func SortedTaskCost(rows []edge.HistoryLine, conversationID string, start, end t
 	}
 	first := sort.Search(len(rows), func(i int) bool { return !rows[i].At.Before(start) })
 	last := sort.Search(len(rows), func(i int) bool { return !rows[i].At.Before(end) })
-	return taskCostRows(rows[first:last], conversationID, start, end)
+	return taskCostRows(rows[first:last], conversationID, start, end, false)
 }
 
-func taskCostRows(rows []edge.HistoryLine, conversationID string, start, end time.Time) TaskCostResult {
+func taskCostRows(rows []edge.HistoryLine, conversationID string, start, end time.Time, checkBounds bool) TaskCostResult {
 	result := TaskCostResult{Status: StatusUnavailable, Reason: ReasonNoRows}
 	if conversationID == "" || start.IsZero() || !start.Before(end) {
 		return result
 	}
 	var total float64
 	for _, row := range rows {
-		if row.Session != conversationID || row.At.Before(start) || !row.At.Before(end) {
+		if row.Session != conversationID || checkBounds && (row.At.Before(start) || !row.At.Before(end)) {
 			continue
 		}
 		result.AcceptedRows++

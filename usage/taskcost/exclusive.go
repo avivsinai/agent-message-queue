@@ -37,11 +37,6 @@ type IntervalResult struct {
 	Valid        bool
 }
 
-type openTaskInterval struct {
-	start time.Time
-	cap   time.Time
-}
-
 type taskIntervalRef struct {
 	taskID string
 	index  int
@@ -69,8 +64,8 @@ func ExclusiveIntervals(seatTasks []TaskEvent, taskID string) IntervalResult {
 
 // ExclusiveIntervalsByTask derives every task's working intervals with one
 // event sort and one overlap sweep per seat. A bad record invalidates only its
-// task. An open interval can overlap earlier work, but its effect on later
-// assignments ends at the next assignment; its own EndUnknown remains set.
+// task. Open work remains overlapping until a close proves it ended; a later
+// assignment never proves that earlier work was abandoned.
 func ExclusiveIntervalsByTask(seatTasks []TaskEvent) map[string]IntervalResult {
 	results := map[string]IntervalResult{}
 	globalValid := true
@@ -99,28 +94,19 @@ func ExclusiveIntervalsByTask(seatTasks []TaskEvent) map[string]IntervalResult {
 		return ordered[i].At.Before(ordered[j].At)
 	})
 
-	open := map[string]openTaskInterval{}
-	pendingCap := map[string]bool{}
+	open := map[string]time.Time{}
 	intervals := map[string][]Span{}
 	assigned := map[string]bool{}
 	for _, event := range ordered {
 		if !taskEventCloses(event) {
-			for id := range pendingCap {
-				if current, found := open[id]; found {
-					current.cap = event.At
-					open[id] = current
-				}
-			}
-			clear(pendingCap)
 			assigned[event.ID] = true
 			if _, found := open[event.ID]; !found {
-				open[event.ID] = openTaskInterval{start: event.At}
-				pendingCap[event.ID] = true
+				open[event.ID] = event.At
 			}
 			continue
 		}
 		current, found := open[event.ID]
-		if !found || !current.start.Before(event.At) {
+		if !found || !current.Before(event.At) {
 			result := results[event.ID]
 			result.Valid = false
 			if !assigned[event.ID] {
@@ -129,9 +115,8 @@ func ExclusiveIntervalsByTask(seatTasks []TaskEvent) map[string]IntervalResult {
 			results[event.ID] = result
 			continue
 		}
-		intervals[event.ID] = append(intervals[event.ID], Span{Start: current.start, End: event.At})
+		intervals[event.ID] = append(intervals[event.ID], Span{Start: current, End: event.At})
 		delete(open, event.ID)
-		delete(pendingCap, event.ID)
 	}
 
 	refs := make([]taskIntervalRef, 0, len(ordered)/2)
@@ -140,8 +125,8 @@ func ExclusiveIntervalsByTask(seatTasks []TaskEvent) map[string]IntervalResult {
 			refs = append(refs, taskIntervalRef{taskID: id, index: i, span: span})
 		}
 	}
-	for id, current := range open {
-		refs = append(refs, taskIntervalRef{taskID: id, index: -1, span: Span{Start: current.start, End: current.cap}})
+	for id, start := range open {
+		refs = append(refs, taskIntervalRef{taskID: id, index: -1, span: Span{Start: start}})
 		result := results[id]
 		result.EndUnknown = true
 		results[id] = result
