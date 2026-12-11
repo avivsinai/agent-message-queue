@@ -216,8 +216,19 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if err := teamDeclarationCheck(repository.ProjectRoot, request, fleet); err != nil {
 		return teamCreatePlan{}, err
 	}
-	if _, err := team.ReadAll(store.BaseRoot); err != nil {
+	records, err := team.ReadAll(store.BaseRoot)
+	if err != nil {
 		return teamCreatePlan{}, errors.New("the Team-record hub is unavailable")
+	}
+	for _, record := range records.Teams {
+		if record.Name == request.Name {
+			return teamCreatePlan{}, errors.New("team name is already used by a Team record")
+		}
+	}
+	for _, skipped := range records.Skipped {
+		if skipped.Name == request.Name+".json" {
+			return teamCreatePlan{}, errors.New("team name is already used by an unreadable Team record")
+		}
 	}
 	rootID, err := fsq.SnapshotDeliveryRoot(store.BaseRoot)
 	if err != nil {
