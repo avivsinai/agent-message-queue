@@ -43,7 +43,7 @@ func ReadHistory(ctx context.Context, env board.Env, base string, pruned func(id
 	raw, err := listHistory(ctx, env, base, held)
 	if err != nil {
 		result.ReadFailed = true
-		log.Printf("amq-board: history enumeration failed: %v", err)
+		log.Printf("amq-board: %s", board.PublicCommandDetail("history enumeration failed", err))
 		gap(fmt.Sprintf("history enumeration failed (exit %d)", exitcode.GetExitCode(err)))
 		return result, nil, nil, nil
 	}
@@ -179,7 +179,7 @@ acquire:
 				}
 				body, err := env.Run.RunLimited(ctx, env.Dir, []string{"amq", "thread", "--id", record.ID, "--agents", strings.Join(root.Agents, ","), "--message-ids", strings.Join(batch, ","), "--include-body", "--json", "--root", root.Root}, 8<<20)
 				if err != nil {
-					log.Printf("amq-board: history export failed for thread %s session %s: %v", record.ID, root.Session, err)
+					log.Printf("amq-board: %s", board.PublicCommandDetail(fmt.Sprintf("history export failed for thread %s session %s", record.ID, root.Session), err))
 					gap(fmt.Sprintf("history export failed (exit %d)", exitcode.GetExitCode(err)))
 					continue
 				}

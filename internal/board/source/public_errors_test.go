@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -78,6 +79,23 @@ func checkPublicSourceDetail(t *testing.T, name string, result board.Result, wan
 		if bytes.Contains(data, []byte(private)) {
 			t.Errorf("%s exposes private path %q", face, private)
 		}
+	}
+}
+
+func TestHistoryErrorsUseFixedPublicReasons(t *testing.T) {
+	const private = "/private/project/.agent-mail"
+	var logs bytes.Buffer
+	previous := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	result, _, _, _ := source.ReadHistory(context.Background(), board.Env{Now: time.Now, Run: publicErrorRunner(func([]string) ([]byte, error) {
+		return nil, errors.New("root not found at " + private)
+	})}, "/base", nil, nil)
+	if result.Coverage.Detail != "history enumeration failed (exit 1)" {
+		t.Fatalf("history coverage changed: %q", result.Coverage.Detail)
+	}
+	if strings.Contains(logs.String(), private) || !strings.Contains(logs.String(), "history enumeration failed") {
+		t.Fatalf("history log exposes a raw error: %q", logs.String())
 	}
 }
 
