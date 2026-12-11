@@ -157,6 +157,12 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if err := os.WriteFile(filepath.Join(claudeHome, "tasks", brokenList, "1.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const injectedGap = "unbound native task list container:000000000000 in container:000000000000"
+	for _, name := range []string{nativeSession + ".json", "x; " + injectedGap + ".json", "y\x1b]0;owned\x07.json"} {
+		if err := os.WriteFile(filepath.Join(claudeHome, "tasks", brokenList, name), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	lockedTask := filepath.Join(claudeHome, "tasks", lockedTaskList, "1.json")
 	if err := os.WriteFile(lockedTask, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -405,7 +411,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		"claude-list": claudeList, "unbound-list": unboundList, "codex-thread": codexThread, "native-session": nativeSession,
 		"conversation-id": conversationID, "home": privateHome, "project-dir": f.projectDir,
 		"actual-home": home, "home-folder": filepath.Base(home) + "/own-home-wt", "absent-list": absentList,
-		lockedHomeList: lockedHomeList,
+		"native-gap-injection": injectedGap, "native-control": "\x1b", lockedHomeList: lockedHomeList,
 	}
 	for _, list := range boundLists {
 		markers[list] = list

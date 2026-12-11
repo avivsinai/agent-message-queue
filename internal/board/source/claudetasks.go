@@ -163,14 +163,14 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			f, info, err := fsq.OpenRegularNoFollowBounded(path, 1<<20)
 			if err != nil {
 				scope.Complete = false
-				gap("native task unreadable " + board.ClaudeListGapRef(home, list) + "/" + file.Name())
+				gap("native task unreadable " + board.ClaudeListGapRef(home, list))
 				continue
 			}
 			raw, err := io.ReadAll(io.LimitReader(claudeBudgetReader{reader: f, budget: budget}, (1<<20)+1))
 			_ = f.Close()
 			if err != nil || len(raw) > 1<<20 {
 				scope.Complete = false
-				gap("native task incomplete " + board.ClaudeListGapRef(home, list) + "/" + file.Name())
+				gap("native task incomplete " + board.ClaudeListGapRef(home, list))
 				continue
 			}
 			var task struct {
@@ -187,7 +187,7 @@ func (source ClaudeTasks) readHome(ctx context.Context, env board.Env, budget *c
 			var fields map[string]json.RawMessage
 			if json.Unmarshal(raw, &task) != nil || json.Unmarshal(raw, &fields) != nil || task.ID != strings.TrimSuffix(file.Name(), ".json") || task.Subject == "" || fields["description"] == nil || fields["blocks"] == nil || fields["blockedBy"] == nil || len(fields["description"]) == 0 || fields["description"][0] != '"' || len(fields["blocks"]) == 0 || fields["blocks"][0] != '[' || len(fields["blockedBy"]) == 0 || fields["blockedBy"][0] != '[' {
 				scope.Complete = false
-				gap("native task schema unsupported " + board.ClaudeListGapRef(home, list) + "/" + file.Name())
+				gap("native task schema unsupported " + board.ClaudeListGapRef(home, list))
 				continue
 			}
 			_, _, err = board.CanonicalClaudeList(home, task.ID)

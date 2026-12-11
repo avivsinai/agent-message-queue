@@ -88,6 +88,13 @@ func TestClaudeBoundCoverageKeepsOnlyOpaqueListReferences(t *testing.T) {
 	if err = os.WriteFile(filepath.Join(home, "tasks", broken, "1.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	const injectedGap = "unbound native task list container:000000000000 in container:000000000000"
+	privateFiles := []string{"51111111-2222-4333-8444-555555555555.json", "x; " + injectedGap + ".json", "y\x1b]0;owned\x07.json"}
+	for _, name := range privateFiles {
+		if err = os.WriteFile(filepath.Join(home, "tasks", broken, name), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	lockedTask := filepath.Join(home, "tasks", unreadableTask, "1.json")
 	if err = os.WriteFile(lockedTask, []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
@@ -111,7 +118,7 @@ func TestClaudeBoundCoverageKeepsOnlyOpaqueListReferences(t *testing.T) {
 		}
 		size := 1 << 20
 		if i == 15 {
-			size -= 2
+			size -= 2 + len(privateFiles)
 		}
 		if err = os.WriteFile(filepath.Join(home, "tasks", list, "1.json"), make([]byte, size), 0o600); err != nil {
 			t.Fatal(err)
@@ -136,18 +143,20 @@ func TestClaudeBoundCoverageKeepsOnlyOpaqueListReferences(t *testing.T) {
 	result := (ClaudeTasks{Home: home, Bindings: bindings}).Read(context.Background(), board.Env{Dir: home, Now: time.Now, Run: runner})
 	public := result.Detail + "; " + result.Coverage.Detail
 	for _, want := range []string{
-		"native task schema unsupported " + board.ClaudeListGapRef(home, broken) + "/1.json",
+		"native task schema unsupported " + board.ClaudeListGapRef(home, broken),
 		board.BoundClaudeListMissingGap + board.ClaudeListGapRef(home, missing),
 		"native list unreadable " + board.ClaudeListGapRef(home, unreadableList),
-		"native task unreadable " + board.ClaudeListGapRef(home, unreadableTask) + "/1.json",
-		"native task unreadable " + board.ClaudeListGapRef(home, oversized) + "/1.json",
-		"native task incomplete " + board.ClaudeListGapRef(home, budgetExhausted) + "/1.json",
+		"native task unreadable " + board.ClaudeListGapRef(home, unreadableTask),
+		"native task unreadable " + board.ClaudeListGapRef(home, oversized),
+		"native task incomplete " + board.ClaudeListGapRef(home, budgetExhausted),
 	} {
 		if !strings.Contains(public, want) {
 			t.Errorf("coverage lacks %q: %q", want, public)
 		}
 	}
-	for _, raw := range append([]string{home}, rawLists...) {
+	privateValues := append([]string{home}, rawLists...)
+	privateValues = append(privateValues, "51111111-2222-4333-8444-555555555555", injectedGap, "\x1b")
+	for _, raw := range privateValues {
 		if strings.Contains(public, raw) {
 			t.Errorf("coverage exposes %q: %q", raw, public)
 		}
