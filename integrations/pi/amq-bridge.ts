@@ -30,13 +30,16 @@ export const PROTOCOL = "amq:pi-bridge:v1";
 // separate one-slot urgent-steer record under urgent-steer/ sends the fixed
 // steer line through pi.sendUserMessage(..., {deliverAs: "steer"}) while pi
 // is busy, without touching the ordinary request path or b.inflight.
-export const BRIDGE_REVISION = 10;
+// Revision 11 adds conditional shutdown: a generation- and deadline-bound
+// request stops an idle TUI with a clean editor and no extension prompt.
+export const BRIDGE_REVISION = 11;
 // DOORBELL_BUSY_REVISION is the lowest doorbell request bridge_revision that
 // asks the bridge to claim and queue a doorbell while pi is busy.
 const DOORBELL_BUSY_REVISION = 9;
 // URGENT_STEER_REVISION is the lowest urgent-steer record bridge_revision
 // the bridge serves. A host deliver path has no steer capability and never serves urgent steer.
 const URGENT_STEER_REVISION = 10;
+const SHUTDOWN_REVISION = 11;
 // GRANT_REVISION is the lowest request bridge_revision that may carry
 // granted: true.
 const GRANT_REVISION = 6;
@@ -96,7 +99,7 @@ const REQUEST_FILE = /^(amqr1_[a-z2-7]{16,472})\.json$/;
 const HANDLE = /^[a-z0-9_][a-z0-9_-]*$/;
 const TERMINAL = new Set(["completed", "failed", "cancelled", "refused", "uncertain"]);
 
-type EventFields = { event: string; text?: string; error?: string; reason?: string };
+type EventFields = { event: string; text?: string; error?: string; reason?: string; kind?: "shutdown"; session_generation?: string };
 
 // AmqIdentity is the AMQ participation identity: the queue root and the
 // handle pi runs as.
@@ -201,6 +204,7 @@ type Bridge = {
 	orphanRetry: Set<string>;
 	// revisionNoticeShown limits the old-adapter notice to once per runtime.
 	revisionNoticeShown: boolean;
+	openPrompts: () => number;
 	// urgentSteer is the state of the wake's urgent-steer exchange: active
 	// names the one record currently being steered, and neverResend holds
 	// the cohort hashes that must not be sent again this runtime (a stale
@@ -713,8 +717,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		waiting = null;
 	};
 	const begin = (ctx: ExtensionContext, identity: AmqIdentity) => {
-		bridge = start(pi, ctx, options, identity, ownerNotice, displaced);
+		bridge = start(pi, ctx, options, identity, ownerNotice, displaced, scanShutdown);
 		if (!bridge) return;
+		bridge.openPrompts = () => openPrompts;
 		// A pi that takes over while its own prompt is open holds the
 		// doorbell for that prompt from now on.
 		if (openPrompts > 0 && !written && outerPrompt) {
@@ -722,6 +727,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge.sessionId);
 		}
 		scanSafely(pi, bridge);
+		if (bridge) scanShutdown(bridge);
 	};
 	// serve starts the bridge for identity, or waits while another live
 	// bridge holds the mailbox.
@@ -788,6 +794,26 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 			}
 		});
 		return seatStatusWrites;
+	};
+	const scanShutdown = (b: Bridge): boolean => {
+		let names: string[];
+		try { names = fs.readdirSync(path.join(b.dir, "requests")); } catch { return false; }
+		for (const name of names.sort()) {
+			const m = REQUEST_FILE.exec(name);
+			if (!m) continue;
+			const ref = m[1];
+			let req: Record<string, unknown>;
+			try { req = JSON.parse(fs.readFileSync(path.join(b.dir, "requests", name), "utf8")); } catch { continue; }
+			if (req?.kind !== "shutdown" || hasTerminal(b.dir, ref)) continue;
+			const fields = shutdownRefusal(b, ref, req);
+			if (fields) {
+				appendEvent(b.dir, ref, fields);
+				continue;
+			}
+			shutdownNow(pi, b, { ref, deadline: Date.parse(req.not_after as string) });
+			return true;
+		}
+		return false;
 	};
 	// serving reports whether this pi may hold the wake doorbell and show Buzz
 	// dialogs for its mailbox: only the owning bridge may, never a pi that
@@ -1194,7 +1220,7 @@ function bridgeDir(identity: AmqIdentity): string {
 // start starts the bridge and takes the mailbox by writing liveness, or
 // returns null when the bridge cannot run. displaced is called when another
 // generation's liveness later replaces this bridge's.
-function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOptions, identity: AmqIdentity, ownerNotice: { shown: boolean }, displaced: (b: Bridge) => void): Bridge | null {
+function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOptions, identity: AmqIdentity, ownerNotice: { shown: boolean }, displaced: (b: Bridge) => void, scanShutdown: (b: Bridge) => boolean): Bridge | null {
 	const dir = bridgeDir(identity);
 	try {
 		for (const sub of ["requests", "receipts", "events", "doorbell", "urgent-steer"]) {
@@ -1239,6 +1265,7 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		displaced,
 		orphanRetry: new Set(),
 		revisionNoticeShown: false,
+		openPrompts: () => 0,
 		urgentSteer: { active: null, neverResend: new Set() },
 
 		doorbell: { claimed: new Map(), queued: null, done: new Set(), turn: "", agentEnded: false },
@@ -1259,11 +1286,50 @@ function start(pi: ExtensionAPI, ctx: ExtensionContext, options: AmqBridgeOption
 		writeLiveness(b, true);
 		if (b.doorbell.turn && !b.doorbell.agentEnded) writeDoorbellTurn(b, b.doorbell.turn, "running");
 	}, HEARTBEAT_MS);
-	const poll = setInterval(() => scanSafely(pi, b), POLL_MS);
+	const poll = setInterval(() => {
+		if (!owns(b)) return;
+		if (scanShutdown(b)) return;
+		scanSafely(pi, b);
+	}, POLL_MS);
 	beat.unref();
 	poll.unref();
 	b.timers.push(beat, poll);
 	return b;
+}
+
+// shutdownRefusal decides a revision-11 request without writing ordinary
+// admission state. Extension prompt events are the only dialog evidence;
+// built-in pi selectors hold no session work and are not prompt events.
+function shutdownRefusal(b: Bridge, ref: string, req: Record<string, unknown>): EventFields | null {
+	const refuse = (reason: string, error: string): EventFields => ({ event: "refused", reason, error });
+	if (req.protocol !== PROTOCOL || req.ref !== ref || req.kind !== "shutdown") return refuse("invalid", "invalid shutdown request");
+	if (req.bridge_revision !== SHUTDOWN_REVISION || req.bridge_revision > BRIDGE_REVISION) return refuse("revision", `shutdown needs bridge_revision ${SHUTDOWN_REVISION}`);
+	if (req.session_generation !== b.generation) return refuse("generation", "session_generation does not match the live bridge generation");
+	const deadline = typeof req.not_after === "string" ? Date.parse(req.not_after) : NaN;
+	if (!Number.isFinite(deadline)) return refuse("invalid", "not_after is not an RFC 3339 time");
+	if (Date.now() > deadline) return refuse("expired", "not_after passed before shutdown");
+	if (modeOf(b.ctx) !== "tui" || !b.ctx.hasUI || b.deliver) return refuse("unsupported", "conditional shutdown needs the pi TUI and native shutdown");
+	if (busyReason(b)) return refuse("busy", busyReason(b));
+	let editor = "";
+	try { editor = b.ctx.ui.getEditorText(); } catch { return refuse("dirty_editor", "the editor draft could not be read"); }
+	if (editor.trim() !== "") return refuse("dirty_editor", "the editor contains a draft");
+	if (b.openPrompts() > 0) return refuse("dialog_open", "an extension prompt is open");
+	return null;
+}
+
+function appendShutdown(b: Bridge, pending: { ref: string; deadline: number }): boolean {
+	return appendEvent(b.dir, pending.ref, { event: "completed", kind: "shutdown", session_generation: b.generation });
+}
+
+function shutdownNow(pi: ExtensionAPI, b: Bridge, pending: { ref: string; deadline: number }): void {
+	let req: Record<string, unknown>;
+	try { req = JSON.parse(fs.readFileSync(path.join(b.dir, "requests", `${pending.ref}.json`), "utf8")); } catch { return; }
+	// The terminal append is the one-way point. No side effect or refusal
+	// follows a failed append; the next poll retries the whole decision.
+	if (shutdownRefusal(b, pending.ref, req) || !appendShutdown(b, pending)) return;
+	retire(b);
+	writeLiveness(b, false);
+	try { b.ctx.shutdown(); } catch { /* terminal evidence remains the stop proof */ }
 }
 
 function retire(b: Bridge): void {
@@ -2177,6 +2243,8 @@ function hasTerminal(dir: string, ref: string): boolean {
 // ever appended, never truncated.
 function appendEvent(dir: string, ref: string, fields: EventFields): boolean {
 	const ev: Record<string, string> = { protocol: PROTOCOL, ref, event: fields.event };
+	if (fields.kind) ev.kind = fields.kind;
+	if (fields.session_generation) ev.session_generation = fields.session_generation;
 	if (fields.text) ev.text = truncateUtf8(fields.text, MAX_EVENT_TEXT);
 	if (fields.error) ev.error = truncateUtf8(fields.error, MAX_EVENT_TEXT);
 	if (fields.reason) ev.reason = fields.reason;
