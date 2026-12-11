@@ -7,7 +7,6 @@ import (
 	"errors"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"syscall"
 	"testing"
 	"time"
@@ -18,11 +17,7 @@ import (
 )
 
 func TestListenIdleTimeoutReturnsAndReleasesExchange(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "amq-bridge")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build bridge: %v\n%s", err, output)
-	}
+	bin := buildBridgeBinary(t)
 	root := newBridgeRoot(t, "local")
 	ensureHostID(t, root, "mac")
 	if err := bridge.WriteIdentity(root, testHostKey("mac", "1")); err != nil {

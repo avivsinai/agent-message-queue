@@ -19,11 +19,7 @@ import (
 )
 
 func TestDialTimeoutKillsTransportGroupAndPreservesStdin(t *testing.T) {
-	bin := filepath.Join(t.TempDir(), "amq-bridge")
-	build := exec.Command("go", "build", "-o", bin, ".")
-	if output, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build bridge: %v\n%s", err, output)
-	}
+	bin := buildBridgeBinary(t)
 	dir := t.TempDir()
 	pids := filepath.Join(dir, "pids")
 	argv := filepath.Join(dir, "argv")

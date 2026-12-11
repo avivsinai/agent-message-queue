@@ -25,6 +25,8 @@ amq-board check                     # one line per floor problem (exit 6 when an
 amq-board check --notify lead,alt --as floor  # send new incidents once per recipient
 amq-board retro [--since DUR] [--compare] [--reviews] [--json]  # request history per seat
 amq-board models [--since DUR] [--tasks --sample N --auditor MODEL] [--gate tuner|audit] [--json]  # model quality and audits
+amq-board retro --gate owner-audit --json
+amq-board retro --owner-audit-batch --json
 ```
 
 The installed `amq` must support `amq thread list --all-sessions --json`. The
@@ -1033,9 +1035,74 @@ Retro JSON also has an `owner_audits` list. Each row identifies a retained
 review finding by `reviewed_event` and zero-based `index`. A decided row has
 `disposition` and `decision_message_id`; an unknown row has `reason_code`:
 `unaudited`, `missing_ref`, `duplicate`, `not_owner`, or `conflict`. Only the
-owner's exact `user/outbox/sent` decision qualifies. A matching reviewed event
-and task are required, and multiple conflicting decisions stay unknown. The
+owner's exact `user/outbox/sent` decision qualifies. Review and decision IDs
+join only within the decision's proved session root, including when one base
+root contains identical IDs from two sessions. A matching reviewed event and
+task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
+
+### Propose an owner review audit
+
+This is opt-in through the user's `~/.amq/board.json`, not project config:
+
+```json
+{"owner_audit":{"enabled":false,"max_findings":5}}
+```
+
+The cap is 1–10; an invalid value retains the off-by-default settings with a
+warning. `amq-board retro --gate owner-audit --json` returns 0 when due, 3
+when not due, and 1 when the publication or its evidence cannot be read.
+Incomplete history returns 3 with `history_incomplete`. A not-due JSON
+object gives `disabled`, `history_incomplete`, `open_quality_question`,
+`open_batch`, `cooldown`, `declined_batch`, or `no_findings` as its reason.
+
+When due, `amq-board retro --owner-audit-batch --json` deterministically
+selects unaudited findings from one reviewed event and emits its
+`amq/board-owner-audit-batch/v1` batch, subject, context, and exact question text.
+The first batch prefers pass reviews; later batches alternate preference
+using the previous batch's reviewed verdict. It includes finding metadata,
+not review prose. Its public `session` and `context.owner_audit.session`
+carry the same session handle, empty for the base root and never a filesystem
+path. These commands only read the published board; `sync` never proposes
+or sends a batch. The lead sends from that session to the session containing
+`user`, preserving the subject, context, and exact question text through
+`amq send --from-session '<batch session>' --session '<owner session>' --to user --kind question --labels owner-audit --follow-up 48h --subject '<subject>'`.
+Omit `--from-session` for the base root, and `--session` for a base-root owner.
+
+An audit question requires the `owner-audit` label, valid batch context, the
+unique declared lead as its sender, and a retained question and review copy
+for the emitted session. Context alone does not create audit controls. A
+coder, missing lead declaration, or foreign-session review fails closed.
+The exact owner sent record proves an owner decision. An audit answer then
+follows its exact question reference back to the batch's review root, and
+the question must have an owner copy in the proved sent root. Unlinked
+decisions keep their sent-root join. Retained copies of one evidence record
+produce one ledger row; equal IDs under a shared base do not join sessions.
+New proposals require a unique declared lead in the batch session. A later
+roster change never rewrites a proved decision. Every recognized open or
+closed audit question still suppresses a duplicate proposal, even when its
+session no longer has a unique lead.
+
+Harness markers stop confused agents, not a hostile same-user process;
+`env -i` can remove them. An owner-only credential is the upgrade path if
+that stronger boundary is required. Never strip the markers.
+
+Inbox numbers findings from 1 and shows each finding's severity and the
+miss name from the task-tag reference, not the bare miss code. A finding's
+optional plain-text summary appears below that metadata; an absent summary
+adds no paragraph. Its link
+opens the exact retained review with `GET /<token>/review?event=<id>`,
+HTML-escaped with whitespace preserved. Only a unique source matching the
+current batch's task and findings qualifies; otherwise the route is 404.
+
+The Inbox then presents `agree`, `false_alarm`, and `not_worth_it` for every
+sampled finding and sends one a1 `review_disposition` decision with only
+schema fields. The question
+text provides the equivalent typed CLI reply. Declining is a typed decision
+with labels `owner-audit-declined,done`, without a disposition payload. An
+open audit or quality-loop question suppresses proposal. A completed,
+answered, or declined batch retains a seven-day cooldown; expiry drops the
+declined state and selects remaining findings normally.
 
 Run it every two weeks or after a bad day. The lead takes the worst
 number and assigns one fix to an owner. A rule nobody needed in the
