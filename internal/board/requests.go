@@ -590,14 +590,12 @@ func (s Snapshot) closedRequestBead(m Message) string {
 					continue
 				}
 				// The longest candidate owns the mention: a closed parent
-				// cannot hide its open child. Every known mention must close
-				// before the request leaves silence detection.
-				if status != "closed" {
+				// cannot hide its open child. Exactly one distinct closed bead
+				// may suppress silence; multiple beads require a human ruling.
+				if status != "closed" || (closed != "" && closed != cand) {
 					return ""
 				}
-				if closed == "" {
-					closed = cand
-				}
+				closed = cand
 				break
 			}
 		}
