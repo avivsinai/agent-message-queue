@@ -123,18 +123,19 @@ func held(root string) bool {
 // step.
 func Guard(root string) (release func(), err error) {
 	base := familyBase(root)
-	// Check for the marker first. If no marker exists, the root is
-	// unregistered and no lock is needed.
-	markerPath := filepath.Join(base, "meta", "zap-binding")
-	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
-		// Unregistered: no fence needed.
+	// Take LOCK_SH on the register lock. This serializes with slot add
+	// (which holds LOCK_EX). A write on an unregistered root must hold
+	// this lock from its marker check to its last durable step, so that
+	// slot add cannot register the root in between.
+	// Only lock when meta/ already exists (every AMQ root has it).
+	// Do NOT create directories here: that would interfere with
+	// EnsureRootDirs' parent-sync tracking.
+	regLockPath := filepath.Join(base, "meta", "zap-register.lock")
+	if _, err := os.Stat(filepath.Join(base, "meta")); os.IsNotExist(err) {
+		// No meta/ directory: root is not initialized, no fence needed.
 		return func() {}, nil
 	}
-	// Registered: take LOCK_SH on the register lock to serialize with
-	// slot add (which holds LOCK_EX). The lock file already exists
-	// because slot add created it.
-	regLockPath := filepath.Join(base, "meta", "zap-register.lock")
-	regFile, regErr := os.OpenFile(regLockPath, os.O_RDWR, 0)
+	regFile, regErr := os.OpenFile(regLockPath, os.O_CREATE|os.O_RDWR, 0o600)
 	if regErr != nil {
 		return nil, fmt.Errorf("zapfence: open register lock: %w", regErr)
 	}
@@ -146,13 +147,14 @@ func Guard(root string) (release func(), err error) {
 		_ = flockUnlock(regFile)
 		_ = regFile.Close()
 	}
-	// Re-stat the marker under the register lock (it may have been
-	// removed between our first stat and acquiring the lock).
+	// Check for the marker under the register lock.
+	markerPath := filepath.Join(base, "meta", "zap-binding")
 	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
-		releaseLock()
-		return func() {}, nil
+		// Unregistered: hold the lock until the mutation's last durable
+		// step so slot add cannot register the root in between.
+		return releaseLock, nil
 	}
-	// This process must hold the family base.
+	// Registered: this process must hold the family base.
 	if !held(root) {
 		releaseLock()
 		return nil, fmt.Errorf("%w: %s is a registered zap slot and this write holds no admission; run the command again, and report an AMQ defect if it repeats", ErrUnadmitted, root)

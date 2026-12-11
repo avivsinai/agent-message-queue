@@ -65,35 +65,59 @@ func TestProbeFollowUpPromotionWritesPausedRoot(t *testing.T) {
 	}
 }
 
-// sendOutgoing releases the caller's handle; a second send in the same
-// admitted unit (thread settle loop) runs after a pause completed.
+// Under one handle, the second send in the same admitted unit must
+// SUCCEED (handle reuse; Acceptance 5). Pause must wait until the owner
+// releases the handle.
 func TestProbeSendOutgoingReleasesCallerHandle(t *testing.T) {
 	root, _ := probeZapRoot(t)
 	var pauseErr error
 	pauseDone := make(chan struct{})
 	err := runSendStep([]string{"--root", root, "--me", "alice", "--to", "bob", "--subject", "x", "--body", "y"}, nil, func(m outgoingMessage) error {
+		// First send under the handle.
 		if _, err := sendOutgoing(m); err != nil {
 			return err
 		}
+		// Start pause in a goroutine; it must block until the handle
+		// is released.
 		go func() { pauseErr = zapgate.Pause(root); close(pauseDone) }()
 		select {
 		case <-pauseDone:
-		case <-time.After(2 * time.Second):
-			t.Logf("pause blocked as it should")
-			return nil
+			t.Fatal("pause completed while handle is held; it must wait")
+		case <-time.After(200 * time.Millisecond):
+			// Good: pause is waiting for the handle.
 		}
-		g, _, _ := zapgate.Status(root)
+		// Second send under the same handle must SUCCEED.
 		before := countDir(t, fsq.AgentInboxNew(root, "bob"))
 		_, err := sendOutgoing(m)
 		after := countDir(t, fsq.AgentInboxNew(root, "bob"))
-		t.Logf("pause=%v gate=%+v second send err=%v bob new %d -> %d", pauseErr, g, err, before, after)
-		if after > before {
-			t.Errorf("BUG: second send in one admitted unit wrote into a closed gate")
+		t.Logf("second send err=%v bob new %d -> %d", err, before, after)
+		if err != nil {
+			t.Errorf("second send under same handle must succeed, got: %v", err)
+		}
+		if after != before+1 {
+			t.Errorf("second send must deliver: bob new %d -> %d", before, after)
+		}
+		// Pause must still be waiting (handle not yet released).
+		select {
+		case <-pauseDone:
+			t.Fatal("pause completed before owner released handle")
+		default:
+			// Good: pause is still waiting.
 		}
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+	// After runSendStep returns, the handle is released. Pause must
+	// now complete.
+	select {
+	case <-pauseDone:
+		if pauseErr != nil {
+			t.Logf("pause after release: %v", pauseErr)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("pause did not complete after handle release")
 	}
 }
 
