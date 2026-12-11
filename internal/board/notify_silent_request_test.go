@@ -23,10 +23,23 @@ func TestNotifySeatSilentOnWorkHonorsBlockedProgress(t *testing.T) {
 	other.Key, other.ID, other.Subject, other.Thread = store.BaseRoot+"#other-request", "other-request", "unrelated open work", "work/other-request"
 	snapshot := Snapshot{Schema: SnapshotSchema, Generation: 1, Messages: map[string]Message{request.Key: request, progress.Key: progress, other.Key: other}, Input: Input{Results: []NamedResult{{Name: "amq-history", Result: Result{Status: StatusOK, ObservedAt: start}}}}}
 	builder := Station{Session: "s1", Handle: "builder", Counted: true, State: StationQuiet, EvidenceAt: start.Add(-plan.Config.LivenessWindow - time.Minute), lastReadAt: start.Add(-time.Hour), Wake: StationWake{Live: true}}
-	var currentProgress = progress
+	builder.Eligible = 1
+	builder.eligibleArrived = start.Add(-plan.Config.LivenessWindow - time.Minute)
+	builder.lastReadAt = builder.eligibleArrived.Add(-time.Minute)
+	working := progress
+	working.Key, working.ID, working.Subject = store.BaseRoot+"#working-progress", "working-progress", "evidence arrived; investigating"
+	working.Labels = nil
+	working.Created = start.Format(time.RFC3339)
+	otherProgress := working
+	otherProgress.Key, otherProgress.ID, otherProgress.From = store.BaseRoot+"#other-progress", "other-progress", "another-builder"
+	otherProgress.Labels = []string{"blocked-evidence"}
+	otherProgress.Copies = []MessageCopy{{Root: store.BaseRoot, Session: "s1", Agents: []string{"lead", "another-builder"}}}
+	currentProgress := Message{}
 	var projected Model
 	plan.Projected = func(s Snapshot, at time.Time) Model {
-		snapshot.Messages[progress.Key] = currentProgress
+		if currentProgress.ID != "" {
+			snapshot.Messages[currentProgress.Key] = currentProgress
+		}
 		projected = snapshot.ProjectCheck(plan.Config, at, Freshness{})
 		projected.GeneratedAt, projected.PublishedAt = at, at
 		projected.Stations = []Station{builder}
@@ -41,16 +54,13 @@ func TestNotifySeatSilentOnWorkHonorsBlockedProgress(t *testing.T) {
 		t.Fatalf("blocked status changed the request obligations: %+v", projected.openWork)
 	}
 
-	currentProgress.Labels = nil
-	currentProgress.Subject = "evidence arrived; investigating"
+	currentProgress = working
 	plan.Now = func() time.Time { return start.Add(time.Minute) }
 	Notify(ctx, plan)
 	if len(runner.calls) != 2 || !strings.Contains(runner.calls[1].body, "wait for evidence") {
 		t.Fatalf("ordinary progress did not re-arm the request: %+v", runner.calls)
 	}
-	currentProgress = progress
-	currentProgress.From = "another-builder"
-	currentProgress.Copies = []MessageCopy{{Root: store.BaseRoot, Session: "s1", Agents: []string{"lead", "another-builder"}}}
+	currentProgress = otherProgress
 	plan.Now = func() time.Time { return start.Add(2 * time.Minute) }
 	Notify(ctx, plan)
 	if len(runner.calls) != 2 {

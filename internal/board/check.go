@@ -799,6 +799,9 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 			if len(workAsks) > 0 {
 				var out []Problem
 				for _, ask := range workAsks {
+					if ask.blocked {
+						continue
+					}
 					kind := workKindLabel(ask.Kind)
 					subject := cleanTitle(ask.Subject)
 					out = append(out, Problem{

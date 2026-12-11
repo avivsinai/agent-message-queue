@@ -49,8 +49,7 @@ type RequestProgress struct {
 	Seat      Participant `json:"seat"`
 	Created   time.Time   `json:"created,omitzero"`
 	Summary   string      `json:"summary,omitempty"`
-	labels    []string
-	Read      *Action `json:"read,omitempty"`
+	Read      *Action     `json:"read,omitempty"`
 }
 
 // RequestRecipient is one addressee and what was observed from it. Session
@@ -192,6 +191,16 @@ func (x requestIndex) timeOfKey(key string) (time.Time, bool) {
 	t, ok := messageTime(x.s.Messages[key])
 	x.times[key] = timeMemo{t, ok}
 	return t, ok
+}
+
+func newNoticeRequestIndex(s Snapshot) requestIndex {
+	x := requestIndex{s: s, lastRef: map[string][]string{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
+	for key, m := range s.Messages {
+		if n := len(m.Refs); n > 0 && m.Refs[n-1] != "" {
+			x.lastRef[m.Namespace+"#"+m.Refs[n-1]] = append(x.lastRef[m.Namespace+"#"+m.Refs[n-1]], key)
+		}
+	}
+	return x
 }
 
 func bindingOrder(binding string) int {
@@ -593,26 +602,6 @@ func settledRequestReason(x requestIndex, r Request) string {
 	return ""
 }
 
-// An explicit blocker label on the recipient's latest direct progress holds
-// silence reminders only. A later non-blocked direct reply removes the hold;
-// neither kind of progress settles the request.
-func requestExplicitlyBlocked(msg Message, owner Participant, s Snapshot) bool {
-	index := requestIndex{s: s}
-	recipient := RequestRecipient{Session: owner.Session, Handle: owner.Handle, Scoped: true}
-	for key, reply := range s.Messages {
-		if reply.Namespace != msg.Namespace || len(reply.Refs) == 0 || reply.Refs[len(reply.Refs)-1] != msg.ID {
-			continue
-		}
-		if sender, ok := index.senderOf(reply); ok && sender == owner {
-			recipient.DirectReplies = append(recipient.DirectReplies, key)
-		}
-	}
-	progress := index.resolveRecipientProgress(msg, recipient)
-	return progress != nil && (slices.Contains(progress.labels, "blocked") || slices.ContainsFunc(progress.labels, func(label string) bool {
-		return strings.HasPrefix(label, "blocked-")
-	}))
-}
-
 func settledParticipants(rows []*thread.Obligation) []Participant {
 	var result []Participant
 	for _, ob := range rows {
@@ -961,7 +950,6 @@ func (x requestIndex) resolveRecipientProgress(opener Message, rec RequestRecipi
 			MessageID: rm.ID,
 			Seat:      rec.participant(),
 			Deviation: slices.Contains(rm.Labels, "deviation"),
-			labels:    rm.Labels,
 			Read:      progressReadAction(rm),
 		}
 		if cand.Deviation {
