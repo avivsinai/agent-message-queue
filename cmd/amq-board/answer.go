@@ -57,6 +57,9 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if q.Action == board.ActionChangeModel {
 		return submitOwnerModelChange(ctx, store, env, state, q, versionMatches)
 	}
+	if q.Action == board.ActionRemoveCoder {
+		return submitOwnerCoderRemoval(ctx, store, env, state, q, versionMatches)
+	}
 	if q.Action == board.ActionCloseSession || q.Action == board.ActionResumeSession {
 		return submitOwnerLaunch(ctx, store, env, state, q, versionMatches)
 	}

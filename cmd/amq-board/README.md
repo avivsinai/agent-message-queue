@@ -415,6 +415,21 @@ offers `Change model`. Unknown roles, coordinators, leads and teams without one
 declared lead have no controls. The narrow-card layout stacks the selector and
 its `Ask to set the model` button without dropping access on a phone.
 
+A declared coder row also offers `Ask to remove <handle>`. This sends a fixed
+question to the current team lead. The lead must stop the seat and confirm in
+the thread; the board does not stop the seat or change the team record. Team
+history changes only on a later real team event. The action rechecks the open
+record, live coder role, roster and unique lead, and requires an unpinned owner
+terminal. The browser cannot supply a lead, route, prose or context. An
+identical action ID replays its saved result. The per-coder guard also keys on
+the identity observation and team-record creation times, so a re-added coder
+is a new generation and gets a new question. For the same generation, a new ID
+replays a sent result. For a pending request, it recovers the marked question
+or supersedes the undelivered pending record before sending once. An uncertain
+result offers a read-only thread command and `Ask again`; that button clears
+the saved browser ID but cannot bypass the marker and generation guards. Only named team sessions are eligible. Consultants,
+leads, static pages and seat-pinned boards do not get this control.
+
 The Models list omits aliases declared only by a coordinator. Other declared
 aliases remain listed when no coder declares them.
 
@@ -720,6 +735,16 @@ Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
 table. A null rate or unavailable cost displays **unavailable**, never zero;
 a partial cost is marked as a lower bound.
+
+Task evidence joins only within its native session root and actual message
+copies. Equal task and message IDs in another session stay separate. Reviews
+and audits use the same scoped join. An audit also requires an exact SHA and
+marks at most one delivery. Unmatched in-window evidence keeps a canonical
+order diagnosis. An unmatched review retains reviewer evidence but verifies
+no commit. A `fix-of` resolves only within its own scope. If the original has no
+earlier delivery there, a scoped placeholder retains the escape and
+`original_delivery_missing`; it never changes another session. Session roots
+and reviewer owner roots never enter public JSON.
 
 Use `amq-board --view models` for the same data as text or add `--json` for
 the typed report nested under `models`, with the report schema preserved.

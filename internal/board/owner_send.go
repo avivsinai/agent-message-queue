@@ -25,11 +25,13 @@ var (
 // OwnerModelChange records the checked team lead and atomic model scope. The
 // lead is required to recover the read-only thread after a failed response.
 type OwnerModelChange struct {
-	Session      string `json:"session,omitempty"`
-	Handle       string `json:"handle"`
-	Lead         string `json:"lead"`
-	Model        string `json:"model"`
-	CurrentModel string `json:"current_model,omitempty"`
+	Session            string `json:"session,omitempty"`
+	Handle             string `json:"handle"`
+	Lead               string `json:"lead"`
+	Model              string `json:"model"`
+	CurrentModel       string `json:"current_model,omitempty"`
+	IdentityObservedAt string `json:"identity_observed_at,omitempty"`
+	RecordCreatedUTC   string `json:"record_created_utc,omitempty"`
 }
 
 func validModelAlias(value string) bool {
@@ -46,7 +48,8 @@ func validModelChangeShape(q AnswerRequest) bool {
 }
 
 func validOwnerModelChange(request OwnerModelChange) bool {
-	return validHandle(request.Lead) && request.Lead != request.Handle && request.Lead != reservedHuman &&
+	return request.IdentityObservedAt == "" && request.RecordCreatedUTC == "" &&
+		validHandle(request.Lead) && request.Lead != request.Handle && request.Lead != reservedHuman &&
 		validModelChangeShape(AnswerRequest{Action: ActionChangeModel, ActionID: "A-00000000-000000000000",
 			Session: request.Session, Handle: request.Handle, Model: request.Model, CurrentModel: request.CurrentModel, Kind: "question"})
 }
