@@ -274,7 +274,7 @@ func TestRetroDeliveryJoinsCIByReviewedHead(t *testing.T) {
 	context := modelHistoryDelivery("t-head-ci", mergeSHA, "S")
 	context["head"] = headSHA
 	context["repository"] = "octo-org/demo"
-	modelHistoryEvent(t, &state, created, "d-head-ci", "alpha", "alpha-1", "handoff", 30, context, "task:t-head-ci")
+	modelHistoryEvent(t, &state, created, "d-head-ci", "alpha", "codex-lead", "status", 30, context, "task:t-head-ci")
 	// CI is observed only on the reviewed head, never on the merge commit.
 	retroDeliveryAddGitHub(t, &state, created, []CommitChecks{
 		{Repository: "octo-org/demo", SHA: headSHA, Verdict: "SUCCESS", Runs: []CheckRun{{ID: 1, Name: "test", Conclusion: "SUCCESS"}}},
@@ -294,10 +294,10 @@ func TestRetroDeliveryJoinsCIByReviewedHead(t *testing.T) {
 func TestRetroDeliveryReviewUsesRecordedReviewer(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	mergeSHA := strings.Repeat("a", 40)
-	modelHistoryEvent(t, &state, created, "d-rev", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-rev", mergeSHA, "S"), "task:t-rev")
+	modelHistoryEvent(t, &state, created, "d-rev", "alpha", "codex-lead", "status", 30, modelHistoryDelivery("t-rev", mergeSHA, "S"), "task:t-rev")
 	review := modelHistoryReview("t-rev", "pass", 1, false)
 	review["reviewer"] = "alpha-lead"
-	modelHistoryEvent(t, &state, created, "r-rev", "alpha", "codex-lead", "review_response", 31, review, "task:t-rev")
+	modelHistoryEvent(t, &state, created, "r-rev", "alpha", "codex-lead", "status", 31, review, "task:t-rev")
 	until := created.Add(90 * time.Minute)
 	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-rev")
 	if row.Review == nil || row.Review.Reviewer != "alpha-lead" {
