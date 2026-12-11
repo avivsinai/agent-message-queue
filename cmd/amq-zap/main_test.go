@@ -48,6 +48,7 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 		{"-C", repo, "config", "user.name", "zap"},
 		{"-C", repo, "commit", "-qm", "init", "--allow-empty"},
 		{"-C", repo, "worktree", "add", "-b", "side", filepath.Join(dir, "delta")},
+		{"-C", repo, "worktree", "add", "-b", "other", filepath.Join(dir, "gamma")},
 	} {
 		if out, err := zapTestGit(args...); err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -55,6 +56,10 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 	}
 	dirty := filepath.Join(dir, "delta", "dirty.txt")
 	if err := os.WriteFile(dirty, []byte("working bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dirty2 := filepath.Join(dir, "gamma", "gamma.txt")
+	if err := os.WriteFile(dirty2, []byte("gamma bytes"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	artifact := filepath.Join(dir, "artifact.tar")
@@ -65,16 +70,57 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 	if out, err := zapTestGit("clone", "-q", "--no-local", repo, clone); err != nil {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
-	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--at", "delta=placed", artifact})
+
+	// Install hook and filter sentinels in the import destination.
+	hookSentinel := filepath.Join(dir, "hook-fired")
+	hookScript := filepath.Join(clone, ".git", "hooks", "post-checkout")
+	if err := os.WriteFile(hookScript, []byte("#!/bin/sh\ntouch "+hookSentinel+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	filterSentinel := filepath.Join(dir, "filter-fired")
+	filterScript := filepath.Join(dir, "filter.sh")
+	if err := os.WriteFile(filterScript, []byte("#!/bin/sh\ntouch "+filterSentinel+"\ncat\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"-C", clone, "config", "filter.sentinel.smudge", filterScript},
+		{"-C", clone, "config", "filter.sentinel.clean", "cat"},
+	} {
+		if out, err := zapTestGit(args...); err != nil {
+			t.Fatalf("git config %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(clone, ".gitattributes"), []byte("* filter=sentinel\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--worktree", "gamma", "--at", "delta=placed-delta", "--at", "gamma=placed-gamma", artifact})
 	if code != 0 {
 		t.Fatalf("import exit code = %d, want 0", code)
 	}
-	raw, err := os.ReadFile(filepath.Join(clone, "placed", "dirty.txt"))
+
+	// Verify both worktrees imported.
+	raw, err := os.ReadFile(filepath.Join(clone, "placed-delta", "dirty.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(raw) != "working bytes" {
-		t.Fatalf("imported dirty bytes = %q", raw)
+		t.Fatalf("imported delta dirty bytes = %q", raw)
+	}
+	raw2, err := os.ReadFile(filepath.Join(clone, "placed-gamma", "gamma.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw2) != "gamma bytes" {
+		t.Fatalf("imported gamma bytes = %q", raw2)
+	}
+
+	// Neither sentinel may fire: hooks and filters are disabled.
+	if _, err := os.Stat(hookSentinel); err == nil {
+		t.Fatal("post-checkout hook fired during import")
+	}
+	if _, err := os.Stat(filterSentinel); err == nil {
+		t.Fatal("smudge filter fired during import")
 	}
 }
 
@@ -86,6 +132,41 @@ func TestZapRunMalformedAtExitsTwo(t *testing.T) {
 		if code != 2 {
 			t.Fatalf("--at %q: exit code = %d, want 2", at, code)
 		}
+	}
+}
+
+// TestZapRunUnknownAtExitsTwo proves an unknown --at id is a usage error:
+// exit 2, not a typed action refusal on exit 6.
+func TestZapRunUnknownAtExitsTwo(t *testing.T) {
+	dir := t.TempDir()
+	repo := filepath.Join(dir, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main", repo},
+		{"-C", repo, "config", "user.email", "zap@example.invalid"},
+		{"-C", repo, "config", "user.name", "zap"},
+		{"-C", repo, "commit", "-qm", "init", "--allow-empty"},
+		{"-C", repo, "worktree", "add", "-b", "side", filepath.Join(dir, "delta")},
+	} {
+		if out, err := zapTestGit(args...); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	artifact := filepath.Join(dir, "artifact.tar")
+	if code := run([]string{"worktree", "export", "--repo", repo, artifact}); code != 0 {
+		t.Fatalf("export exit code = %d, want 0", code)
+	}
+	clone := filepath.Join(dir, "clone")
+	if out, err := zapTestGit("clone", "-q", "--no-local", repo, clone); err != nil {
+		t.Fatalf("clone: %v\n%s", err, out)
+	}
+	// Select only the delta worktree and pass --at for it plus an unknown id.
+	// The delta branch "side" does not conflict in the clone.
+	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--at", "delta=placed", "--at", "nonexistent=wt", artifact})
+	if code != 2 {
+		t.Fatalf("unknown --at exit code = %d, want 2", code)
 	}
 }
 

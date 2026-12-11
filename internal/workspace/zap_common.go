@@ -107,6 +107,12 @@ func ZapActionRequired(err error) bool {
 	return errors.As(err, &refusal)
 }
 
+// ZapUsage reports whether the error is a usage refusal (exit 2).
+func ZapUsage(err error) bool {
+	var refusal *zapActionRequired
+	return errors.As(err, &refusal) && refusal.Code == "USAGE"
+}
+
 const (
 	// zapManifestVersion is the artifact schema version.
 	zapManifestVersion = 1

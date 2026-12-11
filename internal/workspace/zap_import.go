@@ -33,24 +33,14 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	if err != nil {
 		return nil, err
 	}
-	if err := zapValidateManifest(ctx, repoRoot, manifest); err != nil {
-		return nil, err
-	}
-	if err := zapCheckBundleDigest(bundle, manifest); err != nil {
-		return nil, err
-	}
-	// Validate OID lengths against the repository hash format.
-	if err := zapValidateOIDLengths(ctx, repoRoot, manifest); err != nil {
+	// Single validation pass: manifest fields, bundle digest, OID lengths,
+	// picked paths, --at destinations, and name collisions — all before
+	// the first effect.
+	if err := zapValidateImport(ctx, repoRoot, manifest, bundle, selected, at); err != nil {
 		return nil, err
 	}
 	picked, err := zapSelectEntries(manifest, selected)
 	if err != nil {
-		return nil, err
-	}
-	// Refuse everything that can be refused before the first effect:
-	// artifact paths, --at destinations, destination collisions, branch
-	// conflicts, and every sidecar digest and size.
-	if err := zapValidatePickedPaths(picked, at); err != nil {
 		return nil, err
 	}
 	destinations := make(map[string]string, len(picked))
@@ -209,6 +199,26 @@ func zapDestinationRelPath(entry ZapWorktreeEntry, at map[string]string) string 
 		return dest
 	}
 	return entry.Path
+}
+
+// zapValidateImport runs every validation that must pass before the
+// first repository effect: manifest fields, bundle digest, OID lengths,
+// picked entry paths, --at destinations, and name collisions.
+func zapValidateImport(ctx context.Context, repoRoot string, manifest *ZapWorktreeManifest, bundle []byte, selected []string, at map[string]string) error {
+	if err := zapValidateManifest(ctx, repoRoot, manifest); err != nil {
+		return err
+	}
+	if err := zapCheckBundleDigest(bundle, manifest); err != nil {
+		return err
+	}
+	if err := zapValidateOIDLengths(ctx, repoRoot, manifest); err != nil {
+		return err
+	}
+	picked, err := zapSelectEntries(manifest, selected)
+	if err != nil {
+		return err
+	}
+	return zapValidatePickedPaths(picked, at)
 }
 
 // zapValidatePickedPaths runs the artifact path validator over every path
