@@ -230,7 +230,8 @@ var newUpDialer = func(root string) (*upDialScheduler, error) {
 	logf := func(format string, args ...any) { fmt.Fprintf(os.Stderr, "amq-bridge: "+format+"\n", args...) }
 	s := newUpDialScheduler(upDialSchedulerConfig{root: root, dial: runScheduledDialExchange, logf: logf})
 	s.mu.Lock()
-	for _, name := range s.configuredPeers() {
+	listed, _, _ := s.configuredPeers()
+	for _, name := range listed {
 		s.peers[name] = &upDialPeer{}
 	}
 	s.mu.Unlock()
@@ -251,13 +252,13 @@ func (s *upDialScheduler) rescan() {
 		return
 	}
 	setChanged := false
-	listed := s.configuredPeers()
-	present := make(map[string]bool, len(listed))
+	listed, refused, listedOK := s.configuredPeers()
+	present := make(map[string]bool, len(listed)+len(refused))
 	for _, name := range listed {
 		present[name] = true
 	}
 	for name, p := range s.peers {
-		if present[name] || p.running {
+		if !listedOK || present[name] || refused[name] || p.running {
 			continue
 		}
 		delete(s.peers, name)
@@ -297,17 +298,21 @@ func (s *upDialScheduler) recordRecovery(name string) {
 	}
 }
 
-func (s *upDialScheduler) configuredPeers() []string {
+// configuredPeers separates readable records and per-record refusals. A
+// failed listing is not a successful empty listing and confirms no absence.
+// Callers hold s.mu.
+func (s *upDialScheduler) configuredPeers() ([]string, map[string]bool, bool) {
 	peers, err := xferv3.ListPeers(s.root)
 	if err != nil {
 		if text := "dial peers not listed; not dialing: " + err.Error(); text != s.lastPeerErr {
 			s.logf("%s", text)
 			s.lastPeerErr = text
 		}
-		return nil
+		return nil, nil, false
 	}
 	s.lastPeerErr = ""
 	names := make([]string, 0, len(peers))
+	refused := make(map[string]bool)
 	for _, peer := range peers {
 		name := peer.Host().String()
 		if _, err := bridge.LoadDialConfig(s.root, name); err != nil {
@@ -315,12 +320,13 @@ func (s *upDialScheduler) configuredPeers() []string {
 				continue
 			}
 			s.recordRefusal(name, err)
+			refused[name] = true
 			continue
 		}
 		s.recordRecovery(name)
 		names = append(names, name)
 	}
-	return names
+	return names, refused, true
 }
 
 func upDialPeerName(eventPath, root string) string {

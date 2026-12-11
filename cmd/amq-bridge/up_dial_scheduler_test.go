@@ -437,7 +437,7 @@ func TestUpDialerRefusedRecordSkipsPeerAndUpStarts(t *testing.T) {
 	logf := func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 	scheduler := newUpDialScheduler(upDialSchedulerConfig{root: root, logf: logf})
 	defer scheduler.close()
-	if got := scheduler.configuredPeers(); len(got) != 0 {
+	if got, _, _ := scheduler.configuredPeers(); len(got) != 0 {
 		t.Fatalf("refused record was not skipped: names=%v", got)
 	}
 	if len(logs) != 1 || !strings.Contains(logs[0], "not dialing") {
@@ -467,7 +467,7 @@ func TestUpDialerRefusedRecordSkipsPeerAndUpStarts(t *testing.T) {
 	logs = nil
 	blockedScheduler := newUpDialScheduler(upDialSchedulerConfig{root: blocked, logf: logf})
 	defer blockedScheduler.close()
-	if got := blockedScheduler.configuredPeers(); got != nil {
+	if got, _, listedOK := blockedScheduler.configuredPeers(); got != nil || listedOK {
 		t.Fatalf("peer-list failure was not swallowed: names=%v", got)
 	}
 	if len(logs) != 1 || !strings.Contains(logs[0], "not dialing") {
@@ -862,6 +862,56 @@ func TestReviewRecordReaddedBetweenPulls(t *testing.T) {
 	waitUpDialIdle(t, scheduler, "linux")
 	if len(logs) != 2 || !strings.Contains(logs[0], "record removed") || !strings.Contains(logs[1], "record added") {
 		t.Fatalf("rescan transition logs = %v, want removal then addition", logs)
+	}
+}
+
+func TestReviewUnreadableListRetainsSchedule(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	root := newBridgeRoot(t, "mac")
+	host, err := xferv3.ParseHost("linux")
+	if err != nil {
+		t.Fatal(err)
+	}
+	peer, err := xferv3.NewPeer(host, nil, [32]byte{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := xferv3.StorePeer(root, peer); err != nil {
+		t.Fatal(err)
+	}
+	_, err = bridge.SaveDialConfig(bridge.DialConfig{Root: root, Peer: "linux", RemoteRoot: "/srv/amq", RemoteBin: "/opt/amq/amq-bridge",
+		Argv: []string{"/bin/true"}, Path: os.Getenv("PATH"), Timeout: time.Second, Interval: time.Hour})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	var logs []string
+	dialed := make(chan struct{}, 2)
+	scheduler := newUpDialScheduler(upDialSchedulerConfig{
+		root: root, peers: []string{"linux"}, now: func() time.Time { return now },
+		dial: func(context.Context, string, string, bridge.DialConfig) error {
+			dialed <- struct{}{}
+			return nil
+		},
+		logf: func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) },
+	})
+	defer scheduler.close()
+	scheduler.tick(now)
+	<-dialed
+	waitUpDialIdle(t, scheduler, "linux")
+
+	if err := os.Chmod(filepath.Join(root, "bridge", "peers"), 0); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(filepath.Join(root, "bridge", "peers"), 0o700) }()
+	scheduler.rescan()
+	if !scheduler.hasPeers() {
+		t.Fatalf("listing error erased the schedule: %v", logs)
+	}
+	for _, line := range logs {
+		if strings.Contains(line, "record removed") {
+			t.Fatalf("unreadable listing reported removal: %v", logs)
+		}
 	}
 }
 
