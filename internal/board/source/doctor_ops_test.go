@@ -1,6 +1,7 @@
 package source
 
 import (
+	"errors"
 	"testing"
 	"time"
 )
@@ -44,10 +45,10 @@ func TestParseDoctorOpsReadsHookActivity(t *testing.T) {
 	}
 }
 
-func TestParseDoctorOpsPreservesQueueError(t *testing.T) {
+func TestParseDoctorOpsRefusesQueueErrorText(t *testing.T) {
 	_, _, err := parseDoctorOps("s1", []byte(`{"error":"queue permission denied"}`), time.Now())
-	if err == nil || err.Error() != "queue permission denied" {
-		t.Fatalf("error = %v, want the per-queue doctor error", err)
+	if !errors.Is(err, errDoctorReported) {
+		t.Fatalf("error = %v, want the fixed doctor error", err)
 	}
 }
 

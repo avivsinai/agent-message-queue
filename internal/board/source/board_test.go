@@ -495,7 +495,7 @@ func TestBoardSourceDefects(t *testing.T) {
 				if s := source_(m, "amq"); s.Status != board.StatusOK || !s.Partial || s.ReadFailed || !strings.Contains(s.Coverage.Detail, "1 mailbox not counted: s1/alpha") {
 					t.Errorf("amq source = %s partial=%v %q", s.Status, s.Partial, s.Coverage.Detail)
 				}
-				const countError = "open inbox/new: permission denied"
+				const countError = "unread count unavailable"
 				if a, ok := rosterAgent(m, "s1", "alpha"); !ok || a.Counted || a.CountError != countError {
 					t.Errorf("s1/alpha found=%v counted=%v count error=%q", ok, a.Counted, a.CountError)
 				}

@@ -156,6 +156,10 @@ func TestBeadsErrorsUseFixedPublicReasons(t *testing.T) {
 	})
 }
 
+func validAMQCapture() source.AMQCapture {
+	return source.AMQCapture{Env: []byte("{}"), SessionList: []byte(`{"sessions":[]}`), Who: []byte("[]"), ThreadOpen: []byte(`{"schema":"amq/thread-open/v1"}`)}
+}
+
 func TestAMQErrorsUseFixedPublicReasons(t *testing.T) {
 	const private = "/private/project/.agent-mail"
 	t.Run("environment", func(t *testing.T) {
@@ -165,7 +169,57 @@ func TestAMQErrorsUseFixedPublicReasons(t *testing.T) {
 		requirePublicSourceDetail(t, "amq", result, "env failed; session list failed", private)
 	})
 	t.Run("open requests", func(t *testing.T) {
-		capture := source.AMQCapture{Env: []byte("{}"), SessionList: []byte(`{"sessions":[]}`), Who: []byte("[]"), ThreadOpen: []byte(`{"schema":"amq/thread-open/v1"}`), ThreadErr: errors.New("base root not found at " + private)}
+		capture := validAMQCapture()
+		capture.ThreadErr = errors.New("base root not found at " + private)
 		requirePublicSourceDetail(t, "amq", source.BuildAMQ(capture), "thread open failed", private)
+	})
+	t.Run("roster command", func(t *testing.T) {
+		capture := validAMQCapture()
+		capture.WhoErr = errors.New("root=/private/project/.agent-mail")
+		requirePublicSourcePrivacy(t, "amq", source.BuildAMQ(capture), "who failed", private)
+	})
+	t.Run("doctor command", func(t *testing.T) {
+		capture := validAMQCapture()
+		capture.SessionList = []byte(`{"sessions":[{"name":"s1","kind":"canonical","path":"/private/project","agents":["worker"]}]}`)
+		capture.DoctorErr = map[string]error{"s1": errors.New("open /private/project/agents: permission denied")}
+		requirePublicSourcePrivacy(t, "amq", source.BuildAMQ(capture), "doctor failed for session s1", private)
+	})
+	t.Run("doctor reported error", func(t *testing.T) {
+		capture := validAMQCapture()
+		capture.SessionList = []byte(`{"sessions":[{"name":"s1","kind":"canonical","path":"/private/project","agents":["worker"]}]}`)
+		capture.Doctor = map[string][]byte{"s1": []byte(`{"error":"open /private/project/agents: permission denied"}`)}
+		requirePublicSourcePrivacy(t, "amq", source.BuildAMQ(capture), "doctor reported an error for session s1", private)
+	})
+	t.Run("count errors", func(t *testing.T) {
+		capture := validAMQCapture()
+		capture.SessionList = []byte(`{"sessions":[{"name":"s1","kind":"canonical","path":"/private/project","agents":["worker"]}]}`)
+		capture.Doctor = map[string][]byte{"s1": []byte(`{"ops":{"agents":[{"handle":"worker","unread_count_error":"open /private/project/inbox/new: permission denied","dlq_count_error":"open /private/project/dlq: permission denied"}]}}`)}
+		result := source.BuildAMQ(capture)
+		const want = "unread count unavailable; dead-letter count unavailable"
+		if len(result.Roster) != 1 || result.Roster[0].CountError != want {
+			t.Fatalf("roster count error = %+v", result.Roster)
+		}
+		model := board.Snapshot{Input: board.Input{Results: []board.NamedResult{{Name: "amq", Result: result}}}}.Project(board.DefaultConfig(), time.Now(), "test")
+		model.PublishedAt = time.Now()
+		modelJSON, err := json.Marshal(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		paneJSON, err := board.PaneJSON(model)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var text, html bytes.Buffer
+		if err := board.WriteText(&text, model); err != nil {
+			t.Fatal(err)
+		}
+		if err := board.WriteHTML(&html, model, ""); err != nil {
+			t.Fatal(err)
+		}
+		for face, data := range map[string][]byte{"model.json": modelJSON, "pane.json": paneJSON, "text": text.Bytes(), "html": html.Bytes()} {
+			if bytes.Contains(data, []byte(private)) {
+				t.Errorf("%s exposes private path", face)
+			}
+		}
 	})
 }

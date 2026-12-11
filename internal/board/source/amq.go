@@ -27,6 +27,8 @@ import (
 // ThreadOpenSchema is the obligation format this reader accepts.
 const ThreadOpenSchema = "amq/thread-open/v1"
 
+var errDoctorReported = errors.New("doctor reported an error")
+
 // AMQ reads the project's queue through the amq CLI only. It never opens a
 // file under an AMQ root.
 type AMQ struct {
@@ -256,7 +258,11 @@ func BuildAMQ(c AMQCapture) (res board.Result) {
 		if err := c.DoctorErr[s.Name]; err != nil {
 			fail("%s", board.PublicCommandDetail("doctor failed for session "+display, err))
 		} else if entries, gate, err := parseDoctorOps(s.Name, c.Doctor[s.Name], c.ObservedAt); err != nil {
-			fail("doctor output unreadable for session %s: %v", display, err)
+			if errors.Is(err, errDoctorReported) {
+				fail("doctor reported an error for session %s", display)
+			} else {
+				fail("doctor output unreadable for session %s", display)
+			}
 		} else {
 			for _, e := range entries {
 				if e.CountError != "" {
@@ -569,7 +575,7 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 		return nil, nil, err
 	}
 	if out.Error != "" {
-		return nil, nil, errors.New(out.Error)
+		return nil, nil, errDoctorReported
 	}
 	if out.Ops == nil {
 		return nil, nil, fmt.Errorf("no ops section")
@@ -578,10 +584,10 @@ func parseDoctorOps(session string, data []byte, observed time.Time) ([]board.Ro
 	for _, a := range out.Ops.Agents {
 		var countErrs []string
 		if a.UnreadCountError != "" {
-			countErrs = append(countErrs, a.UnreadCountError)
+			countErrs = append(countErrs, "unread count unavailable")
 		}
 		if a.DLQCountError != "" {
-			countErrs = append(countErrs, "dlq: "+a.DLQCountError)
+			countErrs = append(countErrs, "dead-letter count unavailable")
 		}
 		countErr := strings.Join(countErrs, "; ")
 		// Older amq without an eligible/passive split: behave as the board
