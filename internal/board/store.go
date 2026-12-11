@@ -1499,6 +1499,34 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			known[id] = status
 		}
 		a.Input.Known = known
+		var previousRoster, nextRoster []RosterEntry
+		for _, old := range state.Input.Results {
+			if old.Name == "amq" {
+				previousRoster = old.Result.Roster
+				break
+			}
+		}
+		for i := range a.Input.Results {
+			if a.Input.Results[i].Name == "amq" {
+				nextRoster = a.Input.Results[i].Result.Roster
+				break
+			}
+		}
+		if lostDialogCandidate(previousRoster, nextRoster) {
+			delivered, deliveredErr := s.readDelivered()
+			if deliveredErr != nil {
+				return deliveredErr
+			}
+			confirmedAt := held.SourceObservedAt(s.Freshness())
+			mergedUsage := mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+			for i := range a.Input.Results {
+				if a.Input.Results[i].Name != "amq" {
+					continue
+				}
+				a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
+				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered)
+			}
+		}
 		state.Input = a.Input
 		// The manual sync publishes next's view beside the watch's stored
 		// one. mergePublishedUsage picks the published spend side,
