@@ -555,3 +555,32 @@ func TestAMQReviewOnEarlierHeadRequestsReReview(t *testing.T) {
 		t.Fatal("an earlier-head AMQ verdict must not make the replacement head merge-ready")
 	}
 }
+
+func TestAMQHeadlessResponseDoesNotRequestReReview(t *testing.T) {
+	now := radarNow
+	headB := "1234567890123456789012345678901234567890"
+	req := requestMessage("req-headless", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-time.Hour))
+	resp := Message{
+		Key: "s1#resp-headless", Namespace: "s1", Session: "s1", ID: "resp-headless",
+		Kind: format.KindReviewResponse, From: "reviewer", To: []string{"builder"},
+		Thread: req.Thread, Subject: req.Subject, Refs: []string{req.ID}, Body: "HOLD until fixed.",
+		Created: now.Add(-30 * time.Minute).Format(time.RFC3339),
+		Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+	}
+	s := requestSnapshot(req, resp)
+	pr := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS").Items[0]
+	pr.Ref.ID = "github.com/demo/project#2088"
+	pr.Evidence[0].URL = "https://github.com/demo/project/pull/2088"
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-headless"}, State: StateActive}
+	pr.Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+	s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead}}
+	s.Input.Results = []NamedResult{
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}},
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: "/base/s1"}}}}},
+	}
+	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	got := radarProblemsOf(t, ProblemPRUnreviewed, m)
+	if len(got) != 1 || got[0].Handle != "" || !strings.Contains(got[0].Text, "no reviews") {
+		t.Fatalf("headless response = %+v, want no prior-review attribution", got)
+	}
+}

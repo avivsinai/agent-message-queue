@@ -284,6 +284,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				if localSeat && slices.Contains(recipients, problem.Handle) && !slices.Contains(recipients, reservedHuman) {
 					recipients = append(slices.Clone(recipients), reservedHuman)
 				}
+			case ProblemPRUnreviewed:
+				if problem.Handle != "" {
+					recipients, seatTargeted = plan.readySeatRecipients(problem)
+				}
 			case ProblemPRCIFailed:
 				// An external contributor's unmapped login is not a mailbox.
 				// The normal recipient check falls back to the configured lead.
@@ -581,8 +585,8 @@ func notifySend(ctx context.Context, plan NotifyPlan, recipient string, problem 
 	}
 	if seatTargeted {
 		switch problem.Kind {
-		case ProblemPRCIFailed:
-			// The mapped builder, not a guessed external account, receives
+		case ProblemPRCIFailed, ProblemPRUnreviewed:
+			// The mapped builder or earlier reviewer receives the exact PR text.
 			// this current-head failure with its concrete check and URL.
 			text = problem.Text
 		case ProblemIdleSeatReadyWork:

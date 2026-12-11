@@ -206,6 +206,9 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 			continue
 		}
 		verdict, commit := extractAMQReviewVerdict(msg, derived, parent, hasParent, parentDerived)
+		if commit == "" {
+			continue
+		}
 		created, _ := messageTime(msg)
 		seat := Participant{Session: msg.Session, Handle: msg.From}
 		for _, refID := range targets {
