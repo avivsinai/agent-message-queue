@@ -216,11 +216,7 @@ func runPeerShow(args []string) error {
 		return nil
 	}
 	if state.partial {
-		partial := "peer"
-		if state.trusted != nil {
-			partial = "trusted"
-		}
-		fmt.Printf("host=%s partial=%s\n", host, partial)
+		fmt.Printf("host=%s partial=%s\n", host, state.keepHalf)
 		return nil
 	}
 	allow := make([]string, 0, len(state.peer.AllowIn()))

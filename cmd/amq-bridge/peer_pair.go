@@ -125,10 +125,10 @@ func runPeerPair(args []string) error {
 
 	remoteShow, err := runDialCommand(cfg, []string{"peer", "show", "--root", cfg.RemoteRoot, "--host", localHost}, nil)
 	if err != nil {
-		return fmt.Errorf("remote peer show: %w", err)
+		return fmt.Errorf("remote peer show: %w (a remote without peer show is too old to pair; upgrade the remote amq-bridge and rerun)", err)
 	}
 	remoteRemedy := fmt.Sprintf("amq-bridge peer remove --root %s --host %s --confirm-host %s", cfg.RemoteRoot, localHost, localHost)
-	remotePinned, remotePinMatches, err := parseRemotePin(string(remoteShow), localHost, remoteAllow, hex.EncodeToString(localStatic[:]), localRecord, cfg.RemoteRoot)
+	remotePinned, remotePinMatches, err := parseRemotePin(string(remoteShow), localHost, remoteAllow, hex.EncodeToString(localStatic[:]), localRecord)
 	if err != nil {
 		return err
 	}
@@ -213,8 +213,14 @@ func loadPinState(root string, host xferv3.Host) (*pinState, error) {
 	if trustMissing && peerMissing {
 		return nil, nil
 	}
+	// keepHalf names which half of a partial pin survives: "trusted" or
+	// "peer". The partial states must not drop it: peer show reports it.
 	if trustMissing || peerMissing {
-		return &pinState{partial: true}, nil
+		half := "peer"
+		if peerMissing {
+			half = "trusted"
+		}
+		return &pinState{partial: true, keepHalf: half}, nil
 	}
 	return &pinState{trusted: trusted, generation: generation, peer: peer}, nil
 }
@@ -224,6 +230,7 @@ type pinState struct {
 	generation string
 	peer       xferv3.Peer
 	partial    bool
+	keepHalf   string
 }
 
 // localPinMatches reports whether the stored pin equals the remote line and
@@ -251,9 +258,9 @@ func localPinMatches(state *pinState, remoteParsed xferv3.Line, allow string) bo
 // only one half of the pin exists, which never matches. Otherwise the entry
 // matches only when the complete stored trust equals this run's record:
 // allow list, x25519, trusted signing key, and generation. An older remote
-// without `peer show` fails its command, which blocks pairing until the
-// remote is upgraded or the stale pin is removed there.
-func parseRemotePin(output, localHost, allow, x25519Hex, localRecord, remoteRoot string) (present bool, matches bool, err error) {
+// without `peer show` fails its command; the caller's error names the
+// upgrade remedy.
+func parseRemotePin(output, localHost, allow, x25519Hex, localRecord string) (present bool, matches bool, err error) {
 	line := strings.TrimSpace(output)
 	if line == "host=none" {
 		return false, false, nil
