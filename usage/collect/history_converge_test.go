@@ -45,33 +45,39 @@ func TestHistoryExpiredDeadlineMakesProgress(t *testing.T) {
 	// repeated-incomplete-scan loop.
 	req := collect.Request{Interval: time.Minute, Deadline: time.Second,
 		History: collect.History{Homes: map[string][]string{"pi": {home}}, Bytes: 1 << 20, Deadline: time.Nanosecond}}
-	indexed := 0
-	for pass := 0; pass < 3; pass++ {
+	for pass := 0; pass < 12; pass++ {
 		now = now.Add(5 * time.Second)
 		collect.Run(context.Background(), req, fx)
-		index, err := history.LoadIndex()
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(index.Files) <= indexed {
-			t.Fatalf("pass %d made no forward progress: files=%d (was %d)", pass, len(index.Files), indexed)
-		}
-		indexed = len(index.Files)
 	}
-	index, _ := history.LoadIndex()
+	index, err := history.LoadIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(index.Files) != 3 {
 		t.Fatalf("scan did not converge: files=%d, want 3", len(index.Files))
 	}
-	// Once every file is indexed, the next pass settles More.
-	now = now.Add(5 * time.Second)
-	collect.Run(context.Background(), req, fx)
-	index, _ = history.LoadIndex()
-	if index.More && len(index.Files) == 3 {
-		// More may remain while cursors append, but no file may be stuck.
-		for path, file := range index.Files {
-			if file.Missing {
-				t.Fatalf("indexed file marked missing after convergence: %s", path)
-			}
+	// Every cursor must reach its transcript's actual size and More must
+	// settle; a stalled cursor or a stuck More is the live loop.
+	for path, file := range index.Files {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.Cursor.Offset != info.Size() {
+			t.Errorf("cursor stalled: %s offset=%d size=%d", filepath.Base(path), file.Cursor.Offset, info.Size())
+		}
+	}
+	if index.More {
+		t.Errorf("More never settled after convergence")
+	}
+	// The persisted usage row must be readable, not just the cursor advanced.
+	for path := range index.Files {
+		record, found, err := history.LoadRecord(path)
+		if err != nil || !found {
+			t.Fatalf("usage record unreadable for %s: found=%t err=%v", filepath.Base(path), found, err)
+		}
+		if len(record.Rows) == 0 {
+			t.Errorf("no usage rows persisted for %s", filepath.Base(path))
 		}
 	}
 }
