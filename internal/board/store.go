@@ -1816,14 +1816,11 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			if strings.HasPrefix(alias, "beads:") {
 				fact := s.Facts[alias].Fact
 				card.Refs = append(card.Refs, fact.Ref)
-				if action, ok := ShowBead(fact.Ref.ID, input.Known); ok {
-					if fact.Namespace != "" && !hasControl(fact.Namespace) {
-						action = newAction("show bead", "bd", "--readonly", "--sandbox", "--db", fact.Namespace, "show", fact.Ref.ID)
-					}
+				if action, ok := ShowBeadProject(s.BaseRoot, "", fact.Ref.ID, input.Known); ok {
 					card.Actions = append(card.Actions, action)
 				}
 				if alias == task.Authority && col == ColumnUnclaimed && fact.State == StateOpenUnowned && (fact.Owner.Kind == OwnerNone || fact.Owner.Kind == "") {
-					if action, ok := ClaimBeadDB(fact.Ref.ID, fact.Namespace, input.Known); ok {
+					if action, ok := ClaimBeadProject(s.BaseRoot, "", fact.Ref.ID, input.Known); ok {
 						card.Actions = append(card.Actions, action)
 					}
 				}

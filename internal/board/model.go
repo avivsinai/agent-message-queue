@@ -691,9 +691,9 @@ func cardActions(items []Item, col Column, known map[string]string, sessionPaths
 		if it.Ref.Kind != RefBead {
 			continue
 		}
-		add(ShowBead(it.Ref.ID, known))
+		add(ShowBeadProject(sessionPaths[""], "", it.Ref.ID, known))
 		if col == ColumnUnclaimed && it.State == StateOpenUnowned && (it.Owner.Kind == OwnerNone || it.Owner.Kind == "") {
-			add(ClaimBeadDB(it.Ref.ID, it.Namespace, known))
+			add(ClaimBeadProject(sessionPaths[""], "", it.Ref.ID, known))
 		}
 	}
 	return out

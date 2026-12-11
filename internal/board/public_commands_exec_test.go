@@ -31,6 +31,42 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
 
+	t.Run("bead actions", func(t *testing.T) {
+		p := newPublicExecProject(t, exe, "s1", "s2")
+		bd := "#!/bin/sh\nprintf 'root=%s\\nactor=%s\\n' \"$AM_ROOT\" \"$AM_ME\"\nprintf 'arg=%s\\n' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(p.binDir, "bd"), []byte(bd), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		known := map[string]string{"demo-r1": "open"}
+		sessionRoot := filepath.Join(p.base, "s1")
+		canonicalSessionRoot, err := filepath.EvalSymlinks(sessionRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		show, showOK := ShowBeadProject(sessionRoot, "s1", "demo-r1", known)
+		claim, claimOK := ClaimBeadProject(sessionRoot, "s1", "demo-r1", known)
+		if !showOK || !claimOK {
+			t.Fatal("project bead actions are unavailable")
+		}
+		privateDB := filepath.Join(p.dir, "private\n\u0085", "grandparent", "beads.db")
+		for _, tc := range []struct {
+			name, wantArg string
+			action        Action
+		}{{name: "show", wantArg: "arg=show\n", action: show}, {name: "claim", wantArg: "arg=update\n", action: claim}} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, value := range append([]string{tc.action.Command}, tc.action.Argv...) {
+					if strings.Contains(value, p.dir) || strings.Contains(value, privateDB) {
+						t.Fatalf("public bead action exposes its project or database: %+v", tc.action)
+					}
+				}
+				out, err := p.runPrinted(t, tc.action.Command, "s2", "")
+				if err != nil || !strings.Contains(string(out), "root="+canonicalSessionRoot+"\n") || !strings.Contains(string(out), tc.wantArg) || strings.Contains(string(out), "--db") {
+					t.Fatalf("printed bead command selected the wrong project: %v\n%s", err, out)
+				}
+			})
+		}
+	})
+
 	t.Run("settlement", func(t *testing.T) {
 		p := newPublicExecProject(t, exe, "s1", "s2")
 		first := p.send(t, "s1", "builder", "reviewer", "review_request", "p2p/builder__reviewer", "First session request")

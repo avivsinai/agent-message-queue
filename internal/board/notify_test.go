@@ -842,7 +842,7 @@ func TestNotifyIdleSeatReadyWorkUsesDispatchWithoutPull(t *testing.T) {
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
 	dbPath := "/tmp/demo-beads/beads.db"
-	claim, _ := ClaimBeadDB("demo-r2", dbPath, map[string]string{"demo-r2": "open"})
+	claim, _ := ClaimBead("demo-r2", map[string]string{"demo-r2": "open"})
 	card := Card{
 		ID:      "bead:demo-r2",
 		Title:   "Ship pull loop",

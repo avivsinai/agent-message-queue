@@ -360,37 +360,47 @@ func OpenPR(ref Ref) (Action, bool) {
 
 // ShowBead builds `bd show` for an exact member of the bead vocabulary.
 func ShowBead(id string, known map[string]string) (Action, bool) {
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
+	return ShowBeadProject("", "", id, known)
+}
+
+// ShowBeadProject builds a read-only bead command. bd discovers the same
+// project database as acquisition; the private database path is not a public
+// command argument. A project route also proves that the board is not stale.
+func ShowBeadProject(sessionRoot, session, id string, known map[string]string) (Action, bool) {
+	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
-	return newAction("show bead", "bd", "show", id), true
+	argv := []string{"bd", "--readonly", "--sandbox", "show", id}
+	if sessionRoot == "" {
+		return newAction("show bead", argv...), true
+	}
+	return newProjectAction(sessionRoot, session, "", "show bead", argv...), true
 }
 
 // ClaimBead builds the atomic, actor-bound claim command for an open, unowned bead.
 func ClaimBead(id string, known map[string]string) (Action, bool) {
-	return ClaimBeadDB(id, "", known)
+	return ClaimBeadProject("", "", id, known)
 }
 
-// ClaimBeadDB builds the atomic, actor-bound claim command scoped to db when
-// db is non-empty. A supplied db that fails validation yields no action rather
-// than weakening to the ambient database.
-func ClaimBeadDB(id, db string, known map[string]string) (Action, bool) {
-	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
+// ClaimBeadProject builds an actor-bound claim through the project route.
+// The database path stays in private source identity; bd rediscovers it from
+// the project instead of receiving an absolute public --db argument.
+func ClaimBeadProject(sessionRoot, session, id string, known map[string]string) (Action, bool) {
+	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
-	var suffix []string
-	if db != "" {
-		if hasControl(db) || strings.HasPrefix(db, "-") {
-			return Action{}, false
-		}
-		suffix = append(suffix, "--db", db)
+	suffix := []string{"update", id, "--claim"}
+	argv := append([]string{"sh", "-c", seatClaimExec, "sh"}, suffix...)
+	action := Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: "bd --actor " + seatActorLiteral + " " + Quote(suffix)}
+	if sessionRoot != "" {
+		action.Command = wrapProjectCommand(sessionRoot, session, reservedHuman, action.Command)
+		action.project = true
 	}
-	suffix = append(suffix, "update", id, "--claim")
-	argv := make([]string, 0, 4+len(suffix))
-	argv = append(argv, "sh", "-c", seatClaimExec, "sh")
-	argv = append(argv, suffix...)
-	cmd := "bd --actor " + seatActorLiteral + " " + Quote(suffix)
-	return Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: cmd}, true
+	return action, true
+}
+
+func validProjectRoute(sessionRoot, session string) bool {
+	return sessionRoot == "" && session == "" || filepath.IsAbs(sessionRoot) && !hasControl(sessionRoot) && (session == "" || validHandle(session))
 }
 
 // BindClaudeList builds the command that binds a Claude task list to this
