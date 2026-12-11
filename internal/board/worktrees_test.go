@@ -13,6 +13,61 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
+func TestRemoveWorktreeCommandPreservesExactPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		projectSpace string
+		segments     []string
+	}{
+		{name: "leading space in segment", segments: []string{" wt"}},
+		{name: "trailing space in segment", segments: []string{"wt "}},
+		{name: "space-only segment", segments: []string{"nested", " "}},
+		{name: "non-breaking space", segments: []string{"wt\u00a0"}},
+		{name: "trailing space in project", projectSpace: "project ", segments: []string{"wt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectName := "project"
+			if tc.projectSpace != "" {
+				projectName = tc.projectSpace
+			}
+			project := filepath.Join(t.TempDir(), projectName)
+			path := project
+			for _, segment := range tc.segments {
+				path = filepath.Join(path, segment)
+			}
+			for _, folder := range []string{project, path, filepath.Join(project, "wt")} {
+				if err := os.MkdirAll(folder, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command, ok := removeWorktreeCommand(project, path)
+			want := Quote([]string{"git", "worktree", "remove", "--", "./" + filepath.ToSlash(filepath.Join(tc.segments...))})
+			if !ok || command != want {
+				t.Fatalf("command = %q, %v; want exact target %q", command, ok, want)
+			}
+			other := "git worktree remove -- ./wt"
+			if path != filepath.Join(project, "wt") && command == other {
+				t.Fatalf("command names the sibling without the space: %q", command)
+			}
+		})
+	}
+}
+
+func TestRemoveWorktreeCommandRefusesTrimmedOrControlPaths(t *testing.T) {
+	project := t.TempDir()
+	if got := canonicalWorktreePath(" " + project); got != "" {
+		t.Fatalf("space-prefixed path was trimmed to %q", got)
+	}
+	for _, path := range []string{" " + project, filepath.Join(project, "bad\tpath")} {
+		if command, ok := removeWorktreeCommand(project, path); ok || command != "" {
+			t.Fatalf("unsafe path %q acquired command %q", path, command)
+		}
+	}
+	if command, ok := removeWorktreeCommand(" "+project, filepath.Join(project, "wt")); ok || command != "" {
+		t.Fatalf("space-prefixed project acquired command %q", command)
+	}
+}
+
 func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -502,6 +557,35 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	}
 	if info, err := os.Stat(wrong); err != nil || !info.IsDir() {
 		t.Fatalf("subfolder command removed the suffix-matching worktree: %v", err)
+	}
+
+	plainSpace := filepath.Join(project, "wts", "space")
+	trailingSpace := plainSpace + " "
+	runGit(repo, "worktree", "add", "--detach", plainSpace, "origin/main")
+	runGit(repo, "worktree", "add", "--detach", trailingSpace, "origin/main")
+	spaceModel := Model{Dir: project, GeneratedAt: now}
+	if _, err := SelectView(ctx, "floor", state, &spaceModel, false); err != nil {
+		t.Fatal(err)
+	}
+	var spaceCommand string
+	for _, worktree := range spaceModel.RemovableWorktrees {
+		if worktree.Path == trailingSpace {
+			spaceCommand = worktree.RemoveCommand
+		}
+	}
+	if want := "git worktree remove -- './wts/space '"; spaceCommand != want {
+		t.Fatalf("trailing-space remove command = %q, want %q", spaceCommand, want)
+	}
+	remove = exec.Command("/bin/sh", "-c", spaceCommand)
+	remove.Dir = project
+	if out, err := remove.CombinedOutput(); err != nil {
+		t.Fatalf("trailing-space remove command: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(trailingSpace); !os.IsNotExist(err) {
+		t.Fatalf("trailing-space worktree was not removed: %v", err)
+	}
+	if info, err := os.Stat(plainSpace); err != nil || !info.IsDir() {
+		t.Fatalf("command removed the sibling without the space: %v", err)
 	}
 }
 
