@@ -745,12 +745,32 @@ func (s *eventScheduler) await(ctx context.Context) int {
 	}
 }
 
+// historyCancellationOnly ignores only cancellation itself. A joined error
+// can also carry a real history recovery failure that the owner must see.
+func historyCancellationOnly(err error) bool {
+	if err == nil {
+		return true
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		for _, part := range joined.Unwrap() {
+			if !historyCancellationOnly(part) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return historyCancellationOnly(wrapped.Unwrap())
+	}
+	return errors.Is(err, context.Canceled)
+}
+
 func startEventScheduler(run *syncRun, floor *floorNotifier, log func(string, ...any), now func() time.Time) *eventScheduler {
 	scheduler := &eventScheduler{run: run, floor: floor, log: log, now: now}
 	if run != nil && run.limits != nil && run.loader != nil {
 		scheduler.history = func(ctx context.Context) {
 			if settings := run.loader.ReloadConfig().Usage; settings.Enabled {
-				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && !errors.Is(err, context.Canceled) {
+				if err := run.limits.collectHistory(ctx, settings.Config); err != nil && !historyCancellationOnly(err) {
 					scheduler.report("amq-board: history pass: %v\n", err)
 				}
 			}

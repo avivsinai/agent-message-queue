@@ -124,3 +124,30 @@ func TestWatchHistoryReportsRecoveryErrorAfterDeadline(t *testing.T) {
 		t.Fatalf("deadline discarded the recovery error: %q", messages.String())
 	}
 }
+
+func TestWatchHistoryReportsRecoveryErrorAfterCancellation(t *testing.T) {
+	scheduler, messages := newHistoryRecoveryScheduler(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	scheduler.history(ctx)
+	if !strings.Contains(messages.String(), "history view is invalid") || !strings.Contains(messages.String(), context.Canceled.Error()) {
+		t.Fatalf("cancellation discarded the recovery error: %q", messages.String())
+	}
+}
+
+func TestWatchHistoryStaysQuietForPlainCancellation(t *testing.T) {
+	scheduler, messages := newHistoryRecoveryScheduler(t)
+	home, err := os.UserHomeDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(home, ".amq", "usage", "history-v1", "view.json")); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	scheduler.history(ctx)
+	if messages.Len() != 0 {
+		t.Fatalf("plain cancellation was reported: %q", messages.String())
+	}
+}
