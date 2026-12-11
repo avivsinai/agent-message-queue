@@ -158,6 +158,17 @@ tmux and Rex can close a bound pane whose program has exited. Ghostty
 and cmux require the bound terminals to have disappeared before AMQ
 can release the binding.
 
+`--stop` also asks an idle pi seat with an empty editor to exit through its
+bridge. The bridge refuses a busy turn, a nonempty editor, an open extension
+prompt, a changed session generation, or an expired request without stopping
+the seat. Its dialog check covers only extension `ctx.ui` select, confirm,
+input, and editor prompts; built-in pi selectors hold no session work and are
+not refusal reasons. Other live providers remain refused until they expose a
+native conditional stop seam. `--wait` is one absolute deadline for wake
+retirement, stop dispatch, exit observation, and owner-bound wake recovery.
+AMQ closes the layout and releases the binding only after every seat has
+exited and every wake is absent, retired, or recovered.
+
 The `amq/launch-close/v1` result gives the session, backend, generation,
 binding state, per-target outcomes and exit code. A feasible preview reports
 `would_close`. Apply reports `closed` after verifying terminal absence,
