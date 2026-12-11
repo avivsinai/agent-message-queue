@@ -2,7 +2,8 @@ package board
 
 import (
 	"fmt"
-	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // doorWithoutGo raises the one-way-door floor rule once per task: the card
@@ -39,31 +40,26 @@ func doorWithoutGo(m Model) []Problem {
 	return problems
 }
 
-// answeredDoorQuestions is the set of task references an answered one-way
-// question named: only an obligation closed by the owner handle itself
-// counts. A requester that withdraws or settles its own question closed
-// no door; the go is the owner's word, so its absence stays a floor
-// problem. No clock and no age cutoff applies: the reduction is asked
-// for every closed obligation, exactly as openRequests does.
-func (s Snapshot) answeredDoorQuestions() map[string]bool {
-	answered := map[string]bool{}
-	for _, ns := range s.requestNamespaces() {
-		for _, ob := range ns.obligations(s, time.Time{}) {
-			if !ob.Closed || ob.ClosedBy == nil || ob.Owner.Handle != reservedHuman {
-				continue
-			}
-			if ob.ClosedBy.From != reservedHuman {
-				continue
-			}
-			d, ok, _ := s.messageDecision(ns.keys[ob.Opener.ID])
-			if !ok || !d.IsOneWayDoor() {
-				continue
-			}
-			ref, ok := questionTaskRef(s.Messages[ns.keys[ob.Opener.ID]])
-			if ok && ref != "" {
-				answered[ref] = true
-			}
-		}
+// recordAnsweredDoor records a task reference named by an answered one-way
+// question: only an obligation closed by the owner handle itself counts. A
+// requester that withdraws or settles its own question closed no door; the go
+// is the owner's word, so its absence stays a floor problem. Reduction's cutoff
+// only marks open obligations expired and never changes Closed or ClosedBy, so
+// projectAsksAndDoors collects answered doors during the single obligation pass
+// without a second requestNamespaces build.
+func (s Snapshot) recordAnsweredDoor(answered map[string]bool, key string, ob *thread.Obligation) {
+	if !ob.Closed || ob.ClosedBy == nil || ob.Owner.Handle != reservedHuman {
+		return
 	}
-	return answered
+	if ob.ClosedBy.From != reservedHuman {
+		return
+	}
+	d, ok, _ := s.messageDecision(key)
+	if !ok || !d.IsOneWayDoor() {
+		return
+	}
+	ref, ok := questionTaskRef(s.Messages[key])
+	if ok && ref != "" {
+		answered[ref] = true
+	}
 }

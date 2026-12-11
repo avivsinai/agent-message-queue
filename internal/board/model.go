@@ -22,6 +22,12 @@ func (m Model) MarshalJSON() ([]byte, error) {
 	return json.Marshal(publicModel(m))
 }
 
+// OwnerAuditSettings controls manual owner-audit proposals. Disabled is the default.
+type OwnerAuditSettings struct {
+	Enabled     bool
+	MaxFindings int
+}
+
 // Config holds the board's display settings.
 type Config struct {
 	// Pages is the ordered set of HTML views. Empty keeps every registered view.
@@ -48,6 +54,7 @@ type Config struct {
 	// DialogWait is how long an open prompt marker must wait before the
 	// floor problem and the blocking Inbox row appear.
 	DialogWait time.Duration
+	OwnerAudit OwnerAuditSettings
 }
 
 // DialogWaitDefault is how long an open prompt marker must wait before the
@@ -57,7 +64,7 @@ const DialogWaitDefault = 3 * time.Minute
 
 // DefaultConfig is the configuration when no file sets one.
 func DefaultConfig() Config {
-	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour}
+	return Config{LivenessWindow: 30 * time.Minute, StaleAfter: 36 * time.Hour, ReadyGrace: 15 * time.Minute, ShippedWindow: 7 * 24 * time.Hour, DialogWait: DialogWaitDefault, DecidedWindow: 24 * time.Hour, OwnerAudit: OwnerAuditSettings{MaxFindings: 5}}
 }
 
 // NamedResult is one source's read, in source order.

@@ -46,11 +46,29 @@ fingerprint matches. Agents do not run `peer add`,
 For first-time pairing, `amq peer pair --dial <host> --allow-in <local>
 --remote-allow-in <remote> --remote-root <dir> --remote-bin <path> -- <argv>`
 uses the supplied transport without saving a dial record. With an existing
-record, omit the remote flags and argv. The CLI execs the bridge with the TTY
-attached. It reads the remote line with bounded output and empty child stdin,
-displays both fingerprints, asks once, validates both handle lists, and pins
-both ends. Ordinary `sync --dial` still requires a pinned peer. Pairing and
-sync use the same per-peer exchange lock and bounded child lifetime.
+record, omit the remote flags and argv. The CLI execs the bridge in the
+caller's foreground process group with the TTY attached, so a transport that
+prompts (an ssh unknown-host-key question) reaches the operator instead of a
+stopped child. It reads the remote line with bounded output and empty child
+stdin, displays both fingerprints — the remote one is as reported over the
+dial; verify it independently with `amq-bridge peer line --fingerprint` on
+the remote host (trust on first use) — discards type-ahead, asks once,
+validates both handle lists, and pins both ends. Rerunning against the same
+line is a no-op; a different pin for either host is refused until you remove
+it with `amq-bridge peer remove --root <root> --host <host> --confirm-host
+<host>` on that side. On success the command prints the next step in full
+(with `--peer`, `--remote-root`, `--remote-bin`, and the transport argv
+shell-quoted) when it ran in first-time mode; a saved-record rerun prints
+nothing:
+
+```sh
+amq-bridge dial set --root "$AM_ROOT" --peer <host> \
+  --remote-root <remote-root> --remote-bin <remote-bin> \
+  -- <transport argv>
+```
+
+Ordinary `sync --dial` still requires a pinned peer. Pairing and sync use
+the same per-peer exchange lock and bounded child lifetime.
 
 `amq-bridge up` is the singleton supervisor: it refuses an empty v3 ledger
 beside a non-empty Maildir, holds `bridge/up.pid`, watches `bridge/tx/`,
@@ -191,7 +209,9 @@ Each `sync --dial` starts one child with the configured argv followed by
 --timeout <t>`. It is a per-exchange process, never restarted or supervised.
 The child receives protocol pipes, not the caller's stdin. Its own process
 group is killed at the timeout; the error includes its last stderr line.
-Transport missing exits 3 and timeout exits 4. A second exchange for the same
+Transport missing exits 3 and timeout exits 4. The transport's own exit
+code passes through: a normal exit N exits N, a signal death exits 128+N. A
+second exchange for the same
 root and peer refuses immediately with `bridge exchange busy` and exit 1: the
 next interval or the other side's exchange can finish it, so no operator action
 is required. Both sync and listen hold this per-peer lock wherever the platform
@@ -206,8 +226,16 @@ configured `--interval` records the operator's cadence. `amq-bridge up` uses
 it for automatic inbound pulls and also dials one second after activity in
 `bridge/tx/<peer>/`. Dials run off the watch loop. Failed peers back off
 exponentially to five minutes, and self-refresh stops their children before
-replacement. The transport argv and `PATH` are read at `up` start and require a
-restart to change; `interval` and `timeout` are re-read for each exchange.
+replacement. The dial record is fully hot: before every attempt `up` re-reads
+the whole record and dials what it says then — argv, remote root, remote
+binary, `PATH`, `interval`, and `timeout`. A new record dials on the next
+attempt, a changed record applies on the next attempt, and a cleared record
+stops dialing (one log line each). A refused read dials nothing until the
+record is readable again. `up` rescans the dial directory every 5 s on its
+own timer, independent of tx traffic, so a new record dials within 5 s and
+a refused record is re-read every 5 s at most. The dial tick runs only
+while at least one record is scheduled, so an `up` with none costs nothing
+beyond that one readdir every 5 s.
 
 A locally authorized `amq send --to host-b/agent` or a reply to a `host-b/agent` sender invokes `amq-bridge put --root R --dest-alias host-b/agent`. The command reads the complete message on stdin, takes its source handle from the authorized payload, requires the pinned host, and queues a signed record for the next exchange. Cross-host `--wait-for`, `--follow-up`, and `--news-within` are refused because those receipt and reminder clocks are local to one host.
 

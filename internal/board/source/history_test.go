@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -131,5 +133,139 @@ func TestHistoryDoesNotReexportHeldMessages(t *testing.T) {
 	result, messages, evidence, _ := ReadHistory(context.Background(), env, "/base", nil, held)
 	if result.Coverage.Partial() || len(messages) != 2 || len(evidence) != 1 {
 		t.Fatalf("coverage %+v, messages %d, evidence %d", result.Coverage, len(messages), len(evidence))
+	}
+}
+
+type knownCaptureRunner struct {
+	listOut   []byte
+	exportOut []byte
+	stdin     io.Reader
+	onStdin   func(io.Reader) error
+}
+
+func (r *knownCaptureRunner) WithInput(in io.Reader) board.Runner {
+	cp := *r
+	cp.stdin = in
+	return &cp
+}
+
+func (r *knownCaptureRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
+	return r.RunLimited(ctx, dir, argv, 0)
+}
+
+func (r *knownCaptureRunner) RunLimited(_ context.Context, _ string, argv []string, _ int) ([]byte, error) {
+	if len(argv) >= 3 && argv[1] == "thread" && argv[2] == "list" {
+		if r.stdin != nil && r.onStdin != nil {
+			if err := r.onStdin(r.stdin); err != nil {
+				return nil, err
+			}
+		}
+		return r.listOut, nil
+	}
+	return r.exportOut, nil
+}
+
+// Bead agent-message-queue-83n7: ReadHistory buffered and reflected all held
+// entries into a multi-MB JSONL buffer, cloned root.Agents per message, and
+// rebuilt whole-corpus maps in ReadHistory and readAnswerReceipts on every pass.
+func TestReadHistoryHeldPassBoundsAllocations(t *testing.T) {
+	const total = 2000
+	held := make(map[string]board.Message, total)
+	ids := make([]string, 0, total+1)
+	for i := range total {
+		id := fmt.Sprintf("2026-12-11T00-00-%02d.%03dZ_pid1_%04x", i/1000, i%1000, i)
+		ids = append(ids, id)
+		key := "/base#" + id
+		held[key] = board.Message{
+			Key: key, ID: id, Thread: "work/fleet", Root: "/base/s1", Session: "s1",
+			Created: "2026-12-11T00:00:00Z", EvidenceHash: fmt.Sprintf("%064x", i),
+			From: "coder", To: []string{"lead"}, Kind: "status",
+		}
+	}
+	freshID := "2026-12-11T12-00-00.000Z_pid1_new1"
+	ids = append(ids, freshID)
+	metaJSON, err := json.Marshal(map[string]any{
+		"schema":    "amq/thread-list/v1",
+		"base_root": "/base",
+		"threads": []map[string]any{{
+			"thread_id":   "work/fleet",
+			"message_ids": ids,
+			"roots": []map[string]any{{
+				"root":        "/base/s1",
+				"session":     "s1",
+				"agents":      []string{"coder", "lead", "agy"},
+				"message_ids": ids,
+			}},
+		}},
+		"coverage": map[string]any{"complete": true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bodyJSON := []byte(`[{"id":"` + freshID + `","thread":"work/fleet","from":"coder","to":["lead"],"kind":"status","created":"2026-12-11T12:00:00Z","body":"done"}]`)
+
+	// First verify full correctness including valid JSONL streamed to --known-entries -.
+	var seenKnown int
+	verifyRunner := &knownCaptureRunner{
+		listOut:   metaJSON,
+		exportOut: bodyJSON,
+		onStdin: func(in io.Reader) error {
+			dec := json.NewDecoder(in)
+			for {
+				var row struct {
+					ID      string  `json:"id"`
+					Thread  string  `json:"thread"`
+					Created *string `json:"created"`
+				}
+				if err := dec.Decode(&row); err == io.EOF {
+					return nil
+				} else if err != nil {
+					return err
+				}
+				if row.ID == "" || row.Thread == "" || row.Created == nil {
+					return fmt.Errorf("invalid known entry: %+v", row)
+				}
+				seenKnown++
+			}
+		},
+	}
+	env := board.Env{Dir: "/project", Now: time.Now, Run: verifyRunner}
+	res, msgs, blobs, receipts := ReadHistory(context.Background(), env, "/base", nil, held)
+	if res.Coverage.Partial() || len(msgs) != total+1 || len(blobs) != 1 || len(receipts) != 0 || seenKnown != total {
+		t.Fatalf("unexpected ReadHistory result: coverage=%+v msgs=%d blobs=%d receipts=%d seenKnown=%d", res.Coverage, len(msgs), len(blobs), len(receipts), seenKnown)
+	}
+
+	// Now measure ReadHistory allocation budget with a discarding stdin reader
+	// (simulating the subprocess pipe reading stdin without test decoder allocs).
+	benchRunner := &knownCaptureRunner{
+		listOut:   metaJSON,
+		exportOut: bodyJSON,
+		onStdin: func(in io.Reader) error {
+			var scratch [4096]byte
+			for {
+				_, err := in.Read(scratch[:])
+				if err == io.EOF {
+					return nil
+				}
+				if err != nil {
+					return err
+				}
+			}
+		},
+	}
+	benchEnv := board.Env{Dir: "/project", Now: time.Now, Run: benchRunner}
+	_, _, _, _ = ReadHistory(context.Background(), benchEnv, "/base", nil, held)
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	const runs = 3
+	for range runs {
+		_, _, _, _ = ReadHistory(context.Background(), benchEnv, "/base", nil, held)
+	}
+	runtime.ReadMemStats(&after)
+	gotBytes := (after.TotalAlloc - before.TotalAlloc) / runs
+	const maxBytes = 2_400_000
+	if gotBytes > maxBytes {
+		t.Fatalf("ReadHistory allocated %d bytes for %d held + 1 new messages, want <= %d", gotBytes, total, maxBytes)
 	}
 }

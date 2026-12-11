@@ -209,13 +209,19 @@ func (s Snapshot) requestNamespaces() map[string]*requestNamespace {
 			project = nr.Result.AMQ.Project
 		}
 	}
-	namespaces := map[string]*requestNamespace{}
+	counts := make(map[string]int, 2)
+	for _, m := range s.Messages {
+		counts[m.Namespace]++
+	}
+	namespaces := make(map[string]*requestNamespace, len(counts))
+	for nsName, n := range counts {
+		namespaces[nsName] = &requestNamespace{
+			entries: make([]thread.Entry, 0, n),
+			keys:    make(map[string]string, n),
+		}
+	}
 	for key, m := range s.Messages {
 		ns := namespaces[m.Namespace]
-		if ns == nil {
-			ns = &requestNamespace{keys: map[string]string{}}
-			namespaces[m.Namespace] = ns
-		}
 		ns.entries = append(ns.entries, obligationEntry(m, project))
 		ns.keys[m.ID] = key
 	}
@@ -291,7 +297,13 @@ func (s Snapshot) allObligations(cutoff time.Time) iter.Seq2[string, *thread.Obl
 // one session, outside the sender's routed session, whose agents name it.
 // Anything else is left to the routing fields and the local fallback.
 func obligationEntry(m Message, project string) thread.Entry {
-	e := thread.Entry{ID: m.ID, From: m.From, To: m.To, Thread: m.Thread, Created: m.Created, Kind: m.Kind, Labels: m.Labels, Refs: m.Refs, NewsBy: m.NewsBy, ReplyTo: m.ReplyTo, ReplyProject: m.ReplyProject, FromProject: m.FromProject, Context: m.Context, ContextError: m.ContextError}
+	e := thread.Entry{
+		ID: m.ID, From: m.From, To: m.To, Thread: m.Thread, Created: m.Created,
+		Kind: m.Kind, Labels: m.Labels, Refs: m.Refs, NewsBy: m.NewsBy,
+		ReplyTo: m.ReplyTo, ReplyProject: m.ReplyProject, FromProject: m.FromProject,
+		Context: m.Context, ContextError: m.ContextError,
+		Occurrences: make([]thread.Occurrence, 0, 1+len(m.To)),
+	}
 	if at, ok := messageTime(m); ok {
 		e.RawTime = at
 	}
