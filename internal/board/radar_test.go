@@ -34,6 +34,7 @@ func radarCard(head, decision, checks string) Card {
 					{Field: "createdAt", Value: radarNow.Add(-2 * time.Hour).Format(time.RFC3339)},
 					{Field: "reviewRequests", Value: "0"},
 					{Field: "submittedReviews", Value: "0"},
+					{Field: "reviewsComplete", Value: "true"},
 				},
 			},
 			{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-g1"}},

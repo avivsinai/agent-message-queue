@@ -18,7 +18,7 @@ func TestOwnerLaunchPageConfirmsAndClassifiesResults(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(js)
-	start := strings.Index(source, `document.querySelectorAll(".session-launch")`)
+	start := strings.Index(source, `function bindSessionLaunch(row)`)
 	if start < 0 {
 		t.Fatal("launch script start not found")
 	}
@@ -49,7 +49,7 @@ const row = {
   }
 };
 const requests = [], saved = [], removed = [], stored = new Map();
-const context = {writeAuthority:{dataset:{writeToken:"token"}}, say(){}, saySync(){},
+const context = {writeToken:"token", say(){}, saySync(){},
   confirmedAt:Date.now(), freshnessWindow:60, storageKey:"test",
   document:{querySelectorAll(){return [row];}, createElement(){return button();}},
   window:{sessionStorage:{getItem(k){return stored.get(k) || null;},setItem(k,v){stored.set(k,v);saved.push([k,v]);},removeItem(k){stored.delete(k);removed.push(k);}},location:{reload(){throw new Error("test stopped before reload");}}},
