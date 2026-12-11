@@ -21,6 +21,7 @@ import (
 const (
 	ActionSendHandle     = "send.handle"
 	ActionChangeModel    = "model.change.request"
+	ActionRemoveCoder    = "team.coder.remove.request"
 	ActionCloseSession   = "close.session"
 	ActionResumeSession  = "resume.session"
 	ActionDispatchAssign = "dispatch.assign"
@@ -84,7 +85,7 @@ func (q AnswerRequest) Select(inbox Inbox) (QuestionPlan, string, error) {
 	}
 	for i := range items {
 		item := &items[i]
-		if item.ID != q.Item {
+		if item.ID != q.Item && item.messageKey != q.Item {
 			continue
 		}
 		if match != nil || item.question == nil {
@@ -112,7 +113,7 @@ func (q AnswerRequest) selectOverrule(inbox Inbox) (QuestionPlan, string, error)
 	var match *DecidedRecord
 	for i := range inbox.Decided {
 		rec := &inbox.Decided[i]
-		if rec.ID != q.Item {
+		if rec.ID != q.Item && rec.messageKey != q.Item {
 			continue
 		}
 		if match != nil || rec.OverrulePlan == nil || rec.Replied != "" {
@@ -194,6 +195,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 	if request.Action == ActionChangeModel && result.Indeterminate && l.Logf != nil {
 		// The question body and its command error never enter this diagnostic.
 		l.Logf("model-change action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
+	}
+	if request.Action == ActionRemoveCoder && result.Indeterminate && l.Logf != nil {
+		l.Logf("coder-removal action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
 	}
 	if request.Action == ActionSendHandle && result.Indeterminate && l.Logf != nil {
 		// Do not log text or command errors: a failed delivery needs a durable
@@ -287,6 +291,8 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerSendShape(q)
 	case ActionChangeModel:
 		return q, validModelChangeShape(q)
+	case ActionRemoveCoder:
+		return q, validCoderRemovalShape(q)
 	case ActionCloseSession, ActionResumeSession:
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:

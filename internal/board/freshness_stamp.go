@@ -67,11 +67,11 @@ func (s Store) WriteFreshness(state Snapshot, at time.Time) error {
 		if err := s.validateIdentity(context.Background()); err != nil {
 			return err
 		}
-		current, err := s.readPendingPublication()
+		current, err := s.pendingContent()
 		if err != nil {
 			return err
 		}
-		if !s.matchesPublication(state, current.content()) {
+		if !s.matchesPublication(state, current) {
 			return errPublishedConcurrently
 		}
 		return s.writeFreshnessLocked(stamp)

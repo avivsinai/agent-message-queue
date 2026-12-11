@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -21,8 +23,11 @@ type RemovableWorktree struct {
 	Branch        string `json:"branch,omitempty"`
 	Seat          string `json:"seat,omitempty"`
 	SeatSource    string `json:"seat_source,omitempty"`
-	RemoveCommand string `json:"remove_command"`
+	RemoveCommand string `json:"remove_command,omitempty"`
+	RemoveReason  string `json:"remove_reason,omitempty"`
 }
+
+const privateWorktreeIDReason = "No copy command: the folder name is a private session ID. Run `git worktree list` in the project folder."
 
 const maxLaunchRecordBytes = 1 << 20
 
@@ -63,7 +68,8 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 			continue
 		}
 		removeCommand, ok := removeWorktreeCommand(m.Dir, entry.Path)
-		if !ok {
+		if !ok && !worktreePathHasNativeID(canonicalWorktreePath(entry.Path)) {
+			log.Printf("amq-board: skipping one merged clean worktree: no safe removal command")
 			continue
 		}
 		item := RemovableWorktree{
@@ -71,6 +77,9 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 			Commit:        entry.Commit,
 			Branch:        entry.Branch,
 			RemoveCommand: removeCommand,
+		}
+		if !ok {
+			item.RemoveReason = privateWorktreeIDReason
 		}
 		if seat, ok := singleSeat(launchSeats[entry.Path]); ok {
 			item.Seat = seat
@@ -87,7 +96,45 @@ func (s Snapshot) AttachRemovableWorktrees(ctx context.Context, m *Model) {
 	}
 }
 
+func worktreePathHasNativeID(path string) bool {
+	for _, segment := range strings.FieldsFunc(path, func(r rune) bool { return r == '/' || r == '\\' }) {
+		if ValidHarnessID(segment) {
+			return true
+		}
+	}
+	return false
+}
+
 func removeWorktreeCommand(projectDir, path string) (string, bool) {
+	if hasControl(projectDir) || hasControl(path) {
+		return "", false
+	}
+	path = canonicalWorktreePath(path)
+	if hasControl(path) || worktreePathHasNativeID(path) {
+		return "", false
+	}
+	projectRoot := canonicalWorktreePath(projectDir)
+	if projectRoot != "" {
+		if rel, err := filepath.Rel(projectRoot, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if worktreePathHasNativeID(rel) {
+				return "", false
+			}
+			argv := workspace.RemoveCommandArgv(projectDir, path)
+			if argv != nil {
+				return Quote(argv), true
+			}
+		}
+	}
+	home, _ := os.UserHomeDir()
+	home = canonicalWorktreePath(home)
+	if home != "" {
+		if rel, err := filepath.Rel(home, path); err == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			if worktreePathHasNativeID(rel) {
+				return "", false
+			}
+			return `git worktree remove -- "$HOME"/` + Quote([]string{filepath.ToSlash(rel)}), true
+		}
+	}
 	argv := workspace.RemoveCommandArgv(projectDir, path)
 	if argv == nil {
 		return "", false

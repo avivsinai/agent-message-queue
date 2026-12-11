@@ -735,7 +735,7 @@ func TestModelErrorNoticeIdentifiesTheStoppedSeatsAssignments(t *testing.T) {
 		if p.Kind != ProblemSeatModelError {
 			continue
 		}
-		for _, want := range []string{"s1/worker", "/base#first", "/base#second", "Parser is ready.", "Requests (2)", wrapProjectCommand("/base/s1", "s1", "", "amq thread --agents worker --id work --message-ids first,update --include-body") + " (" + projectFolderHint + ")", "amq-board catalogue --task card-1", "More assignments may exist"} {
+		for _, want := range []string{"s1/worker", publicMessageKey(first.Key), publicMessageKey(second.Key), "Parser is ready.", "Requests (2)", wrapProjectCommand("/base/s1", "s1", "", "amq thread --agents worker --id work --message-ids first,update --include-body") + " (" + projectFolderHint + ")", "amq-board catalogue --task card-1", "More assignments may exist"} {
 			if !strings.Contains(p.Text, want) {
 				t.Errorf("missing %q in %s", want, p.Text)
 			}

@@ -80,9 +80,12 @@ the enrolled machine agent credential (see
 `~/.amq/acp.settings` at the start of each machine-agent turn, `amq-acp` reads
 `~/.amq/acp.settings` at the start of each turn, and `amq-board serve` and
 `amq-board sync --watch` reload `~/.amq/board.json` and `.amq/board.json` on
-each refresh. `amq-bridge up` re-reads each peer's dial `interval` and
-`timeout` before every exchange; its transport argv and `PATH` are fixed at
-start and require a restart. `amq-chatwatch run` reads subscriptions and configuration on
+each refresh. `amq-bridge up` re-reads each peer's dial record before every dial attempt
+(`argv`, remote root and binary, `PATH`, `interval`, `timeout`, and whether it
+still exists) and dials what it reads then: a new or changed record applies on
+the next attempt, a cleared record stops dialing, and a refused read dials
+nothing until the record is readable again. The dial tick runs only while at
+least one record is scheduled. `amq-chatwatch run` reads subscriptions and configuration on
 each pass. Subscription changes take effect on that pass; reader command,
 alert route and rooted identity changes still need a restart. A refused
 configuration keeps the last good value. See [Chat watch](chat-watch.md).

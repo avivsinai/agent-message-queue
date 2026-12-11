@@ -16,6 +16,7 @@ const Schema = "amq/board/v3"
 // MarshalJSON publishes usage aggregates without the native session IDs
 // retained in the private snapshot for Floor evidence.
 func (m Model) MarshalJSON() ([]byte, error) {
+	m = publicPathModel(m)
 	m.Usage = publicUsageView(m.Usage)
 	type publicModel Model
 	return json.Marshal(publicModel(m))
@@ -141,9 +142,10 @@ type Model struct {
 	Projects    *ProjectSet `json:"projects,omitempty"`
 	GeneratedAt time.Time   `json:"generated_at"`
 	Version     string      `json:"version"`
-	Dir         string      `json:"dir"`
-	Project     string      `json:"project,omitempty"`
-	Sessions    []string    `json:"sessions"`
+	// Dir is private routing evidence. Public faces use projectLabel instead.
+	Dir      string   `json:"-"`
+	Project  string   `json:"project,omitempty"`
+	Sessions []string `json:"sessions"`
 	// LaunchSessions carries managed launch facts for team actions.
 	LaunchSessions []SessionInfo `json:"launch_sessions,omitempty"`
 	Sources        []SourceView  `json:"sources"`
@@ -209,13 +211,15 @@ type SourceView struct {
 	// ReadFailed says the read of this source failed in this pass (for
 	// several homes, at least one home read failed); its cards may be from
 	// an earlier pass or absent.
-	ReadFailed bool      `json:"read_failed,omitempty"`
-	HomeAbsent bool      `json:"home_absent,omitempty"`
-	Detail     string    `json:"detail,omitempty"`
-	Partial    bool      `json:"partial"`
-	Coverage   Coverage  `json:"coverage"`
-	ObservedAt time.Time `json:"observed_at"`
-	Version    string    `json:"version,omitempty"`
+	ReadFailed         bool      `json:"read_failed,omitempty"`
+	HomeAbsent         bool      `json:"home_absent,omitempty"`
+	Detail             string    `json:"detail,omitempty"`
+	Partial            bool      `json:"partial"`
+	Coverage           Coverage  `json:"coverage"`
+	ObservedAt         time.Time `json:"observed_at"`
+	Version            string    `json:"version,omitempty"`
+	unboundClaudeLists []ClaudeUnboundList
+	baseRoot           string
 }
 
 // ColumnView is one attention column.
@@ -354,10 +358,12 @@ type RosterAgent struct {
 	ReadySessionID string `json:"-"`
 }
 
-// MarshalJSON leaves private harness hook facts available in memory while
-// keeping the native session ID out of the public roster.
+// MarshalJSON keeps private harness hook facts and the launch working directory
+// available in memory without publishing them. Snapshot.Input keeps the
+// original roster for identity joins and later projections.
 func (a RosterAgent) MarshalJSON() ([]byte, error) {
 	a.HookActivity = publicHookActivity(a.HookActivity)
+	a.Cwd = ""
 	type publicRosterAgent RosterAgent
 	return json.Marshal(publicRosterAgent(a))
 }
@@ -423,7 +429,7 @@ func Build(in Input) Model {
 		r := nr.Result
 		m.Sources = append(m.Sources, SourceView{
 			Name: nr.Name, Feeds: r.Feeds, Status: r.Status, ReadFailed: r.ReadFailed, HomeAbsent: r.HomeAbsent, Detail: r.Detail, Partial: r.Coverage.Partial(),
-			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version,
+			Coverage: r.Coverage, ObservedAt: r.ObservedAt, Version: r.Version, unboundClaudeLists: r.UnboundClaudeLists,
 		})
 		observed[nr.Name] = r.ObservedAt
 		if nr.Name == "amq" {
