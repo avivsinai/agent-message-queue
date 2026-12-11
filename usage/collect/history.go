@@ -118,11 +118,11 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	if wall <= 0 {
 		wall = 15 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(ctx, wall)
+	wallCtx, cancel := context.WithTimeout(ctx, wall)
 	defer cancel()
 	attempt := usage.Attempt{ID: historyOperation + ":" + strconv.FormatInt(now.UnixNano(), 10),
 		Operation: historyOperation, Key: usage.Account{Provider: historyProvider, Home: historyHome},
-		ReservedAt: now, DeadlineAt: deadline(now, ctx), Interval: req.Interval}
+		ReservedAt: now, DeadlineAt: deadline(now, wallCtx), Interval: req.Interval}
 	journal, err := store.LoadJournal()
 	if err != nil {
 		return infraFailure(usage.FailJournal, errors.New("history journal unavailable"))
@@ -131,7 +131,10 @@ func runHistory(ctx context.Context, req Request, now time.Time, store edge.Hist
 	if err := store.SaveJournal(journal); err != nil {
 		return infraFailure(usage.FailReservation, errors.New("history attempt could not be reserved"))
 	}
-	stats, err := collectHistoryPass(ctx, req.History, store, fx.History, fx.Clock, deadline(now, ctx))
+	// The pass carries the parent context for hard cancellation only; the
+	// soft wall deadline is passed separately so an expiring deadline still
+	// allows bounded per-line progress while a hard cancel always stops.
+	stats, err := collectHistoryPass(ctx, req.History, store, fx.History, fx.Clock, deadline(now, wallCtx))
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		stats.more = true
 	}
@@ -579,11 +582,11 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			indexChanged = true
 		}
 		current := index.Files[file.path]
-		// A file still has resumable work when it was never indexed or its
-		// cursor stopped short of the transcript (a partial read). The
-		// guaranteed-progress floor covers both so repeated passes converge
-		// to fully-read transcripts, not merely to indexed paths.
-		resumable := !current.AtEOF
+		// A file still has resumable work when it was never indexed, its
+		// cursor stopped short of the transcript, or the transcript grew
+		// after the cursor reached EOF. StatRecord detects growth cheaply
+		// without decoding rows, so an appended row resumes a settled file.
+		resumable := historyFileResumable(file.path, current)
 		if pass.spent() {
 			// Under a spent budget each resumable file still advances by one
 			// source line (the scan's first-line guarantee), so every pass
@@ -594,7 +597,8 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 				if backlogRemains(files, index.Files) {
 					continue
 				}
-				stats.more = true
+				// Every transcript is fully read and none grew: the scan has
+				// converged, so stop without claiming more work remains.
 				break
 			}
 		}
@@ -787,14 +791,36 @@ func historyPaths(config History, pass *historyPass, decoder edge.HistoryDecoder
 const historyDiscoveryBudget = 2 * time.Second
 
 // backlogRemains reports whether any discovered file still has resumable
-// work: never indexed, or indexed with a cursor short of the transcript.
+// work: never indexed, a cursor short of the transcript, or new growth
+// after the cursor reached EOF.
 func backlogRemains(files []historyPath, indexed map[string]edge.HistoryFile) bool {
 	for _, file := range files {
-		if current, ok := indexed[file.path]; !ok || !current.AtEOF {
+		current, ok := indexed[file.path]
+		if !ok {
+			return true
+		}
+		if historyFileResumable(file.path, current) {
 			return true
 		}
 	}
 	return false
+}
+
+// historyFileResumable reports whether a transcript still has unread work.
+// A cursor short of EOF is resumable; a cursor at EOF is resumable again
+// once the source transcript grows past the size recorded at the last
+// scan. The source file is stated directly (not the cached record, whose
+// size lags the source). A transient stat error falls back to the cached
+// AtEOF so it neither stalls nor needlessly rescans the file.
+func historyFileResumable(path string, current edge.HistoryFile) bool {
+	if !current.AtEOF {
+		return true
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return info.Size() > current.Cursor.Size
 }
 
 type historyFileUpdate struct {
@@ -1082,9 +1108,10 @@ func historyReadLine(r *bufio.Reader, pass *historyPass) (line []byte, n int64, 
 	// the first chunk, so a canceled pass stops without consuming input.
 	first := true
 	for {
-		// A context canceled ahead of the soft wall deadline is a hard
-		// cancel: stop unconditionally, before consuming any input.
-		if err := pass.ctx.Err(); err != nil && !pass.softExpired() {
+		// The pass context carries hard cancellation only (the soft wall
+		// deadline is separate), so a canceled context always stops before
+		// consuming input, even when the soft deadline has also expired.
+		if err := pass.ctx.Err(); err != nil {
 			return nil, n, false, tooLong, err
 		}
 		if pass.softExpired() && !first {

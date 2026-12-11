@@ -80,6 +80,41 @@ func TestHistoryExpiredDeadlineMakesProgress(t *testing.T) {
 			t.Errorf("no usage rows persisted for %s", filepath.Base(path))
 		}
 	}
+
+	// After convergence a transcript may grow. Appending a usage row must
+	// resume the settled file, persist the new row, and settle More again.
+	grew := filepath.Join(home, "agent", "sessions", "demo", "a.jsonl")
+	appendLine := strings.SplitAfterN(content, "\n", 2)[1]
+	f, err := os.OpenFile(grew, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(strings.Replace(appendLine, "one", "two", 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for pass := 0; pass < 5; pass++ {
+		now = now.Add(2 * time.Minute)
+		collect.Run(context.Background(), req, fx)
+	}
+	index, err = history.LoadIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, file := range index.Files {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if file.Cursor.Offset != info.Size() {
+			t.Errorf("cursor stalled after append: %s offset=%d size=%d", filepath.Base(path), file.Cursor.Offset, info.Size())
+		}
+	}
+	if index.More {
+		t.Errorf("More never settled after appended row was read")
+	}
 }
 
 // A genuinely unreadable transcript must keep honest cache_unreadable
