@@ -120,6 +120,36 @@ func timedOutPrompt(t *testing.T) (*standaloneFixture, binding.Binding, string, 
 	return f, b, in.Event.ID.Hex(), prompt
 }
 
+// uncertainTurn runs one owner turn whose reply the relay does not
+// confirm. fault, when set, runs before the reply. It returns the fixture,
+// the binding, the event id, the prompt, the reply id and what the turn
+// logged.
+func uncertainTurn(t *testing.T, answer string, fault func(s *Agent, b binding.Binding, eventID string) error) (*standaloneFixture, binding.Binding, string, format.Message, string, string) {
+	t.Helper()
+	f, b := mailboxRoute(t)
+	result := f.scriptPosts()
+	var eventID, replyID string
+	var prompt format.Message
+	logged := captureStderr(t, func() {
+		stop := f.machine(t)
+		in := f.ownerSays(t, machineChanA, "say hi")
+		eventID = in.Event.ID.Hex()
+		done := f.s.Owner(in)
+		var id string
+		id, prompt = promptOf(t, b)
+		if fault != nil {
+			if err := fault(f.s, b, eventID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		result.Store(unconfirmed)
+		replyID = replyAs(t, b.Root, prompt.Header.Thread, id, format.KindAnswer, answer)
+		waitClosed(t, done)
+		stop()
+	})
+	return f, b, eventID, prompt, replyID, logged
+}
+
 func checkFinalState(t *testing.T, s *Agent, eventID string, want finalPost) {
 	t.Helper()
 	if got := s.finalPostState(eventID); got != want {
@@ -142,10 +172,14 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 		!slices.Contains(n.Header.Labels, "post-uncertain") || !slices.Contains(n.Header.Labels, "nostr:"+eventID) {
 		t.Errorf("notice header = %+v; want the prompt's thread, refs %q, labels post-uncertain and nostr:<event>", n.Header, replyID)
 	}
-	for _, want := range []string{replyID, prompt.Header.ID, "May be a repeat:", "amq send --to user --kind question", "--labels done"} {
+	for _, want := range []string{replyID, prompt.Header.ID, "May be a repeat:", "amq send --to user --kind question", "Do not close"} {
 		if !strings.Contains(n.Body, want) {
 			t.Errorf("notice body lacks %q: %q", want, n.Body)
 		}
+	}
+	// A request closed before the ask worker posts it is never shown.
+	if strings.Contains(n.Body, "--labels done") {
+		t.Errorf("notice tells the agent to close its request: %q", n.Body)
 	}
 	// A message from buzz is an owner message: the mirror would take the
 	// turn that answers the notice as answered in Buzz.
@@ -166,22 +200,9 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 // machine agent logs it once and tells the replying agent once, so the
 // loss is not silent.
 func TestUncertainFinalReplyIsLoggedAndTheAgentIsToldOnce(t *testing.T) {
-	f, b := mailboxRoute(t)
-	result := f.scriptPosts()
 	const answer = "private answer text"
-	var eventID, replyID string
-	var prompt format.Message
-	logged := captureStderr(t, func() {
-		stop := f.machine(t)
-		in := f.ownerSays(t, machineChanA, "say hi")
-		eventID = in.Event.ID.Hex()
-		done := f.s.Owner(in)
-		var id string
-		id, prompt = promptOf(t, b)
-		result.Store(unconfirmed)
-		replyID = replyAs(t, b.Root, prompt.Header.Thread, id, format.KindAnswer, answer)
-		waitClosed(t, done)
-		stop()
+	f, b, eventID, prompt, replyID, logged := uncertainTurn(t, answer, nil)
+	logged += captureStderr(t, func() {
 		for range 2 {
 			f.s.sweepLateReplies(time.Now().Add(time.Hour))
 		}
@@ -232,24 +253,23 @@ func TestUncertainLateReplyIsLoggedAndTheAgentIsToldOnce(t *testing.T) {
 	}
 }
 
-// A notice that cannot be delivered is logged once. The post stays
-// uncertain and is not posted again.
+// A notice that cannot be delivered, or whose claim cannot be read, is
+// logged once. The post stays uncertain and is not posted again.
 func TestUncertainNoticeThatCannotBeDeliveredIsLogged(t *testing.T) {
-	f, b, eventID, prompt := timedOutPrompt(t)
-	f.scriptPosts().Store(unconfirmed)
-	replyAs(t, b.Root, prompt.Header.Thread, prompt.Header.ID, format.KindAnswer, "late answer")
-	// The handle's inbox is gone, and a notice never creates it.
-	if err := os.RemoveAll(filepath.Dir(fsq.AgentInboxNew(b.Root, b.Handle))); err != nil {
-		t.Fatal(err)
-	}
-	logged := captureStderr(t, func() {
-		for range 2 {
-			f.s.sweepLateReplies(time.Now().Add(time.Hour))
-		}
+	f, _, eventID, _, _, logged := uncertainTurn(t, "answer", func(s *Agent, b binding.Binding, _ string) error {
+		// A notice never creates the handle's inbox.
+		return os.RemoveAll(filepath.Dir(fsq.AgentInboxNew(b.Root, b.Handle)))
 	})
 	checkFinalState(t, f.s, eventID, finalPostUncertain)
-	if lines := linesAbout(logged, eventID); len(lines) != 2 || !strings.Contains(lines[1], "notice") {
+	if lines := linesAbout(logged, eventID); len(lines) != 2 || !strings.Contains(lines[1], "notice was not delivered") {
 		t.Fatalf("log lines about the event = %q; want the uncertain line and one notice failure", lines)
+	}
+	if err := os.WriteFile(filepath.Join(f.s.eventDir(), eventID+".mailbox.json"), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logged = captureStderr(t, func() { f.s.reportUncertain(eventID, resultError(*unconfirmed)) })
+	if lines := linesAbout(logged, eventID); len(lines) != 1 || !strings.Contains(lines[0], "first-delivery claim") {
+		t.Fatalf("log lines for an unreadable claim = %q; want one notice failure", lines)
 	}
 }
 
@@ -277,5 +297,22 @@ func TestRemoteFailedFinalPostIsLoggedOnce(t *testing.T) {
 				t.Fatalf("log = %q; want one line with %s and no private text", logged, tc.want)
 			}
 		})
+	}
+}
+
+// recordFinal logs and reports only the call that records the state: a
+// second record of the same state is silent.
+func TestRecordFinalLogsOnlyTheFirstRecord(t *testing.T) {
+	s := &Agent{stateDir: t.TempDir()}
+	eventID := strings.Repeat("c", 64)
+	err := resultError(*unconfirmed)
+	var uncertain [2]bool
+	logged := captureStderr(t, func() {
+		for i := range uncertain {
+			_, uncertain[i] = s.recordFinal(eventID, "error: "+err.Error(), err)
+		}
+	})
+	if uncertain != [2]bool{true, false} || len(linesAbout(logged, eventID)) != 1 {
+		t.Fatalf("uncertain = %v, log = %q; want only the first call to report and log", uncertain, logged)
 	}
 }
