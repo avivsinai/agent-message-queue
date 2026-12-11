@@ -66,15 +66,10 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 	if out, err := zapTestGit("-C", filepath.Join(dir, "delta"), "commit", "-qm", "delta work"); err != nil {
 		t.Fatalf("git commit: %v\n%s", err, out)
 	}
+	// gamma's file stays uncommitted to prove uncommitted edits travel.
 	dirty2 := filepath.Join(dir, "gamma", "gamma.txt")
 	if err := os.WriteFile(dirty2, []byte("gamma bytes"), 0o644); err != nil {
 		t.Fatal(err)
-	}
-	if out, err := zapTestGit("-C", filepath.Join(dir, "gamma"), "add", "gamma.txt"); err != nil {
-		t.Fatalf("git add: %v\n%s", err, out)
-	}
-	if out, err := zapTestGit("-C", filepath.Join(dir, "gamma"), "commit", "-qm", "gamma work"); err != nil {
-		t.Fatalf("git commit: %v\n%s", err, out)
 	}
 	artifact := filepath.Join(dir, "artifact.tar")
 	if code := run([]string{"worktree", "export", "--repo", repo, artifact}); code != 0 {
