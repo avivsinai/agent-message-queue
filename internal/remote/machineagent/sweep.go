@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
+	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 )
 
@@ -222,12 +223,14 @@ func (s *Agent) sweepLateReplies(now time.Time) {
 	l := &s.late
 	s.discoverClaims(now)
 	byRoot := map[string]map[string]*lateClaim{}
-	var resend []*lateClaim
+	var resend, confirm []*lateClaim
 	for _, eventID := range l.pendingIDs() {
 		c, keep := s.loadLateClaim(eventID, now)
 		switch {
 		case !keep:
 			l.drop(eventID)
+		case c != nil && c.uncertain != nil:
+			confirm = append(confirm, c)
 		case c != nil && c.unsentReply != "":
 			resend = append(resend, c)
 		case c != nil:
@@ -236,6 +239,11 @@ func (s *Agent) sweepLateReplies(now time.Time) {
 			}
 			byRoot[c.b.Root][c.claim.MessageID] = c
 		}
+	}
+	// A lookup only reads: it takes no post from the budget, and has the
+	// same bound of its own.
+	for _, c := range confirm[:min(len(confirm), lateReplyPosts)] {
+		s.confirmUncertain(c, now)
 	}
 	posts := 0
 	for _, c := range resend {
@@ -344,6 +352,9 @@ type lateClaim struct {
 	// unsentReply is the reply id of an answer that is the event's outcome
 	// but was never posted (finalUnsent).
 	unsentReply string
+	// uncertain is a final post the relay did not confirm, to look up
+	// (confirmUncertain).
+	uncertain *uncertainPost
 }
 
 // errNotMailboxEvent is mailboxEvent's answer for an event that is not this
@@ -383,8 +394,10 @@ func (s *Agent) mailboxEvent(eventID string) (b binding.Binding, claim mailboxCl
 // now; keep is false when the event leaves the sweep for good.
 func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) {
 	c := lateClaim{eventID: eventID}
-	if out, ok := s.mailboxAnswered(eventID); ok {
-		if s.finalPostState(eventID) == finalPostSending {
+	out, answered := s.mailboxAnswered(eventID)
+	if answered {
+		switch s.finalPostState(eventID) {
+		case finalPostSending:
 			if _, logged := s.late.inDoubt[eventID]; !logged {
 				if s.late.inDoubt == nil {
 					s.late.inDoubt = map[string]struct{}{}
@@ -393,11 +406,18 @@ func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) 
 				fmt.Fprintf(os.Stderr, "machine agent: final post of event %s is in doubt (sending, or crashed while sending); not retried\n", eventID)
 			}
 			return nil, false
+		case finalPostUncertain:
+			u, ok := s.unresolvedPost(eventID)
+			if !ok {
+				return nil, false
+			}
+			c.uncertain = &u
+		default:
+			if !s.finalUnsent(eventID, out) {
+				return nil, false
+			}
+			c.unsentReply = out.ReplyID
 		}
-		if !s.finalUnsent(eventID, out) {
-			return nil, false
-		}
-		c.unsentReply = out.ReplyID
 	}
 	b, claim, err := s.mailboxEvent(eventID)
 	if err != nil {
@@ -413,7 +433,7 @@ func (s *Agent) loadLateClaim(eventID string, now time.Time) (*lateClaim, bool) 
 	if d, err := time.Parse(time.RFC3339Nano, c.claim.Deadline); err == nil {
 		turnEnds = d
 	}
-	if now.Before(turnEnds) && c.unsentReply == "" {
+	if now.Before(turnEnds) && !answered {
 		return nil, true // its turn can still be open
 	}
 	return &c, true
@@ -436,7 +456,7 @@ func (s *Agent) resendFinal(c *lateClaim) {
 		return
 	}
 	// The report delivers an AMQ message, so it runs after the post lock.
-	var uncertainErr error
+	var report buzzop.Outcome
 	_ = s.withPostLock(c.eventID, func() error {
 		if out, ok := s.mailboxAnswered(c.eventID); !ok || !s.finalUnsent(c.eventID, out) {
 			return nil
@@ -455,12 +475,10 @@ func (s *Agent) resendFinal(c *lateClaim) {
 			}
 			return fsq.SyncDir(filepath.Dir(unsent))
 		}
-		if _, uncertain := s.recordFinal(c.eventID, result, err); uncertain {
-			uncertainErr = err
-		}
+		_, report = s.recordFinal(c.eventID, result, err)
 		return nil
 	})
-	if uncertainErr != nil {
-		s.reportUncertain(c.eventID, uncertainErr)
+	if report != "" {
+		s.tellUnconfirmed(c.eventID, report, "")
 	}
 }
