@@ -796,9 +796,10 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 	if st.State != StationOff {
 		if oldestEligible, undrained := seatUndrainedMail(st, cfg, now); undrained {
 			unread := unreadLine(st.Eligible, oldestEligible, st.Passive)
-			if len(workAsks) > 0 {
+			unblocked := slices.DeleteFunc(slices.Clone(workAsks), func(ask openWorkAsk) bool { return ask.blocked })
+			if len(unblocked) > 0 {
 				var out []Problem
-				for _, ask := range workAsks {
+				for _, ask := range unblocked {
 					kind := workKindLabel(ask.Kind)
 					subject := cleanTitle(ask.Subject)
 					out = append(out, Problem{
@@ -836,7 +837,7 @@ func checkSeatSilentOnWork(m Model, st Station, seat, dialogSeat string, cards m
 	}
 	var out []Problem
 	for _, ask := range workAsks {
-		if ask.Opened.IsZero() || now.Sub(ask.Opened) <= cfg.LivenessWindow {
+		if ask.blocked || ask.Opened.IsZero() || now.Sub(ask.Opened) <= cfg.LivenessWindow {
 			continue
 		}
 		kind := workKindLabel(ask.Kind)

@@ -193,6 +193,16 @@ func (x requestIndex) timeOfKey(key string) (time.Time, bool) {
 	return t, ok
 }
 
+func newNoticeRequestIndex(s Snapshot) requestIndex {
+	x := requestIndex{s: s, project: s.configuredProject(), lastRef: map[string][]string{}, senders: map[string]senderMemo{}, times: map[string]timeMemo{}}
+	for key, m := range s.Messages {
+		if n := len(m.Refs); n > 0 && m.Refs[n-1] != "" {
+			x.lastRef[m.Namespace+"#"+m.Refs[n-1]] = append(x.lastRef[m.Namespace+"#"+m.Refs[n-1]], key)
+		}
+	}
+	return x
+}
+
 func bindingOrder(binding string) int {
 	switch binding {
 	case "owner attachment":

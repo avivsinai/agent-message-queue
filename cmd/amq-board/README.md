@@ -842,7 +842,10 @@ The board never edits the template.
   mail or usage past `liveness_window`, or holds an open request / expired
   bead lease while wake-eligible unread mail waits past `liveness_window`
   without a drain. A local request for a closed Beads card no longer counts
-  as active work. Each open request has its own incident and owner-only
+  as active work. A recipient's latest direct status with label `blocked` or
+  `blocked-*` holds only that request's silence reminders; the request stays
+  open and other notices continue. Later direct non-blocked status re-arms
+  them. Each open request has its own incident and owner-only
   `amq thread settle --me user ...` remedy.
 - `seat_at_limit`: a seat is at its plan limit and owns current work.
 - `account_near_cap`: an active harness account's freshest cap or
