@@ -377,7 +377,7 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		if err != nil {
 			return err
 		}
-		pruned, err = pruneEvidence(root, latest, input.ObservedAt, input.EventID, false, nil)
+		pruned, err = pruneEvidenceWithReserve(root, latest, input.ObservedAt, input.EventID, false, false, nil)
 		return err
 	})
 	if pruneErr != nil {
@@ -406,6 +406,10 @@ func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHea
 // pruneEvidence removes only proven terminal evidence with no reference from
 // another owner message. Unknown records are retained, never assumed disposable.
 func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, dryRun bool, approved map[string]bool) ([]string, error) {
+	return pruneEvidenceWithReserve(root, cfg, now, newID, true, dryRun, approved)
+}
+
+func pruneEvidenceWithReserve(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool) ([]string, error) {
 	if err := recoverStagedPruneEvidence(root, dryRun); err != nil {
 		return nil, err
 	}
@@ -485,7 +489,7 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 		removeIDs[id] = true
 	}
 	reserve := 0
-	if newID != "" {
+	if newID != "" && reserveNew {
 		reserve = 1
 	}
 	if surviving > cfg.MaxRecords-reserve {
