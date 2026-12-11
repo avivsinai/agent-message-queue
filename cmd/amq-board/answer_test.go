@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -316,6 +317,42 @@ func (f *answerFixture) answers(t *testing.T) []thread.Entry {
 		t.Fatal(err)
 	}
 	return slices.DeleteFunc(entries, func(e thread.Entry) bool { return e.Kind != "answer" })
+}
+
+func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
+	base := t.TempDir()
+	identity, err := fsq.StableTreeIdentity(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := board.NewStore(base, identity, "host-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	state, err := store.Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	model := state.Project(board.DefaultConfig(), time.Now(), "test")
+	const id = "2026-12-10T00-00-00.000Z_pid1_cccccccc"
+	a, b := "/r/f5d14058f6f4", "/r/11cc4bdb721e"
+	state.Messages = map[string]board.Message{
+		a + "#" + id: {Key: a + "#" + id, ID: id},
+		b + "#" + id: {Key: b + "#" + id, ID: id},
+	}
+	public := model.PublicMessageKey(a + "#" + id)
+	state.Messages[public] = board.Message{Key: public, ID: id}
+	for _, action := range []string{"answer", "overrule", "withdraw-order"} {
+		t.Run(action, func(t *testing.T) {
+			_, err := planOwnerMessage("/r/base", state, model, board.AnswerRequest{Action: action, Item: public})
+			if err == nil || !strings.Contains(err.Error(), "message not found") {
+				t.Fatalf("ambiguous public key reached owner planning: %v", err)
+			}
+		})
+	}
 }
 
 func TestOwnerAnswersOlderItemByPublicID(t *testing.T) {
