@@ -765,15 +765,21 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			t.Run(route, func(t *testing.T) {
 				t.Parallel()
 				method, status := http.MethodGet, http.StatusOK
+				requestPath := route
 				var body io.Reader
 				switch route {
+				case "review":
+					// This general fixture has no owner audit. A bound but unknown
+					// event must not expose a review from another source.
+					requestPath = "review?event=missing&session=source"
+					status = http.StatusNotFound
 				case "actions":
 					method, status = http.MethodPost, http.StatusOK
 					body = strings.NewReader(`{"action":"send.handle","action_id":"A-12345678-abcdefabcdef","session":"owner","kind":"todo","handle":"worker","text":"safe response"}`)
 				case "refresh":
 					status = http.StatusAccepted
 				}
-				request := httptest.NewRequest(method, "http://board.test/privacy-route/"+route, body)
+				request := httptest.NewRequest(method, "http://board.test/privacy-route/"+requestPath, body)
 				request.Header.Set("Origin", "http://board.test")
 				request.Header.Set("Content-Type", "application/json")
 				request.Header.Set("X-AMQ-Write-Token", "privacy-write-token")
