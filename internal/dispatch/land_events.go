@@ -84,6 +84,12 @@ func (o *operation) reviewRound() int {
 		if entry.Kind != format.KindReviewResponse {
 			continue
 		}
+		// Only an actual verdict advances the round; a linked note or a bare
+		// acknowledgement with no review_verdict is not a review cycle. Never
+		// infer a round from prose.
+		if _, present, err := format.ParseReviewVerdict(entry.Context); !present || err != nil {
+			continue
+		}
 		task, _, err := format.ParseTaskRef(entry.Context)
 		switch {
 		case entry.Thread == o.Result.Thread, err == nil && task == o.Item:

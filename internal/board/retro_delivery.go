@@ -325,17 +325,19 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			}
 			for _, scope := range scopes {
 				scopeKey := retroDeliveryTaskKey{namespace: event.namespace, root: scope.root, session: scope.session, task: event.task}
-				// A land-recorded review carries its merge SHA: bind it to that
-				// exact delivery so a review recorded before its delivery (a
-				// retried partial send) still joins, independent of clock order.
+				// A land-recorded review carries its merge SHA: bind it only to the
+				// delivery with that exact merge, so a review recorded before its
+				// delivery (a retried partial send) still joins, and a review for a
+				// different merge never falls back to time ownership. Legacy
+				// reviews without a SHA keep the time-scoped behavior.
 				if event.sha != "" {
 					if index, ok := deliveryBySHA[retroDeliverySHAKey{task: scopeKey, sha: event.sha}]; ok {
 						if reviews[index] == nil {
 							reviews[index] = &retroDeliveryReviewState{joinable: true, rounds: map[int]*retroDeliveryReviewRound{}}
 						}
 						reviews[index].add(event)
-						break
 					}
+					break
 				}
 				index, ok := current[scopeKey]
 				if !ok {

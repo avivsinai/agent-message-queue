@@ -645,3 +645,18 @@ func TestRetroDeliveryInvalidReviewerNotAttributed(t *testing.T) {
 		t.Fatalf("invalid reviewer was attributed: %+v", row.Review)
 	}
 }
+
+func TestRetroDeliveryDifferentMerge(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-order", "alpha", "codex-lead", "status", 30, modelHistoryDelivery("t-order", mergeSHA, "S"), "task:t-order")
+	review := modelHistoryReview("t-order", "pass", 1, false)
+	review["reviewer"] = "alpha-lead"
+	review["sha"] = strings.Repeat("b", 40)
+	modelHistoryEvent(t, &state, created, "r-order", "alpha", "codex-lead", "status", 31, review, "task:t-order")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-order")
+	if row.Review != nil {
+		t.Fatalf("different merge attributed: %+v", row.Review)
+	}
+}
