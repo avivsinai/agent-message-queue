@@ -184,7 +184,7 @@ func TestPageClaritySurface(t *testing.T) {
 	}
 	input := Input{Now: now, Config: DefaultConfig(), Known: map[string]string{"demo-a1b": "in_progress", "task-epic": "in_progress"}}
 	inputs := []Item{item, {Ref: parent, Structural: true, Title: "a long parent title that is one line on the face", State: StateOpenUnowned}}
-	input.Results = []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Feeds: []Column{ColumnInFlight}, Items: inputs}}}
+	input.Results = []NamedResult{{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: "/private/beads.db", Feeds: []Column{ColumnInFlight}, Items: inputs}}}
 	model := Build(input)
 	var child *Card
 	for ci := range model.Columns {

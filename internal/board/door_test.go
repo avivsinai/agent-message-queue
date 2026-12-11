@@ -206,6 +206,7 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 	t.Run("human-labelled bead is an Inbox row", func(t *testing.T) {
 		s := requestSnapshot()
 		s.Input.Known = map[string]string{"demo-7": "open"}
+		s.Input.Results = append(s.Input.Results, NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: "/work/.beads"}})
 		ref, _ := Bead("demo-7")
 		alias := "beads:/work/.beads:demo-7"
 		fact := Item{Source: "beads", Namespace: "/work/.beads", Ref: ref, Title: "The owner renames the default", State: StateNeedsHuman, Structural: true,

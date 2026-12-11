@@ -358,17 +358,12 @@ func OpenPR(ref Ref) (Action, bool) {
 	return newAction("open PR", "gh", "pr", "view", n, "--repo", repo, "--web"), true
 }
 
-// ShowBead builds `bd show` for an exact member of the bead vocabulary.
-func ShowBead(id string, known map[string]string) (Action, bool) {
-	return ShowBeadProject("", "", Item{Ref: Ref{Kind: RefBead, ID: id}}, "", known)
-}
-
 // ShowBeadProject builds a read-only bead command only when the item belongs
 // to the database acquisition discovered for this project. bd rediscovers that
 // database from the project; its private path is not a public command argument.
 func ShowBeadProject(sessionRoot, session string, item Item, projectDatabase string, known map[string]string) (Action, bool) {
 	id := item.Ref.ID
-	if item.Ref.Kind != RefBead || item.Namespace != projectDatabase || !validProjectRoute(sessionRoot, session) {
+	if item.Ref.Kind != RefBead || item.Namespace == "" || projectDatabase == "" || item.Namespace != projectDatabase || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
 	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
@@ -381,16 +376,11 @@ func ShowBeadProject(sessionRoot, session string, item Item, projectDatabase str
 	return newProjectAction(sessionRoot, session, "", "show bead", argv...), true
 }
 
-// ClaimBead builds the atomic, actor-bound claim command for an open, unowned bead.
-func ClaimBead(id string, known map[string]string) (Action, bool) {
-	return ClaimBeadProject("", "", Item{Ref: Ref{Kind: RefBead, ID: id}}, "", known)
-}
-
 // ClaimBeadProject builds an actor-bound claim only for the acquired project
 // database. The database path stays in private source identity.
 func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase string, known map[string]string) (Action, bool) {
 	id := item.Ref.ID
-	if item.Ref.Kind != RefBead || item.Namespace != projectDatabase || !validProjectRoute(sessionRoot, session) {
+	if item.Ref.Kind != RefBead || item.Namespace == "" || projectDatabase == "" || item.Namespace != projectDatabase || !validProjectRoute(sessionRoot, session) {
 		return Action{}, false
 	}
 	if _, ok := known[id]; !ok || !beadShapeRe.MatchString(id) {
@@ -425,7 +415,7 @@ func projectBeadDatabase(results []NamedResult) (string, bool) {
 		}
 		database, found = result.Result.Namespace, true
 	}
-	return database, true
+	return database, found
 }
 
 // BindClaudeList builds the command that binds a Claude task list to this

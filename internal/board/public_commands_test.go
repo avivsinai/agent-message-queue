@@ -75,6 +75,17 @@ func TestBeadActionsRequireTheAcquiredProjectDatabase(t *testing.T) {
 	if action, ok := ClaimBeadProject(root, "", item, defaultDB, known); ok {
 		t.Fatalf("foreign database produced a claim action: %+v", action)
 	}
+	emptyItem := item
+	emptyItem.Namespace = ""
+	if action, ok := ShowBeadProject(root, "", emptyItem, "", known); ok {
+		t.Fatalf("empty database produced a show action: %+v", action)
+	}
+	if action, ok := ClaimBeadProject(root, "", emptyItem, "", known); ok {
+		t.Fatalf("empty database produced a claim action: %+v", action)
+	}
+	if _, ok := projectBeadDatabase(nil); ok {
+		t.Fatal("missing bead acquisition authorized a project database")
+	}
 
 	now := time.Now()
 	alias := "beads:" + otherDB + ":demo-r1"
