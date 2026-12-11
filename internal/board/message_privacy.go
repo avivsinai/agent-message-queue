@@ -95,13 +95,25 @@ func (s Snapshot) PublicMessageKeyError(key string) error {
 	return fmt.Errorf("message not found: %s", key)
 }
 
+func retiredPublicMessageInput(messages map[string]Message, key string) bool {
+	for raw := range messages {
+		if !opaquePublicMessageKey(raw) && legacyPublicMessageKey(raw) == key {
+			return true
+		}
+	}
+	return false
+}
+
 func resolvePublicMessageKey(messages map[string]Message, key string, labelKey []byte) (string, bool) {
+	if retiredPublicMessageInput(messages, key) {
+		return "", false
+	}
 	if _, ok := messages[key]; ok && !opaquePublicMessageKey(key) {
 		return key, true
 	}
 	match := ""
 	for raw := range messages {
-		if opaquePublicMessageKey(raw) || publicMessageKey(raw, labelKey) != key {
+		if publicMessageKey(raw, labelKey) != key {
 			continue
 		}
 		if match != "" {
@@ -115,6 +127,9 @@ func resolvePublicMessageKey(messages map[string]Message, key string, labelKey [
 // ResolvePublicMessageKey returns the exact private key for a raw or printed
 // public key. Unknown and ambiguous references fail closed.
 func (s Snapshot) ResolvePublicMessageKey(key string) (string, bool) {
+	if retiredPublicMessageInput(s.Messages, key) {
+		return "", false
+	}
 	if _, ok := s.Messages[key]; ok && !opaquePublicMessageKey(key) {
 		return key, true
 	}
@@ -130,9 +145,6 @@ func (s Snapshot) ResolvePublicMessageKey(key string) (string, bool) {
 func publicMessageKeyIndex(messages map[string]Message, labelKey []byte) map[string]string {
 	index := make(map[string]string, len(messages))
 	for raw := range messages {
-		if opaquePublicMessageKey(raw) {
-			continue
-		}
 		public := publicMessageKey(raw, labelKey)
 		if _, exists := index[public]; exists {
 			index[public] = ""
