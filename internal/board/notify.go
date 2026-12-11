@@ -476,6 +476,12 @@ func isSeatNotice(kind ProblemKind) bool {
 }
 
 func (plan NotifyPlan) seatInRoutedSession(problem Problem) bool {
+	if problem.Kind == ProblemSeatWakeDead {
+		// A base-session (empty) wake incident still belongs to the seats'
+		// own base root: every named observer would otherwise alert on it.
+		// Only the observer running without --session owns that delivery.
+		return problem.Session == plan.Session
+	}
 	return problem.Session == "" || problem.Session == plan.Session
 }
 
