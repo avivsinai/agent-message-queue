@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/route"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 func runSend(args []string) error {
@@ -641,14 +642,34 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}
-	// Admit on the source root before any state mutation. The handle covers
-	// delivery, the outbox copy, and any nested clocks; nested work receives
-	// it through outgoingMessage.admission and never re-reads the gate.
-	admission, err := admitZapGate(sourceRoot)
-	if err != nil {
-		return err
+	// N5: admit both roots in ascending env-id order for cross-project
+	// sends. The handle covers delivery, the outbox copy, and any nested
+	// clocks; nested work receives it through outgoingMessage.admission
+	// and never re-reads the gate.
+	var admission *zapgate.Handle
+	if filepath.Clean(sourceRoot) != filepath.Clean(deliveryRoot) {
+		handles, aerr := zapgate.AdmitAll(sourceRoot, deliveryRoot)
+		if aerr != nil {
+			return aerr
+		}
+		defer func() {
+			for _, h := range handles {
+				h.Release()
+			}
+		}()
+		// The first handle is the source root's admission (env-sorted).
+		// Use it as the primary handle for nested delivery.
+		if len(handles) > 0 {
+			admission = handles[0]
+		}
+	} else {
+		var aerr error
+		admission, aerr = admitZapGate(sourceRoot)
+		if aerr != nil {
+			return aerr
+		}
+		defer admission.Release()
 	}
-	defer admission.Release()
 	m.admission = admission
 	if deliver != nil {
 		return deliver(m)

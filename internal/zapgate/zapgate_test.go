@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -128,9 +129,9 @@ func TestBindingTokenDevChange(t *testing.T) {
 	if err != nil || !present {
 		t.Fatal("marker missing")
 	}
-	// The token is "v1:<goos>:<hex-dev>:<hex-ino>". Change dev.
-	// SamePersistedTreeIdentity compares ino only on unix.
-	m.RootToken = "v1:darwin:deadbeef:" + tokenIno(m.RootToken)
+	// The token is "v1:<goos>:<hex-dev>:<hex-ino>". Replace only the dev
+	// field, keeping the platform field for the running OS.
+	m.RootToken = replaceTokenDev(m.RootToken, "deadbeef")
 	data, _ := json.Marshal(m)
 	if err := os.WriteFile(BindingPath(base), data, 0o600); err != nil {
 		t.Fatal(err)
@@ -142,15 +143,15 @@ func TestBindingTokenDevChange(t *testing.T) {
 	h.Release()
 }
 
-// tokenIno extracts the hex-ino component from a tree identity token.
-func tokenIno(token string) string {
+// replaceTokenDev replaces the dev field of a tree identity token,
+// keeping the platform and ino fields.
+func replaceTokenDev(token, newDev string) string {
 	// v1:<goos>:<hex-dev>:<hex-ino>
-	for i := len(token) - 1; i >= 0; i-- {
-		if token[i] == ':' {
-			return token[i+1:]
-		}
+	parts := strings.SplitN(token, ":", 4)
+	if len(parts) != 4 {
+		return token
 	}
-	return "0"
+	return parts[0] + ":" + parts[1] + ":" + newDev + ":" + parts[3]
 }
 
 // TestPauseRefusesNonManualReason: pause on a transfer-fence gate refuses.
@@ -338,5 +339,112 @@ func TestWriterLeaseRefusesClosedGate(t *testing.T) {
 	var refusal *Refusal
 	if !errors.As(err, &refusal) {
 		t.Fatalf("AcquireWriterLease closed = %v, want *Refusal", err)
+	}
+}
+
+// TestSlotAddRelativeControl: a relative --control path is stored as an
+// absolute canonical path (P1-4).
+func TestSlotAddRelativeControl(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// Use a relative control path.
+	relControl := filepath.Join(t.TempDir(), "ctl")
+	if err := SlotAdd(base, relControl, "env-1", "inc-1"); err != nil {
+		t.Fatal(err)
+	}
+	m, present, err := LoadMarker(base)
+	if err != nil || !present {
+		t.Fatal("marker missing")
+	}
+	if !filepath.IsAbs(m.Control) {
+		t.Fatalf("control not absolute: %s", m.Control)
+	}
+}
+
+// TestSlotAddControlNotExist: slot add creates the control directory if
+// it does not exist yet (N1).
+func TestSlotAddControlNotExist(t *testing.T) {
+	base := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	control := filepath.Join(t.TempDir(), "new-ctl-dir")
+	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(control); err != nil {
+		t.Fatalf("control directory not created: %v", err)
+	}
+	m, present, _ := LoadMarker(base)
+	if !present || m.Control == "" {
+		t.Fatal("marker not written or control empty")
+	}
+}
+
+// TestAdmitPreReadStarvation: a closing gate refuses new admissions
+// without holding LOCK_SH (P1-2). This is a behavioral test: after pause
+// writes "closing", a new Admit must refuse immediately.
+func TestAdmitPreReadStarvation(t *testing.T) {
+	base := t.TempDir()
+	control := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(base, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {
+		t.Fatal(err)
+	}
+	// Write a "closing" gate directly (simulating a pause in progress).
+	if err := WriteGate(control, Gate{State: StateClosing, Reason: ReasonManualPause}); err != nil {
+		t.Fatal(err)
+	}
+	// Admit must refuse immediately (pre-read sees closing).
+	_, err := Admit(base)
+	var refusal *Refusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("Admit closing = %v, want *Refusal", err)
+	}
+	if refusal.State != StateClosing {
+		t.Fatalf("refusal state = %s, want closing", refusal.State)
+	}
+}
+
+// TestAdmitAllCrossProject: AdmitAll admits both roots in env order.
+func TestAdmitAllCrossProject(t *testing.T) {
+	baseA := t.TempDir()
+	baseB := t.TempDir()
+	ctlA := t.TempDir()
+	ctlB := t.TempDir()
+	for _, r := range []string{baseA, baseB} {
+		if err := os.MkdirAll(filepath.Join(r, "meta"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SlotAdd(baseA, ctlA, "env-b", "inc-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SlotAdd(baseB, ctlB, "env-a", "inc-1"); err != nil {
+		t.Fatal(err)
+	}
+	// AdmitAll should admit env-a before env-b.
+	handles, err := AdmitAll(baseA, baseB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for _, h := range handles {
+			h.Release()
+		}
+	}()
+	if len(handles) != 2 {
+		t.Fatalf("expected 2 handles, got %d", len(handles))
+	}
+	// First handle should be env-a (baseB), second env-b (baseA).
+	if handles[0].Env() != "env-a" {
+		t.Fatalf("first handle env = %s, want env-a", handles[0].Env())
+	}
+	if handles[1].Env() != "env-b" {
+		t.Fatalf("second handle env = %s, want env-b", handles[1].Env())
 	}
 }

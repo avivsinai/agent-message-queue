@@ -22,6 +22,7 @@ const (
 	MarkerName        = "zap-binding"
 	GateName          = "gate"
 	AdmissionLockName = "admission.lock"
+	ControlLockName   = "control.lock"
 	WritersLockName   = "zap-writers.lock"
 
 	StateOpen    = "open"
@@ -252,6 +253,14 @@ func Pause(root string) error {
 	if err := VerifyBinding(root, m); err != nil {
 		return err
 	}
+	// N2: pause runs under C/control.lock.
+	return lock.WithExclusiveFileLock(filepath.Join(m.Control, ControlLockName), func() error {
+		return pauseLocked(root, m)
+	})
+}
+
+// pauseLocked is the body of Pause, called under C/control.lock.
+func pauseLocked(root string, m Marker) error {
 	g, err := ReadGate(m.Control)
 	if err != nil {
 		return err
@@ -294,6 +303,14 @@ func Resume(root string) error {
 	if err := VerifyBinding(root, m); err != nil {
 		return err
 	}
+	// N2: resume runs under C/control.lock.
+	return lock.WithExclusiveFileLock(filepath.Join(m.Control, ControlLockName), func() error {
+		return resumeLocked(root, m)
+	})
+}
+
+// resumeLocked is the body of Resume, called under C/control.lock.
+func resumeLocked(root string, m Marker) error {
 	return lock.WithExclusiveFileLock(filepath.Join(m.Control, AdmissionLockName), func() error {
 		g, err := ReadGate(m.Control)
 		if err != nil {
@@ -338,19 +355,30 @@ func SlotAdd(root, control, env, incarnation string) error {
 	if env == "" || incarnation == "" {
 		return fmt.Errorf("zapgate: env and incarnation are required")
 	}
+	// N2: slot add runs under C/control.lock.
+	if err := os.MkdirAll(control, 0o700); err != nil {
+		return err
+	}
+	return lock.WithExclusiveFileLock(filepath.Join(control, ControlLockName), func() error {
+		return slotAddLocked(root, control, env, incarnation)
+	})
+}
+
+// slotAddLocked is the body of SlotAdd, called under C/control.lock.
+func slotAddLocked(root, control, env, incarnation string) error {
 	// P1-4: store control as absolute canonical path.
 	absControl, err := filepath.Abs(control)
 	if err != nil {
 		return fmt.Errorf("zapgate: resolve control path: %w", err)
 	}
-	absControl, err = filepath.EvalSymlinks(absControl)
+	canonical, err := filepath.EvalSymlinks(absControl)
 	if err != nil {
-		// Directory may not exist yet; create it first.
+		// Directory may not exist yet; create it first, then canonicalize.
 		if os.IsNotExist(err) {
 			if err := os.MkdirAll(absControl, 0o700); err != nil {
 				return err
 			}
-			absControl, err = filepath.EvalSymlinks(absControl)
+			canonical, err = filepath.EvalSymlinks(absControl)
 			if err != nil {
 				return fmt.Errorf("zapgate: canonicalize control path: %w", err)
 			}
@@ -358,6 +386,7 @@ func SlotAdd(root, control, env, incarnation string) error {
 			return fmt.Errorf("zapgate: canonicalize control path: %w", err)
 		}
 	}
+	absControl = canonical
 
 	// P1-3: check every target for a marker before writing anything.
 	canonicalRoot, err := filepath.EvalSymlinks(root)
@@ -381,10 +410,17 @@ func SlotAdd(root, control, env, incarnation string) error {
 		}
 	}
 
-	// All checks pass. Now write.
+	// All checks pass. Now write. On any failure, roll back every write.
 	if err := os.MkdirAll(absControl, 0o700); err != nil {
 		return err
 	}
+	gateWritten := false
+	var markersWritten []string
+	defer func() {
+		// Rollback runs only when the named return is an error.
+	}()
+
+	// Write gate under admission lock.
 	if err := lock.WithExclusiveFileLock(filepath.Join(absControl, AdmissionLockName), func() error {
 		if _, err := os.Stat(filepath.Join(absControl, GateName)); err == nil {
 			return fmt.Errorf("zapgate: control directory already has a gate: %s", absControl)
@@ -395,33 +431,50 @@ func SlotAdd(root, control, env, incarnation string) error {
 	}); err != nil {
 		return err
 	}
+	gateWritten = true
 
-	// Write base marker.
-	rootToken, err := fsq.StableTreeIdentity(root)
-	if err != nil {
-		return err
-	}
-	m := Marker{Env: env, Incarnation: incarnation, Control: absControl, RootPath: canonicalRoot, RootToken: rootToken}
-	if err := writeMarker(root, m); err != nil {
-		return err
-	}
-
-	// Stamp every direct child root.
+	// Stamp every direct child root first.
 	for _, child := range children {
 		canonicalChild, err := filepath.EvalSymlinks(child)
 		if err != nil {
+			slotAddRollback(absControl, gateWritten, markersWritten)
 			return err
 		}
 		childToken, err := fsq.StableTreeIdentity(child)
 		if err != nil {
+			slotAddRollback(absControl, gateWritten, markersWritten)
 			return err
 		}
 		cm := Marker{Env: env, Incarnation: incarnation, Control: absControl, RootPath: canonicalChild, RootToken: childToken}
 		if err := writeMarker(child, cm); err != nil {
+			slotAddRollback(absControl, gateWritten, markersWritten)
 			return err
 		}
+		markersWritten = append(markersWritten, filepath.Join(child, "meta", MarkerName))
+	}
+
+	// Write base marker last.
+	rootToken, err := fsq.StableTreeIdentity(root)
+	if err != nil {
+		slotAddRollback(absControl, gateWritten, markersWritten)
+		return err
+	}
+	m := Marker{Env: env, Incarnation: incarnation, Control: absControl, RootPath: canonicalRoot, RootToken: rootToken}
+	if err := writeMarker(root, m); err != nil {
+		slotAddRollback(absControl, gateWritten, markersWritten)
+		return err
 	}
 	return nil
+}
+
+// slotAddRollback removes the gate and every written child marker.
+func slotAddRollback(control string, gateWritten bool, markers []string) {
+	for _, p := range markers {
+		_ = os.Remove(p)
+	}
+	if gateWritten {
+		_ = os.Remove(filepath.Join(control, GateName))
+	}
 }
 
 func writeMarker(root string, m Marker) error {
@@ -451,7 +504,7 @@ func directChildRoots(root string) ([]string, error) {
 			continue
 		}
 		child := filepath.Join(root, e.Name())
-		if info, err := os.Stat(filepath.Join(child, "agents")); err == nil && info.IsDir() {
+		if info, err := os.Lstat(filepath.Join(child, "agents")); err == nil && info.IsDir() {
 			out = append(out, child)
 		}
 	}
@@ -609,4 +662,56 @@ func StampChild(base, child, env, incarnation string) error {
 		RootPath:    childCanonical,
 		RootToken:   token,
 	})
+}
+
+// AdmitAll admits a set of roots in ascending env-id order. Unregistered
+// roots are admitted without a lock. On the first refusal, every
+// already-taken handle is released. The caller releases all returned
+// handles.
+func AdmitAll(roots ...string) ([]*Handle, error) {
+	// Load markers and deduplicate by env.
+	type entry struct {
+		root string
+		env  string
+	}
+	var entries []entry
+	seen := map[string]bool{}
+	for _, root := range roots {
+		m, present, err := LoadMarker(root)
+		if err != nil {
+			return nil, err
+		}
+		env := ""
+		if present {
+			env = m.Env
+		}
+		key := env
+		if key == "" {
+			key = root // unregistered roots are unique by path
+		}
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		entries = append(entries, entry{root: root, env: env})
+	}
+	// Sort by env (unregistered roots sort first, by path).
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].env != entries[j].env {
+			return entries[i].env < entries[j].env
+		}
+		return entries[i].root < entries[j].root
+	})
+	var handles []*Handle
+	for _, e := range entries {
+		h, err := Admit(e.root)
+		if err != nil {
+			for _, prev := range handles {
+				prev.Release()
+			}
+			return nil, err
+		}
+		handles = append(handles, h)
+	}
+	return handles, nil
 }

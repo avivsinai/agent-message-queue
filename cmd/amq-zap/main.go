@@ -9,7 +9,6 @@
 // Z2 ships the slot lifecycle:
 //
 //	amq-zap slot add --root R --control C
-//	amq-zap slot rebind --root R
 //	amq-zap pause --root R
 //	amq-zap resume --root R
 //	amq-zap status --root R
