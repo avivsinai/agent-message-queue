@@ -448,3 +448,31 @@ func TestAdmitAllCrossProject(t *testing.T) {
 		t.Fatalf("second handle env = %s, want env-b", handles[1].Env())
 	}
 }
+
+func BenchmarkAdmitUnregistered(b *testing.B) {
+	root := b.TempDir()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		h, err := Admit(root)
+		if err != nil {
+			b.Fatal(err)
+		}
+		h.Release()
+	}
+}
+
+func BenchmarkAdmitRegistered(b *testing.B) {
+	root := b.TempDir()
+	ctrl := filepath.Join(root, "control")
+	if err := SlotAdd(root, ctrl, "bench", "test"); err != nil {
+		b.Fatal(err)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		h, err := Admit(root)
+		if err != nil {
+			b.Fatal(err)
+		}
+		h.Release()
+	}
+}
