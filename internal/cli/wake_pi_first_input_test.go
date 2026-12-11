@@ -3,6 +3,7 @@
 package cli
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -41,6 +42,128 @@ func TestWakePiFirstPasteWaitsForDelayedPrompt(t *testing.T) {
 	if got := h.rings(); got != 0 {
 		t.Fatalf("delivered first message needed a re-ring: %d", got)
 	}
+}
+
+func TestWakePiNeverReadyFallsBackAndReRings(t *testing.T) {
+	h := newWakeHoldHarness(t, wakeHoldPolicy{})
+	h.cfg.harness = harness.Pi
+	h.cfg.injectMode = wakeInjectModePaste
+	h.cfg.retryUntil = wakeRetryUntilDrained
+	h.cfg.settings = defaultWakeSettings()
+	h.cfg.terminalTTY = "/dev/ttys-pi-test"
+	h.cfg.piInputWait = 20 * time.Millisecond
+	h.cfg.piInputProbe = func() (bool, error) { return false, errors.New("pane read failed") }
+
+	h.send("first", "")
+	stderr := captureWakeStderr(t, func() { h.scan(h.cfg) })
+	if got := h.rings(); got != 1 {
+		t.Fatalf("fallback doorbells = %d, want 1", got)
+	}
+	if !strings.Contains(stderr, "pi input was not ready within 20ms; using terminal doorbell") {
+		t.Fatalf("fallback diagnostic = %q", stderr)
+	}
+	h.advance(3 * time.Minute)
+	h.scan(h.cfg)
+	if got := h.rings(); got != 1 {
+		t.Fatalf("never-ready re-rings = %d, want 1", got)
+	}
+	h.advance(3 * time.Minute)
+	stderr += captureWakeStderr(t, func() { h.scan(h.cfg) })
+	if got := h.rings(); got != 0 {
+		t.Fatalf("re-rings after the single recovery = %d, want 0", got)
+	}
+	if got := strings.Count(stderr, "pi input was not ready within"); got != 1 {
+		t.Fatalf("fallback diagnostics = %d, want one", got)
+	}
+}
+
+func TestPiInputPromptVisible(t *testing.T) {
+	ready := "────────────────────\n\n────────────────────\n~/project\n0.0%/200000(auto)  model-id\n"
+	for _, test := range []struct {
+		name string
+		text string
+		want bool
+	}{
+		{name: "editor and footer", text: ready, want: true},
+		{name: "loading", text: "pi is loading\n"},
+		{name: "one border", text: "────────────────────\n~/project\n0.0%/200000(auto)  model-id\n"},
+		{name: "no footer", text: "────────────────────\n\n────────────────────\n~/project\n"},
+		{name: "text beside borders", text: "loading ────────────────────\n\n────────────────────\n~/project\n0.0%/200000(auto)  model-id\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := piInputPromptVisible(test.text); got != test.want {
+				t.Fatalf("piInputPromptVisible() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPiNativeReadyReportReleasesInputWait(t *testing.T) {
+	cfg := &wakeConfig{piBridgeLivenessRead: func(time.Time) (wakePiBridgeLiveness, bool) {
+		return wakePiBridgeLiveness{
+			PID: os.Getpid(), Generation: "generation", Surface: "tui", Doorbell: true,
+		}, true
+	}}
+	ready, err := cfg.piInputPromptReady()
+	if err != nil || !ready {
+		t.Fatalf("model-ready native report: ready=%v err=%v", ready, err)
+	}
+}
+
+func TestReadPiTmuxInputPromptChecksBoundTTY(t *testing.T) {
+	tty := "/dev/ttys-pi-test"
+	calls := installStaticPiTmux(t, tty, "────────────────────\n\n────────────────────\n~/project\n0.0%/200000(auto)  model-id\n")
+	ready, err := readPiTmuxInputPrompt("/dev/ttys-other")
+	if err == nil || ready {
+		t.Fatalf("wrong pane TTY: ready=%v err=%v", ready, err)
+	}
+	if got := readPiTmuxCalls(t, calls); got != 0 {
+		t.Fatalf("wrong TTY read pane text %d times", got)
+	}
+	ready, err = readPiTmuxInputPrompt(tty)
+	if err != nil || !ready {
+		t.Fatalf("matching pane TTY: ready=%v err=%v", ready, err)
+	}
+	if got := readPiTmuxCalls(t, calls); got != 1 {
+		t.Fatalf("matching TTY pane reads = %d, want 1", got)
+	}
+}
+
+func installStaticPiTmux(t *testing.T, tty, text string) string {
+	t.Helper()
+	dir := t.TempDir()
+	calls := filepath.Join(dir, "calls")
+	if err := os.WriteFile(calls, []byte("0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+set -eu
+case "$1" in
+display-message)
+  printf '%s\n' "$PI_TEST_TTY"
+  ;;
+capture-pane)
+  n=$(cat "$PI_TEST_CALLS")
+  n=$((n + 1))
+  printf '%s\n' "$n" > "$PI_TEST_CALLS"
+  printf '%s\n' "$PI_TEST_TEXT"
+  ;;
+*)
+  exit 2
+  ;;
+esac
+`
+	path := filepath.Join(dir, "tmux")
+	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMUX", filepath.Join(dir, "tmux.sock")+",1,0")
+	t.Setenv("TMUX_PANE", "%42")
+	t.Setenv("PI_TEST_TTY", tty)
+	t.Setenv("PI_TEST_CALLS", calls)
+	t.Setenv("PI_TEST_TEXT", text)
+	return calls
 }
 
 func installDelayedPiTmux(t *testing.T, tty string) string {
