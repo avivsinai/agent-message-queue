@@ -99,8 +99,9 @@ func notifyRoster(ctx context.Context, env board.Env) ([]board.RosterEntry, erro
 			return nil, err
 		}
 		local := scopeRoot == root
+		baseScope := scope.Scope == "base" && scope.Name == "" && scopeRoot == baseRoot
 		sessionScope := scope.Scope == "session" && scope.Name != "" && filepath.Dir(scopeRoot) == baseRoot
-		if !local && !sessionScope {
+		if !local && !baseScope && !sessionScope {
 			continue
 		}
 		for _, agent := range scope.Agents {
@@ -108,7 +109,7 @@ func notifyRoster(ctx context.Context, env board.Env) ([]board.RosterEntry, erro
 				continue
 			}
 			session := scope.Name
-			if local {
+			if local && scope.Scope != "base" {
 				session = bc.Session
 			}
 			roster = append(roster, board.RosterEntry{Session: session, Handle: agent.Handle, ValidHandle: true})

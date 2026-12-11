@@ -207,11 +207,13 @@ func floorPullWork(store board.Store, env board.Env, session string, roster []bo
 // another command. A quiet floor starts no subprocess.
 func heldFloorRoster(state board.Snapshot, session, root string) (string, []board.RosterEntry, error) {
 	found := false
+	validSessions := map[string]bool{}
 	for _, result := range state.Input.Results {
 		if result.Name != "amq" || result.Result.AMQ == nil {
 			continue
 		}
 		for _, info := range result.Result.AMQ.Sessions {
+			validSessions[info.Name] = true
 			if info.Name == session && info.Path == root {
 				found = true
 			}
@@ -226,7 +228,7 @@ func heldFloorRoster(state board.Snapshot, session, root string) (string, []boar
 			continue
 		}
 		for _, seat := range result.Result.Roster {
-			if seat.Session == session {
+			if validSessions[seat.Session] {
 				roster = append(roster, seat)
 			}
 		}

@@ -58,11 +58,12 @@ type NotifyReport struct {
 }
 
 type deliveredEntry struct {
-	Incident string    `json:"incident"`
-	To       string    `json:"to"`
-	Session  string    `json:"session"`
-	SentAt   time.Time `json:"sent_at,omitzero"`
-	ResetsAt time.Time `json:"resets_at,omitzero"`
+	Incident        string    `json:"incident"`
+	To              string    `json:"to"`
+	Session         string    `json:"session"`
+	NotifierSession string    `json:"notifier_session,omitempty"`
+	SentAt          time.Time `json:"sent_at,omitzero"`
+	ResetsAt        time.Time `json:"resets_at,omitzero"`
 }
 
 type deliveredSet struct {
@@ -287,6 +288,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			case ProblemPRUnreviewed:
 				if problem.Handle != "" {
 					recipients = plan.amqReviewRecipients(problem)
+					if problem.Session == "" && plan.Session != "" && len(recipients) > 0 {
+						problem.Text = fmt.Sprintf("Lead: forward this re-review to base-session reviewer %s. %s", problem.Handle, problem.Text)
+					}
 				}
 			case ProblemPRCIFailed:
 				// An external contributor's unmapped login is not a mailbox.
@@ -416,7 +420,7 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			reconciliationUnknown := !reconciliationSourcesReady(report.Model, plan.Config, now)
 
 			for entry := range delivered {
-				if entry.Session != plan.Session {
+				if entry.Session != plan.Session && entry.NotifierSession != plan.Session {
 					continue
 				}
 				if reconciliationUnknown && strings.HasPrefix(entry.Incident, `["`+string(ProblemMergedPROpenBead)+`",`) {
@@ -638,6 +642,7 @@ func (plan NotifyPlan) problemDeliveredPair(problem Problem, recipient string) d
 	pair := plan.deliveredPair(problem.Incident(), recipient)
 	if problem.Kind == ProblemPRUnreviewed && problem.Handle == recipient && problem.Session != plan.Session {
 		pair.Session = problem.Session
+		pair.NotifierSession = plan.Session
 	}
 	return pair
 }
