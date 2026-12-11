@@ -84,6 +84,11 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := guardPinnedSourceContext("reply", root, false, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
+	}
 	noteActingHandle(root, me)
 
 	if *idFlag == "" {

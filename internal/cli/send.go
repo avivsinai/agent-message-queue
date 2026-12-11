@@ -98,6 +98,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := guardReservedOwnerHandle(me); err != nil {
 		return err
 	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
+			return err
+		}
+	}
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)
 
@@ -294,6 +299,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		}
 		sourceSession = fromSession
 		fromSessionBase = root
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(sourceRoot, me); err != nil {
+			return err
+		}
 	}
 	noteActingHandle(sourceRoot, me)
 	if targetProject != "" || targetSession != "" {

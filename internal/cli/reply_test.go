@@ -16,6 +16,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // Regression (sh3, installed 0.111.0): mailbox requests created their
@@ -103,6 +104,33 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 				t.Fatalf("owner reply failed: %v", err)
 			}
 		})
+	}
+}
+
+// Regression for t-reply-owner-proof: an option label is not an agent-session exception.
+func TestReplyOwnerProofRejectsAgentSessionIncludingOptionLabel(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+		t.Fatal(err)
+	}
+	sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+		"--kind", "question", "--body", "Choose", "--context", `{"decision":{"options":[{"label":"Yes"},{"label":"No"}],"blocking":false}}`, "--json")
+	t.Setenv(envRoot, root)
+	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+		t.Run(marker, func(t *testing.T) {
+			setOptionalEnv(t, envMe, "", false)
+			t.Setenv(marker, "plain-agent-session")
+			err := runReply([]string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--body", "Yes", "--json"})
+			if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent reply error = %v (exit %d)", err, GetExitCode(err))
+			}
+			assertNoOwnerOutboxMessages(t, root)
+		})
+	}
+	setOptionalEnv(t, envMe, "", false)
+	if err := runReply([]string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--body", "Yes", "--json"}); err != nil {
+		t.Fatalf("owner terminal option reply failed: %v", err)
 	}
 }
 

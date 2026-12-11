@@ -71,11 +71,11 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if notice := ownerAnswerNotice(env); notice != "" {
 		return refuse(notice)
 	}
-	// Only owner-proof dispositions need this confused-agent guard. Ordinary
-	// answers, sends, dispatch, and retro fixes retain their existing behavior.
+	// Every owner reply needs this confused-agent guard. An exact option label
+	// is not an exception. Sends, dispatch, and retro fixes keep their behavior.
 	// SHORTCUT: env -i removes these markers. Use an owner-only credential if
 	// owner proof must resist a hostile same-user process, not just confusion.
-	if q.Action == "answer" && (q.Disposition == "declined" || len(q.Context) > 0) && sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
+	if q.Action == "answer" && sessionguard.InAgentEnvironment(env.Run.(execRunner).amqEnv) {
 		return refuse("Restart the board from the service or an owner terminal")
 	}
 	if err := env.Run.(execRunner).amqValidate(ctx); err != nil {

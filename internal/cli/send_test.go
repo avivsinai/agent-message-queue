@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func TestSendRootOnlyJSONUsesRootBasenameAsSession(t *testing.T) {
@@ -76,6 +77,26 @@ func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 			if err != nil {
 				t.Fatalf("owner send failed: %v", err)
 			}
+		})
+	}
+}
+
+func TestSendOwnerProofRejectsAgentSession(t *testing.T) {
+	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+		t.Run(marker, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := t.TempDir()
+			if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(envRoot, root)
+			setOptionalEnv(t, envMe, "", false)
+			t.Setenv(marker, "plain-agent-session")
+			err := runSend([]string{"--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner update"})
+			if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent send error = %v (exit %d)", err, GetExitCode(err))
+			}
+			assertNoOwnerOutboxMessages(t, root)
 		})
 	}
 }

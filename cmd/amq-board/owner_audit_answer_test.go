@@ -202,8 +202,8 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 	plain.env.Run = runner
 	result := submitAnswer(t.Context(), plain.store, plain.env, state,
 		board.AnswerRequest{Action: "answer", Item: plain.key, Option: "Later"}, func(context.Context) bool { return true })
-	if result.Reason != "" || result.ID == "" || len(plain.answers(t)) != 1 {
-		t.Fatalf("marked board blocked a plain answer: %+v", result)
+	if result.Reason != refusal || result.ID != "" || result.CheckThread != "" || len(plain.answers(t)) != 0 {
+		t.Fatalf("marked board accepted an option-label answer: %+v", result)
 	}
 }
 
