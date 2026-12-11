@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -246,6 +247,8 @@ type syncRun struct {
 	notifier string
 	held     board.Snapshot
 	usage    boardusage.Reader
+	healthMu sync.Mutex
+	health   *board.NamedResult
 }
 
 // sourceOptions bounds a pass by who waits for it. A one-shot sync has a
@@ -319,6 +322,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
 	acquisition = refreshHistory(ctx, env, store, state, acquisition)
+	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
 		return board.Snapshot{}, ctx.Err()
