@@ -14,6 +14,57 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/workspace"
 )
 
+func TestRemoveWorktreeCommandPreservesExactPaths(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		projectSpace string
+		segments     []string
+	}{
+		{name: "leading space in segment", segments: []string{" wt"}},
+		{name: "trailing space in segment", segments: []string{"wt "}},
+		{name: "space-only segment", segments: []string{"nested", " "}},
+		{name: "non-breaking space", segments: []string{"wt\u00a0"}},
+		{name: "trailing space in project", projectSpace: "project ", segments: []string{"wt"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			projectName := "project"
+			if tc.projectSpace != "" {
+				projectName = tc.projectSpace
+			}
+			project := filepath.Join(t.TempDir(), projectName)
+			path := project
+			for _, segment := range tc.segments {
+				path = filepath.Join(path, segment)
+			}
+			for _, folder := range []string{project, path, filepath.Join(project, "wt")} {
+				if err := os.MkdirAll(folder, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command, ok := removeWorktreeCommand(project, path)
+			want := Quote([]string{"git", "worktree", "remove", "--", "./" + filepath.ToSlash(filepath.Join(tc.segments...))})
+			if !ok || command != want {
+				t.Fatalf("command = %q, %v; want exact target %q", command, ok, want)
+			}
+		})
+	}
+}
+
+func TestRemoveWorktreeCommandRefusesTrimmedOrControlPaths(t *testing.T) {
+	project := t.TempDir()
+	if got := canonicalWorktreePath(" " + project); got != "" {
+		t.Fatalf("space-prefixed path was trimmed to %q", got)
+	}
+	for _, path := range []string{" " + project, filepath.Join(project, "bad\tpath")} {
+		if command, ok := removeWorktreeCommand(project, path); ok || command != "" {
+			t.Fatalf("unsafe path %q acquired command %q", path, command)
+		}
+	}
+	if command, ok := removeWorktreeCommand(" "+project, filepath.Join(project, "wt")); ok || command != "" {
+		t.Fatalf("space-prefixed project acquired command %q", command)
+	}
+}
+
 func TestRemoveWorktreeCommandUsesHomeAndHidesNativeIDs(t *testing.T) {
 	home := filepath.Join(t.TempDir(), "alice")
 	if err := os.MkdirAll(home, 0o700); err != nil {
@@ -542,13 +593,70 @@ func TestFloorListsOnlyMergedCleanWorktrees(t *testing.T) {
 	if info, err := os.Stat(wrong); err != nil || !info.IsDir() {
 		t.Fatalf("subfolder command removed the suffix-matching worktree: %v", err)
 	}
+
+	plainSpace := filepath.Join(project, "wts", "space")
+	trailingSpace := plainSpace + " "
+	controlPath := filepath.Join(project, "wts", "bad\tpath")
+	runGit(repo, "worktree", "add", "--detach", plainSpace, "origin/main")
+	runGit(repo, "worktree", "add", "--detach", trailingSpace, "origin/main")
+	runGit(repo, "worktree", "add", "--detach", controlPath, "origin/main")
+	spaceModel := Model{Dir: project, GeneratedAt: now}
+	if _, err := SelectView(ctx, "floor", state, &spaceModel, false); err != nil {
+		t.Fatal(err)
+	}
+	var spaceCommand string
+	for _, worktree := range spaceModel.RemovableWorktrees {
+		if worktree.Path == trailingSpace {
+			spaceCommand = worktree.RemoveCommand
+		}
+	}
+	if want := "git worktree remove -- './wts/space '"; spaceCommand != want {
+		t.Fatalf("trailing-space remove command = %q, want %q", spaceCommand, want)
+	}
+	var controlRow *RemovableWorktree
+	for i := range spaceModel.RemovableWorktrees {
+		if spaceModel.RemovableWorktrees[i].Path == controlPath {
+			controlRow = &spaceModel.RemovableWorktrees[i]
+		}
+	}
+	if controlRow == nil || controlRow.RemoveCommand != "" || controlRow.RemoveReason != unsafeWorktreePathReason {
+		t.Fatalf("control-path row = %+v, want visible fixed refusal", controlRow)
+	}
+	unsafeModel := Model{Dir: plainSpace, GeneratedAt: now}
+	if _, err := SelectView(ctx, "floor", state, &unsafeModel, false); err != nil {
+		t.Fatal(err)
+	}
+	var unsafeRow *RemovableWorktree
+	for i := range unsafeModel.RemovableWorktrees {
+		if unsafeModel.RemovableWorktrees[i].Path == plainSpace {
+			unsafeRow = &unsafeModel.RemovableWorktrees[i]
+		}
+	}
+	if unsafeRow == nil || unsafeRow.RemoveCommand != "" || unsafeRow.RemoveReason != unsafeWorktreePathReason {
+		t.Fatalf("no-command row = %+v, want visible fixed refusal", unsafeRow)
+	}
+	remove = exec.Command("/bin/sh", "-c", spaceCommand)
+	remove.Dir = project
+	if out, err := remove.CombinedOutput(); err != nil {
+		t.Fatalf("trailing-space remove command: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(trailingSpace); !os.IsNotExist(err) {
+		t.Fatalf("trailing-space worktree was not removed: %v", err)
+	}
+	if info, err := os.Stat(plainSpace); err != nil || !info.IsDir() {
+		t.Fatalf("command removed the sibling without the space: %v", err)
+	}
 }
 
 func TestRemovableWorktreeLabelsDisambiguateSameParentNames(t *testing.T) {
-	worktrees := []RemovableWorktree{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt"}}
-	labelRemovableWorktrees(worktrees)
-	if worktrees[0].Label == worktrees[1].Label || !strings.Contains(worktrees[0].Label, "parent/wt · ") || !strings.Contains(worktrees[1].Label, "parent/wt · ") {
-		t.Fatalf("colliding labels = %q and %q", worktrees[0].Label, worktrees[1].Label)
+	for _, worktrees := range [][]RemovableWorktree{
+		{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt"}},
+		{{Path: "/one/parent/wt"}, {Path: "/two/parent/wt "}},
+	} {
+		labelRemovableWorktrees(worktrees)
+		if worktrees[0].Label == worktrees[1].Label || !strings.Contains(worktrees[0].Label, " · ") || !strings.Contains(worktrees[1].Label, " · ") {
+			t.Fatalf("colliding labels = %q and %q", worktrees[0].Label, worktrees[1].Label)
+		}
 	}
 }
 
@@ -565,7 +673,7 @@ func TestAttachRemovableWorktreesSkipsResolvedDispatchEvidenceAndMatchesCandidat
 	origin := filepath.Join(tmp, "origin.git")
 	repo := filepath.Join(tmp, "repo")
 	wtA := filepath.Join(tmp, "wt-a")
-	wtB := filepath.Join(tmp, "wt-b")
+	wtB := filepath.Join(tmp, "wt-b ")
 	wtZ := filepath.Join(tmp, "wt-z")
 	wtConflict := filepath.Join(tmp, "wt-conflict")
 
@@ -604,7 +712,7 @@ func TestAttachRemovableWorktreesSkipsResolvedDispatchEvidenceAndMatchesCandidat
 	runGit(repo, "worktree", "add", "--detach", wtB, "HEAD~1")
 	runGit(repo, "worktree", "add", "--detach", wtA, "origin/main")
 
-	baseRoot := filepath.Join(tmp, "amq-root")
+	baseRoot := filepath.Join(tmp, "amq-root ")
 	journalDir := filepath.Join(baseRoot, "meta", "launch")
 	if err := os.MkdirAll(journalDir, 0o700); err != nil {
 		t.Fatal(err)
