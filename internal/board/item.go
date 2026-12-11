@@ -408,6 +408,13 @@ type AMQContext struct {
 	Conversations []Conversation `json:"conversations,omitempty"`
 }
 
+// ClaudeUnboundList is structured fresh-reader evidence that a list needs
+// an owner binding. Legacy display text never creates this record.
+type ClaudeUnboundList struct {
+	Home string `json:"home"`
+	List string `json:"list"`
+}
+
 // Result is one source read.
 type NativeScope struct {
 	Complete        bool   `json:"complete"`
@@ -415,12 +422,13 @@ type NativeScope struct {
 }
 
 type Result struct {
-	NativeScopes map[string]NativeScope `json:"native_scopes,omitempty"`
-	Namespace    string                 `json:"namespace,omitempty"`
-	Items        []Item
-	Roster       []RosterEntry
-	AMQ          *AMQContext
-	Status       SourceStatus
+	NativeScopes       map[string]NativeScope `json:"native_scopes,omitempty"`
+	UnboundClaudeLists []ClaudeUnboundList    `json:"unbound_claude_lists,omitempty"`
+	Namespace          string                 `json:"namespace,omitempty"`
+	Items              []Item
+	Roster             []RosterEntry
+	AMQ                *AMQContext
+	Status             SourceStatus
 	// ReadFailed is true when the read of this source failed in this pass
 	// (for several homes, at least one home read failed); its cards may be
 	// from an earlier pass or absent. A healthy partial or unavailable
