@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 type testOpener struct{ id, from, to, kind, subject, created string }
@@ -296,6 +297,60 @@ func TestThreadSettleRejectsSeatRequesterOverride(t *testing.T) {
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("invalid requester command delivered %d files: %v", len(paths), err)
 	}
+}
+
+func TestThreadSettleOwnerProofRejectsAgentSession(t *testing.T) {
+	operations := []struct {
+		name  string
+		setup func(*testing.T) (string, []string)
+	}{
+		{name: "self", setup: func(t *testing.T) (string, []string) {
+			root := initializedSendMailboxRoot(t, reservedHumanHandle, "beta")
+			runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "beta", "--thread", "owner-self", "--kind", "todo", "--body", "owner request", "--json")
+			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--older-than", "0"}
+		}},
+		{name: "supersede", setup: func(t *testing.T) (string, []string) {
+			root := initializedSendMailboxRoot(t, "alpha", "beta", reservedHumanHandle)
+			runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", "beta", "--thread", "old-work", "--kind", "todo", "--body", "old request", "--json")
+			successor := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", "beta", "--thread", "new-work", "--kind", "todo", "--body", "new request", "--json")
+			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha", "--thread", "old-work", "--superseded-by", successor["id"].(string), "--reason", "work moved"}
+		}},
+		{name: "withdraw", setup: func(t *testing.T) (string, []string) {
+			root, _ := buildOwnerWithdrawalFixture(t)
+			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha", "--thread", "p2p/alpha__beta", "--owed-by", "beta", "--older-than", "0", "--reason", "both seats retired"}
+		}},
+	}
+	for _, operation := range operations {
+		for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+			t.Run(operation.name+"/"+marker, func(t *testing.T) {
+				clearSendMailboxTestEnv(t)
+				root, args := operation.setup(t)
+				setOptionalEnv(t, envMe, "", false)
+				t.Setenv(marker, "plain-agent-session")
+				before := threadSettleOwnerWriteSnapshot(t, root)
+				err := runThread(args)
+				if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+					t.Fatalf("agent settlement error = %v (exit %d)", err, GetExitCode(err))
+				}
+				if after := threadSettleOwnerWriteSnapshot(t, root); after != before {
+					t.Fatalf("agent settlement changed owner files:\nbefore: %s\nafter:  %s", before, after)
+				}
+			})
+		}
+	}
+}
+
+func threadSettleOwnerWriteSnapshot(t *testing.T, root string) string {
+	t.Helper()
+	var files []string
+	for _, dir := range []string{fsq.AgentInboxNew(root, "beta"), fsq.AgentOutboxSent(root, reservedHumanHandle)} {
+		matches, err := filepath.Glob(filepath.Join(dir, "*.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, matches...)
+	}
+	return strings.Join(files, "\n")
 }
 
 func buildOwnerWithdrawalFixture(t *testing.T) (string, []testOpener) {

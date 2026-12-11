@@ -15,6 +15,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -124,6 +125,25 @@ func TestThreadSettleStaleResolvedUsesBoardAuthority(t *testing.T) {
 	}
 	if len(staleInboxIDs(t, root, "other-requester")) != len(beforeOther) {
 		t.Fatal("another session received a settlement reply")
+	}
+}
+
+func TestThreadSettleStaleResolvedOwnerProofRejectsAgentSession(t *testing.T) {
+	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+		t.Run(marker, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := initializedSendMailboxRoot(t, "requester", reservedHumanHandle)
+			setOptionalEnv(t, envMe, "", false)
+			t.Setenv(marker, "plain-agent-session")
+			before := threadSettleOwnerWriteSnapshot(t, root)
+			err := runThread([]string{"settle", "--stale-resolved", "--root", root, "--me", reservedHumanHandle, "--dry-run"})
+			if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent stale settlement error = %v (exit %d)", err, GetExitCode(err))
+			}
+			if after := threadSettleOwnerWriteSnapshot(t, root); after != before {
+				t.Fatalf("agent stale settlement changed owner files:\nbefore: %s\nafter:  %s", before, after)
+			}
+		})
 	}
 }
 
