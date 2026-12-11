@@ -43,9 +43,7 @@ func TestSetupWithoutProjectRootFlagResolvesParentWorktreeTop(t *testing.T) {
 	if err := os.MkdirAll(nested, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(nested); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(nested)
 	resetAmqrcCache()
 
 	_, err := captureEnvStdout(t, func() error {
@@ -95,9 +93,7 @@ func TestSetupProjectRootFlagIgnoresParentAmqrcAndWritesNestedConfig(t *testing.
 	if err := os.MkdirAll(nested, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(nested); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(nested)
 	resetAmqrcCache()
 
 	_, err = captureEnvStdout(t, func() error {
@@ -161,9 +157,7 @@ func TestSetupProjectRootFlagOwnsNestedDirWithoutParentAmqrc(t *testing.T) {
 	if err := os.MkdirAll(nested, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(nested); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(nested)
 	resetAmqrcCache()
 
 	_, err := captureEnvStdout(t, func() error {
@@ -257,9 +251,7 @@ func TestSetupTreatsCwdWithLocalConfigAsProjectRootWithoutFlag(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(nested, setupConfigPath), projectData, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chdir(nested); err != nil {
-		t.Fatal(err)
-	}
+	t.Chdir(nested)
 	resetAmqrcCache()
 
 	_, err = captureEnvStdout(t, func() error {

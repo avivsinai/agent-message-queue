@@ -247,8 +247,7 @@ func publicMessageRequest(request *Request) {
 		settlement.Root = publicRootRef(settlement.Root)
 		request.Settlement = &settlement
 	}
-	// SettleCommand is an exact amq reply route. Its --root argument must
-	// remain executable, like the exact-thread command built by messageActions.
+	// Commands route through the project session, not a printed queue root.
 	if request.ReplacedBy != nil {
 		replaced := *request.ReplacedBy
 		replaced.ID = publicMessageKey(replaced.ID)

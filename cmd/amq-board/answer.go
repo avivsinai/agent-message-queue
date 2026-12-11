@@ -123,7 +123,10 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 			return refuse(err.Error())
 		}
 	case "overrule":
-		message, _ := state.MessageForPublicKey(q.Item)
+		message, ok := state.MessageForPublicKey(q.Item)
+		if !ok {
+			return refuse("message not found: " + q.Item)
+		}
 		if err := source.CheckDecisionNotAnswered(ctx, env, delivery.question, message); err != nil {
 			return refuse(err.Error())
 		}
@@ -165,6 +168,12 @@ type ownerMessage struct {
 }
 
 func planOwnerMessage(base string, state board.Snapshot, model board.Model, q board.AnswerRequest) (ownerMessage, error) {
+	switch q.Action {
+	case "answer", "overrule", "withdraw-order":
+		if _, ok := state.ResolvePublicMessageKey(q.Item); !ok {
+			return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
+		}
+	}
 	if q.Action == "add-order" || q.Action == "withdraw-order" {
 		m := ownerMessage{root: base, thread: board.OrdersThread, recipient: thread.HumanHandle, body: q.Text}
 		label := board.StandingOrderLabel
@@ -197,7 +206,10 @@ func planOwnerMessage(base string, state board.Snapshot, model board.Model, q bo
 		m.argv = append(m.argv, "--labels", label, "--json")
 		return m, nil
 	}
-	message, _ := state.MessageForPublicKey(q.Item)
+	message, ok := state.MessageForPublicKey(q.Item)
+	if !ok {
+		return ownerMessage{}, fmt.Errorf("message not found: %s", q.Item)
+	}
 	if why := board.CheckDecisionUsable(message); why != "" {
 		return ownerMessage{}, fmt.Errorf("its decision block is not valid: %s", why)
 	}
