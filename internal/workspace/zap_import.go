@@ -32,7 +32,7 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	if err != nil {
 		return nil, err
 	}
-	if err := zapValidateManifest(manifest); err != nil {
+	if err := zapValidateManifest(ctx, repoRoot, manifest); err != nil {
 		return nil, err
 	}
 	if err := zapCheckBundleDigest(bundle, manifest); err != nil {
@@ -45,7 +45,7 @@ func ZapWorktreeImport(ctx context.Context, repo string, artifact string, select
 	// Refuse everything that can be refused before the first effect:
 	// artifact paths, --at destinations, destination collisions, branch
 	// conflicts, and every sidecar digest and size.
-	if err := zapValidatePickedPaths(picked, at); err != nil {
+	if err := zapValidatePickedPaths(picked, selected, at); err != nil {
 		return nil, err
 	}
 	destinations := make(map[string]string, len(picked))
@@ -186,55 +186,60 @@ func zapDestinationRelPath(entry ZapWorktreeEntry, at map[string]string) string 
 	return entry.Path
 }
 
-// zapValidatePickedPaths runs the artifact path validator over every path
-// the import will act on, before the first effect. A file path that lies
-// under a symlink declared by the same artifact is refused: the write would
-// go through it.
-func zapValidatePickedPaths(picked []ZapWorktreeEntry, at map[string]string) error {
-	type linkKey struct{ id, path string }
-	links := map[linkKey]string{}
+// zapValidatePickedPaths validates placements against the selected manifest
+// entries. An explicitly picked id needs --at; a default import uses its
+// validated recorded paths. Every --at id must name a picked entry.
+func zapValidatePickedPaths(picked []ZapWorktreeEntry, selected []string, at map[string]string) error {
+	pickedIDs := make(map[string]bool, len(picked))
 	for _, entry := range picked {
-		if err := zapValidateRelPath("worktree path", entry.Path); err != nil {
-			return err
-		}
-		if len(entry.Files) > zapMaxEntries {
-			return zapRefuse("TOO_MANY_FILES", "%s has more than %d selected files", entry.Path, zapMaxEntries)
-		}
+		pickedIDs[entry.ID] = true
 	}
 	for id, dest := range at {
 		if id == "" {
 			return zapRefuse("UNSAFE_PATH", "--at: empty worktree id")
 		}
+		if !pickedIDs[id] {
+			return zapRefuse("USAGE", "--at names worktree %s, which was not selected", id)
+		}
 		if err := zapValidateRelPath("--at path", dest); err != nil {
 			return err
 		}
 	}
-	for _, entry := range picked {
-		for _, file := range entry.Files {
-			if err := zapValidateRelPath("sidecar path", file.Path); err != nil {
-				return err
-			}
-			if file.Mode == "120000" {
-				if strings.ContainsAny(file.Target, "\x00") {
-					return zapRefuse("UNSAFE_PATH", "symlink target %q", file.Target)
+	for _, id := range selected {
+		for _, entry := range picked {
+			if entry.ID == id {
+				if _, ok := at[id]; !ok {
+					return zapRefuse("USAGE", "worktree %s requires --at %s=PATH", id, id)
 				}
-				links[linkKey{entry.ID, file.Path}] = file.Target
-			}
-		}
-		for _, absent := range entry.Absent {
-			if err := zapValidateRelPath("absent path", absent); err != nil {
-				return err
 			}
 		}
 	}
+	destinations := make([]string, 0, len(picked))
 	for _, entry := range picked {
+		destinations = append(destinations, filepath.ToSlash(filepath.Clean(filepath.FromSlash(zapDestinationRelPath(entry, at)))))
+	}
+	uniqueDestinations := make([]string, 0, len(destinations))
+	seenDestinations := map[string]bool{}
+	for _, dest := range destinations {
+		if !seenDestinations[dest] {
+			seenDestinations[dest] = true
+			uniqueDestinations = append(uniqueDestinations, dest)
+		}
+	}
+	if err := zapRefuseNameCollisions("selected worktree destinations", uniqueDestinations); err != nil {
+		return err
+	}
+	for _, entry := range picked {
+		links := map[string]string{}
+		for _, file := range entry.Files {
+			if file.Mode == "120000" {
+				links[file.Path] = file.Target
+			}
+		}
 		for _, file := range entry.Files {
 			for link := range links {
-				if link.id != entry.ID || link.path == file.Path {
-					continue
-				}
-				if strings.HasPrefix(file.Path, link.path+"/") {
-					return zapRefuse("UNSAFE_PATH", "%s writes through the symlink %s declared by this artifact", file.Path, link.path)
+				if link != file.Path && strings.HasPrefix(file.Path, link+"/") {
+					return zapRefuse("UNSAFE_PATH", "%s writes through the symlink %s declared by this artifact", file.Path, link)
 				}
 			}
 		}
@@ -278,6 +283,9 @@ func zapRefuseDestinationCollisions(ctx context.Context, repoRoot string, entrie
 			}
 			claimedBranches[entry.Branch] = true
 		}
+		if err := zapRefuseSymlinkParents(repoRoot, rel); err != nil {
+			return err
+		}
 		if _, err := os.Lstat(dest); err == nil {
 			return zapRefuse("DEST_EXISTS", "%s already exists in the destination", destinations[entry.ID])
 		}
@@ -294,6 +302,31 @@ func zapRefuseDestinationCollisions(ctx context.Context, repoRoot string, entrie
 			if strings.TrimSpace(resolved.String()) != entry.HeadOID {
 				return zapRefuse("BRANCH_CONFLICT", "branch %s already exists in the destination at a different commit", entry.Branch)
 			}
+		}
+	}
+	return nil
+}
+
+// zapRefuseSymlinkParents refuses every existing symlink in a destination
+// below the repository root. A missing suffix is safe: MkdirAll creates only
+// real directories after this check, before the worktree move.
+func zapRefuseSymlinkParents(repoRoot, rel string) error {
+	current := repoRoot
+	components := strings.Split(rel, string(filepath.Separator))
+	for i, component := range components {
+		current = filepath.Join(current, component)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return zapRefuse("UNSAFE_PATH", "cannot inspect destination parent %s: %v", current, err)
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return zapRefuse("UNSAFE_PATH", "destination path %s contains the symlink %s", rel, component)
+		}
+		if i < len(components)-1 && !info.IsDir() {
+			return zapRefuse("DEST_EXISTS", "destination parent %s is not a directory", current)
 		}
 	}
 	return nil

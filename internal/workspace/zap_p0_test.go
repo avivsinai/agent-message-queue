@@ -122,7 +122,7 @@ func TestZapImportRefusesWriteThroughArtifactSymlink(t *testing.T) {
 	}})
 	artifact := filepath.Join(t.TempDir(), "evil.tar")
 	zapCraftArtifact(t, artifact, manifest, "sidecar/zzz000/zz-link/pwned.txt", []byte("born free"), 0o644)
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err == nil || !strings.Contains(err.Error(), "UNSAFE_PATH") {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, map[string]string{"abc000abc000": "zz"}); err == nil || !strings.Contains(err.Error(), "UNSAFE_PATH") {
 		t.Fatalf("write-through-symlink must refuse UNSAFE_PATH: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(outside, "pwned.txt")); !os.IsNotExist(err) {
@@ -168,7 +168,7 @@ func TestZapImportRollsBackOnMidImportDigestMismatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	manifest := zapReadManifest(t, artifact)
-	if _, err := ZapWorktreeImport(ctx, repoRoot, corrupt, nil, nil); err == nil || !strings.Contains(err.Error(), "DIGEST_MISMATCH") {
+	if _, err := ZapWorktreeImport(ctx, repoRoot, corrupt, nil, map[string]string{manifest.Worktrees[0].ID: "wt"}); err == nil || !strings.Contains(err.Error(), "DIGEST_MISMATCH") {
 		t.Fatalf("corrupt sidecar must refuse DIGEST_MISMATCH: %v", err)
 	}
 	// Pre-effect verification: nothing was created at all.

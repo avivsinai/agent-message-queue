@@ -121,7 +121,8 @@ func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T)
 	}
 
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+	exported, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact)
+	if err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	// The source keeps its refs and worktrees.
@@ -137,7 +138,7 @@ func TestZapWorktreeRoundTripKeepsCommittedStagedAndUntrackedBytes(t *testing.T)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("clone: %v: %s", err, out)
 	}
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, []string{"delta"}, nil); err != nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, []string{"delta"}, map[string]string{exported.Worktrees[0].ID: "delta"}); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	restored := filepath.Join(dest, "delta")
@@ -383,7 +384,8 @@ func TestZapWorktreeImportRefusesDestinationCollisions(t *testing.T) {
 	wt := zapAddWorktree(t, repo, "twice")
 	zapWrite(t, filepath.Join(wt, "data.txt"), "payload\n", 0o644)
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+	exported, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact)
+	if err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	dest := filepath.Join(t.TempDir(), "clone")
@@ -392,11 +394,11 @@ func TestZapWorktreeImportRefusesDestinationCollisions(t *testing.T) {
 		t.Fatalf("clone: %v: %s", err, out)
 	}
 	// First import succeeds.
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err != nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, map[string]string{exported.Worktrees[0].ID: "twice"}); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	// Second import refuses: the path exists.
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err == nil || !strings.Contains(err.Error(), "DEST_EXISTS") {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, map[string]string{exported.Worktrees[0].ID: "twice"}); err == nil || !strings.Contains(err.Error(), "DEST_EXISTS") {
 		t.Fatalf("second import must refuse: %v", err)
 	}
 }
@@ -406,7 +408,8 @@ func TestZapWorktreeImportRefusesCorruptArtifact(t *testing.T) {
 	repo := zapInitRepo(t)
 	wt := zapAddWorktree(t, repo, "corrupt")
 	artifact := filepath.Join(t.TempDir(), "zap.tar")
-	if _, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact); err != nil {
+	exported, err := ZapWorktreeExport(ctx, repo, []string{wt}, artifact)
+	if err != nil {
 		t.Fatalf("export: %v", err)
 	}
 	dest := filepath.Join(t.TempDir(), "clone")
@@ -428,7 +431,7 @@ func TestZapWorktreeImportRefusesCorruptArtifact(t *testing.T) {
 	if err := os.WriteFile(artifact, raw, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err == nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, map[string]string{exported.Worktrees[0].ID: "twice"}); err == nil {
 		t.Fatalf("corrupt artifact must refuse")
 	} else if !ZapActionRequired(err) {
 		t.Fatalf("refusal must be typed: %v", err)

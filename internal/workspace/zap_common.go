@@ -39,18 +39,25 @@ func zapRefuse(code, format string, args ...any) error {
 }
 
 var (
-	zapTxPattern  = regexp.MustCompile(`^[0-9a-f]{32}$`)
-	zapIDPattern  = regexp.MustCompile(`^[0-9a-f]{12}$`)
-	zapOIDPattern = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	zapTxPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+	zapIDPattern = regexp.MustCompile(`^[0-9a-f]{12}$`)
 )
 
 // zapValidateManifest checks every field that later becomes a Git ref,
 // object name, or staging path before the import has any repository effect.
 // Validation covers unpicked entries too: the bundle fetch names their refs.
-func zapValidateManifest(manifest *ZapWorktreeManifest) error {
+func zapValidateManifest(ctx context.Context, repoRoot string, manifest *ZapWorktreeManifest) error {
 	tx := zapManifestTx(manifest)
 	if !strings.HasPrefix(manifest.BundleRef, zapRefNamespace) || !zapTxPattern.MatchString(tx) {
 		return zapRefuse("ARTIFACT_CORRUPT", "manifest bundle ref must be refs/amq-zap/<32 lowercase hex>")
+	}
+	format, err := runZapGit(ctx, repoRoot, "rev-parse", "--show-object-format")
+	if err != nil {
+		return zapRefuse("NOT_A_REPOSITORY", "cannot determine the repository object format: %v", err)
+	}
+	oidPattern := regexp.MustCompile(`^[0-9a-f]{40}$`)
+	if strings.TrimSpace(format.String()) == "sha256" {
+		oidPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	}
 	ids, branches := map[string]bool{}, map[string]bool{}
 	for _, entry := range manifest.Worktrees {
@@ -61,11 +68,40 @@ func zapValidateManifest(manifest *ZapWorktreeManifest) error {
 			return zapRefuse("DUPLICATE_WORKTREE", "worktree id %s occurs twice", entry.ID)
 		}
 		ids[entry.ID] = true
-		if !zapOIDPattern.MatchString(entry.HeadOID) || !zapOIDPattern.MatchString(entry.IndexTree) {
-			return zapRefuse("ARTIFACT_CORRUPT", "worktree %s has a malformed head or index object id", entry.ID)
+		if !oidPattern.MatchString(entry.HeadOID) || !oidPattern.MatchString(entry.IndexTree) {
+			return zapRefuse("ARTIFACT_CORRUPT", "worktree %s has a malformed head or index object id for this repository", entry.ID)
+		}
+		if err := zapValidateRelPath("worktree path", entry.Path); err != nil {
+			return err
+		}
+		if len(entry.Files) > zapMaxEntries {
+			return zapRefuse("TOO_MANY_FILES", "%s has more than %d selected files", entry.Path, zapMaxEntries)
+		}
+		names := make([]string, 0, len(entry.Files))
+		for _, file := range entry.Files {
+			if err := zapValidateRelPath("sidecar path", file.Path); err != nil {
+				return err
+			}
+			switch file.Mode {
+			case "100644", "100755", "120000":
+			default:
+				return zapRefuse("ARTIFACT_CORRUPT", "%s has unsupported file mode %q", file.Path, file.Mode)
+			}
+			if file.Mode == "120000" && strings.ContainsRune(file.Target, 0) {
+				return zapRefuse("UNSAFE_PATH", "symlink target %q", file.Target)
+			}
+			names = append(names, file.Path)
+		}
+		if err := zapRefuseNameCollisions(entry.Path, names); err != nil {
+			return err
+		}
+		for _, absent := range entry.Absent {
+			if err := zapValidateRelPath("absent path", absent); err != nil {
+				return err
+			}
 		}
 		if entry.Branch != "" {
-			if !zapValidBranch(entry.Branch) {
+			if _, err := runZapGit(ctx, repoRoot, "check-ref-format", "--branch", entry.Branch); err != nil || entry.Branch == "HEAD" {
 				return zapRefuse("ARTIFACT_CORRUPT", "worktree %s has an invalid branch name", entry.ID)
 			}
 			if branches[entry.Branch] {
@@ -77,29 +113,6 @@ func zapValidateManifest(manifest *ZapWorktreeManifest) error {
 	return nil
 }
 
-func zapValidBranch(branch string) bool {
-	if branch == "" || strings.HasPrefix(branch, "-") || strings.ContainsAny(branch, "\x00\r\n\t ") {
-		return false
-	}
-	ref := zapBranchRef(branch)
-	if len(ref) >= 256 || strings.HasPrefix(ref, "/") || strings.HasSuffix(ref, "/") ||
-		strings.HasSuffix(ref, ".lock") || strings.Contains(ref, "//") ||
-		strings.Contains(ref, "@{") || strings.Contains(ref, "..") {
-		return false
-	}
-	for _, part := range strings.Split(ref, "/") {
-		if part == "" || part == "@" || strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".lock") || strings.EqualFold(part, ".git") {
-			return false
-		}
-	}
-	for _, r := range ref {
-		if r < 0x20 || r == 0x7f || strings.ContainsRune("~^:?*[", r) {
-			return false
-		}
-	}
-	return true
-}
-
 // ZapUsageError builds a typed usage refusal the command layer reports.
 func ZapUsageError(detail string) error {
 	return &zapActionRequired{Code: "USAGE", Detail: detail}
@@ -109,6 +122,12 @@ func ZapUsageError(detail string) error {
 func ZapActionRequired(err error) bool {
 	var refusal *zapActionRequired
 	return errors.As(err, &refusal)
+}
+
+// ZapUsage reports whether a typed refusal is a command-line usage error.
+func ZapUsage(err error) bool {
+	var refusal *zapActionRequired
+	return errors.As(err, &refusal) && refusal.Code == "USAGE"
 }
 
 const (

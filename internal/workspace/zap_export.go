@@ -228,14 +228,13 @@ func zapRefuseAMQRootWorktree(worktree string) error {
 // the export scope: the codec never carries the environment's AMQ root
 // storage, .amqrc, or .amq/launch.json, wherever they sit in a worktree.
 func zapMembershipExcluded(path string) bool {
-	if path == ".amqrc" || path == ".amq/launch.json" {
+	if path == ".amqrc" || strings.HasSuffix(path, "/.amqrc") || path == ".amq/launch.json" || strings.HasSuffix(path, "/.amq/launch.json") {
 		return true
 	}
-	if strings.HasPrefix(path, ".agent-mail/") {
-		rel := strings.TrimPrefix(path, ".agent-mail/")
-		if rel == "meta/config.json" || rel == "meta/config.json.lock" ||
-			rel == "bridge/identity" || rel == "bridge/host-id" ||
-			strings.HasPrefix(rel, "agents/") {
+	components := strings.Split(path, "/")
+	for i, component := range components {
+		if component == "meta" && i+1 < len(components) && (components[i+1] == "config.json" || components[i+1] == "config.json.lock") ||
+			component == "agents" || component == "bridge" && i+1 < len(components) && (components[i+1] == "trusted") {
 			return true
 		}
 	}
@@ -482,21 +481,19 @@ func zapCollectFiles(ctx context.Context, worktree string, entry *ZapWorktreeEnt
 // zapRefuseNameCollisions refuses two selected paths that the destination
 // filesystem could not tell apart: case folding or Unicode normalization.
 func zapRefuseNameCollisions(worktree string, names []string) error {
-	type fold struct {
-		lower string
-		nfc   string
-		nfd   string
-	}
-	seen := map[fold]string{}
+	seen := map[string]string{}
 	for _, name := range names {
-		lower := strings.ToLower(name)
-		key := fold{
-			lower: lower,
-			nfc:   normNFC(lower),
-			nfd:   normNFD(lower),
+		parts := strings.Split(name, "/")
+		for i := range parts {
+			parts[i] = normNFC(strings.ToLower(parts[i]))
 		}
-		if first, ok := seen[key]; ok && first != name {
-			return zapRefuse("NAME_COLLISION", "%s: %s and %s are not distinguishable on the destination filesystem", worktree, first, name)
+		key := strings.Join(parts, "/")
+		for other, first := range seen {
+			overlap := key == other || strings.HasPrefix(key, other+"/") || strings.HasPrefix(other, key+"/")
+			exactPrefix := strings.HasPrefix(name, first+"/") || strings.HasPrefix(first, name+"/")
+			if overlap && name != first && !exactPrefix {
+				return zapRefuse("NAME_COLLISION", "%s: %s and %s are not distinguishable on the destination filesystem", worktree, first, name)
+			}
 		}
 		seen[key] = name
 	}
@@ -887,11 +884,9 @@ func zapWriteArtifact(path string, manifest *ZapWorktreeManifest, bundle []byte,
 	return nil
 }
 
-// normNFC and normNFD normalize one path for the destination-filesystem
-// collision check.
+// normNFC normalizes one path for the destination-filesystem collision
+// check: NFC and NFD names are indistinguishable on common macOS filesystems.
 func normNFC(s string) string { return norm.NFC.String(s) }
-
-func normNFD(s string) string { return norm.NFD.String(s) }
 
 // zapRefuseSymlinkAncestor refuses any collected path whose parent chain
 // contains a symlink: the working bytes would be read through it.
