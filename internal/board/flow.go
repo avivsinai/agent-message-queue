@@ -531,12 +531,18 @@ func unresolvedTrailerWords(it Item, in Input) string {
 	}
 	// Do not consult in.Known here: CommitState retains statuses across
 	// acquisitions, so a bead removed by the latest complete read can remain
-	// known. A resolved trailer has already joined the bead's card above.
+	// known. Current BeadIDs distinguishes an existing but contested bead
+	// (which correctly stays on its own PR card) from positive absence.
 	complete := false
 	for _, nr := range in.Results {
-		if nr.Name == "beads" && beadsComplete(nr.Result) {
+		if nr.Name != "beads" {
+			continue
+		}
+		if nr.Result.BeadIDs[ref.ID] != "" {
+			return ""
+		}
+		if beadsComplete(nr.Result) {
 			complete = true
-			break
 		}
 	}
 	if !complete {
