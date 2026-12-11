@@ -17,6 +17,7 @@ const (
 	piFirstInputTimeout = 5 * time.Second
 	piFirstInputPoll    = 50 * time.Millisecond
 	piTmuxProbeTimeout  = 500 * time.Millisecond
+	piTmuxWaitDelay     = 100 * time.Millisecond
 )
 
 // waitForPiFirstInput gives a newly exec'd Pi time to draw its editor before
@@ -36,8 +37,12 @@ func (cfg *wakeConfig) waitForPiFirstInput() bool {
 		probe = cfg.piInputPromptReady
 	}
 	deadline := time.Now().Add(timeout)
+	var probeErr error
 	for {
-		ready, _ := probe()
+		ready, err := probe()
+		if err != nil {
+			probeErr = err
+		}
 		if ready {
 			cfg.piInputSettled = true
 			return true
@@ -45,7 +50,11 @@ func (cfg *wakeConfig) waitForPiFirstInput() bool {
 		remaining := time.Until(deadline)
 		if remaining <= 0 {
 			cfg.piInputSettled = true
-			_ = writeWakeDiagnostic(cfg, "amq wake: pi input was not ready within %s; using terminal doorbell\n", timeout)
+			reason := ""
+			if probeErr != nil {
+				reason = fmt.Sprintf(": %v", probeErr)
+			}
+			_ = writeWakeDiagnostic(cfg, "amq wake: pi input was not ready within %s%s; using terminal doorbell\n", timeout, reason)
 			return true
 		}
 		wait := min(remaining, piFirstInputPoll)
@@ -68,11 +77,20 @@ func (cfg *wakeConfig) waitForPiFirstInput() bool {
 func (cfg *wakeConfig) piInputPromptReady() (bool, error) {
 	live := cfg.piBridgeInspectLiveness(time.Now())
 	if live.State == piBridgeLivenessLive && live.Doorbell {
-		status, detail := inspectPiBridgeProcessAlive(piBridgeProcessID{PID: live.PID, ProcessStart: live.ProcessStart})
-		if status == piBridgeProcessAlive {
-			return true, nil
+		proc := piBridgeProcessID{PID: live.PID, ProcessStart: live.ProcessStart}
+		if status, _ := inspectPiBridgeProcessAlive(proc); status == piBridgeProcessAlive {
+			var proofErr error
+			if cfg.wakeOwner != nil {
+				if cfg.piBridgeOwnerProof != nil {
+					proofErr = cfg.piBridgeOwnerProof(live.PID)
+				} else {
+					proofErr = piBridgeOwnerProofCheck(proc, cfg.wakeOwner)
+				}
+			}
+			if proofErr == nil {
+				return true, nil
+			}
 		}
-		return false, fmt.Errorf("pi ready bridge process is not confirmed: %s", detail)
 	}
 	return readPiTmuxInputPrompt(cfg.terminalTTY)
 }
@@ -85,7 +103,7 @@ func readPiTmuxInputPrompt(expectedTTY string) (bool, error) {
 	if pane == "" {
 		return false, fmt.Errorf("tmux pane is not named")
 	}
-	if pane[0] != '%' || strings.Trim(pane[1:], "0123456789") != "" {
+	if len(pane) < 2 || pane[0] != '%' || strings.Trim(pane[1:], "0123456789") != "" {
 		return false, fmt.Errorf("tmux pane id is invalid")
 	}
 	if expectedTTY == "" {
@@ -93,18 +111,24 @@ func readPiTmuxInputPrompt(expectedTTY string) (bool, error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), piTmuxProbeTimeout)
 	defer cancel()
-	tty, err := exec.CommandContext(ctx, "tmux", "display-message", "-p", "-t", pane, "#{pane_tty}").Output()
+	tty, err := runPiTmuxCommand(ctx, "display-message", "-p", "-t", pane, "#{pane_tty}")
 	if err != nil {
 		return false, fmt.Errorf("read tmux pane terminal: %w", err)
 	}
 	if strings.TrimSpace(string(tty)) != expectedTTY {
 		return false, fmt.Errorf("tmux pane terminal does not match the wake")
 	}
-	text, err := exec.CommandContext(ctx, "tmux", "capture-pane", "-p", "-t", pane).Output()
+	text, err := runPiTmuxCommand(ctx, "capture-pane", "-p", "-t", pane)
 	if err != nil {
 		return false, fmt.Errorf("read tmux pane text: %w", err)
 	}
 	return piInputPromptVisible(string(text)), nil
+}
+
+func runPiTmuxCommand(ctx context.Context, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "tmux", args...)
+	cmd.WaitDelay = piTmuxWaitDelay
+	return cmd.Output()
 }
 
 func piInputPromptVisible(text string) bool {

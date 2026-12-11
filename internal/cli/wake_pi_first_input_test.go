@@ -86,11 +86,11 @@ func TestWakePiNeverReadyFallsBackAndReRings(t *testing.T) {
 	if got := h.rings(); got != 1 {
 		t.Fatalf("fallback doorbells = %d, want 1", got)
 	}
-	if !strings.Contains(stderr, "pi input was not ready within 20ms; using terminal doorbell") {
+	if !strings.Contains(stderr, "pi input was not ready within 20ms: pane read failed; using terminal doorbell") {
 		t.Fatalf("fallback diagnostic = %q", stderr)
 	}
 	h.advance(3 * time.Minute)
-	h.scan(h.cfg)
+	stderr += captureWakeStderr(t, func() { h.scan(h.cfg) })
 	if got := h.rings(); got != 1 {
 		t.Fatalf("never-ready re-rings = %d, want 1", got)
 	}
@@ -101,6 +101,110 @@ func TestWakePiNeverReadyFallsBackAndReRings(t *testing.T) {
 	}
 	if got := strings.Count(stderr, "pi input was not ready within"); got != 1 {
 		t.Fatalf("fallback diagnostics = %d, want one", got)
+	}
+}
+
+func TestPiFirstInputWaitRunsOnlyOnce(t *testing.T) {
+	calls := 0
+	cfg := &wakeConfig{
+		harness: harness.Pi, injectMode: wakeInjectModePaste, wakeOwner: &wakeOwner{},
+		terminalTTY:  "/dev/ttys-pi-test",
+		piInputProbe: func() (bool, error) { calls++; return true, nil },
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		if !cfg.waitForPiFirstInput() {
+			t.Fatalf("attempt %d refused input", attempt+1)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("readiness probes across repeated waits = %d, want 1", calls)
+	}
+}
+
+func TestPiFirstInputWaitGate(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		harness string
+		mode    string
+		owner   bool
+		tty     string
+		waits   bool
+	}{
+		{name: "pi paste owner bound", harness: harness.Pi, mode: wakeInjectModePaste, owner: true, tty: "/dev/ttys-pi-test", waits: true},
+		{name: "other harness", harness: harness.Codex, mode: wakeInjectModePaste, owner: true, tty: "/dev/ttys-pi-test"},
+		{name: "raw mode", harness: harness.Pi, mode: wakeInjectModeRaw, owner: true, tty: "/dev/ttys-pi-test"},
+		{name: "no owner", harness: harness.Pi, mode: wakeInjectModePaste, tty: "/dev/ttys-pi-test"},
+		{name: "no bound tty", harness: harness.Pi, mode: wakeInjectModePaste, owner: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			calls := 0
+			cfg := &wakeConfig{harness: test.harness, injectMode: test.mode, terminalTTY: test.tty, piInputProbe: func() (bool, error) {
+				calls++
+				return true, nil
+			}}
+			if test.owner {
+				cfg.wakeOwner = &wakeOwner{}
+			}
+			if !cfg.waitForPiFirstInput() {
+				t.Fatal("ready gate refused input")
+			}
+			want := 0
+			if test.waits {
+				want = 1
+			}
+			if calls != want {
+				t.Fatalf("readiness probes = %d, want %d", calls, want)
+			}
+		})
+	}
+}
+
+func TestPiFirstInputWaitStopsWithWake(t *testing.T) {
+	stop := make(chan struct{})
+	cfg := &wakeConfig{
+		harness: harness.Pi, injectMode: wakeInjectModePaste, wakeOwner: &wakeOwner{},
+		terminalTTY: "/dev/ttys-pi-test", controlStop: stop, piInputWait: time.Hour,
+		piInputProbe: func() (bool, error) { return false, nil },
+	}
+	time.AfterFunc(20*time.Millisecond, func() { close(stop) })
+	started := time.Now()
+	if cfg.waitForPiFirstInput() {
+		t.Fatal("stopped wake continued with input")
+	}
+	if elapsed := time.Since(started); elapsed > time.Second {
+		t.Fatalf("stop during readiness wait took %s", elapsed)
+	}
+}
+
+func TestPiTmuxProbeBoundsHungCommand(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "tmux"), []byte("#!/bin/sh\nsleep 2\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMUX", "socket,1,0")
+	t.Setenv("TMUX_PANE", "%42")
+	started := time.Now()
+	ready, err := readPiTmuxInputPrompt("/dev/ttys-pi-test")
+	if err == nil || ready {
+		t.Fatalf("hung tmux: ready=%v err=%v", ready, err)
+	}
+	if elapsed := time.Since(started); elapsed > 1500*time.Millisecond {
+		t.Fatalf("hung tmux probe took %s", elapsed)
+	}
+}
+
+func TestPiTmuxPaneIDRequiresDigits(t *testing.T) {
+	calls := installStaticPiTmux(t, "/dev/ttys-pi-test", "ready")
+	for _, pane := range []string{"%", "%x", "%4x"} {
+		t.Setenv("TMUX_PANE", pane)
+		ready, err := readPiTmuxInputPrompt("/dev/ttys-pi-test")
+		if err == nil || ready {
+			t.Fatalf("pane %q: ready=%v err=%v", pane, ready, err)
+		}
+	}
+	if got := readPiTmuxCalls(t, calls); got != 0 {
+		t.Fatalf("invalid pane IDs ran %d captures", got)
 	}
 }
 
@@ -120,6 +224,45 @@ func TestPiInputPromptVisible(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			if got := piInputPromptVisible(test.text); got != test.want {
 				t.Fatalf("piInputPromptVisible() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPiBridgeReadinessFailureFallsBackToPane(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		processStart string
+	}{
+		{name: "owner proof failed"},
+		{name: "process identity changed", processStart: "different-process"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			tty := "/dev/ttys-pi-test"
+			calls := installStaticPiTmux(t, tty, "────────────────────\n\n────────────────────\n~/project\n0.0%/200000(auto)  model-id\n")
+			proofCalls := 0
+			cfg := &wakeConfig{
+				wakeOwner: &wakeOwner{}, terminalTTY: tty,
+				piBridgeOwnerProof: func(pid int) error {
+					proofCalls++
+					return errors.New("bridge owner does not match")
+				},
+				piBridgeLivenessRead: func(time.Time) (wakePiBridgeLiveness, bool) {
+					return wakePiBridgeLiveness{
+						PID: os.Getpid(), ProcessStart: test.processStart,
+						Generation: "generation", Surface: "tui", Doorbell: true,
+					}, true
+				},
+			}
+			ready, err := cfg.piInputPromptReady()
+			if err != nil || !ready {
+				t.Fatalf("tmux fallback: ready=%v err=%v", ready, err)
+			}
+			if got := readPiTmuxCalls(t, calls); got != 1 {
+				t.Fatalf("tmux fallback reads = %d, want 1", got)
+			}
+			if test.processStart == "" && proofCalls != 1 {
+				t.Fatalf("owner proof calls = %d, want 1", proofCalls)
 			}
 		})
 	}
