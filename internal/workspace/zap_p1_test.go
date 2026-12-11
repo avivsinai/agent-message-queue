@@ -233,7 +233,7 @@ func TestZapImportRestoresBranchAndRefusesCheckoutElsewhere(t *testing.T) {
 	if out := zapGit(t, repo, "-C", repo, "branch", "-D", branch); strings.Contains(out, "error") {
 		t.Fatalf("delete branch: %s", out)
 	}
-	if _, err := ZapWorktreeImport(ctx, repo, artifact, nil, nil); err != nil {
+	if _, err := ZapWorktreeImport(ctx, repo, artifact, nil, map[string]string{manifest.Worktrees[0].ID: "branched"}); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	if out := zapGit(t, repo, "-C", repo, "rev-parse", "--verify", "refs/heads/"+branch); strings.TrimSpace(out) == "" {
@@ -300,7 +300,7 @@ func TestZapImportKeepsExecBitFromWorkingFile(t *testing.T) {
 	if _, err := runZapGit(ctx, repo, "init", "-q", "-b", "main", dest); err != nil {
 		t.Fatalf("init: %v", err)
 	}
-	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, nil); err != nil {
+	if _, err := ZapWorktreeImport(ctx, dest, artifact, nil, map[string]string{manifest.Worktrees[0].ID: "exec"}); err != nil {
 		t.Fatalf("import: %v", err)
 	}
 	info, err := os.Stat(filepath.Join(dest, "exec", "tool.sh"))

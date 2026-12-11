@@ -71,6 +71,30 @@ func TestWatchDirectoriesFlatTracksAndNewSeats(t *testing.T) {
 	}
 }
 
+// Fleet regression: creating an absent wake marker must reach its mailbox's
+// existing parent watch rather than disappear into an optional missing path.
+func TestWatchDirectoriesAbsentDialogUsesExistingMailbox(t *testing.T) {
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	mailbox := filepath.Join(base, "agents", "lead")
+	if err := os.MkdirAll(filepath.Join(mailbox, "inbox", "new"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	state := board.Snapshot{BaseRoot: base, Input: board.Input{Results: []board.NamedResult{{Name: "amq", Result: board.Result{
+		AMQ:    &board.AMQContext{Sessions: []board.SessionInfo{{Path: base}}},
+		Roster: []board.RosterEntry{{Handle: "lead", ValidHandle: true}},
+	}}}}}
+	dirs, err := WatchDirectories(state, boardContext{BaseRoot: base, Root: base}, "/store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !dirs.Mailboxes[mailbox] || !slices.Contains(dirs.Paths, mailbox) || slices.Contains(dirs.Paths, filepath.Join(mailbox, ".wake.dialog")) {
+		t.Fatalf("absent marker watch paths = %v, mailbox membership = %v", dirs.Paths, dirs.Mailboxes)
+	}
+}
+
 func TestWatchDirectoriesRefusesUnknownAndDetachedMailboxes(t *testing.T) {
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {

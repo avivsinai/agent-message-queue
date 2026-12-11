@@ -1102,18 +1102,27 @@ func cleanTitle(s string) string {
 // including newlines and escape sequences, become "?", so source text can
 // neither move the cursor nor forge a line such as a command.
 func clean(s string) string {
-	if !hasControl(s) {
+	if !hasDisplayControl(s) {
 		return s
 	}
 	var b strings.Builder
 	for _, r := range s {
-		if isControl(r) {
+		if isDisplayControl(r) {
 			b.WriteByte('?')
 			continue
 		}
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+func hasDisplayControl(s string) bool {
+	for _, r := range s {
+		if isDisplayControl(r) {
+			return true
+		}
+	}
+	return false
 }
 
 func seconds(s float64) time.Duration { return time.Duration(s * float64(time.Second)) }
