@@ -59,14 +59,16 @@ exec sleep 30
 		t.Skip("script(1) is unavailable")
 	}
 	// The pair must hit its 1 s timeout: the transport never answers.
+	// The pair must hit its 1 s timeout: the transport never answers. The
+	// command line stays unquoted: util-linux script -c passes it to sh -c
+	// verbatim, and the fixture paths hold no shell metacharacters.
 	outer := fmt.Sprintf("%s peer pair --root %s --dial linux --allow-in codex --remote-allow-in claude --remote-root %s --remote-bin %s --timeout 1s -- %s; rc=$?; echo RC=$rc; stty -a < /dev/tty",
 		bin, local, remote, bin, inner)
-	outer = "'" + replaceAll(outer, "'", `'\''`) + "'"
 	var cmd *exec.Cmd
 	if runtime.GOOS == "linux" {
 		cmd = exec.Command(scriptBin, "-q", "-e", "-c", outer, "/dev/null")
 	} else {
-		cmd = exec.Command(scriptBin, "-q", "/dev/null", "sh", "-c", outer[1:len(outer)-1])
+		cmd = exec.Command(scriptBin, "-q", "/dev/null", "sh", "-c", outer)
 	}
 	outputPipe, err := cmd.StdoutPipe()
 	if err != nil {
