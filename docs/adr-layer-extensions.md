@@ -161,7 +161,10 @@ repository, session, state, subject digest, lead, coders, and creation time.
 The same action keeps its generated fleet under
 `<hub>/<session>/extensions/teams/fleet.json`. Neither file stores Mission.
 Mission belongs to the first owner-to-lead message, whose result is retained
-by the owner-action journal.
+by the owner-action journal. A post-launch refusal that proves the lead is
+absent closes the exact launch generation and removes this action's generated
+fleet and declarations before its terminal `launch undone` result; it does not
+create the shared Team record.
 
 The `claude-adoption` layer stores one schema-1 `<native-UUID>.json` source
 record per live-bound source handle, with mode `0600`. It holds source process,

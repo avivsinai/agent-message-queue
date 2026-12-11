@@ -35,8 +35,10 @@ New team is the owner-only, one-Start team/session creation view. It requires
 user-owned `team.roots`. After committed launch and a fresh real child-roster
 check, it sends Mission as `user` through the shared inner owner-delivery helper
 in the authenticated child. `team.create` owns replay; a saved Mission ID never
-sends again. Missing leads, ambiguous coordinators, and unnamed coordinator
-sessions fail without guessing a route. The shared record lives at
+sends again. A proven missing lead after launch closes that exact generation,
+removes only action-created files, and ends as `launch undone`; failed
+compensation resumes under the same action. Ambiguous coordinators and unnamed
+coordinator sessions fail without guessing a route. The shared record lives at
 `extensions/amq-team/teams/<name>.json` and excludes Mission. Second confirmation
 appears only for a real native launch choice. An in-flight or uncertain mutation
 is indeterminate and must not be blindly retried. See

@@ -39,6 +39,7 @@ const (
 	teamApplied         = "applied"
 	teamMissionSending  = "mission-sending"
 	teamMissionSent     = "mission-sent"
+	teamCompensating    = "compensating"
 	teamComplete        = "complete"
 	teamRefused         = "refused"
 
@@ -66,6 +67,7 @@ type teamCreatePlan struct {
 	DeclarationFiles      []teamDeclarationFileState   `json:"declaration_files,omitempty"`
 	DeclarationDirCreated bool                         `json:"declaration_dir_created,omitempty"`
 	SubjectDigest         string                       `json:"subject_digest,omitempty"`
+	LaunchGeneration      string                       `json:"launch_generation,omitempty"`
 	Choices               []board.TeamCreateChoice     `json:"choices,omitempty"`
 	Mission               board.AnswerResult           `json:"mission,omitempty"`
 }
@@ -91,6 +93,7 @@ var teamStateChoicePolicy = map[string]teamChoicePolicy{
 	teamApplied:              teamChoicesNone,
 	teamMissionSending:       teamChoicesNone,
 	teamMissionSent:          teamChoicesNone,
+	teamCompensating:         teamChoicesNone,
 	teamComplete:             teamChoicesNone,
 	teamRefused:              teamChoicesNone,
 }
@@ -105,6 +108,7 @@ type teamCreateOperations struct {
 	prepare            func(context.Context, launchapi.PrepareRequestV1) (launchapi.PrepareResultV1, error)
 	apply              func(context.Context, launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error)
 	exec               ownerCommandFunc
+	closeRunner        board.Runner
 	afterSessionCreate func()
 	beforeSetupApply   func()
 	beforeMission      func()
@@ -600,7 +604,7 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 	if record.State == teamLaunchPrepared || record.State == teamLaunchAborting {
 		return runTeamLaunch(ctx, store, env, record, q, plan, operations)
 	}
-	if record.State == teamApplied || record.State == teamMissionSent {
+	if record.State == teamApplied || record.State == teamMissionSent || record.State == teamCompensating {
 		return runTeamMission(ctx, store, env, record, q, plan, operations)
 	}
 	return teamIndeterminate(result, store, plan.Request, record.State, "unknown team progress state; inspect the action record before retrying", nil)
@@ -987,6 +991,10 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		!teamRosterMatches(plan, applied.Roster) {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch apply did not confirm a committed result; inspect its journal and session before retrying", err)
 	}
+	if applied.BindingGeneration == "" {
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch committed without a close generation; inspect its journal and session before continuing", nil)
+	}
+	plan.LaunchGeneration = applied.BindingGeneration
 	if !teamHubUnchanged(plan, store) {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch changed the hub roster; inspect the session before sending Mission", nil)
 	}
@@ -1097,6 +1105,9 @@ func committedTeamRecord(plan teamCreatePlan) team.Record {
 
 func runTeamMission(ctx context.Context, store board.Store, env board.Env, record board.OwnerActionRecord, q board.AnswerRequest, plan teamCreatePlan, operations teamCreateOperations) board.AnswerResult {
 	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name}
+	if record.State == teamCompensating {
+		return undoTeamLaunch(ctx, store, env, record, q, plan, operations, record.Result.Reason)
+	}
 	if record.State == teamApplied && operations.beforeMission != nil {
 		operations.beforeMission()
 	}
@@ -1106,9 +1117,11 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	}
 	lead := plan.Request.Name + "-lead"
 	declarations := roster.For(plan.SessionRoot, store.BaseRoot)
-	if declarations.Err() != nil || !declarations.AnyPresent() || !declarations.Declares(lead) {
-		result.Reason = "launch is committed but the team lead is absent from the real child roster; inspect setup and launch before sending Mission"
-		return result
+	if declarations.Err() != nil {
+		return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but the real child roster cannot be read; inspect setup and launch before sending Mission", declarations.Err())
+	}
+	if !declarations.AnyPresent() || !declarations.Declares(lead) {
+		return undoTeamLaunch(ctx, store, env, record, q, plan, operations, "the team lead is absent from the real child roster")
 	}
 	if record.State == teamApplied {
 		if !teamHubUnchanged(plan, store) {

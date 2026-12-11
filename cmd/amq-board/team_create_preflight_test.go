@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -135,10 +136,9 @@ func TestTeamCreateRejectsUnavailableLauncherBeforeReservation(t *testing.T) {
 	}
 }
 
-func TestTeamCreateRefusesMissingRealChildLeadBeforeMission(t *testing.T) {
-	f, q, request, operations := realTeamRecoveryFixture(t)
+func teamOperationsWithoutRealLead(t *testing.T, f teamRealCLIFixture, request board.TeamCreateRequest, operations teamCreateOperations) teamCreateOperations {
+	t.Helper()
 	realApply := operations.apply
-	calls := 0
 	operations.apply = func(ctx context.Context, applyRequest launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
 		applied, err := realApply(ctx, applyRequest)
 		if err != nil {
@@ -164,13 +164,83 @@ func TestTeamCreateRefusesMissingRealChildLeadBeforeMission(t *testing.T) {
 		}
 		return applied, nil
 	}
+	return operations
+}
+
+func teamCloseFakeRunner(t *testing.T, session string) *ownerLaunchFakeRunner {
+	t.Helper()
+	prefix := "amq launch close --session " + session
+	return &ownerLaunchFakeRunner{t: t, replies: map[string][]byte{
+		prefix + " --dry-run --json":                    []byte(`{"schema":"amq/launch-close/v1","session":"` + session + `","generation":"generation-1","dry_run":true,"outcome":"would_close","exit_code":0}`),
+		prefix + " --if-generation generation-1 --json": []byte(`{"schema":"amq/launch-close/v1","session":"` + session + `","dry_run":false,"outcome":"closed","exit_code":0}`),
+	}}
+}
+
+func TestTeamCreateUndoesCommittedLaunchWhenRealChildLeadIsMissing(t *testing.T) {
+	f, q, request, operations := realTeamRecoveryFixture(t)
+	operations = teamOperationsWithoutRealLead(t, f, request, operations)
+	closeRunner := teamCloseFakeRunner(t, request.Name)
+	operations.closeRunner = closeRunner
+	missionCalls := 0
 	operations.exec = func(ctx context.Context, env board.Env, dir string, argv []string, stdin io.Reader) ([]byte, error) {
-		calls++
+		missionCalls++
 		return execPinnedOwnerAMQ(ctx, env, dir, argv, stdin)
 	}
 	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
-	if result.Indeterminate || !strings.Contains(result.Reason, "team lead is absent from the real child roster") || calls != 0 {
-		t.Fatalf("missing child lead result = %+v, Mission calls=%d", result, calls)
+	if result.Indeterminate || result.Outcome != "launch undone" || !strings.Contains(result.Reason, "launch undone: the team lead is absent") || missionCalls != 0 {
+		t.Fatalf("missing child lead compensation = %+v, Mission calls=%d", result, missionCalls)
+	}
+	closePrefix := "amq launch close --session " + request.Name
+	if closeRunner.count(closePrefix, "--dry-run", "--json") != 1 || closeRunner.count(closePrefix, "--if-generation", "generation-1", "--json") != 1 {
+		t.Fatalf("close calls = %v", closeRunner.calls)
+	}
+	if _, err := os.Stat(filepath.Join(f.base, request.Name, "extensions", "teams", "fleet.json")); !os.IsNotExist(err) {
+		t.Fatalf("fleet remains after compensation: %v", err)
+	}
+	for _, name := range append([]string{".amq"}, teamDeclarationPaths...) {
+		if _, err := os.Stat(filepath.Join(f.projects["example"], filepath.FromSlash(name))); !os.IsNotExist(err) {
+			t.Fatalf("compensation left %s: %v", name, err)
+		}
+	}
+	saved, found, err := f.store.LookupOwnerAction(q)
+	if err != nil || !found || saved.State != teamRefused || !saved.Terminal {
+		t.Fatalf("compensated reservation = %+v, found=%t, error=%v", saved, found, err)
+	}
+	records, err := team.List(f.base)
+	if err != nil || len(records) != 0 {
+		t.Fatalf("compensation wrote a Team record: %+v, error=%v", records, err)
+	}
+	replayed := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+	if !replayed.Replayed || replayed.Outcome != "launch undone" || len(closeRunner.calls) != 2 || missionCalls != 0 {
+		t.Fatalf("compensation replay = %+v, close calls=%v, Mission=%d", replayed, closeRunner.calls, missionCalls)
+	}
+}
+
+func TestTeamCreateRetriesFailedLaunchUndo(t *testing.T) {
+	f, q, request, operations := realTeamRecoveryFixture(t)
+	operations = teamOperationsWithoutRealLead(t, f, request, operations)
+	closeRunner := teamCloseFakeRunner(t, request.Name)
+	closePrefix := "amq launch close --session " + request.Name
+	closeRunner.errs = map[string]error{closePrefix + " --dry-run --json": errors.New("close preview unavailable")}
+	operations.closeRunner = closeRunner
+	result := submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+	if !result.Indeterminate || !strings.Contains(result.Reason, "retry this action") || result.CheckThread == "" {
+		t.Fatalf("failed compensation = %+v", result)
+	}
+	saved, found, err := f.store.LookupOwnerAction(q)
+	if err != nil || !found || saved.State != teamCompensating || saved.Terminal {
+		t.Fatalf("failed compensation reservation = %+v, found=%t, error=%v", saved, found, err)
+	}
+	if _, err := os.Stat(filepath.Join(f.base, request.Name, "extensions", "teams", "fleet.json")); err != nil {
+		t.Fatalf("failed close removed the fleet before cleanup: %v", err)
+	}
+	closeRunner.errs = nil
+	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
+	if result.Indeterminate || result.Outcome != "launch undone" || len(closeRunner.calls) != 3 {
+		t.Fatalf("resumed compensation = %+v, close calls=%v", result, closeRunner.calls)
+	}
+	if _, err := os.Stat(filepath.Join(f.base, request.Name, "extensions", "teams", "fleet.json")); !os.IsNotExist(err) {
+		t.Fatalf("resumed compensation left the fleet: %v", err)
 	}
 }
 

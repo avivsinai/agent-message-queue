@@ -361,7 +361,7 @@ func newTeamTestOperations(t *testing.T, base string, capability bool, applyCall
 			}
 			return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
 				SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "applied", Disposition: launchapi.MutationDispositionCommittedV1,
-				Roster: launchapi.RosterDriftV1{Desired: slices.Clone(roster), Present: present}}, nil
+				BindingGeneration: "generation-1", Roster: launchapi.RosterDriftV1{Desired: slices.Clone(roster), Present: present}}, nil
 		},
 	}
 }

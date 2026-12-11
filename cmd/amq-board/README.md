@@ -132,8 +132,9 @@ or trust digests. It uses the existing authenticated `/actions` endpoint.
 
 One Start confirms setup and the exact initial launch trust subject. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`
-root and an available managed launcher. A refusal reserves no action and
-creates no child session. The server then creates the session, previews and
+root and an available managed launcher. An open, closed, or unreadable Team
+record with the requested name also refuses Start. A refusal reserves no action
+and creates no child session. The server then creates the session, previews and
 applies its own fleet through
 `amq setup`, then uses the typed launch Prepare/Apply API. An existing
 declaration for another team is preserved and refused. A different prepared
@@ -165,14 +166,21 @@ points of the engineering quality bar and the complete optional
 delivery and review messages. Its Mission message ID, thread, and recipient
 are retained by the same action, so terminal replay never sends it twice.
 
+If the real child roster proves the lead is absent after launch, the action
+does not send Mission. It closes that exact launch generation, removes the
+generated fleet and only the declaration files this action created, and ends
+with `launch undone`. A failed compensation is indeterminate; retrying the same
+action resumes the close and cleanup without launching or sending Mission.
+
 The shared Team record is `extensions/amq-team/teams/<name>.json`, with
 schema, repository, session, subject digest, lead, coders, and creation time.
 Mission is never stored there. The hub roster is not changed.
 
 The durable stages are session-created, setup-preview, setup-applied,
-launch-prepared, applied, and complete. Each has an explicit in-flight state
-for mutation. An interrupted or uncertain mutation is indeterminate and is
-not re-executed automatically. A terminal replay returns the saved result
+launch-prepared, applied, compensating, and complete. Each mutation has an
+explicit in-flight state. An interrupted or uncertain mutation is indeterminate
+and is not re-executed automatically. Only the compensating stage resumes its
+own idempotent close and exact-file cleanup. A terminal replay returns the saved result
 without creating seats or resending Mission. Inspect the exact session, setup,
 launch journal, outbox, and owner-action record before recovering an
 indeterminate action.
@@ -181,8 +189,8 @@ Continue a saved, non-inflight stage by sending the exact original payload with
 the same action ID. A new ID does not continue the attempt: once
 `<hub>/<team>` exists, it is refused as an existing team. Before Mission starts,
 the result names the failed step but has no lead-thread command because that
-thread does not exist yet. `check_thread` appears only for `mission-sending` and
-later stages.
+thread does not exist yet. `check_thread` appears for launch compensation and
+for `mission-sending` and later stages.
 
 For an abandoned attempt, first prove that launch Apply and Mission did not
 commit. Then remove the child `<hub>/<team>` (which includes

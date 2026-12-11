@@ -848,6 +848,7 @@
     "DeclarationFiles": false,
     "DeclarationDirCreated": false,
     "SubjectDigest": false,
+    "LaunchGeneration": false,
     "Choices": false,
     "Mission": false
   },
