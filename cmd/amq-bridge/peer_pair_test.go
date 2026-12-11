@@ -484,6 +484,15 @@ func TestPeerPairRefusesRemoteTrustDriftWithSameX25519(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "trusted record without peer file",
+			breakTrust: func(t *testing.T, remote string) {
+				t.Helper()
+				if err := os.Remove(filepath.Join(remote, "bridge", "peers", "mac.json")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			bin := buildBridgeBinary(t)

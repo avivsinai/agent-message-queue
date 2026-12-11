@@ -114,7 +114,7 @@ func runPeerPair(args []string) error {
 	// refuse when either side holds a different pin for the other host,
 	// naming the exact per-side remedy.
 	remedy := fmt.Sprintf("amq-bridge peer remove --root %s --host %s --confirm-host %s", *root, host, host)
-	existingLocal, localPinErr := loadLocalPin(*root, host)
+	existingLocal, localPinErr := loadPinState(*root, host)
 	if localPinErr != nil {
 		return localPinErr
 	}
@@ -123,12 +123,12 @@ func runPeerPair(args []string) error {
 	}
 	localPinned := existingLocal != nil
 
-	remoteList, err := runDialCommand(cfg, []string{"peer", "list", "--root", cfg.RemoteRoot}, nil)
+	remoteShow, err := runDialCommand(cfg, []string{"peer", "show", "--root", cfg.RemoteRoot, "--host", localHost}, nil)
 	if err != nil {
-		return fmt.Errorf("remote peer list: %w", err)
+		return fmt.Errorf("remote peer show: %w", err)
 	}
 	remoteRemedy := fmt.Sprintf("amq-bridge peer remove --root %s --host %s --confirm-host %s", cfg.RemoteRoot, localHost, localHost)
-	remotePinned, remotePinMatches, err := parseRemotePin(string(remoteList), localHost, remoteAllow, hex.EncodeToString(localStatic[:]), localRecord, cfg.RemoteRoot)
+	remotePinned, remotePinMatches, err := parseRemotePin(string(remoteShow), localHost, remoteAllow, hex.EncodeToString(localStatic[:]), localRecord, cfg.RemoteRoot)
 	if err != nil {
 		return err
 	}
@@ -193,12 +193,13 @@ func shellQuoteDialArg(arg string) string {
 	return "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
 }
 
-// loadLocalPin reads the local pin for host: trusted record and peer store
-// entry. A nil result means no pin exists. A one-sided pin (trusted record
-// without the peer file, or the reverse) loads as an existing pin that will
-// not match the line, so the rerun refuses with the removal remedy instead
-// of writing a half pin.
-func loadLocalPin(root string, host xferv3.Host) (*pinState, error) {
+// loadPinState reads the complete stored pin for host: trusted record and
+// peer store entry. A nil result means neither half exists. A one-sided pin
+// (trusted record without the peer file, or the reverse) loads as an
+// existing pin that will not match the line, so the rerun refuses with the
+// removal remedy instead of writing a half pin. Read failures other than a
+// missing file propagate instead of becoming a claimed mismatch.
+func loadPinState(root string, host xferv3.Host) (*pinState, error) {
 	trusted, generation, err := bridge.LoadTrusted(root, host.String())
 	trustMissing := errors.Is(err, os.ErrNotExist)
 	if err != nil && !trustMissing {
@@ -245,42 +246,40 @@ func localPinMatches(state *pinState, remoteParsed xferv3.Line, allow string) bo
 		state.peer.X25519Public() == remoteParsed.X25519
 }
 
-// parseRemotePin reads remote `peer list` output for our host. A missing
-// line means the remote has no pin for us. A present line matches only when
-// the complete stored trust equals this run's record: allow list, x25519,
-// trusted signing key, and generation. A peer entry without its trusted
-// record (or an older remote that prints no trust fields) never matches, so
-// a half-written or stale remote pin refuses with the removal remedy.
+// parseRemotePin reads remote `peer show` output for our host. The
+// host=none line means the remote has no pin for us; a partial= line means
+// only one half of the pin exists, which never matches. Otherwise the entry
+// matches only when the complete stored trust equals this run's record:
+// allow list, x25519, trusted signing key, and generation. An older remote
+// without `peer show` fails its command, which blocks pairing until the
+// remote is upgraded or the stale pin is removed there.
 func parseRemotePin(output, localHost, allow, x25519Hex, localRecord, remoteRoot string) (present bool, matches bool, err error) {
+	line := strings.TrimSpace(output)
+	if line == "host=none" {
+		return false, false, nil
+	}
 	_, generation, recordPub, err := bridge.ParsePublicIdentity([]byte(localRecord))
 	if err != nil {
 		return false, false, err
 	}
-	for _, raw := range strings.Split(output, "\n") {
-		line := strings.TrimSpace(raw)
-		if !strings.HasPrefix(line, "host="+localHost+" ") {
-			continue
-		}
-		fields := map[string]string{}
-		for _, field := range strings.Fields(strings.TrimPrefix(line, "host="+localHost+" ")) {
-			key, value, found := strings.Cut(field, "=")
-			if !found {
-				return true, false, fmt.Errorf("remote peer list: unrecognized entry %q", line)
-			}
-			fields[key] = value
-		}
-		if _, found := fields["x25519"]; !found {
-			// An older remote prints no x25519 for its pins: the skew
-			// blocks pairing until the remote is upgraded or the stale
-			// pin is removed there.
-			return true, false, fmt.Errorf("remote peer list: entry %q has no x25519; upgrade the remote amq-bridge, or run amq-bridge peer remove --root %s --host %s --confirm-host %s on the remote", line, remoteRoot, localHost, localHost)
-		}
-		return true, fields["allow_in"] == allow &&
-			fields["x25519"] == x25519Hex &&
-			fields["trusted"] == hex.EncodeToString(recordPub) &&
-			fields["generation"] == generation, nil
+	if !strings.HasPrefix(line, "host="+localHost+" ") {
+		return false, false, fmt.Errorf("remote peer show: unrecognized entry %q", line)
 	}
-	return false, false, nil
+	fields := map[string]string{}
+	for _, field := range strings.Fields(strings.TrimPrefix(line, "host="+localHost+" ")) {
+		key, value, found := strings.Cut(field, "=")
+		if !found {
+			return true, false, fmt.Errorf("remote peer show: unrecognized entry %q", line)
+		}
+		fields[key] = value
+	}
+	if _, partial := fields["partial"]; partial {
+		return true, false, nil
+	}
+	return true, fields["allow_in"] == allow &&
+		fields["x25519"] == x25519Hex &&
+		fields["trusted"] == hex.EncodeToString(recordPub) &&
+		fields["generation"] == generation, nil
 }
 
 func localPairingLine(root string) (string, string, [32]byte, xferv3.Line, error) {

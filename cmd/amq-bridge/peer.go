@@ -14,13 +14,15 @@ import (
 
 func runPeer(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("peer subcommand is required (add, list, remove, line, pair)")
+		return fmt.Errorf("peer subcommand is required (add, list, show, remove, line, pair)")
 	}
 	switch args[0] {
 	case "add":
 		return runPeerAdd(args[1:])
 	case "list":
 		return runPeerList(args[1:])
+	case "show":
+		return runPeerShow(args[1:])
 	case "remove":
 		return runPeerRemove(args[1:])
 	case "line":
@@ -172,11 +174,61 @@ func runPeerList(args []string) error {
 		// the allow list and x25519. A peer file without its trusted record
 		// prints empty fields and never matches.
 		trusted, generation, err := bridge.LoadTrusted(*root, peer.Host().String())
-		if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
 			trusted, generation = nil, ""
+		} else if err != nil {
+			return err
 		}
 		fmt.Printf("host=%s allow_in=%s x25519=%s trusted=%x generation=%s\n", peer.Host().String(), strings.Join(allow, ","), hex.EncodeToString(xPublic[:]), trusted, generation)
 	}
+	return nil
+}
+
+// runPeerShow prints one host's complete stored pin state. Unlike peer
+// list, it sees both halves: a trusted record with no peer file (or the
+// reverse) reports partial=trusted or partial=peer and never a matchable
+// entry, so pairing cannot mistake a half pin for no pin. Read failures
+// other than a missing file propagate.
+func runPeerShow(args []string) error {
+	fs := flag.NewFlagSet("amq-bridge peer show", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	root := fs.String("root", os.Getenv("AM_ROOT"), "local AMQ root")
+	hostFlag := fs.String("host", "", "peer host to inspect")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return fmt.Errorf("unexpected arguments: %s", strings.Join(fs.Args(), " "))
+	}
+	if strings.TrimSpace(*root) == "" {
+		return fmt.Errorf("bridge root is required")
+	}
+	host, err := xferv3.ParseHost(*hostFlag)
+	if err != nil {
+		return err
+	}
+	state, err := loadPinState(*root, host)
+	if err != nil {
+		return err
+	}
+	if state == nil {
+		fmt.Println("host=none")
+		return nil
+	}
+	if state.partial {
+		partial := "peer"
+		if state.trusted != nil {
+			partial = "trusted"
+		}
+		fmt.Printf("host=%s partial=%s\n", host, partial)
+		return nil
+	}
+	allow := make([]string, 0, len(state.peer.AllowIn()))
+	for _, handle := range state.peer.AllowIn() {
+		allow = append(allow, handle.String())
+	}
+	xPublic := state.peer.X25519Public()
+	fmt.Printf("host=%s allow_in=%s x25519=%s trusted=%x generation=%s\n", host, strings.Join(allow, ","), hex.EncodeToString(xPublic[:]), state.trusted, state.generation)
 	return nil
 }
 
