@@ -37,7 +37,7 @@ func TestWithUsageExcludesEventsAfterTheReportClock(t *testing.T) {
 	}
 	mapping := usage.Mapping{{Harness: usage.Claude, ID: "worker"}: {Session: "s1", Handle: "worker"}}
 	rep := usage.Read(usage.Config{Homes: map[string][]string{usage.Claude: {home}}}, now, []string{"/work"}, mapping)
-	view := WithUsage(Model{GeneratedAt: now}, rep, mapping).Usage
+	view := WithUsage(withTestLabelKeyModel(Model{GeneratedAt: now}), rep, mapping).Usage
 	assertEmpty := func(face string, rows []Usage) {
 		t.Helper()
 		for _, row := range rows {

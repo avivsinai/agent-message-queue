@@ -411,7 +411,7 @@ func withUsage(ctx context.Context, m board.Model, env board.Env, st boardusage.
 	rep := read(cfg, env.Now(), roots, mapping)
 	observations := rep.ModelObservations(mapping)
 	if limits != nil {
-		rep = board.WithPlanLimits(rep, <-limits, env.Now())
+		rep = board.WithPlanLimits(env.LabelKey, rep, <-limits, env.Now())
 	}
 	return board.WithUsageModelObservations(m, rep, mapping, observations)
 }

@@ -53,7 +53,7 @@ func TestPlanLimitsGroupsReadAccountsBeforeJoiningObservedStatusline(t *testing.
 	orgHash := usage.RemoteKey("claude", "org-two")
 	remoteHash := usage.RemoteKey("claude", "two\x00org-two")
 	t.Logf("synthetic reader sessions=%+v", rep.Accounts[0].Sessions)
-	got := WithPlanLimits(rep, facts.Result{
+	got := WithPlanLimits(testLabelKey, rep, facts.Result{
 		Windows: []facts.Fact[facts.Window]{{Account: facts.Account{Provider: facts.ProviderClaude, Home: home, TranscriptPath: canonicalTestPath(path)}, Evidence: evidence,
 			Value: facts.Window{Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300), UsedPercent: facts.Some(40.0), ResetsAt: facts.Some(now.Add(time.Hour))}}},
 	}, now)
@@ -92,7 +92,7 @@ func TestPlanLimitsRetainsInactiveAccountUntilReset(t *testing.T) {
 		Evidence: facts.Evidence{Source: "claude-statusline", ObservedAt: now.Add(-45 * time.Minute)},
 		Value: facts.Window{Reported: facts.Present, Kind: facts.Window5h, DurationMinutes: facts.Some[int64](300),
 			UsedPercent: facts.Some(20.0), ResetsAt: facts.Some(now.Add(time.Hour))}}
-	got := WithPlanLimits(rep, facts.Result{Windows: []facts.Fact[facts.Window]{fact}}, now)
+	got := WithPlanLimits(testLabelKey, rep, facts.Result{Windows: []facts.Fact[facts.Window]{fact}}, now)
 	if len(got.Accounts) != 2 {
 		t.Fatalf("historical account was dropped: %+v", got.Accounts)
 	}
@@ -115,7 +115,7 @@ func TestSharedOrganizationDoesNotIdentifyEitherLogin(t *testing.T) {
 	}}}}
 	auth := facts.Fact[facts.Identity]{Account: facts.Account{Provider: facts.ProviderClaude, Home: home, Org: "shared-org"},
 		Evidence: facts.Evidence{ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription, Plan: facts.Some("team")}}
-	got := WithPlanLimits(rep, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
+	got := WithPlanLimits(testLabelKey, rep, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
 	for _, a := range got.Accounts {
 		if a.Kind != usage.KindUnknown || a.Plan != "" {
 			t.Errorf("shared organization assigned %s/%s to %s", a.Kind, a.Plan, a.Key)
@@ -137,7 +137,7 @@ func TestPlanLimitsAccountFieldsReachView(t *testing.T) {
 	}}}
 	auth := facts.Fact[facts.Identity]{Account: facts.Account{Provider: facts.ProviderClaude, Home: "/claude", Org: "org"},
 		Evidence: facts.Evidence{ObservedAt: now}, Value: facts.Identity{Kind: facts.KindSubscription}}
-	projected := WithPlanLimits(rep, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
+	projected := WithPlanLimits(testLabelKey, rep, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
 	view := WithUsage(Model{}, projected, usage.Mapping{}).Usage
 	if view == nil || len(view.Accounts) != 1 {
 		t.Fatalf("view accounts = %+v", view)
@@ -165,12 +165,12 @@ func TestClaudeHomeAccountCarriesSubscriptionAndQuota(t *testing.T) {
 		Windows:    []facts.Fact[facts.Window]{{Account: window, Value: facts.Window{Kind: facts.WindowWeekly, Reported: facts.Present, UsedPercent: facts.Some(95.0), DurationMinutes: facts.Some[int64](10080), ResetsAt: facts.Some(now.Add(time.Hour))}, Evidence: facts.Evidence{ObservedAt: now}}},
 	}
 	t.Run("one observed organization", func(t *testing.T) {
-		got := WithPlanLimits(rep, r, now)
+		got := WithPlanLimits(testLabelKey, rep, r, now)
 		a := got.Accounts[0]
 		if len(got.Accounts) != 1 || a.Key != key || a.Unattributed || a.Kind != usage.KindSubscription || a.Plan != "team" || a.OrgKey != id.Org || a.RemoteKey != "" || !a.Active || a.Label != "Research" || len(a.Limits) != 1 || a.Limits[0].UsedPercent == nil || *a.Limits[0].UsedPercent != 95 {
 			t.Fatalf("home subscription and quota: %+v", a)
 		}
-		view := WithUsage(Model{GeneratedAt: now}, got, nil)
+		view := WithUsage(withTestLabelKeyModel(Model{GeneratedAt: now}), got, nil)
 		if len(accountNearCap(view, now)) != 1 || !strings.Contains(quotaHeadline(view.Usage.Accounts, now), "5% left") {
 			t.Fatal("current weekly allowance missing from first look or floor")
 		}
@@ -185,7 +185,7 @@ func TestClaudeHomeAccountCarriesSubscriptionAndQuota(t *testing.T) {
 		priorWindow.Value.Kind = facts.Window5h
 		priorWindow.Value.DurationMinutes = facts.Some[int64](300)
 		r.Windows = append(r.Windows, priorWindow)
-		got := WithPlanLimits(rep, r, now)
+		got := WithPlanLimits(testLabelKey, rep, r, now)
 		a := got.Accounts[0]
 		if len(got.Accounts) != 1 || a.Key != key || a.Unattributed || a.Kind != usage.KindUnknown || a.Plan != "" || a.OrgKey != "" || !a.Active || !a.LastIdentityAt.Equal(r.Identities[0].Evidence.ObservedAt) || len(a.Limits) != 1 || a.Limits[0].WindowMinutes != 10080 {
 			t.Fatalf("mixed home spend and current login window: %+v", a)
@@ -209,7 +209,7 @@ func TestClaudeHomeAccountCarriesSubscriptionAndQuota(t *testing.T) {
 		report := usage.Read(usage.Config{Homes: map[string][]string{usage.Claude: {dir}}}, now, []string{"/work"}, nil)
 		auth := r.Identities[0]
 		auth.Account.Home = dir
-		joined := WithPlanLimits(report, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
+		joined := WithPlanLimits(testLabelKey, report, facts.Result{Identities: []facts.Fact[facts.Identity]{auth}}, now)
 		a := joined.Accounts[0]
 		if len(joined.Accounts) != 1 || a.RemoteKey == "" || a.OrgKey == auth.Account.Org || a.Kind != usage.KindSubscription || a.KindSource != "home-login" || a.Plan != "team" {
 			t.Fatalf("single owner did not receive compatible home login: %+v", a)
@@ -241,7 +241,7 @@ func TestPiHomeUsesOneKeyForListingAndUsage(t *testing.T) {
 	rep.Accounts = append(rep.Accounts, usage.Account{Harness: usage.Pi, Home: alias,
 		Sessions: []usage.Session{{ID: "one", Provider: "pi", Harness: usage.Pi}}})
 	want := "pi@" + canonicalTestPath(home)
-	rows := WithPlanLimits(rep, facts.Result{}, time.Now()).Accounts
+	rows := WithPlanLimits(testLabelKey, rep, facts.Result{}, time.Now()).Accounts
 	if len(rows) != 1 || rows[0].Key != want || rows[0].Kind != usage.KindInternal || !rows[0].Listed || len(rows[0].Sessions) != 1 {
 		t.Fatalf("one declared pi home with listing and usage expected: %+v", rows)
 	}

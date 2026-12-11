@@ -466,9 +466,9 @@ func TestNotifyNearCapOncePerAccountAndReset(t *testing.T) {
 	var account string
 	var percent float64
 	plan.Projected = func(_ Snapshot, at time.Time) Model {
-		return Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
+		return withTestLabelKeyModel(Model{GeneratedAt: at, PublishedAt: at, Usage: &UsageView{Accounts: []AccountUsage{{
 			Key: account, Active: true, Limits: []usage.Limit{{Kind: "window", Name: "weekly", WindowMinutes: 10080, AsOf: at, UsedPercent: &percent, ResetsAt: &reset}},
-		}}}}
+		}}}})
 	}
 	observe := func(key string, used float64, want int) {
 		t.Helper()

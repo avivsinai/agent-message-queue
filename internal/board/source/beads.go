@@ -154,7 +154,11 @@ func (b Beads) Build(out []byte, runErr error, now time.Time) board.Result {
 	res := board.Result{Status: board.StatusOK, ObservedAt: now, Feeds: beadsFeeds}
 	if runErr != nil {
 		res.ReadFailed = true
-		res.Status, res.Detail = board.StatusDegraded, "bd list failed: "+errLine(runErr)
+		detail := errLine(runErr)
+		if strings.Contains(strings.ToLower(detail), "schema version mismatch") {
+			detail += "; one designated seat must migrate and push the shared tracker; every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"
+		}
+		res.Status, res.Detail = board.StatusDegraded, "bd list failed: "+detail
 		return res
 	}
 	rows, err := parseBeadRows(out)

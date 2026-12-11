@@ -1,10 +1,26 @@
 package board
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
 )
+
+func legacyAccountHomeAliasForTest(provider, home string) string {
+	sum := sha256.Sum256([]byte("container\x00account-home\x00" + provider + "\x00" + home))
+	return provider + "@container:" + hex.EncodeToString(sum[:6])
+}
+
+func TestAccountHomeAliasUsesInstallKey(t *testing.T) {
+	const provider, home = "openai", "/r/private/.codex"
+	first := AccountHomeAlias(testLabelKey, provider, home)
+	second := AccountHomeAlias([]byte("abcdef0123456789abcdef0123456789"), provider, home)
+	if first == second || first == legacyAccountHomeAliasForTest(provider, home) {
+		t.Fatal("account home alias did not use the install key")
+	}
+}
 
 func TestLabelKeyLossRotatesLabelsWithoutUnsaltedFallback(t *testing.T) {
 	const raw = "/r/base-a#message-1"

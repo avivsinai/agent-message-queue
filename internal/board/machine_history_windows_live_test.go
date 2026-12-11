@@ -199,7 +199,7 @@ func TestCostWindowMatchesHistorySelector(t *testing.T) {
 	if !ok || projected == usageView {
 		t.Fatal("JSON returned the source object instead of the public projection")
 	}
-	if !reflect.DeepEqual(projected, publicUsageView(usageView)) {
+	if !reflect.DeepEqual(projected, publicUsageView(testLabelKey, usageView)) {
 		t.Fatal("JSON lost or bypassed the public source facts")
 	}
 	if _, ok := costViewFields(Model{})["usage"]; ok {

@@ -95,13 +95,13 @@ func TestNearCapIncludesWeeklyPlanWindow(t *testing.T) {
 		Key: "claude:/home/.claude", Harness: usage.Claude, Active: true,
 		Limits: []usage.Limit{{Kind: "window", Name: "weekly", UsedPercent: u, WindowMinutes: 10080, ResetsAt: &resets, AsOf: now}},
 	}}}
-	p := accountNearCap(Model{GeneratedAt: now, Usage: view}, now)
+	p := accountNearCap(withTestLabelKeyModel(Model{GeneratedAt: now, Usage: view}), now)
 	if len(p) != 1 || !strings.Contains(p[0].Text, "90%") || !strings.Contains(p[0].Text, "10% left") {
 		t.Fatalf("problems = %+v; want one weekly near-cap problem", p)
 	}
 	view.Accounts[0].Active = false
 	view.Accounts[0].RemoteKey = "an-older-login"
-	if p := accountNearCap(Model{GeneratedAt: now, Usage: view}, now); len(p) != 0 {
+	if p := accountNearCap(withTestLabelKeyModel(Model{GeneratedAt: now, Usage: view}), now); len(p) != 0 {
 		t.Fatalf("inactive account near-cap problems = %+v; want none", p)
 	}
 }

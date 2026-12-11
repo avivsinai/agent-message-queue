@@ -187,5 +187,18 @@ func hasControl(s string) bool {
 	return false
 }
 
-// isControl is the one control-character rule, format.IsControl.
+// isControl is the exact-validation control rule, format.IsControl.
 func isControl(r rune) bool { return format.IsControl(r) }
+
+// isDisplayControl adds invisible formatting characters only to display
+// cleanup. Exact paths and references keep the narrower validation above.
+func isDisplayControl(r rune) bool {
+	if isControl(r) || format.IsBidiControl(r) {
+		return true
+	}
+	switch r {
+	case '\u200b', '\u2060', '\ufeff':
+		return true
+	}
+	return r >= 0xe0000 && r <= 0xe007f
+}

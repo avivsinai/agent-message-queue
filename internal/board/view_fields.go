@@ -74,7 +74,7 @@ func (r DecisionRecord) MarshalJSON() ([]byte, error) {
 func costViewFields(m Model) map[string]any {
 	fields := map[string]any{}
 	if m.Usage != nil {
-		fields["usage"] = publicUsageView(m.Usage)
+		fields["usage"] = publicUsageView(m.labelKey, m.Usage)
 	}
 	if m.MachineHistory != nil || m.MachineHistoryData != nil || m.UsageState == UsageOff {
 		fields["machine_history"] = machineHistoryFields(m)

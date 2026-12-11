@@ -37,7 +37,7 @@ func TestPlanLimitsSplitsPiProvidersAndAppliesDeclarationPrecedence(t *testing.T
 		"internal-gpu:" + remote:        {Kind: usage.KindInternal, Label: "full"},
 		"anthropic@" + canonicalHome:    {Kind: usage.KindMetered, Label: "anthropic"},
 	}}
-	got := WithPlanLimits(r, facts.Result{}, time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC))
+	got := WithPlanLimits(testLabelKey, r, facts.Result{}, time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC))
 	if len(got.Accounts) != 2 {
 		t.Fatalf("accounts=%+v", got.Accounts)
 	}
@@ -80,7 +80,7 @@ func TestPlanLimitsPreservesHomeListingOnOneRepresentative(t *testing.T) {
 			Listed: true, ListedIDs: []string{"one", "two", "residual"},
 			Files: 3, Read: 3,
 		}}}
-		got := WithPlanLimits(rep, facts.Result{}, time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC))
+		got := WithPlanLimits(testLabelKey, rep, facts.Result{}, time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC))
 		var listed int
 		for _, a := range got.Accounts {
 			if a.Listed {
@@ -107,7 +107,7 @@ func TestPlanLimitsRetainsMoneyOnlyCodexAccount(t *testing.T) {
 		Value:    facts.Money{Kind: facts.MoneyCap, LimitID: "codex-extra", Unit: "usd", Amount: facts.Some("5"), Limit: facts.Some("10"), ResetsAt: facts.Some(now.Add(time.Hour))},
 		Evidence: facts.Evidence{ObservedAt: now.Add(-2 * time.Minute)},
 	}
-	got := WithPlanLimits(usage.Report{}, facts.Result{Money: []facts.Fact[facts.Money]{mf}}, now)
+	got := WithPlanLimits(testLabelKey, usage.Report{}, facts.Result{Money: []facts.Fact[facts.Money]{mf}}, now)
 	if len(got.Accounts) != 1 || got.Accounts[0].RemoteKey != remote || got.Accounts[0].Provider != "openai" {
 		t.Fatalf("money-only accounts=%+v", got.Accounts)
 	}
@@ -129,7 +129,7 @@ func TestCodexKeepsUnidentifiedSpendWithItsProvider(t *testing.T) {
 		{ID: "gateway-session", Provider: "gateway", AccountKey: "gateway@" + usage.CanonicalHome(home)},
 		{ID: "openai-session", Provider: "openai", RemoteKey: "named", AccountKey: "openai:named"},
 	}}}}
-	got := WithPlanLimits(rep, facts.Result{}, time.Time{})
+	got := WithPlanLimits(testLabelKey, rep, facts.Result{}, time.Time{})
 	for _, a := range got.Accounts {
 		if len(a.Sessions) == 1 && a.Sessions[0].ID == "gateway-session" {
 			if a.Provider != "gateway" || a.Key != "gateway@"+usage.CanonicalHome(home) || a.Unattributed {
@@ -149,7 +149,7 @@ func TestHomeDeclarationResolvesOnlyOneNamedLogin(t *testing.T) {
 		rep := usage.Report{Accounts: []usage.Account{{Home: home, Harness: usage.Codex, Sessions: accounts[:n]}}, Declared: map[string]usage.AccountConfig{
 			"openai@" + usage.CanonicalHome(home): {Kind: usage.KindInternal, Label: "research"},
 		}}
-		got := WithPlanLimits(rep, facts.Result{}, time.Time{})
+		got := WithPlanLimits(testLabelKey, rep, facts.Result{}, time.Time{})
 		if len(got.Accounts) != n {
 			t.Fatalf("%d named logins yielded %d accounts", n, len(got.Accounts))
 		}
@@ -196,7 +196,7 @@ func TestLoginUsesNewerLimitsAcrossTranscriptAndCollectedHomes(t *testing.T) {
 		{"distinct collected capabilities", []usage.Account{older, {Harness: usage.Codex, Home: h2}}, bothCollected},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := WithPlanLimits(usage.Report{Accounts: tc.homes}, tc.r, now)
+			got := WithPlanLimits(testLabelKey, usage.Report{Accounts: tc.homes}, tc.r, now)
 			named := 0
 			for _, a := range got.Accounts {
 				var credits []string
@@ -247,7 +247,7 @@ func TestTranscriptLimitsFollowTheObservedLogin(t *testing.T) {
 				{Provider: provider, RemoteKey: "first", Limit: first}, {Provider: provider, RemoteKey: "second", Limit: second},
 			},
 		}
-		got := WithPlanLimits(usage.Report{Accounts: []usage.Account{home}}, facts.Result{}, now)
+		got := WithPlanLimits(testLabelKey, usage.Report{Accounts: []usage.Account{home}}, facts.Result{}, now)
 		if len(got.Accounts) != 2 {
 			t.Fatalf("%s: got %d logins, want 2", harness, len(got.Accounts))
 		}
@@ -273,8 +273,8 @@ func TestPartialHomeCoverageReachesEveryProjectedAccount(t *testing.T) {
 			first.RemoteKey, second.RemoteKey = "a", "b"
 		}
 		home := usage.Account{Harness: harness, Home: "/home", Files: 3, Read: 2, Unverified: 1, CoveragePartial: true, Sessions: []usage.Session{first, second}}
-		rep := WithPlanLimits(usage.Report{Now: now, Accounts: []usage.Account{home}}, facts.Result{}, now)
-		view := WithUsage(Model{GeneratedAt: now}, rep, nil)
+		rep := WithPlanLimits(testLabelKey, usage.Report{Now: now, Accounts: []usage.Account{home}}, facts.Result{}, now)
+		view := WithUsage(withTestLabelKeyModel(Model{GeneratedAt: now}), rep, nil)
 		if got := len(view.Usage.Accounts); got != 2 {
 			t.Fatalf("%s: published %d account rows for two measured accounts", harness, got)
 		}

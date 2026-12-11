@@ -127,7 +127,7 @@ func TestFleetByKindSumsToFleetAcrossWindows(t *testing.T) {
 	// Owner acceptance of lf55: the same model on four billing kinds
 	// retains three independent money figures and a tokens-only row.
 	rep.Accounts = append(rep.Accounts, mkHome(t, usage.KindSubscription, 500000, true), mkHome(t, usage.KindUnknown, 150000, false))
-	m := WithUsage(Model{GeneratedAt: now}, rep, nil)
+	m := WithUsage(withTestLabelKeyModel(Model{GeneratedAt: now}), rep, nil)
 	p := buildCostPage(m.Usage, now)
 	if len(p.Models) != 4 {
 		t.Errorf("shared model has %d per-kind rows, want four", len(p.Models))

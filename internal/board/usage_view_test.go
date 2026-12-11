@@ -449,11 +449,11 @@ func TestRenamedPiBuildMeasuredViaRecordedSessionFile(t *testing.T) {
 	if len(badRep.Accounts[0].Sessions) != 1 || badRep.Accounts[0].Sessions[0].Unknown != "pi session version is not verified" {
 		t.Fatalf("session Unknown = %+v, want fixed diagnostic", badRep.Accounts[0].Sessions)
 	}
-	badModel := WithUsage(Model{
+	badModel := WithUsage(withTestLabelKeyModel(Model{
 		GeneratedAt:   now,
 		Conversations: badConvs,
 		Roster:        []RosterSession{{Session: "s1", Agents: []RosterAgent{{RosterEntry: RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true}}}}},
-	}, badRep, badMap)
+	}), badRep, badMap)
 	var textOut, htmlOut strings.Builder
 	if err := WriteText(&textOut, badModel); err != nil {
 		t.Fatal(err)

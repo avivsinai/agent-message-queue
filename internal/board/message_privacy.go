@@ -55,6 +55,10 @@ func PublicProblems(problems []Problem, m Model) []Problem {
 	out := append([]Problem{}, problems...)
 	for i := range out {
 		out[i].Request = publicMessageKey(out[i].Request, m.labelKey)
+		out[i].Account = publicAccountKey(m.labelKey, out[i].Account)
+		if out[i].unattributed && !strings.HasSuffix(out[i].Account, "#unattributed") {
+			out[i].Account += "#unattributed"
+		}
 	}
 	return out
 }

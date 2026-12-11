@@ -17,7 +17,7 @@ const Schema = "amq/board/v3"
 // retained in the private snapshot for Floor evidence.
 func (m Model) MarshalJSON() ([]byte, error) {
 	m = publicPathModel(m)
-	m.Usage = publicUsageView(m.Usage)
+	m.Usage = publicUsageView(m.labelKey, m.Usage)
 	type publicModel Model
 	return json.Marshal(publicModel(m))
 }
