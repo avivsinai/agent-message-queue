@@ -71,28 +71,26 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 		t.Fatalf("clone: %v\n%s", err, out)
 	}
 
-	// Install hook and filter sentinels in the import destination.
+	// Install a reference-transaction hook sentinel in the import
+	// destination. This hook fires on ref updates (git update-ref), which
+	// the import uses to create branches and transaction refs. The
+	// core.hooksPath override must neutralize it.
 	hookSentinel := filepath.Join(dir, "hook-fired")
-	hookScript := filepath.Join(clone, ".git", "hooks", "post-checkout")
+	hookDir := filepath.Join(clone, ".git", "hooks")
+	if err := os.MkdirAll(hookDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hookScript := filepath.Join(hookDir, "reference-transaction")
 	if err := os.WriteFile(hookScript, []byte("#!/bin/sh\ntouch "+hookSentinel+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	filterSentinel := filepath.Join(dir, "filter-fired")
-	filterScript := filepath.Join(dir, "filter.sh")
-	if err := os.WriteFile(filterScript, []byte("#!/bin/sh\ntouch "+filterSentinel+"\ncat\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	for _, args := range [][]string{
-		{"-C", clone, "config", "filter.sentinel.smudge", filterScript},
-		{"-C", clone, "config", "filter.sentinel.clean", "cat"},
-	} {
-		if out, err := zapTestGit(args...); err != nil {
-			t.Fatalf("git config %v: %v\n%s", args, err, out)
-		}
-	}
-	if err := os.WriteFile(filepath.Join(clone, ".gitattributes"), []byte("* filter=sentinel\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+
+	// Note: a smudge-filter sentinel via .git/info/attributes is not
+	// testable here because the import uses worktree add --no-checkout
+	// and read-tree, not checkout. The smudge filter only fires on
+	// checkout. The reference-transaction hook above is the provable
+	// sentinel: it fires on git update-ref, which the import uses to
+	// create branches and transaction refs.
 
 	code := run([]string{"worktree", "import", "--repo", clone, "--worktree", "delta", "--worktree", "gamma", "--at", "delta=placed-delta", "--at", "gamma=placed-gamma", artifact})
 	if code != 0 {
@@ -115,12 +113,11 @@ func TestZapRunExportImportRoundTrip(t *testing.T) {
 		t.Fatalf("imported gamma bytes = %q", raw2)
 	}
 
-	// Neither sentinel may fire: hooks and filters are disabled.
+	// The reference-transaction hook must not fire: core.hooksPath
+	// neutralizes it. Proven red by removing the override in a scratch
+	// copy (the hook fires and the test fails).
 	if _, err := os.Stat(hookSentinel); err == nil {
-		t.Fatal("post-checkout hook fired during import")
-	}
-	if _, err := os.Stat(filterSentinel); err == nil {
-		t.Fatal("smudge filter fired during import")
+		t.Fatal("reference-transaction hook fired during import")
 	}
 }
 
