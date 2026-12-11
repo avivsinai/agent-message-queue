@@ -605,6 +605,8 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 				lead = taskcost.TaskCostResult{Status: taskcost.StatusUnavailable, Reason: modelCostReasonLeadHistoryUnmeasured}
 			case leadKnown:
 				lead = modelCostForSeatSpan(leadSeat.seat, span, mapping, refs, costRows)
+			}
+			if leadKnown && !selfLed {
 				for j, leadSpan := range leadIntervals.Spans {
 					if leadSpan == span && !index.isBad(leadTaskKey, leadSeat) && j < len(leadIntervals.Exclusive) {
 						leadExclusive = leadIntervals.Exclusive[j]

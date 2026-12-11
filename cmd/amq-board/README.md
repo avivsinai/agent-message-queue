@@ -751,11 +751,13 @@ Task JSON carries these facts in `cost`; aggregate rows carry them in
 `accepted_rows`, and optional `cost_kind`. Aggregates add `covered_tasks` and
 `accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
 `no_rows`, `unpriced_rows`, `worker_only`, `not_exclusive`, `partial_coverage`,
-`usage_history_incomplete`, `start_unknown`, `end_unknown`, and
-`takeover_unmeasured`. Cost kind distinguishes `provider-billed`, `catalog
+`usage_history_incomplete`, `start_unknown`, `end_unknown`,
+`takeover_unmeasured`, and `lead_history_unavailable`. Cost kind distinguishes `provider-billed`, `catalog
 estimate`, and `mixed estimates and billed`. A mixed sum is labeled wherever
 it is displayed. An exact-cost read failure makes only cost unavailable; a
-valid published Usage history view remains available.
+valid published Usage history view remains available. Open work stays
+overlapping until a close proves it ended. A later assignment never proves
+abandonment, so later close evidence cannot change an earlier `ok` answer.
 
 Task evidence joins only within its native session root and actual message
 copies. Equal task and message IDs in another session stay separate. Reviews

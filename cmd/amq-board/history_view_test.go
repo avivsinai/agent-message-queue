@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -200,7 +201,12 @@ func TestServeCostReadErrorsKeepPublishedHistoryView(t *testing.T) {
 			})
 			cfg := board.DefaultFileConfig()
 			cfg.Usage.Enabled = true
-			model := testHTTP.cache.load(context.Background(), cfg, t.Logf, func() { t.Error("unexpected stop") })
+			var logs strings.Builder
+			logf := func(format string, args ...any) { _, _ = fmt.Fprintf(&logs, format+"\n", args...) }
+			model := testHTTP.cache.load(context.Background(), cfg, logf, func() { t.Error("unexpected stop") })
+			if !strings.Contains(logs.String(), "task cost history unavailable") {
+				t.Fatalf("cost read failure was not visible in logs: %s", logs.String())
+			}
 			if testHTTP.cache.historySnapshot == nil || testHTTP.cache.historyUnavailable || model.MachineHistory == nil {
 				t.Fatalf("cost error discarded the published history view: snapshot=%+v unavailable=%t model=%+v", testHTTP.cache.historySnapshot, testHTTP.cache.historyUnavailable, model.MachineHistory)
 			}

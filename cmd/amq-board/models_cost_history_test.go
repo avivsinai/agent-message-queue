@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -400,5 +401,18 @@ func TestServeModelsUsesExactCostHistoryWithoutNativeIDs(t *testing.T) {
 	}
 	if strings.Contains(html.String(), modelCostNativeFixture) || strings.Contains(string(encoded), modelCostNativeFixture) {
 		t.Fatal("server exposed a native conversation ID")
+	}
+
+	failedCache := &serveSnapshot{store: &facts, now: func() time.Time { return now }, generation: state.Generation, state: state,
+		history: func() (edge.HistoryViewPersistence, error) {
+			return &historyCostErrorStore{HistoryViewPersistence: historyStore, indexErr: errors.New("cost index unavailable")}, nil
+		}}
+	degraded := failedCache.load(context.Background(), cfg, t.Logf, func() { t.Error("unexpected stop") })
+	if degraded.Models == nil || len(degraded.Models.Models) != 1 {
+		t.Fatalf("degraded server model quality = %#v", degraded.Models)
+	}
+	cost = degraded.Models.Models[0].CostPerAccepted
+	if cost.Status != "unavailable" || cost.Reason != "usage_history_incomplete" {
+		t.Fatalf("failed cost read lost its coverage reason: %#v", cost)
 	}
 }

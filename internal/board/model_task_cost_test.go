@@ -113,6 +113,87 @@ func TestModelTaskCostLabelsMixedEstimatesAndBilled(t *testing.T) {
 	}
 }
 
+func TestModelTaskCostDistinguishesIdleAndUnmappedLead(t *testing.T) {
+	t.Run("mapped lead is idle", func(t *testing.T) {
+		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		history, _ := f.history(t, false)
+		cost := history.Tasks[0].Cost
+		requireModelTaskCostUSD(t, cost, 2)
+		if cost.Status != taskcost.StatusOK || cost.Reason != "" {
+			t.Fatalf("idle lead cost = %#v", cost)
+		}
+	})
+	t.Run("unmapped lead history is unavailable", func(t *testing.T) {
+		f := newModelTaskCostFixture(t)
+		f.task("t-cost", "alpha", "alpha-1", "alpha-lead", 5, 10, 12)
+		f.conversation("alpha", "alpha-1", "native-worker-private")
+		conversations := f.state.Input.Results[0].Result.AMQ.Conversations
+		f.state.Input.Results[0].Result.AMQ.Conversations = nil
+		for _, conversation := range conversations {
+			if conversation.Session != "alpha" || conversation.Handle != "alpha-lead" {
+				f.state.Input.Results[0].Result.AMQ.Conversations = append(f.state.Input.Results[0].Result.AMQ.Conversations, conversation)
+			}
+		}
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		history, _ := f.history(t, false)
+		cost := history.Tasks[0].Cost
+		requireModelTaskCostUSD(t, cost, 2)
+		if cost.Status != taskcost.StatusPartial || cost.Reason != modelCostReasonLeadHistoryUnmeasured {
+			t.Fatalf("unmapped lead cost = %#v", cost)
+		}
+	})
+}
+
+func TestModelTaskCostAggregateLabelsMixedCostKinds(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.task("task-billed", "alpha", "alpha-1", "alpha-lead", 5, 10, 12)
+	f.task("task-estimated", "alpha", "alpha-1", "alpha-lead", 20, 30, 32)
+	f.conversation("alpha", "alpha-1", "native-worker-private")
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	two, three := 2.0, 3.0
+	ref := usage.SessionRef{Harness: "native-harness", ID: "native-worker-private"}
+	f.rows[ref] = append(f.rows[ref],
+		edge.HistoryLine{Session: ref.ID, At: f.at.Add(6 * time.Minute), Counts: edge.HistoryCounts{Cost: &two, CostKind: "provider-billed"}},
+		edge.HistoryLine{Session: ref.ID, At: f.at.Add(25 * time.Minute), Counts: edge.HistoryCounts{Cost: &three, CostKind: "catalog estimate"}})
+	history, _ := f.history(t, false)
+	aggregate := history.Report.Models[0].CostPerAccepted
+	requireModelTaskCostUSD(t, aggregate, 2.5)
+	if aggregate.Status != taskcost.StatusOK || aggregate.CostKind != taskcost.CostKindMixed || aggregate.AcceptedTasks != 2 {
+		t.Fatalf("mixed aggregate = %#v", aggregate)
+	}
+}
+
+func TestModelTaskCostSortsNativeRowsBeforeRangeLookup(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.row("native-worker-private", 8, modelTaskCostPrice(1))
+	f.row("native-worker-private", 11, modelTaskCostPrice(100))
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 7, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := history.Tasks[0].Cost
+	requireModelTaskCostUSD(t, cost, 4)
+	if cost.Status != taskcost.StatusOK || cost.AcceptedRows != 3 {
+		t.Fatalf("unsorted native rows lost cost: %#v", cost)
+	}
+}
+
+func TestModelTaskCostRefusesIncompleteConversationIdentity(t *testing.T) {
+	f := newModelTaskCostFixture(t)
+	f.task("t-cost", "alpha", "alpha-1", "alpha-lead", 5, 10, 12)
+	f.conversation("alpha", "alpha-lead", "native-lead-private")
+	f.state.Input.Results[0].Result.AMQ.Conversations = append(f.state.Input.Results[0].Result.AMQ.Conversations,
+		Conversation{Session: "alpha", Handle: "alpha-1", ID: "native-worker-private", State: "ready"})
+	ref := usage.SessionRef{ID: "native-worker-private"}
+	two := 2.0
+	f.rows[ref] = append(f.rows[ref], edge.HistoryLine{Session: ref.ID, At: f.at.Add(6 * time.Minute), Counts: edge.HistoryCounts{Cost: &two}})
+	f.row("native-lead-private", 7, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	if cost := history.Tasks[0].Cost; cost.USD != nil || cost.Status != taskcost.StatusUnavailable {
+		t.Fatalf("incomplete conversation identity produced cost: %#v", cost)
+	}
+}
+
 func settledModelCostFixture(t *testing.T, session, worker, lead string) *modelTaskCostFixture {
 	t.Helper()
 	f := newModelTaskCostFixture(t)
@@ -248,9 +329,9 @@ func TestModelTaskCostOpenReviewWindow(t *testing.T) {
 	f.row("native-lead", 13, modelTaskCostPrice(100))
 	history, _ := f.history(t, false)
 	y := modelHistoryTasksByID(history.Tasks)["t-y"].Cost
-	requireModelTaskCostUSD(t, y, 102)
-	if y.AcceptedRows != 2 {
-		t.Fatalf("open review poisoned the next task: %#v", y)
+	requireModelTaskCostUSD(t, y, 2)
+	if y.AcceptedRows != 1 || y.Reason != taskcost.ReasonWorkerOnly {
+		t.Fatalf("open review was not kept on its own task: %#v", y)
 	}
 }
 
@@ -268,9 +349,9 @@ func TestModelTaskCostReviewStartsAtFirstDelivery(t *testing.T) {
 	f.row("native-lead", 13, modelTaskCostPrice(100))
 	history, _ := f.history(t, false)
 	y := modelHistoryTasksByID(history.Tasks)["t-y"].Cost
-	requireModelTaskCostUSD(t, y, 102)
-	if y.AcceptedRows != 2 {
-		t.Fatalf("later delivery poisoned the next task: %#v", y)
+	requireModelTaskCostUSD(t, y, 2)
+	if y.AcceptedRows != 1 || y.Reason != taskcost.ReasonWorkerOnly {
+		t.Fatalf("later delivery changed the next task's review coverage: %#v", y)
 	}
 }
 
@@ -663,22 +744,19 @@ func TestModelTaskCostRepeatedDeliveryKeepsKnownIntervals(t *testing.T) {
 	}
 }
 
-func TestModelTaskCostOpenRecordsKeepLaterTasksIndependent(t *testing.T) {
-	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
-	f.event("abandoned-assignment", "alpha", "alpha-lead", "status", 1, map[string]any{"event": "assigned", "task": "t-abandoned"}, "alpha-1")
-	f.event("unreviewed-assignment", "alpha", "alpha-lead", "status", 2, map[string]any{"event": "assigned", "task": "t-unreviewed"}, "alpha-1")
-	f.event("unreviewed-delivery", "alpha", "alpha-1", "handoff", 3, modelHistoryDelivery("t-unreviewed", strings.Repeat("d", 40), "S"), "alpha-lead")
-	f.task("t-next", "alpha", "alpha-1", "alpha-lead", 60, 70, 72)
-	f.row("native-worker-private", 6, modelTaskCostPrice(2))
-	f.row("native-lead-private", 7, modelTaskCostPrice(1))
-	f.row("native-worker-private", 65, modelTaskCostPrice(5))
-	f.row("native-lead-private", 66, modelTaskCostPrice(1))
-	history, _ := f.history(t, false)
-	for id, want := range map[string]float64{"t-cost": 3, "t-next": 6} {
-		cost := modelHistoryTasksByID(history.Tasks)[id].Cost
-		requireModelTaskCostUSD(t, cost, want)
-		if cost.Status != taskcost.StatusOK || cost.Reason != "" {
-			t.Fatalf("open record poisoned %s: %#v", id, cost)
+func TestModelTaskCostOpenOverlapIsStableAtDelivery(t *testing.T) {
+	for _, delivered := range []bool{false, true} {
+		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+		f.event("open-overlap-assignment", "alpha", "alpha-lead", "status", 1, map[string]any{"event": "assigned", "task": "task-open-overlap"}, "alpha-1")
+		if delivered {
+			f.event("open-overlap-delivery", "alpha", "alpha-1", "handoff", 20, modelHistoryDelivery("task-open-overlap", strings.Repeat("e", 40), "S"), "alpha-lead")
+		}
+		f.row("native-worker-private", 3, modelTaskCostPrice(7))
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		history, _ := f.history(t, false)
+		cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+		if cost.USD != nil || cost.Status != taskcost.StatusUnavailable || cost.Reason != taskcost.ReasonNotExclusive {
+			t.Fatalf("open overlap changed after delivery=%t: %#v", delivered, cost)
 		}
 	}
 }
@@ -829,7 +907,7 @@ func TestModelTaskCostDispatchMoveSeparatesSeatTimelines(t *testing.T) {
 	}
 	later := tasks["t-after-move"].Cost
 	requireModelTaskCostUSD(t, later, 4)
-	if later.Status != taskcost.StatusOK || later.Reason != "" {
+	if later.Status != taskcost.StatusPartial || later.Reason != modelCostReasonLeadHistoryUnmeasured {
 		t.Fatalf("previous seat inherited the moved task: %#v", later)
 	}
 }
