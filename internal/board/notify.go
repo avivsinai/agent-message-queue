@@ -194,8 +194,8 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 		}
 		if !stale {
-			for entry := range delivered {
-				problem, opened, ok := retainedDialogNotice(entry, plan.Session, report.Model)
+			for entry, deliveredAt := range delivered {
+				problem, opened, ok := retainedDialogNotice(entry, deliveredAt, plan.Session, report.Model)
 				if !ok {
 					continue
 				}
@@ -420,6 +420,9 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 					// First contact belongs to the seat; its age is not escalation evidence.
 				} else if sentAt.IsZero() || !now.Before(sentAt.Add(plan.Config.ReadyGrace)) {
 					recipients, seatTargeted = plan.Recipients, false
+					if problem.Kind == ProblemSeatSilentOnWork && !slices.Contains(recipients, reservedHuman) {
+						recipients = append(slices.Clone(recipients), reservedHuman)
+					}
 				} else {
 					recipients = nil
 				}
