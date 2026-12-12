@@ -150,7 +150,7 @@ func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeR
 			continue
 		}
 		suffix := strings.TrimPrefix(name, prefix)
-		if suffix == "" || strings.HasPrefix(suffix, "0") {
+		if suffix == "" || strings.HasPrefix(suffix, "0") || strings.IndexFunc(suffix, func(r rune) bool { return r < '0' || r > '9' }) >= 0 {
 			continue
 		}
 		n, err := strconv.Atoi(suffix)

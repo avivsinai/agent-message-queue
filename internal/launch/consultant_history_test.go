@@ -674,6 +674,24 @@ func TestConsultantMailboxHighWaterIncludesLegacy(t *testing.T) {
 	}
 }
 
+func TestConsultantMailboxRejectsNonNumericSuffixes(t *testing.T) {
+	for _, suffix := range []string{"+3", "-3", " 3", "3 ", "٣", "03"} {
+		t.Run(suffix, func(t *testing.T) {
+			root := tmuxTestRoot(t, "collab-lead")
+			if err := os.Mkdir(filepath.Join(root.Base(), "agents", "collab-consultant-"+suffix), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			record, err := consultantMailboxHistory(root, ProjectConfig{DefaultSession: "collab"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if record.ConsultantHighWater != 0 || len(record.ConsultantNs) != 0 {
+				t.Fatalf("noncanonical mailbox changed allocation history: %#v", record)
+			}
+		})
+	}
+}
+
 func TestConsultantMailboxSkipsUnsafeEntries(t *testing.T) {
 	root := tmuxTestRoot(t, "collab-consultant-3")
 	agents := filepath.Join(root.Base(), "agents")
