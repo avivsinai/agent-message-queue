@@ -196,36 +196,52 @@ func retroDeliveryBestOfThree(t *testing.T, state Snapshot, since, now time.Time
 	return best, view
 }
 
-func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
-	small, smallCreated := retroDeliveryScaleSnapshot(t, 1000)
-	smallObservation := small.ModelObservations[0]
-	for i := 0; i < 1000; i++ {
-		smallObservation.At = smallCreated.Add(time.Duration(2*i) * time.Minute)
-		small.ModelObservations = append(small.ModelObservations, smallObservation)
-	}
-	smallElapsed, _ := retroDeliveryBestOfThree(t, small, smallCreated, smallCreated.Add(2010*time.Minute))
-	state, created := retroDeliveryScaleSnapshot(t, 10000)
+// retroDeliveryScaleSnapshot builds n delivered+reviewed tasks split across two
+// sessions; retroDeliveryScaleObservations appends n model observations.
+func retroDeliveryScaleObservations(state *Snapshot, created time.Time, n int) {
 	observation := state.ModelObservations[0]
-	for i := 0; i < 10000; i++ {
+	for i := 0; i < n; i++ {
 		observation.At = created.Add(time.Duration(2*i) * time.Minute)
 		state.ModelObservations = append(state.ModelObservations, observation)
 	}
+}
+
+func TestRetroDelivery10kWithObservationsStaysBounded(t *testing.T) {
+	small, smallCreated := retroDeliveryScaleSnapshot(t, 1000)
+	retroDeliveryScaleObservations(&small, smallCreated, 1000)
+	smallNow := smallCreated.Add(2010 * time.Minute)
+	state, created := retroDeliveryScaleSnapshot(t, 10000)
+	retroDeliveryScaleObservations(&state, created, 10000)
 	period := time.Duration(20010) * time.Minute
 	now := created.Add(period)
 	if view := state.retroRange(created, now, time.Time{}, DefaultConfig()); view.Delivery != nil {
 		t.Fatal("fix-check retro range built unused delivery evidence")
 	}
+	// Deterministic linearity bound: allocations scale with input, not wall
+	// time. The wall-time ratio this replaced flaked on loaded CI runners
+	// (bead kmvs): best-of-3 of a ~15ms 1k read landed a lucky sample while the
+	// ~600ms 10k read was preempted, inflating the ratio past 30 even though
+	// the code is linear (5-run ratios 11-12 both at #2280 b8575f54 and at
+	// main). TotalAlloc is stable to <0.1% across runs and immune to CPU
+	// preemption, so the ratio cannot flake.
+	smallAlloc := measureAllocBytes(func() { small.Retro(smallCreated, smallNow, DefaultConfig()) })
+	alloc := measureAllocBytes(func() { state.Retro(created, now, DefaultConfig()) })
+	if smallAlloc == 0 {
+		smallAlloc = 1
+	}
+	// 10x input must stay near-linear. Observed ratio ~10.5 (1k~12.4MB,
+	// 10k~129MB); 20 leaves 2x headroom while still catching a superlinear
+	// regression (a quadratic path would allocate ~100x).
+	if ratio := float64(alloc) / float64(smallAlloc); ratio >= 20 {
+		t.Fatalf("retro allocation is not near-linear: 1k=%d 10k=%d ratio=%.1f", smallAlloc, alloc, ratio)
+	}
+	t.Logf("retro scale: 1k=%d bytes 10k=%d bytes ratio=%.1f", smallAlloc, alloc, float64(alloc)/float64(smallAlloc))
+	// Keep a generous absolute wall-time sanity cap so a pathological slowdown
+	// is still caught, but without the noisy relative-ratio assertion.
 	elapsed, view := retroDeliveryBestOfThree(t, state, created, now)
 	if elapsed > 5*time.Second {
 		t.Fatalf("10k retro with 10k observations took %s", elapsed)
 	}
-	if smallElapsed == 0 {
-		smallElapsed = time.Nanosecond
-	}
-	if ratio := float64(elapsed) / float64(smallElapsed); ratio >= 30 {
-		t.Fatalf("retro scaling is not near-linear: 1k=%s 10k=%s ratio=%.1f", smallElapsed, elapsed, ratio)
-	}
-	t.Logf("retro scale: 1k=%s 10k=%s ratio=%.1f", smallElapsed, elapsed, float64(elapsed)/float64(smallElapsed))
 	if view.Delivery == nil {
 		t.Fatal("public retro lost delivery evidence")
 	}
