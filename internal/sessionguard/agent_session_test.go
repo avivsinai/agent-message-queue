@@ -2,6 +2,20 @@ package sessionguard
 
 import "testing"
 
+func TestAgentSessionMarkersExactList(t *testing.T) {
+	want := [...]string{
+		"CLAUDE_CODE_SESSION_ID",
+		"CLAUDE_CODE_HOST_SESSION_ID",
+		"CLAUDECODE",
+		"CODEX_THREAD_ID",
+		"AMQ_PI_SESSION_ID",
+		"AMQ_MANAGED_SESSION",
+	}
+	if AgentSessionMarkers != want {
+		t.Fatalf("agent markers = %v, want %v", AgentSessionMarkers, want)
+	}
+}
+
 func TestInAgentSessionRecognizesHarnessMarkers(t *testing.T) {
 	markers := AgentSessionMarkers
 	for _, name := range markers {
