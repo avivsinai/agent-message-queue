@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
-	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 var radarNow = time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
@@ -71,18 +70,50 @@ func TestRecordedPRWithdrawalSuppressesOnlyThatUnreviewedAlert(t *testing.T) {
 	active.ID = "pr-1966"
 	active.Items[0].Ref.ID = "github.com/demo/project#1966"
 	active.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/1966"
-	m := Model{
-		Columns: []ColumnView{{Cards: []Card{withdrawn, active}}},
-		obligations: map[string][]*thread.Obligation{"work/item": {{
-			ClosedBy: &thread.Entry{Kind: format.KindDecision, Labels: []string{"withdrawn"}, Context: map[string]any{
-				format.DispatchFinish:      "gh-2256",
-				format.DispatchPullRequest: "demo/project#2256",
-			}},
-		}}},
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-task"}, State: StateDone}
+	withdrawn.Items[0].Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+	opener := requestMessage("withdraw-dispatch", format.KindTodo, "work", "lead", []string{"builder"}, "s1", radarNow.Add(-2*time.Hour))
+	opener.Thread = format.DispatchThreadID("demo-task")
+	opener.Context = map[string]any{format.TaskRefKey: "demo-task"}
+	decision := Message{
+		Key: "/base#withdraw-decision", Namespace: "/base", Session: "s1", ID: "withdraw-decision",
+		Kind: format.KindDecision, From: "lead", To: []string{"builder"}, Thread: opener.Thread,
+		Refs: []string{opener.ID}, Labels: []string{"withdrawn"}, Created: radarNow.Add(-time.Hour).Format(time.RFC3339),
+		Context: map[string]any{
+			format.DispatchFinish:      "withdrawn",
+			format.DispatchPullRequest: "demo/project#2256",
+		},
 	}
-	got := radarProblemsOf(t, ProblemPRUnreviewed, m)
-	if len(got) != 1 || !strings.Contains(got[0].Text, "#1966") {
-		t.Fatalf("recorded withdrawal must suppress only PR #2256: %+v", got)
+	s := requestSnapshot(opener, decision)
+	s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead}}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: radarNow, Items: []Item{withdrawn.Items[0], active.Items[0]}}})
+	obs := NewObligationState()
+	for _, m := range []Model{
+		s.ProjectCheck(DefaultConfig(), radarNow, Freshness{}),
+		s.ProjectCheckWith(DefaultConfig(), radarNow, Freshness{}, obs),
+		s.ProjectCheckWith(DefaultConfig(), radarNow, Freshness{}, obs),
+	} {
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 || !strings.Contains(got[0].Text, "#1966") {
+			t.Fatalf("recorded withdrawal must suppress only PR #2256: %+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 1 || !strings.Contains(got[0].Text, "#2256") {
+			t.Fatalf("withdrawal must not suppress unrelated PR alerts: %+v", got)
+		}
+	}
+	foreign := decision
+	foreign.FromProject = "other"
+	m := requestSnapshot(opener, foreign).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("foreign-project decision spoofed a local dispatch withdrawal")
+	}
+	owner := opener
+	owner.From = reservedHuman
+	ownerDecision := decision
+	ownerDecision.From = reservedHuman
+	ownerDecision.Labels = []string{"settled-through"}
+	m = requestSnapshot(owner, ownerDecision).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if !m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("owner settled-through withdrawal lost its PR identity")
 	}
 }
 

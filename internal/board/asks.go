@@ -134,7 +134,7 @@ type openWorkAsk struct {
 // every non-human open todo/review_request obligation (timed or untimed), and
 // the asks shown on the board (human obligations and timed agent obligations).
 func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation) {
-	open, asks, openWork, obligations, _ := s.projectAsksAndDoors(cutoff)
+	open, asks, openWork, obligations, _, _ := s.projectAsksAndDoors(cutoff)
 	return open, asks, openWork, obligations
 }
 
@@ -142,14 +142,18 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 // answered one-way-door questions. Reduction's cutoff only marks open
 // obligations expired and never changes Closed or ClosedBy, so answered doors
 // are collected from the same pass before dismissal filtering.
-func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation, map[string]bool) {
+func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation, map[string]bool, map[string]bool) {
 	open := map[string]bool{}
 	obligations := map[string][]*thread.Obligation{}
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
 	answeredDoors := map[string]bool{}
+	withdrawnPRs := map[string]bool{}
 	for key, ob := range s.allObligations(cutoff) {
 		s.recordAnsweredDoor(answeredDoors, key, ob)
+		if ref := withdrawnDispatchPR(ob); ref != "" {
+			withdrawnPRs[ref] = true
+		}
 		if s.Dismissed[key] {
 			continue
 		}
@@ -199,7 +203,7 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 	}
 	sortOpenWork(openWork)
 	sortAsks(asks)
-	return open, asks, openWork, obligations, answeredDoors
+	return open, asks, openWork, obligations, answeredDoors, withdrawnPRs
 }
 
 func sortOpenWork(openWork []openWorkAsk) {

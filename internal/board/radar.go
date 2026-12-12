@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // radarPR carries the already-synced forge facts. This layer never calls
@@ -314,19 +315,27 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 	attach(m.Historical)
 }
 
-func prWithdrawn(m Model, id string) bool {
-	for _, obligations := range m.obligations {
-		for _, ob := range obligations {
-			if ob == nil || ob.ClosedBy == nil || ob.ClosedBy.Kind != format.KindDecision || !slices.Contains(ob.ClosedBy.Labels, "withdrawn") || ob.ClosedBy.ContextError != "" {
-				continue
-			}
-			ref, _ := ob.ClosedBy.Context[format.DispatchPullRequest].(string)
-			if strings.EqualFold(ref, id) {
-				return true
-			}
-		}
+func withdrawnDispatchPR(ob *thread.Obligation) string {
+	if ob == nil || ob.Opener == nil || ob.ClosedBy == nil || ob.Opener.Kind != format.KindTodo || ob.ClosedBy.Kind != format.KindDecision ||
+		ob.Opener.FromProject != "" || ob.Opener.ReplyProject != "" || ob.ClosedBy.FromProject != "" || ob.ClosedBy.ReplyProject != "" || ob.ClosedBy.ContextError != "" {
+		return ""
 	}
-	return false
+	item, ok, err := format.ParseTaskRef(ob.Opener.Context)
+	if err != nil || !ok || ob.Opener.Thread != format.DispatchThreadID(item) || ob.ClosedBy.Thread != ob.Opener.Thread {
+		return ""
+	}
+	outcome, _ := ob.ClosedBy.Context[format.DispatchFinish].(string)
+	if outcome != "withdrawn" && outcome != "wontfix" {
+		return ""
+	}
+	ref, _ := ob.ClosedBy.Context[format.DispatchPullRequest].(string)
+	repo, number, found := strings.Cut(ref, "#")
+	n, err := strconv.Atoi(number)
+	parts := strings.Split(repo, "/")
+	if !found || err != nil || n <= 0 || len(parts) != 2 || parts[0] == "" || parts[1] == "" {
+		return ""
+	}
+	return strings.ToLower(fmt.Sprintf("%s#%d", repo, n))
 }
 
 func radarProblems(m Model, cfg Config, now time.Time) []Problem {
@@ -337,9 +346,6 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			continue
 		}
 		id := fmt.Sprintf("%s#%d", pr.repo, pr.number)
-		if prWithdrawn(m, id) {
-			continue
-		}
 		key := id + "@" + pr.head
 		route := cfg.ReviewRoutes[pr.repo]
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
@@ -357,8 +363,9 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		fleetReview := pr.linkedWork && m.requestedPRs["github.com/"+id]
 		openReview := m.openReviewPRs["github.com/"+id]
 		initial := old && pr.submittedReviews == 0 && pr.reviewsComplete && pr.reviewRequests == 0 && !openReview && !fleetReview && !amqRev.reviewedHead && amqRev.priorHead == nil && !sharedLoginReview
+		unreviewedSuppressed := m.withdrawnPRs[strings.ToLower(id)]
 		switch {
-		case route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
+		case !unreviewedSuppressed && route != "" && !pr.linkedWork && pr.owner.Kind == OwnerContributor && pr.reviewRequests == 0 &&
 			pr.headReview != "reviewed" && !amqRev.reviewedHead && !sharedLoginReview && (old || pr.previousReview != ""):
 			problem := Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("Lead: check review routing for %s at %s (%s): %s", id, pr.head, route, pr.url)}
@@ -367,10 +374,10 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 				problem.Text = fmt.Sprintf("Review required for %s at %s; designated reviewer %s: %s", id, pr.head, route, pr.url)
 			}
 			out = append(out, problem)
-		case amqRev.priorHead != nil && !amqRev.reviewedHead && !openReview && !fleetReview && pr.reviewRequests == 0 && pr.submittedReviews == 0 && pr.reviewsComplete && !sharedLoginReview:
+		case !unreviewedSuppressed && amqRev.priorHead != nil && !amqRev.reviewedHead && !openReview && !fleetReview && pr.reviewRequests == 0 && pr.submittedReviews == 0 && pr.reviewsComplete && !sharedLoginReview:
 			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key, Handle: amqRev.priorSeat.Handle, Session: amqRev.priorSeat.Session,
 				Text: fmt.Sprintf("PR #%d on %s has moved to head %.10s after your earlier AMQ review. Re-review the current head: %s", pr.number, pr.repo, pr.head, pr.url)})
-		case initial:
+		case !unreviewedSuppressed && initial:
 			out = append(out, Problem{Kind: ProblemPRUnreviewed, CardID: key,
 				Text: fmt.Sprintf("PR #%d on %s by %s has waited %s with no reviews. Lead: find a reviewer: %s", pr.number, pr.repo, personWords(pr.owner), age(now.Sub(pr.createdAt)), pr.url)})
 		}

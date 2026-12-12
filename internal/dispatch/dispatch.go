@@ -488,6 +488,8 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
 	} else if o.PR != 0 && (pr.Number != o.PR || pr.Repo == "") {
 		return fmt.Errorf("withdrawn PR identity is incomplete")
+	} else if o.PR != 0 && pr.State == "MERGED" {
+		return fmt.Errorf("cannot withdraw merged PR #%d", pr.Number)
 	}
 	o.Result.Opener = current.Opener.ID
 	o.Result.Assignee = seat
@@ -496,7 +498,7 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		return exitcode.ActionRequiredError("assignment state is unresolved")
 	}
 	outcome := o.Disposition
-	if outcome == "" || o.PR != 0 {
+	if outcome == "" {
 		outcome = fmt.Sprintf("gh-%d", pr.Number)
 	}
 	if current.Closed {
@@ -509,7 +511,7 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 	m := Message{To: seat, Kind: format.KindDecision, Subject: o.Reason, Body: o.Reason, Ref: current.Opener.ID, Label: "done", Notify: format.NotifyPassive,
 		Context: map[string]any{format.DispatchFinish: outcome}}
 	if o.PR != 0 {
-		m.Context[format.DispatchPullRequest] = fmt.Sprintf("%s#%d", pr.Repo, pr.Number)
+		m.Context[format.DispatchPullRequest] = strings.ToLower(fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
 	}
 	if !authorized {
 		m.Kind = format.KindStatus

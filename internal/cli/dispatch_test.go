@@ -385,7 +385,8 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 	}{
 		{"explicit repair", []string{"--pr", "8"}, "gh-8", "Merged example/project#8 at " + oid, "example/project#8", false},
 		{"requester disposition", []string{"--disposition", "done", "--reason", "Repair accepted"}, "done", "Repair accepted", "", false},
-		{"withdrawn linked PR", []string{"--disposition", "withdrawn", "--reason", "Work cancelled", "--pr", "8"}, "gh-8", "Work cancelled", "example/project#8", true},
+		{"withdrawn linked PR", []string{"--disposition", "withdrawn", "--reason", "Work cancelled", "--pr", "8"}, "withdrawn", "Work cancelled", "example/project#8", true},
+		{"merged withdrawal refused", []string{"--disposition", "withdrawn", "--reason", "Work cancelled", "--pr", "8"}, "reject", "", "", false},
 		{"automatic selection", nil, "", "", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -412,6 +413,12 @@ func TestDispatchFinishWithTwoLinkedMerges(t *testing.T) {
 			var res dispatch.Result
 			if parseErr := json.Unmarshal([]byte(out), &res); parseErr != nil {
 				t.Fatal(parseErr)
+			}
+			if tc.outcome == "reject" {
+				if err == nil || !strings.Contains(err.Error(), "cannot withdraw merged PR") || res.BusCommitted {
+					t.Fatalf("merged withdrawal = %s, %v", out, err)
+				}
+				return
 			}
 			if tc.outcome == "" {
 				if err == nil || !strings.Contains(out, "ambiguous PR association") || res.BusCommitted {
