@@ -75,6 +75,10 @@ func TestWatchIncludesParentLinkedPRVerdict(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Review found a plain watch retained grouping links with no notifier to consume them.
+	if len(held.watch.cold.rows) != 0 {
+		t.Fatal("watch without notifications retained cold grouping links")
+	}
 	view, err := store.readPublication(t.Context(), held, false)
 	if err != nil {
 		t.Fatal(err)

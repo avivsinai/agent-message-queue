@@ -1464,6 +1464,10 @@ func (s Store) PublishWatchPass(ctx context.Context, a Acquisition, held Snapsho
 			return Snapshot{}, indexErr
 		}
 	}
+	// A watch without notifications has no first floor to consume these links.
+	if a.NotifierHandle == "" && state.watch != nil {
+		state.watch.cold.take()
+	}
 	return state, err
 }
 

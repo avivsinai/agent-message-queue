@@ -118,7 +118,7 @@ func boardServeLog(stderr *os.File) io.Writer {
 	return loginservice.LogSink(path, stderr)
 }
 
-const watchMemoryLimit = 35 << 20 // Go runtime soft memory limit, in bytes.
+const watchMemoryLimit = 56 << 20 // Go runtime soft memory limit, in bytes.
 
 func runSync(args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.

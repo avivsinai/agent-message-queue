@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -34,7 +35,27 @@ type watchRow struct {
 	hasObservation, bootstrap                    bool
 }
 
+// Cold grouping only needs the verified links until the first reduction.
+// Subsequent resets can rediscover links through the normal dirty-thread path.
+type watchLinks struct {
+	once sync.Once
+	rows map[string]watchLink
+}
+
+type watchLink struct {
+	refs       []string
+	reviewTask string
+}
+
+func (l *watchLinks) take() (rows map[string]watchLink) {
+	l.once.Do(func() {
+		rows, l.rows = l.rows, nil
+	})
+	return rows
+}
+
 type watchIndex struct {
+	cold                *watchLinks
 	byKey               map[string]uint32
 	pages               []*[watchPageSize]watchRow
 	ordered             []uint32
@@ -52,7 +73,7 @@ type watchIndex struct {
 }
 
 func newWatchIndex() *watchIndex {
-	return &watchIndex{byKey: make(map[string]uint32), textIDs: make(map[string]uint32),
+	return &watchIndex{cold: &watchLinks{rows: make(map[string]watchLink)}, byKey: make(map[string]uint32), textIDs: make(map[string]uint32),
 		copySeed: maphash.MakeSeed(), copyIDs: make(map[uint64][]uint32),
 		copySets: [][]MessageCopy{nil}, fingerprints: make(map[uint32]string)}
 }
@@ -124,7 +145,23 @@ func (x *watchIndex) slot(key string) uint32 {
 
 func (x *watchIndex) putMessage(m Message) {
 	x.putMessageMeta(m)
+	if links := x.cold.rows; links != nil {
+		review := watchReviewTask(m)
+		if len(m.Refs) > 0 || review != "" {
+			links[m.Key] = watchLink{refs: slices.Clone(m.Refs), reviewTask: review}
+		} else {
+			delete(links, m.Key)
+		}
+	}
 	x.reviews.update(m)
+}
+
+func watchReviewTask(m Message) string {
+	if m.Kind != format.KindReviewRequest {
+		return ""
+	}
+	ref, _ := thread.ReviewTaskRef(&thread.Entry{Context: m.Context})
+	return ref
 }
 
 func (x *watchIndex) putMessageMeta(m Message) {
@@ -498,6 +535,7 @@ func (x *watchIndex) dropRows(keys map[string]bool) {
 			x.observationCount--
 		}
 		delete(x.byKey, key)
+		delete(x.cold.rows, key)
 		delete(x.reviews.parents, key)
 		delete(x.reviews.responses, key)
 		delete(x.fingerprints, n)

@@ -774,8 +774,44 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 	}
 
 	seeds := make([]threadKey, 0, len(pendingDirty))
-	for tk := range pendingDirty {
-		seeds = append(seeds, tk)
+	// On a cold watch every thread is dirty. Group the verified links first
+	// so the component pass reads each envelope exactly once, including for
+	// threads reached through another thread's refs or a shared review task.
+	snapshot, _ := hr.(Snapshot)
+	var links map[string]watchLink
+	if snapshot.watch != nil && !o.initialized {
+		links = snapshot.watch.cold.take()
+	}
+	if links != nil {
+		snapshot.HistoryRange(func(m Message) bool {
+			tk := threadKey{namespace: m.Namespace, thread: m.Thread}
+			coupledSet[tk] = true
+			refs, review := m.Refs, watchReviewTask(m)
+			if _, changed := snapshot.Messages[m.Key]; !changed {
+				row := links[m.Key]
+				refs, review = row.refs, row.reviewTask
+			}
+			for _, ref := range refs {
+				if ref != "" {
+					if other, ok := lookupTargetThread(m.Namespace, ref); ok && other != tk {
+						addCoupled(tk, other)
+					}
+				}
+			}
+			if review != "" {
+				key := m.Namespace + "#" + review
+				if other, ok := seenReviewRefs[key]; ok {
+					addCoupled(tk, other)
+				} else {
+					seenReviewRefs[key] = tk
+				}
+			}
+			return true
+		})
+	} else {
+		for tk := range pendingDirty {
+			seeds = append(seeds, tk)
+		}
 	}
 	mutated := len(deleted) > 0
 	for _, tk := range seeds {
