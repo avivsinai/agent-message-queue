@@ -162,9 +162,6 @@ func TestReplyDeliversTypedTaskEventWithNullableAudit(t *testing.T) {
 }
 
 func TestSendDeliversOwnerReviewDisposition(t *testing.T) {
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
-	t.Setenv("CODEX_THREAD_ID", "")
 	setOptionalEnv(t, envMe, "", false)
 	root := t.TempDir()
 	for _, agent := range []string{"user", "lead"} {

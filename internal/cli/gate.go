@@ -159,9 +159,7 @@ func runGateCheck(args []string, input io.Reader, output io.Writer) error {
 		return writeGateDecision(output, *jsonOutput, result)
 	}
 	if !policy.Enabled {
-		result := gate.Result{Decision: gate.Allow}
-		logDecision(result)
-		return writeGateDecision(output, *jsonOutput, result)
+		return writeGateDecision(output, *jsonOutput, gate.Result{Decision: gate.Allow})
 	}
 	repository, err := gatefacts.Discover(ctx, call.Cwd)
 	if err != nil {

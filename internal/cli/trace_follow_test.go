@@ -48,10 +48,6 @@ func TestTraceFollowFindsTheSessionThatDrainedACrossSessionSend(t *testing.T) {
 }
 
 func TestThreadOpenFollowShowsThatAPeerProjectsReplyCameBack(t *testing.T) {
-	setOptionalEnv(t, envMe, "", false)
-	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
-	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
-	t.Setenv("CODEX_THREAD_ID", "")
 	tmp := t.TempDir()
 	rootOf := func(project string) string { return filepath.Join(tmp, project, ".agent-mail") }
 	ensureSendSessionAgent(t, rootOf("project-a"), "alice")

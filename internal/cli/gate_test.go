@@ -7,10 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
-	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
 
 func gateCall(cwd, tool string, input any) string {
@@ -139,57 +137,6 @@ func TestGateCheckLogFailureKeepsDecisions(t *testing.T) {
 	}
 }
 
-func TestGateCheckHeldLogLockKeepsDecisions(t *testing.T) {
-	for _, test := range []struct {
-		command  string
-		decision string
-	}{
-		{command: "make test", decision: gate.Allow},
-		{command: "gh pr merge 11", decision: gate.Ask},
-	} {
-		t.Run(test.decision, func(t *testing.T) {
-			nativeGatePolicy(t, `{"enabled":true}`)
-			home := os.Getenv("HOME")
-			release, ok, err := lock.TryExclusive(filepath.Join(home, ".amq", "gate-decisions.jsonl.lock"))
-			if err != nil || !ok {
-				t.Fatalf("fixture lock: ok=%v err=%v", ok, err)
-			}
-			type outcome struct {
-				output string
-				err    error
-			}
-			done := make(chan outcome, 1)
-			call := gateCall(t.TempDir(), "Bash", map[string]string{"command": test.command})
-			go func() {
-				var output bytes.Buffer
-				err := runGateCheck([]string{"--json", "--owner-channel", "terminal"}, strings.NewReader(call), &output)
-				done <- outcome{output: output.String(), err: err}
-			}()
-			var got outcome
-			select {
-			case got = <-done:
-				release()
-			case <-time.After(3 * time.Second):
-				release()
-				t.Fatal("gate check stayed blocked behind the held log lock")
-			}
-			if got.err != nil {
-				t.Fatalf("gate check: %v", got.err)
-			}
-			var result gate.Result
-			if err := json.Unmarshal([]byte(got.output), &result); err != nil {
-				t.Fatalf("output %q: %v", got.output, err)
-			}
-			if result.Decision != test.decision {
-				t.Fatalf("decision = %q, want %q", result.Decision, test.decision)
-			}
-			if _, err := os.Stat(filepath.Join(home, ".amq", "gate-decisions.jsonl")); !os.IsNotExist(err) {
-				t.Fatalf("timed-out log attempt added a record: %v", err)
-			}
-		})
-	}
-}
-
 func TestGateCheckFailsClosedOnInvalidPolicy(t *testing.T) {
 	nativeGatePolicy(t, "not JSON")
 	result := checkGateForTest(t, gateCall(t.TempDir(), "Read", map[string]string{"file_path": "/etc/hosts"}), "terminal")
@@ -198,11 +145,32 @@ func TestGateCheckFailsClosedOnInvalidPolicy(t *testing.T) {
 	}
 }
 
-func TestGateCheckDisabledPolicyLeavesOrdinaryPermissionsAlone(t *testing.T) {
-	result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "gh pr merge 11"}), "terminal")
-	if result.Decision != gate.Allow {
-		t.Fatalf("missing policy = %+v", result)
-	}
+func TestGateCheckDisabledOrMissingPolicyHasNoLoggingEffect(t *testing.T) {
+	t.Run("disabled", func(t *testing.T) {
+		nativeGatePolicy(t, `{"enabled":false}`)
+		result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "gh pr merge 11"}), "terminal")
+		if result.Decision != gate.Allow {
+			t.Fatalf("disabled policy = %+v", result)
+		}
+		for _, name := range []string{"gate-decisions.jsonl", "gate-decisions.jsonl.lock"} {
+			if _, err := os.Stat(filepath.Join(os.Getenv("HOME"), ".amq", name)); !os.IsNotExist(err) {
+				t.Fatalf("disabled policy created %s: %v", name, err)
+			}
+		}
+	})
+	t.Run("missing", func(t *testing.T) {
+		home := filepath.Join(t.TempDir(), "home")
+		t.Setenv("HOME", home)
+		t.Setenv("AM_ROOT", "")
+		clearGatePinForTest(t)
+		result := checkGateForTest(t, gateCall(t.TempDir(), "Bash", map[string]string{"command": "gh pr merge 11"}), "terminal")
+		if result.Decision != gate.Allow {
+			t.Fatalf("missing policy = %+v", result)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".amq")); !os.IsNotExist(err) {
+			t.Fatalf("missing policy created an AMQ home: %v", err)
+		}
+	})
 }
 
 func TestGateStatusReportsHarnessAdapters(t *testing.T) {

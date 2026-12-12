@@ -54,7 +54,6 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 		return writeDecision(result)
 	}
 	if !policy.Enabled {
-		gatelog.Log(home, in.ToolName, gate.Result{Decision: gate.Allow})
 		return 0
 	}
 	scope, err := openGateScope(home, in.SessionID)

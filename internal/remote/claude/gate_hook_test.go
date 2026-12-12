@@ -150,8 +150,8 @@ func TestGateHookIgnoresOrdinaryCallsAndMissingPolicy(t *testing.T) {
 		t.Fatalf("missing policy: exit = %d, output = %q", code, output.String())
 	}
 	records := gateDecisionsForTest(t, home)
-	if len(records) != 2 || records[0]["decision"] != "allow" || records[1]["decision"] != "allow" {
-		t.Fatalf("ordinary and disabled decisions = %+v", records)
+	if len(records) != 1 || records[0]["decision"] != "allow" {
+		t.Fatalf("ordinary enabled decision with no missing-policy record = %+v", records)
 	}
 }
 

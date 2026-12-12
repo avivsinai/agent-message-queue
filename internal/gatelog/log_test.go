@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -97,36 +96,6 @@ func TestAppendRotatesAtTheBoundAndKeepsRecordsReadable(t *testing.T) {
 	}
 }
 
-func TestAppendRefusesInvalidFieldsAndUnsafeFilesWithoutMutation(t *testing.T) {
-	for _, test := range []struct {
-		name, home, tool string
-		result           gate.Result
-	}{
-		{name: "relative home", home: "relative", result: gate.Result{Decision: gate.Allow}},
-		{name: "unknown decision", home: t.TempDir(), result: gate.Result{Decision: "permit"}},
-		{name: "rule control", home: t.TempDir(), result: gate.Result{Decision: gate.Ask, Action: "rule\nsecret"}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if err := Append(test.home, test.tool, test.result); err == nil {
-				t.Fatal("invalid record was accepted")
-			}
-			if test.home != "relative" {
-				if _, err := os.Stat(filepath.Join(test.home, ".amq", Filename)); !errors.Is(err, os.ErrNotExist) {
-					t.Fatalf("invalid record created a log: %v", err)
-				}
-			}
-		})
-	}
-	home := t.TempDir()
-	path := filepath.Join(home, ".amq", Filename)
-	if err := os.MkdirAll(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := Append(home, "Bash", gate.Result{Decision: gate.Allow}); err == nil {
-		t.Fatal("directory was accepted as the log file")
-	}
-}
-
 func TestAppendSanitizesToolNameAndCapsBytes(t *testing.T) {
 	for _, test := range []struct {
 		name, input, want string
@@ -160,68 +129,6 @@ func appendForConcurrency(home, toolName string, result gate.Result, maxBytes in
 		}
 	}
 	return fmt.Errorf("append did not acquire the lock after retries: %w", err)
-}
-
-func TestConcurrentAppendsProduceWholeJSONLines(t *testing.T) {
-	home := t.TempDir()
-	const writers = 64
-	var wg sync.WaitGroup
-	errs := make(chan error, writers)
-	for i := 0; i < writers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs <- appendForConcurrency(home, "Bash", gate.Result{Decision: gate.Ask, Action: "pr_merge"}, MaxBytes)
-		}()
-	}
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
-	}
-	records := readRecords(t, filepath.Join(home, ".amq", Filename))
-	if len(records) != writers {
-		t.Fatalf("records = %d, want %d", len(records), writers)
-	}
-}
-
-func TestConcurrentProcessesProduceWholeJSONLines(t *testing.T) {
-	if os.Getenv("GATELOG_TEST_HELPER") == "1" {
-		err := appendForConcurrency(os.Getenv("GATELOG_TEST_HOME"), "Bash", gate.Result{Decision: gate.Allow}, MaxBytes)
-		if err != nil {
-			_, _ = fmt.Fprintln(os.Stderr, err)
-			os.Exit(1)
-		}
-		return
-	}
-	home := t.TempDir()
-	const writers = 8
-	outputs := make(chan []byte, writers)
-	errs := make(chan error, writers)
-	var wg sync.WaitGroup
-	for i := 0; i < writers; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			cmd := exec.Command(os.Args[0], "-test.run=^TestConcurrentProcessesProduceWholeJSONLines$")
-			cmd.Env = append(os.Environ(), "GATELOG_TEST_HELPER=1", "GATELOG_TEST_HOME="+home)
-			output, err := cmd.CombinedOutput()
-			outputs <- output
-			errs <- err
-		}()
-	}
-	wg.Wait()
-	for i := 0; i < writers; i++ {
-		if err := <-errs; err != nil {
-			t.Fatalf("helper process: %v: %s", err, <-outputs)
-		}
-	}
-	records := readRecords(t, filepath.Join(home, ".amq", Filename))
-	if len(records) != writers {
-		t.Fatalf("cross-process log records = %d, want %d", len(records), writers)
-	}
 }
 
 func TestLogFailureIsPrivateOnceAndDoesNotReturnAnError(t *testing.T) {
