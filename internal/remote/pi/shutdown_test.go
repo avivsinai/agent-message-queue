@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,10 +25,20 @@ func TestShutdownAcceptsMatchingTerminalEvidence(t *testing.T) {
 	var ref string
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
-		entries, _ := os.ReadDir(filepath.Join(dir, "requests"))
-		if len(entries) == 1 {
+		entries, err := os.ReadDir(filepath.Join(dir, "requests"))
+		if err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		var requestName string
+		for _, entry := range entries {
+			if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".json") {
+				requestName = entry.Name()
+				break
+			}
+		}
+		if requestName != "" {
 			var req shutdownRequest
-			data, err := os.ReadFile(filepath.Join(dir, "requests", entries[0].Name()))
+			data, err := os.ReadFile(filepath.Join(dir, "requests", requestName))
 			if err != nil {
 				t.Fatal(err)
 			}
