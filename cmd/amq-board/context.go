@@ -114,7 +114,8 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 	if environ == nil {
 		environ = os.Environ()
 	}
-	if err := verifyWorkingDirProject(env.Dir, environ, selectRoute, initial); err != nil {
+	initialEnviron := append([]string(nil), environ...)
+	if err := verifyWorkingDirProject(env.Dir, initialEnviron, selectRoute, initial); err != nil {
 		return board.Store{}, env, err
 	}
 	if !runner.actorCaptured {
@@ -135,6 +136,9 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 	pinned := env
 	pinned.Run = runner
 	validate := func(ctx context.Context) error {
+		if err := verifyWorkingDirProject(env.Dir, initialEnviron, selectRoute, initial); err != nil {
+			return err
+		}
 		// The original resolver detects a changed project route. The pinned resolver
 		// separately checks the identities on disk rather than trusting stored IDs.
 		for _, route := range []struct {

@@ -146,4 +146,46 @@ func TestResolveBoardSelectionRefusesCrossProjectWorkingDir(t *testing.T) {
 			}
 		})
 	}
+
+	// Changing a previously allowed worktree's local .amqrc to point at another
+	// project must fail closed on subsequent amqValidate checks, while an
+	// explicit --root selection stays allowed.
+	t.Run("route_change_stops_validation_and_keeps_explicit_root", func(t *testing.T) {
+		_, pinned, err := resolveBoardSelection(t.Context(), newEnv(linkedWT, runner), boardSelection{})
+		if err != nil {
+			t.Fatalf("initial resolveBoardSelection(linkedWT): %v", err)
+		}
+		validate := pinned.Run.(execRunner).amqValidate
+		if err := validate(t.Context()); err != nil {
+			t.Fatalf("initial amqValidate(linkedWT): %v", err)
+		}
+		rcPath := filepath.Join(linkedWT, ".amqrc")
+		if err := os.WriteFile(rcPath, []byte(`{"root":"../copy-repo/.agent-mail"}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Remove(rcPath) })
+		err = validate(t.Context())
+		if err == nil {
+			t.Fatalf("amqValidate succeeded after local .amqrc pointed to %s, want exit %d refusal", copyBase, exitcode.ExitContextMismatch)
+		}
+		if got := exitcode.GetExitCode(err); got != exitcode.ExitContextMismatch {
+			t.Fatalf("amqValidate exit code = %d, want %d (err: %v)", got, exitcode.ExitContextMismatch, err)
+		}
+		msg := err.Error()
+		for _, want := range []string{copyBase, pinnedBase, "unset AM_ROOT", "cd"} {
+			if !strings.Contains(msg, want) {
+				t.Fatalf("amqValidate refusal %q missing %q", msg, want)
+			}
+		}
+		store, explicitPinned, err := resolveBoardSelection(t.Context(), newEnv(linkedWT, runner), boardSelection{root: pinnedBase})
+		if err != nil {
+			t.Fatalf("explicit --root resolveBoardSelection(linkedWT) refused: %v", err)
+		}
+		if store.BaseRoot != pinnedBase {
+			t.Fatalf("explicit --root store.BaseRoot = %q, want %q", store.BaseRoot, pinnedBase)
+		}
+		if err := explicitPinned.Run.(execRunner).amqValidate(t.Context()); err != nil {
+			t.Fatalf("explicit --root amqValidate(linkedWT) refused: %v", err)
+		}
+	})
 }
