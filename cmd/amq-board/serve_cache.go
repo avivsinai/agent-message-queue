@@ -122,18 +122,18 @@ func (c *serveSnapshot) reportHistoryProblem(logf func(string, ...any), err erro
 	}
 	if text := err.Error(); text != c.historyProblem {
 		c.historyProblem = text
-		log.Printf("amq-board: history view reload: %v", err)
+		log.Printf("amq-board: history view reload: %q", err.Error())
 		logf("%s", board.PublicCommandDetail("history view not reloaded", err))
 	}
 }
 
 func logSnapshotProbe(logf func(string, ...any), err error) {
-	log.Printf("amq-board: snapshot generation probe: %v", err)
+	log.Printf("amq-board: snapshot generation probe: %q", err.Error())
 	logf("%s", board.PublicCommandDetail("snapshot generation not probed", err))
 }
 
 func logSnapshotEvidence(logf func(string, ...any), err error) {
-	log.Printf("amq-board: snapshot evidence: %v", err)
+	log.Printf("amq-board: snapshot evidence: %q", err.Error())
 	logf("%s", board.PublicCommandDetail("snapshot evidence not revalidated", err))
 }
 
@@ -190,7 +190,7 @@ func (c *serveSnapshot) load(ctx context.Context, cfg board.FileConfig, logf fun
 		if probeErr != nil {
 			err = errors.Join(probeErr, err)
 		}
-		log.Printf("amq-board: snapshot reload: %v", err)
+		log.Printf("amq-board: snapshot reload: %q", err.Error())
 		logf("%s", board.PublicCommandDetail("snapshot not reloaded", err))
 		if errors.Is(err, board.ErrProjectChanged) {
 			stop()

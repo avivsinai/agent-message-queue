@@ -271,7 +271,7 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 			}
 		}
 		if recErr != nil {
-			log.Printf("amq-board: GitHub failure record: %v", recErr)
+			log.Printf("amq-board: GitHub failure record: %q", recErr.Error())
 			res.Detail += "; " + board.PublicCommandDetail("failure not recorded", recErr)
 		}
 		return res
@@ -288,7 +288,7 @@ func (g GitHub) refresh(ctx context.Context, env board.Env, repos []string, logi
 		err = g.putRecord(login, githubViewerSchema, now, githubViewerRecord{Viewer: viewer})
 	}
 	if err != nil {
-		log.Printf("amq-board: GitHub cache write: %v", err)
+		log.Printf("amq-board: GitHub cache write: %q", err.Error())
 		res.Detail = board.PublicCommandDetail("cache not written", err)
 	}
 	return res

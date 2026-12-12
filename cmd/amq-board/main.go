@@ -528,7 +528,7 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 // logPrivateCommandError writes to the sync or serve process's private log.
 // Public source details use board.PublicCommandDetail instead.
 func logPrivateCommandError(argv []string, err error) {
-	log.Printf("amq-board: %s failed: %v", argv[0], err)
+	log.Printf("amq-board: %s failed: %q", argv[0], err.Error())
 }
 
 // limitBuffer keeps up to max bytes. The first write past max marks it over

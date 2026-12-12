@@ -5,12 +5,71 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/usage"
 )
+
+func TestPublicFixedReasonAllowlistRoundTrips(t *testing.T) {
+	names := make([]string, 0, len(publicFixedSourceReasons))
+	for name := range publicFixedSourceReasons {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		for _, reason := range publicFixedSourceReasons[name] {
+			t.Run(name+"/"+reason, func(t *testing.T) {
+				source := name
+				switch name {
+				case "*":
+					source = "amq"
+				case "ext:":
+					source = "ext:allowlist"
+				}
+				if got := PublicSourceDetail(source, reason); got != reason {
+					t.Fatalf("PublicSourceDetail(%q, %q) = %q", source, reason, got)
+				}
+			})
+		}
+	}
+}
+
+func TestPublicErrorSnapshotRejectsNearMissAllowlistValues(t *testing.T) {
+	const home = "/private/claude"
+	state := Snapshot{Input: Input{Results: []NamedResult{
+		{Name: "claude-tasks", Result: Result{ReadFailed: true, Namespace: home, NativeScopes: map[string]NativeScope{ClaudeListKey(home, "list"): {Complete: false}}, Detail: "Claude home " + home + " unavailable"}},
+		{Name: "codex-goals", Result: Result{ReadFailed: true, Detail: "format goals_private.sqlite not supported"}},
+		{Name: "board-capacity", Result: Result{ReadFailed: true, Detail: "board snapshot capacity reached; ingestion stopped /private/board"}},
+	}}}
+	got := publicErrorSnapshot(state)
+	want := []string{"Claude home " + ClaudeHomeGapRef(home) + " unavailable", genericSourceFailure, genericSourceFailure + "; " + genericSourceFailure}
+	for i := range got.Input.Results {
+		if got.Input.Results[i].Result.Detail != want[i] {
+			t.Errorf("%s detail = %q, want %q", got.Input.Results[i].Name, got.Input.Results[i].Result.Detail, want[i])
+		}
+	}
+}
+
+func TestPublicGitHubCachedReasonRejectsRawSegments(t *testing.T) {
+	for _, test := range []struct {
+		name, detail, private string
+	}{
+		{name: "reason before cache stamp", detail: "GitHub refresh failed: /private/cache; showing data from 2026-12-09T00:00:00Z", private: "/private/cache"},
+		{name: "reason after cache stamp", detail: "GitHub refresh failed: gh api graphql failed; showing data from 2026-12-09T00:00:00Z; /private/cache", private: "/private/cache"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if publicGitHubCachedReason(test.detail) {
+				t.Fatalf("raw cached reason passed closed validation: %q", test.detail)
+			}
+			if got := PublicSourceDetail("github", test.detail); strings.Contains(got, test.private) {
+				t.Fatalf("raw cached reason survived public projection: %q", got)
+			}
+		})
+	}
+}
 
 func TestPublicErrorSnapshotPreservesFreshResults(t *testing.T) {
 	state := Snapshot{Input: Input{Results: []NamedResult{

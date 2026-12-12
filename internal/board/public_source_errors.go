@@ -22,7 +22,46 @@ var (
 	containerRef   = regexp.MustCompile(`^container:[0-9a-f]{12}$`)
 	messageIDRef   = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 	codexFormatRef = regexp.MustCompile(`^format goals_[0-9]+\.sqlite not supported$`)
+
+	nativeFixedSourceReasons = []string{
+		"sqlite3 not found",
+		"codex home is unavailable", "codex home path is invalid", "codex home is absent", "goals_1.sqlite not found",
+		"codex goals format not supported", "codex goals database is unreadable", "codex goal owners are unavailable",
+		"codex goal sessions are unavailable", "codex goals database could not be read; the next sync reads it again",
+		"the goals database changed during the read; the next sync reads it again", "codex goals data is unreadable",
+		"Claude home unknown", "Claude home is unavailable", "Claude home unavailable", "Claude home path invalid", "Claude home is absent",
+		"project worktrees unknown", "project worktrees are unavailable", "Claude task lists unreadable", "Claude task lists are unreadable",
+		"host attribution unavailable", "Claude task detail unavailable",
+	}
+	publicFixedSourceReasons = map[string][]string{
+		"*":   {"disabled in configuration", "source failed"},
+		"amq": {"amq not on PATH", "env output unreadable", "session list unreadable", "who output unreadable", "thread open output not accepted"},
+		"amq-history": {
+			"message history publication stopped", "message history publication stopped: " + errEvidenceBound.Error(),
+			"history enumeration schema or root not accepted", "history acquisition bound reached", "history root has no enumerated message identities",
+			"history root outside canonical base", "history root has no agents", "history message identity exceeds argument bound",
+			"history acquisition deadline reached", "history export unreadable", "history body bound reached", "history message identity not accepted",
+		},
+		"github": {
+			"gh not on PATH", "no github.com origin remote and no forges.github.repos",
+			"cache not written: response names no viewer", "GraphQL response unreadable", "GitHub GraphQL query failed",
+		},
+		"beads":          {"bd not on PATH", "no beads home in this project", "beads backend identity unreadable", "beads backend changed during acquisition", "bd list output unreadable", "if the tracker schema differs, one designated seat must migrate and push the shared tracker", "every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"},
+		"ext:":           {"provider output unreadable", "provider output too large", "provider schema not supported", "provider status not supported", "provider reported degraded status"},
+		"codex-goals":    nativeFixedSourceReasons,
+		"claude-tasks":   nativeFixedSourceReasons,
+		"board-capacity": {"board snapshot capacity reached; ingestion stopped"},
+	}
 )
+
+func allowedFixedSourceReason(name, detail string) bool {
+	for _, reason := range publicFixedSourceReasons[name] {
+		if detail == reason {
+			return true
+		}
+	}
+	return false
+}
 
 func publicExitReason(detail, prefix string) bool {
 	if detail == prefix {
@@ -85,10 +124,8 @@ func publicAMQReason(detail string) bool {
 			return true
 		}
 	}
-	for _, reason := range []string{"amq not on PATH", "env output unreadable", "session list unreadable", "who output unreadable", "thread open output not accepted"} {
-		if detail == reason {
-			return true
-		}
+	if allowedFixedSourceReason("amq", detail) {
+		return true
 	}
 	for _, prefix := range []string{"doctor failed for session ", "doctor reported an error for session ", "doctor output unreadable for session "} {
 		if base, ok := doctorReasonPrefix(detail, prefix); ok {
@@ -99,15 +136,8 @@ func publicAMQReason(detail string) bool {
 }
 
 func publicHistoryReason(detail string) bool {
-	for _, fixed := range []string{
-		"message history publication stopped", "message history publication stopped: " + errEvidenceBound.Error(),
-		"history enumeration schema or root not accepted", "history acquisition bound reached", "history root has no enumerated message identities",
-		"history root outside canonical base", "history root has no agents", "history message identity exceeds argument bound",
-		"history acquisition deadline reached", "history export unreadable", "history body bound reached", "history message identity not accepted",
-	} {
-		if detail == fixed {
-			return true
-		}
+	if allowedFixedSourceReason("amq-history", detail) {
+		return true
 	}
 	if numberedReason(detail, "history enumeration skipped %d records") {
 		return true
@@ -160,13 +190,8 @@ func publicGitHubReason(detail string) bool {
 	if publicGitHubRepoCap(detail) || publicGitHubCachedReason(detail) {
 		return true
 	}
-	for _, reason := range []string{
-		"gh not on PATH", "no github.com origin remote and no forges.github.repos",
-		"cache not written: response names no viewer", "GraphQL response unreadable", "GitHub GraphQL query failed",
-	} {
-		if detail == reason {
-			return true
-		}
+	if allowedFixedSourceReason("github", detail) {
+		return true
 	}
 	for _, prefix := range []string{"gh api graphql failed", "review request search failed", "cache not written", "failure not recorded"} {
 		if publicExitReason(detail, prefix) {
@@ -177,19 +202,8 @@ func publicGitHubReason(detail string) bool {
 }
 
 func publicNativeReason(detail string) bool {
-	for _, reason := range []string{
-		"sqlite3 not found",
-		"codex home is unavailable", "codex home path is invalid", "codex home is absent", "goals_1.sqlite not found",
-		"codex goals format not supported", "codex goals database is unreadable", "codex goal owners are unavailable",
-		"codex goal sessions are unavailable", "codex goals database could not be read; the next sync reads it again",
-		"the goals database changed during the read; the next sync reads it again", "codex goals data is unreadable",
-		"Claude home unknown", "Claude home is unavailable", "Claude home unavailable", "Claude home path invalid", "Claude home is absent",
-		"project worktrees unknown", "project worktrees are unavailable", "Claude task lists unreadable", "Claude task lists are unreadable",
-		"host attribution unavailable", "Claude task detail unavailable",
-	} {
-		if detail == reason {
-			return true
-		}
+	if allowedFixedSourceReason("codex-goals", detail) {
+		return true
 	}
 	return timestampReason(detail, "database freshness ", true) || codexFormatRef.MatchString(detail)
 }
@@ -212,32 +226,22 @@ func publicNativeRefReason(detail string) bool {
 }
 
 func publicDetailSegment(name, detail string) bool {
-	if detail == "disabled in configuration" || detail == "source failed" {
+	if allowedFixedSourceReason("*", detail) {
 		return true
 	}
 	switch {
 	case name == "amq":
 		return publicAMQReason(detail)
 	case name == "beads":
-		for _, reason := range []string{"bd not on PATH", "no beads home in this project", "beads backend identity unreadable", "beads backend changed during acquisition", "bd list output unreadable", "if the tracker schema differs, one designated seat must migrate and push the shared tracker", "every other seat keeps its current bd and pulls (COOP.md#tracker-schema-upgrade)"} {
-			if detail == reason {
-				return true
-			}
-		}
-		return publicExitReason(detail, "beads backend command failed") || publicExitReason(detail, "beads backend path unavailable") || publicExitReason(detail, "bd list failed")
+		return allowedFixedSourceReason(name, detail) || publicExitReason(detail, "beads backend command failed") || publicExitReason(detail, "beads backend path unavailable") || publicExitReason(detail, "bd list failed")
 	case name == "github":
 		return publicGitHubReason(detail)
 	case name == "amq-history":
 		return publicHistoryReason(detail)
 	case name == "board-capacity":
-		return detail == "board snapshot capacity reached; ingestion stopped"
+		return allowedFixedSourceReason(name, detail)
 	case strings.HasPrefix(name, "ext:"):
-		for _, reason := range []string{"provider output unreadable", "provider output too large", "provider schema not supported", "provider status not supported", "provider reported degraded status"} {
-			if detail == reason {
-				return true
-			}
-		}
-		return publicExitReason(detail, "provider failed")
+		return allowedFixedSourceReason("ext:", detail) || publicExitReason(detail, "provider failed")
 	case name == "codex-goals", name == "claude-tasks":
 		return publicNativeReason(detail) || publicNativeRefReason(detail) || publicNativeCoverageReason(detail)
 	default:

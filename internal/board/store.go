@@ -1418,7 +1418,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			}
 			// Do not publish references to any partially ingested evidence. Keep prior
 			// facts and identities, and publish the failed acquisition coverage itself.
-			log.Printf("amq-board: history publication: %v", err)
+			log.Printf("amq-board: history publication: %q", err.Error())
 			found := false
 			for i := range state.Input.Results {
 				if state.Input.Results[i].Name == "amq-history" {

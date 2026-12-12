@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -52,6 +53,35 @@ func TestServeProbeAndEvidenceLogsKeepRawCausePrivate(t *testing.T) {
 			}
 			if !strings.Contains(privateLogs.String(), private) {
 				t.Fatalf("private log lost the raw cause: %q", privateLogs.String())
+			}
+		})
+	}
+}
+
+func TestPrivateDiagnosticLogsEscapeControlAndBidiRunes(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		logError func(error)
+	}{
+		{name: "command", logError: func(err error) { logPrivateCommandError([]string{"amq"}, err) }},
+		{name: "history", logError: func(err error) { (&serveSnapshot{}).reportHistoryProblem(func(string, ...any) {}, err) }},
+		{name: "probe", logError: func(err error) { logSnapshotProbe(func(string, ...any) {}, err) }},
+		{name: "evidence", logError: func(err error) { logSnapshotEvidence(func(string, ...any) {}, err) }},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous, flags := log.Writer(), log.Flags()
+			log.SetOutput(&logs)
+			log.SetFlags(0)
+			t.Cleanup(func() { log.SetOutput(previous); log.SetFlags(flags) })
+			test.logError(errors.New("private\x1b[31m\u202e"))
+			if strings.ContainsAny(logs.String(), "\x1b\u202e") {
+				t.Fatalf("private log contains an unescaped control or bidi rune: %q", logs.String())
+			}
+			for _, escaped := range []string{`\x1b`, `\u202e`} {
+				if !strings.Contains(logs.String(), escaped) {
+					t.Errorf("private log %q does not contain escaped %q", logs.String(), escaped)
+				}
 			}
 		})
 	}
