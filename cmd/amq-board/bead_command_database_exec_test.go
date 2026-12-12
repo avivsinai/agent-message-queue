@@ -115,25 +115,11 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 			}
 			run(boardExe, "sync", "--init")
 			raw := run(boardExe, "--json")
-			var model struct {
-				Columns []struct {
-					Cards []struct {
-						ID      string         `json:"id"`
-						Refs    []board.Ref    `json:"refs"`
-						Marks   []string       `json:"marks"`
-						Actions []board.Action `json:"actions"`
-					} `json:"cards"`
-				} `json:"columns"`
-			}
+			var model board.Model
 			if err := json.Unmarshal(raw, &model); err != nil {
 				t.Fatalf("decode model: %v", err)
 			}
-			var card *struct {
-				ID      string         `json:"id"`
-				Refs    []board.Ref    `json:"refs"`
-				Marks   []string       `json:"marks"`
-				Actions []board.Action `json:"actions"`
-			}
+			var card *board.Card
 			for ci := range model.Columns {
 				for cj := range model.Columns[ci].Cards {
 					candidate := &model.Columns[ci].Cards[cj]
