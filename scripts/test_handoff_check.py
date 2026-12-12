@@ -127,6 +127,131 @@ def test_changed_packages_and_pushed_head() -> None:
         assert "PASS" not in failed.stdout
 
 
+def test_parallel_global_analyzer() -> None:
+    # The analyzer flags a parallel scope that itself mutates process-wide
+    # state, and spares the safe parent-setenv / parallel-child-read pattern,
+    # an own-logger SetOutput, and a parallel scope with no mutation.
+    with tempfile.TemporaryDirectory(prefix=".amq-parcheck-", dir=pathlib.Path.cwd()) as tmp:
+        root = pathlib.Path(tmp)
+        bad = root / "bad.go"
+        bad.write_text(
+            "package fixture\n\nimport \"testing\"\n\n"
+            "func TestBad(t *testing.T) {\n"
+            "\tt.Parallel()\n"
+            "\tt.Setenv(\"HOME\", t.TempDir())\n"
+            "}\n"
+        )
+        good = root / "good.go"
+        good.write_text(
+            "package fixture\n\nimport \"testing\"\n\n"
+            "func TestGoodParent(t *testing.T) {\n"
+            "\tt.Setenv(\"HOME\", t.TempDir())\n"
+            "\tt.Run(\"child\", func(t *testing.T) {\n"
+            "\t\tt.Parallel()\n"
+            "\t})\n"
+            "}\n"
+        )
+        # Receiver analysis: an own-logger SetOutput is not process-wide, but a
+        # t.Run closure that parallelizes and redirects the default logger is.
+        own_logger = root / "ownlogger.go"
+        own_logger.write_text(
+            "package fixture\n\nimport (\n\t\"io\"\n\t\"log\"\n\t\"os\"\n\t\"testing\"\n)\n\n"
+            "func TestOwnLogger(t *testing.T) {\n"
+            "\tt.Parallel()\n"
+            "\tlog.New(os.Stderr, \"\", 0).SetOutput(io.Discard)\n"
+            "}\n"
+        )
+        closure_global = root / "closureglobal.go"
+        closure_global.write_text(
+            "package fixture\n\nimport (\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestClosureGlobal(t *testing.T) {\n"
+            "\tt.Run(\"child\", func(t *testing.T) {\n"
+            "\t\tt.Parallel()\n"
+            "\t\tlog.SetFlags(0)\n"
+            "\t})\n"
+            "}\n"
+        )
+        # A local variable that shadows the log package is not the default
+        # logger, so a parallel test using it is not flagged.
+        shadowed = root / "shadowed.go"
+        shadowed.write_text(
+            "package fixture\n\nimport (\n\t\"io\"\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestShadowedLogger(t *testing.T) {\n"
+            "\tt.Parallel()\n"
+            "\tlog := log.New(io.Discard, \"\", 0)\n"
+            "\tlog.SetOutput(io.Discard)\n"
+            "}\n"
+        )
+        # A two-level t.Run with one bad inner scope must report exactly once.
+        two_level = root / "twolevel.go"
+        two_level.write_text(
+            "package fixture\n\nimport (\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestTwoLevel(t *testing.T) {\n"
+            "\tt.Run(\"outer\", func(t *testing.T) {\n"
+            "\t\tt.Run(\"inner\", func(t *testing.T) {\n"
+            "\t\t\tt.Parallel()\n"
+            "\t\t\tlog.SetFlags(0)\n"
+            "\t\t})\n"
+            "\t})\n"
+            "}\n"
+        )
+        # Object binding, not name matching: a closure that captures a parent's
+        # private logger named log is spared; a default-logger mutation that
+        # precedes the local declaration is still the package and is flagged.
+        captured = root / "captured.go"
+        captured.write_text(
+            "package fixture\n\nimport (\n\t\"io\"\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestCaptured(t *testing.T) {\n"
+            "\tlog := log.New(io.Discard, \"\", 0)\n"
+            "\tt.Run(\"child\", func(t *testing.T) {\n"
+            "\t\tt.Parallel()\n"
+            "\t\tlog.SetOutput(io.Discard)\n"
+            "\t})\n"
+            "}\n"
+        )
+        earlier = root / "earlier.go"
+        earlier.write_text(
+            "package fixture\n\nimport (\n\t\"io\"\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestEarlier(t *testing.T) {\n"
+            "\tt.Parallel()\n"
+            "\tlog.SetFlags(0)\n"
+            "\tlog := log.New(io.Discard, \"\", 0)\n"
+            "\tlog.Print(\"local\")\n"
+            "}\n"
+        )
+        analyzer = root / "check-parallel-global"
+        run(root, "go", "build", "-o", str(analyzer), str(SCRIPT.with_name("check-parallel-global")))
+        flagged = subprocess.run([str(analyzer), str(bad)], text=True, capture_output=True, check=False)
+        assert flagged.returncode == 1
+        assert "TestBad" in flagged.stdout
+        clean = subprocess.run([str(analyzer), str(good)], text=True, capture_output=True, check=False)
+        assert clean.returncode == 0, clean.stdout
+        assert clean.stdout.strip() == ""
+        own = subprocess.run([str(analyzer), str(own_logger)], text=True, capture_output=True, check=False)
+        assert own.returncode == 0, own.stdout
+        closure = subprocess.run([str(analyzer), str(closure_global)], text=True, capture_output=True, check=False)
+        assert closure.returncode == 1
+        assert "log.SetFlags" in closure.stdout
+        shadow = subprocess.run([str(analyzer), str(shadowed)], text=True, capture_output=True, check=False)
+        assert shadow.returncode == 0, shadow.stdout
+        assert shadow.stdout.strip() == ""
+        nested = subprocess.run([str(analyzer), str(two_level)], text=True, capture_output=True, check=False)
+        assert nested.returncode == 1
+        assert len(nested.stdout.strip().splitlines()) == 1, nested.stdout
+        cap = subprocess.run([str(analyzer), str(captured)], text=True, capture_output=True, check=False)
+        assert cap.returncode == 0, cap.stdout
+        assert cap.stdout.strip() == ""
+        ear = subprocess.run([str(analyzer), str(earlier)], text=True, capture_output=True, check=False)
+        assert ear.returncode == 1
+        assert "log.SetFlags" in ear.stdout
+        # NUL-delimited stdin never splits or globs a path.
+        stdin_run = subprocess.run([str(analyzer), "-z"], input=str(bad) + "\0" + str(good) + "\0", text=True, capture_output=True, check=False)
+        assert stdin_run.returncode == 1
+        assert "TestBad" in stdin_run.stdout
+        assert "TestGoodParent" not in stdin_run.stdout
+
+
 if __name__ == "__main__":
     test_changed_packages_and_pushed_head()
+    test_parallel_global_analyzer()
     print("handoff-check fixture passed")

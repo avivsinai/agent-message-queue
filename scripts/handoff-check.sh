@@ -7,7 +7,8 @@ fail() {
 }
 
 listing="$(mktemp ./.amq-handoff-files.XXXXXX)"
-trap 'rm -f "$listing"' EXIT
+analyzer_scratch=""
+trap 'rm -f "$listing"; [[ -z "$analyzer_scratch" ]] || rm -rf "$analyzer_scratch"' EXIT
 
 entry_head="$(git rev-parse HEAD)" || fail "cannot resolve HEAD"
 git diff --quiet HEAD -- || fail "tracked changes differ from HEAD; commit and push the exact tree first"
@@ -55,6 +56,31 @@ while IFS= read -r -d '' path; do
 $package_inputs"
   fi
 done <"$listing"
+
+# A parallel test that itself mutates process-wide state (t.Setenv, the default
+# logger, the process environment) races with sibling parallel tests. Run this
+# cheap static check before the expensive vet/test/make phases. The file list is
+# filtered once from the checked, NUL-delimited $listing above; deleted files
+# are skipped and paths are passed NUL-delimited on stdin, never split or
+# glob-expanded. The analyzer binary lives in a scratch dir removed on exit.
+echo "handoff-check: parallel tests do not mutate process-wide state"
+test_inputs=""
+analyzer_listing="$(mktemp ./.amq-handoff-tests.XXXXXX)"
+trap 'rm -f "$listing" "$analyzer_listing"; [[ -z "$analyzer_scratch" ]] || rm -rf "$analyzer_scratch"' EXIT
+while IFS= read -r -d '' path; do
+  case "$path" in
+    *_test.go) ;; # only test files
+    *) continue ;;
+  esac
+  [[ -f "$path" ]] || continue # skip files deleted since the merge base
+  printf '%s\0' "$path"
+  test_inputs=1
+done <"$listing" >"$analyzer_listing"
+if [[ -n "$test_inputs" ]]; then
+  analyzer_scratch="$(mktemp -d "$HOME/.amq-pc.XXXXXX")"
+  go build -o "$analyzer_scratch/check-parallel-global" ./scripts/check-parallel-global || fail "could not build the parallel-state analyzer"
+  "$analyzer_scratch/check-parallel-global" -z <"$analyzer_listing" || fail "parallel tests mutate process-wide state (see lines above)"
+fi
 
 if [[ -n "$packages" ]]; then
   echo "handoff-check: changed packages:$packages"
