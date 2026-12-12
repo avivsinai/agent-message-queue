@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 )
@@ -51,11 +53,12 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 	}
 
 	for _, tc := range []struct {
-		name         string
-		externalRoot bool
+		name                      string
+		externalRoot, hostileSync bool
 	}{
 		{name: "project root"},
 		{name: "external root", externalRoot: true},
+		{name: "hostile sync beads environment", hostileSync: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			work := t.TempDir()
@@ -79,11 +82,13 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 			configuredRoot := ".agent-mail"
 			if tc.externalRoot {
 				configuredRoot = filepath.Join(work, "shared", "q")
-				otherBeads := filepath.Join(work, "shared", ".beads")
+			}
+			otherBeads := filepath.Join(work, "shared", ".beads")
+			if tc.externalRoot || tc.hostileSync {
 				if err := os.MkdirAll(otherBeads, 0o700); err != nil {
 					t.Fatal(err)
 				}
-				for file, body := range map[string][]byte{"beads.db": {}, "issues.json": []byte(`[]`)} {
+				for file, body := range map[string][]byte{"beads.db": {}, "issues.json": []byte(`[{"id":"demo-r1","title":"Ready","status":"open","priority":1,"issue_type":"task"}]`)} {
 					if err := os.WriteFile(filepath.Join(otherBeads, file), body, 0o600); err != nil {
 						t.Fatal(err)
 					}
@@ -93,6 +98,9 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 				"HOME=" + home, "USERPROFILE=" + home,
 				"PATH=" + bin + ":/usr/bin:/bin", "AMQ_NO_UPDATE_CHECK=1",
 				"FAKEBD_LOG=" + filepath.Join(work, "bd.log"),
+			}
+			if tc.hostileSync {
+				env = append(env, "BEADS_DIR="+otherBeads, "BEADS_DB="+filepath.Join(otherBeads, "beads.db"))
 			}
 			run := func(name string, args ...string) []byte {
 				t.Helper()
@@ -133,9 +141,14 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 			if card == nil {
 				t.Fatal("bead card is missing")
 			}
-			if tc.externalRoot {
+			if tc.externalRoot || tc.hostileSync {
 				if len(card.Actions) != 0 || !strings.Contains(strings.Join(card.Marks, "\n"), "bead database is not verified for this project") {
-					t.Fatalf("external root authorized bead commands: actions=%+v marks=%v", card.Actions, card.Marks)
+					t.Fatalf("%s authorized bead commands: actions=%+v marks=%v", tc.name, card.Actions, card.Marks)
+				}
+				for _, source := range model.Sources {
+					if source.Name == "beads" && source.Detail != "beads command directory does not resolve to the acquired database" {
+						t.Fatalf("%s public detail = %q", tc.name, source.Detail)
+					}
 				}
 				return
 			}
@@ -169,5 +182,27 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 				t.Fatalf("claim selected the wrong database or actor:\n%s", log)
 			}
 		})
+	}
+}
+
+func TestBeadCommandDatabaseCheckStopsBlockedInfo(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "bd"), []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	baseRoot := filepath.Join(t.TempDir(), "shared", "q")
+	if err := os.MkdirAll(filepath.Dir(baseRoot), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	results := []board.NamedResult{{Name: "beads", Result: board.Result{Status: board.StatusOK, Namespace: "/acquired/beads.db"}}}
+	started := time.Now()
+	verifyBeadCommandDatabase(context.Background(), execRunner{}, baseRoot, results, 50*time.Millisecond)
+	if elapsed := time.Since(started); elapsed > 5*time.Second {
+		t.Fatalf("blocked bd info returned after %s", elapsed)
+	}
+	result := results[0].Result
+	if result.Status != board.StatusDegraded || !result.ReadFailed || result.Detail != "beads command directory does not resolve to the acquired database" {
+		t.Fatalf("blocked bd info result = %+v, want fixed refusal", result)
 	}
 }

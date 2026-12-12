@@ -323,7 +323,7 @@ func refreshHistory(ctx context.Context, env board.Env, store board.Store, state
 // verifyBeadCommandDatabase proves that the directory used by printed bead
 // commands resolves to the acquisition's database. A mismatch keeps the facts
 // but degrades their command authority; no private path enters the detail.
-func verifyBeadCommandDatabase(ctx context.Context, runner execRunner, baseRoot string, results []board.NamedResult) {
+func verifyBeadCommandDatabase(ctx context.Context, runner execRunner, baseRoot string, results []board.NamedResult, limit time.Duration) {
 	for i := range results {
 		result := &results[i].Result
 		if results[i].Name != "beads" || result.Status != board.StatusOK || result.Namespace == "" {
@@ -332,7 +332,7 @@ func verifyBeadCommandDatabase(ctx context.Context, runner execRunner, baseRoot 
 		cause := "database_mismatch"
 		if baseRoot == "" || !filepath.IsAbs(baseRoot) {
 			cause = "invalid_base_root"
-		} else if commandDatabase, err := beadCommandDatabaseAt(ctx, runner, filepath.Dir(baseRoot)); err != nil {
+		} else if commandDatabase, err := beadCommandDatabaseAt(ctx, runner, filepath.Dir(baseRoot), limit); err != nil {
 			cause = "bd_info_failed"
 		} else if commandDatabase == result.Namespace {
 			continue
@@ -346,7 +346,9 @@ func verifyBeadCommandDatabase(ctx context.Context, runner execRunner, baseRoot 
 	}
 }
 
-func beadCommandDatabaseAt(ctx context.Context, runner execRunner, dir string) (string, error) {
+func beadCommandDatabaseAt(ctx context.Context, runner execRunner, dir string, limit time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
 	raw, err := runner.runWithoutEnv(ctx, dir, []string{"bd", "--readonly", "--sandbox", "info", "--json"}, "BEADS_DIR", "BEADS_DB")
 	if err != nil {
 		return "", err
@@ -403,7 +405,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	projectID := state.ProjectID
 	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
-	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results)
+	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
