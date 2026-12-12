@@ -106,6 +106,13 @@ func TestRecordedPRWithdrawalSuppressesOnlyThatUnreviewedAlert(t *testing.T) {
 	if m.withdrawnPRs["demo/project#2256"] {
 		t.Fatal("foreign-project decision spoofed a local dispatch withdrawal")
 	}
+	assignee := decision
+	assignee.From = "builder"
+	assignee.Labels = []string{"done", "withdrawn"}
+	m = requestSnapshot(opener, assignee).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("assignee decision spoofed a requester/owner withdrawal")
+	}
 	owner := opener
 	owner.From = reservedHuman
 	ownerDecision := decision

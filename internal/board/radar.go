@@ -317,11 +317,16 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 
 func withdrawnDispatchPR(ob *thread.Obligation) string {
 	if ob == nil || ob.Opener == nil || ob.ClosedBy == nil || ob.Opener.Kind != format.KindTodo || ob.ClosedBy.Kind != format.KindDecision ||
-		ob.Opener.FromProject != "" || ob.Opener.ReplyProject != "" || ob.ClosedBy.FromProject != "" || ob.ClosedBy.ReplyProject != "" || ob.ClosedBy.ContextError != "" {
+		ob.Opener.FromProject != "" || ob.Opener.ReplyProject != "" || ob.Opener.ContextError != "" ||
+		ob.ClosedBy.FromProject != "" || ob.ClosedBy.ReplyProject != "" || ob.ClosedBy.ContextError != "" {
 		return ""
 	}
 	item, ok, err := format.ParseTaskRef(ob.Opener.Context)
 	if err != nil || !ok || ob.Opener.Thread != format.DispatchThreadID(item) || ob.ClosedBy.Thread != ob.Opener.Thread {
+		return ""
+	}
+	if ob.ClosedBy.From == ob.Owner.Handle && ob.Owner.Handle != ob.Requester.Handle && ob.ClosedBy.From != reservedHuman ||
+		!slices.Contains(ob.ClosedBy.Labels, "withdrawn") && !slices.Contains(ob.ClosedBy.Labels, thread.SettledThrough) {
 		return ""
 	}
 	outcome, _ := ob.ClosedBy.Context[format.DispatchFinish].(string)
