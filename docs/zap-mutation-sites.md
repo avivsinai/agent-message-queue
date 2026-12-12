@@ -52,6 +52,7 @@ outside portable mailbox state.
 | --- | --- | --- |
 | send, reply | Both roots through delivery, outbox and timers. Release before waiting for receipts. | TestReplyAdmitsBothProjects, TestProbeCrossProjectWaitHoldsTargetAdmission |
 | handoff | Plan both legs, admit their roots, lock the sender and check for prior deliveries | TestHandoffAdmitsBeforeLock |
+| thread settle --stale-resolved | Admit both roots of each independent board reply | TestThreadSettleStaleResolvedUsesBoardAuthority, TestThreadSettleStaleResolvedAcceptsPinnedChild |
 | dispatch next, thread settle | Reuse the outer admission through all sends | TestDispatchNextKeepsAdmissionThroughClaim, TestPauseWaitsForThreeSettlements |
 | drain, read, monitor | Each collection including claims, receipts and follow-ups. Monitoring waits outside admission. | TestQueueCommandsRespectPause |
 | wake, coop hook, presence set | One promotion or presence pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |

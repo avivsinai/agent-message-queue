@@ -225,7 +225,8 @@ func deliverStaleSettlement(common *commonFlags, settlement *board.Settlement) (
 		message.strict = common.Strict
 		message.silent = true
 		message.outID = &id
-		return deliverOutgoing(message)
+		// Each independently reported settlement can have a different reply route.
+		return withOutgoingAdmission(message, nil)
 	})
 	return id, err
 }
