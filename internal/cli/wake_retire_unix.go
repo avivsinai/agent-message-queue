@@ -168,11 +168,15 @@ func retireWakeIfGenerationContext(ctx context.Context, root, me string, request
 		return refuse("wake agent directory disappeared before retirement")
 	}
 	defer func() { _ = agentDir.Close() }()
+	// Retirement is one bounded stop operation. Let a concurrent lifecycle
+	// transition finish within the cooperative-stop budget instead of imposing
+	// a separate 500 ms refusal before the stop can begin.
+	guardOptions := wakeGuardOptions{noWait: true, retryTimeout: wakeProcessExitTimeout}
 	if inspection.Status == wakeLockStale ||
 		(inspection.Status == wakeLockValid && inspection.Lock.WakeMode == wakeTargetInjectVia) {
 		guardMissing, guardProbeErr := wakeRetireLifecycleGuardMissingAt(agentDir)
 		if guardProbeErr == nil && guardMissing {
-			guardOpts, guardErr := wakeGuardOptionsForContext(ctx, wakeGuardNoWait)
+			guardOpts, guardErr := wakeGuardOptionsForContext(ctx, guardOptions)
 			if guardErr != nil {
 				return refuseErr(guardErr)
 			}
@@ -194,7 +198,7 @@ func retireWakeIfGenerationContext(ctx context.Context, root, me string, request
 			return refuse("live raw wake retirement is owned by its terminal or supervisor")
 		}
 
-		guardOpts, guardErr := wakeGuardOptionsForContext(ctx, wakeGuardExistingNoWait)
+		guardOpts, guardErr := wakeGuardOptionsForContext(ctx, guardOptions)
 		if guardErr != nil {
 			return refuseErr(guardErr)
 		}

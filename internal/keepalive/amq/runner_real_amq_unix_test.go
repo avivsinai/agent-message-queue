@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"golang.org/x/sys/unix"
 )
 
 // These tests deliberately invoke a freshly built cmd/amq binary. The rest of
@@ -235,6 +236,24 @@ func indexOfSubsequence(haystack, needle []string) int {
 	return -1
 }
 
+func holdRealWakeLifecycleGuard(t *testing.T, wakeLockPath string) {
+	t.Helper()
+	guardPath := filepath.Join(filepath.Dir(wakeLockPath), ".wake.lifecycle.lock")
+	guard, err := os.OpenFile(guardPath, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatalf("open real wake lifecycle guard: %v", err)
+	}
+	if err := unix.Flock(int(guard.Fd()), unix.LOCK_EX); err != nil {
+		_ = guard.Close()
+		t.Fatalf("lock real wake lifecycle guard: %v", err)
+	}
+	released := time.AfterFunc(750*time.Millisecond, func() { _ = guard.Close() })
+	t.Cleanup(func() {
+		released.Stop()
+		_ = guard.Close()
+	})
+}
+
 func realWakeReadinessDirEmpty(t *testing.T, cacheDir string) {
 	t.Helper()
 	readinessDir := filepath.Join(cacheDir, "amq-keepalive", "readiness")
@@ -392,11 +411,18 @@ func TestStartWakeRealAMQBinaryBecomesReadyAndMatchesTarget(t *testing.T) {
 		t.Fatalf("wake did not survive a refused mismatched retire: live=%+v err=%v", stillLive, checkErr)
 	}
 
+	// CI run 48943807321: retirement contended with the real wake's lifecycle
+	// transition for longer than the CLI's 500 ms default. Reproduce that wait
+	// with an independent open file description; retirement's own bounded
+	// command deadline must cover the transition without weakening identity
+	// checks or leaving the real process for forced cleanup.
+	holdRealWakeLifecycleGuard(t, lockPath)
+
 	// ...while the exact identity StartWake used must retire it, and the
 	// retirement must be real: the running process actually exits, the lock
 	// file is gone, and a fresh amq wake check no longer sees it live. The
 	// returned JSON claiming "retired" is not sufficient proof on its own.
-	result, retireErr := NewCLI(binary).RetireWake(context.Background(), RetireWakeRequest{
+	result, retireErr := NewCLI(binary).RetireWake(ctx, RetireWakeRequest{
 		Root: root, Me: handle, InjectVia: injector, Adapter: adapter, Target: target,
 		Generation: check.Generation,
 	})
