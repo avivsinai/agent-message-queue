@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Happy path + stale-watcher failure (no network): exercises
+# Happy path + regressions (PR #2379 review findings, no network): exercises
 # scripts/verify-release.sh read-only against mock gh, brew, binaries, ps, and
-# lsof without restarting or mutating any process or installation.
+# lsof without executing discovered watcher paths or mutating anything.
 ROOT="$(git rev-parse --show-toplevel)"
 scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
@@ -16,15 +16,17 @@ echo "1.2.3"
 SH
 cat > "$scratch/bin/amq-board" <<'SH'
 #!/usr/bin/env bash
+printf '%s\n' "$0" >> "$FIXTURE_BOARD_EXEC_LOG"
 echo "1.2.3"
 SH
-cat > "$scratch/watcher-v1/amq-board" <<'SH'
-#!/usr/bin/env bash
-echo "1.2.3"
-SH
+# Exact byte copy simulating a self-upgraded live watcher binary on disk.
+cp "$scratch/bin/amq-board" "$scratch/watcher-v1/amq-board"
+
+# Distinct untrusted/stale binary that records a tripwire if ever executed.
 cat > "$scratch/watcher-v0/amq-board" <<'SH'
 #!/usr/bin/env bash
-echo "1.2.2"
+touch "$FIXTURE_UNTRUSTED_EXECUTED"
+echo "1.2.3"
 SH
 chmod +x "$scratch/bin/amq" "$scratch/bin/amq-board" \
   "$scratch/watcher-v1/amq-board" "$scratch/watcher-v0/amq-board"
@@ -34,7 +36,10 @@ cat > "$scratch/bin/gh" <<'GH'
 set -euo pipefail
 case "$*" in
   'api repos/example/amq/git/ref/tags/v1.2.3')
-    echo '{"ref":"refs/tags/v1.2.3","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}'
+    cat "$FIXTURE_TAG_REF"
+    ;;
+  'api repos/example/amq/git/tags/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb')
+    cat "$FIXTURE_ANNOTATED_TAG"
     ;;
   'api repos/example/amq/releases/tags/v1.2.3')
     echo '{"tag_name":"v1.2.3","draft":false,"prerelease":false,"published_at":"2026-12-12T20:00:00Z","assets":[{"name":"checksums.txt"},{"name":"amq_1.2.3_darwin_arm64.tar.gz"},{"name":"amq-board_1.2.3_darwin_arm64.tar.gz"}]}'
@@ -62,7 +67,11 @@ BREW
 
 cat > "$scratch/bin/ps" <<'PS'
 #!/usr/bin/env bash
-echo " 99999999 /opt/homebrew/bin/amq-board sync --watch --session session1"
+if [[ "${FIXTURE_PS_FAIL:-0}" == "1" ]]; then
+  echo "ps failed" >&2
+  exit 1
+fi
+printf '%s\n' "$FIXTURE_PS_LINE"
 PS
 
 cat > "$scratch/bin/lsof" <<'LSOF'
@@ -72,23 +81,81 @@ LSOF
 
 chmod +x "$scratch/bin/gh" "$scratch/bin/brew" "$scratch/bin/ps" "$scratch/bin/lsof"
 
-out="$(PATH="$scratch/bin:$PATH" FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
+echo '{"ref":"refs/tags/v1.2.3","object":{"type":"commit","sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}' > "$scratch/tag-commit.json"
+echo '{"ref":"refs/tags/v1.2.3","object":{"type":"tag","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' > "$scratch/tag-annotated.json"
+echo '{"object":{"type":"tree","sha":"cccccccccccccccccccccccccccccccccccccccc"}}' > "$scratch/annotated-tree.json"
+
+# 1. Happy path with --watch=true: identity matches trusted installed amq-board
+#    without executing the discovered watcher path.
+: > "$scratch/board-exec.log"
+out="$(PATH="$scratch/bin:$PATH" \
+  FIXTURE_TAG_REF="$scratch/tag-commit.json" \
+  FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
+  FIXTURE_PS_LINE=" 99999999 /opt/homebrew/bin/amq-board sync --watch=true --session session1" \
+  FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
+  FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
+  FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
   bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3)"
 grep -Fq "tag: OK ref=refs/tags/v1.2.3 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" <<<"$out"
 grep -Fq "release: OK published_at=2026-12-12T20:00:00Z assets=3" <<<"$out"
 grep -Fq "homebrew: OK formula=avivsinai/tap/amq stable=1.2.3 installed=1.2.3" <<<"$out"
 grep -Fq "amq: OK path=${scratch}/bin/amq version=1.2.3" <<<"$out"
 grep -Fq "amq-board: OK path=${scratch}/bin/amq-board version=1.2.3" <<<"$out"
-grep -Fq "watcher: OK pid=99999999 path=${scratch}/watcher-v1/amq-board version=1.2.3" <<<"$out"
+grep -Fq "watcher: OK pid=99999999 path=${scratch}/watcher-v1/amq-board " <<<"$out"
 grep -Fq "verify-release: PASS version=1.2.3 repo=example/amq tag=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" <<<"$out"
-
-# Stale live watcher running an older self-upgraded binary must fail closed.
-if err="$(PATH="$scratch/bin:$PATH" FIXTURE_WATCHER_BIN="$scratch/watcher-v0/amq-board" \
-  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
-  echo "expected stale watcher version to fail" >&2
+if [[ "$(wc -l < "$scratch/board-exec.log" | tr -d ' ')" != "1" ]]; then
+  echo "expected only trusted installed amq-board to execute once, got:" >&2
+  cat "$scratch/board-exec.log" >&2
   exit 1
 fi
-grep -Fq "watcher: FAIL pid=99999999 path=${scratch}/watcher-v0/amq-board version=1.2.2 want=1.2.3" <<<"$err"
+
+# 2. Regression (PR #2379 P0): mismatched/untrusted watcher binary must fail
+#    closed by identity check without ever executing the discovered path.
+if err="$(PATH="$scratch/bin:$PATH" \
+  FIXTURE_TAG_REF="$scratch/tag-commit.json" \
+  FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
+  FIXTURE_PS_LINE=" 99999999 /opt/homebrew/bin/amq-board sync --watch --session session1" \
+  FIXTURE_WATCHER_BIN="$scratch/watcher-v0/amq-board" \
+  FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
+  FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
+  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
+  echo "expected mismatched watcher identity to fail" >&2
+  exit 1
+fi
+if [[ -e "$scratch/untrusted-exec" ]]; then
+  echo "discovered watcher path was executed!" >&2
+  exit 1
+fi
+grep -Fq "does not match installed amq-board" <<<"$err"
 grep -Fq "verify-release: FAIL version=1.2.3" <<<"$err"
+
+# 3. Regression (PR #2379 P1): ps failure must fail closed rather than reporting watcher=none.
+if err="$(PATH="$scratch/bin:$PATH" \
+  FIXTURE_TAG_REF="$scratch/tag-commit.json" \
+  FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
+  FIXTURE_PS_FAIL=1 \
+  FIXTURE_PS_LINE="" \
+  FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
+  FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
+  FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
+  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
+  echo "expected ps failure to fail closed" >&2
+  exit 1
+fi
+grep -Fq "watcher: FAIL process enumeration failed" <<<"$err"
+
+# 4. Regression (PR #2379 P1): annotated tag targeting a non-commit must fail closed.
+if err="$(PATH="$scratch/bin:$PATH" \
+  FIXTURE_TAG_REF="$scratch/tag-annotated.json" \
+  FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
+  FIXTURE_PS_LINE="" \
+  FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
+  FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
+  FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
+  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
+  echo "expected non-commit annotated tag to fail closed" >&2
+  exit 1
+fi
+grep -Fq "did not resolve to commit" <<<"$err"
 
 echo "verify-release test ok"
