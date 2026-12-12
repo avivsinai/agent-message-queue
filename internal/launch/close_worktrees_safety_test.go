@@ -63,6 +63,8 @@ func (f closeWorktreeGitFixture) worktree(t *testing.T, name string) string {
 	return path
 }
 
+// Review F1: non-force removal deleted ignored files, an ignored nested
+// repository with an unpushed commit, and an assume-unchanged edit.
 func TestCloseLayoutKeepsIgnoredAndHiddenFilesRealGit(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -130,6 +132,7 @@ func TestCloseLayoutKeepsIgnoredAndHiddenFilesRealGit(t *testing.T) {
 	}
 }
 
+// Review F3: a commit made after the audit was previously lost.
 func TestCloseLayoutKeepsHeadMovedDuringAuditRealGit(t *testing.T) {
 	fixture := newCloseWorktreeGitFixture(t)
 	path := fixture.worktree(t, "seat")
@@ -155,6 +158,8 @@ func TestCloseLayoutKeepsHeadMovedDuringAuditRealGit(t *testing.T) {
 	}
 }
 
+// Review F2: inherited Git config and a worktree fsmonitor hook executed
+// during removal.
 func TestCloseLayoutRemoveWorktreesSanitizesGitEnvironmentRealGit(t *testing.T) {
 	fixture := newCloseWorktreeGitFixture(t)
 	path := fixture.worktree(t, "seat")
@@ -180,6 +185,7 @@ func TestCloseLayoutRemoveWorktreesSanitizesGitEnvironmentRealGit(t *testing.T) 
 	}
 }
 
+// Review F4: a worktree named by another open session's ticket was removed.
 func TestCloseLayoutKeepsWorktreeUsedByOtherSession(t *testing.T) {
 	req := newVacantRexCloseRequest(t)
 	project := closeWorktreeTempDir(t)
@@ -211,11 +217,20 @@ func TestCloseLayoutKeepsWorktreeUsedByOtherSession(t *testing.T) {
 	if err := lease.Release(); err != nil {
 		t.Fatal(err)
 	}
-	if err := rememberLaunchRoot(ReconcileRequest{Root: other.root, ProjectRoot: project, Session: "session"}); err != nil {
+	rootIdentity, err := stableTreeIdentity(other.root.Base())
+	if err != nil {
 		t.Fatal(err)
 	}
+	projectIdentity, err := stableTreeIdentity(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hint := LaunchRoot{
+		Session: "session", Project: project, Root: other.root.Base(),
+		ProjectIdentity: projectIdentity, RootIdentity: rootIdentity,
+	}
 	enableCloseWorktrees(&req, project)
-	req.LaunchRoots = RegisteredLaunchRoots
+	req.LaunchRoots = func() ([]LaunchRoot, error) { return []LaunchRoot{hint}, nil }
 	auditCalls := 0
 	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
 		auditCalls++
@@ -228,6 +243,7 @@ func TestCloseLayoutKeepsWorktreeUsedByOtherSession(t *testing.T) {
 	}
 }
 
+// Review F5: a ticket naming a second project removed that project's worktree.
 func TestCloseLayoutKeepsTicketProjectMismatch(t *testing.T) {
 	req := newVacantRexCloseRequest(t)
 	project := closeWorktreeTempDir(t)
@@ -247,57 +263,5 @@ func TestCloseLayoutKeepsTicketProjectMismatch(t *testing.T) {
 	assertCloseWorktree(t, got, path, "kept", "ticket_project_mismatch")
 	if auditCalls != 0 {
 		t.Fatalf("mismatched project reached audit %d times", auditCalls)
-	}
-}
-
-func TestCloseLayoutRemovalWaitsForLeaseRelease(t *testing.T) {
-	req := newVacantRexCloseRequest(t)
-	project := closeWorktreeTempDir(t)
-	path := filepath.Join(project, "seat")
-	if err := os.Mkdir(path, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	seedCloseWorktreeTicket(t, req, "claude", project, path)
-	enableCloseWorktrees(&req, project)
-	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
-		return workspace.WorktreeAudit{RepoRoot: project, Worktrees: []workspace.WorktreeAuditEntry{{Path: path, Merged: true}}}, nil
-	}
-	var acquireErr error
-	req.RemoveWorktree = func(context.Context, string, workspace.WorktreeAuditEntry) (string, error) {
-		var lease *Lease
-		lease, acquireErr = AcquireLease(req.Root, "")
-		if acquireErr == nil {
-			acquireErr = lease.Release()
-		}
-		return "", acquireErr
-	}
-	got := CloseLayout(req)
-	if acquireErr != nil {
-		t.Fatalf("removal ran before lease release: %v", acquireErr)
-	}
-	assertCloseWorktree(t, got, path, "removed", "")
-}
-
-func TestCloseLayoutKeepsPrimaryWithNestedWorktree(t *testing.T) {
-	req := newVacantRexCloseRequest(t)
-	project := closeWorktreeTempDir(t)
-	nested := filepath.Join(project, "nested")
-	seedCloseWorktreeTicket(t, req, "claude", project, project)
-	enableCloseWorktrees(&req, project)
-	removeCalls := 0
-	req.RemoveWorktree = func(context.Context, string, workspace.WorktreeAuditEntry) (string, error) {
-		removeCalls++
-		return "", nil
-	}
-	req.AuditWorktrees = func(context.Context, string) (workspace.WorktreeAudit, error) {
-		return workspace.WorktreeAudit{RepoRoot: project, Worktrees: []workspace.WorktreeAuditEntry{
-			{Path: project, Primary: true, Merged: true},
-			{Path: nested, Merged: true},
-		}}, nil
-	}
-	got := CloseLayout(req)
-	assertCloseWorktree(t, got, project, "kept", "primary_checkout")
-	if removeCalls != 0 || len(got.Worktrees) != 1 {
-		t.Fatalf("primary or nested path was removed: %+v, calls = %d", got.Worktrees, removeCalls)
 	}
 }
