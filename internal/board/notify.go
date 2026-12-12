@@ -42,6 +42,9 @@ const (
 type NotifyPlan struct {
 	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
 	AfterServiceGap bool
+	// SuppressPRReadiness holds merge-readiness alerts while a queued source
+	// acquisition can change terminal PR state. Other floor checks still run.
+	SuppressPRReadiness bool
 	// DispatchNext is the command layer's fresh project dispatch.lead fact.
 	// It selects only the idle-seat remedy, not the availability of work.
 	DispatchNext bool
@@ -256,6 +259,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			return pullResult{lead: lead, item: item, err: err}
 		})
 		for _, problem := range problems {
+			if plan.SuppressPRReadiness && (problem.Kind == ProblemPRReadyToMerge || problem.Kind == ProblemPRGreenNeedsApproval) {
+				canPrune = false
+				continue
+			}
 			if !stale && dormantProblem(report.Model, problem, now) {
 				// Dormancy suppresses delivery, not incident identity or ledger
 				// retention. Check keeps every obligation and its owner remedy.
@@ -650,7 +657,7 @@ func githubSourceIncomplete(m Model) bool {
 func openPRHeads(m Model) map[string]bool {
 	heads := map[string]bool{}
 	for _, pr := range radarPRs(m) {
-		if pr.mergedAt.IsZero() && pr.head != "" {
+		if !pr.terminal() && pr.head != "" {
 			heads[fmt.Sprintf("%s#%d@%s", pr.repo, pr.number, pr.head)] = true
 		}
 	}

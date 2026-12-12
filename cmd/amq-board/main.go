@@ -153,7 +153,7 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	store, err := resolveStore(context.Background(), newEnv(dir, execRunner{}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	readCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()

@@ -632,7 +632,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 		acquire := afterGap || !s.nextPass.After(now) || s.timing.ready(now)
 		if !acquire && !s.nextFloor.After(now) {
 			if s.floor != nil {
-				s.floor.pass(ctx, s.run.held, nil, false)
+				s.floor.passWithReadiness(ctx, s.run.held, nil, false, !s.timing.pending && !acquire)
 				lastFloor, interval = s.now(), watchFloorGap
 			}
 			s.nextFloor = now.Add(watchFloorGap)
@@ -646,7 +646,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 			switch {
 			case err == nil:
-				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
+				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, state.CurrentTaskCount())
 				lastErr = ""
 			case errors.Is(err, board.ErrProjectChanged):
 				s.report("%v", err)
