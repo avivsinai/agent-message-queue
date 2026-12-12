@@ -266,12 +266,16 @@ func newRequestIndex(s Snapshot) requestIndex {
 	// as context.task_ref, while the task's alias is the fully-qualified
 	// beads:<namespace>:<item-id>. A bare ref names a task in the sender's own
 	// project, so it is consulted only for local requests; a foreign request
-	// must never bind a local task through it. Two local beads stores holding
-	// the same item id both map here, which keeps the bare ref ambiguous rather
-	// than picking the wrong task. A retired task (its beads facts are Missing,
-	// so SourceMissing is set) is historical, not a current binding target: it
-	// no longer holds the item id, so it must not make the bare ref ambiguous.
+	// must never bind a local task through it. Two active local beads stores
+	// holding the same item id both map here, which keeps the bare ref ambiguous
+	// rather than picking the wrong task. A retired task (its beads facts are
+	// Missing, so SourceMissing is set) no longer actively holds the item id, so
+	// it must not make an active task's bare ref ambiguous; but a bare id held
+	// only by retired tasks is still historical evidence, so it resolves to the
+	// retired tasks (one binds, several stay ambiguous). Active tasks win over
+	// retired ones for the same bare id.
 	bareBeadRefs := make(map[string][]string)
+	retiredBeadRefs := make(map[string][]string)
 	for id, task := range s.Tasks {
 		if task.RedirectTo == "" {
 			ids = append(ids, id)
@@ -279,11 +283,12 @@ func newRequestIndex(s Snapshot) requestIndex {
 			tasksByRef[task.Authority] = append(tasksByRef[task.Authority], id)
 			for _, alias := range task.Aliases {
 				tasksByRef[alias] = append(tasksByRef[alias], id)
-				if task.SourceMissing {
-					continue
-				}
 				if bare, ok := bareBeadItemID(alias); ok {
-					bareBeadRefs[bare] = append(bareBeadRefs[bare], id)
+					if task.SourceMissing {
+						retiredBeadRefs[bare] = append(retiredBeadRefs[bare], id)
+					} else {
+						bareBeadRefs[bare] = append(bareBeadRefs[bare], id)
+					}
 				}
 			}
 		}
@@ -297,7 +302,13 @@ func newRequestIndex(s Snapshot) requestIndex {
 		}
 		bound := tasksByRef[ref]
 		if m.FromProject == "" && m.ReplyProject == "" {
-			bound = append(bound, bareBeadRefs[ref]...)
+			active := bareBeadRefs[ref]
+			if len(active) == 0 {
+				// No active task holds this bare id; fall back to retired
+				// (historical) tasks so a lone historical task still binds.
+				active = retiredBeadRefs[ref]
+			}
+			bound = append(bound, active...)
 		}
 		contextRefs[key] = bound
 	}
