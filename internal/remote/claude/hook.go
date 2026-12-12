@@ -96,14 +96,14 @@ func InstalledGateHookBinary(home string) (string, error) {
 		return "", err
 	}
 	if len(commands) == 0 {
-		return "", fmt.Errorf("Claude PreToolUse gate hook is not installed")
+		return "", fmt.Errorf("claude PreToolUse gate hook is not installed")
 	}
 	if len(commands) != 1 {
-		return "", fmt.Errorf("Claude PreToolUse gate hook is installed %d times", len(commands))
+		return "", fmt.Errorf("claude PreToolUse gate hook is installed %d times", len(commands))
 	}
 	match := gateHookBinRe.FindStringSubmatch(commands[0])
 	if match == nil {
-		return "", fmt.Errorf("Claude PreToolUse gate hook has an unrecognized command")
+		return "", fmt.Errorf("claude PreToolUse gate hook has an unrecognized command")
 	}
 	return shellUnquote(match[1]), nil
 }
