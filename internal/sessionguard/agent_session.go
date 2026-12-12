@@ -42,8 +42,14 @@ func InAgentEnvironment(environment []string) bool {
 	})
 }
 
+// AgentSessionMarkers returns a fresh list of every supported harness marker.
+// Callers that scrub child environments use the same list as detection.
+func AgentSessionMarkers() []string {
+	return []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
+}
+
 func markedAgentEnvironment(getenv func(string) string) bool {
-	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv} {
+	for _, name := range AgentSessionMarkers() {
 		if strings.TrimSpace(getenv(name)) != "" {
 			return true
 		}

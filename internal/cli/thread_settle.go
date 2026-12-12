@@ -155,11 +155,6 @@ func runThreadSettle(args []string) error {
 			return err
 		}
 	}
-	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
-			return err
-		}
-	}
 	requesterHandle := me
 	ownerWithdrawal := me == thread.HumanHandle && ((*requesterFlag != "" && *requesterFlag != me) || *allRequestersFlag)
 	reason := strings.TrimSpace(*reasonFlag)

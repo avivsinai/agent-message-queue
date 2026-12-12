@@ -101,11 +101,6 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 			return err
 		}
 	}
-	if me == reservedHumanHandle {
-		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
-			return err
-		}
-	}
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)
 

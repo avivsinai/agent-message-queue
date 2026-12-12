@@ -108,6 +108,14 @@ func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 	}
 }
 
+func TestInstructionShowRefusesOwnerFlagFromSeat(t *testing.T) {
+	t.Setenv(envMe, "worker")
+	err := runInstruction([]string{"show", "--root", t.TempDir(), "--me", thread.HumanHandle, "2026-01-02T03-04-05.006Z_pid123_abcd1234", "--json"})
+	if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "refusing to act as reserved owner handle") {
+		t.Fatalf("seat-pinned show error = %v", err)
+	}
+}
+
 // The owner's base-root sender copy carries a bare handle. Only the queue
 // holding the direct delivery can bind that handle to the intended recipient.
 func TestInstructionAnswerVerifiesOnlyTheDirectRecipient(t *testing.T) {
