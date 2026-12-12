@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -294,16 +295,15 @@ func verifyBeadCommandDatabase(ctx context.Context, runner execRunner, baseRoot 
 		if results[i].Name != "beads" || result.Status != board.StatusOK || result.Namespace == "" {
 			continue
 		}
-		commandDatabase := ""
-		var err error
-		if baseRoot != "" && filepath.IsAbs(baseRoot) {
-			commandDatabase, err = beadCommandDatabaseAt(ctx, runner, filepath.Dir(baseRoot))
-		} else {
-			err = errors.New("invalid AMQ base root")
-		}
-		if err == nil && commandDatabase == result.Namespace {
+		cause := "database_mismatch"
+		if baseRoot == "" || !filepath.IsAbs(baseRoot) {
+			cause = "invalid_base_root"
+		} else if commandDatabase, err := beadCommandDatabaseAt(ctx, runner, filepath.Dir(baseRoot)); err != nil {
+			cause = "bd_info_failed"
+		} else if commandDatabase == result.Namespace {
 			continue
 		}
+		log.Printf("amq-board: beads command database check: %q", cause)
 		result.Status = board.StatusDegraded
 		result.ReadFailed = true
 		result.Detail = "beads command directory does not resolve to the acquired database"
