@@ -34,6 +34,7 @@ type amqPRReview struct {
 	priorHead    *amqSeatVerdict
 	priorSeat    Participant
 	observations map[amqReviewKey]amqReviewObservation
+	rounds       []amqReviewRound
 }
 
 type amqReviewKey struct {
@@ -46,6 +47,31 @@ type amqReviewObservation struct {
 	verdict amqSeatVerdict
 	commit  string
 	current bool
+}
+
+type amqReviewRound struct {
+	namespace string
+	thread    string
+	verdict   amqSeatVerdict
+}
+
+// latestReviewRound settles a lineage on its newest recognized verdict. A
+// transfer is not a review outcome, so it cannot settle an outstanding round.
+func latestReviewRound(rounds []amqReviewRound) (amqReviewRound, int, bool) {
+	var latest amqReviewRound
+	count := 0
+	for _, round := range rounds {
+		if !format.IsValidReviewVerdict(round.verdict.verdict) || round.verdict.verdict == format.ReviewVerdictTransferred {
+			continue
+		}
+		if latest.verdict.responseID == "" || round.verdict.newerThan(latest.verdict) {
+			latest = round
+		}
+		if round.verdict.verdict == format.ReviewVerdictChangesRequested {
+			count++
+		}
+	}
+	return latest, count, latest.verdict.verdict == format.ReviewVerdictChangesRequested && count >= 3
 }
 
 // recordVerdict keeps the latest verdict for each seat and exact commit.
@@ -269,6 +295,7 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 				seat: seat, verdict: recorded, commit: commit,
 				current: reviewCommitMatchesHead(commit, pr.head),
 			})
+			rec.rounds = append(rec.rounds, amqReviewRound{namespace: msg.Namespace, thread: msg.Thread, verdict: recorded})
 			reviewed[refID] = rec
 		}
 	}
@@ -281,15 +308,18 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 	}
 }
 
-// A verdict can only contribute when the response or its last parent names
-// the current PR head. Keep those short commit references during admission.
-// PR binding, reviewer identity and verdict still use the complete messages.
+// Compact admission retains the PR lineage alongside short commit references
+// so older rounds remain available while the PR is open. Full message binding,
+// reviewer identity and verdict validation still use the complete messages.
 type watchReviewIndex struct {
 	parents   map[string]string
+	requests  map[string]string
 	responses map[string]watchReviewRef
 }
 
-type watchReviewRef struct{ commit, parent string }
+type watchReviewRef struct {
+	commit, parent, pr string
+}
 
 func (x *watchReviewIndex) update(m Message) {
 	summary := m.derivedFields().Summary
@@ -306,14 +336,24 @@ func (x *watchReviewIndex) update(m Message) {
 		}
 		x.parents[m.Key] = strings.Clone(parentCommit)
 	}
+	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit && m.Kind != format.KindReviewResponse {
+		if x.requests == nil {
+			x.requests = make(map[string]string)
+		}
+		x.requests[m.Key] = strings.Clone(strings.ToLower(prRef))
+	}
 	delete(x.responses, m.Key)
 	if m.Kind != format.KindReviewResponse {
 		return
 	}
 	ref := watchReviewRef{commit: textCommit}
+	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit {
+		ref.pr = strings.Clone(strings.ToLower(prRef))
+	}
 	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
 		ref.commit = v.Commit
-	} else if len(m.Refs) > 0 {
+	}
+	if ref.parent == "" && len(m.Refs) > 0 {
 		ref.parent = m.Namespace + "#" + m.Refs[len(m.Refs)-1]
 	}
 	if ref.commit != "" || ref.parent != "" {
@@ -340,7 +380,12 @@ func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[stri
 			}
 			index := &s.watch.reviews
 			for key, ref := range index.responses {
-				if (matches(ref.commit) || matches(index.parents[ref.parent])) && !yield(key) {
+				pr := ref.pr
+				if pr == "" {
+					pr = index.requests[ref.parent]
+				}
+				_, bound := prs[pr]
+				if (matches(ref.commit) || matches(index.parents[ref.parent]) || bound) && !yield(key) {
 					return
 				}
 			}

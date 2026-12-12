@@ -643,6 +643,105 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 	})
 }
 
+func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
+	now := radarNow
+	card := radarCard("4444444444444444444444444444444444444444", "CHANGES_REQUESTED", "SUCCESS")
+	req := requestMessage("req-rounds", format.KindReviewRequest, "review-rounds", "builder", []string{"reviewer"}, "s1", now.Add(-2*time.Hour))
+	req.Context = map[string]any{format.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}}
+	messages := []Message{req}
+	for round := 1; round <= 3; round++ {
+		head := fmt.Sprintf("%040x", round)
+		resp := requestMessage(fmt.Sprintf("resp-round-%d", round), format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), req.ID)
+		resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": head}}
+		messages = append(messages, resp)
+	}
+	s := requestSnapshot(messages...)
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: card.Items}})
+	compact := s
+	compact.Messages = nil
+	compact.watch = newWatchIndex()
+	secondRequest := requestMessage("req-other-pr", format.KindReviewRequest, req.Thread, "builder", []string{"reviewer"}, "s1", now.Add(-90*time.Minute))
+	secondRequest.Context = map[string]any{format.HandoffKey: map[string]any{"pull_request": "https://github.com/demo/project/pull/1966"}}
+	compact.watch.putMessage(messages[0])
+	compact.watch.putMessage(secondRequest)
+	for _, message := range messages[1:] {
+		compact.watch.putMessage(message)
+	}
+	var compactKeys []string
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+		compactKeys = append(compactKeys, key)
+	}
+	if len(compactKeys) != 3 {
+		t.Fatalf("compact watch admitted %d historical review responses, want 3", len(compactKeys))
+	}
+	explicitResponse := messages[1]
+	explicitResponse.Key, explicitResponse.ID = "/base#resp-explicit", "resp-explicit"
+	explicitResponse.Context[format.HandoffKey] = map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}
+	compact.watch.putMessage(explicitResponse)
+	admitted := false
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+		admitted = admitted || key == explicitResponse.Key
+	}
+	if !admitted {
+		t.Fatal("compact watch lost an explicit response PR binding")
+	}
+	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	got := radarProblemsOf(t, ProblemPRReviewRounds, m)
+	if len(got) != 1 || !strings.Contains(got[0].Text, "3 changes-requested rounds") || !strings.Contains(got[0].Text, "demo/project#1965") {
+		t.Fatalf("third changes-requested round = %+v", got)
+	}
+	if got[0].Handle != "" || got[0].Incident() != `["pr_review_rounds","/base","review-rounds","github.com/demo/project#1965","3"]` {
+		t.Fatalf("review-round incident = %+v / %q", got[0], got[0].Incident())
+	}
+	if again := radarProblemsOf(t, ProblemPRReviewRounds, m); len(again) != 1 || again[0].Incident() != got[0].Incident() {
+		t.Fatalf("unchanged round re-alerted: %+v", again)
+	}
+	progress := requestMessage("resp-round-progress", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(4*time.Minute), req.ID)
+	progress.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"commit": "0000000000000000000000000000000000000003"}}
+	s.Messages[progress.Key] = progress
+	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if got := radarProblemsOf(t, ProblemPRReviewRounds, m); len(got) != 1 {
+		t.Fatalf("untyped progress settled review-round alert: %+v", got)
+	}
+	m.PublishedAt = now
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Projected = func(Snapshot, time.Time) Model { return m }
+	plan.Now = func() time.Time { return now }
+	for pass := 0; pass < 2; pass++ {
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
+			t.Fatalf("third-round pass %d: report=%+v calls=%+v", pass, report, runner.calls)
+		}
+	}
+	if call := runner.calls[0]; call.argv[5] != "lead" || !strings.Contains(call.body, "3 changes-requested rounds") || !strings.Contains(call.body, "demo/project#1965") {
+		t.Fatalf("lead review-round notice = %+v", call)
+	}
+
+	roundFour := requestMessage("resp-round-4", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(4*time.Minute), req.ID)
+	roundFour.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": "0000000000000000000000000000000000000004"}}
+	s.Messages[roundFour.Key] = roundFour
+	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	m.PublishedAt = now
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
+		t.Fatalf("fourth round must notify once: report=%+v calls=%+v", report, runner.calls)
+	}
+
+	goResp := requestMessage("resp-round-go", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(6*time.Minute), req.ID)
+	goResp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictGo, "commit": "0000000000000000000000000000000000000004"}}
+	s.Messages[goResp.Key] = goResp
+	m = s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	m.PublishedAt = now
+	if got := radarProblemsOf(t, ProblemPRReviewRounds, m); len(got) != 0 {
+		t.Fatalf("GO did not settle review-round alert: %+v", got)
+	}
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 {
+		t.Fatalf("GO must settle without another notice: report=%+v calls=%+v", report, runner.calls)
+	}
+}
+
 // agent-message-queue-vvzf: a replacement head returns to its AMQ reviewer;
 // it is not an unreviewed PR and the old verdict does not approve the new head.
 func TestAMQTransferRetiresEarlierHeadInEitherInputOrder(t *testing.T) {
