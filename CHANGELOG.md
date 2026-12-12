@@ -8,6 +8,100 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.258.0](https://github.com/avivsinai/agent-message-queue/compare/v0.257.0...v0.258.0) (2026-12-12)
+
+
+### Features
+
+* **board:** settle merged PR review requests without third-party authority ([#2300](https://github.com/avivsinai/agent-message-queue/issues/2300)) ([b7c6388](https://github.com/avivsinai/agent-message-queue/commit/b7c6388ecae2cef46eb683e03db84eb8bfdab5ca))
+* **dispatch:** support typed review transfers ([#2297](https://github.com/avivsinai/agent-message-queue/issues/2297)) ([ee83877](https://github.com/avivsinai/agent-message-queue/commit/ee8387723db7e91ede6b256a8a65a03c03192fcf))
+
+
+### Bug Fixes
+
+* **board:** stop alerts for withdrawn pull requests ([#2299](https://github.com/avivsinai/agent-message-queue/issues/2299)) ([2e28917](https://github.com/avivsinai/agent-message-queue/commit/2e28917658b605a6c75da620a305948b845d0bff))
+
+
+### Performance Improvements
+
+* **workspace:** cut worktree audit git fan-out for the board ([#2295](https://github.com/avivsinai/agent-message-queue/issues/2295)) ([6eaae94](https://github.com/avivsinai/agent-message-queue/commit/6eaae94c41c060f4da58fb3e1cf1b3707546d348))
+
+## [0.257.0](https://github.com/avivsinai/agent-message-queue/compare/v0.256.0...v0.257.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **board:** fetch merged-PR head checks for the retro CI join ([#2289](https://github.com/avivsinai/agent-message-queue/issues/2289)) ([477d4a1](https://github.com/avivsinai/agent-message-queue/commit/477d4a1f42ae64fea16364c32e8be57abe38264d))
+* **dispatch:** explain ambiguous PR refusals ([#2292](https://github.com/avivsinai/agent-message-queue/issues/2292)) ([276aeae](https://github.com/avivsinai/agent-message-queue/commit/276aeae6b036067f0db52380a1f5592ca08d4b76))
+
+
+### Performance Improvements
+
+* **board:** avoid duplicate task and message data during watch updates ([#2293](https://github.com/avivsinai/agent-message-queue/issues/2293)) ([5448be5](https://github.com/avivsinai/agent-message-queue/commit/5448be51efd6a56bd740775f2871b4b187ed87ff))
+* **board:** incremental watch obligations, streaming history delta, and streaming retention ([#2265](https://github.com/avivsinai/agent-message-queue/issues/2265)) ([b78fd5b](https://github.com/avivsinai/agent-message-queue/commit/b78fd5bac3df1cc7238bd949367f71b31bed8311))
+
+## [0.256.0](https://github.com/avivsinai/agent-message-queue/compare/v0.255.0...v0.256.0) (2026-12-12)
+
+
+### Features
+
+* **build:** add pre-handoff verification command ([#2287](https://github.com/avivsinai/agent-message-queue/issues/2287)) ([68c3d8c](https://github.com/avivsinai/agent-message-queue/commit/68c3d8c70a1c7c5c485ae456b7c5c3c060c975f6))
+* **cli:** select handoff reviewers from the configured pool ([#2284](https://github.com/avivsinai/agent-message-queue/issues/2284)) ([5b7b41a](https://github.com/avivsinai/agent-message-queue/commit/5b7b41a46e354054af8a929c11a260bc78b9b04b))
+* **dispatch:** record delivered and reviewed events on land ([#2286](https://github.com/avivsinai/agent-message-queue/issues/2286)) ([5395b43](https://github.com/avivsinai/agent-message-queue/commit/5395b43201e0aa469d79329c59fc235ed64b4c9c))
+* **retro:** report CI and review outcomes per delivery ([#2280](https://github.com/avivsinai/agent-message-queue/issues/2280)) ([b8575f5](https://github.com/avivsinai/agent-message-queue/commit/b8575f548d4c94ac1030fb742faf15d42d4f6ed2))
+
+
+### Bug Fixes
+
+* **board:** keep dialog recovery reminders active ([#2276](https://github.com/avivsinai/agent-message-queue/issues/2276)) ([40f270e](https://github.com/avivsinai/agent-message-queue/commit/40f270eb85bc58626ae526c693746139f21d15a3))
+* **board:** keep exact worktree paths in cleanup commands ([#2278](https://github.com/avivsinai/agent-message-queue/issues/2278)) ([eb6c558](https://github.com/avivsinai/agent-message-queue/commit/eb6c5581a62ce02ae249f4911d3955053d542a2a))
+* **board:** report errors joined with cancellation ([#2279](https://github.com/avivsinai/agent-message-queue/issues/2279)) ([6380066](https://github.com/avivsinai/agent-message-queue/commit/6380066f830fd5e4f133314f8eda58b91b014e54))
+* **board:** request re-review after AMQ-reviewed heads change ([#2275](https://github.com/avivsinai/agent-message-queue/issues/2275)) ([b700058](https://github.com/avivsinai/agent-message-queue/commit/b70005820cd743b02c172b2f8ae0220116c932a6))
+* **board:** surface history errors after deadlines ([#2277](https://github.com/avivsinai/agent-message-queue/issues/2277)) ([c09dc58](https://github.com/avivsinai/agent-message-queue/commit/c09dc581b318af61d21e4a87350151cdd0329000))
+* **dispatch:** include card links in builder assignments ([#2283](https://github.com/avivsinai/agent-message-queue/issues/2283)) ([741a49d](https://github.com/avivsinai/agent-message-queue/commit/741a49d2607e626fa375288cffd90523b84e7d87))
+* **remote:** log an unconfirmed Buzz reply and tell the agent ([effcbd1](https://github.com/avivsinai/agent-message-queue/commit/effcbd167ebc9842b6d14a1f26a0d2d97b694743))
+* **usage:** make history scans converge under an expiring deadline ([#2282](https://github.com/avivsinai/agent-message-queue/issues/2282)) ([7d54caa](https://github.com/avivsinai/agent-message-queue/commit/7d54caa8cd0786dbb989db509aa89fc8572660b5))
+
+## [0.255.0](https://github.com/avivsinai/agent-message-queue/compare/v0.254.0...v0.255.0) (2026-12-11)
+
+
+### Features
+
+* **board:** alert the owner when seat wakes die ([#2258](https://github.com/avivsinai/agent-message-queue/issues/2258)) ([d436ce3](https://github.com/avivsinai/agent-message-queue/commit/d436ce31723f4540c43a270d4a7b7a484a6b26f8))
+* **board:** ask the team lead to remove a coder ([#2213](https://github.com/avivsinai/agent-message-queue/issues/2213)) ([6beeee5](https://github.com/avivsinai/agent-message-queue/commit/6beeee5f5fca962b5dee932e7367fe1b4cc42528))
+* **board:** let the owner judge sampled review findings from the Inbox ([#2168](https://github.com/avivsinai/agent-message-queue/issues/2168)) ([cc5f7ea](https://github.com/avivsinai/agent-message-queue/commit/cc5f7eae151b4e2e06418037b3c75a47b494e467))
+* **board:** replace newer snapshots in place ([#2268](https://github.com/avivsinai/agent-message-queue/issues/2268)) ([53b1bdf](https://github.com/avivsinai/agent-message-queue/commit/53b1bdf9a42d0b4c181a1bdf1055e744d7342a6d))
+* **cli:** preview and settle all owner withdrawals ([#2270](https://github.com/avivsinai/agent-message-queue/issues/2270)) ([2ed9a73](https://github.com/avivsinai/agent-message-queue/commit/2ed9a73050879ef7f8eb3ac18bb7764c54ebbdf3))
+* **cli:** verify owner answers delivered to the recipient ([#2249](https://github.com/avivsinai/agent-message-queue/issues/2249)) ([a02c641](https://github.com/avivsinai/agent-message-queue/commit/a02c64116454e3375af04f813767a6e7f924d648))
+* **launch:** stop idle pi seats through the bridge ([#2253](https://github.com/avivsinai/agent-message-queue/issues/2253)) ([9825c81](https://github.com/avivsinai/agent-message-queue/commit/9825c81f03ceb47431fe5bb3638c1044f5cb7b26))
+* **zap:** add the amq-zap worktree export/import companion ([#2234](https://github.com/avivsinai/agent-message-queue/issues/2234)) ([52e3208](https://github.com/avivsinai/agent-message-queue/commit/52e3208e0a90924476cd081b6fcbaf73c3509d80))
+
+
+### Bug Fixes
+
+* **board:** keep Codex and Claude homes, account homes and raw source text out of public faces ([#2247](https://github.com/avivsinai/agent-message-queue/issues/2247)) ([0c5eb79](https://github.com/avivsinai/agent-message-queue/commit/0c5eb7906a7ff5c37f61c736ee2b9abfba877fa4))
+* **board:** key model history tasks by session ([#2197](https://github.com/avivsinai/agent-message-queue/issues/2197)) ([02a0882](https://github.com/avivsinai/agent-message-queue/commit/02a0882f000fca738bbf403e0e3b6a735993d3c3))
+* **board:** name the tracker schema recovery procedure ([#2272](https://github.com/avivsinai/agent-message-queue/issues/2272)) ([a0934d2](https://github.com/avivsinai/agent-message-queue/commit/a0934d295ef4fe0768da0415f33030835bbf9a72))
+* **board:** name unresolved PR bead trailers ([#2250](https://github.com/avivsinai/agent-message-queue/issues/2250)) ([b478ab0](https://github.com/avivsinai/agent-message-queue/commit/b478ab0832cf124e9a5c79eff99b896b5d0ca5e7))
+* **board:** publish opaque Claude task-list references in every gap and error ([#2245](https://github.com/avivsinai/agent-message-queue/issues/2245)) ([397696b](https://github.com/avivsinai/agent-message-queue/commit/397696b56822d81d40998a2c6037a4384128998b))
+* **board:** recognize attributed exact-head reviews on shared-login PRs ([#2266](https://github.com/avivsinai/agent-message-queue/issues/2266)) ([74940bd](https://github.com/avivsinai/agent-message-queue/commit/74940bd1d74be34c1bfecb701a752e5f4b91d689))
+* **board:** require one distinct bead for silence suppression ([#2267](https://github.com/avivsinai/agent-message-queue/issues/2267)) ([843cde8](https://github.com/avivsinai/agent-message-queue/commit/843cde8c151361000fc9515fa29908006cb15abf))
+* **board:** stop minute-scale watcher fallback ([#2269](https://github.com/avivsinai/agent-message-queue/issues/2269)) ([a805397](https://github.com/avivsinai/agent-message-queue/commit/a80539796a1643da503eb73e7f7886a368711c82))
+* **board:** stop silence nudges for requests whose mentioned bead closed ([#2259](https://github.com/avivsinai/agent-message-queue/issues/2259)) ([f15bd86](https://github.com/avivsinai/agent-message-queue/commit/f15bd869fa395edbed74195d735cd46e7d180edd))
+* **board:** suppress silence notices for blocked requests ([#2254](https://github.com/avivsinai/agent-message-queue/issues/2254)) ([b58fa2e](https://github.com/avivsinai/agent-message-queue/commit/b58fa2ef4a3160165ff134deee7635e5ba7b67da))
+* **bridge:** dial the record up reads, tick only while records exist ([#2239](https://github.com/avivsinai/agent-message-queue/issues/2239)) ([4ff10e1](https://github.com/avivsinai/agent-message-queue/commit/4ff10e1da1528afa9737e3a82e2c678b5dd4bcae))
+* **bridge:** pair reruns, foreground dial child, and exit-code passthrough ([#2238](https://github.com/avivsinai/agent-message-queue/issues/2238)) ([eecd185](https://github.com/avivsinai/agent-message-queue/commit/eecd185f60013e959075e8bcabc757f2106f3498))
+* **release:** confirm skill publish responses ([#2271](https://github.com/avivsinai/agent-message-queue/issues/2271)) ([d04d148](https://github.com/avivsinai/agent-message-queue/commit/d04d148edabb1a47063f7c6e395b8dcacd6f95e2))
+* **release:** handle cached skill verification misses ([#2260](https://github.com/avivsinai/agent-message-queue/issues/2260)) ([346c5b5](https://github.com/avivsinai/agent-message-queue/commit/346c5b53cbae779261ebcd566f662e547c93e174))
+* **thread:** read message headers concurrently in CollectAll ([#2261](https://github.com/avivsinai/agent-message-queue/issues/2261)) ([c4d934d](https://github.com/avivsinai/agent-message-queue/commit/c4d934d7d50e229f7b0e12de004f446008625c4c))
+* **zap:** refuse writes outside repository and close import gaps ([#2262](https://github.com/avivsinai/agent-message-queue/issues/2262)) ([edf2ed2](https://github.com/avivsinai/agent-message-queue/commit/edf2ed249b0ddb6b46690696c1bf095d13b7cb09))
+
+
+### Performance Improvements
+
+* **board:** bound memory used to publish watch updates ([#2251](https://github.com/avivsinai/agent-message-queue/issues/2251)) ([fc3be95](https://github.com/avivsinai/agent-message-queue/commit/fc3be9538b6a268c7c4ab6a116cb6dd4b99b59a8))
+* **board:** cut watch projection, digest, and history allocs ([#2252](https://github.com/avivsinai/agent-message-queue/issues/2252)) ([791bc03](https://github.com/avivsinai/agent-message-queue/commit/791bc039b9a4414498dc14b89748fa47364bdf39))
+
 ## [0.254.0](https://github.com/avivsinai/agent-message-queue/compare/v0.253.0...v0.254.0) (2026-12-11)
 
 

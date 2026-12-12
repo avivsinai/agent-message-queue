@@ -11,6 +11,7 @@ import (
 )
 
 func TestCleanTickDoesNotSettleAfterServeFailure(t *testing.T) {
+	t.Parallel()
 	for i := 0; i < 128; i++ {
 		served := make(chan error, 1)
 		served <- errors.New("injected completed Serve error")
@@ -22,6 +23,7 @@ func TestCleanTickDoesNotSettleAfterServeFailure(t *testing.T) {
 }
 
 func TestCleanTickRequiresNoAdmittedRequest(t *testing.T) {
+	t.Parallel()
 	served := make(chan error, 1)
 	admissions := newServeAdmissions()
 	admissions.gateMu.Lock()

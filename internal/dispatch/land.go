@@ -8,21 +8,23 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 type LandingResult struct {
-	Head      string `json:"head"`
-	Reason    string `json:"reason,omitempty"`
-	Review    string `json:"review_id,omitempty"`
-	Evidence  bool   `json:"evidence_verified"`
-	Merged    bool   `json:"merged"`
-	Commit    string `json:"merge_commit,omitempty"`
-	Synced    bool   `json:"synced"`
-	SyncError string `json:"sync_error,omitempty"`
-	Finished  bool   `json:"finished"`
+	Head           string   `json:"head"`
+	Reason         string   `json:"reason,omitempty"`
+	Review         string   `json:"review_id,omitempty"`
+	Evidence       bool     `json:"evidence_verified"`
+	Merged         bool     `json:"merged"`
+	Commit         string   `json:"merge_commit,omitempty"`
+	Synced         bool     `json:"synced"`
+	SyncError      string   `json:"sync_error,omitempty"`
+	Finished       bool     `json:"finished"`
+	SettledReviews []string `json:"settled_reviews,omitempty"`
 }
 
 func (o *operation) land() error {
@@ -37,6 +39,7 @@ func (o *operation) land() error {
 	o.Result.Opener = assignment.Opener.ID
 	o.Result.Assignee = assignment.Owner.Handle
 	var reviewed source.DispatchPR
+	var reviews []approval
 	verify := func() error {
 		steps.Evidence = false
 		o.Result.FailedLeg = "evidence"
@@ -71,7 +74,7 @@ func (o *operation) land() error {
 				return fmt.Errorf("cannot land a settled or withdrawn assignment")
 			}
 		}
-		reviews, err := o.h.approvals(o.Result.Thread, o.Item, o.Head, assignment)
+		reviews, err = o.h.approvals(o.Result.Thread, o.Item, o.Head, assignment)
 		if err != nil {
 			return err
 		}
@@ -121,8 +124,82 @@ func (o *operation) land() error {
 	if err := o.finish(&pr); err != nil {
 		return err
 	}
+	o.emitLandingEvents(pr, reviews)
+	o.settleOwnMergedReviews(pr)
 	o.Result.FailedLeg = ""
 	return nil
+}
+
+// settleOwnMergedReviews closes only the landing actor's own open local review
+// requests bound to the exact landed head using existing owner authority.
+// Requests owed by other seats are never closed by a third party. Best-effort
+// and replay-safe: fresh history reduction skips already-closed requests.
+func (o *operation) settleOwnMergedReviews(pr source.DispatchPR) {
+	if o.Send == nil || pr.Number <= 0 || pr.Base == "" || !format.IsValidCommitOID(pr.Head) || !format.IsValidCommitOID(pr.Commit) || pr.MergedAt.IsZero() {
+		return
+	}
+	repo := strings.ToLower(strings.TrimSpace(pr.Repo))
+	if r, ok := source.GitHubRemoteRepo(pr.Origin); ok {
+		repo = strings.ToLower(r)
+	}
+	landed := board.MergedReviewPR{
+		Repo:        repo,
+		Number:      pr.Number,
+		Head:        pr.Head,
+		MergeCommit: pr.Commit,
+		Base:        pr.Base,
+		MergedAt:    pr.MergedAt,
+		LinkedBeads: []string{o.Item},
+	}
+	scan, err := thread.CollectAll([]thread.ScanRoot{o.Root}, time.Time{}, nil, nil)
+	if err != nil {
+		return
+	}
+	threads := map[string]bool{}
+	for _, e := range scan.Entries {
+		if e.Kind != format.KindReviewRequest || e.FromProject != "" || e.ReplyProject != "" || e.ReplyTo != "" || !slices.Contains(e.To, o.Actor) {
+			continue
+		}
+		if _, _, matched := board.MatchMergedReviewRequest(e.Context, e.ContextError, []board.MergedReviewPR{landed}); matched {
+			threads[e.Thread] = true
+		}
+	}
+	if len(threads) == 0 {
+		return
+	}
+	var subset []thread.Entry
+	for _, e := range scan.Entries {
+		if threads[e.Thread] {
+			subset = append(subset, e)
+		}
+	}
+	mine := thread.Participant{Session: o.Root.Session, Handle: o.Actor}
+	for _, ob := range thread.ReduceObligationsOnly(subset, time.Time{}, nil) {
+		if !ob.Open() || ob.Opener.Kind != format.KindReviewRequest || ob.Owner != mine ||
+			ob.Requester.Project != "" || ob.Requester.Session != o.Root.Session ||
+			ob.Opener.FromProject != "" || ob.Opener.ReplyProject != "" || ob.Opener.ReplyTo != "" {
+			continue
+		}
+		if _, _, matched := board.MatchMergedReviewRequest(ob.Opener.Context, ob.Opener.ContextError, []board.MergedReviewPR{landed}); !matched {
+			continue
+		}
+		shortCommit := landed.MergeCommit
+		if len(shortCommit) > 12 {
+			shortCommit = shortCommit[:12]
+		}
+		id, sendErr := o.Send(ob.Opener.Thread, Message{
+			To:      ob.Requester.Handle,
+			Kind:    format.KindStatus,
+			Ref:     ob.Opener.ID,
+			Label:   "merged",
+			Notify:  format.NotifyPassive,
+			Subject: fmt.Sprintf("Merged %s#%d at %s", landed.Repo, landed.Number, shortCommit),
+			Body:    fmt.Sprintf("Merged %s#%d (%s -> %s at %s); this review request is settled.", landed.Repo, landed.Number, landed.Head, landed.Base, landed.MergeCommit),
+		})
+		if sendErr == nil && id != "" && o.Result.Landing != nil {
+			o.Result.Landing.SettledReviews = append(o.Result.Landing.SettledReviews, ob.Opener.ID)
+		}
+	}
 }
 
 func sameLandingPR(a, b source.DispatchPR) bool {
@@ -193,9 +270,13 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 			if verdict.Commit != head {
 				continue
 			}
-			if verdict.Verdict == format.ReviewVerdictGo {
+			switch verdict.Verdict {
+			case format.ReviewVerdictGo:
 				verdicts[e.From] = approval{handoff: handoff, response: e}
-			} else {
+			case format.ReviewVerdictTransferred:
+				delete(verdicts, e.From)
+				continue
+			default:
 				verdicts[e.From] = approval{}
 			}
 			continue

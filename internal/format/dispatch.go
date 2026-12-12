@@ -12,6 +12,7 @@ const (
 	DispatchPredecessor = "predecessor"
 	DispatchMoveReason  = "move_reason"
 	DispatchFinish      = "dispatch_finish"
+	DispatchPullRequest = "dispatch_pr"
 )
 
 // DispatchThreadID returns the reserved work thread for an item.

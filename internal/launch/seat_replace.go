@@ -851,7 +851,9 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend, baseline BindingRecord, paneID, seatNonce, targetRev string, pendingConv ConversationRecord, r SeatReplaceResult) SeatReplaceResult {
 	r.SeatGeneration = seatNonce
 	// Poll until wrapper acknowledges or pane exits dead at seatNonce.
-	ctx, cancel := context.WithTimeout(req.Context, backendHealthTimeout)
+	timing := backendTiming{sleep: tmuxBackend.sleep, healthTimeout: tmuxBackend.healthTimeout, healthPoll: tmuxBackend.healthPoll}
+	healthTimeout, healthPoll := timing.healthBudget()
+	ctx, cancel := context.WithTimeout(req.Context, healthTimeout)
 	defer cancel()
 	for {
 		ticket, tErr := LoadExecutionTicket(req.Root, req.Handle)
@@ -879,10 +881,10 @@ func finishFreshSeatReplacement(req SeatReplaceRequest, tmuxBackend *TmuxBackend
 				return r
 			}
 		}
-		if sleepContext(ctx, backendHealthPoll) != nil {
+		if timing.doSleep(ctx, healthPoll) != nil {
 			r.refuse("seat_replace_unconfirmed",
 				fmt.Sprintf("replacement in pane %s did not acknowledge within %s; rerun amq launch seat replace --session %s --handle %s",
-					paneID, backendHealthTimeout, req.Session, req.Handle))
+					paneID, healthTimeout, req.Session, req.Handle))
 			return r
 		}
 	}

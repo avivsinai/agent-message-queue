@@ -258,7 +258,7 @@ func TestNotifyDoesNotSendDormantSilentRequest(t *testing.T) {
 	}
 	incident := silentRequestIncident("s1", "old-request", "builder")
 	pair := plan.deliveredPair(incident, "lead")
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}, nil); err != nil {
 		t.Fatal(err)
 	}
 	plan.Projected = func(_ Snapshot, at time.Time) Model { model.PublishedAt, model.GeneratedAt = at, at; return model }
@@ -309,7 +309,7 @@ func TestNotifyDoesNotSendDormantDialogToOwner(t *testing.T) {
 	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
 		t.Fatalf("dormant owner notification: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 	}
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{pair: old}, nil); err != nil {
 		t.Fatal(err)
 	}
 	report = Notify(context.Background(), plan)
@@ -418,4 +418,50 @@ func TestDormantBaseSeatRequiresOwnUsageAndOldStart(t *testing.T) {
 			t.Fatal("recent base-seat start was ignored")
 		}
 	})
+}
+
+// agent-message-queue-83n7: dormantRosterSeat copied each session's Agents and
+// Quiet slices on every silent-work check, causing quiet-floor heap bursts.
+func TestDormantRosterSeatSharesRosterSlices(t *testing.T) {
+	now := time.Date(2026, time.December, 11, 12, 0, 0, 0, time.UTC)
+	old := now.Add(-72 * time.Hour)
+	agents := make([]RosterAgent, 32)
+	quiet := make([]RosterAgent, 32)
+	for i := range agents {
+		agents[i] = RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "other-agent"}}
+		quiet[i] = RosterAgent{RosterEntry: RosterEntry{Session: "s1", Handle: "other-quiet"}}
+	}
+	agents[10] = RosterAgent{
+		RosterEntry: RosterEntry{Session: "s1", Handle: "worker", Harness: usage.Pi, LastSentAt: old, StartedAt: old},
+	}
+	quiet[10] = RosterAgent{
+		RosterEntry: RosterEntry{Session: "s2", Handle: "worker", Harness: usage.Pi, LastSentAt: old, StartedAt: old},
+	}
+	m := Model{
+		GeneratedAt: now, usageMeasuredAt: now,
+		Sources: []SourceView{{Name: "amq", Status: StatusOK, ObservedAt: now}},
+		Roster:  []RosterSession{{Session: "s1", Agents: agents, Quiet: quiet}},
+		Usage: &UsageView{Accounts: []AccountUsage{{
+			Harness: usage.Pi, Listed: true,
+			Workers: []WorkerUsage{
+				{Session: "s1", Handle: "worker", Usage: []Usage{{Window: usage.Window5h, AsOf: old}}},
+				{Session: "s2", Handle: "worker", Usage: []Usage{{Window: usage.Window5h, AsOf: old}}},
+			},
+		}}},
+	}
+	problem := Problem{Kind: ProblemSeatSilentOnWork, Handle: "worker"}
+	if !dormantRosterSeat(m, problem) {
+		t.Fatal("expected dormant seat across Agents and Quiet to return true")
+	}
+	if allocs := testing.AllocsPerRun(20, func() {
+		if !dormantRosterSeat(m, problem) {
+			t.Fatal("dormant seat returned false")
+		}
+	}); allocs != 0 {
+		t.Fatalf("dormantRosterSeat allocated %.1f times per call; want 0 (must share roster slices)", allocs)
+	}
+	quiet[10].PresenceSource = "notifier_live"
+	if dormantRosterSeat(m, problem) {
+		t.Fatal("live-wake sibling in Quiet must prevent dormancy")
+	}
 }

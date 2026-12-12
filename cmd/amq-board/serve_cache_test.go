@@ -16,6 +16,7 @@ import (
 // Peer review, 2026-11-29: an unchanged cached model skipped the generation
 // probe, hiding a publication in the same clock bucket.
 func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -75,6 +76,7 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 // Gate review, 2026-11-29: an error publication must not remain after the
 // failure clears in the same bucket; retained degraded bytes are not fresh.
 func TestServeReadRecoversWithinClockBucket(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -137,6 +139,7 @@ func hasDegradedBoardSource(m board.Model) bool {
 // Review, 2026-11-29: serve's cached model kept a stale unread age and missed
 // the stalled-seat threshold on a refresh with an unchanged generation.
 func TestServeRefreshProjectsCachedSnapshotAtTheCurrentTime(t *testing.T) {
+	t.Parallel()
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

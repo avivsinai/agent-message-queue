@@ -10,11 +10,11 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
-// TestSweepReadsOnlyRecordsThatNeedWork is agent-message-queue-9dx.6: with
-// 5,000 settled records and 3 that owe work on disk, Open rebuilds the
-// index from the files and the sweep reads only the 3; a write that settles
-// one takes it out. A tombstone that an older binary compacted with its
-// retired outcomes still set owes nothing (ruling ss).
+// TestSweepReadsOnlyRecordsThatNeedWork is agent-message-queue-9dx.6: Open
+// rebuilds the index from settled records and 3 that owe work, and the sweep
+// reads only the 3; a write that settles one takes it out. A tombstone that an
+// older binary compacted with its retired outcomes still set owes nothing
+// (ruling ss).
 func TestSweepReadsOnlyRecordsThatNeedWork(t *testing.T) {
 	dir := t.TempDir()
 	recDir := filepath.Join(dir, layoutVersion, requestsDir, "hostA")
@@ -34,10 +34,12 @@ func TestSweepReadsOnlyRecordsThatNeedWork(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for i := range 5000 {
+	settled := make([]*Record, 4)
+	for i := range settled {
 		rec := newRecord(fmt.Sprintf("11111111-1111-4111-8111-%012d", i))
 		rec.State, rec.Code, rec.PublishedRevision = protocol.StateRejected, protocol.CodeBusy, 1
 		put(rec)
+		settled[i] = rec
 	}
 	oldTombstone := newRecord("33333333-3333-4333-8333-000000000001")
 	oldTombstone.Revision, oldTombstone.State, oldTombstone.PublishedRevision = 3, protocol.StateCompleted, 3
@@ -61,6 +63,14 @@ func TestSweepReadsOnlyRecordsThatNeedWork(t *testing.T) {
 		t.Fatalf("open: %v", err)
 	}
 	defer func() { _ = s.Close() }()
+
+	// A sweep that rereads settled files would now return them as running.
+	// The unchanged three-record result therefore proves the index, rather
+	// than fixture volume, controls which files the sweep reads.
+	for _, rec := range settled {
+		rec.State = protocol.StateRunning
+		put(rec)
+	}
 
 	sweepIDs := func() map[string]bool {
 		ids := map[string]bool{}

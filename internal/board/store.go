@@ -72,6 +72,8 @@ type Store struct {
 	Dir, BaseRoot, BaseRootID, HostID string
 	// ProjectID pins a published project for a long-lived reader or acquisition.
 	ProjectID string
+
+	evidenceBudget *evidenceBudget
 }
 
 type Snapshot struct {
@@ -136,9 +138,13 @@ type Snapshot struct {
 	// ProjectsDigest identifies companion metadata for cache invalidation.
 	// No companion project record is part of the board snapshot.
 	ProjectsDigest  string `json:"projects_digest,omitempty"`
+	droppedMessages map[string]bool
+	compactSpans    map[string]watchSpan
+	watch           *watchIndex
 	bodyless        bool
 	layout          watchLayout
 	changedMessages map[string]bool
+	sharedTasks     bool
 	// newBase asks the next publication for a new base and a sweep of unnamed evidence.
 	newBase     bool
 	publication publicationIdentity
@@ -154,12 +160,20 @@ func (s *Snapshot) ReleaseMessageBodies() {
 	}
 	for k, m := range s.Messages {
 		if m.Body != "" {
-			m.Body = ""
-			m.bodyReleased = true
+			m.ReleaseBody()
 			s.Messages[k] = m
 		}
 	}
 	s.bodyless = true
+}
+
+// ReleaseBody drops the decoded copy when the canonical evidence is retained.
+// Publication still verifies the hash and derives metadata from that evidence.
+func (m *Message) ReleaseBody() {
+	if m.Body != "" {
+		m.Body = ""
+		m.bodyReleased = true
+	}
 }
 
 type Task struct {
@@ -245,7 +259,8 @@ type Acquisition struct {
 	// usage read off; see Snapshot.UsageState.
 	UsageState     string
 	Messages       []Message
-	ProjectsDigest string `json:"-"`
+	Observed       *ObservedHistory `json:"-"`
+	ProjectsDigest string           `json:"-"`
 	AnswerReceipts map[string]AnswerReceipt
 	Evidence       [][]byte
 }
@@ -262,7 +277,13 @@ func NewStore(base, identity, hostID string) (Store, error) {
 	if err != nil {
 		return Store{}, err
 	}
-	return Store{Dir: filepath.Join(real, "extensions", "board"), BaseRoot: real, BaseRootID: identity, HostID: hostID}, nil
+	return Store{
+		Dir:            filepath.Join(real, "extensions", "board"),
+		BaseRoot:       real,
+		BaseRootID:     identity,
+		HostID:         hostID,
+		evidenceBudget: &evidenceBudget{},
+	}, nil
 }
 
 func randomID(prefix string) (string, error) {
@@ -452,13 +473,17 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 // watchLayout describes the canonical encoding last written by this process.
 // A loaded legacy or externally replaced snapshot uses the full write path.
 type watchLayout struct {
+	canonical               bool
 	base                    publicationHeader
 	baseBytes, journalBytes int64
 	encodedSize             int
 }
 
 type document struct {
-	record       []byte
+	baseFile string
+	baseHash [sha256.Size]byte
+
+	record       *io.SectionReader
 	encodedSize  int
 	state        Snapshot
 	reuseState   bool
@@ -561,8 +586,12 @@ func (s Store) readUnlocked(ctx context.Context) (Snapshot, document, error) {
 func (s Snapshot) acquisitionCopy() Snapshot {
 	s.Messages = maps.Clone(s.Messages)
 	s.Observations = maps.Clone(s.Observations)
-	s.Tasks = maps.Clone(s.Tasks)
-	s.Facts = maps.Clone(s.Facts)
+	// Mail-only watch passes reuse the already hydrated tasks. Copy both
+	// maps together before a source change can affect either generation.
+	s.sharedTasks = true
+	if s.watch == nil {
+		s.ownTaskFacts()
+	}
 	s.Anchors = maps.Clone(s.Anchors)
 	s.Aliases = maps.Clone(s.Aliases)
 	s.RetiredEvidence = maps.Clone(s.RetiredEvidence)
@@ -575,7 +604,30 @@ func (s Snapshot) acquisitionCopy() Snapshot {
 	return s
 }
 
+func (s *Snapshot) ownTaskFacts() {
+	if s.sharedTasks {
+		s.Tasks = maps.Clone(s.Tasks)
+		s.Facts = maps.Clone(s.Facts)
+		s.sharedTasks = false
+	}
+}
+
 func (s Store) readForUpdate(ctx context.Context, held Snapshot) (Snapshot, document, error) {
+	if held.watch != nil {
+		content, err := s.pendingContent()
+		if err != nil {
+			return Snapshot{}, document{}, err
+		}
+		if !s.matchesPublication(held, content) {
+			return Snapshot{}, document{}, errPublishedConcurrently
+		}
+
+		l := held.layout
+		state := held.acquisitionCopy()
+		state.Messages = make(map[string]Message)
+		state.Observations = make(map[string]MessageObservation)
+		return state, document{base: l.base, content: content, generation: held.Generation, baseBytes: l.baseBytes, journalBytes: l.journalBytes}, nil
+	}
 	if held.bodyless && held.evidence == nil && held.layout.encodedSize > 0 && len(held.Messages) > 0 && len(held.Observations) > 0 && len(held.RetiredEvidence) == 0 && !held.newBase {
 		content, err := s.pendingContent()
 		if err != nil {
@@ -637,63 +689,9 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 	if state.Schema == v2SnapshotSchema {
 		state.Schema = SnapshotSchema
 	}
-	if state.Schema != SnapshotSchema || state.BaseRoot != s.BaseRoot || !fsq.SamePersistedTreeIdentity(state.BaseRootID, s.BaseRootID) || state.ProjectID == "" || state.HostID != s.HostID || state.Generation == 0 || state.Generation != doc.generation || state.Tasks == nil || state.Anchors == nil || state.Aliases == nil || state.Messages == nil || state.Dismissed == nil || state.ActionCancelled == nil || state.Withdrawals == nil || state.Facts == nil {
-		return state, errors.New("board identity or state invalid; recovery required")
-	}
-	// A reboot can renumber the base root's device; the next publish records
-	// the current token.
-	state.BaseRootID = s.BaseRootID
-	if s.ProjectID != "" && state.ProjectID != s.ProjectID {
-		return state, ErrProjectChanged
-	}
-	if state.ClaudeLists == nil {
-		state.ClaudeLists = map[string]ClaudeListBinding{}
-	}
-	for key, binding := range state.ClaudeLists {
-		if key != ClaudeListKey(binding.Home, binding.List) || binding.Revision == "" {
-			return state, errors.New("claude list binding invalid; recovery required")
-		}
-	}
-	for anchor, id := range state.Anchors {
-		if _, ok := state.Tasks[id]; !ok || anchor == "" {
-			return state, errors.New("board admission identity invalid; recovery required")
-		}
-	}
-	for alias, id := range state.Aliases {
-		if _, ok := state.Tasks[id]; !ok || alias == "" {
-			return state, errors.New("board alias identity invalid; recovery required")
-		}
-	}
-	for id, task := range state.Tasks {
-		if task.ID != id || task.Title == "" || task.Authority == "" {
-			return state, errors.New("board task identity invalid; recovery required")
-		}
-		for _, key := range task.Attachments {
-			if _, ok := state.Messages[key]; !ok {
-				return state, errors.New("board attachment missing; recovery required")
-			}
-		}
-	}
-	if len(state.Messages) > 0 {
-		info, err := os.Lstat(filepath.Join(s.Dir, "evidence"))
-		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
-			return state, errors.New("board evidence directory missing or unsafe; recovery required")
-		}
-	}
-	for key, msg := range state.Messages {
-		if key != msg.Key || msg.ID == "" || msg.Root == "" {
-			return state, errors.New("board message identity invalid; recovery required")
-		}
-	}
-	for key, label := range state.RequestLabels {
-		if key != RequestLabelKey(label.MessageKey, label.EvidenceDigest, label.Classifier) {
-			return state, errors.New("board request label identity invalid; recovery required")
-		}
-	}
-	if err := state.validateIdentityRecords(); err != nil {
+	if err := s.validateSnapshot(&state, doc.generation); err != nil {
 		return state, err
 	}
-	state.hydrateAuthorities()
 	if verify {
 		if err := s.verifyMessages(ctx, &state, verified); err != nil {
 			return state, err
@@ -709,11 +707,102 @@ func (s Store) readParsed(ctx context.Context, doc document, verified map[string
 	return state, readContextError(ctx, "validating the published snapshot")
 }
 
+func (s Store) validateSnapshot(state *Snapshot, generation uint64) error {
+	if state.Schema != SnapshotSchema || state.BaseRoot != s.BaseRoot || !fsq.SamePersistedTreeIdentity(state.BaseRootID, s.BaseRootID) || state.ProjectID == "" || state.HostID != s.HostID || state.Generation == 0 || state.Generation != generation || state.Tasks == nil || state.Anchors == nil || state.Aliases == nil || (state.Messages == nil && state.watch == nil) || state.Dismissed == nil || state.ActionCancelled == nil || state.Withdrawals == nil || state.Facts == nil {
+		return errors.New("board identity or state invalid; recovery required")
+	}
+	// A reboot can renumber the base root's device; the next publish records
+	// the current token.
+	state.BaseRootID = s.BaseRootID
+	if s.ProjectID != "" && state.ProjectID != s.ProjectID {
+		return ErrProjectChanged
+	}
+	if state.ClaudeLists == nil {
+		state.ClaudeLists = map[string]ClaudeListBinding{}
+	}
+	for key, binding := range state.ClaudeLists {
+		if key != ClaudeListKey(binding.Home, binding.List) || binding.Revision == "" {
+			return errors.New("claude list binding invalid; recovery required")
+		}
+	}
+	for anchor, id := range state.Anchors {
+		if _, ok := state.Tasks[id]; !ok || anchor == "" {
+			return errors.New("board admission identity invalid; recovery required")
+		}
+	}
+	for alias, id := range state.Aliases {
+		if _, ok := state.Tasks[id]; !ok || alias == "" {
+			return errors.New("board alias identity invalid; recovery required")
+		}
+	}
+	for id, task := range state.Tasks {
+		if task.ID != id || task.Title == "" || task.Authority == "" {
+			return errors.New("board task identity invalid; recovery required")
+		}
+		for _, key := range task.Attachments {
+			if _, ok := state.HistoryMeta(key); !ok {
+				return errors.New("board attachment missing; recovery required")
+			}
+		}
+	}
+	if len(state.Messages) > 0 || (state.watch != nil && state.watch.messageCount > 0) {
+		info, err := os.Lstat(filepath.Join(s.Dir, "evidence"))
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return errors.New("board evidence directory missing or unsafe; recovery required")
+		}
+	}
+	for key, msg := range state.Messages {
+		if key != msg.Key || msg.ID == "" || msg.Root == "" {
+			return errors.New("board message identity invalid; recovery required")
+		}
+	}
+	for key, label := range state.RequestLabels {
+		if key != RequestLabelKey(label.MessageKey, label.EvidenceDigest, label.Classifier) {
+			return errors.New("board request label identity invalid; recovery required")
+		}
+	}
+	if err := state.validateIdentityRecords(); err != nil {
+		return err
+	}
+	state.hydrateAuthorities()
+	return nil
+}
+
+func (s Store) validateWatchState(ctx context.Context, state *Snapshot, doc document) error {
+	if err := s.validateSnapshot(state, doc.generation); err != nil {
+		return err
+	}
+	state.publication = publicationIdentity{content: doc.content, generation: state.Generation, directory: s.Dir}
+	if err := s.validateBindings(ctx, *state); err != nil {
+		return err
+	}
+	return readContextError(ctx, "validating the published snapshot")
+}
+
 // A retained watch row has already passed envelope verification. A legacy
 // model quote additionally requires the evidence bytes at its exact offsets.
 func (s Store) validateBindings(ctx context.Context, state Snapshot) error {
 	if state.evidence != nil {
 		return state.validateModelBindings()
+	}
+	// Quote validation needs the body of each attached message only.
+	if state.watch != nil {
+		selected := state
+		selected.Messages = make(map[string]Message)
+		for _, task := range state.Tasks {
+			for _, binding := range task.ModelAttachments {
+				key := binding.Unit.MessageKey
+				if _, ok := selected.Messages[key]; ok {
+					continue
+				}
+				full, err := state.HistoryLoad(ctx, key)
+				if err != nil {
+					return err
+				}
+				selected.Messages[key] = full
+			}
+		}
+		return selected.validateModelBindings()
 	}
 	for _, task := range state.Tasks {
 		for _, binding := range task.ModelAttachments {
@@ -771,13 +860,24 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 		if err = state.validateIdentityRecords(); err != nil {
 			return err
 		}
-		state.hydrateAuthorities()
+		if !state.sharedTasks {
+			state.hydrateAuthorities()
+		}
+		state.sharedTasks = false
 		if state.changedMessages != nil {
+			var buffer []byte
 			for key := range state.changedMessages {
-				if _, ok := state.Messages[key]; !ok {
+				row, ok := state.Messages[key]
+				if !ok {
 					continue
 				}
-				m, err := s.verifyMessage(ctx, state.Messages, key, nil)
+				var m Message
+				if state.watch != nil {
+					m, err = s.verifyWatchRow(ctx, row, &buffer)
+					m.ReleaseBody()
+				} else {
+					m, err = s.verifyMessage(ctx, state.Messages, key, nil)
+				}
 				if err != nil {
 					return err
 				}
@@ -792,14 +892,22 @@ func (s Store) updateState(ctx context.Context, held Snapshot, fresh *passFreshn
 		state.Generation++
 		state.PublishedAt = time.Now().UTC()
 		var data []byte
+		if state.watch != nil {
+			if err := s.publishWatchChange(ctx, held, &state, doc, fresh); err != nil {
+				return err
+			}
+			published = state
+			return nil
+		}
 		if state.changedMessages != nil {
 			if !state.newBase && len(state.RetiredEvidence) == 0 {
-				doc.record, doc.encodedSize, err = acquisitionJournal(held, state)
+				release, err := s.stageAcquisition(ctx, held, state, &doc)
 				if err != nil {
 					return err
 				}
+				defer release()
 			}
-			if doc.record == nil || doc.encodedSize > snapshotLimit-snapshotReserve || doc.journalBytes+int64(len(doc.record)) > doc.baseBytes/4 {
+			if doc.record == nil || doc.encodedSize > snapshotLimit-snapshotReserve || doc.journalBytes+doc.record.Size() > doc.baseBytes/4 {
 				full, err := s.readPendingDocument()
 				if err != nil {
 					return err
@@ -906,18 +1014,20 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 	if len(data) > snapshotLimit {
 		return errors.New("board snapshot reached 64 MiB; ingestion stopped, existing state preserved")
 	}
-	compact := prev.generation == 0 || prev.base.Schema != SnapshotSchema || len(state.RetiredEvidence) > 0 || state.newBase
+	compact := prev.baseFile != "" || prev.generation == 0 || prev.base.Schema != SnapshotSchema || len(state.RetiredEvidence) > 0 || state.newBase
 	record := prev.record
 	if !compact && record == nil {
 		ops, err := diffRaw(prev.data, data, nil, nil)
 		if err != nil {
 			return err
 		}
-		if record, err = json.Marshal(journalRecord{Generation: state.Generation, Ops: ops}); err != nil {
+		raw, err := json.Marshal(journalRecord{Generation: state.Generation, Ops: ops})
+		if err != nil {
 			return err
 		}
-		record = append(record, '\n')
-		compact = prev.journalBytes+int64(len(record)) > prev.baseBytes/4
+		raw = append(raw, '\n')
+		record = io.NewSectionReader(bytes.NewReader(raw), 0, int64(len(raw)))
+		compact = prev.journalBytes+record.Size() > prev.baseBytes/4
 	}
 	// A retired hash is stamped with the generation that first publishes it.
 	// Retired evidence the old base no longer names goes with this base: the
@@ -941,6 +1051,13 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 	// The swap runs under the publish lock (writer.lock, EXCLUSIVE): readers
 	// take it SHARED only for this span, so every reader sees one committed
 	// pair of published bytes.
+	var recordBytes int64
+	if record != nil {
+		recordBytes = record.Size()
+	}
+	if compact {
+		record = nil
+	}
 	var publishedContent publicationContent
 	swapErr := s.withPublishSwap(context.Background(), func() error {
 		// Revalidate before the first durable step: if the published document
@@ -973,14 +1090,21 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 			if err := s.keepBackup(); err != nil {
 				return err
 			}
-			base := append(data, '\n')
-			if _, err := s.writeFile("snapshot.json", base, 0o600); err != nil {
-				return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
+			if prev.baseFile != "" {
+				if err := s.installWatchBase(prev); err != nil {
+					return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
+				}
+				publishedContent.base = prev.baseHash
+			} else {
+				base := append(data, '\n')
+				if _, err := s.writeFile("snapshot.json", base, 0o600); err != nil {
+					return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
+				}
+				publishedContent = rawPublication{base: base}.content()
 			}
 			if err := os.Remove(filepath.Join(s.Dir, journalName)); err != nil && !os.IsNotExist(err) {
 				return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
 			}
-			publishedContent = rawPublication{base: base}.content()
 		} else {
 			if err := s.appendJournal(record); err != nil {
 				return fmt.Errorf("board durability uncertain; stop writes and recover: %w", err)
@@ -1009,10 +1133,10 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 		return swapErr
 	}
 	size := len(data)
-	if prev.record != nil {
+	if prev.record != nil || prev.baseFile != "" {
 		size = prev.encodedSize
 	}
-	state.layout = watchLayout{base: prev.base, baseBytes: prev.baseBytes, journalBytes: prev.journalBytes + int64(len(record)), encodedSize: size}
+	state.layout = watchLayout{canonical: true, base: prev.base, baseBytes: prev.baseBytes, journalBytes: prev.journalBytes + recordBytes, encodedSize: size}
 	if compact {
 		state.layout.base = publicationHeader{Schema: state.Schema, Generation: state.Generation, BaseRoot: state.BaseRoot, BaseRootID: state.BaseRootID, HostID: state.HostID, ProjectID: state.ProjectID}
 		state.layout.baseBytes = int64(size + 1)
@@ -1031,12 +1155,25 @@ func (s Store) writeAndStamp(state *Snapshot, data []byte, prev document, fresh 
 // and the recovery copy (prev, the document the new base replaces) name, and
 // the pending retirements.
 func namedEvidence(state *Snapshot, prev document) (map[string]bool, error) {
-	named := map[string]bool{}
+	size := len(state.Messages)
+	if state.watch != nil {
+		size += state.watch.messageCount
+	}
+	named := make(map[string]bool, size)
+	if state.watch != nil {
+		// Compaction makes the previously held generation the recovery copy.
+		for i := range len(state.watch.byKey) {
+			row := state.watch.row(uint32(i))
+			if row.hash != "" {
+				named[row.hash] = true
+			}
+		}
+	}
 	for _, m := range state.Messages {
-		named[m.EvidenceHash+".json"] = true
+		named[m.EvidenceHash] = true
 	}
 	for hash := range state.RetiredEvidence {
-		named[hash+".json"] = true
+		named[hash] = true
 	}
 	if prev.data != nil {
 		var backup struct {
@@ -1048,7 +1185,7 @@ func namedEvidence(state *Snapshot, prev document) (map[string]bool, error) {
 			return nil, err
 		}
 		for _, m := range backup.Messages {
-			named[m.EvidenceHash+".json"] = true
+			named[m.EvidenceHash] = true
 		}
 	}
 	return named, nil
@@ -1057,10 +1194,21 @@ func namedEvidence(state *Snapshot, prev document) (map[string]bool, error) {
 // holdsUnnamedEvidence reports whether the evidence directory holds bytes a
 // new base would sweep: named by neither namedEvidence of the published
 // state nor staged, the files this acquisition just wrote.
-func (s Store) holdsUnnamedEvidence(ctx context.Context, staged map[string]bool) (bool, error) {
+func (s Store) holdsUnnamedEvidence(ctx context.Context, staged map[string]bool, held Snapshot) (bool, error) {
 	var named map[string]bool
 	err := lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
 		if err := s.validateIdentity(ctx); err != nil {
+			return err
+		}
+		if held.watch != nil {
+			content, err := s.pendingContent()
+			if err != nil {
+				return err
+			}
+			if !s.matchesPublication(held, content) {
+				return errPublishedConcurrently
+			}
+			named, err = namedEvidence(&held, document{})
 			return err
 		}
 		state, doc, err := s.readUnlocked(ctx)
@@ -1073,21 +1221,47 @@ func (s Store) holdsUnnamedEvidence(ctx context.Context, staged map[string]bool)
 	if err != nil {
 		return false, err
 	}
-	entries, err := os.ReadDir(filepath.Join(s.Dir, "evidence"))
+	return visitEvidence(filepath.Join(s.Dir, "evidence"), func(e os.DirEntry) (bool, error) {
+		if namedEvidenceFile(named, e.Name()) || staged[e.Name()] || !e.Type().IsRegular() {
+			return false, nil
+		}
+		info, err := e.Info()
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return err == nil && info.Size() > 0, err
+	})
+}
+
+func namedEvidenceFile(hashes map[string]bool, name string) bool {
+	hash, ok := strings.CutSuffix(name, ".json")
+	return ok && hashes[hash]
+}
+
+// Visit bounded directory batches. Stop as soon as a caller finds a match.
+func visitEvidence(path string, visit func(os.DirEntry) (bool, error)) (bool, error) {
+	dir, err := os.Open(path)
 	if os.IsNotExist(err) {
 		return false, nil
-	} else if err != nil {
+	}
+	if err != nil {
 		return false, err
 	}
-	for _, e := range entries {
-		if named[e.Name()] || staged[e.Name()] || !e.Type().IsRegular() {
-			continue
+	defer func() { _ = dir.Close() }()
+	for {
+		entries, err := dir.ReadDir(128)
+		if err == io.EOF {
+			return false, nil
 		}
-		if info, err := e.Info(); err == nil && info.Size() > 0 {
-			return true, nil
+		if err != nil {
+			return false, err
+		}
+		for _, e := range entries {
+			if stop, err := visit(e); stop || err != nil {
+				return stop, err
+			}
 		}
 	}
-	return false, nil
 }
 
 // sweepEvidence removes every evidence file that the published state, the
@@ -1102,20 +1276,15 @@ func (s Store) sweepEvidence(state *Snapshot, prev document) error {
 	}
 	dir := filepath.Join(s.Dir, "evidence")
 	return lock.WithExclusiveFileLockUntil(filepath.Join(s.Dir, "evidence.lock"), func() bool { return false }, func() error {
-		entries, err := os.ReadDir(dir)
-		if os.IsNotExist(err) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		for _, e := range entries {
-			if !named[e.Name()] && e.Type().IsRegular() {
+		_, err := visitEvidence(dir, func(e os.DirEntry) (bool, error) {
+			if !namedEvidenceFile(named, e.Name()) && e.Type().IsRegular() {
 				if err := os.Remove(filepath.Join(dir, e.Name())); err != nil && !os.IsNotExist(err) {
-					return err
+					return false, err
 				}
 			}
-		}
-		return nil
+			return false, nil
+		})
+		return err
 	})
 }
 
@@ -1174,12 +1343,12 @@ func (s Store) linkBackup(name, backup string) error {
 	return err
 }
 
-func (s Store) appendJournal(record []byte) error {
+func (s Store) appendJournal(record *io.SectionReader) error {
 	f, err := os.OpenFile(filepath.Join(s.Dir, journalName), os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
-	if _, err = f.Write(record); err != nil {
+	if _, err = io.CopyN(f, record, record.Size()); err != nil {
 		_ = f.Close()
 		return err
 	}
@@ -1195,32 +1364,25 @@ func (s Store) appendJournal(record []byte) error {
 func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[string]bool) (map[string]bool, error) {
 	written := map[string]bool{}
 	dir := filepath.Join(s.Dir, "evidence")
-	if info, err := os.Lstat(dir); err == nil && (!info.IsDir() || info.Mode()&os.ModeSymlink != 0) {
-		return written, errors.New("unsafe board evidence directory")
-	} else if err != nil && !os.IsNotExist(err) {
-		return written, err
-	}
 	if err := os.Mkdir(dir, 0o700); err != nil && !os.IsExist(err) {
 		return written, err
 	}
-	// The budget scan stats every evidence file, so it runs only when a blob
-	// is new.
-	used := int64(-1)
-	measure := func() error {
-		entries, err := os.ReadDir(dir)
-		if err != nil {
-			return err
-		}
-		used = 0
-		for _, e := range entries {
-			info, err := e.Info()
-			if err != nil {
-				return err
-			}
-			used += info.Size()
-		}
-		return nil
+	directory, err := os.Lstat(dir)
+	if err != nil {
+		return written, err
 	}
+	if !directory.IsDir() {
+		return written, errors.New("unsafe board evidence directory")
+	}
+	// Copies of the Store share a budget. A literal Store still enforces the
+	// same bound, with a budget local to this call.
+	budget := s.evidenceBudget
+	if budget == nil {
+		budget = &evidenceBudget{}
+	}
+	budget.mu.Lock()
+	defer budget.mu.Unlock()
+	used := int64(-1)
 	for i, b := range blobs {
 		if ctx.Err() != nil {
 			return written, ctx.Err()
@@ -1248,7 +1410,7 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 			return written, err
 		}
 		if used < 0 {
-			if err := measure(); err != nil {
+			if used, err = budget.measure(ctx, dir, directory); err != nil {
 				return written, err
 			}
 		}
@@ -1277,7 +1439,13 @@ func (s Store) saveEvidence(ctx context.Context, blobs [][]byte, pruned map[stri
 		written[name] = true
 		used += int64(len(b))
 	}
-	return written, fsq.SyncDir(s.Dir)
+	if err := fsq.SyncDir(s.Dir); err != nil {
+		return written, err
+	}
+	if used >= 0 && s.evidenceBudget != nil {
+		budget.remember(dir, directory, used)
+	}
+	return written, nil
 }
 
 func (s Store) Commit(ctx context.Context, a Acquisition) error {
@@ -1305,6 +1473,27 @@ func (s Store) PublishPass(ctx context.Context, a Acquisition, held Snapshot, no
 		return Snapshot{}, err
 	}
 	return state, fresh.err
+}
+
+// PublishWatchPass transfers exclusive ownership of the history index to the
+// new generation after the publication is durable. A refused pass preserves
+// the caller's index. Only the serial watch scheduler uses this operation.
+func (s Store) PublishWatchPass(ctx context.Context, a Acquisition, held Snapshot, now func() time.Time) (Snapshot, error) {
+	fresh := passFreshness{now: now}
+	state, err := s.commitStateFrom(ctx, a, held, &fresh)
+	if err == nil {
+		err = fresh.err
+	}
+	if state.Generation != 0 && state.watch == nil {
+		if indexErr := state.indexVerifiedHistory(); indexErr != nil {
+			return Snapshot{}, indexErr
+		}
+	}
+	// A watch without notifications has no first floor to consume these links.
+	if a.NotifierHandle == "" && state.watch != nil {
+		state.watch.cold.take()
+	}
+	return state, err
 }
 
 func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot, fresh *passFreshness) (Snapshot, error) {
@@ -1349,15 +1538,18 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 	if errors.Is(stageErr, errEvidenceBound) {
 		// A new base removes the evidence nothing names; only what is
 		// still past the bound after it is pressure.
-		unnamed, err := s.holdsUnnamedEvidence(ctx, staged)
+		unnamed, err := s.holdsUnnamedEvidence(ctx, staged, held)
 		if err != nil {
 			return Snapshot{}, err
 		}
 		if unnamed {
-			if err := s.update(ctx, func(state *Snapshot) error {
-				state.newBase = true
-				return nil
-			}); err != nil {
+			compact := func(state *Snapshot) error { state.newBase = true; return nil }
+			if held.watch != nil {
+				held, err = s.updateState(ctx, held, nil, compact)
+			} else {
+				err = s.update(ctx, compact)
+			}
+			if err != nil {
 				return Snapshot{}, err
 			}
 			_, stageErr = s.stageEvidence(ctx, a.Evidence, a.Messages, held)
@@ -1375,8 +1567,17 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 	}
 	stopped := false
 	if stageErr != nil {
-		held.layout = watchLayout{}
+		if held.watch == nil {
+			held.layout = watchLayout{}
+		}
 		fresh = nil
+	}
+	// The full-snapshot reader stays available for callers built without
+	// the incremental retention policy.
+	if _, compactPolicy := any(&held).(watchRetention); held.watch != nil && stageErr != nil && !compactPolicy {
+		held.watch = nil
+		held.layout = watchLayout{}
+		held.publication = publicationIdentity{}
 	}
 	state, err := s.updateState(ctx, held, fresh, func(state *Snapshot) error {
 		// The observer handle rides this update; see Commit.
@@ -1393,19 +1594,27 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 				return err
 			}
 			stopped = true
+			state.Input.Results = slices.Clone(state.Input.Results)
 			// Named evidence past the bound prunes the oldest unheld history
 			// by the bytes still over it, so a later publication removes
 			// those files and ingestion resumes. While a retirement is
 			// pending, its removal comes first and nothing more is pruned.
 			var over evidenceBoundError
 			if len(state.RetiredEvidence) == 0 && errors.As(err, &over) {
-				state.pruneHistory(int(over.excess), func(m Message) int {
+				cost := func(m Message) int {
 					info, err := os.Stat(filepath.Join(s.Dir, "evidence", m.EvidenceHash+".json"))
 					if err != nil {
 						return 0
 					}
 					return int(info.Size())
-				})
+				}
+				if policy, ok := any(state).(watchRetention); ok && state.watch != nil {
+					if _, err := policy.pruneWatchHistory(ctx, int(over.excess), cost); err != nil {
+						return err
+					}
+				} else {
+					state.pruneHistory(int(over.excess), cost)
+				}
 			}
 			// Do not publish references to any partially ingested evidence. Keep prior
 			// facts and identities, and publish the failed acquisition coverage itself.
@@ -1489,6 +1698,34 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			known[id] = status
 		}
 		a.Input.Known = known
+		var previousRoster, nextRoster []RosterEntry
+		for _, old := range state.Input.Results {
+			if old.Name == "amq" {
+				previousRoster = old.Result.Roster
+				break
+			}
+		}
+		for i := range a.Input.Results {
+			if a.Input.Results[i].Name == "amq" {
+				nextRoster = a.Input.Results[i].Result.Roster
+				break
+			}
+		}
+		if lostDialogCandidate(previousRoster, nextRoster) {
+			delivered, deliveredErr := s.readDelivered()
+			if deliveredErr != nil {
+				return deliveredErr
+			}
+			confirmedAt := held.SourceObservedAt(s.Freshness())
+			mergedUsage := mergePublishedUsage(held.Usage, a.Usage, confirmedAt, a.Input.Now)
+			for i := range a.Input.Results {
+				if a.Input.Results[i].Name != "amq" {
+					continue
+				}
+				a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
+				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered)
+			}
+		}
 		state.Input = a.Input
 		// The manual sync publishes next's view beside the watch's stored
 		// one. mergePublishedUsage picks the published spend side,
@@ -1505,27 +1742,61 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		// Evidence staged before a concurrent prune can belong to a message
 		// that is now pruned; it is retired like the prune's own evidence.
 		var skipped []string
-		defer func() { state.retireEvidence(skipped) }()
+		defer func() {
+			if state.watch == nil {
+				state.retireEvidence(skipped)
+				return
+			}
+			if len(skipped) == 0 {
+				return
+			}
+			remaining := make(map[string]bool, len(skipped))
+			for _, hash := range skipped {
+				if hash != "" {
+					remaining[hash] = true
+				}
+			}
+			state.HistoryRange(func(m Message) bool { delete(remaining, m.EvidenceHash); return len(remaining) > 0 })
+			if state.RetiredEvidence == nil {
+				state.RetiredEvidence = make(map[string]uint64)
+			}
+			for hash := range remaining {
+				state.RetiredEvidence[hash] = 0
+			}
+		}()
 		for _, m := range a.Messages {
 			if state.Pruned(m.ID) {
 				skipped = append(skipped, m.EvidenceHash)
 				continue
 			}
-			if _, published := state.Messages[m.Key]; !published {
+			previous, published := state.HistoryMeta(m.Key)
+			if !published {
 				if _, err := os.Lstat(filepath.Join(s.Dir, "evidence", m.EvidenceHash+".json")); os.IsNotExist(err) {
 					return errEvidenceSwept
 				}
-			}
-			if previous, ok := state.Messages[m.Key]; ok {
-				same, err := s.sameAcquisition(ctx, previous, m)
-				if err != nil {
-					return err
+			} else {
+				// Every changed row is authenticated in updateState. With a
+				// pinned hash and new locations, that same check proves the
+				// old immutable content, without loading its envelope twice.
+				checkOld := state.watch == nil || previous.EvidenceHash != m.EvidenceHash || equalCopies(previous.Copies, m.Copies)
+				if checkOld && state.watch != nil {
+					var err error
+					previous, err = state.HistoryLoad(ctx, m.Key)
+					if err != nil {
+						return err
+					}
 				}
-				if !same {
-					return fmt.Errorf("published message changed content: %s", m.Key)
-				}
-				if state.changedMessages != nil && samePublishedRow(previous, m) {
-					continue
+				if checkOld {
+					same, err := s.sameAcquisition(ctx, previous, m)
+					if err != nil {
+						return err
+					}
+					if !same {
+						return fmt.Errorf("published message changed content: %s", m.Key)
+					}
+					if state.changedMessages != nil && samePublishedRow(previous, m) {
+						continue
+					}
 				}
 				seen := map[string]bool{}
 				for _, copy := range m.Copies {
@@ -1559,7 +1830,11 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		}
 		state.FactsDigest = digest
 		state.ProjectsDigest = a.ProjectsDigest
-		state.observeMessages(time.Now().UTC())
+		if state.watch == nil {
+			state.observeMessages(time.Now().UTC())
+		} else {
+			state.observeWatchUpdates(time.Now().UTC())
+		}
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
 				continue
@@ -1596,6 +1871,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					}
 					state.Anchors[alias] = id
 					state.Aliases[alias] = id
+					state.ownTaskFacts()
 					state.Tasks[id] = Task{ID: id, Title: it.Title, Authority: alias, Aliases: []string{alias}, AdmissionAnchors: []string{alias}}
 				}
 				canonical, err := state.ResolveTaskID(id)
@@ -1610,6 +1886,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					continue
 				}
 				if !nr.Result.ObservedAt.Before(old.ObservedAt) {
+					state.ownTaskFacts()
 					state.Facts[alias] = AliasFact{Alias: alias, Fact: it, ObservedAt: nr.Result.ObservedAt}
 				}
 			}
@@ -1622,13 +1899,14 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 						continue
 					}
 					switch {
-					case scope.Complete && !present[alias]:
+					case scope.Complete && !present[alias] && !fact.Missing:
 						fact.Missing = true
 					case !scope.Complete && present[alias] && fact.ObservedAt.Before(nr.Result.ObservedAt):
 						fact.ObservedAt = nr.Result.ObservedAt
 					default:
 						continue
 					}
+					state.ownTaskFacts()
 					state.Facts[alias] = fact
 				}
 			}
@@ -1643,6 +1921,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		for alias, fact := range state.Facts {
 			if at := checked[alias]; at.After(state.checkedAt(fact)) {
 				fact.ObservedAt = at
+				state.ownTaskFacts()
 				state.Facts[alias] = fact
 			}
 		}
@@ -1824,7 +2103,7 @@ const (
 // ProjectSummary omits request classification digests from displays that
 // never expose them. Full model JSON and classifiers use ProjectFresh.
 func (s Snapshot) ProjectSummary(cfg Config, now time.Time, version string, fresh Freshness) Model {
-	return projectSnapshot(s, cfg, now, version, fresh, nil, summaryProjection)
+	return projectSnapshot(s, cfg, now, version, fresh, nil, nil, summaryProjection)
 }
 
 // Project is pure: one admitted task produces one card, regardless of source
@@ -1832,30 +2111,36 @@ func (s Snapshot) ProjectSummary(cfg Config, now time.Time, version string, fres
 // WIP counts. Forge items that no task claims as the same work become Flow
 // cards, never tasks.
 func (s Snapshot) Project(cfg Config, now time.Time, version string) Model {
-	return projectSnapshot(s, cfg, now, version, Freshness{}, nil, fullProjection)
+	return projectSnapshot(s, cfg, now, version, Freshness{}, nil, nil, fullProjection)
 }
 
 // ProjectFresh lets current successful reads age from this watch's last
 // completed pass. Its stamp must name this exact generation. Failed reads
 // remain at their last successful observation.
 func (s Snapshot) ProjectFresh(cfg Config, now time.Time, version string, fresh Freshness) Model {
-	return projectSnapshot(s, cfg, now, version, fresh, nil, fullProjection)
+	return projectSnapshot(s, cfg, now, version, fresh, nil, nil, fullProjection)
 }
 
 // ProjectFreshCached reuses one reader's request index for a generation;
 // the snapshot remains a value and never owns that process memory.
 func (s Snapshot) ProjectFreshCached(cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo) Model {
-	return projectSnapshot(s, cfg, now, version, fresh, memo, fullProjection)
+	return projectSnapshot(s, cfg, now, version, fresh, memo, nil, fullProjection)
 }
 
 // ProjectCheck projects private exact facts for Check, retention, and notice
 // joins. Check problems keep private request IDs until their public rendering.
 // Flow still places the cards that seat and one-way door checks use.
 func (s Snapshot) ProjectCheck(cfg Config, now time.Time, fresh Freshness) Model {
-	return projectSnapshot(s, cfg, now, "notice", fresh, nil, checkProjection)
+	return projectSnapshot(s, cfg, now, "notice", fresh, nil, nil, checkProjection)
 }
 
-func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, mode projectionMode) Model {
+// ProjectCheckWith runs ProjectCheck using a caller-owned ObligationState to
+// reuse per-thread reductions across watch passes.
+func (s Snapshot) ProjectCheckWith(cfg Config, now time.Time, fresh Freshness, obs *ObligationState) Model {
+	return projectSnapshot(s, cfg, now, "notice", fresh, nil, obs, checkProjection)
+}
+
+func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fresh Freshness, memo *RequestMemo, obs *ObligationState, mode projectionMode) Model {
 	checkOnly := mode == checkProjection
 	s = s.projectionSnapshot()
 	input := s.Input
@@ -2027,6 +2312,24 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 		for _, key := range task.Attachments {
 			message, ok := s.Messages[key]
 			if !ok {
+				if hr := snapshotHistoryReader(s); hr != nil {
+					if _, exists := hr.HistoryMeta(key); exists {
+						ctx := context.Background()
+						if s.evidence != nil && s.evidence.ctx != nil {
+							ctx = s.evidence.ctx
+						}
+						loaded, err := loadHistoryEnvelope(ctx, hr, key)
+						if err != nil {
+							if s.evidence != nil && s.evidence.err == nil {
+								s.evidence.err = err
+							}
+							continue
+						}
+						message, ok = loaded, true
+					}
+				}
+			}
+			if !ok {
 				continue
 			}
 			message.Derived = nil
@@ -2049,33 +2352,49 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			}
 		}
 	}
-	open, asks, openWork, obligations, answeredDoors := s.projectAsksAndDoors(cfg.obligationCutoff(now))
+	var open map[string]bool
+	var asks []Ask
+	var openWork []openWorkAsk
+	var mergedReviews []mergedReviewAsk
+	var obligations map[string][]*thread.Obligation
+	var answeredDoors map[string]bool
+	var withdrawnPRs map[string]bool
+	if checkOnly && obs != nil {
+		open, asks, openWork, mergedReviews, answeredDoors, withdrawnPRs = obs.projectAsksAndDoorsAt(s, cfg, now, cfg.obligationCutoff(now))
+	} else {
+		open, asks, openWork, mergedReviews, obligations, answeredDoors, withdrawnPRs = s.projectAsksAndDoorsAt(cfg, now, cfg.obligationCutoff(now))
+	}
 	m.Asks = asks
 	m.obligations = obligations
 	m.openWork = openWork
+	m.mergedReviews = mergedReviews
 	m.SeenTasks = seenTaskRefs(asks)
 	m.AnsweredDoors = answeredDoors
+	m.withdrawnPRs = withdrawnPRs
 	// One direct-reference reduction serves every recipient. The latest
 	// nonclosing status controls the hold; its labels leave the request open.
-	index := newNoticeRequestIndex(s)
-	for i := range openWork {
-		msg := s.messageEnvelope(openWork[i].Key)
-		recipient := RequestRecipient{Session: openWork[i].Owner.Session, Handle: openWork[i].Owner.Handle, Scoped: true}
-		recipient.DirectReplies = index.directReplies(msg, recipient.participant())
-		progress := index.resolveRecipientProgress(msg, recipient)
-		if progress != nil {
-			for _, key := range index.lastRef[msg.Namespace+"#"+msg.ID] {
-				rm := index.s.messageEnvelope(key)
-				if rm.ID == progress.MessageID && (slices.Contains(rm.Labels, "blocked") || slices.ContainsFunc(rm.Labels, func(label string) bool { return strings.HasPrefix(label, "blocked-") })) {
-					openWork[i].blocked = true
-					break
+	// ObligationState already computes openWork[i].blocked per component.
+	if !checkOnly || obs == nil {
+		index := newNoticeRequestIndex(s)
+		for i := range openWork {
+			msg := s.messageEnvelope(openWork[i].Key)
+			recipient := RequestRecipient{Session: openWork[i].Owner.Session, Handle: openWork[i].Owner.Handle, Scoped: true}
+			recipient.DirectReplies = index.directReplies(msg, recipient.participant())
+			progress := index.resolveRecipientProgress(msg, recipient)
+			if progress != nil {
+				for _, key := range index.lastRef[msg.Namespace+"#"+msg.ID] {
+					rm := index.s.messageEnvelope(key)
+					if rm.ID == progress.MessageID && (slices.Contains(rm.Labels, "blocked") || slices.ContainsFunc(rm.Labels, func(label string) bool { return strings.HasPrefix(label, "blocked-") })) {
+						openWork[i].blocked = true
+						break
+					}
 				}
 			}
 		}
 	}
 	if !checkOnly {
 		m.Orders = s.standingOrders()
-		m.Requests = s.requestViewWithMemo(now, open, memo, mode == fullProjection, obligations)
+		m.Requests = s.requestViewWithMemoConfig(cfg, now, open, memo, mode == fullProjection, obligations)
 
 		var unattached []Message
 		for _, list := range [][]Request{m.Requests.Recent, m.Requests.Older, m.Requests.Undated} {
@@ -2362,9 +2681,20 @@ func (s Store) verifyResolvedMessage(ctx context.Context, messages map[string]Me
 			entries[hash] = entry
 		}
 	}
-	expected := MessageFromEntry(s.BaseRoot, message.Root, message.Session, entry, hash)
-	expected.Copies = message.Copies
-	expected.Derived = derivedFromEntry(entry)
+	return s.verifyEntry(message, entry, key)
+}
+
+func messageFromEvidence(base string, m Message, e thread.Entry, derive bool) Message {
+	expected := MessageFromEntry(base, m.Root, m.Session, e, m.EvidenceHash)
+	expected.Copies = m.Copies
+	if derive {
+		expected.Derived = derivedFromEntry(e)
+	}
+	return expected
+}
+
+func (s Store) verifyEntry(message Message, entry thread.Entry, key string) (Message, error) {
+	expected := messageFromEvidence(s.BaseRoot, message, entry, true)
 	metadata := message
 	metadata.Body = ""
 	expectedMetadata := expected
@@ -2384,10 +2714,32 @@ func (s Store) verifyResolvedMessage(ctx context.Context, messages map[string]Me
 	if metadata.Notify == "" {
 		expectedMetadata.Notify = ""
 	}
-	a, _ := json.Marshal(metadata)
-	b, _ := json.Marshal(expectedMetadata)
-	if string(a) != string(b) || (message.Body != "" && message.Body != entry.Body) {
+	metadata.bodyReleased = false
+	// Omitted maps and slices have the same stored encoding as empty ones.
+	if len(metadata.Context) == len(expectedMetadata.Context) && len(metadata.Context) == 0 {
+		metadata.Context, expectedMetadata.Context = nil, nil
+	} else if !reflect.DeepEqual(metadata.Context, expectedMetadata.Context) {
+		// Acquisitions can carry integer and json.Number values. Evidence
+		// decoded from the wire uses float64 for the same JSON number.
+		a, err := json.Marshal(metadata.Context)
+		b, otherErr := json.Marshal(expectedMetadata.Context)
+		if err == nil && otherErr == nil && bytes.Equal(a, b) {
+			metadata.Context = expectedMetadata.Context
+		}
+	}
+	if len(metadata.Labels) == 0 && len(expectedMetadata.Labels) == 0 {
+		metadata.Labels, expectedMetadata.Labels = nil, nil
+	}
+	if len(metadata.Refs) == 0 && len(expectedMetadata.Refs) == 0 {
+		metadata.Refs, expectedMetadata.Refs = nil, nil
+	}
+	if !reflect.DeepEqual(metadata, expectedMetadata) || (message.Body != "" && message.Body != entry.Body) {
 		return Message{}, fmt.Errorf("message evidence does not match snapshot: %s", key)
+	}
+	// Share the verified strings with the acquisition while it is being published.
+	expected.Subject = message.Subject
+	if message.Body != "" {
+		expected.Body = message.Body
 	}
 	return expected, nil
 }

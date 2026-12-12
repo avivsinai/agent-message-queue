@@ -788,6 +788,7 @@ func TestCmuxReplaceSeatPreflightRefusalsAndStop(t *testing.T) {
 
 func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	t.Run("intent_before_dispatch_rolls_back_cleanly", func(t *testing.T) {
+		t.Parallel()
 		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		req := f.replace
 		req.CrashHook = func(stage string) error {
@@ -808,6 +809,7 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("dispatched_split_lost_reply_never_auto_rolls_back", func(t *testing.T) {
+		t.Parallel()
 		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		origRun := f.backend.run
 		var movedID string
@@ -853,6 +855,7 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("mutated_before_ticket_partial_then_close_and_abandon_failed", func(t *testing.T) {
+		t.Parallel()
 		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		req := f.replace
 		req.CrashHook = func(stage string) error {
@@ -897,6 +900,7 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("published_before_journal_clear_finishes", func(t *testing.T) {
+		t.Parallel()
 		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		req := f.replace
 		req.CrashHook = func(stage string) error {
@@ -923,6 +927,7 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 	})
 
 	t.Run("absent_target_enforces_wake_vacancy_and_lost_sibling_refusal", func(t *testing.T) {
+		t.Parallel()
 		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		f.backend.sleep = func(context.Context, time.Duration) error { return errors.New("bounded poll") }
 		f.onSubmit = func(LaunchJournal) {}
@@ -965,7 +970,8 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		}
 	})
 
-	t.Run("acked_then_exited_and_mismatched_cmux_surface_env", func(t *testing.T) {
+	t.Run("acked_then_exited", func(t *testing.T) {
+		t.Parallel()
 		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		f.onSubmit = func(j LaunchJournal) {
 			ackCmuxTicket(t, f.root, j.SeatOp.Handle)
@@ -980,28 +986,30 @@ func TestCmuxReplaceSeatCrashRecoveryAndAbandonFailed(t *testing.T) {
 		if _, hasJ, err := loadOptionalJournal(f.root); err != nil || hasJ {
 			t.Fatalf("journal should be cleared: has=%v err=%v", hasJ, err)
 		}
-
-		// verifyCmuxDispatch rejects mismatched CMUX_SURFACE_ID.
-		f2 := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
-		t.Setenv("CMUX_SURFACE_ID", "019c5a10-75d8-7eef-8db7-ffffffffffff")
-		var dispatchErr error
-		f2.backend.sleep = func(context.Context, time.Duration) error { return errors.New("bounded poll") }
-		f2.onSubmit = func(j LaunchJournal) {
-			ticket, err := LoadExecutionTicket(f2.root, j.SeatOp.Handle)
-			if err != nil {
-				t.Fatal(err)
-			}
-			dispatchErr = verifyCmuxDispatch(f2.root, ticket)
-		}
-		_ = ReplaceSeat(f2.replace)
-		if dispatchErr == nil || !strings.Contains(dispatchErr.Error(), "CMUX_SURFACE_ID") {
-			t.Fatalf("expected CMUX_SURFACE_ID mismatch error, got %v", dispatchErr)
-		}
 	})
+}
+
+func TestCmuxReplaceSeatRejectsMismatchedSurfaceEnvironment(t *testing.T) {
+	f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
+	t.Setenv("CMUX_SURFACE_ID", "019c5a10-75d8-7eef-8db7-ffffffffffff")
+	var dispatchErr error
+	f.backend.sleep = func(context.Context, time.Duration) error { return errors.New("bounded poll") }
+	f.onSubmit = func(j LaunchJournal) {
+		ticket, err := LoadExecutionTicket(f.root, j.SeatOp.Handle)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dispatchErr = verifyCmuxDispatch(f.root, ticket)
+	}
+	_ = ReplaceSeat(f.replace)
+	if dispatchErr == nil || !strings.Contains(dispatchErr.Error(), "CMUX_SURFACE_ID") {
+		t.Fatalf("expected CMUX_SURFACE_ID mismatch error, got %v", dispatchErr)
+	}
 }
 
 func TestCmuxRemoveSeatHappyPathRefusalsAndCrashRecovery(t *testing.T) {
 	t.Run("absent_surface_happy_path", func(t *testing.T) {
+		t.Parallel()
 		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		origBinding := loadCmuxBinding(t, f.root)
 		leadTicketBefore, err := LoadExecutionTicket(f.root, "lead")
@@ -1038,23 +1046,33 @@ func TestCmuxRemoveSeatHappyPathRefusalsAndCrashRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("open_surface_and_declaration_first_and_last_bound_seat_and_moved", func(t *testing.T) {
+	t.Run("open_surface", func(t *testing.T) {
+		t.Parallel()
 		open := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", false)
 		if res := RemoveSeat(open.remove); res.ExitCode != 6 || res.Reason != "seat_live_or_unverified" {
 			t.Fatalf("open surface remove = %+v", res)
 		}
+	})
 
+	t.Run("declaration_first", func(t *testing.T) {
+		t.Parallel()
 		decl := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		decl.removeCfg = decl.cfg
 		if res := RemoveSeat(decl.remove); res.ExitCode != 6 || res.Reason != "seat_still_declared" {
 			t.Fatalf("still declared = %+v", res)
 		}
+	})
 
+	t.Run("last_bound_seat", func(t *testing.T) {
+		t.Parallel()
 		solo := newCmuxSeatFixture(t, []string{"solo"}, "solo", true)
 		if res := RemoveSeat(solo.remove); res.ExitCode != 6 || res.Reason != "last_bound_seat" {
 			t.Fatalf("last bound seat = %+v", res)
 		}
+	})
 
+	t.Run("moved_seat", func(t *testing.T) {
+		t.Parallel()
 		moved := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		binding := loadCmuxBinding(t, moved.root)
 		res, _ := findBoundResource(binding, "coder")
@@ -1070,7 +1088,8 @@ func TestCmuxRemoveSeatHappyPathRefusalsAndCrashRecovery(t *testing.T) {
 		}
 	})
 
-	t.Run("post_close_redeclaration_and_post_close_stop_wake_and_crash_recovery", func(t *testing.T) {
+	t.Run("post_close_redeclaration_preserves_mutated_journal", func(t *testing.T) {
+		t.Parallel()
 		f := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		calls := 0
 		f.remove.LoadConfig = func() (ProjectConfig, error) {
@@ -1086,7 +1105,10 @@ func TestCmuxRemoveSeatHappyPathRefusalsAndCrashRecovery(t *testing.T) {
 		if j, hasJ, err := loadOptionalJournal(f.root); err != nil || !hasJ || j.SeatOp == nil || j.SeatOp.Phase != SeatOpPhaseMutated {
 			t.Fatalf("mutated journal must be preserved: has=%v j=%+v err=%v", hasJ, j, err)
 		}
+	})
 
+	t.Run("post_close_stop_wake_refuses_preserving_mutated_journal", func(t *testing.T) {
+		t.Parallel()
 		f2 := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 		req := f2.remove
 		req.Stop = true
@@ -1107,8 +1129,14 @@ func TestCmuxRemoveSeatHappyPathRefusalsAndCrashRecovery(t *testing.T) {
 		if res := RemoveSeat(req); res.ExitCode != 6 || res.Reason != "wake_changed" {
 			t.Fatalf("post-close new wake = %+v", res)
 		}
+		if j, hasJ, err := loadOptionalJournal(f2.root); err != nil || !hasJ || j.SeatOp == nil || j.SeatOp.Phase != SeatOpPhaseMutated {
+			t.Fatalf("mutated journal must be preserved: has=%v j=%+v err=%v", hasJ, j, err)
+		}
+	})
 
-		for _, stage := range []string{"seat_remove_mutated", "seat_remove_binding_published"} {
+	for _, stage := range []string{"seat_remove_mutated", "seat_remove_binding_published"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
 			f3 := newCmuxSeatFixture(t, []string{"lead", "coder"}, "coder", true)
 			cReq := f3.remove
 			cReq.CrashHook = func(s string) error {
@@ -1127,8 +1155,8 @@ func TestCmuxRemoveSeatHappyPathRefusalsAndCrashRecovery(t *testing.T) {
 			if _, hasJ, err := loadOptionalJournal(f3.root); err != nil || hasJ {
 				t.Fatalf("journal not cleared after %s: has=%v err=%v", stage, hasJ, err)
 			}
-		}
-	})
+		})
+	}
 }
 
 // Regression for prepub review finding on 39d7a6d7 (agent-message-queue-oalz):

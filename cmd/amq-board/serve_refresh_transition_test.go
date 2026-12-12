@@ -84,6 +84,7 @@ func stopFixtureServe(ln net.Listener, served <-chan error) {
 }
 
 func TestServeRefreshTimeoutResumesWithoutArming(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -142,6 +143,7 @@ func TestServeRefreshTimeoutResumesWithoutArming(t *testing.T) {
 }
 
 func TestServeRefreshArmsOnceAndReturnedReplaceResumes(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -213,6 +215,7 @@ func TestServeRefreshArmsOnceAndReturnedReplaceResumes(t *testing.T) {
 }
 
 func TestWatchReadyDecisionArmsThenReplacesOnce(t *testing.T) {
+	t.Parallel()
 	clock := &fakeRefreshClock{t: time.Unix(1700000000, 0)}
 	ctrl := &recordingRefreshController{decision: selfupgrade.Decision{State: selfupgrade.StateReady, Candidate: refreshFixtureCandidate}, replaceErr: errors.New("injected exec refusal")}
 	d := &boardRefreshDriver{ctrl: ctrl, process: "watch", logf: func(string, ...any) {}, now: clock.now}
@@ -311,6 +314,7 @@ func refreshFixtureDriverLog(ctrl refreshController, logf func(string, ...any)) 
 }
 
 func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -350,6 +354,7 @@ func TestServeRefreshHeldPageWorkBlocksArmUntilCompletion(t *testing.T) {
 }
 
 func TestServeRefreshPageWorkTimeoutDoesNotArm(t *testing.T) {
+	t.Parallel()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

@@ -74,7 +74,7 @@ func TestNotifyModelErrorMigratesUnambiguousLegacyNotice(t *testing.T) {
 	other := legacy
 	other.Handle = "worker2"
 	otherIncident, _ := json.Marshal([]string{string(other.Kind), other.Session, other.Handle, stop.SessionID, stop.Detail})
-	if err := store.writeDelivered(map[deliveredEntry]time.Time{plan.deliveredPair(string(legacyIncident), "lead"): now, plan.deliveredPair(string(legacyIncident), "alt"): now, plan.deliveredPair(string(otherIncident), "lead"): now}); err != nil {
+	if err := store.writeDelivered(map[deliveredEntry]time.Time{plan.deliveredPair(string(legacyIncident), "lead"): now, plan.deliveredPair(string(legacyIncident), "alt"): now, plan.deliveredPair(string(otherIncident), "lead"): now}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if report := Notify(context.Background(), plan); report.NoticeErr != nil || len(r.calls) != 0 {

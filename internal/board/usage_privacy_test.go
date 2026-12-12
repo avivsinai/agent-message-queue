@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -18,6 +20,7 @@ import (
 )
 
 const fixtureNativeSessionID = "fixture-private-native-session-6388de17"
+const nativeModelRepositoryPath = "/fixture/native/model-task-repository"
 
 func fixtureNativeTranscriptPath() string {
 	return "/fixture/native/" + fixtureNativeSessionID + ".jsonl"
@@ -107,6 +110,183 @@ func TestPublicUsageAllowListKeepsPublicFacts(t *testing.T) {
 	}
 	if got := publicUsageView(fixtureUsageWithNativeIDs()); !reflect.DeepEqual(got, want) {
 		t.Fatalf("public usage projection changed aggregate facts:\ngot %+v\nwant %+v", got, want)
+	}
+}
+
+func TestPublicUsageLabelsLegacyAccountHomeKeys(t *testing.T) {
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	for _, tc := range []struct {
+		name, key, want string
+	}{
+		{name: "provider", key: "openai@", want: "openai@~/legacy-account-parent/.codex"},
+		{name: "legacy harness", key: "codex:", want: "openai@~/legacy-account-parent/.codex"},
+		{name: "unattributed", key: "openai@", want: "openai@~/legacy-account-parent/.codex#unattributed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := filepath.Join(userHome, "legacy-account-parent", ".codex")
+			key := tc.key + home
+			if tc.name == "unattributed" {
+				key += "#unattributed"
+			}
+			snapshot := Snapshot{Usage: &UsageView{Accounts: []AccountUsage{{Key: key, Unattributed: tc.name == "unattributed", ListedIDs: []string{"private-listing"}}}}}
+			model := snapshot.Project(DefaultConfig(), time.Now(), "test")
+			public := publicPathModel(model)
+			if got := public.Usage.Accounts[0].Key; got != tc.want {
+				t.Fatalf("public account key = %q, want %q", got, tc.want)
+			}
+			if !reflect.DeepEqual(public.Usage.Accounts[0].ListedIDs, []string{"private-listing"}) {
+				t.Fatal("path projection discarded private Floor listing evidence")
+			}
+			if again := publicPathModel(public); !reflect.DeepEqual(again, public) {
+				t.Fatal("second path projection changed the account key")
+			}
+			projectedUsage := publicUsageView(model.Usage)
+			if got := projectedUsage.Accounts[0].Key; got != tc.want || !reflect.DeepEqual(publicUsageView(projectedUsage), projectedUsage) {
+				t.Fatalf("JSON account projection = %+v", projectedUsage.Accounts[0])
+			}
+			if model.Usage.Accounts[0].Key != key {
+				t.Fatal("public projection changed the private legacy key")
+			}
+			data, err := json.Marshal(model)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bytes.Contains(data, []byte(home)) {
+				t.Fatalf("public JSON contains the legacy account home: %s", data)
+			}
+		})
+	}
+}
+
+func TestPublicAccountLabelsStayUniqueAndConfigurable(t *testing.T) {
+	userHome := t.TempDir()
+	t.Setenv("HOME", userHome)
+	aHome := filepath.Join(t.TempDir(), "alice", ".codex")
+	bHome := filepath.Join(t.TempDir(), "bob", ".codex")
+	aKey, bKey := publicAccountKey("openai@"+aHome), publicAccountKey("openai@"+bHome)
+	if aKey == bKey || aKey != usage.AccountHomeAlias("openai", aHome) || bKey != usage.AccountHomeAlias("openai", bHome) {
+		t.Fatalf("same-basename keys collide: %q %q", aKey, bKey)
+	}
+	if publicAccountKey(aKey) != aKey || publicAccountKey(bKey) != bKey {
+		t.Fatal("opaque account labels are not idempotent")
+	}
+	if strings.Contains(aKey, "alice") || strings.Contains(bKey, "bob") {
+		t.Fatal("opaque account label exposes a user folder")
+	}
+	rows := []Usage{{Window: usage.Window7d, In: 100, Out: 10}}
+	model := Model{GeneratedAt: time.Now(), Usage: &UsageView{
+		Fleet:       rows,
+		FleetByKind: []FleetKind{{Kind: usage.KindSubscription, Usage: rows}, {Kind: usage.KindMetered, Usage: rows}},
+		Accounts: []AccountUsage{
+			{Key: "openai@" + aHome, Provider: "openai", Kind: usage.KindSubscription, Workers: []WorkerUsage{{Session: "s", Handle: "w", Usage: rows}}},
+			{Key: "openai@" + bHome, Provider: "openai", Kind: usage.KindMetered, Workers: []WorkerUsage{{Session: "s", Handle: "w", Usage: rows}}},
+		},
+	}}
+	page := buildCostPage(publicPathModel(model).Usage, model.GeneratedAt)
+	if len(page.Seats) != 2 {
+		t.Fatalf("same-basename accounts merged into %d seat rows", len(page.Seats))
+	}
+	for _, key := range []string{aKey, bKey} {
+		path := filepath.Join(t.TempDir(), "board.json")
+		body := fmt.Sprintf(`{"usage":{"accounts":{%q:{"kind":"metered"}}}}`, key)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		settings, err := usage.LoadSettings(path, t.TempDir())
+		if err != nil || len(settings.Warnings) != 0 || settings.Config.Accounts[key].Kind != usage.KindMetered {
+			t.Fatalf("printed key %q is not configurable: %+v %v", key, settings, err)
+		}
+	}
+	report := &usage.Report{Accounts: []usage.Account{{Harness: usage.Codex, Provider: "openai", Home: aHome}}, Declared: map[string]usage.AccountConfig{aKey: {Kind: usage.KindMetered}}}
+	applyDeclarations(report)
+	if got := report.Accounts[0].Kind; got != usage.KindMetered {
+		t.Fatalf("opaque declaration did not reach its private home: %q", got)
+	}
+	inside := filepath.Join(userHome, "work", ".codex")
+	printed := publicAccountKey("openai@" + inside)
+	path := filepath.Join(t.TempDir(), "board.json")
+	body := fmt.Sprintf(`{"usage":{"accounts":{%q:{"kind":"metered"}}}}`, printed)
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings, err := usage.LoadSettings(path, userHome)
+	raw := usage.AccountKey("", "openai", inside, "")
+	if err != nil || len(settings.Warnings) != 0 || settings.Config.Accounts[raw].Kind != usage.KindMetered {
+		t.Fatalf("home-relative key %q is not configurable: %+v %v", printed, settings, err)
+	}
+}
+
+func TestAccountUnattributedStatusUsesTypedFact(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	home := filepath.Join(t.TempDir(), "#unattributed")
+	plain := AccountUsage{Key: "openai@" + home}
+	plainKey := publicAccountUsageKey(plain)
+	if strings.HasSuffix(plainKey, "#unattributed") || accountState(plain, time.Now()) == "" || strings.Contains(accountDisplayName(plain), " · unattributed") {
+		t.Fatalf("folder name became account status: key=%q display=%q", plainKey, accountDisplayName(plain))
+	}
+	typed := plain
+	typed.Unattributed = true
+	if got := publicAccountUsageKey(typed); got != plainKey+"#unattributed" {
+		t.Fatalf("typed unattributed key = %q, want one typed suffix", got)
+	}
+	if accountState(typed, time.Now()) != "" || !strings.Contains(accountDisplayName(typed), " · unattributed") {
+		t.Fatal("typed unattributed status was not retained")
+	}
+}
+
+func TestPublicAccountSelectorFallsBackWhenHomeLabelDoesNotRoundTrip(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, name := range []string{"@codex", "co\u200bdex", "co\u202edex"} {
+		path := filepath.Join(home, "work", name)
+		got := publicAccountKey("openai@" + path)
+		if want := usage.AccountHomeAlias("openai", path); got != want {
+			t.Fatalf("non-round-trip home label = %q, want opaque selector %q", got, want)
+		}
+		if normalized, ok := usage.NormalizeAccountDeclarationKey(got, home); !ok || normalized != got {
+			t.Fatalf("displayed selector failed settings validation: %q -> %q, %v", got, normalized, ok)
+		}
+		if hasDisplayControl(got) {
+			t.Fatalf("displayed selector retained invisible text: %q", got)
+		}
+	}
+	path := filepath.Join(home, "work", "codex")
+	if got := publicAccountKey("OpenAI@" + path); got != "" {
+		t.Fatalf("invalid provider produced selector %q", got)
+	}
+}
+
+func TestPublicAccountNearCapLabelsPrivateCheckOutput(t *testing.T) {
+	now := time.Now()
+	pct := 95.0
+	home := filepath.Join(t.TempDir(), "private-user", ".codex")
+	for _, key := range []string{"codex:" + home, "openai@" + home} {
+		model := Model{PublishedAt: now.Add(-time.Minute), Usage: &UsageView{Accounts: []AccountUsage{{
+			Key: key, Harness: usage.Codex, Limits: []usage.Limit{{Kind: "cap", Status: "fresh", AsOf: now.Add(-time.Minute), UsedPercent: &pct}},
+		}}}}
+		problems, err := Check(model, DefaultConfig(), now)
+		if err != nil || len(problems) != 1 {
+			t.Fatalf("near-cap Check = %+v, %v", problems, err)
+		}
+		if problems[0].Account != key {
+			t.Fatal("private Check lost its exact delivered-dedup key")
+		}
+		public := PublicProblems(problems)[0]
+		if public.Account != publicAccountKey(key) || strings.Contains(public.Account+public.Text, "private-user") {
+			t.Fatalf("public near-cap problem exposes its home: %+v", public)
+		}
+	}
+	outside := "openai@" + filepath.Join(t.TempDir(), ".codex")
+	account := AccountUsage{Key: outside, Harness: usage.Codex, Active: true, Unattributed: true, Limits: []usage.Limit{{Kind: "cap", Status: "fresh", AsOf: now.Add(-time.Minute), UsedPercent: &pct}}}
+	problems := accountNearCap(Model{Usage: &UsageView{Accounts: []AccountUsage{account}}}, now)
+	if len(problems) != 1 || !strings.Contains(problems[0].Text, "95%") {
+		t.Fatalf("real near-cap text was not produced: %+v", problems)
+	}
+	public := PublicProblems(problems)[0]
+	want := publicAccountUsageKey(account)
+	if public.Account != want || !strings.Contains(public.Account, "#unattributed") || !strings.Contains(public.Text, "#unattributed") {
+		t.Fatalf("typed unattributed Check output = %+v, want account %q and real cap text", public, want)
 	}
 }
 
@@ -215,6 +395,54 @@ func fixtureNativeTeamSnapshot(t *testing.T) Snapshot {
 	if err != nil || len(requests) != 1 || requests[0].CheckThread == "" {
 		t.Fatalf("native saved model request: %+v, %v", requests, err)
 	}
+	snapshot.Input.Results = append(snapshot.Input.Results, nativeRetroDeliveryResult(snapshot.PublishedAt))
+	return snapshot
+}
+
+func nativeRetroDeliveryResult(at time.Time) NamedResult {
+	return NamedResult{Name: "github", Result: Result{
+		Status: StatusOK, RepositoryRoots: map[string]string{nativeModelRepositoryPath: "octo-org/privacy-demo"},
+		CommitChecks: []CommitChecks{{
+			Repository: "octo-org/privacy-demo", SHA: strings.Repeat("a", 40), Verdict: "PENDING", Truncated: true,
+			Runs: []CheckRun{{ID: 73421, Name: "fixture-native-check", Workflow: "fixture-native-workflow", App: "fixture-native-app", StartedAt: at.Add(-8 * time.Minute)}},
+		}},
+	}}
+}
+
+func retroDeliveryPrivacySnapshot(t *testing.T) Snapshot {
+	t.Helper()
+	snapshot := fixtureNativeSnapshot()
+	snapshot.BaseRoot = t.TempDir()
+	// Keep this face on one fully joined row. The shared model-history
+	// fixture exercises its separate unattributed delivery independently.
+	delete(snapshot.Messages, "history-unattributed-fixture")
+	initTeamRecordRoot(t, snapshot.BaseRoot)
+	record := team.Record{
+		Schema: 1, Name: "fixture-coop", Repo: nativeModelRepositoryPath, Session: "fixture-coop", State: "open",
+		SubjectDigest: "sha256:" + strings.Repeat("a", 64),
+		Lead:          team.Seat{Handle: "fixture-coop-lead", Program: "pi", Worktree: nativeModelRepositoryPath, Model: "fixture-model"},
+		CreatedUTC:    snapshot.PublishedAt.Add(-time.Hour).UTC().Format(time.RFC3339),
+	}
+	if err := team.EnsureRecord(snapshot.BaseRoot, record); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Input.Results[0].Result.Roster[0].Handle = record.Lead.Handle
+	snapshot.Input.Results[0].Result.Roster[0].Role = "lead"
+	snapshot.Input.Results[0].Result.AMQ.Conversations[0].Handle = record.Lead.Handle
+	snapshot.ModelObservations[0].Handle = record.Lead.Handle
+	snapshot.Usage.SeatTurns[0].Handle = record.Lead.Handle
+	snapshot.Usage.Accounts[0].Workers[0].Handle = record.Lead.Handle
+	created := snapshot.PublishedAt.Add(-time.Hour)
+	message := snapshot.Messages["history-fixture"]
+	message.Namespace = "fixture-native-namespace"
+	message.Root = snapshot.BaseRoot
+	message.From = record.Lead.Handle
+	snapshot.Messages[message.Key] = message
+	modelHistoryEvent(t, &snapshot, created, "fixture-model-review", "fixture-coop", record.Lead.Handle, "review_response", 55, modelHistoryReview("privacy-model-task", "pass", 1, false), "task:privacy-model-task")
+	review := snapshot.Messages[snapshot.BaseRoot+"#fixture-model-review"]
+	review.Namespace = message.Namespace
+	snapshot.Messages[review.Key] = review
+	snapshot.Input.Results = append(snapshot.Input.Results, nativeRetroDeliveryResult(snapshot.PublishedAt))
 	return snapshot
 }
 
@@ -265,7 +493,7 @@ func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[strin
 		t.Fatalf("history privacy fixture lost unattributed diagnostics: models=%+v tasks=%+v", history.Report.Models, history.Tasks)
 	}
 	// The full repository path is approved only for task-detail JSON.
-	repo := "/fixture/native/model-task-repository"
+	repo := nativeModelRepositoryPath
 	history.Tasks[0].Repo = &repo
 	history.Report.QualityChange = &QualityChangeEvaluation{Change: QualityChange{MessageID: "change", Model: "model-a", Miss: "X1", Template: "templates/coder.md", Edit: "Require a failing test."}}
 	changed := markNativeStrings(reflect.ValueOf(history), "ModelHistory", marked).Interface().(ModelHistory)
@@ -274,6 +502,36 @@ func markNativeModelHistoryFace(t *testing.T, snapshot Snapshot, faces map[strin
 		var out strings.Builder
 		err := WriteModelsText(&out, Model{Models: &changed.Report})
 		return []byte(out.String()), err
+	}
+}
+
+func markNativeRetroDeliveryFace(t *testing.T, faces map[string]func() ([]byte, error), marked map[string]bool) {
+	t.Helper()
+	snapshot := retroDeliveryPrivacySnapshot(t)
+	report := snapshot.deliveryHistory(snapshot.PublishedAt.Add(-time.Hour), snapshot.PublishedAt, snapshot.PublishedAt)
+	if len(report.Rows) != 1 || report.Rows[0].CI == nil || report.Rows[0].Review == nil || len(report.Rows[0].Reasons) == 0 {
+		t.Fatalf("delivery privacy fixture is not fully populated: %+v", report)
+	}
+	changed := markNativeStrings(reflect.ValueOf(report), "RetroDelivery", marked).Interface().(RetroDeliveryReport)
+	faces["retro-delivery/json"] = func() ([]byte, error) { return json.Marshal(changed) }
+}
+
+func TestRetroDeliveryJSONExcludesNativeIDsAndRepositoryPaths(t *testing.T) {
+	snapshot := retroDeliveryPrivacySnapshot(t)
+	report := snapshot.deliveryHistory(snapshot.PublishedAt.Add(-time.Hour), snapshot.PublishedAt, snapshot.PublishedAt)
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, private := range []string{fixtureNativeSessionID, nativeModelRepositoryPath, snapshot.BaseRoot, "fixture-native-namespace", "fixture-native-check", "fixture-native-workflow", "73421"} {
+		if bytes.Contains(data, []byte(private)) {
+			t.Errorf("retro delivery JSON exposed private evidence %q: %s", private, data)
+		}
+	}
+	for _, public := range []string{"octo-org/privacy-demo", "model-task-repository", "privacy-model-task", "fixture-model-review", "checks_truncated"} {
+		if !bytes.Contains(data, []byte(public)) {
+			t.Errorf("retro delivery JSON omitted approved evidence %q: %s", public, data)
+		}
 	}
 }
 
@@ -309,6 +567,34 @@ func TestServedModelsExcludeNativeConversationIDs(t *testing.T) {
 		}
 		if !strings.Contains(body, face.want) {
 			t.Errorf("served %s did not render the Models face", face.path)
+		}
+	}
+}
+
+func TestPublicFacesExcludePlantedCISourceSecrets(t *testing.T) {
+	snapshot := fixtureNativeTeamSnapshot(t)
+	secret := "fixture-secret-token"
+	remote := "https://usr:" + secret + "@github.com/octo-org/demo"
+	home := "/fixture/planted-home"
+	snapshot.Input.Results = append(snapshot.Input.Results, NamedResult{Name: "github-planted", Result: Result{
+		Status: StatusOK,
+		RepositoryRoots: map[string]string{
+			home + "/work/repository": remote,
+			home + "/other":           "octo-org/demo",
+		},
+		CommitChecks: []CommitChecks{{Repository: remote, SHA: strings.Repeat("a", 40), Verdict: secret,
+			Runs: []CheckRun{{ID: 7, Name: "planted-check", Workflow: "planted-workflow", App: "planted-app", Context: secret}}}},
+	}})
+	model := snapshot.Project(DefaultConfig(), snapshot.PublishedAt, "fixture")
+	for name, render := range nativeFaceRenderers(model) {
+		data, err := render()
+		if err != nil {
+			t.Fatalf("render %s: %v", name, err)
+		}
+		for _, private := range []string{secret, home, "planted-check", "planted-workflow", "planted-app"} {
+			if bytes.Contains(data, []byte(private)) {
+				t.Errorf("%s exposed planted CI evidence %q", name, private)
+			}
 		}
 	}
 }
