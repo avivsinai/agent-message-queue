@@ -516,6 +516,27 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 	}
 }
 
+// A bare task_ref names a task in the sender's own project. A request that
+// arrives from another project must not bind a local task through the bare
+// bead item id; only a local request resolves the bare ref against local
+// beads aliases.
+func TestRequestIndexBareBeadRefIsLocalOnly(t *testing.T) {
+	local := Message{Key: "ns#local", ID: "local", Namespace: "ns", Kind: "review_request", From: "builder", Context: map[string]any{"task_ref": "t-go"}}
+	foreign := Message{Key: "ns#foreign", ID: "foreign", Namespace: "ns", Kind: "review_request", From: "builder", FromProject: "other", Context: map[string]any{"task_ref": "t-go"}}
+	s := Snapshot{
+		Messages: map[string]Message{local.Key: local, foreign.Key: foreign},
+		Tasks:    map[string]Task{"task-local": {ID: "task-local", Aliases: []string{"beads:/work/local/.beads:t-go"}}},
+	}
+	x := newRequestIndex(s)
+	if got := x.tasks[foreign.Key]; len(got) > 0 {
+		t.Fatalf("foreign request bound a local task through the bare ref: %+v", got)
+	}
+	got := x.tasks[local.Key]
+	if len(got) != 1 || got[0].TaskID != "task-local" || got[0].Binding != "context.task_ref" {
+		t.Fatalf("local request did not resolve the bare bead ref to the local task: %+v", got)
+	}
+}
+
 func TestRetroDeliveryApprovedAtUnknownWhenMissing(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	mergeSHA := strings.Repeat("c", 40)

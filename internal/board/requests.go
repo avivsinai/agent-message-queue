@@ -261,6 +261,15 @@ func newRequestIndex(s Snapshot) requestIndex {
 	}
 	ids := make([]string, 0, len(s.Tasks))
 	tasksByRef := make(map[string][]string)
+	// bareBeadRefs maps a bare bead item id to local tasks. AMQ handoffs and
+	// dispatches carry the bare item id (for example agent-message-queue-t6og)
+	// as context.task_ref, while the task's alias is the fully-qualified
+	// beads:<namespace>:<item-id>. A bare ref names a task in the sender's own
+	// project, so it is consulted only for local requests; a foreign request
+	// must never bind a local task through it. Two local beads stores holding
+	// the same item id both map here, which keeps the bare ref ambiguous rather
+	// than picking the wrong task.
+	bareBeadRefs := make(map[string][]string)
 	for id, task := range s.Tasks {
 		if task.RedirectTo == "" {
 			ids = append(ids, id)
@@ -268,13 +277,8 @@ func newRequestIndex(s Snapshot) requestIndex {
 			tasksByRef[task.Authority] = append(tasksByRef[task.Authority], id)
 			for _, alias := range task.Aliases {
 				tasksByRef[alias] = append(tasksByRef[alias], id)
-				// A beads alias is the fully-qualified beads:<namespace>:<item-id>.
-				// AMQ handoffs and dispatches carry the bare item id as task_ref,
-				// so index it too. Two beads stores holding the same item id both
-				// map here, which keeps the bare ref ambiguous rather than picking
-				// the wrong task.
 				if bare, ok := bareBeadItemID(alias); ok {
-					tasksByRef[bare] = append(tasksByRef[bare], id)
+					bareBeadRefs[bare] = append(bareBeadRefs[bare], id)
 				}
 			}
 		}
@@ -283,9 +287,14 @@ func newRequestIndex(s Snapshot) requestIndex {
 	contextRefs := make(map[string][]string)
 	for key, m := range s.Messages {
 		ref, ok, _ := format.ParseTaskRef(m.Context)
-		if ok {
-			contextRefs[key] = tasksByRef[ref]
+		if !ok {
+			continue
 		}
+		bound := tasksByRef[ref]
+		if m.FromProject == "" && m.ReplyProject == "" {
+			bound = append(bound, bareBeadRefs[ref]...)
+		}
+		contextRefs[key] = bound
 	}
 	for _, id := range ids {
 		task := s.Tasks[id]
