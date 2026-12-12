@@ -99,14 +99,15 @@ type DecidedRecord struct {
 // AnsweredItem is one question the owner answered or settled in chat
 // recently. It asks for nothing and is separate from the owner's waiting items.
 type AnsweredItem struct {
-	ID            string    `json:"id"`
-	Title         string    `json:"title"`
-	From          string    `json:"from,omitempty"`
-	Answer        string    `json:"answer"`
-	AnsweredAt    time.Time `json:"answered_at"`
-	ReadBy        string    `json:"read_by,omitempty"`
-	ReadAt        time.Time `json:"read_at,omitzero"`
-	Read          *Action   `json:"read,omitempty"`
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	From       string    `json:"from,omitempty"`
+	Answer     string    `json:"answer"`
+	AnsweredAt time.Time `json:"answered_at"`
+	ReadBy     string    `json:"read_by,omitempty"`
+	ReadAt     time.Time `json:"read_at,omitzero"`
+	Read       *Action   `json:"read,omitempty"`
+
 	settledInChat bool
 }
 
