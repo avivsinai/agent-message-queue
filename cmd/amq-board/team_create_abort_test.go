@@ -105,7 +105,7 @@ func TestTeamCreateAbortPreservesPreexistingDeclarationDirectory(t *testing.T) {
 	}
 }
 
-// Regression for review R1: a symlinked .amq must not redirect Abort outside the repository.
+// A symlinked .amq must not redirect Abort outside the repository.
 func TestTeamCreateAbortConfinesSymlinkedDeclarationDirectory(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("requires POSIX symlink permissions")
