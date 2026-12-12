@@ -200,10 +200,13 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 		b.WriteByte('\n')
 		b.WriteString(strings.TrimSuffix(owedRequestLines(owed, now), "\n"))
 	}
-	if orders, err := coopHookStandingOrders(root, me, session, now); err != nil {
+	if read, err := readStandingOrders(root, me, session, now); err != nil {
 		fmt.Fprintf(&b, "\nCould not read standing orders: %s", sanitizeForTTY(err.Error()))
 	} else {
-		for _, order := range orders {
+		if read.warning != nil {
+			fmt.Fprintf(&b, "\nSome standing-order messages could not be read: %s", sanitizeForTTY(read.warning.Error()))
+		}
+		for _, order := range read.orders {
 			fmt.Fprintf(&b, "\nStanding order: %s", coopHookStandingOrderText(order.Body))
 		}
 	}
@@ -251,7 +254,13 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 	return err
 }
 
-func coopHookStandingOrders(root, me, session string, now time.Time) ([]board.StandingOrder, error) {
+type standingOrderRead struct {
+	orders      []board.StandingOrder
+	warning     error
+	headerReads int
+}
+
+func readStandingOrders(root, me, session string, now time.Time) (standingOrderRead, error) {
 	base := root
 	if pinned := strings.TrimSpace(os.Getenv(envBaseRoot)); filepath.IsAbs(pinned) {
 		pinned = absPath(filepath.Clean(pinned))
@@ -261,18 +270,19 @@ func coopHookStandingOrders(root, me, session string, now time.Time) ([]board.St
 	}
 	identity, err := fsq.SnapshotDeliveryRoot(base)
 	if err != nil {
-		return nil, err
+		return standingOrderRead{}, err
 	}
 	deliveryRoot, err := fsq.OpenDeliveryRoot(base, identity)
 	if err != nil {
-		return nil, err
+		return standingOrderRead{}, err
 	}
 	defer func() { _ = deliveryRoot.Close() }()
 	cache := loadStandingOrderHeaderCache(deliveryRoot, base)
 	cutoff := time.Time{}
 	var cached []thread.Entry
-	if cache.loaded {
-		cutoff = now.UTC().Add(-thread.DefaultObligationMaxAge)
+	if cache.loaded && cache.scannedAt != "" {
+		scannedAt, _ := time.Parse(time.RFC3339Nano, cache.scannedAt)
+		cutoff = scannedAt.Add(-time.Millisecond)
 		for path, record := range cache.records {
 			if record.Header.Thread != board.OrdersThread {
 				continue
@@ -283,7 +293,7 @@ func coopHookStandingOrders(root, me, session string, now time.Time) ([]board.St
 				continue
 			}
 			if err != nil {
-				return nil, err
+				return standingOrderRead{}, err
 			}
 			previous, ok := fsq.FileVersionFromFields(record.Version)
 			if !ok || !stable || previous != current {
@@ -297,9 +307,14 @@ func coopHookStandingOrders(root, me, session string, now time.Time) ([]board.St
 			cached = append(cached, entry)
 		}
 	}
-	scan, err := thread.CollectAllCached([]thread.ScanRoot{{Root: base}}, cutoff, cache, nil)
+	var scanErrors []error
+	scanStarted := now.UTC()
+	scan, err := thread.CollectAllCached([]thread.ScanRoot{{Root: base, Agents: []string{thread.HumanHandle}, CountReads: true}}, cutoff, cache, func(path string, err error) error {
+		scanErrors = append(scanErrors, fmt.Errorf("%s: %w", path, err))
+		return nil
+	})
 	if err != nil {
-		return nil, err
+		return standingOrderRead{}, err
 	}
 	entries := make([]thread.Entry, 0, len(scan.Entries)+len(cached))
 	seen := map[string]bool{}
@@ -310,26 +325,41 @@ func coopHookStandingOrders(root, me, session string, now time.Time) ([]board.St
 		seen[entry.ID] = true
 		entries = append(entries, entry)
 	}
+	cacheComplete := len(scanErrors) == 0
+	for _, entry := range entries {
+		if len(entry.Occurrences) == 0 || !entry.Occurrences[0].Version.Fields().Complete() || !entry.Occurrences[0].Version.Fields().Exists {
+			cacheComplete = false
+			break
+		}
+	}
+	if cacheComplete {
+		cache.scannedAt = scanStarted.Format(time.RFC3339Nano)
+	}
 	cache.Store(thread.ScanResult{Entries: entries})
+	result := standingOrderRead{headerReads: scan.HeaderReads}
+	if len(scanErrors) > 0 {
+		result.warning = fmt.Errorf("%d file(s), first: %w", len(scanErrors), scanErrors[0])
+	}
 	role := ""
 	agent, err := agentidentity.Read(root, me)
 	if err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("read launch role: %w", err)
+		return standingOrderRead{}, fmt.Errorf("read launch role: %w", err)
 	}
 	if err == nil && agent.Launch != nil {
 		role = agent.Launch.Role
 	}
 	orders := board.StandingOrdersForSeat(entries, session, role)
+	result.orders = orders
 	ids := make([]string, len(orders))
 	for i, order := range orders {
 		ids[i] = order.ID
 	}
 	if len(ids) == 0 {
-		return orders, deliveryRoot.VerifyBase()
+		return result, deliveryRoot.VerifyBase()
 	}
 	withBodies, err := thread.CollectNamedRoot(deliveryRoot, board.OrdersThread, []string{thread.HumanHandle}, ids, true)
 	if err != nil {
-		return nil, err
+		return standingOrderRead{}, err
 	}
 	bodies := make(map[string]string, len(withBodies))
 	for _, entry := range withBodies {
@@ -338,7 +368,8 @@ func coopHookStandingOrders(root, me, session string, now time.Time) ([]board.St
 	for i := range orders {
 		orders[i].Body = bodies[orders[i].ID]
 	}
-	return orders, deliveryRoot.VerifyBase()
+	result.orders = orders
+	return result, deliveryRoot.VerifyBase()
 }
 
 func coopHookStandingOrderText(body string) string {

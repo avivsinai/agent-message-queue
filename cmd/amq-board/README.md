@@ -677,8 +677,9 @@ ID. Change writes that withdrawal and a linked replacement whose `refs`
 includes the withdrawn order's ID, preserving the original audience. The live
 board keeps the canonical records in the owner's base mailbox and sends a
 passive status notice to every matching seat in the `standing-orders` thread.
-Optional `order_audience_role` or `order_audience_session` context records the
-audience.
+If a notice fails, the saved record keeps its ID and the action names the
+recipients without delivery. Optional `order_audience_role` or
+`order_audience_session` context records the audience.
 
 The coop SessionStart preamble lists each active order for the seat's session
 and managed-launch role. This read uses the canonical base records, so a seat

@@ -123,7 +123,7 @@ func TestCoopSessionStartShowsActiveStandingOrders(t *testing.T) {
 		}
 		return result.ID
 	}
-	send("Use the release checklist.", []string{"standing-order"}, "", "")
+	releaseID := send("Use the release checklist.", []string{"standing-order"}, "", "")
 	send("Review every diff.", []string{"standing-order"}, `{"order_audience_role":"reviewer"}`, "")
 	send("Keep collab synchronized.", []string{"standing-order"}, `{"order_audience_session":"collab"}`, "")
 	send("Builders only.", []string{"standing-order"}, `{"order_audience_role":"builder"}`, "")
@@ -163,11 +163,68 @@ func TestCoopSessionStartShowsActiveStandingOrders(t *testing.T) {
 			t.Errorf("preamble = %q, must omit %q", context, unwanted)
 		}
 	}
+	t.Setenv(envMe, "user")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envSession, "", false)
+	send("Standing order withdrawn.", []string{"standing-order-withdrawn"}, "", releaseID)
+	send("Use the replacement checklist.", []string{"standing-order"}, "", releaseID)
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, root)
+	setOptionalEnv(t, envSession, "collab", true)
 	cached, stderr := captureOutput(t, func() error {
 		return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now().Add(15*24*time.Hour))
 	})
-	if stderr != "" || !strings.Contains(cached, "Standing order: Use the release checklist.") {
+	if stderr != "" || !strings.Contains(cached, "Standing order: Use the replacement checklist.") ||
+		!strings.Contains(cached, "Standing order: Review every diff.") || !strings.Contains(cached, "Standing order: Keep collab synchronized.") ||
+		strings.Contains(cached, "Standing order: Use the release checklist.") {
 		t.Fatalf("cached preamble = %q, stderr = %q", cached, stderr)
+	}
+}
+
+func TestCoopStandingOrderScanCountsOnlyNewHeaders(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 20; i++ {
+		id := fmt.Sprintf("2026-01-01T00-00-00.000Z_pid1_%08x", i)
+		message := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: "history", Kind: "status", Created: "2026-01-01T00:00:00Z"}, Body: "old\n"}
+		data, err := message.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(base, "user"), id+".md"), data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, base)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	now := time.Now()
+	first, err := readStandingOrders(base, "claude", "", now)
+	if err != nil || first.warning != nil || first.headerReads != 20 || len(first.orders) != 0 {
+		t.Fatalf("cold read = %+v, err=%v", first, err)
+	}
+	second, err := readStandingOrders(base, "claude", "", now.Add(time.Second))
+	if err != nil || second.warning != nil || second.headerReads != 0 {
+		t.Fatalf("warm empty read = %+v, err=%v", second, err)
+	}
+	id, err := format.NewMessageID(now.Add(2 * time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	order := format.Message{Header: format.Header{Schema: 1, ID: id, From: "user", To: []string{"user"}, Thread: "standing-orders", Kind: "decision", Labels: []string{"standing-order"}, Created: now.Add(2 * time.Second).UTC().Format(time.RFC3339Nano)}, Body: "new order\n"}
+	data, err := order.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(base, "user"), id+".md"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	third, err := readStandingOrders(base, "claude", "", now.Add(2*time.Second))
+	if err != nil || third.warning != nil || third.headerReads != 1 || len(third.orders) != 1 {
+		t.Fatalf("read with one new order = %+v, err=%v", third, err)
 	}
 }
 

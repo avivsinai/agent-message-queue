@@ -1,7 +1,10 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -13,140 +16,71 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-// CI 48943339231: keep the real CLI route checks serial after a parallel
-// standing-order write failed with a route-change refusal.
-func TestOwnerDeliversAndChangesStandingOrder(t *testing.T) {
-	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "", func(f *answerFixture) {
-		f.run("session", "create", "session2")
-		f.useAMQRead = true
-		f.sourceRoster = []board.RosterEntry{
-			{Session: "", Handle: "worker", Role: "reviewer", ValidHandle: true, Counted: true},
-			{Session: "session2", Handle: "worker", Role: "reviewer", ValidHandle: true, Counted: true},
-		}
-	})
-	post := func(payload map[string]string) string {
-		t.Helper()
-		data, err := json.Marshal(payload)
-		if err != nil {
-			t.Fatal(err)
-		}
-		w := f.serve(f.request(string(data)))
-		var result board.AnswerResult
-		if w.Code != http.StatusOK || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.ID == "" {
-			t.Fatalf("owner action: %d %s", w.Code, w.Body.String())
-		}
-		return result.ID
+func TestStandingOrderChangeWritesReplacementFirst(t *testing.T) {
+	state := board.Snapshot{Messages: map[string]board.Message{"/base#old": {Key: "/base#old", ID: "old"}}}
+	model := board.Model{
+		Orders: []board.StandingOrder{{Key: "/base#old", ID: "old", Body: "old", AudienceRole: "reviewer"}},
+		Roster: []board.RosterSession{{Session: "session2", Agents: []board.RosterAgent{{RosterEntry: board.RosterEntry{Session: "session2", Handle: "worker", Role: "reviewer", ValidHandle: true}}}}},
 	}
-	publish := func() board.Snapshot {
-		t.Helper()
-		ctx := t.Context()
-		s, err := f.store.ReadContext(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		history, msgs, blobs, receipts := source.ReadHistory(ctx, f.env, f.store.BaseRoot, nil, nil)
-		if history.Status != board.StatusOK {
-			t.Fatal(history.Detail)
-		}
-		if err := f.store.Commit(ctx, board.Acquisition{ProjectID: s.ProjectID, Input: s.Input, Messages: msgs, Evidence: blobs, AnswerReceipts: receipts}); err != nil {
-			t.Fatal(err)
-		}
-		s, err = f.store.ReadContext(ctx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return s
+	plan, err := planStandingOrderMessage("/base", state, model, board.AnswerRequest{Action: "change-order", Item: "/base#old", Text: "new"})
+	if err != nil {
+		t.Fatal(err)
 	}
-	notices := func(root string) []thread.Entry {
-		t.Helper()
-		entries, err := thread.Collect(root, board.OrdersThread, []string{"worker"}, true, nil)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return slices.DeleteFunc(entries, func(entry thread.Entry) bool { return entry.Kind != "status" })
+	if plan.orderID != "old" || !slices.Contains(plan.argv, board.StandingOrderLabel) || len(plan.additional) == 0 || !slices.Contains(plan.additional[0].argv, board.WithdrawOrderLabel) {
+		t.Fatalf("change plan does not write the replacement first: %+v", plan)
 	}
-
-	roleID := post(map[string]string{"action": "add-order", "text": "Review every diff.", "audience_role": "reviewer"})
-	baseNotices := notices(f.store.BaseRoot)
-	sessionNotices := notices(f.store.BaseRoot + "/session2")
-	if len(baseNotices) != 1 || len(sessionNotices) != 1 || baseNotices[0].Body != "Review every diff.\n" || sessionNotices[0].Body != "Review every diff.\n" {
-		t.Fatalf("role delivery: base=%+v session=%+v", baseNotices, sessionNotices)
-	}
-
-	sessionID := post(map[string]string{"action": "add-order", "text": "Use the session queue.", "audience_session": "session2"})
-	s := publish()
-	model := s.Project(board.DefaultConfig(), time.Now(), "test")
-	f.model = model
-	f.live.Refresh(t.Context(), false)
-	pageRequest := f.request("")
-	pageRequest.Method = http.MethodGet
-	pageRequest.URL.Path = "/read/"
-	page := f.serve(pageRequest)
-	if page.Code != http.StatusOK || !strings.Contains(page.Body.String(), "data-change-order") || !strings.Contains(page.Body.String(), "Change order") {
-		t.Fatalf("live orders page has no change action: HTTP %d", page.Code)
-	}
-	var sessionKey, roleKey string
-	for _, order := range model.Orders {
-		if order.ID == sessionID {
-			sessionKey = order.Key
-		}
-		if order.ID == roleID {
-			roleKey = order.Key
+	var noticeFound bool
+	for _, notice := range plan.additional {
+		if notice.notice && notice.session == "session2" && notice.recipient == "worker" {
+			noticeFound = true
 		}
 	}
-	if sessionKey == "" {
-		t.Fatalf("session order missing: %+v", model.Orders)
-	}
-	post(map[string]string{"action": "change-order", "item": sessionKey, "text": "Use the reviewed queue."})
-	s = publish()
-	model = s.Project(board.DefaultConfig(), time.Now(), "test")
-	var replacement *board.StandingOrder
-	for i := range model.Orders {
-		if model.Orders[i].Body == "Use the reviewed queue.\n" {
-			replacement = &model.Orders[i]
-		}
-		if model.Orders[i].ID == sessionID {
-			t.Fatalf("changed order stayed active: %+v", model.Orders[i])
-		}
-	}
-	if replacement == nil || replacement.AudienceSession != "session2" {
-		t.Fatalf("replacement = %+v", replacement)
-	}
-	record := s.Messages[f.store.BaseRoot+"#"+replacement.ID]
-	if !slices.Contains(record.Refs, sessionID) || !slices.Contains(record.Labels, board.StandingOrderLabel) {
-		t.Fatalf("replacement is not linked to its predecessor: %+v", record)
-	}
-	sessionNotices = notices(f.store.BaseRoot + "/session2")
-	var withdrew, added bool
-	for _, notice := range sessionNotices {
-		if strings.Contains(notice.Body, "Standing order withdrawn.") && slices.Contains(notice.Refs, sessionID) {
-			withdrew = true
-		}
-		if notice.Body == "Use the reviewed queue.\n" && slices.Contains(notice.Refs, sessionID) {
-			added = true
-		}
-	}
-	if !withdrew || !added {
-		t.Fatalf("change notices = %+v", sessionNotices)
-	}
-
-	post(map[string]string{"action": "withdraw-order", "item": roleKey})
-	baseNotices = notices(f.store.BaseRoot)
-	var withdrawalFound bool
-	for _, notice := range baseNotices {
-		if strings.Contains(notice.Body, "Standing order withdrawn.") && slices.Contains(notice.Refs, roleID) {
-			withdrawalFound = true
-		}
-	}
-	if !withdrawalFound {
-		t.Fatalf("withdrawal notices = %+v", baseNotices)
+	if !noticeFound {
+		t.Fatalf("session notice missing from change plan: %+v", plan.additional)
 	}
 }
 
+type ownerSendFunc func([]string) ([]byte, error)
+
+func (f ownerSendFunc) Run(_ context.Context, _ string, argv []string) ([]byte, error) {
+	return f(argv)
+}
+
+func (f ownerSendFunc) RunLimited(_ context.Context, _ string, argv []string, _ int) ([]byte, error) {
+	return f(argv)
+}
+
+func (f ownerSendFunc) WithInput(io.Reader) board.Runner { return f }
+
+func TestOwnerDeliveryReportsFailedNotices(t *testing.T) {
+	deliveries := []ownerMessage{
+		{thread: board.OrdersThread, recipient: "user"},
+		{thread: board.OrdersThread, recipient: "user"},
+		{thread: board.OrdersThread, recipient: "worker,zghost", notice: true},
+	}
+	runners := []ownerMessageRunner{
+		ownerSendFunc(func([]string) ([]byte, error) {
+			return []byte(`{"id":"replacement","thread":"standing-orders","to":["user"],"outbox":{"written":true}}`), nil
+		}),
+		ownerSendFunc(func([]string) ([]byte, error) {
+			return []byte(`{"id":"withdrawal","thread":"standing-orders","to":["user"],"outbox":{"written":true}}`), nil
+		}),
+		ownerSendFunc(func([]string) ([]byte, error) {
+			return []byte(`{"id":"notice","thread":"standing-orders","to":["worker","zghost"],"outbox":{"written":false},"delivery":{"delivered":[]}}`), errors.New("notice failed")
+		}),
+	}
+	result := deliverOwnerMessages(context.Background(), ".", deliveries, runners)
+	if result.ID != "replacement" || !strings.Contains(result.Reason, "worker") || !strings.Contains(result.Reason, "zghost") {
+		t.Fatalf("partial delivery result = %+v", result)
+	}
+}
+
+// CI 48943339231: keep the real CLI route checks serial after a parallel
+// standing-order write failed with a route-change refusal.
 func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 	for _, legacyRaw := range []bool{false, true} {
 		t.Run(map[bool]string{false: "public key", true: "legacy raw key"}[legacyRaw], func(t *testing.T) {
-			f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "")
+			f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "", func(f *answerFixture) { f.useAMQRead = true })
 			const body = "Use the stable release for deployments."
 			post := func(payload map[string]string) string {
 				t.Helper()
@@ -211,7 +145,6 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 			if strings.Contains(string(jsonFace), f.store.BaseRoot) {
 				t.Fatal("standing-order JSON published its queue root")
 			}
-			item := m.Orders[0].Key
 			sessionID := post(map[string]string{"action": "add-order", "text": "Use the session build queue.", "audience_session": "session2"})
 			legacyID := post(map[string]string{"action": "add-order", "text": "Keep legacy orders project-wide."})
 			s = publish()
@@ -228,17 +161,44 @@ func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
 			if !scoped {
 				t.Fatalf("session-scoped order: %+v", m.Orders)
 			}
+			entries, err := thread.Collect(f.store.BaseRoot, board.OrdersThread, []string{"worker"}, true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var delivered bool
+			for _, entry := range entries {
+				if entry.Kind == "status" && entry.Body == "Keep legacy orders project-wide.\n" {
+					delivered = true
+				}
+			}
+			if !delivered {
+				t.Fatalf("order notice was not delivered: %+v", entries)
+			}
+			item := m.Orders[0].Key
 			if legacyRaw {
-				item = key
+				item = f.store.BaseRoot + "#" + legacyID
 			}
 			withdrawn := post(map[string]string{"action": "withdraw-order", "item": item})
 			s = publish()
 			withdraw := s.Messages[f.store.BaseRoot+"#"+withdrawn]
-			if withdraw.Kind != "decision" || withdraw.From != "user" || !slices.Contains(withdraw.Labels, board.WithdrawOrderLabel) || !slices.Contains(withdraw.Refs, id) {
+			if withdraw.Kind != "decision" || withdraw.From != "user" || !slices.Contains(withdraw.Labels, board.WithdrawOrderLabel) || !slices.Contains(withdraw.Refs, legacyID) {
 				t.Fatalf("withdrawal: %+v", withdraw)
 			}
 			if got := s.Project(board.DefaultConfig(), time.Now(), "test").Orders; len(got) != 2 {
 				t.Fatalf("active orders: %+v", got)
+			}
+			entries, err = thread.Collect(f.store.BaseRoot, board.OrdersThread, []string{"worker"}, true, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var withdrawalDelivered bool
+			for _, entry := range entries {
+				if entry.Kind == "status" && slices.Contains(entry.Refs, legacyID) {
+					withdrawalDelivered = true
+				}
+			}
+			if !withdrawalDelivered {
+				t.Fatalf("withdrawal notice was not delivered: %+v", entries)
 			}
 		})
 	}

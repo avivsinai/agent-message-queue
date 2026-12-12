@@ -6,6 +6,7 @@ import (
 	"io"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -19,12 +20,13 @@ const (
 )
 
 type turnOwedCacheDocument struct {
-	Version int                            `json:"version"`
-	Root    string                         `json:"root"`
-	RootID  string                         `json:"root_id"`
-	Session string                         `json:"session"`
-	Handle  string                         `json:"handle"`
-	Records map[string]turnOwedCacheRecord `json:"records"`
+	Version   int                            `json:"version"`
+	Root      string                         `json:"root"`
+	RootID    string                         `json:"root_id"`
+	Session   string                         `json:"session"`
+	Handle    string                         `json:"handle"`
+	ScannedAt string                         `json:"scanned_at,omitempty"`
+	Records   map[string]turnOwedCacheRecord `json:"records"`
 }
 
 type turnOwedCacheRecord struct {
@@ -34,14 +36,16 @@ type turnOwedCacheRecord struct {
 }
 
 type turnOwedHeaderCache struct {
-	root     *fsq.DeliveryRoot
-	path     string
-	rootPath string
-	rootID   string
-	session  string
-	handle   string
-	records  map[string]turnOwedCacheRecord
-	loaded   bool
+	root            *fsq.DeliveryRoot
+	path            string
+	rootPath        string
+	rootID          string
+	session         string
+	handle          string
+	records         map[string]turnOwedCacheRecord
+	loaded          bool
+	scannedAt       string
+	storedScannedAt string
 }
 
 func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle string) *turnOwedHeaderCache {
@@ -49,7 +53,7 @@ func loadTurnOwedHeaderCache(root *fsq.DeliveryRoot, rootPath, session, handle s
 }
 
 func loadStandingOrderHeaderCache(root *fsq.DeliveryRoot, rootPath string) *turnOwedHeaderCache {
-	return loadTurnOwedHeaderCacheFile(root, rootPath, "", thread.HumanHandle, "standing-orders-v1.json")
+	return loadTurnOwedHeaderCacheFile(root, rootPath, "", thread.HumanHandle, "standing-orders-v2.json")
 }
 
 func loadTurnOwedHeaderCacheFile(root *fsq.DeliveryRoot, rootPath, session, handle, name string) *turnOwedHeaderCache {
@@ -84,6 +88,11 @@ func loadTurnOwedHeaderCacheFile(root *fsq.DeliveryRoot, rootPath, session, hand
 	if document.Version != turnOwedCacheVersion || document.Root != rootPath || document.RootID != cache.rootID || document.Session != session || document.Handle != handle || len(document.Records) > turnOwedCacheMaxRecords {
 		return cache
 	}
+	if document.ScannedAt != "" {
+		if _, err := time.Parse(time.RFC3339Nano, document.ScannedAt); err != nil {
+			return cache
+		}
+	}
 	for path, record := range document.Records {
 		if !validTurnOwedCachePath(path) || record.Header.ID == "" || record.Header.ID != strings.TrimSuffix(filepath.Base(path), ".md") || !record.Version.Complete() || !record.Version.Exists {
 			return cache
@@ -92,6 +101,8 @@ func loadTurnOwedHeaderCacheFile(root *fsq.DeliveryRoot, rootPath, session, hand
 		document.Records[path] = record
 	}
 	cache.records = document.Records
+	cache.scannedAt = document.ScannedAt
+	cache.storedScannedAt = document.ScannedAt
 	cache.loaded = true
 	return cache
 }
@@ -149,16 +160,19 @@ func (c *turnOwedHeaderCache) Store(scan thread.ScanResult) {
 		}
 		records[path] = turnOwedCacheRecord{Header: headerFromEntry(entry), ContextError: entry.ContextError, Version: occurrence.Version.Fields()}
 	}
-	if len(records) == 0 || len(records) > turnOwedCacheMaxRecords {
+	if len(records) == 0 && c.scannedAt == "" || len(records) > turnOwedCacheMaxRecords {
 		return
 	}
 	if len(records) != len(c.records) {
 		changed = true
 	}
+	if c.scannedAt != c.storedScannedAt {
+		changed = true
+	}
 	if !changed {
 		return
 	}
-	document := turnOwedCacheDocument{Version: turnOwedCacheVersion, Root: c.rootPath, RootID: c.rootID, Session: c.session, Handle: c.handle, Records: records}
+	document := turnOwedCacheDocument{Version: turnOwedCacheVersion, Root: c.rootPath, RootID: c.rootID, Session: c.session, Handle: c.handle, ScannedAt: c.scannedAt, Records: records}
 	data, err := json.Marshal(document)
 	if err != nil || len(data) > turnOwedCacheMaxBytes {
 		return

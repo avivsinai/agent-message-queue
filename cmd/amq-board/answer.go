@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -112,7 +113,7 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		return refuse(err.Error())
 	}
 	deliveries := append([]ownerMessage{delivery}, delivery.additional...)
-	runners := make([]execRunner, len(deliveries))
+	runners := make([]ownerMessageRunner, len(deliveries))
 	for i, current := range deliveries {
 		// An empty session names the authenticated base, even in a serving shell
 		// pinned to a child. Select only the root derived from that base.
@@ -145,6 +146,10 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 				if err := source.CheckDecisionNotAnswered(ctx, env, current.question, message); err != nil {
 					return refuse(err.Error())
 				}
+			case "withdraw-order", "change-order":
+				if err := source.CheckStandingOrderActive(ctx, pinned, store.BaseRoot, current.orderID); err != nil {
+					return refuse(err.Error())
+				}
 			}
 		}
 		runner := pinned.Run.(execRunner)
@@ -159,11 +164,21 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if ctx.Err() != nil {
 		return refuse("request ended before dispatch")
 	}
+	return deliverOwnerMessages(ctx, env.Dir, deliveries, runners)
+}
+
+type ownerMessageRunner interface {
+	board.Runner
+	WithInput(io.Reader) board.Runner
+}
+
+func deliverOwnerMessages(ctx context.Context, dir string, deliveries []ownerMessage, runners []ownerMessageRunner) board.AnswerResult {
+	delivery := deliveries[0]
 	// Once dispatched, every message must finish its delivery and outbox write
 	// under the same lock even if the browser disconnects.
 	sendCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), answerTimeout)
 	defer cancel()
-	raw, err := runners[0].WithInput(strings.NewReader(delivery.body)).Run(sendCtx, env.Dir, delivery.argv)
+	raw, err := runners[0].WithInput(strings.NewReader(delivery.body)).Run(sendCtx, dir, delivery.argv)
 	var report struct {
 		ID, Thread string
 		To         []string
@@ -174,19 +189,49 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 		read, _ := board.ShowThread(delivery.root, delivery.session, delivery.thread)
 		return board.AnswerResult{CheckThread: read.Command}
 	}
+	var failedNotices []string
 	for i, current := range deliveries[1:] {
-		raw, err := runners[i+1].WithInput(strings.NewReader(current.body)).Run(sendCtx, env.Dir, current.argv)
+		raw, runErr := runners[i+1].WithInput(strings.NewReader(current.body)).Run(sendCtx, dir, current.argv)
 		var noticeReport struct {
 			ID, Thread string
 			To         []string
 			Outbox     struct{ Written bool }
+			Delivery   struct{ Delivered []string }
 		}
-		if err != nil || json.Unmarshal(raw, &noticeReport) != nil || noticeReport.ID == "" || !noticeReport.Outbox.Written || noticeReport.Thread != current.thread || !slices.Equal(noticeReport.To, []string{current.recipient}) {
-			read, _ := board.ShowThread(current.root, current.session, current.thread)
-			return board.AnswerResult{CheckThread: read.Command}
+		decodeErr := json.Unmarshal(raw, &noticeReport)
+		recipients := strings.Split(current.recipient, ",")
+		identityOK := decodeErr == nil && noticeReport.Thread == current.thread && slices.Equal(noticeReport.To, recipients)
+		if !current.notice {
+			if runErr != nil || !identityOK || noticeReport.ID == "" || !noticeReport.Outbox.Written {
+				return board.AnswerResult{ID: report.ID, Recipient: delivery.recipient, Reason: "replacement saved; withdrawal not recorded"}
+			}
+			continue
+		}
+		if runErr == nil && identityOK && noticeReport.ID != "" && noticeReport.Outbox.Written {
+			continue
+		}
+		delivered := map[string]bool{}
+		if identityOK {
+			for _, handle := range noticeReport.Delivery.Delivered {
+				delivered[handle] = true
+			}
+		}
+		for _, handle := range recipients {
+			if delivered[handle] {
+				continue
+			}
+			label := handle
+			if current.session != "" {
+				label = current.session + "/" + handle
+			}
+			failedNotices = append(failedNotices, label)
 		}
 	}
-	return board.AnswerResult{ID: report.ID, Recipient: delivery.recipient}
+	result := board.AnswerResult{ID: report.ID, Recipient: delivery.recipient}
+	if len(failedNotices) > 0 {
+		result.Reason = "not delivered to " + strings.Join(failedNotices, ", ")
+	}
+	return result
 }
 
 // The browser selects an action and, for withdrawal or change, a published item. The
@@ -195,6 +240,8 @@ type ownerMessage struct {
 	root, session, thread, recipient, opener, body string
 	argv                                           []string
 	additional                                     []ownerMessage
+	orderID                                        string
+	notice                                         bool
 	question                                       board.QuestionPlan
 }
 
@@ -216,7 +263,7 @@ func standingOrderRecord(base, body, label string, context map[string]any, refs 
 }
 
 func standingOrderNotices(base string, model board.Model, role, session, subject, body string, refs []string) []ownerMessage {
-	seats := map[string]board.RosterEntry{}
+	seats := map[string]map[string]bool{}
 	for _, rosterSession := range model.Roster {
 		agents := append(slices.Clone(rosterSession.Agents), rosterSession.Quiet...)
 		for _, agent := range agents {
@@ -228,23 +275,31 @@ func standingOrderNotices(base string, model board.Model, role, session, subject
 				role != "" && entry.Role != role || session != "" && entry.Session != session {
 				continue
 			}
-			seats[entry.Session+"\x00"+entry.Handle] = entry
+			if seats[entry.Session] == nil {
+				seats[entry.Session] = map[string]bool{}
+			}
+			seats[entry.Session][entry.Handle] = true
 		}
 	}
-	keys := make([]string, 0, len(seats))
-	for key := range seats {
-		keys = append(keys, key)
+	sessions := make([]string, 0, len(seats))
+	for name := range seats {
+		sessions = append(sessions, name)
 	}
-	slices.Sort(keys)
-	notices := make([]ownerMessage, 0, len(keys))
-	for _, key := range keys {
-		seat := seats[key]
-		m := ownerMessage{root: filepath.Join(base, seat.Session), session: seat.Session, thread: board.OrdersThread, recipient: seat.Handle, body: body}
-		m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", seat.Handle,
+	slices.Sort(sessions)
+	notices := make([]ownerMessage, 0, len(sessions))
+	for _, name := range sessions {
+		handles := make([]string, 0, len(seats[name]))
+		for handle := range seats[name] {
+			handles = append(handles, handle)
+		}
+		slices.Sort(handles)
+		recipients := strings.Join(handles, ",")
+		m := ownerMessage{root: filepath.Join(base, name), session: name, thread: board.OrdersThread, recipient: recipients, body: body, notice: true}
+		m.argv = []string{"amq", "send", "--me", thread.HumanHandle, "--to", recipients,
 			"--notify", "passive", "--kind", "status", "--priority", "low", "--thread", m.thread,
 			"--subject", subject, "--json"}
-		if seat.Session != "" {
-			m.argv = append(m.argv, "--session", seat.Session)
+		if name != "" {
+			m.argv = append(m.argv, "--session", name)
 		}
 		if len(refs) != 0 {
 			m.argv = append(m.argv, "--refs", strings.Join(refs, ","))
@@ -286,16 +341,19 @@ func planStandingOrderMessage(base string, state board.Snapshot, model board.Mod
 		return m, nil
 	}
 
-	m, err := standingOrderRecord(base, "Standing order withdrawn.", board.WithdrawOrderLabel, nil, []string{previous.ID})
+	withdrawal, err := standingOrderRecord(base, "Standing order withdrawn.", board.WithdrawOrderLabel, nil, []string{previous.ID})
 	if err != nil {
 		return ownerMessage{}, err
 	}
+	m := withdrawal
+	m.orderID = previous.ID
 	if q.Action == "change-order" {
-		replacement, err := standingOrderRecord(base, q.Text, board.StandingOrderLabel, context, []string{previous.ID})
+		m, err = standingOrderRecord(base, q.Text, board.StandingOrderLabel, context, []string{previous.ID})
 		if err != nil {
 			return ownerMessage{}, err
 		}
-		m.additional = append(m.additional, replacement)
+		m.orderID = previous.ID
+		m.additional = append(m.additional, withdrawal)
 	}
 	withdrawnBody := "Standing order withdrawn.\n\n" + previous.Body
 	m.additional = append(m.additional, standingOrderNotices(base, model, role, session, "Standing order withdrawn", withdrawnBody, []string{previous.ID})...)

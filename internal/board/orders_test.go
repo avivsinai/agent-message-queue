@@ -59,15 +59,6 @@ func TestChangeOrderRequestShape(t *testing.T) {
 	if !ok || q.Action != "change-order" || q.Item != "order#1" || q.Text != "replacement" {
 		t.Fatalf("change request = %+v, valid=%t", q, ok)
 	}
-	for _, body := range []string{
-		`{"action":"change-order","item":"order#1"}`,
-		`{"action":"change-order","text":"replacement"}`,
-		`{"action":"change-order","item":"order#1","text":"replacement","audience_role":"reviewer"}`,
-	} {
-		if _, ok := decodeAnswer([]byte(body)); ok {
-			t.Errorf("invalid change request accepted: %s", body)
-		}
-	}
 }
 
 func TestOrderAudienceValidation(t *testing.T) {

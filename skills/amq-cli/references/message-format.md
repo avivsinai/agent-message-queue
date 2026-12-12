@@ -95,8 +95,9 @@ as an active standing order. A `decision` from the same owner labeled
 `standing-order-withdrawn` withdraws each order whose message ID appears
 in its `refs`. A change has both that withdrawal and a replacement
 `standing-order` whose `refs` links the withdrawn ID. The board sends matching
-seats passive status notices and the coop SessionStart hook lists the active
-records for each seat. See [Standing orders](../../../cmd/amq-board/README.md#standing-orders).
+seats passive status notices. The coop SessionStart hook lists active records
+for each seat from only the base-root owner mailbox in the `standing-orders`
+thread. See [Standing orders](../../../cmd/amq-board/README.md#standing-orders).
 
 ## Follow-up and news clocks
 

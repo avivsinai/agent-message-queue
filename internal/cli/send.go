@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/bridge"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -655,7 +656,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if deliver != nil {
 		return deliver(m)
 	}
-	return deliverOutgoing(m)
+	err = deliverOutgoing(m)
+	if err == nil && common.Me == thread.HumanHandle && threadID == board.OrdersThread && kind == format.KindDecision {
+		_, _ = readStandingOrders(deliveryRoot, common.Me, "", time.Now())
+	}
+	return err
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {

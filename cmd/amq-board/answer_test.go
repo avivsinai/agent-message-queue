@@ -38,7 +38,6 @@ type answerFixture struct {
 	run          func(...string) []byte
 	env          board.Env
 	store        board.Store
-	live         *board.Live
 	actor        string
 	sourceRoster []board.RosterEntry
 	environment  []string
@@ -281,7 +280,6 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		Build: func(context.Context, board.FileConfig, bool) board.Model { return f.model },
 		Logf:  func(format string, args ...any) { fmt.Fprintf(&f.log, format, args...) }}
 	live.Refresh(ctx, false)
-	f.live = &live
 	f.handler = live.Handler("read", actionHost)
 	return f
 }

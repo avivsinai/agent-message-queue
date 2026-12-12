@@ -458,6 +458,7 @@
         var reply = await response.json();
         if (response.ok && reply.id) {
           status.textContent = add ? "Order added." : change ? "Order changed." : "Order withdrawn.";
+          if (reply.reason) { status.textContent += " Saved; " + reply.reason; }
           if (add) { form.reset(); button.disabled = false; }
         } else if (response.status >= 400 && response.status < 500 && reply.reason) {
           status.textContent = reply.reason;
