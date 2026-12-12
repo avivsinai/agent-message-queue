@@ -48,6 +48,10 @@ type radarPR struct {
 	sharedLoginReviews                 map[string]string
 }
 
+func (pr radarPR) terminal() bool {
+	return pr.closed || !pr.mergedAt.IsZero()
+}
+
 // radarPRs uses both columns and unjoined forge cards. Related tokens name an
 // exact task reference obtained while mapping the PR, not a substring in its
 // prose. The map keys used here already passed the forge reference validator.
@@ -81,7 +85,7 @@ func radarPRs(m Model) []radarPR {
 				if at, ok := seen[key]; ok {
 					// Terminal forge state is authoritative over a retained open
 					// card, regardless of projection order.
-					if pr.closed && !out[at].closed {
+					if pr.terminal() && !out[at].terminal() {
 						linkedWork := out[at].linkedWork || pr.linkedWork
 						builder := out[at].builder
 						if builder.Handle == "" {
@@ -363,7 +367,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 	var out []Problem
 	prs := radarPRs(m)
 	for _, pr := range prs {
-		if pr.closed || !pr.mergedAt.IsZero() || pr.draft || pr.head == "" {
+		if pr.terminal() || pr.draft || pr.head == "" {
 			continue
 		}
 		id := fmt.Sprintf("%s#%d", pr.repo, pr.number)
