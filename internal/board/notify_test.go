@@ -580,6 +580,77 @@ func TestNotifyReadTimeoutIsNotBoardStale(t *testing.T) {
 	}
 }
 
+// Regression (bs6a, agy R2): a transient read timeout stays silent, but
+// consecutive read timeouts that persist past cfg.StaleAfter must report
+// board_stale once (read_timeout) to the lead instead of staying dark forever
+// on a stuck store, and the streak must reset on a clean read.
+func TestNotifySustainedReadTimeoutReportsBoardStale(t *testing.T) {
+	plan, r := noticeTestPlan(t, noticeStore(t))
+	plan.Obligations = NewObligationState()
+	// A controllable clock so the streak can be advanced past StaleAfter.
+	base := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	now := base
+	plan.Now = func() time.Time { return now }
+
+	run := func() NotifyReport {
+		// Force a read timeout while keeping the controlled clock: the read
+		// context deadline is already in the past.
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		return Notify(ctx, plan)
+	}
+	// board_stale is delivered, not exposed in report.Problems (which is nil on
+	// a timed-out pass), so assert on the actual lead notification body.
+	boardStaleCalls := func() int {
+		n := 0
+		for _, c := range r.calls {
+			if strings.Contains(c.body, "read_timeout") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Pass 1: streak starts. Within the stale bound, no board_stale.
+	rep := run()
+	if !errors.Is(rep.Err, context.DeadlineExceeded) {
+		t.Fatalf("pass1 Err = %v, want deadline exceeded", rep.Err)
+	}
+	if boardStaleCalls() != 0 || len(r.calls) != 0 {
+		t.Fatalf("pass1 within stale age alerted: calls=%+v", r.calls)
+	}
+
+	// Advance within the stale bound: still silent.
+	now = base.Add(plan.Config.StaleAfter / 2)
+	run()
+	if boardStaleCalls() != 0 || len(r.calls) != 0 {
+		t.Fatalf("pass2 within stale age alerted: calls=%+v", r.calls)
+	}
+
+	// Advance past StaleAfter: board_stale reported once to the recipients.
+	now = base.Add(plan.Config.StaleAfter + time.Minute)
+	run()
+	if boardStaleCalls() != len(plan.Recipients) {
+		t.Fatalf("pass3 past stale age did not report board_stale to each recipient once: calls=%+v", r.calls)
+	}
+	if r.calls[0].argv[5] != "lead" {
+		t.Fatalf("sustained timeout notified %q first, want lead: %+v", r.calls[0].argv[5], r.calls)
+	}
+
+	// Pass 4 past the bound: alerted once per streak, not re-alerted.
+	now = base.Add(plan.Config.StaleAfter + 2*time.Minute)
+	run()
+	if boardStaleCalls() != len(plan.Recipients) || len(r.calls) != len(plan.Recipients) {
+		t.Fatalf("pass4 re-alerted past stale age: calls=%+v", r.calls)
+	}
+
+	// A clean read resets the streak.
+	Notify(context.Background(), plan)
+	if !plan.Obligations.readTimeoutSince.IsZero() || plan.Obligations.readTimeoutAlerted {
+		t.Fatalf("clean read did not reset the timeout streak: since=%v alerted=%v", plan.Obligations.readTimeoutSince, plan.Obligations.readTimeoutAlerted)
+	}
+}
+
 func TestNotifyLedgerErrorRetainsProjection(t *testing.T) {
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	if err := os.WriteFile(filepath.Join(plan.Store.Dir, "floor-notices.json"), []byte("bad ledger"), 0600); err != nil {

@@ -177,11 +177,23 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		// A read timeout or cancellation is a transient pass outcome, not a
 		// stale board: the watcher may still be publishing. It still skips
 		// delivery, pruning, and migration (the model was not evaluated) and
-		// retains delivered pairs, but it must not raise board_stale or notify
-		// the lead. The timeout is surfaced once through report.Err so the watch
-		// log records it. Genuine staleness (an absent, corrupt, or partly
-		// replaced snapshot) still reports board_stale.
+		// retains delivered pairs. A transient timeout is logged once through
+		// report.Err and emits no board_stale. But silence must not be
+		// unbounded: if consecutive read timeouts persist past cfg.StaleAfter
+		// (a stuck lock or broken store that no other path reports), the floor
+		// reports board_stale once naming read_timeout, then resets the streak
+		// as soon as a pass reads cleanly. Genuine staleness (an absent,
+		// corrupt, or partly replaced snapshot) still reports board_stale.
 		readTimedOut := errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, context.Canceled)
+		now := time.Now()
+		if plan.Now != nil {
+			now = plan.Now()
+		}
+		// Reset the consecutive-timeout streak on a clean read.
+		if plan.Obligations != nil && readErr == nil {
+			plan.Obligations.readTimeoutSince = time.Time{}
+			plan.Obligations.readTimeoutAlerted = false
+		}
 		stale := readErr != nil || report.Err != nil
 		problems := slices.Clone(report.Problems)
 		if stale {
@@ -190,15 +202,21 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				report.Err = readErr
 			}
 			if readTimedOut {
-				// Timeout: log it, deliver nothing, and emit no board_stale problem.
+				// Timeout: deliver nothing and emit no board_stale while the
+				// streak is within the stale bound. Past the bound, alert once.
 				problems = nil
+				if plan.Obligations != nil {
+					if plan.Obligations.readTimeoutSince.IsZero() {
+						plan.Obligations.readTimeoutSince = now
+					}
+					if now.Sub(plan.Obligations.readTimeoutSince) > plan.Config.StaleAfter && !plan.Obligations.readTimeoutAlerted {
+						plan.Obligations.readTimeoutAlerted = true
+						problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot reads kept timing out (read_timeout) past the stale bound; run amq-board sync."}}
+					}
+				}
 			} else {
 				problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
 			}
-		}
-		now := time.Now()
-		if plan.Now != nil {
-			now = plan.Now()
 		}
 		canPrune := !stale
 		if !stale && migrateLegacyModelErrorDeliveries(delivered, report.Problems, plan.Session) {
