@@ -152,8 +152,10 @@ export type AmqBridgeOptions = {
 
 // AmqDialog is a prompt an extension shows in its own terminal UI and also
 // offers in Buzz. Option i is shown as number i+1; deny marks the option ❌
-// picks. signal aborts when the terminal answered first.
-export type AmqDialog = { title: string; body?: string; options: { label: string; deny?: boolean }[]; signal?: AbortSignal };
+// picks. signal aborts when the terminal answered first. promptId carries an
+// explicit lowercase canonical RFC 4122 UUID when the caller shares the same
+// invocation ID with pi's prompt event; absent it, the bridge never guesses.
+export type AmqDialog = { title: string; body?: string; options: { label: string; deny?: boolean }[]; signal?: AbortSignal; promptId?: string };
 
 // AmqDialogAnswer is the owner's verified choice from Buzz: an index into
 // the dialog's options.
@@ -728,7 +730,7 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		// A pi that takes over while its own prompt is open holds the
 		// doorbell for that prompt from now on.
 		if (openPrompts > 0 && !written && outerPrompt) {
-			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind);
+			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge.sessionId);
 		}
 		scanSafely(pi, bridge);
@@ -844,8 +846,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// marker follows one count of open prompts, which does not depend on
 	// order: it exists exactly while the count is above zero.
 	let openPrompts = 0;
-	// outerPrompt is the kind and title of the outermost open prompt.
-	let outerPrompt: { kind: string; title: string } | null = null;
+	// outerPrompt is the kind, title, and explicit invocation prompt_id (when
+	// provided by pi) of the outermost open prompt.
+	let outerPrompt: { kind: string; title: string; promptId: string } | null = null;
 	// Opening a marker is gated on serving(); closing one is not. written
 	// holds the bytes of the marker this process last wrote, "" when none
 	// may stand. That marker is closed at prompt end and at every session
@@ -854,12 +857,9 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// those bytes, so another pi's marker that replaced it stays. A marker
 	// this process did not write is closed only by the serving pi.
 	let written = "";
-	let activePromptId = "";
-	let ownDialogPromptId = "";
-	const openMarker = (event: string, kind: string) => {
-		const promptId = ownDialogs === 1 && ownDialogPromptId ? ownDialogPromptId : randomUUID();
+	const openMarker = (event: string, kind: string, explicitPromptId = "") => {
+		const promptId = validPromptId(explicitPromptId) || randomUUID();
 		written = openWakeDialog(who(), event, kind, bridge, promptId);
-		activePromptId = written ? promptId : "";
 		if (bridge && owns(bridge)) {
 			try {
 				writeLiveness(bridge, true);
@@ -872,7 +872,6 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 		if (written) closeWakeDialog(who(), written);
 		else if (serving()) closeWakeDialog(who());
 		written = "";
-		activePromptId = "";
 		if (bridge && owns(bridge)) {
 			try {
 				writeLiveness(bridge, true);
@@ -898,9 +897,10 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	});
 	pi.on("ui_prompt_start", (event) => {
 		if (++openPrompts !== 1) return;
-		outerPrompt = { kind: event.kind, title: (event as { title?: string }).title ?? "" };
+		const ev = event as { title?: string; prompt_id?: unknown };
+		outerPrompt = { kind: event.kind, title: ev.title ?? "", promptId: validPromptId(ev.prompt_id) };
 		if (serving()) {
-			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind);
+			openMarker(WAKE_DIALOG_PROMPT, outerPrompt.kind, outerPrompt.promptId);
 			if (ownDialogs === 0) openRemoteDialog(who(), outerPrompt.kind, outerPrompt.title, bridge?.sessionId ?? "");
 		}
 	});
@@ -1151,20 +1151,15 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	// seam won that create.
 	const openDialog = (d: AmqDialog): Promise<AmqDialogAnswer | undefined> => {
 		let open: { dir: string; id: string; options: DialogOption[] } | null = null;
-		let promptId = "";
 		try {
 			if (d.signal?.aborted || d.options.length === 0 || !serving()) return Promise.resolve(undefined);
-			if (ownDialogs === 0) {
-				promptId = openPrompts === 1 && activePromptId ? activePromptId : randomUUID();
-			}
-			open = openOwnDialog(who(), d, bridge?.sessionId ?? "", promptId);
+			open = openOwnDialog(who(), d, bridge?.sessionId ?? "", validPromptId(d.promptId));
 		} catch (err) {
 			report(`amq-bridge: the Buzz dialog was not opened: ${String(err)}`);
 		}
 		if (!open) return Promise.resolve(undefined);
 		const { dir, id, options: opts } = open;
 		ownDialogs++;
-		if (ownDialogs === 1 && promptId) ownDialogPromptId = promptId;
 		closeRemoteDialog(); // an option-less copy opened before this dialog
 		return new Promise((resolve) => {
 			let settled = false;
@@ -1176,7 +1171,6 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 				if (timer) clearTimeout(timer);
 				d.signal?.removeEventListener("abort", onAbort);
 				ownDialogs--;
-				if (ownDialogPromptId === promptId) ownDialogPromptId = "";
 				resolve(answer);
 			};
 			// claim writes the resolution; a lost claim follows the winner.
@@ -2566,6 +2560,11 @@ function exists(p: string): boolean {
 const WAKE_DIALOG = ".wake.dialog";
 const WAKE_DIALOG_PROMPT = "ui_prompt";
 const WAKE_DIALOG_TRUST = "project_trust";
+const PROMPT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function validPromptId(value: unknown): string {
+	return typeof value === "string" && PROMPT_ID_RE.test(value) ? value : "";
+}
 
 // wakeAgentDir is this pi's AMQ agent directory, or "" without an identity
 // or an existing mailbox.

@@ -555,12 +555,17 @@ func (r *dialogNoticeInputRunner) RunLimited(ctx context.Context, dir string, ar
 	return r.Run(ctx, dir, argv)
 }
 
-// Regression for agent-message-queue-c27z and PR #2346 review finding 1:
-// feeds one real Claude PermissionRequest stdin payload into both real
-// producers (amq wake dialog open and claude.RunPermissionHook), keeping the
-// remote dialog request ID separate from the shared prompt_id UUID, then joins
-// runOpsChecks -> source.BuildAMQ -> board.Store -> board.Notify to deliver a
-// one-step Buzz answer notice only to user while lead stays locate-seat only.
+// Regression for agent-message-queue-c27z and PR #2346 reviews:
+// feeds real Claude PermissionRequest stdin payloads into both real producers
+// (amq wake dialog open and claude.RunPermissionHook), proving:
+//  1. Genuine linkage when a per-invocation tool_use_id is present: separate
+//     remote dialog ID (d-...) and shared canonical UUID prompt_id join through
+//     runOpsChecks -> source.BuildAMQ -> board.Store -> board.Notify to deliver
+//     a one-step Buzz answer notice only to user while lead stays locate-seat.
+//  2. Mismatched tool_use_id (second identical call in the same session) falls
+//     back to locate-seat for user rather than pointing at the earlier dialog.
+//  3. Missing tool_use_id (current Claude PermissionRequest) fails closed with
+//     empty prompt_id and falls back to locate-seat for user.
 func TestClaudePermissionRequestJoinsRealProducersToOwnerNotice(t *testing.T) {
 	baseRoot := secureTempDirForTest(t)
 	seatRoot := filepath.Join(baseRoot, "s1")
@@ -587,80 +592,80 @@ func TestClaudePermissionRequestJoinsRealProducersToOwnerNotice(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	home := t.TempDir()
+	home := secureTempDirForTest(t)
 	t.Setenv("HOME", home)
 	t.Setenv(binding.EnvPath, filepath.Join(home, ".amq", "remote", "binding.json"))
 	t.Setenv(envRoot, seatRoot)
 	t.Setenv(envMe, "worker")
 
-	transcript := filepath.Join(t.TempDir(), "session.jsonl")
+	transcript := filepath.Join(secureTempDirForTest(t), "session.jsonl")
 	if err := os.WriteFile(transcript, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	payloadBytes, err := json.Marshal(map[string]any{
-		"hook_event_name": "PermissionRequest",
-		"session_id":      "sess-42",
-		"transcript_path": transcript,
-		"tool_name":       "Bash",
-		"tool_input": map[string]any{
-			"command":     "go test ./...",
-			"description": "Run tests",
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
+	makePayload := func(toolUseID string) string {
+		doc := map[string]any{
+			"hook_event_name": "PermissionRequest",
+			"session_id":      "sess-42",
+			"transcript_path": transcript,
+			"tool_name":       "Bash",
+			"tool_input": map[string]any{
+				"command":     "go test ./...",
+				"description": "Run tests",
+			},
+		}
+		if toolUseID != "" {
+			doc["tool_use_id"] = toolUseID
+		}
+		b, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
 	}
-	payload := string(payloadBytes)
 
-	// Producer 1: real wake dialog guard opens .wake.dialog.
-	if err := runWakeDialog([]string{"open"}, strings.NewReader(payload)); err != nil {
-		t.Fatalf("runWakeDialog open: %v", err)
-	}
-
-	// Producer 2: real Claude PermissionRequest approval hook opens requests/<d-...>.json.
+	// Open the remote dialog with tool_use_id="toolu_01" via real claude.RunPermissionHook.
 	bindingName := "worker-demo-s1"
 	ddir, err := dialog.DirFor(bindingName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	done := make(chan struct{})
-	hookExited := make(chan int, 1)
-	go func() {
-		var stdout bytes.Buffer
-		hookExited <- claude.RunPermissionHook(strings.NewReader(payload), &stdout, done, func(claude.Seat) (string, error) {
-			return bindingName, nil
-		})
-	}()
-	var req dialog.Request
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		reqs, _, readErr := dialog.OpenRequestsBounded(ddir, func(string) bool { return true }, func(r dialog.Request) bool {
-			return len(r.Options) > 0
-		}, 16, 16)
-		if readErr == nil && len(reqs) == 1 {
-			req = reqs[0]
-			break
+	runApprovalHook := func(payload string) dialog.Request {
+		done := make(chan struct{})
+		hookExited := make(chan int, 1)
+		go func() {
+			var stdout bytes.Buffer
+			hookExited <- claude.RunPermissionHook(strings.NewReader(payload), &stdout, done, func(claude.Seat) (string, error) {
+				return bindingName, nil
+			})
+		}()
+		var got dialog.Request
+		deadline := time.Now().Add(5 * time.Second)
+		for time.Now().Before(deadline) {
+			reqs, _, readErr := dialog.OpenRequestsBounded(ddir, func(string) bool { return true }, func(r dialog.Request) bool {
+				return len(r.Options) > 0
+			}, 16, 16)
+			if readErr == nil && len(reqs) == 1 {
+				got = reqs[0]
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
+		close(done)
+		if code := <-hookExited; code != 0 {
+			t.Fatalf("RunPermissionHook exit = %d; want 0", code)
+		}
+		if got.ID == "" {
+			t.Fatal("RunPermissionHook did not write an open dialog request")
+		}
+		return got
 	}
-	close(done)
-	if code := <-hookExited; code != 0 {
-		t.Fatalf("RunPermissionHook exit = %d; want 0", code)
-	}
-	if req.ID == "" {
-		t.Fatal("RunPermissionHook did not write an open dialog request")
-	}
+
+	payloadMatched := makePayload("toolu_01")
+	req := runApprovalHook(payloadMatched)
 	if !dialog.ValidDialogID(req.ID) || !dialog.ValidPromptID(req.PromptID) || req.ID == req.PromptID {
 		t.Fatalf("dialog IDs = (id=%q, prompt_id=%q); want separate valid dialog ID and canonical UUID prompt_id", req.ID, req.PromptID)
 	}
 
-	// Doctor --ops --json -> source.BuildAMQ -> board.Store.Commit.
-	observed := time.Now().UTC().Truncate(time.Second)
-	notifyAt := observed.Add(15*time.Minute + 5*time.Second)
-	opsDoc, err := json.Marshal(map[string]any{"ops": runOpsChecks(seatRoot, "test_source", false)})
-	if err != nil {
-		t.Fatal(err)
-	}
 	envDoc, err := json.Marshal(map[string]any{
 		"root":         seatRoot,
 		"base_root":    baseRoot,
@@ -685,85 +690,115 @@ func TestClaudePermissionRequestJoinsRealProducersToOwnerNotice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res := source.BuildAMQ(source.AMQCapture{
-		Env:         envDoc,
-		SessionList: sessionsDoc,
-		Who:         whoDoc,
-		Doctor:      map[string][]byte{"s1": opsDoc},
-		ThreadOpen:  []byte(`{"schema":"amq/thread-open/v1","threads":[]}`),
-		ObservedAt:  notifyAt,
-	})
-	if res.Status != board.StatusOK {
-		t.Fatalf("BuildAMQ status = %s (%s)", res.Status, res.Detail)
+
+	// Run one full wake-dialog -> doctor --ops -> BuildAMQ -> Store.Commit -> Notify pass.
+	runPass := func(t *testing.T, markerPayload string, remoteReq dialog.Request) []string {
+		t.Helper()
+		// Clear prior wake dialog entries so each subcase tests one fresh open marker.
+		_ = os.RemoveAll(filepath.Join(fsq.AgentBase(seatRoot, "worker"), wakeDialogFileName))
+		if err := runWakeDialog([]string{"open"}, strings.NewReader(markerPayload)); err != nil {
+			t.Fatalf("runWakeDialog open: %v", err)
+		}
+		observed := time.Now().UTC().Truncate(time.Second)
+		notifyAt := observed.Add(15*time.Minute + 5*time.Second)
+		opsDoc, err := json.Marshal(map[string]any{"ops": runOpsChecks(seatRoot, "test_source", false)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := source.BuildAMQ(source.AMQCapture{
+			Env:         envDoc,
+			SessionList: sessionsDoc,
+			Who:         whoDoc,
+			Doctor:      map[string][]byte{"s1": opsDoc},
+			ThreadOpen:  []byte(`{"schema":"amq/thread-open/v1","threads":[]}`),
+			ObservedAt:  notifyAt,
+		})
+		if res.Status != board.StatusOK {
+			t.Fatalf("BuildAMQ status = %s (%s)", res.Status, res.Detail)
+		}
+		_ = os.RemoveAll(filepath.Join(baseRoot, "extensions", "board"))
+		rootID, err := fsq.StableTreeIdentity(baseRoot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		store, err := board.NewStore(baseRoot, rootID, "00112233445566778899aabbccddeeff")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Init(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		initial, err := store.ReadContext(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Commit(context.Background(), board.Acquisition{
+			ProjectID: initial.ProjectID,
+			Input: board.Input{
+				Now:     notifyAt,
+				Results: []board.NamedResult{{Name: "amq", Result: res}},
+			},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		cfg := board.DefaultConfig()
+		cfg.StaleAfter = 30 * time.Minute
+		runner := &dialogNoticeRunner{}
+		plan := board.NotifyPlan{
+			Sender:     "floor",
+			Recipients: []string{"lead"},
+			Session:    "s1",
+			Config:     cfg,
+			Env:        board.Env{Run: runner},
+			Store:      store,
+			Roster: []board.RosterEntry{
+				{Session: "s1", Handle: "floor", ValidHandle: true},
+				{Session: "s1", Handle: "lead", ValidHandle: true},
+				{Session: "s1", Handle: "worker", ValidHandle: true},
+			},
+			Now: func() time.Time { return notifyAt },
+			RemoteOpenDialogs: func(context.Context) ([]board.RemoteOpenDialog, error) {
+				return []board.RemoteOpenDialog{{
+					ID:          remoteReq.ID,
+					PromptID:    remoteReq.PromptID,
+					Root:        seatRoot,
+					Handle:      "worker",
+					Tool:        remoteReq.Tool,
+					ChannelName: "worker · demo/s1 @ box",
+					AnswerHint:  dialog.AnswerHint(remoteReq),
+				}}, nil
+			},
+		}
+		report := board.Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("board.Notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+		}
+		var out []string
+		for _, call := range runner.calls {
+			out = append(out, call.to+" "+call.body)
+		}
+		return out
 	}
 
-	rootID, err := fsq.StableTreeIdentity(baseRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store, err := board.NewStore(baseRoot, rootID, "00112233445566778899aabbccddeeff")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Init(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	initial, err := store.ReadContext(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Commit(context.Background(), board.Acquisition{
-		ProjectID: initial.ProjectID,
-		Input: board.Input{
-			Now:     notifyAt,
-			Results: []board.NamedResult{{Name: "amq", Result: res}},
-		},
-	}); err != nil {
-		t.Fatal(err)
-	}
-
-	// Notify 15 minutes after open: lead stays locate-seat only; user gets the
-	// one-step Buzz answer referencing the separate remote dialog ID.
-	cfg := board.DefaultConfig()
-	cfg.StaleAfter = 30 * time.Minute
-	runner := &dialogNoticeRunner{}
-	plan := board.NotifyPlan{
-		Sender:     "floor",
-		Recipients: []string{"lead"},
-		Session:    "s1",
-		Config:     cfg,
-		Env:        board.Env{Run: runner},
-		Store:      store,
-		Roster: []board.RosterEntry{
-			{Session: "s1", Handle: "floor", ValidHandle: true},
-			{Session: "s1", Handle: "lead", ValidHandle: true},
-			{Session: "s1", Handle: "worker", ValidHandle: true},
-		},
-		Now: func() time.Time { return notifyAt },
-		RemoteOpenDialogs: func(context.Context) ([]board.RemoteOpenDialog, error) {
-			return []board.RemoteOpenDialog{{
-				ID:          req.ID,
-				PromptID:    req.PromptID,
-				Root:        seatRoot,
-				Handle:      "worker",
-				Tool:        req.Tool,
-				ChannelName: "worker · demo/s1 @ box",
-				AnswerHint:  dialog.AnswerHint(req),
-			}}, nil
-		},
-	}
-	report := board.Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil {
-		t.Fatalf("board.Notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
-	}
-	var got []string
-	for _, call := range runner.calls {
-		got = append(got, call.to+" "+call.body)
-	}
 	inspection := "`amq wake check --me worker --json --locate-seat --session s1`"
 	wantLead := "lead s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection
-	wantUser := `user s1/worker waits on a prompt, 15 min; answer in Buzz channel "worker · demo/s1 @ box" (dialog ` + req.ID + `): React ✅ = 1, ❌ = Deny, or reply a number / yes / no; or inspect the seat's terminal pane: ` + inspection + ` (Bash)`
-	if !slices.Equal(got, []string{wantLead, wantUser}) {
-		t.Fatalf("notices got = %q\nwant = %q", got, []string{wantLead, wantUser})
+	wantUserRemote := `user s1/worker waits on a prompt, 15 min; answer in Buzz channel "worker · demo/s1 @ box" (dialog ` + req.ID + `): React ✅ = 1, ❌ = Deny, or reply a number / yes / no; or inspect the seat's terminal pane: ` + inspection + ` (Bash)`
+	wantUserFallback := "user s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection + " (Bash)"
+
+	// 1. Genuine linkage: same per-invocation tool_use_id on both producers.
+	if got := runPass(t, payloadMatched, req); !slices.Equal(got, []string{wantLead, wantUserRemote}) {
+		t.Fatalf("matched notices got = %q\nwant = %q", got, []string{wantLead, wantUserRemote})
+	}
+
+	// 2. Mismatched repeated identical call (toolu_02 vs open dialog toolu_01)
+	// must fall back to locate-seat.
+	if got := runPass(t, makePayload("toolu_02"), req); !slices.Equal(got, []string{wantLead, wantUserFallback}) {
+		t.Fatalf("mismatched tool_use_id notices got = %q\nwant = %q", got, []string{wantLead, wantUserFallback})
+	}
+
+	// 3. Missing tool_use_id (real current Claude PermissionRequest) must fail
+	// closed to locate-seat even when an open Bash dialog exists for the seat.
+	if got := runPass(t, makePayload(""), req); !slices.Equal(got, []string{wantLead, wantUserFallback}) {
+		t.Fatalf("missing tool_use_id notices got = %q\nwant = %q", got, []string{wantLead, wantUserFallback})
 	}
 }

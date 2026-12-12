@@ -1,9 +1,7 @@
 package dialog
 
 import (
-	"bytes"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"regexp"
 )
@@ -21,36 +19,24 @@ func ValidPromptID(id string) bool { return promptIDRe.MatchString(id) }
 
 // ClaudePromptID returns a deterministic lowercase RFC 4122 UUIDv5-shaped
 // correlation ID for one Claude Code PermissionRequest hook event from the
-// fields both the wake dialog guard and the remote approval hook receive on
-// stdin. Returns "" when sessionID or toolName is empty or toolInput is
-// invalid JSON. No raw command text or tool input is retained in the digest.
-func ClaudePromptID(sessionID, agentID, toolName, toolUseID string, toolInput json.RawMessage) string {
-	if sessionID == "" || toolName == "" {
+// per-invocation event identity (session_id, agent_id, tool_name, tool_use_id)
+// available to both the wake dialog guard and the remote approval hook.
+// Returns "" (fail closed) whenever sessionID, toolName, or toolUseID is empty
+// so repeated identical tool calls without a per-invocation event ID never
+// share a correlation key.
+func ClaudePromptID(sessionID, agentID, toolName, toolUseID string) string {
+	if sessionID == "" || toolName == "" || toolUseID == "" {
 		return ""
-	}
-	var canonical []byte
-	if trimmed := bytes.TrimSpace(toolInput); len(trimmed) > 0 {
-		var parsed any
-		if err := json.Unmarshal(trimmed, &parsed); err != nil {
-			return ""
-		}
-		var err error
-		canonical, err = json.Marshal(parsed)
-		if err != nil {
-			return ""
-		}
 	}
 	h := sha256.New()
 	writeField := func(s string) {
 		_, _ = fmt.Fprintf(h, "%d:%s|", len(s), s)
 	}
-	writeField("claude-perm-v1")
+	writeField("claude-perm-v2")
 	writeField(sessionID)
 	writeField(agentID)
 	writeField(toolName)
 	writeField(toolUseID)
-	_, _ = fmt.Fprintf(h, "%d:", len(canonical))
-	_, _ = h.Write(canonical)
 	var b [16]byte
 	copy(b[:], h.Sum(nil)[:16])
 	b[6] = (b[6] & 0x0f) | 0x50 // RFC 4122 version 5

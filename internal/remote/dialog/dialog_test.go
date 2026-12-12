@@ -230,3 +230,21 @@ func TestOpenRequestsBoundedSkipsClosedAndReportsOverflow(t *testing.T) {
 		t.Fatalf("bounded = len %d truncated=%v; want len 1 truncated=true", len(reqs), truncated)
 	}
 }
+
+// Regression for PR #2346 review: Claude PermissionRequest omits tool_use_id
+// in current builds, so ClaudePromptID must fail closed ("") without a
+// per-invocation tool_use_id and produce distinct canonical UUIDs for repeated
+// identical tool calls that carry distinct tool_use_ids.
+func TestClaudePromptIDRequiresPerInvocationToolUseID(t *testing.T) {
+	if got := ClaudePromptID("sess-1", "", "Bash", ""); got != "" {
+		t.Fatalf("missing tool_use_id = %q; want empty (fail closed)", got)
+	}
+	id1 := ClaudePromptID("sess-1", "", "Bash", "toolu_01")
+	id2 := ClaudePromptID("sess-1", "", "Bash", "toolu_02")
+	if !ValidPromptID(id1) || !ValidPromptID(id2) || id1 == id2 {
+		t.Fatalf("repeated identical calls got (%q, %q); want two distinct canonical UUIDs", id1, id2)
+	}
+	if again := ClaudePromptID("sess-1", "", "Bash", "toolu_01"); again != id1 {
+		t.Fatalf("deterministic repeat = %q; want %q", again, id1)
+	}
+}

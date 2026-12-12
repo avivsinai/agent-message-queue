@@ -35,11 +35,10 @@ type wakeDialogHookInput struct {
 	SessionID      string `json:"session_id"`
 	ConversationID string `json:"conversation_id"`
 	cursorReceiver bool
-	Tool           string          `json:"tool_name"`
-	ToolUseID      string          `json:"tool_use_id"`
-	ToolInput      json.RawMessage `json:"tool_input"`
-	TranscriptPath string          `json:"transcript_path"`
-	Cwd            string          `json:"cwd"`
+	Tool           string `json:"tool_name"`
+	ToolUseID      string `json:"tool_use_id"`
+	TranscriptPath string `json:"transcript_path"`
+	Cwd            string `json:"cwd"`
 	// AgentID and AgentType name the subagent a Claude Code or Codex hook
 	// fires in; both are absent on the main thread.
 	AgentID             string `json:"agent_id"`
@@ -447,7 +446,7 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 func writeWakeDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookInput) error {
 	var promptID string
 	if in.Event == "PermissionRequest" {
-		promptID = dialog.ClaudePromptID(in.SessionID, in.AgentID, in.Tool, in.ToolUseID, in.ToolInput)
+		promptID = dialog.ClaudePromptID(in.SessionID, in.AgentID, in.Tool, in.ToolUseID)
 	}
 	raw, err := json.Marshal(wakeDialogMarker{
 		Schema:              1,
