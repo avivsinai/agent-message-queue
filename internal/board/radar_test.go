@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 var radarNow = time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
@@ -58,6 +59,31 @@ func radarProblemsOf(t *testing.T, kind ProblemKind, m Model) []Problem {
 		}
 	}
 	return out
+}
+
+func TestRecordedPRWithdrawalSuppressesOnlyThatUnreviewedAlert(t *testing.T) {
+	withdrawn := radarCard("1234567890123456789012345678901234567890", "", "SUCCESS")
+	// PR #2256 kept alerting after its work was explicitly withdrawn.
+	withdrawn.ID = "pr-2256"
+	withdrawn.Items[0].Ref.ID = "github.com/demo/project#2256"
+	withdrawn.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/2256"
+	active := radarCard("abcdefabcdefabcdefabcdefabcdefabcdefabcd", "", "SUCCESS")
+	active.ID = "pr-1966"
+	active.Items[0].Ref.ID = "github.com/demo/project#1966"
+	active.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/1966"
+	m := Model{
+		Columns: []ColumnView{{Cards: []Card{withdrawn, active}}},
+		obligations: map[string][]*thread.Obligation{"work/item": {{
+			ClosedBy: &thread.Entry{Kind: format.KindDecision, Labels: []string{"withdrawn"}, Context: map[string]any{
+				format.DispatchFinish:      "gh-2256",
+				format.DispatchPullRequest: "demo/project#2256",
+			}},
+		}}},
+	}
+	got := radarProblemsOf(t, ProblemPRUnreviewed, m)
+	if len(got) != 1 || !strings.Contains(got[0].Text, "#1966") {
+		t.Fatalf("recorded withdrawal must suppress only PR #2256: %+v", got)
+	}
 }
 
 func TestPRReadyNoticeIsOnePerApprovedHead(t *testing.T) {

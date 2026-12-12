@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
 // radarPR carries the already-synced forge facts. This layer never calls
@@ -312,6 +314,21 @@ func (s Snapshot) attachOpenReviews(m *Model) {
 	attach(m.Historical)
 }
 
+func prWithdrawn(m Model, id string) bool {
+	for _, obligations := range m.obligations {
+		for _, ob := range obligations {
+			if ob == nil || ob.ClosedBy == nil || ob.ClosedBy.Kind != format.KindDecision || !slices.Contains(ob.ClosedBy.Labels, "withdrawn") || ob.ClosedBy.ContextError != "" {
+				continue
+			}
+			ref, _ := ob.ClosedBy.Context[format.DispatchPullRequest].(string)
+			if strings.EqualFold(ref, id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 	var out []Problem
 	prs := radarPRs(m)
@@ -320,6 +337,9 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 			continue
 		}
 		id := fmt.Sprintf("%s#%d", pr.repo, pr.number)
+		if prWithdrawn(m, id) {
+			continue
+		}
 		key := id + "@" + pr.head
 		route := cfg.ReviewRoutes[pr.repo]
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
