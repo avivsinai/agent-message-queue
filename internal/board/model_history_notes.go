@@ -8,10 +8,6 @@ import (
 
 const modelReportWindow = 7 * 24 * time.Hour
 
-func (s Snapshot) attachModelHistoryReport(m *Model, now time.Time) {
-	s.attachModelHistoryReportCached(m, now, nil)
-}
-
 func (s Snapshot) attachModelHistoryReportCached(m *Model, now time.Time, memo *RequestMemo) {
 	if !s.modelHistorySourceComplete() {
 		return

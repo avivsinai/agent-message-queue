@@ -224,14 +224,9 @@ func seatStartTimes(results []NamedResult) (map[usage.RosterKey]time.Time, map[u
 	return started, conflicting
 }
 
-// managedLaunchDeclaration reads the explicit model published by a managed
-// launch. StartedAt is that launch incarnation's activation bound; roster
-// values are never copied into earlier history.
-func (s Snapshot) managedLaunchDeclaration(seat usage.RosterKey, at time.Time) (string, time.Time, bool) {
-	started, conflicting := seatStartTimes(s.Input.Results)
-	return s.managedLaunchDeclarationWithStarts(seat, at, started, conflicting)
-}
-
+// managedLaunchDeclarationWithStarts reads the explicit model published by a
+// managed launch. StartedAt is that launch incarnation's activation bound;
+// roster values are never copied into earlier history.
 func (s Snapshot) managedLaunchDeclarationWithStarts(seat usage.RosterKey, at time.Time, started map[usage.RosterKey]time.Time, conflicting map[usage.RosterKey]bool) (string, time.Time, bool) {
 	if conflicting[seat] {
 		return "", time.Time{}, false
