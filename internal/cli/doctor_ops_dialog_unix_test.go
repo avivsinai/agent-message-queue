@@ -184,11 +184,15 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		generation := "same-generation"
 		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: old.Format(time.RFC3339)}, old)
 		writeLiveness := func(gen string, openPrompts int, processStart ...string) {
+			start := ""
+			if len(processStart) > 0 {
+				start = processStart[0]
+			}
 			dir := filepath.Join(root, "agents", "pi1", "extensions", "pi-bridge")
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			body, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "pid": os.Getpid(), "process_start": processStart, "session_generation": gen, "surface": "tui", "bridge_revision": 9, "doorbell": true, "open_prompts": openPrompts})
+			body, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "pid": os.Getpid(), "process_start": start, "session_generation": gen, "surface": "tui", "bridge_revision": 9, "doorbell": true, "open_prompts": openPrompts})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -213,8 +217,8 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 			t.Fatalf("replacement generation dialog = %+v, want none", d)
 		}
 		writeLiveness(generation, 1, "replacement-process")
-		if d = dialogOf(t, root, "pi1"); d == nil || d.State == dialogStateUnconfirmed || d.PromptID != "" {
-			t.Fatalf("replacement process retained dialog = %+v, want no retained incident", d)
+		if d = dialogOf(t, root, "pi1"); d == nil || d.State != dialogStateNone {
+			t.Fatalf("replacement process dialog = %+v, want none", d)
 		}
 		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: old.Format(time.RFC3339)}, old)
 		writeLiveness(generation, 0)

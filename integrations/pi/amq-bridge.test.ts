@@ -699,6 +699,22 @@ test("a prompt opened while serving closes its marker after the pi is displaced"
 	}
 });
 
+// Review of cl2z: a foreign generation before the next heartbeat must not be overwritten by prompt publication.
+test("a prompt opened before displacement is observed preserves the other generation's liveness", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		const live = path.join(h.dir, "bridge.liveness");
+		const other = { protocol: "amq:pi-bridge:v1", live: true, at: new Date().toISOString(), pid: 4242, surface: "tui", session_generation: "other-generation", bridge_revision: 4 };
+		fs.writeFileSync(live, JSON.stringify(other));
+		const before = fs.readFileSync(live, "utf8");
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Run it?" });
+		assert.equal(fs.readFileSync(live, "utf8"), before);
+	} finally {
+		await h.done();
+	}
+});
+
 // Review of dialog ownership: a displaced pi's prompt end removed the serving pi's marker that had replaced its own.
 test("a displaced pi's prompt end leaves the serving pi's marker that replaced its own", async () => {
 	const h = harness();
