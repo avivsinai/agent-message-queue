@@ -124,6 +124,39 @@ func TestRecordedPRWithdrawalSuppressesOnlyThatUnreviewedAlert(t *testing.T) {
 	}
 }
 
+func TestMergedPullRequestDoesNotAlertFromStaleOpenCard(t *testing.T) {
+	head := "1234567890123456789012345678901234567890"
+	open := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
+	merged := open
+	merged.Items = append([]Item(nil), open.Items...)
+	merged.Items[0].State = StateDone
+	merged.Items[0].Reason = Reason{Field: "mergedAt", Text: "merged", Since: radarNow.Add(-time.Minute)}
+	merged.Items[0].Evidence = append(append([]Evidence(nil), open.Items[0].Evidence...), Evidence{Field: "mergedAt", Value: radarNow.Add(-time.Minute).Format(time.RFC3339)})
+	closed := open
+	closed.Items = append([]Item(nil), open.Items...)
+	closed.Items[0].State = StateDone
+	closed.Items[0].Reason = Reason{Field: "closedAt", Text: "closed", Since: radarNow.Add(-time.Minute)}
+	for _, row := range []struct {
+		name     string
+		terminal Card
+	}{
+		{name: "merged stale open first", terminal: merged},
+		{name: "merged terminal first", terminal: merged},
+		{name: "closed stale open first", terminal: closed},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cards := []Card{open, row.terminal}
+			if row.name == "merged terminal first" {
+				cards[0], cards[1] = cards[1], cards[0]
+			}
+			m := Model{Columns: []ColumnView{{Cards: cards}}}
+			if got := radarProblems(m, DefaultConfig(), radarNow); len(got) != 0 {
+				t.Fatalf("terminal PR retained stale radar alert: %+v", got)
+			}
+		})
+	}
+}
+
 func TestPRReadyNoticeIsOnePerApprovedHead(t *testing.T) {
 	m := Model{Columns: []ColumnView{{Cards: []Card{radarCard("1234567890123456789012345678901234567890", "APPROVED", "SUCCESS")}}}}
 	got := radarProblemsOf(t, ProblemPRReadyToMerge, m)
@@ -427,6 +460,7 @@ func TestPRNoticesDeduplicatePerHeadAcrossTransientFlickers(t *testing.T) {
 	plan.Recipients = []string{"lead"}
 	plan.Now = func() time.Time { return radarNow }
 	plan.Projected = func(Snapshot, time.Time) Model { return model }
+	plan.PRHeadOpen = func(context.Context, string, int, string) bool { return true }
 
 	// 4 passes on the same head with transient UNKNOWN/PENDING flickers -> 1 notice total.
 	states := []struct{ mergeable, checks string }{
@@ -530,8 +564,11 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
 		}
 		mCleared := buildSnapshot(headA, req, resp, respGo).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mCleared); len(got) != 1 {
-			t.Fatalf("later GO on same head did not clear hold: got=%+v", got)
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mCleared); len(got) != 0 {
+			t.Fatalf("later GO on same head did not clear approval request: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, mCleared); len(got) != 1 {
+			t.Fatalf("later GO on same head did not establish readiness: got=%+v", got)
 		}
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mCleared); len(got) != 0 {
 			t.Fatalf("later GO on same head fired pr_unreviewed: %+v", got)
@@ -577,6 +614,9 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		for _, messages := range [][]Message{{req, shortHold, transfer}, {req, transfer, shortHold}} {
 			mShortHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
 			reviewed := mShortHold.reviewedPRs["github.com/demo/project#2088"]
+			// A short prose token is unknown, not a distinct historical commit:
+			// it is dropped before indexing, so it produces no observation and no
+			// prior, and the full-head transfer still retires the seat's review.
 			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
 				t.Fatalf("short-head hold survived its full-head transfer: %+v", reviewed)
 			}
@@ -603,11 +643,158 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		goProse.ID, goProse.Key = "resp-2088-go-prose", "s1#resp-2088-go-prose"
 		goProse.Body = "GO on " + headA + " - no blocking findings."
 		mGoProse := buildSnapshot(headA, req, goProse).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mGoProse); len(got) != 1 {
-			t.Fatalf("explicit GO with prose blocked approval notice: got=%+v", got)
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mGoProse); len(got) != 0 {
+			t.Fatalf("explicit GO with prose still requested approval: got=%+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, mGoProse); len(got) != 1 {
+			t.Fatalf("explicit GO with prose did not establish readiness: got=%+v", got)
 		}
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mGoProse); len(got) != 0 {
 			t.Fatalf("explicit GO with prose fired pr_unreviewed: got=%+v", got)
+		}
+	})
+
+	t.Run("short prose token is not promoted to the current head", func(t *testing.T) {
+		req := requestMessage("req-2088", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		// A GO carried only in prose as a short (12-hex) token must not mark the
+		// current head reviewed, even though it is a prefix of the head.
+		shortGo := Message{
+			Key: "s1#resp-2088-short", Namespace: "s1", Session: "s1", ID: "resp-2088-short",
+			Kind: format.KindReviewResponse, From: "reviewer", To: []string{"builder"},
+			Thread: req.Thread, Subject: "Re: Review PR #2088",
+			Body:    "GO on " + headA[:12],
+			Refs:    []string{req.ID},
+			Created: now.Add(-5 * time.Minute).Format(time.RFC3339),
+			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+		}
+		m := buildSnapshot(headA, req, shortGo).ProjectCheck(DefaultConfig(), now, Freshness{})
+		unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, m)
+		if len(unreviewed) != 1 {
+			t.Fatalf("short prose token suppressed pr_unreviewed (promoted to current): got=%+v", unreviewed)
+		}
+		reviewed := m.reviewedPRs["github.com/demo/project#2088"]
+		if reviewed.reviewedHead {
+			t.Fatalf("short prose token marked the current head reviewed: %+v", reviewed)
+		}
+		// A short token is unknown, not a distinct historical commit: it leaves
+		// no prior observation, so the pr_unreviewed notice is the ordinary
+		// re-review request, not a false "head moved" routed to the reviewer.
+		if reviewed.priorHead != nil {
+			t.Fatalf("short prose token left a prior observation (would fire head-moved): %+v", reviewed)
+		}
+		for _, p := range unreviewed {
+			if strings.Contains(p.Text, "has moved to head") || p.Handle == "reviewer" {
+				t.Fatalf("short prose token produced a false head-moved notice to the reviewer: %+v", p)
+			}
+		}
+		// A full-head GO on the same messages does mark it reviewed.
+		fullGo := shortGo
+		fullGo.ID, fullGo.Key = "resp-2088-full", "s1#resp-2088-full"
+		fullGo.Body = "GO on " + headA
+		mFull := buildSnapshot(headA, req, fullGo).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mFull); len(got) != 0 {
+			t.Fatalf("full-head GO fired pr_unreviewed: got=%+v", got)
+		}
+		// A full 64-hex head GO must also be recognized, not left unreviewed.
+		head64 := headA + headA[:24]
+		req64 := requestMessage("req-2088-64", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		go64 := requestMessage("resp-2088-go64", format.KindReviewResponse, req64.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req64.ID)
+		go64.Subject = "Re: Review PR #2088"
+		go64.Body = "GO on " + head64
+		m64 := buildSnapshot(head64, req64, go64).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m64); len(got) != 0 {
+			t.Fatalf("full 64-hex head GO fired pr_unreviewed: got=%+v", got)
+		}
+	})
+
+	t.Run("explicit short reply token does not inherit the parent prose head", func(t *testing.T) {
+		// Parent and reply share the /base namespace so the parent join actually
+		// happens. The parent subject names the full current head; the reply uses
+		// the real CLI default subject ("Re: " + req.Subject), which quotes that
+		// head, and its body explicitly names a short token. The explicit short
+		// body token is unknown, so the reply must not inherit the quoted subject
+		// head (or the parent prose head) and be promoted. Cover keyword-led,
+		// Markdown-backtick-wrapped, bare, punctuation-terminated, pure-decimal,
+		// PR-ref-plus-token, and embedded-full-id token forms.
+		for _, body := range []string{"GO on deadbee12345", "GO on `deadbee12345`", "GO on abc123", "GO deadbee12345", "GO abc123", "GO deadbee12345.", "GO on 60941537359", "GO #2088 deadbee12345", "GO on " + headA + "xyz"} {
+			req := requestMessage("req-2088p", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+			req.Subject = "Review PR #2088 at " + headA
+			reply := requestMessage("resp-2088p", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+			reply.Subject = "Re: " + req.Subject
+			reply.Body = body
+			m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+			unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, m)
+			if len(unreviewed) != 1 {
+				t.Fatalf("body %q: explicit short reply token inherited the quoted/parent head and suppressed pr_unreviewed: got=%+v", body, unreviewed)
+			}
+			if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
+				t.Fatalf("body %q: explicit short reply token marked the current head reviewed: %+v", body, reviewed)
+			}
+		}
+		// A reply with no commit reference of its own does inherit the parent's
+		// full prose head and is recognized.
+		req := requestMessage("req-2088p", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088 at " + headA
+		noRef := requestMessage("resp-2088n", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		noRef.Subject = "Re: Review PR #2088"
+		noRef.Body = "GO"
+		mInherit := buildSnapshot(headA, req, noRef).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mInherit); len(got) != 0 {
+			t.Fatalf("reply with no commit reference did not inherit the parent prose head: got=%+v", got)
+		}
+	})
+
+	t.Run("structured stale parent head is not overridden by current-head prose", func(t *testing.T) {
+		// The parent carries a structured handoff for an OLD full head, while its
+		// prose subject names the current head. The structured handoff is
+		// authoritative: the old head stays stale, so the current head remains
+		// unreviewed even though the reply prose names it.
+		req := requestMessage("req-2088s", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088 at " + headA
+		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": strings.Repeat("b", 40)}}
+		reply := requestMessage("resp-2088s", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		reply.Subject = "Re: " + req.Subject
+		reply.Body = "GO on " + headA
+		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 {
+			t.Fatalf("current-head prose overrode the structured stale parent head and suppressed pr_unreviewed: got=%+v", got)
+		}
+		if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
+			t.Fatalf("structured stale parent head was promoted to current: %+v", reviewed)
+		}
+	})
+
+	t.Run("plain GO with stale structured parent stays stale", func(t *testing.T) {
+		// No SHA in the reply at all: a structured parent handoff short-circuits
+		// prose, so the stale structured head is retained and the current head
+		// (named only in the quoted subject) is NOT promoted.
+		req := requestMessage("req-2088t", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088 at " + headA
+		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": strings.Repeat("b", 40)}}
+		reply := requestMessage("resp-2088t", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		reply.Subject = "Re: " + req.Subject
+		reply.Body = "GO"
+		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 {
+			t.Fatalf("plain GO inherited quoted current prose over stale structured handoff: got=%+v", got)
+		}
+		if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
+			t.Fatalf("plain GO promoted stale structured parent to current: %+v", reviewed)
+		}
+	})
+
+	t.Run("plain GO with current structured parent is reviewed without prose SHA", func(t *testing.T) {
+		// A structured parent handoff for the CURRENT head needs no SHA in prose:
+		// plain GO is reviewed against the structured head.
+		req := requestMessage("req-2088u", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088"
+		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": headA}}
+		reply := requestMessage("resp-2088u", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		reply.Subject = "Re: " + req.Subject
+		reply.Body = "GO"
+		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
+			t.Fatalf("plain GO lost current structured parent: got=%+v", got)
 		}
 	})
 
@@ -628,9 +815,12 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
 			t.Fatalf("AMQ review_response verdict still fired pr_unreviewed: %+v", got)
 		}
-		// 7yzl contract: AMQ GO still does not forge GitHub APPROVED.
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 1 {
-			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want 1 pr_green_needs_approval", got)
+		// AMQ GO establishes fleet readiness without changing GitHub reviewDecision.
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 0 {
+			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want no approval request", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRReadyToMerge, m); len(got) != 1 {
+			t.Fatalf("AMQ GO with GitHub REVIEW_REQUIRED: got=%+v, want pr_ready_to_merge", got)
 		}
 
 		// Builder sending a self review_response must not suppress pr_unreviewed.
@@ -668,7 +858,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 		compact.watch.putMessage(message)
 	}
 	var compactKeys []string
-	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}, map[int][]string{1965: {"github.com/demo/project#1965"}}) {
 		compactKeys = append(compactKeys, key)
 	}
 	if len(compactKeys) != 3 {
@@ -679,11 +869,59 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	explicitResponse.Context[format.HandoffKey] = map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}
 	compact.watch.putMessage(explicitResponse)
 	admitted := false
-	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}, map[int][]string{1965: {"github.com/demo/project#1965"}}) {
 		admitted = admitted || key == explicitResponse.Key
 	}
 	if !admitted {
 		t.Fatal("compact watch lost an explicit response PR binding")
+	}
+
+	// agent-message-queue-twd8: a prose-only PR reference (no handoff.pull_request)
+	// must retain the prior reviewer route after the head moves. The parent names
+	// the PR only in first-line prose and carries only a commit handoff; each
+	// structured verdict pins an old head. The compact watch must still admit all
+	// three responses for the current open PR.
+	proseReq := requestMessage("req-prose", format.KindReviewRequest, "prose-rounds", "builder", []string{"reviewer"}, "s1", now.Add(-2*time.Hour))
+	proseReq.Body = "PR #1965 ready for review"
+	proseReq.Context = map[string]any{format.HandoffKey: map[string]any{"commit": "0000000000000000000000000000000000000001"}}
+	proseWatch := newWatchIndex()
+	proseWatch.putMessage(proseReq)
+	for round := 1; round <= 3; round++ {
+		resp := requestMessage(fmt.Sprintf("resp-prose-%d", round), format.KindReviewResponse, proseReq.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), proseReq.ID)
+		resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": fmt.Sprintf("%040x", round)}}
+		resp.Body = fmt.Sprintf("CHANGES REQUESTED #1965 %040x", round)
+		proseWatch.putMessage(resp)
+	}
+	proseSnap := Snapshot{watch: proseWatch}
+	var proseKeys []string
+	for key := range proseSnap.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}, map[int][]string{1965: {"github.com/demo/project#1965"}}) {
+		proseKeys = append(proseKeys, key)
+	}
+	if len(proseKeys) != 3 {
+		t.Fatalf("compact watch admitted %d prose-only prior review responses after a head change, want 3", len(proseKeys))
+	}
+
+	// Beyond admission count: the full projection must route the replacement head
+	// back to the prior reviewer (not "no reviews") and must not approve it.
+	proseFull := requestSnapshot(func() []Message {
+		out := []Message{proseReq}
+		for round := 1; round <= 3; round++ {
+			resp := requestMessage(fmt.Sprintf("resp-prose-%d", round), format.KindReviewResponse, proseReq.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), proseReq.ID)
+			resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": fmt.Sprintf("%040x", round)}}
+			resp.Body = fmt.Sprintf("CHANGES REQUESTED #1965 %040x", round)
+			out = append(out, resp)
+		}
+		return out
+	}()...)
+	proseCard := radarCard("4444444444444444444444444444444444444444", "CHANGES_REQUESTED", "SUCCESS")
+	proseFull.Input.Results = append(proseFull.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: proseCard.Items}})
+	proseModel := proseFull.ProjectCheck(DefaultConfig(), now, Freshness{})
+	unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, proseModel)
+	if len(unreviewed) != 1 || unreviewed[0].Handle != "reviewer" || strings.Contains(unreviewed[0].Text, "no reviews") {
+		t.Fatalf("prose-only prior review did not route replacement head to prior reviewer: %+v", unreviewed)
+	}
+	if ready := radarProblemsOf(t, ProblemPRReadyToMerge, proseModel); len(ready) != 0 {
+		t.Fatalf("an earlier-head prose verdict must not approve the new head: %+v", ready)
 	}
 	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	got := radarProblemsOf(t, ProblemPRReviewRounds, m)

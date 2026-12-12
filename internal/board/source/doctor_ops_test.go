@@ -16,7 +16,7 @@ import (
 func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 	observed := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 	data := []byte(`{"ops":{"agents":[
-		{"handle":"stuck","unread_count":0,"dialog":{"state":"open","opened_at":"2026-11-28T11:48:00Z","age_seconds":720,"harness":"claude","what":"Bash"}},
+		{"handle":"stuck","unread_count":0,"dialog":{"state":"open","opened_at":"2026-11-28T11:48:00Z","age_seconds":720,"harness":"claude","what":"Bash","prompt_id":"550e8400-e29b-41d4-a716-446655440000"}},
 		{"handle":"old","unread_count":0}
 	]}}`)
 	entries, _, err := parseDoctorOps("s1", data, observed)
@@ -27,7 +27,7 @@ func TestParseDoctorOpsReadsTheDialogObject(t *testing.T) {
 		t.Fatalf("entries = %+v, want 2", entries)
 	}
 	d := entries[0].Dialog
-	if d == nil || d.State != "open" || d.OpenedAt != "2026-11-28T11:48:00Z" || d.AgeSeconds != 720 || d.Harness != "claude" || d.What != "Bash" {
+	if d == nil || d.State != "open" || d.OpenedAt != "2026-11-28T11:48:00Z" || d.AgeSeconds != 720 || d.Harness != "claude" || d.What != "Bash" || d.PromptID != "550e8400-e29b-41d4-a716-446655440000" {
 		t.Fatalf("dialog = %+v, want the marker's own fields carried unchanged", d)
 	}
 	if entries[1].Dialog != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/reviewaudit"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 const ownerAuditSummaryForHTML = "The <unsafe> case & initial errors are not tested."
@@ -174,7 +175,7 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 		t.Fatal(err)
 	}
 	const refusal = "Restart the board from the service or an owner terminal"
-	for _, marker := range []string{"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID"} {
+	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		runner := f.env.Run.(execRunner)
 		runner.amqEnv = append(slices.Clone(runner.amqEnv), marker+"=agent-session")
 		f.env.Run = runner
@@ -184,6 +185,7 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 		for _, request := range []board.AnswerRequest{
 			{Action: "answer", Item: f.key, Context: json.RawMessage(`{"note":"should not reach AMQ"}`)},
 			{Action: "answer", Item: f.key, Disposition: "declined"},
+			{Action: "add-order"},
 		} {
 			result := submitAnswer(t.Context(), f.store, f.env, state, request, func(context.Context) bool { return true })
 			if result.Reason != refusal || result.ID != "" || result.CheckThread != "" {
@@ -207,8 +209,8 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 	plain.env.Run = runner
 	result := submitAnswer(t.Context(), plain.store, plain.env, state,
 		board.AnswerRequest{Action: "answer", Item: plain.key, Option: "Later"}, func(context.Context) bool { return true })
-	if result.Reason != "" || result.ID == "" || len(plain.answers(t)) != 1 {
-		t.Fatalf("marked board blocked a plain answer: %+v", result)
+	if result.Reason != refusal || result.ID != "" || result.CheckThread != "" || len(plain.answers(t)) != 0 {
+		t.Fatalf("marked board accepted an option-label answer: %+v", result)
 	}
 }
 
