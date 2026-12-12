@@ -3,6 +3,7 @@ package source
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -74,22 +75,21 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 			return result, fmt.Errorf("PR search is incomplete; resolve the card's external reference")
 		}
 		matches := make(map[int]bool)
+		ambiguous := false
 		for _, row := range candidates {
 			a, b := beadTrailer(row.Body)
 			if a != item && b != item {
 				continue
 			}
-			if b != "" {
-				return result, fmt.Errorf("ambiguous PR association for %s", item)
-			}
 			matches[row.Number] = true
 			linked = row.Number
+			ambiguous = ambiguous || b != ""
 		}
 		multipleLinks = len(matches) > 1
+		if ambiguous || multipleLinks && (!finish || !matches[requested] || requested == 0) {
+			return result, ambiguousPRError(item, candidates, matches, requested)
+		}
 		if multipleLinks {
-			if !finish || !matches[requested] || requested == 0 {
-				return result, fmt.Errorf("ambiguous PR association for %s", item)
-			}
 			linked = requested
 		}
 	}
@@ -135,4 +135,24 @@ func ReadDispatchPR(run func([]string) ([]byte, error), item, external string, r
 		result.MergedAt = mergedAt
 	}
 	return result, nil
+}
+
+func ambiguousPRError(item string, candidates []dispatchPRRow, matches map[int]bool, requested int) error {
+	var links []string
+	for _, row := range candidates {
+		if matches[row.Number] {
+			links = append(links, fmt.Sprintf("#%d (%s)", row.Number, strings.ToLower(row.State)))
+		}
+	}
+	sort.Strings(links)
+	if requested == 0 && len(matches) == 1 {
+		for number := range matches {
+			requested = number
+		}
+	}
+	remedy := fmt.Sprintf("set the card's external reference to the PR to land: bd update %s --external-ref gh-<PR>", item)
+	if requested > 0 {
+		remedy = fmt.Sprintf("bd update %s --external-ref gh-%d", item, requested)
+	}
+	return fmt.Errorf("ambiguous PR association for %s: %s; %s", item, strings.Join(links, ", "), remedy)
 }
