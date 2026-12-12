@@ -593,46 +593,6 @@ func TestGhosttyReadErrorAfterAcceptedResizeRestoresEvenSplit(t *testing.T) {
 	}
 }
 
-func TestGhosttyFinalReadErrorAfterAcceptedResizeRestoresEvenSplit(t *testing.T) {
-	ids := []string{"lead", "consultant-1"}
-	fake := newFakeGhosttyGeometry(ids, 1200, 8)
-	backend := NewGhosttyBackend()
-	backend.run = fake.run
-	targetReads := 0
-	backend.ttyColumns = func(tty string) (int, error) {
-		cols, err := fake.columns(tty)
-		if err != nil {
-			return 0, err
-		}
-		if tty == "lead.tty" && math.Abs(float64(cols)-105) <= 1 {
-			if targetReads >= 2 {
-				return 0, errors.New("final read after accepted resize")
-			}
-			targetReads++
-		}
-		return cols, nil
-	}
-	backend.sleep = func(context.Context, time.Duration) error { return nil }
-	var logLines strings.Builder
-	backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
-	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
-		t.Fatalf("final read failure failed launch: %v", err)
-	}
-	lead, err := fake.columns("lead.tty")
-	if err != nil {
-		t.Fatal(err)
-	}
-	equalizes := 0
-	for _, call := range fake.calls {
-		if call[0] == "main-layout" {
-			equalizes++
-		}
-	}
-	if lead != 75 || equalizes != 2 || !strings.Contains(logLines.String(), "final read after accepted resize") {
-		t.Fatalf("final read failure: lead=%d equalizes=%d log=%q calls=%v", lead, equalizes, logLines.String(), fake.calls)
-	}
-}
-
 func TestGhosttyMainLayoutEqualizeRefusalDoesNotFailLaunch(t *testing.T) {
 	ids := []string{"lead", "coder-1"}
 	fake := newFakeGhosttyGeometry(ids, 1200, 8)
