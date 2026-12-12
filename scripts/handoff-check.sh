@@ -87,6 +87,20 @@ fi
 echo "handoff-check: make check"
 make check
 
+# A parallel test that itself mutates process-wide state (t.Setenv, the default
+# logger, the process environment) races with sibling parallel tests. Scan the
+# changed test files only; the safe parent-setenv / parallel-child-read pattern
+# is not flagged. Build the analyzer once into a scratch dir so a parallel
+# handoff-check never writes a script it then executes in place.
+echo "handoff-check: parallel tests do not mutate process-wide state"
+changed_tests="$( { git diff --name-only --diff-filter=ACMR --no-renames "$base" -- '*_test.go'; git ls-files --others --exclude-standard -- '*_test.go'; } )" || fail "git listing of changed test files failed"
+if [[ -n "$changed_tests" ]]; then
+  analyzer_bin="$(mktemp -d "$HOME/.amq-pc.XXXXXX")/check_parallel_global"
+  go build -o "$analyzer_bin" ./scripts/check_parallel_global.go || fail "could not build the parallel-state analyzer"
+  # shellcheck disable=SC2086
+  "$analyzer_bin" $changed_tests || fail "parallel tests mutate process-wide state (see lines above)"
+fi
+
 # Untracked Go files may demonstrate failures during vet, but they are not
 # part of the pushed tree and must never contribute to a passing certification.
 [[ -z "$inputs" ]] || fail "untracked or ignored Go inputs were present in changed packages; commit or remove them before PASS"

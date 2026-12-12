@@ -127,6 +127,40 @@ def test_changed_packages_and_pushed_head() -> None:
         assert "PASS" not in failed.stdout
 
 
+def test_parallel_global_analyzer() -> None:
+    # The analyzer flags a parallel test that itself mutates process-wide
+    # state, and spares the safe parent-setenv / parallel-child-read pattern.
+    with tempfile.TemporaryDirectory(prefix=".amq-parcheck-", dir=pathlib.Path.cwd()) as tmp:
+        root = pathlib.Path(tmp)
+        bad = root / "bad.go"
+        bad.write_text(
+            "package fixture\n\nimport \"testing\"\n\n"
+            "func TestBad(t *testing.T) {\n"
+            "\tt.Parallel()\n"
+            "\tt.Setenv(\"HOME\", t.TempDir())\n"
+            "}\n"
+        )
+        good = root / "good.go"
+        good.write_text(
+            "package fixture\n\nimport \"testing\"\n\n"
+            "func TestGoodParent(t *testing.T) {\n"
+            "\tt.Setenv(\"HOME\", t.TempDir())\n"
+            "\tt.Run(\"child\", func(t *testing.T) {\n"
+            "\t\tt.Parallel()\n"
+            "\t})\n"
+            "}\n"
+        )
+        analyzer = root / "check_parallel_global"
+        run(root, "go", "build", "-o", str(analyzer), str(SCRIPT.with_name("check_parallel_global.go")))
+        flagged = subprocess.run([str(analyzer), str(bad)], text=True, capture_output=True, check=False)
+        assert flagged.returncode == 1
+        assert "TestBad" in flagged.stdout
+        clean = subprocess.run([str(analyzer), str(good)], text=True, capture_output=True, check=False)
+        assert clean.returncode == 0, clean.stdout
+        assert clean.stdout.strip() == ""
+
+
 if __name__ == "__main__":
     test_changed_packages_and_pushed_head()
+    test_parallel_global_analyzer()
     print("handoff-check fixture passed")
