@@ -6,39 +6,39 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 )
 
-// retroApprovalEvidence is the actual final-GO approval for one delivery,
-// sourced from a typed AMQ review_verdict GO rather than the landing record.
-// Created is the typed review_response's real creation time.
+// retroApprovalEvidence is one typed verdict response bound to an opener's
+// exact pre-merge head. It carries the verdict so a later changes_requested on
+// the same head conflicts with an earlier GO instead of being discarded.
 type retroApprovalEvidence struct {
-	commit   string
-	reviewer string
+	verdict  string
 	created  time.Time
 	response string
 }
 
-// retroApprovalKey joins a delivery to its typed GO by task, namespace,
-// reviewer and the delivery's exact pre-merge head.
+// retroApprovalKey joins a delivery to its typed verdicts by task ref,
+// namespace, reviewer and the delivery's exact pre-merge head. The task ref is
+// the opener's task_ref string — the same label the delivery event carries —
+// so an internal task ID that differs from its alias still matches.
 type retroApprovalKey struct {
 	namespace string
-	task      string
+	taskRef   string
 	reviewer  string
 	head      string
 }
 
-// retroApprovalIndex collects typed final-GO verdicts from review_response
-// messages, separate from the counted model events. Each entry is a verified
-// structured review_verdict GO bound to its opener's exact handoff.commit,
-// reusing resolveRecipientVerdict so a legacy prose GO never qualifies.
+// retroApprovalIndex collects typed verdict responses from review_response
+// messages, separate from the counted model events. Each entry is a structured
+// review_verdict bound to its opener's exact handoff.commit, reusing
+// resolveRecipientVerdict so a legacy prose verdict never qualifies.
 type retroApprovalIndex struct {
-	// byKey maps a join key to the distinct typed GO responses that match it.
-	// More than one distinct response means ambiguous evidence.
 	byKey map[retroApprovalKey][]retroApprovalEvidence
 }
 
 // newRetroApprovalIndex scans review_request openers and their scoped direct
-// replies for valid typed GO verdicts. The opener's exact handoff.commit is the
-// pre-merge head the GO approves; task and namespace come from the bound
-// request. Evidence is kept separate from the retro's counted model events.
+// replies for valid typed verdicts. The opener's exact handoff.commit is the
+// pre-merge head the verdict binds to; the task ref is the opener's task_ref
+// string in the opener's namespace. An opener whose task_ref resolves to zero
+// or more than one internal task is ambiguous and contributes no evidence.
 func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 	idx := &retroApprovalIndex{byKey: map[retroApprovalKey][]retroApprovalEvidence{}}
 	x := newRequestIndex(s)
@@ -50,8 +50,13 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 		if commitErr != nil || !hasCommit {
 			continue
 		}
-		tasks := x.tasks[key]
-		if len(tasks) == 0 {
+		taskRef, ok, refErr := format.ParseTaskRef(m.Context)
+		if refErr != nil || !ok || taskRef == "" {
+			continue
+		}
+		// The ref must name exactly one internal task in this namespace; zero
+		// or several bindings is ambiguous and never approves a delivery.
+		if len(x.tasks[key]) != 1 {
 			continue
 		}
 		var sender *Participant
@@ -71,29 +76,20 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 			rec := RequestRecipient{Handle: handle, Scoped: scoped, Session: session}
 			rec.DirectReplies = x.directReplies(m, rec.participant())
 			v := x.resolveRecipientVerdict(m, sender, rec)
-			if v == nil || v.Verdict != format.ReviewVerdictGo {
+			if v == nil || v.ResponseID == "" || v.Created.IsZero() {
 				continue
 			}
-			if v.Created.IsZero() {
-				continue
+			k := retroApprovalKey{
+				namespace: m.Namespace,
+				taskRef:   taskRef,
+				reviewer:  v.Seat.Handle,
+				head:      openerCommit,
 			}
-			for _, t := range tasks {
-				if t.TaskID == "" {
-					continue
-				}
-				k := retroApprovalKey{
-					namespace: m.Namespace,
-					task:      t.TaskID,
-					reviewer:  v.Seat.Handle,
-					head:      openerCommit,
-				}
-				idx.byKey[k] = append(idx.byKey[k], retroApprovalEvidence{
-					commit:   v.Commit,
-					reviewer: v.Seat.Handle,
-					created:  v.Created,
-					response: v.ResponseID,
-				})
-			}
+			idx.byKey[k] = append(idx.byKey[k], retroApprovalEvidence{
+				verdict:  v.Verdict,
+				created:  v.Created,
+				response: v.ResponseID,
+			})
 		}
 	}
 	return idx
@@ -101,28 +97,31 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 
 // approvalFor returns the actual final-GO approval time for a delivery, or nil
 // when the evidence is missing, conflicting, ambiguous, or after the land-time
-// record. The delivery's exact pre-merge head and selected reviewer must match
-// a unique typed GO. Delivery or merge time is never used as the approval.
-func (idx *retroApprovalIndex) approvalFor(namespace, task, reviewer, head string, reviewedAt time.Time) *time.Time {
-	if idx == nil || head == "" || reviewer == "" {
+// record. Exactly one distinct GO response must match the delivery's task ref,
+// namespace, reviewer and exact pre-merge head; any changes_requested on the
+// same head, or more than one distinct GO response, is ambiguous. Delivery or
+// merge time is never used as the approval.
+func (idx *retroApprovalIndex) approvalFor(namespace, taskRef, reviewer, head string, reviewedAt time.Time) *time.Time {
+	if idx == nil || head == "" || reviewer == "" || taskRef == "" {
 		return nil
 	}
-	matches := idx.byKey[retroApprovalKey{namespace: namespace, task: task, reviewer: reviewer, head: head}]
+	matches := idx.byKey[retroApprovalKey{namespace: namespace, taskRef: taskRef, reviewer: reviewer, head: head}]
 	if len(matches) == 0 {
 		return nil
 	}
-	// Conflicting distinct GO timestamps for the same key are ambiguous.
-	var latest time.Time
-	for _, m := range matches {
-		if !latest.IsZero() && !m.created.Equal(latest) {
-			return nil
-		}
-		latest = m.created
-	}
-	// Post-record proof never surfaces; the duration is never negative.
-	if latest.IsZero() || latest.After(reviewedAt) {
+	// A single distinct GO response is the only unambiguous approval. Any
+	// conflicting verdict or a second distinct response stays null.
+	if len(matches) != 1 {
 		return nil
 	}
-	at := latest
+	only := matches[0]
+	if only.verdict != format.ReviewVerdictGo {
+		return nil
+	}
+	// Post-record proof never surfaces; the duration is never negative.
+	if only.created.IsZero() || only.created.After(reviewedAt) {
+		return nil
+	}
+	at := only.created
 	return &at
 }

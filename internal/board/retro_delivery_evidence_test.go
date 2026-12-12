@@ -342,7 +342,7 @@ func TestRetroDeliveryShowsFinalGOTimeSeparateFromRecord(t *testing.T) {
 	state.Messages["models#req-go"] = Message{
 		Namespace: "models", Key: "models#req-go", Root: state.BaseRoot, ID: "req-go",
 		Session: "alpha", From: "alpha-1", To: []string{"codex-lead"}, Kind: "review_request",
-		Thread: "p2p/alpha-1__codex-lead", Created: created.Add(29 * time.Minute).Format(time.RFC3339Nano),
+		Thread: "p2p/alpha-1__codex-lead", Created: created.Add(20 * time.Minute).Format(time.RFC3339Nano),
 		Copies: []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
 		Context: map[string]any{
 			"handoff":  map[string]any{"commit": head, "reviewer": "codex-lead"},
@@ -425,6 +425,74 @@ func TestRetroDeliveryApprovalBindsToSelectedReviewer(t *testing.T) {
 	}
 	if row.Review.ApprovedAt != nil {
 		t.Fatalf("alpha-2 approval leaked to alpha-3: %v", row.Review.ApprovedAt)
+	}
+}
+
+// The approval join keys on the opener's task_ref (the delivery's task label),
+// not the resolved internal task ID, so an internal ID differing from its alias
+// still matches; a ref naming two tasks, a second distinct GO response, or a
+// conflicting verdict on the same head all stay null.
+func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
+	for _, scenario := range []string{"alias", "tasks", "duplicate", "conflict"} {
+		t.Run(scenario, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			mergeSHA := strings.Repeat("b", 40)
+			head := strings.Repeat("a", 40)
+			delivery := modelHistoryDelivery("t-go", mergeSHA, "S")
+			delivery["head"] = head
+			modelHistoryEvent(t, &state, created, "d-go", "alpha", "alpha-1", "status", 30, delivery, "task:t-go")
+			state.Tasks = map[string]Task{"t-go": {ID: "t-go", Title: "GO task", Fact: Item{State: StateDone, UpdatedAt: created}}}
+			review := modelHistoryReview("t-go", "pass", 1, false)
+			review["reviewer"] = "codex-lead"
+			review["sha"] = mergeSHA
+			modelHistoryEvent(t, &state, created, "r-go", "alpha", "codex-lead", "status", 31, review, "task:t-go")
+			goAt := created.Add(31*time.Minute - 391*time.Second)
+			state.Messages["models#req-go"] = Message{
+				Namespace: "models", Key: "models#req-go", Root: state.BaseRoot, ID: "req-go",
+				Session: "alpha", From: "alpha-1", To: []string{"codex-lead"}, Kind: "review_request",
+				Thread: "p2p/alpha-1__codex-lead", Created: created.Add(20 * time.Minute).Format(time.RFC3339Nano),
+				Copies: []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
+				Context: map[string]any{
+					"handoff":  map[string]any{"commit": head, "reviewer": "codex-lead"},
+					"task_ref": "t-go",
+				},
+			}
+			state.Messages["models#resp-go"] = Message{
+				Namespace: "models", Key: "models#resp-go", Root: state.BaseRoot, ID: "resp-go",
+				Session: "alpha", From: "codex-lead", To: []string{"alpha-1"}, Kind: "review_response",
+				Thread: "p2p/alpha-1__codex-lead", Refs: []string{"req-go"},
+				Created: goAt.Format(time.RFC3339Nano),
+				Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
+				Context: map[string]any{"review_verdict": map[string]any{"verdict": "go", "commit": head}},
+			}
+			switch scenario {
+			case "alias":
+				state.Tasks = map[string]Task{"task-generated": {ID: "task-generated", Aliases: []string{"t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
+			case "tasks":
+				state.Tasks["other"] = Task{ID: "other", Aliases: []string{"t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}
+			case "duplicate", "conflict":
+				q, r := state.Messages["models#req-go"], state.Messages["models#resp-go"]
+				q.Key, q.ID = "models#q2", "q2"
+				r.Key, r.ID, r.Refs = "models#r2", "r2", []string{"q2"}
+				if scenario == "conflict" {
+					r.Created = created.Add(26 * time.Minute).Format(time.RFC3339Nano)
+					r.Context = map[string]any{"review_verdict": map[string]any{"verdict": "changes_requested", "commit": head}}
+				}
+				state.Messages[q.Key] = q
+				state.Messages[r.Key] = r
+			}
+			until := created.Add(90 * time.Minute)
+			row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
+			if scenario == "alias" {
+				if row.Review == nil || row.Review.ApprovedAt == nil {
+					t.Fatalf("unique task_ref equal to the delivery task must approve with a distinct internal ID: %+v", row.Review)
+				}
+				return
+			}
+			if row.Review != nil && row.Review.ApprovedAt != nil {
+				t.Fatalf("%s: ambiguous or conflicting evidence must stay null, got %v", scenario, row.Review.ApprovedAt)
+			}
+		})
 	}
 }
 
