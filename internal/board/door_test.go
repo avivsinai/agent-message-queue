@@ -152,7 +152,7 @@ func TestCardPlainLineOwnerAndDoor(t *testing.T) {
 		captured.Body = "go"
 		captured.Context = map[string]any{instruction.CaptureContext: proof}
 		answeredDoorCount := func() int {
-			_, _, _, _, answered := s.projectAsksAndDoors(time.Time{})
+			_, _, _, _, answered, _ := s.projectAsksAndDoors(time.Time{})
 			return len(answered)
 		}
 		before := answeredDoorCount()
