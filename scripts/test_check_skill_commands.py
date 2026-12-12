@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import sys
 from pathlib import Path
 
 
@@ -11,6 +12,7 @@ SCRIPT = Path(__file__).with_name("check-skill-commands.py")
 SPEC = importlib.util.spec_from_file_location("check_skill_commands", SCRIPT)
 assert SPEC is not None and SPEC.loader is not None
 check = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = check
 SPEC.loader.exec_module(check)
 
 
