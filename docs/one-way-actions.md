@@ -70,6 +70,26 @@ result or post-tool event. A later state transaction then closes the
 unresolved reservation and the new call asks again. This never
 turns a denial or cancellation into approval.
 
+## Doctor self-test
+
+When Claude settings exist, `amq doctor` locates the installed AMQ
+`PreToolUse` command and runs its executable as
+`amq-remote claude gate-hook --self-test` on six canned calls: an ordinary
+command, a pull-request merge, a force push, a Git configuration edit, an
+ordinary file read, and a malformed command. It compares each result with the
+active policy and repository facts, so custom `ask` rules do not create false
+mismatches. A disabled policy still checks the ordinary allow path and is
+reported as disabled.
+
+A missing, duplicated, unreadable, unrecognized, or failing hook produces a
+doctor warning with the affected call. A decision mismatch also names the
+actual and expected decisions.
+
+The self-test is read-only. It does not open an approval dialog, reserve or
+change approval state, or write files. It exercises the same policy loading,
+repository discovery, and decision code as the installed hook, then stops
+before approval handling.
+
 ## Enable Pi
 
 Load the matching `amq-remote pi bridge-path` extension. The Pi `tool_call`
