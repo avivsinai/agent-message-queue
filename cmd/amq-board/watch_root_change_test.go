@@ -7,6 +7,7 @@ import (
 )
 
 func TestCompletePassAfterIdentityChangeReopensWatch(t *testing.T) {
+	t.Parallel()
 	var opened atomic.Int32
 	s, state := newWatchFixture(t, &opened)
 	id := "root-A"
@@ -30,6 +31,7 @@ func TestCompletePassAfterIdentityChangeReopensWatch(t *testing.T) {
 }
 
 func TestCompletePassRefusesSnapshotRootIdentityDisagreement(t *testing.T) {
+	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	state.BaseRootID = "snapshot-root"
 	s.root = func() (boardContext, error) {
