@@ -1,23 +1,32 @@
 package sessionguard
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
-func TestAgentSessionMarkersExactList(t *testing.T) {
-	want := [...]string{
+func expectedAgentSessionMarkers() []string {
+	return []string{
 		"CLAUDE_CODE_SESSION_ID",
 		"CLAUDE_CODE_HOST_SESSION_ID",
 		"CLAUDECODE",
+		"CLAUDE_CODE_CHILD_SESSION",
+		"AI_AGENT",
 		"CODEX_THREAD_ID",
 		"AMQ_PI_SESSION_ID",
 		"AMQ_MANAGED_SESSION",
 	}
-	if AgentSessionMarkers != want {
-		t.Fatalf("agent markers = %v, want %v", AgentSessionMarkers, want)
+}
+
+func TestAgentSessionMarkersExactList(t *testing.T) {
+	want := expectedAgentSessionMarkers()
+	if got := AgentSessionMarkers(); !slices.Equal(got, want) {
+		t.Fatalf("agent markers = %v, want %v", got, want)
 	}
 }
 
 func TestInAgentSessionRecognizesHarnessMarkers(t *testing.T) {
-	markers := AgentSessionMarkers
+	markers := expectedAgentSessionMarkers()
 	for _, name := range markers {
 		t.Run(name, func(t *testing.T) {
 			for _, other := range markers {
@@ -35,7 +44,7 @@ func TestInAgentSessionRecognizesHarnessMarkers(t *testing.T) {
 }
 
 func TestInAgentEnvironmentRecognizesHarnessMarkers(t *testing.T) {
-	for _, name := range AgentSessionMarkers {
+	for _, name := range expectedAgentSessionMarkers() {
 		t.Run(name, func(t *testing.T) {
 			if !InAgentEnvironment([]string{name + "=native-session"}) {
 				t.Fatalf("%s was not recognized in an explicit environment", name)
