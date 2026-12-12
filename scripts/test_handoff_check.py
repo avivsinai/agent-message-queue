@@ -77,6 +77,16 @@ def test_changed_packages_and_pushed_head() -> None:
         assert "untracked or ignored Go inputs were present" in result.stderr
         assert "PASS" not in result.stdout
 
+        # A deleted file still selects its package when a Go sibling remains.
+        git("add", "newpkg/new.go")
+        git("commit", "-m", "add new package")
+        git("push")
+        clean = run(work, "/bin/bash", str(SCRIPT), env=env)
+        head = git("rev-parse", "HEAD").stdout.strip()
+        assert clean.stdout.rstrip().endswith(
+            f"handoff-check: PASS {head} origin/candidate"
+        )
+
         # An ignored correction in a selected package reaches vet/tests but
         # cannot certify the pushed tree. The scan does not walk unrelated
         # ignored trees such as .agent-mail.
@@ -91,16 +101,6 @@ def test_changed_packages_and_pushed_head() -> None:
         assert "PASS" not in ignored.stdout
         (work / "newpkg/correction.go").unlink()
         (work / ".git/info/exclude").write_text("")
-
-        # A deleted file still selects its package when a Go sibling remains.
-        git("add", "newpkg/new.go")
-        git("commit", "-m", "add new package")
-        git("push")
-        clean = run(work, "/bin/bash", str(SCRIPT), env=env)
-        head = git("rev-parse", "HEAD").stdout.strip()
-        assert clean.stdout.rstrip().endswith(
-            f"handoff-check: PASS {head} origin/candidate"
-        )
 
         calls.write_text("")
         make_calls.write_text("")
