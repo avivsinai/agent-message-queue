@@ -94,3 +94,274 @@ func TestHistoryPublicationRecordsFailedWriteAndRecovery(t *testing.T) {
 		t.Fatalf("healthy publication did not clear the prior failed write: %+v, %v", journal.HistoryPublish, err)
 	}
 }
+
+type countingHistoryStore struct {
+	edge.HistoryViewPersistence
+	recordLoads  int
+	viewSaves    int
+	journalSaves int
+	failSave     bool
+}
+
+func (s *countingHistoryStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
+	s.recordLoads++
+	return s.HistoryViewPersistence.LoadRecord(path)
+}
+
+func (s *countingHistoryStore) SaveHistoryView(data []byte) error {
+	s.viewSaves++
+	if s.failSave {
+		return errors.New("forced view write failure")
+	}
+	return s.HistoryViewPersistence.SaveHistoryView(data)
+}
+
+func (s *countingHistoryStore) SaveJournal(j edge.Journal) error {
+	s.journalSaves++
+	return s.HistoryViewPersistence.SaveJournal(j)
+}
+
+// Regression for agent-message-queue-2677: dropping retained HistoryBucket
+// slices in historyPublisher must skip redundant record merges when view.json
+// matches its published digest, and still detect and repair missing, corrupt,
+// or externally replaced view.json when index.Revision and prices are unchanged.
+func TestHistoryPublicationVerifiesOnDiskViewWithoutRetainingBuckets(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(home, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := history.(edge.HistoryViewPersistence)
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	// Seed one history record and index entry directly so revision stays stable.
+	recPath := filepath.Join(home, "transcripts", "s1.jsonl")
+	rec := usagecache.HistoryRecord{
+		Path:        recPath,
+		Fingerprint: "fp1",
+		File: usagecache.HistoryFile{
+			Harness:     "claude",
+			Session:     "s1",
+			Cwd:         "/work/demo",
+			Fingerprint: "fp1",
+			Missing:     true,
+			Cursor:      usagecache.HistoryCursor{Size: 1, Offset: 1},
+		},
+		Strings: []string{"s1", "/work/demo", "claude-opus-4-5"},
+		Rows: []usagecache.HistoryRow{{
+			Hash:   42,
+			At:     at.UnixNano(),
+			Refs:   [3]uint32{0, 1, 2},
+			Prompt: 1000,
+			Counts: [5]int64{1000, 100, 0, 0, 0},
+		}},
+	}
+	if err := base.SaveRecord(rec); err != nil {
+		t.Fatal(err)
+	}
+	if err := base.SaveIndex(usagecache.HistoryIndex{
+		Revision: 7,
+		Files:    map[string]usagecache.HistoryFile{rec.Path: rec.File},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	source := filepath.Join(home, "transcripts")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := &countingHistoryStore{HistoryViewPersistence: base}
+	fx := edge.Effects{
+		Clock: func() time.Time { return at },
+		Command: func(context.Context, edge.Command) edge.CommandReply {
+			t.Fatal("history publication started a provider command")
+			return edge.CommandReply{}
+		},
+		Store:   root,
+		History: boardusage.NewHistoryDecoder(),
+	}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+	publisher := &historyPublisher{}
+
+	// 1. Initial publish builds and writes view.json (scans records).
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	if store.recordLoads == 0 || store.viewSaves != 1 {
+		t.Fatalf("initial publish loads=%d saves=%d", store.recordLoads, store.viewSaves)
+	}
+	view, err := loadHistoryView(base)
+	if err != nil || view == nil || len(view.Merge.Buckets) != 1 || view.Merge.Buckets[0].Counts.In != 1000 {
+		t.Fatalf("initial view = %+v, %v", view, err)
+	}
+
+	// 2. Second publish with unchanged index/prices skips record rescan even
+	// when pass timestamps advance.
+	store.recordLoads, store.viewSaves = 0, 0
+	at = at.Add(time.Minute)
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	if store.recordLoads != 0 {
+		t.Fatalf("unchanged publish rescanned %d history records; expected 0", store.recordLoads)
+	}
+
+	// 3. Externally replaced valid view.json with same revision but wrong buckets
+	// must be detected via raw digest and repaired via fresh merge.
+	tampered := *view
+	tampered.Merge.Buckets = []boardusage.HistoryBucket{}
+	tampered.Merge.Stats.Rows = 0
+	tamperedBytes, err := boardusage.EncodeHistoryView(tampered)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := base.SaveHistoryView(tamperedBytes); err != nil {
+		t.Fatal(err)
+	}
+	store.recordLoads, store.viewSaves = 0, 0
+	at = at.Add(time.Minute)
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	if store.recordLoads == 0 || store.viewSaves != 1 {
+		t.Fatalf("replaced view did not trigger merge/repair: loads=%d saves=%d", store.recordLoads, store.viewSaves)
+	}
+	repaired, err := loadHistoryView(base)
+	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {
+		t.Fatalf("replaced view was not repaired: %+v, %v", repaired, err)
+	}
+
+	// 4. Corrupt view.json with a failing repair write must not advance cache;
+	// the following healthy publish must repair it.
+	viewPath := filepath.Join(home, "usage", "history-v1", "view.json")
+	if err := os.WriteFile(viewPath, []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store.failSave = true
+	store.recordLoads, store.viewSaves = 0, 0
+	at = at.Add(time.Minute)
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err == nil || !strings.Contains(err.Error(), "forced view write failure") {
+		t.Fatalf("failed repair did not surface write error: %v", err)
+	}
+	store.failSave = false
+	store.recordLoads, store.viewSaves = 0, 0
+	at = at.Add(time.Minute)
+	// Previous view.json is still corrupt, so publish surfaces history view invalid while writing the repaired view.
+	_ = publisher.publishHistoryView(context.Background(), cfg, fx, store)
+	if store.recordLoads == 0 || store.viewSaves != 1 {
+		t.Fatalf("corrupt view retry did not merge/save: loads=%d saves=%d", store.recordLoads, store.viewSaves)
+	}
+	repaired, err = loadHistoryView(base)
+	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {
+		t.Fatalf("corrupt view was not repaired: %+v, %v", repaired, err)
+	}
+
+	// 5. Missing view.json must also be rebuilt even with unchanged revision/prices.
+	if err := os.Remove(viewPath); err != nil {
+		t.Fatal(err)
+	}
+	store.recordLoads, store.viewSaves = 0, 0
+	at = at.Add(time.Minute)
+	if err := publisher.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	if store.recordLoads == 0 || store.viewSaves != 1 {
+		t.Fatalf("missing view was not rebuilt: loads=%d saves=%d", store.recordLoads, store.viewSaves)
+	}
+	repaired, err = loadHistoryView(base)
+	if err != nil || repaired == nil || len(repaired.Merge.Buckets) != 1 || repaired.Merge.Buckets[0].Counts.In != 1000 {
+		t.Fatalf("missing view was not rebuilt accurately: %+v, %v", repaired, err)
+	}
+}
+
+// Regression for PR #2318 review finding 1: when another collector/publisher
+// holds the history lock, publishHistoryView (both cold and warm fast-path)
+// must fail closed with ErrHistoryBusy and leave view.json and journal untouched.
+func TestHistoryPublicationBusyLockPreservesViewAndJournal(t *testing.T) {
+	t.Parallel()
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := usagecache.New(filepath.Join(home, "usage"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := root.History()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := history.(edge.HistoryViewPersistence)
+	at := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	source := filepath.Join(home, "transcripts")
+	if err := os.MkdirAll(source, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	store := &countingHistoryStore{HistoryViewPersistence: base}
+	fx := edge.Effects{
+		Clock: func() time.Time { return at },
+		Command: func(context.Context, edge.Command) edge.CommandReply {
+			t.Fatal("history publication started a provider command")
+			return edge.CommandReply{}
+		},
+		Store:   root,
+		History: boardusage.NewHistoryDecoder(),
+	}
+	cfg := boardusage.Config{Homes: map[string][]string{boardusage.Claude: {source}}}
+
+	// Seed a valid published view and journal first.
+	warm := &historyPublisher{}
+	if err := warm.publishHistoryView(context.Background(), cfg, fx, store); err != nil {
+		t.Fatal(err)
+	}
+	beforeView, found, err := base.LoadHistoryView()
+	if err != nil || !found {
+		t.Fatalf("seeded view missing: found=%v err=%v", found, err)
+	}
+	beforeJournal, err := base.LoadJournal()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	release, locked, err := base.TryLock()
+	if err != nil || !locked {
+		t.Fatalf("TryLock = %v, %v", locked, err)
+	}
+	defer release()
+
+	for _, tc := range []struct {
+		name string
+		pub  *historyPublisher
+	}{
+		{"cold", &historyPublisher{}},
+		{"warm", warm},
+	} {
+		store.recordLoads, store.viewSaves, store.journalSaves = 0, 0, 0
+		at = at.Add(time.Minute)
+		pubErr := tc.pub.publishHistoryView(context.Background(), cfg, fx, store)
+		if !errors.Is(pubErr, boardusage.ErrHistoryBusy) {
+			t.Fatalf("%s busy publish err = %v, want ErrHistoryBusy", tc.name, pubErr)
+		}
+		if store.viewSaves != 0 || store.journalSaves != 0 || store.recordLoads != 0 {
+			t.Fatalf("%s busy publish mutated store: loads=%d viewSaves=%d journalSaves=%d",
+				tc.name, store.recordLoads, store.viewSaves, store.journalSaves)
+		}
+		afterView, found, err := base.LoadHistoryView()
+		if err != nil || !found || string(afterView) != string(beforeView) {
+			t.Fatalf("%s busy publish modified view.json", tc.name)
+		}
+		afterJournal, err := base.LoadJournal()
+		if err != nil || afterJournal.HistoryPublish == nil || !afterJournal.HistoryPublish.At.Equal(beforeJournal.HistoryPublish.At) {
+			t.Fatalf("%s busy publish modified journal: got=%+v want=%+v", tc.name, afterJournal.HistoryPublish, beforeJournal.HistoryPublish)
+		}
+	}
+}

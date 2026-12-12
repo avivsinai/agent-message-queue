@@ -686,6 +686,9 @@ func readWithCheckpoints(cfg Config, now time.Time, roots []string, mapping Mapp
 		accounts[i] = withDetail(acct, h.notes)
 		bytesLeft -= given - max(b.bytes, 0)
 	}
+	if reader != nil {
+		reader.trimCacheBytes(transcriptCacheByteLimit)
+	}
 	return Report{Now: now, PiModelStops: stops, Accounts: accounts, Declared: cfg.Accounts, PricesAsOf: cfg.Prices.AsOf}
 }
 
