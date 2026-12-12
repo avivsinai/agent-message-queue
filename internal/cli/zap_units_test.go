@@ -121,3 +121,36 @@ func TestReplyAdmitsBothProjects(t *testing.T) {
 		t.Fatal("reply missing")
 	}
 }
+
+func TestClosingGateDrainsExistingWriters(t *testing.T) {
+	root, control := probeZapRoot(t)
+	var owners []*zapgate.Handle
+	for range 8 {
+		h, err := zapgate.Admit(root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer h.Release()
+		owners = append(owners, h)
+	}
+	done := make(chan error, 1)
+	go func() { done <- zapgate.Pause(root) }()
+	waitForZapCondition(t, func() bool { g, err := zapgate.ReadGate(control); return err == nil && g.State == zapgate.StateClosing })
+	if h, err := zapgate.Admit(root); err == nil {
+		h.Release()
+		t.Fatal("new admission while closing")
+	} else if !strings.Contains(err.Error(), "ZAP_GATE_CLOSED") {
+		t.Fatal(err)
+	}
+	for i, h := range owners {
+		select {
+		case err := <-done:
+			t.Fatalf("pause returned with %d writers: %v", len(owners)-i, err)
+		default:
+		}
+		h.Release()
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

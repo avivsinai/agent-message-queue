@@ -29,8 +29,7 @@ func countDir(t *testing.T, dir string) int {
 	return len(entries)
 }
 
-// init --root <base>/<new> under a paused base admits the (unregistered) new
-// path and creates a child root with agents/ and no marker.
+// Review found a new session could be created through a paused parent.
 func TestProbeInitNewChildUnderPausedBase(t *testing.T) {
 	root, _ := probeZapRoot(t)
 	if err := zapgate.Pause(root); err != nil {
@@ -38,11 +37,11 @@ func TestProbeInitNewChildUnderPausedBase(t *testing.T) {
 	}
 	child := filepath.Join(root, "late")
 	err := runInit([]string{"--root", child, "--agents", "alice"})
-	_, statErr := os.Stat(filepath.Join(child, "agents"))
-	_, markerErr := os.Stat(zapgate.BindingPath(child))
-	t.Logf("init err=%v agents stat=%v marker stat=%v", err, statErr, markerErr)
 	if err == nil {
-		t.Errorf("BUG: init created a child root under a paused base")
+		t.Fatal("init accepted a paused parent")
+	}
+	if _, err := os.Lstat(child); !os.IsNotExist(err) {
+		t.Fatalf("child exists after refusal: %v", err)
 	}
 }
 
@@ -60,8 +59,17 @@ func TestProbeFollowUpPromotionWritesPausedRoot(t *testing.T) {
 	err := promoteFollowUpsAtPath(root, "alice", time.Now().Add(2*time.Hour))
 	after := countDir(t, fsq.AgentInboxNew(root, "alice"))
 	t.Logf("promote err=%v alice inbox/new %d -> %d", err, before, after)
-	if after != before {
-		t.Errorf("BUG: follow-up promotion delivered into a paused root")
+	if err != nil || after != before {
+		t.Fatalf("paused promotion: before=%d after=%d err=%v", before, after, err)
+	}
+	if err := zapgate.Resume(root); err != nil {
+		t.Fatal(err)
+	}
+	if err := promoteFollowUpsAtPath(root, "alice", time.Now().Add(2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if countDir(t, fsq.AgentInboxNew(root, "alice")) != before+1 {
+		t.Fatal("resume did not deliver the pending timer")
 	}
 }
 
@@ -69,7 +77,7 @@ func TestProbeFollowUpPromotionWritesPausedRoot(t *testing.T) {
 // SUCCEED (handle reuse; Acceptance 5). Pause must wait until the owner
 // releases the handle.
 func TestProbeSendOutgoingReleasesCallerHandle(t *testing.T) {
-	root, _ := probeZapRoot(t)
+	root, control := probeZapRoot(t)
 	var pauseErr error
 	pauseDone := make(chan struct{})
 	err := runSendStep([]string{"--root", root, "--me", "alice", "--to", "bob", "--subject", "x", "--body", "y"}, nil, func(m outgoingMessage) error {
@@ -80,11 +88,19 @@ func TestProbeSendOutgoingReleasesCallerHandle(t *testing.T) {
 		// Start pause in a goroutine; it must block until the handle
 		// is released.
 		go func() { pauseErr = zapgate.Pause(root); close(pauseDone) }()
-		select {
-		case <-pauseDone:
-			t.Fatal("pause completed while handle is held; it must wait")
-		case <-time.After(200 * time.Millisecond):
-			// Good: pause is waiting for the handle.
+		waitForGate := time.Now().Add(3 * time.Second)
+		for {
+			g, err := zapgate.ReadGate(control)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if g.State == zapgate.StateClosing {
+				break
+			}
+			if g.State == zapgate.StateClosed || time.Now().After(waitForGate) {
+				t.Fatalf("expected closing while admitted, got %s", g.State)
+			}
+			time.Sleep(time.Millisecond)
 		}
 		// Second send under the same handle must SUCCEED.
 		before := countDir(t, fsq.AgentInboxNew(root, "bob"))
@@ -114,7 +130,7 @@ func TestProbeSendOutgoingReleasesCallerHandle(t *testing.T) {
 	select {
 	case <-pauseDone:
 		if pauseErr != nil {
-			t.Logf("pause after release: %v", pauseErr)
+			t.Fatalf("pause after release: %v", pauseErr)
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("pause did not complete after handle release")
@@ -162,7 +178,7 @@ func TestProbeCrossProjectWaitHoldsTargetAdmission(t *testing.T) {
 	pauseDuration := time.Since(start)
 	t.Logf("pause err=%v took %s", pauseErr, pauseDuration)
 	t.Logf("send err=%v", <-sendDone)
-	if pauseDuration > 2*time.Second {
+	if pauseErr != nil || pauseDuration > 2*time.Second {
 		t.Errorf("BUG: pause on target blocked for the sender's receipt wait (took %s)", pauseDuration)
 	}
 }

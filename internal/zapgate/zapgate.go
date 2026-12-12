@@ -645,8 +645,8 @@ func (l *WriterLease) Release() {
 }
 
 // AcquireWriterLease takes LOCK_SH on <root>/meta/zap-writers.lock and
-// checks the gate. An unregistered root returns a lease with no file
-// (Release is a no-op). A registered root whose gate is not open returns
+// checks the gate. Registration also excludes existing unregistered writers.
+// A registered root whose gate is not open returns
 // a *Refusal. The lease is held for the process lifetime; the companion
 // does no per-unit gate check in the roots it leases.
 func AcquireWriterLease(root string) (*WriterLease, error) {

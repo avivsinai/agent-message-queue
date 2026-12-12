@@ -23,7 +23,7 @@ func runReply(args []string) error {
 // runReplyStep runs amq reply. With deliver nil it reads the body and
 // delivers. With deliver set it is a step of another command: it runs every
 // check a reply runs, reads no body and no stdin, and ends in deliver with
-// the authorized message, whose capabilities stay open while deliver runs.
+// the planned message. The multi-leg caller owns admission for all routes.
 func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	fs := flag.NewFlagSet("reply", flag.ContinueOnError)
 	common := addCommonFlags(fs)
@@ -519,12 +519,13 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 			"original_box": originalBox,
 		},
 	}
-	if err := withOutgoingAdmission(m, deliver); err != nil {
+	if deliver != nil {
+		return deliver(m)
+	}
+	if err := withOutgoingAdmission(m, nil); err != nil {
 		return err
 	}
-	if deliver == nil {
-		warnProgressReplyDoesNotClose(&originalMsg, me, kind, labels)
-	}
+	warnProgressReplyDoesNotClose(&originalMsg, me, kind, labels)
 	return nil
 }
 

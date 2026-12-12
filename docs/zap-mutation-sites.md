@@ -1,80 +1,68 @@
-# Zap portable-state mutation sites
+# Queue writes during a zap pause
 
-Reference for the Z2 zap gate: every `os.WriteFile`, `os.Rename`, `os.Remove`, `os.RemoveAll`, `os.Mkdir`, `os.MkdirAll`, `os.OpenFile(O_CREATE)` in `internal/` and `cmd/` that touches portable state, plus the fsq write primitives.
+A command takes admission for the queue family before its first portable write.
+A process that serves a queue continuously holds a writer lease. A writer
+without either gets `ZAP_UNADMITTED` from the storage guard on a registered
+queue. An unregistered queue uses the shared registration lock during writes
+so registration cannot publish a marker partway through a guarded operation.
 
-## fsq write primitives (the fence)
+A closing gate refuses new work and waits for current owners to release
+their admissions. `TestClosingGateDrainsExistingWriters` exercises the barrier.
+`TestQueueReadsRemainAvailableDuringPause` checks list, who and thread list
+against a byte snapshot.
 
-The zap gate's write fence sits in these fsq primitives. A write to a registered slot with no admission in this process is refused `ZAP_UNADMITTED`.
+## Storage
 
-| File | Primitive | Fenced | Reason |
-|---|---|---|---|
-| `internal/fsq/delivery_root.go` | `WriteFileAtomic` | YES | zapfence.Guard on the delivery root |
-| `internal/fsq/delivery_root.go` | `WriteHeartbeatFile` | YES | zapfence.Guard on the delivery root |
-| `internal/fsq/delivery_root.go` | `WriteFileExclusive` | YES | zapfence.Guard on the delivery root |
-| `internal/fsq/delivery_root.go` | `WriteFileWholeExclusive` | YES | zapfence.Guard on the delivery root |
-| `internal/fsq/delivery_root.go` | `Remove` | YES | zapfence.Guard on the delivery root |
-| `internal/fsq/delivery_root.go` | `RenameNoReplace` | YES | zapfence.Guard on the delivery root |
-| `internal/fsq/direct_child_remove.go` | `RemoveAllDirectChild` | YES | zapfence.Guard on the delivery root |
-| `internal/fsq/find.go` | `MoveNewToCur` | YES | zapfence.Guard on the claim path |
-| `internal/fsq/atomic.go` | `WriteFileAtomicFollowLinks` | NO | Takes an arbitrary directory, not a queue root; used for non-portable writes (gate files) |
+The paths below are relative to `internal/`. A pinned child or batch retains
+the queue of its original delivery root. The test column names a gate regression
+or a test of the underlying operation. A storage test alone does not exercise
+every command that uses the operation.
 
-## CLI writers (admission via `admitZapGate`)
+| File | Guarded operation | Test |
+| --- | --- | --- |
+| fsq/layout.go | Create a queue or mailbox | TestWriterReleaseRemovesAdmission |
+| fsq/create_directory_path_exclusive_unix.go | Create a session path | TestExclusiveSessionCreationChecksParent |
+| fsq/delivery_root.go | Open or create a child, create exclusively, publish an initialized child | TestSlotAddWaitsForRegisterLock |
+| fsq/delivery_root.go | Provision root directories, all mailbox leaves or one leaf through mkdirAllSynced | TestPausedQueueProtectsPinnedDescendants |
+| fsq/delivery_root.go | Atomic and streaming replacement, heartbeat, exclusive and whole-file creation | TestPausedQueueProtectsPinnedDescendants, TestCreateExclusiveFileRefusesReplacement |
+| fsq/delivery_root.go | Ledger append, remove, create lock directories and DLQ sidecars | TestDLQPurgeRemovesEnvelopeLockFile |
+| fsq/atomic.go | Create state directories before writing through a pinned root | TestWriteStateFileSyncsTheParentOfEachDirectoryItCreates |
+| fsq/direct_child_remove.go | Rename without replacement and remove a staged directory | TestMailboxCleanupRespectsPause |
+| fsq/maildir.go | Deliver to new or existing inboxes | TestQueueCommandsRespectPause, TestReplyAdmitsBothProjects |
+| fsq/find.go | Claim mail from new into cur | TestMoveNewToCur |
+| fsq/dlq.go | Quarantine and retry | TestMoveToDLQRecoversOneShotCommittedClaimSyncFailure, TestRetryFromDLQSerializesIndependentDeliveryRoots |
+| notificationattempt/ledger.go | Create receipts, append and rotate the notification journal | TestPausedRawWritersLeaveMailboxAbsent |
+| presence/presence.go | Provision and update presence or hook activity | TestPausedRawWritersLeaveMailboxAbsent |
+| agentidentity/agentidentity.go, team/team.go | Publish via the pinned mailbox or team child | TestMailboxAttachRecordsTheHarness, TestPausedQueueProtectsPinnedDescendants |
+| bridge/auth.go, bridge/xferv3/peer.go | Write identity, change trust and store or remove a peer | TestIdentityInitHonorsPause, TestPeerAddReplaceRollsTrustBackWhenStorePeerFails |
+| bridge/xferv3/put.go | Create and publish an outgoing bundle | TestDiscardRemovesOwedAndRecordsFact |
+| bridge/xferv3/ledger.go, recv.go, durable.go | Guard the receive transaction at withIDLock through staging, ledger append and rename | TestRecoverIntentWithStagePublishes |
+| bridge/xferv3/round.go, tx.go | Guard the offer page through cursor updates, refusal notes and removal of delivered items | TestSettledItemLeavesNoRefusalOrBackoff |
+| bridge/xferv3/up.go | Acknowledge an empty ledger, set backoff or discard under the receive lock | TestUpRefusesEmptyLedgerBesideMail, TestSetBackoffDoublesFromReasonedFile, TestPauseRefusesBridgeDiscard |
 
-Each command calls `admitZapGate(root)` or `zapgate.AdmitAll(source, delivery)` before its first portable-state write. The owner releases all handles before any wait.
+Path-only helpers such as `fsq.CreateNewFile` also serve non-queue files.
+The queue caller supplies the guard before creating directories or temporary
+files. Slot control files and registration markers use the registration protocol
+itself. Home preferences, upgrade staging, launchd files, logs and caches are
+outside portable mailbox state.
 
-| Command | File | Admission |
-|---|---|---|
-| `send` | `internal/cli/send.go` | `AdmitAll(source, delivery)` |
-| `reply` | `internal/cli/reply.go` | `admitZapGate(root)` |
-| `drain` | `internal/cli/drain_for_turn.go` | `admitZapGate(root)` |
-| `read` | `internal/cli/read.go` | `admitZapGate(root)` |
-| `dlq retry` | `internal/cli/dlq.go` | `admitZapGate(root)` |
-| `dlq purge` | `internal/cli/dlq.go` | `admitZapGate(root)` |
-| `cleanup` | `internal/cli/cleanup.go` | `admitZapGate(common.Root)` |
-| `dispatch` | via `runSendStep` | `admitZapGate` in send |
-| `thread settle` | `internal/cli/thread_settle.go` | `admitZapGate(root)` |
-| `instruction` | `internal/cli/instruction_lifecycle.go` | `admitZapGate(root.Base())` |
-| `init` | `internal/cli/init.go` | `admitZapGate(root)` |
-| `setup` | `internal/cli/setup.go` | `admitZapGate(state.queueRoot)` |
-| `coop init` | `internal/cli/coop.go` | `admitZapGate(queueRoot)` |
-| `coop exec` | `internal/cli/coop_exec_unix.go` | `admitZapGate(*c.rootFlag)` |
-| `launch` | `internal/cli/launch.go` | `admitZapGate(root)` |
-| `presence set` | `internal/cli/presence.go` | `admitZapGate(root)` |
-| `doctor --fix` | `internal/cli/doctor.go` | `admitZapGate(root)` |
+## Commands and companions
 
-Receipts have no mutating commands; receipts are written by `drain`/`read`/`monitor`, which already have admission.
-
-## Companion writers (writer lease via `AcquireWriterLease`)
-
-Each long-running companion holds one lifetime `LOCK_SH` on `B/meta/zap-writers.lock`. Pause tries `LOCK_EX` non-blocking before changing the gate; failure returns `WRITERS_ACTIVE`.
-
-| Binary | File | Lease |
-|---|---|---|
-| `amq-remote serve` | `cmd/amq-remote/serve.go` | `AcquireWriterLease(c.root)` |
-| `amq-remote up` | `cmd/amq-remote/up.go` | `zapgate.Admit(c.root)` |
-| `amq-bridge up` | `cmd/amq-bridge/up.go` | `AcquireWriterLease` |
-| `amq-bridge sync` | `cmd/amq-bridge/sync.go` | `AcquireWriterLease` |
-| `amq-acp host` | `cmd/amq-acp/host.go` | `AcquireWriterLease` |
-| `amq-chatwatch` | `cmd/amq-chatwatch/main.go` | `AcquireWriterLease` |
-| `amq-board` owner action | `cmd/amq-board/model_change.go` | `zapgate.Admit(base)` |
-| `amq swarm` | `internal/cli/swarm.go` | `AcquireWriterLease` |
-
-## Wake loop / coop hook (per-pass admission)
-
-The wake loop and coop hook admit per pass. A closed gate skips the pass and the process keeps running; the durable follow-up timer keeps the work pending.
-
-| Site | File | Admission |
-|---|---|---|
-| Follow-up promotion | `internal/cli/follow_up.go` | `admitZapGate(root)` per pass |
-| Coop hook presence | `internal/cli/coop_hook_seat_status.go` | `admitZapGate(root)` per pass |
-
-## Non-portable writes (not fenced)
-
-| Site | Reason |
-|---|---|
-| `internal/cli/wake_*.go` | Wake runtime files (locks, stage dirs, bridge state) |
-| `internal/cli/upgrade.go` | Temp directories for self-upgrade |
-| `internal/cli/coop_hook_stop.go` | Temp file rename for hook state |
-| `internal/cli/common.go` | `.gitignore` update (not portable state) |
-| `internal/cli/doctor_migrate_home_keepalive.go` | Home migration (not portable state) |
-| `internal/fsq/atomic.go` | Gate files, lock files (not portable state) |
+| Entry point | Admission scope | Test |
+| --- | --- | --- |
+| send, reply | Both roots through delivery, outbox and timers. Release before waiting for receipts. | TestReplyAdmitsBothProjects, TestProbeCrossProjectWaitHoldsTargetAdmission |
+| handoff | Plan both legs, admit their roots, lock the sender and check for prior deliveries | TestHandoffAdmitsBeforeLock |
+| dispatch next, thread settle | Reuse the outer admission through all sends | TestDispatchNextKeepsAdmissionThroughClaim, TestPauseWaitsForThreeSettlements |
+| drain, read, monitor | Each collection including claims, receipts and follow-ups. Monitoring waits outside admission. | TestQueueCommandsRespectPause |
+| wake, coop hook, presence set | One promotion or presence pass | TestProbeFollowUpPromotionWritesPausedRoot, TestQueueCommandsRespectPause |
+| init, session create, coop init and exec | Selected family through provisioning. Exec releases before wake startup and takes new admission to publish identity. | TestQueueCommandsRespectPause, TestCoopExecAbsentRootCreatesExclusiveQueue |
+| setup, doctor fix | Apply the selected queue changes | TestSetupWritesAuthoritativeAndPreferenceScopesThenNoOps, TestDoctorFixWakeLocksRemovesProjectStaleLocksAndKeepsUnverified |
+| launch, session resume, launch close | Reconcile or close the selected session. Trust and rebind prompts release admission and recheck it on return. | TestLaunchCloseRefusesPausedSlot |
+| cleanup | Recheck after confirmation before removal or journal changes | TestMailboxCleanupRespectsPause, TestCleanupIncompleteNativeExecution, TestCleanupLaunchJournalReportsExactTargetAndRequiresExplicitRoot |
+| dlq retry and purge | Queue changes including envelope sidecars | TestDLQPurgeRemovesEnvelopeLockFile |
+| instruction lifecycle | Publish owner evidence | TestInstructionLifecycleCLI |
+| amq-bridge identity, trust, peer, apply-file, put, enqueue, dial and discard | One local change, including trust rollback | TestIdentityInitHonorsPause, TestPauseRefusesBridgeDiscard, TestPeerPairPrintedNextStepRunsThroughDialSet |
+| amq-remote up and attach | Provision and register, release before the supervisor loop, reacquire for cleanup. Attach admits the selected mailbox. | TestUpReleasesAdmissionOnRegistryError, TestMailboxAttachRecordsTheHarness |
+| Remote events, mailbox prompts and routed replies | Destination admission before delivery or claim. A transient route failure keeps the command pending. | TestEventCursorCommitsOnlyAfterAdmittedMail, TestMailboxBindingDeliversAndEndsOnTheFinalReply, TestImportCrossProjectRepliesToCallerRoot |
+| amq-board owner action | Admit the base for team record changes | TestPausedQueueProtectsPinnedDescendants |
+| Bridge up, listen and sync, remote serve, ACP host and stdio, swarm bridge and chatwatch | Hold the family writer lease while serving. A conflicting pause returns WRITERS_ACTIVE. | TestStdioRefusesPausedQueue, TestWriterLeaseBlocksPause, TestWriterLeaseRefusesClosedGate, TestWriterReleaseRemovesAdmission |

@@ -138,6 +138,11 @@ func runDiscard(args []string) error {
 	if err != nil {
 		return err
 	}
+	admission, err := zapgate.Admit(*root)
+	if err != nil {
+		return err
+	}
+	defer admission.Release()
 	if err := xferv3.Discard(*root, peer, id); err != nil {
 		return err
 	}
