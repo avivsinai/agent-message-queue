@@ -106,11 +106,13 @@ func buildAMQTestBinary() {
 			name = "amq.exe"
 		}
 		exe := filepath.Join(dir, name)
-		build := exec.Command("go", "build", "-o", exe, "../amq")
+		// Build both binaries together so the one test that needs amq-board
+		// does not serialize a second build behind this one.
+		build := exec.Command("go", "build", "-o", dir, "../amq", ".")
 		build.Dir = amqBoardTestPackageDir()
 		build.Env = amqTestBuildEnv
 		if out, err := build.CombinedOutput(); err != nil {
-			fmt.Fprintf(os.Stderr, "build amq for tests in %s: %v: %s\n", build.Dir, err, out)
+			fmt.Fprintf(os.Stderr, "build board binaries for tests in %s: %v: %s\n", build.Dir, err, out)
 			os.Exit(1)
 		}
 		amqTestExe = exe
