@@ -118,8 +118,10 @@ func undoTeamLaunch(ctx context.Context, store board.Store, env board.Env, recor
 	if runner == nil {
 		runner = env.Run
 	}
-	if err := closeCommittedTeamLaunch(ctx, runner, env.Dir, plan.Request.Name, plan.LaunchGeneration); err != nil {
-		return teamCompensationFailure(result, store, plan.Request, err)
+	if plan.LaunchGeneration != "" {
+		if err := closeCommittedTeamLaunch(ctx, runner, env.Dir, plan.Request.Name, plan.LaunchGeneration); err != nil {
+			return teamCompensationFailure(result, store, plan.Request, err)
+		}
 	}
 	if err := removeCommittedTeamFleet(plan); err != nil {
 		return teamCompensationFailure(result, store, plan.Request, err)
@@ -128,7 +130,7 @@ func undoTeamLaunch(ctx context.Context, store board.Store, env board.Env, recor
 	if err := committedTeamRollbackIncomplete(plan, rollback); err != nil {
 		return teamCompensationFailure(result, store, plan.Request, err)
 	}
-	result.Reason = "launch undone: " + result.Reason
+	result.Reason = "launch undone: " + result.Reason + "; the session name " + plan.Request.Name + " stays used; choose a new name to start again"
 	result.Outcome = "launch undone"
 	if err := teamSaveProgress(store, q, teamCompensating, teamRefused, result, plan); err != nil {
 		return teamCompensationFailure(result, store, plan.Request, err)

@@ -168,11 +168,15 @@ points of the engineering quality bar and the complete optional
 delivery and review messages. Its Mission message ID, thread, and recipient
 are retained by the same action, so terminal replay never sends it twice.
 
-If the real child roster proves the lead is absent after launch, the action
-does not send Mission. It closes that exact launch generation, removes the
-generated fleet and only the declaration files this action created, and ends
-with `launch undone`. A failed compensation is indeterminate; retrying the same
-action resumes the close and cleanup without launching or sending Mission.
+If Apply refuses before mutation, or the real child roster proves the lead is
+absent after launch, the action does not send Mission. It closes the exact
+launch generation when one exists, removes the generated fleet and only the
+declaration files this action created, and ends with `launch undone`. The
+session name stays used; choose a new name to start again. A failed compensation
+is indeterminate; retrying the same action resumes the close and cleanup without
+launching or sending Mission. Unrelated hub-roster edits do not block that
+compensation resume. A roster read error or an uncertain Apply never triggers
+compensation. A later `mission-sent` stage never rolls back the delivered team.
 
 The shared Team record is `extensions/amq-team/teams/<name>.json`, with
 schema, repository, session, subject digest, lead, coders, and creation time.

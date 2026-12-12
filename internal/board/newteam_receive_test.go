@@ -118,6 +118,9 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 			CheckThread: "amq thread --root /scratch/example-team --id p2p/user__example-team-lead",
 		}},
 		{Name: "anonymous authority refusal", Status: 403, Want: "refusal", Answer: AnswerResult{Reason: "write authority refused"}},
+		{Name: "terminal launch undo", Status: 409, Want: "terminal", Answer: AnswerResult{
+			ActionID: actionID, Session: "example-team", Outcome: "launch undone", Reason: "launch undone; the session name example-team stays used; choose a new name",
+		}},
 	}
 	raw, err := json.Marshal(cases)
 	if err != nil {
@@ -127,7 +130,8 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 const actionID = ` + strconv.Quote(actionID) + `;
 const cases = ` + string(raw) + `;
 var pending=false,pendingChoice=null,live=true;
-var savedUncertain=false,lastText="",lastError=false,presented=null;
+var savedUncertain=false,lastText="",lastError=false,presented=null,cleared=0;
+function clearAttempt() { cleared++; }
 var nameField={value:"original"},missionField={value:"original"},repoField={value:"example"};
 var start={disabled:false,hidden:false,title:""},page={dataset:{writeToken:"fixture-writer"}};
 var missionCount={textContent:""},config={mission_max_characters:4000};
@@ -147,19 +151,21 @@ function presentChoices(value,id,choices) {
 }
 ` + "\n" + blocks + `
 for (const item of cases) {
-  savedUncertain=false;lastText="";lastError=false;presented=null;pendingChoice=null;pending=false;
+  savedUncertain=false;lastText="";lastError=false;presented=null;pendingChoice=null;pending=false;cleared=0;
   nameField.value="original";missionField.value="original";
   receiveTeam({name:"example-team"},actionID,{ok:item.Status>=200 && item.Status<300,status:item.Status,reply:item.Answer});
   update(false);
-  const actual=JSON.stringify({savedUncertain,lastText,lastError,presented,disabled:start.disabled,hidden:start.hidden});
+  const actual=JSON.stringify({savedUncertain,lastText,lastError,presented,cleared,disabled:start.disabled,hidden:start.hidden});
   if (item.Want === "success") {
     if (savedUncertain || start.disabled || start.hidden || lastError || !lastText.includes(item.Answer.id)) throw new Error(item.Name+": success was not accepted: "+actual);
   } else if (item.Want === "choice") {
     if (!presented || !start.hidden || !start.disabled || savedUncertain || lastError) throw new Error(item.Name+": native choices were not presented: "+actual);
   } else if (item.Want === "uncertain") {
     if (presented || !savedUncertain || !start.disabled || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": uncertainty was not preserved: "+actual);
+  } else if (item.Want === "terminal") {
+    if (presented || savedUncertain || start.disabled || cleared !== 1 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": terminal outcome kept the attempt locked: "+actual);
   } else {
-    if (presented || savedUncertain || start.disabled || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": anonymous refusal disabled Start: "+actual);
+    if (presented || savedUncertain || start.disabled || cleared !== 1 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": anonymous refusal disabled Start: "+actual);
   }
 }
 `

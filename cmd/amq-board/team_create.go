@@ -220,19 +220,12 @@ func makeTeamCreatePlan(request board.TeamCreateRequest, repository board.TeamRe
 	if err := teamDeclarationCheck(repository.ProjectRoot, request, fleet); err != nil {
 		return teamCreatePlan{}, err
 	}
-	records, err := team.ReadAll(store.BaseRoot)
+	present, err := team.RecordEntryExists(store.BaseRoot, request.Name)
 	if err != nil {
 		return teamCreatePlan{}, errors.New("the Team-record hub is unavailable")
 	}
-	for _, record := range records.Teams {
-		if record.Name == request.Name {
-			return teamCreatePlan{}, errors.New("team name is already used by a Team record")
-		}
-	}
-	for _, skipped := range records.Skipped {
-		if skipped.Name == request.Name+".json" {
-			return teamCreatePlan{}, errors.New("team name is already used by an unreadable Team record")
-		}
+	if present {
+		return teamCreatePlan{}, errors.New("team name is already used by a Team record")
 	}
 	rootID, err := fsq.SnapshotDeliveryRoot(store.BaseRoot)
 	if err != nil {
@@ -454,7 +447,7 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 			return teamIndeterminate(result, store, request, "action-recovery", "the saved team action cannot be continued; inspect its progress record", err)
 		}
 		pinned, err := teamBaseEnvironment(ctx, store, env)
-		if err != nil || !teamHubUnchanged(plan, store) {
+		if err != nil || saved.State != teamCompensating && !teamHubUnchanged(plan, store) {
 			return teamIndeterminate(result, store, request, "action-recovery", "the team base or its roster changed; inspect the saved action before continuing", err)
 		}
 		if saved.State != board.OwnerActionPending {
@@ -984,9 +977,18 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	if err := teamSaveProgress(store, q, teamLaunchPrepared, teamLaunchApplying, result, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "the launch apply authorization could not be saved", err)
 	}
+	record.State = teamLaunchApplying
 	applied, err := operations.apply(ctx, launchapi.ApplyRequestV1{RequestVersion: launchapi.RequestVersionV1, Prepare: request,
 		SubjectSchema: launchapi.SubjectSchemaV2, SubjectDigest: plan.SubjectDigest, Decisions: decisions})
-	if err != nil || applied.ResultVersion != launchapi.ResultVersionV1 || applied.SubjectSchema != launchapi.SubjectSchemaV2 ||
+	if applied.Disposition == launchapi.MutationDispositionNotAppliedV1 && applied.ResultVersion == launchapi.ResultVersionV1 &&
+		applied.SubjectSchema == launchapi.SubjectSchemaV2 && applied.SubjectDigest == plan.SubjectDigest && applied.Backend == plan.Launcher ||
+		err != nil && reflect.DeepEqual(applied, launchapi.ApplyResultV1{}) {
+		return undoTeamLaunch(ctx, store, env, record, q, plan, operations, "launch was refused before it was applied")
+	}
+	if err != nil {
+		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch Apply outcome is unknown; inspect its journal and session before retrying", err)
+	}
+	if applied.ResultVersion != launchapi.ResultVersionV1 || applied.SubjectSchema != launchapi.SubjectSchemaV2 ||
 		applied.SubjectDigest != plan.SubjectDigest || applied.Outcome != "applied" || applied.Disposition != launchapi.MutationDispositionCommittedV1 || applied.Backend != plan.Launcher ||
 		!teamRosterMatches(plan, applied.Roster) {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "launch apply did not confirm a committed result; inspect its journal and session before retrying", err)
@@ -1116,14 +1118,14 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 		return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but the authenticated team session cannot be verified", err)
 	}
 	lead := plan.Request.Name + "-lead"
-	declarations := roster.For(plan.SessionRoot, store.BaseRoot)
-	if declarations.Err() != nil {
-		return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but the real child roster cannot be read; inspect setup and launch before sending Mission", declarations.Err())
-	}
-	if !declarations.AnyPresent() || !declarations.Declares(lead) {
-		return undoTeamLaunch(ctx, store, env, record, q, plan, operations, "the team lead is absent from the real child roster")
-	}
 	if record.State == teamApplied {
+		declarations := roster.For(plan.SessionRoot, store.BaseRoot)
+		if declarations.Err() != nil {
+			return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but the real child roster cannot be read; inspect setup and launch before sending Mission", declarations.Err())
+		}
+		if !declarations.AnyPresent() || !declarations.Declares(lead) {
+			return undoTeamLaunch(ctx, store, env, record, q, plan, operations, "the team lead is absent from the real child roster")
+		}
 		if !teamHubUnchanged(plan, store) {
 			return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but the hub roster changed; inspect the session before sending Mission", nil)
 		}

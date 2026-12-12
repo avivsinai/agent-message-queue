@@ -614,6 +614,7 @@
       var reply = outcome.reply;
       if (reply && !reply.action_id && outcome.status >= 400 && outcome.status < 500 && reply.reason) {
         pendingChoice = null; renderChoices();
+        clearAttempt(value);
         showResult("Could not start the team: " + reply.reason, true);
         return;
       }
@@ -638,7 +639,7 @@
         return;
       }
       pendingChoice = null; renderChoices();
-      if (reply.reason) { showResult("Could not start the team: " + reply.reason, true); return; }
+      if (reply.reason) { clearAttempt(value); showResult("Could not start the team: " + reply.reason, true); return; }
       markUncertain(value, id, "The team action result was not confirmed. Inspect its saved action.");
     }
     async function chooseDecision(index, decision) {

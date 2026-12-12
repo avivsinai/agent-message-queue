@@ -19,7 +19,7 @@ import (
 )
 
 func TestTeamCreateRefusesTeamRecordCollisionBeforeMutation(t *testing.T) {
-	for _, state := range []string{"open", "closed", "corrupt"} {
+	for _, state := range []string{"open", "closed", "corrupt", "extra-field", "other-schema", "empty", "directory"} {
 		t.Run(state, func(t *testing.T) {
 			f, q, request, _ := realTeamRecoveryFixture(t)
 			record := team.Record{
@@ -46,10 +46,33 @@ func TestTeamCreateRefusesTeamRecordCollisionBeforeMutation(t *testing.T) {
 				if err := os.WriteFile(recordPath, []byte("{"), 0o600); err != nil {
 					t.Fatal(err)
 				}
+			case "extra-field":
+				if err := os.WriteFile(recordPath, []byte(`{"schema":1,"name":"recovery-team","repo":"/x","session":"recovery-team","state":"open","lead":{"handle":"recovery-team-lead","program":"claude","worktree":"/x"},"coders":[],"created_utc":"2026-01-01T00:00:00Z","future":1}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "other-schema":
+				if err := os.WriteFile(recordPath, []byte(`{"schema":99,"name":"recovery-team"}`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "empty":
+				if err := os.WriteFile(recordPath, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "directory":
+				if err := os.Remove(recordPath); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Mkdir(recordPath, 0o700); err != nil {
+					t.Fatal(err)
+				}
 			}
-			before, err := os.ReadFile(recordPath)
-			if err != nil {
-				t.Fatal(err)
+			var before []byte
+			if state != "directory" {
+				var err error
+				before, err = os.ReadFile(recordPath)
+				if err != nil {
+					t.Fatal(err)
+				}
 			}
 			applyCalls := 0
 			operations := newTeamTestOperations(t, f.base, false, &applyCalls)
@@ -73,8 +96,12 @@ func TestTeamCreateRefusesTeamRecordCollisionBeforeMutation(t *testing.T) {
 					t.Fatalf("collision created %s: %v", name, err)
 				}
 			}
-			after, err := os.ReadFile(recordPath)
-			if err != nil || !bytes.Equal(before, after) {
+			if state == "directory" {
+				info, err := os.Stat(recordPath)
+				if err != nil || !info.IsDir() {
+					t.Fatalf("collision replaced the record directory: %v", err)
+				}
+			} else if after, err := os.ReadFile(recordPath); err != nil || !bytes.Equal(before, after) {
 				t.Fatalf("collision rewrote the existing record: %v", err)
 			}
 			if applyCalls != 0 || missionCalls != 0 {
@@ -235,6 +262,24 @@ func TestTeamCreateRetriesFailedLaunchUndo(t *testing.T) {
 		t.Fatalf("failed close removed the fleet before cleanup: %v", err)
 	}
 	closeRunner.errs = nil
+	hubConfig, err := config.LoadConfig(filepath.Join(f.base, "meta", "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubConfig.Agents = append(hubConfig.Agents, "unrelated-seat")
+	identity, err := fsq.SnapshotDeliveryRoot(f.base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubRoot, err := fsq.OpenDeliveryRoot(f.base, identity)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := config.WriteConfigOn(hubRoot, hubConfig, true); err != nil {
+		_ = hubRoot.Close()
+		t.Fatal(err)
+	}
+	_ = hubRoot.Close()
 	result = submitTeamCreate(t.Context(), f.store, f.env, f.state, q, operations, func(context.Context) bool { return true })
 	if result.Indeterminate || result.Outcome != "launch undone" || len(closeRunner.calls) != 3 {
 		t.Fatalf("resumed compensation = %+v, close calls=%v", result, closeRunner.calls)
