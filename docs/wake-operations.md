@@ -1002,7 +1002,13 @@ same hold rules as above; a pi marker older than 10 minutes reads as
 closed. A session start or shutdown also removes
 the marker. The extension is the only writer of a pi agent's marker and
 removes only a marker it wrote. The guard runs only when the AMQ pi
-extension is loaded; without it pi gets the plain doorbell.
+extension is loaded; without it pi gets the plain doorbell. The marker
+carries its process, session generation and prompt ID. Fresh bridge liveness
+publishes the open-prompt count. `doctor --ops` retains an aged prompt as
+`unconfirmed` only while the same live process and generation report an open
+prompt; a closed prompt or replacement generation reads `none`. This
+diagnosis does not change the 10-minute delivery hold or 15-minute reminder
+bound.
 
 ## Live settings
 

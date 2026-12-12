@@ -174,6 +174,59 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 	}
 	now := time.Now()
 
+	// agent-message-queue-cl2z: a long pi prompt retained its old none state
+	// after a cold doctor start because its marker had no process identity.
+	t.Run("a matching old pi prompt stays flagged after the marker bound", func(t *testing.T) {
+		root := seed(t)
+		seat(t, root, "pi1", harness.Pi)
+		now := time.Now().UTC()
+		old := now.Add(-2 * time.Hour)
+		generation := "same-generation"
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: old.Format(time.RFC3339)}, old)
+		writeLiveness := func(gen string, openPrompts int, processStart ...string) {
+			start := ""
+			if len(processStart) > 0 {
+				start = processStart[0]
+			}
+			dir := filepath.Join(root, "agents", "pi1", "extensions", "pi-bridge")
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			body, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "pid": os.Getpid(), "process_start": start, "session_generation": gen, "surface": "tui", "bridge_revision": 9, "doorbell": true, "open_prompts": openPrompts})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "bridge.liveness"), body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		writeLiveness(generation, 1)
+		freshTime := time.Now().UTC()
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: freshTime.Format(time.RFC3339)}, freshTime)
+		fresh := dialogOf(t, root, "pi1")
+		if fresh.State != dialogStateOpen || fresh.PromptID != "01234567-89ab-cdef-0123-456789abcdef" {
+			t.Fatalf("fresh pi dialog = %+v, want open prompt with its id", fresh)
+		}
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: old.Format(time.RFC3339)}, old)
+		d := dialogOf(t, root, "pi1")
+		if d.State != dialogStateUnconfirmed || d.Harness != harness.Pi || d.What != "select" || d.PromptID != "01234567-89ab-cdef-0123-456789abcdef" {
+			t.Fatalf("matching cold-start pi dialog = %+v, want retained unconfirmed prompt", d)
+		}
+		writeLiveness("replacement-generation", 1)
+		if d = dialogOf(t, root, "pi1"); d == nil || d.State != dialogStateNone {
+			t.Fatalf("replacement generation dialog = %+v, want none", d)
+		}
+		writeLiveness(generation, 1, "replacement-process")
+		if d = dialogOf(t, root, "pi1"); d == nil || d.State != dialogStateNone {
+			t.Fatalf("replacement process dialog = %+v, want none", d)
+		}
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: old.Format(time.RFC3339)}, old)
+		writeLiveness(generation, 0)
+		if d = dialogOf(t, root, "pi1"); d == nil || d.State != dialogStateNone {
+			t.Fatalf("closed prompt dialog = %+v, want none", d)
+		}
+	})
+
 	t.Run("a pi prompt with an other identity uses its live bridge", func(t *testing.T) {
 		root := seed(t)
 		// The field seat's discovery record says other; its rev-9 bridge

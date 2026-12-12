@@ -401,9 +401,15 @@ test("an open extension prompt holds the wake doorbell until it ends", async () 
 	assert.equal(opened.event, "ui_prompt");
 	assert.equal(opened.harness, "pi");
 	assert.equal(opened.kind, "confirm");
+	assert.equal(opened.pid, process.pid);
+	assert.equal(opened.session_generation, h.generation());
+	assert.match(opened.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 	assert.equal(fs.statSync(marker).mode & 0o777, 0o600);
+	const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
+	assert.equal(live.open_prompts, 1);
 	await h.emit("ui_prompt_end", { reason: "ui_prompt", kind: "confirm", title: "Run it?" });
 	assert.equal(fs.existsSync(marker), false);
+	assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).open_prompts, 0);
 	await h.done();
 });
 
@@ -681,8 +687,29 @@ test("a prompt opened while serving closes its marker after the pi is displaced"
 		fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify(other));
 		await h.waitFor(() => h.notices.length === 1);
 		assert.match(h.notices[0], /no longer serves Buzz requests/);
+		const before = fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8");
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Another prompt" });
+		assert.equal(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"), before);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		assert.equal(fs.existsSync(marker), false);
+		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).session_generation, "other-generation");
+	} finally {
+		await h.done();
+	}
+});
+
+// Review of cl2z: a foreign generation before the next heartbeat must not be overwritten by prompt publication.
+test("a prompt opened before displacement is observed preserves the other generation's liveness", async () => {
+	const h = harness();
+	await h.start();
+	try {
+		const live = path.join(h.dir, "bridge.liveness");
+		const other = { protocol: "amq:pi-bridge:v1", live: true, at: new Date().toISOString(), pid: 4242, surface: "tui", session_generation: "other-generation", bridge_revision: 4 };
+		fs.writeFileSync(live, JSON.stringify(other));
+		const before = fs.readFileSync(live, "utf8");
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Run it?" });
+		assert.equal(fs.readFileSync(live, "utf8"), before);
 	} finally {
 		await h.done();
 	}
@@ -722,7 +749,10 @@ test("a pi that takes over during its own open prompt holds the doorbell for it"
 		fs.writeFileSync(live, JSON.stringify({ ...other, live: false })); // the holder exits
 		for (let i = 0; i < 150 && h.notices.length < 2; i++) await new Promise((r) => setTimeout(r, 20));
 		assert.equal(h.notices[1], "amq-bridge now serves Buzz requests.");
-		assert.equal(JSON.parse(fs.readFileSync(marker, "utf8")).kind, "confirm");
+		const restored = JSON.parse(fs.readFileSync(marker, "utf8"));
+		assert.equal(restored.kind, "confirm");
+		assert.equal(restored.session_generation, h.generation());
+		assert.equal(JSON.parse(fs.readFileSync(live, "utf8")).open_prompts, 1);
 	} finally {
 		await h.done();
 	}
@@ -1160,7 +1190,7 @@ test("a host application's identity and delivery run a request without AM_ROOT o
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
 		assert.equal(live.upgrade, "update the host application");
-		assert.equal(live.bridge_revision, 11);
+		assert.equal(live.bridge_revision, 12);
 		assert.equal("urgent_steer" in live, false);
 		assert.equal("session_file" in live, false);
 
@@ -2896,7 +2926,7 @@ test("liveness publishes session_file when getSessionFile returns an absolute pa
 	await h.start();
 	try {
 		const live = JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"));
-		assert.equal(live.bridge_revision, 11);
+		assert.equal(live.bridge_revision, 12);
 		assert.equal(live.session_file, sessionFile);
 
 		sessionFile = "relative/path.jsonl";
