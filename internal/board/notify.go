@@ -181,9 +181,11 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		// report.Err and emits no board_stale. But silence must not be
 		// unbounded: if consecutive read timeouts persist past cfg.StaleAfter
 		// (a stuck lock or broken store that no other path reports), the floor
-		// reports board_stale once naming read_timeout, then resets the streak
-		// as soon as a pass reads cleanly. Genuine staleness (an absent,
-		// corrupt, or partly replaced snapshot) still reports board_stale.
+		// reports board_stale naming read_timeout. The delivered ledger
+		// deduplicates it (retrying a failed send, suppressing a repeat once
+		// delivered, pruning on clean recovery), and the streak resets as soon
+		// as a pass reads cleanly. Genuine staleness (an absent, corrupt, or
+		// partly replaced snapshot) still reports board_stale.
 		readTimedOut := errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, context.Canceled)
 		now := time.Now()
 		if plan.Now != nil {
@@ -192,7 +194,10 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		// Reset the consecutive-timeout streak on a clean read.
 		if plan.Obligations != nil && readErr == nil {
 			plan.Obligations.readTimeoutSince = time.Time{}
-			plan.Obligations.readTimeoutAlerted = false
+		}
+		staleAfter := plan.Config.StaleAfter
+		if staleAfter <= 0 {
+			staleAfter = DefaultConfig().StaleAfter
 		}
 		stale := readErr != nil || report.Err != nil
 		problems := slices.Clone(report.Problems)
@@ -203,14 +208,14 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			if readTimedOut {
 				// Timeout: deliver nothing and emit no board_stale while the
-				// streak is within the stale bound. Past the bound, alert once.
+				// streak is within the stale bound. Past the bound, surface
+				// board_stale and let the delivered ledger deduplicate it.
 				problems = nil
 				if plan.Obligations != nil {
 					if plan.Obligations.readTimeoutSince.IsZero() {
 						plan.Obligations.readTimeoutSince = now
 					}
-					if now.Sub(plan.Obligations.readTimeoutSince) > plan.Config.StaleAfter && !plan.Obligations.readTimeoutAlerted {
-						plan.Obligations.readTimeoutAlerted = true
+					if now.Sub(plan.Obligations.readTimeoutSince) > staleAfter {
 						problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot reads kept timing out (read_timeout) past the stale bound; run amq-board sync."}}
 					}
 				}

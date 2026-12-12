@@ -451,10 +451,10 @@ type ObligationState struct {
 	heldCollector    func(obligations []*thread.Obligation, msgByID map[string]*Message, comp []threadKey, loaded map[threadKey][]Message)
 	// readTimeoutSince is the start of the current consecutive snapshot
 	// read-timeout streak (zero when the last pass read cleanly). When the
-	// streak exceeds Config.StaleAfter the floor reports board_stale once
-	// (readTimeoutAlerted) instead of staying silent forever on a stuck store.
-	readTimeoutSince   time.Time
-	readTimeoutAlerted bool
+	// streak exceeds Config.StaleAfter the floor reports board_stale
+	// (read_timeout); the delivered ledger deduplicates the alert and prunes
+	// it on clean recovery, so a stuck store never stays dark.
+	readTimeoutSince time.Time
 }
 
 // NewObligationState returns an empty incremental obligation state for one
@@ -478,7 +478,6 @@ func (o *ObligationState) reset() {
 	o.reviewRefThreads = map[string]map[threadKey]struct{}{}
 	o.latestDirect = map[directPair]time.Time{}
 	o.readTimeoutSince = time.Time{}
-	o.readTimeoutAlerted = false
 }
 
 func (o *ObligationState) ensureMaps() {

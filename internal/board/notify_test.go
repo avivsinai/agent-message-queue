@@ -580,10 +580,11 @@ func TestNotifyReadTimeoutIsNotBoardStale(t *testing.T) {
 	}
 }
 
-// Regression (bs6a, agy R2): a transient read timeout stays silent, but
-// consecutive read timeouts that persist past cfg.StaleAfter must report
-// board_stale once (read_timeout) to the lead instead of staying dark forever
-// on a stuck store, and the streak must reset on a clean read.
+// Regression (bs6a): a transient read timeout stays silent, but consecutive
+// read timeouts that persist past cfg.StaleAfter must report board_stale
+// (read_timeout) instead of staying dark forever on a stuck store. The
+// delivered ledger deduplicates the alert: a failed send is retried, a
+// delivered alert is not repeated, and a clean read resets the streak.
 func TestNotifySustainedReadTimeoutReportsBoardStale(t *testing.T) {
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	plan.Obligations = NewObligationState()
@@ -600,7 +601,7 @@ func TestNotifySustainedReadTimeoutReportsBoardStale(t *testing.T) {
 		return Notify(ctx, plan)
 	}
 	// board_stale is delivered, not exposed in report.Problems (which is nil on
-	// a timed-out pass), so assert on the actual lead notification body.
+	// a timed-out pass), so assert on the actual notification bodies.
 	boardStaleCalls := func() int {
 		n := 0
 		for _, c := range r.calls {
@@ -627,27 +628,51 @@ func TestNotifySustainedReadTimeoutReportsBoardStale(t *testing.T) {
 		t.Fatalf("pass2 within stale age alerted: calls=%+v", r.calls)
 	}
 
-	// Advance past StaleAfter: board_stale reported once to the recipients.
+	// Pass 3 past StaleAfter with the lead send failing: both sends are
+	// attempted, but only alt's success is recorded in the delivered ledger, so
+	// the failed lead send retries on a later pass.
 	now = base.Add(plan.Config.StaleAfter + time.Minute)
+	r.failTo = "lead"
 	run()
-	if boardStaleCalls() != len(plan.Recipients) {
-		t.Fatalf("pass3 past stale age did not report board_stale to each recipient once: calls=%+v", r.calls)
+	if boardStaleCalls() != 2 {
+		t.Fatalf("pass3 did not attempt board_stale to both recipients: calls=%+v", r.calls)
 	}
-	if r.calls[0].argv[5] != "lead" {
-		t.Fatalf("sustained timeout notified %q first, want lead: %+v", r.calls[0].argv[5], r.calls)
+	delivered, err := plan.Store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leadPair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead")
+	altPair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "alt")
+	if _, ok := delivered[leadPair]; ok {
+		t.Fatalf("failed lead send was recorded as delivered: %+v", delivered)
+	}
+	if _, ok := delivered[altPair]; !ok {
+		t.Fatalf("successful alt send was not recorded: %+v", delivered)
 	}
 
-	// Pass 4 past the bound: alerted once per streak, not re-alerted.
+	// Pass 4 past the bound with the send recovered: only the failed lead send
+	// is retried (alt is already delivered and suppressed by the ledger).
 	now = base.Add(plan.Config.StaleAfter + 2*time.Minute)
+	r.failTo = ""
 	run()
-	if boardStaleCalls() != len(plan.Recipients) || len(r.calls) != len(plan.Recipients) {
-		t.Fatalf("pass4 re-alerted past stale age: calls=%+v", r.calls)
+	if boardStaleCalls() != 3 {
+		t.Fatalf("pass4 did not retry exactly the failed lead send: calls=%+v", r.calls)
+	}
+	if r.calls[2].argv[5] != "lead" {
+		t.Fatalf("pass4 retried %q, want lead: %+v", r.calls[2].argv[5], r.calls)
+	}
+
+	// Pass 5 past the bound: both delivered, so no new alert.
+	now = base.Add(plan.Config.StaleAfter + 3*time.Minute)
+	run()
+	if boardStaleCalls() != 3 || len(r.calls) != 3 {
+		t.Fatalf("pass5 re-alerted after delivery: calls=%+v", r.calls)
 	}
 
 	// A clean read resets the streak.
 	Notify(context.Background(), plan)
-	if !plan.Obligations.readTimeoutSince.IsZero() || plan.Obligations.readTimeoutAlerted {
-		t.Fatalf("clean read did not reset the timeout streak: since=%v alerted=%v", plan.Obligations.readTimeoutSince, plan.Obligations.readTimeoutAlerted)
+	if !plan.Obligations.readTimeoutSince.IsZero() {
+		t.Fatalf("clean read did not reset the timeout streak: since=%v", plan.Obligations.readTimeoutSince)
 	}
 }
 
