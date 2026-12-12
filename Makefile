@@ -102,10 +102,17 @@ contract-check:
 		bash scripts/check-keepalive-amq-contract.sh "$$candidate_dir/amq"
 
 # Skill integrity: skills/ is canonical; .claude, .agents, and .grok skills are symlinks.
-# The negative fixture must run first so a fail-open checker cannot hide behind a later live pass.
+# Negative fixtures run first so fail-open checkers cannot hide behind a later live pass.
 check-skills:
 	@bash scripts/test_check_skills.sh
+	@python3 scripts/test_check_skill_commands.py
 	@bash scripts/check-skills.sh
+	@set -eu; \
+		tmp_dir="$$(mktemp -d "$${TMPDIR:-/tmp}/amq-skill-commands.XXXXXX")"; \
+		trap 'rm -rf "$$tmp_dir"' EXIT; \
+		go build -o "$$tmp_dir/amq" ./cmd/amq; \
+		go build -o "$$tmp_dir/amq-board" ./cmd/amq-board; \
+		python3 scripts/check-skill-commands.py --root . --amq "$$tmp_dir/amq" --amq-board "$$tmp_dir/amq-board"
 
 # Board scripts build no markup or event handler from a string. View
 # partials carry no inline code: escaping stays in html/template.
