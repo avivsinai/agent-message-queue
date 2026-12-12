@@ -397,7 +397,10 @@ func TestExternalAnswerNoticeRefusesSymlinkedLock(t *testing.T) {
 	if err := os.Symlink(target, filepath.Join(dir, "answer-notice.lock")); err != nil {
 		t.Fatal(err)
 	}
-	f.s.notifyExternalAnswer(machineChanA, dir, req.ID)
+	logged := captureStderr(t, func() { f.s.notifyExternalAnswer(machineChanA, dir, req.ID) })
+	if !strings.Contains(logged, "machine agent: external approval notice lock:") {
+		t.Fatalf("missing lock failure log: %q", logged)
+	}
 	if keys := sender.sentKeys(); len(keys) != 0 {
 		t.Fatalf("symlinked lock allowed sends: %v", keys)
 	}
