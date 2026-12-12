@@ -492,22 +492,24 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 				}
 			case "beadsRetired":
 				// Live shape: two beads namespaces both held item id t-go, but the
-				// second store was retired (its facts are Missing, so its task is
-				// SourceMissing). A retired task is historical, not a current
-				// binding target, so the bare ref must resolve to only the active
-				// task and approve rather than stay ambiguous.
+				// second store was retired (its alias fact is Missing). A retired
+				// alias is historical, not a current binding target, so the bare ref
+				// must resolve to only the active task and approve rather than stay
+				// ambiguous. Retirement is per-alias, so mark the fact Missing.
 				state.Tasks = map[string]Task{
 					"task-a": {ID: "task-a", Aliases: []string{"beads:/work/one/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
-					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, SourceMissing: true, Fact: Item{State: StateDone, UpdatedAt: created}},
+					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
 				}
+				state.Facts = map[string]AliasFact{"beads:/work/two/.beads:t-go": {Alias: "beads:/work/two/.beads:t-go", Missing: true}}
 			case "beadsRetiredOnly":
 				// Historical-only edge: a single retired task holds the bare id and
 				// no active task does. The bare ref still resolves to that one
 				// historical task (unambiguous), so it must approve rather than drop
 				// the binding.
 				state.Tasks = map[string]Task{
-					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, SourceMissing: true, Fact: Item{State: StateDone, UpdatedAt: created}},
+					"task-b": {ID: "task-b", Aliases: []string{"beads:/work/two/.beads:t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}},
 				}
+				state.Facts = map[string]AliasFact{"beads:/work/two/.beads:t-go": {Alias: "beads:/work/two/.beads:t-go", Missing: true}}
 			case "duplicate", "conflict":
 				q, r := state.Messages["models#req-go"], state.Messages["models#resp-go"]
 				q.Key, q.ID = "models#q2", "q2"

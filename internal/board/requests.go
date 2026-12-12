@@ -268,12 +268,14 @@ func newRequestIndex(s Snapshot) requestIndex {
 	// project, so it is consulted only for local requests; a foreign request
 	// must never bind a local task through it. Two active local beads stores
 	// holding the same item id both map here, which keeps the bare ref ambiguous
-	// rather than picking the wrong task. A retired task (its beads facts are
-	// Missing, so SourceMissing is set) no longer actively holds the item id, so
-	// it must not make an active task's bare ref ambiguous; but a bare id held
-	// only by retired tasks is still historical evidence, so it resolves to the
-	// retired tasks (one binds, several stay ambiguous). Active tasks win over
-	// retired ones for the same bare id.
+	// rather than picking the wrong task. Retirement is per-alias, not per-task:
+	// a task can hold a current authority and a retired secondary bead, or a
+	// retired authority and a current secondary bead, so the Missing flag of the
+	// specific alias's fact (s.Facts[alias].Missing) decides whether that alias
+	// actively holds the item id. An active alias must not be made ambiguous by
+	// a retired alias for the same item id; but a bare id held only by retired
+	// aliases is still historical evidence, so it resolves to them (one binds,
+	// several stay ambiguous). Active aliases win over retired ones.
 	bareBeadRefs := make(map[string][]string)
 	retiredBeadRefs := make(map[string][]string)
 	for id, task := range s.Tasks {
@@ -284,7 +286,7 @@ func newRequestIndex(s Snapshot) requestIndex {
 			for _, alias := range task.Aliases {
 				tasksByRef[alias] = append(tasksByRef[alias], id)
 				if bare, ok := bareBeadItemID(alias); ok {
-					if task.SourceMissing {
+					if s.Facts[alias].Missing {
 						retiredBeadRefs[bare] = append(retiredBeadRefs[bare], id)
 					} else {
 						bareBeadRefs[bare] = append(bareBeadRefs[bare], id)
