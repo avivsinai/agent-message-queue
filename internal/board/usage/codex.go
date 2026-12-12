@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/usage"
 )
@@ -375,6 +376,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 		scanFrom = data.resumeFrom(f, previous, b)
 		read.samples, read.prompts = slices.Clip(read.samples), slices.Clip(read.prompts)
 	}
+	var intern stringInterner
 	for {
 		baselineMissing := false
 		before := b.bytes
@@ -388,9 +390,9 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 			}
 			var turn codexTurn
 			if bytes.Contains(raw, codexKeys[1]) && json.Unmarshal(raw, &turn) == nil && turn.Type == "turn_context" {
-				read.turn = turn.Payload.TurnID
+				read.turn = intern.intern(turn.Payload.TurnID)
 				if turn.Payload.Model != "" {
-					read.model = turn.Payload.Model
+					read.model = intern.intern(turn.Payload.Model)
 				}
 				return true
 			}
@@ -403,9 +405,15 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 						if model == "" {
 							model = read.model
 						}
+						c := r.Usage.counts()
 						read.samples = append(read.samples, codexSample{
-							event: event{at: req.Timestamp, model: model, prompt: r.Usage.In, Counts: r.Usage.counts()},
-							owner: r.Thread, response: r.Response, turn: r.Turn, provider: read.provider, remote: read.remote,
+							model:    intern.intern(model),
+							owner:    intern.intern(r.Thread),
+							response: r.Response,
+							turn:     intern.intern(r.Turn),
+							at:       req.Timestamp.UnixNano(),
+							prompt:   r.Usage.In,
+							counts:   [4]int64{c.In, c.CacheRead, c.CacheWrite, c.Out},
 						})
 						if !req.Timestamp.Before(since) {
 							data.window.include(req.Timestamp)
@@ -428,7 +436,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 				data.window.include(tc.Timestamp)
 				return false
 			}
-			read.count(tc, since, &data.window)
+			read.count(tc, since, &data.window, &intern)
 			return true
 		})
 		if baselineMissing {
@@ -438,6 +446,8 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 			continue
 		}
 		read.fromStart = off == 0
+		read.samples = shrinkSlice(read.samples)
+		read.prompts = shrinkSlice(read.prompts)
 		// Checkpointed per-file evidence is bounded independently of the
 		// report count; resumptions merge later observations into it.
 		read.limitObservations = newestLimitObservations(read.limitObservations)
@@ -454,7 +464,7 @@ func readRollout(f *os.File, since time.Time, eligible Eligible, b *budget, prev
 	}
 }
 
-func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWindow) {
+func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWindow, intern *stringInterner) {
 	cur := *tc.Payload.Info.Total
 	if read.hasTotal && cur.Total <= read.last.Total {
 		return
@@ -465,27 +475,68 @@ func (read *codexFile) count(tc codexTokenCount, since time.Time, window *readWi
 	if tc.Payload.Info.Last != nil {
 		last = *tc.Payload.Info.Last
 	}
-	ev := event{at: tc.Timestamp, model: read.model, prompt: last.In, Counts: delta.counts()}
+	c := delta.counts()
+	var incIn int64
 	if delta.In != last.In {
-		ev.incrementInput = delta.In
+		incIn = delta.In
 	}
 	turn := tc.Payload.TurnID
 	if turn == "" {
 		turn = read.turn
 	}
-	read.samples = append(read.samples, codexSample{event: ev, total: cur, last: last, turn: turn, provider: read.provider, remote: read.remote})
+	read.samples = append(read.samples, codexSample{
+		model:          intern.intern(read.model),
+		turn:           intern.intern(turn),
+		at:             tc.Timestamp.UnixNano(),
+		prompt:         last.In,
+		incrementInput: incIn,
+		counts:         [4]int64{c.In, c.CacheRead, c.CacheWrite, c.Out},
+		legacy:         &codexLegacy{total: cur, last: last},
+	})
 	if !tc.Timestamp.Before(since) {
 		window.include(tc.Timestamp)
 	}
 }
 
+type codexLegacy struct {
+	total, last codexUsage
+}
+
 // A sample is either an identified API response or an increase in the
 // legacy thread counters. The raw evidence survives an append checkpoint.
 type codexSample struct {
-	event
-	owner, response, turn string
-	provider, remote      string
-	total, last           codexUsage
+	model, owner, response, turn string
+	at                           int64
+	prompt, incrementInput       int64
+	counts                       [4]int64 // In, CacheRead, CacheWrite, Out
+	legacy                       *codexLegacy
+}
+
+func (s codexSample) toEvent() event {
+	return event{
+		at:             time.Unix(0, s.at).UTC(),
+		model:          s.model,
+		prompt:         s.prompt,
+		incrementInput: s.incrementInput,
+		Counts: Counts{
+			In:         s.counts[0],
+			CacheRead:  s.counts[1],
+			CacheWrite: s.counts[2],
+			Out:        s.counts[3],
+		},
+	}
+}
+
+func (r codexFile) cacheBytes() int64 {
+	n := int64(cap(r.samples))*int64(unsafe.Sizeof(codexSample{})) +
+		int64(cap(r.prompts))*int64(unsafe.Sizeof(prompt{}))
+	for _, s := range r.samples {
+		n += int64(len(s.response))
+		if s.legacy != nil {
+			n += int64(unsafe.Sizeof(codexLegacy{}))
+		}
+	}
+	return n
 }
 
 func (u codexUsage) counts() Counts {
@@ -557,7 +608,7 @@ func (h *codexHistory) index(f codexFile, step *codexStep) {
 			requestTurns[row.turn] = true
 		}
 		key := codexRequestID{row.owner, row.response}
-		if old := h.requests[key]; row.owner == f.id && (old == nil || row.at.Before(old.at)) {
+		if old := h.requests[key]; row.owner == f.id && (old == nil || row.at < old.at) {
 			h.requests[key] = row
 		}
 	}
@@ -566,7 +617,7 @@ func (h *codexHistory) index(f codexFile, step *codexStep) {
 		if row.response != "" {
 			continue
 		}
-		edge := codexEdge{step, row.total, row.last, row.turn}
+		edge := codexEdge{step, row.legacy.total, row.legacy.last, row.turn}
 		next := h.edges[edge]
 		if next == nil {
 			next = &codexStep{}
@@ -577,7 +628,7 @@ func (h *codexHistory) index(f codexFile, step *codexStep) {
 		} else if step.next != next {
 			step.diverged = true
 		}
-		if next.first == nil || row.at.Before(next.first.at) {
+		if next.first == nil || row.at < next.first.at {
 			next.first = row
 		}
 		next.mirrored = next.mirrored || requestTurns[row.turn]
@@ -597,16 +648,16 @@ func (h *codexHistory) collect(f codexFile, step *codexStep, session *Session, s
 	conflicting := false
 	for i := range f.samples {
 		row := &f.samples[i]
-		ev := row.event
+		ev := row.toEvent()
 		if row.response != "" {
 			if h.requests[codexRequestID{row.owner, row.response}] != row {
 				continue
 			}
 		} else {
 			conflicting = conflicting || step.diverged
-			step = h.edges[codexEdge{step, row.total, row.last, row.turn}]
+			step = h.edges[codexEdge{step, row.legacy.total, row.legacy.last, row.turn}]
 			if parent != nil {
-				next := h.edges[codexEdge{parent, row.total, row.last, row.turn}]
+				next := h.edges[codexEdge{parent, row.legacy.total, row.legacy.last, row.turn}]
 				// After a verified shared prefix, a divergence is local
 				// when the parent's next step or its end was actually read.
 				unresolved = parent.first == nil || parent.next == nil && !parent.complete
@@ -624,7 +675,7 @@ func (h *codexHistory) collect(f codexFile, step *codexStep, session *Session, s
 		}
 		if !ev.at.Before(since) {
 			session.events = append(session.events, ev)
-			id := sessionIdentity{provider: row.provider, remoteKey: row.remote}
+			id := sessionIdentity{provider: f.provider, remoteKey: f.remote}
 			attrs.events = append(attrs.events, id)
 		}
 	}

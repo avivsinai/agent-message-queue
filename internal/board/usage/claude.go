@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 )
@@ -227,11 +228,27 @@ func identifySessions(home string, originals []Session, identities sessionAttrib
 		parts := make(map[sessionIdentity][]event)
 		var carrier sessionIdentity
 		var earliest time.Time
-		for j, ev := range orig.events {
-			id := a.events[j]
-			parts[id] = append(parts[id], ev)
-			if j == 0 || ev.at.Before(earliest) || ev.at.Equal(earliest) && compareIdentity(id, carrier) < 0 {
-				carrier, earliest = id, ev.at
+		singleIdentity := len(orig.events) > 0
+		if singleIdentity {
+			firstID := a.events[0]
+			for j := 1; j < len(orig.events); j++ {
+				if a.events[j] != firstID {
+					singleIdentity = false
+					break
+				}
+			}
+			if singleIdentity {
+				carrier = firstID
+				parts[firstID] = orig.events
+			}
+		}
+		if !singleIdentity {
+			for j, ev := range orig.events {
+				id := a.events[j]
+				parts[id] = append(parts[id], ev)
+				if j == 0 || ev.at.Before(earliest) || ev.at.Equal(earliest) && compareIdentity(id, carrier) < 0 {
+					carrier, earliest = id, ev.at
+				}
 			}
 		}
 		if len(parts) == 0 && (len(orig.prompts) > 0 || orig.Unknown != "") {
@@ -293,7 +310,6 @@ type claudeFact struct {
 	id, message, response, unknown string
 	request                        string
 	remote, org                    string
-	identity                       sessionIdentity
 	at                             time.Time
 	class                          promptClass
 	spend                          event
@@ -301,31 +317,114 @@ type claudeFact struct {
 	unsupportedUsage               bool
 }
 
+type claudeRowExtra struct {
+	unknown string
+	reached *Limit
+}
+
+// claudeRow is the compact cached representation of a parsed Claude transcript
+// row. Rare diagnostics (unverified version, quota rejection) live behind extra
+// and repeated identifiers are interned per file.
+type claudeRow struct {
+	id        string
+	message   string
+	request   string
+	model     string
+	remoteKey string
+	orgKey    string
+	extra     *claudeRowExtra
+	at        int64
+	counts    [5]int64 // In, Out, CacheRead, CacheWrite, CacheWrite1h
+	class     uint8    // 0="", 1=owner, 2=doorbell, 3=other
+	hasAt     bool
+}
+
+func encodePromptClass(c promptClass) uint8 {
+	switch c {
+	case promptOwner:
+		return 1
+	case promptDoorbell:
+		return 2
+	case promptOther:
+		return 3
+	default:
+		return 0
+	}
+}
+
+func decodePromptClass(v uint8) promptClass {
+	switch v {
+	case 1:
+		return promptOwner
+	case 2:
+		return promptDoorbell
+	case 3:
+		return promptOther
+	default:
+		return ""
+	}
+}
+
+func (r claudeRow) time() time.Time {
+	if !r.hasAt {
+		return time.Time{}
+	}
+	return time.Unix(0, r.at).UTC()
+}
+
+func (r claudeRow) identity() sessionIdentity {
+	return sessionIdentity{provider: "anthropic", remoteKey: r.remoteKey, orgKey: r.orgKey}
+}
+
+func (r claudeRow) event() event {
+	return event{
+		at:    r.time(),
+		model: r.model,
+		Counts: Counts{
+			In:           r.counts[0],
+			Out:          r.counts[1],
+			CacheRead:    r.counts[2],
+			CacheWrite:   r.counts[3],
+			CacheWrite1h: r.counts[4],
+		},
+	}
+}
+
 type claudeFile struct {
 	header  [sha256.Size]byte
-	rows    []claudeFact
+	rows    []claudeRow
 	owners  map[string]sessionIdentity
 	outcome readOutcome
 	skipped int
 }
 
+func (f claudeFile) cacheBytes() int64 {
+	n := int64(cap(f.rows)) * int64(unsafe.Sizeof(claudeRow{}))
+	for _, r := range f.rows {
+		n += int64(len(r.message) + len(r.request))
+		if r.extra != nil {
+			n += int64(unsafe.Sizeof(claudeRowExtra{})) + int64(len(r.extra.unknown))
+		}
+	}
+	return n
+}
+
 // The status-line timeline belongs to one native file. A copy can
 // contribute spend without extending another file's identity history.
-func (a *sessionAttribution) observeClaudeRow(path string, row claudeFact) {
+func (a *sessionAttribution) observeClaudeRow(path string, row claudeRow) {
 	if a.filePath == "" {
 		a.filePath = path
 	}
-	id := row.identity
-	if path != a.filePath || id.remoteKey == "" || row.at.IsZero() {
+	if path != a.filePath || row.remoteKey == "" || !row.hasAt {
 		return
 	}
 	if n := len(a.marks); n > 0 {
 		last := a.marks[n-1]
-		if last.RemoteKey == id.remoteKey && last.OrgKey == id.orgKey {
+		if last.RemoteKey == row.remoteKey && last.OrgKey == row.orgKey {
 			return
 		}
 	}
-	a.marks = append(a.marks, IdentityMark{At: row.at, RemoteKey: id.remoteKey, OrgKey: id.orgKey})
+	a.marks = append(a.marks, IdentityMark{At: row.time(), RemoteKey: row.remoteKey, OrgKey: row.orgKey})
 }
 
 func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b *budget, cache map[string]transcript[claudeFile]) {
@@ -383,8 +482,10 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			ownerEvidenceComplete = false
 		}
 		for _, row := range file.rows {
+			rowAt := row.time()
+			rowIdentity := row.identity()
 			if nativeFile {
-				if id := row.identity.remoteKey; id != "" && (row.at.IsZero() || !row.at.Before(since)) {
+				if id := row.remoteKey; id != "" && (!row.hasAt || !rowAt.Before(since)) {
 					if soleOwner != "" && id != soleOwner {
 						ownerEvidenceComplete = false
 					}
@@ -392,39 +493,40 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 				}
 				attrs.session(row.id).observeClaudeRow(fl.path, row)
 			}
-			if row.unknown != "" {
+			if row.extra != nil && row.extra.unknown != "" {
 				s := session(row.id)
 				if s.Unknown == "" {
-					s.Unknown = row.unknown
+					s.Unknown = row.extra.unknown
 				}
 				if unknown == "" {
 					unknown = s.Unknown
 				}
 				continue
 			}
-			if row.class != "" {
+			if class := decodePromptClass(row.class); class != "" {
 				s := session(row.id)
-				s.prompts = append(s.prompts, prompt{at: row.at, class: row.class})
+				s.prompts = append(s.prompts, prompt{at: rowAt, class: class})
 				continue
 			}
-			if row.reached != nil {
+			if row.extra != nil && row.extra.reached != nil {
 				rejections = append(rejections, claudeRejectionObservation{
-					provider: row.identity.provider, remote: row.identity.remoteKey,
-					native: nativeFile, session: row.id, limit: *row.reached,
+					provider: rowIdentity.provider, remote: rowIdentity.remoteKey,
+					native: nativeFile, session: row.id, limit: *row.extra.reached,
 				})
-				if reached == nil || row.at.After(reached.AsOf) {
-					reached = row.reached
+				if reached == nil || rowAt.After(reached.AsOf) {
+					reached = row.extra.reached
 				}
 			}
 			if row.message == "" {
 				continue
 			}
+			spend := row.event()
 			if row.request != "" {
 				key := row.message + "\x00" + row.request
 				if existing, ok := seenByRequest[key]; ok {
 					s := sessions[existing.session]
-					if !row.spend.at.Before(s.events[existing.index].at) {
-						s.events[existing.index] = row.spend
+					if !spend.at.Before(s.events[existing.index].at) {
+						s.events[existing.index] = spend
 					}
 					s.events[existing.index].nonNative = s.events[existing.index].nonNative && !nativeFile
 					continue
@@ -434,10 +536,10 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 					session string
 					index   int
 				}{session: row.id, index: len(s.events)}
-				s.events = append(s.events, row.spend)
+				s.events = append(s.events, spend)
 				s.events[len(s.events)-1].nonNative = !nativeFile
 				a := attrs.session(s.ID)
-				a.events = append(a.events, row.identity)
+				a.events = append(a.events, rowIdentity)
 				a.native = append(a.native, nativeFile)
 				continue
 			}
@@ -448,16 +550,16 @@ func readClaude(acct *Account, files []file, now time.Time, eligible Eligible, b
 			}
 			s := session(row.id)
 			if i, ok := ids[row.message]; ok {
-				if !row.spend.at.Before(s.events[i].at) {
-					s.events[i] = row.spend
+				if !spend.at.Before(s.events[i].at) {
+					s.events[i] = spend
 				}
 				s.events[i].nonNative = s.events[i].nonNative && !nativeFile
 				continue
 			}
 			ids[row.message] = len(s.events)
-			s.events = append(s.events, row.spend)
+			s.events = append(s.events, spend)
 			a := attrs.session(s.ID)
-			a.events = append(a.events, row.identity)
+			a.events = append(a.events, rowIdentity)
 			a.native = append(a.native, nativeFile)
 		}
 	}
@@ -569,16 +671,37 @@ func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, p
 	if file.owners == nil {
 		file.owners = make(map[string]sessionIdentity)
 	}
+	var intern stringInterner
 	before := b.bytes
 	end := scan(f, off, claudeScanKeys, b, &file.skipped, func(raw []byte) bool {
 		fact, ok := parseClaudeFact(raw, since)
 		if ok {
+			id := intern.intern(fact.id)
 			if fact.remote != "" && fact.org != "" {
-				file.owners[fact.id] = sessionIdentity{provider: "anthropic", remoteKey: fact.remote, orgKey: fact.org}
+				file.owners[id] = sessionIdentity{
+					provider:  "anthropic",
+					remoteKey: intern.intern(fact.remote),
+					orgKey:    intern.intern(fact.org),
+				}
 			}
-			fact.identity = file.owners[fact.id]
-			fact.identity.provider = "anthropic"
-			file.rows = append(file.rows, fact)
+			owner := file.owners[id]
+			row := claudeRow{
+				id:        id,
+				message:   fact.message,
+				request:   fact.request,
+				model:     intern.intern(fact.spend.model),
+				remoteKey: intern.intern(owner.remoteKey),
+				orgKey:    intern.intern(owner.orgKey),
+				counts:    [5]int64{fact.spend.In, fact.spend.Out, fact.spend.CacheRead, fact.spend.CacheWrite, fact.spend.CacheWrite1h},
+				class:     encodePromptClass(fact.class),
+			}
+			if !fact.at.IsZero() {
+				row.at, row.hasAt = fact.at.UnixNano(), true
+			}
+			if fact.unknown != "" || fact.reached != nil {
+				row.extra = &claudeRowExtra{unknown: intern.intern(fact.unknown), reached: fact.reached}
+			}
+			file.rows = append(file.rows, row)
 			if !fact.at.IsZero() {
 				data.window.include(fact.at)
 			}
@@ -588,6 +711,7 @@ func readClaudeFile(f *os.File, since time.Time, eligible Eligible, b *budget, p
 		}
 		return true
 	})
+	file.rows = shrinkSlice(file.rows)
 	if file.outcome != readUnverified {
 		file.outcome = readIncomplete
 		if end.done {
