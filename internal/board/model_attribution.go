@@ -45,11 +45,8 @@ func (ctx modelAttributionContext) cacheKey() (string, error) {
 	if ctx.readErr != nil {
 		readError = ctx.readErr.Error()
 	}
-	raw, err := json.Marshal(struct {
-		Listing   team.ListResult `json:"listing"`
-		ReadError string          `json:"read_error,omitempty"`
-	}{Listing: ctx.listing, ReadError: readError})
-	return string(raw), err
+	raw, err := json.Marshal(ctx.listing)
+	return string(raw) + "\x00" + readError, err
 }
 
 func modelSeatDeclarationAt(listing team.ListResult, seat usage.RosterKey, at time.Time) (team.Record, team.Seat, bool, bool) {
