@@ -66,6 +66,8 @@ type Request struct {
 	Attempt              string `json:"attempt_id"`
 	ActiveAttempt        string `json:"active_attempt_id,omitempty"`
 	RequestedChannel     string `json:"requested_channel,omitempty"`
+	OwnerPubKey          string `json:"owner_pubkey,omitempty"`
+	AgentPubKey          string `json:"agent_pubkey,omitempty"`
 	PermissionMode       string `json:"permission_mode,omitempty"`
 	EvidenceChannel      string `json:"evidence_channel,omitempty"`
 	OwnerKeyDigest       string `json:"owner_key_digest,omitempty"`
@@ -221,7 +223,7 @@ func retireLegacyRecords(s *State) {
 	retired := map[string]bool{}
 	for id, r := range s.Requests {
 		legacy := r.ToolName == "" || r.DialogID != "" && r.DialogDigest == ""
-		if r.Status == Approved && r.EvidenceChannel != "terminal" {
+		if r.Status == Approved && r.RequestedChannel != "external" && r.EvidenceChannel != "terminal" {
 			legacy = legacy || r.OwnerKeyDigest == "" || r.OwnerChannel == "" || r.OwnerProofBy == "" ||
 				r.OwnerProofBy == "link" && (r.LinkCredentialDigest == "" || r.LinkDocumentDigest == "")
 		}
@@ -387,7 +389,7 @@ func (s State) Validate() error {
 		current, ok := ids[r.Attempt]
 		// Only a retry after recorded owner approval may give the current
 		// audit attempt a tool-call ID different from the original dialog call.
-		if r.Status == Approved && r.EvidenceChannel != "terminal" && (!digest(r.OwnerKeyDigest) || r.OwnerChannel == "" || len(r.OwnerChannel) > 160 ||
+		if r.Status == Approved && r.RequestedChannel != "external" && r.EvidenceChannel != "terminal" && (!digest(r.OwnerKeyDigest) || r.OwnerChannel == "" || len(r.OwnerChannel) > 160 ||
 			(r.OwnerProofBy != "buzz" && r.OwnerProofBy != "link") || r.OwnerProofBy == "link" && (!digest(r.LinkCredentialDigest) || !digest(r.LinkDocumentDigest))) {
 			return fmt.Errorf("approved request has no bound owner identity")
 		}
@@ -408,6 +410,10 @@ func (s State) Validate() error {
 			if r.DialogBinding != "" && (!validID(r.DialogBinding) || !validID(r.DialogID)) {
 				return fmt.Errorf("terminal dialog reference is invalid")
 			}
+		}
+		if r.RequestedChannel == "external" && (r.ToolName == "" || len(r.ToolName) > 160 || !gate.PermissionModeExternal(r.PermissionMode) ||
+			!digest(r.OwnerPubKey) || !digest(r.AgentPubKey) || r.OwnerPubKey == r.AgentPubKey) {
+			return fmt.Errorf("invalid external approval request %q", id)
 		}
 		switch r.Status {
 		case Pending:

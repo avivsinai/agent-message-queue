@@ -77,6 +77,9 @@ func (s *Store) PendingDialog(identity ToolIdentity, now time.Time) (Request, bo
 	found := false
 	err = s.transaction(time.Unix(1, 0).UTC(), func(state *State) error {
 		for _, request := range state.Requests {
+			if request.RequestedChannel == "external" {
+				continue
+			}
 			if request.Actor != identity.Actor || request.HarnessSession != identity.Session || request.Harness != identity.Harness ||
 				request.ToolDigest != digest || request.StatusAt(now) != Pending {
 				continue
@@ -163,7 +166,7 @@ func (s *Store) denyTool(requestID, toolCallID, dialogID, reason string, now tim
 // the identity used later to read that trusted resolution.
 func (s *Store) BindTool(identity ToolIdentity, bindingName string, req dialog.Request, now time.Time) (Request, error) {
 	r, found, err := s.findTool(identity, func(r Request) bool {
-		return r.StatusAt(now) == Pending
+		return r.StatusAt(now) == Pending && r.RequestedChannel != "external"
 	})
 	if err != nil || !found {
 		return Request{}, fmt.Errorf("no pending approval for the tool call")

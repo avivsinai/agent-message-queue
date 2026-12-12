@@ -233,29 +233,10 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 func TestGateNoPromptApprovalCannotBeLedgerCreated(t *testing.T) {
 	for _, rowMode := range []string{"bypassPermissions", "default"} {
 		t.Run(rowMode, func(t *testing.T) {
-			home, cwd := t.TempDir(), t.TempDir()
-			t.Setenv("HOME", home)
-			t.Setenv("AM_ROOT", "")
-			t.Setenv("AM_ME", "")
-			for _, name := range []string{"AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID"} {
-				t.Setenv(name, "")
-				if err := os.Unsetenv(name); err != nil {
-					t.Fatal(err)
-				}
-			}
-			t.Setenv(binding.EnvPath, "")
-			if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(home, ".amq", "one-way-actions.json"), []byte("{\"enabled\":true}\n"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if err := binding.WriteNamed(binding.Binding{Name: "gate-e2e", Carrier: binding.CarrierNative, Harness: "claude",
-				Root: t.TempDir(), Target: "fixture-target", NativeSession: "gate-session", BoundAt: "2026-12-10T00:00:00Z"}); err != nil {
-				t.Fatal(err)
-			}
+			fixture := newExternalGateProofFixture(t)
+			home, cwd := fixture.home, fixture.cwd
 			call := func(id string) string {
-				raw, err := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "session_id": "gate-session", "permission_mode": "bypassPermissions", "cwd": cwd,
+				raw, err := json.Marshal(map[string]any{"hook_event_name": "PreToolUse", "session_id": "gate-external-session", "permission_mode": "bypassPermissions", "cwd": cwd,
 					"tool_use_id": id, "tool_name": "Bash", "tool_input": map[string]any{"command": "gh pr merge 42"}})
 				if err != nil {
 					t.Fatal(err)

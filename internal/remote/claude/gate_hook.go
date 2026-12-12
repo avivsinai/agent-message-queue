@@ -12,6 +12,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/gateconfig"
 	"github.com/avivsinai/agent-message-queue/internal/gatefacts"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 const maxGateHookInput = 1 << 20
@@ -64,6 +65,10 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 		// The channel comes from the hook, never from tool_input.
 		OwnerChannel: "terminal", ToolName: in.ToolName, ToolInput: in.ToolInput,
 	}
+	external := gate.PermissionModeExternal(in.PermissionMode)
+	if external {
+		facts.OwnerChannel = "external"
+	}
 	repository, err := gatefacts.Discover(ctx, in.Cwd)
 	if err != nil {
 		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()})
@@ -80,10 +85,23 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 	if result.Decision == gate.Allow {
 		return 0
 	}
-	auth, authErr := actiongate.NewEngine(scope.Store(), scope.actor).Authorize(actiongate.Call{
-		Policy: scope.policy, Facts: facts, Match: result, ToolCallID: in.ToolUseID,
+	now := time.Now()
+	call := actiongate.Call{
+		Actor: scope.actor, Policy: scope.policy, Facts: facts, Match: result, ToolCallID: in.ToolUseID,
 		PermissionMode: gate.CanonicalPermissionMode(in.PermissionMode),
-	}, time.Now())
+	}
+	var auth actiongate.Authorization
+	var authErr error
+	if external {
+		owner, agent, err := externalMachineIdentity(home)
+		if err != nil {
+			return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "external approval pairing is unavailable"})
+		}
+		call.OwnerPubKey, call.AgentPubKey = owner, agent
+		auth, authErr = scope.Store().PrepareExternal(call, now, externalApprovalVerifier(home, in))
+	} else {
+		auth, authErr = actiongate.NewEngine(scope.Store(), scope.actor).Authorize(call, now)
+	}
 	if authErr != nil {
 		_, _ = fmt.Fprintf(os.Stderr, "gate approval state: %v\n", authErr)
 	}
@@ -93,12 +111,18 @@ func RunGateHook(home string, stdin io.Reader, stdout io.Writer) int {
 	if auth.Decision == gate.Allow && auth.RequestID == "" {
 		return 0
 	}
+	if auth.Decision == gate.Ask && external {
+		return writeGateDecision(stdout, requestExternalGate(scope, in, auth, time.Now()))
+	}
 	if auth.Decision == gate.Ask && !gate.PermissionModeAsks(in.PermissionMode) {
 		return writeGateDecision(stdout, denyNoPromptGate(scope, in, auth, time.Now()))
 	}
 	reason := auth.Reason
 	if auth.Decision == gate.Ask && result.Reason != "" {
 		reason = result.Reason
+	}
+	if external && auth.Decision == gate.Deny && auth.RequestID != "" && auth.AttemptID != "" {
+		recordExternalRefusal(in, auth, now)
 	}
 	if reason == "" {
 		if auth.Decision == gate.Ask {
@@ -119,6 +143,22 @@ func denyNoPromptGate(scope *gateScope, in permissionInput, auth actiongate.Auth
 		result.Reason = "approval state unavailable"
 	}
 	return result
+}
+
+func recordExternalRefusal(in permissionInput, auth actiongate.Authorization, now time.Time) {
+	name, err := (permissionHook{}).dialogName(in)
+	if err != nil {
+		return
+	}
+	dir, err := dialog.DirFor(name)
+	if err != nil {
+		return
+	}
+	if err := dialog.RecordExternalRefusal(dir, dialog.ExternalRefusal{
+		Request: auth.RequestID, Attempt: auth.AttemptID, Reason: gate.Redact(auth.Reason), At: now.UTC(),
+	}); err != nil {
+		_, _ = fmt.Fprintf(os.Stderr, "external approval refusal notice: %v\n", err)
+	}
 }
 
 func writeGateDecision(stdout io.Writer, result gate.Result) int {

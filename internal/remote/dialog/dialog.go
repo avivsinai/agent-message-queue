@@ -107,7 +107,10 @@ type Request struct {
 	Options  []Option  `json:"options"`             // empty for a free-text dialog without choices
 	FreeText bool      `json:"free_text,omitempty"` // any reply text is the answer
 	OpenedAt time.Time `json:"opened_at"`
-	PID      int       `json:"pid"` // the waiting seam process
+	// ExpiresAt bounds external dialogs whose opening hook has already exited.
+	// Zero retains the receiver's existing seam-liveness behavior.
+	ExpiresAt time.Time `json:"expires_at,omitempty"`
+	PID       int       `json:"pid"` // the waiting seam process
 	// Turn is the native turn the dialog belongs to, when the seam has it
 	// in hand (Codex). Empty where no harness reports one.
 	Turn string `json:"turn,omitempty"`
@@ -139,6 +142,18 @@ type Answer struct {
 	// typed this answer; "" for a reaction. One event answers at most one
 	// dialog (BindEvent).
 	Event string `json:"event,omitempty"`
+	// SignedEvent and ReceivedAt retain external owner proof for independent
+	// verification on retry. Agent identifies the enrolled machine credential;
+	// Channel and PostEvent bind the signed reply to the published dialog.
+	SignedEvent json.RawMessage `json:"signed_event,omitempty"`
+	ReceivedAt  time.Time       `json:"received_at,omitempty"`
+	Agent       string          `json:"agent,omitempty"`
+	Channel     string          `json:"channel,omitempty"`
+	PostEvent   string          `json:"post_event,omitempty"`
+	// NoticePending and NoticeAttempts are machine-agent delivery metadata,
+	// not owner proof. External answers commit with a pending retry notice.
+	NoticePending  bool `json:"notice_pending,omitempty"`
+	NoticeAttempts int  `json:"notice_attempts,omitempty"`
 }
 
 // Resolution outcomes and closers.
@@ -424,6 +439,14 @@ func Requests(dir string) ([]Request, error) {
 
 // WriteAnswer writes answers/<id>.json; false when an answer exists already.
 func WriteAnswer(dir string, a Answer) (bool, error) {
+	var req Request
+	found, err := readID(dir, "requests", a.ID, &req)
+	if err != nil {
+		return false, err
+	}
+	if found && External(req) {
+		a.NoticePending = true
+	}
 	return createExclusive(filepath.Join(dir, "answers"), a.ID, a)
 }
 
