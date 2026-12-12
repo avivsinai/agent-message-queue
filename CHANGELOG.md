@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.261.0](https://github.com/avivsinai/agent-message-queue/compare/v0.260.1...v0.261.0) (2026-12-12)
+
+
+### Features
+
+* **cli:** show request ids in owed reminders ([#2338](https://github.com/avivsinai/agent-message-queue/issues/2338)) ([a91da02](https://github.com/avivsinai/agent-message-queue/commit/a91da0256436cf853dc38c4875a298954a70688d))
+
+
+### Bug Fixes
+
+* **board:** link contributor re-review changes ([#2336](https://github.com/avivsinai/agent-message-queue/issues/2336)) ([9fdfb1f](https://github.com/avivsinai/agent-message-queue/commit/9fdfb1f318344eb5e297a5e18488b33f2021bf68))
+* **board:** name missing retro repository declarations ([#2333](https://github.com/avivsinai/agent-message-queue/issues/2333)) ([a05e015](https://github.com/avivsinai/agent-message-queue/commit/a05e0150ad69f8c078ac8f0111a62c3923a017fe))
+
 ## [0.260.1](https://github.com/avivsinai/agent-message-queue/compare/v0.260.0...v0.260.1) (2026-12-12)
 
 
