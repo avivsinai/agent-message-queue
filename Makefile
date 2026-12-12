@@ -1,4 +1,4 @@
-.PHONY: build test fmt fmt-check vet lint check ci smoke contract-check check-skills check-docs-cli docs-cli hook-env-check mod-tidy-check check-board-page
+.PHONY: build test fmt fmt-check vet lint check ci smoke contract-check check-skills check-docs-cli docs-cli hook-env-check mod-tidy-check check-board-page handoff-check
 
 GO_FILES := $(shell find . -name '*.go' -not -path './vendor/*' -not -path './.worktrees/*' -not -path './.agent-mail/*' -not -path './.git/*')
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")
@@ -77,6 +77,11 @@ smoke:
 check: check-skills check-docs-cli check-board-page mod-tidy-check fmt-check vet lint
 
 ci: check test smoke contract-check hook-env-check
+
+# Verify changed Go packages on every supported desktop OS, run the static
+# gates, and prove the exact local head is already pushed.
+handoff-check:
+	@bash scripts/handoff-check.sh
 
 mod-tidy-check:
 	@go mod tidy -diff
