@@ -138,7 +138,7 @@ func TestNotifySeatSilentOnWorkSettlementAndCrossSessionPrune(t *testing.T) {
 func TestNotifySeatSilentOnWorkDoesNotRepeatOpenRequest(t *testing.T) {
 	store := noticeStore(t)
 	plan, runner := noticeTestPlan(t, store)
-	plan.Recipients = []string{"lead", reservedHuman}
+	plan.Recipients = []string{"lead"}
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	start := time.Date(2026, time.December, 9, 22, 40, 0, 0, time.UTC)
 	builder := Station{
