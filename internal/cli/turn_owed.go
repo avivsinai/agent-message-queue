@@ -89,7 +89,7 @@ func owedRequestLines(owed []owedRequest, now time.Time) string {
 		if subject == "" {
 			subject = "(no subject)"
 		}
-		fmt.Fprintf(&b, "owed: %s to %s · asked %s ago", subject, sanitizeForTTY(r.Requester), formatElapsedSeconds(int64(now.Sub(r.AskedAt)/time.Second)))
+		fmt.Fprintf(&b, "owed: %s to %s · asked %s ago · id %s", subject, sanitizeForTTY(r.Requester), formatElapsedSeconds(int64(now.Sub(r.AskedAt)/time.Second)), sanitizeForTTY(r.ID))
 		if r.DueAt != nil {
 			delta := r.DueAt.Sub(now)
 			if delta < 0 {
