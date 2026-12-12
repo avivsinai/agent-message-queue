@@ -1,6 +1,7 @@
 package gatelog
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,12 +11,15 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
 )
+
+const rotationTestCap int64 = 6000
 
 func TestConcurrentRotationBoundary(t *testing.T) {
 	if os.Getenv("GATELOG_ROTATION_HELPER") == "1" {
 		for i := 0; i < 5; i++ {
-			err := appendForConcurrency(os.Getenv("GATELOG_ROTATION_HOME"), "Bash", gate.Result{Decision: gate.Ask, Action: "pr_merge"}, 2000)
+			err := appendForConcurrency(os.Getenv("GATELOG_ROTATION_HOME"), "Bash", gate.Result{Decision: gate.Ask, Action: "pr_merge"}, rotationTestCap)
 			if err != nil {
 				_, _ = fmt.Fprintln(os.Stderr, err)
 				os.Exit(1)
@@ -24,6 +28,14 @@ func TestConcurrentRotationBoundary(t *testing.T) {
 		return
 	}
 	home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, ".amq"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := lock.WithSharedFileLock(filepath.Join(home, ".amq", lockName), func() error {
+		return appendWithLimit(home, "Bash", gate.Result{Decision: gate.Allow}, rotationTestCap)
+	}); !errors.Is(err, lock.ErrStopped) {
+		t.Fatalf("append did not exclude a shared lock holder: %v", err)
+	}
 	const (
 		goroutines = 40
 		processes  = 8
@@ -35,7 +47,7 @@ func TestConcurrentRotationBoundary(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- appendForConcurrency(home, "Bash", gate.Result{Decision: gate.Ask, Action: "pr_merge"}, 2000)
+			errs <- appendForConcurrency(home, "Bash", gate.Result{Decision: gate.Ask, Action: "pr_merge"}, rotationTestCap)
 		}()
 	}
 	for i := 0; i < processes; i++ {
@@ -65,7 +77,7 @@ func TestConcurrentRotationBoundary(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Size() > 2000 {
+		if info.Size() > rotationTestCap {
 			t.Errorf("%s exceeds rotation cap: %d", name, info.Size())
 		}
 		if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
@@ -82,7 +94,7 @@ func TestConcurrentRotationBoundary(t *testing.T) {
 		}
 		retained += len(records)
 	}
-	if retained == 0 || retained > total {
-		t.Fatalf("retained records = %d, want 1..%d", retained, total)
+	if retained != total {
+		t.Fatalf("retained records = %d, want all %d after exactly one rotation", retained, total)
 	}
 }
