@@ -177,6 +177,7 @@ func teamTestEvidence(name string) string {
 
 func newTeamCreateTestEnvWithMode(t *testing.T, mode string) teamCreateTestEnv {
 	t.Helper()
+	clearTeamOwnerEnvironment(t)
 	if runtime.GOOS == "windows" {
 		t.Skip("uses a POSIX process fixture")
 	}

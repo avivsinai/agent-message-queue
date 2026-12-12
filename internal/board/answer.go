@@ -275,7 +275,9 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		l.Logf("owner-dispatch action=%s op=%s item=%s reason=indeterminate", request.ActionID, request.Action, request.Item)
 	}
 	status := http.StatusOK
-	if result.Indeterminate || result.CheckThread != "" {
+	if result.Outcome == "owner_proof_refused" {
+		status = http.StatusForbidden
+	} else if result.Indeterminate || result.CheckThread != "" {
 		status = http.StatusBadGateway
 	} else if !result.OK && result.ID == "" {
 		status = http.StatusConflict

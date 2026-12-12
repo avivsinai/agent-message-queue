@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	internallaunch "github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
 	"github.com/avivsinai/agent-message-queue/internal/roster"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -386,6 +387,12 @@ func teamCreatePathFreeError(cause error, paths ...string) error {
 	return errors.New(teamAbsoluteLogPath.ReplaceAllString(text, "<path>$1"))
 }
 
+func teamOwnerProofFailure(result board.AnswerResult, step, root string, cause error) board.AnswerResult {
+	cause = teamCreatePathFreeError(cause, root)
+	result.Outcome = "owner_proof_refused"
+	return teamCreateFailure(result, step, "New team requires an unpinned owner terminal outside an agent session", cause)
+}
+
 func teamCreateFailure(result board.AnswerResult, step, reason string, cause error) board.AnswerResult {
 	result.Reason = reason
 	result.LogStep = step
@@ -425,7 +432,11 @@ func submitTeamCreate(ctx context.Context, store board.Store, env board.Env, sta
 		return result
 	}
 	result.Session = request.Name
+	if err := ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle); err != nil {
+		return teamOwnerProofFailure(result, "owner-proof", store.BaseRoot, err)
+	}
 	if notice := ownerAnswerNotice(env); notice != "" {
+		result.Outcome = "owner_proof_refused"
 		result.Reason = notice
 		return result
 	}
@@ -578,6 +589,9 @@ func continueTeamCreate(ctx context.Context, store board.Store, env board.Env, r
 		return teamIndeterminate(result, store, plan.Request, record.State, "a prior team mutation did not have a confirmed outcome; inspect its exact records before retrying", nil)
 	}
 	if record.State == board.OwnerActionPending {
+		if err := ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle); err != nil {
+			return teamOwnerProofFailure(result, teamSessionCreating, store.BaseRoot, err)
+		}
 		if err := teamSaveProgress(store, q, board.OwnerActionPending, teamSessionCreating, result, plan); err != nil {
 			return teamIndeterminate(result, store, plan.Request, teamSessionCreating, "could not preserve the team creation attempt", err)
 		}
@@ -742,6 +756,9 @@ func runTeamSetup(ctx context.Context, store board.Store, env board.Env, record 
 			return teamIndeterminate(result, store, plan.Request, teamSetupPreview, "setup preview was read but its authorization could not be saved", err)
 		}
 		record.State = teamSetupPreview
+	}
+	if err := ownerproof.GuardWrite(plan.SessionRoot, thread.HumanHandle); err != nil {
+		return teamOwnerProofFailure(result, teamSetupApplying, plan.SessionRoot, err)
 	}
 	declarationFiles, declarationDirCreated, err := teamDeclarationSnapshot(plan)
 	if err != nil {
@@ -976,6 +993,9 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		}
 		record.State = teamLaunchPrepared
 	}
+	if err := ownerproof.GuardWrite(plan.SessionRoot, thread.HumanHandle); err != nil {
+		return teamOwnerProofFailure(result, teamLaunchApplying, plan.SessionRoot, err)
+	}
 	if err := teamSaveProgress(store, q, teamLaunchPrepared, teamLaunchApplying, result, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamLaunchApplying, "the launch apply authorization could not be saved", err)
 	}
@@ -1120,6 +1140,9 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	}
 	lead := plan.Request.Name + "-lead"
 	if record.State == teamApplied {
+		if err := ownerproof.GuardWrite(plan.SessionRoot, thread.HumanHandle); err != nil {
+			return teamOwnerProofFailure(result, teamMissionSending, plan.SessionRoot, err)
+		}
 		declarations := roster.For(plan.SessionRoot, store.BaseRoot)
 		if declarations.Err() != nil {
 			return teamIndeterminate(result, store, plan.Request, teamApplied, "launch is committed but the real child roster cannot be read; inspect setup and launch before sending Mission", declarations.Err())
@@ -1162,6 +1185,9 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	}
 	if record.State != teamMissionSent || plan.Mission.ID == "" || plan.Mission.Thread == "" || plan.Mission.Recipient != plan.Request.Name+"-lead" {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the saved Mission result is invalid; inspect the exact outbox before completion", nil)
+	}
+	if err := ownerproof.GuardWrite(store.BaseRoot, thread.HumanHandle); err != nil {
+		return teamOwnerProofFailure(result, teamMissionSent, store.BaseRoot, err)
 	}
 	if err := team.EnsureRecord(store.BaseRoot, committedTeamRecord(plan)); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "Mission was sent but the Team record could not be written; do not resend it", err)

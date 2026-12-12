@@ -10,6 +10,8 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/ownerproof"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func closeCommittedTeamLaunch(ctx context.Context, runner board.Runner, dir, session, generation string) error {
@@ -107,6 +109,9 @@ func undoTeamLaunch(ctx context.Context, store board.Store, env board.Env, recor
 	result := board.AnswerResult{ActionID: q.ActionID, Session: plan.Request.Name, Reason: reason}
 	if result.Reason == "" {
 		result.Reason = "the committed team launch requires undo"
+	}
+	if err := ownerproof.GuardWrite(plan.SessionRoot, thread.HumanHandle); err != nil {
+		return teamOwnerProofFailure(result, teamCompensating, plan.SessionRoot, err)
 	}
 	if record.State != teamCompensating {
 		if err := teamSaveProgress(store, q, record.State, teamCompensating, result, plan); err != nil {

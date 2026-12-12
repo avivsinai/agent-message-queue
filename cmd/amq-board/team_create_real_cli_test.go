@@ -16,6 +16,16 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func clearTeamOwnerEnvironment(t *testing.T) {
+	t.Helper()
+	for _, name := range []string{"AM_ME", "AM_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT", "AM_BASE_ROOT_ID", "AM_SESSION", "AMQ_GLOBAL_ROOT", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+		t.Setenv(name, "")
+		if err := os.Unsetenv(name); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 type teamRealCLIFixture struct {
 	env      board.Env
 	store    board.Store
@@ -26,6 +36,7 @@ type teamRealCLIFixture struct {
 
 func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	t.Helper()
+	clearTeamOwnerEnvironment(t)
 	baseParent, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
