@@ -95,6 +95,76 @@ func TestCoopHookSessionStartPrintsThePreamble(t *testing.T) {
 	}
 }
 
+func TestCoopSessionStartShowsActiveStandingOrders(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	base := filepath.Join(t.TempDir(), "mail")
+	if err := runInit([]string{"--root", base, "--agents", "user,claude"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error { return runSession([]string{"create", "collab", "--root", base}) }); err != nil {
+		t.Fatal(err)
+	}
+	send := func(body string, labels []string, context string, refs string) string {
+		t.Helper()
+		args := []string{"--root", base, "--me", "user", "--to", "user", "--allow-self", "--notify", "passive", "--kind", "decision", "--thread", "standing-orders", "--labels", strings.Join(labels, ","), "--body", body, "--json"}
+		if context != "" {
+			args = append(args, "--context", context)
+		}
+		if refs != "" {
+			args = append(args, "--refs", refs)
+		}
+		raw, err := captureStdout(t, func() error { return runSend(args) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		var result struct{ ID string }
+		if err := json.Unmarshal([]byte(raw), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.ID
+	}
+	send("Use the release checklist.", []string{"standing-order"}, "", "")
+	send("Review every diff.", []string{"standing-order"}, `{"order_audience_role":"reviewer"}`, "")
+	send("Keep collab synchronized.", []string{"standing-order"}, `{"order_audience_session":"collab"}`, "")
+	send("Builders only.", []string{"standing-order"}, `{"order_audience_role":"builder"}`, "")
+	send("Another session.", []string{"standing-order"}, `{"order_audience_session":"other"}`, "")
+	old := send("Withdraw this order.", []string{"standing-order"}, "", "")
+	send("Standing order withdrawn.", []string{"standing-order-withdrawn"}, "", old)
+
+	root := filepath.Join(base, "collab")
+	identity := []byte(`{"schema":1,"handle":"claude","harness":"claude","observed_at":"2026-12-12T00:00:00Z","launch":{"role":"reviewer"}}`)
+	if err := os.WriteFile(filepath.Join(root, "agents", "claude", "identity.json"), identity, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envMe, "claude")
+	t.Setenv(envRoot, root)
+	setOptionalEnv(t, envBaseRoot, base, true)
+	setOptionalEnv(t, envSession, "collab", true)
+	stdout, stderr := captureOutput(t, func() error { return writeCoopSessionStart(os.Stdout, strings.NewReader("{}"), time.Now()) })
+	if stderr != "" {
+		t.Fatalf("stderr = %q, want none", stderr)
+	}
+	var got struct {
+		HookSpecificOutput struct {
+			AdditionalContext string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	context := got.HookSpecificOutput.AdditionalContext
+	for _, want := range []string{"Standing order: Use the release checklist.", "Standing order: Review every diff.", "Standing order: Keep collab synchronized."} {
+		if !strings.Contains(context, want) {
+			t.Errorf("preamble = %q, want %q", context, want)
+		}
+	}
+	for _, unwanted := range []string{"Builders only.", "Another session.", "Withdraw this order."} {
+		if strings.Contains(context, unwanted) {
+			t.Errorf("preamble = %q, must omit %q", context, unwanted)
+		}
+	}
+}
+
 func TestCoopSessionStartAttendedPreamble(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	dir := t.TempDir()

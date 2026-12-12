@@ -13,9 +13,13 @@ import (
 	"strings"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 // Co-op hook receivers: amq coop install-hooks writes Claude Code hooks that
@@ -195,6 +199,13 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 		b.WriteByte('\n')
 		b.WriteString(strings.TrimSuffix(owedRequestLines(owed, now), "\n"))
 	}
+	if orders, err := coopHookStandingOrders(root, me, session); err != nil {
+		fmt.Fprintf(&b, "\nCould not read standing orders: %s", sanitizeForTTY(err.Error()))
+	} else {
+		for _, order := range orders {
+			fmt.Fprintf(&b, "\nStanding order: %s", coopHookStandingOrderText(order.Body))
+		}
+	}
 	if claimed := coopHookClaimedBeads(me); len(claimed) > 0 {
 		if len(claimed) == 1 {
 			fmt.Fprintf(&b, "\nActive claimed bead: %s (bd show %s; renew lease with bd --actor %s heartbeat %s).", claimed[0], claimed[0], me, claimed[0])
@@ -237,6 +248,39 @@ func writeCoopSessionStart(w io.Writer, stdin io.Reader, now time.Time) error {
 	}
 	_, err = fmt.Fprintf(w, "%s\n", out)
 	return err
+}
+
+func coopHookStandingOrders(root, me, session string) ([]board.StandingOrder, error) {
+	base := root
+	if pinned := strings.TrimSpace(os.Getenv(envBaseRoot)); filepath.IsAbs(pinned) {
+		pinned = absPath(filepath.Clean(pinned))
+		if session == "" && root == pinned || session != "" && root == filepath.Join(pinned, session) {
+			base = pinned
+		}
+	}
+	entries, err := thread.Collect(base, board.OrdersThread, []string{thread.HumanHandle}, true, nil)
+	if err != nil {
+		return nil, err
+	}
+	role := ""
+	identity, err := agentidentity.Read(root, me)
+	if err != nil && !os.IsNotExist(err) {
+		return nil, fmt.Errorf("read launch role: %w", err)
+	}
+	if err == nil && identity.Launch != nil {
+		role = identity.Launch.Role
+	}
+	return board.StandingOrdersForSeat(entries, session, role), nil
+}
+
+func coopHookStandingOrderText(body string) string {
+	body = strings.Map(func(r rune) rune {
+		if format.IsControl(r) || format.IsBidiControl(r) {
+			return ' '
+		}
+		return r
+	}, body)
+	return strings.Join(strings.Fields(body), " ")
 }
 
 // coopHookPeers lists the other mailboxes under root, with "(active)" on
