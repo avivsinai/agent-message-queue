@@ -979,6 +979,20 @@ func (s *Agent) postExternalRefusals(channel, dir, requestID string) {
 // Signed dialog proof remains the sole evidence; delivery metadata never
 // changes that proof. A repeated answer and dialogTick share this same path.
 func (s *Agent) notifyExternalAnswer(channel, dir, dialogID string) {
+	deliver := func() error {
+		s.notifyExternalAnswerLocked(channel, dir, dialogID)
+		return nil
+	}
+	if !lock.AdvisoryLockAvailable() {
+		_ = deliver()
+		return
+	}
+	if err := lock.WithExclusiveFileLock(filepath.Join(dir, "answer-notice.lock"), deliver); err != nil {
+		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lock: %v\n", err)
+	}
+}
+
+func (s *Agent) notifyExternalAnswerLocked(channel, dir, dialogID string) {
 	_, req, answer, _, err := dialog.Lookup(dir, dialogID)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "machine agent: external approval notice lookup: %v\n", err)

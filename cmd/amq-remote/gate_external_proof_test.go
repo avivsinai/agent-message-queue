@@ -149,6 +149,22 @@ func requireExternalPending(t *testing.T, f *externalGateProofFixture) {
 	}
 }
 
+func TestClaudeGateExternalUnansweredRetryKeepsOneDialog(t *testing.T) {
+	f := newExternalGateProofFixture(t)
+	request, opened := f.start(t)
+	if decision, reason := f.call(t, "toolu_external_2", "gh pr merge 42", "PreToolUse"); decision != "deny" || !strings.Contains(reason, "after owner approval") {
+		t.Fatalf("unanswered retry = %q, %q", decision, reason)
+	}
+	requests := gateRequests(t, f.home)
+	if len(requests) != 1 || requests[0].ID != request.ID || requests[0].Status != actiongate.Pending {
+		t.Fatalf("unanswered requests = %+v", requests)
+	}
+	dialogs, err := dialog.Requests(f.dir)
+	if err != nil || len(dialogs) != 1 || dialogs[0].ID != opened.ID {
+		t.Fatalf("unanswered dialogs = %+v, %v", dialogs, err)
+	}
+}
+
 func TestClaudeGateSignedExternalApprovalAllowsExactlyOneRetry(t *testing.T) {
 	f := newExternalGateProofFixture(t)
 	request, opened := f.start(t)

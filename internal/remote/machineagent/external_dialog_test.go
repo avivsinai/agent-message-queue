@@ -216,11 +216,13 @@ type externalNoticePosts struct {
 	posts
 	mu   sync.Mutex
 	fail bool
+	keys []buzzop.Key
 }
 
 func (p *externalNoticePosts) Send(ctx context.Context, message buzzop.Message) buzzop.Result {
 	p.mu.Lock()
 	fail := p.fail
+	p.keys = append(p.keys, message.Key)
 	p.mu.Unlock()
 	if fail {
 		return buzzop.Result{Outcome: buzzop.NotSent, Reason: buzzop.ReasonNoConnection}
@@ -234,10 +236,27 @@ func (p *externalNoticePosts) setFailed(fail bool) {
 	p.mu.Unlock()
 }
 
-// Regression for the P2b fresh-read finding: a committed answer must retain
-// its retry notice when the first native-owner send is not accepted.
+func (p *externalNoticePosts) sentKeys() []buzzop.Key {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]buzzop.Key(nil), p.keys...)
+}
+
+// Regression: a committed answer must retain its retry notice when the first
+// native-owner send is not accepted.
 func TestExternalAnswerNoticeRetriesAfterCommittedAnswer(t *testing.T) {
-	f, dir := ownerDialogServer(t)
+	f := standalone(t)
+	bound := binding.Binding{Name: "alpha", Carrier: binding.CarrierNative, Harness: "claude",
+		Root: t.TempDir(), Target: "claude:fixture", NativeSession: "native-session"}
+	if err := binding.WriteNamed(bound); err != nil {
+		t.Fatal(err)
+	}
+	activeChannel(t, f.s, bound, machineChanA)
+	f.groupState(t, machineChanA)
+	dir, err := dialog.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
 	now := time.Now()
 	req := externalDialogRequest(now)
 	req.PID = 1
@@ -254,17 +273,6 @@ func TestExternalAnswerNoticeRetriesAfterCommittedAnswer(t *testing.T) {
 	if !ok {
 		t.Fatal("owner command was not recognized")
 	}
-	bound, err := binding.ReadNamed("alpha")
-	if err != nil {
-		t.Fatal(err)
-	}
-	bound.Carrier = binding.CarrierNative
-	bound.Target = "claude:fixture"
-	bound.NativeSession = "native-session"
-	bound.Seat = binding.Seat{}
-	if err := binding.WriteNamed(bound); err != nil {
-		t.Fatal(err)
-	}
 	sender := &externalNoticePosts{posts: f.s.posts, fail: true}
 	f.s.posts = sender
 	// Fail the native retry notice after the answer commits, then restore the
@@ -275,14 +283,87 @@ func TestExternalAnswerNoticeRetriesAfterCommittedAnswer(t *testing.T) {
 	}
 	sender.setFailed(false)
 	f.s.dialogTick(now.Add(time.Second))
-	_, _ = f.s.act(machineChanA, d)
-	var notices int
-	for _, event := range f.agentMessages(machineChanA) {
-		if strings.Contains(event.Content, "Approved request "+req.ApprovalRequest) {
-			notices++
+	assertNotices := func(wantEvents, wantSends int) {
+		t.Helper()
+		var notices int
+		for _, event := range f.agentMessages(machineChanA) {
+			if strings.Contains(event.Content, "Approved request "+req.ApprovalRequest) {
+				notices++
+			}
+		}
+		keys := sender.sentKeys()
+		if notices != wantEvents || len(keys) != wantSends {
+			t.Fatalf("notices = %d, send keys = %v; want events=%d sends=%d", notices, keys, wantEvents, wantSends)
+		}
+		for _, key := range keys {
+			if key != buzzop.Key("gate-answer/"+req.ApprovalRequest) {
+				t.Fatalf("notice key = %q", key)
+			}
 		}
 	}
-	if notices != 1 {
-		t.Fatalf("committed external answer produced %d retry notices", notices)
+	// The tick alone must deliver the committed notice before any repeated act.
+	assertNotices(1, 2)
+	_, _ = f.s.act(machineChanA, d)
+	assertNotices(1, 2)
+}
+
+func TestExternalAnswerNoticeConcurrentRetriesStayBounded(t *testing.T) {
+	f := standalone(t)
+	bound := binding.Binding{Name: "alpha", Carrier: binding.CarrierNative, Harness: "claude",
+		Root: t.TempDir(), Target: "claude:fixture", NativeSession: "native-session"}
+	if err := binding.WriteNamed(bound); err != nil {
+		t.Fatal(err)
+	}
+	activeChannel(t, f.s, bound, machineChanA)
+	f.groupState(t, machineChanA)
+	dir, err := dialog.DirFor("alpha")
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	req := externalDialogRequest(now)
+	req.PID = 1
+	if err := dialog.Open(dir, req); err != nil {
+		t.Fatal(err)
+	}
+	f.s.dialogTick(now)
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("dialog posts = %+v", posts)
+	}
+	message := f.ownerSignedAt(t, machineChanA, dialog.ExternalCommand(req), now, nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
+	d, ok := f.s.decideOwner(f.ownerMsg(machineChanA, message))
+	if !ok || d.kind != decidedDialog {
+		t.Fatal("owner command was not recognized")
+	}
+	if _, won, err := writeAnswer(d.dir, d.answer); err != nil || !won {
+		t.Fatalf("answer = %t, %v", won, err)
+	}
+	sender := &externalNoticePosts{posts: f.s.posts, fail: true}
+	f.s.posts = sender
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for range 8 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			<-start
+			f.s.notifyExternalAnswer(machineChanA, d.dir, d.answer.ID)
+		}()
+	}
+	close(start)
+	workers.Wait()
+	keys := sender.sentKeys()
+	if len(keys) != 8 {
+		t.Fatalf("concurrent sends = %d, want 8", len(keys))
+	}
+	for _, key := range keys {
+		if key != buzzop.Key("gate-answer/"+req.ApprovalRequest) {
+			t.Fatalf("notice key = %q", key)
+		}
+	}
+	_, _, answer, _, err := dialog.Lookup(dir, req.ID)
+	if err != nil || answer == nil || answer.NoticeAttempts != len(keys) || answer.NoticePending {
+		t.Fatalf("notice state = %+v, sends = %d, %v", answer, len(keys), err)
 	}
 }
