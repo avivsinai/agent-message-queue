@@ -542,6 +542,140 @@ func TestNotifyReadErrorRetainsDeliveredPairs(t *testing.T) {
 	}
 }
 
+// Regression (bs6a): a floor notification pass whose snapshot read times out
+// (e.g. right after the watcher publishes) must not report board_stale. The
+// timeout is surfaced for the watch log, delivered pairs are retained, and no
+// board_stale problem reaches the lead. Genuine staleness still reports
+// board_stale; only the timeout path changes.
+func TestNotifyReadTimeoutIsNotBoardStale(t *testing.T) {
+	plan, r := noticeTestPlan(t, noticeStore(t))
+	// A retained board_stale pair proves the timeout does not prune the ledger.
+	pair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead")
+	if err := plan.Store.writeDelivered(map[deliveredEntry]time.Time{pair: {}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	report := Notify(ctx, plan)
+	if report.Err == nil {
+		t.Fatalf("timeout not surfaced in report.Err: %+v", report)
+	}
+	if !errors.Is(report.Err, context.DeadlineExceeded) {
+		t.Fatalf("report.Err = %v, want context deadline exceeded", report.Err)
+	}
+	if report.Evaluated {
+		t.Fatalf("timed-out pass must not be evaluated: %+v", report)
+	}
+	for _, p := range report.Problems {
+		if p.Kind == ProblemBoardStale {
+			t.Fatalf("timeout produced board_stale: %+v", report.Problems)
+		}
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("timeout notified a recipient: %+v", r.calls)
+	}
+	delivered, err := plan.Store.readDelivered()
+	if err != nil || len(delivered) != 1 {
+		t.Fatalf("timeout pruned delivered pairs: %+v %v", delivered, err)
+	}
+}
+
+// Regression (bs6a): a transient read timeout stays silent, but consecutive
+// read timeouts that persist past cfg.StaleAfter must report board_stale
+// (read_timeout) instead of staying dark forever on a stuck store. The
+// delivered ledger deduplicates the alert: a failed send is retried, a
+// delivered alert is not repeated, and a clean read resets the streak.
+func TestNotifySustainedReadTimeoutReportsBoardStale(t *testing.T) {
+	plan, r := noticeTestPlan(t, noticeStore(t))
+	plan.Obligations = NewObligationState()
+	// A controllable clock so the streak can be advanced past StaleAfter.
+	base := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	now := base
+	plan.Now = func() time.Time { return now }
+
+	run := func() NotifyReport {
+		// Force a read timeout while keeping the controlled clock: the read
+		// context deadline is already in the past.
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		return Notify(ctx, plan)
+	}
+	// board_stale is delivered, not exposed in report.Problems (which is nil on
+	// a timed-out pass), so assert on the actual notification bodies.
+	boardStaleCalls := func() int {
+		n := 0
+		for _, c := range r.calls {
+			if strings.Contains(c.body, "read_timeout") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Pass 1: streak starts. Within the stale bound, no board_stale.
+	rep := run()
+	if !errors.Is(rep.Err, context.DeadlineExceeded) {
+		t.Fatalf("pass1 Err = %v, want deadline exceeded", rep.Err)
+	}
+	if boardStaleCalls() != 0 || len(r.calls) != 0 {
+		t.Fatalf("pass1 within stale age alerted: calls=%+v", r.calls)
+	}
+
+	// Advance within the stale bound: still silent.
+	now = base.Add(plan.Config.StaleAfter / 2)
+	run()
+	if boardStaleCalls() != 0 || len(r.calls) != 0 {
+		t.Fatalf("pass2 within stale age alerted: calls=%+v", r.calls)
+	}
+
+	// Pass 3 past StaleAfter with the lead send failing: both sends are
+	// attempted, but only alt's success is recorded in the delivered ledger, so
+	// the failed lead send retries on a later pass.
+	now = base.Add(plan.Config.StaleAfter + time.Minute)
+	r.failTo = "lead"
+	run()
+	if boardStaleCalls() != 2 {
+		t.Fatalf("pass3 did not attempt board_stale to both recipients: calls=%+v", r.calls)
+	}
+	delivered, err := plan.Store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leadPair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead")
+	altPair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "alt")
+	if _, ok := delivered[leadPair]; ok {
+		t.Fatalf("failed lead send was recorded as delivered: %+v", delivered)
+	}
+	if _, ok := delivered[altPair]; !ok {
+		t.Fatalf("successful alt send was not recorded: %+v", delivered)
+	}
+
+	// Pass 4 past the bound with the send recovered: only the failed lead send
+	// is retried (alt is already delivered and suppressed by the ledger).
+	now = base.Add(plan.Config.StaleAfter + 2*time.Minute)
+	r.failTo = ""
+	run()
+	if boardStaleCalls() != 3 {
+		t.Fatalf("pass4 did not retry exactly the failed lead send: calls=%+v", r.calls)
+	}
+	if r.calls[2].argv[5] != "lead" {
+		t.Fatalf("pass4 retried %q, want lead: %+v", r.calls[2].argv[5], r.calls)
+	}
+
+	// Pass 5 past the bound: both delivered, so no new alert.
+	now = base.Add(plan.Config.StaleAfter + 3*time.Minute)
+	run()
+	if boardStaleCalls() != 3 || len(r.calls) != 3 {
+		t.Fatalf("pass5 re-alerted after delivery: calls=%+v", r.calls)
+	}
+
+	// A clean read resets the streak.
+	Notify(context.Background(), plan)
+	if !plan.Obligations.readTimeoutSince.IsZero() {
+		t.Fatalf("clean read did not reset the timeout streak: since=%v", plan.Obligations.readTimeoutSince)
+	}
+}
+
 func TestNotifyLedgerErrorRetainsProjection(t *testing.T) {
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	if err := os.WriteFile(filepath.Join(plan.Store.Dir, "floor-notices.json"), []byte("bad ledger"), 0600); err != nil {
