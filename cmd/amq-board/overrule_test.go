@@ -16,11 +16,9 @@ import (
 func runPrintedCommand(t *testing.T, command, dir, poisonRoot, stdin string, home ...string) ([]byte, error) {
 	t.Helper()
 	exe := buildAnswerCLI(t)
-	binDir := t.TempDir()
-	wrapper := "#!/bin/sh\nexec " + shellQuote(exe) + " \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(binDir, "amq"), []byte(wrapper), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// The shared binary is already named amq; put its directory on PATH rather
+	// than writing a wrapper script, which races concurrent fork/exec (ETXTBSY).
+	binDir := filepath.Dir(exe)
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(stdin)

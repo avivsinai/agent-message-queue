@@ -24,6 +24,10 @@ import (
 
 const floodEnv = "AMQ_BOARD_TEST_FLOOD"
 
+// historyFixtureEnv carries the base_root for the empty-history enumerator the
+// watch fixture runs via the shared test binary (see TestMain).
+const historyFixtureEnv = "AMQ_BOARD_TEST_HISTORY_FIXTURE"
+
 // The CLI owns .amqrc resolution for both a quiet check and a notify pass;
 // Check stays pure and its default claim remedy remains backward-compatible.
 func TestFloorDispatchNextReadsProjectLead(t *testing.T) {
@@ -94,7 +98,14 @@ func buildAMQTestBinary() {
 			os.Exit(1)
 		}
 		amqTestDir = dir
-		exe := filepath.Join(dir, "amq.exe")
+		// Name the binary amq so PATH resolution finds it directly; parallel
+		// callers put filepath.Dir(amqTestExe) on PATH instead of writing a
+		// wrapper script, which races concurrent fork/exec (ETXTBSY).
+		name := "amq"
+		if runtime.GOOS == "windows" {
+			name = "amq.exe"
+		}
+		exe := filepath.Join(dir, name)
 		build := exec.Command("go", "build", "-o", exe, "../amq")
 		build.Dir = amqBoardTestPackageDir()
 		build.Env = amqTestBuildEnv
@@ -143,6 +154,12 @@ func TestMain(m *testing.M) {
 	}
 	if os.Getenv(floodEnv) == "1" {
 		_, _ = os.Stdout.Write(bytes.Repeat([]byte("x"), 2<<20))
+		os.Exit(0)
+	}
+	if root, ok := os.LookupEnv(historyFixtureEnv); ok {
+		// Empty-history fixture: a parallel test runs the shared binary as its
+		// history enumerator instead of writing a 0o700 script (ETXTBSY race).
+		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 		os.Exit(0)
 	}
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }

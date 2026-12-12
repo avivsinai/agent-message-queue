@@ -162,7 +162,6 @@ func TestPublicMessageActionsWriteTheirAddressedQueue(t *testing.T) {
 }
 
 func TestWebAnswerCheckThreadExecutesInAnswerSession(t *testing.T) {
-	t.Parallel()
 	f := newAnswerFixture(t, buildAnswerCLI(t), "")
 	f.run("send", "--root", filepath.Join(f.model.Dir, ".agent-mail", "source"), "--me", "asker", "--to", "user", "--kind", "question", "--thread", "publish", "--body", "Wrong web-answer session")
 	runner := f.env.Run.(execRunner)

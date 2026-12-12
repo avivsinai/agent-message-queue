@@ -48,12 +48,14 @@ func watchFixture(t *testing.T) (*syncRun, *board.Live) {
 		t.Fatal(err)
 	}
 	store.ProjectID = initial.ProjectID
-	script := filepath.Join(home, "history-fixture")
-	body := "#!/bin/sh\nprintf '%s\\n' '{\"schema\":\"amq/thread-list/v1\",\"base_root\":\"" + root + "\",\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}'\n"
-	if err = os.WriteFile(script, []byte(body), 0o700); err != nil {
+	// Run the shared test binary as the history enumerator (TestMain prints the
+	// empty-history JSON) instead of writing a 0o700 script, which would race
+	// concurrent fork/exec in the parallel watch tests (ETXTBSY).
+	exe, err := os.Executable()
+	if err != nil {
 		t.Fatal(err)
 	}
-	runner := execRunner{amqExe: script, amqEnv: []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, "claude-none"), "CODEX_HOME=" + filepath.Join(home, "codex-none")}, amqValidate: func(context.Context) error { return nil }}
+	runner := execRunner{amqExe: exe, amqEnv: []string{"HOME=" + home, "CLAUDE_CONFIG_DIR=" + filepath.Join(home, "claude-none"), "CODEX_HOME=" + filepath.Join(home, "codex-none"), historyFixtureEnv + "=" + root}, amqValidate: func(context.Context) error { return nil }}
 	env := board.Env{Dir: home, Now: time.Now, Run: runner, LookPath: func(string) (string, error) { return "", errors.New("not installed") }}
 	cfg := board.DefaultFileConfig()
 	cfg.SourceGitHub = false
