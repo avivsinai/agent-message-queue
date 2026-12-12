@@ -119,8 +119,14 @@ func buildAMQTestBinary() {
 
 // Owner-action tests start with the environment of a plain owner terminal.
 // Individual tests add a named harness marker when that is the case under test.
+var boardOwnerIdentityEnvironment = []string{
+	"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID",
+	sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv,
+	sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv,
+}
+
 func clearOwnerActionTestEnvironment() {
-	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
+	for _, name := range boardOwnerIdentityEnvironment {
 		_ = os.Unsetenv(name)
 	}
 }

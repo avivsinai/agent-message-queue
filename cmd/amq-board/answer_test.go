@@ -77,11 +77,10 @@ func configureSingleWorkerLaunch(t *testing.T, projectDir string) {
 
 func clearBoardOwnerIdentity(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{
-		"AM_ME", "AM_ROOT", "AM_BASE_ROOT", "AM_SESSION", "AM_ROOT_ID", "AM_BASE_ROOT_ID",
-		"CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID",
-	} {
-		t.Setenv(key, "")
+	for _, key := range boardOwnerIdentityEnvironment {
+		if _, set := os.LookupEnv(key); set {
+			t.Setenv(key, "")
+		}
 		_ = os.Unsetenv(key)
 	}
 }
