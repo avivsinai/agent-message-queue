@@ -407,7 +407,7 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 		switch {
 		case err == nil:
 			lastErr = ""
-			_, _ = fmt.Fprintf(log, "amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
+			_, _ = fmt.Fprintf(log, "amq-board: published generation %d, %d tasks\n", state.Generation, state.CurrentTaskCount())
 		case !watch || errors.Is(err, board.ErrProjectChanged):
 			_, _ = fmt.Fprintln(log, err)
 			return exitGeneral

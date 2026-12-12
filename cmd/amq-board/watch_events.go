@@ -646,7 +646,7 @@ func (s *eventScheduler) await(ctx context.Context) int {
 			}
 			switch {
 			case err == nil:
-				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
+				s.report("amq-board: published generation %d, %d tasks\n", state.Generation, state.CurrentTaskCount())
 				lastErr = ""
 			case errors.Is(err, board.ErrProjectChanged):
 				s.report("%v", err)

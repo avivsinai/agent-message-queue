@@ -59,6 +59,9 @@ func radarPRs(m Model) []radarPR {
 	seen := map[string]int{}
 	for _, cards := range groups {
 		for _, c := range cards {
+			if c.Historical && !c.current {
+				continue
+			}
 			linkedWork := slices.ContainsFunc(c.Items, func(it Item) bool { return it.Source == "beads" || it.Source == "operator" })
 			builder := radarBuilder(c)
 			// A branch-name join may have assigned work without a bead

@@ -257,3 +257,22 @@ func (s Snapshot) validateIdentityRecords() error {
 
 // Redirects lists retained copied IDs and their direct canonical targets.
 func (s Snapshot) Redirects() map[string]string { return s.redirects() }
+
+// CurrentTaskCount returns the number of canonical tasks currently reported by
+// configured sources, excluding redirects, cancelled tasks, and tasks whose
+// source authority is marked Missing.
+func (s Snapshot) CurrentTaskCount() int {
+	count := 0
+	for _, task := range s.Tasks {
+		if task.RedirectTo != "" || task.Cancelled || task.SourceMissing {
+			continue
+		}
+		if task.Authority != "operator" {
+			if fact, ok := s.Facts[task.Authority]; ok && fact.Missing {
+				continue
+			}
+		}
+		count++
+	}
+	return count
+}
