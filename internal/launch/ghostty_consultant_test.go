@@ -307,7 +307,7 @@ func TestGhosttyConsultantGeometryFailureKeepsTree(t *testing.T) {
 		wantCols   string
 	}{
 		{name: "tty read fails", readError: true, wantLogBit: "read denied", wantCols: "[? ?]"},
-		{name: "probe does not settle", wantMoves: 1, wantLogBit: "did not settle", wantCols: "[75 75]"},
+		{name: "probe does not settle", wantMoves: 1, wantLogBit: "resize did not change terminal columns", wantCols: "[75 75]"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ids := []string{"lead", "consultant-1"}
@@ -354,5 +354,176 @@ func TestGhosttyConsultantGeometryFailureKeepsTree(t *testing.T) {
 				t.Fatalf("geometry failure log = %q, want %q", logLines.String(), test.wantLogBit)
 			}
 		})
+	}
+}
+
+func TestGhosttyValidSmallWindowUsesLargerProbe(t *testing.T) {
+	ids := []string{"lead", "consultant-1"}
+	fake := newFakeGhosttyGeometry(ids, 1200, 30) // 40 columns; 30% = 12, so valid.
+	backend := NewGhosttyBackend()
+	backend.run, backend.ttyColumns = fake.run, fake.columns
+	backend.sleep = func(context.Context, time.Duration) error { return nil }
+	backend.logf = func(string, ...any) {}
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+		t.Fatal(err)
+	}
+	lead, err := fake.columns("lead.tty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lead != 28 {
+		t.Fatalf("valid 40-column layout lead = %d, want 70%% = 28; widths=%v calls=%v", lead, fake.widths, fake.calls)
+	}
+	var probes []string
+	for _, call := range fake.calls {
+		if call[0] == "resize-split" {
+			probes = append(probes, call[3])
+		}
+	}
+	if len(probes) != 3 || probes[0] != "24" || probes[1] != "100" {
+		t.Fatalf("zero-column probe did not use the larger probe: %v", probes)
+	}
+}
+
+func TestGhosttyRoundedClampGeometrySweep(t *testing.T) {
+	failures, checked := 0, 0
+	for consultants := 1; consultants <= 12; consultants++ {
+		for cell := 5.0; cell <= 14; cell++ {
+			for total := 40; total <= 500; total++ {
+				ids := []string{"lead"}
+				ns := make([]int, 0, consultants)
+				for i := 1; i <= consultants; i++ {
+					ids = append(ids, fmt.Sprintf("consultant-%d", i))
+					ns = append(ns, i)
+				}
+				equalizedTotal := len(ids) * int(float64(total)/float64(len(ids)))
+				if validateConsultantWidth(equalizedTotal, consultants) != nil {
+					continue
+				}
+				fake := newFakeGhosttyGeometry(ids, float64(total)*cell, cell)
+				backend := NewGhosttyBackend()
+				backend.run, backend.ttyColumns = fake.run, fake.columns
+				backend.sleep = func(context.Context, time.Duration) error { return nil }
+				backend.logf = func(string, ...any) {}
+				checked++
+				if err := backend.layoutGhosttyConsultants(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: ns}, ids); err != nil {
+					failures++
+					if failures <= 30 {
+						t.Logf("valid practical geometry failed: n=%d cell=%v total=%d: %v; widths=%v calls=%v", consultants, cell, total, err, fake.widths, fake.calls)
+					}
+				}
+			}
+		}
+	}
+	if checked != 31430 {
+		t.Fatalf("geometry sweep covered %d cases, want 31430", checked)
+	}
+	if failures != 0 {
+		t.Errorf("%d of %d valid practical geometry cases failed", failures, checked)
+	}
+}
+
+func TestGhosttyPostResizeFailureRestoresEvenSplit(t *testing.T) {
+	ids := []string{"lead", "consultant-1"}
+	fake := newFakeGhosttyGeometry(ids, 1200, 8)
+	backend := NewGhosttyBackend()
+	resizes := 0
+	backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "resize-split" {
+			resizes++
+			if resizes == 2 {
+				return "", errors.New("injected correction failure")
+			}
+		}
+		return fake.run(ctx, args...)
+	}
+	backend.ttyColumns = fake.columns
+	backend.sleep = func(context.Context, time.Duration) error { return nil }
+	var logLines strings.Builder
+	backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+		t.Fatalf("cosmetic ratio failure failed launch: %v", err)
+	}
+	lead, err := fake.columns("lead.tty")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if lead != 75 {
+		t.Fatalf("post-resize failure retained partial geometry: lead=%d want 75; widths=%v", lead, fake.widths)
+	}
+	equalizes := 0
+	for _, call := range fake.calls {
+		if call[0] == "main-layout" {
+			equalizes++
+		}
+	}
+	if equalizes != 2 || !strings.Contains(logLines.String(), "injected correction failure") {
+		t.Fatalf("recovery equalizes=%d log=%q; calls=%v", equalizes, logLines.String(), fake.calls)
+	}
+}
+
+func TestGhosttyEqualizeScriptChecksRefusal(t *testing.T) {
+	script, err := ghosttyScript("main-layout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(script, "set accepted to perform action") || !strings.Contains(script, `if accepted is not true then error "ghostty equalize refused"`) {
+		t.Fatalf("equalize refusal is not checked:\n%s", script)
+	}
+}
+
+func TestGhosttyEqualizeRefusalIsLogged(t *testing.T) {
+	ids := []string{"lead", "consultant-1"}
+	fake := newFakeGhosttyGeometry(ids, 1200, 8)
+	backend := NewGhosttyBackend()
+	backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "main-layout" {
+			return "", errors.New("ghostty equalize refused")
+		}
+		return fake.run(ctx, args...)
+	}
+	backend.ttyColumns = fake.columns
+	backend.sleep = func(context.Context, time.Duration) error { return nil }
+	var logLines strings.Builder
+	backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+		t.Fatalf("initial equalize refusal failed launch: %v", err)
+	}
+	if !strings.Contains(logLines.String(), "ghostty equalize refused") {
+		t.Fatalf("equalize refusal missing from log: %q", logLines.String())
+	}
+	for _, call := range fake.calls {
+		if call[0] == "resize-split" {
+			t.Fatalf("initial equalize refusal still resized: %v", fake.calls)
+		}
+	}
+}
+
+func TestGhosttyRecoveryEqualizeFailureLogsBothCauses(t *testing.T) {
+	ids := []string{"lead", "consultant-1"}
+	fake := newFakeGhosttyGeometry(ids, 1200, 8)
+	backend := NewGhosttyBackend()
+	resizes := 0
+	backend.run = func(ctx context.Context, args ...string) (string, error) {
+		if args[0] == "main-layout" && resizes > 0 {
+			return "", errors.New("ghostty equalize refused")
+		}
+		if args[0] == "resize-split" {
+			resizes++
+			if resizes == 2 {
+				return "", errors.New("injected correction failure")
+			}
+		}
+		return fake.run(ctx, args...)
+	}
+	backend.ttyColumns = fake.columns
+	backend.sleep = func(context.Context, time.Duration) error { return nil }
+	var logLines strings.Builder
+	backend.logf = func(format string, args ...any) { fmt.Fprintf(&logLines, format+"\n", args...) }
+	if err := backend.layoutCreatedTerminals(Placement{Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}, ids); err != nil {
+		t.Fatalf("recovery refusal failed launch: %v", err)
+	}
+	if !strings.Contains(logLines.String(), "injected correction failure") || !strings.Contains(logLines.String(), "ghostty equalize refused") {
+		t.Fatalf("recovery log does not name both failures: %q", logLines.String())
 	}
 }

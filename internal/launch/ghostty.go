@@ -815,7 +815,8 @@ on run argv
 			if (count of matches) is not 1 then error "ghostty terminal not unique"
 		end repeat
 		set matches to terminals whose id is (item 1 of argv)
-		perform action "equalize_splits" on (item 1 of matches)
+		set accepted to perform action "equalize_splits" on (item 1 of matches)
+		if accepted is not true then error "ghostty equalize refused"
 		return "ok"
 	end tell
 end run

@@ -10,9 +10,10 @@ import (
 )
 
 const (
-	ghosttyResizeProbePoints = 100
-	ghosttySettleTimeout     = 2 * time.Second
-	ghosttySettlePoll        = 50 * time.Millisecond
+	ghosttyResizeProbePoints        = 100
+	ghosttyColumnQuantizationMargin = 0.75
+	ghosttySettleTimeout            = 2 * time.Second
+	ghosttySettlePoll               = 50 * time.Millisecond
 )
 
 // SHORTCUT: measure through ttys because Ghostty's AppleScript has no pane
@@ -20,13 +21,25 @@ const (
 // upgrade to one resize when Ghostty exposes a split ratio or pane size.
 // Equalize the fresh window once, then move only the lead divider. Its outer
 // move scales the equal consultant subtree proportionally.
-func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string) error {
+func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string) (err error) {
+	adjustment := dividerAdjustment{}
 	consultants := layout.ConsultantCount()
 	if consultants < 1 || len(ids) < consultants+1 {
 		return fmt.Errorf("consultant placement does not fit returned terminal IDs")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), backendCreateTimeout)
 	defer cancel()
+	defer func() {
+		if err == nil || !adjustment.changed {
+			return
+		}
+		recoveryCtx, recoveryCancel := context.WithTimeout(context.Background(), backendCreateTimeout)
+		defer recoveryCancel()
+		call := append([]string{"main-layout"}, ids...)
+		if _, recoveryErr := b.run(recoveryCtx, call...); recoveryErr != nil {
+			err = fmt.Errorf("%w; equalize after geometry failure: %v", err, recoveryErr)
+		}
+	}()
 	call := append([]string{"main-layout"}, ids...)
 	if _, err := b.run(ctx, call...); err != nil {
 		return fmt.Errorf("equalize fresh Ghostty layout: %w", err)
@@ -55,7 +68,7 @@ func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string
 	if err != nil {
 		return fmt.Errorf("read lead columns: %w", err)
 	}
-	adjustment, err := b.measureGhosttyDividerAdjustment(ctx, top[0], ttys[0], current, math.Round(0.7*float64(totalColumns)))
+	adjustment, err = b.measureGhosttyDividerAdjustment(ctx, top[0], ttys[0], current, math.Round(0.7*float64(totalColumns)))
 	if err != nil {
 		return fmt.Errorf("adjust lead divider: %w", err)
 	}
@@ -95,8 +108,8 @@ func (b *GhosttyBackend) layoutGhosttyConsultants(layout Placement, ids []string
 }
 
 type dividerAdjustment struct {
-	moves int
-	scale float64
+	moves   int
+	changed bool
 }
 
 func (b *GhosttyBackend) measureGhosttyDividerAdjustment(ctx context.Context, id, tty string, initial int, target float64) (dividerAdjustment, error) {
@@ -115,39 +128,60 @@ func (b *GhosttyBackend) measureGhosttyDividerAdjustment(ctx context.Context, id
 		return state, err
 	}
 	state.moves++
-	moved, previous, action := probe, initial, probe
+	previous, action := initial, probe
 	for corrections := 0; corrections < 2; corrections++ {
 		cols, err := b.settledGhosttyColumns(ctx, tty, previous)
 		if err != nil {
 			return state, err
 		}
-		if lastObserved := cols - previous; lastObserved != 0 {
-			state.scale = float64(action) / float64(lastObserved)
+		observed := cols - previous
+		if observed != 0 {
+			state.changed = true
 		}
 		if math.Abs(float64(cols)-target) < 1 {
 			return state, nil
 		}
-		observed := cols - initial
 		if observed == 0 {
-			return state, fmt.Errorf("resize did not change terminal columns")
+			if action <= -ghosttyResizeProbePoints || action >= ghosttyResizeProbePoints {
+				return state, fmt.Errorf("resize did not change terminal columns")
+			}
+			// A small probe can quantize to zero columns. Try the larger probe
+			// before declaring a stall; this consumes the second of three moves.
+			step := ghosttyResizeProbePoints
+			if action < 0 {
+				step = -step
+			}
+			if err := b.resizeGhosttySplit(ctx, id, step); err != nil {
+				return state, err
+			}
+			state.moves++
+			previous, action = cols, step
+			continue
 		}
-		step := int(math.Round((target - float64(cols)) * float64(moved) / float64(observed)))
-		if delta := math.Abs(target - float64(cols)); delta >= 1 && step != 0 {
-			state.scale = math.Abs(float64(step)) / delta
+		// Quantization and clamps make the points-to-columns ratio local.
+		// Correct from the last observed movement, never cumulative movement.
+		// Two integer endpoint readings can misstate that movement by almost
+		// one column; leave a margin without reducing a one-column observation.
+		measured := float64(observed)
+		if math.Abs(measured) > 1 {
+			measured -= math.Copysign(ghosttyColumnQuantizationMargin, measured)
+		}
+		step := int(math.Round((target - float64(cols)) * float64(action) / measured))
+		if step == 0 {
+			return state, fmt.Errorf("local resize ratio cannot reach target %.2f from %d", target, cols)
 		}
 		if err := b.resizeGhosttySplit(ctx, id, step); err != nil {
 			return state, err
 		}
 		state.moves++
-		moved += step
 		previous, action = cols, step
-		if math.Abs(target-float64(cols)) < 2 {
-			return state, nil
-		}
 	}
-	cols, err := b.settledGhosttyColumns(ctx, tty, previous)
+	cols, err := b.settledGhosttyColumns(ctx, tty, 0)
 	if err != nil {
 		return state, err
+	}
+	if cols != previous {
+		state.changed = true
 	}
 	if math.Abs(float64(cols)-target) > 1 {
 		return state, fmt.Errorf("width %d is outside one column of target %.2f", cols, target)
@@ -202,8 +236,12 @@ func (b *GhosttyBackend) settledGhosttyColumns(ctx context.Context, tty string, 
 		} else if cols <= 0 {
 			lastErr = fmt.Errorf("tty returned %d columns", cols)
 		}
+		unchanged := err == nil && cols > 0 && cols == last
 		last = cols
 		if time.Now().After(deadline) {
+			if unchanged && cols == unlike {
+				return cols, nil
+			}
 			if lastErr != nil {
 				return 0, lastErr
 			}
