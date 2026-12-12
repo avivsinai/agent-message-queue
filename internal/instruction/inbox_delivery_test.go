@@ -83,7 +83,7 @@ func TestDLQRetryRefBetweenPruneLocksProtectsEvidence(t *testing.T) {
 	lock := func(commit func() error) error {
 		calls++
 		if calls == 2 {
-			if err := RetryFromDLQ(root, thread.HumanHandle, filepath.Base(dlqPath), false); err != nil {
+			if err := fsq.RetryFromDLQ(root, thread.HumanHandle, filepath.Base(dlqPath), false); err != nil {
 				t.Fatal(err)
 			}
 		}

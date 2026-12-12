@@ -21,7 +21,6 @@ func TestOwnerInboxWritesUseEvidenceLock(t *testing.T) {
 		"internal/instruction/inbox_delivery.go:DeliverToInbox":         true,
 		"internal/instruction/inbox_delivery.go:DeliverToInboxes":       true,
 		"internal/instruction/inbox_delivery.go:DeliverToExistingInbox": true,
-		"internal/instruction/inbox_delivery.go:RetryFromDLQ":           true,
 	}
 	seen := map[string]bool{}
 	fset := token.NewFileSet()
@@ -67,7 +66,7 @@ func TestOwnerInboxWritesUseEvidenceLock(t *testing.T) {
 					return true
 				}
 				switch sel.Sel.Name {
-				case "DeliverToInbox", "DeliverToInboxes", "DeliverToExistingInbox", "RetryFromDLQ":
+				case "DeliverToInbox", "DeliverToInboxes", "DeliverToExistingInbox":
 				default:
 					return true
 				}

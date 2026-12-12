@@ -64,26 +64,3 @@ func DeliverToExistingInbox(root *fsq.DeliveryRoot, agent, filename string, data
 	})
 	return path, err
 }
-
-// RetryFromDLQ preserves the original message refs when a retry restores owner
-// mail, so it joins the same evidence generation domain as a new delivery.
-func RetryFromDLQ(root *fsq.DeliveryRoot, agent, filename string, force bool) error {
-	if agent != thread.HumanHandle {
-		return fsq.RetryFromDLQ(root, agent, filename, force)
-	}
-	path, _, err := fsq.FindDLQMessage(root, agent, filename)
-	if err != nil {
-		return fsq.RetryFromDLQ(root, agent, filename, force)
-	}
-	_, data, err := fsq.ReadDLQEnvelope(root, path)
-	if err != nil {
-		return err
-	}
-	var refs []string
-	if header, parseErr := format.ReadHeader(bytes.NewReader(data)); parseErr == nil {
-		refs = header.Refs
-	}
-	return WithOwnerEvidenceReferenceLock(root, refs, func() error {
-		return fsq.RetryFromDLQ(root, agent, filename, force)
-	})
-}
