@@ -508,6 +508,15 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 				t.Fatalf("transferred hold remained review evidence: %+v", reviewed)
 			}
 		}
+		shortHold := resp
+		shortHold.Body = "HOLD on " + headA[:12]
+		for _, messages := range [][]Message{{req, shortHold, transfer}, {req, transfer, shortHold}} {
+			mShortHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
+			reviewed := mShortHold.reviewedPRs["github.com/demo/project#2088"]
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("short-head hold survived its full-head transfer: %+v", reviewed)
+			}
+		}
 		oldHeadTransfer := transfer
 		oldHeadTransfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
 			"verdict": format.ReviewVerdictTransferred, "commit": "1234567890123456789012345678901234567890", "transfer_to": "agy",

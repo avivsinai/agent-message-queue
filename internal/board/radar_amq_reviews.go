@@ -48,8 +48,7 @@ type amqReviewObservation struct {
 	current bool
 }
 
-// recordVerdict reduces each seat's exact commit history before selecting
-// evidence. A transfer is neither a review nor a source of re-review routing.
+// recordVerdict keeps the latest verdict for each seat and exact commit.
 func (r *amqPRReview) recordVerdict(observation amqReviewObservation) {
 	if !format.IsValidReviewVerdict(observation.verdict.verdict) {
 		return
@@ -58,14 +57,14 @@ func (r *amqPRReview) recordVerdict(observation amqReviewObservation) {
 		r.observations = map[amqReviewKey]amqReviewObservation{}
 	}
 	key := amqReviewKey{seat: observation.seat, commit: observation.commit}
-	if prior, ok := r.observations[key]; ok && !observation.verdict.newerThan(prior.verdict) {
-		return
+	if prior, ok := r.observations[key]; !ok || observation.verdict.newerThan(prior.verdict) {
+		r.observations[key] = observation
 	}
-	r.observations[key] = observation
-	r.bySeat = nil
-	r.reviewedHead = false
-	r.priorHead = nil
-	r.priorSeat = Participant{}
+}
+
+// projectEvidence selects surviving non-transfer review evidence once, after
+// all same-commit verdicts have been reduced without input-order dependence.
+func (r *amqPRReview) projectEvidence() {
 	for _, latest := range r.observations {
 		if latest.verdict.verdict == format.ReviewVerdictTransferred {
 			continue
@@ -99,6 +98,9 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 	out := amqPRReview{}
 	if stored, ok := m.reviewedPRs[id]; ok {
 		for _, observation := range stored.observations {
+			if reviewCommitMatchesHead(observation.commit, pr.head) {
+				observation.commit = pr.head
+			}
 			out.recordVerdict(observation)
 		}
 	}
@@ -113,11 +115,16 @@ func amqPRReviewFor(m Model, pr radarPR) amqPRReview {
 			continue
 		}
 		verdict := amqSeatVerdict{verdict: v.Verdict, created: v.Created, responseID: v.ResponseID}
+		commit := v.Commit
+		if reviewCommitMatchesHead(commit, pr.head) {
+			commit = pr.head
+		}
 		out.recordVerdict(amqReviewObservation{
-			seat: v.Seat, verdict: verdict, commit: v.Commit,
-			current: !v.Historical && strings.EqualFold(v.Commit, pr.head),
+			seat: v.Seat, verdict: verdict, commit: commit,
+			current: !v.Historical && reviewCommitMatchesHead(v.Commit, pr.head),
 		})
 	}
+	out.projectEvidence()
 	return out
 }
 
@@ -255,12 +262,19 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 			}
 			rec := reviewed[refID]
 			recorded := amqSeatVerdict{verdict: verdict, created: created, responseID: msg.ID}
+			if reviewCommitMatchesHead(commit, pr.head) {
+				commit = pr.head
+			}
 			rec.recordVerdict(amqReviewObservation{
 				seat: seat, verdict: recorded, commit: commit,
 				current: reviewCommitMatchesHead(commit, pr.head),
 			})
 			reviewed[refID] = rec
 		}
+	}
+	for refID, rec := range reviewed {
+		rec.projectEvidence()
+		reviewed[refID] = rec
 	}
 	if len(reviewed) > 0 {
 		m.reviewedPRs = reviewed
