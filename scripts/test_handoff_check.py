@@ -59,7 +59,11 @@ def test_changed_packages_and_pushed_head() -> None:
         # A new untracked package must reach every desktop vet pass and the
         # host test under the same Bash shipped on older macOS systems.
         write(work / "newpkg/new.go", "package newpkg\n")
-        result = run(work, "/bin/bash", str(SCRIPT), env=env)
+        result = subprocess.run(
+            ["/bin/bash", str(SCRIPT)], cwd=work, env=env,
+            text=True, capture_output=True, check=False,
+        )
+        assert result.returncode != 0
         assert "GOOS=linux go vet" in result.stdout
         assert "GOOS=windows go vet" in result.stdout
         assert "GOOS=darwin go vet" in result.stdout
@@ -70,15 +74,19 @@ def test_changed_packages_and_pushed_head() -> None:
         ], call_lines
         assert call_lines[7:] == ["test ./newpkg"], call_lines
         assert make_calls.read_text() == "check\n"
-        head = git("rev-parse", "HEAD").stdout.strip()
-        assert result.stdout.rstrip().endswith(
-            f"handoff-check: PASS {head} origin/candidate"
-        )
+        assert "untracked Go files were present" in result.stderr
+        assert "PASS" not in result.stdout
 
         # A deleted file still selects its package when a Go sibling remains.
         git("add", "newpkg/new.go")
         git("commit", "-m", "add new package")
         git("push")
+        clean = run(work, "/bin/bash", str(SCRIPT), env=env)
+        head = git("rev-parse", "HEAD").stdout.strip()
+        assert clean.stdout.rstrip().endswith(
+            f"handoff-check: PASS {head} origin/candidate"
+        )
+
         calls.write_text("")
         make_calls.write_text("")
         git("rm", "pkg/remove.go")

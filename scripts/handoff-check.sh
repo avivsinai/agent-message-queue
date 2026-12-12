@@ -9,6 +9,7 @@ fail() {
 listing="$(mktemp ./.amq-handoff-files.XXXXXX)"
 trap 'rm -f "$listing"' EXIT
 
+entry_head="$(git rev-parse HEAD)" || fail "cannot resolve HEAD"
 git diff --quiet HEAD -- || fail "tracked changes differ from HEAD; commit and push the exact tree first"
 base="$(git merge-base HEAD origin/main)" || fail "cannot find the merge base with origin/main"
 
@@ -76,6 +77,14 @@ fi
 
 echo "handoff-check: make check"
 make check
+
+# Untracked Go files may demonstrate failures during vet, but they are not
+# part of the pushed tree and must never contribute to a passing certification.
+untracked_go="$(git ls-files --others --exclude-standard -- '*.go')" ||
+  fail "final git ls-files of untracked Go files failed"
+[[ -z "$untracked_go" ]] || fail "untracked Go files were present; commit or remove them before PASS"
+[[ "$(git rev-parse HEAD)" == "$entry_head" ]] || fail "HEAD changed during handoff-check"
+git diff --quiet HEAD -- || fail "tracked worktree changed during handoff-check"
 
 branch="$(git symbolic-ref --quiet --short HEAD)" || fail "detached HEAD is not a handoff branch; push a branch first"
 remote="$(git config --get "branch.$branch.remote")" || fail "branch $branch has no upstream; run git push -u origin $branch"
