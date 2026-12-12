@@ -489,6 +489,42 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			t.Fatalf("standalone progress note suppressed pr_unreviewed: got=%+v", got)
 		}
 
+		// agent-message-queue-ha67: a typed transfer retires only the sending
+		// seat's review; it is not evidence that anyone reviewed the head.
+		transfer := note
+		transfer.ID, transfer.Key = "resp-2088-transfer", "s1#resp-2088-transfer"
+		transfer.Body = "Transferred to agy"
+		transfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
+			"verdict": format.ReviewVerdictTransferred, "commit": headA, "transfer_to": "agy",
+		}}
+		mTransferOnly := buildSnapshot(headA, req, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mTransferOnly); len(got) != 1 {
+			t.Fatalf("standalone typed transfer suppressed pr_unreviewed: got=%+v", got)
+		}
+		for _, messages := range [][]Message{{req, resp, transfer}, {req, transfer, resp}} {
+			mTransferredHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
+			reviewed := mTransferredHold.reviewedPRs["github.com/demo/project#2088"]
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("transferred hold remained review evidence: %+v", reviewed)
+			}
+		}
+		oldHeadTransfer := transfer
+		oldHeadTransfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
+			"verdict": format.ReviewVerdictTransferred, "commit": "1234567890123456789012345678901234567890", "transfer_to": "agy",
+		}}
+		mOldHeadTransfer := buildSnapshot(headA, req, resp, oldHeadTransfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if reviewed := mOldHeadTransfer.reviewedPRs["github.com/demo/project#2088"]; !reviewed.reviewedHead {
+			t.Fatalf("old-head transfer retired current-head review: %+v", reviewed)
+		}
+		other := resp
+		other.ID, other.Key, other.From = "resp-2088-other", "s1#resp-2088-other", "agy"
+		other.Copies = []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer", "agy"}}}
+		mOtherReview := buildSnapshot(headA, req, other, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		otherReviewed := mOtherReview.reviewedPRs["github.com/demo/project#2088"]
+		if !otherReviewed.reviewedHead || otherReviewed.priorSeat.Handle != "agy" || len(otherReviewed.bySeat) != 1 {
+			t.Fatalf("transfer erased another reviewer's evidence: %+v", otherReviewed)
+		}
+
 		// Explicit leading GO takes precedence over explanatory prose like "no blocking findings".
 		goProse := resp
 		goProse.ID, goProse.Key = "resp-2088-go-prose", "s1#resp-2088-go-prose"
