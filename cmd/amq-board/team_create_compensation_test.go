@@ -117,15 +117,22 @@ func TestTeamCreateMissionSentDoesNotUndoWhenLeadDisappears(t *testing.T) {
 }
 
 func TestTeamCreateRollsBackRefusedApply(t *testing.T) {
-	for _, mode := range []string{"error", "not_applied"} {
+	for _, mode := range []string{"error", "not_applied", "subject_changed", "empty_identity"} {
 		t.Run(mode, func(t *testing.T) {
 			f, q, request, operations := realTeamRecoveryFixture(t)
 			operations.apply = func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
 				if mode == "error" {
 					return launchapi.ApplyResultV1{}, errors.New("launcher refused before any mutation")
 				}
+				digest, backend := request.SubjectDigest, "tmux"
+				if mode == "subject_changed" {
+					digest = "sha256:" + strings.Repeat("9", 64)
+				}
+				if mode == "empty_identity" {
+					digest, backend = "", ""
+				}
 				return launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
-					SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "refused", Disposition: launchapi.MutationDispositionNotAppliedV1}, nil
+					SubjectDigest: digest, Backend: backend, Outcome: "refused", Disposition: launchapi.MutationDispositionNotAppliedV1}, nil
 			}
 			runner := &teamCompensationRunner{t: t, session: request.Name, live: "generation-1"}
 			operations.closeRunner = runner
@@ -144,6 +151,35 @@ func TestTeamCreateRollsBackRefusedApply(t *testing.T) {
 			saved, found, err := f.store.LookupOwnerAction(q)
 			if err != nil || !found || saved.State != teamRefused || !saved.Terminal {
 				t.Fatalf("Apply refusal reservation = %+v, found=%t, error=%v", saved, found, err)
+			}
+		})
+	}
+	for _, mode := range []string{"uncertain_result", "error_with_result"} {
+		t.Run(mode, func(t *testing.T) {
+			f, q, request, operations := realTeamRecoveryFixture(t)
+			operations.apply = func(_ context.Context, request launchapi.ApplyRequestV1) (launchapi.ApplyResultV1, error) {
+				result := launchapi.ApplyResultV1{ResultVersion: launchapi.ResultVersionV1, SubjectSchema: launchapi.SubjectSchemaV2,
+					SubjectDigest: request.SubjectDigest, Backend: "tmux", Outcome: "indeterminate", Disposition: launchapi.MutationDispositionUncertainV1}
+				if mode == "error_with_result" {
+					return result, errors.New("the Apply result was lost")
+				}
+				return result, nil
+			}
+			runner := &teamCompensationRunner{t: t, session: request.Name, live: "generation-1"}
+			operations.closeRunner = runner
+			result, _ := callTeamCreate(t, f, q, operations)
+			if !result.Indeterminate || result.Outcome == "launch undone" || len(runner.closes) != 0 {
+				t.Fatalf("uncertain Apply was rolled back: %+v, closes=%v", result, runner.closes)
+			}
+			if _, err := os.Stat(filepath.Join(f.base, request.Name, "extensions", "teams", "fleet.json")); err != nil {
+				t.Fatalf("uncertain Apply removed fleet: %v", err)
+			}
+			if _, err := os.Stat(filepath.Join(f.projects["example"], ".amqrc")); err != nil {
+				t.Fatalf("uncertain Apply removed declarations: %v", err)
+			}
+			saved, found, err := f.store.LookupOwnerAction(q)
+			if err != nil || !found || saved.State != teamLaunchApplying || saved.Terminal {
+				t.Fatalf("uncertain Apply reservation = %+v, found=%t, error=%v", saved, found, err)
 			}
 		})
 	}

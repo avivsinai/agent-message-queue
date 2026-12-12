@@ -627,7 +627,13 @@
         return;
       }
       if (reply.indeterminate) {
-        markUncertain(value, id, reply.reason || "The team action is uncertain.");
+        if (reply.outcome === "compensating") {
+          saveAttempt(value, id, false);
+          pendingChoice = null; renderChoices();
+          showResult(reply.reason || "Launch undo did not complete. Retry this action.", true);
+        } else {
+          markUncertain(value, id, reply.reason || "The team action is uncertain.");
+        }
         return;
       }
       if (outcome.ok && reply.recipient === value.name + "-lead" && reply.id) {
@@ -639,7 +645,11 @@
         return;
       }
       pendingChoice = null; renderChoices();
-      if (reply.reason) { clearAttempt(value); showResult("Could not start the team: " + reply.reason, true); return; }
+      if (reply.reason) {
+        if (reply.outcome === "done" || reply.outcome === "refused" || reply.outcome === "launch undone") { clearAttempt(value); }
+        showResult("Could not start the team: " + reply.reason, true);
+        return;
+      }
       markUncertain(value, id, "The team action result was not confirmed. Inspect its saved action.");
     }
     async function chooseDecision(index, decision) {

@@ -96,7 +96,7 @@ func committedTeamRollbackIncomplete(plan teamCreatePlan, rollback teamRollbackR
 }
 
 func teamCompensationFailure(result board.AnswerResult, store board.Store, request board.TeamCreateRequest, cause error) board.AnswerResult {
-	result.Outcome = ""
+	result.Outcome = "compensating"
 	result = teamIndeterminate(result, store, request, teamCompensating,
 		"launch undo did not complete; retry this action to finish closing the session and removing only this team's files", cause)
 	result.CheckThread = ownerLaunchCheckThread(store.BaseRoot, request.Name)

@@ -954,9 +954,11 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 		if refused {
 			rollback := rollbackTeamDeclaration(plan)
 			result.Reason = teamAbortReason(plan, rollback)
+			result.Outcome = "refused"
 			next := teamRefused
 			if rollback.Retry {
 				result.Indeterminate = true
+				result.Outcome = "compensating"
 				result.LogStep, result.LogCause = record.State, "declaration rollback needs retry"
 				next = teamLaunchAborting
 			}
@@ -981,8 +983,7 @@ func runTeamLaunch(ctx context.Context, store board.Store, env board.Env, record
 	applied, err := operations.apply(ctx, launchapi.ApplyRequestV1{RequestVersion: launchapi.RequestVersionV1, Prepare: request,
 		SubjectSchema: launchapi.SubjectSchemaV2, SubjectDigest: plan.SubjectDigest, Decisions: decisions})
 	if applied.Disposition == launchapi.MutationDispositionNotAppliedV1 && applied.ResultVersion == launchapi.ResultVersionV1 &&
-		applied.SubjectSchema == launchapi.SubjectSchemaV2 && applied.SubjectDigest == plan.SubjectDigest && applied.Backend == plan.Launcher ||
-		err != nil && reflect.DeepEqual(applied, launchapi.ApplyResultV1{}) {
+		applied.SubjectSchema == launchapi.SubjectSchemaV2 || err != nil && reflect.DeepEqual(applied, launchapi.ApplyResultV1{}) {
 		return undoTeamLaunch(ctx, store, env, record, q, plan, operations, "launch was refused before it was applied")
 	}
 	if err != nil {
@@ -1165,6 +1166,7 @@ func runTeamMission(ctx context.Context, store board.Store, env board.Env, recor
 	if err := team.EnsureRecord(store.BaseRoot, committedTeamRecord(plan)); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "Mission was sent but the Team record could not be written; do not resend it", err)
 	}
+	plan.Mission.Outcome = "done"
 	if err := teamSaveProgress(store, q, teamMissionSent, teamComplete, plan.Mission, plan); err != nil {
 		return teamIndeterminate(result, store, plan.Request, teamMissionSent, "the Team record was written but completion could not be saved; do not resend Mission", err)
 	}

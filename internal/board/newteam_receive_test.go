@@ -104,7 +104,7 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 		Want   string
 	}{
 		{Name: "confirmed controller success", Status: 200, Want: "success", Answer: AnswerResult{
-			ActionID: actionID, Recipient: "example-team-lead", ID: "real-controller-message", Thread: "p2p/example-team-lead__user",
+			ActionID: actionID, Recipient: "example-team-lead", ID: "real-controller-message", Thread: "p2p/example-team-lead__user", Outcome: "done",
 		}},
 		{Name: "real native choice", Status: 409, Want: "choice", Answer: AnswerResult{
 			ActionID: actionID, Session: "example-team", Choices: []TeamCreateChoice{{
@@ -120,6 +120,15 @@ func TestNewTeamReceivesRealActionOutcomes(t *testing.T) {
 		{Name: "anonymous authority refusal", Status: 403, Want: "refusal", Answer: AnswerResult{Reason: "write authority refused"}},
 		{Name: "terminal launch undo", Status: 409, Want: "terminal", Answer: AnswerResult{
 			ActionID: actionID, Session: "example-team", Outcome: "launch undone", Reason: "launch undone; the session name example-team stays used; choose a new name",
+		}},
+		{Name: "terminal refused launch", Status: 409, Want: "terminal", Answer: AnswerResult{
+			ActionID: actionID, Session: "example-team", Outcome: "refused", Reason: "Launch aborted",
+		}},
+		{Name: "non-final setup failure", Status: 409, Want: "nonfinal", Answer: AnswerResult{
+			ActionID: actionID, Session: "example-team", Reason: "setup preview failed",
+		}},
+		{Name: "retryable failed undo", Status: 502, Want: "retry_undo", Answer: AnswerResult{
+			ActionID: actionID, Session: "example-team", Outcome: "compensating", Indeterminate: true, Reason: "launch undo did not complete; retry this action",
 		}},
 	}
 	raw, err := json.Marshal(cases)
@@ -164,6 +173,8 @@ for (const item of cases) {
     if (presented || !savedUncertain || !start.disabled || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": uncertainty was not preserved: "+actual);
   } else if (item.Want === "terminal") {
     if (presented || savedUncertain || start.disabled || cleared !== 1 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": terminal outcome kept the attempt locked: "+actual);
+  } else if (item.Want === "nonfinal" || item.Want === "retry_undo") {
+    if (presented || savedUncertain || start.disabled || cleared !== 0 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": retry lost its action or disabled Start: "+actual);
   } else {
     if (presented || savedUncertain || start.disabled || cleared !== 1 || !lastError || !lastText.includes(item.Answer.reason)) throw new Error(item.Name+": anonymous refusal disabled Start: "+actual);
   }
