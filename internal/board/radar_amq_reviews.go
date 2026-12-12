@@ -247,7 +247,7 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 	}
 
 	reviewed := map[string]amqPRReview{}
-	for key := range s.reviewResponseKeys(byRef) {
+	for key := range s.reviewResponseKeys(byRef, byNumber) {
 		msg := s.messageEnvelope(key)
 		if s.watch != nil && msg.ID == "" {
 			return
@@ -378,7 +378,14 @@ func (x *watchReviewIndex) update(slot uint32, m Message) {
 		}
 		x.parents[slot] = strings.Clone(parentCommit)
 	}
-	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit && m.Kind != format.KindReviewResponse {
+	prRef, explicitPR := parseHandoffPullRequestRef(m.Context)
+	if !explicitPR {
+		// No structured pull_request: retain the prose-named PR (subject, refs,
+		// then first body/summary line) so a later head change does not drop the
+		// prior reviewer route. The full message text is available only now.
+		prRef = extractProsePRRef(m.Subject, strings.Join(m.Refs, " "), firstNonEmptyLine(m.Body, summary))
+	}
+	if prRef != "" && m.Kind != format.KindReviewResponse {
 		if x.requests == nil {
 			x.requests = make(map[uint32]string)
 		}
@@ -391,7 +398,7 @@ func (x *watchReviewIndex) update(slot uint32, m Message) {
 		return
 	}
 	ref := watchReviewRef{commit: textCommit}
-	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit {
+	if prRef != "" {
 		ref.pr = strings.Clone(strings.ToLower(prRef))
 	}
 	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
@@ -409,7 +416,7 @@ func (x *watchReviewIndex) update(slot uint32, m Message) {
 	}
 }
 
-func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[string] {
+func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget, byNumber map[int][]string) iter.Seq[string] {
 	return func(yield func(string) bool) {
 		if s.watch != nil && len(s.Messages) == 0 && len(s.droppedMessages) == 0 {
 			matches := func(commit string) bool {
@@ -423,6 +430,24 @@ func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[stri
 				return false
 			}
 			index := &s.watch.reviews
+			// resolvePR maps a stored PR reference to a current open PR. A "#N"
+			// marker (a prose-only bare number) resolves through the number index
+			// only when it names exactly one open PR, matching full projection's
+			// ambiguity handling.
+			resolvePR := func(pr string) (string, bool) {
+				if pr == "" {
+					return "", false
+				}
+				if strings.HasPrefix(pr, "#") {
+					n, err := strconv.Atoi(pr[1:])
+					if err != nil || len(byNumber[n]) != 1 {
+						return "", false
+					}
+					pr = byNumber[n][0]
+				}
+				_, ok := prs[pr]
+				return pr, ok
+			}
 			for slot, ref := range index.responses {
 				row := s.watch.row(slot)
 				parentSlot, hasParent := uint32(0), false
@@ -437,7 +462,7 @@ func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[stri
 				if hasParent {
 					parentCommit = index.parents[parentSlot]
 				}
-				_, bound := prs[pr]
+				_, bound := resolvePR(pr)
 				if (matches(ref.commit) || matches(parentCommit) || bound) && !yield(s.watch.rowKey(row)) {
 					return
 				}
@@ -463,6 +488,32 @@ var (
 	repoHashPRRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-])([a-z0-9_.-]+/[a-z0-9_.-]+)#([1-9][0-9]*)(?:[^a-z0-9]|$)`)
 	bareHashPRRe    = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])#([1-9][0-9]*)(?:[^a-zA-Z0-9]|$)`)
 )
+
+// extractProsePRRef returns the first pull-request reference named in the
+// given texts, in the same precedence matchReviewResponsePRs uses: an explicit
+// GitHub URL or owner/repo#N yields the full ref id ("github.com/owner/repo#N");
+// a bare "#N" yields the "#N" marker form, which the caller resolves against
+// the open-PR number index. It returns "" when the texts name no PR. This lets
+// the compact watch index retain a prose-only PR binding at admission time,
+// when the full message text is still available, so a later head change does
+// not drop the prior reviewer route.
+func extractProsePRRef(texts ...string) string {
+	for _, text := range texts {
+		if text == "" {
+			continue
+		}
+		if m := githubPullURLRe.FindStringSubmatch(text); len(m) == 3 {
+			return strings.ToLower("github.com/" + m[1] + "#" + m[2])
+		}
+		if m := repoHashPRRe.FindStringSubmatch(text); len(m) == 3 {
+			return strings.ToLower("github.com/" + m[1] + "#" + m[2])
+		}
+		if m := bareHashPRRe.FindStringSubmatch(text); len(m) == 2 {
+			return "#" + m[1]
+		}
+	}
+	return ""
+}
 
 func matchReviewResponsePRs(
 	msg Message, derived MessageDerived,

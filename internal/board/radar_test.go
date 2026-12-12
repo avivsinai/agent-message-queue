@@ -857,7 +857,7 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 		compact.watch.putMessage(message)
 	}
 	var compactKeys []string
-	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}, map[int][]string{1965: {"github.com/demo/project#1965"}}) {
 		compactKeys = append(compactKeys, key)
 	}
 	if len(compactKeys) != 3 {
@@ -868,11 +868,36 @@ func TestThirdChangesRequestedRoundAlertsLeadAndGOSettlesIt(t *testing.T) {
 	explicitResponse.Context[format.HandoffKey] = map[string]any{"pull_request": "https://github.com/demo/project/pull/1965"}
 	compact.watch.putMessage(explicitResponse)
 	admitted := false
-	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}) {
+	for key := range compact.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}, map[int][]string{1965: {"github.com/demo/project#1965"}}) {
 		admitted = admitted || key == explicitResponse.Key
 	}
 	if !admitted {
 		t.Fatal("compact watch lost an explicit response PR binding")
+	}
+
+	// agent-message-queue-twd8: a prose-only PR reference (no handoff.pull_request)
+	// must retain the prior reviewer route after the head moves. The parent names
+	// the PR only in first-line prose and carries only a commit handoff; each
+	// structured verdict pins an old head. The compact watch must still admit all
+	// three responses for the current open PR.
+	proseReq := requestMessage("req-prose", format.KindReviewRequest, "prose-rounds", "builder", []string{"reviewer"}, "s1", now.Add(-2*time.Hour))
+	proseReq.Body = "PR #1965 ready for review"
+	proseReq.Context = map[string]any{format.HandoffKey: map[string]any{"commit": "0000000000000000000000000000000000000001"}}
+	proseWatch := newWatchIndex()
+	proseWatch.putMessage(proseReq)
+	for round := 1; round <= 3; round++ {
+		resp := requestMessage(fmt.Sprintf("resp-prose-%d", round), format.KindReviewResponse, proseReq.Thread, "reviewer", []string{"builder"}, "s1", now.Add(time.Duration(round)*time.Minute), proseReq.ID)
+		resp.Context = map[string]any{format.ReviewVerdictKey: map[string]any{"verdict": format.ReviewVerdictChangesRequested, "commit": fmt.Sprintf("%040x", round)}}
+		resp.Body = fmt.Sprintf("CHANGES REQUESTED #1965 %040x", round)
+		proseWatch.putMessage(resp)
+	}
+	proseSnap := Snapshot{watch: proseWatch}
+	var proseKeys []string
+	for key := range proseSnap.reviewResponseKeys(map[string]*openPRTarget{"github.com/demo/project#1965": {refID: "github.com/demo/project#1965", head: "4444444444444444444444444444444444444444"}}, map[int][]string{1965: {"github.com/demo/project#1965"}}) {
+		proseKeys = append(proseKeys, key)
+	}
+	if len(proseKeys) != 3 {
+		t.Fatalf("compact watch admitted %d prose-only prior review responses after a head change, want 3", len(proseKeys))
 	}
 	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
 	got := radarProblemsOf(t, ProblemPRReviewRounds, m)
