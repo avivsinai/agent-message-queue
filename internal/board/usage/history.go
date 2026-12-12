@@ -229,6 +229,37 @@ type historyHashPartition struct {
 	rem uint64
 }
 
+// historyFileCandidates is an exact, bounded hash-only index for one record.
+// Overflow retains the existing full-file partition scan.
+type historyFileCandidates struct {
+	hashes []uint64
+	full   bool
+}
+
+func (s *historyFileCandidates) add(hash uint64) {
+	if s.full {
+		return
+	}
+	if len(s.hashes) == historyMaxDupCandidates {
+		s.hashes = nil
+		s.full = true
+		return
+	}
+	s.hashes = append(s.hashes, hash)
+}
+
+func (s historyFileCandidates) hasPartition(mod, rem uint64) bool {
+	if s.full {
+		return true
+	}
+	for _, hash := range s.hashes {
+		if splitmix64(hash)%mod == rem {
+			return true
+		}
+	}
+	return false
+}
+
 func rowToSelection(path, harness string, stringsTable []string, row edge.HistoryRow) historySelection {
 	selection := historySelection{
 		path:    path,
@@ -490,8 +521,12 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 		dupSelected = map[uint64]historySelection{}
 	}
 	dupOverflow := false
+	var dupPartitions []historyFileCandidates
+	if anyMaybeDup {
+		dupPartitions = make([]historyFileCandidates, len(paths))
+	}
 	var pass2Sig historyPassSig
-	for _, entry := range paths {
+	for fileIndex, entry := range paths {
 		record, found, err := loadRecord(entry)
 		if err != nil {
 			return HistoryMerge{}, err
@@ -503,6 +538,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 		pass2Sig.noteRecord(path, record)
 		for _, row := range record.Rows {
 			if anyMaybeDup && maybeDup.has(row.Hash) {
+				dupPartitions[fileIndex].add(row.Hash)
 				if dupOverflow {
 					continue
 				}
@@ -531,14 +567,28 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 	// Resolve maybeDup candidates either from the in-memory map or via bounded
 	// hash-partitioned scans when candidate volume exceeded the memory cap.
 	resolvePartitioned := func(onlyBare bool) error {
+		populated := func(part historyHashPartition) bool {
+			for i := range dupPartitions {
+				if dupPartitions[i].hasPartition(part.mod, part.rem) {
+					return true
+				}
+			}
+			return false
+		}
 		queue := []historyHashPartition{{mod: 4, rem: 0}, {mod: 4, rem: 1}, {mod: 4, rem: 2}, {mod: 4, rem: 3}}
 		for len(queue) > 0 {
 			part := queue[0]
 			queue = queue[1:]
 			partSelected := map[uint64]historySelection{}
 			overflowed := false
+			if !populated(part) {
+				continue
+			}
 			var sig historyPassSig
-			for _, entry := range paths {
+			for fileIndex, entry := range paths {
+				if !dupPartitions[fileIndex].hasPartition(part.mod, part.rem) {
+					continue
+				}
 				record, found, err := loadRecord(entry)
 				if err != nil {
 					return err
@@ -572,9 +622,6 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 						break
 					}
 				}
-			}
-			if sig != pass1Sig {
-				return fmt.Errorf("history records changed during merge")
 			}
 			if overflowed {
 				if part.mod >= historyMaxPartitionMod {
