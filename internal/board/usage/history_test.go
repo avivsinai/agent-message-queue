@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"encoding/json"
 	"errors"
 	"math"
 	"path/filepath"
@@ -146,6 +147,10 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	}
 	if len(first.Responses) != 1 || len(first.Responses[refA]) != 1 || len(first.Buckets) != 2 {
 		t.Fatalf("filtered responses = %#v, buckets = %d", first.Responses, len(first.Buckets))
+	}
+	data, err := json.Marshal(first)
+	if err != nil || strings.Contains(string(data), "Responses") {
+		t.Fatalf("exact responses entered merge JSON: %s, %v", data, err)
 	}
 	second, err := merger.MergeResponsesReadOnly(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
 	if err != nil {
