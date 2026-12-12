@@ -24,6 +24,33 @@ func newTeamJSFunction(t *testing.T, source, name, next string) string {
 	return source[start : start+end]
 }
 
+func TestNewTeamDraftPreservesMissionVerbatim(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal("Node.js is required to exercise the New team draft")
+	}
+	program := `
+var nameField={value:"example-team"},repoField={value:"example"},missionField={value:"    preserve indentation\n"};
+function aliases() { return []; }
+var config={mission_max_characters:4000};
+function repository() { return {models:[]}; }
+` + newTeamJSFunction(t, pageJS, "draft", "    function signature") +
+		newTeamJSFunction(t, pageJS, "signature", "    function issue") +
+		newTeamJSFunction(t, pageJS, "issue", "    function attempt") + `
+var value=draft();
+if (value.mission !== "    preserve indentation\n") throw new Error("draft changed Mission bytes: "+JSON.stringify(value));
+var trimmed=Object.assign({},value,{mission:"preserve indentation"});
+if (signature(value) === signature(trimmed)) throw new Error("distinct Mission drafts share a retry key");
+if (JSON.parse(signature(value)).mission !== value.mission) throw new Error("request payload changed Mission bytes");
+if (issue(Object.assign({},value,{mission:" \n\t"}),3) === "") throw new Error("whitespace-only Mission was accepted");
+`
+	harness := `const vm=require("vm");const context={console};vm.createContext(context);` + "vm.runInContext(" + strconv.Quote(program) + ",context);"
+	cmd := exec.Command(node, "-e", harness)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("New team Mission draft: %v\n%s", err, output)
+	}
+}
+
 func TestNewTeamLaunchDecisionLabelsAndStartHover(t *testing.T) {
 	choices := []TeamCreateChoice{}
 	for _, kind := range []launchapi.RequiredActionKindV1{

@@ -37,12 +37,29 @@ type teamRealCLIFixture struct {
 func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 	t.Helper()
 	clearTeamOwnerEnvironment(t)
-	baseParent, err := filepath.EvalSymlinks(t.TempDir())
+	outer, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
+	baseParent := filepath.Join(outer, "project")
 	base := filepath.Join(baseParent, ".agent-mail")
 	if err := os.MkdirAll(base, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(baseParent, ".amqrc"), []byte("{\"root\":\".agent-mail\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ancestor := filepath.Join(outer, ".agent-mail")
+	if err := os.WriteFile(filepath.Join(outer, ".amqrc"), []byte("{\"root\":\".agent-mail\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureRootDirs(ancestor); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(ancestor, "meta", "config.json"), []byte("{\"version\":1,\"agents\":[\"user\"]}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsq.EnsureAgentDirs(ancestor, "user"); err != nil {
 		t.Fatal(err)
 	}
 	home, err := filepath.EvalSymlinks(t.TempDir())
@@ -104,13 +121,13 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 		t.Fatal(err)
 	}
 	exe := buildAnswerCLI(t)
-	env := board.Env{Dir: base, Now: time.Now, Run: execRunner{
+	env := board.Env{Dir: baseParent, Now: time.Now, Run: execRunner{
 		amqExe: exe, amqEnv: []string{"HOME=" + home, "USERPROFILE=" + home, "SystemRoot=" + os.Getenv("SystemRoot"), "PATH=" + launcherBin + string(os.PathListSeparator) + os.Getenv("PATH"), "AMQ_NO_UPDATE_CHECK=1"},
 		amqValidate: func(context.Context) error { return nil },
 	}}
 	run := func(args ...string) []byte {
 		t.Helper()
-		out, err := env.Run.Run(t.Context(), base, append([]string{"amq"}, args...))
+		out, err := env.Run.Run(t.Context(), baseParent, append([]string{"amq"}, args...))
 		if err != nil {
 			t.Fatalf("amq %s: %v", args[0], err)
 		}
@@ -155,7 +172,7 @@ func newTeamRealCLIFixture(t *testing.T) teamRealCLIFixture {
 
 func (f teamRealCLIFixture) sessionList(t *testing.T) []byte {
 	t.Helper()
-	out, err := f.env.Run.Run(t.Context(), f.base, []string{"amq", "session", "list", "--root", f.base, "--json"})
+	out, err := f.env.Run.Run(t.Context(), f.env.Dir, []string{"amq", "session", "list", "--root", f.base, "--json"})
 	if err != nil {
 		t.Fatal(err)
 	}

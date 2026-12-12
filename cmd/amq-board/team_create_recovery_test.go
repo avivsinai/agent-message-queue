@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func realTeamRecoveryFixture(t *testing.T) (teamRealCLIFixture, board.AnswerRequ
 		SchemaVersion: 1,
 		Name:          "recovery-team",
 		Repository:    "example",
-		Mission:       "Preserve the exact mission and report its evidence.",
+		Mission:       "    preserve indentation\nKeep $HOME, \"double quotes\", 'single quotes', and `backticks` literal.\n",
 		Coders:        []board.TeamCreateCoder{{Model: "standard"}},
 	}
 	payload := mustTeamProofJSON(t, request)
@@ -78,9 +79,7 @@ func TestTeamCreateRetriesDeliveryAfterCommittedLaunch(t *testing.T) {
 		t.Fatalf("completed replay = %+v, calls=%d", replayed, calls)
 	}
 	mission, err := f.env.Run.Run(t.Context(), f.base, []string{"amq", "read", "--root", filepath.Join(f.base, request.Name), "--me", request.Name + "-lead", "--id", result.ID, "--json"})
-	if err != nil || !bytes.Contains(mission, []byte(request.Mission)) {
-		t.Fatalf("Mission after recovery = %s, error=%v", mission, err)
-	}
+	requireRealMissionBody(t, mission, request.Mission, err)
 }
 
 func TestTeamCreateUnknownSendResultNeverResends(t *testing.T) {
@@ -117,7 +116,13 @@ func TestTeamCreateUnknownSendResultNeverResends(t *testing.T) {
 		t.Fatalf("uncertain Mission retry = %+v, delivery calls=%d", retry, calls)
 	}
 	mission, err := f.env.Run.Run(t.Context(), f.base, []string{"amq", "read", "--root", filepath.Join(f.base, request.Name), "--me", request.Name + "-lead", "--id", messageID, "--json"})
-	if err != nil || !bytes.Contains(mission, []byte(request.Mission)) {
-		t.Fatalf("the one actual Mission = %s, error=%v", mission, err)
+	requireRealMissionBody(t, mission, request.Mission, err)
+}
+
+func requireRealMissionBody(t *testing.T, raw []byte, mission string, readErr error) {
+	t.Helper()
+	var message struct{ Body string }
+	if readErr != nil || json.Unmarshal(raw, &message) != nil || !strings.HasPrefix(message.Body, mission+"\n\n") {
+		t.Fatalf("Mission body did not preserve the original bytes: %s, error=%v", raw, readErr)
 	}
 }

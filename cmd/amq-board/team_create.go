@@ -1100,7 +1100,9 @@ func teamLeadBrief(request board.TeamCreateRequest, coordinator board.TeamCoordi
 		target := "--session " + coordinator.Session
 		brief += "Team operating rule:\n"
 		brief += "When the owner writes directly to you with an instruction, decision, approval, or standing order, relay his exact words upward to your coordinator.\n"
-		brief += fmt.Sprintf("Run: amq send --to %s %s --kind event --notify passive --body \"OWNER SAID: <the owner's exact words>\". Replace the placeholder with his exact words and preserve OWNER SAID. Do not forward questions, status checks or chat. When unsure, forward. Keep passive delivery unless his words ask for immediate action. Wake the coordinator only for an act-now request.\n\n", coordinator.Handle, target)
+		brief += "Replace only the placeholder line with his exact words. The quoted heredoc keeps dollar signs, quotes, and backticks literal. If his words contain a line exactly AMQ_OWNER_WORDS, choose a different quoted delimiter that does not occur in the text.\n"
+		brief += fmt.Sprintf("amq send --to %s %s --kind event --notify passive --body - <<'AMQ_OWNER_WORDS'\nOWNER SAID: <the owner's exact words>\nAMQ_OWNER_WORDS\n", coordinator.Handle, target)
+		brief += "Preserve OWNER SAID. Do not forward questions, status checks or chat. When unsure, forward. Keep passive delivery unless his words ask for immediate action. Wake the coordinator only for an act-now request.\n\n"
 	} else {
 		brief += "No coordinator was present when this team was created. No upward relay command was included.\n\n"
 	}

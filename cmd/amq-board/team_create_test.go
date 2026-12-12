@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -426,6 +427,46 @@ func TestTeamLeadTagRuleMatchesCanonicalReference(t *testing.T) {
 	want := strings.TrimSpace(strings.TrimPrefix(string(data), heading))
 	if teamLeadTagRule != want {
 		t.Fatalf("lead brief task tags differ from the canonical AMQ reference")
+	}
+}
+
+func TestTeamLeadRelayUsesLiteralStdin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the relay example is a POSIX shell command")
+	}
+	coordinator := board.TeamCoordinator{Handle: "dispatch", Session: "operations"}
+	brief := teamLeadBrief(board.TeamCreateRequest{Mission: "Preserve the exact mission."}, coordinator)
+	start := strings.Index(brief, "amq send --to dispatch")
+	if start < 0 {
+		t.Fatalf("relay command is missing: %s", brief)
+	}
+	relay := brief[start:]
+	end := strings.Index(relay, "AMQ_OWNER_WORDS\n")
+	if end < 0 {
+		t.Fatalf("literal heredoc is missing: %s", relay)
+	}
+	relay = relay[:end+len("AMQ_OWNER_WORDS\n")]
+	ownerWords := "Keep $HOME, \"double quotes\", 'single quotes', and `printf shell-expanded` literal"
+	relay = strings.Replace(relay, "<the owner's exact words>", ownerWords, 1)
+	bin := t.TempDir()
+	bodyPath := filepath.Join(t.TempDir(), "body")
+	argvPath := filepath.Join(t.TempDir(), "argv")
+	fake := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$ARGV_FILE\"\ncat > \"$BODY_FILE\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "amq"), []byte(fake), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", "-c", relay)
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "BODY_FILE="+bodyPath, "ARGV_FILE="+argvPath)
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("literal relay failed: %v\n%s\ncommand:\n%s", err, output, relay)
+	}
+	body, err := os.ReadFile(bodyPath)
+	if err != nil || string(body) != "OWNER SAID: "+ownerWords+"\n" {
+		t.Fatalf("relay body = %q, error=%v", body, err)
+	}
+	argv, err := os.ReadFile(argvPath)
+	if err != nil || !strings.Contains(string(argv), "--body\n-\n") {
+		t.Fatalf("relay argv = %q, error=%v", argv, err)
 	}
 }
 

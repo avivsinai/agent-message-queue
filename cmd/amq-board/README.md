@@ -156,8 +156,16 @@ preserves Mission verbatim. For the single published seat with role
 actual handle and session):
 
 ```sh
-amq send --to <coordinator> --session <session> --kind event --notify passive --body "OWNER SAID: ..."
+amq send --to <coordinator> --session <session> --kind event --notify passive --body - <<'AMQ_OWNER_WORDS'
+OWNER SAID: <the owner's exact words>
+AMQ_OWNER_WORDS
 ```
+
+The quoted heredoc supplies literal stdin. Dollar signs, quotes, and backticks
+in the owner's words are not shell-expanded. Replace only the placeholder
+line and preserve `OWNER SAID`. If the words contain a line exactly
+`AMQ_OWNER_WORDS`, choose a different quoted delimiter that does not occur in
+the text.
 
 Only a direct owner instruction, decision, approval, or standing order is
 relayed, with the owner's exact words. Questions, status checks, and chat are
