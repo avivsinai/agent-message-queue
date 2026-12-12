@@ -241,7 +241,7 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		} else if t, err := time.Parse(time.RFC3339, marker.OpenedAt); err == nil {
 			openedAt = t
 		}
-		sum := &dialogWait{openedAt: openedAt, harness: marker.Harness, what: dialogWhat(marker)}
+		sum := &dialogWait{openedAt: openedAt, harness: marker.Harness, what: dialogWhat(marker), promptID: marker.PromptID}
 		if sum.harness == "" {
 			sum.harness = identityHarness
 		}

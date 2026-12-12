@@ -182,13 +182,13 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 		now := time.Now().UTC()
 		old := now.Add(-2 * time.Hour)
 		generation := "same-generation"
-		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "prompt-1", OpenedAt: old.Format(time.RFC3339)}, old)
-		writeLiveness := func(gen string, openPrompts int) {
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: old.Format(time.RFC3339)}, old)
+		writeLiveness := func(gen string, openPrompts int, processStart ...string) {
 			dir := filepath.Join(root, "agents", "pi1", "extensions", "pi-bridge")
 			if err := os.MkdirAll(dir, 0o700); err != nil {
 				t.Fatal(err)
 			}
-			body, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "pid": os.Getpid(), "session_generation": gen, "surface": "tui", "bridge_revision": 9, "doorbell": true, "open_prompts": openPrompts})
+			body, err := json.Marshal(map[string]any{"protocol": "amq:pi-bridge:v1", "live": true, "pid": os.Getpid(), "process_start": processStart, "session_generation": gen, "surface": "tui", "bridge_revision": 9, "doorbell": true, "open_prompts": openPrompts})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -197,20 +197,26 @@ func TestRunOpsChecksDialogStateTable(t *testing.T) {
 			}
 		}
 		writeLiveness(generation, 1)
+		freshTime := time.Now().UTC()
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: freshTime.Format(time.RFC3339)}, freshTime)
+		fresh := dialogOf(t, root, "pi1")
+		if fresh.State != dialogStateOpen || fresh.PromptID != "01234567-89ab-cdef-0123-456789abcdef" {
+			t.Fatalf("fresh pi dialog = %+v, want open prompt with its id", fresh)
+		}
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: old.Format(time.RFC3339)}, old)
 		d := dialogOf(t, root, "pi1")
-		if d.State != dialogStateUnconfirmed || d.Harness != harness.Pi || d.What != "select" || d.PromptID != "prompt-1" {
+		if d.State != dialogStateUnconfirmed || d.Harness != harness.Pi || d.What != "select" || d.PromptID != "01234567-89ab-cdef-0123-456789abcdef" {
 			t.Fatalf("matching cold-start pi dialog = %+v, want retained unconfirmed prompt", d)
 		}
 		writeLiveness("replacement-generation", 1)
 		if d = dialogOf(t, root, "pi1"); d == nil || d.State != dialogStateNone {
 			t.Fatalf("replacement generation dialog = %+v, want none", d)
 		}
-		writeLiveness(generation, 1)
-		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid() + 1, SessionGeneration: generation, PromptID: "prompt-1", OpenedAt: old.Format(time.RFC3339)}, old)
-		if d = dialogOf(t, root, "pi1"); d == nil || d.State != dialogStateNone {
-			t.Fatalf("replacement process dialog = %+v, want none", d)
+		writeLiveness(generation, 1, "replacement-process")
+		if d = dialogOf(t, root, "pi1"); d == nil || d.State == dialogStateUnconfirmed || d.PromptID != "" {
+			t.Fatalf("replacement process retained dialog = %+v, want no retained incident", d)
 		}
-		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "prompt-1", OpenedAt: old.Format(time.RFC3339)}, old)
+		writeMarker(t, root, "pi1", wakeDialogMarker{Schema: 1, Event: "ui_prompt", Harness: harness.Pi, Kind: "select", PID: os.Getpid(), SessionGeneration: generation, PromptID: "01234567-89ab-cdef-0123-456789abcdef", OpenedAt: old.Format(time.RFC3339)}, old)
 		writeLiveness(generation, 0)
 		if d = dialogOf(t, root, "pi1"); d == nil || d.State != dialogStateNone {
 			t.Fatalf("closed prompt dialog = %+v, want none", d)

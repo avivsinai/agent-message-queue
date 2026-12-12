@@ -687,6 +687,10 @@ test("a prompt opened while serving closes its marker after the pi is displaced"
 		fs.writeFileSync(path.join(h.dir, "bridge.liveness"), JSON.stringify(other));
 		await h.waitFor(() => h.notices.length === 1);
 		assert.match(h.notices[0], /no longer serves Buzz requests/);
+		const before = fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8");
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "confirm", title: "Another prompt" });
+		assert.equal(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8"), before);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		assert.equal(fs.existsSync(marker), false);
 		assert.equal(JSON.parse(fs.readFileSync(path.join(h.dir, "bridge.liveness"), "utf8")).session_generation, "other-generation");

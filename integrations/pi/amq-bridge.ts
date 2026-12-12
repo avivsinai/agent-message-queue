@@ -856,7 +856,13 @@ export function registerAmqBridge(pi: ExtensionAPI, options: AmqBridgeOptions = 
 	let written = "";
 	const openMarker = (event: string, kind: string) => {
 		written = openWakeDialog(who(), event, kind, bridge);
-		if (bridge) writeLiveness(bridge, true);
+		if (bridge && owns(bridge)) {
+			try {
+				writeLiveness(bridge, true);
+			} catch {
+				// The next successful prompt/heartbeat publishes the count.
+			}
+		}
 	};
 	const closeMarker = () => {
 		if (written) closeWakeDialog(who(), written);
