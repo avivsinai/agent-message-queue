@@ -136,6 +136,15 @@ func TestPromptHookCapturesVerifiedClaudeInputEndToEnd(t *testing.T) {
 	if eventID == "" {
 		t.Fatalf("native prompt hook wrote no evidence: %q", logs.String())
 	}
+	for time.Now().Before(deadline) {
+		if strings.Contains(logs.String(), "owner-input capture "+eventID+": saved evidence") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(logs.String(), "owner-input capture "+eventID+": saved evidence") {
+		t.Fatalf("prompt hook capture did not finish before cleanup: %q", logs.String())
+	}
 	record, err := instruction.Lookup(root, "", eventID)
 	if err != nil || record.Words != words || !record.Verify().OwnerVerified {
 		t.Fatalf("record = %#v, verification = %#v, %v", record, record.Verify(), err)
