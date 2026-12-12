@@ -49,6 +49,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 const (
@@ -391,6 +392,11 @@ func (w *Writer) WriteFailure(attemptID string, messageIDs []string, mode string
 // returned after the append so callers see the persistence problem without
 // losing the new record.
 func (w *Writer) append(record Record) error {
+	release, guardErr := zapfence.Guard(w.root)
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	if w.maxBytes <= 0 {
 		return fmt.Errorf("notification attempt journal size cap must be positive")
 	}

@@ -1183,6 +1183,11 @@ func (r *DeliveryRoot) Remove(name string) error {
 // The file is opened O_CREATE on its stable name and is never replaced, so
 // flock serializes on one inode. Callers must close the returned file.
 func (r *DeliveryRoot) OpenLockFile(dir, filename string, perm os.FileMode) (*os.File, error) {
+	release, guardErr := zapfence.Guard(r.queueBase())
+	if guardErr != nil {
+		return nil, guardErr
+	}
+	defer release()
 	if err := r.VerifyBase(); err != nil {
 		return nil, err
 	}
@@ -1242,6 +1247,11 @@ func (r *DeliveryRoot) RemoveDLQEnvelopeLock(agent, filename string) error {
 // handle lock is released by the kernel on close or process crash, so no stale
 // O_EXCL sentinel can block a later recovery. Only a purge removes it.
 func (r *DeliveryRoot) WithDLQEnvelopeLock(agent, filename string, fn func(*DeliveryRoot) error) error {
+	release, guardErr := zapfence.Guard(r.queueBase())
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	if err := ValidateHandle(agent); err != nil {
 		return err
 	}

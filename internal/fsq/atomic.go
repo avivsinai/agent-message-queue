@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/zapfence"
 )
 
 // WriteStateFile atomically replaces root/rel with data. root is the trust
@@ -37,6 +39,11 @@ func WriteStateFileUnsynced(root, rel string, data []byte, perm os.FileMode) err
 // withStateDir opens root, creates the directories of rel below it without
 // following a symlink, and calls write with the directory and file name.
 func withStateDir(root, rel string, write func(r *DeliveryRoot, dir, name string) error) error {
+	release, guardErr := zapfence.Guard(root)
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	if !filepath.IsLocal(rel) {
 		return fmt.Errorf("state file %q is not a local path below %s", rel, root)
 	}
