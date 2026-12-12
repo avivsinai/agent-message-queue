@@ -3791,7 +3791,8 @@ func observeLiveWakeOwner(owner wakeOwner, context string) (wakeOwnerObservation
 // validates and prunes Darwin wake restart stages an older release wrote
 // (new stages go under ~/.amq/state/wake-stages), TERM_PROGRAM for terminal
 // detection (wake injection), and CMUX_SURFACE_ID for cmux surface
-// detection (launch backend). CLAUDE_CONFIG_DIR and CODEX_HOME name the
+// detection (launch backend). TMUX and TMUX_PANE locate the matching pane for
+// the Pi first-input probe. CLAUDE_CONFIG_DIR and CODEX_HOME name the
 // directories where the wake reads each harness's hook settings.
 // All AMQ-internal vars are matched by the AMQ_ / AM_ prefixes
 // (session/identity/state, no-update-check, test re-exec helpers) so future
@@ -3806,6 +3807,8 @@ var wakeChildEnvAllowlist = map[string]bool{
 	"XDG_STATE_HOME":    true,
 	"TERM_PROGRAM":      true,
 	"CMUX_SURFACE_ID":   true,
+	"TMUX":              true,
+	"TMUX_PANE":         true,
 }
 
 // scrubWakeChildEnv filters a parent env slice to the wake-child allowlist.
