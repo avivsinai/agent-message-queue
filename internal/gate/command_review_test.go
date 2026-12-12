@@ -25,6 +25,8 @@ func TestDecisionInspectsShellWrappersAndInterpreterPayloads(t *testing.T) {
 		{"node -p 'gh pr merge 42'", "pr_merge"},
 		{"node --print '[\"gh\",\"pr\",\"merge\"]'", "unverified_shell"},
 		{"perl -E 'qx{gh pr merge 42}'", "pr_merge"},
+		{"python3 -c 'subprocess.run([\"git\",\"clean\",\"-fd\"])'", "unverified_shell"},
+		{"python3 -c 'subprocess.run([\"git\",\"worktree\",\"remove\",\"--force\",\"old\"])'", "unverified_shell"},
 	} {
 		t.Run(tc.command, func(t *testing.T) {
 			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))

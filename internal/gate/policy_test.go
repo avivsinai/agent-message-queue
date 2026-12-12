@@ -89,6 +89,114 @@ func TestDecisionAllowsOrdinaryAndOwnedWork(t *testing.T) {
 	}
 }
 
+func TestForgeStateChangesAsk(t *testing.T) {
+	for _, tc := range []struct{ command, action string }{
+		{"gh pr ready 42", "pr_ready"},
+		{"gh pr ready --repo example/project 42", "pr_ready"},
+		{"gh pr edit 42 --title \"Ready\"", "pr_edit"},
+		{"gh pr edit --title \"Ready\" 42", "pr_edit"},
+		{"gh pr edit 42 --body 'reviewed: \"yes\"'", "pr_edit"},
+		{"gh pr review 42 --comment --body \"needs work\"", "pr_review"},
+		{"gh pr review --body \"needs work\" --comment 42", "pr_review"},
+		{"gh pr review 42 --request-changes --body='needs \"more\" work'", "pr_review"},
+		{"gh pr review 42 -r -b 'needs work'", "pr_review"},
+		{"gh pr review 42 -b 'needs work' -r", "pr_review"},
+		{"gh pr review 42 -b'needs work' -c", "pr_review"},
+		{"gh pr review 42 --body=needs-work", "pr_review"},
+		{"gh pr review 42 --body-file review.md --comment", "pr_review"},
+		{"gh pr review 42 --body-file=review.md --comment", "pr_review"},
+		{"gh pr review 42 -F review.md -c", "pr_review"},
+		{"gh pr review 42 -Freview.md -c", "pr_review"},
+		{"gh pr review 42 -cb 'needs work'", "pr_review"},
+		{"gh pr review 42 --approve=false --body 'needs work'", "pr_review"},
+		{"gh pr review 42 -a=false -b 'needs work'", "pr_review"},
+		{"gh pr review 42 --repo example/project --body 'needs work' --comment", "pr_review"},
+		{"gh pr review 42 -R example/project -c -b 'needs work'", "pr_review"},
+		{"gh pr review 42 -Rexample/project -c -b 'needs work'", "pr_review"},
+		{"gh pr review 42 --body '-a' --comment", "pr_review"},
+		{"gh pr review 42 --approve --body 'good'", "pr_approve"},
+		{"gh pr review 42 -b 'good' -a", "pr_approve"},
+		{"gh pr review 42 -ab 'good'", "pr_approve"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
+			if err != nil || result.Decision != Ask || result.Action != tc.action {
+				t.Fatalf("Decide() = %+v, %v; want %s ask", result, err, tc.action)
+			}
+		})
+	}
+}
+
+func TestForgeReviewWithoutBodyKeepsOrdinaryHandling(t *testing.T) {
+	for _, command := range []string{
+		"gh pr review 42",
+		"gh pr review 42 --comment",
+		"gh pr review 42 --request-changes",
+		"gh pr review 42 --approve=false",
+		"gh pr review 42 -- --body literal",
+	} {
+		t.Run(command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(command))
+			if err != nil || result.Decision != Allow {
+				t.Fatalf("Decide() = %+v, %v; want allow", result, err)
+			}
+		})
+	}
+}
+
+func TestDestructiveGitCommandsAsk(t *testing.T) {
+	for _, tc := range []struct{ command, action string }{
+		{"git worktree remove --force /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove /workspace/seat-old --force", "worktree_remove_force"},
+		{"git worktree remove -f '/workspace/seat old'", "worktree_remove_force"},
+		{"git worktree remove -ff /workspace/seat-old", "worktree_remove_force"},
+		{"git worktree remove --force --force /workspace/seat-old", "worktree_remove_force"},
+		{"git clean -fd", "clean_force"},
+		{"git clean -df", "clean_force"},
+		{"git clean -f -d", "clean_force"},
+		{"git clean -d -f", "clean_force"},
+		{"git clean -fx", "clean_force"},
+		{"git clean -xf", "clean_force"},
+		{"git clean -f -x", "clean_force"},
+		{"git clean -x -f", "clean_force"},
+		{"git clean --force -d", "clean_force"},
+		{"git clean -fdx -- 'build dir'", "clean_force"},
+		{"git clean -xdf -- \"build dir\"", "clean_force"},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(tc.command))
+			if err != nil || result.Decision != Ask || result.Action != tc.action {
+				t.Fatalf("Decide() = %+v, %v; want %s ask", result, err, tc.action)
+			}
+		})
+	}
+}
+
+func TestNonForcedAndNonRecursiveGitCleanupKeepsOrdinaryHandling(t *testing.T) {
+	for _, command := range []string{
+		"git worktree remove /workspace/seat-old",
+		"git worktree remove --no-force /workspace/seat-old",
+		"git worktree remove -- --force",
+		"git clean -f",
+		"git clean -f -- 'directory name'",
+		"git clean -d",
+		"git clean -x",
+		"git clean -nd",
+		"git clean -f -X",
+		"git clean -f -e -d",
+		"git clean -fe-d",
+		"git clean -f --exclude -d",
+		"git clean -- -fd",
+	} {
+		t.Run(command, func(t *testing.T) {
+			result, err := Decide(Policy{Enabled: true}, actionFacts(command))
+			if err != nil || result.Decision != Allow {
+				t.Fatalf("Decide() = %+v, %v; want allow", result, err)
+			}
+		})
+	}
+}
+
 func TestDecisionNeedsOwnerChannelAndValidConfiguration(t *testing.T) {
 	facts := actionFacts("gh pr merge 42")
 	var result Result

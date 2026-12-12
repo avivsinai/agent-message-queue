@@ -57,6 +57,32 @@ func TestGitConfigFileWritesAsk(t *testing.T) {
 	}
 }
 
+func TestAgentConfigFileWritesAsk(t *testing.T) {
+	for _, tc := range []struct{ tool, path string }{
+		{"Write", ".claude/settings.json"},
+		{"Edit", ".claude/settings.local.json"},
+		{"Write", ".claude/settings.team.json"},
+		{"Edit", "project/.claude/settings.json"},
+		{"Write", "/home/example/.claude/settings.local.json"},
+		{"Edit", "~/.claude/settings.json"},
+		{"Write", `C:\Users\example\.claude\settings.json`},
+		{"Edit", `.claude\settings.local.json`},
+		{"Write", ".codex/config.toml"},
+		{"Edit", "/home/example/.codex/config.toml"},
+		{"Write", `C:\Users\example\.codex\config.toml`},
+	} {
+		t.Run(tc.tool+" "+tc.path, func(t *testing.T) {
+			input, _ := json.Marshal(map[string]string{"file_path": tc.path})
+			facts := actionFacts("")
+			facts.ToolName, facts.ToolInput = tc.tool, input
+			result, err := Decide(Policy{Enabled: true}, facts)
+			if err != nil || result.Decision != Ask || result.Action != "agent_config_change" {
+				t.Fatalf("config edit = %+v, %v; want agent config ask", result, err)
+			}
+		})
+	}
+}
+
 func TestGitConfigWriteRequiresAnUnambiguousPath(t *testing.T) {
 	facts := actionFacts("")
 	facts.ToolName = "Write"
@@ -75,7 +101,11 @@ func TestGitConfigWriteRequiresAnUnambiguousPath(t *testing.T) {
 
 func TestOrdinaryFileEditsKeepOrdinaryHandling(t *testing.T) {
 	for _, tool := range []string{"Edit", "Write"} {
-		for _, path := range []string{"notes.txt", ".github/workflows/ci.yml", ".gitignore", "README.md"} {
+		for _, path := range []string{
+			"notes.txt", ".github/workflows/ci.yml", ".gitignore", "README.md",
+			".claude/settings.toml", ".claude/settings.json.backup", ".claude/mysettings.json",
+			".claude/nested/settings.json", ".codex/other.toml", ".codex/nested/config.toml",
+		} {
 			input, _ := json.Marshal(map[string]string{"file_path": path})
 			facts := actionFacts("")
 			facts.ToolName, facts.ToolInput = tool, input

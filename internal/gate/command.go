@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -21,10 +22,10 @@ func classify(policy Policy, facts Facts) (match, error) {
 		if externalWrite(facts.ToolName) {
 			matches = append(matches, match{"external_message", facts.ToolName})
 		}
-		if configWrite, err := gitConfigWrite(facts); err != nil {
+		if action, err := protectedConfigWrite(facts); err != nil {
 			return match{}, err
-		} else if configWrite {
-			matches = append(matches, match{"repository_routing_change", facts.ToolName})
+		} else if action != "" {
+			matches = append(matches, match{action, facts.ToolName})
 		}
 		if deletionCall(facts) {
 			outside, err := deletionOutside(facts)
@@ -106,6 +107,7 @@ func classifyWordsAtDepth(words []string, policy Policy, facts Facts, depth int)
 				out = append(out, match{"unverified_git_context", "git"})
 			}
 			out = append(out, gitRoutingChanges(command)...)
+			out = append(out, gitLocalDeletes(command)...)
 			if push, target := gitPush(command, policy, facts); target != "" {
 				out = append(out, match{push, target})
 			}
@@ -543,18 +545,14 @@ func forge(words []string) []match {
 		return forgeAPI(words)
 	}
 	verb := words[2]
-	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen") {
+	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
 		return []match{{"pr_" + verb, target}}
 	}
 	if unit == "glab" && noun == "mr" && (verb == "merge" || verb == "approve" || verb == "close" || verb == "reopen") {
 		return []match{{"mr_" + verb, target}}
 	}
 	if noun == "pr" && verb == "review" {
-		for _, word := range words[3:] {
-			if word == "--approve" || word == "-a" || strings.HasPrefix(word, "-a") && !strings.HasPrefix(word, "--") {
-				return []match{{"pr_approve", target}}
-			}
-		}
+		return forgeReview(words[3:], target)
 	}
 	if noun == "pr" && verb == "comment" || noun == "issue" && verb == "comment" {
 		return []match{{"external_message", target}}
@@ -566,6 +564,74 @@ func forge(words []string) []match {
 		}
 	}
 	return nil
+}
+
+func forgeReview(args []string, target string) []match {
+	approve, body := false, false
+	for index := 0; index < len(args); index++ {
+		word := args[index]
+		if word == "--" {
+			break
+		}
+		switch {
+		case word == "--approve":
+			approve = true
+			continue
+		case strings.HasPrefix(word, "--approve="):
+			approve = optionalBool(strings.TrimPrefix(word, "--approve="))
+			continue
+		case word == "--body" || word == "--body-file":
+			body = true
+			if index+1 < len(args) {
+				index++
+			}
+			continue
+		case strings.HasPrefix(word, "--body=") || strings.HasPrefix(word, "--body-file="):
+			body = true
+			continue
+		case word == "--repo":
+			if index+1 < len(args) {
+				index++
+			}
+			continue
+		case len(word) < 2 || word[0] != '-' || word[1] == '-':
+			continue
+		}
+	short:
+		for offset := 1; offset < len(word); offset++ {
+			switch word[offset] {
+			case 'a':
+				approve = true
+				if offset+1 < len(word) && word[offset+1] == '=' {
+					approve = optionalBool(word[offset+2:])
+					break short
+				}
+			case 'b', 'F':
+				body = true
+				if offset+1 == len(word) && index+1 < len(args) {
+					index++
+				}
+				break short
+			case 'R':
+				if offset+1 == len(word) && index+1 < len(args) {
+					index++
+				}
+				break short
+			}
+		}
+	}
+	if approve {
+		return []match{{"pr_approve", target}}
+	}
+	if body {
+		return []match{{"pr_review", target}}
+	}
+	return nil
+}
+
+func optionalBool(value string) bool {
+	enabled, err := strconv.ParseBool(value)
+	return err != nil || enabled
 }
 
 func unverifiedGitExecution(command gitCommand) bool {
@@ -606,6 +672,69 @@ func unknownGitCommand(command gitCommand) bool {
 		"stash": true, "status": true, "submodule": true, "switch": true,
 		"symbolic-ref": true, "tag": true, "whatchanged": true, "worktree": true,
 	}[command.name]
+}
+
+func gitLocalDeletes(command gitCommand) []match {
+	if !command.globalsSafe {
+		return nil
+	}
+	switch command.name {
+	case "worktree":
+		if len(command.args) == 0 || command.args[0] != "remove" {
+			return nil
+		}
+		for _, word := range command.args[1:] {
+			if word == "--" {
+				break
+			}
+			if word == "--force" || word == "-f" || strings.HasPrefix(word, "-f") && !strings.HasPrefix(word, "--") {
+				return []match{{"worktree_remove_force", "git worktree remove"}}
+			}
+		}
+	case "clean":
+		if forcedClean(command.args) {
+			return []match{{"clean_force", "git clean"}}
+		}
+	}
+	return nil
+}
+
+func forcedClean(args []string) bool {
+	force, directoriesOrIgnored := false, false
+	for index := 0; index < len(args); index++ {
+		word := args[index]
+		if word == "--" {
+			break
+		}
+		if word == "--force" {
+			force = true
+			continue
+		}
+		if word == "--exclude" {
+			if index+1 < len(args) {
+				index++
+			}
+			continue
+		}
+		if len(word) < 2 || word[0] != '-' || word[1] == '-' {
+			continue
+		}
+	short:
+		for offset := 1; offset < len(word); offset++ {
+			switch word[offset] {
+			case 'f':
+				force = true
+			case 'd', 'x':
+				directoriesOrIgnored = true
+			case 'e':
+				if offset+1 == len(word) && index+1 < len(args) {
+					index++
+				}
+				break short
+			}
+		}
+	}
+	return force && directoriesOrIgnored
 }
 
 func gitRoutingChanges(command gitCommand) []match {
@@ -842,42 +971,67 @@ func containsCanonicalURL(values []string, target string) bool {
 	return false
 }
 
-func gitConfigWrite(facts Facts) (bool, error) {
+func protectedConfigWrite(facts Facts) (string, error) {
 	switch strings.ToLower(facts.ToolName) {
 	case "edit", "write":
 	default:
-		return false, nil
+		return "", nil
 	}
 	var input struct {
 		FilePath string `json:"file_path"`
 		Path     string `json:"path"`
 	}
 	if err := json.Unmarshal(facts.ToolInput, &input); err != nil {
-		return false, errors.New("Edit/Write tool_input must be a JSON object")
+		return "", errors.New("Edit/Write tool_input must be a JSON object")
 	}
 	if input.FilePath != "" && input.Path != "" && input.FilePath != input.Path {
-		return false, errors.New("Edit/Write tool_input has conflicting file paths")
+		return "", errors.New("Edit/Write tool_input has conflicting file paths")
 	}
 	path := input.FilePath
 	if path == "" {
 		path = input.Path
 	}
 	if path == "" || strings.TrimSpace(path) != path || strings.ContainsRune(path, '\x00') {
-		return false, errors.New("Edit/Write tool_input requires one valid file path")
+		return "", errors.New("Edit/Write tool_input requires one valid file path")
 	}
-	path = strings.ToLower(filepath.ToSlash(filepath.Clean(path)))
+	path = strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(path, "\\", "/"))))
+	if gitConfigPath(path) {
+		return "repository_routing_change", nil
+	}
+	if agentConfigPath(path) {
+		return "agent_config_change", nil
+	}
+	return "", nil
+}
+
+func gitConfigPath(path string) bool {
 	gitMetadata := strings.HasPrefix(path, ".git/") || strings.Contains(path, "/.git/")
 	if path == ".git/config" || strings.HasSuffix(path, "/.git/config") ||
 		path == ".git/config.worktree" || strings.HasSuffix(path, "/.git/config.worktree") ||
 		(path == "config.worktree" || strings.HasSuffix(path, "/config.worktree")) && gitMetadata {
-		return true, nil
+		return true
 	}
 	linked := strings.HasPrefix(path, ".git/worktrees/") || strings.Contains(path, "/.git/worktrees/")
 	if linked && (path == "config" || strings.HasSuffix(path, "/config")) {
-		return true, nil
+		return true
 	}
 	return path == ".gitconfig" || strings.HasSuffix(path, "/.gitconfig") ||
-		path == ".config/git/config" || strings.HasSuffix(path, "/.config/git/config"), nil
+		path == ".config/git/config" || strings.HasSuffix(path, "/.config/git/config")
+}
+
+func agentConfigPath(path string) bool {
+	parts := strings.Split(path, "/")
+	if len(parts) < 2 {
+		return false
+	}
+	parent, name := parts[len(parts)-2], parts[len(parts)-1]
+	switch parent {
+	case ".claude":
+		return strings.HasPrefix(name, "settings") && strings.HasSuffix(name, ".json")
+	case ".codex":
+		return name == "config.toml"
+	}
+	return false
 }
 
 func deletionCall(facts Facts) bool {
@@ -1077,7 +1231,7 @@ func relevantText(command string) bool {
 		return char
 	}, command)
 	command = " " + strings.Join(strings.Fields(command), " ") + " "
-	for _, value := range []string{"gh pr", "glab mr", "gh api", "glab api", "gh release", "glab release", "git push", "git branch", " rm ", "curl ", "wget ", "slack", "webhook"} {
+	for _, value := range []string{"gh pr", "glab mr", "gh api", "glab api", "gh release", "glab release", "git push", "git branch", "git clean", "git worktree", " rm ", "curl ", "wget ", "slack", "webhook"} {
 		if strings.Contains(command, value) {
 			return true
 		}
