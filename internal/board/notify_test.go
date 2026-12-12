@@ -211,6 +211,72 @@ func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
 	}
 }
 
+func TestNotifyDialogOffersPostedRemoteAnswerToOwnerOnly(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	plan.Config.DialogWait = 10 * time.Minute
+
+	opened := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	seatRoot := filepath.Join(store.BaseRoot, "s1")
+	dialogID := "d-0123456789abcdef0123456789abcdef"
+	otherID := "d-fedcba9876543210fedcba9876543210"
+	answerHint := "React ✅ = 1, ❌ = Deny, or reply a number / yes / no"
+
+	// 1. Posted open dialog matching (root, session, handle): owner gets Buzz
+	// channel and answer hint; lead gets only --locate-seat (no channel leak).
+	at := opened.Add(15 * time.Minute)
+	plan.Now = func() time.Time { return at }
+	plan.Projected = func(_ Snapshot, now time.Time) Model {
+		return Model{Schema: Schema, Generation: 1, PublishedAt: now, GeneratedAt: now,
+			Stations: []Station{{Session: "s1", Handle: "worker", State: StationDialog,
+				Dialog: &SeatDialog{State: "open", What: "Bash", DialogID: dialogID, OpenedAt: opened}}}}
+	}
+	plan.RemoteOpenDialogs = func(context.Context) ([]RemoteOpenDialog, error) {
+		return []RemoteOpenDialog{
+			{ID: dialogID, Root: seatRoot, Handle: "worker", Tool: "Bash", ChannelName: "worker · demo/s1 @ host", AnswerHint: answerHint},
+			{ID: otherID, Root: seatRoot, Handle: "worker", Tool: "Bash", ChannelName: "worker · demo/s1 @ host", AnswerHint: "or reply a number"},
+		}, nil
+	}
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
+	}
+	inspection := "`amq wake check --me worker --json --locate-seat --session s1`"
+	wantLead := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection
+	wantUser := `s1/worker waits on a prompt, 15 min; answer in Buzz channel "worker · demo/s1 @ host" (dialog ` + dialogID + `): ` + answerHint + `; or inspect the seat's terminal pane: ` + inspection + ` (Bash)`
+	var got []string
+	for _, call := range runner.calls {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUser}) {
+		t.Fatalf("got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUser})
+	}
+
+	// 2. Multiple open dialogs without a dialog_id match fail closed to locate-seat.
+	opened2 := opened.Add(2 * time.Hour)
+	at = opened2.Add(15 * time.Minute)
+	plan.Projected = func(_ Snapshot, now time.Time) Model {
+		return Model{Schema: Schema, Generation: 2, PublishedAt: now, GeneratedAt: now,
+			Stations: []Station{{Session: "s1", Handle: "worker", State: StationDialog,
+				Dialog: &SeatDialog{State: "open", What: "Bash", OpenedAt: opened2}}}}
+	}
+	before := len(runner.calls)
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify ambiguous: %v, %v", report.Err, report.NoticeErr)
+	}
+	got = nil
+	for _, call := range runner.calls[before:] {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	wantFallback := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection + " (Bash)"
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantFallback}) {
+		t.Fatalf("ambiguous fallback got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantFallback})
+	}
+}
+
 func TestNotifyReadyWorkIncidents(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)

@@ -731,41 +731,19 @@ func dialogText(label string, req dialog.Request) string {
 	if body != "" {
 		b.WriteString(body + "\n")
 	}
-	deny := false
 	if len(req.Options) > 0 {
 		b.WriteString("\n")
 	}
 	for _, o := range req.Options {
 		fmt.Fprintf(&b, "%d. %s\n", o.N, o.Label)
-		deny = deny || o.Deny
 	}
-	var how []string
-	approve, canApprove := dialog.ApproveOption(req)
-	if len(req.Options) > 0 {
-		if canApprove {
-			how = append(how, fmt.Sprintf("React ✅ = %d", approve.N))
-		}
-		if deny {
-			how = append(how, "❌ = Deny")
-		}
-		tail := "or reply a number"
-		if canApprove {
-			tail += " / yes"
-		}
-		if deny || canApprove && approve.Scope == "" {
-			tail += " / no"
-		}
-		how = append(how, tail)
-	}
-	if req.FreeText {
-		how = append(how, "or reply with your answer")
-	}
-	if len(how) == 0 {
-		how = append(how, "Answer in the terminal")
+	hint := dialog.AnswerHint(req)
+	if hint == "" {
+		hint = "Answer in the terminal"
 	}
 	// A blank line ends the option list, so Buzz shows the hint as its own
 	// paragraph, not as part of the last option.
-	b.WriteString("\n" + strings.Join(how, ", ") + ".")
+	b.WriteString("\n" + hint + ".")
 	return b.String()
 }
 

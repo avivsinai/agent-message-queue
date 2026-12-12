@@ -771,6 +771,41 @@ func FindBinding(root, handle, session string) (string, error) {
 	return nativeName, nil
 }
 
+// AnswerHint describes the exact Buzz reply/reaction forms ParseAnswer accepts
+// for r (without a trailing period), or "" when r is terminal-only (no options
+// and not FreeText).
+func AnswerHint(r Request) string {
+	var how []string
+	approve, canApprove := ApproveOption(r)
+	deny := false
+	for _, o := range r.Options {
+		if o.Deny {
+			deny = true
+			break
+		}
+	}
+	if len(r.Options) > 0 {
+		if canApprove {
+			how = append(how, fmt.Sprintf("React ✅ = %d", approve.N))
+		}
+		if deny {
+			how = append(how, "❌ = Deny")
+		}
+		tail := "or reply a number"
+		if canApprove {
+			tail += " / yes"
+		}
+		if deny || canApprove && approve.Scope == "" {
+			tail += " / no"
+		}
+		how = append(how, tail)
+	}
+	if r.FreeText {
+		how = append(how, "or reply with your answer")
+	}
+	return strings.Join(how, ", ")
+}
+
 // ParseAnswer maps a Buzz reply to an answer: "N" picks option N;
 // "yes"/"y"/"approve"/"✅" picks the narrowest approval scope; "no"/"n"/"reject"/"❌" picks the
 // Deny option; any other non-empty text is a free-text answer when

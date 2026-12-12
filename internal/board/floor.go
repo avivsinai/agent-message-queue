@@ -229,6 +229,8 @@ type SeatDialog struct {
 	// What names the tool or prompt kind; empty when the marker names
 	// none. No marker carries command text.
 	What string `json:"what,omitempty"`
+	// DialogID carries the exact remote dialog ID (d-<32hex>) when known.
+	DialogID string `json:"dialog_id,omitempty"`
 }
 
 // StationWake is the seat's wake as presence and doctor report it.

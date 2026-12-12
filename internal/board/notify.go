@@ -49,17 +49,21 @@ type NotifyPlan struct {
 	// It selects only the idle-seat remedy, not the availability of work.
 	DispatchNext bool
 	// PullWork reads the project lead and the first claimable fleet item.
-	PullWork        func(context.Context) (lead, item string, err error)
-	Sender, Session string
-	Recipients      []string
-	Roster          []RosterEntry
-	Env             Env
-	Store           Store
-	Config          Config
-	Published       *Snapshot
-	Obligations     *ObligationState
-	Now             func() time.Time
-	Projected       func(Snapshot, time.Time) Model
+	PullWork func(context.Context) (lead, item string, err error)
+	// RemoteOpenDialogs returns the machine's currently open, posted,
+	// answerable remote dialogs at notice time for owner-only dialog alerts.
+	// Nil or errors fall back to locate-seat with no remote claim.
+	RemoteOpenDialogs func(context.Context) ([]RemoteOpenDialog, error)
+	Sender, Session   string
+	Recipients        []string
+	Roster            []RosterEntry
+	Env               Env
+	Store             Store
+	Config            Config
+	Published         *Snapshot
+	Obligations       *ObligationState
+	Now               func() time.Time
+	Projected         func(Snapshot, time.Time) Model
 }
 
 type NotifyReport struct {
@@ -257,7 +261,22 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 		}
 		var failures []error
 		ownerAttempted := map[string]bool{}
+		remoteDialogs := sync.OnceValue(func() []RemoteOpenDialog {
+			if plan.RemoteOpenDialogs == nil {
+				return nil
+			}
+			rows, err := plan.RemoteOpenDialogs(ctx)
+			if err != nil {
+				return nil
+			}
+			return rows
+		})
 		deliver := func(problem Problem, pair deliveredEntry, seatTargeted bool) error {
+			if problem.Kind == ProblemSeatWaitsOnDialog && pair.To == reservedHuman {
+				if matched, ok := matchRemoteOpenDialog(remoteDialogs(), plan.Store.BaseRoot, problem); ok {
+					problem.noticeText = dialogOwnerRemoteNotice(problem.Text, Station{Session: problem.Session, Handle: problem.Handle}, matched)
+				}
+			}
 			if err := notifySend(ctx, plan, pair.To, problem, seatTargeted); err != nil {
 				return err
 			}

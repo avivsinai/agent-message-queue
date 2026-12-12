@@ -2,18 +2,43 @@ package main
 
 import (
 	"cmp"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"maps"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
 
+	"github.com/avivsinai/agent-message-queue/internal/remote/binding"
 	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+	"github.com/avivsinai/agent-message-queue/internal/remote/machineagent"
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
+
+const maxOpenDialogRows = 64
+
+type openDialogRow struct {
+	ID          string    `json:"id"`
+	Binding     string    `json:"binding"`
+	Root        string    `json:"root"`
+	Handle      string    `json:"handle"`
+	Harness     string    `json:"harness,omitempty"`
+	Tool        string    `json:"tool,omitempty"`
+	ChannelName string    `json:"channel_name"`
+	AnswerHint  string    `json:"answer_hint"`
+	OpenedAt    time.Time `json:"opened_at"`
+}
+
+type openDialogReport struct {
+	Schema  string          `json:"schema"`
+	Machine string          `json:"machine"`
+	Dialogs []openDialogRow `json:"dialogs"`
+}
 
 type dialogTool struct {
 	Tool    string  `json:"tool"`
@@ -42,13 +67,30 @@ func dialogs(args []string, stdout io.Writer, probe *jsonProbe) (any, int, error
 	c := &common{}
 	addJSONFlag(fs, c, probe)
 	days := fs.Int("days", 14, "number of days of dialog history")
+	openOnly := fs.Bool("open", false, "list currently open, posted remote dialogs ready for an owner answer (read-only)")
 	if err := fs.Parse(args); err != nil {
 		return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "%v", err)
 	}
-	if fs.NArg() != 0 || *days < 1 {
-		return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "dialogs takes no positional arguments and --days must be at least 1")
+	daysSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "days" {
+			daysSet = true
+		}
+	})
+	if fs.NArg() != 0 || (*openOnly && daysSet) || (!*openOnly && *days < 1) {
+		return nil, protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "dialogs takes no positional arguments; use either --open or --days >= 1")
 	}
 	now := time.Now().UTC()
+	if *openOnly {
+		report, err := openRemoteDialogs(now)
+		if err != nil {
+			return nil, protocol.ExitActionRequired, err
+		}
+		if c.json {
+			return report, 0, nil
+		}
+		return nil, 0, report.writeText(stdout)
+	}
 	var since time.Time
 	// A very large window includes every timestamp the JSON report can represent.
 	if int64(*days) <= (now.Unix()-since.Unix())/(24*60*60) {
@@ -63,6 +105,114 @@ func dialogs(args []string, stdout io.Writer, probe *jsonProbe) (any, int, error
 		return report, 0, nil
 	}
 	return nil, 0, report.writeText(stdout, *days)
+}
+
+// openRemoteDialogs returns a bounded, strictly read-only projection of open,
+// unanswered, posted, remotely answerable mailbox dialogs. It never prunes
+// bindings, rewrites daemon metadata, creates dialog directories, or exposes
+// prompt text.
+func openRemoteDialogs(now time.Time) (openDialogReport, error) {
+	machine := machineOf(now)
+	report := openDialogReport{
+		Schema:  "amq/remote-open-dialogs/v1",
+		Machine: machine.State,
+		Dialogs: []openDialogRow{},
+	}
+	if !machine.serves() {
+		return report, nil
+	}
+	all, err := binding.List()
+	if err != nil {
+		if errors.Is(err, binding.ErrNone) || errors.Is(err, os.ErrNotExist) {
+			return report, nil
+		}
+		return openDialogReport{}, err
+	}
+	codexes := newCodexView()
+	rows := make([]openDialogRow, 0, min(len(all), maxOpenDialogRows))
+	for _, b := range all {
+		if !b.Mailbox() || b.Handle == "" || b.Root == "" {
+			continue
+		}
+		var state binding.State
+		if b.AppServer.Thread != "" {
+			state, _ = codexes.Liveness(b)
+		} else {
+			state, _ = b.Liveness()
+		}
+		if state != binding.Live {
+			continue
+		}
+		ch, ok := machineagent.MachineChannelOf(b)
+		if !ok || ch.State != "active" || strings.TrimSpace(ch.Name) == "" {
+			continue
+		}
+		dir, err := dialog.DirRead(b.Name)
+		if err != nil {
+			continue
+		}
+		reqs, err := dialog.Requests(dir)
+		if err != nil {
+			continue
+		}
+		root := canonicalDialogRoot(b.Root)
+		for _, r := range reqs {
+			phase, _, _, _, err := dialog.Lookup(dir, r.ID)
+			if err != nil || phase != dialog.PhaseOpen {
+				continue
+			}
+			if !machineagent.DialogPosted(b.Name, r.ID) {
+				continue
+			}
+			hint := dialog.AnswerHint(r)
+			if hint == "" {
+				continue
+			}
+			rows = append(rows, openDialogRow{
+				ID:          r.ID,
+				Binding:     b.Name,
+				Root:        root,
+				Handle:      b.Handle,
+				Harness:     b.Harness,
+				Tool:        r.Tool,
+				ChannelName: ch.Name,
+				AnswerHint:  hint,
+				OpenedAt:    r.OpenedAt.UTC(),
+			})
+		}
+	}
+	slices.SortFunc(rows, func(a, b openDialogRow) int {
+		return cmp.Or(
+			cmp.Compare(a.Binding, b.Binding),
+			a.OpenedAt.Compare(b.OpenedAt),
+			cmp.Compare(a.ID, b.ID),
+		)
+	})
+	if len(rows) > maxOpenDialogRows {
+		rows = rows[:maxOpenDialogRows]
+	}
+	report.Dialogs = rows
+	return report, nil
+}
+
+func canonicalDialogRoot(root string) string {
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		return resolved
+	}
+	return filepath.Clean(root)
+}
+
+func (r openDialogReport) writeText(w io.Writer) error {
+	if len(r.Dialogs) == 0 {
+		say(w, "No open posted remote dialogs (machine: %s).", r.Machine)
+		return nil
+	}
+	table := tabwriter.NewWriter(w, 0, 1, 2, ' ', 0)
+	say(table, "dialog\tbinding\thandle\tchannel\tanswer")
+	for _, d := range r.Dialogs {
+		say(table, "%s\t%s\t%s\t%s\t%s", d.ID, d.Binding, d.Handle, d.ChannelName, d.AnswerHint)
+	}
+	return table.Flush()
 }
 
 func summarizeDialogs(entries []dialog.HistoryEntry) []dialogSession {

@@ -130,7 +130,7 @@ func floorNotice(ctx context.Context, store board.Store, env board.Env, session 
 	if err != nil {
 		return board.NotifyReport{Err: fmt.Errorf("resolve project dispatch lead: %w", err)}
 	}
-	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, DispatchNext: dispatchNext, PullWork: floorPullWork(store, env, session, roster)})
+	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, DispatchNext: dispatchNext, PullWork: floorPullWork(store, env, session, roster), RemoteOpenDialogs: floorRemoteOpenDialogs(env)})
 }
 
 // floorStep builds the watch loop's floor step. With no recipients it
@@ -154,7 +154,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve project dispatch lead: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), RemoteOpenDialogs: floorRemoteOpenDialogs(run.env)}), nil
 	}, log: log}
 }
 
@@ -202,6 +202,51 @@ func floorPullWork(store board.Store, env board.Env, session string, roster []bo
 			return "", "", err
 		}
 		return lead, cards[0].ID, nil
+	}
+}
+
+// floorRemoteOpenDialogs queries amq-remote's bounded, read-only open-dialog
+// projection at notice time for owner-only dialog alerts. Any absence, error,
+// or non-running machine fails closed to the existing locate-seat fallback.
+func floorRemoteOpenDialogs(env board.Env) func(context.Context) ([]board.RemoteOpenDialog, error) {
+	return func(ctx context.Context) ([]board.RemoteOpenDialog, error) {
+		if env.Run == nil {
+			return nil, nil
+		}
+		callCtx, cancel := context.WithTimeout(ctx, board.SourceTimeout)
+		defer cancel()
+		const maxOpenDialogJSON = 256 << 10
+		raw, err := env.Run.RunLimited(callCtx, env.Dir, []string{"amq-remote", "dialogs", "--open", "--json"}, maxOpenDialogJSON)
+		if err != nil || len(raw) == 0 || len(raw) > maxOpenDialogJSON {
+			return nil, nil
+		}
+		var doc struct {
+			Schema  string `json:"schema"`
+			Machine string `json:"machine"`
+			Dialogs []struct {
+				ID          string `json:"id"`
+				Root        string `json:"root"`
+				Handle      string `json:"handle"`
+				Tool        string `json:"tool"`
+				ChannelName string `json:"channel_name"`
+				AnswerHint  string `json:"answer_hint"`
+			} `json:"dialogs"`
+		}
+		if json.Unmarshal(raw, &doc) != nil || doc.Schema != "amq/remote-open-dialogs/v1" || doc.Machine != "running" {
+			return nil, nil
+		}
+		out := make([]board.RemoteOpenDialog, 0, len(doc.Dialogs))
+		for _, d := range doc.Dialogs {
+			out = append(out, board.RemoteOpenDialog{
+				ID:          d.ID,
+				Root:        d.Root,
+				Handle:      d.Handle,
+				Tool:        d.Tool,
+				ChannelName: d.ChannelName,
+				AnswerHint:  d.AnswerHint,
+			})
+		}
+		return out, nil
 	}
 }
 
