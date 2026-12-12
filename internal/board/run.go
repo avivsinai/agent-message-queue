@@ -3,6 +3,8 @@ package board
 import (
 	"context"
 	"fmt"
+	"log"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -67,7 +69,7 @@ func Acquire(ctx context.Context, env Env, sources []Source, cfg Config, version
 			r := &results[resolverAt].Result
 			if err != nil {
 				r.Coverage.Unresolved += len(candidates)
-				r.Coverage.Detail = joinDetail(r.Coverage.Detail, fmt.Sprintf("%d mentioned bead ids not resolved: %v", len(candidates), err))
+				r.Coverage.Detail = joinDetail(r.Coverage.Detail, PublicCommandDetail(fmt.Sprintf("%d mentioned bead ids not resolved", len(candidates)), err))
 			}
 			for id, status := range found {
 				known[id] = status
@@ -96,7 +98,8 @@ func readIsolated(ctx context.Context, env Env, s Source) (res Result) {
 	defer cancel()
 	defer func() {
 		if p := recover(); p != nil {
-			res = Result{Status: StatusDegraded, ReadFailed: true, Detail: fmt.Sprintf("source failed: %v", p)}
+			log.Printf("amq-board: source %s panic: %v\n%s", s.Name(), p, debug.Stack())
+			res = Result{Status: StatusDegraded, ReadFailed: true, Detail: "source failed"}
 		}
 	}()
 	result := s.Read(ctx, env)

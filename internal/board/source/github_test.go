@@ -305,7 +305,7 @@ func TestGitHubExpiredCacheRefreshesOnceAcrossRuns(t *testing.T) {
 				if res.Status != tc.wantStatus || !res.ObservedAt.Equal(tc.wantAt) || len(res.Items) == 0 {
 					t.Errorf("run %d: %s %q observed %s with %d items, want %s data from %s", i, res.Status, res.Detail, res.ObservedAt, len(res.Items), tc.wantStatus, tc.wantAt)
 				}
-				if tc.fail != nil && !strings.Contains(res.Detail, tc.fail.Error()) {
+				if tc.fail != nil && !strings.Contains(res.Detail, "gh api graphql failed") {
 					t.Errorf("run %d detail %q does not name the failure", i, res.Detail)
 				}
 			}
@@ -425,11 +425,11 @@ func TestGitHubFailedForcedRefreshDegradesWarmCache(t *testing.T) {
 
 			fake.fail = map[string]error{"gh api graphql": errors.New("HTTP 502")}
 			env = githubEnv(fake)
-			wantDetail := "HTTP 502"
+			wantDetail := "gh api graphql failed"
 			if deadline {
 				g.Timeout = 10 * time.Millisecond
 				env.Run = githubDeadlineRunner{fakeRunner: fake, timeout: g.Timeout}
-				wantDetail = context.DeadlineExceeded.Error()
+				wantDetail = "deadline exceeded"
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()

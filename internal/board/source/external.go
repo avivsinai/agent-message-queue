@@ -96,25 +96,25 @@ func (e External) Build(out []byte, runErr error, now time.Time) board.Result {
 		return res
 	}
 	if runErr != nil {
-		return fail("provider failed: " + errLine(runErr))
+		return fail(board.PublicCommandDetail("provider failed", runErr))
 	}
 	if len(out) > maxProviderBytes {
-		return fail(fmt.Sprintf("provider output over %d bytes", maxProviderBytes))
+		return fail("provider output too large")
 	}
 	var doc extDoc
 	if err := json.Unmarshal(out, &doc); err != nil {
-		return fail("provider output unreadable: " + err.Error())
+		return fail("provider output unreadable")
 	}
 	if doc.Schema != ProviderSchema {
-		return fail(fmt.Sprintf("schema %q, want %q", doc.Schema, ProviderSchema))
+		return fail("provider schema not supported")
 	}
 	res.Version = cleanText(doc.Version, 64)
 	switch doc.Status {
 	case "ok", "":
 	case "degraded":
-		res.Status, res.Detail = board.StatusDegraded, cleanText(doc.Detail, 200)
+		res.Status, res.Detail = board.StatusDegraded, "provider reported degraded status"
 	default:
-		return fail(fmt.Sprintf("status %q is not ok or degraded", cleanText(doc.Status, 32)))
+		return fail("provider status not supported")
 	}
 	if len(doc.Items) > maxProviderItems {
 		res.Coverage.Truncated = len(doc.Items) - maxProviderItems

@@ -1000,7 +1000,7 @@ type portHolder struct {
 
 var (
 	noPortResult = buzzop.Result{Outcome: buzzop.NotSent, Reason: buzzop.ReasonNoConnection}
-	errNoPort    = errors.New(buzzop.ReasonNoConnection)
+	errNoPort    = buzzop.ErrNoConnection
 )
 
 func (h *portHolder) CreateChannel(ctx context.Context, spec buzzop.ChannelSpec) buzzop.Created {

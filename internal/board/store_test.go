@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
+	"log"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -50,6 +52,17 @@ func TestApplyRefusesUnknownMessageKeys(t *testing.T) {
 				t.Fatalf("%s with unknown key %q wrote a snapshot", kind, key)
 			}
 		}
+	}
+}
+
+func TestHistoryPublicationDetailRefusesWrappedFilesystemErrors(t *testing.T) {
+	const private = "/private/project/evidence.json"
+	err := fmt.Errorf("read %s: %w", private, evidenceBoundError{excess: 1})
+	if got := historyPublicationDetail(err); got != "message history publication stopped" || strings.Contains(got, private) {
+		t.Fatalf("history publication detail = %q", got)
+	}
+	if got := historyPublicationDetail(evidenceBoundError{excess: 1}); !strings.Contains(got, errEvidenceBound.Error()) {
+		t.Fatalf("safe evidence-bound reason was lost: %q", got)
 	}
 }
 
@@ -333,8 +346,16 @@ func TestPublishedTasksKeepIdentityAndOwnerCorrections(t *testing.T) {
 	// snapshot bound reaches the evidence bound without filling the disk.
 	over := acquisition
 	over.Evidence = append(append([][]byte{}, acquisition.Evidence...), bytes.Repeat([]byte("x"), snapshotLimit+1))
+	var privateLogs bytes.Buffer
+	previousLog, previousFlags := log.Writer(), log.Flags()
+	log.SetOutput(&privateLogs)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(previousLog); log.SetFlags(previousFlags) })
 	if err = store.Commit(ctx, over); !errors.Is(err, errEvidenceBound) {
 		t.Fatalf("full evidence store: %v", err)
+	}
+	if !strings.Contains(privateLogs.String(), errEvidenceBound.Error()) {
+		t.Fatalf("private history publication log lost the raw cause: %q", privateLogs.String())
 	}
 	bounded, err := store.Read()
 	if err != nil {

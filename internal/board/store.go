@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"maps"
 	"os"
 	"path/filepath"
@@ -49,6 +50,13 @@ var errSnapshotBound = errors.New("board snapshot capacity reached; ingestion st
 const evidenceLimit = 256 << 20
 
 var errEvidenceBound = errors.New("board evidence bound reached; ingestion stopped")
+
+func historyPublicationDetail(err error) string {
+	if _, ok := err.(evidenceBoundError); ok {
+		return "message history publication stopped: " + errEvidenceBound.Error()
+	}
+	return PublicCommandDetail("message history publication stopped", err)
+}
 
 // evidenceBoundError is errEvidenceBound with the bytes by which staging
 // would pass the bound.
@@ -404,7 +412,8 @@ func (s Store) ReadView(ctx context.Context) (Snapshot, error) {
 	return s.readPublication(ctx, Snapshot{}, false)
 }
 
-func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (Snapshot, error) {
+func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) (state Snapshot, err error) {
+	defer func() { state = publicErrorSnapshot(state) }()
 	if err := s.validateIdentity(ctx); err != nil {
 		if stopped := readContextError(ctx, "checking the board identity"); stopped != nil {
 			return Snapshot{}, stopped
@@ -417,7 +426,7 @@ func (s Store) readPublication(ctx context.Context, held Snapshot, verify bool) 
 	var raw rawPublication
 	var content publicationContent
 	var reused bool
-	err := lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
+	err = lock.WithSharedFileLockUntil(filepath.Join(s.Dir, "writer.lock"), func() bool { return ctx.Err() != nil }, func() error {
 		if err := s.validateIdentity(ctx); err != nil {
 			return err
 		}
@@ -1618,6 +1627,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			}
 			// Do not publish references to any partially ingested evidence. Keep prior
 			// facts and identities, and publish the failed acquisition coverage itself.
+			log.Printf("amq-board: history publication: %q", err.Error())
 			found := false
 			for i := range state.Input.Results {
 				if state.Input.Results[i].Name == "amq-history" {
@@ -1625,14 +1635,14 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					r.Status = StatusDegraded
 					r.ReadFailed = true
 					r.ObservedAt = time.Now().UTC()
-					r.Detail = err.Error()
+					r.Detail = historyPublicationDetail(err)
 					r.Coverage.Unresolved++
-					r.Coverage.Detail = err.Error()
+					r.Coverage.Detail = historyPublicationDetail(err)
 					found = true
 				}
 			}
 			if !found {
-				state.Input.Results = append(state.Input.Results, NamedResult{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: time.Now().UTC(), Detail: err.Error(), Coverage: Coverage{Unresolved: 1, Detail: err.Error()}}})
+				state.Input.Results = append(state.Input.Results, NamedResult{Name: "amq-history", Result: Result{Status: StatusDegraded, ReadFailed: true, ObservedAt: time.Now().UTC(), Detail: historyPublicationDetail(err), Coverage: Coverage{Unresolved: 1, Detail: historyPublicationDetail(err)}}})
 			}
 			return nil
 		}

@@ -131,23 +131,33 @@ func uncertainTurn(t *testing.T, answer string, fault func(s *Agent, b binding.B
 	var eventID, replyID string
 	var prompt format.Message
 	logged := captureStderr(t, func() {
-		stop := f.machine(t)
-		in := f.ownerSays(t, machineChanA, "say hi")
-		eventID = in.Event.ID.Hex()
-		done := f.s.Owner(in)
-		var id string
-		id, prompt = promptOf(t, b)
-		if fault != nil {
-			if err := fault(f.s, b, eventID); err != nil {
-				t.Fatal(err)
+		eventID, prompt, replyID = runOwnerTurn(t, f, b, answer, func(eventID string) {
+			if fault != nil {
+				if err := fault(f.s, b, eventID); err != nil {
+					t.Fatal(err)
+				}
 			}
-		}
-		result.Store(unconfirmed)
-		replyID = replyAs(t, b.Root, prompt.Header.Thread, id, format.KindAnswer, answer)
-		waitClosed(t, done)
-		stop()
+			result.Store(unconfirmed)
+		})
 	})
 	return f, b, eventID, prompt, replyID, logged
+}
+
+// runOwnerTurn runs one owner turn on f. before runs after the prompt arrives
+// and before the agent replies with answer. It returns the event id, the
+// prompt and the reply id.
+func runOwnerTurn(t *testing.T, f *standaloneFixture, b binding.Binding, answer string, before func(eventID string)) (string, format.Message, string) {
+	t.Helper()
+	stop := f.machine(t)
+	in := f.ownerSays(t, machineChanA, "say hi")
+	eventID := in.Event.ID.Hex()
+	done := f.s.Owner(in)
+	id, prompt := promptOf(t, b)
+	before(eventID)
+	replyID := replyAs(t, b.Root, prompt.Header.Thread, id, format.KindAnswer, answer)
+	waitClosed(t, done)
+	stop()
+	return eventID, prompt, replyID
 }
 
 func checkFinalState(t *testing.T, s *Agent, eventID string, want finalPost) {
@@ -172,7 +182,7 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 		!slices.Contains(n.Header.Labels, "post-uncertain") || !slices.Contains(n.Header.Labels, "nostr:"+eventID) {
 		t.Errorf("notice header = %+v; want the prompt's thread, refs %q, labels post-uncertain and nostr:<event>", n.Header, replyID)
 	}
-	for _, want := range []string{replyID, prompt.Header.ID, "May be a repeat:", "amq send --to user --kind question", "Do not close"} {
+	for _, want := range []string{replyID, prompt.Header.ID, "may still arrive late", "May be a repeat:", "amq send --to user --kind question", "Do not close"} {
 		if !strings.Contains(n.Body, want) {
 			t.Errorf("notice body lacks %q: %q", want, n.Body)
 		}
@@ -180,6 +190,10 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 	// A request closed before the ask worker posts it is never shown.
 	if strings.Contains(n.Body, "--labels done") {
 		t.Errorf("notice tells the agent to close its request: %q", n.Body)
+	}
+	// The machine server replays a post of unknown outcome (fix-of #2281).
+	if strings.Contains(n.Body, "never posted again") || strings.Contains(n.Body, "reach the owner now") {
+		t.Errorf("notice says the post is never sent again, or asks to re-send at once: %q", n.Body)
 	}
 	// A message from buzz is an owner message: the mirror would take the
 	// turn that answers the notice as answered in Buzz.
@@ -196,9 +210,9 @@ func checkUncertainNotice(t *testing.T, s *Agent, b binding.Binding, logged, eve
 	}
 }
 
-// A final reply the relay does not confirm is never posted again. The
-// machine agent logs it once and tells the replying agent once, so the
-// loss is not silent.
+// A final reply the relay does not confirm, with no signed event to look up,
+// is reported at once: the machine agent logs it once and tells the
+// replying agent once, so the loss is not silent.
 func TestUncertainFinalReplyIsLoggedAndTheAgentIsToldOnce(t *testing.T) {
 	const answer = "private answer text"
 	f, b, eventID, prompt, replyID, logged := uncertainTurn(t, answer, nil)
@@ -207,7 +221,7 @@ func TestUncertainFinalReplyIsLoggedAndTheAgentIsToldOnce(t *testing.T) {
 			f.s.sweepLateReplies(time.Now().Add(time.Hour))
 		}
 	})
-	if got := f.posts(machineChanA, "agent: "+answer); got != 0 {
+	if got := f.posts(machineChanA, answer); got != 0 {
 		t.Fatalf("answer posted %d times; want none", got)
 	}
 	checkUncertainNotice(t, f.s, b, logged, eventID, prompt, replyID, answer)
@@ -267,7 +281,7 @@ func TestUncertainNoticeThatCannotBeDeliveredIsLogged(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.s.eventDir(), eventID+".mailbox.json"), []byte("{"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	logged = captureStderr(t, func() { f.s.reportUncertain(eventID, resultError(*unconfirmed)) })
+	logged = captureStderr(t, func() { f.s.reportUncertain(eventID, buzzop.Unknown) })
 	if lines := linesAbout(logged, eventID); len(lines) != 1 || !strings.Contains(lines[0], "first-delivery claim") {
 		t.Fatalf("log lines for an unreadable claim = %q; want one notice failure", lines)
 	}
@@ -306,13 +320,13 @@ func TestRecordFinalLogsOnlyTheFirstRecord(t *testing.T) {
 	s := &Agent{stateDir: t.TempDir()}
 	eventID := strings.Repeat("c", 64)
 	err := resultError(*unconfirmed)
-	var uncertain [2]bool
+	var report [2]buzzop.Outcome
 	logged := captureStderr(t, func() {
-		for i := range uncertain {
-			_, uncertain[i] = s.recordFinal(eventID, "error: "+err.Error(), err)
+		for i := range report {
+			_, report[i] = s.recordFinal(eventID, "error: "+err.Error(), err)
 		}
 	})
-	if uncertain != [2]bool{true, false} || len(linesAbout(logged, eventID)) != 1 {
-		t.Fatalf("uncertain = %v, log = %q; want only the first call to report and log", uncertain, logged)
+	if report != [2]buzzop.Outcome{buzzop.Unknown, ""} || len(linesAbout(logged, eventID)) != 1 {
+		t.Fatalf("report = %q, log = %q; want only the first call to report and log", report, logged)
 	}
 }

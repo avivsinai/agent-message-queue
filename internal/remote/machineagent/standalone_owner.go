@@ -92,7 +92,7 @@ func (s *Agent) Owner(in buzzop.Inbound) <-chan struct{} {
 		started := s.owners.spawn(func() {
 			defer close(done)
 			ack, _ := s.act(ch, d)
-			s.postOnce(id, postFinal, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), ch, ack)
+			s.postOnce(id, postFinal, timestampLine(), ch, ack)
 		})
 		if !started {
 			// The workers stopped after the claim was written: the decision
@@ -317,7 +317,7 @@ func (s *Agent) newBoundTurn(eventID, channel string, turn *turnState) *boundTur
 		Done:    turn.done,
 		Settle:  s.settler(turn),
 		Post: func(kind, text string) string {
-			return s.postOnce(eventID, kind, []byte(time.Now().UTC().Format(time.RFC3339Nano)+"\n"), r.postChannel(), text)
+			return s.postOnce(eventID, kind, timestampLine(), r.postChannel(), text)
 		},
 	}
 	return r
