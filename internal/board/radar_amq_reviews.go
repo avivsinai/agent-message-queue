@@ -285,6 +285,18 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 			continue
 		}
 		verdict, commit := extractAMQReviewVerdict(msg, derived, parent, hasParent, parentDerived)
+		// Canonicalize the head once at admission: a short or malformed token is
+		// rejected here so map keys and comparisons below only ever see a full
+		// canonical object id (or an empty unknown). Structured verdict and
+		// handoff commits are already strict wire form; prose tokens are
+		// canonicalized by extractCommitToken.
+		if commit != "" {
+			id, err := format.ParseCommitID(commit)
+			if err != nil {
+				continue
+			}
+			commit = id.String()
+		}
 		if commit == "" {
 			continue
 		}
@@ -450,8 +462,6 @@ var (
 	githubPullURLRe = regexp.MustCompile(`(?i)https://github\.com/([a-z0-9_.-]+/[a-z0-9_.-]+)/pull/([1-9][0-9]*)(?:[^0-9]|$)`)
 	repoHashPRRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-])([a-z0-9_.-]+/[a-z0-9_.-]+)#([1-9][0-9]*)(?:[^a-z0-9]|$)`)
 	bareHashPRRe    = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])#([1-9][0-9]*)(?:[^a-zA-Z0-9]|$)`)
-	fullCommitRe    = regexp.MustCompile(`(?:^|[^0-9a-fA-F])([0-9a-fA-F]{40})(?:[^0-9a-fA-F]|$)`)
-	prefixedCommit  = regexp.MustCompile(`(?i)\b(?:on|at|head|commit|sha)\s+([0-9a-f]{7,40})\b`)
 )
 
 func matchReviewResponsePRs(
@@ -541,18 +551,47 @@ func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message
 	if v, ok, err := format.ParseReviewVerdict(msg.Context); err == nil && ok {
 		return v.Verdict, v.Commit
 	}
+	line := firstNonEmptyLine(msg.Body, derived.Summary)
+	// A structured parent handoff is authoritative for the head and short-circuits
+	// prose extraction entirely: a valid structured verdict wins first, then a
+	// valid structured parent, and only an unbound reply resolves its head from
+	// prose. A stale structured parent stays stale (it is never overridden by
+	// current-head prose), and a current structured parent needs no SHA in prose.
 	if hasParent {
 		if c, ok, err := format.ParseHandoffCommit(parent.Context); err == nil && ok {
 			commit = c
+			return finishAMQVerdict(msg, line, commit)
 		}
 	}
-	line := firstNonEmptyLine(msg.Body, derived.Summary)
-	if commit == "" {
-		commit = extractCommitToken(msg.Subject, line)
-		if commit == "" && hasParent {
-			commit = extractCommitToken(parent.Subject, firstNonEmptyLine(parent.Body, parentDerived.Summary))
+	// Unbound reply: classify the reply body line first. A full id is the head;
+	// an explicit but short/unresolved token is an unknown head that must not
+	// inherit anything; only an absent reference falls back to the (quoted)
+	// subject and then the parent prose. The quoted subject may itself carry a
+	// full head, so it is consulted only when the body names no commit.
+	switch classifyCommitRef(line) {
+	case commitRefFull:
+		commit = extractCommitToken(line)
+	case commitRefUnresolved:
+		commit = ""
+	default: // absent from the body: consult the reply subject, then parent prose.
+		switch classifyCommitRef(msg.Subject) {
+		case commitRefFull:
+			commit = extractCommitToken(msg.Subject)
+		case commitRefUnresolved:
+			commit = ""
+		default:
+			if hasParent {
+				commit = extractCommitToken(parent.Subject, firstNonEmptyLine(parent.Body, parentDerived.Summary))
+			}
 		}
 	}
+	return finishAMQVerdict(msg, line, commit)
+}
+
+// finishAMQVerdict resolves the verdict label for a response whose commit head
+// has already been determined by extractAMQReviewVerdict.
+func finishAMQVerdict(msg Message, line, head string) (verdict, commit string) {
+	commit = head
 	for _, label := range msg.Labels {
 		switch strings.ToLower(strings.TrimSpace(label)) {
 		case format.ReviewVerdictChangesRequested, "changes-requested":
@@ -597,36 +636,145 @@ func firstNonEmptyLine(body, summary string) string {
 	return ""
 }
 
+// extractCommitToken returns the first full 40- or 64-hex commit id in the
+// text. A short token is not a full commit id and yields "": a short prose
+// reference is an unknown head, never a distinct historical commit, so it must
+// not be indexed or promoted. Tokens are parsed as whole alphanumeric spans, so
+// a 64-hex id is matched whole and an id embedded in a longer token
+// ("<full>xyz") is not treated as a clean full id.
 func extractCommitToken(texts ...string) string {
 	for _, text := range texts {
-		if m := fullCommitRe.FindStringSubmatch(text); len(m) == 2 {
-			return strings.ToLower(m[1])
-		}
-	}
-	for _, text := range texts {
-		for _, m := range prefixedCommit.FindAllStringSubmatch(text, -1) {
-			tok := strings.ToLower(m[1])
-			if looksLikeCommitPrefix(tok) {
-				return tok
+		for _, tok := range alphanumericSpans(text) {
+			if tok.prRef {
+				continue
+			}
+			if id, ok := fullSpanCommitID(tok.text); ok {
+				return id
 			}
 		}
 	}
 	return ""
 }
 
-func looksLikeCommitPrefix(tok string) bool {
-	if len(tok) == 40 {
-		return true
+// alphanumericSpans splits text into maximal runs of ASCII letters and digits,
+// recording whether each span is immediately preceded by '#' (a PR or issue
+// reference). Parsing whole spans with their boundaries avoids both consuming a
+// shared separator between two tokens and matching an id embedded in a longer
+// token.
+type alphanumericSpan struct {
+	text  string
+	prRef bool // immediately preceded by '#', e.g. "#2088"
+}
+
+func alphanumericSpans(text string) []alphanumericSpan {
+	var spans []alphanumericSpan
+	i := 0
+	for i < len(text) {
+		c := text[i]
+		if !isASCIIAlnum(c) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && isASCIIAlnum(text[i]) {
+			i++
+		}
+		spans = append(spans, alphanumericSpan{
+			text:  text[start:i],
+			prRef: start > 0 && text[start-1] == '#',
+		})
 	}
-	hasDigit, hasAlpha := false, false
-	for _, r := range tok {
-		if r >= '0' && r <= '9' {
-			hasDigit = true
-		} else if r >= 'a' && r <= 'f' {
-			hasAlpha = true
+	return spans
+}
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		isDigit := c >= '0' && c <= '9'
+		isLowerHex := c >= 'a' && c <= 'f'
+		isUpperHex := c >= 'A' && c <= 'F'
+		if !isDigit && !isLowerHex && !isUpperHex {
+			return false
 		}
 	}
-	return hasDigit && hasAlpha
+	return true
+}
+
+// fullSpanCommitID reports whether the whole span is exactly a full 40- or
+// 64-hex commit id and returns its canonical form.
+func fullSpanCommitID(span string) (string, bool) {
+	if len(span) != 40 && len(span) != 64 {
+		return "", false
+	}
+	if !isHexString(span) {
+		return "", false
+	}
+	id, err := format.ParseCommitID(span)
+	if err != nil {
+		return "", false
+	}
+	return id.String(), true
+}
+
+// commitRefKind classifies how a text references a commit id.
+type commitRefKind int
+
+const (
+	// commitRefAbsent: the text names no commit id at all.
+	commitRefAbsent commitRefKind = iota
+	// commitRefFull: the text carries a full 40- or 64-hex object id.
+	commitRefFull
+	// commitRefUnresolved: the text explicitly references a short or otherwise
+	// non-full token, which is an unknown head rather than a full object id.
+	commitRefUnresolved
+)
+
+// classifyCommitRef reports how the text references a commit, parsing whole
+// alphanumeric tokens. A span that is exactly a full 40/64-hex object id is a
+// full reference. A span immediately preceded by '#' is a PR or issue reference
+// and is skipped (it is not a commit). Any other hex span of 4-64 chars —
+// including a pure-decimal abbreviated id such as "60941537359" — is an
+// explicit but unresolved (short) reference, and a longer alphanumeric span
+// that begins with a full object id but carries extra characters
+// ("<full>xyz") is a malformed explicit target, also unresolved. Inheritance is
+// allowed only on unambiguous absence (no commit-like token at all, e.g. a
+// plain verdict word or a lone PR reference).
+func classifyCommitRef(text string) commitRefKind {
+	if text == "" {
+		return commitRefAbsent
+	}
+	kind := commitRefAbsent
+	for _, tok := range alphanumericSpans(text) {
+		if tok.prRef {
+			continue
+		}
+		if _, ok := fullSpanCommitID(tok.text); ok {
+			return commitRefFull
+		}
+		span := tok.text
+		switch {
+		case len(span) >= 4 && len(span) <= 64 && isHexString(span):
+			// A short (possibly pure-decimal) hex token: an abbreviated id.
+			kind = commitRefUnresolved
+		case len(span) > 40 && (hasHexPrefix(span, 40) || hasHexPrefix(span, 64)):
+			// A full id with extra characters appended: a malformed target.
+			kind = commitRefUnresolved
+		}
+	}
+	return kind
+}
+
+// hasHexPrefix reports whether the first n characters of s are all hex and the
+// span is longer than n (so a full id is embedded but not the whole token).
+func hasHexPrefix(s string, n int) bool {
+	return len(s) > n && isHexString(s[:n])
 }
 
 func hasWordPrefix(s, word string) bool {
@@ -644,11 +792,12 @@ func hasWordPrefix(s, word string) bool {
 	}
 }
 
+// reviewCommitMatchesHead reports whether commit is exactly the head object id.
+// Both sides are parsed as full CommitIDs; a short or malformed token is not a
+// valid CommitID and never matches, so a stale short prose token can no longer
+// be promoted to the current head by a prefix collision. Comparison is exact
+// and length-aware: a 40-hex head never matches a 64-hex id with the same
+// prefix.
 func reviewCommitMatchesHead(commit, head string) bool {
-	if commit == "" || head == "" {
-		return false
-	}
-	commit = strings.ToLower(commit)
-	head = strings.ToLower(head)
-	return commit == head || (len(commit) >= 7 && len(commit) < len(head) && strings.HasPrefix(head, commit))
+	return format.CommitIDsEqual(commit, head)
 }
