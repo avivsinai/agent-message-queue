@@ -31,6 +31,14 @@ SH
 chmod +x "$scratch/bin/amq" "$scratch/bin/amq-board" \
   "$scratch/watcher-v1/amq-board" "$scratch/watcher-v0/amq-board"
 
+# Real device + inode of fixture binaries for lsof -FfinD responses.
+v1_dev_ino="$(python3 -c 'import os,sys; st=os.stat(sys.argv[1]); print(f"0x{st.st_dev:x} {st.st_ino}")' "$scratch/watcher-v1/amq-board")"
+v1_dev="${v1_dev_ino%% *}"
+v1_ino="${v1_dev_ino#* }"
+v0_dev_ino="$(python3 -c 'import os,sys; st=os.stat(sys.argv[1]); print(f"0x{st.st_dev:x} {st.st_ino}")' "$scratch/watcher-v0/amq-board")"
+v0_dev="${v0_dev_ino%% *}"
+v0_ino="${v0_dev_ino#* }"
+
 cat > "$scratch/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -76,7 +84,8 @@ PS
 
 cat > "$scratch/bin/lsof" <<'LSOF'
 #!/usr/bin/env bash
-printf 'p99999999\nftxt\nn%s\nftxt\nn/usr/lib/dyld\n' "$FIXTURE_WATCHER_BIN"
+printf 'p99999999\nftxt\nD%s\ni%s\nn%s\nftxt\nD0x1\ni2\nn/usr/lib/dyld\n' \
+  "$FIXTURE_WATCHER_DEV" "$FIXTURE_WATCHER_INO" "$FIXTURE_WATCHER_BIN"
 LSOF
 
 chmod +x "$scratch/bin/gh" "$scratch/bin/brew" "$scratch/bin/ps" "$scratch/bin/lsof"
@@ -85,13 +94,15 @@ echo '{"ref":"refs/tags/v1.2.3","object":{"type":"commit","sha":"aaaaaaaaaaaaaaa
 echo '{"ref":"refs/tags/v1.2.3","object":{"type":"tag","sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}}' > "$scratch/tag-annotated.json"
 echo '{"object":{"type":"tree","sha":"cccccccccccccccccccccccccccccccccccccccc"}}' > "$scratch/annotated-tree.json"
 
-# 1. Happy path with --watch=true: identity matches trusted installed amq-board
-#    without executing the discovered watcher path.
+# 1. Happy path with --watch=true: dev/inode + SHA-256 match trusted installed
+#    amq-board without executing the discovered watcher path.
 : > "$scratch/board-exec.log"
 out="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_TAG_REF="$scratch/tag-commit.json" \
   FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
   FIXTURE_PS_LINE=" 99999999 /opt/homebrew/bin/amq-board sync --watch=true --session session1" \
+  FIXTURE_WATCHER_DEV="$v1_dev" \
+  FIXTURE_WATCHER_INO="$v1_ino" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
@@ -109,17 +120,20 @@ if [[ "$(wc -l < "$scratch/board-exec.log" | tr -d ' ')" != "1" ]]; then
   exit 1
 fi
 
-# 2. Regression (PR #2379 P0): mismatched/untrusted watcher binary must fail
-#    closed by identity check without ever executing the discovered path.
+# 2. Regression (PR #2379 P0 + Go flag form -watch): mismatched/untrusted
+#    watcher running with single-dash -watch must be detected and fail closed
+#    without ever executing the discovered path.
 if err="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_TAG_REF="$scratch/tag-commit.json" \
   FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
-  FIXTURE_PS_LINE=" 99999999 /opt/homebrew/bin/amq-board sync --watch --session session1" \
+  FIXTURE_PS_LINE=" 99999999 /opt/homebrew/bin/amq-board sync -watch --session session1" \
+  FIXTURE_WATCHER_DEV="$v0_dev" \
+  FIXTURE_WATCHER_INO="$v0_ino" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v0/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
   bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
-  echo "expected mismatched watcher identity to fail" >&2
+  echo "expected stale -watch watcher identity mismatch to fail" >&2
   exit 1
 fi
 if [[ -e "$scratch/untrusted-exec" ]]; then
@@ -129,12 +143,32 @@ fi
 grep -Fq "does not match installed amq-board" <<<"$err"
 grep -Fq "verify-release: FAIL version=1.2.3" <<<"$err"
 
-# 3. Regression (PR #2379 P1): ps failure must fail closed rather than reporting watcher=none.
+# 3. Regression (PR #2379 R2): if the live process's lsof dev/inode does not
+#    match the file currently at that path (path replaced by trusted bytes),
+#    verify-release must fail closed instead of accepting the replaced path.
+if err="$(PATH="$scratch/bin:$PATH" \
+  FIXTURE_TAG_REF="$scratch/tag-commit.json" \
+  FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
+  FIXTURE_PS_LINE=" 99999999 /opt/homebrew/bin/amq-board sync -watch=1 --session session1" \
+  FIXTURE_WATCHER_DEV="0x1" \
+  FIXTURE_WATCHER_INO="1" \
+  FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
+  FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
+  FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
+  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
+  echo "expected replaced path with mismatched dev/inode to fail closed" >&2
+  exit 1
+fi
+grep -Fq "does not match live process" <<<"$err"
+
+# 4. Regression (PR #2379 P1): ps failure must fail closed rather than reporting watcher=none.
 if err="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_TAG_REF="$scratch/tag-commit.json" \
   FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
   FIXTURE_PS_FAIL=1 \
   FIXTURE_PS_LINE="" \
+  FIXTURE_WATCHER_DEV="$v1_dev" \
+  FIXTURE_WATCHER_INO="$v1_ino" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
@@ -144,11 +178,13 @@ if err="$(PATH="$scratch/bin:$PATH" \
 fi
 grep -Fq "watcher: FAIL process enumeration failed" <<<"$err"
 
-# 4. Regression (PR #2379 P1): annotated tag targeting a non-commit must fail closed.
+# 5. Regression (PR #2379 P1): annotated tag targeting a non-commit must fail closed.
 if err="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_TAG_REF="$scratch/tag-annotated.json" \
   FIXTURE_ANNOTATED_TAG="$scratch/annotated-tree.json" \
   FIXTURE_PS_LINE="" \
+  FIXTURE_WATCHER_DEV="$v1_dev" \
+  FIXTURE_WATCHER_INO="$v1_ino" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \

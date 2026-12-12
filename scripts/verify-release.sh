@@ -273,39 +273,39 @@ check_installed_binary "amq-board"
 
 # 5. Verify live current-user amq-board watcher's running executable identity
 #    against the trusted installed amq-board binary (read-only; never execute
-#    discovered process paths).
-resolve_pid_binary() {
-  local pid="$1"
-  local exe=""
-  if [[ -r "/proc/${pid}/exe" ]]; then
-    exe="$(readlink -f "/proc/${pid}/exe" 2>/dev/null || true)"
-  fi
-  if [[ -z "$exe" ]] && command -v lsof >/dev/null 2>&1; then
-    if lsof -a -p "$pid" -d txt -Fn > "$scratch/lsof-${pid}.out" 2>/dev/null; then
-      exe="$(python3 - "$scratch/lsof-${pid}.out" <<'PY'
-import sys
-saw_txt = False
-with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
-    for line in fh:
-        line = line.rstrip("\r\n")
-        if line == "ftxt":
-            saw_txt = True
-        elif saw_txt and line.startswith("n"):
-            print(line[1:])
-            break
-PY
-)"
-    fi
-  fi
-  printf '%s' "$exe"
-}
-
+#    discovered process paths; bind opened fd to live process dev/inode or /proc/PID/exe).
 if ! ps -u "$(id -u)" -o pid=,command= > "$scratch/ps.out" 2>"$scratch/ps.err"; then
   printf 'watcher: FAIL process enumeration failed\n'
   add_failure "watcher process enumeration failed"
 else
   watcher_pids="$(python3 - "$scratch/ps.out" "$$" "$PPID" <<'PY'
 import os, shlex, sys
+
+# Match Go's flag.Bool / strconv.ParseBool forms for `amq-board sync -watch`.
+GO_TRUE = {"1", "t", "T", "true", "TRUE", "True"}
+GO_FALSE = {"0", "f", "F", "false", "FALSE", "False"}
+
+def has_watch_flag(args):
+    try:
+        idx = args.index("sync")
+    except ValueError:
+        return False
+    watch = False
+    for tok in args[idx + 1:]:
+        if tok == "--":
+            break
+        if not tok.startswith("-") or tok.startswith("---"):
+            continue
+        body = tok[2:] if tok.startswith("--") else tok[1:]
+        if body == "watch":
+            watch = True
+        elif body.startswith("watch="):
+            val = body.split("=", 1)[1]
+            if val in GO_TRUE:
+                watch = True
+            elif val in GO_FALSE:
+                watch = False
+    return watch
 
 self_pids = {int(sys.argv[2]), int(sys.argv[3])}
 pids = []
@@ -325,13 +325,9 @@ with open(sys.argv[1], encoding="utf-8", errors="replace") as fh:
             argv = shlex.split(cmd)
         except ValueError:
             argv = cmd.split()
-        if not argv:
+        if not argv or os.path.basename(argv[0]) != "amq-board":
             continue
-        if os.path.basename(argv[0]) != "amq-board":
-            continue
-        args = argv[1:]
-        has_watch = "--watch" in args or "--watch=true" in args
-        if "sync" in args and has_watch:
+        if has_watch_flag(argv[1:]):
             pids.append(pid)
 
 for pid in sorted(set(pids)):
@@ -349,64 +345,138 @@ PY
         add_failure "watcher pid=${pid} trusted amq-board unverified"
         continue
       fi
-      wpath="$(resolve_pid_binary "$pid")"
-      if [[ -z "$wpath" ]]; then
-        printf 'watcher: FAIL pid=%s (could not resolve running binary path)\n' "$pid"
-        add_failure "watcher pid=${pid} binary path unresolved"
-        continue
+
+      lsof_out="$scratch/lsof-${pid}.out"
+      : > "$lsof_out"
+      lsof_ok=0
+      if [[ ! -L "/proc/${pid}/exe" ]] && command -v lsof >/dev/null 2>&1; then
+        if lsof -a -p "$pid" -d txt -FfinD > "$lsof_out" 2>/dev/null; then
+          lsof_ok=1
+        fi
       fi
-      identity_check="$(python3 - "$trusted_board_bin" "$wpath" <<'PY'
+
+      identity_check="$(python3 - "$trusted_board_bin" "$pid" "$lsof_out" "$lsof_ok" <<'PY'
 import hashlib, os, stat, sys
 
-def file_sha256(path):
+def hash_fd(fd):
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        return None, None, "not a regular file"
+    h = hashlib.sha256()
+    with os.fdopen(fd, "rb", closefd=False) as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest(), st, None
+
+def file_sha256(path, expected_dev=None, expected_ino=None):
     fd = os.open(path, os.O_RDONLY)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None, "not a regular file"
-        h = hashlib.sha256()
-        with os.fdopen(fd, "rb", closefd=False) as fh:
-            while True:
-                chunk = fh.read(65536)
-                if not chunk:
-                    break
-                h.update(chunk)
-        return h.hexdigest(), None
+        if expected_dev is not None and expected_ino is not None:
+            if st.st_dev != expected_dev or st.st_ino != expected_ino:
+                return None, (
+                    f"opened file dev/inode ({st.st_dev}/{st.st_ino}) "
+                    f"does not match live process ({expected_dev}/{expected_ino})"
+                )
+        digest, _, err = hash_fd(fd)
+        return digest, err
     finally:
         os.close(fd)
 
-trusted_path, watcher_path = sys.argv[1], sys.argv[2]
+def parse_lsof_txt(path):
+    in_txt = False
+    dev = None
+    ino = None
+    name = None
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for raw in fh:
+            line = raw.rstrip("\r\n")
+            if not line:
+                continue
+            tag, val = line[0], line[1:]
+            if tag == "f":
+                if in_txt:
+                    break
+                in_txt = (val == "txt")
+            elif in_txt:
+                if tag == "D":
+                    try:
+                        dev = int(val, 0)
+                    except ValueError:
+                        dev = None
+                elif tag == "i":
+                    try:
+                        ino = int(val, 10)
+                    except ValueError:
+                        ino = None
+                elif tag == "n":
+                    name = val
+    return dev, ino, name
+
+trusted_path, pid, lsof_path, lsof_ok = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
+
 try:
     trusted_sha, terr = file_sha256(trusted_path)
 except OSError as exc:
-    print(f"FAIL trusted binary unreadable: {exc}")
+    print(f"FAIL\t\ttrusted binary unreadable: {exc}")
     raise SystemExit(0)
 if terr:
-    print(f"FAIL trusted binary {terr}")
+    print(f"FAIL\t\ttrusted binary {terr}")
     raise SystemExit(0)
-try:
-    watcher_sha, werr = file_sha256(watcher_path)
-except OSError as exc:
-    print(f"FAIL running binary unreadable: {exc}")
-    raise SystemExit(0)
-if werr:
-    print(f"FAIL running binary {werr}")
-    raise SystemExit(0)
-if watcher_sha != trusted_sha:
-    print(f"FAIL sha256={watcher_sha[:12]} want={trusted_sha[:12]} (does not match installed amq-board)")
+
+proc_exe = f"/proc/{pid}/exe"
+if os.path.islink(proc_exe):
+    try:
+        display_path = os.readlink(proc_exe)
+    except OSError:
+        display_path = proc_exe
+    try:
+        watcher_sha, werr = file_sha256(proc_exe)
+    except OSError as exc:
+        print(f"FAIL\t{display_path}\trunning binary unreadable via {proc_exe}: {exc}")
+        raise SystemExit(0)
+    if werr:
+        print(f"FAIL\t{display_path}\trunning binary {werr}")
+        raise SystemExit(0)
 else:
-    print(f"OK sha256={watcher_sha[:12]}")
+    if not lsof_ok:
+        print("FAIL\t\tcould not resolve running binary identity")
+        raise SystemExit(0)
+    dev, ino, display_path = parse_lsof_txt(lsof_path)
+    if dev is None or ino is None or not display_path:
+        print("FAIL\t\tincomplete running binary identity (missing dev/inode/path)")
+        raise SystemExit(0)
+    try:
+        watcher_sha, werr = file_sha256(display_path, expected_dev=dev, expected_ino=ino)
+    except OSError as exc:
+        print(f"FAIL\t{display_path}\trunning binary unreadable: {exc}")
+        raise SystemExit(0)
+    if werr:
+        print(f"FAIL\t{display_path}\t{werr}")
+        raise SystemExit(0)
+
+if watcher_sha != trusted_sha:
+    print(f"FAIL\t{display_path}\tsha256={watcher_sha[:12]} want={trusted_sha[:12]} (does not match installed amq-board)")
+else:
+    print(f"OK\t{display_path}\tsha256={watcher_sha[:12]}")
 PY
 )"
-      case "$identity_check" in
-        OK\ *)
-          printf 'watcher: OK pid=%s path=%s %s version=%s\n' "$pid" "$wpath" "${identity_check#OK }" "$version"
-          ;;
-        *)
-          printf 'watcher: FAIL pid=%s path=%s (%s)\n' "$pid" "$wpath" "${identity_check#FAIL }"
-          add_failure "watcher pid=${pid} ${identity_check#FAIL }"
-          ;;
-      esac
+      IFS=$'\t' read -r id_status wpath id_detail <<<"$identity_check"
+      if [[ "$id_status" == "OK" ]]; then
+        printf 'watcher: OK pid=%s path=%s %s version=%s\n' "$pid" "$wpath" "$id_detail" "$version"
+      else
+        if [[ -n "$wpath" ]]; then
+          printf 'watcher: FAIL pid=%s path=%s (%s)\n' "$pid" "$wpath" "$id_detail"
+        else
+          printf 'watcher: FAIL pid=%s (%s)\n' "$pid" "$id_detail"
+        fi
+        add_failure "watcher pid=${pid} ${id_detail}"
+      fi
     done <<<"$watcher_pids"
   fi
 fi
