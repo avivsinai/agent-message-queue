@@ -8,6 +8,19 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.264.0](https://github.com/avivsinai/agent-message-queue/compare/v0.263.1...v0.264.0) (2026-12-12)
+
+
+### Features
+
+* **board:** exact per-task cost in model history ([#2315](https://github.com/avivsinai/agent-message-queue/issues/2315)) ([ec9c919](https://github.com/avivsinai/agent-message-queue/commit/ec9c919e68f3100f94d9748d462b1fea163011ac))
+
+
+### Bug Fixes
+
+* **board:** exclude retired beads tasks from the bare task_ref binding ([#2370](https://github.com/avivsinai/agent-message-queue/issues/2370)) ([26c9873](https://github.com/avivsinai/agent-message-queue/commit/26c98730db1f8cb9d3b93bd5dd6b6d61c4c42970))
+* **ownerproof:** detect two more agent session markers ([#2372](https://github.com/avivsinai/agent-message-queue/issues/2372)) ([ae30bea](https://github.com/avivsinai/agent-message-queue/commit/ae30bea76b18c1e9ba50e657110a0ea357f53453))
+
 ## [0.263.1](https://github.com/avivsinai/agent-message-queue/compare/v0.263.0...v0.263.1) (2026-12-12)
 
 
