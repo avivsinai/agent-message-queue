@@ -8,6 +8,22 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.260.0](https://github.com/avivsinai/agent-message-queue/compare/v0.259.0...v0.260.0) (2026-12-12)
+
+
+### Features
+
+* **gate:** approve a one-way action once in Claude Code ([#2210](https://github.com/avivsinai/agent-message-queue/issues/2210)) ([a4ceb92](https://github.com/avivsinai/agent-message-queue/commit/a4ceb925113202826c2abb7b183d74e9d715fa9d))
+
+
+### Bug Fixes
+
+* **board:** fail closed when working directory conflicts with pinned base root ([#2329](https://github.com/avivsinai/agent-message-queue/issues/2329)) ([3ef3f6b](https://github.com/avivsinai/agent-message-queue/commit/3ef3f6b868089c236c8a8fd835b6a521615e3d33))
+* **board:** honor terminal PR state and AMQ approval ([#2327](https://github.com/avivsinai/agent-message-queue/issues/2327)) ([fbc3953](https://github.com/avivsinai/agent-message-queue/commit/fbc3953a91a5a31cccba9db3adfc834fbd5c6685))
+* **board:** retire unconfigured beads namespaces on complete reconciliation ([#2326](https://github.com/avivsinai/agent-message-queue/issues/2326)) ([640bfe1](https://github.com/avivsinai/agent-message-queue/commit/640bfe105f5048b99638d2523f1ae5ca7015a7f6))
+* **cli:** require owner proof for every write as the owner ([#2313](https://github.com/avivsinai/agent-message-queue/issues/2313)) ([a9405db](https://github.com/avivsinai/agent-message-queue/commit/a9405db3451cb6d6a2d6399d1046ee13f80ca43a))
+* **wake:** let retirement wait for lifecycle transitions ([#2324](https://github.com/avivsinai/agent-message-queue/issues/2324)) ([abf1d51](https://github.com/avivsinai/agent-message-queue/commit/abf1d515d6d8b6372b0f8ead2bf31b9f0f2d9c19))
+
 ## [0.259.0](https://github.com/avivsinai/agent-message-queue/compare/v0.258.0...v0.259.0) (2026-12-12)
 
 
