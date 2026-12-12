@@ -233,6 +233,40 @@ func withCapturePath(root *fsq.DeliveryRoot, create bool, visit func(*fsq.Delive
 // asynchronous. The bound remains below the Pi receiver's four-second timeout.
 const captureLockWait = 2 * time.Second
 
+func finishStagedCapture(root *fsq.DeliveryRoot, input TerminalInput, out CaptureResult) (CaptureResult, error) {
+	deadline := time.Now().Add(capturePruneBudget)
+	for time.Now().Before(deadline) {
+		active, err := ownerEvidenceCleanupActive(root)
+		if err != nil {
+			retentionLogger.Printf("capture %s is staged; cleanup state check failed: %v", input.EventID, err)
+			return out, nil
+		}
+		if !active {
+			break
+		}
+		time.Sleep(cleanupPruneYield)
+	}
+	if active, err := ownerEvidenceCleanupActive(root); err != nil || active {
+		return out, nil
+	}
+	err := withOwnerEvidenceCaptureLock(root, capturePruneLockWait, func() error {
+		record, err := lookupCaptureRecord(root, input.EventID)
+		if err != nil {
+			return err
+		}
+		if proof := record.Verify(); !proof.OwnerVerified {
+			return errors.New("staged capture did not read back as verified")
+		}
+		out = CaptureResult{Captured: true, ID: record.ID}
+		return nil
+	})
+	if err != nil {
+		retentionLogger.Printf("capture %s remains staged: %v", input.EventID, err)
+		out.Reason = "capture_staged"
+	}
+	return out, nil
+}
+
 // CaptureTerminal writes a raw terminal observation, not an instruction. The
 // input's observation time supplies both the evidence and message timestamps.
 func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult, error) {
@@ -273,7 +307,7 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 			return out, err
 		}
 		out = CaptureResult{Captured: true, ID: root.Base() + "#" + input.EventID, Reason: "capture_staged"}
-		return out, nil
+		return finishStagedCapture(root, input, out)
 	}
 	wrote := false
 	err = withOwnerEvidenceCaptureLock(root, captureLockWait, func() error {
@@ -335,7 +369,7 @@ func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput,
 			return out, errors.Join(err, fmt.Errorf("stage capture: %w", stageErr))
 		}
 		out = CaptureResult{Captured: true, ID: root.Base() + "#" + input.EventID, Reason: "capture_staged"}
-		return out, nil
+		return finishStagedCapture(root, input, out)
 	}
 	if err != nil || !wrote {
 		return out, err
