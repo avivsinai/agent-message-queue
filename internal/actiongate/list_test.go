@@ -17,7 +17,7 @@ func TestListWritesNothing(t *testing.T) {
 	}
 	digest := func() string {
 		h := sha256.New()
-		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() {
 				return err
 			}
@@ -26,9 +26,14 @@ func TestListWritesNothing(t *testing.T) {
 			if readErr != nil {
 				return readErr
 			}
-			fmt.Fprintf(h, "%s\x00%s\x00", rel, data)
+			if _, err := fmt.Fprintf(h, "%s\x00%s\x00", rel, data); err != nil {
+				return err
+			}
 			return nil
 		})
+		if err != nil {
+			t.Fatal(err)
+		}
 		return fmt.Sprintf("%x", h.Sum(nil))
 	}
 	before := digest()
