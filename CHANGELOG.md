@@ -8,6 +8,25 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.263.0](https://github.com/avivsinai/agent-message-queue/compare/v0.262.0...v0.263.0) (2026-12-12)
+
+
+### Features
+
+* **board:** offer remote dialog answer in owner floor alerts ([#2346](https://github.com/avivsinai/agent-message-queue/issues/2346)) ([6d444ff](https://github.com/avivsinai/agent-message-queue/commit/6d444ff4515656ede66e06cced2316698f946c8f))
+* **build:** catch unsafe array expansion and mixed JSON streams before handoff ([#2351](https://github.com/avivsinai/agent-message-queue/issues/2351)) ([73ce219](https://github.com/avivsinai/agent-message-queue/commit/73ce21950b4ddf0cb4fe8c08ad8ec3195a63232e))
+* **pi:** emit advisory prompt_id for non-terminal actionGate Buzz dialogs ([#2356](https://github.com/avivsinai/agent-message-queue/issues/2356)) ([40ef840](https://github.com/avivsinai/agent-message-queue/commit/40ef840de6cd9e387842ea952abb87ef363d8663))
+
+
+### Bug Fixes
+
+* **board:** confirm PR head before readiness notice ([#2354](https://github.com/avivsinai/agent-message-queue/issues/2354)) ([5da777b](https://github.com/avivsinai/agent-message-queue/commit/5da777ba24ea0b277e0f8c5584c60b21119c982c))
+* **board:** retain prior AMQ review routing after a head change ([#2355](https://github.com/avivsinai/agent-message-queue/issues/2355)) ([a60290e](https://github.com/avivsinai/agent-message-queue/commit/a60290e579ad485d0497abc2691a9057797a6a4f))
+* **cli:** retain live pi dialog incidents across restarts ([#2347](https://github.com/avivsinai/agent-message-queue/issues/2347)) ([7e89ce5](https://github.com/avivsinai/agent-message-queue/commit/7e89ce5125bba01f0b7ade88ea1e69153ef59678))
+* **format:** compare review and landing heads as full commit ids ([#2349](https://github.com/avivsinai/agent-message-queue/issues/2349)) ([9d75ac3](https://github.com/avivsinai/agent-message-queue/commit/9d75ac38406ec681817c506a4c717267076215d8))
+* **usage:** reduce peak memory when counting Pi fork usage ([#2360](https://github.com/avivsinai/agent-message-queue/issues/2360)) ([aaef4de](https://github.com/avivsinai/agent-message-queue/commit/aaef4de435f63cf734fd4bf766daa5a986f902f4))
+* **usage:** stream the history index to reduce watcher memory peaks ([#2358](https://github.com/avivsinai/agent-message-queue/issues/2358)) ([3f0b474](https://github.com/avivsinai/agent-message-queue/commit/3f0b47414c4220e9f8162fcff987342c53c52ba8))
+
 ## [0.262.0](https://github.com/avivsinai/agent-message-queue/compare/v0.261.0...v0.262.0) (2026-12-12)
 
 
