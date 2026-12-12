@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
-	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 func TestGateDialogExitDeniesPendingReservation(t *testing.T) {
@@ -68,7 +67,7 @@ func TestGateDialogExitDeniesPendingReservation(t *testing.T) {
 	}
 }
 
-func TestGatePermissionReplaysVerifiedBoardApproval(t *testing.T) {
+func TestGatePermissionReplaysVerifiedBoardDenial(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	wait := runHook(t, input)
 	request := openRequest(t, dir)
@@ -96,18 +95,15 @@ func TestGatePermissionReplaysVerifiedBoardApproval(t *testing.T) {
 			t.Fatalf("board reservation = %+v, %t, %v", reservation, found, err)
 		}
 	}
-	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-board-key", Channel: "board", Target: "fixture-target"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := scope.Store().RecordBoardOwner(reservation.ID, reservation.ToolCallID, true, "board-receipt", reservation.ToolDigest, time.Now()); err != nil {
+	if _, err := scope.Store().RecordBoardDenial(reservation.ID, reservation.ToolCallID, "board-receipt", reservation.ToolDigest, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	decision := decisionOf(t, wait())
-	if decision["behavior"] != "allow" || decision["updatedPermissions"] != nil {
+	if decision["behavior"] != "deny" || decision["updatedPermissions"] != nil {
 		t.Fatalf("board decision = %v", decision)
 	}
 	view, err := scope.Store().View(reservation.ID, time.Now())
-	if err != nil || view.Status != actiongate.Approved || view.EvidenceChannel != "board" || view.ActiveAttempt == "" {
+	if err != nil || view.Status != actiongate.Denied || view.EvidenceChannel != "board" || view.ActiveAttempt != "" {
 		t.Fatalf("board request = %+v, %v", view, err)
 	}
 }
