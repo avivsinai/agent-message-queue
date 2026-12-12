@@ -52,8 +52,8 @@ type HistoryWindow struct {
 }
 
 // HistoryResponseFilter bounds the exact response rows retained by a merge.
-// Hour buckets remain machine-wide; only private native response evidence is
-// filtered. Native IDs stay in memory and never enter persisted JSON.
+// Ordinary bucket merges remain machine-wide. Response-only merges do not
+// build buckets. Native IDs stay in memory and never enter persisted JSON.
 type HistoryResponseFilter struct {
 	Windows map[SessionRef][]HistoryWindow
 }
