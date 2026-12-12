@@ -23,6 +23,10 @@ func TestValidChatSettlement(t *testing.T) {
 		{name: "older owner message", mutate: func(_, msg *Entry) { msg.RawTime = now }, want: false},
 		{name: "not a question", mutate: func(op, _ *Entry) { op.Kind = format.KindTodo }, want: false},
 		{name: "not owed to owner", mutate: func(op, _ *Entry) { op.To = []string{"beta"} }, want: false},
+		{name: "not addressed to requester", mutate: func(_, msg *Entry) { msg.To = []string{"beta"} }, want: false},
+		{name: "inbox copy cannot claim owner", mutate: func(_, msg *Entry) {
+			msg.Occurrences = []Occurrence{{Agent: "alpha", Dir: fsq.MailboxInboxNew}}
+		}, want: false},
 		{name: "agent outbox cannot claim owner", mutate: func(_, msg *Entry) {
 			msg.Occurrences = []Occurrence{{Agent: "alpha", Dir: fsq.MailboxOutboxSent}}
 		}, want: false},

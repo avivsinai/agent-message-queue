@@ -72,7 +72,7 @@ func runThreadSettle(args []string) error {
 		"Bulk owner withdrawal: amq thread settle --me user --owed-by <handle> --all-requesters --reason '<reason>'. This defaults to a dry run listing requester, thread, opener and age; add --yes to write one withdrawal per requester/thread/owner group.",
 		"This withdraws the request; it does not answer/complete it or infer seat death. Reason is required (max 1,024 characters). Records are context.settled_for and context.settlement_reason, plus the reason in the body; thread and trace display it.",
 		"Use --thread <id> --superseded-by <new-request-id> --reason <text> to link a withdrawal to a newer request from the same requester in this root. The successor can have a different thread or recipient. Replacement defaults --older-than to 0.",
-		"An owner terminal can settle one question owed to user with --me user --requester <handle> --superseded-by <owner-message-id>. The owner message must be newer than the question. The marker records context.settled_in_chat; board and Buzz show 'settled in chat', and a late Buzz reply is not delivered as an answer.",
+		"An owner terminal can settle one question owed to user with --me user --requester <handle> --thread <id> --superseded-by <owner-message-id> --reason <text>. The owner message must be newer than the question and addressed to the requester. The marker records context.settled_in_chat; board and Buzz show 'settled in chat', and a late Buzz reply is not delivered as an answer.",
 		"Reassignment is a new request, not automatic transfer. Only the existing owner-terminal authority may act as user.")
 	if handled, err := parseFlags(fs, args, fsUsage); err != nil {
 		return err
@@ -323,9 +323,10 @@ func runThreadSettle(args []string) error {
 		body := fmt.Sprintf("These requests from %s need nothing more from you; each one in this thread up to and including %s is closed.\n", g.Requester, anc.Opener.ID)
 		var context map[string]any
 		if ownerWithdrawal {
-			body = fmt.Sprintf("Owner withdrawn by user: %s\n\n%s", reason, body)
 			if chatSettlement {
-				body = fmt.Sprintf("Owner settled in chat: %s\n\n%s", reason, body)
+				body = fmt.Sprintf("Owner settled in chat.\n\n%s", body)
+			} else {
+				body = fmt.Sprintf("Owner withdrawn by user: %s\n\n%s", reason, body)
 			}
 			context = map[string]any{thread.SettledForContextKey: g.Requester, "settlement_reason": reason}
 		}

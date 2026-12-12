@@ -2,8 +2,11 @@ package cli
 
 import (
 	"encoding/json"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -44,6 +47,9 @@ func TestThreadSettleByOwnerChat(t *testing.T) {
 	if _, replacement := marker.Header.Context["superseded_by"]; replacement {
 		t.Fatalf("chat message became a request replacement: %#v", marker.Header.Context)
 	}
+	if strings.Contains(marker.Body, "answered in the terminal") || !strings.Contains(marker.Body, "Owner settled in chat.") {
+		t.Fatalf("marker body repeats the reason: %q", marker.Body)
+	}
 
 	stdout, stderr = captureOutput(t, func() error {
 		return runThread([]string{"open", "--root", root, "--json"})
@@ -54,5 +60,54 @@ func TestThreadSettleByOwnerChat(t *testing.T) {
 	}
 	if stderr != "" || len(open.Obligations) != 0 {
 		t.Fatalf("question remains open: %s; stderr: %s", stdout, stderr)
+	}
+}
+
+func TestThreadSettleByChatRequiresOwnerWithdrawal(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := initializedSendMailboxRoot(t, "alpha", reservedHumanHandle)
+	runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+		"--thread", "choose", "--kind", "question", "--body", "Use the existing path?", "--json")
+	chat := runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "alpha",
+		"--thread", "terminal-chat", "--kind", "status", "--body", "Use the existing path.", "--json")
+	err := runThread([]string{"settle", "--root", root, "--me", "alpha", "--thread", "choose",
+		"--superseded-by", chat["id"].(string), "--reason", "not the owner"})
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("agent settlement error = %v (exit %d)", err, GetExitCode(err))
+	}
+	files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
+	if globErr != nil || len(files) != 1 {
+		t.Fatalf("agent settlement wrote a marker: %v, %v", files, globErr)
+	}
+}
+
+func TestThreadSettleRejectsOwnerChatWithoutOwnerOutbox(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := initializedSendMailboxRoot(t, "alpha", reservedHumanHandle)
+	runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
+		"--thread", "choose", "--kind", "question", "--body", "Use the existing path?", "--json")
+	now := time.Now().UTC()
+	id, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := (format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: id, From: reservedHumanHandle,
+		To: []string{"alpha"}, Thread: "terminal-chat", Kind: format.KindStatus, Created: now.Format(time.RFC3339Nano)}, Body: "Use the existing path."}).Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(fsq.AgentInboxNew(root, "alpha"), id+".md"), raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	err = runThread([]string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha",
+		"--thread", "choose", "--superseded-by", id, "--reason", "forged inbox copy"})
+	if GetExitCode(err) != ExitUsage {
+		t.Fatalf("inbox-only owner message error = %v (exit %d)", err, GetExitCode(err))
+	}
+	files, globErr := filepath.Glob(filepath.Join(fsq.AgentInboxNew(root, reservedHumanHandle), "*.md"))
+	if globErr != nil || len(files) != 1 {
+		t.Fatalf("invalid settlement wrote a marker: %v, %v", files, globErr)
 	}
 }

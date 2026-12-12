@@ -21,8 +21,10 @@ func ValidChatSettlement(opener, ownerMessage *Entry) bool {
 		len(opener.Occurrences) == 0 || len(ownerMessage.Occurrences) == 0 || ownerMessage.From != HumanHandle {
 		return false
 	}
-	sender := senderOf(ownerMessage)
-	return sender.Project == "" && sender.Handle == HumanHandle
+	ownerSent := slices.ContainsFunc(ownerMessage.Occurrences, func(copy Occurrence) bool {
+		return copy.Agent == HumanHandle && copy.Dir == fsq.MailboxOutboxSent
+	})
+	return ownerSent && slices.Contains(ownerMessage.To, requesterOf(opener).Handle)
 }
 
 // ChatSettlementID returns the owner chat message cited by a valid owner
