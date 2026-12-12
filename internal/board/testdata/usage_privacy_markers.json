@@ -1078,5 +1078,27 @@
     "Snapshot.Usage.TurnCoverage[0]": true,
     "Snapshot.UsageState": true
   },
+  "team_create_plan": {
+    "Version": false,
+    "Request": false,
+    "Repository": false,
+    "Repository.ProjectRoot": false,
+    "Coordinator": false,
+    "SessionRoot": false,
+    "SessionRootID": false,
+    "HubConfigSHA256": false,
+    "Fleet": false,
+    "FleetData": false,
+    "FleetPath": false,
+    "Launcher": false,
+    "Created": false,
+    "SetupDigest": false,
+    "DeclarationFiles": false,
+    "DeclarationDirCreated": false,
+    "SubjectDigest": false,
+    "LaunchGeneration": false,
+    "Choices": false,
+    "Mission": false
+  },
   "version": 1
 }

@@ -13,6 +13,7 @@ func TestDecodeOwnerLaunchActions(t *testing.T) {
 		{name: "reboot resume", body: `{"action":"resume.session","action_id":"` + id + `","session":"collab","generation":"generation-1"}`, want: true},
 		{name: "close needs generation", body: `{"action":"close.session","action_id":"` + id + `","session":"collab"}`},
 		{name: "extra text", body: `{"action":"close.session","action_id":"` + id + `","session":"collab","generation":"g","text":"argv"}`},
+		{name: "unrelated team payload", body: `{"action":"close.session","action_id":"` + id + `","session":"collab","generation":"g","payload":"{}"}`},
 		{name: "unknown generation type", body: `{"action":"close.session","action_id":"` + id + `","session":"collab","generation":1}`},
 	} {
 		t.Run(test.name, func(t *testing.T) {
