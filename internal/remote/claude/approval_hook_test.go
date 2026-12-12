@@ -478,14 +478,14 @@ func TestGateConcurrentAnswersApplyOnlyWinner(t *testing.T) {
 		if err != nil || len(files) != 1 {
 			t.Fatalf("decision files = %v, %v", files, err)
 		}
-		evidence, _, err := dialog.ReadOwnerDecision(dir, request.ID)
-		final, _, err := dialog.ReadResolved(dir, request.ID)
+		evidence, _, evidenceErr := dialog.ReadOwnerDecision(dir, request.ID)
+		final, _, finalErr := dialog.ReadResolved(dir, request.ID)
 		wantOutcome, wantStatus, wantDecision := dialog.OutcomeDenied, actiongate.Denied, "deny"
 		if won[0] {
 			wantOutcome, wantStatus, wantDecision = dialog.OutcomeAllowed, actiongate.Approved, "allow"
 		}
 		requests := pendingGateRequests(t, home)
-		if err != nil || evidence.Outcome != wantOutcome || final.Outcome != wantOutcome ||
+		if evidenceErr != nil || finalErr != nil || evidence.Outcome != wantOutcome || final.Outcome != wantOutcome ||
 			len(requests) != 1 || requests[0].Status != wantStatus || decisionOf(t, output.String())["behavior"] != wantDecision {
 			t.Fatalf("winner allow=%t: evidence=%+v final=%+v requests=%+v output=%q", won[0], evidence, final, requests, output.String())
 		}
