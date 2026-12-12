@@ -29,7 +29,14 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 
 	t.Run("bead actions", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
 		p := newPublicExecProject(t, exe, "s1", "s2")
+		p.binDir = t.TempDir()
+		if err := os.Symlink(exe, filepath.Join(p.binDir, "amq")); err != nil {
+			t.Fatal(err)
+		}
 		bd := "#!/bin/sh\nprintf 'pwd=%s\\nroot=%s\\nactor=%s\\nbeads_dir=%s\\nbeads_db=%s\\n' \"$PWD\" \"${AM_ROOT-}\" \"${AM_ME-}\" \"${BEADS_DIR-}\" \"${BEADS_DB-}\"\nprintf 'arg=%s\\n' \"$@\"\n"
 		if err := os.WriteFile(filepath.Join(p.binDir, "bd"), []byte(bd), 0o700); err != nil {
 			t.Fatal(err)
