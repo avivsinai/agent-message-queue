@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Isolate from GitHub Actions' GITHUB_REPOSITORY and inherited GIT_* vars
+# (observed failure: ci/build run 49033749512).
+unset GITHUB_REPOSITORY GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE \
+  GIT_OBJECT_DIRECTORY GIT_COMMON_DIR GIT_ALTERNATE_OBJECT_DIRECTORIES \
+  GIT_NAMESPACE 2>/dev/null || true
+
 # Happy path (no network): exercises scripts/check-release-pr.sh end-to-end
 # against a local fixture repo with paginated PR file lists, main CI success,
 # and trusted-base check-release-version.sh execution on candidate data only.
