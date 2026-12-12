@@ -370,7 +370,7 @@ func validBeadDatabase(item Item, projectDatabase string) bool {
 // projectBeadCommand runs bd from the verified project root with no ambient
 // database override. AM_BASE_ROOT is set and checked by wrapProjectCommand.
 func projectBeadCommand(sessionRoot, session, me, command string) string {
-	return wrapProjectCommand(sessionRoot, session, me, `(unset BEADS_DIR BEADS_DB; cd -P -- "$AM_BASE_ROOT/.." && `+command+`)`)
+	return wrapProjectCommand(sessionRoot, session, me, `(unset BEADS_DIR BEADS_DB; cd -P -- "${AM_BASE_ROOT:?}/.." && `+command+`)`)
 }
 
 // ShowBeadProject builds a read-only bead command only when the item belongs
@@ -421,7 +421,7 @@ func projectBeadDatabase(results []NamedResult) (string, bool) {
 		if result.Name != "beads" {
 			continue
 		}
-		if found && result.Result.Namespace != database {
+		if result.Result.Status != StatusOK || result.Result.ReadFailed || found && result.Result.Namespace != database {
 			return "", false
 		}
 		database, found = result.Result.Namespace, true

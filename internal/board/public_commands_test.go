@@ -109,10 +109,10 @@ func TestBeadActionsRequireTheAcquiredProjectDatabase(t *testing.T) {
 			}
 		})
 	}
-	if action, ok := ShowBeadProject(root, "", validItem, defaultDB, known); !ok || !strings.Contains(action.Command, `cd -P -- "$AM_BASE_ROOT/.."`) || !strings.Contains(action.Command, "unset BEADS_DIR BEADS_DB") {
+	if action, ok := ShowBeadProject(root, "", validItem, defaultDB, known); !ok || !strings.Contains(action.Command, `cd -P -- "${AM_BASE_ROOT:?}/.."`) || !strings.Contains(action.Command, "unset BEADS_DIR BEADS_DB") {
 		t.Fatalf("valid show action is not database-bound: %+v", action)
 	}
-	if action, ok := ClaimBeadProject(root, "", validItem, defaultDB, known); !ok || !strings.Contains(action.Command, `cd -P -- "$AM_BASE_ROOT/.."`) || strings.Contains(action.Command, "--me "+reservedHuman) {
+	if action, ok := ClaimBeadProject(root, "", validItem, defaultDB, known); !ok || !strings.Contains(action.Command, `cd -P -- "${AM_BASE_ROOT:?}/.."`) || strings.Contains(action.Command, "--me "+reservedHuman) {
 		t.Fatalf("valid claim action is not seat- and database-bound: %+v", action)
 	}
 
@@ -168,10 +168,17 @@ func TestBeadActionsRequireTheAcquiredProjectDatabase(t *testing.T) {
 		}
 		t.Fatal("one acquired database did not authorize bead actions")
 	})
+	t.Run("Build ambiguous acquisition marks the refusal", func(t *testing.T) {
+		assertRefused(t, Build(Input{Known: known, Now: now, Results: []NamedResult{
+			{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: defaultDB, Items: []Item{item}}},
+			{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: otherDB, Items: []Item{item}}},
+			{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{BaseRoot: root}}},
+		}}))
+	})
 	t.Run("ambiguous acquisition", func(t *testing.T) {
 		ambiguous := snapshot
 		ambiguousItem := item
-		ambiguousItem.Namespace = defaultDB
+		ambiguousItem.Namespace = otherDB
 		ambiguous.Input.Results = append([]NamedResult(nil), snapshot.Input.Results...)
 		ambiguous.Input.Results = append(ambiguous.Input.Results, NamedResult{Name: "beads", Result: Result{Status: StatusOK, ObservedAt: now, Namespace: otherDB}})
 		ambiguous.Facts = map[string]AliasFact{alias: {Fact: ambiguousItem, ObservedAt: now}}

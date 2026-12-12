@@ -803,7 +803,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 	fields := nextViewFields(projected)
 	cards, _ := fields["cards"].([]viewCard)
 	wantNextCmd := `bd --actor "${AM_ME:?set AM_ME}" update demo-r1 --claim`
-	if len(cards) != 1 || len(cards[0].Actions) < 2 || !strings.Contains(cards[0].Actions[1].Command, wantNextCmd) || !strings.Contains(cards[0].Actions[1].Command, `cd -P -- "$AM_BASE_ROOT/.."`) {
+	if len(cards) != 1 || len(cards[0].Actions) < 2 || !strings.Contains(cards[0].Actions[1].Command, wantNextCmd) || !strings.Contains(cards[0].Actions[1].Command, `cd -P -- "${AM_BASE_ROOT:?}/.."`) {
 		t.Fatalf("published next view cards = %+v, want wrapped claim %q", cards, wantNextCmd)
 	}
 	for _, action := range cards[0].Actions {
@@ -818,7 +818,7 @@ func TestCheckIdleSeatReadyWorkAndReadyQueueLow(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantSeatCmd := `bd --actor "${AM_ME:?set AM_ME}" update demo-r1 --claim`
-	if len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" || problems[0].CardID != "bead:demo-r1" || !strings.Contains(problems[0].Text, wantSeatCmd) || !strings.Contains(problems[0].Text, "--me builder") || !strings.Contains(problems[0].Text, `cd -P -- "$AM_BASE_ROOT/.."`) {
+	if len(problems) != 1 || problems[0].Kind != ProblemIdleSeatReadyWork || problems[0].Handle != "builder" || problems[0].CardID != "bead:demo-r1" || !strings.Contains(problems[0].Text, wantSeatCmd) || !strings.Contains(problems[0].Text, "--me builder") || !strings.Contains(problems[0].Text, `cd -P -- "${AM_BASE_ROOT:?}/.."`) {
 		t.Fatalf("published idle seat ready work = %+v, want seat-bound %q", problems, wantSeatCmd)
 	}
 

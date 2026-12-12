@@ -285,6 +285,54 @@ func refreshHistory(ctx context.Context, env board.Env, store board.Store, state
 	return acquisition
 }
 
+// verifyBeadCommandDatabase proves that the directory used by printed bead
+// commands resolves to the acquisition's database. A mismatch keeps the facts
+// but degrades their command authority; no private path enters the detail.
+func verifyBeadCommandDatabase(ctx context.Context, runner execRunner, baseRoot string, results []board.NamedResult) {
+	for i := range results {
+		result := &results[i].Result
+		if results[i].Name != "beads" || result.Status != board.StatusOK || result.Namespace == "" {
+			continue
+		}
+		commandDatabase := ""
+		var err error
+		if baseRoot != "" && filepath.IsAbs(baseRoot) {
+			commandDatabase, err = beadCommandDatabaseAt(ctx, runner, filepath.Dir(baseRoot))
+		} else {
+			err = errors.New("invalid AMQ base root")
+		}
+		if err == nil && commandDatabase == result.Namespace {
+			continue
+		}
+		result.Status = board.StatusDegraded
+		result.ReadFailed = true
+		result.Detail = "beads command directory does not resolve to the acquired database"
+		result.Coverage.Unresolved++
+		result.Coverage.Detail = result.Detail
+	}
+}
+
+func beadCommandDatabaseAt(ctx context.Context, runner execRunner, dir string) (string, error) {
+	raw, err := runner.runWithoutEnv(ctx, dir, []string{"bd", "--readonly", "--sandbox", "info", "--json"}, "BEADS_DIR", "BEADS_DB")
+	if err != nil {
+		return "", err
+	}
+	var info struct {
+		DatabasePath string `json:"database_path"`
+	}
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return "", err
+	}
+	if info.DatabasePath == "" {
+		return "", errors.New("database_path missing")
+	}
+	path, err := filepath.Abs(info.DatabasePath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
+
 // pass acquires and publishes one generation and returns the published state.
 func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	env := r.env
@@ -315,6 +363,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	projectID := state.ProjectID
 	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
+	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
