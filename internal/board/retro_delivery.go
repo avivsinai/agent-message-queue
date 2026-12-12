@@ -46,12 +46,15 @@ type RetroDeliveryCI struct {
 }
 
 // RetroDeliveryReview is the latest accepted review cycle for one delivery.
+// ReviewedAt is when the review was recorded at land; ApprovedAt, when known,
+// is the actual final-GO approval time, which precedes the merge and record.
 type RetroDeliveryReview struct {
-	Verdict    string    `json:"verdict"`
-	Round      int       `json:"round"`
-	Reviewer   string    `json:"reviewer"`
-	ReviewedAt time.Time `json:"reviewed_at"`
-	EventIDs   []string  `json:"event_ids"`
+	Verdict    string     `json:"verdict"`
+	Round      int        `json:"round"`
+	Reviewer   string     `json:"reviewer"`
+	ReviewedAt time.Time  `json:"reviewed_at"`
+	ApprovedAt *time.Time `json:"approved_at"`
+	EventIDs   []string   `json:"event_ids"`
 }
 
 // RetroDeliverySeat separates CI coverage from review coverage for one seat.
@@ -138,6 +141,10 @@ type retroDeliveryReviewState struct {
 	ambiguous         bool
 	ambiguousDelivery bool
 	deliveredAt       time.Time
+	deliveryHead      string
+	namespace         string
+	task              string
+	approvals         *retroApprovalIndex
 	latestRound       int
 	rounds            map[int]*retroDeliveryReviewRound
 }
@@ -313,9 +320,13 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				prior.joinable = joinable
 				prior.ambiguousDelivery = ambiguousDeliveries[key]
 				prior.deliveredAt = event.at
+				prior.deliveryHead = event.head
+				prior.namespace = event.namespace
+				prior.task = event.task
 			} else {
 				reviews[len(report.Rows)] = &retroDeliveryReviewState{
 					joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
+					deliveryHead: event.head, namespace: event.namespace, task: event.task,
 					rounds: map[int]*retroDeliveryReviewRound{},
 				}
 			}
@@ -362,9 +373,13 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			}
 		}
 	}
+	// Build the typed final-GO evidence once, separate from the counted model
+	// events, and let each delivery's review state resolve its actual approval.
+	approvals := newRetroApprovalIndex(s)
 	for i := range report.Rows {
 		row := &report.Rows[i]
 		review := reviews[i]
+		review.approvals = approvals
 		switch {
 		case review.ambiguousDelivery:
 			row.Reasons = append(row.Reasons, "ambiguous_delivery")
@@ -501,8 +516,16 @@ func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {
 	cycle := r.rounds[r.latestRound]
 	ids := append([]string(nil), cycle.ids...)
 	sort.Strings(ids)
+	// The actual final-GO approval time comes from typed GO evidence bound to
+	// this delivery's task, namespace, selected reviewer and exact pre-merge
+	// head — never from the landing record, and never delivery or merge time.
+	// Missing, conflicting, ambiguous or post-record proof stays null.
+	var approvedAt *time.Time
+	if cycle.verdict == "pass" {
+		approvedAt = r.approvals.approvalFor(r.namespace, r.task, cycle.reviewer, r.deliveryHead, cycle.at)
+	}
 	return &RetroDeliveryReview{
 		Verdict: cycle.verdict, Round: r.latestRound, Reviewer: cycle.reviewer,
-		ReviewedAt: cycle.at, EventIDs: ids,
+		ReviewedAt: cycle.at, ApprovedAt: approvedAt, EventIDs: ids,
 	}
 }

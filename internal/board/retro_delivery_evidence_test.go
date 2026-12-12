@@ -321,6 +321,207 @@ func TestRetroDeliveryReviewUsesRecordedReviewer(t *testing.T) {
 	}
 }
 
+// #2328: the final GO preceded the merge and the land-time review record.
+// The retro must surface that actual approval time separately from the record.
+func TestRetroDeliveryShowsFinalGOTimeSeparateFromRecord(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("b", 40)
+	head := strings.Repeat("a", 40)
+	delivery := modelHistoryDelivery("t-go", mergeSHA, "S")
+	delivery["head"] = head // exact pre-merge head
+	modelHistoryEvent(t, &state, created, "d-go", "alpha", "alpha-1", "status", 30, delivery, "task:t-go")
+	state.Tasks = map[string]Task{"t-go": {ID: "t-go", Title: "GO task", Fact: Item{State: StateDone, UpdatedAt: created}}}
+	// Land-time review record at minute 31 (no self-reported approval field).
+	review := modelHistoryReview("t-go", "pass", 1, false)
+	review["reviewer"] = "codex-lead"
+	review["sha"] = mergeSHA
+	modelHistoryEvent(t, &state, created, "r-go", "alpha", "codex-lead", "status", 31, review, "task:t-go")
+	// The actual typed handoff naming the exact pre-merge head, and the typed
+	// GO review_response created 391 s before the land record.
+	goAt := created.Add(31*time.Minute - 391*time.Second)
+	state.Messages["models#req-go"] = Message{
+		Namespace: "models", Key: "models#req-go", Root: state.BaseRoot, ID: "req-go",
+		Session: "alpha", From: "alpha-1", To: []string{"codex-lead"}, Kind: "review_request",
+		Thread: "p2p/alpha-1__codex-lead", Created: created.Add(20 * time.Minute).Format(time.RFC3339Nano),
+		Copies: []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
+		Context: map[string]any{
+			"handoff":  map[string]any{"commit": head, "reviewer": "codex-lead"},
+			"task_ref": "t-go",
+		},
+	}
+	state.Messages["models#resp-go"] = Message{
+		Namespace: "models", Key: "models#resp-go", Root: state.BaseRoot, ID: "resp-go",
+		Session: "alpha", From: "codex-lead", To: []string{"alpha-1"}, Kind: "review_response",
+		Thread: "p2p/alpha-1__codex-lead", Refs: []string{"req-go"},
+		Created: goAt.Format(time.RFC3339Nano),
+		Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
+		Context: map[string]any{
+			"review_verdict": map[string]any{"verdict": "go", "commit": head},
+		},
+	}
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
+	if row.Review == nil {
+		t.Fatalf("missing review: %+v", row)
+	}
+	if row.Review.ApprovedAt == nil {
+		t.Fatalf("approved_at not surfaced: %+v", row.Review)
+	}
+	if got, want := row.Review.ApprovedAt.UTC(), goAt.UTC(); !got.Equal(want) {
+		t.Fatalf("approved_at = %v, want %v", got, want)
+	}
+	// The approval precedes the land-time record; the duration is never negative.
+	if row.Review.ApprovedAt.After(row.Review.ReviewedAt) {
+		t.Fatalf("approved_at %v after reviewed_at %v", row.Review.ApprovedAt, row.Review.ReviewedAt)
+	}
+	if row.Review.ReviewedAt.Sub(*row.Review.ApprovedAt) != 391*time.Second {
+		t.Fatalf("approval-to-record gap = %v, want 391s", row.Review.ReviewedAt.Sub(*row.Review.ApprovedAt))
+	}
+}
+
+// A later reviewer without typed GO proof displaces an earlier approval on the
+// same round and merge; the earlier approval time must not leak to the new
+// reviewer.
+func TestRetroDeliveryApprovalBindsToSelectedReviewer(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("d", 40)
+	delivery := modelHistoryDelivery("t-bind", mergeSHA, "S")
+	delivery["head"] = strings.Repeat("e", 40)
+	modelHistoryEvent(t, &state, created, "d-bind", "alpha", "alpha-1", "status", 30, delivery, "task:t-bind")
+	head := strings.Repeat("e", 40)
+	state.Tasks = map[string]Task{"t-bind": {ID: "t-bind", Title: "bind", Fact: Item{State: StateDone, UpdatedAt: created}}}
+	// alpha-2 supplies a real typed GO at minute 24 on the exact head.
+	state.Messages["models#req-bind"] = Message{
+		Namespace: "models", Key: "models#req-bind", Root: state.BaseRoot, ID: "req-bind",
+		Session: "alpha", From: "alpha-1", To: []string{"alpha-2"}, Kind: "review_request",
+		Thread: "p2p/alpha-1__alpha-2", Created: created.Add(23 * time.Minute).Format(time.RFC3339Nano),
+		Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-2"}}},
+		Context: map[string]any{"handoff": map[string]any{"commit": head, "reviewer": "alpha-2"}, "task_ref": "t-bind"},
+	}
+	state.Messages["models#resp-bind"] = Message{
+		Namespace: "models", Key: "models#resp-bind", Root: state.BaseRoot, ID: "resp-bind",
+		Session: "alpha", From: "alpha-2", To: []string{"alpha-1"}, Kind: "review_response",
+		Thread: "p2p/alpha-1__alpha-2", Refs: []string{"req-bind"},
+		Created: created.Add(24 * time.Minute).Format(time.RFC3339Nano),
+		Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "alpha-2"}}},
+		Context: map[string]any{"review_verdict": map[string]any{"verdict": "go", "commit": head}},
+	}
+	r1 := modelHistoryReview("t-bind", "pass", 1, false)
+	r1["reviewer"] = "alpha-2"
+	r1["sha"] = mergeSHA
+	modelHistoryEvent(t, &state, created, "r-bind-1", "alpha", "alpha-2", "status", 31, r1, "task:t-bind")
+	// alpha-3 records the same round/merge later without an approval.
+	r2 := modelHistoryReview("t-bind", "pass", 1, false)
+	r2["reviewer"] = "alpha-3"
+	r2["sha"] = mergeSHA
+	modelHistoryEvent(t, &state, created, "r-bind-2", "alpha", "alpha-3", "status", 32, r2, "task:t-bind")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-bind")
+	if row.Review == nil {
+		t.Fatalf("missing review: %+v", row)
+	}
+	if row.Review.Reviewer != "alpha-3" {
+		t.Fatalf("selected reviewer = %q, want alpha-3", row.Review.Reviewer)
+	}
+	if row.Review.ApprovedAt != nil {
+		t.Fatalf("alpha-2 approval leaked to alpha-3: %v", row.Review.ApprovedAt)
+	}
+}
+
+// The approval join keys on the opener's task_ref (the delivery's task label),
+// not the resolved internal task ID, so an internal ID differing from its alias
+// still matches; a ref naming two tasks, a second distinct GO response, or a
+// conflicting verdict on the same head all stay null.
+func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
+	for _, scenario := range []string{"alias", "sameTask", "attachmentOnly", "tasks", "duplicate", "conflict"} {
+		t.Run(scenario, func(t *testing.T) {
+			state, created := modelHistoryFixture(t)
+			mergeSHA := strings.Repeat("b", 40)
+			head := strings.Repeat("a", 40)
+			delivery := modelHistoryDelivery("t-go", mergeSHA, "S")
+			delivery["head"] = head
+			modelHistoryEvent(t, &state, created, "d-go", "alpha", "alpha-1", "status", 30, delivery, "task:t-go")
+			state.Tasks = map[string]Task{"t-go": {ID: "t-go", Title: "GO task", Fact: Item{State: StateDone, UpdatedAt: created}}}
+			review := modelHistoryReview("t-go", "pass", 1, false)
+			review["reviewer"] = "codex-lead"
+			review["sha"] = mergeSHA
+			modelHistoryEvent(t, &state, created, "r-go", "alpha", "codex-lead", "status", 31, review, "task:t-go")
+			goAt := created.Add(31*time.Minute - 391*time.Second)
+			state.Messages["models#req-go"] = Message{
+				Namespace: "models", Key: "models#req-go", Root: state.BaseRoot, ID: "req-go",
+				Session: "alpha", From: "alpha-1", To: []string{"codex-lead"}, Kind: "review_request",
+				Thread: "p2p/alpha-1__codex-lead", Created: created.Add(20 * time.Minute).Format(time.RFC3339Nano),
+				Copies: []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
+				Context: map[string]any{
+					"handoff":  map[string]any{"commit": head, "reviewer": "codex-lead"},
+					"task_ref": "t-go",
+				},
+			}
+			state.Messages["models#resp-go"] = Message{
+				Namespace: "models", Key: "models#resp-go", Root: state.BaseRoot, ID: "resp-go",
+				Session: "alpha", From: "codex-lead", To: []string{"alpha-1"}, Kind: "review_response",
+				Thread: "p2p/alpha-1__codex-lead", Refs: []string{"req-go"},
+				Created: goAt.Format(time.RFC3339Nano),
+				Copies:  []MessageCopy{{Session: "alpha", Agents: []string{"alpha-1", "codex-lead"}}},
+				Context: map[string]any{"review_verdict": map[string]any{"verdict": "go", "commit": head}},
+			}
+			switch scenario {
+			case "alias":
+				state.Tasks = map[string]Task{"task-generated": {ID: "task-generated", Aliases: []string{"t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
+			case "sameTask":
+				// A context.task_ref binding plus an attachment to the SAME task
+				// must not disqualify the unique task.
+				state.Tasks = map[string]Task{"task-generated": {ID: "task-generated", Aliases: []string{"t-go"}, Attachments: []string{"models#req-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
+			case "attachmentOnly":
+				// task_ref t-go is unresolved; the only binding is an attachment
+				// to an unrelated task. No context.task_ref binding, so no approval.
+				state.Tasks = map[string]Task{"other": {ID: "other", Attachments: []string{"models#req-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
+			case "tasks":
+				state.Tasks["other"] = Task{ID: "other", Aliases: []string{"t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}
+			case "duplicate", "conflict":
+				q, r := state.Messages["models#req-go"], state.Messages["models#resp-go"]
+				q.Key, q.ID = "models#q2", "q2"
+				r.Key, r.ID, r.Refs = "models#r2", "r2", []string{"q2"}
+				if scenario == "conflict" {
+					r.Created = created.Add(26 * time.Minute).Format(time.RFC3339Nano)
+					r.Context = map[string]any{"review_verdict": map[string]any{"verdict": "changes_requested", "commit": head}}
+				}
+				state.Messages[q.Key] = q
+				state.Messages[r.Key] = r
+			}
+			until := created.Add(90 * time.Minute)
+			row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
+			if scenario == "alias" || scenario == "sameTask" {
+				if row.Review == nil || row.Review.ApprovedAt == nil {
+					t.Fatalf("%s: unique task_ref equal to the delivery task must approve with a distinct internal ID: %+v", scenario, row.Review)
+				}
+				return
+			}
+			if row.Review != nil && row.Review.ApprovedAt != nil {
+				t.Fatalf("%s: ambiguous or conflicting evidence must stay null, got %v", scenario, row.Review.ApprovedAt)
+			}
+		})
+	}
+}
+
+func TestRetroDeliveryApprovedAtUnknownWhenMissing(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("c", 40)
+	modelHistoryEvent(t, &state, created, "d-noappr", "alpha", "alpha-1", "status", 30, modelHistoryDelivery("t-noappr", mergeSHA, "S"), "task:t-noappr")
+	// No approved_at: the field stays null, never zero or the record time.
+	review := modelHistoryReview("t-noappr", "pass", 1, false)
+	review["reviewer"] = "codex-lead"
+	modelHistoryEvent(t, &state, created, "r-noappr", "alpha", "codex-lead", "status", 31, review, "task:t-noappr")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-noappr")
+	if row.Review == nil {
+		t.Fatalf("missing review: %+v", row)
+	}
+	if row.Review.ApprovedAt != nil {
+		t.Fatalf("approved_at should be null when not recorded, got %v", row.Review.ApprovedAt)
+	}
+}
+
 func TestRetroDeliverySavedSnapshotWithMainTeamRecordJoinsCI(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)
