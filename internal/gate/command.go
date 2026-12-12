@@ -544,7 +544,24 @@ func forge(words []string) []match {
 	if words[1] == "api" {
 		return forgeAPI(words)
 	}
-	verb := words[2]
+	verbIndex := 2
+repoFlags:
+	for unit == "gh" && noun == "pr" && verbIndex < len(words) {
+		word := words[verbIndex]
+		switch {
+		case word == "-R" || word == "--repo":
+			verbIndex += 2
+		case strings.HasPrefix(word, "-R") && !strings.HasPrefix(word, "--") || strings.HasPrefix(word, "--repo="):
+			verbIndex++
+		default:
+			break repoFlags
+		}
+	}
+	if verbIndex >= len(words) {
+		return nil
+	}
+	verb := words[verbIndex]
+	target = unit + " " + noun + " " + verb
 	if unit == "gh" && noun == "pr" && (verb == "merge" || verb == "close" || verb == "reopen" || verb == "ready" || verb == "edit") {
 		return []match{{"pr_" + verb, target}}
 	}
@@ -552,7 +569,7 @@ func forge(words []string) []match {
 		return []match{{"mr_" + verb, target}}
 	}
 	if noun == "pr" && verb == "review" {
-		return forgeReview(words[3:], target)
+		return forgeReview(words[verbIndex+1:], target)
 	}
 	if noun == "pr" && verb == "comment" || noun == "issue" && verb == "comment" {
 		return []match{{"external_message", target}}
@@ -687,7 +704,7 @@ func gitLocalDeletes(command gitCommand) []match {
 			if word == "--" {
 				break
 			}
-			if word == "--force" || word == "-f" || strings.HasPrefix(word, "-f") && !strings.HasPrefix(word, "--") {
+			if word == "--force" || strings.HasPrefix(word, "-f") && !strings.HasPrefix(word, "--") {
 				return []match{{"worktree_remove_force", "git worktree remove"}}
 			}
 		}
