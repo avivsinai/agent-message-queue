@@ -681,8 +681,10 @@ func settleCommand(obligations []*thread.Obligation, m Message, mergedReview boo
 			continue
 		}
 		requester := ""
-		if mergedReview && m.Kind == format.KindReviewRequest && len(m.To) == 1 && m.To[0] == ob.Owner.Handle {
-			requester = ob.Requester.Handle
+		if mergedReview {
+			if _, ok := mergedReviewRequesterRoot(m, Participant(ob.Requester), Participant(ob.Owner)); ok {
+				requester = ob.Requester.Handle
+			}
 		}
 		argv := []string{"amq", "reply", "--id", ob.Opener.ID, "--me", ob.Owner.Handle, "--kind", "status", "--labels", "done", "--notify", "passive", "--body", settledRequestBody}
 		return projectCommand(copy.Root, copy.Session, ob.Owner.Handle, argv), &Settlement{RequestID: ob.Opener.ID, Root: copy.Root, Session: copy.Session, OwedBy: ob.Owner.Handle, Requester: requester}

@@ -254,3 +254,26 @@ func MatchMergedReviewRequest(ctx map[string]any, contextError string, candidate
 func formatMergedReviewReason(pr MergedReviewPR) string {
 	return fmt.Sprintf("%s#%d merged at %s", pr.Repo, pr.Number, shortCommitOID(pr.MergeCommit))
 }
+
+// mergedReviewRequesterRoot reports whether a merged-head review_request is
+// executable by its local requester via `amq thread settle --stale-resolved`
+// (one local copy, same session, single non-human recipient matching the
+// obligation owner, no reply-to/cross-project indirection). Full projection,
+// watch projection, and settleCommand share this predicate so the floor never
+// prescribes a command SettledRequests or thread settle refuses.
+func mergedReviewRequesterRoot(m Message, requester, owner Participant) (string, bool) {
+	if m.Kind != format.KindReviewRequest || m.FromProject != "" || m.ReplyProject != "" || m.ReplyTo != "" ||
+		len(m.Copies) != 1 || m.Copies[0].Root == "" ||
+		requester.Project != "" || owner.Project != "" ||
+		requester.Handle == "" || owner.Handle == "" ||
+		requester.Handle == reservedHuman || owner.Handle == reservedHuman ||
+		m.From != requester.Handle ||
+		requester.Session != owner.Session ||
+		m.Copies[0].Session != requester.Session ||
+		len(m.To) != 1 || m.To[0] != owner.Handle ||
+		!slices.Contains(m.Copies[0].Agents, requester.Handle) ||
+		!slices.Contains(m.Copies[0].Agents, owner.Handle) {
+		return "", false
+	}
+	return m.Copies[0].Root, true
+}

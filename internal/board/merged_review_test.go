@@ -210,80 +210,107 @@ func TestMergedPRReviewKeepsOlderHeadAndUnverifiedMergesOpen(t *testing.T) {
 	mergeSHA := "53b1bdf9a42d0b4c181a1bdf1055e744d7342a6d"
 
 	cases := []struct {
-		name           string
-		reqCommit      string
-		reqPR          string
-		defaultBase    bool
-		ghStatus       SourceStatus
-		ghObservedAt   time.Time
-		prRelations    []Relation
-		wantSuppressed bool
+		name              string
+		recipients        []string
+		reqCommit         string
+		reqPR             string
+		defaultBase       bool
+		ghStatus          SourceStatus
+		ghObservedAt      time.Time
+		prRelations       []Relation
+		wantSuppressed    bool
+		wantStaleResolved bool
 	}{
 		{
-			name:           "exact merged head settles even with closed bead",
-			reqCommit:      mergedHead,
-			defaultBase:    true,
-			ghStatus:       StatusOK,
-			ghObservedAt:   now,
-			wantSuppressed: true,
+			name:              "exact merged head settles even with closed bead",
+			reqCommit:         mergedHead,
+			defaultBase:       true,
+			ghStatus:          StatusOK,
+			ghObservedAt:      now,
+			wantSuppressed:    true,
+			wantStaleResolved: true,
 		},
 		{
-			name:           "older head stays open even with same already-closed bead",
-			reqCommit:      olderHead,
-			defaultBase:    true,
-			ghStatus:       StatusOK,
-			ghObservedAt:   now,
-			wantSuppressed: false,
+			// Multi-recipient exact-head review_request cannot be executed by
+			// the requester via --stale-resolved, so full and watch keep the
+			// existing alert and owner remedy instead of prescribing a dead command.
+			name:              "multi-recipient merged head keeps alerts when requester cannot execute",
+			recipients:        []string{"claude", "agy"},
+			reqCommit:         mergedHead,
+			defaultBase:       true,
+			ghStatus:          StatusOK,
+			ghObservedAt:      now,
+			wantSuppressed:    false,
+			wantStaleResolved: true,
 		},
 		{
-			name:           "non-default-branch merge stays open",
-			reqCommit:      mergedHead,
-			defaultBase:    false,
-			ghStatus:       StatusOK,
-			ghObservedAt:   now,
-			wantSuppressed: false,
+			name:              "older head stays open even with same already-closed bead",
+			reqCommit:         olderHead,
+			defaultBase:       true,
+			ghStatus:          StatusOK,
+			ghObservedAt:      now,
+			wantSuppressed:    false,
+			wantStaleResolved: false,
 		},
 		{
-			name:           "stale github source does not suppress alerts",
-			reqCommit:      mergedHead,
-			defaultBase:    true,
-			ghStatus:       StatusOK,
-			ghObservedAt:   now.Add(-2 * time.Hour),
-			wantSuppressed: false,
+			name:              "non-default-branch merge stays open",
+			reqCommit:         mergedHead,
+			defaultBase:       false,
+			ghStatus:          StatusOK,
+			ghObservedAt:      now,
+			wantSuppressed:    false,
+			wantStaleResolved: false,
 		},
 		{
-			name:           "degraded github source does not suppress alerts",
-			reqCommit:      mergedHead,
-			defaultBase:    true,
-			ghStatus:       StatusDegraded,
-			ghObservedAt:   now,
-			wantSuppressed: false,
+			name:              "stale github source does not suppress alerts",
+			reqCommit:         mergedHead,
+			defaultBase:       true,
+			ghStatus:          StatusOK,
+			ghObservedAt:      now.Add(-2 * time.Hour),
+			wantSuppressed:    false,
+			wantStaleResolved: false,
 		},
 		{
-			name:           "mismatched handoff pull_request stays open",
-			reqCommit:      mergedHead,
-			reqPR:          "https://github.com/example/project/pull/9999",
-			defaultBase:    true,
-			ghStatus:       StatusOK,
-			ghObservedAt:   now,
-			wantSuppressed: false,
+			name:              "degraded github source does not suppress alerts",
+			reqCommit:         mergedHead,
+			defaultBase:       true,
+			ghStatus:          StatusDegraded,
+			ghObservedAt:      now,
+			wantSuppressed:    false,
+			wantStaleResolved: false,
 		},
 		{
-			name:           "conflicting explicit bead link on PR stays open",
-			reqCommit:      mergedHead,
-			defaultBase:    true,
-			ghStatus:       StatusOK,
-			ghObservedAt:   now,
-			prRelations:    []Relation{{Kind: RelationSameWork, To: Ref{Kind: RefBead, ID: "agent-message-queue-different"}}},
-			wantSuppressed: false,
+			name:              "mismatched handoff pull_request stays open",
+			reqCommit:         mergedHead,
+			reqPR:             "https://github.com/example/project/pull/9999",
+			defaultBase:       true,
+			ghStatus:          StatusOK,
+			ghObservedAt:      now,
+			wantSuppressed:    false,
+			wantStaleResolved: false,
+		},
+		{
+			name:              "conflicting explicit bead link on PR stays open",
+			reqCommit:         mergedHead,
+			defaultBase:       true,
+			ghStatus:          StatusOK,
+			ghObservedAt:      now,
+			prRelations:       []Relation{{Kind: RelationSameWork, To: Ref{Kind: RefBead, ID: "agent-message-queue-different"}}},
+			wantSuppressed:    false,
+			wantStaleResolved: false,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			ask := requestMessage("req-2268", format.KindReviewRequest, "work/zfuj", "amit", []string{"claude"}, "s1", now.Add(-3*time.Hour))
+			recipients := tc.recipients
+			if len(recipients) == 0 {
+				recipients = []string{"claude"}
+			}
+			agents := append([]string{"amit"}, recipients...)
+			ask := requestMessage("req-2268", format.KindReviewRequest, "work/zfuj", "amit", recipients, "s1", now.Add(-3*time.Hour))
 			ask.Root = "/base/s1"
-			ask.Copies = []MessageCopy{{Root: "/base/s1", Session: "s1", Agents: []string{"amit", "claude"}}}
+			ask.Copies = []MessageCopy{{Root: "/base/s1", Session: "s1", Agents: agents}}
 			handoff := map[string]any{"commit": tc.reqCommit, "reviewer": "claude@s1"}
 			if tc.reqPR != "" {
 				handoff["pull_request"] = tc.reqPR
@@ -322,8 +349,18 @@ func TestMergedPRReviewKeepsOlderHeadAndUnverifiedMergesOpen(t *testing.T) {
 			}
 
 			view := s.RequestView(now)
-			if len(view.Recent) != 1 || view.Recent[0].StaleResolved != tc.wantSuppressed {
-				t.Fatalf("RequestView StaleResolved = %+v, want %v", view.Recent, tc.wantSuppressed)
+			if len(view.Recent) != 1 || view.Recent[0].StaleResolved != tc.wantStaleResolved {
+				t.Fatalf("RequestView StaleResolved = %+v, want %v", view.Recent, tc.wantStaleResolved)
+			}
+			selected := SettledRequests(view, "amit", "s1", "/base/s1", nil)
+			executable := false
+			for _, cand := range selected {
+				if !cand.NotYours && cand.Settlement != nil && cand.Settlement.Requester == "amit" {
+					executable = true
+				}
+			}
+			if executable != tc.wantSuppressed {
+				t.Fatalf("SettledRequests executable for requester = %v, want %v (selected=%+v)", executable, tc.wantSuppressed, selected)
 			}
 		})
 	}

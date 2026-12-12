@@ -383,32 +383,33 @@ type directPair struct {
 }
 
 type cachedOpenOb struct {
-	key            string
-	id             string
-	namespace      string
-	kind           string
-	ruling         bool
-	subject        string
-	thread         string
-	ownerRoot      string
-	requesterRoot  string
-	fromProject    string
-	replyProject   string
-	contextError   string
-	taskRefContext map[string]any
-	handoffContext map[string]any
-	from           Participant
-	owner          Participant
-	human          bool
-	ownerReplied   bool
-	opened         time.Time
-	replyBy        time.Time
-	newsBy         time.Time
-	hasNewsBy      bool
-	blocked        bool
-	progressKey    string
-	answer         *ObligationFacts
-	question       *Message
+	key                     string
+	id                      string
+	namespace               string
+	kind                    string
+	ruling                  bool
+	subject                 string
+	thread                  string
+	ownerRoot               string
+	requesterRoot           string
+	requesterSettleEligible bool
+	fromProject             string
+	replyProject            string
+	contextError            string
+	taskRefContext          map[string]any
+	handoffContext          map[string]any
+	from                    Participant
+	owner                   Participant
+	human                   bool
+	ownerReplied            bool
+	opened                  time.Time
+	replyBy                 time.Time
+	newsBy                  time.Time
+	hasNewsBy               bool
+	blocked                 bool
+	progressKey             string
+	answer                  *ObligationFacts
+	question                *Message
 }
 
 type directPairTime struct {
@@ -1387,14 +1388,10 @@ func (o *ObligationState) reduceComponent(
 			}
 		}
 		var requesterRoot string
+		var requesterSettleEligible bool
 		var handoffCtx map[string]any
 		if env.Kind == format.KindReviewRequest {
-			for _, cp := range env.Copies {
-				if cp.Session == ob.Requester.Session && slices.Contains(cp.Agents, ob.Requester.Handle) {
-					requesterRoot = cp.Root
-					break
-				}
-			}
+			requesterRoot, requesterSettleEligible = mergedReviewRequesterRoot(env, Participant(ob.Requester), Participant(ob.Owner))
 			if raw, ok := env.Context[format.HandoffKey]; ok {
 				handoffCtx = map[string]any{format.HandoffKey: raw}
 				if taskRaw, hasTask := env.Context[format.TaskRefKey]; hasTask {
@@ -1416,32 +1413,33 @@ func (o *ObligationState) reduceComponent(
 			}
 		}
 		ct.openObs = append(ct.openObs, cachedOpenOb{
-			key:            m.Key,
-			id:             env.ID,
-			namespace:      m.Namespace,
-			kind:           env.Kind,
-			ruling:         slices.Contains(env.Labels, "ruling"),
-			subject:        env.Subject,
-			thread:         ob.Opener.Thread,
-			ownerRoot:      ownerRoot,
-			requesterRoot:  requesterRoot,
-			fromProject:    env.FromProject,
-			replyProject:   env.ReplyProject,
-			contextError:   env.ContextError,
-			taskRefContext: taskRefCtx,
-			handoffContext: handoffCtx,
-			from:           Participant(ob.Requester),
-			owner:          Participant(ob.Owner),
-			human:          human,
-			ownerReplied:   ob.OwnerReplied,
-			opened:         ob.Opener.RawTime,
-			replyBy:        replyTime(env),
-			newsBy:         deadlineTime(env.NewsBy),
-			hasNewsBy:      ob.Opener.NewsBy != "",
-			blocked:        blocked,
-			progressKey:    progressKey,
-			answer:         ans,
-			question:       question,
+			key:                     m.Key,
+			id:                      env.ID,
+			namespace:               m.Namespace,
+			kind:                    env.Kind,
+			ruling:                  slices.Contains(env.Labels, "ruling"),
+			subject:                 env.Subject,
+			thread:                  ob.Opener.Thread,
+			ownerRoot:               ownerRoot,
+			requesterRoot:           requesterRoot,
+			requesterSettleEligible: requesterSettleEligible,
+			fromProject:             env.FromProject,
+			replyProject:            env.ReplyProject,
+			contextError:            env.ContextError,
+			taskRefContext:          taskRefCtx,
+			handoffContext:          handoffCtx,
+			from:                    Participant(ob.Requester),
+			owner:                   Participant(ob.Owner),
+			human:                   human,
+			ownerReplied:            ob.OwnerReplied,
+			opened:                  ob.Opener.RawTime,
+			replyBy:                 replyTime(env),
+			newsBy:                  deadlineTime(env.NewsBy),
+			hasNewsBy:               ob.Opener.NewsBy != "",
+			blocked:                 blocked,
+			progressKey:             progressKey,
+			answer:                  ans,
+			question:                question,
 		})
 	}
 }
@@ -1478,21 +1476,22 @@ func (o *ObligationState) emit(s Snapshot, cfg Config, now, cutoff time.Time) (m
 				Context:      ctx,
 			}
 			mergedPR, headBound, mergedHead := mergedIdx.match(checkMsg)
+			if mergedHead && !co.requesterSettleEligible {
+				mergedHead = false
+			}
 			closedBead := !headBound && s.closedRequestBead(checkMsg) != ""
 			if mergedHead {
-				if co.from.Project == "" {
-					mergedReviews = append(mergedReviews, mergedReviewAsk{
-						root:      co.requesterRoot,
-						Key:       co.key,
-						ID:        co.id,
-						Subject:   co.subject,
-						Thread:    co.thread,
-						Requester: co.from,
-						Owner:     co.owner,
-						Opened:    co.opened.UTC(),
-						PR:        mergedPR,
-					})
-				}
+				mergedReviews = append(mergedReviews, mergedReviewAsk{
+					root:      co.requesterRoot,
+					Key:       co.key,
+					ID:        co.id,
+					Subject:   co.subject,
+					Thread:    co.thread,
+					Requester: co.from,
+					Owner:     co.owner,
+					Opened:    co.opened.UTC(),
+					PR:        mergedPR,
+				})
 			} else if !co.human && !closedBead && (co.kind == "todo" || co.kind == "review_request") {
 				openWork = append(openWork, openWorkAsk{
 					root:          co.ownerRoot,

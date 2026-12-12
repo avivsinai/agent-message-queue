@@ -171,28 +171,27 @@ func (s Snapshot) projectAsksAndDoorsAt(cfg Config, now, cutoff time.Time) (map[
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
 		mergedPR, headBound, mergedHead := mergedIdx.match(m)
+		reqRoot := ""
+		if mergedHead {
+			var eligible bool
+			reqRoot, eligible = mergedReviewRequesterRoot(m, Participant(ob.Requester), Participant(ob.Owner))
+			if !eligible {
+				mergedHead = false
+			}
+		}
 		closedBead := !headBound && s.closedRequestBead(m) != ""
 		if mergedHead {
-			if ob.Requester.Project == "" {
-				reqRoot := ""
-				for _, copy := range m.Copies {
-					if copy.Session == ob.Requester.Session && slices.Contains(copy.Agents, ob.Requester.Handle) {
-						reqRoot = copy.Root
-						break
-					}
-				}
-				mergedReviews = append(mergedReviews, mergedReviewAsk{
-					root:      reqRoot,
-					Key:       key,
-					ID:        m.ID,
-					Subject:   m.Subject,
-					Thread:    ob.Opener.Thread,
-					Requester: Participant(ob.Requester),
-					Owner:     Participant(ob.Owner),
-					Opened:    ob.Opener.RawTime.UTC(),
-					PR:        mergedPR,
-				})
-			}
+			mergedReviews = append(mergedReviews, mergedReviewAsk{
+				root:      reqRoot,
+				Key:       key,
+				ID:        m.ID,
+				Subject:   m.Subject,
+				Thread:    ob.Opener.Thread,
+				Requester: Participant(ob.Requester),
+				Owner:     Participant(ob.Owner),
+				Opened:    ob.Opener.RawTime.UTC(),
+				PR:        mergedPR,
+			})
 		} else if !human && !closedBead && (m.Kind == "todo" || m.Kind == "review_request") {
 			root := ""
 			for _, copy := range m.Copies {
