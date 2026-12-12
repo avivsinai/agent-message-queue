@@ -130,7 +130,7 @@ func floorNotice(ctx context.Context, store board.Store, env board.Env, session 
 	if err != nil {
 		return board.NotifyReport{Err: fmt.Errorf("resolve project dispatch lead: %w", err)}
 	}
-	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, DispatchNext: dispatchNext, PullWork: floorPullWork(store, env, session, roster)})
+	return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: env, Session: session, Store: store, Config: cfg, Published: published, DispatchNext: dispatchNext, PullWork: floorPullWork(store, env, session, roster), PRHeadOpen: currentPRHeadOpen(env)})
 }
 
 // floorStep builds the watch loop's floor step. With no recipients it
@@ -154,7 +154,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve project dispatch lead: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster), PRHeadOpen: currentPRHeadOpen(run.env)}), nil
 	}, log: log}
 }
 
@@ -306,4 +306,10 @@ func writeCheck(asJSON bool, now time.Time, model board.Model, problems []board.
 		return exitActionRequired
 	}
 	return 0
+}
+
+func currentPRHeadOpen(env board.Env) func(context.Context, string, int, string) bool {
+	return func(ctx context.Context, repo string, number int, head string) bool {
+		return board.ConfirmPRHeadOpen(ctx, env, repo, number, head)
+	}
 }

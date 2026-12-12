@@ -999,6 +999,14 @@ account for their own seats' PRs and reviews, so those usually show no
 recorded approval. Green work then gets `pr_green_needs_approval`, with the
 decision state and lead action, instead of claiming readiness.
 
+Before delivering either readiness notice, the notifier makes one bounded
+`gh pr view` read and requires the PR still to be OPEN at that exact head.
+This prevents a delayed floor pass from turning a cached pre-merge card into
+a merge request after the PR merged or moved. A terminal, moved or unreadable
+head withholds the notice without consuming its deduplication entry. Quiet
+passes, already-delivered incidents, other floor notices and read-only checks
+do not make this extra read.
+
 Red CI names the failed check and its HTTPS URL. Its assigned bead agent is
 the builder, not the forge login. The builder gets the first notice, with
 lead escalation after the usual grace. An unmapped author or unlinked PR

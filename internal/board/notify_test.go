@@ -1515,6 +1515,7 @@ func TestNotifySuppressesReadinessDuringPendingSourceRefresh(t *testing.T) {
 		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
 	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
 	plan.Now = func() time.Time { return radarNow }
+	plan.PRHeadOpen = func(context.Context, string, int, string) bool { return true }
 	plan.SuppressPRReadiness = true
 	report := Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 0 {
@@ -1524,6 +1525,61 @@ func TestNotifySuppressesReadinessDuringPendingSourceRefresh(t *testing.T) {
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 || !strings.Contains(r.calls[0].body, "AMQ-approved") {
 		t.Fatalf("fresh readiness delivery: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+}
+
+func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		currentOpen bool
+		wantCalls   int
+	}{
+		{name: "merged before delayed delivery", currentOpen: false, wantCalls: 0},
+		{name: "head moved before delayed delivery", currentOpen: false, wantCalls: 0},
+		{name: "current open head alerts once", currentOpen: true, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := noticeStore(t)
+			plan, r := noticeTestPlan(t, store)
+			plan.Recipients = []string{"lead"}
+			head := "1234567890123456789012345678901234567890"
+			card := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
+			card.ReviewVerdicts = []ReviewVerdict{{
+				Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head,
+				Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
+			}}
+			model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+				Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+			plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+			plan.Now = func() time.Time { return radarNow }
+			currentChecks := 0
+			plan.PRHeadOpen = func(_ context.Context, repo string, number int, currentHead string) bool {
+				currentChecks++
+				if repo != "demo/project" || number != 1965 || currentHead != head {
+					t.Fatalf("current PR check = %s#%d@%s", repo, number, currentHead)
+				}
+				return tc.currentOpen
+			}
+			for range 2 {
+				report := Notify(context.Background(), plan)
+				if report.Err != nil || report.NoticeErr != nil {
+					t.Fatalf("notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+				}
+			}
+			if len(r.calls) != tc.wantCalls {
+				t.Fatalf("notice calls = %+v, want %d", r.calls, tc.wantCalls)
+			}
+			wantChecks := 0
+			if tc.currentOpen {
+				wantChecks = 1
+			} else if len(r.calls) == 0 {
+				// A terminal or moved head must not consume delivery eligibility.
+				wantChecks = 2
+			}
+			if currentChecks != wantChecks {
+				t.Fatalf("current PR checks = %d, want %d", currentChecks, wantChecks)
+			}
+		})
 	}
 }
 

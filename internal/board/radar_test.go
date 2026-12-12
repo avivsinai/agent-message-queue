@@ -460,6 +460,7 @@ func TestPRNoticesDeduplicatePerHeadAcrossTransientFlickers(t *testing.T) {
 	plan.Recipients = []string{"lead"}
 	plan.Now = func() time.Time { return radarNow }
 	plan.Projected = func(Snapshot, time.Time) Model { return model }
+	plan.PRHeadOpen = func(context.Context, string, int, string) bool { return true }
 
 	// 4 passes on the same head with transient UNKNOWN/PENDING flickers -> 1 notice total.
 	states := []struct{ mergeable, checks string }{

@@ -42,6 +42,9 @@ const (
 type NotifyPlan struct {
 	// AfterServiceGap holds time-based notices and transient source failures for one watch pass.
 	AfterServiceGap bool
+	// PRHeadOpen confirms current open/head evidence immediately before an
+	// undelivered merge-readiness notice. Nil or false withholds that notice.
+	PRHeadOpen func(context.Context, string, int, string) bool
 	// SuppressPRReadiness holds merge-readiness alerts while a queued source
 	// acquisition can change terminal PR state. Other floor checks still run.
 	SuppressPRReadiness bool
@@ -353,6 +356,24 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				return fmt.Errorf("floor problem has no incident identity: %s", problem.Kind)
 			}
 			active[incident] = true
+			if problem.Kind == ProblemPRReadyToMerge || problem.Kind == ProblemPRGreenNeedsApproval {
+				// Terminal or moved-head evidence must not consume this incident:
+				// a later genuinely open head at this SHA remains eligible once.
+				var unread bool
+				for _, recipient := range plan.Recipients {
+					if _, sent := delivered[deliveryKey(plan.problemDeliveredPair(problem, recipient, false))]; !sent {
+						unread = true
+						break
+					}
+				}
+				if unread {
+					pr, ok := readinessProblemPR(report.Model, problem)
+					if !ok || plan.PRHeadOpen == nil || !plan.PRHeadOpen(ctx, pr.repo, pr.number, pr.head) {
+						canPrune = false
+						continue
+					}
+				}
+			}
 			if plan.AfterServiceGap {
 				switch problem.Kind {
 				case ProblemSeatSilentOnWork, ProblemNotWorked, ProblemReadyNotBegun, ProblemSourceFailed, ProblemSeatWakeDead:
@@ -679,6 +700,15 @@ func githubSourceIncomplete(m Model) bool {
 		}
 	}
 	return false
+}
+
+func readinessProblemPR(m Model, problem Problem) (radarPR, bool) {
+	for _, pr := range radarPRs(m) {
+		if fmt.Sprintf("%s#%d@%s", pr.repo, pr.number, pr.head) == problem.CardID {
+			return pr, true
+		}
+	}
+	return radarPR{}, false
 }
 
 func openPRHeads(m Model) map[string]bool {
