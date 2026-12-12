@@ -1630,6 +1630,7 @@ func TestNotifySuppressesReadinessDuringPendingSourceRefresh(t *testing.T) {
 		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
 	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
 	plan.Now = func() time.Time { return radarNow }
+	plan.PRHeadOpen = func(context.Context, string, int, string) bool { return true }
 	plan.SuppressPRReadiness = true
 	report := Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 0 {
@@ -1639,6 +1640,116 @@ func TestNotifySuppressesReadinessDuringPendingSourceRefresh(t *testing.T) {
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 || !strings.Contains(r.calls[0].body, "AMQ-approved") {
 		t.Fatalf("fresh readiness delivery: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+}
+
+func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		currentOpen bool
+		wantCalls   int
+	}{
+		{name: "merged before delayed delivery", currentOpen: false, wantCalls: 0},
+		{name: "head moved before delayed delivery", currentOpen: false, wantCalls: 0},
+		{name: "current open head alerts once", currentOpen: true, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := noticeStore(t)
+			plan, r := noticeTestPlan(t, store)
+			plan.Recipients = []string{"lead"}
+			plan.Obligations = NewObligationState()
+			head := "1234567890123456789012345678901234567890"
+			card := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
+			card.ReviewVerdicts = []ReviewVerdict{{
+				Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head,
+				Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
+			}}
+			model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+				Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+			plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+			now := radarNow
+			plan.Now = func() time.Time { return now }
+			currentChecks := 0
+			plan.PRHeadOpen = func(_ context.Context, repo string, number int, currentHead string) bool {
+				currentChecks++
+				if repo != "demo/project" || number != 1965 || currentHead != head {
+					t.Fatalf("current PR check = %s#%d@%s", repo, number, currentHead)
+				}
+				return tc.currentOpen
+			}
+			notify := func() {
+				t.Helper()
+				// Projection time is not source evidence and must not bypass backoff.
+				model.GeneratedAt = now
+				report := Notify(context.Background(), plan)
+				if report.Err != nil || report.NoticeErr != nil {
+					t.Fatalf("notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+				}
+			}
+			notify()
+			now = now.Add(time.Second)
+			notify() // Same observation backs off without another forge read.
+			wantChecks := 1
+			if tc.currentOpen {
+				model.Generation++
+				now = now.Add(time.Second)
+				notify() // Successful delivery is deduplicated without a forge read.
+			} else {
+				now = now.Add(time.Minute)
+				notify() // Unchanged source evidence retries only after the bound.
+				wantChecks = 2
+			}
+			if !tc.currentOpen {
+				model.Generation++
+				now = now.Add(time.Second)
+				notify() // Fresh source evidence bypasses the negative-probe bound.
+				wantChecks = 3
+			}
+			if len(r.calls) != tc.wantCalls {
+				t.Fatalf("notice calls = %+v, want %d", r.calls, tc.wantCalls)
+			}
+			if currentChecks != wantChecks {
+				t.Fatalf("current PR checks = %d, want %d", currentChecks, wantChecks)
+			}
+		})
+	}
+}
+
+// agent-message-queue-7p57: one withheld readiness incident must not retain an
+// unrelated delivered incident after its card disappears from the projection.
+func TestWithheldReadinessDoesNotRetainUnrelatedIncident(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Obligations = NewObligationState()
+	plan.Now = func() time.Time { return radarNow }
+	plan.PRHeadOpen = func(_ context.Context, _ string, number int, _ string) bool { return number == 1965 }
+	for _, number := range []string{"1965", "1966", "1965"} {
+		head := "1234567890123456789012345678901234567890"
+		card := radarCard(head, "APPROVED", "SUCCESS")
+		card.ReviewVerdicts = []ReviewVerdict{{Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head, Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-" + number}}
+		card.ID = "pr-" + number
+		card.Items[0].Ref.ID = "github.com/demo/project#" + number
+		card.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/" + number
+		plan.Projected = func(_ Snapshot, _ time.Time) Model {
+			return Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow, Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+		}
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("PR %s: err=%v noticeErr=%v", number, report.Err, report.NoticeErr)
+		}
+	}
+	if len(r.calls) != 2 {
+		t.Fatalf("reopened PR was suppressed after absence during stale PR: %d sends", len(r.calls))
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model {
+		return Model{Generation: 2, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+	}
+	if report := Notify(context.Background(), plan); report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("empty projection: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	if len(plan.Obligations.readinessRefusals) != 0 {
+		t.Fatalf("disappeared incidents retained refusals: %+v", plan.Obligations.readinessRefusals)
 	}
 }
 
