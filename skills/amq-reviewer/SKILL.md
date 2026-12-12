@@ -34,6 +34,7 @@ Review a change you did not build at its exact commit head and return findings t
 - When the base root enables `dispatch.require_different_review_model`, reply to the builder’s exact-head handoff. Land needs confirmed, different models at handoff and GO time. If a source is unavailable, refresh the board and retry.
 - **Shared-login attribution.** When your GitHub review uses the PR author's login, include `exact-head review by \`your-seat\`` (or `re-check by \`your-seat\``) in its body. This supplies board routing evidence only; it is not GitHub approval and does not grant merge readiness. An unattributed author self-comment does not count as review evidence.
 - **Changed head and escalation.** Any changed head returns to review before merge. Reviewer disagreement or owner-visible risk returns to the lead. An AMQ verdict and a GitHub review have distinct provenance; neither grants undelegated write authority. Release PRs follow the host project's release policy.
+- **CI repair replies name the fix.** When a PR's required check fails and the repair is already on main, reply to the builder with the failed job link, the fix PR that repairs it, and who will signal that fix's merge; verify the fix's ancestry (`git merge-base --is-ancestor <fix> origin/main`) before sending the builder to update the branch and hand off again at a fresh head. An upstream cause requires evidence — never infer it from a matching job name. Do not retry the stale run, write the builder's branch yourself, or carry a prior GO across the base update.
 
 ## Completion check
 
