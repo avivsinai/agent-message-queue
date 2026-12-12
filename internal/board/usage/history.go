@@ -45,24 +45,86 @@ type HistoryMergeStats struct {
 }
 
 // HistoryMerge is a machine-wide merged view of retained local records.
+// HistoryWindow is one half-open native-response interval [Since, Until).
+// A zero boundary is unbounded. An empty-but-non-nil filter retains no rows.
+type HistoryWindow struct {
+	Since, Until time.Time
+}
+
+// HistoryResponseFilter bounds the exact response rows retained by a merge.
+// Hour buckets remain machine-wide; only private native response evidence is
+// filtered. Native IDs stay in memory and never enter persisted JSON.
+type HistoryResponseFilter struct {
+	Windows map[SessionRef][]HistoryWindow
+}
+
+func (f *HistoryResponseFilter) includes(ref SessionRef, at time.Time) bool {
+	if f == nil {
+		return true
+	}
+	for _, window := range f.Windows[ref] {
+		if (window.Since.IsZero() || !at.Before(window.Since)) && (window.Until.IsZero() || at.Before(window.Until)) {
+			return true
+		}
+	}
+	return false
+}
+
+func historyResponseFilterHash(filter *HistoryResponseFilter) string {
+	if filter == nil {
+		return ""
+	}
+	refs := make([]SessionRef, 0, len(filter.Windows))
+	for ref := range filter.Windows {
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].Harness != refs[j].Harness {
+			return refs[i].Harness < refs[j].Harness
+		}
+		return refs[i].ID < refs[j].ID
+	})
+	hash := sha256.New()
+	for _, ref := range refs {
+		_, _ = fmt.Fprintf(hash, "%s\x00%s\x00%d", ref.Harness, ref.ID, len(filter.Windows[ref]))
+		windows := append([]HistoryWindow(nil), filter.Windows[ref]...)
+		sort.Slice(windows, func(i, j int) bool {
+			if !windows[i].Since.Equal(windows[j].Since) {
+				return windows[i].Since.Before(windows[j].Since)
+			}
+			return windows[i].Until.Before(windows[j].Until)
+		})
+		for _, window := range windows {
+			_, _ = fmt.Fprintf(hash, "\x00%d\x00%d", window.Since.UnixNano(), window.Until.UnixNano())
+		}
+	}
+	return hex.EncodeToString(hash.Sum(nil))
+}
+
 type HistoryMerge struct {
 	Buckets []HistoryBucket
-	Stats   HistoryMergeStats
+	// Responses is the same deduplicated evidence before hour bucketing.
+	// The compact index has no response or request IDs, so those fields stay
+	// empty. Native session IDs stay in memory and never enter persisted JSON.
+	Responses map[SessionRef][]edge.HistoryLine `json:"-"`
+	Stats     HistoryMergeStats
 }
 
 // HistoryMerger caches the merged result by durable index revision and the
 // complete effective price configuration. Calls on one merger must be
 // serialized, and returned buckets must be treated as read-only.
 type HistoryMerger struct {
-	store      edge.HistoryPersistence
-	revision   uint64
-	priceHash  string
-	buckets    []HistoryBucket
-	listPrices bool
-	rows       int
-	more       bool
-	full       bool
-	unindexed  int
+	store              edge.HistoryPersistence
+	revision           uint64
+	priceHash          string
+	buckets            []HistoryBucket
+	responses          map[SessionRef][]edge.HistoryLine
+	responseFilterHash string
+	listPrices         bool
+	rows               int
+	more               bool
+	full               bool
+	unindexed          int
 }
 
 func NewHistoryMerger(store edge.HistoryPersistence) *HistoryMerger {
@@ -84,19 +146,26 @@ type historySelection struct {
 // Merge resolves one newest row per id before any hour is constructed. An
 // equal-time tie goes to the greater path, independent of disk insertion order.
 func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
-	return m.merge(prices, false)
+	return m.merge(prices, false, nil)
+}
+
+// MergeResponsesReadOnly retains only response rows inside filter, without
+// filesystem writes. Its cache includes the filter. The two-pass record
+// signature rejects a snapshot that changes during the read.
+func (m *HistoryMerger) MergeResponsesReadOnly(prices Prices, filter HistoryResponseFilter) (HistoryMerge, error) {
+	return m.mergeLocked(prices, false, &filter)
 }
 
 // MergeListPrices prices every deduplicated response from the effective
 // table. Recorded provider costs and their cost kinds never enter this view.
 func (m *HistoryMerger) MergeListPrices(prices Prices) (HistoryMerge, error) {
-	return m.merge(prices, true)
+	return m.merge(prices, true, nil)
 }
 
 // MergeListPricesLocked runs MergeListPrices when the caller already holds
 // m.store.TryLock() for a serialized read/merge/publish cycle.
 func (m *HistoryMerger) MergeListPricesLocked(prices Prices) (HistoryMerge, error) {
-	return m.mergeLocked(prices, true)
+	return m.mergeLocked(prices, true, nil)
 }
 
 var (
@@ -251,7 +320,7 @@ func rowToSelection(path, harness string, stringsTable []string, row edge.Histor
 	return selection
 }
 
-func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, error) {
+func (m *HistoryMerger) merge(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
 	release, locked, err := m.store.TryLock()
 	if err != nil {
 		return HistoryMerge{}, fmt.Errorf("history lock: %w", err)
@@ -264,16 +333,17 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool) (HistoryMerge, err
 			release()
 		}
 	}()
-	return m.mergeLocked(prices, listPrices)
+	return m.mergeLocked(prices, listPrices, responseFilter)
 }
 
-func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerge, error) {
+func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
+	filterHash := historyResponseFilterHash(responseFilter)
 	index, err := m.store.LoadIndex()
 	if errors.Is(err, edge.ErrHistoryPending) {
-		cached := m.buckets != nil && m.listPrices == listPrices
+		cached := m.buckets != nil && m.listPrices == listPrices && m.responseFilterHash == filterHash
 		out := HistoryMerge{Stats: HistoryMergeStats{Pending: true, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}
 		if cached {
-			out.Buckets, out.Stats.Rows, out.Stats.CacheHit = m.buckets, m.rows, true
+			out.Buckets, out.Responses, out.Stats.Rows, out.Stats.CacheHit = m.buckets, m.responses, m.rows, true
 		}
 		return out, nil
 	}
@@ -284,8 +354,8 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 	if err != nil {
 		return HistoryMerge{}, err
 	}
-	if m.buckets != nil && m.listPrices == listPrices && m.revision == index.Revision && m.priceHash == priceHash {
-		return HistoryMerge{Buckets: m.buckets, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
+	if m.buckets != nil && m.listPrices == listPrices && m.revision == index.Revision && m.priceHash == priceHash && m.responseFilterHash == filterHash {
+		return HistoryMerge{Buckets: m.buckets, Responses: m.responses, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
 	}
 	start := time.Now()
 	paths := make([]string, 0, len(index.Files))
@@ -370,6 +440,10 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 		}
 	}
 
+	var responses map[SessionRef][]edge.HistoryLine
+	if responseFilter != nil {
+		responses = map[SessionRef][]edge.HistoryLine{}
+	}
 	accumulate := func(sel historySelection, resolveAlias bool) {
 		session, cwd, rawModel := sel.strings[0], sel.strings[1], sel.strings[2]
 		harness := sel.harness
@@ -405,7 +479,15 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 			}
 			counts, _ = prices.price(event{model: model, prompt: sel.prompt, Counts: historyCosts})
 		}
-		at := time.Unix(0, sel.at).UTC().Truncate(time.Hour)
+		at := time.Unix(0, sel.at).UTC()
+		if responseFilter != nil {
+			ref := SessionRef{Harness: harness, ID: session}
+			if responseFilter.includes(ref, at) {
+				responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
+					Counts: historyCounts(counts), UnknownVersion: sel.unknownVersion})
+			}
+		}
+		at = at.Truncate(time.Hour)
 		key := historyBucketKey{
 			hour:     at.Unix(),
 			model:    model,
@@ -656,9 +738,10 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 		}
 		return false
 	})
-	m.revision, m.priceHash, m.buckets, m.rows, m.listPrices = index.Revision, priceHash, buckets, uniqueRows, listPrices
+	m.revision, m.priceHash, m.buckets, m.responses, m.rows, m.listPrices = index.Revision, priceHash, buckets, responses, uniqueRows, listPrices
+	m.responseFilterHash = filterHash
 	m.more, m.full, m.unindexed = index.More, index.Full, index.UnindexedFiles
-	return HistoryMerge{Buckets: buckets, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
+	return HistoryMerge{Buckets: buckets, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
 }
 
 func resolveString(values []string, ref uint32) string {

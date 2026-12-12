@@ -50,6 +50,34 @@ func Open() (Store, error) {
 	return New(filepath.Join(home, "usage"))
 }
 
+// OpenReadOnly returns the existing store without creating or syncing any
+// directory. A missing ~/.amq or usage directory is an ordinary read error.
+func OpenReadOnly() (Store, error) {
+	home, err := amqhome.Dir()
+	if err != nil {
+		return Store{}, err
+	}
+	if err := existingPlainDir(home); err != nil {
+		return Store{}, err
+	}
+	dir := filepath.Join(home, "usage")
+	if err := existingPlainDir(dir); err != nil {
+		return Store{}, err
+	}
+	return Store{dir: dir}, nil
+}
+
+func existingPlainDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("%s is not a plain directory; refusing", dir)
+	}
+	return nil
+}
+
 // New is the store at dir. A missing dir is created with mode 0700; a
 // symlink or a non-directory is refused. The parent is synced on every
 // open, so a directory whose creation was not made durable (a crash, or a
@@ -59,12 +87,8 @@ func New(dir string) (Store, error) {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return Store{}, err
 	}
-	info, err := os.Lstat(dir)
-	if err != nil {
+	if err := existingPlainDir(dir); err != nil {
 		return Store{}, err
-	}
-	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
-		return Store{}, fmt.Errorf("%s is not a plain directory; refusing", dir)
 	}
 	if err := fsq.SyncDir(filepath.Dir(dir)); err != nil {
 		return Store{}, err

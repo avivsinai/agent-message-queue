@@ -1,8 +1,14 @@
 # amq-board
 
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
-reads sources; every view reads only the published snapshot. The board
-never claims a process is running or has stopped; state words name evidence.
+reads sources. Ordinary views read only the published snapshot. Model quality
+and the served Usage view also read the durable local history index, compact
+response records, and journal for exact cost. Exact response rows are limited
+to settled-task seats and exclusive work windows. Unknown boundaries retain the
+relevant conversation. Machine-wide hour buckets are unchanged, and the response
+cache is keyed by its seat/window filter. Read paths never scan transcripts or
+create history state. The board never claims a process is running or has
+stopped; state words name evidence.
 
 Throughout this guide, **fleet** means the agents working in one project,
 **seat** means one agent seat in that fleet, **role** is what a seat does
@@ -747,6 +753,22 @@ Repository examples show only the directory label, never a machine-local path.
 The window's coverage and the unmatched-message rate stay visible above the
 table. A null rate or unavailable cost displays **unavailable**, never zero;
 a partial cost is marked as a lower bound.
+
+Task JSON carries these facts in `cost`; aggregate rows carry them in
+`cost_per_accepted`. Both have `status`, `usd`, `reason`, `priced_rows`,
+`accepted_rows`, and optional `cost_kind`. Aggregates add `covered_tasks` and
+`accepted_tasks`. Status is `ok`, `partial`, or `unavailable`. Reason codes are
+`no_rows`, `unpriced_rows`, `worker_only`, `not_exclusive`, `partial_coverage`,
+`usage_history_incomplete`, `start_unknown`, `end_unknown`,
+`takeover_unmeasured`, and `lead_history_unavailable`. Cost kind distinguishes `provider-billed`, `catalog
+estimate`, and `mixed estimates and billed`. A mixed sum is labeled wherever
+it is displayed. An exact-cost read failure makes only cost unavailable; a
+valid published Usage history view remains available. Open work stays
+overlapping until a close proves it ended. A later assignment never proves
+abandonment, so later close evidence cannot change an earlier `ok` answer.
+An idle lead needs a mapped conversation on a harness the history reader
+supports. Other lead mappings report `lead_history_unavailable`, not `ok`.
+A self-addressed dispatch-land delivery is participant evidence, not a close.
 
 Task evidence joins only within its native session root and actual message
 copies. Equal task and message IDs in another session stay separate. Reviews
