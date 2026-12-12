@@ -14,6 +14,9 @@ func (s Snapshot) FillInbox(inbox *Inbox, bounded bool) error {
 	}
 	for i := range inbox.Answered {
 		row := &inbox.Answered[i]
+		if row.settledInChat {
+			continue
+		}
 		row.Answer = answerText(s.verifiedMessage(row.ID))
 	}
 	rows := inbox.Decided
