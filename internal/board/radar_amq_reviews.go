@@ -34,6 +34,7 @@ type amqPRReview struct {
 	priorHead    *amqSeatVerdict
 	priorSeat    Participant
 	observations map[amqReviewKey]amqReviewObservation
+	rounds       []amqReviewRound
 }
 
 type amqReviewKey struct {
@@ -46,6 +47,31 @@ type amqReviewObservation struct {
 	verdict amqSeatVerdict
 	commit  string
 	current bool
+}
+
+type amqReviewRound struct {
+	namespace string
+	thread    string
+	verdict   amqSeatVerdict
+}
+
+// latestReviewRound settles a lineage on its newest recognized verdict. A
+// transfer is not a review outcome, so it cannot settle an outstanding round.
+func latestReviewRound(rounds []amqReviewRound) (amqReviewRound, int, bool) {
+	var latest amqReviewRound
+	count := 0
+	for _, round := range rounds {
+		if round.verdict.verdict == format.ReviewVerdictTransferred {
+			continue
+		}
+		if latest.verdict.responseID == "" || round.verdict.newerThan(latest.verdict) {
+			latest = round
+		}
+		if round.verdict.verdict == format.ReviewVerdictChangesRequested {
+			count++
+		}
+	}
+	return latest, count, latest.verdict.verdict == format.ReviewVerdictChangesRequested && count >= 3
 }
 
 // recordVerdict keeps the latest verdict for each seat and exact commit.
@@ -269,6 +295,7 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 				seat: seat, verdict: recorded, commit: commit,
 				current: reviewCommitMatchesHead(commit, pr.head),
 			})
+			rec.rounds = append(rec.rounds, amqReviewRound{namespace: msg.Namespace, thread: msg.Thread, verdict: recorded})
 			reviewed[refID] = rec
 		}
 	}

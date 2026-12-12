@@ -355,6 +355,7 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		route := cfg.ReviewRoutes[pr.repo]
 		old := !pr.createdAt.IsZero() && now.Sub(pr.createdAt) > time.Hour
 		amqRev := amqPRReviewFor(m, pr)
+		out = append(out, reviewRoundProblems(id, pr, m.reviewedPRs[strings.ToLower("github.com/"+id)].rounds)...)
 		// Attribution is display evidence unless a distinct builder seat is
 		// known: an unresolved builder (unjoined card or several agent
 		// owners) must never let a same-login review clear review.
@@ -435,6 +436,33 @@ func radarProblems(m Model, cfg Config, now time.Time) []Problem {
 		}
 	}
 	out = append(out, radarUnblockedCards(m)...)
+	return out
+}
+
+func reviewRoundProblems(id string, pr radarPR, observations []amqReviewRound) []Problem {
+	byLineage := map[string][]amqReviewRound{}
+	for _, observation := range observations {
+		if observation.namespace == "" || observation.thread == "" {
+			continue
+		}
+		key := observation.namespace + "\x00" + observation.thread
+		byLineage[key] = append(byLineage[key], observation)
+	}
+	var out []Problem
+	for _, lineage := range byLineage {
+		latest, rounds, alert := latestReviewRound(lineage)
+		if !alert {
+			continue
+		}
+		out = append(out, Problem{
+			Kind: ProblemPRReviewRounds, Session: latest.namespace, Request: latest.thread,
+			CardID: "github.com/" + id, Rounds: rounds,
+			Text: fmt.Sprintf("Lead: rule or choose a fresh reviewer for %s after %d changes-requested rounds on one review thread: %s", id, rounds, pr.url),
+		})
+	}
+	slices.SortFunc(out, func(a, b Problem) int {
+		return cmp.Or(cmp.Compare(a.Session, b.Session), cmp.Compare(a.Request, b.Request))
+	})
 	return out
 }
 

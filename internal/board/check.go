@@ -57,7 +57,10 @@ const (
 	ProblemStackBaseMerged ProblemKind = "stack_base_merged"
 	// ProblemPRUnreviewed means no review has been requested or submitted
 	// for over an hour, regardless of the PR's GitHub author.
-	ProblemPRUnreviewed   ProblemKind = "pr_unreviewed"
+	ProblemPRUnreviewed ProblemKind = "pr_unreviewed"
+	// ProblemPRReviewRounds asks the lead to rule or choose a fresh reviewer
+	// after three changes-requested rounds on one review lineage.
+	ProblemPRReviewRounds ProblemKind = "pr_review_rounds"
 	ProblemSeatModelError ProblemKind = "seat_model_error"
 	// ProblemSeatSilentOnWork: a seat holds an open todo/review_request or an
 	// in-progress bead with an expired lease and shows no activity past
@@ -106,6 +109,8 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.CardID)
 	case ProblemPRUnreviewed:
 		parts = append(parts, p.CardID)
+	case ProblemPRReviewRounds:
+		parts = append(parts, p.Session, p.Request, p.CardID, fmt.Sprint(p.Rounds))
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
 	case ProblemSeatWakeDead:
@@ -132,6 +137,7 @@ type Problem struct {
 	Handle  string      `json:"handle,omitempty"`
 	CardID  string      `json:"card_id,omitempty"`
 	Request string      `json:"request,omitempty"`
+	Rounds  int         `json:"rounds,omitempty"`
 	Source  string      `json:"source,omitempty"`
 	// Account and ResetsAt carry an account problem's identity: one
 	// notice per account per reset period.
