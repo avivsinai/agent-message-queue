@@ -418,6 +418,7 @@ type cachedThread struct {
 	seenStamp     uint64
 	openObs       []cachedOpenOb
 	answeredDoors []string
+	withdrawnPRs  []string
 	extRefs       []string
 	reviewRefs    []string
 	prevComponent []threadKey
@@ -493,22 +494,22 @@ func snapshotHistoryReader(s Snapshot) HistoryReader {
 	return nil
 }
 
-func (o *ObligationState) projectAsksAndDoors(s Snapshot, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool) {
+func (o *ObligationState) projectAsksAndDoors(s Snapshot, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool, map[string]bool) {
 	ctx := context.Background()
 	if s.evidence != nil && s.evidence.ctx != nil {
 		ctx = s.evidence.ctx
 	}
-	open, asks, openWork, answeredDoors, err := o.projectWithHistory(ctx, s, snapshotHistoryReader(s), cutoff)
+	open, asks, openWork, answeredDoors, withdrawnPRs, err := o.projectWithHistory(ctx, s, snapshotHistoryReader(s), cutoff)
 	if err != nil {
 		if s.evidence != nil && s.evidence.err == nil {
 			s.evidence.err = err
 		}
-		return map[string]bool{}, []Ask{}, []openWorkAsk{}, map[string]bool{}
+		return map[string]bool{}, []Ask{}, []openWorkAsk{}, map[string]bool{}, map[string]bool{}
 	}
-	return open, asks, openWork, answeredDoors
+	return open, asks, openWork, answeredDoors, withdrawnPRs
 }
 
-func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr HistoryReader, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool, error) {
+func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr HistoryReader, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool, map[string]bool, error) {
 	o.ensureMaps()
 	project := s.configuredProject()
 	prunedFP := fingerprintPrunedIDs(s.PrunedIDs)
@@ -520,8 +521,8 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 		s.publication != (publicationIdentity{}) && s.publication == o.lastPub &&
 		project == o.project &&
 		s.PrunedBefore.Equal(o.prunedBefore) && prunedFP == o.prunedDigest {
-		open, asks, openWork, answered := o.emit(s, cutoff)
-		return open, asks, openWork, answered, nil
+		open, asks, openWork, answered, withdrawn := o.emit(s, cutoff)
+		return open, asks, openWork, answered, withdrawn, nil
 	}
 
 	if !o.initialized || project != o.project || !s.PrunedBefore.Equal(o.prunedBefore) || prunedFP != o.prunedDigest || cutoffWidened {
@@ -624,8 +625,8 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 
 	if len(dirtyFP) == 0 && len(deleted) == 0 {
 		o.recordMeta(s, project, prunedFP, cutoff)
-		open, asks, openWork, answered := o.emit(s, cutoff)
-		return open, asks, openWork, answered, nil
+		open, asks, openWork, answered, withdrawn := o.emit(s, cutoff)
+		return open, asks, openWork, answered, withdrawn, nil
 	}
 
 	lookupTargetThread := func(ns, refID string) (threadKey, bool) {
@@ -820,7 +821,7 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 			if mutated {
 				o.reset()
 			}
-			return nil, nil, nil, nil, err
+			return nil, nil, nil, nil, nil, err
 		}
 		if len(msgs) == 0 {
 			continue
@@ -926,7 +927,7 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 					if mutated {
 						o.reset()
 					}
-					return nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, err
 				}
 				localIDs := make(map[string]struct{}, len(msgs))
 				for i := range msgs {
@@ -1009,7 +1010,7 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 					if mutated {
 						o.reset()
 					}
-					return nil, nil, nil, nil, err
+					return nil, nil, nil, nil, nil, err
 				}
 				if len(msgs) > 0 {
 					compLoaded[tk] = msgs
@@ -1040,8 +1041,8 @@ func (o *ObligationState) projectWithHistory(ctx context.Context, s Snapshot, hr
 	}
 
 	o.recordMeta(s, project, prunedFP, cutoff)
-	open, asks, openWork, answered := o.emit(s, cutoff)
-	return open, asks, openWork, answered, nil
+	open, asks, openWork, answered, withdrawn := o.emit(s, cutoff)
+	return open, asks, openWork, answered, withdrawn, nil
 }
 
 func (o *ObligationState) recordMeta(s Snapshot, project string, prunedFP threadFingerprint, cutoff time.Time) {
@@ -1340,6 +1341,9 @@ func (o *ObligationState) reduceComponent(
 			continue
 		}
 		if ob.Closed {
+			if ref := withdrawnDispatchPR(ob); ref != "" {
+				ct.withdrawnPRs = append(ct.withdrawnPRs, ref)
+			}
 			if ob.ClosedBy != nil && ob.Owner.Handle == reservedHuman && ob.ClosedBy.From == reservedHuman {
 				dm := m
 				if hr == nil && s.evidence != nil {
@@ -1419,14 +1423,18 @@ func (o *ObligationState) reduceComponent(
 	}
 }
 
-func (o *ObligationState) emit(s Snapshot, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool) {
+func (o *ObligationState) emit(s Snapshot, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string]bool, map[string]bool) {
 	open := map[string]bool{}
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
 	answeredDoors := map[string]bool{}
+	withdrawnPRs := map[string]bool{}
 	for _, ct := range o.threads {
 		for _, ref := range ct.answeredDoors {
 			answeredDoors[ref] = true
+		}
+		for _, ref := range ct.withdrawnPRs {
+			withdrawnPRs[ref] = true
 		}
 		for i := range ct.openObs {
 			co := &ct.openObs[i]
@@ -1490,7 +1498,7 @@ func (o *ObligationState) emit(s Snapshot, cutoff time.Time) (map[string]bool, [
 	}
 	sortOpenWork(openWork)
 	sortAsks(asks)
-	return open, asks, openWork, answeredDoors
+	return open, asks, openWork, answeredDoors, withdrawnPRs
 }
 
 func openWorkProgress(opener Message, owner Participant, replies []*Message, project string) (string, bool) {
@@ -1848,7 +1856,7 @@ func (s *Snapshot) heldMessagesWithHistory(ctx context.Context, p HistoryReader)
 			}
 		}
 	}
-	if _, _, _, _, err := obs.projectWithHistory(ctx, *s, p, time.Time{}); err != nil {
+	if _, _, _, _, _, err := obs.projectWithHistory(ctx, *s, p, time.Time{}); err != nil {
 		return nil, err
 	}
 	return held, nil

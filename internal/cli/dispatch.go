@@ -137,9 +137,13 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 		}
 		switch r.Disposition {
 		case "":
-		case "done", "wontfix", "withdrawn":
+		case "done":
 			if r.Reason == "" || r.PR != 0 {
-				return UsageError("a disposition requires --reason and excludes --pr")
+				return UsageError("a done disposition requires --reason and excludes --pr")
+			}
+		case "wontfix", "withdrawn":
+			if r.Reason == "" {
+				return UsageError("a disposition requires --reason")
 			}
 		default:
 			return UsageError("unknown disposition %q", r.Disposition)
