@@ -55,6 +55,10 @@ func TestGateHookDisabledOrMissingPolicyHasNoLoggingEffect(t *testing.T) {
 	})
 	t.Run("missing", func(t *testing.T) {
 		home := filepath.Join(t.TempDir(), "home")
+		enableGateForTest(t, home)
+		if err := os.RemoveAll(filepath.Join(home, ".amq")); err != nil {
+			t.Fatal(err)
+		}
 		var output bytes.Buffer
 		if code := RunGateHook(home, strings.NewReader(gatePayload(t.TempDir(), "make test")), &output); code != 0 || output.Len() != 0 {
 			t.Fatalf("missing policy: code=%d output=%q", code, output.String())
