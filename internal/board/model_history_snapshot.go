@@ -15,11 +15,15 @@ const modelHistoryIssueLimit = 3
 // still filter delivered_at to select tasks and modelTaskSettled for metrics.
 // The caller supplies the clock. No native usage source is read again.
 func (s Snapshot) ModelHistory(since, until time.Time) (ModelHistory, error) {
+	return s.modelHistoryWithContext(since, until, nil)
+}
+
+func (s Snapshot) modelHistoryWithContext(since, until time.Time, attribution *modelAttributionContext) (ModelHistory, error) {
 	history, err := s.modelHistoryEvents(since, until)
 	if err != nil {
 		return history, err
 	}
-	tasks, findings, reviewCycles := s.projectModelEvents(history.events, history.Report.Window, history.Report.Window.Covered)
+	tasks, findings, reviewCycles := s.projectModelEvents(history.events, history.Report.Window, history.Report.Window.Covered, attribution)
 	history.Tasks, history.Findings = tasks, findings
 	history.reviewCycles = reviewCycles
 	history.completeModelReport(history.events)
@@ -272,9 +276,11 @@ func joinedModelTaskProjection(byID map[modelTaskKey]*modelTaskProjection, retai
 	return nil
 }
 
-func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, covered bool) ([]ModelTask, []ModelFinding, []retroReviewCycle) {
+func (s Snapshot) projectModelEvents(events []modelEvent, window ModelsWindow, covered bool, cachedAttribution *modelAttributionContext) ([]ModelTask, []ModelFinding, []retroReviewCycle) {
 	var attribution modelAttributionContext
-	if len(events) > 0 {
+	if cachedAttribution != nil {
+		attribution = *cachedAttribution
+	} else if len(events) > 0 {
 		attribution = s.newModelAttributionContext()
 	}
 	retained := map[modelTaskKey]bool{}

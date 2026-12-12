@@ -87,14 +87,14 @@ func requestAge(m Message, now time.Time) string {
 	return RequestUndated
 }
 
-func (m *RequestMemo) modelHistoryReport(generation uint64, since, until time.Time, compute func() (ModelsReport, error)) (ModelsReport, error) {
+func (m *RequestMemo) modelHistoryReport(generation uint64, since, until time.Time, attributionKey string, compute func() (ModelsReport, error)) (ModelsReport, error) {
 	if m == nil || generation == 0 {
 		return compute()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.reset(generation)
-	key := modelReportCacheKey{since: since.UTC(), until: until.UTC()}
+	key := modelReportCacheKey{since: since.UTC(), until: until.UTC(), attribution: attributionKey}
 	if cached, ok := m.modelReports[key]; ok {
 		return cloneModelsReport(cached), nil
 	}

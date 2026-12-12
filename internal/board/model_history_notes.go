@@ -17,8 +17,19 @@ func (s Snapshot) attachModelHistoryReportCached(m *Model, now time.Time, memo *
 		return
 	}
 	since := now.Add(-modelReportWindow)
-	report, err := memo.modelHistoryReport(s.Generation, since, now, func() (ModelsReport, error) {
-		history, err := s.ModelHistory(since, now)
+	var attribution *modelAttributionContext
+	attributionKey := ""
+	if memo != nil && s.Generation != 0 {
+		ctx := s.newModelAttributionContext()
+		attribution = &ctx
+		var err error
+		attributionKey, err = ctx.cacheKey()
+		if err != nil {
+			memo = nil
+		}
+	}
+	report, err := memo.modelHistoryReport(s.Generation, since, now, attributionKey, func() (ModelsReport, error) {
+		history, err := s.modelHistoryWithContext(since, now, attribution)
 		return history.Report, err
 	})
 	if err == nil {
@@ -28,6 +39,7 @@ func (s Snapshot) attachModelHistoryReportCached(m *Model, now time.Time, memo *
 
 type modelReportCacheKey struct {
 	since, until time.Time
+	attribution  string
 }
 
 func cloneModelPointer[T any](value *T) *T {

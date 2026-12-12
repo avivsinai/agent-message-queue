@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"testing"
@@ -75,7 +77,7 @@ func TestModelHistoryReportMemoCachesAndIsolatesCallers(t *testing.T) {
 	memo := NewRequestMemo()
 	computes := 0
 	compute := func() (ModelsReport, error) { computes++; return report, nil }
-	first, err := memo.modelHistoryReport(7, since, until, compute)
+	first, err := memo.modelHistoryReport(7, since, until, "team-v1", compute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +94,7 @@ func TestModelHistoryReportMemoCachesAndIsolatesCallers(t *testing.T) {
 	*first.Models[0].Rates.FalseDone = 1
 	*first.Models[0].CostPerAccepted.USD = 99
 	*first.Models[0].Tagged[0].Examples[0].Repo = "changed"
-	second, err := memo.modelHistoryReport(7, since, until, compute)
+	second, err := memo.modelHistoryReport(7, since, until, "team-v1", compute)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,24 +105,45 @@ func TestModelHistoryReportMemoCachesAndIsolatesCallers(t *testing.T) {
 	if !bytes.Equal(gotJSON, wantJSON) || computes != 1 {
 		t.Fatalf("cached report changed or recomputed: computes=%d report=%s", computes, gotJSON)
 	}
-	if _, err := memo.modelHistoryReport(7, since, until.Add(time.Second), compute); err != nil {
+	if _, err := memo.modelHistoryReport(7, since, until.Add(time.Second), "team-v1", compute); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := memo.modelHistoryReport(8, since, until, compute); err != nil {
+	if _, err := memo.modelHistoryReport(8, since, until, "team-v1", compute); err != nil {
 		t.Fatal(err)
 	}
-	if computes != 3 {
-		t.Fatalf("window and generation misses computed %d reports, want 3", computes)
-	}
-	wantErr := errors.New("history unavailable")
-	if _, err := memo.modelHistoryReport(9, since, until, func() (ModelsReport, error) { return ModelsReport{}, wantErr }); !errors.Is(err, wantErr) {
-		t.Fatalf("history error = %v, want %v", err, wantErr)
-	}
-	if _, err := memo.modelHistoryReport(9, since, until, compute); err != nil {
-		t.Fatalf("failed report was cached: %v", err)
+	if _, err := memo.modelHistoryReport(8, since, until, "team-v2", compute); err != nil {
+		t.Fatal(err)
 	}
 	if computes != 4 {
+		t.Fatalf("window, generation, and team misses computed %d reports, want 4", computes)
+	}
+	wantErr := errors.New("history unavailable")
+	if _, err := memo.modelHistoryReport(9, since, until, "team-v1", func() (ModelsReport, error) { return ModelsReport{}, wantErr }); !errors.Is(err, wantErr) {
+		t.Fatalf("history error = %v, want %v", err, wantErr)
+	}
+	if _, err := memo.modelHistoryReport(9, since, until, "team-v1", compute); err != nil {
+		t.Fatalf("failed report was cached: %v", err)
+	}
+	if computes != 5 {
 		t.Fatalf("retry after an error did not compute: %d", computes)
+	}
+}
+
+func TestModelHistoryMemoReloadsChangedTeamRecords(t *testing.T) {
+	state, _, until := modelHistoryScaleFixture(t, 1)
+	state.Generation = 7
+	memo := NewRequestMemo()
+	first := state.ProjectFreshCached(DefaultConfig(), until, "test", Freshness{}, memo)
+	if first.Models == nil || first.Models.Unattributed != nil {
+		t.Fatalf("initial report is not attributed: %+v", first.Models)
+	}
+	record := filepath.Join(state.BaseRoot, "extensions", "amq-team", "teams", "alpha.json")
+	if err := os.WriteFile(record, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	second := state.ProjectFreshCached(DefaultConfig(), until, "test", Freshness{}, memo)
+	if second.Models == nil || second.Models.Unattributed == nil || second.Models.Unattributed.Reasons["team_record_unreadable"] != 1 {
+		t.Fatalf("same-generation team change reused stale report: %+v", second.Models)
 	}
 }
 
