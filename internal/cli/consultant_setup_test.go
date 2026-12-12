@@ -36,8 +36,8 @@ func TestSetupRerunProvisionsEveryNumberedConsultantMailbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Consultants = []launch.ProjectConsultantConfig{
-		{N: 1, Program: "codex", Model: "gpt-astra"},
-		{N: 2, Program: "codex", Model: "gpt-astra"},
+		{N: 1, Program: "codex", Model: "gpt-5"},
+		{N: 2, Program: "codex", Model: "gpt-5"},
 	}
 	declaration, err := launch.MarshalProjectConfig(cfg)
 	if err != nil {
@@ -127,7 +127,7 @@ func testSetupRerunPreservesConsultantDeclaration(t *testing.T, fleet bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			cfg.Consultant = &launch.ProjectConsultantConfig{Program: "codex", Model: "gpt-astra", Effort: "xhigh"}
+			cfg.Consultants = []launch.ProjectConsultantConfig{{N: 1, Program: "codex", Model: "gpt-5", Effort: "xhigh"}}
 			declaration, err := launch.MarshalProjectConfig(cfg)
 			if err != nil {
 				t.Fatal(err)
@@ -150,12 +150,12 @@ func testSetupRerunPreservesConsultantDeclaration(t *testing.T, fleet bool) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(after), `"consultant"`) || strings.Contains(string(after), `"collab-consultant"`) {
+			if !strings.Contains(string(after), `"consultants"`) || strings.Contains(string(after), `"collab-consultant-1"`) {
 				t.Fatalf("setup did not preserve the consultant declaration:\n%s", after)
 			}
-			wantHandle := "collab-consultant"
+			wantHandle := "collab-consultant-1"
 			if test.session != "" {
-				wantHandle = test.session + "-consultant"
+				wantHandle = test.session + "-consultant-1"
 				if strings.Contains(string(after), wantHandle) {
 					t.Fatalf("setup serialized the derived consultant handle:\n%s", after)
 				}
@@ -167,8 +167,8 @@ func testSetupRerunPreservesConsultantDeclaration(t *testing.T, fleet bool) {
 			if len(parsed.Agents) != 3 || parsed.Agents[1].Handle != wantHandle {
 				t.Fatalf("setup launch agents = %#v", parsed.Agents)
 			}
-			if parsed.Consultant == nil || parsed.Consultant.Effort != "xhigh" {
-				t.Fatalf("setup consultant = %#v", parsed.Consultant)
+			if len(parsed.Consultants) != 1 || parsed.Consultants[0].Effort != "xhigh" {
+				t.Fatalf("setup consultant = %#v", parsed.Consultants)
 			}
 
 			rootData, err := os.ReadFile(filepath.Join(project, ".amqrc"))

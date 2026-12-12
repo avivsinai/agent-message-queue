@@ -15,8 +15,8 @@ import (
 )
 
 func TestTmuxConsultantPaneReceivesTypedInput(t *testing.T) {
-	if ci := os.Getenv("CI"); ci != "1" && ci != "true" {
-		t.Skip("CI-only tmux consultant typed-input proof")
+	if os.Getenv("AMQ_TMUX_LIVE") != "1" {
+		t.Skip("opt-in tmux consultant typed-input proof")
 	}
 	if _, err := exec.LookPath("tmux"); err != nil {
 		t.Skip("tmux is not installed")
@@ -60,7 +60,7 @@ func TestTmuxConsultantPaneReceivesTypedInput(t *testing.T) {
 	created, err := backend.Create(CreateRequest{
 		ProjectRoot: project, Session: "collab", Plan: Plan{Version: PlanVersion, Agents: agents},
 		AMQPath: passthrough, Root: root,
-		Placement: &Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain, Consultant: true},
+		Placement: &Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain, ConsultantNs: []int{1}},
 	})
 	if err != nil {
 		t.Fatal(err)

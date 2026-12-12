@@ -29,10 +29,7 @@ func readConsultantHistory(binding *BindingRecord, journal *LaunchJournal, close
 	}
 	if closed != nil {
 		if binding == nil && journal == nil {
-			history.observe(PlacementPreview{Effective: Placement{
-				Consultant:       closed.ConsultantLegacy || len(closed.ConsultantNs) > 0,
-				ConsultantLegacy: closed.ConsultantLegacy, ConsultantNs: closed.ConsultantNs,
-			}}, closed.ConsultantHighWater)
+			history.observe(PlacementPreview{Effective: Placement{ConsultantNs: closed.ConsultantNs}}, closed.ConsultantHighWater)
 		} else if closed.ConsultantHighWater > history.highWater {
 			history.highWater = closed.ConsultantHighWater
 		}
@@ -44,13 +41,7 @@ func (h *consultantHistory) observe(placement PlacementPreview, highWater int) {
 	if highWater > h.highWater {
 		h.highWater = highWater
 	}
-	effective := placement.Effective
-	if effective.ConsultantLegacy || effective.ConsultantCount() > 0 && len(effective.ConsultantNs) == 0 {
-		if h.highWater < 1 {
-			h.highWater = 1
-		}
-	}
-	for _, n := range effective.ConsultantNs {
+	for _, n := range placement.Effective.ConsultantNs {
 		h.current[n] = struct{}{}
 		if n > h.highWater {
 			h.highWater = n
@@ -58,30 +49,16 @@ func (h *consultantHistory) observe(placement PlacementPreview, highWater int) {
 	}
 }
 
-// NextConsultantN allocates above every number known to the persistent binding,
-// an interrupted launch journal, and the proposed config. Launch never calls
-// this for an ordinary declaration; writers adding a consultant call it before
-// writing the new entry. It refuses when the shared numeric space is exhausted.
-func NextConsultantN(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closes ...closeRecord) (int, error) {
-	var closed *closeRecord
-	if len(closes) > 0 {
-		closed = &closes[0]
+type consultantAlreadyIssuedError struct {
+	n    int
+	next int
+}
+
+func (e *consultantAlreadyIssuedError) Error() string {
+	if e.next == 0 {
+		return fmt.Sprintf("consultant n %d was already issued and is not currently bound; no free n remains (maximum %d)", e.n, consultantMaxN)
 	}
-	history := readConsultantHistory(binding, journal, closed)
-	for _, n := range cfg.ConsultantNs() {
-		if n > history.highWater {
-			history.highWater = n
-		}
-	}
-	if cfg.HasLegacyConsultant() {
-		if history.highWater < 1 {
-			history.highWater = 1
-		}
-	}
-	if history.highWater >= consultantMaxN {
-		return 0, fmt.Errorf("consultant identity space exhausted (maximum %d)", consultantMaxN)
-	}
-	return history.highWater + 1, nil
+	return fmt.Sprintf("consultant n %d was already issued and is not currently bound; next free n is %d", e.n, e.next)
 }
 
 func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, journal *LaunchJournal, closed *closeRecord, mailboxes ...closeRecord) (int, error) {
@@ -93,16 +70,17 @@ func reconcileConsultantHighWater(cfg ProjectConfig, binding *BindingRecord, jou
 		if consultantMailboxHasUndeclared(cfg, mailbox) {
 			log.Printf("no consultant launch history; treating retained consultant mailboxes as earlier consultants")
 		}
-		history.observe(PlacementPreview{Effective: Placement{
-			Consultant:       mailbox.ConsultantLegacy || len(mailbox.ConsultantNs) > 0,
-			ConsultantLegacy: mailbox.ConsultantLegacy, ConsultantNs: mailbox.ConsultantNs,
-		}}, mailbox.ConsultantHighWater)
+		history.observe(PlacementPreview{Effective: Placement{ConsultantNs: mailbox.ConsultantNs}}, mailbox.ConsultantHighWater)
 	}
 	issued := history.highWater
 	for _, n := range cfg.ConsultantNs() {
 		if n <= issued {
 			if _, current := history.current[n]; !current {
-				return 0, fmt.Errorf("consultant n %d was already issued and is not currently bound", n)
+				next := issued + 1
+				if next > consultantMaxN {
+					next = 0
+				}
+				return 0, &consultantAlreadyIssuedError{n: n, next: next}
 			}
 		}
 		if n > history.highWater {
@@ -124,7 +102,7 @@ func consultantMailboxHasUndeclared(cfg ProjectConfig, mailbox closeRecord) bool
 			return true
 		}
 	}
-	return mailbox.ConsultantLegacy && !cfg.HasLegacyConsultant()
+	return false
 }
 
 func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeRecord, error) {
@@ -136,20 +114,14 @@ func consultantMailboxHistory(root *fsq.DeliveryRoot, cfg ProjectConfig) (closeR
 		return closeRecord{}, err
 	}
 	record := closeRecord{}
-	legacy := cfg.DefaultSession + "-consultant"
-	prefix := legacy + "-"
+	prefix := cfg.DefaultSession + "-consultant-"
 	for _, entry := range entries {
 		name := entry.Name()
-		if name != legacy && !strings.HasPrefix(name, prefix) {
+		if !strings.HasPrefix(name, prefix) {
 			continue
 		}
 		if !entry.IsDir() {
 			log.Printf("skipping non-directory consultant mailbox entry")
-			continue
-		}
-		if name == legacy {
-			record.ConsultantLegacy = true
-			record.ConsultantHighWater = max(record.ConsultantHighWater, 1)
 			continue
 		}
 		suffix := strings.TrimPrefix(name, prefix)

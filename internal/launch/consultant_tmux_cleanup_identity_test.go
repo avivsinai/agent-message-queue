@@ -3,7 +3,6 @@ package launch
 import (
 	"context"
 	"fmt"
-	"os/exec"
 	"strings"
 	"testing"
 )
@@ -19,7 +18,7 @@ func consultantIdentityTestAgents(root string) []AgentPlan {
 }
 
 func TestTmuxConsultantSessionCleanupDoesNotKillPrefixSibling(t *testing.T) {
-	missingSession := exec.Command("/bin/sh", "-c", "exit 1").Run()
+	missingSession := tmuxTestExitError(1)
 	root := tmuxTestRoot(t, "collab-lead", "collab-consultant-1")
 	backend := NewTmuxBackend("")
 	backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
@@ -44,7 +43,7 @@ func TestTmuxConsultantSessionCleanupDoesNotKillPrefixSibling(t *testing.T) {
 				// tmux name matching without '=' also selects a longer prefix sibling.
 				prefixSiblingAlive = false
 			}
-			if target == "="+name {
+			if target == "$1" {
 				ownKilled = true
 			}
 			return "", nil
@@ -52,7 +51,7 @@ func TestTmuxConsultantSessionCleanupDoesNotKillPrefixSibling(t *testing.T) {
 			return "", nil
 		}
 	}
-	placement := Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}
+	placement := Placement{Target: PlacementTargetSession, Layout: PlacementLayoutMain, ConsultantNs: []int{1}}
 	request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: consultantIdentityTestAgents(root.Base())}, AMQPath: "amq", Root: root, Placement: &placement}
 	detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
 	_, err := backend.createSessionLayout(request, detect, PlacementPreview{Effective: placement, Supported: true})
@@ -75,7 +74,7 @@ func TestTmuxConsultantAttemptIdentityFailureCreatesNoWindow(t *testing.T) {
 		}
 		return "$1", nil
 	}
-	placement := Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}
+	placement := Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, ConsultantNs: []int{1}}
 	request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: consultantIdentityTestAgents(root.Base())}, AMQPath: "amq", Root: root, Placement: &placement}
 	detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
 	_, err := backend.createNewWindowLayout(request, detect, PlacementPreview{Effective: placement, Supported: true})
@@ -131,7 +130,7 @@ func TestTmuxConsultantRetryDoesNotCollideWithCrashedAttemptWindow(t *testing.T)
 			return "", nil
 		}
 	}
-	placement := Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}
+	placement := Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, ConsultantNs: []int{1}}
 	request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: consultantIdentityTestAgents(root.Base())}, AMQPath: "amq", Root: root, Placement: &placement}
 	detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
 	created, err := backend.createNewWindowLayout(request, detect, PlacementPreview{Effective: placement, Supported: true})

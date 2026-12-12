@@ -2013,8 +2013,8 @@ func unlinkBindingUnderLease(root *fsq.DeliveryRoot, lease *Lease) error {
 		return err
 	}
 	defer func() { _ = dir.Close() }()
-	// Unlike CloseLayout, this unlink represents no close. Retain only the
-	// consultant mark, without a timestamp or resumable identities.
+	// Unlike CloseLayout, this unlink represents no close. Retain only
+	// consultant allocation history, without a timestamp or resumable identities.
 	var binding *BindingRecord
 	if current, present, err := loadOptionalBinding(root); err != nil {
 		return err
@@ -2034,7 +2034,7 @@ func unlinkBindingUnderLease(root *fsq.DeliveryRoot, lease *Lease) error {
 		return err
 	}
 	history := readConsultantHistory(binding, journal, closed)
-	if _, err := writeMarkOnlyClose(dir, history.highWater); err != nil {
+	if _, err := writeMarkOnlyClose(dir, history); err != nil {
 		return err
 	}
 	if err := dir.Remove(bindingFilename); err != nil && !errors.Is(err, os.ErrNotExist) {

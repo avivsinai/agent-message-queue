@@ -31,19 +31,18 @@ stable handle `<default_session>-consultant-<n>`:
   ],
   "layout": {"type": "main"},
   "consultants": [
-    {"n": 2, "program": "codex", "model": "gpt-astra"},
-    {"n": 3, "program": "agy", "model": "neon", "effort": "xhigh"}
+    {"n": 2, "program": "codex", "model": "gpt-5"},
+    {"n": 3, "program": "agy", "model": "gemini", "effort": "xhigh"}
   ]
 }
 ```
 
-At most one entry may omit `n`. That legacy seat keeps the handle
-`<default_session>-consultant` and counts as number 1 for allocation. The older
-single `consultant` object has the same meaning and cannot be combined with the
-list. A duplicate number, including explicit `n: 1` beside the legacy seat, is
-refused. An empty list has no consultant and keeps the ordinary layout.
+Every entry requires `n` from `1` through `9999`. Duplicate or out-of-range
+numbers are refused. Ordinary agents cannot use the reserved
+`<default_session>-consultant-*` handle namespace. An empty list has no
+consultant and keeps the ordinary layout.
 
-A tool that adds a consultant writes the next number explicitly. The persistent
+A declaration that adds a consultant chooses an unissued number explicitly. The persistent
 launch binding records the highest number ever issued, and the recovery journal
 carries that mark during an interrupted launch. The last-close record retains
 the mark and the closed identities after the binding is removed. Retained
@@ -57,12 +56,11 @@ rerun.
 
 With consultants, tmux uses the main layout: the lead keeps 70% of the top row
 and all consultants share the remaining 30% equally. Coders share the row below.
-The one-consultant layout is unchanged. A detached tmux session uses the
-caller's terminal size. Before creating a pane, AMQ refuses a width that gives
-each consultant fewer than 10 columns after accounting for pane dividers. Explicit
-`n` values range from `1` through `9999`. Allocation at the `9999` high-water
-mark refuses another identity. Other backends refuse this ratio layout rather than approximating
-it.
+A detached consultant tmux session uses the caller's terminal size. Before
+creating a pane, AMQ refuses a width that gives each consultant fewer than 10
+columns after accounting for pane dividers. Allocation at the `9999` high-water
+mark refuses another identity. Other backends launch the seats in their
+ordinary columns layout and report `layout_fallback`.
 
 ## Renamed harness executables
 

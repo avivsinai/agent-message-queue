@@ -38,12 +38,11 @@ type ProjectConfig struct {
 	Named              *bool                     `json:"named,omitempty"`
 	Agents             []ProjectAgentConfig      `json:"agents"`
 	Layout             LayoutIntent              `json:"layout"`
-	Consultant         *ProjectConsultantConfig  `json:"consultant,omitempty"`
 	Consultants        []ProjectConsultantConfig `json:"consultants,omitempty"`
 }
 
 type ProjectConsultantConfig struct {
-	N       int    `json:"n,omitempty"`
+	N       int    `json:"n"`
 	Program string `json:"program"`
 	Model   string `json:"model"`
 	Effort  string `json:"effort,omitempty"`
@@ -124,17 +123,10 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 		DefaultSession json.RawMessage              `json:"default_session"`
 		Agents         []map[string]json.RawMessage `json:"agents"`
 		Layout         json.RawMessage              `json:"layout"`
-		Consultant     json.RawMessage              `json:"consultant"`
 		Consultants    json.RawMessage              `json:"consultants"`
 	}
 	if err := json.Unmarshal(data, &fields); err != nil {
 		return ProjectConfig{}, fmt.Errorf("inspect launch config fields: %w", err)
-	}
-	if err := rejectDuplicateConsultantKeys(data, fields.Consultant, fields.Consultants); err != nil {
-		return ProjectConfig{}, err
-	}
-	if cfg.Consultant != nil && cfg.Consultants != nil {
-		return ProjectConfig{}, fmt.Errorf("consultant and consultants are mutually exclusive")
 	}
 	if fields.DefaultSession == nil {
 		cfg.DefaultSession = DefaultSessionName
@@ -151,75 +143,10 @@ func ParseProjectConfig(declarationPath string, data []byte) (ProjectConfig, err
 		}
 		applySeatDefaults(&cfg.Agents[i], agentFields)
 	}
-	consultants, err := cfg.consultantAgents()
-	if err != nil {
-		return ProjectConfig{}, err
-	}
-	for _, consultant := range consultants {
-		for _, agent := range cfg.Agents {
-			if agent.Handle == consultant.Handle {
-				return ProjectConfig{}, fmt.Errorf("declared agent handle %q is reserved for the consultant", consultant.Handle)
-			}
-		}
-	}
 	if err := cfg.Validate(); err != nil {
 		return ProjectConfig{}, err
 	}
 	return cfg.withConsultantAgents()
-}
-
-// rejectDuplicateConsultantKeys is deliberately scoped to the consultant
-// declaration. Changing duplicate-key behavior for every config object is a
-// separate compatibility decision.
-func rejectDuplicateConsultantKeys(data []byte, consultant, consultants json.RawMessage) error {
-	for _, key := range []string{"consultant", "consultants"} {
-		if err := rejectDuplicateObjectKey(data, key); err != nil {
-			return err
-		}
-	}
-	if len(consultant) != 0 && !bytes.Equal(consultant, []byte("null")) {
-		if err := rejectDuplicateObjectKey(consultant, ""); err != nil {
-			return err
-		}
-	}
-	if len(consultants) == 0 || bytes.Equal(consultants, []byte("null")) {
-		return nil
-	}
-	return nil
-}
-
-func rejectDuplicateObjectKey(data []byte, only string) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	token, err := decoder.Token()
-	if err != nil {
-		return err
-	}
-	if delimiter, ok := token.(json.Delim); !ok || delimiter != '{' {
-		return nil
-	}
-	seen := make(map[string]struct{})
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
-			return err
-		}
-		key, ok := token.(string)
-		if !ok {
-			return fmt.Errorf("object key is not a string")
-		}
-		if only == "" || key == only {
-			if _, exists := seen[key]; exists {
-				return fmt.Errorf("duplicate %q key", key)
-			}
-			seen[key] = struct{}{}
-		}
-		var value json.RawMessage
-		if err := decoder.Decode(&value); err != nil {
-			return err
-		}
-	}
-	_, err = decoder.Token()
-	return err
 }
 
 // applySeatDefaults fills the adapter from the command and the resume policy
@@ -266,25 +193,15 @@ func (cfg ProjectConfig) Validate() error {
 	if len(cfg.Agents) == 0 {
 		return fmt.Errorf("launch config requires at least one agent")
 	}
-	declarations := cfg.consultantDeclarations()
-	seenConsultantNs := make(map[int]struct{}, len(declarations))
-	legacyConsultant := false
-	for i, consultant := range declarations {
-		if consultant.N < 0 || consultant.N > consultantMaxN {
-			return fmt.Errorf("consultants[%d]: invalid consultant n %d (maximum %d)", i, consultant.N, consultantMaxN)
+	seenConsultantNs := make(map[int]struct{}, len(cfg.Consultants))
+	for i, consultant := range cfg.Consultants {
+		if consultant.N < 1 || consultant.N > consultantMaxN {
+			return fmt.Errorf("consultants[%d]: n is required and must be between 1 and %d", i, consultantMaxN)
 		}
-		n := consultant.N
-		if n == 0 {
-			if legacyConsultant {
-				return fmt.Errorf("consultants list allows at most one legacy consultant")
-			}
-			legacyConsultant = true
-			n = 1
+		if _, exists := seenConsultantNs[consultant.N]; exists {
+			return fmt.Errorf("duplicate consultant n %d", consultant.N)
 		}
-		if _, exists := seenConsultantNs[n]; exists {
-			return fmt.Errorf("duplicate consultant n %d", n)
-		}
-		seenConsultantNs[n] = struct{}{}
+		seenConsultantNs[consultant.N] = struct{}{}
 		if err := ValidSeatModel(consultant.Program, consultant.Model); err != nil {
 			return fmt.Errorf("consultants[%d]: %w", i, err)
 		}
@@ -297,12 +214,19 @@ func (cfg ProjectConfig) Validate() error {
 	if err != nil {
 		return fmt.Errorf("consultant: %w", err)
 	}
+	derivedConsultants := make(map[string]struct{}, len(cfg.Consultants))
+	for _, consultant := range cfg.Consultants {
+		derivedConsultants[fmt.Sprintf("%s-consultant-%d", cfg.DefaultSession, consultant.N)] = struct{}{}
+	}
 	seen := make(map[string]struct{}, len(cfg.Agents))
 	worktreePaths := make(map[string]struct{})
 	adoptions := make(map[string]string)
 	for i, agent := range cfg.Agents {
 		if !canonicalSessionPattern.MatchString(agent.Handle) || strings.HasPrefix(agent.Handle, "-") {
 			return fmt.Errorf("agent %d has invalid handle %q", i, agent.Handle)
+		}
+		if _, derived := derivedConsultants[agent.Handle]; strings.HasPrefix(agent.Handle, cfg.DefaultSession+"-consultant-") && !derived {
+			return fmt.Errorf("agent %d handle %q uses the reserved consultant namespace", i, agent.Handle)
 		}
 		if _, ok := seen[agent.Handle]; ok {
 			return fmt.Errorf("duplicate agent handle %q", agent.Handle)
@@ -399,47 +323,25 @@ func (agent ProjectAgentConfig) validateExecution() error {
 	return nil
 }
 
-func (cfg ProjectConfig) consultantDeclarations() []ProjectConsultantConfig {
-	if cfg.Consultant != nil {
-		return []ProjectConsultantConfig{*cfg.Consultant}
-	}
-	return cfg.Consultants
-}
-
 // HasConsultants reports declaration authority, never a seat's handle.
 func (cfg ProjectConfig) HasConsultants() bool {
-	return len(cfg.consultantDeclarations()) != 0
-}
-
-// HasLegacyConsultant reports the one no-n declaration, whose handle remains
-// stable even when numbered consultants coexist with it.
-func (cfg ProjectConfig) HasLegacyConsultant() bool {
-	return slices.ContainsFunc(cfg.consultantDeclarations(), func(consultant ProjectConsultantConfig) bool {
-		return consultant.N == 0
-	})
+	return len(cfg.Consultants) != 0
 }
 
 // ConsultantNs returns the explicit identities declared for this launch.
-// The legacy no-n form returns nil and keeps its legacy placement encoding.
 func (cfg ProjectConfig) ConsultantNs() []int {
-	declarations := cfg.consultantDeclarations()
 	var ns []int
-	for _, consultant := range declarations {
-		if consultant.N > 0 {
-			ns = append(ns, consultant.N)
-		}
+	for _, consultant := range cfg.Consultants {
+		ns = append(ns, consultant.N)
 	}
 	return ns
 }
 
 func (cfg ProjectConfig) consultantAgents() ([]ProjectAgentConfig, error) {
-	declarations := cfg.consultantDeclarations()
+	declarations := cfg.Consultants
 	agents := make([]ProjectAgentConfig, 0, len(declarations))
 	for _, consultant := range declarations {
-		handle := cfg.DefaultSession + "-consultant"
-		if consultant.N > 0 {
-			handle = fmt.Sprintf("%s-consultant-%d", cfg.DefaultSession, consultant.N)
-		}
+		handle := fmt.Sprintf("%s-consultant-%d", cfg.DefaultSession, consultant.N)
 		command := []string{consultant.Program, "--model", consultant.Model}
 		effortArgs, err := seatEffortArgs(consultant.Program, consultant.Effort)
 		if err != nil {

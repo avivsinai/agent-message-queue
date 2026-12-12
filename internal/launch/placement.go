@@ -27,23 +27,16 @@ const (
 // Placement is the internal complete-tuple form of public PlacementV1.
 // Backends consume this type directly.
 type Placement struct {
-	Target           string `json:"target"`
-	Layout           string `json:"layout"`
-	StaggerMS        int    `json:"stagger_ms,omitempty"`
-	LauncherPane     string `json:"launcher_pane,omitempty"`
-	Consultant       bool   `json:"consultant,omitempty"`
-	ConsultantLegacy bool   `json:"consultant_legacy,omitempty"`
-	ConsultantNs     []int  `json:"consultant_ns,omitempty"`
+	Target       string `json:"target"`
+	Layout       string `json:"layout"`
+	StaggerMS    int    `json:"stagger_ms,omitempty"`
+	LauncherPane string `json:"launcher_pane,omitempty"`
+	ConsultantNs []int  `json:"consultant_ns,omitempty"`
 }
 
-// ConsultantCount derives layout shape from config-carried identities. A
-// legacy placement has one consultant and no numbered identity list.
+// ConsultantCount derives layout shape from config-carried identities.
 func (p Placement) ConsultantCount() int {
-	count := len(p.ConsultantNs)
-	if p.ConsultantLegacy || count == 0 && p.Consultant {
-		count++
-	}
-	return count
+	return len(p.ConsultantNs)
 }
 
 // PlacementPreview reports what the caller requested and what the backend will
@@ -159,9 +152,6 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 	if err := requested.Validate(); err != nil {
 		return PlacementPreview{}, err
 	}
-	if requested.ConsultantCount() > 0 && backend != LauncherTMux {
-		return PlacementPreview{}, fmt.Errorf("backend %q does not support the consultant 70/30 lead-row ratio split", backend)
-	}
 	preview := PlacementPreview{Requested: clonePlacement(requested), Effective: *requested}
 	if requested.Layout == PlacementLayoutMain {
 		// An empty target in the project declaration means "the backend's
@@ -171,15 +161,16 @@ func ResolvePlacement(backend string, requested *Placement) (PlacementPreview, e
 			preview.Effective.Target = LegacyPlacement(backend).Target
 		}
 		// main is the one placement that resolves against the real renderer.
-		// cmux has no main-horizontal equivalent and keeps its usual columns.
+		// Backends without the requested ratio keep their ordinary layout.
 		switch {
-		case backend == LauncherCMux:
+		case backend == LauncherCMux || requested.ConsultantCount() > 0 && backend != LauncherTMux:
 			preview.Effective.Layout = PlacementLayoutColumns
 			preview.ReasonCode = PlacementFallbackReason
-			// The fallback can change the layout only if the effective columns
-			// tuple is realizable on cmux (incompatible targets and a launcher
-			// pane anchor stay refused).
-			preview.Supported = PlacementSupported(LauncherCMux, preview.Effective)
+			// The fallback changes only the layout. Incompatible targets and a
+			// launcher pane anchor stay refused.
+			ordinary := preview.Effective
+			ordinary.ConsultantNs = nil
+			preview.Supported = backend == LauncherCommands || PlacementSupported(backend, ordinary)
 			if !preview.Supported {
 				preview.ReasonCode = PlacementUnsupportedReason
 			}

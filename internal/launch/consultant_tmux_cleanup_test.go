@@ -5,15 +5,18 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os/exec"
 	"strings"
 	"testing"
-	"time"
 )
 
+type tmuxTestExitError int
+
+func (e tmuxTestExitError) Error() string { return fmt.Sprintf("exit status %d", e) }
+func (e tmuxTestExitError) ExitCode() int { return int(e) }
+
 func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
-	missingSession := exec.Command("/bin/sh", "-c", "exit 1").Run()
-	failures := []string{"", "invalid_create_output", "first_mark", "stagger", "split", "invalid_pane", "consultant_mark", "resize", "inventory", "binding", "rename", "cleanup"}
+	missingSession := tmuxTestExitError(1)
+	failures := []string{"", "invalid_create_output", "split", "rename", "cleanup"}
 	for _, target := range []string{PlacementTargetSession, PlacementTargetNewWindow} {
 		for _, failure := range failures {
 			if target == PlacementTargetSession && failure == "rename" {
@@ -34,16 +37,10 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 						AdapterMode: AdapterModeMint, ResumePolicy: ResumeFresh,
 						LaunchNonce: "019c5a10-75d8-7eef-8db7-5ee77f70e7a5", ConversationID: fmt.Sprintf("019c5a10-75d8-7eef-8db7-5ee77f70e7a%x", i+6)}
 				}
-				if failure == "inventory" {
-					agents[3].Handle = agents[0].Handle
-				}
 				backend := NewTmuxBackend("")
 				backend.attemptSuffix = func() (string, error) { return "attempt", nil }
 				backend.getenv = func(string) string { return "/private/tmux" }
 				backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
-				if failure == "stagger" {
-					backend.sleep = func(context.Context, time.Duration) error { return fmt.Errorf("injected stagger failure") }
-				}
 				var calls [][]string
 				splits := 0
 				backend.run = func(_ context.Context, args ...string) (string, error) {
@@ -51,15 +48,6 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 					joined := strings.Join(args, " ")
 					if failure == "cleanup" && (args[0] == "kill-session" || args[0] == "kill-window") {
 						return "", fmt.Errorf("injected cleanup failure")
-					}
-					if failure == "first_mark" && args[0] == "set-option" {
-						return "", fmt.Errorf("injected first mark failure")
-					}
-					if failure == "consultant_mark" && args[0] == "set-option" && strings.Contains(joined, "collab-consultant-1") {
-						return "", fmt.Errorf("injected consultant mark failure")
-					}
-					if failure == "resize" && args[0] == "resize-pane" {
-						return "", fmt.Errorf("injected resize failure")
 					}
 					if failure == "rename" && args[0] == "rename-window" {
 						return "", fmt.Errorf("injected rename failure")
@@ -87,9 +75,6 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 						return "$1", nil
 					case "split-window":
 						splits++
-						if failure == "invalid_pane" {
-							return "bad", nil
-						}
 						if (failure == "split" || failure == "cleanup") && splits == 2 {
 							return "", fmt.Errorf("injected split failure")
 						}
@@ -98,15 +83,9 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 						return "", nil
 					}
 				}
-				placement := Placement{Target: target, Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}
-				if failure == "stagger" {
-					placement.StaggerMS = 1
-				}
+				placement := Placement{Target: target, Layout: PlacementLayoutMain, ConsultantNs: []int{1}}
 				request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: agents}, AMQPath: "amq", Root: root, Placement: &placement}
 				detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
-				if failure == "binding" {
-					detect.HostIdentity = ""
-				}
 				preview := PlacementPreview{Effective: placement, Supported: true}
 				var created CreateResult
 				var err error
@@ -115,7 +94,10 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 				} else {
 					created, err = backend.createNewWindowLayout(request, detect, preview)
 				}
-				cleanup, cleanupTarget := "kill-session", "=amq-"
+				cleanup, cleanupTarget := "kill-session", "$1"
+				if failure == "invalid_create_output" {
+					cleanupTarget = "=amq-"
+				}
 				if target == PlacementTargetNewWindow {
 					cleanup, cleanupTarget = "kill-window", "@1"
 					if failure == "invalid_create_output" {

@@ -237,9 +237,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 			placement = &Placement{}
 		}
 		placement.Layout = PlacementLayoutMain
-		placement.Consultant = true
 		placement.ConsultantNs = request.Config.ConsultantNs()
-		placement.ConsultantLegacy = request.Config.HasLegacyConsultant() && len(placement.ConsultantNs) > 0
 		request.Placement = placement
 	}
 	for _, agent := range request.Config.Agents {
@@ -492,20 +490,32 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	if hasJournal {
 		historyJournal = &journal
 	}
-	closed, closeErr := readConsultantClose(request.Root)
-	if closeErr != nil && len(request.Config.ConsultantNs()) > 0 {
-		return result, fmt.Errorf("numbered consultant launch is blocked by an unreadable last-close record; restore a valid record and retry: %w", closeErr)
-	}
-	if closeErr != nil {
-		closed = nil
-	}
-	mailbox, err := consultantMailboxHistory(request.Root, request.Config)
-	if err != nil {
-		return result, fmt.Errorf("read retained consultant mailboxes: %w", err)
-	}
-	request.consultantHighWater, err = reconcileConsultantHighWater(request.Config, historyBinding, historyJournal, closed, mailbox)
-	if err != nil {
-		return result, err
+	if request.Config.HasConsultants() {
+		closed, closeErr := readConsultantClose(request.Root)
+		if closeErr != nil {
+			markPlannedAgents(&result, planned, 6, "consultant_close_record_unreadable")
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "consultant_close_record_unreadable"
+			result.Detail, result.Remedy = closeErr.Error(), "repair the session's last-close.json, then retry"
+			return result, nil
+		}
+		mailbox, mailboxErr := consultantMailboxHistory(request.Root, request.Config)
+		if mailboxErr != nil {
+			markPlannedAgents(&result, planned, 6, "consultant_mailbox_history_unreadable")
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "consultant_mailbox_history_unreadable"
+			result.Detail, result.Remedy = mailboxErr.Error(), "make the session agents directory readable, then retry"
+			return result, nil
+		}
+		request.consultantHighWater, err = reconcileConsultantHighWater(request.Config, historyBinding, historyJournal, closed, mailbox)
+		var issuedErr *consultantAlreadyIssuedError
+		if errors.As(err, &issuedErr) {
+			markPlannedAgents(&result, planned, 6, "consultant_n_already_issued")
+			result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "consultant_n_already_issued"
+			result.Remedy = issuedErr.Error()
+			return result, nil
+		}
+		if err != nil {
+			return result, err
+		}
 	}
 	if hasBinding && binding.Backend == LauncherTMux {
 		if pendingHandle, pendingErr := unresolvedFreshSeatReplace(request.Root, binding, ""); pendingErr != nil {
@@ -821,9 +831,7 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 	}
 	if create.Outcome == OutcomeCreated {
 		create.Binding.ConsultantHighWater = request.consultantHighWater
-		create.Binding.Placement.Effective.Consultant = request.Config.HasConsultants()
 		create.Binding.Placement.Effective.ConsultantNs = request.Config.ConsultantNs()
-		create.Binding.Placement.Effective.ConsultantLegacy = request.Config.HasLegacyConsultant() && len(create.Binding.Placement.Effective.ConsultantNs) > 0
 	}
 	result.Outcome, result.Commands = create.Outcome, create.Commands
 	if create.Outcome == OutcomeUnsupported {
