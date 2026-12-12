@@ -177,6 +177,10 @@ func TestPermissionHookAppliesBuzzOption(t *testing.T) {
 	if !req.Complete {
 		t.Fatal("an uncut Bash dialog is not marked complete")
 	}
+	wantPromptID := dialog.ClaudePromptID("s-1", "", "Bash", "", json.RawMessage(`{"command":"rm -rf node_modules","description":"Remove node_modules"}`))
+	if !dialog.ValidPromptID(req.PromptID) || req.PromptID != wantPromptID || req.ID == req.PromptID {
+		t.Fatalf("prompt_id = %q (dialog id = %q); want distinct canonical UUID %q", req.PromptID, req.ID, wantPromptID)
+	}
 	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: req.ID, Option: 2, By: dialog.ByBuzz}); err != nil {
 		t.Fatal(err)
 	}

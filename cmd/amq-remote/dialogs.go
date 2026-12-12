@@ -20,10 +20,15 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 )
 
-const maxOpenDialogRows = 64
+const (
+	maxOpenDialogRows     = 64
+	maxOpenBindingsScan   = 256
+	maxOpenRequestsPerDir = 256
+)
 
 type openDialogRow struct {
 	ID          string    `json:"id"`
+	PromptID    string    `json:"prompt_id,omitempty"`
 	Binding     string    `json:"binding"`
 	Root        string    `json:"root"`
 	Handle      string    `json:"handle"`
@@ -35,9 +40,10 @@ type openDialogRow struct {
 }
 
 type openDialogReport struct {
-	Schema  string          `json:"schema"`
-	Machine string          `json:"machine"`
-	Dialogs []openDialogRow `json:"dialogs"`
+	Schema    string          `json:"schema"`
+	Machine   string          `json:"machine"`
+	Truncated bool            `json:"truncated,omitempty"`
+	Dialogs   []openDialogRow `json:"dialogs"`
 }
 
 type dialogTool struct {
@@ -128,6 +134,13 @@ func openRemoteDialogs(now time.Time) (openDialogReport, error) {
 		}
 		return openDialogReport{}, err
 	}
+	slices.SortFunc(all, func(a, b binding.Binding) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	if len(all) > maxOpenBindingsScan {
+		report.Truncated = true
+		all = all[:maxOpenBindingsScan]
+	}
 	codexes := newCodexView()
 	rows := make([]openDialogRow, 0, min(len(all), maxOpenDialogRows))
 	for _, b := range all {
@@ -151,45 +164,43 @@ func openRemoteDialogs(now time.Time) (openDialogReport, error) {
 		if err != nil {
 			continue
 		}
-		reqs, err := dialog.Requests(dir)
+		answerable := func(r dialog.Request) bool { return dialog.AnswerHint(r) != "" }
+		remaining := maxOpenDialogRows - len(rows)
+		if remaining <= 0 {
+			// Probe at most 1 open posted answerable dialog to record overflow accurately.
+			extra, dirTrunc, _ := dialog.OpenRequestsBounded(dir, func(id string) bool {
+				return machineagent.DialogPosted(b.Name, id)
+			}, answerable, 1, maxOpenRequestsPerDir)
+			if dirTrunc || len(extra) > 0 {
+				report.Truncated = true
+				break
+			}
+			continue
+		}
+		reqs, dirTrunc, err := dialog.OpenRequestsBounded(dir, func(id string) bool {
+			return machineagent.DialogPosted(b.Name, id)
+		}, answerable, remaining, maxOpenRequestsPerDir)
 		if err != nil {
 			continue
 		}
+		if dirTrunc {
+			report.Truncated = true
+		}
 		root := canonicalDialogRoot(b.Root)
 		for _, r := range reqs {
-			phase, _, _, _, err := dialog.Lookup(dir, r.ID)
-			if err != nil || phase != dialog.PhaseOpen {
-				continue
-			}
-			if !machineagent.DialogPosted(b.Name, r.ID) {
-				continue
-			}
-			hint := dialog.AnswerHint(r)
-			if hint == "" {
-				continue
-			}
 			rows = append(rows, openDialogRow{
 				ID:          r.ID,
+				PromptID:    r.PromptID,
 				Binding:     b.Name,
 				Root:        root,
 				Handle:      b.Handle,
 				Harness:     b.Harness,
 				Tool:        r.Tool,
 				ChannelName: ch.Name,
-				AnswerHint:  hint,
+				AnswerHint:  dialog.AnswerHint(r),
 				OpenedAt:    r.OpenedAt.UTC(),
 			})
 		}
-	}
-	slices.SortFunc(rows, func(a, b openDialogRow) int {
-		return cmp.Or(
-			cmp.Compare(a.Binding, b.Binding),
-			a.OpenedAt.Compare(b.OpenedAt),
-			cmp.Compare(a.ID, b.ID),
-		)
-	})
-	if len(rows) > maxOpenDialogRows {
-		rows = rows[:maxOpenDialogRows]
 	}
 	report.Dialogs = rows
 	return report, nil

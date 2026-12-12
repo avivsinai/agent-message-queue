@@ -10,6 +10,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/dialogguard"
 	"github.com/avivsinai/agent-message-queue/internal/harness"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // The dialog facts doctor --ops reports per agent, read through the same
@@ -137,6 +138,9 @@ type opsAgentDialog struct {
 	// What is the tool name, the pi prompt kind or the agy kind; empty
 	// when the marker names none.
 	What string `json:"what,omitempty"`
+	// PromptID is the waiting marker's lowercase canonical RFC 4122 UUID
+	// prompt_id, when present and valid.
+	PromptID string `json:"prompt_id,omitempty"`
 }
 
 // dialogAssessed says whether this harness's dialog state is measured at
@@ -238,7 +242,7 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 		} else if t, err := time.Parse(time.RFC3339, marker.OpenedAt); err == nil {
 			openedAt = t
 		}
-		sum := &dialogWait{openedAt: openedAt, harness: marker.Harness, what: dialogWhat(marker)}
+		sum := &dialogWait{openedAt: openedAt, harness: marker.Harness, what: dialogWhat(marker), promptID: markerPromptID(marker)}
 		if sum.harness == "" {
 			sum.harness = identityHarness
 		}
@@ -296,11 +300,21 @@ func agentDialogState(root, handle, identityHarness string, now time.Time) opsAg
 	return opsAgentDialog{State: dialogStateNone, Harness: identityHarness}
 }
 
+// markerPromptID returns the waiting marker's validated lowercase RFC 4122
+// UUID prompt_id, or "".
+func markerPromptID(marker wakeDialogMarker) string {
+	if dialog.ValidPromptID(marker.PromptID) {
+		return marker.PromptID
+	}
+	return ""
+}
+
 // dialogWait is one waiting prompt marker.
 type dialogWait struct {
 	openedAt time.Time
 	harness  string
 	what     string
+	promptID string
 }
 
 // report renders the wait as the doctor dialog object.
@@ -310,6 +324,7 @@ func (w *dialogWait) report(state string, now time.Time) opsAgentDialog {
 		OpenedAt: w.openedAt.UTC().Format(time.RFC3339),
 		Harness:  w.harness,
 		What:     w.what,
+		PromptID: w.promptID,
 	}
 	age := now.Sub(w.openedAt).Seconds()
 	if age < 0 {

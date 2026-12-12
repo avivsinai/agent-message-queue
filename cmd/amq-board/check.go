@@ -221,10 +221,12 @@ func floorRemoteOpenDialogs(env board.Env) func(context.Context) ([]board.Remote
 			return nil, nil
 		}
 		var doc struct {
-			Schema  string `json:"schema"`
-			Machine string `json:"machine"`
-			Dialogs []struct {
+			Schema    string `json:"schema"`
+			Machine   string `json:"machine"`
+			Truncated bool   `json:"truncated"`
+			Dialogs   []struct {
 				ID          string `json:"id"`
+				PromptID    string `json:"prompt_id"`
 				Root        string `json:"root"`
 				Handle      string `json:"handle"`
 				Tool        string `json:"tool"`
@@ -232,13 +234,14 @@ func floorRemoteOpenDialogs(env board.Env) func(context.Context) ([]board.Remote
 				AnswerHint  string `json:"answer_hint"`
 			} `json:"dialogs"`
 		}
-		if json.Unmarshal(raw, &doc) != nil || doc.Schema != "amq/remote-open-dialogs/v1" || doc.Machine != "running" {
+		if json.Unmarshal(raw, &doc) != nil || doc.Schema != "amq/remote-open-dialogs/v1" || doc.Machine != "running" || doc.Truncated {
 			return nil, nil
 		}
 		out := make([]board.RemoteOpenDialog, 0, len(doc.Dialogs))
 		for _, d := range doc.Dialogs {
 			out = append(out, board.RemoteOpenDialog{
 				ID:          d.ID,
+				PromptID:    d.PromptID,
 				Root:        d.Root,
 				Handle:      d.Handle,
 				Tool:        d.Tool,

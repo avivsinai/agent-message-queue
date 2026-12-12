@@ -152,7 +152,7 @@ type Problem struct {
 	// retains a fuller list than the short message body should carry.
 	noticeText       string
 	dialogWhat       string
-	dialogID         string
+	promptID         string
 	readyTitle       string
 	readyWait        time.Duration
 	seatNudge        string
@@ -210,7 +210,7 @@ func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
 	if st.Session != "" {
 		seat = st.Session + "/" + seat
 	}
-	p := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, dialogWhat: d.What, dialogID: d.DialogID}
+	p := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, dialogWhat: d.What, promptID: d.PromptID}
 	if d.OpenedAt.IsZero() {
 		if d.State == "open" {
 			return Problem{}, false

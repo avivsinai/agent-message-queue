@@ -229,8 +229,8 @@ type SeatDialog struct {
 	// What names the tool or prompt kind; empty when the marker names
 	// none. No marker carries command text.
 	What string `json:"what,omitempty"`
-	// DialogID carries the exact remote dialog ID (d-<32hex>) when known.
-	DialogID string `json:"dialog_id,omitempty"`
+	// PromptID carries the shared lowercase RFC 4122 UUID prompt_id when known.
+	PromptID string `json:"prompt_id,omitempty"`
 }
 
 // StationWake is the seat's wake as presence and doctor report it.
@@ -477,7 +477,7 @@ func newStation(m *Model, a RosterAgent, ownsWork bool, observed time.Time, cfg 
 	// A seat with a dialog on record is never folded out as dormant: an
 	// open or unconfirmed prompt is a station by itself.
 	if a.Dialog != nil {
-		d := &SeatDialog{State: a.Dialog.State, What: a.Dialog.What}
+		d := &SeatDialog{State: a.Dialog.State, What: a.Dialog.What, PromptID: a.Dialog.PromptID}
 		if a.Dialog.OpenedAt != "" {
 			if t, err := time.Parse(time.RFC3339, a.Dialog.OpenedAt); err == nil {
 				d.OpenedAt = t

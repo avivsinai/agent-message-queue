@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // retainDialogIncidents carries a formerly notified prompt marker only while
@@ -147,14 +148,13 @@ func dialogBaseIncident(incident string) string {
 // amq-remote for notice-time owner guidance. It carries no prompt text.
 type RemoteOpenDialog struct {
 	ID          string
+	PromptID    string
 	Root        string
 	Handle      string
 	Tool        string
 	ChannelName string
 	AnswerHint  string
 }
-
-var remoteDialogIDRe = regexp.MustCompile(`^d-[0-9a-f]{32}$`)
 
 func dialogLocateCommand(st Station) string {
 	if !validHandle(st.Handle) {
@@ -178,7 +178,7 @@ func dialogInspectionNotice(text string, st Station) string {
 func dialogOwnerRemoteNotice(text string, st Station, remote RemoteOpenDialog) string {
 	channel := sanitizeRemoteDialogField(remote.ChannelName)
 	hint := sanitizeRemoteDialogField(remote.AnswerHint)
-	if channel == "" || hint == "" || !remoteDialogIDRe.MatchString(remote.ID) {
+	if channel == "" || hint == "" || !dialog.ValidDialogID(remote.ID) {
 		return dialogInspectionNotice(text, st)
 	}
 	remoteLine := fmt.Sprintf("answer in Buzz channel %q (dialog %s): %s", channel, remote.ID, hint)
@@ -226,10 +226,14 @@ func canonicalBoardPath(path string) string {
 
 // matchRemoteOpenDialog joins one floor dialog problem to an open, posted,
 // answerable remote dialog by exact seat identity (baseRoot, session, handle)
-// and dialog_id when known. Multiple candidate dialogs without a dialog_id
-// match fail closed rather than guessing by timestamp.
+// and exact lowercase RFC 4122 UUID prompt_id. Missing, unknown, mismatched, or
+// ambiguous identities fail closed even when only one dialog is open for that
+// seat.
 func matchRemoteOpenDialog(dialogs []RemoteOpenDialog, baseRoot string, problem Problem) (RemoteOpenDialog, bool) {
 	if len(dialogs) == 0 || baseRoot == "" || problem.ambiguousSession || !validHandle(problem.Handle) {
+		return RemoteOpenDialog{}, false
+	}
+	if !dialog.ValidPromptID(problem.promptID) {
 		return RemoteOpenDialog{}, false
 	}
 	seatRoot := baseRoot
@@ -240,32 +244,23 @@ func matchRemoteOpenDialog(dialogs []RemoteOpenDialog, baseRoot string, problem 
 		seatRoot = filepath.Join(baseRoot, problem.Session)
 	}
 	wantRoot := canonicalBoardPath(seatRoot)
-	var seatMatches []RemoteOpenDialog
+	var matches []RemoteOpenDialog
 	for _, d := range dialogs {
-		if !remoteDialogIDRe.MatchString(d.ID) || d.Handle != problem.Handle || canonicalBoardPath(d.Root) != wantRoot {
+		if !dialog.ValidDialogID(d.ID) || d.PromptID != problem.promptID || d.Handle != problem.Handle || canonicalBoardPath(d.Root) != wantRoot {
 			continue
 		}
 		if sanitizeRemoteDialogField(d.ChannelName) == "" || sanitizeRemoteDialogField(d.AnswerHint) == "" {
 			continue
 		}
-		if problem.dialogID != "" {
-			if d.ID != problem.dialogID {
-				continue
-			}
-			if problem.dialogWhat != "" && d.Tool != "" && d.Tool != problem.dialogWhat {
-				return RemoteOpenDialog{}, false
-			}
-			return d, true
+		if problem.dialogWhat != "" && d.Tool != "" && d.Tool != problem.dialogWhat {
+			continue
 		}
-		seatMatches = append(seatMatches, d)
+		matches = append(matches, d)
 	}
-	if len(seatMatches) != 1 {
+	if len(matches) != 1 {
 		return RemoteOpenDialog{}, false
 	}
-	if problem.dialogWhat != "" && seatMatches[0].Tool != "" && seatMatches[0].Tool != problem.dialogWhat {
-		return RemoteOpenDialog{}, false
-	}
-	return seatMatches[0], true
+	return matches[0], true
 }
 
 // lostDialogCandidate keeps ordinary commits off the ledger and usage joins.

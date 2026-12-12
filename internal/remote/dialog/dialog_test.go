@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 
@@ -157,5 +158,75 @@ func TestOpenRequestIDsListsTheDirectoryPlainly(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "requests"), 0o700) })
 	if _, err := OpenRequestIDs("alpha"); err == nil {
 		t.Fatal("an unreadable directory returned no error")
+	}
+}
+
+// Regression for PR #2346 review finding 2: AnswerHint must advertise denial
+// only when a real Deny option exists, matching ParseAnswer.
+func TestAnswerHintMatchesParseAnswer(t *testing.T) {
+	noDeny := Request{
+		ID: NewID(),
+		Options: []Option{
+			{N: 1, Label: "Blue", Value: "blue"},
+			{N: 2, Label: "Red", Value: "red"},
+		},
+	}
+	if hint := AnswerHint(noDeny); strings.Contains(hint, "/ no") || strings.Contains(hint, "❌") {
+		t.Fatalf("AnswerHint advertised denial without a Deny option: %q", hint)
+	}
+	if _, ok := ParseAnswer(noDeny, "no"); ok {
+		t.Fatal("ParseAnswer accepted 'no' without a Deny option")
+	}
+	if _, ok := ParseAnswer(noDeny, "yes"); !ok {
+		t.Fatal("ParseAnswer rejected 'yes' for unscoped first option")
+	}
+
+	withDeny := Request{
+		ID: NewID(),
+		Options: []Option{
+			{N: 1, Label: "Allow once", Value: "allow", Scope: ScopeOnce},
+			{N: 2, Label: "Deny", Value: "deny", Deny: true},
+		},
+	}
+	if hint := AnswerHint(withDeny); hint != "React ✅ = 1, ❌ = Deny, or reply a number / yes / no" {
+		t.Fatalf("AnswerHint(withDeny) = %q", hint)
+	}
+	if _, ok := ParseAnswer(withDeny, "no"); !ok {
+		t.Fatal("ParseAnswer rejected 'no' with a Deny option")
+	}
+}
+
+// Regression for PR #2346 review finding 3: OpenRequestsBounded skips resolved,
+// answered, and unposted requests and reports overflow without reading past maxRead.
+func TestOpenRequestsBoundedSkipsClosedAndReportsOverflow(t *testing.T) {
+	t.Setenv(binding.EnvPath, filepath.Join(t.TempDir(), "binding.json"))
+	dir, err := DirFor("bounded")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opened := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	makeReq := func(offset time.Duration) Request {
+		r := Request{
+			ID: NewID(), Harness: "claude", Tool: "Bash", Text: "$ echo hi", OpenedAt: opened.Add(offset),
+			Options: []Option{{N: 1, Label: "Allow once", Value: "allow", Scope: ScopeOnce}},
+		}
+		if err := Open(dir, r); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	open1 := makeReq(0)
+	open2 := makeReq(time.Second)
+	resolved := makeReq(2 * time.Second)
+	if _, err := Resolve(dir, Resolved{ID: resolved.ID, Outcome: OutcomeTerminal, By: ByTerminal, At: opened}); err != nil {
+		t.Fatal(err)
+	}
+	posted := map[string]bool{open1.ID: true, open2.ID: true, resolved.ID: true}
+	reqs, truncated, err := OpenRequestsBounded(dir, func(id string) bool { return posted[id] }, nil, 1, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reqs) != 1 || !truncated {
+		t.Fatalf("bounded = len %d truncated=%v; want len 1 truncated=true", len(reqs), truncated)
 	}
 }

@@ -272,6 +272,7 @@ func (h permissionHook) run(stdin io.Reader, stdout io.Writer, done <-chan struc
 		FreeText: isQuestion,
 		Text:     text, Complete: complete, Options: options,
 		OpenedAt: opened.UTC(), PID: os.Getpid(),
+		PromptID: dialog.ClaudePromptID(in.SessionID, in.AgentID, in.ToolName, in.ToolUseID, in.ToolInput),
 	}
 	// Claude signals no terminal approve: the transcript that records the
 	// call is the proof, so the watch starts before the request is visible.

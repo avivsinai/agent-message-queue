@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"golang.org/x/sys/unix"
 )
 
@@ -34,10 +35,11 @@ type wakeDialogHookInput struct {
 	SessionID      string `json:"session_id"`
 	ConversationID string `json:"conversation_id"`
 	cursorReceiver bool
-	Tool           string `json:"tool_name"`
-	ToolUseID      string `json:"tool_use_id"`
-	TranscriptPath string `json:"transcript_path"`
-	Cwd            string `json:"cwd"`
+	Tool           string          `json:"tool_name"`
+	ToolUseID      string          `json:"tool_use_id"`
+	ToolInput      json.RawMessage `json:"tool_input"`
+	TranscriptPath string          `json:"transcript_path"`
+	Cwd            string          `json:"cwd"`
 	// AgentID and AgentType name the subagent a Claude Code or Codex hook
 	// fires in; both are absent on the main thread.
 	AgentID             string `json:"agent_id"`
@@ -71,6 +73,9 @@ type wakeDialogMarker struct {
 	Cwd       string `json:"cwd,omitempty"`
 	Tool      string `json:"tool,omitempty"`
 	ToolUseID string `json:"tool_use_id,omitempty"`
+	// PromptID carries a lowercase canonical RFC 4122 UUID shared between the
+	// wake dialog marker and the remote dialog request for the same prompt.
+	PromptID string `json:"prompt_id,omitempty"`
 	// TranscriptPath is the Claude Code session transcript the wake reads
 	// for proof that Esc or a deny closed the tool call's dialog.
 	TranscriptPath string `json:"transcript_path,omitempty"`
@@ -440,11 +445,16 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 // a PostToolUse of a call Claude Code allowed without asking, with the same
 // tool and input, would close a dialog that still shows.
 func writeWakeDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookInput) error {
+	var promptID string
+	if in.Event == "PermissionRequest" {
+		promptID = dialog.ClaudePromptID(in.SessionID, in.AgentID, in.Tool, in.ToolUseID, in.ToolInput)
+	}
 	raw, err := json.Marshal(wakeDialogMarker{
 		Schema:              1,
 		Event:               in.Event,
 		Tool:                in.Tool,
 		ToolUseID:           in.ToolUseID,
+		PromptID:            promptID,
 		TranscriptPath:      in.TranscriptPath,
 		AgentID:             in.AgentID,
 		AgentTranscriptPath: in.AgentTranscriptPath,

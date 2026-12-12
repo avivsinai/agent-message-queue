@@ -211,6 +211,11 @@ func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
 	}
 }
 
+// Regression for agent-message-queue-c27z and PR #2346 review finding 1:
+// exercises RosterDialog.PromptID through Snapshot -> ProjectCheck -> Notify,
+// requiring exact (root, session, handle, prompt_id) match for user only and
+// keeping locate-seat on missing or mismatched marker prompt_ids even when a
+// single posted dialog exists for the same seat.
 func TestNotifyDialogOffersPostedRemoteAnswerToOwnerOnly(t *testing.T) {
 	store := noticeStore(t)
 	plan, runner := noticeTestPlan(t, store)
@@ -218,62 +223,106 @@ func TestNotifyDialogOffersPostedRemoteAnswerToOwnerOnly(t *testing.T) {
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
 	plan.Config.DialogWait = 10 * time.Minute
 
-	opened := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	at := time.Now().UTC().Truncate(time.Second)
+	opened := at.Add(-15 * time.Minute)
 	seatRoot := filepath.Join(store.BaseRoot, "s1")
 	dialogID := "d-0123456789abcdef0123456789abcdef"
-	otherID := "d-fedcba9876543210fedcba9876543210"
+	promptID := "550e8400-e29b-41d4-a716-446655440000"
+	otherPromptID := "660e8400-e29b-41d4-a716-446655440000"
 	answerHint := "React ✅ = 1, ❌ = Deny, or reply a number / yes / no"
 
-	// 1. Posted open dialog matching (root, session, handle): owner gets Buzz
-	// channel and answer hint; lead gets only --locate-seat (no channel leak).
-	at := opened.Add(15 * time.Minute)
-	plan.Now = func() time.Time { return at }
-	plan.Projected = func(_ Snapshot, now time.Time) Model {
-		return Model{Schema: Schema, Generation: 1, PublishedAt: now, GeneratedAt: now,
-			Stations: []Station{{Session: "s1", Handle: "worker", State: StationDialog,
-				Dialog: &SeatDialog{State: "open", What: "Bash", DialogID: dialogID, OpenedAt: opened}}}}
+	initial, err := store.ReadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishDialog := func(now time.Time, dlg *RosterDialog) {
+		a := Acquisition{
+			ProjectID: initial.ProjectID,
+			Input: Input{
+				Now: now,
+				Results: []NamedResult{{
+					Name: "amq",
+					Result: Result{
+						Status:     StatusOK,
+						ObservedAt: now,
+						AMQ:        &AMQContext{BaseRoot: store.BaseRoot, Sessions: []SessionInfo{{Name: "s1"}}},
+						Roster: []RosterEntry{
+							{Session: "s1", Handle: "floor", ValidHandle: true},
+							{Session: "s1", Handle: "lead", ValidHandle: true},
+							{Session: "s1", Handle: "worker", ValidHandle: true, Harness: "claude", LastReadAt: opened, PresenceAt: opened, NotifierStatus: "live", Dialog: dlg},
+						},
+					},
+				}},
+			},
+		}
+		if err := store.Commit(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+		plan.Now = func() time.Time { return now }
 	}
 	plan.RemoteOpenDialogs = func(context.Context) ([]RemoteOpenDialog, error) {
 		return []RemoteOpenDialog{
-			{ID: dialogID, Root: seatRoot, Handle: "worker", Tool: "Bash", ChannelName: "worker · demo/s1 @ host", AnswerHint: answerHint},
-			{ID: otherID, Root: seatRoot, Handle: "worker", Tool: "Bash", ChannelName: "worker · demo/s1 @ host", AnswerHint: "or reply a number"},
+			{ID: dialogID, PromptID: promptID, Root: seatRoot, Handle: "worker", Tool: "Bash", ChannelName: "worker · demo/s1 @ host", AnswerHint: answerHint},
 		}, nil
 	}
-	report := Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil {
-		t.Fatalf("notify: %v, %v", report.Err, report.NoticeErr)
-	}
+
 	inspection := "`amq wake check --me worker --json --locate-seat --session s1`"
 	wantLead := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection
-	wantUser := `s1/worker waits on a prompt, 15 min; answer in Buzz channel "worker · demo/s1 @ host" (dialog ` + dialogID + `): ` + answerHint + `; or inspect the seat's terminal pane: ` + inspection + ` (Bash)`
+	wantUserRemote := `s1/worker waits on a prompt, 15 min; answer in Buzz channel "worker · demo/s1 @ host" (dialog ` + dialogID + `): ` + answerHint + `; or inspect the seat's terminal pane: ` + inspection + ` (Bash)`
+	wantUserFallback := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection + " (Bash)"
+
+	// 1. Exact (root, session, handle, prompt_id) match through store.Commit -> RosterDialog -> floor -> Notify.
+	publishDialog(at, &RosterDialog{
+		State: "open", OpenedAt: opened.Format(time.RFC3339), Harness: "claude", What: "Bash", PromptID: promptID,
+	})
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify matched: %v, %v", report.Err, report.NoticeErr)
+	}
 	var got []string
 	for _, call := range runner.calls {
 		got = append(got, call.argv[5]+" "+call.body)
 	}
-	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUser}) {
-		t.Fatalf("got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUser})
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserRemote}) {
+		t.Fatalf("matched got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserRemote})
 	}
 
-	// 2. Multiple open dialogs without a dialog_id match fail closed to locate-seat.
-	opened2 := opened.Add(2 * time.Hour)
-	at = opened2.Add(15 * time.Minute)
-	plan.Projected = func(_ Snapshot, now time.Time) Model {
-		return Model{Schema: Schema, Generation: 2, PublishedAt: now, GeneratedAt: now,
-			Stations: []Station{{Session: "s1", Handle: "worker", State: StationDialog,
-				Dialog: &SeatDialog{State: "open", What: "Bash", OpenedAt: opened2}}}}
-	}
+	// 2. Missing marker ID with ONE different posted Bash dialog on the same seat
+	// must NOT guess — user keeps locate-seat.
+	opened2 := opened.Add(time.Second)
+	publishDialog(at.Add(time.Second), &RosterDialog{
+		State: "open", OpenedAt: opened2.Format(time.RFC3339), Harness: "claude", What: "Bash",
+	})
 	before := len(runner.calls)
 	report = Notify(context.Background(), plan)
 	if report.Err != nil || report.NoticeErr != nil {
-		t.Fatalf("notify ambiguous: %v, %v", report.Err, report.NoticeErr)
+		t.Fatalf("notify missing id: %v, %v", report.Err, report.NoticeErr)
 	}
 	got = nil
 	for _, call := range runner.calls[before:] {
 		got = append(got, call.argv[5]+" "+call.body)
 	}
-	wantFallback := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection + " (Bash)"
-	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantFallback}) {
-		t.Fatalf("ambiguous fallback got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantFallback})
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserFallback}) {
+		t.Fatalf("missing-id got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserFallback})
+	}
+
+	// 3. Mismatched marker prompt_id with ONE posted Bash dialog on the same seat
+	// must keep locate-seat.
+	opened3 := opened.Add(2 * time.Second)
+	publishDialog(at.Add(2*time.Second), &RosterDialog{
+		State: "open", OpenedAt: opened3.Format(time.RFC3339), Harness: "claude", What: "Bash", PromptID: otherPromptID,
+	})
+	before = len(runner.calls)
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify mismatched id: %v, %v", report.Err, report.NoticeErr)
+	}
+	got = nil
+	for _, call := range runner.calls[before:] {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserFallback}) {
+		t.Fatalf("mismatched-id got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserFallback})
 	}
 }
 

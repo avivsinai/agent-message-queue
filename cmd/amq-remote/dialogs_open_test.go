@@ -92,9 +92,11 @@ func TestDialogsOpenListsPostedAnswerableDialogsReadOnly(t *testing.T) {
 	}
 
 	opened := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC)
+	wantPromptID := "550e8400-e29b-41d4-a716-446655440000"
 	// 1. Open, posted, answerable Bash dialog -> must be included without prompt text.
 	wantReq := dialog.Request{
 		ID:       dialog.NewID(),
+		PromptID: wantPromptID,
 		Harness:  "claude",
 		Tool:     "Bash",
 		Text:     "SECRET_TOKEN_MUST_NOT_APPEAR",
@@ -158,7 +160,7 @@ func TestDialogsOpenListsPostedAnswerableDialogsReadOnly(t *testing.T) {
 		t.Fatalf("dialogs = %+v; want exactly 1 open posted answerable dialog", got.Dialogs)
 	}
 	d := got.Dialogs[0]
-	if d.ID != wantReq.ID || d.Binding != live.Name || d.Root != canonicalDialogRoot(seatRoot) || d.Handle != "claude" || d.Tool != "Bash" {
+	if d.ID != wantReq.ID || d.PromptID != wantPromptID || d.Binding != live.Name || d.Root != canonicalDialogRoot(seatRoot) || d.Handle != "claude" || d.Tool != "Bash" {
 		t.Fatalf("dialog identity = %+v", d)
 	}
 	if d.ChannelName != "claude · proj/session1 @ box" {
