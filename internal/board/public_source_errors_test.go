@@ -37,6 +37,36 @@ func TestPublicFixedReasonAllowlistRoundTrips(t *testing.T) {
 	}
 }
 
+func TestBeadCommandDatabaseReasonPublicFaces(t *testing.T) {
+	const reason = "beads command directory does not resolve to the acquired database"
+	state := Snapshot{Input: Input{Results: []NamedResult{{Name: "beads", Result: Result{Status: StatusDegraded, ReadFailed: true, Detail: reason}}}}}
+	model := publicErrorSnapshot(state).Project(DefaultConfig(), time.Now(), "test")
+	if len(model.Sources) != 1 || model.Sources[0].Detail != reason {
+		t.Fatalf("public sources = %+v, want the fixed Beads reason", model.Sources)
+	}
+	raw, err := json.Marshal(model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text, page bytes.Buffer
+	if err := WriteViewText(&text, model, "sources"); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteHTML(&page, model, ""); err != nil {
+		t.Fatal(err)
+	}
+	for face, data := range map[string]string{"json": string(raw), "text": text.String(), "html": page.String()} {
+		if !strings.Contains(data, reason) {
+			t.Errorf("%s does not show the fixed Beads reason", face)
+		}
+	}
+	for _, detail := range []string{reason + ": /private/beads.db", "/private/beads.db"} {
+		if got := PublicSourceDetail("beads", detail); got != genericSourceFailure {
+			t.Errorf("PublicSourceDetail(%q) = %q, want %q", detail, got, genericSourceFailure)
+		}
+	}
+}
+
 func TestPublicErrorSnapshotRejectsNearMissAllowlistValues(t *testing.T) {
 	const home = "/private/claude"
 	state := Snapshot{Input: Input{Results: []NamedResult{
