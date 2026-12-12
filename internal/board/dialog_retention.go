@@ -7,10 +7,10 @@ import (
 )
 
 // retainDialogIncidents carries a formerly notified prompt marker only while
-// the exact seat has no usage, sent-mail, or drain fact newer than its open.
+// the exact seat has no usage, sent-mail, or drain fact newer than its loss.
 // Marker disappearance is not activity. Retained markers are unconfirmed:
 // they preserve recovery evidence, never proof that the prompt is still open.
-func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []RosterEntry, delivered map[deliveredEntry]time.Time) {
+func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []RosterEntry, delivered map[deliveredEntry]time.Time, lostAt time.Time) {
 	current := make(map[string]int, len(next))
 	for i := range next {
 		current[next[i].Session+"\x00"+next[i].Handle] = i
@@ -22,7 +22,14 @@ func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []Rost
 			continue
 		}
 		opened, err := time.Parse(time.RFC3339, old.Dialog.OpenedAt)
-		if err != nil || opened.IsZero() || seatActivityAfter(usage, next[j], opened) {
+		if err != nil || opened.IsZero() {
+			continue
+		}
+		lost := old.DialogLostAt
+		if lost.IsZero() {
+			lost = lostAt
+		}
+		if seatActivityAfter(usage, next[j], lost) {
 			continue
 		}
 		problem := Problem{Kind: ProblemSeatWaitsOnDialog, Session: old.Session, Handle: old.Handle, CardID: opened.UTC().Format(time.RFC3339)}
@@ -35,6 +42,7 @@ func retainDialogIncidents(previous []RosterEntry, usage *UsageView, next []Rost
 		marker.AgeSeconds = 0
 		next[j].Dialog = &marker
 		next[j].RetainedDialog = true
+		next[j].DialogLostAt = lost
 	}
 }
 
@@ -72,7 +80,7 @@ func incidentDelivered(delivered map[deliveredEntry]time.Time, incident string) 
 // retainedDialogNotice reconstructs a notified marker when an older snapshot
 // already dropped it. A newer snapshot records the marker at acquisition;
 // this read-only join keeps the existing daemon's next check recoverable.
-func retainedDialogNotice(entry deliveredEntry, session string, model Model) (Problem, time.Time, bool) {
+func retainedDialogNotice(entry deliveredEntry, deliveredAt time.Time, session string, model Model) (Problem, time.Time, bool) {
 	if entry.To != reservedHuman || entry.Session != session {
 		return Problem{}, time.Time{}, false
 	}
@@ -84,8 +92,15 @@ func retainedDialogNotice(entry deliveredEntry, session string, model Model) (Pr
 	if err != nil {
 		return Problem{}, time.Time{}, false
 	}
+	// Legacy history proves only that the marker was still present at the
+	// first delivery. Reminder history cannot move that recovery bound.
+	activityBound := opened
+	base, _ := json.Marshal(parts)
+	if entry.Incident == string(base) && deliveredAt.After(activityBound) {
+		activityBound = deliveredAt
+	}
 	for _, st := range model.Stations {
-		if st.Session == parts[1] && st.Handle == parts[2] && (st.Dialog == nil || st.Dialog.State != "open" && st.Dialog.State != "unconfirmed") && !stationActivityAfter(st, opened) {
+		if st.Session == parts[1] && st.Handle == parts[2] && (st.Dialog == nil || st.Dialog.State != "open" && st.Dialog.State != "unconfirmed") && !stationActivityAfter(st, activityBound) {
 			st.Dialog = &SeatDialog{State: "unconfirmed", OpenedAt: opened}
 			problem, ok := st.waitingDialogProblem(model.GeneratedAt)
 			return problem, opened, ok

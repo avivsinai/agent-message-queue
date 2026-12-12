@@ -1733,7 +1733,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					continue
 				}
 				a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
-				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered)
+				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered, a.Input.Results[i].Result.ObservedAt)
 			}
 		}
 		state.Input = a.Input
