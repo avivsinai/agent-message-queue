@@ -995,7 +995,10 @@ The file holds the seat, the conversation and the retry/error times,
 not provider error text or message content.
 A crash between send and record may repeat one attempt.
 
-PR checks use fetched GitHub fields, not PR prose or AMQ review messages.
+PR check, mergeable, and `reviewDecision` fields come from fetched GitHub
+data, not PR prose. AMQ review verdicts (GO, hold, changes-requested) supply
+the exact-head fleet approval and suppression described below; they are read
+from AMQ review messages, not from GitHub.
 `pr_ready_to_merge` and `pr_ci_failed` have one incident per repo, PR, and
 head. Merge readiness needs a green rollup, MERGEABLE state, and linked work,
 plus approval on the current head: either the GitHub `reviewDecision` is
@@ -1004,8 +1007,10 @@ changes-requested verdict suppresses readiness until a later GO on that head.
 A new head gets
 a new incident; approval on old work is not reused. GitHub authors use one
 account for their own seats' PRs and reviews, so those usually show no
-recorded approval. Green work then gets `pr_green_needs_approval`, with the
-decision state and lead action, instead of claiming readiness.
+recorded approval. When there is no GitHub APPROVED and no exact-head AMQ GO,
+green work then gets `pr_green_needs_approval`, with the decision state and a
+request for the exact-head reviewer to assess approval before the authorized
+merger acts, instead of claiming readiness.
 
 Red CI names the failed check and its HTTPS URL. Its assigned bead agent is
 the builder, not the forge login. The builder gets the first notice, with
@@ -1028,8 +1033,9 @@ write `exact-head review by \`seat\`` (or `re-check by \`seat\``) in the
 review body. An exact-head review with that attribution counts as review
 routing evidence, names the seat and its commit, and suppresses
 `pr_unreviewed`. An unattributed author comment does not count as a review.
-This convention never changes GitHub `reviewDecision`, approval or merge
-readiness; those still require GitHub's independent approval.
+This convention never changes GitHub `reviewDecision` or approval. It also
+does not by itself make a PR merge-ready: readiness still requires GitHub
+APPROVED or an exact-head AMQ GO, not a GitHub review-body comment.
 
 To request reviews for unassigned contributor PRs, set a route in the user's
 `~/.amq/board.json` (one lowercase repository name per entry):
