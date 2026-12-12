@@ -254,6 +254,7 @@ func TestModelsCommandReadsPublishedHistory(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(configDir, board.ConfigFile), []byte(`{"usage":{"enabled":true}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	beforeHome := modelCostTree(t, configDir)
 	t.Chdir(fixture.projectDir)
 	code := 0
 	output := captureTestStdout(t, func() {
@@ -272,8 +273,8 @@ func TestModelsCommandReadsPublishedHistory(t *testing.T) {
 		t.Fatalf("models command report = %s", output)
 	}
 
-	if _, err := os.Lstat(filepath.Join(configDir, "usage", "history-v1")); !os.IsNotExist(err) {
-		t.Fatalf("models read created history state: %v", err)
+	if afterHome := modelCostTree(t, configDir); !reflect.DeepEqual(afterHome, beforeHome) {
+		t.Fatalf("models read changed HOME/.amq: before=%v after=%v", beforeHome, afterHome)
 	}
 
 	if err := os.MkdirAll(filepath.Join(fixture.projectDir, ".amq"), 0o700); err != nil {

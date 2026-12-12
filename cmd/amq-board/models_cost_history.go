@@ -16,11 +16,7 @@ type modelCostHistory struct {
 
 // readModelCostHistory reads only the durable local index, compact response
 // records, and journal. It never collects transcripts or writes history state.
-func readModelCostHistory(store edge.HistoryPersistence, prices boardusage.Prices, merger *boardusage.HistoryMerger) (modelCostHistory, error) {
-	return readModelCostHistoryFiltered(store, prices, merger, nil)
-}
-
-func readModelCostHistoryFiltered(store edge.HistoryPersistence, prices boardusage.Prices, merger *boardusage.HistoryMerger, filter *boardusage.HistoryResponseFilter) (modelCostHistory, error) {
+func readModelCostHistory(store edge.HistoryPersistence, prices boardusage.Prices, merger *boardusage.HistoryMerger, filter boardusage.HistoryResponseFilter) (modelCostHistory, error) {
 	result := modelCostHistory{partial: true, merger: merger}
 	if store == nil {
 		return result, errors.New("history store unavailable")
@@ -28,13 +24,7 @@ func readModelCostHistoryFiltered(store edge.HistoryPersistence, prices boardusa
 	if result.merger == nil {
 		result.merger = boardusage.NewHistoryMerger(store)
 	}
-	var merge boardusage.HistoryMerge
-	var err error
-	if filter == nil {
-		merge, err = result.merger.MergeReadOnly(prices)
-	} else {
-		merge, err = result.merger.MergeResponsesReadOnly(prices, *filter)
-	}
+	merge, err := result.merger.MergeResponsesReadOnly(prices, filter)
 	if err != nil {
 		return result, err
 	}
@@ -60,6 +50,6 @@ func attachModelCostHistory(state board.Snapshot, store edge.HistoryPersistence,
 	if err != nil {
 		return state.WithModelCostHistory(nil, true), merger, err
 	}
-	history, err := readModelCostHistoryFiltered(store, prices, merger, &filter)
+	history, err := readModelCostHistory(store, prices, merger, filter)
 	return state.WithModelCostHistory(history.rows, history.partial), history.merger, err
 }

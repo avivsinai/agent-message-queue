@@ -1,8 +1,6 @@
 package usage
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"math"
 	"path/filepath"
@@ -85,20 +83,11 @@ func TestHistoryMergeSelectsBeforeBucketing(t *testing.T) {
 		if winner.Counts.Cost == nil || *winner.Counts.Cost != 0.25 || winner.CostKind != "provider-billed" {
 			t.Fatalf("latest recorded cost did not follow the selected row: %+v", winner)
 		}
-		responses := merged.Responses[SessionRef{Harness: "claude", ID: "session"}]
-		if len(responses) != 1 || !responses[0].At.Equal(time.Unix(0, at).UTC()) || responses[0].Model != "claude-opus-4-6" ||
-			responses[0].Counts.Cost == nil || *responses[0].Counts.Cost != 0.25 {
-			t.Fatalf("exact selected response = %+v", responses)
-		}
-		if got := len(merged.Responses[SessionRef{Harness: "pi", ID: "other"}]); got != 2 {
-			t.Fatalf("other harness response count = %d, want two", got)
-		}
-		data, err := json.Marshal(merged)
-		if err != nil || bytes.Contains(data, []byte(`"Responses"`)) {
-			t.Fatalf("exact responses entered persisted merge JSON: %s, %v", data, err)
+		if merged.Responses != nil {
+			t.Fatal("unfiltered bucket merge retained exact responses")
 		}
 		cached, err := merger.Merge(shipped)
-		if err != nil || !cached.Stats.CacheHit || !reflect.DeepEqual(cached.Responses, merged.Responses) {
+		if err != nil || !cached.Stats.CacheHit {
 			t.Fatalf("cache = %+v, %v", cached.Stats, err)
 		}
 	}
@@ -133,6 +122,11 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
 	a := mergeRecord("/work/a.jsonl", "claude", "session-a", "claude-sonnet-4-6", 42, at, 20)
 	b := mergeRecord("/work/b.jsonl", "claude", "session-b", "claude-sonnet-4-6", 43, at, 20)
+	for i, offset := range []int64{10, 20} {
+		row := a.Rows[0]
+		row.Hash, row.At = uint64(44+i), at+offset
+		a.Rows = append(a.Rows, row)
+	}
 	for _, record := range []edge.HistoryRecord{a, b} {
 		if err := store.SaveRecord(record); err != nil {
 			t.Fatal(err)
@@ -146,21 +140,21 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	refA := SessionRef{Harness: "claude", ID: "session-a"}
 	refB := SessionRef{Harness: "claude", ID: "session-b"}
 	window := []HistoryWindow{{Since: time.Unix(0, at), Until: time.Unix(0, at+1)}}
-	first, err := merger.MergeResponses(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refA: window}})
+	first, err := merger.MergeResponsesReadOnly(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refA: window}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(first.Responses) != 1 || len(first.Responses[refA]) != 1 || len(first.Buckets) != 2 {
 		t.Fatalf("filtered responses = %#v, buckets = %d", first.Responses, len(first.Buckets))
 	}
-	second, err := merger.MergeResponses(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
+	second, err := merger.MergeResponsesReadOnly(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if second.Stats.CacheHit || len(second.Responses) != 1 || len(second.Responses[refB]) != 1 {
 		t.Fatalf("changed filter reused the wrong response cache: %#v", second)
 	}
-	cached, err := merger.MergeResponses(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
+	cached, err := merger.MergeResponsesReadOnly(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
 	if err != nil || !cached.Stats.CacheHit || len(cached.Responses[refB]) != 1 {
 		t.Fatalf("same filter did not reuse its own cache: %#v, %v", cached, err)
 	}

@@ -67,14 +67,17 @@ func modelCostTree(t *testing.T, root string) map[string]string {
 		if err != nil {
 			return err
 		}
-		if entry.IsDir() {
-			return nil
-		}
-		data, err := os.ReadFile(path)
+		rel, err := filepath.Rel(root, path)
 		if err != nil {
 			return err
 		}
-		rel, err := filepath.Rel(root, path)
+		if entry.IsDir() {
+			if rel != "." {
+				out[rel+string(os.PathSeparator)] = "directory"
+			}
+			return nil
+		}
+		data, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
@@ -86,10 +89,16 @@ func modelCostTree(t *testing.T, root string) map[string]string {
 	return out
 }
 
+func readModelCostHistoryForTest(store edge.HistoryPersistence, merger *boardusage.HistoryMerger) (modelCostHistory, error) {
+	ref := boardusage.SessionRef{Harness: boardusage.Claude, ID: modelCostNativeFixture}
+	filter := boardusage.HistoryResponseFilter{Windows: map[boardusage.SessionRef][]boardusage.HistoryWindow{ref: {{}}}}
+	return readModelCostHistory(store, boardusage.Prices{}, merger, filter)
+}
+
 func TestReadModelCostHistoryUsesExactRowsWithoutWriting(t *testing.T) {
 	store, dir, at := modelCostHistoryFixture(t)
 	before := modelCostTree(t, dir)
-	history, err := readModelCostHistory(store, boardusage.Prices{}, nil)
+	history, err := readModelCostHistoryForTest(store, nil)
 	if err != nil || history.partial || history.merger == nil {
 		t.Fatalf("history = %#v, %v", history, err)
 	}
@@ -97,7 +106,7 @@ func TestReadModelCostHistoryUsesExactRowsWithoutWriting(t *testing.T) {
 	if len(rows) != 1 || !rows[0].At.Equal(at) || rows[0].Counts.Cost == nil || *rows[0].Counts.Cost != 1.25 || rows[0].Counts.CostKind != "provider-billed" {
 		t.Fatalf("exact rows = %+v", rows)
 	}
-	if _, err := readModelCostHistory(store, boardusage.Prices{}, history.merger); err != nil {
+	if _, err := readModelCostHistoryForTest(store, history.merger); err != nil {
 		t.Fatal(err)
 	}
 	if after := modelCostTree(t, dir); !reflect.DeepEqual(before, after) {
@@ -116,7 +125,7 @@ func TestReadModelCostHistoryMarksIncompleteEvidence(t *testing.T) {
 		if err := store.SaveIndex(index); err != nil {
 			t.Fatal(err)
 		}
-		history, err := readModelCostHistory(store, boardusage.Prices{}, nil)
+		history, err := readModelCostHistoryForTest(store, nil)
 		if err != nil || !history.partial || len(history.rows) != 0 {
 			t.Fatalf("pending history = %#v, %v", history, err)
 		}
@@ -126,7 +135,7 @@ func TestReadModelCostHistoryMarksIncompleteEvidence(t *testing.T) {
 		if err := store.SaveJournal(edge.Journal{History: &edge.HistoryPass{State: "partial", StartedAt: at.Add(-time.Second), FinishedAt: at, ErrorCodes: []string{}}}); err != nil {
 			t.Fatal(err)
 		}
-		history, err := readModelCostHistory(store, boardusage.Prices{}, nil)
+		history, err := readModelCostHistoryForTest(store, nil)
 		if err != nil || !history.partial || len(history.rows) != 1 {
 			t.Fatalf("partial-pass history = %#v, %v", history, err)
 		}
@@ -141,13 +150,13 @@ func TestReadModelCostHistoryMarksIncompleteEvidence(t *testing.T) {
 		if err := store.SaveIndex(index); err != nil {
 			t.Fatal(err)
 		}
-		history, err := readModelCostHistory(store, boardusage.Prices{}, nil)
+		history, err := readModelCostHistoryForTest(store, nil)
 		if err != nil || !history.partial {
 			t.Fatalf("capacity-limited history = %#v, %v", history, err)
 		}
 	})
 	t.Run("missing store", func(t *testing.T) {
-		history, err := readModelCostHistory(nil, boardusage.Prices{}, nil)
+		history, err := readModelCostHistoryForTest(nil, nil)
 		if err == nil || !history.partial || history.rows != nil {
 			t.Fatalf("missing history = %#v, %v", history, err)
 		}
@@ -317,11 +326,11 @@ func TestModelCostHistoryPricesRealCLIProtocol(t *testing.T) {
 		{Handle: "worker", Harness: boardusage.Claude, ConversationID: workerNative, At: workerAt, Model: "fixture-model"},
 		{Handle: "lead", Harness: boardusage.Claude, ConversationID: leadNative, At: leadAt, Model: "fixture-model"},
 	}
-	history, err := readModelCostHistory(historyStore, boardusage.Prices{}, nil)
-	if err != nil || history.partial {
-		t.Fatalf("native history = %#v, %v", history, err)
+	state, _, err = attachModelCostHistory(state, historyStore, boardusage.Prices{}, nil)
+	if err != nil {
+		t.Fatalf("native history: %v", err)
 	}
-	report, err := state.WithModelCostHistory(history.rows, false).ModelHistory(openedAt.Add(-time.Second), reviewedAt.Add(time.Second))
+	report, err := state.ModelHistory(openedAt.Add(-time.Second), reviewedAt.Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}

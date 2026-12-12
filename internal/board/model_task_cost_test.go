@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"math"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -792,6 +793,49 @@ func TestModelTaskCostLandDeliveryIsParticipantEvidence(t *testing.T) {
 		if cost.Status != taskcost.StatusOK || cost.Reason != "" {
 			t.Fatalf("land record changed %s cost: %#v", id, cost)
 		}
+	}
+}
+
+func TestModelCostHistoryFilterUsesExactSettledWindows(t *testing.T) {
+	at := time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC)
+	root := "/root"
+	pass := "pass"
+	index := modelCostEventIndex{events: map[modelCostSeatKey][]taskcost.TaskEvent{}, participants: map[modelCostTaskKey]map[modelCostSeatKey]bool{}}
+	mapping := usage.Mapping{}
+	tasks := []ModelTask{}
+	add := func(taskID, handle string, start, end int, settled bool) {
+		seat := modelCostSeatKey{root: root, seat: usage.RosterKey{Session: "alpha", Handle: handle}}
+		taskKey := modelCostTaskKey{root: root, id: taskID}
+		index.participants[taskKey] = map[modelCostSeatKey]bool{seat: true}
+		index.events[seat] = append(index.events[seat], taskcost.TaskEvent{ID: taskID, At: at.Add(time.Duration(start) * time.Minute)})
+		if end >= 0 {
+			index.events[seat] = append(index.events[seat], taskcost.TaskEvent{ID: taskID, At: at.Add(time.Duration(end) * time.Minute), Delivered: true})
+		}
+		delivered := at.Add(time.Duration(max(end, 0)) * time.Minute)
+		task := ModelTask{Task: taskID, Seat: handle, DeliveredAt: &delivered, seatRoot: root}
+		if settled {
+			task.FinalVerdict = &pass
+		}
+		tasks = append(tasks, task)
+		ref := usage.SessionRef{Harness: usage.Claude, ID: "native-" + handle}
+		mapping[ref] = seat.seat
+	}
+	add("exclusive", "exclusive", 5, 10, true)
+	add("overlap", "overlap", 30, 50, true)
+	add("other-overlap", "overlap", 35, 40, true)
+	add("unknown", "unknown", 60, -1, true)
+	add("unsettled", "unsettled", 70, 80, false)
+	filter := modelCostHistoryFilter(mapping, index, tasks, ModelsWindow{Since: at, Until: at.Add(90 * time.Minute)}, modelCostIntervalCache{})
+	window := func(start, end int) usage.HistoryWindow {
+		return usage.HistoryWindow{Since: at.Add(time.Duration(start) * time.Minute), Until: at.Add(time.Duration(end) * time.Minute)}
+	}
+	want := map[usage.SessionRef][]usage.HistoryWindow{
+		{Harness: usage.Claude, ID: "native-exclusive"}: {window(5, 10)},
+		{Harness: usage.Claude, ID: "native-overlap"}:   {},
+		{Harness: usage.Claude, ID: "native-unknown"}:   {{}},
+	}
+	if !reflect.DeepEqual(filter.Windows, want) {
+		t.Fatalf("filter windows = %#v, want %#v", filter.Windows, want)
 	}
 }
 

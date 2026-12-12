@@ -149,19 +149,9 @@ func (m *HistoryMerger) Merge(prices Prices) (HistoryMerge, error) {
 	return m.merge(prices, false, nil)
 }
 
-// MergeResponses retains only response rows inside filter. Its cache is keyed
-// by the filter as well as the index revision and effective prices.
-func (m *HistoryMerger) MergeResponses(prices Prices, filter HistoryResponseFilter) (HistoryMerge, error) {
-	return m.merge(prices, false, &filter)
-}
-
-// MergeReadOnly merges without taking the on-disk history lock. The two-pass
-// record signature still rejects a snapshot that changes during the read.
-func (m *HistoryMerger) MergeReadOnly(prices Prices) (HistoryMerge, error) {
-	return m.mergeLocked(prices, false, nil)
-}
-
-// MergeResponsesReadOnly is MergeResponses without filesystem writes.
+// MergeResponsesReadOnly retains only response rows inside filter, without
+// filesystem writes. Its cache includes the filter. The two-pass record
+// signature rejects a snapshot that changes during the read.
 func (m *HistoryMerger) MergeResponsesReadOnly(prices Prices, filter HistoryResponseFilter) (HistoryMerge, error) {
 	return m.mergeLocked(prices, false, &filter)
 }
@@ -451,7 +441,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	}
 
 	var responses map[SessionRef][]edge.HistoryLine
-	if !listPrices {
+	if responseFilter != nil {
 		responses = map[SessionRef][]edge.HistoryLine{}
 	}
 	accumulate := func(sel historySelection, resolveAlias bool) {
@@ -490,7 +480,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 			counts, _ = prices.price(event{model: model, prompt: sel.prompt, Counts: historyCosts})
 		}
 		at := time.Unix(0, sel.at).UTC()
-		if !listPrices {
+		if responseFilter != nil {
 			ref := SessionRef{Harness: harness, ID: session}
 			if responseFilter.includes(ref, at) {
 				responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
