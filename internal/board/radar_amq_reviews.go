@@ -321,16 +321,37 @@ func (s Snapshot) attachAMQPRReviews(m *Model) {
 // so older rounds remain available while the PR is open. Full message binding,
 // reviewer identity and verdict validation still use the complete messages.
 type watchReviewIndex struct {
-	parents   map[string]string
-	requests  map[string]string
-	responses map[string]watchReviewRef
+	parents   map[uint32]string
+	requests  map[uint32]string
+	responses map[uint32]watchReviewRef
 }
 
 type watchReviewRef struct {
-	commit, parent, pr string
+	commit, parentID, pr string
 }
 
-func (x *watchReviewIndex) update(m Message) {
+func (x *watchReviewIndex) drop(n, last uint32) {
+	delete(x.parents, n)
+	delete(x.requests, n)
+	delete(x.responses, n)
+	if n == last {
+		return
+	}
+	if v, ok := x.parents[last]; ok {
+		x.parents[n] = v
+		delete(x.parents, last)
+	}
+	if v, ok := x.requests[last]; ok {
+		x.requests[n] = v
+		delete(x.requests, last)
+	}
+	if v, ok := x.responses[last]; ok {
+		x.responses[n] = v
+		delete(x.responses, last)
+	}
+}
+
+func (x *watchReviewIndex) update(slot uint32, m Message) {
 	summary := m.derivedFields().Summary
 	textCommit := extractCommitToken(m.Subject, firstNonEmptyLine("", summary))
 	parentCommit, _, _ := format.ParseHandoffCommit(m.Context)
@@ -338,20 +359,22 @@ func (x *watchReviewIndex) update(m Message) {
 		parentCommit = textCommit
 	}
 	if parentCommit == "" {
-		delete(x.parents, m.Key)
+		delete(x.parents, slot)
 	} else {
 		if x.parents == nil {
-			x.parents = make(map[string]string)
+			x.parents = make(map[uint32]string)
 		}
-		x.parents[m.Key] = strings.Clone(parentCommit)
+		x.parents[slot] = strings.Clone(parentCommit)
 	}
 	if prRef, explicit := parseHandoffPullRequestRef(m.Context); explicit && m.Kind != format.KindReviewResponse {
 		if x.requests == nil {
-			x.requests = make(map[string]string)
+			x.requests = make(map[uint32]string)
 		}
-		x.requests[m.Key] = strings.Clone(strings.ToLower(prRef))
+		x.requests[slot] = strings.Clone(strings.ToLower(prRef))
+	} else {
+		delete(x.requests, slot)
 	}
-	delete(x.responses, m.Key)
+	delete(x.responses, slot)
 	if m.Kind != format.KindReviewResponse {
 		return
 	}
@@ -362,15 +385,15 @@ func (x *watchReviewIndex) update(m Message) {
 	if v, ok, err := format.ParseReviewVerdict(m.Context); err == nil && ok {
 		ref.commit = v.Commit
 	}
-	if ref.parent == "" && len(m.Refs) > 0 {
-		ref.parent = m.Namespace + "#" + m.Refs[len(m.Refs)-1]
+	if ref.parentID == "" && len(m.Refs) > 0 {
+		ref.parentID = strings.Clone(m.Refs[len(m.Refs)-1])
 	}
-	if ref.commit != "" || ref.parent != "" {
+	if ref.commit != "" || ref.parentID != "" {
 		if x.responses == nil {
-			x.responses = make(map[string]watchReviewRef)
+			x.responses = make(map[uint32]watchReviewRef)
 		}
 		ref.commit = strings.Clone(ref.commit)
-		x.responses[m.Key] = ref
+		x.responses[slot] = ref
 	}
 }
 
@@ -388,13 +411,22 @@ func (s Snapshot) reviewResponseKeys(prs map[string]*openPRTarget) iter.Seq[stri
 				return false
 			}
 			index := &s.watch.reviews
-			for key, ref := range index.responses {
+			for slot, ref := range index.responses {
+				row := s.watch.row(slot)
+				parentSlot, hasParent := uint32(0), false
+				if ref.parentID != "" {
+					parentSlot, hasParent = s.watch.lookupNamespaceID(row.namespace, ref.parentID)
+				}
 				pr := ref.pr
-				if pr == "" {
-					pr = index.requests[ref.parent]
+				if pr == "" && hasParent {
+					pr = index.requests[parentSlot]
+				}
+				parentCommit := ""
+				if hasParent {
+					parentCommit = index.parents[parentSlot]
 				}
 				_, bound := prs[pr]
-				if (matches(ref.commit) || matches(index.parents[ref.parent]) || bound) && !yield(key) {
+				if (matches(ref.commit) || matches(parentCommit) || bound) && !yield(s.watch.rowKey(row)) {
 					return
 				}
 			}

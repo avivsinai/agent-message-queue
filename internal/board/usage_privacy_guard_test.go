@@ -62,7 +62,7 @@ func nativeFaceRenderers(model Model, snapshots ...Snapshot) map[string]func() (
 		if view.ID == "models" {
 			faces["models/html"] = func() ([]byte, error) {
 				var out strings.Builder
-				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate)
+				err := writePage(&out, model, buildPage(model, "fixture"), viewRegistry{view}, pageTemplate())
 				return []byte(out.String()), err
 			}
 		}

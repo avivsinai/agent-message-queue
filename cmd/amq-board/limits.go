@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"os/exec"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -111,7 +112,12 @@ func (s *serveLimits) collectHistory(ctx context.Context, cfg boardusage.Config)
 	if s.history == nil {
 		s.history = &historyPublisher{}
 	}
-	return s.history.publishHistoryView(ctx, cfg, fx, store)
+	err = s.history.publishHistoryView(ctx, cfg, fx, store)
+	// Periodic history passes transiently decode multi-MB index and view
+	// documents; release dead heap and unscavenged spans once the pass stack
+	// frame has returned so watch idle footprint does not sit near NextGC.
+	debug.FreeOSMemory()
+	return err
 }
 
 func storeFailure(err error) usagefacts.Result {

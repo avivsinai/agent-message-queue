@@ -2,6 +2,9 @@ package usagecache
 
 import (
 	"context"
+	"crypto/sha256"
+	"errors"
+	"io"
 	"reflect"
 	"testing"
 	"time"
@@ -72,3 +75,62 @@ func TestHistoryPublishMetadataRoundTrip(t *testing.T) {
 }
 
 var _ edge.HistoryViewPersistence = (*HistoryStore)(nil)
+
+// Regression test for agent-message-queue-2677: LoadIndexMeta, HashHistoryView,
+// and SaveHistoryViewStream keep exact header/digest parity without decoding
+// multi-MB maps or buffering full view payloads.
+func TestHistoryIndexMetaAndStreamViewHashParity(t *testing.T) {
+	store, err := newHistoryStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := historyFixtureRecord("/work/a.jsonl")
+	if err := store.SaveIndex(HistoryIndex{
+		Revision:       7,
+		More:           true,
+		Full:           true,
+		UnindexedFiles: 4,
+		Files:          map[string]HistoryFile{record.Path: record.File},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := store.LoadIndexMeta()
+	if err != nil {
+		t.Fatalf("LoadIndexMeta: %v", err)
+	}
+	if meta.Revision != 7 || !meta.More || !meta.Full || meta.UnindexedFiles != 4 || meta.Files != nil {
+		t.Fatalf("LoadIndexMeta = %+v", meta)
+	}
+
+	if err := store.SaveIndex(HistoryIndex{Revision: 8, Pending: true}); err != nil {
+		t.Fatal(err)
+	}
+	pendingMeta, err := store.LoadIndexMeta()
+	if !errors.Is(err, edge.ErrHistoryPending) || pendingMeta.Revision != 8 {
+		t.Fatalf("pending LoadIndexMeta = %+v, %v", pendingMeta, err)
+	}
+
+	raw := []byte(`{"schema":1,"merge":{"buckets":[],"stats":{"revision":7}},"source_time":"2026-12-12T12:00:00Z"}`)
+	streamHash, err := store.SaveHistoryViewStream(func(w io.Writer) error {
+		if _, err := w.Write(raw); err != nil {
+			return err
+		}
+		_, err := w.Write([]byte{'\n'})
+		return err
+	})
+	if err != nil {
+		t.Fatalf("SaveHistoryViewStream: %v", err)
+	}
+	diskHash, found, err := store.HashHistoryView()
+	if err != nil || !found {
+		t.Fatalf("HashHistoryView: found=%t err=%v", found, err)
+	}
+	loaded, found, err := store.LoadHistoryView()
+	if err != nil || !found {
+		t.Fatalf("LoadHistoryView: found=%t err=%v", found, err)
+	}
+	wantHash := sha256.Sum256(loaded)
+	if streamHash != wantHash || diskHash != wantHash || !reflect.DeepEqual(loaded, raw) {
+		t.Fatalf("hash/content mismatch: stream=%x disk=%x want=%x loaded=%s", streamHash, diskHash, wantHash, loaded)
+	}
+}

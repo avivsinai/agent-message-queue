@@ -25,6 +25,17 @@ func WriteStateFile(root, rel string, data []byte, perm os.FileMode) (string, er
 	return path, err
 }
 
+// WriteStateFileStream atomically streams a durable state file at root/rel
+// through a no-follow capability rooted at root without buffering the full file.
+func WriteStateFileStream(root, rel string, perm os.FileMode, write func(io.Writer) error) (string, error) {
+	var path string
+	err := withStateDir(root, rel, func(r *DeliveryRoot, dir, name string) (err error) {
+		path, err = r.WriteFileAtomicStream(dir, name, perm, write)
+		return err
+	})
+	return path, err
+}
+
 // WriteStateFileUnsynced is WriteStateFile for a file whose loss its reader
 // tolerates: the rename keeps every read whole, but the file is not synced,
 // so an OS crash may leave the previous content, an empty file or none.

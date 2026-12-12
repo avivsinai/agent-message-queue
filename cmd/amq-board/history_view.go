@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"io"
 	"reflect"
 	"slices"
 	"time"
@@ -174,20 +175,39 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	}()
 
 	at := fx.Clock().UTC()
-	viewBytes, viewFound, viewReadErr := store.LoadHistoryView()
+	var viewBytes []byte
 	var existingRawHash [32]byte
-	if viewReadErr == nil && viewFound {
-		existingRawHash = sha256.Sum256(viewBytes)
+	var viewFound bool
+	var viewReadErr error
+	if hasher, ok := store.(interface {
+		HashHistoryView() ([32]byte, bool, error)
+	}); ok {
+		existingRawHash, viewFound, viewReadErr = hasher.HashHistoryView()
+	} else {
+		viewBytes, viewFound, viewReadErr = store.LoadHistoryView()
+		if viewReadErr == nil && viewFound {
+			existingRawHash = sha256.Sum256(viewBytes)
+		}
 	}
 	verifiedOnDisk := viewReadErr == nil && viewFound && p.hasLast && existingRawHash == p.lastRawHash
 	journal, journalErr := store.LoadJournal()
 	priceHash, priceErr := boardusage.HistoryPriceHash(cfg.Prices)
-	index, indexErr := store.LoadIndex()
-
-	// Verify on-disk view.json bytes against our last published digest before
-	// reusing any cached merge metadata so missing, corrupt, or externally
-	// replaced views are always detected and repaired.
-	indexUnchanged := indexErr == nil && priceErr == nil && p.indexMatchesLast(index, priceHash)
+	var indexUnchanged bool
+	{
+		var index edge.HistoryIndex
+		var indexErr error
+		if metaLoader, ok := store.(interface {
+			LoadIndexMeta() (edge.HistoryIndex, error)
+		}); ok {
+			index, indexErr = metaLoader.LoadIndexMeta()
+		} else {
+			index, indexErr = store.LoadIndex()
+		}
+		// Verify on-disk view.json bytes against our last published digest before
+		// reusing any cached merge metadata so missing, corrupt, or externally
+		// replaced views are always detected and repaired.
+		indexUnchanged = indexErr == nil && priceErr == nil && p.indexMatchesLast(index, priceHash)
+	}
 	if verifiedOnDisk && indexUnchanged && journalErr == nil {
 		pass := journal.History
 		codes := historyPublicationCodes(pass, nil, nil, nil)
@@ -198,26 +218,57 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 
 	var previous *boardusage.HistoryViewSnapshot
 	var previousErr error
-	if viewReadErr != nil {
-		previousErr = viewReadErr
-	} else if viewFound {
-		decoded, err := boardusage.DecodeHistoryView(viewBytes)
+	var merge boardusage.HistoryMerge
+	var mergeErr error
+	decodePrevious := func(raw []byte) {
+		if viewReadErr != nil {
+			previousErr = viewReadErr
+			return
+		}
+		if !viewFound {
+			return
+		}
+		if raw == nil {
+			var found bool
+			raw, found, viewReadErr = store.LoadHistoryView()
+			if viewReadErr != nil {
+				previousErr = viewReadErr
+				return
+			}
+			if !found {
+				viewFound = false
+				return
+			}
+			existingRawHash = sha256.Sum256(raw)
+		}
+		decoded, err := boardusage.DecodeHistoryView(raw)
 		if err != nil {
 			previousErr = errors.New("history view is invalid")
 		} else {
 			previous = &decoded
 		}
 	}
-
-	var merge boardusage.HistoryMerge
-	var mergeErr error
-	if verifiedOnDisk && indexUnchanged && previous != nil && previousErr == nil {
+	if verifiedOnDisk && indexUnchanged {
 		// Only pass metadata or error codes changed; the verified view on disk
 		// already carries the exact list-priced merge for this index and price
 		// table, so avoid rescanning history-v1 records.
-		merge = previous.Merge
+		decodePrevious(viewBytes)
+		if previous != nil && previousErr == nil {
+			merge = previous.Merge
+		} else {
+			merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
+		}
 	} else {
+		// Defer decoding previous until after the streaming merge completes so
+		// previous buckets never overlap with HistoryIndex, Bloom filters, or
+		// merge accumulation maps.
 		merge, mergeErr = boardusage.NewHistoryMerger(store).MergeListPricesLocked(cfg.Prices)
+		// When the on-disk view is hash-verified against our last published
+		// view and the new merge succeeded at a different revision, the old
+		// view cannot be corrupt or unchanged, so skip decoding it.
+		if !verifiedOnDisk || mergeErr != nil || merge.Stats.Pending || p.lastStats.Revision == merge.Stats.Revision {
+			decodePrevious(nil)
+		}
 	}
 
 	var pass *edge.HistoryPass
@@ -225,6 +276,8 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		pass = journal.History
 	} else if previous != nil {
 		pass = previous.Pass
+	} else if verifiedOnDisk {
+		pass = cloneHistoryPass(p.lastPass)
 	}
 	if mergeErr != nil {
 		if previous != nil {
@@ -252,9 +305,28 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, nil)
 		return errors.Join(previousErr, attemptErr)
 	}
-	data, writeErr := boardusage.EncodeHistoryView(next)
-	if writeErr == nil {
-		writeErr = store.SaveHistoryView(data)
+	previous = nil
+	var writtenHash [32]byte
+	var writeErr error
+	if streamer, ok := store.(interface {
+		SaveHistoryViewStream(func(io.Writer) error) ([32]byte, error)
+	}); ok {
+		writtenHash, writeErr = streamer.SaveHistoryViewStream(func(w io.Writer) error {
+			return boardusage.WriteHistoryView(w, next)
+		})
+		merge.Buckets = nil
+		next.Merge.Buckets = nil
+	} else {
+		var data []byte
+		data, writeErr = boardusage.EncodeHistoryView(next)
+		merge.Buckets = nil
+		next.Merge.Buckets = nil
+		if writeErr == nil {
+			writeErr = store.SaveHistoryView(data)
+		}
+		if writeErr == nil {
+			writtenHash = sha256.Sum256(data)
+		}
 	}
 	if writeErr != nil {
 		writeErr = fmt.Errorf("history view write: %w", writeErr)
@@ -263,7 +335,7 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 	// write failure records only a normalized code and never replaces data.
 	attemptErr := recordHistoryPublishAttempt(store, journal, journalErr, at, writeErr)
 	if writeErr == nil && mergeErr == nil && priceErr == nil && !next.Merge.Stats.Pending {
-		p.setLast(sha256.Sum256(data), priceHash, next)
+		p.setLast(writtenHash, priceHash, next)
 	}
 	return errors.Join(writeErr, attemptErr, previousErr)
 }

@@ -1172,9 +1172,10 @@ func namedEvidence(state *Snapshot, prev document) (map[string]bool, error) {
 	if state.watch != nil {
 		// Compaction makes the previously held generation the recovery copy.
 		for i := range len(state.watch.byKey) {
-			row := state.watch.row(uint32(i))
-			if row.hash != "" {
-				named[row.hash] = true
+			n := uint32(i)
+			row := state.watch.row(n)
+			if row.hasHash {
+				named[state.watch.rowHash(n, row)] = true
 			}
 		}
 	}

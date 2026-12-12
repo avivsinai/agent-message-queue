@@ -318,13 +318,13 @@ func TestNavigationIconTemplatesCoverEveryConfiguredView(t *testing.T) {
 			continue
 		}
 		var out strings.Builder
-		if err := pageTemplate.ExecuteTemplate(&out, "nav-icon", v.ID); err != nil || !strings.Contains(out.String(), "<svg") {
+		if err := pageTemplate().ExecuteTemplate(&out, "nav-icon", v.ID); err != nil || !strings.Contains(out.String(), "<svg") {
 			t.Errorf("registered HTML view %s has no icon: %v", v.ID, err)
 		}
 	}
 	for _, id := range []string{"org", "status", "roadmap", "projects", "usage", "coders"} {
 		var out strings.Builder
-		if err := pageTemplate.ExecuteTemplate(&out, "nav-icon", id); err != nil || !strings.Contains(out.String(), "<svg") {
+		if err := pageTemplate().ExecuteTemplate(&out, "nav-icon", id); err != nil || !strings.Contains(out.String(), "<svg") {
 			t.Errorf("upcoming view %s has no icon: %v", id, err)
 		}
 	}

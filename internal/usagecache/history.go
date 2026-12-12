@@ -1,12 +1,15 @@
 package usagecache
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"io/fs"
 	"os"
@@ -106,9 +109,26 @@ func (s *HistoryStore) SetAsideJournal() error { return s.setAside(historyJourna
 // LoadHistoryView returns only the locally cached projection. Missing data
 // means collection has not published a view; it never causes a source scan.
 func (s *HistoryStore) LoadHistoryView() ([]byte, bool, error) {
-	var payload json.RawMessage
-	found, err := s.load(historyViewFile, maxHistoryIndex, &payload)
-	return payload, found, err
+	f, err := os.Open(filepath.Join(s.dir, historyViewFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	data, err := readBoundedFile(f, f, maxHistoryIndex)
+	if err != nil {
+		return nil, false, err
+	}
+	if len(data) > maxHistoryIndex {
+		return nil, false, fmt.Errorf("%s: %w: over %d bytes", historyViewFile, edge.ErrCorrupt, maxHistoryIndex)
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return nil, false, fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
+	}
+	return trimmed, true, nil
 }
 
 // StatHistoryView cheaply detects a new derived document without decoding
@@ -137,9 +157,155 @@ func (s *HistoryStore) StatHistoryJournal() (int64, int64, error) {
 	return info.Size(), info.ModTime().UnixNano(), nil
 }
 
+// HashHistoryView computes the SHA-256 digest of the trimmed persisted view
+// bytes using a 32 KiB read buffer so callers can verify on-disk view.json
+// without loading multi-MB JSON into heap (long whitespace runs buffer up to
+// the file bound).
+func (s *HistoryStore) HashHistoryView() ([32]byte, bool, error) {
+	var zero [32]byte
+	f, err := os.Open(filepath.Join(s.dir, historyViewFile))
+	if errors.Is(err, fs.ErrNotExist) {
+		return zero, false, nil
+	}
+	if err != nil {
+		return zero, false, err
+	}
+	defer func() { _ = f.Close() }()
+	hw := &trimmedHashWriter{h: sha256.New()}
+	buf := make([]byte, 32<<10)
+	var total int64
+	limited := io.LimitReader(f, maxHistoryIndex+1)
+	for {
+		n, readErr := limited.Read(buf)
+		if n > 0 {
+			total += int64(n)
+			if total > maxHistoryIndex {
+				return zero, false, fmt.Errorf("%s: %w: over %d bytes", historyViewFile, edge.ErrCorrupt, maxHistoryIndex)
+			}
+			_, _ = hw.Write(buf[:n])
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return zero, false, readErr
+		}
+	}
+	if !hw.started {
+		return zero, false, fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
+	}
+	var sum [32]byte
+	hw.h.Sum(sum[:0])
+	return sum, true, nil
+}
+
+// SaveHistoryViewStream atomically writes a validated history view document
+// through a writer callback without an extra Marshal/TrimSpace buffer copy,
+// enforcing the size bound and returning the SHA-256 digest of the trimmed JSON
+// bytes.
+func (s *HistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]byte, error) {
+	var sum [32]byte
+	_, err := fsq.WriteStateFileStream(s.dir, historyViewFile, 0600, func(w io.Writer) error {
+		bw := bufio.NewWriterSize(w, 64<<10)
+		hw := &trimmedHashWriter{h: sha256.New()}
+		lw := &boundedStreamWriter{name: historyViewFile, limit: maxHistoryIndex, w: bw, h: hw}
+		if err := write(lw); err != nil {
+			return err
+		}
+		if !hw.started {
+			return fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
+		}
+		if err := bw.Flush(); err != nil {
+			return err
+		}
+		hw.h.Sum(sum[:0])
+		return nil
+	})
+	return sum, err
+}
+
+type trimmedHashWriter struct {
+	h       hash.Hash
+	started bool
+	pending []byte
+}
+
+func isJSONSpace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func (w *trimmedHashWriter) Write(p []byte) (int, error) {
+	n := len(p)
+	if !w.started {
+		i := 0
+		for i < len(p) && isJSONSpace(p[i]) {
+			i++
+		}
+		p = p[i:]
+		if len(p) == 0 {
+			return n, nil
+		}
+		w.started = true
+	}
+	end := len(p)
+	for end > 0 && isJSONSpace(p[end-1]) {
+		end--
+	}
+	if end == 0 {
+		w.pending = append(w.pending, p...)
+		return n, nil
+	}
+	if len(w.pending) > 0 {
+		_, _ = w.h.Write(w.pending)
+		w.pending = w.pending[:0]
+	}
+	_, _ = w.h.Write(p[:end])
+	if end < len(p) {
+		w.pending = append(w.pending, p[end:]...)
+	}
+	return n, nil
+}
+
+type boundedStreamWriter struct {
+	name    string
+	limit   int64
+	reserve int64
+	written int64
+	w       io.Writer
+	h       io.Writer
+}
+
+func (b *boundedStreamWriter) Write(p []byte) (int, error) {
+	if b.written+int64(len(p))+b.reserve > b.limit {
+		return 0, fmt.Errorf("%s: %w: %d encoded bytes plus %d capacity reserve exceed %d", b.name, edge.ErrHistoryLimit, b.written+int64(len(p)), b.reserve, b.limit)
+	}
+	n, err := b.w.Write(p)
+	b.written += int64(n)
+	if n > 0 && b.h != nil {
+		_, _ = b.h.Write(p[:n])
+	}
+	return n, err
+}
+
 // SaveHistoryView accepts one bounded document from the history merger.
 func (s *HistoryStore) SaveHistoryView(data []byte) error {
-	return s.save(historyViewFile, maxHistoryIndex, json.RawMessage(data))
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || !json.Valid(trimmed) {
+		return fmt.Errorf("%s: %w: invalid json", historyViewFile, edge.ErrCorrupt)
+	}
+	if int64(len(trimmed))+1 > maxHistoryIndex {
+		return fmt.Errorf("%s: %w: %d encoded bytes plus %d capacity reserve exceed %d", historyViewFile, edge.ErrHistoryLimit, len(trimmed)+1, 0, maxHistoryIndex)
+	}
+	var payload []byte
+	if cap(trimmed) > len(trimmed) && trimmed[:len(trimmed)+1][len(trimmed)] == '\n' {
+		payload = trimmed[:len(trimmed)+1]
+	} else {
+		payload = make([]byte, len(trimmed)+1)
+		copy(payload, trimmed)
+		payload[len(trimmed)] = '\n'
+	}
+	_, err := fsq.WriteStateFile(s.dir, historyViewFile, payload, 0600)
+	return err
 }
 
 func (s *HistoryStore) LoadIndex() (HistoryIndex, error) {
@@ -150,6 +316,41 @@ func (s *HistoryStore) LoadIndex() (HistoryIndex, error) {
 	}
 	if index.Schema != historySchema {
 		return HistoryIndex{}, fmt.Errorf("history index: %w: schema %d", edge.ErrCorrupt, index.Schema)
+	}
+	if index.Pending || index.Recovery != nil {
+		return index, edge.ErrHistoryPending
+	}
+	return index, nil
+}
+
+type historyIndexMeta struct {
+	Schema         int                   `json:"schema"`
+	Revision       uint64                `json:"revision"`
+	Pending        bool                  `json:"pending,omitempty"`
+	More           bool                  `json:"more,omitempty"`
+	Full           bool                  `json:"full,omitempty"`
+	UnindexedFiles int                   `json:"unindexed_files,omitempty"`
+	Recovery       *edge.HistoryRecovery `json:"recovery,omitempty"`
+}
+
+// LoadIndexMeta reads the durable index header without decoding its file map.
+func (s *HistoryStore) LoadIndexMeta() (HistoryIndex, error) {
+	var meta historyIndexMeta
+	found, err := s.load(historyIndexFile, maxHistoryIndex, &meta)
+	if err != nil || !found {
+		return HistoryIndex{}, err
+	}
+	if meta.Schema != historySchema {
+		return HistoryIndex{}, fmt.Errorf("history index: %w: schema %d", edge.ErrCorrupt, meta.Schema)
+	}
+	index := HistoryIndex{
+		Schema:         meta.Schema,
+		Revision:       meta.Revision,
+		Pending:        meta.Pending,
+		More:           meta.More,
+		Full:           meta.Full,
+		UnindexedFiles: meta.UnindexedFiles,
+		Recovery:       meta.Recovery,
 	}
 	if index.Pending || index.Recovery != nil {
 		return index, edge.ErrHistoryPending
@@ -607,6 +808,34 @@ func (s *HistoryStore) load(name string, limit int64, value any) (bool, error) {
 	return s.loadContext(context.Background(), name, limit, value)
 }
 
+func readBoundedFile(f *os.File, r io.Reader, limit int64) ([]byte, error) {
+	initial := int64(512)
+	if info, err := f.Stat(); err == nil && info.Size() > 0 {
+		initial = min(info.Size()+1, limit+1)
+	}
+	buf := make([]byte, 0, initial)
+	limited := io.LimitReader(r, limit+1)
+	for {
+		if len(buf) == cap(buf) {
+			nextCap := min(int64(cap(buf))*2, limit+1)
+			if nextCap <= int64(cap(buf)) {
+				nextCap = int64(cap(buf)) + 1
+			}
+			grown := make([]byte, len(buf), nextCap)
+			copy(grown, buf)
+			buf = grown
+		}
+		n, err := limited.Read(buf[len(buf):cap(buf)])
+		buf = buf[:len(buf)+n]
+		if err == io.EOF {
+			return buf, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+}
+
 func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64, value any) (bool, error) {
 	f, err := os.Open(filepath.Join(s.dir, name))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -616,7 +845,7 @@ func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64
 		return false, err
 	}
 	defer func() { _ = f.Close() }()
-	data, err := io.ReadAll(io.LimitReader(historyContextReader{ctx: ctx, r: f}, limit+1))
+	data, err := readBoundedFile(f, historyContextReader{ctx: ctx, r: f}, limit)
 	if err != nil {
 		return false, err
 	}
@@ -634,18 +863,17 @@ func (s *HistoryStore) loadContext(ctx context.Context, name string, limit int64
 const historyIndexCapacityReserve = 1 << 10
 
 func (s *HistoryStore) save(name string, limit int64, value any) error {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	payload := append(data, '\n')
 	reserve := int64(0)
 	if index, ok := value.(HistoryIndex); name == historyIndexFile && ok && !index.Full {
 		reserve = historyIndexCapacityReserve
 	}
-	if int64(len(payload))+reserve > limit {
-		return fmt.Errorf("%s: %w: %d encoded bytes plus %d capacity reserve exceed %d", name, edge.ErrHistoryLimit, len(payload), reserve, limit)
-	}
-	_, err = fsq.WriteStateFile(s.dir, name, payload, 0600)
+	_, err := fsq.WriteStateFileStream(s.dir, name, 0600, func(w io.Writer) error {
+		bw := bufio.NewWriterSize(w, 64<<10)
+		lw := &boundedStreamWriter{name: name, limit: limit, reserve: reserve, w: bw}
+		if err := json.NewEncoder(lw).Encode(value); err != nil {
+			return err
+		}
+		return bw.Flush()
+	})
 	return err
 }

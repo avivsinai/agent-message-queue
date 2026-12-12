@@ -1,6 +1,7 @@
 package board
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,13 +27,83 @@ import (
 // Full envelopes live in evidence files. Row numbers are private to one load.
 type watchSpan struct{ off, length int32 }
 
+type watchRowKey struct {
+	prefix uint32
+	suffix string
+}
+
 type watchRow struct {
+	keySuffix                                    string
+	hash                                         [sha256.Size]byte
+	createdNS                                    int64
+	firstSeenNS                                  int64
 	baseSpan                                     watchSpan
-	key, created, hash                           string
+	keyPrefix                                    uint32
 	thread, from, kind, root, session, namespace uint32
 	copies                                       uint32
-	firstSeen                                    time.Time
-	hasObservation, bootstrap                    bool
+	hasHash, hashRaw                             bool
+	createdCanonical                             bool
+	hasObservation, firstSeenZero, firstSeenRaw  bool
+	bootstrap                                    bool
+}
+
+func splitWatchKey(key string) (prefix, suffix string) {
+	if i := strings.LastIndexByte(key, '#'); i >= 0 {
+		return key[:i+1], key[i+1:]
+	}
+	return "", key
+}
+
+func compareConcat(p1, s1, p2, s2 string) int {
+	n1 := len(p1) + len(s1)
+	n2 := len(p2) + len(s2)
+	n := min(n1, n2)
+	for i := 0; i < n; i++ {
+		var c1, c2 byte
+		if i < len(p1) {
+			c1 = p1[i]
+		} else {
+			c1 = s1[i-len(p1)]
+		}
+		if i < len(p2) {
+			c2 = p2[i]
+		} else {
+			c2 = s2[i-len(p2)]
+		}
+		if c1 != c2 {
+			if c1 < c2 {
+				return -1
+			}
+			return 1
+		}
+	}
+	return cmp.Compare(n1, n2)
+}
+
+func decodeLowerHexSHA256(s string, out *[sha256.Size]byte) bool {
+	if len(s) != 2*sha256.Size {
+		return false
+	}
+	for i := range sha256.Size {
+		hi, ok1 := lowerHexNibble(s[2*i])
+		lo, ok2 := lowerHexNibble(s[2*i+1])
+		if !ok1 || !ok2 {
+			return false
+		}
+		out[i] = hi<<4 | lo
+	}
+	return true
+}
+
+func lowerHexNibble(c byte) (byte, bool) {
+	switch {
+	case c >= '0' && c <= '9':
+		return c - '0', true
+	case c >= 'a' && c <= 'f':
+		return c - 'a' + 10, true
+	default:
+		return 0, false
+	}
 }
 
 // Cold grouping only needs the verified links until the first reduction.
@@ -56,7 +127,7 @@ func (l *watchLinks) take() (rows map[string]watchLink) {
 
 type watchIndex struct {
 	cold                *watchLinks
-	byKey               map[string]uint32
+	byKey               map[watchRowKey]uint32
 	pages               []*[watchPageSize]watchRow
 	ordered             []uint32
 	byThread            map[string][]uint32
@@ -65,15 +136,19 @@ type watchIndex struct {
 	observationCount    int
 	texts               []string
 	textIDs             map[string]uint32
+	nsPrefixes          map[uint32]uint32
 	copySeed            maphash.Seed
 	copyIDs             map[uint64][]uint32
 	copySets            [][]MessageCopy
 	fingerprints        map[uint32]string
+	rawHashes           map[uint32]string
+	rawCreated          map[uint32]string
+	rawFirstSeen        map[uint32]time.Time
 	reviews             watchReviewIndex
 }
 
 func newWatchIndex() *watchIndex {
-	return &watchIndex{cold: &watchLinks{rows: make(map[string]watchLink)}, byKey: make(map[string]uint32), textIDs: make(map[string]uint32),
+	return &watchIndex{cold: &watchLinks{rows: make(map[string]watchLink)}, byKey: make(map[watchRowKey]uint32), textIDs: make(map[string]uint32),
 		copySeed: maphash.MakeSeed(), copyIDs: make(map[uint64][]uint32),
 		copySets: [][]MessageCopy{nil}, fingerprints: make(map[uint32]string)}
 }
@@ -82,6 +157,7 @@ func (x *watchIndex) intern(s string) uint32 {
 	if n, ok := x.textIDs[s]; ok {
 		return n
 	}
+	s = strings.Clone(s)
 	n := uint32(len(x.texts))
 	x.textIDs[s] = n
 	x.texts = append(x.texts, s)
@@ -130,21 +206,92 @@ func (x *watchIndex) row(n uint32) *watchRow {
 	return &x.pages[n/watchPageSize][n%watchPageSize]
 }
 
+func (x *watchIndex) lookupKey(key string) (uint32, bool) {
+	prefix, suffix := splitWatchKey(key)
+	prefixID, ok := x.textIDs[prefix]
+	if !ok {
+		return 0, false
+	}
+	n, ok := x.byKey[watchRowKey{prefix: prefixID, suffix: suffix}]
+	return n, ok
+}
+
+func (x *watchIndex) lookupNamespaceID(ns uint32, id string) (uint32, bool) {
+	if prefixID, ok := x.nsPrefixes[ns]; ok {
+		n, found := x.byKey[watchRowKey{prefix: prefixID, suffix: id}]
+		return n, found
+	}
+	if int(ns) >= len(x.texts) {
+		return 0, false
+	}
+	return x.lookupKey(x.texts[ns] + "#" + id)
+}
+
+func (x *watchIndex) rowKey(r *watchRow) string {
+	p := x.texts[r.keyPrefix]
+	if p == "" {
+		return r.keySuffix
+	}
+	return p + r.keySuffix
+}
+
+func (x *watchIndex) compareRows(a, b *watchRow) int {
+	if a.keyPrefix == b.keyPrefix {
+		return cmp.Compare(a.keySuffix, b.keySuffix)
+	}
+	return compareConcat(x.texts[a.keyPrefix], a.keySuffix, x.texts[b.keyPrefix], b.keySuffix)
+}
+
+func (x *watchIndex) compareRowToKey(r *watchRow, key string) int {
+	return compareConcat(x.texts[r.keyPrefix], r.keySuffix, key, "")
+}
+
+func (x *watchIndex) rowHash(n uint32, r *watchRow) string {
+	if !r.hasHash {
+		return ""
+	}
+	if r.hashRaw {
+		return x.rawHashes[n]
+	}
+	return hex.EncodeToString(r.hash[:])
+}
+
+func (x *watchIndex) rowCreated(n uint32, r *watchRow) string {
+	if r.createdCanonical {
+		return time.Unix(0, r.createdNS).UTC().Format(time.RFC3339Nano)
+	}
+	return x.rawCreated[n]
+}
+
+func (x *watchIndex) rowFirstSeen(n uint32, r *watchRow) time.Time {
+	if r.firstSeenZero {
+		return time.Time{}
+	}
+	if r.firstSeenRaw {
+		return x.rawFirstSeen[n]
+	}
+	return time.Unix(0, r.firstSeenNS).UTC()
+}
+
 func (x *watchIndex) slot(key string) uint32 {
-	if n, ok := x.byKey[key]; ok {
+	prefix, suffix := splitWatchKey(key)
+	prefixID := x.intern(prefix)
+	rk := watchRowKey{prefix: prefixID, suffix: suffix}
+	if n, ok := x.byKey[rk]; ok {
 		return n
 	}
+	rk.suffix = strings.Clone(suffix)
 	n := uint32(len(x.byKey))
 	if n%watchPageSize == 0 {
 		x.pages = append(x.pages, new([watchPageSize]watchRow))
 	}
-	*x.row(n) = watchRow{key: key}
-	x.byKey[key] = n
+	*x.row(n) = watchRow{keyPrefix: prefixID, keySuffix: rk.suffix}
+	x.byKey[rk] = n
 	return n
 }
 
 func (x *watchIndex) putMessage(m Message) {
-	x.putMessageMeta(m)
+	n := x.putMessageMeta(m)
 	if links := x.cold.rows; links != nil {
 		review := watchReviewTask(m)
 		if len(m.Refs) > 0 || review != "" {
@@ -153,7 +300,7 @@ func (x *watchIndex) putMessage(m Message) {
 			delete(links, m.Key)
 		}
 	}
-	x.reviews.update(m)
+	x.reviews.update(n, m)
 }
 
 func watchReviewTask(m Message) string {
@@ -164,23 +311,56 @@ func watchReviewTask(m Message) string {
 	return ref
 }
 
-func (x *watchIndex) putMessageMeta(m Message) {
+func (x *watchIndex) putMessageMeta(m Message) uint32 {
 	n := x.slot(m.Key)
 	r := x.row(n)
 	r.baseSpan = watchSpan{}
-	r.created, r.hash = m.Created, m.EvidenceHash
+	if m.EvidenceHash == "" {
+		r.hasHash, r.hashRaw, r.hash = false, false, [sha256.Size]byte{}
+		delete(x.rawHashes, n)
+	} else if decodeLowerHexSHA256(m.EvidenceHash, &r.hash) {
+		r.hasHash, r.hashRaw = true, false
+		delete(x.rawHashes, n)
+	} else {
+		r.hasHash, r.hashRaw, r.hash = true, true, [sha256.Size]byte{}
+		if x.rawHashes == nil {
+			x.rawHashes = make(map[uint32]string)
+		}
+		x.rawHashes[n] = strings.Clone(m.EvidenceHash)
+	}
+	if t, err := time.Parse(time.RFC3339Nano, m.Created); err == nil && t.Year() >= 1970 && t.Year() <= 2200 && t.UTC().Format(time.RFC3339Nano) == m.Created {
+		r.createdNS, r.createdCanonical = t.UnixNano(), true
+		delete(x.rawCreated, n)
+	} else {
+		r.createdNS, r.createdCanonical = 0, false
+		if m.Created == "" {
+			delete(x.rawCreated, n)
+		} else {
+			if x.rawCreated == nil {
+				x.rawCreated = make(map[uint32]string)
+			}
+			x.rawCreated[n] = strings.Clone(m.Created)
+		}
+	}
 	r.thread, r.from, r.kind = x.intern(m.Thread), x.intern(m.From), x.intern(m.Kind)
 	r.root, r.session, r.namespace = x.intern(m.Root), x.intern(m.Session), x.intern(m.Namespace)
+	if m.Key == m.Namespace+"#"+m.ID {
+		if x.nsPrefixes == nil {
+			x.nsPrefixes = make(map[uint32]uint32)
+		}
+		x.nsPrefixes[r.namespace] = r.keyPrefix
+	}
 	r.copies = x.internCopies(m.Copies)
+	return n
 }
 
 func (x *watchIndex) setBaseSpan(key string, offset, length int64) {
-	if n, ok := x.byKey[key]; ok && offset >= 0 && length > 0 && offset+length <= snapshotLimit {
+	if n, ok := x.lookupKey(key); ok && offset >= 0 && length > 0 && offset+length <= snapshotLimit {
 		x.row(n).baseSpan = watchSpan{int32(offset), int32(length)}
 	}
 }
 func (x *watchIndex) baseLocation(key string) watchSpan {
-	if n, ok := x.byKey[key]; ok {
+	if n, ok := x.lookupKey(key); ok {
 		return x.row(n).baseSpan
 	}
 	return watchSpan{}
@@ -192,27 +372,41 @@ func (x *watchIndex) putObservation(key string, o MessageObservation) {
 	if !r.hasObservation {
 		x.observationCount++
 	}
-	r.firstSeen, r.bootstrap, r.hasObservation = o.FirstSeen, o.Bootstrap, true
+	r.bootstrap, r.hasObservation = o.Bootstrap, true
+	switch {
+	case o.FirstSeen.IsZero():
+		r.firstSeenZero, r.firstSeenRaw, r.firstSeenNS = true, false, 0
+		delete(x.rawFirstSeen, n)
+	case o.FirstSeen.Location() == time.UTC && o.FirstSeen.Year() >= 1970 && o.FirstSeen.Year() <= 2200:
+		r.firstSeenZero, r.firstSeenRaw, r.firstSeenNS = false, false, o.FirstSeen.UnixNano()
+		delete(x.rawFirstSeen, n)
+	default:
+		r.firstSeenZero, r.firstSeenRaw, r.firstSeenNS = false, true, 0
+		if x.rawFirstSeen == nil {
+			x.rawFirstSeen = make(map[uint32]time.Time)
+		}
+		x.rawFirstSeen[n] = o.FirstSeen
+	}
 	if o.AttemptFingerprint != "" {
-		x.fingerprints[n] = o.AttemptFingerprint
+		x.fingerprints[n] = strings.Clone(o.AttemptFingerprint)
 	} else {
 		delete(x.fingerprints, n)
 	}
 }
 
 func (x *watchIndex) observation(key string) (MessageObservation, bool) {
-	n, ok := x.byKey[key]
+	n, ok := x.lookupKey(key)
 	if !ok || !x.row(n).hasObservation {
 		return MessageObservation{}, false
 	}
 	r := x.row(n)
-	return MessageObservation{FirstSeen: r.firstSeen, Bootstrap: r.bootstrap, AttemptFingerprint: x.fingerprints[n]}, true
+	return MessageObservation{FirstSeen: x.rowFirstSeen(n, r), Bootstrap: r.bootstrap, AttemptFingerprint: x.fingerprints[n]}, true
 }
 
 func (x *watchIndex) rangeObservations(yield func(string, MessageObservation) bool) {
 	for _, n := range x.ordered {
 		r := x.row(n)
-		if r.hasObservation && !yield(r.key, MessageObservation{FirstSeen: r.firstSeen, Bootstrap: r.bootstrap, AttemptFingerprint: x.fingerprints[n]}) {
+		if r.hasObservation && !yield(x.rowKey(r), MessageObservation{FirstSeen: x.rowFirstSeen(n, r), Bootstrap: r.bootstrap, AttemptFingerprint: x.fingerprints[n]}) {
 			return
 		}
 	}
@@ -223,13 +417,13 @@ func (x *watchIndex) finish() {
 	for i := range len(x.byKey) {
 		x.ordered[i] = uint32(i)
 	}
-	sort.Slice(x.ordered, func(i, j int) bool { return x.row(x.ordered[i]).key < x.row(x.ordered[j]).key })
+	sort.Slice(x.ordered, func(i, j int) bool { return x.compareRows(x.row(x.ordered[i]), x.row(x.ordered[j])) < 0 })
 	x.byThread = make(map[string][]uint32)
 	x.messageCount = 0
 	x.missingObservations = nil
 	for _, n := range x.ordered {
 		r := x.row(n)
-		if r.hash != "" {
+		if r.hasHash {
 			x.messageCount++
 			if !r.hasObservation {
 				x.missingObservations = append(x.missingObservations, n)
@@ -238,14 +432,18 @@ func (x *watchIndex) finish() {
 			x.byThread[t] = append(x.byThread[t], n)
 		}
 	}
+	for t, rows := range x.byThread {
+		x.byThread[t] = slices.Clip(rows)
+	}
 }
 
 func (x *watchIndex) meta(n uint32) Message {
 	r := x.row(n)
 	ns := x.texts[r.namespace]
-	return Message{Key: r.key, ID: r.key[len(ns)+1:], Namespace: ns, Thread: x.texts[r.thread],
+	key := x.rowKey(r)
+	return Message{Key: key, ID: key[len(ns)+1:], Namespace: ns, Thread: x.texts[r.thread],
 		From: x.texts[r.from], Kind: x.texts[r.kind], Root: x.texts[r.root], Session: x.texts[r.session],
-		Created: r.created, EvidenceHash: r.hash, Copies: x.copySets[r.copies]}
+		Created: x.rowCreated(n, r), EvidenceHash: x.rowHash(n, r), Copies: x.copySets[r.copies]}
 }
 
 // HistoryMeta returns read-only listing and digest fields for an exact private key.
@@ -257,7 +455,7 @@ func (s Snapshot) HistoryMeta(key string) (Message, bool) {
 		return m, true
 	}
 	if s.watch != nil {
-		if n, ok := s.watch.byKey[key]; ok && s.watch.row(n).hash != "" {
+		if n, ok := s.watch.lookupKey(key); ok && s.watch.row(n).hasHash {
 			return s.watch.meta(n), true
 		}
 	}
@@ -276,20 +474,27 @@ func (s Snapshot) HistoryRange(yield func(Message) bool) {
 // Merge sorted candidate rows with the published row numbers. A candidate
 // overrides its previous value, including a change of thread.
 func (s Snapshot) rangeHistory(rows []uint32, keys []string, yield func(Message) bool) {
+	hasDropped := len(s.droppedMessages) > 0
+	hasMessages := len(s.Messages) > 0
 	for _, n := range rows {
 		r := s.watch.row(n)
-		if r.hash == "" || s.droppedMessages[r.key] {
+		if !r.hasHash {
 			continue
 		}
-		for len(keys) > 0 && keys[0] < r.key {
+		if hasDropped && s.droppedMessages[s.watch.rowKey(r)] {
+			continue
+		}
+		for len(keys) > 0 && s.watch.compareRowToKey(r, keys[0]) > 0 {
 			if !yield(s.Messages[keys[0]]) {
 				return
 			}
 			keys = keys[1:]
 		}
-		if _, replaced := s.Messages[r.key]; replaced {
-			// A matching replacement is yielded by the next merge step.
-			continue
+		if hasMessages {
+			if _, replaced := s.Messages[s.watch.rowKey(r)]; replaced {
+				// A matching replacement is yielded by the next merge step.
+				continue
+			}
 		}
 		if !yield(s.watch.meta(n)) {
 			return
@@ -316,14 +521,18 @@ func (s Snapshot) HistoryThreads(yield func(string) bool) {
 	if s.watch == nil {
 		return
 	}
+	hasMessages := len(s.Messages) > 0
+	hasDropped := len(s.droppedMessages) > 0
 	for thread, rows := range s.watch.byThread {
 		if changed[thread] {
 			continue
 		}
 		for _, n := range rows {
-			r := s.watch.row(n)
-			if _, replaced := s.Messages[r.key]; replaced || s.droppedMessages[r.key] {
-				continue
+			if hasMessages || hasDropped {
+				key := s.watch.rowKey(s.watch.row(n))
+				if _, replaced := s.Messages[key]; replaced || s.droppedMessages[key] {
+					continue
+				}
 			}
 			if !yield(thread) {
 				return
@@ -468,25 +677,26 @@ func (s Store) verifyWatchRow(ctx context.Context, m Message, buf *[]byte) (Mess
 // entry are durable. Deltas stay private to the candidate, including on retry.
 func (x *watchIndex) publishRows(changed map[string]Message, obs map[string]MessageObservation) {
 	for key, m := range changed {
-		n, existed := x.byKey[key]
-		hadMessage := existed && x.row(n).hash != ""
+		n, existed := x.lookupKey(key)
+		hadMessage := existed && x.row(n).hasHash
 		x.putMessage(m)
-		n = x.byKey[key]
+		n, _ = x.lookupKey(key)
 		if !existed {
 			x.insertOrdered(n)
 		}
 		if !hadMessage {
 			x.messageCount++
 			list := x.byThread[m.Thread]
-			at := sort.Search(len(list), func(i int) bool { return x.row(list[i]).key >= key })
+			at := sort.Search(len(list), func(i int) bool { return x.compareRowToKey(x.row(list[i]), key) >= 0 })
 			x.byThread[m.Thread] = slices.Insert(list, at, n)
 		}
 	}
 	for key, o := range obs {
-		_, exists := x.byKey[key]
+		_, exists := x.lookupKey(key)
 		x.putObservation(key, o)
 		if !exists {
-			x.insertOrdered(x.byKey[key])
+			n, _ := x.lookupKey(key)
+			x.insertOrdered(n)
 		}
 	}
 }
@@ -519,6 +729,20 @@ func (s *Snapshot) dropWatchMessage(key string) {
 	delete(s.Observations, key)
 }
 
+func moveUint32Map[V any](m map[uint32]V, dst, src uint32) {
+	if m == nil {
+		return
+	}
+	delete(m, dst)
+	if dst == src {
+		return
+	}
+	if v, ok := m[src]; ok {
+		m[dst] = v
+		delete(m, src)
+	}
+}
+
 // Repack only row descriptors. A prune does not decode the surviving
 // envelopes, and no dead key, fingerprint or row page stays pinned.
 func (x *watchIndex) dropRows(keys map[string]bool) {
@@ -526,28 +750,26 @@ func (x *watchIndex) dropRows(keys map[string]bool) {
 		return
 	}
 	for key := range keys {
-		n, ok := x.byKey[key]
+		n, ok := x.lookupKey(key)
 		if !ok {
 			continue
 		}
 		last := uint32(len(x.byKey) - 1)
-		if x.row(n).hasObservation {
+		r := x.row(n)
+		if r.hasObservation {
 			x.observationCount--
 		}
-		delete(x.byKey, key)
+		delete(x.byKey, watchRowKey{prefix: r.keyPrefix, suffix: r.keySuffix})
 		delete(x.cold.rows, key)
-		delete(x.reviews.parents, key)
-		delete(x.reviews.requests, key)
-		delete(x.reviews.responses, key)
-		delete(x.fingerprints, n)
+		x.reviews.drop(n, last)
+		moveUint32Map(x.fingerprints, n, last)
+		moveUint32Map(x.rawHashes, n, last)
+		moveUint32Map(x.rawCreated, n, last)
+		moveUint32Map(x.rawFirstSeen, n, last)
 		if n != last {
-			*x.row(n) = *x.row(last)
-			x.byKey[x.row(n).key] = n
-			if fp := x.fingerprints[last]; fp != "" {
-				x.fingerprints[n] = fp
-			}
+			*r = *x.row(last)
+			x.byKey[watchRowKey{prefix: r.keyPrefix, suffix: r.keySuffix}] = n
 		}
-		delete(x.fingerprints, last)
 		*x.row(last) = watchRow{}
 		if last%watchPageSize == 0 {
 			x.pages[len(x.pages)-1] = nil
@@ -559,15 +781,21 @@ func (x *watchIndex) dropRows(keys map[string]bool) {
 	old := *x
 	x.texts = nil
 	x.textIDs = make(map[string]uint32)
+	x.nsPrefixes = nil
 	x.copyIDs = make(map[uint64][]uint32)
 	x.copySets = [][]MessageCopy{nil}
-	x.byKey = make(map[string]uint32, len(old.byKey))
+	x.byKey = make(map[watchRowKey]uint32, len(old.byKey))
 	for i := range len(old.byKey) {
 		n := uint32(i)
 		r := x.row(n)
-		x.byKey[r.key] = n
-		if r.hash != "" {
-			m := old.meta(n)
+		var m Message
+		if r.hasHash {
+			m = old.meta(n)
+		}
+		prefix := old.texts[r.keyPrefix]
+		r.keyPrefix = x.intern(prefix)
+		x.byKey[watchRowKey{prefix: r.keyPrefix, suffix: r.keySuffix}] = n
+		if r.hasHash {
 			span := r.baseSpan
 			x.putMessageMeta(m)
 			r.baseSpan = span
@@ -577,14 +805,14 @@ func (x *watchIndex) dropRows(keys map[string]bool) {
 }
 
 func (x *watchIndex) insertOrdered(n uint32) {
-	key := x.row(n).key
-	at := sort.Search(len(x.ordered), func(i int) bool { return x.row(x.ordered[i]).key >= key })
+	r := x.row(n)
+	at := sort.Search(len(x.ordered), func(i int) bool { return x.compareRows(x.row(x.ordered[i]), r) >= 0 })
 	x.ordered = slices.Insert(x.ordered, at, n)
 }
 
 func (s *Snapshot) observeWatchUpdates(now time.Time) {
 	for _, n := range s.watch.missingObservations {
-		s.Observations[s.watch.row(n).key] = MessageObservation{FirstSeen: now}
+		s.Observations[s.watch.rowKey(s.watch.row(n))] = MessageObservation{FirstSeen: now}
 	}
 	for key := range s.Messages {
 		if _, seen := s.watch.observation(key); !seen {
@@ -699,7 +927,7 @@ func (s Store) publishWatchChange(ctx context.Context, held Snapshot, state *Sna
 	if doc.baseFile != "" {
 		for i := range len(state.watch.byKey) {
 			r := state.watch.row(uint32(i))
-			r.baseSpan = state.compactSpans[r.key]
+			r.baseSpan = state.compactSpans[state.watch.rowKey(r)]
 		}
 		state.compactSpans = nil
 	}
