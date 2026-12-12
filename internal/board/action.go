@@ -23,13 +23,13 @@ const (
 )
 
 type Action struct {
-	Purpose     ActionPurpose `json:"purpose"`
-	Label       string        `json:"label"`
-	Argv        []string      `json:"argv"`
-	Command     string        `json:"command"`
-	project     bool
-	sessionRoot string
-	session     string
+	Purpose ActionPurpose `json:"purpose"`
+	Label   string        `json:"label"`
+	Argv    []string      `json:"argv"`
+	Command string        `json:"command"`
+	project bool
+	root    string
+	session string
 }
 
 const projectFolderHint = "Run from the project folder"
@@ -403,7 +403,7 @@ func ClaimBeadProject(sessionRoot, session string, item Item, projectDatabase st
 	suffix := []string{"update", id, "--claim"}
 	argv := append([]string{"sh", "-c", seatClaimExec, "sh"}, suffix...)
 	command := "bd --actor " + seatActorLiteral + " " + Quote(suffix)
-	action := Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: projectBeadCommand(sessionRoot, session, "", command), project: true, sessionRoot: sessionRoot, session: session}
+	action := Action{Purpose: ActionContext, Label: "claim bead", Argv: argv, Command: projectBeadCommand(sessionRoot, session, "", command), project: true, root: sessionRoot, session: session}
 	return action, true
 }
 
