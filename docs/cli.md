@@ -787,8 +787,10 @@ Options:
         Error on unknown handles (default: send and reply warn)
   -subject string
         Override subject (default: Re: <original>)
+  -transfer-to string
+        New reviewer handle; required with --verdict transferred
   -verdict string
-        Reviewer verdict on an exact-commit review_request: go, changes_requested, or hold
+        Reviewer verdict on an exact-commit review_request: go, changes_requested, hold, or transferred
   -wait-for string
         Wait for receipt stage after reply (e.g., drained)
   -wait-timeout duration

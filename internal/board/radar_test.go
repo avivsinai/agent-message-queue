@@ -489,6 +489,51 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			t.Fatalf("standalone progress note suppressed pr_unreviewed: got=%+v", got)
 		}
 
+		// agent-message-queue-ha67: a typed transfer retires only the sending
+		// seat's review; it is not evidence that anyone reviewed the head.
+		transfer := note
+		transfer.ID, transfer.Key = "resp-2088-transfer", "s1#resp-2088-transfer"
+		transfer.Body = "Transferred to agy"
+		transfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
+			"verdict": format.ReviewVerdictTransferred, "commit": headA, "transfer_to": "agy",
+		}}
+		mTransferOnly := buildSnapshot(headA, req, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mTransferOnly); len(got) != 1 {
+			t.Fatalf("standalone typed transfer suppressed pr_unreviewed: got=%+v", got)
+		}
+		for _, messages := range [][]Message{{req, resp, transfer}, {req, transfer, resp}} {
+			mTransferredHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
+			reviewed := mTransferredHold.reviewedPRs["github.com/demo/project#2088"]
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("transferred hold remained review evidence: %+v", reviewed)
+			}
+		}
+		shortHold := resp
+		shortHold.Body = "HOLD on " + headA[:12]
+		for _, messages := range [][]Message{{req, shortHold, transfer}, {req, transfer, shortHold}} {
+			mShortHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
+			reviewed := mShortHold.reviewedPRs["github.com/demo/project#2088"]
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("short-head hold survived its full-head transfer: %+v", reviewed)
+			}
+		}
+		oldHeadTransfer := transfer
+		oldHeadTransfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
+			"verdict": format.ReviewVerdictTransferred, "commit": "1234567890123456789012345678901234567890", "transfer_to": "agy",
+		}}
+		mOldHeadTransfer := buildSnapshot(headA, req, resp, oldHeadTransfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if reviewed := mOldHeadTransfer.reviewedPRs["github.com/demo/project#2088"]; !reviewed.reviewedHead {
+			t.Fatalf("old-head transfer retired current-head review: %+v", reviewed)
+		}
+		other := resp
+		other.ID, other.Key, other.From = "resp-2088-other", "s1#resp-2088-other", "agy"
+		other.Copies = []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer", "agy"}}}
+		mOtherReview := buildSnapshot(headA, req, other, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		otherReviewed := mOtherReview.reviewedPRs["github.com/demo/project#2088"]
+		if !otherReviewed.reviewedHead || otherReviewed.priorSeat.Handle != "agy" || len(otherReviewed.bySeat) != 1 {
+			t.Fatalf("transfer erased another reviewer's evidence: %+v", otherReviewed)
+		}
+
 		// Explicit leading GO takes precedence over explanatory prose like "no blocking findings".
 		goProse := resp
 		goProse.ID, goProse.Key = "resp-2088-go-prose", "s1#resp-2088-go-prose"
@@ -536,6 +581,25 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 
 // agent-message-queue-vvzf: a replacement head returns to its AMQ reviewer;
 // it is not an unreviewed PR and the old verdict does not approve the new head.
+func TestAMQTransferRetiresEarlierHeadInEitherInputOrder(t *testing.T) {
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	seat := Participant{Session: "s1", Handle: "reviewer"}
+	hold := ReviewVerdict{Seat: seat, Commit: headA, Verdict: format.ReviewVerdictHold,
+		Historical: true, Created: radarNow.Add(-2 * time.Hour), ResponseID: "hold"}
+	transfer := ReviewVerdict{Seat: seat, Commit: headA, Verdict: format.ReviewVerdictTransferred,
+		TransferTo: "agy", Historical: true, Created: radarNow.Add(-time.Hour), ResponseID: "transfer"}
+	for _, verdicts := range [][]ReviewVerdict{{hold, transfer}, {transfer, hold}} {
+		card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+		card.ReviewVerdicts = verdicts
+		m := Model{Columns: []ColumnView{{Cards: []Card{card}}}}
+		got := radarProblemsOf(t, ProblemPRUnreviewed, m)
+		if len(got) != 1 || got[0].Handle != "" || !strings.Contains(got[0].Text, "no reviews") {
+			t.Fatalf("transferred earlier-head verdict routed re-review: %+v", got)
+		}
+	}
+}
+
 func TestAMQReviewOnEarlierHeadRequestsReReview(t *testing.T) {
 	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
 	headB := "1234567890123456789012345678901234567890"

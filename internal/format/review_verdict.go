@@ -4,6 +4,8 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
 const (
@@ -15,12 +17,14 @@ const (
 	ReviewVerdictGo               = "go"
 	ReviewVerdictChangesRequested = "changes_requested"
 	ReviewVerdictHold             = "hold"
+	ReviewVerdictTransferred      = "transferred"
 )
 
 // ReviewVerdict is a structured reviewer seat report bound to one exact commit.
 type ReviewVerdict struct {
-	Verdict string `json:"verdict"`
-	Commit  string `json:"commit"`
+	Verdict    string `json:"verdict"`
+	Commit     string `json:"commit"`
+	TransferTo string `json:"transfer_to,omitempty"`
 }
 
 // IsValidCommitOID reports whether s is a full lowercase hex SHA-1 (40) or SHA-256 (64) OID.
@@ -40,7 +44,7 @@ func IsValidCommitOID(s string) bool {
 // IsValidReviewVerdict reports whether v is one of the ratified verdict values.
 func IsValidReviewVerdict(v string) bool {
 	switch v {
-	case ReviewVerdictGo, ReviewVerdictChangesRequested, ReviewVerdictHold:
+	case ReviewVerdictGo, ReviewVerdictChangesRequested, ReviewVerdictHold, ReviewVerdictTransferred:
 		return true
 	default:
 		return false
@@ -97,17 +101,28 @@ func ParseReviewVerdict(ctx map[string]any) (ReviewVerdict, bool, error) {
 		return ReviewVerdict{}, true, errors.New("context.review_verdict must be an object")
 	}
 	for k := range obj {
-		if k != "verdict" && k != "commit" {
+		if k != "verdict" && k != "commit" && k != "transfer_to" {
 			return ReviewVerdict{}, true, fmt.Errorf("context.review_verdict contains unknown key %q", k)
 		}
 	}
 	verdictVal, ok := obj["verdict"].(string)
 	if !ok || !IsValidReviewVerdict(verdictVal) {
-		return ReviewVerdict{}, true, errors.New("context.review_verdict.verdict must be go, changes_requested, or hold")
+		return ReviewVerdict{}, true, errors.New("context.review_verdict.verdict must be go, changes_requested, hold, or transferred")
 	}
 	commitVal, ok := obj["commit"].(string)
 	if !ok || !IsValidCommitOID(commitVal) {
 		return ReviewVerdict{}, true, errors.New("context.review_verdict.commit must be a full lowercase hex commit id")
 	}
-	return ReviewVerdict{Verdict: verdictVal, Commit: commitVal}, true, nil
+	verdict := ReviewVerdict{Verdict: verdictVal, Commit: commitVal}
+	transferTo, hasTransferTo := obj["transfer_to"]
+	if verdictVal == ReviewVerdictTransferred {
+		var valid bool
+		verdict.TransferTo, valid = transferTo.(string)
+		if !hasTransferTo || !valid || fsq.ValidateHandle(verdict.TransferTo) != nil || verdict.TransferTo == "user" {
+			return ReviewVerdict{}, true, errors.New("context.review_verdict.transfer_to must be a valid agent handle for transferred")
+		}
+	} else if hasTransferTo {
+		return ReviewVerdict{}, true, errors.New("context.review_verdict.transfer_to requires verdict transferred")
+	}
+	return verdict, true, nil
 }
