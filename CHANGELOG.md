@@ -8,6 +8,28 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.256.0](https://github.com/avivsinai/agent-message-queue/compare/v0.255.0...v0.256.0) (2026-12-12)
+
+
+### Features
+
+* **build:** add pre-handoff verification command ([#2287](https://github.com/avivsinai/agent-message-queue/issues/2287)) ([68c3d8c](https://github.com/avivsinai/agent-message-queue/commit/68c3d8c70a1c7c5c485ae456b7c5c3c060c975f6))
+* **cli:** select handoff reviewers from the configured pool ([#2284](https://github.com/avivsinai/agent-message-queue/issues/2284)) ([5b7b41a](https://github.com/avivsinai/agent-message-queue/commit/5b7b41a46e354054af8a929c11a260bc78b9b04b))
+* **dispatch:** record delivered and reviewed events on land ([#2286](https://github.com/avivsinai/agent-message-queue/issues/2286)) ([5395b43](https://github.com/avivsinai/agent-message-queue/commit/5395b43201e0aa469d79329c59fc235ed64b4c9c))
+* **retro:** report CI and review outcomes per delivery ([#2280](https://github.com/avivsinai/agent-message-queue/issues/2280)) ([b8575f5](https://github.com/avivsinai/agent-message-queue/commit/b8575f548d4c94ac1030fb742faf15d42d4f6ed2))
+
+
+### Bug Fixes
+
+* **board:** keep dialog recovery reminders active ([#2276](https://github.com/avivsinai/agent-message-queue/issues/2276)) ([40f270e](https://github.com/avivsinai/agent-message-queue/commit/40f270eb85bc58626ae526c693746139f21d15a3))
+* **board:** keep exact worktree paths in cleanup commands ([#2278](https://github.com/avivsinai/agent-message-queue/issues/2278)) ([eb6c558](https://github.com/avivsinai/agent-message-queue/commit/eb6c5581a62ce02ae249f4911d3955053d542a2a))
+* **board:** report errors joined with cancellation ([#2279](https://github.com/avivsinai/agent-message-queue/issues/2279)) ([6380066](https://github.com/avivsinai/agent-message-queue/commit/6380066f830fd5e4f133314f8eda58b91b014e54))
+* **board:** request re-review after AMQ-reviewed heads change ([#2275](https://github.com/avivsinai/agent-message-queue/issues/2275)) ([b700058](https://github.com/avivsinai/agent-message-queue/commit/b70005820cd743b02c172b2f8ae0220116c932a6))
+* **board:** surface history errors after deadlines ([#2277](https://github.com/avivsinai/agent-message-queue/issues/2277)) ([c09dc58](https://github.com/avivsinai/agent-message-queue/commit/c09dc581b318af61d21e4a87350151cdd0329000))
+* **dispatch:** include card links in builder assignments ([#2283](https://github.com/avivsinai/agent-message-queue/issues/2283)) ([741a49d](https://github.com/avivsinai/agent-message-queue/commit/741a49d2607e626fa375288cffd90523b84e7d87))
+* **remote:** log an unconfirmed Buzz reply and tell the agent ([effcbd1](https://github.com/avivsinai/agent-message-queue/commit/effcbd167ebc9842b6d14a1f26a0d2d97b694743))
+* **usage:** make history scans converge under an expiring deadline ([#2282](https://github.com/avivsinai/agent-message-queue/issues/2282)) ([7d54caa](https://github.com/avivsinai/agent-message-queue/commit/7d54caa8cd0786dbb989db509aa89fc8572660b5))
+
 ## [0.255.0](https://github.com/avivsinai/agent-message-queue/compare/v0.254.0...v0.255.0) (2026-12-11)
 
 
