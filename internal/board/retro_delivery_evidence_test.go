@@ -433,7 +433,7 @@ func TestRetroDeliveryApprovalBindsToSelectedReviewer(t *testing.T) {
 // still matches; a ref naming two tasks, a second distinct GO response, or a
 // conflicting verdict on the same head all stay null.
 func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
-	for _, scenario := range []string{"alias", "tasks", "duplicate", "conflict"} {
+	for _, scenario := range []string{"alias", "sameTask", "attachmentOnly", "tasks", "duplicate", "conflict"} {
 		t.Run(scenario, func(t *testing.T) {
 			state, created := modelHistoryFixture(t)
 			mergeSHA := strings.Repeat("b", 40)
@@ -468,6 +468,14 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 			switch scenario {
 			case "alias":
 				state.Tasks = map[string]Task{"task-generated": {ID: "task-generated", Aliases: []string{"t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
+			case "sameTask":
+				// A context.task_ref binding plus an attachment to the SAME task
+				// must not disqualify the unique task.
+				state.Tasks = map[string]Task{"task-generated": {ID: "task-generated", Aliases: []string{"t-go"}, Attachments: []string{"models#req-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
+			case "attachmentOnly":
+				// task_ref t-go is unresolved; the only binding is an attachment
+				// to an unrelated task. No context.task_ref binding, so no approval.
+				state.Tasks = map[string]Task{"other": {ID: "other", Attachments: []string{"models#req-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}}
 			case "tasks":
 				state.Tasks["other"] = Task{ID: "other", Aliases: []string{"t-go"}, Fact: Item{State: StateDone, UpdatedAt: created}}
 			case "duplicate", "conflict":
@@ -483,9 +491,9 @@ func TestRetroDeliveryApprovalEvidenceAmbiguity(t *testing.T) {
 			}
 			until := created.Add(90 * time.Minute)
 			row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
-			if scenario == "alias" {
+			if scenario == "alias" || scenario == "sameTask" {
 				if row.Review == nil || row.Review.ApprovedAt == nil {
-					t.Fatalf("unique task_ref equal to the delivery task must approve with a distinct internal ID: %+v", row.Review)
+					t.Fatalf("%s: unique task_ref equal to the delivery task must approve with a distinct internal ID: %+v", scenario, row.Review)
 				}
 				return
 			}

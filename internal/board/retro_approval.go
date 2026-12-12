@@ -54,9 +54,12 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 		if refErr != nil || !ok || taskRef == "" {
 			continue
 		}
-		// The ref must name exactly one internal task in this namespace; zero
-		// or several bindings is ambiguous and never approves a delivery.
-		if len(x.tasks[key]) != 1 {
+		// The opener must carry a context.task_ref binding, and all bindings on
+		// the opener must resolve to exactly one distinct internal task. An
+		// attachment to an unrelated task without a context.task_ref binding is
+		// not evidence; a same-task attachment alongside the context binding
+		// does not disqualify it. Zero or several distinct tasks is ambiguous.
+		if !retroUniqueContextTask(x.tasks[key]) {
 			continue
 		}
 		var sender *Participant
@@ -93,6 +96,25 @@ func newRetroApprovalIndex(s Snapshot) *retroApprovalIndex {
 		}
 	}
 	return idx
+}
+
+// retroUniqueContextTask reports whether an opener's task bindings carry a
+// context.task_ref binding and resolve to exactly one distinct internal task.
+// Owner attachments and adopted suggestions to that same task are fine; an
+// attachment to an unrelated task without a context.task_ref binding, or any
+// ambiguity about the distinct task, disqualifies the opener.
+func retroUniqueContextTask(bindings []RequestTask) bool {
+	hasContext := false
+	distinct := map[string]bool{}
+	for _, b := range bindings {
+		if b.Binding == "context.task_ref" {
+			hasContext = true
+		}
+		if b.TaskID != "" {
+			distinct[b.TaskID] = true
+		}
+	}
+	return hasContext && len(distinct) == 1
 }
 
 // approvalFor returns the actual final-GO approval time for a delivery, or nil
