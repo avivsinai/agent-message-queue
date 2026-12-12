@@ -97,6 +97,18 @@ The owner key belongs to the external Buzz client or the separate owner-signing
 process. **Never type the owner key into a terminal an agent can drive.** If the
 agent can access that key or signer, external approval cannot be trusted.
 
+### Local pairing limitation
+
+The enrolled machine credential lives under the AMQ home and is writable by
+the same OS user as the agent. In `bypassPermissions` or `dontAsk`, a
+malicious agent can replace that credential with its own owner key and sign
+its own approval reply. External approval therefore verifies a correctly
+signed reply from the currently enrolled credential; it is not a boundary
+against an agent that deliberately rewrites local AMQ state. Treat it as a
+guard against accidental one-way actions, not as protection from a hostile
+agent. A hostile-agent boundary requires relay-side verification of the
+owner's signature or a machine agent that runs as a separate OS user.
+
 With that approval hook installed, a terminal denial or cancellation closes
 its gate reservation promptly. Without it, some cancellations emit no tool
 result or post-tool event. A later state transaction then closes the
