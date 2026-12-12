@@ -398,8 +398,10 @@ func TestOwnerCoderRemovalNewIDRecoversPendingQuestion(t *testing.T) {
 	}
 }
 
+// agent-message-queue-7p57: full-package load delayed a completed thread-open
+// command's pipe copy beyond exec.WaitDelay. This fixture spawns no descendants;
+// run its real CLI processes outside the parallel set, preserving the runner bound.
 func TestOwnerCoderRemovalNewGenerationSendsNewQuestion(t *testing.T) {
-	t.Parallel()
 	f := newModelChangeFixture(t)
 	firstID := modelChangeTestID("777777777777")
 	if response := f.serve(f.request(coderRemovalBody(firstID))); response.Code != http.StatusOK {
