@@ -11,9 +11,12 @@ import (
 
 func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 	missingSession := exec.Command("/bin/sh", "-c", "exit 1").Run()
-	failures := []string{"", "invalid_create_output", "first_mark", "stagger", "split", "invalid_pane", "consultant_mark", "resize", "inventory", "binding"}
+	failures := []string{"", "invalid_create_output", "first_mark", "stagger", "split", "invalid_pane", "consultant_mark", "resize", "inventory", "binding", "rename"}
 	for _, target := range []string{PlacementTargetSession, PlacementTargetNewWindow} {
 		for _, failure := range failures {
+			if target == PlacementTargetSession && failure == "rename" {
+				continue
+			}
 			t.Run(target+"/"+failure, func(t *testing.T) {
 				root := tmuxTestRoot(t, "collab-lead", "collab-consultant-1", "collab-1", "collab-2")
 				agents := make([]AgentPlan, 4)
@@ -45,6 +48,9 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 					if failure == "resize" && args[0] == "resize-pane" {
 						return "", fmt.Errorf("injected resize failure")
 					}
+					if failure == "rename" && args[0] == "rename-window" {
+						return "", fmt.Errorf("injected rename failure")
+					}
 					switch args[0] {
 					case "has-session":
 						return "", missingSession
@@ -55,7 +61,7 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 						return "$1" + tmuxFieldSeparator + "@1" + tmuxFieldSeparator + "%1", nil
 					case "new-window":
 						if failure == "invalid_create_output" {
-							return "@1", nil
+							return "", nil
 						}
 						return "@1" + tmuxFieldSeparator + "%1", nil
 					case "display-message":
@@ -98,7 +104,7 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 				}
 				cleanup, cleanupTarget := "kill-session", "amq-"
 				if target == PlacementTargetNewWindow {
-					cleanup, cleanupTarget = "kill-window", "@1"
+					cleanup, cleanupTarget = "kill-window", ":collab-lead-019c5a10-75d8-7eef-8db7-5ee77f70e7a5"
 				}
 				cleanupCalls := 0
 				for _, call := range calls {
@@ -112,6 +118,17 @@ func TestTmuxConsultantCreateCleansContainerOnEveryLaterFailure(t *testing.T) {
 				if failure == "" {
 					if err != nil || created.Outcome != OutcomeCreated || cleanupCalls != 0 {
 						t.Fatalf("success = %#v, %v; cleanup calls %d", created, err, cleanupCalls)
+					}
+					if target == PlacementTargetNewWindow {
+						renamed := false
+						for _, call := range calls {
+							if call[0] == "rename-window" && strings.HasSuffix(strings.Join(call, " "), " collab-lead") {
+								renamed = true
+							}
+						}
+						if !renamed {
+							t.Fatalf("successful create did not restore the declared window name: %v", calls)
+						}
 					}
 					return
 				}

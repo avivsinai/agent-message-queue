@@ -333,7 +333,8 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	if err != nil {
 		return CreateResult{}, &DefinitePreCreateError{Err: err}
 	}
-	if consultants := req.Placement.ConsultantCount(); consultants > 0 {
+	consultants := req.Placement.ConsultantCount()
+	if consultants > 0 {
 		out, widthErr := b.run(ctx, b.args("display-message", "-p", "-t", sessionID, "#{window_width}")...)
 		width, parseErr := strconv.Atoi(strings.TrimSpace(out))
 		if widthErr != nil || parseErr != nil || width <= 0 {
@@ -344,8 +345,14 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		}
 	}
 	first := req.Plan.Agents[0]
+	windowName := first.Handle
+	if consultants > 0 {
+		// The temporary unique name identifies the new window even if tmux
+		// returns an invalid identity. Successful creation restores the declared name.
+		windowName += "-" + first.LaunchNonce
+	}
 	out, err := b.run(ctx, b.args("new-window", "-d", "-P", "-F", tmuxFormat("window_id", "pane_id"),
-		"-t", sessionID, "-n", first.Handle, agentCommand(req, first))...)
+		"-t", sessionID, "-n", windowName, agentCommand(req, first))...)
 	if err != nil {
 		return CreateResult{}, fmt.Errorf("create tmux window: %w", err)
 	}
@@ -353,12 +360,12 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 	keepConsultantContainer := false
 	if req.Placement.ConsultantCount() > 0 {
 		defer func() {
-			if keepConsultantContainer || windowID == "" {
+			if keepConsultantContainer {
 				return
 			}
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), backendCommandTimeout)
 			defer cancel()
-			_, _ = b.run(cleanupCtx, b.args("kill-window", "-t", windowID)...)
+			_, _ = b.run(cleanupCtx, b.args("kill-window", "-t", sessionID+":"+windowName)...)
 		}()
 	}
 	fields := strings.Split(strings.TrimSpace(out), tmuxFieldSeparator)
@@ -376,10 +383,16 @@ func (b *TmuxBackend) createNewWindowLayout(req CreateRequest, detect DetectResu
 		return CreateResult{}, err
 	}
 	panes := []ResourceIdentity{{OpaqueID: tmuxPaneResource(paneID), Agent: first.Handle}}
-	if req.Placement.ConsultantCount() > 0 {
+	if consultants > 0 {
 		created, err := b.createConsultantPanes(ctx, req, detect, preview, ResourceIdentity{OpaqueID: tmuxWindowResource(windowID)}, panes, paneID)
-		keepConsultantContainer = err == nil
-		return created, err
+		if err != nil {
+			return created, err
+		}
+		if _, err := b.run(ctx, b.args("rename-window", "-t", sessionID+":"+windowName, first.Handle)...); err != nil {
+			return CreateResult{}, fmt.Errorf("name tmux consultant window: %w", err)
+		}
+		keepConsultantContainer = true
+		return created, nil
 	}
 	for i, agent := range req.Plan.Agents[1:] {
 		if err := b.stagger(ctx, req, i+1); err != nil {
