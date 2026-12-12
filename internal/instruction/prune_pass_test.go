@@ -109,6 +109,57 @@ func TestPruneDryRunDoesNotSelectStagedCopy(t *testing.T) {
 	}
 }
 
+func TestCleanupYieldAdmitsWaitingCaptureLock(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 60
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 200; i++ {
+		writeExpiredPruneRecord(t, root, cfg, fmt.Sprintf("yield-expired-%03d", i), input.ObservedAt.Add(-time.Hour))
+	}
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	oldHook := pruneEvidenceRemoveHook
+	first := true
+	pruneEvidenceRemoveHook = func(_ *fsq.DeliveryRoot, _ string, _ int, remove func() error) error {
+		if first {
+			first = false
+			close(entered)
+			<-release
+		}
+		return remove()
+	}
+	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
+	cleanupDone := make(chan error, 1)
+	go func() {
+		_, err := PruneCaptures(root, input.ObservedAt, false)
+		cleanupDone <- err
+	}()
+	<-entered
+	acquired := make(chan error, 1)
+	started := time.Now()
+	go func() {
+		acquired <- withOwnerEvidenceCaptureLock(root, captureLockWait, func() error { return nil })
+	}()
+	time.Sleep(10 * time.Millisecond)
+	close(release)
+	select {
+	case err := <-acquired:
+		if err != nil {
+			t.Fatal(err)
+		}
+		if elapsed := time.Since(started); elapsed > 300*time.Millisecond {
+			t.Fatalf("waiting capture acquired after %v, beyond one cleanup slice and yield", elapsed)
+		}
+	case <-time.After(300 * time.Millisecond):
+		t.Fatal("cleanup did not yield to a waiting capture lock")
+	}
+	if err := <-cleanupDone; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestPublicCleanupPrunesEveryRecordID(t *testing.T) {
 	root, _, cfg, input := captureFixture(t)
 	cfg.MaxAgeSeconds = 60
@@ -194,6 +245,111 @@ func TestPublicCleanupReportsRemovedPathsOnLaterRecordError(t *testing.T) {
 	}
 	if _, err := lookupCaptureRecord(root, failedID); err != nil {
 		t.Fatalf("failed record was not retained: %v", err)
+	}
+}
+
+func TestCaptureConflictCleanupStopsAtBudget(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 60
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	for i := 0; i < 100; i++ {
+		original := fmt.Sprintf("budget-conflict-%03d.md", i)
+		name := pruneStagePrefix + original + ".conflict-0123456789abcdef"
+		if _, err := root.WriteFileAtomic(directory, name, []byte("expired owner words"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		absolute := filepath.Join(root.Base(), directory, name)
+		old := input.ObservedAt.Add(-time.Hour)
+		if err := os.Chtimes(absolute, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	input.EventID = "capture-with-conflict-budget"
+	input.Words = "durable owner words"
+	result, err := captureTerminalWithPruneBudget(root, input, 10*time.Millisecond)
+	if err != nil || !result.Captured {
+		t.Fatalf("capture with conflict budget = %#v, %v", result, err)
+	}
+	if count, err := CountPruneConflicts(root); err != nil || count == 0 {
+		t.Fatalf("conflict cleanup ignored its budget: count=%d, %v", count, err)
+	}
+}
+
+func TestPruneRecordConflictsKeepsOtherIDs(t *testing.T) {
+	root, _, _, _ := captureFixture(t)
+	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	for _, id := range []string{"conflict-a", "conflict-b"} {
+		name := pruneStagePrefix + id + ".md.conflict-0123456789abcdef"
+		if _, err := root.WriteFileAtomic(directory, name, []byte(id), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed, err := pruneRecordConflicts(root, "conflict-a")
+	if err != nil || len(removed) != 1 {
+		t.Fatalf("record conflicts = %v, %v", removed, err)
+	}
+	if count, err := CountPruneConflicts(root); err != nil || count != 1 {
+		t.Fatalf("another record's conflict was removed: count=%d, %v", count, err)
+	}
+}
+
+func TestPrunePassKeepsUnexpiredParkedConflict(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 60
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	directory := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	name := pruneStagePrefix + "fresh-conflict.md.conflict-0123456789abcdef"
+	if _, err := root.WriteFileAtomic(directory, name, []byte("fresh owner words"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PruneCaptures(root, input.ObservedAt, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := root.Stat(filepath.Join(directory, name)); err != nil {
+		t.Fatalf("unexpired conflict was removed: %v", err)
+	}
+}
+
+func TestPrunePassReplanDoesNotRetryFailedRecord(t *testing.T) {
+	root, cfg, input, _, _, _ := duplicatePruneFixture(t)
+	cfg.MaxAgeSeconds = 60
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	bID := "expired-replan-record-b"
+	writeExpiredPruneRecord(t, root, cfg, bID, input.ObservedAt.Add(-time.Hour))
+	oldHook := pruneEvidenceRemoveHook
+	pruneEvidenceRemoveHook = func(_ *fsq.DeliveryRoot, stagedName string, _ int, remove func() error) error {
+		if strings.Contains(stagedName, input.EventID) {
+			return errors.New("injected failed record")
+		}
+		return remove()
+	}
+	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
+	var logs bytes.Buffer
+	oldWriter := retentionLogger.Writer()
+	retentionLogger.SetOutput(&logs)
+	t.Cleanup(func() { retentionLogger.SetOutput(oldWriter) })
+	calls := 0
+	removed, err := pruneEvidenceBatch(root, input.Seat, input.ObservedAt.Add(2*time.Hour), "", false, false, nil, 0, func(commit func() error) error {
+		calls++
+		if calls == 2 {
+			if err := WithOwnerEvidenceLock(root, func() error { return nil }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return withOwnerEvidenceReadLock(root, captureLockWait, commit)
+	})
+	if err == nil || len(removed) != 1 {
+		t.Fatalf("replan after record failure = %v, %v", removed, err)
+	}
+	if got := strings.Count(logs.String(), "injected failed record"); got != 1 {
+		t.Fatalf("failed record was retried after replan: %d attempts", got)
 	}
 }
 

@@ -16,7 +16,7 @@ import (
 // promotion or settings write between two record locks. This reproduces the
 // deletion reported in the fourth capture-retention review.
 func TestPrunePassReplansAfterWriterWithUnchangedDirectoryStamp(t *testing.T) {
-	for _, mode := range []string{"promotion", "settings"} {
+	for _, mode := range []string{"promotion", "settings", "agent-reference"} {
 		t.Run(mode, func(t *testing.T) {
 			root, _, cfg, input := captureFixture(t)
 			cfg.MaxAgeSeconds = 60
@@ -51,6 +51,21 @@ func TestPrunePassReplansAfterWriterWithUnchangedDirectoryStamp(t *testing.T) {
 								Kind: format.KindDecision, Created: input.ObservedAt.Format(time.RFC3339Nano),
 								Refs: []string{ids[3]}}, Body: "promote the captured evidence\n"})
 							return nil
+						}); err != nil {
+							t.Fatal(err)
+						}
+					} else if mode == "agent-reference" {
+						if err := WithOwnerEvidenceLock(root, func() error {
+							msg := format.Message{Header: format.Header{Schema: format.CurrentSchema,
+								ID: "2026-01-02T03-04-09.000Z_pid77_agentref1", From: "lead", To: []string{thread.HumanHandle},
+								Thread: "p2p/lead__user", Created: input.ObservedAt.Format(time.RFC3339Nano), Refs: []string{ids[3]}},
+								Body: "re: your instruction, done\n"}
+							data, err := msg.Marshal()
+							if err != nil {
+								return err
+							}
+							_, err = fsq.DeliverToInbox(root, thread.HumanHandle, msg.Header.ID+".md", data)
+							return err
 						}); err != nil {
 							t.Fatal(err)
 						}

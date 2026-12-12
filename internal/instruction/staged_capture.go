@@ -9,13 +9,17 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-const stagedCapturePrefix = ".amq-capture-"
+const (
+	stagedCapturePrefix       = ".amq-capture-"
+	StagedCaptureCleanupSlice = 50 * time.Millisecond
+)
 
 func stageCaptureMessage(root *fsq.DeliveryRoot, eventID string, data []byte) error {
 	digest := sha256.Sum256([]byte(eventID))
@@ -44,6 +48,25 @@ func stageCaptureMessage(root *fsq.DeliveryRoot, eventID string, data []byte) er
 	return os.ErrExist
 }
 
+func parkStagedCaptureConflict(root *fsq.DeliveryRoot, staged, original string) (string, error) {
+	for range 4 {
+		var token [8]byte
+		if _, err := rand.Read(token[:]); err != nil {
+			return "", err
+		}
+		kept := filepath.Join(filepath.Dir(staged), pruneStagePrefix+original+fmt.Sprintf(".conflict-%x", token))
+		if err := advanceOwnerEvidenceGeneration(root); err != nil {
+			return "", err
+		}
+		err := root.RenameNoReplace(staged, kept)
+		if errors.Is(err, os.ErrExist) {
+			continue
+		}
+		return kept, err
+	}
+	return "", os.ErrExist
+}
+
 func terminalCaptureRecord(root *fsq.DeliveryRoot, msg format.Message) (Record, error) {
 	entry := thread.Entry{ID: msg.Header.ID, From: msg.Header.From, To: msg.Header.To,
 		Thread: msg.Header.Thread, Created: msg.Header.Created, Body: msg.Body,
@@ -66,6 +89,32 @@ func terminalCaptureRecord(root *fsq.DeliveryRoot, msg format.Message) (Record, 
 		return Record{}, err
 	}
 	return record, nil
+}
+
+func CountStaleStagedCaptures(root *fsq.DeliveryRoot, now time.Time) (int, error) {
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	entries, err := root.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, stagedCapturePrefix) || !strings.HasSuffix(name, ".md") {
+			continue
+		}
+		info, err := root.Lstat(filepath.Join(dir, name))
+		if err != nil {
+			return 0, err
+		}
+		if info.Mode().IsRegular() && info.ModTime().Add(StagedCaptureCleanupSlice).Before(now) {
+			count++
+		}
+	}
+	return count, nil
 }
 
 // ingestStagedCaptures runs only under the owner-evidence lock. A malformed or
@@ -114,8 +163,15 @@ func ingestStagedCaptures(root *fsq.DeliveryRoot) {
 				if err := root.Remove(staged); err != nil {
 					retentionLogger.Printf("duplicate staged capture %s was not removed: %v", msg.Header.ID, err)
 				}
+			} else if readErr == nil {
+				kept, err := parkStagedCaptureConflict(root, staged, msg.Header.ID+".md")
+				if err != nil {
+					retentionLogger.Printf("staged capture %s conflict was not parked: %v", msg.Header.ID, err)
+				} else {
+					retentionLogger.Printf("staged capture conflict %s parked beside original %s", kept, canonical)
+				}
 			} else {
-				retentionLogger.Printf("staged capture %s conflicts with an existing owner record", msg.Header.ID)
+				retentionLogger.Printf("staged capture %s could not be compared with the existing owner record: %v", msg.Header.ID, readErr)
 			}
 			continue
 		}

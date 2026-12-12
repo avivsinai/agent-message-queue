@@ -12,6 +12,28 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
+// OwnerEvidenceReference reports whether id names a message carrying native
+// owner-input evidence in one of the owner's three mailbox leaves. Invalid
+// message IDs are ordinary external refs and do not select the evidence lock.
+func OwnerEvidenceReference(root *fsq.DeliveryRoot, id string) (bool, error) {
+	if err := fsq.ValidateMessageFilename(id + ".md"); err != nil {
+		return false, nil
+	}
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew} {
+		path := filepath.Join("agents", thread.HumanHandle, string(leaf), id+".md")
+		header, err := format.ReadHeaderFileRoot(root, path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		_, claimed := header.Context[CaptureContext]
+		return claimed, nil
+	}
+	return false, nil
+}
+
 // lookupCaptureRecord reads only the three physical copies of one ID. Capture
 // dedup and readback do not need an unrelated thread-history scan, but every
 // visible copy must still be complete and identical.

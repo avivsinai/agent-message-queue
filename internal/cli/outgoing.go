@@ -117,12 +117,31 @@ type outgoingOutcome struct {
 
 // deliverOutgoing builds, delivers, records, and reports one authorized
 // message.
-func deliverOutgoingAuthorized(m outgoingMessage, deliver func(outgoingMessage) error) error {
-	if deliver != nil {
+func deliverWithOwnerReferenceLock(m outgoingMessage, deliver func(outgoingMessage) error) error {
+	if !slices.Contains(m.recipients, thread.HumanHandle) {
 		return deliver(m)
 	}
+	for _, ref := range m.refs {
+		evidence, err := instruction.OwnerEvidenceReference(m.deliveryFS, ref)
+		if err != nil {
+			return err
+		}
+		if evidence {
+			return instruction.WithOwnerEvidenceLock(m.deliveryFS, func() error { return deliver(m) })
+		}
+	}
+	return deliver(m)
+}
+
+func deliverOutgoingAuthorized(m outgoingMessage, deliver func(outgoingMessage) error) error {
+	if deliver != nil {
+		if m.me == thread.HumanHandle {
+			return deliver(m)
+		}
+		return deliverWithOwnerReferenceLock(m, deliver)
+	}
 	if m.me != thread.HumanHandle {
-		return deliverOutgoing(m)
+		return deliverWithOwnerReferenceLock(m, func(outgoingMessage) error { return deliverOutgoing(m) })
 	}
 	return instruction.WithOwnerEvidenceLock(m.sourceFS, func() error { return deliverOutgoing(m) })
 }

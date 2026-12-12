@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -237,6 +238,44 @@ func TestOwnerSendAndReplyAdvanceEvidenceGeneration(t *testing.T) {
 	}
 	if got := strings.TrimSpace(string(data)); got != "2 2" {
 		t.Fatalf("owner write generation = %q, want two writes and two plan changes", got)
+	}
+}
+
+func TestAgentReferenceToCaptureAdvancesEvidenceGeneration(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "lead,user"}); err != nil {
+		t.Fatal(err)
+	}
+	enableInstructionCaptureForCLI(t, root)
+	evidence := writeInstructionCLICapture(t, root, "agent-reference-target", "preserve this owner decision\n", time.Now().UTC())
+	generationPath := filepath.Join(root, "agents", "user", ".instruction-capture-generation")
+	readPlan := func() int {
+		t.Helper()
+		data, err := os.ReadFile(generationPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		fields := strings.Fields(string(data))
+		if len(fields) != 2 {
+			t.Fatalf("generation = %q", data)
+		}
+		plan, err := strconv.Atoi(fields[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return plan
+	}
+	before := readPlan()
+	runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--refs", evidence.EventID, "--body", "completed against the owner instruction", "--json")
+	if after := readPlan(); after != before+1 {
+		t.Fatalf("agent evidence reference plan = %d, want %d", after, before+1)
+	}
+	before = readPlan()
+	runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--body", "ordinary agent update", "--json")
+	if after := readPlan(); after != before {
+		t.Fatalf("agent delivery without evidence refs took the evidence lock: plan %d -> %d", before, after)
 	}
 }
 

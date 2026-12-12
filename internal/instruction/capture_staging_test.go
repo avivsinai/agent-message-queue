@@ -1,9 +1,12 @@
 package instruction
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -103,6 +106,78 @@ func TestStagedCaptureIngestionRechecksEnabledBinding(t *testing.T) {
 	record, err := lookupCaptureRecord(root, input.EventID)
 	if err != nil || record.Words != input.Words || !record.Verify().OwnerVerified {
 		t.Fatalf("re-enabled binding did not ingest exact evidence: %#v, %v", record, err)
+	}
+}
+
+func TestStagedCaptureConflictIsParked(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	input.EventID = "staged-conflict-parked"
+	input.Words = "original owner words"
+	if _, err := CaptureTerminal(root, input); err != nil {
+		t.Fatal(err)
+	}
+	input.Words = "conflicting staged owner words"
+	input.SourceBodySHA256 = Digest(input.Words)
+	_, data, reason, err := prepareCaptureMessage(root, cfg, input)
+	if err != nil || reason != "" {
+		t.Fatalf("prepare conflicting capture = %q, %v", reason, err)
+	}
+	if err := stageCaptureMessage(root, input.EventID, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := WithOwnerEvidenceLock(root, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	record, err := lookupCaptureRecord(root, input.EventID)
+	if err != nil || record.Words != "original owner words" {
+		t.Fatalf("conflict replaced the original record: %#v, %v", record, err)
+	}
+	if count, err := CountPruneConflicts(root); err != nil || count != 1 {
+		t.Fatalf("parked conflicts = %d, %v", count, err)
+	}
+	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
+	entries, err := root.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parked := false
+	for _, entry := range entries {
+		if !strings.Contains(entry.Name(), ".conflict-") {
+			continue
+		}
+		data, err := root.ReadRegularNoFollow(filepath.Join(dir, entry.Name()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		parked = bytes.Contains(data, []byte("conflicting staged owner words"))
+	}
+	if !parked {
+		t.Fatal("conflicting staged words were not parked")
+	}
+}
+
+func TestCleanupIngestsStagedCapturesBeforeReturning(t *testing.T) {
+	root, _, _, input := captureFixture(t)
+	input.EventID = "staged-until-cleanup-finishes"
+	input.Words = "visible after cleanup"
+	if err := withOwnerEvidenceCleanupLock(root, func() error {
+		result, err := CaptureTerminal(root, input)
+		if err != nil || result.Reason != "capture_staged" {
+			t.Fatalf("capture during cleanup = %#v, %v", result, err)
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lookupCaptureRecord(root, input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("staged capture is visible before cleanup ingestion: %v", err)
+	}
+	if _, err := PruneCaptures(root, input.ObservedAt, false); err != nil {
+		t.Fatal(err)
+	}
+	record, err := lookupCaptureRecord(root, input.EventID)
+	if err != nil || record.Words != input.Words || !record.Verify().OwnerVerified {
+		t.Fatalf("cleanup did not ingest staged evidence: %#v, %v", record, err)
 	}
 }
 

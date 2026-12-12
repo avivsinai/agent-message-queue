@@ -69,6 +69,9 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 			}
 			matches := pending != nil && cfg == plannedCfg && generation == plannedGeneration
 			if pending == nil || cfg != plannedCfg || !matches {
+				// SHORTCUT: a reference-capable write replans the whole mailbox, so
+				// writes every 150 ms can starve cleanup. Upgrade: invalidate only
+				// the records each write can reference.
 				selected, err := pruneEvidencePlan(root, cfg, now, newID, reserveNew, false, approved, deadline)
 				if err != nil {
 					return err

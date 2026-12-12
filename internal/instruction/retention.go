@@ -36,7 +36,7 @@ func PruneSelectedCaptures(root *fsq.DeliveryRoot, now time.Time, approved []str
 }
 
 const (
-	cleanupPruneSlice = 50 * time.Millisecond
+	cleanupPruneSlice = StagedCaptureCleanupSlice
 	cleanupPruneYield = 20 * time.Millisecond
 )
 
@@ -48,6 +48,10 @@ func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved 
 		selected, err = pruneCapturesUnderCleanupLock(root, now, false, approved)
 		return err
 	})
+	ingestErr := withOwnerEvidenceCaptureLock(root, captureLockWait, func() error { return nil })
+	if ingestErr != nil {
+		err = errors.Join(err, ingestErr)
+	}
 	return selected, err
 }
 

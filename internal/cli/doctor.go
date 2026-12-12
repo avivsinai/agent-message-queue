@@ -194,6 +194,7 @@ func runDoctor(args []string) error {
 	if root != "" {
 		result.Checks = append(result.Checks, checkRootDir(root))
 		result.Checks = append(result.Checks, checkInstructionPruneConflicts(root))
+		result.Checks = append(result.Checks, checkInstructionStagedCaptures(root))
 		_, sessionPresent := os.LookupEnv(envSession)
 		_, rootIDPresent := os.LookupEnv(envRootID)
 		_, baseIDPresent := os.LookupEnv(envBaseRootID)
