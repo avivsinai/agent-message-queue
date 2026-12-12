@@ -118,6 +118,7 @@ type HistoryMerger struct {
 	revision           uint64
 	priceHash          string
 	buckets            []HistoryBucket
+	cacheValid         bool
 	responses          map[SessionRef][]edge.HistoryLine
 	responseFilterHash string
 	listPrices         bool
@@ -340,7 +341,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	filterHash := historyResponseFilterHash(responseFilter)
 	index, err := m.store.LoadIndex()
 	if errors.Is(err, edge.ErrHistoryPending) {
-		cached := m.buckets != nil && m.listPrices == listPrices && m.responseFilterHash == filterHash
+		cached := m.cacheValid && m.listPrices == listPrices && m.responseFilterHash == filterHash
 		out := HistoryMerge{Stats: HistoryMergeStats{Pending: true, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}
 		if cached {
 			out.Buckets, out.Responses, out.Stats.Rows, out.Stats.CacheHit = m.buckets, m.responses, m.rows, true
@@ -354,7 +355,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	if err != nil {
 		return HistoryMerge{}, err
 	}
-	if m.buckets != nil && m.listPrices == listPrices && m.revision == index.Revision && m.priceHash == priceHash && m.responseFilterHash == filterHash {
+	if m.cacheValid && m.listPrices == listPrices && m.revision == index.Revision && m.priceHash == priceHash && m.responseFilterHash == filterHash {
 		return HistoryMerge{Buckets: m.buckets, Responses: m.responses, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
 	}
 	start := time.Now()
@@ -418,7 +419,11 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		}
 		return f
 	}
-	groups := map[historyBucketKey]*HistoryBucket{}
+	responseOnly := responseFilter != nil
+	var groups map[historyBucketKey]*HistoryBucket
+	if !responseOnly {
+		groups = map[historyBucketKey]*HistoryBucket{}
+	}
 	var bareRows []historySelection
 	bareOverflow := false
 	uniqueRows := 0
@@ -486,6 +491,9 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 				responses[ref] = append(responses[ref], edge.HistoryLine{Session: session, At: at, Model: model,
 					Counts: historyCounts(counts), UnknownVersion: sel.unknownVersion})
 			}
+		}
+		if responseOnly {
+			return
 		}
 		at = at.Truncate(time.Hour)
 		key := historyBucketKey{
@@ -719,9 +727,12 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		return HistoryMerge{}, fmt.Errorf("history index changed during merge")
 	}
 
-	buckets := make([]HistoryBucket, 0, len(groups))
-	for _, group := range groups {
-		buckets = append(buckets, *group)
+	var buckets []HistoryBucket
+	if !responseOnly {
+		buckets = make([]HistoryBucket, 0, len(groups))
+		for _, group := range groups {
+			buckets = append(buckets, *group)
+		}
 	}
 	sort.Slice(buckets, func(i, j int) bool {
 		a, b := buckets[i], buckets[j]
@@ -739,6 +750,7 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		return false
 	})
 	m.revision, m.priceHash, m.buckets, m.responses, m.rows, m.listPrices = index.Revision, priceHash, buckets, responses, uniqueRows, listPrices
+	m.cacheValid = true
 	m.responseFilterHash = filterHash
 	m.more, m.full, m.unindexed = index.More, index.Full, index.UnindexedFiles
 	return HistoryMerge{Buckets: buckets, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil

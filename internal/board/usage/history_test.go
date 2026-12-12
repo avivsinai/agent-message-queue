@@ -128,12 +128,19 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 		row.Hash, row.At = uint64(44+i), at+offset
 		a.Rows = append(a.Rows, row)
 	}
-	for _, record := range []edge.HistoryRecord{a, b} {
+	records := []edge.HistoryRecord{a, b}
+	for i := 0; i < 20; i++ {
+		suffix := string(rune('a' + i))
+		records = append(records, mergeRecord("/work/extra-"+suffix+".jsonl", "claude", "session-extra-"+suffix, "claude-sonnet-4-6", uint64(100+i), at, 20))
+	}
+	files := map[string]usagecache.HistoryFile{}
+	for _, record := range records {
 		if err := store.SaveRecord(record); err != nil {
 			t.Fatal(err)
 		}
+		files[record.Path] = record.File
 	}
-	index := usagecache.HistoryIndex{Revision: 1, Files: map[string]usagecache.HistoryFile{a.Path: a.File, b.Path: b.File}}
+	index := usagecache.HistoryIndex{Revision: 1, Files: files}
 	if err := store.SaveIndex(index); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +152,7 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(first.Responses) != 1 || len(first.Responses[refA]) != 1 || len(first.Buckets) != 2 {
+	if len(first.Responses) != 1 || len(first.Responses[refA]) != 1 || first.Buckets != nil {
 		t.Fatalf("filtered responses = %#v, buckets = %d", first.Responses, len(first.Buckets))
 	}
 	data, err := json.Marshal(first)
@@ -156,12 +163,21 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if second.Stats.CacheHit || len(second.Responses) != 1 || len(second.Responses[refB]) != 1 {
+	if second.Stats.CacheHit || len(second.Responses) != 1 || len(second.Responses[refB]) != 1 || second.Buckets != nil {
 		t.Fatalf("changed filter reused the wrong response cache: %#v", second)
 	}
 	cached, err := merger.MergeResponsesReadOnly(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
-	if err != nil || !cached.Stats.CacheHit || len(cached.Responses[refB]) != 1 {
+	if err != nil || !cached.Stats.CacheHit || len(cached.Responses[refB]) != 1 || cached.Buckets != nil {
 		t.Fatalf("same filter did not reuse its own cache: %#v, %v", cached, err)
+	}
+	emptyFilter := HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{}}
+	empty, err := merger.MergeResponsesReadOnly(shipped, emptyFilter)
+	if err != nil || empty.Stats.CacheHit || len(empty.Responses) != 0 || empty.Buckets != nil {
+		t.Fatalf("empty response merge = %#v, %v", empty, err)
+	}
+	cachedEmpty, err := merger.MergeResponsesReadOnly(shipped, emptyFilter)
+	if err != nil || !cachedEmpty.Stats.CacheHit || len(cachedEmpty.Responses) != 0 || cachedEmpty.Buckets != nil {
+		t.Fatalf("empty response cache = %#v, %v", cachedEmpty, err)
 	}
 }
 
