@@ -76,11 +76,9 @@ printf 'actor=%s\n' "${AM_ME-}" >> "$FAKEBD_LOG"
 					t.Fatal(err)
 				}
 			}
-			root := filepath.Join(project, ".agent-mail")
 			configuredRoot := ".agent-mail"
 			if tc.externalRoot {
-				root = filepath.Join(work, "shared", "q")
-				configuredRoot = root
+				configuredRoot = filepath.Join(work, "shared", "q")
 				otherBeads := filepath.Join(work, "shared", ".beads")
 				if err := os.MkdirAll(otherBeads, 0o700); err != nil {
 					t.Fatal(err)
