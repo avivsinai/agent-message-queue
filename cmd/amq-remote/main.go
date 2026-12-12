@@ -82,8 +82,8 @@ Commands:
   detach --self|--name N|--all
                            Unbind; the session keeps running
   bindings                 Bound sessions: live, unknown, or ended (pruned)
-  dialogs [--days N] [--json]
-                           Report approval dialog counts and time held per session
+  dialogs [--days N | --open] [--json]
+                           Report approval dialog history, or open posted remote dialogs (read-only)
   channel reset NAME       Give up session NAME's Buzz channel; the machine
                            agent makes a new one
   mirror on|off|people|status --self|--name N

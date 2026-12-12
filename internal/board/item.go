@@ -340,6 +340,7 @@ type RosterDialog struct {
 	AgeSeconds float64 `json:"age_seconds,omitempty"`
 	Harness    string  `json:"harness,omitempty"`
 	What       string  `json:"what,omitempty"`
+	PromptID   string  `json:"prompt_id,omitempty"`
 }
 
 // dialogHoldsSeat is the one predicate for "this dialog keeps a seat off

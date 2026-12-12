@@ -24,6 +24,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/hookfile"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/remote/claude"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 	"golang.org/x/sys/unix"
 )
 
@@ -443,11 +444,16 @@ func runWakeDialog(args []string, stdin io.Reader) error {
 // a PostToolUse of a call Claude Code allowed without asking, with the same
 // tool and input, would close a dialog that still shows.
 func writeWakeDialogMarker(dirfd int, agentDir *wakeAgentDir, in wakeDialogHookInput) error {
+	var promptID string
+	if in.Event == "PermissionRequest" {
+		promptID = dialog.ClaudePromptID(in.SessionID, in.AgentID, in.Tool, in.ToolUseID)
+	}
 	raw, err := json.Marshal(wakeDialogMarker{
 		Schema:              1,
 		Event:               in.Event,
 		Tool:                in.Tool,
 		ToolUseID:           in.ToolUseID,
+		PromptID:            promptID,
 		TranscriptPath:      in.TranscriptPath,
 		AgentID:             in.AgentID,
 		AgentTranscriptPath: in.AgentTranscriptPath,

@@ -474,15 +474,49 @@ test("an extension's own dialog takes the owner's Buzz answer", async () => {
 			{ n: 1, label: "Yes", value: "1" },
 			{ n: 2, label: "No", value: "2", deny: true },
 		]);
-		// The extension's terminal prompt posts no option-less copy beside it.
-		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Deploy?" });
+		// Without explicit same-invocation linkage, an unrelated terminal prompt
+		// (e.g. a theme picker opened while Deploy? waits) must never inherit
+		// Deploy?'s prompt_id by sole-candidate timing.
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Choose theme" });
 		assert.deepEqual(fs.readdirSync(path.join(store.dialogs, "requests")).filter((f) => f.endsWith(".json")), [file]);
+		const unlinkedMarker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
+		assert.equal(request.prompt_id, undefined);
+		assert.match(unlinkedMarker.prompt_id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+		assert.notEqual(unlinkedMarker.prompt_id, request.prompt_id);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
 		fs.writeFileSync(path.join(store.dialogs, "answers", file), JSON.stringify({ id: request.id, option: 2, by: "buzz", at: new Date().toISOString() }), { flag: "wx" });
 		assert.deepEqual(await answer, { by: "buzz", index: 1 });
 		const resolved = JSON.parse(fs.readFileSync(path.join(store.dialogs, "resolved", file), "utf8"));
 		assert.equal(resolved.by, "buzz");
 		assert.equal(resolved.outcome, "denied");
 		assert.equal(resolved.label, "No");
+
+		// Genuine explicit same-invocation linkage: when both openDialog and
+		// ui_prompt_start carry the same canonical UUID prompt_id, both files
+		// record that prompt_id (distinct from remote request id), whereas an
+		// unrelated prompt without that prompt_id gets its own fresh UUID.
+		const sharedPromptId = "550e8400-e29b-41d4-a716-446655440000";
+		const linkedAbort = new AbortController();
+		const linked = h.bridge!.openDialog({
+			title: "Deploy?",
+			options: [{ label: "Yes" }, { label: "No", deny: true }],
+			signal: linkedAbort.signal,
+			promptId: sharedPromptId,
+		});
+		const linkedFile = fs.readdirSync(path.join(store.dialogs, "requests")).find((f) => f.endsWith(".json") && f !== file)!;
+		const linkedReq = JSON.parse(fs.readFileSync(path.join(store.dialogs, "requests", linkedFile), "utf8"));
+		assert.equal(linkedReq.prompt_id, sharedPromptId);
+		assert.notEqual(linkedReq.id, linkedReq.prompt_id);
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Choose theme" });
+		const unrelatedMarker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
+		assert.notEqual(unrelatedMarker.prompt_id, sharedPromptId);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		await h.emit("ui_prompt_start", { reason: "ui_prompt", kind: "select", title: "Deploy?", prompt_id: sharedPromptId });
+		const linkedMarker = JSON.parse(fs.readFileSync(path.join(h.root, "agents", "pi-seat", ".wake.dialog"), "utf8"));
+		assert.equal(linkedMarker.prompt_id, sharedPromptId);
+		await h.emit("ui_prompt_end", { reason: "ui_prompt" });
+		linkedAbort.abort();
+		assert.equal(await linked, undefined);
 	} finally {
 		store.done();
 	}
