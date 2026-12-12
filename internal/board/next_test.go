@@ -11,10 +11,11 @@ import (
 func TestNextActionsUseRecordedStateAndPriority(t *testing.T) {
 	now := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 	known := map[string]string{}
+	const database = "/fixture/beads.db"
 	bead := func(id string, state State, priority string) Item {
 		known[id] = "open"
 		ref, _ := Bead(id)
-		item := Item{Ref: ref, State: state, Structural: true, Reason: Reason{Since: now}}
+		item := Item{Ref: ref, Namespace: database, State: state, Structural: true, Reason: Reason{Since: now}}
 		if priority != "" {
 			item.Evidence = []Evidence{{Field: "priority", Value: priority}}
 		}
@@ -36,10 +37,10 @@ func TestNextActionsUseRecordedStateAndPriority(t *testing.T) {
 		bead("demo-z", StateQueued, "P1"), bead("demo-a", StateOpenUnowned, "P1"),
 		bead("demo-p2", StateOpenUnowned, "P2"), bead("demo-unknown", StateOpenUnowned, "")}
 	model := Build(Input{Results: []NamedResult{
-		{Name: "beads", Result: Result{Status: StatusOK, Items: items}},
+		{Name: "beads", Result: Result{Status: StatusOK, Namespace: database, Items: items}},
 		{Name: "claude-permissions", Result: Result{Status: StatusOK, Items: []Item{waiting}}},
 		{Name: "amq", Result: Result{Status: StatusOK,
-			AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: "/fixture/s1"}}}}}},
+			AMQ: &AMQContext{BaseRoot: "/fixture", Sessions: []SessionInfo{{Name: "s1", Path: "/fixture/s1"}}}}}},
 		Known: known, Now: now, Config: DefaultConfig()})
 	want := []NextAction{
 		{CardID: waitRef.String(), Reason: "Needs your input"},
