@@ -177,6 +177,31 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				delivered[deliveryKey(entry)] = sentAt
 			}
 		}
+		// A read timeout or cancellation is a transient pass outcome, not a
+		// stale board: the watcher may still be publishing. It still skips
+		// delivery, pruning, and migration (the model was not evaluated) and
+		// retains delivered pairs. A transient timeout is logged once through
+		// report.Err and emits no board_stale. But silence must not be
+		// unbounded: if consecutive read timeouts persist past cfg.StaleAfter
+		// (a stuck lock or broken store that no other path reports), the floor
+		// reports board_stale naming read_timeout. The delivered ledger
+		// deduplicates it (retrying a failed send, suppressing a repeat once
+		// delivered, pruning on clean recovery), and the streak resets as soon
+		// as a pass reads cleanly. Genuine staleness (an absent, corrupt, or
+		// partly replaced snapshot) still reports board_stale.
+		readTimedOut := errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, context.Canceled)
+		now := time.Now()
+		if plan.Now != nil {
+			now = plan.Now()
+		}
+		// Reset the consecutive-timeout streak on a clean read.
+		if plan.Obligations != nil && readErr == nil {
+			plan.Obligations.readTimeoutSince = time.Time{}
+		}
+		staleAfter := plan.Config.StaleAfter
+		if staleAfter <= 0 {
+			staleAfter = DefaultConfig().StaleAfter
+		}
 		stale := readErr != nil || report.Err != nil
 		problems := slices.Clone(report.Problems)
 		if stale {
@@ -184,11 +209,22 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if readErr != nil {
 				report.Err = readErr
 			}
-			problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
-		}
-		now := time.Now()
-		if plan.Now != nil {
-			now = plan.Now()
+			if readTimedOut {
+				// Timeout: deliver nothing and emit no board_stale while the
+				// streak is within the stale bound. Past the bound, surface
+				// board_stale and let the delivered ledger deduplicate it.
+				problems = nil
+				if plan.Obligations != nil {
+					if plan.Obligations.readTimeoutSince.IsZero() {
+						plan.Obligations.readTimeoutSince = now
+					}
+					if now.Sub(plan.Obligations.readTimeoutSince) > staleAfter {
+						problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot reads kept timing out (read_timeout) past the stale bound; run amq-board sync."}}
+					}
+				}
+			} else {
+				problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
+			}
 		}
 		canPrune := !stale
 		if !stale && migrateLegacyModelErrorDeliveries(delivered, report.Problems, plan.Session) {
