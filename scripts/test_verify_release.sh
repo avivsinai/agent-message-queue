@@ -106,7 +106,7 @@ out="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
-  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3)"
+  "$BASH" "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3)"
 grep -Fq "tag: OK ref=refs/tags/v1.2.3 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" <<<"$out"
 grep -Fq "release: OK published_at=2026-12-12T20:00:00Z assets=3" <<<"$out"
 grep -Fq "homebrew: OK formula=avivsinai/tap/amq stable=1.2.3 installed=1.2.3" <<<"$out"
@@ -132,7 +132,7 @@ if err="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v0/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
-  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
+  "$BASH" "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
   echo "expected stale -watch watcher identity mismatch to fail" >&2
   exit 1
 fi
@@ -155,7 +155,7 @@ if err="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
-  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
+  "$BASH" "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
   echo "expected replaced path with mismatched dev/inode to fail closed" >&2
   exit 1
 fi
@@ -172,7 +172,7 @@ if err="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
-  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
+  "$BASH" "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
   echo "expected ps failure to fail closed" >&2
   exit 1
 fi
@@ -188,7 +188,7 @@ if err="$(PATH="$scratch/bin:$PATH" \
   FIXTURE_WATCHER_BIN="$scratch/watcher-v1/amq-board" \
   FIXTURE_BOARD_EXEC_LOG="$scratch/board-exec.log" \
   FIXTURE_UNTRUSTED_EXECUTED="$scratch/untrusted-exec" \
-  bash "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
+  "$BASH" "$ROOT/scripts/verify-release.sh" --repo example/amq 1.2.3 2>&1)"; then
   echo "expected non-commit annotated tag to fail closed" >&2
   exit 1
 fi

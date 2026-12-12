@@ -281,7 +281,7 @@ else
   watcher_pids="$(python3 - "$scratch/ps.out" "$$" "$PPID" <<'PY'
 import os, shlex, sys
 
-# Match Go's flag.Bool / strconv.ParseBool forms for `amq-board sync -watch`.
+# Match Go flag.Bool / strconv.ParseBool forms for amq-board sync -watch.
 GO_TRUE = {"1", "t", "T", "true", "TRUE", "True"}
 GO_FALSE = {"0", "f", "F", "false", "FALSE", "False"}
 
