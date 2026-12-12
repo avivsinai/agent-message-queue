@@ -99,6 +99,12 @@ func doctorGateExpectations(home, cwd string) ([]string, bool, error) {
 		return nil, false, err
 	}
 	expected := make([]string, len(doctorGateCalls))
+	if policy.Enabled && strings.TrimSpace(os.Getenv("AM_ROOT")) != "" && strings.TrimSpace(os.Getenv("AM_ME")) == "" {
+		for i := range expected {
+			expected[i] = gate.Deny
+		}
+		return expected, false, nil
+	}
 	var repository gate.Repository
 	if policy.Enabled {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

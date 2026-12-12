@@ -60,16 +60,6 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	if !policy.Enabled {
 		return 0
 	}
-	if selfTest {
-		result, err := decideGateHook(in, policy)
-		if err != nil {
-			return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Action: "repository_facts", Reason: err.Error()})
-		}
-		if result.Decision == gate.Allow {
-			return 0
-		}
-		return writeGateDecision(stdout, result)
-	}
 	scope, err := openGateScope(home, in.SessionID)
 	if err != nil {
 		return writeGateDecision(stdout, gate.Result{Decision: gate.Deny, Reason: "gate scope: " + err.Error()})
@@ -92,6 +82,9 @@ func runGateHook(home string, stdin io.Reader, stdout io.Writer, selfTest bool) 
 	result, _ := gate.Decide(scope.policy, facts)
 	if result.Decision == gate.Allow {
 		return 0
+	}
+	if selfTest {
+		return writeGateDecision(stdout, result)
 	}
 	auth, authErr := actiongate.NewEngine(scope.Store(), scope.actor).Authorize(actiongate.Call{
 		Policy: scope.policy, Facts: facts, Match: result, ToolCallID: in.ToolUseID,
@@ -132,15 +125,6 @@ func denyNoPromptGate(scope *gateScope, in permissionInput, auth actiongate.Auth
 		result.Reason = "approval state unavailable"
 	}
 	return result
-}
-
-func decideGateHook(in permissionInput, policy gate.Policy) (gate.Result, error) {
-	facts, err := gateHookFacts(in)
-	if err != nil {
-		return gate.Result{}, err
-	}
-	result, _ := gate.Decide(policy, facts)
-	return result, nil
 }
 
 func gateHookFacts(in permissionInput) (gate.Facts, error) {

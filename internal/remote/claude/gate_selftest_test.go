@@ -56,6 +56,36 @@ func TestGateHookSelfTestDoesNotWriteApprovalState(t *testing.T) {
 	}
 }
 
+func TestGateHookSelfTestRootPolicyRequiresQueueScope(t *testing.T) {
+	home, root, cwd := t.TempDir(), t.TempDir(), t.TempDir()
+	enableGateForTest(t, home)
+	if err := os.Remove(filepath.Join(home, ".amq", "one-way-actions.json")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_ME", "")
+	homeBefore, rootBefore := gateSelfTestTree(t, home), gateSelfTestTree(t, root)
+	var output bytes.Buffer
+	if code := RunGateHookSelfTest(home, strings.NewReader(gatePayload(cwd, "gh pr merge 42")), &output); code != 0 {
+		t.Fatalf("self-test exit = %d", code)
+	}
+	if _, decision, _ := gateResponse(t, output.String()); decision != "deny" {
+		t.Fatalf("root policy without queue scope = %q; want deny", output.String())
+	}
+	if after := gateSelfTestTree(t, home); !reflect.DeepEqual(after, homeBefore) {
+		t.Fatalf("self-test changed HOME: before=%v after=%v", homeBefore, after)
+	}
+	if after := gateSelfTestTree(t, root); !reflect.DeepEqual(after, rootBefore) {
+		t.Fatalf("self-test changed queue root: before=%v after=%v", rootBefore, after)
+	}
+}
+
 func TestInstalledGateHookBinary(t *testing.T) {
 	home := t.TempDir()
 	if _, err := InstalledGateHookBinary(home); err == nil {

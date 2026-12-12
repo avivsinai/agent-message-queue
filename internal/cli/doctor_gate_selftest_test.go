@@ -92,6 +92,27 @@ func TestDoctorGateSelfTestDefaultDecisions(t *testing.T) {
 	}
 }
 
+func TestDoctorGateSelfTestQueueScopeExpectations(t *testing.T) {
+	home, root := t.TempDir(), t.TempDir()
+	setDoctorGateSelfTestHome(t, home)
+	if err := os.MkdirAll(filepath.Join(root, "meta"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "meta", "config.json"), []byte(`{"one_way_actions":{"enabled":true}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("AM_ROOT", root)
+	t.Setenv("AM_ME", "")
+	expected, disabled, err := doctorGateExpectations(home, t.TempDir())
+	if err != nil || disabled {
+		t.Fatalf("expectations disabled=%v, err=%v", disabled, err)
+	}
+	want := []string{gate.Deny, gate.Deny, gate.Deny, gate.Deny, gate.Deny, gate.Deny}
+	if !reflect.DeepEqual(expected, want) {
+		t.Fatalf("queue-scope decisions = %v; want %v", expected, want)
+	}
+}
+
 func TestDoctorGateSelfTestRealInstalledHookIsReadOnly(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses the installed Unix hook command")
