@@ -62,7 +62,7 @@ amq-remote machine enroll --grant FILE
 amq-remote attach --self [--native | --link NAME]
 amq-remote detach --self | --name NAME | --all
 amq-remote bindings
-amq-remote dialogs [--days N] [--json]
+amq-remote dialogs [--days N | --open] [--json]
 amq-remote channel reset NAME
 amq-remote mirror on|off|people|status --self | --name NAME
 amq-remote link add NAME URL --code CODE
@@ -86,7 +86,14 @@ amq-remote pi bridge-path
 amq-remote statusline [--session ID] [--plain]
 ```
 
-The gate hook is an explicit owner opt-in. Enable its separate shared or root policy and use Claude's own terminal dialog, with optional Buzz mirroring; see [One-way action gate](../../docs/one-way-actions.md).
+The gate command is an explicit owner opt-in. It installs `PreToolUse`,
+`PostToolUse` and `PostToolUseFailure` together. Upgrade and repair restore all
+three entries in one atomic settings write. Uninstall removes only AMQ's marked
+entries. Enable the separate shared or root policy to use Claude's own terminal
+dialog, with optional Buzz mirroring. Approval and audit state are stored under
+`extensions/actiongate/state.json`; success spends approval and a proven
+started failure has a bounded retry. See [One-way action
+gate](../../docs/one-way-actions.md) for its exact lifecycle and limits.
 
 `serve` runs the endpoint in the foreground. `up` supervises `serve`: it
 respawns a crashed child with backoff and stops when the child exits 0. A
@@ -1048,8 +1055,11 @@ replaces the binding of that name.
 `amq-remote dialogs` shows the last 14 days of resolved approval dialogs,
 grouped by session and ranked by time held. Each row shows the count, total,
 median and longest wait, where the dialogs were answered, and the three
-tools with the most time held. Use `--days N` to change the window or
-`--json` to see every tool and the durations in seconds.
+tools with the most time held. Use `--days N` to change the window or `--json` to see every tool and the
+durations in seconds. Use `--open` (read-only, mutually exclusive with `--days`)
+to list currently open, unanswered, posted mailbox dialogs ready for an owner
+answer (`schema: "amq/remote-open-dialogs/v1"` when combined with `--json`),
+without pruning bindings or exposing prompt text.
 
 Each history line holds the dialog ID, binding, harness, tool name, opening
 and resolution times, outcome and answer source, and the chosen option's

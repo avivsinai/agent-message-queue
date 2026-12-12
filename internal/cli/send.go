@@ -76,7 +76,8 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		"Receipt example:",
 		"  amq send --to codex --body \"please review\" --wait-for drained --wait-timeout 60s",
 		"",
-		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
+		"Owner writes require an unpinned owner terminal outside an agent session.",
+		"The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.",
 		"",
 		"Cross-project examples:",
 		"  amq send --to codex --project infra-lib --body \"hello from here\"",
@@ -97,6 +98,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	common.Me = me
 	if err := guardReservedOwnerHandle(me); err != nil {
 		return err
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
+			return err
+		}
 	}
 	common.warnRootOverride()
 	root := resolveRoot(common.Root)
@@ -294,6 +300,11 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		}
 		sourceSession = fromSession
 		fromSessionBase = root
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(sourceRoot, me); err != nil {
+			return err
+		}
 	}
 	noteActingHandle(sourceRoot, me)
 	if targetProject != "" || targetSession != "" {
@@ -498,7 +509,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := validateTaskEvent(context, labels); err != nil {
 		return UsageError("%v", err)
 	}
-	if err := validateOwnerReviewDisposition(context, kind, common.Me); err != nil {
+	if err := validateOwnerReviewDisposition(context, kind, common.Me, sourceRoot); err != nil {
 		return err
 	}
 	if err := validateDecisionContext(context); err != nil {

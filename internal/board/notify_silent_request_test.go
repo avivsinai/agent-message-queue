@@ -92,8 +92,8 @@ func TestNotifySeatSilentOnWorkUpgradeKeepsLegacyRequestNotice(t *testing.T) {
 	plan.Projected = func(_ Snapshot, at time.Time) Model { return model }
 	plan.Now = func() time.Time { return now }
 	report := Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
-		t.Fatalf("legacy request replayed on upgrade: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 || runner.calls[0].argv[5] != reservedHuman {
+		t.Fatalf("legacy request did not add the owner once: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 	}
 	delivered, err := store.readDelivered()
 	if err != nil {
@@ -165,8 +165,8 @@ func TestNotifySeatSilentOnWorkDoesNotRepeatOpenRequest(t *testing.T) {
 	}
 	plan.Now = func() time.Time { return start.Add(plan.Config.ReadyGrace + time.Hour) }
 	report := Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 2 || runner.calls[1].argv[5] != "lead" {
-		t.Fatalf("lead was notified more than once or did not receive first escalation: %+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 3 || runner.calls[1].argv[5] != "lead" || runner.calls[2].argv[5] != reservedHuman {
+		t.Fatalf("first escalation did not reach lead and owner exactly once: %+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 	}
 
 	// Healthy busy pass: usage/another turn suppresses the quiet-seat symptom,
@@ -176,27 +176,27 @@ func TestNotifySeatSilentOnWorkDoesNotRepeatOpenRequest(t *testing.T) {
 	model.Stations[0].EvidenceAt = start.Add(plan.Config.ReadyGrace + 90*time.Minute)
 	plan.Now = func() time.Time { return model.Stations[0].EvidenceAt }
 	report = Notify(context.Background(), plan)
-	if len(report.Problems) != 0 || report.Err != nil || len(runner.calls) != 2 {
+	if len(report.Problems) != 0 || report.Err != nil || len(runner.calls) != 3 {
 		t.Fatalf("healthy busy pass: calls=%d problems=%+v err=%v", len(runner.calls), report.Problems, report.Err)
 	}
 	model.Stations[0] = builder
 	plan.Now = func() time.Time { return start.Add(plan.Config.ReadyGrace + 100*time.Minute) }
 	Notify(context.Background(), plan)
-	if len(runner.calls) != 2 {
+	if len(runner.calls) != 3 {
 		t.Fatalf("repeat after temporarily working on another turn: %+v", runner.calls)
 	}
 
 	model.Stations = nil
 	model.Sources = []SourceView{{Name: "amq", ReadFailed: true}}
 	report = Notify(context.Background(), plan)
-	if len(runner.calls) != 3 || report.Problems[0].Kind != ProblemSourceFailed {
+	if len(runner.calls) != 4 || report.Problems[0].Kind != ProblemSourceFailed {
 		t.Fatalf("degraded source pass did not preserve fixture: calls=%d problems=%+v", len(runner.calls), report.Problems)
 	}
 	model.Stations = []Station{builder}
 	model.Sources = nil
 	plan.Now = func() time.Time { return start.Add(plan.Config.ReadyGrace + 2*time.Hour) }
 	Notify(context.Background(), plan)
-	if len(runner.calls) != 3 {
+	if len(runner.calls) != 4 {
 		t.Fatalf("same unchanged request repeated its lead notice after a source gap: %+v", runner.calls)
 	}
 
@@ -206,13 +206,13 @@ func TestNotifySeatSilentOnWorkDoesNotRepeatOpenRequest(t *testing.T) {
 	model.Stations[0].EvidenceAt = model.Stations[0].lastReadAt
 	plan.Now = func() time.Time { return model.Stations[0].EvidenceAt }
 	Notify(context.Background(), plan)
-	if len(runner.calls) != 3 {
+	if len(runner.calls) != 4 {
 		t.Fatal("a drain must clear only itself")
 	}
 	model.Stations[0] = builder
 	plan.Now = func() time.Time { return start.Add(plan.Config.ReadyGrace + 4*time.Hour) }
 	Notify(context.Background(), plan)
-	if len(runner.calls) != 4 || runner.calls[3].argv[5] != "builder" {
+	if len(runner.calls) != 5 || runner.calls[4].argv[5] != "builder" {
 		t.Fatalf("a real seat drain should re-arm the request: %+v", runner.calls)
 	}
 
@@ -220,7 +220,7 @@ func TestNotifySeatSilentOnWorkDoesNotRepeatOpenRequest(t *testing.T) {
 	model.openWork[0].Key = "new-assignment-request"
 	plan.Now = func() time.Time { return start.Add(plan.Config.ReadyGrace + 5*time.Hour) }
 	Notify(context.Background(), plan)
-	if len(runner.calls) != 5 || runner.calls[4].argv[5] != "builder" {
+	if len(runner.calls) != 6 || runner.calls[5].argv[5] != "builder" {
 		t.Fatalf("a changed request should retain its own first notice: %+v", runner.calls)
 	}
 
@@ -231,7 +231,7 @@ func TestNotifySeatSilentOnWorkDoesNotRepeatOpenRequest(t *testing.T) {
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder2", ValidHandle: true})
 	plan.Now = func() time.Time { return start.Add(plan.Config.ReadyGrace + 6*time.Hour) }
 	Notify(context.Background(), plan)
-	if len(runner.calls) != 6 || runner.calls[5].argv[5] != "builder2" {
+	if len(runner.calls) != 7 || runner.calls[6].argv[5] != "builder2" {
 		t.Fatalf("owner change should re-arm only the new owner: %+v", runner.calls)
 	}
 }

@@ -1177,9 +1177,10 @@ func namedEvidence(state *Snapshot, prev document) (map[string]bool, error) {
 	if state.watch != nil {
 		// Compaction makes the previously held generation the recovery copy.
 		for i := range len(state.watch.byKey) {
-			row := state.watch.row(uint32(i))
-			if row.hash != "" {
-				named[row.hash] = true
+			n := uint32(i)
+			row := state.watch.row(n)
+			if row.hasHash {
+				named[state.watch.rowHash(n, row)] = true
 			}
 		}
 	}
@@ -1526,7 +1527,8 @@ func (s Store) commitStateFrom(ctx context.Context, a Acquisition, held Snapshot
 	// expires, commit runs, mergePublishedUsage returns next, and the next
 	// pass is quiet again.
 	holdExpired := held.Usage != nil && !held.Usage.HeldSince.IsZero() && a.Input.Now.Sub(held.Usage.HeldSince) > LimitsStaleAfter
-	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired {
+	unconfiguredBeads := held.hasUnconfiguredBeadsNamespaces(a.Input.Results)
+	if fresh != nil && held.ProjectID == a.ProjectID && held.FactsDigest == digest && held.ProjectsDigest == a.ProjectsDigest && notifierSame && held.Input.Version == a.Input.Version && !holdExpired && !unconfiguredBeads {
 		if err := s.WriteFreshness(held, fresh.now()); err != nil {
 			return Snapshot{}, err
 		}
@@ -1738,7 +1740,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					continue
 				}
 				a.Input.Results[i].Result.Roster = slices.Clone(a.Input.Results[i].Result.Roster)
-				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered)
+				retainDialogIncidents(previousRoster, mergedUsage, a.Input.Results[i].Result.Roster, delivered, a.Input.Results[i].Result.ObservedAt)
 			}
 		}
 		state.Input = a.Input
@@ -1850,12 +1852,20 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		} else {
 			state.observeWatchUpdates(time.Now().UTC())
 		}
+		var beadsResults int
+		beadsPassComplete := true
+		configuredBeadsNamespaces := map[string]bool{}
 		for sourceIndex, nr := range a.Input.Results {
 			if nr.Name != "beads" && nr.Name != "codex-goals" && nr.Name != "claude-tasks" || stale[nr.Name] {
+				if nr.Name == "beads" {
+					beadsResults++
+					beadsPassComplete = false
+				}
 				continue
 			}
 			scopes := nr.Result.NativeScopes
 			if nr.Name == "beads" {
+				beadsResults++
 				scopes = map[string]NativeScope{nr.Result.Namespace: {Complete: beadsComplete(nr.Result)}}
 			}
 			present := map[string]bool{}
@@ -1925,6 +1935,26 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 					state.Facts[alias] = fact
 				}
 			}
+			if nr.Name == "beads" {
+				if nr.Result.Namespace == "" || !beadsComplete(nr.Result) || !scopes[nr.Result.Namespace].Complete {
+					beadsPassComplete = false
+				} else {
+					configuredBeadsNamespaces[nr.Result.Namespace] = true
+				}
+			}
+		}
+		// When every configured beads tracker source in this pass completed,
+		// mark beads facts from any unconfigured namespace Missing so they
+		// become historical while preserving permanent task IDs.
+		if beadsResults > 0 && beadsPassComplete && len(configuredBeadsNamespaces) > 0 {
+			for alias, fact := range state.Facts {
+				if fact.Fact.Source != "beads" || configuredBeadsNamespaces[fact.Fact.Namespace] || fact.Missing {
+					continue
+				}
+				fact.Missing = true
+				state.ownTaskFacts()
+				state.Facts[alias] = fact
+			}
 		}
 		results := append([]NamedResult(nil), state.Input.Results...)
 		for i := range results {
@@ -1946,6 +1976,32 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 		return state, errEvidenceBound
 	}
 	return state, err
+}
+
+// hasUnconfiguredBeadsNamespaces reports whether held still carries current
+// beads facts outside the complete beads namespaces configured for this pass.
+func (s Snapshot) hasUnconfiguredBeadsNamespaces(results []NamedResult) bool {
+	var beadsResults int
+	configured := map[string]bool{}
+	for _, nr := range results {
+		if nr.Name != "beads" {
+			continue
+		}
+		beadsResults++
+		if nr.Result.Namespace == "" || !beadsComplete(nr.Result) {
+			return false
+		}
+		configured[nr.Result.Namespace] = true
+	}
+	if beadsResults == 0 || len(configured) == 0 {
+		return false
+	}
+	for _, fact := range s.Facts {
+		if fact.Fact.Source == "beads" && !fact.Missing && !configured[fact.Fact.Namespace] {
+			return true
+		}
+	}
+	return false
 }
 
 // A carried watch row has no body in memory. Its verified hash proves body
@@ -2167,6 +2223,7 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 	for i := range input.Results {
 		input.Results[i] = publicClaudeResult(s, input.Results[i])
 	}
+	beadDatabase, beadDatabaseOK := projectBeadDatabase(input.Results)
 	input.Config = cfg
 	input.Now = now
 	input.Version = version
@@ -2311,14 +2368,17 @@ func projectSnapshot(s Snapshot, cfg Config, now time.Time, version string, fres
 			if strings.HasPrefix(alias, "beads:") {
 				fact := s.Facts[alias].Fact
 				card.Refs = append(card.Refs, fact.Ref)
-				if action, ok := ShowBead(fact.Ref.ID, input.Known); ok {
-					if fact.Namespace != "" && !hasControl(fact.Namespace) {
-						action = newAction("show bead", "bd", "--readonly", "--sandbox", "--db", fact.Namespace, "show", fact.Ref.ID)
+				if !beadDatabaseOK || !validBeadDatabase(fact, beadDatabase) {
+					if !slices.Contains(card.Marks, beadDatabaseActionRefused) {
+						card.Marks = append(card.Marks, beadDatabaseActionRefused)
 					}
+					continue
+				}
+				if action, ok := ShowBeadProject(s.BaseRoot, "", fact, beadDatabase, input.Known); ok {
 					card.Actions = append(card.Actions, action)
 				}
 				if alias == task.Authority && col == ColumnUnclaimed && fact.State == StateOpenUnowned && (fact.Owner.Kind == OwnerNone || fact.Owner.Kind == "") {
-					if action, ok := ClaimBeadDB(fact.Ref.ID, fact.Namespace, input.Known); ok {
+					if action, ok := ClaimBeadProject(s.BaseRoot, "", fact, beadDatabase, input.Known); ok {
 						card.Actions = append(card.Actions, action)
 					}
 				}

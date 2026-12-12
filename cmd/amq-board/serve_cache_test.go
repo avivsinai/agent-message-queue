@@ -133,7 +133,11 @@ func TestServeReadPicksUpNewGenerationWithinClockBucket(t *testing.T) {
 // Gate review, 2026-11-29: an error publication must not remain after the
 // failure clears in the same bucket; retained degraded bytes are not fresh.
 func TestServeReadRecoversWithinClockBucket(t *testing.T) {
-	t.Parallel()
+	// Serial: this redirects the process-global default logger (log.SetOutput /
+	// log.SetFlags) into a buffer and asserts on its contents. Under t.Parallel
+	// sibling log calls write into the buffer and the flag change leaks to
+	// siblings. The global logger is shared state, so this test cannot run in
+	// parallel. Introduced by #2314 after #2301.
 	base, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

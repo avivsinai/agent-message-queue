@@ -337,6 +337,22 @@ func (m *HistoryMerger) merge(prices Prices, listPrices bool, responseFilter *Hi
 	return m.mergeLocked(prices, listPrices, responseFilter)
 }
 
+type historyPathEntry struct {
+	path    string
+	missing bool
+}
+
+type historyIndexMetaLoader interface {
+	LoadIndexMeta() (edge.HistoryIndex, error)
+}
+
+func loadHistoryIndexMeta(store edge.HistoryPersistence) (edge.HistoryIndex, error) {
+	if loader, ok := store.(historyIndexMetaLoader); ok {
+		return loader.LoadIndexMeta()
+	}
+	return store.LoadIndex()
+}
+
 func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilter *HistoryResponseFilter) (HistoryMerge, error) {
 	filterHash := historyResponseFilterHash(responseFilter)
 	index, err := m.store.LoadIndex()
@@ -351,28 +367,30 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	if err != nil {
 		return HistoryMerge{}, err
 	}
+	revision, more, full, unindexed := index.Revision, index.More, index.Full, index.UnindexedFiles
 	priceHash, err := historyPriceHash(prices)
 	if err != nil {
 		return HistoryMerge{}, err
 	}
-	if m.cacheValid && m.listPrices == listPrices && m.revision == index.Revision && m.priceHash == priceHash && m.responseFilterHash == filterHash {
+	if m.cacheValid && m.listPrices == listPrices && m.revision == revision && m.priceHash == priceHash && m.responseFilterHash == filterHash {
 		return HistoryMerge{Buckets: m.buckets, Responses: m.responses, Stats: HistoryMergeStats{CacheHit: true, Rows: m.rows, Revision: m.revision, More: m.more, Full: m.full, UnindexedFiles: m.unindexed}}, nil
 	}
 	start := time.Now()
-	paths := make([]string, 0, len(index.Files))
-	for path := range index.Files {
-		paths = append(paths, path)
+	paths := make([]historyPathEntry, 0, len(index.Files))
+	for path, file := range index.Files {
+		paths = append(paths, historyPathEntry{path: path, missing: file.Missing})
 	}
-	sort.Strings(paths)
+	// Release the full HistoryIndex file map before allocating blooms and bucket maps.
+	index = edge.HistoryIndex{}
+	sort.Slice(paths, func(i, j int) bool { return paths[i].path < paths[j].path })
 
-	loadRecord := func(path string) (edge.HistoryRecord, bool, error) {
-		file := index.Files[path]
-		record, found, err := m.store.LoadRecord(path)
+	loadRecord := func(entry historyPathEntry) (edge.HistoryRecord, bool, error) {
+		record, found, err := m.store.LoadRecord(entry.path)
 		if err != nil {
 			return edge.HistoryRecord{}, false, fmt.Errorf("history record: %w", err)
 		}
 		if !found {
-			if file.Missing {
+			if entry.missing {
 				return edge.HistoryRecord{}, false, nil
 			}
 			return edge.HistoryRecord{}, false, fmt.Errorf("history record missing")
@@ -387,15 +405,15 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	maybeDup := newHistoryBloom(bloomBits)
 	var pass1Sig historyPassSig
 	anyMaybeDup := false
-	for _, path := range paths {
-		record, found, err := loadRecord(path)
+	for _, entry := range paths {
+		record, found, err := loadRecord(entry)
 		if err != nil {
 			return HistoryMerge{}, err
 		}
 		if !found {
 			continue
 		}
-		pass1Sig.noteRecord(path, record)
+		pass1Sig.noteRecord(entry.path, record)
 		for _, row := range record.Rows {
 			if seen.has(row.Hash) {
 				maybeDup.add(row.Hash)
@@ -420,9 +438,14 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		return f
 	}
 	responseOnly := responseFilter != nil
-	var groups map[historyBucketKey]*HistoryBucket
+	var groupIndex map[historyBucketKey]int
+	var buckets []HistoryBucket
+	var bucketCosts []float64
+	var bucketHasCost []bool
+	costCount := 0
 	if !responseOnly {
-		groups = map[historyBucketKey]*HistoryBucket{}
+		groupIndex = map[historyBucketKey]int{}
+		buckets = []HistoryBucket{}
 	}
 	var bareRows []historySelection
 	bareOverflow := false
@@ -505,12 +528,17 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 			costKind: counts.CostKind,
 			subagent: sel.subagent,
 		}
-		bucket := groups[key]
-		if bucket == nil {
-			bucket = &HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: sel.subagent, CostKind: counts.CostKind}
+		idx, ok := groupIndex[key]
+		if !ok {
+			idx = len(buckets)
+			groupIndex[key] = idx
+			bucket := HistoryBucket{Time: at, Model: model, Cwd: cwd, Session: session, Harness: harness, Subagent: sel.subagent, CostKind: counts.CostKind}
 			bucket.Counts.CostKind = counts.CostKind
-			groups[key] = bucket
+			buckets = append(buckets, bucket)
+			bucketCosts = append(bucketCosts, 0)
+			bucketHasCost = append(bucketHasCost, false)
 		}
+		bucket := &buckets[idx]
 		bucket.Prompt += sel.prompt
 		bucket.Counts.In += counts.In
 		bucket.Counts.Out += counts.Out
@@ -519,11 +547,11 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		bucket.Counts.CacheWrite1h += counts.CacheWrite1h
 		bucket.Counts.Unpriced += counts.Unpriced
 		if counts.Cost != nil {
-			if bucket.Counts.Cost == nil {
-				zero := 0.0
-				bucket.Counts.Cost = &zero
+			if !bucketHasCost[idx] {
+				bucketHasCost[idx] = true
+				costCount++
 			}
-			*bucket.Counts.Cost += *counts.Cost
+			bucketCosts[idx] += *counts.Cost
 		}
 	}
 
@@ -553,18 +581,36 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		dupSelected = map[uint64]historySelection{}
 	}
 	dupOverflow := false
+	dupMasks := make([]uint64, len(paths))
+	pass2Sigs := make([]historyPassSig, len(paths))
+	pass2Versions := make([]edge.HistoryRecordVersion, len(paths))
+	pass2Present := make([]bool, len(paths))
+	versioner, versioned := m.store.(edge.HistoryRecordVersioner)
+	if versioned {
+		for i, entry := range paths {
+			version, err := versioner.VersionRecord(entry.path)
+			if err != nil {
+				return HistoryMerge{}, err
+			}
+			pass2Versions[i] = version
+		}
+	}
 	var pass2Sig historyPassSig
-	for _, path := range paths {
-		record, found, err := loadRecord(path)
+	for fileIndex, entry := range paths {
+		record, found, err := loadRecord(entry)
 		if err != nil {
 			return HistoryMerge{}, err
 		}
+		pass2Present[fileIndex] = found
 		if !found {
 			continue
 		}
+		path := entry.path
 		pass2Sig.noteRecord(path, record)
+		pass2Sigs[fileIndex].noteRecord(path, record)
 		for _, row := range record.Rows {
 			if anyMaybeDup && maybeDup.has(row.Hash) {
+				dupMasks[fileIndex] |= uint64(1) << (splitmix64(row.Hash) % 64)
 				if dupOverflow {
 					continue
 				}
@@ -599,16 +645,49 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 			queue = queue[1:]
 			partSelected := map[uint64]historySelection{}
 			overflowed := false
-			var sig historyPassSig
-			for _, path := range paths {
-				record, found, err := loadRecord(path)
+			loaded := make([]bool, len(paths))
+			for fileIndex, entry := range paths {
+				mask := dupMasks[fileIndex]
+				possible := false
+				if part.mod < 64 {
+					for rem := part.rem; rem < 64; rem += part.mod {
+						possible = possible || mask&(uint64(1)<<rem) != 0
+					}
+				} else {
+					possible = mask&(uint64(1)<<(part.rem%64)) != 0
+				}
+				if !possible {
+					continue
+				}
+				loaded[fileIndex] = true
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
+				record, found, err := loadRecord(entry)
 				if err != nil {
 					return err
 				}
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
 				if !found {
+					if pass2Present[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
 					continue
 				}
-				sig.noteRecord(path, record)
+				path := entry.path
+				var current historyPassSig
+				current.noteRecord(path, record)
+				if current != pass2Sigs[fileIndex] {
+					return fmt.Errorf("history records changed during merge")
+				}
 				if overflowed {
 					continue
 				}
@@ -634,8 +713,28 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 					}
 				}
 			}
-			if sig != pass1Sig {
-				return fmt.Errorf("history records changed during merge")
+			for fileIndex, entry := range paths {
+				if loaded[fileIndex] {
+					continue
+				}
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+					continue
+				}
+				record, found, err := loadRecord(entry)
+				if err != nil || found != pass2Present[fileIndex] {
+					return fmt.Errorf("history records changed during merge")
+				}
+				if found {
+					var current historyPassSig
+					current.noteRecord(entry.path, record)
+					if current != pass2Sigs[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
 			}
 			if overflowed {
 				if part.mod >= historyMaxPartitionMod {
@@ -677,14 +776,15 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 	// Resolve bare-alias rows only after all winners have populated latestFamily.
 	if bareOverflow {
 		var sig historyPassSig
-		for _, path := range paths {
-			record, found, err := loadRecord(path)
+		for _, entry := range paths {
+			record, found, err := loadRecord(entry)
 			if err != nil {
 				return HistoryMerge{}, err
 			}
 			if !found {
 				continue
 			}
+			path := entry.path
 			sig.noteRecord(path, record)
 			for _, row := range record.Rows {
 				if anyMaybeDup && maybeDup.has(row.Hash) {
@@ -719,21 +819,32 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		bareRows = nil
 	}
 	maybeDup = nil
+	latestFamily = nil
+	familyNameCache = nil
+	groupIndex = nil
+	paths = nil
+
+	if costCount > 0 {
+		costPool := make([]float64, costCount)
+		nextCost := 0
+		for i := range buckets {
+			if bucketHasCost[i] {
+				costPool[nextCost] = bucketCosts[i]
+				buckets[i].Counts.Cost = &costPool[nextCost]
+				nextCost++
+			}
+		}
+	}
+	bucketCosts = nil
+	bucketHasCost = nil
 
 	// Re-check index revision after all passes so concurrent un-locked mutations
 	// cannot publish a torn merge.
-	afterIndex, err := m.store.LoadIndex()
-	if err != nil || afterIndex.Revision != index.Revision {
+	afterIndex, err := loadHistoryIndexMeta(m.store)
+	if err != nil || afterIndex.Revision != revision {
 		return HistoryMerge{}, fmt.Errorf("history index changed during merge")
 	}
 
-	var buckets []HistoryBucket
-	if !responseOnly {
-		buckets = make([]HistoryBucket, 0, len(groups))
-		for _, group := range groups {
-			buckets = append(buckets, *group)
-		}
-	}
 	sort.Slice(buckets, func(i, j int) bool {
 		a, b := buckets[i], buckets[j]
 		if order := a.Time.Compare(b.Time); order != 0 {
@@ -749,11 +860,11 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool, responseFilt
 		}
 		return false
 	})
-	m.revision, m.priceHash, m.buckets, m.responses, m.rows, m.listPrices = index.Revision, priceHash, buckets, responses, uniqueRows, listPrices
+	m.revision, m.priceHash, m.buckets, m.responses, m.rows, m.listPrices = revision, priceHash, buckets, responses, uniqueRows, listPrices
 	m.cacheValid = true
 	m.responseFilterHash = filterHash
-	m.more, m.full, m.unindexed = index.More, index.Full, index.UnindexedFiles
-	return HistoryMerge{Buckets: buckets, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: index.Revision, More: index.More, Full: index.Full, UnindexedFiles: index.UnindexedFiles}}, nil
+	m.more, m.full, m.unindexed = more, full, unindexed
+	return HistoryMerge{Buckets: buckets, Responses: responses, Stats: HistoryMergeStats{Elapsed: time.Since(start), Rows: uniqueRows, Revision: revision, More: more, Full: full, UnindexedFiles: unindexed}}, nil
 }
 
 func resolveString(values []string, ref uint32) string {

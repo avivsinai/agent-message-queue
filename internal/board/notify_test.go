@@ -211,6 +211,121 @@ func TestWorkerDialogReachesOwnerAtFifteenMinutes(t *testing.T) {
 	}
 }
 
+// Regression for agent-message-queue-c27z and PR #2346 review finding 1:
+// exercises RosterDialog.PromptID through Snapshot -> ProjectCheck -> Notify,
+// requiring exact (root, session, handle, prompt_id) match for user only and
+// keeping locate-seat on missing or mismatched marker prompt_ids even when a
+// single posted dialog exists for the same seat.
+func TestNotifyDialogOffersPostedRemoteAnswerToOwnerOnly(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "worker", ValidHandle: true})
+	plan.Config.DialogWait = 10 * time.Minute
+
+	at := time.Now().UTC().Truncate(time.Second)
+	opened := at.Add(-15 * time.Minute)
+	seatRoot := filepath.Join(store.BaseRoot, "s1")
+	dialogID := "d-0123456789abcdef0123456789abcdef"
+	promptID := "550e8400-e29b-41d4-a716-446655440000"
+	otherPromptID := "660e8400-e29b-41d4-a716-446655440000"
+	answerHint := "React ✅ = 1, ❌ = Deny, or reply a number / yes / no"
+
+	initial, err := store.ReadContext(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	publishDialog := func(now time.Time, dlg *RosterDialog) {
+		a := Acquisition{
+			ProjectID: initial.ProjectID,
+			Input: Input{
+				Now: now,
+				Results: []NamedResult{{
+					Name: "amq",
+					Result: Result{
+						Status:     StatusOK,
+						ObservedAt: now,
+						AMQ:        &AMQContext{BaseRoot: store.BaseRoot, Sessions: []SessionInfo{{Name: "s1"}}},
+						Roster: []RosterEntry{
+							{Session: "s1", Handle: "floor", ValidHandle: true},
+							{Session: "s1", Handle: "lead", ValidHandle: true},
+							{Session: "s1", Handle: "worker", ValidHandle: true, Harness: "claude", LastReadAt: opened, PresenceAt: opened, NotifierStatus: "live", Dialog: dlg},
+						},
+					},
+				}},
+			},
+		}
+		if err := store.Commit(context.Background(), a); err != nil {
+			t.Fatal(err)
+		}
+		plan.Now = func() time.Time { return now }
+	}
+	plan.RemoteOpenDialogs = func(context.Context) ([]RemoteOpenDialog, error) {
+		return []RemoteOpenDialog{
+			{ID: dialogID, PromptID: promptID, Root: seatRoot, Handle: "worker", Tool: "Bash", ChannelName: "worker · demo/s1 @ host", AnswerHint: answerHint},
+		}, nil
+	}
+
+	inspection := "`amq wake check --me worker --json --locate-seat --session s1`"
+	wantLead := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection
+	wantUserRemote := `s1/worker waits on a prompt, 15 min; answer in Buzz channel "worker · demo/s1 @ host" (dialog ` + dialogID + `): ` + answerHint + `; or inspect the seat's terminal pane: ` + inspection + ` (Bash)`
+	wantUserFallback := "s1/worker waits on a prompt, 15 min; inspect the seat's terminal pane: " + inspection + " (Bash)"
+
+	// 1. Exact (root, session, handle, prompt_id) match through store.Commit -> RosterDialog -> floor -> Notify.
+	publishDialog(at, &RosterDialog{
+		State: "open", OpenedAt: opened.Format(time.RFC3339), Harness: "claude", What: "Bash", PromptID: promptID,
+	})
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify matched: %v, %v", report.Err, report.NoticeErr)
+	}
+	var got []string
+	for _, call := range runner.calls {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserRemote}) {
+		t.Fatalf("matched got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserRemote})
+	}
+
+	// 2. Missing marker ID with ONE different posted Bash dialog on the same seat
+	// must NOT guess — user keeps locate-seat.
+	opened2 := opened.Add(time.Second)
+	publishDialog(at.Add(time.Second), &RosterDialog{
+		State: "open", OpenedAt: opened2.Format(time.RFC3339), Harness: "claude", What: "Bash",
+	})
+	before := len(runner.calls)
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify missing id: %v, %v", report.Err, report.NoticeErr)
+	}
+	got = nil
+	for _, call := range runner.calls[before:] {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserFallback}) {
+		t.Fatalf("missing-id got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserFallback})
+	}
+
+	// 3. Mismatched marker prompt_id with ONE posted Bash dialog on the same seat
+	// must keep locate-seat.
+	opened3 := opened.Add(2 * time.Second)
+	publishDialog(at.Add(2*time.Second), &RosterDialog{
+		State: "open", OpenedAt: opened3.Format(time.RFC3339), Harness: "claude", What: "Bash", PromptID: otherPromptID,
+	})
+	before = len(runner.calls)
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("notify mismatched id: %v, %v", report.Err, report.NoticeErr)
+	}
+	got = nil
+	for _, call := range runner.calls[before:] {
+		got = append(got, call.argv[5]+" "+call.body)
+	}
+	if !slices.Equal(got, []string{"lead " + wantLead, "user " + wantUserFallback}) {
+		t.Fatalf("mismatched-id got = %q\nwant = %q", got, []string{"lead " + wantLead, "user " + wantUserFallback})
+	}
+}
+
 func TestNotifyReadyWorkIncidents(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)
@@ -542,6 +657,140 @@ func TestNotifyReadErrorRetainsDeliveredPairs(t *testing.T) {
 	}
 }
 
+// Regression (bs6a): a floor notification pass whose snapshot read times out
+// (e.g. right after the watcher publishes) must not report board_stale. The
+// timeout is surfaced for the watch log, delivered pairs are retained, and no
+// board_stale problem reaches the lead. Genuine staleness still reports
+// board_stale; only the timeout path changes.
+func TestNotifyReadTimeoutIsNotBoardStale(t *testing.T) {
+	plan, r := noticeTestPlan(t, noticeStore(t))
+	// A retained board_stale pair proves the timeout does not prune the ledger.
+	pair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead")
+	if err := plan.Store.writeDelivered(map[deliveredEntry]time.Time{pair: {}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	report := Notify(ctx, plan)
+	if report.Err == nil {
+		t.Fatalf("timeout not surfaced in report.Err: %+v", report)
+	}
+	if !errors.Is(report.Err, context.DeadlineExceeded) {
+		t.Fatalf("report.Err = %v, want context deadline exceeded", report.Err)
+	}
+	if report.Evaluated {
+		t.Fatalf("timed-out pass must not be evaluated: %+v", report)
+	}
+	for _, p := range report.Problems {
+		if p.Kind == ProblemBoardStale {
+			t.Fatalf("timeout produced board_stale: %+v", report.Problems)
+		}
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("timeout notified a recipient: %+v", r.calls)
+	}
+	delivered, err := plan.Store.readDelivered()
+	if err != nil || len(delivered) != 1 {
+		t.Fatalf("timeout pruned delivered pairs: %+v %v", delivered, err)
+	}
+}
+
+// Regression (bs6a): a transient read timeout stays silent, but consecutive
+// read timeouts that persist past cfg.StaleAfter must report board_stale
+// (read_timeout) instead of staying dark forever on a stuck store. The
+// delivered ledger deduplicates the alert: a failed send is retried, a
+// delivered alert is not repeated, and a clean read resets the streak.
+func TestNotifySustainedReadTimeoutReportsBoardStale(t *testing.T) {
+	plan, r := noticeTestPlan(t, noticeStore(t))
+	plan.Obligations = NewObligationState()
+	// A controllable clock so the streak can be advanced past StaleAfter.
+	base := time.Date(2026, time.December, 12, 10, 0, 0, 0, time.UTC)
+	now := base
+	plan.Now = func() time.Time { return now }
+
+	run := func() NotifyReport {
+		// Force a read timeout while keeping the controlled clock: the read
+		// context deadline is already in the past.
+		ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+		defer cancel()
+		return Notify(ctx, plan)
+	}
+	// board_stale is delivered, not exposed in report.Problems (which is nil on
+	// a timed-out pass), so assert on the actual notification bodies.
+	boardStaleCalls := func() int {
+		n := 0
+		for _, c := range r.calls {
+			if strings.Contains(c.body, "read_timeout") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Pass 1: streak starts. Within the stale bound, no board_stale.
+	rep := run()
+	if !errors.Is(rep.Err, context.DeadlineExceeded) {
+		t.Fatalf("pass1 Err = %v, want deadline exceeded", rep.Err)
+	}
+	if boardStaleCalls() != 0 || len(r.calls) != 0 {
+		t.Fatalf("pass1 within stale age alerted: calls=%+v", r.calls)
+	}
+
+	// Advance within the stale bound: still silent.
+	now = base.Add(plan.Config.StaleAfter / 2)
+	run()
+	if boardStaleCalls() != 0 || len(r.calls) != 0 {
+		t.Fatalf("pass2 within stale age alerted: calls=%+v", r.calls)
+	}
+
+	// Pass 3 past StaleAfter with the lead send failing: both sends are
+	// attempted, but only alt's success is recorded in the delivered ledger, so
+	// the failed lead send retries on a later pass.
+	now = base.Add(plan.Config.StaleAfter + time.Minute)
+	r.failTo = "lead"
+	run()
+	if boardStaleCalls() != 2 {
+		t.Fatalf("pass3 did not attempt board_stale to both recipients: calls=%+v", r.calls)
+	}
+	delivered, err := plan.Store.readDelivered()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leadPair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead")
+	altPair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "alt")
+	if _, ok := delivered[leadPair]; ok {
+		t.Fatalf("failed lead send was recorded as delivered: %+v", delivered)
+	}
+	if _, ok := delivered[altPair]; !ok {
+		t.Fatalf("successful alt send was not recorded: %+v", delivered)
+	}
+
+	// Pass 4 past the bound with the send recovered: only the failed lead send
+	// is retried (alt is already delivered and suppressed by the ledger).
+	now = base.Add(plan.Config.StaleAfter + 2*time.Minute)
+	r.failTo = ""
+	run()
+	if boardStaleCalls() != 3 {
+		t.Fatalf("pass4 did not retry exactly the failed lead send: calls=%+v", r.calls)
+	}
+	if r.calls[2].argv[5] != "lead" {
+		t.Fatalf("pass4 retried %q, want lead: %+v", r.calls[2].argv[5], r.calls)
+	}
+
+	// Pass 5 past the bound: both delivered, so no new alert.
+	now = base.Add(plan.Config.StaleAfter + 3*time.Minute)
+	run()
+	if boardStaleCalls() != 3 || len(r.calls) != 3 {
+		t.Fatalf("pass5 re-alerted after delivery: calls=%+v", r.calls)
+	}
+
+	// A clean read resets the streak.
+	Notify(context.Background(), plan)
+	if !plan.Obligations.readTimeoutSince.IsZero() {
+		t.Fatalf("clean read did not reset the timeout streak: since=%v", plan.Obligations.readTimeoutSince)
+	}
+}
+
 func TestNotifyLedgerErrorRetainsProjection(t *testing.T) {
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	if err := os.WriteFile(filepath.Join(plan.Store.Dir, "floor-notices.json"), []byte("bad ledger"), 0600); err != nil {
@@ -784,7 +1033,9 @@ func TestNotifyIdleSeatReadyWorkNudgesSeatBeforeLead(t *testing.T) {
 	plan.PullWork = func(context.Context) (string, string, error) { return "lead", "demo-r2", nil }
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
-	claim, _ := ClaimBead("demo-r2", map[string]string{"demo-r2": "open"})
+	dbPath := "/tmp/demo-beads/beads.db"
+	item := Item{Ref: Ref{Kind: RefBead, ID: "demo-r2"}, Namespace: dbPath}
+	claim, _ := ClaimBeadProject(t.TempDir(), "", item, dbPath, map[string]string{"demo-r2": "open"})
 	card := Card{
 		ID:      "bead:demo-r2",
 		Title:   "Ship pull loop",
@@ -845,7 +1096,8 @@ func TestNotifyIdleSeatReadyWorkUsesDispatchWithoutPull(t *testing.T) {
 	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
 	now := time.Date(2026, time.December, 8, 20, 0, 0, 0, time.UTC)
 	dbPath := "/tmp/demo-beads/beads.db"
-	claim, _ := ClaimBeadDB("demo-r2", dbPath, map[string]string{"demo-r2": "open"})
+	item := Item{Ref: Ref{Kind: RefBead, ID: "demo-r2"}, Namespace: dbPath}
+	claim, _ := ClaimBeadProject(t.TempDir(), "", item, dbPath, map[string]string{"demo-r2": "open"})
 	card := Card{
 		ID:      "bead:demo-r2",
 		Title:   "Ship pull loop",
@@ -942,7 +1194,7 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	// Once ReadyGrace passes with the seat still silent, escalate once to lead.
 	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
 	report = Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 2 || r.calls[1].argv[5] != "lead" {
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 3 || r.calls[1].argv[5] != "lead" || r.calls[2].argv[5] != reservedHuman {
 		t.Fatalf("escalation pass: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
 	}
 	if !strings.Contains(r.calls[1].body, "s1/builder holds open todo") {
@@ -954,14 +1206,53 @@ func TestNotifySeatSilentOnWorkNudgesSeatThenEscalatesToLead(t *testing.T) {
 	model.Stations = nil
 	model.Sources = []SourceView{{Name: "amq", ReadFailed: true}}
 	report = Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSourceFailed || len(r.calls) != 3 {
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSourceFailed || len(r.calls) != 4 {
 		t.Fatalf("source failure pass: %+v, calls=%+v", report.Problems, r.calls)
 	}
 	model.Stations = []Station{st}
 	model.Sources = nil
 	report = Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 3 {
+	if report.Err != nil || report.NoticeErr != nil || len(report.Problems) != 1 || report.Problems[0].Kind != ProblemSeatSilentOnWork || len(r.calls) != 4 {
 		t.Fatalf("ongoing silence after recovery: %+v, calls=%+v", report.Problems, r.calls)
+	}
+}
+
+// agent-message-queue-zdsr: stale unread work with no seat activity must
+// reach the owner when the harness marker expired before the floor saw it.
+func TestNotifySeatSilentOnWorkEscalatesToOwner(t *testing.T) {
+	store := noticeStore(t)
+	plan, runner := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Roster = append(plan.Roster, RosterEntry{Session: "s1", Handle: "builder", ValidHandle: true})
+	now := time.Date(2026, time.December, 12, 6, 1, 0, 0, time.UTC)
+	model := Model{
+		Stations: []Station{{
+			Session: "s1", Handle: "builder", Counted: true, State: StationQuiet,
+			EvidenceAt: now.Add(-6 * time.Hour), WorkActivity: now.Add(-6 * time.Hour), WorkMeasured: true,
+			lastReadAt: now.Add(-6 * time.Hour), Wake: StationWake{Live: true},
+		}},
+		openWork: []openWorkAsk{{Key: "request", Kind: "todo", Subject: "stale unread work", Owner: Participant{Session: "s1", Handle: "builder"}, Opened: now.Add(-6 * time.Hour)}},
+	}
+	plan.Projected = func(_ Snapshot, at time.Time) Model {
+		model.PublishedAt, model.GeneratedAt = at, at
+		return model
+	}
+	plan.Now = func() time.Time { return now }
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 {
+		t.Fatalf("first nudge: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	}
+	plan.Now = func() time.Time { return now.Add(plan.Config.ReadyGrace) }
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("escalation: err=%v notice=%v", report.Err, report.NoticeErr)
+	}
+	var recipients []string
+	for _, call := range runner.calls {
+		recipients = append(recipients, call.argv[5])
+	}
+	if !slices.Contains(recipients, reservedHuman) {
+		t.Fatalf("stale unread escalation recipients = %v, want owner", recipients)
 	}
 }
 
@@ -987,8 +1278,8 @@ func TestNotifySilentRequestMigratesLegacyIncidentWithRawKey(t *testing.T) {
 	plan.Projected = func(_ Snapshot, at time.Time) Model { return model }
 	plan.Now = func() time.Time { return now }
 	report := Notify(context.Background(), plan)
-	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 0 {
-		t.Fatalf("legacy request replayed on upgrade: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
+	if report.Err != nil || report.NoticeErr != nil || len(runner.calls) != 1 || runner.calls[0].argv[5] != reservedHuman {
+		t.Fatalf("legacy request did not add the owner once: calls=%+v err=%v notice=%v", runner.calls, report.Err, report.NoticeErr)
 	}
 	delivered, err := store.readDelivered()
 	if err != nil {
@@ -1325,6 +1616,148 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 }
 
 // agent-message-queue-vvzf: re-review notices reach the reviewer, not only Lead.
+func TestNotifySuppressesReadinessDuringPendingSourceRefresh(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	head := "1234567890123456789012345678901234567890"
+	card := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head,
+		Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	plan.PRHeadOpen = func(context.Context, string, int, string) bool { return true }
+	plan.SuppressPRReadiness = true
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 0 {
+		t.Fatalf("pending refresh sent stale readiness: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	plan.SuppressPRReadiness = false
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 || !strings.Contains(r.calls[0].body, "AMQ-approved") {
+		t.Fatalf("fresh readiness delivery: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+}
+
+func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		currentOpen bool
+		nilClock    bool
+		wantCalls   int
+	}{
+		{name: "merged before delayed delivery", currentOpen: false, wantCalls: 0},
+		{name: "head moved before delayed delivery", currentOpen: false, wantCalls: 0},
+		{name: "current open head alerts once", currentOpen: true, wantCalls: 1},
+		// agent-message-queue-woab: production NotifyPlan leaves Now nil.
+		{name: "production nil clock confirms open head without panicking", currentOpen: true, nilClock: true, wantCalls: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := noticeStore(t)
+			plan, r := noticeTestPlan(t, store)
+			plan.Recipients = []string{"lead"}
+			plan.Obligations = NewObligationState()
+			head := "1234567890123456789012345678901234567890"
+			card := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
+			card.ReviewVerdicts = []ReviewVerdict{{
+				Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head,
+				Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
+			}}
+			model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+				Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+			plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+			now := radarNow
+			if !tc.nilClock {
+				plan.Now = func() time.Time { return now }
+			}
+			currentChecks := 0
+			plan.PRHeadOpen = func(_ context.Context, repo string, number int, currentHead string) bool {
+				currentChecks++
+				if repo != "demo/project" || number != 1965 || currentHead != head {
+					t.Fatalf("current PR check = %s#%d@%s", repo, number, currentHead)
+				}
+				return tc.currentOpen
+			}
+			notify := func() {
+				t.Helper()
+				// Projection time is not source evidence and must not bypass backoff.
+				model.GeneratedAt = now
+				report := Notify(context.Background(), plan)
+				if report.Err != nil || report.NoticeErr != nil {
+					t.Fatalf("notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+				}
+			}
+			notify()
+			now = now.Add(time.Second)
+			notify() // Same observation backs off without another forge read.
+			wantChecks := 1
+			if tc.currentOpen {
+				model.Generation++
+				now = now.Add(time.Second)
+				notify() // Successful delivery is deduplicated without a forge read.
+			} else {
+				now = now.Add(time.Minute)
+				notify() // Unchanged source evidence retries only after the bound.
+				wantChecks = 2
+			}
+			if !tc.currentOpen {
+				model.Generation++
+				now = now.Add(time.Second)
+				notify() // Fresh source evidence bypasses the negative-probe bound.
+				wantChecks = 3
+			}
+			if len(r.calls) != tc.wantCalls {
+				t.Fatalf("notice calls = %+v, want %d", r.calls, tc.wantCalls)
+			}
+			if currentChecks != wantChecks {
+				t.Fatalf("current PR checks = %d, want %d", currentChecks, wantChecks)
+			}
+		})
+	}
+}
+
+// agent-message-queue-7p57: one withheld readiness incident must not retain an
+// unrelated delivered incident after its card disappears from the projection.
+func TestWithheldReadinessDoesNotRetainUnrelatedIncident(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	plan.Obligations = NewObligationState()
+	plan.Now = func() time.Time { return radarNow }
+	plan.PRHeadOpen = func(_ context.Context, _ string, number int, _ string) bool { return number == 1965 }
+	for _, number := range []string{"1965", "1966", "1965"} {
+		head := "1234567890123456789012345678901234567890"
+		card := radarCard(head, "APPROVED", "SUCCESS")
+		card.ReviewVerdicts = []ReviewVerdict{{Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head, Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-" + number}}
+		card.ID = "pr-" + number
+		card.Items[0].Ref.ID = "github.com/demo/project#" + number
+		card.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/" + number
+		plan.Projected = func(_ Snapshot, _ time.Time) Model {
+			return Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow, Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+		}
+		report := Notify(context.Background(), plan)
+		if report.Err != nil || report.NoticeErr != nil {
+			t.Fatalf("PR %s: err=%v noticeErr=%v", number, report.Err, report.NoticeErr)
+		}
+	}
+	if len(r.calls) != 2 {
+		t.Fatalf("reopened PR was suppressed after absence during stale PR: %d sends", len(r.calls))
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model {
+		return Model{Generation: 2, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+	}
+	if report := Notify(context.Background(), plan); report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("empty projection: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	if len(plan.Obligations.readinessRefusals) != 0 {
+		t.Fatalf("disappeared incidents retained refusals: %+v", plan.Obligations.readinessRefusals)
+	}
+}
+
 func TestNotifyAMQRereviewGoesToEarlierReviewer(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)

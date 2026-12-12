@@ -218,13 +218,16 @@ func TestRunPutOwnerRequiresUnpinnedOwnerTerminal(t *testing.T) {
 	if err := runPutWithMessage(t, root, testPutMessage(t, "put-owner", "user", "mac/claude")); err != nil {
 		t.Fatalf("unpinned owner put: %v", err)
 	}
-	t.Setenv("AM_ME", "")
+	if err := os.Unsetenv("AM_ME"); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv(sessionguard.ClaudeSessionEnv, "agent-session")
-	if err := runPutWithMessage(t, root, testPutMessage(t, "put-owner-refused", "user", "mac/claude")); err == nil || !strings.Contains(err.Error(), "agent session") {
-		t.Fatalf("agent-session owner error = %v", err)
+	err = runPutWithMessage(t, root, testPutMessage(t, "put-owner-refused", "user", "mac/claude"))
+	var command commandError
+	if !errors.As(err, &command) || command.code != 5 || !strings.Contains(err.Error(), "agent session") {
+		t.Fatalf("agent-session owner error = %v, want exit 5", err)
 	}
 	err = runPut([]string{})
-	var command commandError
 	if !errors.As(err, &command) || command.code != 2 {
 		t.Fatalf("put usage error = %v, want exit 2", err)
 	}
@@ -237,7 +240,7 @@ func TestRunPutOwnerRequiresUnpinnedOwnerTerminal(t *testing.T) {
 
 func clearAgentSession(t *testing.T) {
 	t.Helper()
-	for _, key := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+	for _, key := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		t.Setenv(key, "")
 	}
 }

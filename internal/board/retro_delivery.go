@@ -46,12 +46,15 @@ type RetroDeliveryCI struct {
 }
 
 // RetroDeliveryReview is the latest accepted review cycle for one delivery.
+// ReviewedAt is when the review was recorded at land; ApprovedAt, when known,
+// is the actual final-GO approval time, which precedes the merge and record.
 type RetroDeliveryReview struct {
-	Verdict    string    `json:"verdict"`
-	Round      int       `json:"round"`
-	Reviewer   string    `json:"reviewer"`
-	ReviewedAt time.Time `json:"reviewed_at"`
-	EventIDs   []string  `json:"event_ids"`
+	Verdict    string     `json:"verdict"`
+	Round      int        `json:"round"`
+	Reviewer   string     `json:"reviewer"`
+	ReviewedAt time.Time  `json:"reviewed_at"`
+	ApprovedAt *time.Time `json:"approved_at"`
+	EventIDs   []string   `json:"event_ids"`
 }
 
 // RetroDeliverySeat separates CI coverage from review coverage for one seat.
@@ -99,6 +102,7 @@ type retroDeliveryRepoKey struct {
 type retroDeliveryRepoIndex struct {
 	snapshot Snapshot
 	listing  team.ListResult
+	err      error
 }
 
 func newRetroDeliveryRepoIndex(snapshot Snapshot) retroDeliveryRepoIndex {
@@ -106,22 +110,30 @@ func newRetroDeliveryRepoIndex(snapshot Snapshot) retroDeliveryRepoIndex {
 	if snapshot.BaseRoot == "" {
 		return index
 	}
-	listing, err := team.ReadAll(snapshot.BaseRoot)
-	if err == nil {
-		index.listing = listing
-	}
+	index.listing, index.err = team.ReadAll(snapshot.BaseRoot)
 	return index
 }
 
 func (i retroDeliveryRepoIndex) lookup(seat usage.RosterKey, at time.Time) retroDeliveryRepo {
+	if i.err != nil {
+		return retroDeliveryRepo{reason: "team_record_unavailable"}
+	}
 	if at.IsZero() || seat.Handle == "" {
-		return retroDeliveryRepo{reason: "repo_unavailable"}
+		return retroDeliveryRepo{reason: "repo_not_declared"}
 	}
-	record, _, found, _ := modelSeatDeclarationAt(i.listing, seat, at)
-	if !found {
-		return retroDeliveryRepo{reason: "repo_unavailable"}
+	record, _, found, missingHistory := modelSeatDeclarationAt(i.listing, seat, at)
+	if found {
+		return i.snapshot.retroDeliveryRepoRoot(record.Repo)
 	}
-	return i.snapshot.retroDeliveryRepoRoot(record.Repo)
+	if missingHistory {
+		return retroDeliveryRepo{reason: "repo_history_missing"}
+	}
+	for _, skipped := range i.listing.Skipped {
+		if strings.EqualFold(skipped.Name, seat.Session+".json") {
+			return retroDeliveryRepo{reason: "team_record_unreadable"}
+		}
+	}
+	return retroDeliveryRepo{reason: "repo_not_declared"}
 }
 
 type retroDeliveryReviewState struct {
@@ -129,6 +141,10 @@ type retroDeliveryReviewState struct {
 	ambiguous         bool
 	ambiguousDelivery bool
 	deliveredAt       time.Time
+	deliveryHead      string
+	namespace         string
+	task              string
+	approvals         *retroApprovalIndex
 	latestRound       int
 	rounds            map[int]*retroDeliveryReviewRound
 }
@@ -304,9 +320,13 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 				prior.joinable = joinable
 				prior.ambiguousDelivery = ambiguousDeliveries[key]
 				prior.deliveredAt = event.at
+				prior.deliveryHead = event.head
+				prior.namespace = event.namespace
+				prior.task = event.task
 			} else {
 				reviews[len(report.Rows)] = &retroDeliveryReviewState{
 					joinable: joinable, ambiguousDelivery: ambiguousDeliveries[key], deliveredAt: event.at,
+					deliveryHead: event.head, namespace: event.namespace, task: event.task,
 					rounds: map[int]*retroDeliveryReviewRound{},
 				}
 			}
@@ -353,9 +373,13 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			}
 		}
 	}
+	// Build the typed final-GO evidence once, separate from the counted model
+	// events, and let each delivery's review state resolve its actual approval.
+	approvals := newRetroApprovalIndex(s)
 	for i := range report.Rows {
 		row := &report.Rows[i]
 		review := reviews[i]
+		review.approvals = approvals
 		switch {
 		case review.ambiguousDelivery:
 			row.Reasons = append(row.Reasons, "ambiguous_delivery")
@@ -397,7 +421,7 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 
 func (s Snapshot) retroDeliveryRepoRoot(root string) retroDeliveryRepo {
 	if root == "" || filepath.Clean(root) == "." {
-		return retroDeliveryRepo{reason: "repo_unavailable"}
+		return retroDeliveryRepo{reason: "repo_not_declared"}
 	}
 	label := modelRepoName(&root)
 	repository, reason := s.retroRepositoryName(root)
@@ -452,7 +476,8 @@ func (s *RetroDeliverySeat) add(row RetroDeliveryRow) {
 	}
 	for _, reason := range row.Reasons {
 		switch reason {
-		case "repo_unavailable", "repo_ambiguous", "repo_not_tracked", "sha_unavailable", "sha_not_observed",
+		case "repo_not_declared", "repo_history_missing", "team_record_unavailable", "team_record_unreadable",
+			"repo_ambiguous", "repo_not_tracked", "sha_unavailable", "sha_not_observed",
 			"no_checks", "checks_truncated", "check_run_id_unavailable", "ci_unavailable", "ci_stale", "ambiguous_checks":
 			s.CI.Reasons[reason]++
 		case "task_link_unavailable", "task_namespace_unavailable", "ambiguous_delivery", "ambiguous_review", "not_reviewed":
@@ -491,8 +516,16 @@ func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {
 	cycle := r.rounds[r.latestRound]
 	ids := append([]string(nil), cycle.ids...)
 	sort.Strings(ids)
+	// The actual final-GO approval time comes from typed GO evidence bound to
+	// this delivery's task, namespace, selected reviewer and exact pre-merge
+	// head — never from the landing record, and never delivery or merge time.
+	// Missing, conflicting, ambiguous or post-record proof stays null.
+	var approvedAt *time.Time
+	if cycle.verdict == "pass" {
+		approvedAt = r.approvals.approvalFor(r.namespace, r.task, cycle.reviewer, r.deliveryHead, cycle.at)
+	}
 	return &RetroDeliveryReview{
 		Verdict: cycle.verdict, Round: r.latestRound, Reviewer: cycle.reviewer,
-		ReviewedAt: cycle.at, EventIDs: ids,
+		ReviewedAt: cycle.at, ApprovedAt: approvedAt, EventIDs: ids,
 	}
 }

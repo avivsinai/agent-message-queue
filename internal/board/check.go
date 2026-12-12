@@ -42,8 +42,8 @@ const (
 	// ProblemReadyQueueLow: zero unassigned ready beads remain while at least
 	// one live seat sits idle with no active card or open todo.
 	ProblemReadyQueueLow ProblemKind = "ready_queue_low"
-	// ProblemPRReadyToMerge identifies one green and GitHub-approved current
-	// head. AMQ review messages never grant readiness.
+	// ProblemPRReadyToMerge identifies one green current head approved by
+	// GitHub or an exact-head AMQ GO. AMQ GO does not change GitHub reviewDecision.
 	ProblemPRReadyToMerge       ProblemKind = "pr_ready_to_merge"
 	ProblemPRGreenNeedsApproval ProblemKind = "pr_green_needs_approval"
 	ProblemPRCIFailed           ProblemKind = "pr_ci_failed"
@@ -57,7 +57,10 @@ const (
 	ProblemStackBaseMerged ProblemKind = "stack_base_merged"
 	// ProblemPRUnreviewed means no review has been requested or submitted
 	// for over an hour, regardless of the PR's GitHub author.
-	ProblemPRUnreviewed   ProblemKind = "pr_unreviewed"
+	ProblemPRUnreviewed ProblemKind = "pr_unreviewed"
+	// ProblemPRReviewRounds asks the lead to rule or choose a fresh reviewer
+	// after three changes-requested rounds on one review lineage.
+	ProblemPRReviewRounds ProblemKind = "pr_review_rounds"
 	ProblemSeatModelError ProblemKind = "seat_model_error"
 	// ProblemSeatSilentOnWork: a seat holds an open todo/review_request or an
 	// in-progress bead with an expired lease and shows no activity past
@@ -106,6 +109,8 @@ func (p Problem) Incident() string {
 		parts = append(parts, p.CardID)
 	case ProblemPRUnreviewed:
 		parts = append(parts, p.CardID)
+	case ProblemPRReviewRounds:
+		parts = append(parts, p.Session, p.Request, p.CardID, fmt.Sprint(p.Rounds))
 	case ProblemReplyOverdue, ProblemNewsOverdue:
 		parts = append(parts, p.Request)
 	case ProblemSeatWakeDead:
@@ -132,6 +137,7 @@ type Problem struct {
 	Handle  string      `json:"handle,omitempty"`
 	CardID  string      `json:"card_id,omitempty"`
 	Request string      `json:"request,omitempty"`
+	Rounds  int         `json:"rounds,omitempty"`
 	Source  string      `json:"source,omitempty"`
 	// Account and ResetsAt carry an account problem's identity: one
 	// notice per account per reset period.
@@ -146,6 +152,7 @@ type Problem struct {
 	// retains a fuller list than the short message body should carry.
 	noticeText       string
 	dialogWhat       string
+	promptID         string
 	readyTitle       string
 	readyWait        time.Duration
 	seatNudge        string
@@ -203,7 +210,7 @@ func (st Station) waitingDialogProblem(now time.Time) (Problem, bool) {
 	if st.Session != "" {
 		seat = st.Session + "/" + seat
 	}
-	p := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, dialogWhat: d.What}
+	p := Problem{Kind: ProblemSeatWaitsOnDialog, Session: st.Session, Handle: st.Handle, dialogWhat: d.What, promptID: d.PromptID}
 	if d.OpenedAt.IsZero() {
 		if d.State == "open" {
 			return Problem{}, false
@@ -1065,11 +1072,9 @@ func claimCommandForSeat(card Card, handle string) string {
 		if a.Label != "claim bead" || !a.IsContext() {
 			continue
 		}
-		if validHandle(handle) && len(a.Argv) >= 7 && a.Argv[0] == "sh" && a.Argv[1] == "-c" && a.Argv[2] == seatClaimExec {
-			argv := make([]string, 0, 3+len(a.Argv)-4)
-			argv = append(argv, "bd", "--actor", handle)
-			argv = append(argv, a.Argv[4:]...)
-			return Quote(argv)
+		if validHandle(handle) && a.root != "" && len(a.Argv) >= 7 && a.Argv[0] == "sh" && a.Argv[1] == "-c" && a.Argv[2] == seatClaimExec {
+			command := "bd --actor " + seatActorLiteral + " " + Quote(a.Argv[4:])
+			return projectBeadCommand(a.root, a.session, handle, command)
 		}
 		return a.Command
 	}

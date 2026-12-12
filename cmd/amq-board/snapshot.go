@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -319,6 +320,61 @@ func refreshHistory(ctx context.Context, env board.Env, store board.Store, state
 	return acquisition
 }
 
+// verifyBeadCommandDatabase proves that the directory used by printed bead
+// commands resolves to the acquisition's database. A mismatch keeps the facts
+// but degrades their command authority; no private path enters the detail.
+func verifyBeadCommandDatabase(ctx context.Context, runner execRunner, baseRoot string, results []board.NamedResult, limit time.Duration) {
+	for i := range results {
+		result := &results[i].Result
+		if results[i].Name != "beads" || result.Status != board.StatusOK || result.Namespace == "" {
+			continue
+		}
+		cause := "database_mismatch"
+		if baseRoot == "" || !filepath.IsAbs(baseRoot) {
+			cause = "invalid_base_root"
+		} else if commandDatabase, err := beadCommandDatabaseAt(ctx, runner, filepath.Dir(baseRoot), limit); err != nil {
+			cause = "bd_info_failed"
+		} else if commandDatabase == result.Namespace {
+			continue
+		}
+		log.Printf("amq-board: beads command database check: %q", cause)
+		result.Status = board.StatusDegraded
+		result.ReadFailed = true
+		result.Detail = "beads command directory does not resolve to the acquired database"
+		result.Coverage.Unresolved++
+		result.Coverage.Detail = result.Detail
+	}
+}
+
+func beadCommandDatabaseAt(ctx context.Context, runner execRunner, dir string, limit time.Duration) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+	raw, err := runner.runWithoutEnv(ctx, dir, []string{"bd", "--readonly", "--sandbox", "info", "--json"}, "BEADS_DIR", "BEADS_DB")
+	if err != nil {
+		return "", err
+	}
+	var info map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &info); err != nil {
+		return "", err
+	}
+	rawPath, ok := info["database_path"]
+	if !ok {
+		return "", errors.New("database_path missing")
+	}
+	databasePath := ""
+	if err := json.Unmarshal(rawPath, &databasePath); err != nil {
+		return "", err
+	}
+	if databasePath == "" {
+		return "", errors.New("database_path missing")
+	}
+	path, err := filepath.Abs(databasePath)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(path)
+}
+
 // pass acquires and publishes one generation and returns the published state.
 func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	env := r.env
@@ -349,6 +405,7 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	}
 	projectID := state.ProjectID
 	acquisition := acquireBoard(ctx, newEnv(dir, runner), cfg, opt)
+	verifyBeadCommandDatabase(ctx, runner, store.BaseRoot, acquisition.Input.Results, board.SourceTimeout)
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
@@ -407,7 +464,7 @@ func watchLoop(ctx context.Context, watch bool, pass func(context.Context) (boar
 		switch {
 		case err == nil:
 			lastErr = ""
-			_, _ = fmt.Fprintf(log, "amq-board: published generation %d, %d tasks\n", state.Generation, len(state.Tasks))
+			_, _ = fmt.Fprintf(log, "amq-board: published generation %d, %d tasks\n", state.Generation, state.CurrentTaskCount())
 		case !watch || errors.Is(err, board.ErrProjectChanged):
 			_, _ = fmt.Fprintln(log, err)
 			return exitGeneral
@@ -466,7 +523,7 @@ func runOwner(kind string, args []string) int {
 	store, err := resolveStore(ctx, newEnv(dir, execRunner{}))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	switch kind {
 	case "catalogue":
