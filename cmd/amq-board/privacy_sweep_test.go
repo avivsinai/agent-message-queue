@@ -793,7 +793,7 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 			"flow": "Unclaimed task", "floor": "worker", "team": "worker", "coders": "worker", "status": "worker", "models": "model", "cost": "privacy-model",
 			"requests": "shown", "orders": "Publish weekly digest", "projects": "Publish privacy checks",
 			"roadmap": "Publish privacy checks", "history": "Completed task", "sources": "amq-history",
-			"next": "Unclaimed task",
+			"next": "Unclaimed task", "newteam": "No configured repositories",
 		}
 		var cases []struct {
 			name, expected string
