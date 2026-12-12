@@ -121,16 +121,9 @@ func deliverWithOwnerReferenceLock(m outgoingMessage, deliver func(outgoingMessa
 	if !slices.Contains(m.recipients, thread.HumanHandle) {
 		return deliver(m)
 	}
-	for _, ref := range m.refs {
-		evidence, err := instruction.OwnerEvidenceReference(m.deliveryFS, ref)
-		if err != nil {
-			return err
-		}
-		if evidence {
-			return instruction.WithOwnerEvidenceLock(m.deliveryFS, func() error { return deliver(m) })
-		}
-	}
-	return deliver(m)
+	return instruction.WithOwnerEvidenceReferenceLock(m.deliveryFS, m.refs, func() error {
+		return deliver(m)
+	})
 }
 
 func deliverOutgoingAuthorized(m outgoingMessage, deliver func(outgoingMessage) error) error {

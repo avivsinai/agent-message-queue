@@ -18,6 +18,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -323,7 +324,7 @@ func promoteOne(root *fsq.DeliveryRoot, me string, t Timer, box mailbox, recipie
 		if err != nil {
 			return err
 		}
-		if _, err := fsq.DeliverToInbox(root, me, t.NoticeID+".md", data); err != nil {
+		if _, err := instruction.DeliverToInbox(root, me, t.NoticeID+".md", data); err != nil {
 			var committed *fsq.CommittedDurabilityError
 			if !errors.As(err, &committed) {
 				return err

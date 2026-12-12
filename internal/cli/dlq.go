@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 )
 
 func syncDLQPurgeDir(root *fsq.DeliveryRoot, dir string) error {
@@ -443,7 +444,7 @@ func runDLQRetry(args []string) error {
 		return UsageError("--id: %v", err)
 	}
 
-	retryErr := fsq.RetryFromDLQ(deliveryRoot, me, filename, *forceFlag)
+	retryErr := instruction.RetryFromDLQ(deliveryRoot, me, filename, *forceFlag)
 	alreadyDelivered := errors.Is(retryErr, fsq.ErrDLQRetryDelivered)
 	if retryErr != nil && !alreadyDelivered && !committedDLQRetry(deliveryRoot, me, retryErr) {
 		// Only the lookup returns the bare sentinel; a missing path during
@@ -520,7 +521,7 @@ func retryAllDLQ(root *fsq.DeliveryRoot, me string, force, jsonOutput bool) erro
 	var skipped []string
 	var retryErr error
 	for _, candidate := range candidates {
-		err := fsq.RetryFromDLQ(root, me, candidate.filename, force)
+		err := instruction.RetryFromDLQ(root, me, candidate.filename, force)
 		if err == nil || committedDLQRetry(root, me, err) {
 			retried = append(retried, strings.TrimSuffix(candidate.filename, ".md"))
 		} else if errors.Is(err, fsq.ErrDLQRetryDelivered) {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
 	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
@@ -423,7 +424,7 @@ func writeToInbox(cfg Config, root *fsq.DeliveryRoot, claim *eventRecord, create
 	if to == "" {
 		to = cfg.To
 	}
-	_, err := fsq.DeliverToInboxes(root, []string{to}, id+".md", data)
+	_, err := instruction.DeliverToInboxes(root, []string{to}, id+".md", data)
 	egress := EgressConfirmed
 	if err != nil {
 		var uncertain *fsq.CommittedDurabilityError

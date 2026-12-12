@@ -125,6 +125,10 @@ func TestStagedCaptureConflictIsParked(t *testing.T) {
 	if err := stageCaptureMessage(root, input.EventID, data); err != nil {
 		t.Fatal(err)
 	}
+	planBefore, err := ownerEvidencePlanGeneration(root)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := WithOwnerEvidenceLock(root, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -134,6 +138,12 @@ func TestStagedCaptureConflictIsParked(t *testing.T) {
 	}
 	if count, err := CountPruneConflicts(root); err != nil || count != 1 {
 		t.Fatalf("parked conflicts = %d, %v", count, err)
+	}
+	if planAfter, err := ownerEvidencePlanGeneration(root); err != nil || planAfter != planBefore+2 {
+		t.Fatalf("conflict plan generation = %d, want %d: %v", planAfter, planBefore+2, err)
+	}
+	if staged, err := CountStaleStagedCaptures(root, time.Now().Add(time.Hour)); err != nil || staged != 0 {
+		t.Fatalf("parked staging duplicates remain: %d, %v", staged, err)
 	}
 	dir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
 	entries, err := root.ReadDir(dir)
