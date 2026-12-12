@@ -29,10 +29,11 @@ const ManualEvery = 60 * time.Second
 // only a forced run re-reads the configuration into a forced model. The
 // clock bucket moves within a minute of facts, as ServeEvery names it.
 type buildKey struct {
-	generation uint64
-	bucket     int64
-	config     Config
-	window     string
+	generation   uint64
+	bucket       int64
+	gateRevision uint64
+	config       Config
+	window       string
 }
 
 // Live is the state of `amq-board serve`: the last built model, its JSON and
@@ -64,6 +65,12 @@ type Live struct {
 	WriteToken   string
 	AnswerNotice string
 	Submit       SubmitAnswer
+	// Gate handles only strict tool-approval decisions through the server's
+	// authenticated action-gate root and fleet-membership records.
+	Gate SubmitGateDecision
+	// GateApprovals attaches verified, fleet-filtered owner work to every
+	// fresh read face. The same callback is used before an owner decision.
+	GateApprovals func(context.Context, *Model, time.Time) error
 	// Load reads the configuration, as LoadConfig does.
 	Load func() (FileConfig, []string)
 	// Build builds the model under the configuration. serve reloads the
@@ -83,19 +90,23 @@ type Live struct {
 	// it, so its reads end when the view ends.
 	Ctx context.Context
 
-	mu          sync.Mutex
-	running     bool
-	refreshDone chan struct{} // closed by the refresh that owns running
-	lastForce   time.Time
-	model       Model
-	modelJSON   []byte
-	modelSeq    uint64
-	paneJSON    []byte
-	page        []byte
-	windowViews map[string]liveView
-	key         buildKey
-	haveKey     bool
-	onRequest   bool
+	mu sync.Mutex
+	// Gate writes and gate-card drawing share this lock. A successful write
+	// increments the private cache revision before returning to the browser.
+	gateMu       sync.RWMutex
+	gateRevision uint64
+	running      bool
+	refreshDone  chan struct{} // closed by the refresh that owns running
+	lastForce    time.Time
+	model        Model
+	modelJSON    []byte
+	modelSeq     uint64
+	paneJSON     []byte
+	page         []byte
+	windowViews  map[string]liveView
+	key          buildKey
+	haveKey      bool
+	onRequest    bool
 
 	// Touched only by the one running refresh.
 	started              bool
@@ -311,6 +322,8 @@ func historyWindowInput(window string) string {
 func (l *Live) run(ctx context.Context, force bool) { _ = l.runWindow(ctx, force, "") }
 
 func (l *Live) runWindow(ctx context.Context, force bool, window string) liveView {
+	l.gateMu.RLock()
+	defer l.gateMu.RUnlock()
 	defer func() {
 		l.mu.Lock()
 		l.running = false
@@ -326,7 +339,10 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 		key := l.key
 		l.mu.Unlock()
 		if l.ReadyBytes(ctx, cfg.Board, key.generation, key.bucket) && l.teamRecordsReady() {
-			if key.window == window {
+			l.mu.Lock()
+			gateCurrent := key.gateRevision == l.gateRevision
+			l.mu.Unlock()
+			if gateCurrent && key.window == window {
 				if view, ok := l.viewForWindow(window); ok {
 					return view
 				}
@@ -342,6 +358,11 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 	// Stale reflects it on the live view's own clock. A page asks only for
 	// this bounded model and pane; the full JSON is encoded by its own route.
 	MarkStale(&m)
+	if l.GateApprovals != nil {
+		if err := l.GateApprovals(ctx, &m, l.Now()); err != nil {
+			l.Logf("tool approval read failed: %v", err)
+		}
+	}
 	paneData, err := PaneJSON(m)
 	if err != nil {
 		l.Logf("refresh: pane not encoded: %v", err)
@@ -360,7 +381,7 @@ func (l *Live) runWindow(ctx context.Context, force bool, window string) liveVie
 	}
 	l.windowViews[window] = view
 	l.model, l.modelJSON, l.paneJSON, l.page = m, nil, paneData, page.Bytes()
-	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), config: cfg.Board, window: window}
+	l.key = buildKey{generation: m.Generation, bucket: l.Now().Unix() / int64(ServeEvery/time.Second), gateRevision: l.gateRevision, config: cfg.Board, window: window}
 	l.haveKey = true
 	l.mu.Unlock()
 	result := view.copy()
@@ -458,7 +479,7 @@ func (l *Live) Handler(token, host string) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && l.Submit != nil {
+		if rest == "actions" && r.URL.EscapedPath() == "/"+token+"/actions" && r.URL.RawQuery == "" && !r.URL.ForceQuery && l.WriteToken != "" && (l.Submit != nil || l.Gate != nil) {
 			l.handleAnswer(w, r, host)
 			return
 		}

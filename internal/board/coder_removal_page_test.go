@@ -57,6 +57,12 @@ func TestCoderRemovalScriptUsesFixedPayloadAndSavedAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 	source := string(js)
+	helperStart := strings.Index(source, "function validActionId(")
+	helperEnd := strings.Index(source, "  var orders =")
+	if helperStart < 0 || helperEnd < helperStart {
+		t.Fatal("shared owner-action helpers not found")
+	}
+	helpers := source[helperStart:helperEnd]
 	start := strings.Index(source, "if (writeAuthority) {")
 	if start < 0 {
 		t.Fatal("owner-action script start not found")
@@ -98,7 +104,7 @@ const context = {writeAuthority:{}, writeToken:"t", storageKey:"test", confirmed
   }};
 context.globalThis = context;
 vm.createContext(context);
-` + "vm.runInContext(" + strconv.Quote(block) + ", context);\n" + `
+` + "vm.runInContext(" + strconv.Quote(helpers+block) + ", context);\n" + `
 (async function(){
   if (button.dataset.actionId !== id) throw new Error("saved action id was not restored");
   await clicks[clicks.length - 1]({target:button, preventDefault(){}});

@@ -168,6 +168,11 @@ func runWithIO(args []string, stdin io.Reader, stdout io.Writer) int {
 	}
 	publisher := state.Input.Version
 	model := project(cfg.Board, time.Now(), version, store.Freshness())
+	if err := gateApprovals(readCtx, &model, model.GeneratedAt); err != nil && !*asJSON && !*asPaneJSON {
+		// Every face carries the failure in tool_approvals_unavailable. Error
+		// details can hold private paths and must not enter public output.
+		fmt.Fprintln(os.Stderr, "amq-board: tool approval state is unavailable")
+	}
 	if err := state.EvidenceError(); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board:", err)
 		return exitGeneral

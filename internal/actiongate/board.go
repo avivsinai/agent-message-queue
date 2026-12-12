@@ -1,0 +1,224 @@
+package actiongate
+
+import (
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/avivsinai/agent-message-queue/internal/gate"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
+)
+
+// ErrBoardDecisionConflict identifies a different validated board decision.
+// It does not classify I/O failures or uncertain writes.
+var ErrBoardDecisionConflict = errors.New("board decision conflicts with existing evidence")
+
+// RecordBoardDenial records a denial from the authenticated board owner-action
+// handler. verifiedDigest is the digest of that authenticated operation, not a
+// token or owner message. The receipt is a bounded public reference to that
+// operation. Board approval is deliberately unsupported.
+func (s *Store) RecordBoardDenial(requestID, toolCallID, receipt, verifiedDigest string, now time.Time) (Authorization, error) {
+	if now.IsZero() || !validID(toolCallID) || !validID(receipt) || !digest(verifiedDigest) {
+		return denied("invalid board owner evidence")
+	}
+	var auth Authorization
+	err := s.transaction(now, func(state *State) error {
+		r, ok := state.Requests[requestID]
+		if !ok || r.ToolCallID != toolCallID {
+			return fmt.Errorf("board decision does not match the tool call")
+		}
+		if verifiedDigest != r.ToolDigest {
+			return fmt.Errorf("board decision does not match the authenticated tool digest")
+		}
+		if r.Status != Pending && r.Status != Approved && r.Status != Denied {
+			return fmt.Errorf("board decision is not pending")
+		}
+		if r.DialogBinding == "" || r.DialogID == "" {
+			return fmt.Errorf("board decision has no bound dialog")
+		}
+		dir, err := dialog.DirRead(r.DialogBinding)
+		if err != nil {
+			return err
+		}
+		_, request, _, _, err := dialog.Lookup(dir, r.DialogID)
+		if err != nil {
+			return err
+		}
+		if err := validateOwnerDialogForRequest(request, r); err != nil {
+			return err
+		}
+		option, err := boardDenialOption(request)
+		if err != nil {
+			return err
+		}
+		proof := boardProofDigest(r.DialogBinding, r.DialogID, r.ID, toolCallID, dialog.OutcomeDenied, receipt, verifiedDigest)
+		if err := recordBoardEvidence(dir, r.DialogBinding, r.DialogID, r.ID, toolCallID, request, option, proof, receipt, verifiedDigest, now.UTC()); err != nil {
+			return err
+		}
+		if r.RequestedChannel == "external" {
+			// External denial remains pending until the exact retry consumes the
+			// once-denied answer. It never supplies external approval evidence.
+			if err := publishBoardEvidence(dir, r.DialogBinding, r.DialogID, r.ID, toolCallID, request, proof); err != nil {
+				return err
+			}
+			auth = Authorization{Decision: gate.Deny, Reason: "owner denied external action", Action: r.Action, Target: r.Target,
+				RequestID: r.ID, AttemptID: r.Attempt, Fingerprint: r.Fingerprint, ExpiresAt: r.ExpiresAt}
+			return nil
+		}
+		auth, err = s.resolveOwnerState(state, r, true, now)
+		if err != nil {
+			return err
+		}
+		return publishBoardEvidence(dir, r.DialogBinding, r.DialogID, r.ID, toolCallID, request, proof)
+	})
+	if err != nil {
+		reason := "board owner decision could not be recorded: " + err.Error()
+		return Authorization{Decision: gate.Deny, Reason: reason}, fmt.Errorf("board owner decision could not be recorded: %w", err)
+	}
+	return auth, nil
+}
+
+func boardDenialOption(request dialog.Request) (dialog.Option, error) {
+	var selected dialog.Option
+	for _, option := range request.Options {
+		if option.Scope != dialog.ScopeOnce || !option.Deny {
+			continue
+		}
+		if selected.N != 0 {
+			return dialog.Option{}, fmt.Errorf("board dialog has ambiguous once denial options")
+		}
+		selected = option
+	}
+	if selected.N == 0 {
+		return dialog.Option{}, fmt.Errorf("board dialog has no once denial option")
+	}
+	return selected, nil
+}
+
+func boardProofDigest(binding, dialogID, requestID, toolCallID, outcome, receipt, verifiedDigest string) string {
+	return hex.EncodeToString(sum([]byte("actiongate/board-owner-v1\x00" + binding + "\x00" + dialogID + "\x00" + requestID + "\x00" + toolCallID + "\x00" + outcome + "\x00" + receipt + "\x00" + verifiedDigest)))
+}
+
+func recordBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, request dialog.Request, option dialog.Option, proof, receipt, verifiedDigest string, at time.Time) error {
+	_, _, answer, visible, err := dialog.Lookup(dir, dialogID)
+	if err != nil {
+		return err
+	}
+	if visible != nil {
+		if err := validateBoardEvidence(binding, dialogID, requestID, toolCallID, request, answer, visible); err != nil {
+			return err
+		}
+		if visible.Outcome != dialog.OutcomeDenied || answer.DocumentDigest != proof {
+			return fmt.Errorf("%w: dialog already has a different board decision", ErrBoardDecisionConflict)
+		}
+	}
+	private, found, err := dialog.ReadOwnerDecision(dir, dialogID)
+	if err != nil {
+		return err
+	}
+	if found {
+		if err := validateBoardEvidence(binding, dialogID, requestID, toolCallID, request, answer, &private); err != nil {
+			return err
+		}
+		if private.Outcome != dialog.OutcomeDenied || answer.DocumentDigest != proof {
+			return fmt.Errorf("%w: private dialog already has a different board decision", ErrBoardDecisionConflict)
+		}
+	}
+	if answer == nil {
+		if visible != nil || found {
+			return fmt.Errorf("board owner evidence has no answer")
+		}
+		if _, err := dialog.BindEvent(dir, verifiedDigest, dialogID); err != nil {
+			return err
+		}
+		wrote, err := dialog.WriteAnswer(dir, dialog.Answer{ID: dialogID, Option: option.N, By: dialog.ByBoard, At: at,
+			DocumentDigest: proof, Credential: receipt, Event: verifiedDigest})
+		if err != nil {
+			return err
+		}
+		if !wrote {
+			return fmt.Errorf("dialog already has an answer")
+		}
+		answer = &dialog.Answer{ID: dialogID, Option: option.N, By: dialog.ByBoard, At: at,
+			DocumentDigest: proof, Credential: receipt, Event: verifiedDigest}
+	}
+	if _, err := dialog.BindEvent(dir, answer.Event, dialogID); err != nil {
+		return err
+	}
+	if !found {
+		when := at
+		if !answer.At.IsZero() {
+			when = answer.At
+		}
+		private = dialog.Resolved{ID: dialogID, Outcome: dialog.OutcomeDenied, Label: option.Label, By: dialog.ByBoard, At: when.UTC()}
+		won, err := dialog.RecordOwnerDecision(dir, private)
+		if err != nil {
+			return err
+		}
+		if !won {
+			stored, ok, err := dialog.ReadOwnerDecision(dir, dialogID)
+			if err != nil || !ok {
+				return fmt.Errorf("private board decision could not be read after a concurrent write")
+			}
+			if err := validateBoardEvidence(binding, dialogID, requestID, toolCallID, request, answer, &stored); err != nil {
+				return err
+			}
+			if stored.Outcome != dialog.OutcomeDenied || answer.DocumentDigest != proof {
+				return fmt.Errorf("%w: private dialog already has a different board decision", ErrBoardDecisionConflict)
+			}
+		}
+	}
+	return nil
+}
+
+func publishBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, request dialog.Request, proof string) error {
+	_, _, answer, visible, err := dialog.Lookup(dir, dialogID)
+	if err != nil {
+		return err
+	}
+	if visible != nil {
+		if err := validateBoardEvidence(binding, dialogID, requestID, toolCallID, request, answer, visible); err != nil {
+			return err
+		}
+		if visible.Outcome != dialog.OutcomeDenied || answer.DocumentDigest != proof {
+			return fmt.Errorf("%w: dialog already has a different board decision", ErrBoardDecisionConflict)
+		}
+		return nil
+	}
+	private, found, err := dialog.ReadOwnerDecision(dir, dialogID)
+	if err != nil || !found {
+		return fmt.Errorf("private board decision is missing")
+	}
+	if err := validateBoardEvidence(binding, dialogID, requestID, toolCallID, request, answer, &private); err != nil {
+		return err
+	}
+	if private.Outcome != dialog.OutcomeDenied || answer.DocumentDigest != proof {
+		return fmt.Errorf("%w: private dialog already has a different board decision", ErrBoardDecisionConflict)
+	}
+	won, err := dialog.Resolve(dir, private)
+	if err != nil {
+		return err
+	}
+	if !won {
+		return fmt.Errorf("dialog was resolved concurrently")
+	}
+	return nil
+}
+
+func validateBoardEvidence(binding, dialogID, requestID, toolCallID string, request dialog.Request, answer *dialog.Answer, resolved *dialog.Resolved) error {
+	if answer == nil || resolved == nil || answer.ID != dialogID || resolved.ID != dialogID ||
+		answer.By != dialog.ByBoard || resolved.By != dialog.ByBoard || resolved.Outcome != dialog.OutcomeDenied ||
+		!validID(answer.Credential) || !digest(answer.Event) {
+		return fmt.Errorf("board owner evidence is incomplete")
+	}
+	option, err := boardDenialOption(request)
+	if err != nil || answer.Option != option.N || resolved.Label != option.Label {
+		return fmt.Errorf("board owner evidence is not a once-scoped denial")
+	}
+	want := boardProofDigest(binding, dialogID, requestID, toolCallID, resolved.Outcome, answer.Credential, answer.Event)
+	if answer.DocumentDigest != want {
+		return fmt.Errorf("board owner evidence does not match the request")
+	}
+	return nil
+}

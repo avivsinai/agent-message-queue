@@ -9,7 +9,7 @@ import (
 )
 
 func TestGateDeniedRequestWithBoundDialogStaysDenied(t *testing.T) {
-	for _, channel := range []string{dialog.ByBuzz} {
+	for _, channel := range []string{dialog.ByBuzz, dialog.ByBoard} {
 		t.Run(channel, func(t *testing.T) {
 			s := newTestStore(t)
 			call := classified("denied-dialog")
@@ -21,10 +21,18 @@ func TestGateDeniedRequestWithBoundDialogStaysDenied(t *testing.T) {
 			if err := s.DenyTool(first.RequestID, call.ToolCallID, "approval timed out", testTime.Add(2*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			resolveDialog(t, dir, mustDialogID(t, s, first.RequestID), channel, true, testTime.Add(3*time.Second))
-			auth, err := s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(4*time.Second))
-			if err == nil || auth.Decision == gate.Allow {
-				t.Fatalf("late owner approval reopened denial: %+v, %v", auth, err)
+			var auth Authorization
+			if channel == dialog.ByBuzz {
+				resolveDialog(t, dir, mustDialogID(t, s, first.RequestID), channel, true, testTime.Add(3*time.Second))
+				auth, err = s.ResolveOwner(first.RequestID, call.ToolCallID, testTime.Add(4*time.Second))
+				if err == nil || auth.Decision == gate.Allow {
+					t.Fatalf("late owner approval reopened denial: %+v, %v", auth, err)
+				}
+			} else {
+				auth, err = s.RecordBoardDenial(first.RequestID, call.ToolCallID, "late-board", boardToolDigest(t, s, first.RequestID, testTime), testTime.Add(4*time.Second))
+				if err != nil || auth.Decision != gate.Deny {
+					t.Fatalf("late board denial = %+v, %v", auth, err)
+				}
 			}
 			view, viewErr := s.View(first.RequestID, testTime.Add(4*time.Second))
 			if viewErr != nil || view.Status != Denied {

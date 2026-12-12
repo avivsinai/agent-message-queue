@@ -156,6 +156,25 @@ Correcting the trailer restores the normal joined card.
 
 ## Inbox
 
+Pending one-way tool approvals use the same owner-action controls as other
+Inbox items, but never turn agent text into authority. The board derives
+queue roster or exact native-binding membership, the tool-call ID and
+digest from server-side validated state. Raw input, private root bindings
+and tool-call IDs stay out of board JSON and HTML. Requests shows pending,
+approved, denied, expired and spent records as read-only history. Unreadable
+state is unavailable, not an empty list; excluded records contribute only a
+count, without foreign identities.
+
+`--view requests --json` includes the same non-nil `tool_approvals` object as
+full model JSON. Every approval entry omits its private harness-session
+identifier after exact membership verification. A native binding must also
+match the base root or a published session root. Pending queue requests
+require a `ready` conversation; revoked conversations retain history only.
+Status includes pending approvals in Needs you. An approval read failure makes
+that count unknown instead of claiming zero. An owner-approved reservation
+that expires without a successful run is history, not waiting work, and is
+labeled `Approved, expired before a successful run`.
+
 The Inbox is what waits on the owner, by one rule:
 
 1. an open obligation owed by `user` (a question, review request or todo

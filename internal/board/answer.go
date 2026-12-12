@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,7 +30,16 @@ const (
 	ActionDispatchReopen = "dispatch.reopen"
 	ActionDispatchMove   = "dispatch.move"
 	ActionDispatchFinish = "dispatch.finish"
+	ActionGateDeny       = "gate.deny"
 )
+
+func validGateRequestID(id string) bool {
+	if len(id) != len("g-")+32 || !strings.HasPrefix(id, "g-") {
+		return false
+	}
+	_, err := hex.DecodeString(id[2:])
+	return err == nil && id[2:] == strings.ToLower(id[2:])
+}
 
 type AnswerRequest struct {
 	Action, Item, Option, Text                  string
@@ -189,6 +199,11 @@ func (q AnswerRequest) selectOverrule(inbox Inbox) (QuestionPlan, string, error)
 
 type SubmitAnswer func(context.Context, AnswerRequest) AnswerResult
 
+// SubmitGateDecision resolves one strict gate.deny envelope through the
+// authenticated action-gate store. No browser field supplies
+// its actor, session, tool binding, digest or root.
+type SubmitGateDecision func(context.Context, AnswerRequest) AnswerResult
+
 // answerTextMaxBytes is the UTF-8 byte limit for one interactive answer.
 const answerTextMaxBytes = 64 << 10
 
@@ -246,7 +261,21 @@ func (l *Live) handleAnswer(w http.ResponseWriter, r *http.Request, host string)
 		write(http.StatusBadRequest, AnswerResult{Reason: fmt.Sprintf("%s is %d bytes; the limit is %s", what, len(request.Text), answerTextLimit())})
 		return
 	}
-	result := l.Submit(r.Context(), request)
+	result := AnswerResult{Reason: "owner action resolver is unavailable"}
+	if request.Action == ActionGateDeny {
+		if l.Gate != nil {
+			l.gateMu.Lock()
+			result = l.Gate(r.Context(), request)
+			if result.ID != "" && result.Reason == "" && !result.Indeterminate {
+				l.mu.Lock()
+				l.gateRevision++
+				l.mu.Unlock()
+			}
+			l.gateMu.Unlock()
+		}
+	} else if l.Submit != nil {
+		result = l.Submit(r.Context(), request)
+	}
 	if request.Action == ActionChangeModel && result.Indeterminate && l.Logf != nil {
 		// The question body and its command error never enter this diagnostic.
 		l.Logf("model-change action=%s coder=%s reason=indeterminate-delivery", request.ActionID, request.Handle)
@@ -422,6 +451,19 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 		return q, validOwnerLaunchShape(q)
 	case ActionDispatchAssign, ActionDispatchReopen, ActionDispatchMove, ActionDispatchFinish:
 		return q, validDispatchShape(q)
+	case ActionGateDeny:
+		// The state, actor/session and exact tool call come from the authorized
+		// store. The client selects only denial; agent text and claimed identity
+		// or tool binding are never owner evidence.
+		if len(fields) != 3 {
+			return AnswerRequest{}, false
+		}
+		for key := range fields {
+			if key != "action" && key != "item" && key != "action_id" {
+				return AnswerRequest{}, false
+			}
+		}
+		return q, validGateRequestID(q.Item) && validOwnerActionID(q.ActionID)
 	default:
 		return AnswerRequest{}, false
 	}

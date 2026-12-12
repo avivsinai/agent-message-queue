@@ -152,9 +152,12 @@ type Model struct {
 	Requests RequestView     `json:"requests"`
 	// Projects is optional companion data attached by a bound store after
 	// the pure snapshot projection. It is never inferred from queue messages.
-	Projects    *ProjectSet `json:"projects,omitempty"`
-	GeneratedAt time.Time   `json:"generated_at"`
-	Version     string      `json:"version"`
+	Projects *ProjectSet `json:"projects,omitempty"`
+	// ToolApprovals is optional companion data from an authorized gate
+	// reader. It is never inferred from message text.
+	ToolApprovals *ToolApprovals `json:"tool_approvals,omitempty"`
+	GeneratedAt   time.Time      `json:"generated_at"`
+	Version       string         `json:"version"`
 	// Dir is private routing evidence. Public faces use projectLabel instead.
 	Dir      string   `json:"-"`
 	Project  string   `json:"project,omitempty"`
@@ -207,6 +210,9 @@ type Model struct {
 	// Conversations are the harness sessions AMQ records tie to agents; they
 	// attribute usage to workers.
 	Conversations []Conversation `json:"-"`
+	// queueMembership is read from the verified AMQ source during Build.
+	// It stays in memory so tool approval roots never come from a browser.
+	queueMembership *AMQContext
 }
 
 // What the usage read's configuration is. UsageOff is the board
@@ -458,6 +464,7 @@ func Build(in Input) Model {
 		}
 	}
 
+	m.queueMembership = amqCtx
 	sessionPaths, peers := amqRoutes(amqCtx)
 	if amqCtx != nil {
 		readTime := observed["amq"]

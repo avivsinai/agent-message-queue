@@ -15,15 +15,18 @@ func (s *Store) List(now time.Time) ([]Request, error) {
 	if now.IsZero() {
 		return nil, fmt.Errorf("invalid list time")
 	}
-	err := s.transaction(now, func(state *State) error {
-		for _, request := range state.Requests {
-			request.Status = request.StatusAt(now)
-			requests = append(requests, request)
-		}
-		return errReadOnly
-	})
+	state, err := load(s.root)
 	if err != nil {
 		return nil, err
+	}
+	for _, request := range state.Requests {
+		request.Status = request.StatusAt(now)
+		if request.Status == Approved && !now.Before(request.ExpiresAt) {
+			// Match the audited expiry view without releasing the stored active
+			// attempt or writing an outcome during a read-only listing.
+			request.Status = Expired
+		}
+		requests = append(requests, request)
 	}
 	sort.Slice(requests, func(i, j int) bool {
 		if requests[i].RequestedAt.Equal(requests[j].RequestedAt) {

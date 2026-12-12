@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/actiongate"
+	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 func TestGateDialogExitDeniesPendingReservation(t *testing.T) {
@@ -64,5 +65,49 @@ func TestGateDialogExitDeniesPendingReservation(t *testing.T) {
 				t.Fatalf("closed dialog blocked a fresh approval: %q", next.String())
 			}
 		})
+	}
+}
+
+func TestGatePermissionReplaysVerifiedBoardApproval(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	wait := runHook(t, input)
+	request := openRequest(t, dir)
+	scope, err := openGateScope(home, "fixture-session")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scope.Close()
+	reservation, found, err := scope.Store().PendingDialog(actiongate.ToolIdentity{
+		Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
+		ToolName: "Bash", Input: []byte(`{"command":"gh pr merge 42"}`),
+	}, time.Now())
+	if err != nil || !found {
+		t.Fatalf("board reservation = %+v, %t, %v", reservation, found, err)
+	}
+	for deadline := time.Now().Add(3 * time.Second); reservation.DialogID != request.ID; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("dialog was not bound before board action: %+v", reservation)
+		}
+		reservation, found, err = scope.Store().PendingDialog(actiongate.ToolIdentity{
+			Actor: scope.actor, Session: "fixture-session", Harness: harnessClaude,
+			ToolName: "Bash", Input: []byte(`{"command":"gh pr merge 42"}`),
+		}, time.Now())
+		if err != nil || !found {
+			t.Fatalf("board reservation = %+v, %t, %v", reservation, found, err)
+		}
+	}
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-board-key", Channel: "board", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := scope.Store().RecordBoardOwner(reservation.ID, reservation.ToolCallID, true, "board-receipt", reservation.ToolDigest, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	decision := decisionOf(t, wait())
+	if decision["behavior"] != "allow" || decision["updatedPermissions"] != nil {
+		t.Fatalf("board decision = %v", decision)
+	}
+	view, err := scope.Store().View(reservation.ID, time.Now())
+	if err != nil || view.Status != actiongate.Approved || view.EvidenceChannel != "board" || view.ActiveAttempt == "" {
+		t.Fatalf("board request = %+v, %v", view, err)
 	}
 }
