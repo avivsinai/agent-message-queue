@@ -47,7 +47,7 @@ func (o *operation) land() error {
 		if err != nil {
 			return err
 		}
-		if pr.Number != o.PR || pr.Head != o.Head || (pr.State != "OPEN" && pr.State != "MERGED") {
+		if pr.Number != o.PR || !format.CommitIDsEqual(pr.Head, o.Head) || (pr.State != "OPEN" && pr.State != "MERGED") {
 			return fmt.Errorf("PR #%d is not open or merged at %s", o.PR, o.Head)
 		}
 		if reviewed.Number != 0 && !sameLandingPR(pr, reviewed) {
@@ -110,7 +110,7 @@ func (o *operation) land() error {
 	if err != nil {
 		return errors.Join(mergeErr, err)
 	}
-	if !sameLandingPR(pr, reviewed) || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) || (reviewed.State == "MERGED" && reviewed.Commit != pr.Commit) {
+	if !sameLandingPR(pr, reviewed) || pr.State != "MERGED" || !format.IsValidCommitOID(pr.Commit) || (reviewed.State == "MERGED" && !format.CommitIDsEqual(reviewed.Commit, pr.Commit)) {
 		return errors.Join(mergeErr, fmt.Errorf("cannot verify exact landed merge"))
 	}
 	steps.Merged = true
@@ -203,7 +203,7 @@ func (o *operation) settleOwnMergedReviews(pr source.DispatchPR) {
 }
 
 func sameLandingPR(a, b source.DispatchPR) bool {
-	return a.Origin == b.Origin && a.Repo == b.Repo && a.Number == b.Number && a.Base == b.Base && a.Head == b.Head
+	return a.Origin == b.Origin && a.Repo == b.Repo && a.Number == b.Number && a.Base == b.Base && format.CommitIDsEqual(a.Head, b.Head)
 }
 
 func mergeWithBaseRetry(verify, merge func() error, wait func(time.Duration)) error {
@@ -249,7 +249,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 			req, ok := requests[e.Refs[len(e.Refs)-1]]
 			if ok && e.Thread == req.Thread && slices.Contains(req.To, e.From) && slices.Contains(e.To, req.From) {
 				commit, present, err := format.ParseHandoffCommit(req.Context)
-				if err != nil || present && commit != head {
+				if err != nil || present && !format.CommitIDsEqual(commit, head) {
 					continue
 				}
 				bound = present
@@ -267,7 +267,7 @@ func (h history) approvals(itemThread, item, head string, assignment *thread.Obl
 			return nil, err
 		}
 		if present {
-			if verdict.Commit != head {
+			if !format.CommitIDsEqual(verdict.Commit, head) {
 				continue
 			}
 			switch verdict.Verdict {
