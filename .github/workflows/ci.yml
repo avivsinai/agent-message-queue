@@ -163,7 +163,14 @@ jobs:
         run: |
           go test ./cmd/amq-board -run '^TestBoardCloseThenResumePreservesNativeConversationID$' -count=1 -v | tee native-proof.log && grep -q -- '--- PASS: TestBoardCloseThenResumePreservesNativeConversationID' native-proof.log
       - name: Test
-        run: go test ./...
+        run: go test -json ./... > macos-test.json
+      - name: Upload test timing
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: macos-test-timing
+          path: macos-test.json
+          retention-days: 1
       - name: Load after macOS tests
         # Run even after the test step fails: the load sample on red is the
         # incident's evidence; keep the test's own exit status as the job's.
