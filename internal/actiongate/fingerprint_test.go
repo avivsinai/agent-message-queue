@@ -1,0 +1,154 @@
+package actiongate
+
+import (
+	"encoding/json"
+	"maps"
+	"strings"
+	"testing"
+
+	"github.com/avivsinai/agent-message-queue/internal/gate"
+)
+
+func fingerprintFixture() (gate.Policy, string, gate.Facts) {
+	return gate.Policy{Enabled: true}, "seat-a", gate.Facts{
+		Session: "session-1", Harness: "claude", Cwd: "/workspace/seat/subdir",
+		ToolName: "Bash", ToolInput: json.RawMessage(`{"command":"gh pr merge 42","description":"merge"}`),
+		OwnerChannel: "terminal",
+		Repository: gate.Repository{
+			Worktree: "/workspace/seat", CurrentBranch: "feature",
+			Remotes:         map[string]string{"origin": "git@example.test:seat/project.git"},
+			DefaultBranches: map[string]string{"origin": "main"},
+			Tags:            map[string]bool{"v1.2.3": true}, TagsComplete: true,
+		},
+	}
+}
+
+func checksum(t *testing.T, policy gate.Policy, seat string, facts gate.Facts) (string, string) {
+	t.Helper()
+	scope := RootScope{BaseRoot: "/queue/base", QueueSession: "fleet"}
+	revision, digest, err := Fingerprint(policy, seat, scope, facts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(digest) != 64 || len(revision) != 64 {
+		t.Fatalf("digest lengths = %d, %d", len(digest), len(revision))
+	}
+	return digest, revision
+}
+
+func TestFingerprintBindsTheExactStepAndPolicy(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	digest, _ := checksum(t, policy, seat, facts)
+	if again, againRevision := checksum(t, policy, seat, facts); digest != again {
+		t.Fatalf("identical facts changed policy revision %q", againRevision)
+	}
+	mutations := map[string]func(*gate.Policy, *string, *gate.Facts){
+		"policy":            func(p *gate.Policy, _ *string, _ *gate.Facts) { p.ApprovalTTLSeconds = 60 },
+		"seat":              func(_ *gate.Policy, s *string, _ *gate.Facts) { *s = "seat-b" },
+		"session":           func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Session = "session-2" },
+		"harness":           func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Harness = "pi" },
+		"working directory": func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Cwd = "/workspace/seat/other" },
+		"worktree":          func(_ *gate.Policy, _ *string, f *gate.Facts) { f.Repository.Worktree = "/workspace/other" },
+		"remote": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.Repository.Remotes = maps.Clone(f.Repository.Remotes)
+			f.Repository.Remotes["origin"] = "git@example.test:other/project.git"
+		},
+		"tool": func(_ *gate.Policy, _ *string, f *gate.Facts) { f.ToolName = "bash" },
+		"input": func(_ *gate.Policy, _ *string, f *gate.Facts) {
+			f.ToolInput = json.RawMessage(`{"command":"gh pr merge 43","description":"merge"}`)
+		},
+	}
+	for name, mutate := range mutations {
+		t.Run(name, func(t *testing.T) {
+			candidatePolicy, candidateSeat, candidateFacts := policy, seat, facts
+			mutate(&candidatePolicy, &candidateSeat, &candidateFacts)
+			other, _ := checksum(t, candidatePolicy, candidateSeat, candidateFacts)
+			if other == digest {
+				t.Fatal("changed fact did not change the digest")
+			}
+		})
+	}
+}
+
+func TestDistinctGatedCallsKeepSeparatePendingRequests(t *testing.T) {
+	s := newTestStore(t)
+	first, err := s.Prepare(classified("distinct-tool-1"), testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call := classified("distinct-tool-2")
+	call.Facts.ToolInput = json.RawMessage(`{"command":"gh pr merge 43","description":"merge"}`)
+	call.Match, _ = gate.Decide(call.Policy, call.Facts)
+	second, err := s.Prepare(call, testTime)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Decision != gate.Ask || second.RequestID == first.RequestID || second.Fingerprint == first.Fingerprint {
+		t.Fatalf("distinct calls were conflated: first = %+v, second = %+v", first, second)
+	}
+	original, err := s.View(first.RequestID, testTime)
+	if err != nil || original.Status != Pending {
+		t.Fatalf("distinct call expired the first request: %+v, %v", original, err)
+	}
+}
+
+func TestFingerprintCanonicalizesObjectsAndPreservesArrays(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	digest, _ := checksum(t, policy, seat, facts)
+	facts.ToolInput = json.RawMessage(" { \"description\": \"merge\", \"command\": \"gh pr merge 42\" } \n")
+	if again, _ := checksum(t, policy, seat, facts); again != digest {
+		t.Fatal("insignificant JSON whitespace or key order changed the digest")
+	}
+	facts.ToolInput = json.RawMessage(`{"edits":[]}`)
+	arrayDigest, _ := checksum(t, policy, seat, facts)
+	facts.ToolInput = json.RawMessage(`{"edits":null}`)
+	if nullDigest, _ := checksum(t, policy, seat, facts); nullDigest == arrayDigest {
+		t.Fatal("an empty array was converted to null")
+	}
+}
+
+func TestFingerprintRejectsAmbiguousInput(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	for _, input := range []string{"null", "", `{"a":1,"a":2}`, strings.Repeat(`{"a":`, 129) + "null" + strings.Repeat("}", 129)} {
+		facts.ToolInput = json.RawMessage(input)
+		if _, _, err := Fingerprint(policy, seat, RootScope{BaseRoot: "/queue/base", QueueSession: "fleet"}, facts); err == nil {
+			t.Fatalf("ambiguous input %q was accepted", input)
+		}
+	}
+	facts.Session = ""
+	if _, _, err := Fingerprint(policy, seat, RootScope{BaseRoot: "/queue/base", QueueSession: "fleet"}, facts); err == nil {
+		t.Fatal("missing session was accepted")
+	}
+	facts = actionFactsForFingerprint(`{"command":"gh pr merge 42"}`)
+	facts.Repository.Remotes = map[string]string{"origin": "https://example.test/\xff/repo"}
+	if _, _, err := Fingerprint(policy, seat, RootScope{BaseRoot: "/queue/base", QueueSession: "fleet"}, facts); err == nil {
+		t.Fatal("invalid repository encoding was accepted")
+	}
+}
+
+func actionFactsForFingerprint(input string) gate.Facts {
+	_, _, facts := fingerprintFixture()
+	facts.ToolInput = json.RawMessage(input)
+	return facts
+}
+
+func TestFingerprintOwnerAvailabilityDoesNotChangeTheStep(t *testing.T) {
+	policy, seat, facts := fingerprintFixture()
+	digest, _ := checksum(t, policy, seat, facts)
+	facts.OwnerChannel = "buzz"
+	if buzzDigest, _ := checksum(t, policy, seat, facts); buzzDigest != digest {
+		t.Fatal("owner-channel availability changed the action fingerprint")
+	}
+}
+
+func TestApprovalTTLDefaultsAndValidation(t *testing.T) {
+	for seconds, expected := range map[int64]int64{0: 3600, 60: 60} {
+		policy, err := (gate.Policy{ApprovalTTLSeconds: seconds}).Normalize()
+		if err != nil || policy.ApprovalTTLSeconds != expected {
+			t.Fatalf("TTL %d = %+v, %v", seconds, policy, err)
+		}
+	}
+	if _, err := (gate.Policy{ApprovalTTLSeconds: -1}).Normalize(); err == nil {
+		t.Fatal("negative approval TTL was accepted")
+	}
+}

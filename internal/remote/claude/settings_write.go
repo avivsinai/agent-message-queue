@@ -49,14 +49,14 @@ type HookOptIn struct {
 	GateRemoved     bool `json:"gate_removed,omitempty"`
 }
 
-// hookKind is one hook the owner installs: the chain and marker that own
-// its entry, the binary its command names, the entry it writes now, and
-// its two fields of the opt-in record.
+// hookKind is one hook group the owner installs: every event chain sharing
+// its opt-in is changed under one lock and one atomic settings write. The
+// binary and entry also define repair and form recognition.
 type hookKind struct {
-	spec        hookfile.Spec
+	specs       []hookfile.Spec
 	binRe       *regexp.Regexp
 	conditional func(string) bool
-	entry       func(home, bin string) []byte
+	entry       func(home, bin, event string) []byte
 	shape       func(*HookOptIn) **HookShape
 	removed     func(*HookOptIn) *bool
 	// ownerOnly makes every repair require this kind's opt-in in the file:
@@ -71,14 +71,14 @@ func hasExecGuard(command string) bool {
 
 // hookKinds holds one row per hook kind.
 var hookKinds = map[string]hookKind{
-	HookApproval: {spec: permissionSpec, binRe: permissionHookBinRe, conditional: hasExecGuard, entry: permissionHookEntry,
+	HookApproval: {specs: []hookfile.Spec{permissionSpec}, binRe: permissionHookBinRe, conditional: hasExecGuard, entry: permissionHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Approval }, removed: func(in *HookOptIn) *bool { return &in.ApprovalRemoved }},
-	HookStop: {spec: stopHook, binRe: stopHookBinRe, conditional: hasExecGuard, entry: stopHookEntry,
+	HookStop: {specs: []hookfile.Spec{stopHook}, binRe: stopHookBinRe, conditional: hasExecGuard, entry: stopHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Stop }, removed: func(in *HookOptIn) *bool { return &in.StopRemoved }},
-	HookPrompt: {spec: promptHook, binRe: promptHookBinRe, conditional: hasExecGuard, entry: promptHookEntry,
+	HookPrompt: {specs: []hookfile.Spec{promptHook}, binRe: promptHookBinRe, conditional: hasExecGuard, entry: promptHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Prompt }, removed: func(in *HookOptIn) *bool { return &in.PromptRemoved },
 		ownerOnly: true},
-	HookGate: {spec: gateHook, binRe: gateHookBinRe, conditional: func(cmd string) bool {
+	HookGate: {specs: gateSpecs(), binRe: gateHookBinRe, conditional: func(cmd string) bool {
 		return strings.Contains(cmd, " else "+gateHookMarker+"exec ")
 	}, entry: gateHookEntry,
 		shape: func(in *HookOptIn) **HookShape { return &in.Gate }, removed: func(in *HookOptIn) *bool { return &in.GateRemoved },
@@ -186,7 +186,7 @@ func OptInPermissionHook(home, settings, bin string) (bool, error) {
 	if !filepath.IsAbs(bin) {
 		return false, fmt.Errorf("the hook binary %q must be an absolute path", bin)
 	}
-	return optIn(settings, HookApproval, bin, permissionHookEntry(home, bin), optInInstall, hookfile.LockWait)
+	return optIn(home, settings, HookApproval, bin, optInInstall, hookfile.LockWait)
 }
 
 // OptInPromptHook is OptInPermissionHook for the prompt hook: the
@@ -198,7 +198,7 @@ func OptInPromptHook(home, settings, bin string) (bool, error) {
 	if !filepath.IsAbs(bin) {
 		return false, fmt.Errorf("the hook binary %q must be an absolute path", bin)
 	}
-	return optIn(settings, HookPrompt, bin, promptHookEntry(home, bin), optInInstall, hookfile.LockWait)
+	return optIn(home, settings, HookPrompt, bin, optInInstall, hookfile.LockWait)
 }
 
 // OptInStopHook is OptInPermissionHook for the Stop hook: the fail-open
@@ -215,16 +215,16 @@ func OptInPromptHook(home, settings, bin string) (bool, error) {
 // (its tombstones are none), or the attachment sentinels. Everywhere else
 // the hook costs one sh.
 func OptInStopHook(home, settings, bin string) (bool, error) {
-	return optIn(settings, HookStop, bin, stopHookEntry(home, bin), optInInstall, hookfile.LockWait)
+	return optIn(home, settings, HookStop, bin, optInInstall, hookfile.LockWait)
 }
 
-// OptInGateHook installs the owner-opted-in PreToolUse gate. Enabling the
-// policy itself remains an explicit configuration decision.
+// OptInGateHook installs the pre-tool gate and both completion events as
+// one group. Enabling the policy remains an explicit configuration decision.
 func OptInGateHook(home, settings, bin string) (bool, error) {
 	if !filepath.IsAbs(bin) {
 		return false, fmt.Errorf("the hook binary %q must be an absolute path", bin)
 	}
-	return optIn(settings, HookGate, bin, gateHookEntry(home, bin), optInInstall, hookfile.LockWait)
+	return optIn(home, settings, HookGate, bin, optInInstall, hookfile.LockWait)
 }
 
 // optInMode is what optIn requires of the owner's opt-in before it writes.
@@ -244,13 +244,13 @@ var ErrNoOptIn = errors.New("the owner has no opt-in for this hook in this setti
 // settings file with its uninstall command.
 var ErrHookRemoved = errors.New("the owner removed this hook with its uninstall command")
 
-// optIn makes entry the one marked entry of kind's chain in the settings
-// file settings and records the opt-in of kind for bin, under one lock. A
+// optIn makes each of kind's event chains hold its marked entry and records
+// the opt-in of kind for bin, under one lock. A
 // repair (any mode but optInInstall) refuses with ErrHookRemoved when the
 // owner removed that hook, and with ErrNoOptIn when no opt-in of kind exists
 // while the mode or the kind requires one. It waits for the lock at most
 // wait (ErrSettingsBusy).
-func optIn(settings, kind, bin string, entry []byte, mode optInMode, wait time.Duration) (bool, error) {
+func optIn(home, settings, kind, bin string, mode optInMode, wait time.Duration) (bool, error) {
 	row, err := kindOf(kind)
 	if err != nil {
 		return false, err
@@ -269,18 +269,34 @@ func optIn(settings, kind, bin string, entry []byte, mode optInMode, wait time.D
 				return ErrNoOptIn
 			}
 		}
-		same, err := hookfile.InstalledAs(settings, row.spec, entry)
-		if err != nil {
-			return err
+		current := true
+		for _, spec := range row.specs {
+			same, err := hookfile.InstalledAs(settings, spec, row.entry(home, bin, spec.Event))
+			if err != nil {
+				return err
+			}
+			current = current && same
 		}
-		if !same {
-			// An upgrade writes only into a file that exists, as a restore
-			// does: a file the owner deleted stays deleted.
-			seed := row.spec.Seed()
+		if !current {
+			// One edit and one atomic settings write covers every event.
+			// An upgrade never recreates a settings file the owner deleted.
+			seed := row.specs[0].Seed()
 			if mode == optInUpgrade {
 				seed = nil
 			}
-			if changed, err = hookfile.EditLocked(settings, seed, hookfile.ReplaceEdit(row.spec, entry)); err != nil {
+			changed, err = hookfile.EditLocked(settings, seed, func(raw []byte) ([]byte, error) {
+				for _, spec := range row.specs {
+					next, err := hookfile.ReplaceEdit(spec, row.entry(home, bin, spec.Event))(raw)
+					if err != nil {
+						return nil, err
+					}
+					if next != nil {
+						raw = next
+					}
+				}
+				return raw, nil
+			})
+			if err != nil {
 				return err
 			}
 		}
@@ -297,15 +313,26 @@ func OptOutHook(settings, kind string) error {
 		return err
 	}
 	return hookfile.WithLock(settings, func() error {
-		if _, err := hookfile.EditLocked(settings, nil, hookfile.RemoveEdit(row.spec)); err != nil {
+		if _, err := hookfile.EditLocked(settings, nil, func(raw []byte) ([]byte, error) {
+			for _, spec := range row.specs {
+				next, err := hookfile.RemoveEdit(spec)(raw)
+				if err != nil {
+					return nil, err
+				}
+				if next != nil {
+					raw = next
+				}
+			}
+			return raw, nil
+		}); err != nil {
 			return err
 		}
 		return setHookOptIn(settings, kind, nil)
 	})
 }
 
-// RestoreHook puts the hook of kind back into the settings file settings
-// when it holds none and the owner's opt-in for that file exists. It never
+// RestoreHook puts the missing entries of kind back into settings when the
+// owner's opt-in for that file exists. It never
 // creates the file: one the owner deleted stays deleted. The hook runs bin,
 // the amq-remote installed now, which must exist: a recorded path that an
 // upgrade removed is never written back. It reads the opt-in under the
@@ -327,12 +354,29 @@ func RestoreHook(home, settings, kind, bin string) (bool, error) {
 		if !ok || !in.Has(kind) {
 			return nil
 		}
-		spec, entry := row.spec, row.entry(home, bin)
 		restored, err = hookfile.EditLocked(settings, nil, func(raw []byte) ([]byte, error) {
-			if groups, err := hookfile.MarkedGroupsIn(raw, spec); err != nil || len(groups) > 0 {
-				return nil, err
+			inserted := false
+			for _, spec := range row.specs {
+				groups, err := hookfile.MarkedGroupsIn(raw, spec)
+				if err != nil {
+					return nil, err
+				}
+				if len(groups) > 0 {
+					continue
+				}
+				next, err := hookfile.InsertEntry(raw, spec, row.entry(home, bin, spec.Event))
+				if err != nil {
+					return nil, err
+				}
+				if next != nil {
+					raw = next
+					inserted = true
+				}
 			}
-			return hookfile.InsertEntry(raw, spec, entry)
+			if !inserted {
+				return nil, nil
+			}
+			return raw, nil
 		})
 		return err
 	})
@@ -373,12 +417,16 @@ func ensureHook(home, settings, kind, bin string, mode optInMode, wait time.Dura
 	if err != nil {
 		return false, err
 	}
-	cmds, _ := hookfile.InstalledCommands(settings, row.spec)
+	var cmds []string
+	for _, spec := range row.specs {
+		installed, _ := hookfile.InstalledCommands(settings, spec)
+		cmds = append(cmds, installed...)
+	}
 	bin = KeptHookBin(cmds, row.binRe, bin)
 	if !filepath.IsAbs(bin) {
 		return false, fmt.Errorf("the hook binary %q must be an absolute path", bin)
 	}
-	return optIn(settings, kind, bin, row.entry(home, bin), mode, wait)
+	return optIn(home, settings, kind, bin, mode, wait)
 }
 
 // KeptHookBin is the binary that the installed hook commands all run, as

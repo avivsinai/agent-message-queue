@@ -515,6 +515,7 @@ func (s *Agent) pruneDialogs(name, dir string, now time.Time) (due time.Time) {
 			continue
 		}
 		_ = os.Remove(filepath.Join(dir, "answers", e.Name()))
+		_ = os.Remove(filepath.Join(dir, "decisions", e.Name()))
 		_ = os.Remove(filepath.Join(s.dialogPostDir(name), e.Name()))
 		_ = os.Remove(filepath.Join(s.dialogPostDir(name), "done", e.Name()))
 		_ = os.Remove(filepath.Join(dir, "resolved", e.Name()))

@@ -7,6 +7,7 @@
 //	<binding store dir>/dialogs/<binding name>/
 //	  requests/<id>.json  the seam: one open dialog
 //	  answers/<id>.json   the Buzz agent: the owner's answer
+//	  decisions/<id>.json the seam: private proof for the approval store
 //	  resolved/<id>.json  whoever closed the dialog first
 //	  events/<event>      the Buzz agent: the one dialog an owner message answers
 //	  owner.json          the Buzz agent: whose messages command the session
@@ -115,6 +116,10 @@ type Request struct {
 	// dialog may be published to a link; every other dialog is answered on
 	// the machine. Unset means not proven.
 	Complete bool `json:"complete,omitempty"`
+	// ApprovalRequest and ToolCallID bind a gated dialog to its exact ledger
+	// request and original harness call. Ordinary permission dialogs leave them empty.
+	ApprovalRequest string `json:"approval_request,omitempty"`
+	ToolCallID      string `json:"tool_call_id,omitempty"`
 }
 
 // Answer is the owner's answer from Buzz.
@@ -125,11 +130,14 @@ type Answer struct {
 	By     string    `json:"by"`               // "buzz", "link", ...
 	At     time.Time `json:"at"`
 	// DocumentDigest and Credential name the signed answer document a
-	// link's answer took; "" on a Buzz or terminal answer.
+	// link's answer took. On board decisions they hold a request-bound
+	// operation digest and a non-secret authenticated-action receipt.
+	// They are empty on Buzz or terminal answers.
 	DocumentDigest string `json:"document_digest,omitempty"`
 	Credential     string `json:"credential,omitempty"`
-	// Event is the signed owner message that typed this answer; "" for a
-	// reaction. One message answers at most one dialog (BindEvent).
+	// Event is the signed owner message or verified board operation that
+	// typed this answer; "" for a reaction. One event answers at most one
+	// dialog (BindEvent).
 	Event string `json:"event,omitempty"`
 }
 
@@ -148,6 +156,10 @@ const (
 	// (the passkey-signed answer record). Set on resolutions, not answers:
 	// an answer the owner typed still says by.
 	ByLink = "link"
+	// ByBoard marks a decision made through an authenticated board handler.
+	// The gate receiver rejects board-originated decisions; this string alone
+	// is not evidence.
+	ByBoard = "board"
 )
 
 // Resolved records how a dialog ended.
@@ -189,7 +201,7 @@ func Root() (string, error) {
 }
 
 // DirFor returns the dialogs directory of a binding, creating it and its
-// requests/, answers/, resolved/ and events/ subdirectories.
+// requests/, answers/, decisions/, resolved/ and events/ subdirectories.
 func DirFor(bindingName string) (string, error) {
 	if bindingName != binding.LegacyName {
 		if err := binding.ValidName(bindingName); err != nil {
@@ -201,7 +213,7 @@ func DirFor(bindingName string) (string, error) {
 		return "", err
 	}
 	dir := filepath.Join(root, bindingName)
-	for _, sub := range []string{"requests", "answers", "resolved", "events"} {
+	for _, sub := range []string{"requests", "answers", "decisions", "resolved", "events"} {
 		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
 			return "", err
 		}
@@ -263,12 +275,23 @@ func ReadOwner(bindingName string) (Owner, error) {
 		return Owner{}, err
 	}
 	var o Owner
-	found, err := readJSON(filepath.Join(root, bindingName, ownerFile), &o)
-	switch {
-	case err != nil:
+	path := filepath.Join(root, bindingName, ownerFile)
+	if info, err := os.Lstat(path); err == nil && info.Mode()&os.ModeSymlink != 0 {
+		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+			return Owner{}, os.ErrNotExist
+		}
+	}
+	f, _, err := fsq.OpenRegularNoFollowBounded(path, maxFileBytes)
+	if err != nil {
 		return Owner{}, err
-	case !found:
-		return Owner{}, os.ErrNotExist
+	}
+	defer func() { _ = f.Close() }()
+	raw, err := io.ReadAll(f)
+	if err != nil {
+		return Owner{}, err
+	}
+	if err := json.Unmarshal(raw, &o); err != nil {
+		return Owner{}, err
 	}
 	return o, nil
 }
@@ -627,8 +650,22 @@ func RejectAnswer(dir, id string) error {
 	return err
 }
 
+// RecordOwnerDecision writes the private owner evidence used by the gate.
+// The mirror does not publish decisions/. The receiver writes resolved/ only
+// after the authoritative store accepts or denies this evidence.
+func RecordOwnerDecision(dir string, r Resolved) (bool, error) {
+	return createExclusive(filepath.Join(dir, "decisions"), r.ID, r)
+}
+
+// ReadOwnerDecision reads private owner evidence written by the receiver.
+func ReadOwnerDecision(dir, id string) (Resolved, bool, error) {
+	var r Resolved
+	ok, err := readID(dir, "decisions", id, &r)
+	return r, ok, err
+}
+
 // Resolve writes resolved/<id>.json; false when the dialog was resolved first
-// by someone else.
+// by someone else. This is the owner-visible outcome, not gate proof.
 func Resolve(dir string, r Resolved) (bool, error) {
 	return createExclusive(filepath.Join(dir, "resolved"), r.ID, r)
 }

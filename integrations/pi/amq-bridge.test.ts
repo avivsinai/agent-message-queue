@@ -1694,15 +1694,40 @@ test("one-way gate shows the whole approval input or denies the ask", async () =
 		writeRootGateConfig(h.root, {});
 		h.answer = () => "yes";
 		const command = `gh pr merge 11 ${"x".repeat(300)} --admin`;
-		h.gate.reply = { decision: "ask", reason: `one-way action requires owner approval: ${command.slice(0, 240)}...` };
+		h.gate.reply = { decision: "ask", reason: `one-way action requires owner approval: ${command.slice(0, 240)}...`, display_input: command };
 		assert.equal(await h.tool("Bash", { command }, { toolCallId: "whole-input" }), undefined);
 		assert.match(h.confirmations[0].message, / --admin/);
 		assert.ok(h.confirmations[0].message.includes(command));
 		for (const command of ["x".repeat(2001), "界".repeat(1000)]) {
+			h.gate.reply = { decision: "ask", display_input: command };
 			const result = await h.tool("Bash", { command });
 			assert.match(result?.reason ?? "", /too long to show whole/);
 		}
 		assert.equal(h.confirmations.length, 1, "an unseen input has no approval dialog");
+	} finally {
+		await h.done();
+	}
+});
+
+test("one-way gate never falls back to raw approval input", async () => {
+	const h = harness();
+	try {
+		writeRootGateConfig(h.root, {});
+		h.answer = () => "yes";
+		const command = "GH_TOKEN=fixture-raw-secret gh pr merge 11";
+		h.gate.reply = {
+			decision: "ask",
+			display_input: JSON.stringify({ command: "GH_TOKEN=*** gh pr merge 11" }, null, 1),
+		};
+		assert.equal(await h.tool("Bash", { command }, { toolCallId: "redacted-display" }), undefined);
+		assert.match(h.confirmations[0].message, /GH_TOKEN=\*\*\*/);
+		assert.ok(!h.confirmations[0].message.includes("fixture-raw-secret"));
+		assert.equal(JSON.parse(h.gate.calls[0].body).tool_input.command, command);
+
+		h.gate.reply = { decision: "ask" };
+		assert.equal(await h.tool("Bash", { command }, { toolCallId: "missing-display" }), undefined);
+		assert.match(h.confirmations[1].message, /input hidden/);
+		assert.ok(!h.confirmations[1].message.includes("fixture-raw-secret"));
 	} finally {
 		await h.done();
 	}
