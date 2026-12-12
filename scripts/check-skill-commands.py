@@ -40,6 +40,11 @@ class Reference:
     def command(self) -> str:
         return " ".join((self.binary, *self.path))
 
+    @property
+    def listing(self) -> str:
+        suffix = " " + " ".join(self.flags) if self.flags else ""
+        return f"{self.file}:{self.line}: {self.command}{suffix}"
+
 
 @dataclass
 class Catalog:
@@ -72,9 +77,22 @@ def markdown_snippets(text: str) -> Iterable[tuple[int, str]]:
     fence = ""
     pending = ""
     pending_line = 0
+    paragraph: list[tuple[int, str]] = []
+
+    def inline_code() -> Iterable[tuple[int, str]]:
+        if not paragraph:
+            return
+        start = paragraph[0][0]
+        joined = "\n".join(line for _, line in paragraph)
+        for match in re.finditer(r"`([^`]+)`", joined):
+            line = start + joined[: match.start()].count("\n")
+            yield line, match.group(1)
+
     for number, line in enumerate(text.splitlines(), 1):
         marker = re.match(r"^\s*(`{3,}|~{3,})", line)
         if marker:
+            yield from inline_code()
+            paragraph = []
             marker_text = marker.group(1)
             if not fence:
                 fence = marker_text[0]
@@ -96,8 +114,12 @@ def markdown_snippets(text: str) -> Iterable[tuple[int, str]]:
                 yield pending_line, pending
                 pending = ""
             continue
-        for match in re.finditer(r"`([^`\n]+)`", line):
-            yield number, match.group(1)
+        if not line.strip():
+            yield from inline_code()
+            paragraph = []
+        else:
+            paragraph.append((number, line))
+    yield from inline_code()
 
 
 def token_flags(tokens: Iterable[str]) -> tuple[str, ...]:
@@ -118,7 +140,11 @@ def references_in_text(text: str, filename: str) -> tuple[list[Reference], list[
         parts.extend(re.findall(r"\$\(\s*(amq(?:-board)?\b[^)]*)\)", snippet))
         for part in parts:
             try:
-                tokens = shlex.split(part, comments=True, posix=True)
+                tokens = shlex.split(part, comments=False, posix=True)
+                for index, token in enumerate(tokens):
+                    if token.startswith("#"):
+                        tokens = tokens[:index]
+                        break
             except ValueError as exc:
                 if re.search(r"(?:^|\s)amq(?:-board)?(?:\s|$)", part):
                     errors.append(f"{filename}:{line}: cannot parse command: {exc}")
@@ -243,6 +269,7 @@ def main() -> int:
     parser.add_argument("--root", type=Path, required=True)
     parser.add_argument("--amq", type=Path, required=True)
     parser.add_argument("--amq-board", type=Path, required=True)
+    parser.add_argument("--list", action="store_true", help="list every checked reference")
     args = parser.parse_args()
     root = args.root.resolve()
     refs, errors = skill_references(root)
@@ -264,6 +291,9 @@ def main() -> int:
             return root_flags[flag]
 
         errors.extend(check_references(refs, catalogs, probe_root_flag))
+    if args.list:
+        for ref in refs:
+            print(ref.listing)
     for error in errors:
         print(error)
     if errors:

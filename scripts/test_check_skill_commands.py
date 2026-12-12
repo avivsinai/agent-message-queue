@@ -42,6 +42,21 @@ amq coop exec claude -- --dangerously-skip-permissions
     assert all(ref.binary != "amq-remote" for ref in refs)
 
 
+def test_multiline_inline_span_keeps_its_start_line() -> None:
+    text = "before\n`amq send --to bob\n--context '{}'` after"
+    refs, errors = check.references_in_text(text, "skills/demo/SKILL.md")
+    assert not errors, errors
+    assert len(refs) == 1
+    assert refs[0].command == "amq send"
+    assert refs[0].line == 2
+    assert refs[0].flags == ("--to", "--context")
+
+
+def test_reference_listing_shows_source_command_and_flags() -> None:
+    ref = check.Reference("amq", ("send",), ("--to", "--json"), "skills/demo/SKILL.md", 9)
+    assert ref.listing == "skills/demo/SKILL.md:9: amq send --to --json"
+
+
 def test_command_substitutions_and_following_commands_are_checked() -> None:
     text = '''```sh
 amq_context="$(amq env --me "<handle>" --export)" && amq drain --for-turn
@@ -86,6 +101,61 @@ def test_removed_subcommand_reports_skill_file_and_line() -> None:
     catalogs = {"amq": catalog({(): "", ("wake",): ""}), "amq-board": catalog({(): ""})}
     errors = check.check_references(refs, catalogs)
     assert errors == ["skills/demo/references/ops.md:2: amq wake removed: unknown command"]
+
+
+def test_help_with_no_flags_still_rejects_a_flag() -> None:
+    refs, errors = check.references_in_text("`amq thread open --x`", "skills/demo/SKILL.md")
+    assert not errors, errors
+    catalogs = {
+        "amq": catalog({(): "", ("thread",): "", ("thread", "open"): ""}),
+        "amq-board": catalog({(): ""}),
+    }
+    assert check.check_references(refs, catalogs) == [
+        "skills/demo/SKILL.md:1: amq thread open: unknown flag --x"
+    ]
+
+
+def test_subcommand_help_failure_is_not_ignored() -> None:
+    refs, errors = check.references_in_text("`amq-board models --json`", "skills/demo/SKILL.md")
+    assert not errors, errors
+
+    def fail_help(path: tuple[str, ...]) -> str:
+        raise RuntimeError("exit 2")
+
+    catalogs = {
+        "amq": catalog({(): ""}),
+        "amq-board": check.Catalog(known={("models",)}, loader=fail_help),
+    }
+    errors = check.check_references(refs, catalogs)
+    assert len(errors) == 1
+    assert errors[0].startswith("skills/demo/SKILL.md:1: amq-board models --help failed: exit 2")
+
+
+def test_subcommand_does_not_inherit_parent_or_sibling_flags() -> None:
+    refs, errors = check.references_in_text("`amq thread open --older-than 1d`", "skills/demo/SKILL.md")
+    assert not errors, errors
+    catalogs = {
+        "amq": catalog({
+            (): "",
+            ("thread",): "Options:\n  -older-than string\n",
+            ("thread", "open"): "Options:\n  -json\n",
+            ("thread", "settle"): "Options:\n  -older-than string\n",
+        }),
+        "amq-board": catalog({(): ""}),
+    }
+    assert check.check_references(refs, catalogs) == [
+        "skills/demo/SKILL.md:1: amq thread open: unknown flag --older-than"
+    ]
+
+
+def test_hash_inside_argument_does_not_hide_later_flags() -> None:
+    refs, errors = check.references_in_text(
+        "`amq send --to bob#1 --bogus`\n`amq send --to bob # --ignored`",
+        "skills/demo/SKILL.md",
+    )
+    assert not errors, errors
+    assert refs[0].flags == ("--to", "--bogus")
+    assert refs[1].flags == ("--to",)
 
 
 def test_help_flags_come_from_options_not_prose() -> None:
