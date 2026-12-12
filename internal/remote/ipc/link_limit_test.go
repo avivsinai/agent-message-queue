@@ -77,6 +77,50 @@ func TestEmptyPromptRecordOverOneMiBIsRefused(t *testing.T) {
 	}
 }
 
+func TestPromptFrameLimitIncludesNewline(t *testing.T) {
+	dir, err := os.MkdirTemp("", "ipcl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	srv, err := Listen(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go func() { _ = srv.Serve(ctx) }()
+	got := 0
+	srv.SetPromptHandler(func(req PromptRequest) PromptReply { got = len(req.Words); return PromptReply{} })
+	base := PromptRequest{TargetID: "cc-x", Instance: "i", NativeSession: "s", Mode: "default", EventID: "e", ObservedAt: "2026-12-09T18:20:00Z", SourceBodySHA256: "d"}
+	frameLen := func(words string) int {
+		r := base
+		r.Words = words
+		data, err := json.Marshal(Request{Prompt: &r})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(data)
+	}
+	overhead := frameLen("")
+	for _, delta := range []int{-1, 0, 1} {
+		words := strings.Repeat("x", PromptRecordBytes-overhead-len(`,"words":""`)+delta)
+		got = 0
+		r := base
+		r.Words = words
+		_, err := Prompt(dir, r, 10*time.Second)
+		if delta < 0 {
+			if err != nil || got != len(words) {
+				t.Fatalf("limit-1 JSON frame: handler=%d, err=%v", got, err)
+			}
+			continue
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), "prompt report exceeds") || got != 0 {
+			t.Fatalf("limit%+d JSON frame reached the server: handler=%d, err=%v", delta, got, err)
+		}
+	}
+}
+
 func TestPromptReportCarriesExactMultilineInput(t *testing.T) {
 	dir, err := os.MkdirTemp("", "ipcp")
 	if err != nil {

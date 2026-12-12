@@ -612,7 +612,8 @@ func Prompt(stateDir string, req PromptRequest, within time.Duration) (PromptRep
 	if err != nil {
 		return PromptReply{}, err
 	}
-	if len(data) > PromptRecordBytes {
+	// The server's frame bound includes the terminating newline.
+	if len(data) >= PromptRecordBytes {
 		return PromptReply{}, fmt.Errorf("prompt report exceeds %d bytes", PromptRecordBytes)
 	}
 	if _, err := conn.Write(append(data, '\n')); err != nil {
