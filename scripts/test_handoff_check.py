@@ -56,6 +56,36 @@ def test_changed_packages_and_pushed_head() -> None:
         env = os.environ.copy()
         env.update(HOME=str(home), PATH=f"{bin_dir}:{env['PATH']}", GO_CALLS=str(calls), MAKE_CALLS=str(make_calls))
 
+        # PR #2287 expanded an empty array under Bash 3.2 nounset. PR #2271
+        # mixed progress messages into the JSON publish result.
+        write(work / "check shell.sh", """#!/usr/bin/env bash
+set -euo pipefail
+packages=()
+for existing in "${packages[@]}"; do echo "$existing"; done
+publish --json >"$output_file" 2>&1
+exporter >"$dir/result.json" 2>&1
+""")
+        git("add", "check shell.sh")
+        git("commit", "-m", "unsafe shell commands")
+        git("push")
+        rejected = subprocess.run(
+            ["/bin/bash", str(SCRIPT)], cwd=work, env=env,
+            text=True, capture_output=True, check=False,
+        )
+        assert rejected.returncode != 0
+        assert "check shell.sh:4: Bash 3.2" in rejected.stderr, rejected.stderr
+        assert "check shell.sh:5: keep stderr" in rejected.stderr, rejected.stderr
+        assert "check shell.sh:6: keep stderr" in rejected.stderr, rejected.stderr
+        write(work / "check shell.sh", """#!/usr/bin/env bash
+set -euo pipefail
+packages=()
+for existing in ${packages[@]+"${packages[@]}"}; do echo "$existing"; done
+publish --json >"$dir/result.json" 2>"$error_file"
+""")
+        git("add", "check shell.sh")
+        git("commit", "-m", "remove unsafe commands")
+        git("push")
+
         # A new untracked package must reach every desktop vet pass and the
         # host test under the same Bash shipped on older macOS systems.
         write(work / "newpkg/new.go", "package newpkg\n")
