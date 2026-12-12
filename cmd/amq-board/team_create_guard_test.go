@@ -14,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func teamGuardTreeDigest(t *testing.T, root string) string {
@@ -48,10 +49,14 @@ func teamGuardTreeDigest(t *testing.T, root string) string {
 }
 
 func TestTeamCreateAgentEnvironmentGets403WithoutWrites(t *testing.T) {
-	for _, marker := range []string{"AM_ME", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID", "CLAUDECODE", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION"} {
+	for _, marker := range []string{"AM_ME", sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv, sessionguard.ClaudeEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv, "AM_ROOT"} {
 		t.Run(marker, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
-			t.Setenv(marker, "agent-session")
+			value := "agent-session"
+			if marker == "AM_ROOT" {
+				value = filepath.Dir(f.base)
+			}
+			t.Setenv(marker, value)
 			home, err := os.UserHomeDir()
 			if err != nil {
 				t.Fatal(err)

@@ -131,9 +131,9 @@ coders are admitted. Name and Mission are required; Mission is limited to 4000
 characters. The browser sends only these owner choices and model aliases,
 never project paths, worktree paths, a roster, arbitrary harness arguments,
 or trust digests. It uses the existing authenticated `/actions` endpoint.
-Every session, setup, launch, compensation, Mission, and Team-record write also
-passes `internal/ownerproof.GuardWrite`. A marked agent session gets HTTP 403
-before the corresponding in-flight transition or filesystem write.
+Entry calls `internal/ownerproof.GuardWrite` on both the base and the new
+session root before any lookup, reservation, or write. A marked agent session
+or conflicting root pin gets HTTP 403 before mutation.
 
 One Start confirms setup and the exact initial launch trust subject. Before
 reserving the action, a read-only setup preview validates the project `.amqrc`

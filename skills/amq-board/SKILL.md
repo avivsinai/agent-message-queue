@@ -32,8 +32,9 @@ Add `--json` to read its fields. With `--task`, use an exact task ID or alias. P
 ## Create a team
 
 New team is the owner-only, one-Start team/session creation view. It requires
-user-owned `team.roots` and an unpinned owner terminal. Every write passes
-`internal/ownerproof.GuardWrite`; marked agent sessions get HTTP 403 before
+user-owned `team.roots` and an unpinned owner terminal. Entry calls
+`internal/ownerproof.GuardWrite` on the base and new session root before any
+lookup, reservation, or write. Marked agent sessions get HTTP 403 before
 mutation. After committed launch and a fresh real child-roster
 check, it sends Mission as `user` through the shared inner owner-delivery helper
 in the authenticated child. `team.create` owns replay; a saved Mission ID never
