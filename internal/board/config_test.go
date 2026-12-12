@@ -86,6 +86,42 @@ func TestLoadConfigRefusals(t *testing.T) {
 	}
 }
 
+func TestLoadConfigTeamRootsAreUserOwned(t *testing.T) {
+	dir := t.TempDir()
+	user := filepath.Join(dir, "user.json")
+	project := filepath.Join(dir, "project.json")
+	body := `{
+	  "team": {"roots": [{
+	    "name":"example", "project_root":"/srv/example/", "base":"refs/remotes/origin/HEAD",
+	    "harness":"claude", "models":{"sonnet":"claude-sonnet-example","haiku":"claude-haiku-example"},
+	    "default_coders":["sonnet"], "launcher_preference":["ghostty","commands"]
+	  }]}
+	}`
+	if err := os.WriteFile(user, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(project, []byte(`{"team":{"roots":[{"name":"project"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, warnings := LoadConfig(user, project)
+	if len(warnings) != 1 || !strings.Contains(warnings[0], "team.roots may be set only in the user file") {
+		t.Fatalf("project team config warnings = %v", warnings)
+	}
+	if len(cfg.Board.TeamRoots) != 1 {
+		t.Fatalf("team roots = %+v", cfg.Board.TeamRoots)
+	}
+	root := cfg.Board.TeamRoots[0]
+	if root.Name != "example" || root.ProjectRoot != "/srv/example" || root.Models["sonnet"] != "claude-sonnet-example" {
+		t.Fatalf("parsed team root = %+v", root)
+	}
+	if newTeam(cfg.Board.TeamRoots, nil).Repositories[0].LeadModel != "claude-opus-5-5" {
+		t.Fatal("Claude lead model must remain the configured default")
+	}
+	if _, ok := newTeamRepositoryByName(cfg.Board.TeamRoots, "project"); ok {
+		t.Fatal("project config replaced the user repository registry")
+	}
+}
+
 // Page-selection review: a project page list must not invalidate or blame
 // a landing view inherited from the user configuration.
 func TestProjectPagesCannotOrphanUserLanding(t *testing.T) {
