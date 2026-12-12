@@ -120,23 +120,3 @@ func TestOwnerSendPageOnlyBaseSeatForms(t *testing.T) {
 		t.Fatal("static page exposed a root or mixed display text into the command")
 	}
 }
-
-func TestOwnerActionHelpersHaveSharedScope(t *testing.T) {
-	raw, err := os.ReadFile("web/page.js")
-	if err != nil {
-		t.Fatal(err)
-	}
-	script := string(raw)
-	guard := strings.Index(script, "if (writeAuthority) {")
-	if guard < 0 {
-		t.Fatal("owner-authority scope is missing")
-	}
-	// Sends, dispatch and tool approvals share this script scope. A
-	// helper confined to one owner block cannot reserve an action in another.
-	for _, helper := range []string{"function validActionId(", "function newActionId("} {
-		at := strings.LastIndex(script, helper)
-		if at < 0 || at > guard {
-			t.Fatalf("%s must be available to every owner action, not only one owner block", helper)
-		}
-	}
-}

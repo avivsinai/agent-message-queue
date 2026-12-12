@@ -31,8 +31,8 @@ func (s *Store) RecordBoardDenial(requestID, toolCallID, receipt, verifiedDigest
 		if verifiedDigest != r.ToolDigest {
 			return fmt.Errorf("board decision does not match the authenticated tool digest")
 		}
-		if r.Status != Pending && r.Status != Approved && r.Status != Denied {
-			return fmt.Errorf("board decision is not pending")
+		if r.Status != Pending && (r.Status != Denied || r.EvidenceChannel != "board") {
+			return fmt.Errorf("%w: board decision is not pending", ErrBoardDecisionConflict)
 		}
 		if r.DialogBinding == "" || r.DialogID == "" {
 			return fmt.Errorf("board decision has no bound dialog")
@@ -104,6 +104,9 @@ func recordBoardEvidence(dir, binding, dialogID, requestID, toolCallID string, r
 	_, _, answer, visible, err := dialog.Lookup(dir, dialogID)
 	if err != nil {
 		return err
+	}
+	if answer != nil && (answer.By != dialog.ByBoard || answer.DocumentDigest != proof) {
+		return fmt.Errorf("%w: dialog already has another owner answer", ErrBoardDecisionConflict)
 	}
 	if visible != nil {
 		if err := validateBoardEvidence(binding, dialogID, requestID, toolCallID, request, answer, visible); err != nil {

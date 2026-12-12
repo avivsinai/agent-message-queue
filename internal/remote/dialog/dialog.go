@@ -171,9 +171,9 @@ const (
 	// (the passkey-signed answer record). Set on resolutions, not answers:
 	// an answer the owner typed still says by.
 	ByLink = "link"
-	// ByBoard marks a decision made through an authenticated board handler.
-	// The gate receiver rejects board-originated decisions; this string alone
-	// is not evidence.
+	// ByBoard marks a denial made through an authenticated board handler.
+	// The gate receiver requires exact private denial proof and rejects board
+	// approval; this string alone is not evidence.
 	ByBoard = "board"
 )
 

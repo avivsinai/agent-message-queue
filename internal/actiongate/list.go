@@ -12,6 +12,12 @@ import (
 // already-authenticated binding records; raw tool input cannot be recovered.
 func (s *Store) List(now time.Time) ([]Request, error) {
 	var requests []Request
+	if s == nil || s.root == nil {
+		return nil, fmt.Errorf("approval root is unavailable")
+	}
+	if s.scopeErr != nil {
+		return nil, fmt.Errorf("approval root scope is invalid: %w", s.scopeErr)
+	}
 	if now.IsZero() {
 		return nil, fmt.Errorf("invalid list time")
 	}

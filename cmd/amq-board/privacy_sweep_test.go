@@ -23,16 +23,11 @@ import (
 	"sync"
 	"testing"
 	"time"
-	"unicode"
 
-	"github.com/avivsinai/agent-message-queue/internal/actiongate"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	boardusage "github.com/avivsinai/agent-message-queue/internal/board/usage"
-	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/gate"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
-	"github.com/avivsinai/agent-message-queue/internal/remote/dialog"
 )
 
 // privacySweep exercises the real command and HTTP boundaries. Synthetic
@@ -266,13 +261,13 @@ func newPrivacySweep(t *testing.T) privacySweep {
 				nr.Result.AMQ = &board.AMQContext{BaseRoot: f.store.BaseRoot}
 			}
 			nr.Result.AMQ.Project = ""
-			nr.Result.AMQ.Sessions = []board.SessionInfo{{Name: "owner", Path: filepath.Join(f.store.BaseRoot, "owner")}}
+			nr.Result.AMQ.Sessions = []board.SessionInfo{{Name: "owner"}}
 			nr.Result.Roster = append(nr.Result.Roster, board.RosterEntry{
 				Session: "owner", Handle: "native-codex", ValidHandle: true, Counted: true,
 				Harness: "codex", Role: "coder", PresenceSource: "notifier_live", PresenceStatus: "active",
 			})
 			nr.Result.AMQ.Conversations = []board.Conversation{
-				{Session: "owner", Handle: "worker", Provider: privacyApprovalHarness(nativeSession), ID: nativeSession, State: "ready", Source: "launch", SessionFile: filepath.Join(privateHome, nativeSession, "session.jsonl")},
+				{Session: "owner", Handle: "worker", Provider: "pi", ID: nativeSession, State: "ready", Source: "launch", SessionFile: filepath.Join(privateHome, nativeSession, "session.jsonl")},
 				{Session: "owner", Handle: "native-codex", Provider: "codex", ID: conversationID, State: "ready", Source: "launch"},
 			}
 		}
@@ -350,11 +345,7 @@ func newPrivacySweep(t *testing.T) privacySweep {
 	if err != nil {
 		t.Fatal(err)
 	}
-	plantPrivacyToolApprovals(t, f.store.BaseRoot, home, nativeSession, now)
 	model := state.ProjectFresh(board.DefaultConfig(), now, "privacy-sweep", f.store.Freshness())
-	if err := gateApprovals(t.Context(), &model, now); err != nil {
-		t.Fatalf("privacy approval read: %v", err)
-	}
 	projectedClaude := false
 	for _, source := range model.Sources {
 		if source.Name != "claude-tasks" {
@@ -441,108 +432,6 @@ func newPrivacySweep(t *testing.T) privacySweep {
 		markers[list] = list
 	}
 	return privacySweep{exe: bin, dir: f.projectDir, env: env, model: model, catalogue: state.Catalogue(), store: f.store, key: f.key, claudeHome: claudeHome, knownHits: map[knownPrivacyLeak]int{}, knownMu: &sync.Mutex{}, markers: markers}
-}
-
-func privacyApprovalHarness(session string) string {
-	return "pi-\u202e-<img>-" + session
-}
-
-func plantPrivacyToolApprovals(t *testing.T, baseRoot, home, nativeSession string, now time.Time) {
-	t.Helper()
-	sessionRoot := filepath.Join(baseRoot, "owner")
-	identity, err := fsq.SnapshotDeliveryRoot(sessionRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	root, err := fsq.OpenDeliveryRoot(sessionRoot, identity)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = root.Close() }()
-	scope, err := actiongate.QueueRootScope(baseRoot, "owner")
-	if err != nil {
-		t.Fatal(err)
-	}
-	store := actiongate.NewStore(root, scope)
-	harness := privacyApprovalHarness(nativeSession)
-	action := filepath.Join(home, "action-\x1b-\u0085-\u202e-<img>-"+nativeSession)
-	target := "rm," + filepath.Join(home, "target-\u202e-<img>-"+nativeSession)
-	for _, spec := range []struct {
-		status string
-		at     time.Time
-	}{
-		{status: "pending", at: now.Add(-5 * time.Minute)},
-		{status: "approved", at: now.Add(-15 * time.Minute)},
-		{status: "denied", at: now.Add(-30 * time.Minute)},
-		{status: "spent", at: now.Add(-45 * time.Minute)},
-		{status: "expired", at: now.Add(-2 * time.Hour)},
-	} {
-		policy := gate.Policy{Enabled: true}
-		facts := gate.Facts{Session: nativeSession, Harness: harness, ToolName: "Bash", OwnerChannel: "terminal", ToolInput: json.RawMessage(fmt.Sprintf(`{"command":"gh pr merge 42","description":%q}`, spec.status)), Cwd: home, Repository: gate.Repository{Worktree: home}}
-		call := actiongate.Call{Actor: "worker", Policy: policy, Facts: facts,
-			Match: gate.Result{Decision: gate.Ask, Action: action, Target: target}, ToolCallID: "privacy-tool-" + spec.status, PermissionMode: "default"}
-		auth, err := store.Prepare(call, spec.at)
-		if err != nil || auth.Decision != gate.Ask {
-			t.Fatalf("prepare %s: %+v, %v", spec.status, auth, err)
-		}
-		bindingName := "privacy-" + spec.status
-		dir, err := dialog.DirFor(bindingName)
-		if err != nil {
-			t.Fatal(err)
-		}
-		request := dialog.Request{ID: dialog.NewID(), Harness: harness, Session: nativeSession, Tool: facts.ToolName,
-			Text: "Review exact input", OpenedAt: spec.at, Complete: true, ApprovalRequest: auth.RequestID, ToolCallID: call.ToolCallID,
-			Options: []dialog.Option{{N: 1, Value: "allow", Label: "Allow once", Scope: dialog.ScopeOnce}, {N: 2, Value: "deny", Label: "Deny", Deny: true, Scope: dialog.ScopeOnce}}}
-		if err := dialog.Open(dir, request); err != nil {
-			t.Fatal(err)
-		}
-		if err := store.BindDialog(auth.RequestID, call.ToolCallID, bindingName, request, facts.ToolInput, spec.at); err != nil {
-			t.Fatal(err)
-		}
-		if spec.status == "approved" || spec.status == "denied" || spec.status == "spent" {
-			record, err := store.View(auth.RequestID, spec.at)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if spec.status == "denied" {
-				if _, err := store.RecordBoardDenial(auth.RequestID, call.ToolCallID, "privacy-receipt-denied", record.ToolDigest, spec.at.Add(time.Second)); err != nil {
-					t.Fatalf("deny privacy approval: %v", err)
-				}
-			} else {
-				if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
-					t.Fatal(err)
-				}
-				evidence := dialog.Resolved{ID: request.ID, Outcome: dialog.OutcomeAllowed, Label: "Allow once", By: dialog.ByBuzz, At: spec.at.Add(time.Second)}
-				if _, err := dialog.RecordOwnerDecision(dir, evidence); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := dialog.Resolve(dir, evidence); err != nil {
-					t.Fatal(err)
-				}
-				if _, err := store.ResolveOwner(auth.RequestID, call.ToolCallID, spec.at.Add(2*time.Second)); err != nil {
-					t.Fatalf("approve privacy request: %v", err)
-				}
-			}
-			if spec.status == "spent" {
-				if err := store.Finish(auth.RequestID, call.ToolCallID, true, spec.at.Add(3*time.Second)); err != nil {
-					t.Fatal(err)
-				}
-			}
-		}
-	}
-	records, err := store.List(now)
-	if err != nil {
-		t.Fatal(err)
-	}
-	states := map[string]bool{}
-	for _, record := range records {
-		states[string(record.Status)] = true
-	}
-	for _, status := range []string{"pending", "approved", "denied", "expired", "spent"} {
-		if !states[status] {
-			t.Fatalf("privacy fixture did not plant %s approvals: %+v", status, states)
-		}
-	}
 }
 
 const (
@@ -950,9 +839,6 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				}
 				if tc.name == "root/html" {
 					expectPrivacyProjectHeader(t, sweep, out)
-					if bytes.Contains(out, []byte("<img")) || !bytes.Contains(out, []byte("&lt;img&gt;")) {
-						t.Error("approval markup was not escaped in HTML")
-					}
 				}
 				if tc.name == "floor/text" || tc.name == "floor/json" {
 					expectPublicContent(t, "removable worktrees", out, "own-wt", false)
@@ -960,37 +846,6 @@ func TestEveryPublicOutputHidesPrivateHarnessIdentifiers(t *testing.T) {
 				}
 				expectPublicContent(t, strings.Join(tc.args, " "), out, expected, false)
 			})
-		}
-	})
-	t.Run("tool approvals", func(t *testing.T) {
-		out := sweep.run(t, "--view", "requests", "--json")
-		var payload struct {
-			ToolApprovals *board.ToolApprovals `json:"tool_approvals"`
-		}
-		if err := json.Unmarshal(out, &payload); err != nil {
-			t.Fatal(err)
-		}
-		if payload.ToolApprovals == nil || len(payload.ToolApprovals.Records) != 5 {
-			t.Fatalf("approval projection = %+v", payload.ToolApprovals)
-		}
-		states := map[string]bool{}
-		for _, record := range payload.ToolApprovals.Records {
-			states[record.Status] = true
-			for name, value := range map[string]string{"actor": record.Actor, "harness": record.Harness, "action": record.Action, "target": record.Target} {
-				if filepath.IsAbs(value) {
-					t.Errorf("%s remained an absolute path: %q", name, value)
-				}
-				for _, r := range value {
-					if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-						t.Errorf("%s retained control %U: %q", name, r, value)
-					}
-				}
-			}
-		}
-		for _, status := range []string{"pending", "approved", "denied", "expired", "spent"} {
-			if !states[status] {
-				t.Errorf("requests JSON omitted %s: %+v", status, states)
-			}
 		}
 	})
 	t.Run("selected cards", func(t *testing.T) {

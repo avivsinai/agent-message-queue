@@ -1,6 +1,7 @@
 package actiongate
 
 import (
+	"errors"
 	"testing"
 	"time"
 
@@ -30,8 +31,12 @@ func TestGateDeniedRequestWithBoundDialogStaysDenied(t *testing.T) {
 				}
 			} else {
 				auth, err = s.RecordBoardDenial(first.RequestID, call.ToolCallID, "late-board", boardToolDigest(t, s, first.RequestID, testTime), testTime.Add(4*time.Second))
-				if err != nil || auth.Decision != gate.Deny {
+				if !errors.Is(err, ErrBoardDecisionConflict) || auth.Decision != gate.Deny {
 					t.Fatalf("late board denial = %+v, %v", auth, err)
+				}
+				_, _, answer, resolved, lookupErr := dialog.Lookup(dir, mustDialogID(t, s, first.RequestID))
+				if lookupErr != nil || answer != nil || resolved != nil {
+					t.Fatalf("late board denial published evidence: answer=%+v resolved=%+v err=%v", answer, resolved, lookupErr)
 				}
 			}
 			view, viewErr := s.View(first.RequestID, testTime.Add(4*time.Second))
