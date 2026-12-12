@@ -179,6 +179,22 @@ func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
 	if err != nil || !cachedEmpty.Stats.CacheHit || len(cachedEmpty.Responses) != 0 || cachedEmpty.Buckets != nil {
 		t.Fatalf("empty response cache = %#v, %v", cachedEmpty, err)
 	}
+	full, err := merger.Merge(shipped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fresh, err := NewHistoryMerger(store).Merge(shipped)
+	if err != nil || len(full.Buckets) == 0 || !reflect.DeepEqual(full.Buckets, fresh.Buckets) {
+		t.Fatalf("empty response cache poisoned full merge: full=%#v fresh=%#v, %v", full.Buckets, fresh.Buckets, err)
+	}
+	reverse := NewHistoryMerger(store)
+	if _, err := reverse.Merge(shipped); err != nil {
+		t.Fatal(err)
+	}
+	emptyAfterFull, err := reverse.MergeResponsesReadOnly(shipped, emptyFilter)
+	if err != nil || emptyAfterFull.Stats.CacheHit || len(emptyAfterFull.Responses) != 0 || emptyAfterFull.Buckets != nil {
+		t.Fatalf("full cache leaked into empty response merge: %#v, %v", emptyAfterFull, err)
+	}
 }
 
 func TestHistoryMergePendingKeepsLastGoodResult(t *testing.T) {
