@@ -171,6 +171,30 @@ def test_parallel_global_analyzer() -> None:
             "\t})\n"
             "}\n"
         )
+        # A local variable that shadows the log package is not the default
+        # logger, so a parallel test using it is not flagged.
+        shadowed = root / "shadowed.go"
+        shadowed.write_text(
+            "package fixture\n\nimport (\n\t\"io\"\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestShadowedLogger(t *testing.T) {\n"
+            "\tt.Parallel()\n"
+            "\tlog := log.New(io.Discard, \"\", 0)\n"
+            "\tlog.SetOutput(io.Discard)\n"
+            "}\n"
+        )
+        # A two-level t.Run with one bad inner scope must report exactly once.
+        two_level = root / "twolevel.go"
+        two_level.write_text(
+            "package fixture\n\nimport (\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestTwoLevel(t *testing.T) {\n"
+            "\tt.Run(\"outer\", func(t *testing.T) {\n"
+            "\t\tt.Run(\"inner\", func(t *testing.T) {\n"
+            "\t\t\tt.Parallel()\n"
+            "\t\t\tlog.SetFlags(0)\n"
+            "\t\t})\n"
+            "\t})\n"
+            "}\n"
+        )
         analyzer = root / "check-parallel-global"
         run(root, "go", "build", "-o", str(analyzer), str(SCRIPT.with_name("check-parallel-global")))
         flagged = subprocess.run([str(analyzer), str(bad)], text=True, capture_output=True, check=False)
@@ -184,6 +208,12 @@ def test_parallel_global_analyzer() -> None:
         closure = subprocess.run([str(analyzer), str(closure_global)], text=True, capture_output=True, check=False)
         assert closure.returncode == 1
         assert "log.SetFlags" in closure.stdout
+        shadow = subprocess.run([str(analyzer), str(shadowed)], text=True, capture_output=True, check=False)
+        assert shadow.returncode == 0, shadow.stdout
+        assert shadow.stdout.strip() == ""
+        nested = subprocess.run([str(analyzer), str(two_level)], text=True, capture_output=True, check=False)
+        assert nested.returncode == 1
+        assert len(nested.stdout.strip().splitlines()) == 1, nested.stdout
         # NUL-delimited stdin never splits or globs a path.
         stdin_run = subprocess.run([str(analyzer), "-z"], input=str(bad) + "\0" + str(good) + "\0", text=True, capture_output=True, check=False)
         assert stdin_run.returncode == 1
