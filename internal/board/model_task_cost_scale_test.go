@@ -30,12 +30,12 @@ func TestModelTaskCostAllocationScalesWithTasks(t *testing.T) {
 			add(task+"-a", "alpha-lead", "status", at, map[string]any{"event": "assigned", "task": task}, "alpha-1")
 			add(task+"-d", "alpha-1", "handoff", at.Add(time.Second), map[string]any{"event": "delivered", "task": task, "sha": strings.Repeat("a", 40), "size": "S"}, "alpha-lead")
 			add(task+"-r", "alpha-lead", "review_response", at.Add(2*time.Second), map[string]any{"event": "reviewed", "task": task, "verdict": "pass", "round": 1, "false_done": false, "findings": []any{}}, "alpha-1")
-			ref := usage.SessionRef{Harness: "native-harness", ID: "native-worker"}
+			ref := usage.SessionRef{Harness: usage.Claude, ID: "native-worker"}
 			rows[ref] = append(rows[ref], edge.HistoryLine{Session: ref.ID, At: at.Add(500 * time.Millisecond), Counts: edge.HistoryCounts{Cost: &one}})
 		}
 		state.Input.Results[0].Result.AMQ.Conversations = append(state.Input.Results[0].Result.AMQ.Conversations,
-			Conversation{Session: "alpha", Handle: "alpha-1", Provider: "native-harness", ID: "native-worker", State: "ready"},
-			Conversation{Session: "alpha", Handle: "alpha-lead", Provider: "native-harness", ID: "native-lead", State: "ready"})
+			Conversation{Session: "alpha", Handle: "alpha-1", Provider: usage.Claude, ID: "native-worker", State: "ready"},
+			Conversation{Session: "alpha", Handle: "alpha-lead", Provider: usage.Claude, ID: "native-lead", State: "ready"})
 		return state.WithModelCostHistory(rows, false), start, start.Add(time.Duration(n*3+10) * time.Second)
 	}
 	small, smallSince, smallUntil := fixture(t, 20)

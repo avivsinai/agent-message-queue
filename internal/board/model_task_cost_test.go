@@ -61,17 +61,24 @@ func (f *modelTaskCostFixture) task(id, session, worker, lead string, start, del
 
 func (f *modelTaskCostFixture) conversation(session, handle, native string) {
 	f.state.Input.Results[0].Result.AMQ.Conversations = append(f.state.Input.Results[0].Result.AMQ.Conversations,
-		Conversation{Session: session, Handle: handle, Provider: "native-harness", ID: native, State: "ready"})
+		Conversation{Session: session, Handle: handle, Provider: usage.Claude, ID: native, State: "ready"})
 }
 
 func (f *modelTaskCostFixture) row(native string, minute int, usd *float64) {
-	ref := usage.SessionRef{Harness: "native-harness", ID: native}
+	ref := usage.SessionRef{Harness: usage.Claude, ID: native}
 	f.rows[ref] = append(f.rows[ref], edge.HistoryLine{Session: native, At: f.at.Add(time.Duration(minute) * time.Minute), Counts: edge.HistoryCounts{Cost: usd}})
 }
 
 func (f *modelTaskCostFixture) history(t *testing.T, partial bool) (ModelHistory, Snapshot) {
 	t.Helper()
-	state := f.state.WithModelCostHistory(f.rows, partial)
+	rows := make(map[usage.SessionRef][]edge.HistoryLine, len(f.rows))
+	for ref, lines := range f.rows {
+		if ref.Harness == "native-harness" {
+			ref.Harness = usage.Claude
+		}
+		rows[ref] = lines
+	}
+	state := f.state.WithModelCostHistory(rows, partial)
 	history, err := state.ModelHistory(f.at, f.at.Add(90*time.Minute))
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +121,19 @@ func TestModelTaskCostLabelsMixedEstimatesAndBilled(t *testing.T) {
 }
 
 func TestModelTaskCostDistinguishesIdleAndUnmappedLead(t *testing.T) {
+	withoutLead := func(f *modelTaskCostFixture, provider string) {
+		conversations := f.state.Input.Results[0].Result.AMQ.Conversations
+		f.state.Input.Results[0].Result.AMQ.Conversations = nil
+		for _, conversation := range conversations {
+			if conversation.Session != "alpha" || conversation.Handle != "alpha-lead" {
+				f.state.Input.Results[0].Result.AMQ.Conversations = append(f.state.Input.Results[0].Result.AMQ.Conversations, conversation)
+			}
+		}
+		if provider != "" {
+			f.state.Input.Results[0].Result.AMQ.Conversations = append(f.state.Input.Results[0].Result.AMQ.Conversations,
+				Conversation{Session: "alpha", Handle: "alpha-lead", Provider: provider, ID: "lead-native-private", State: "ready"})
+		}
+	}
 	t.Run("mapped lead is idle", func(t *testing.T) {
 		f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 		f.row("native-worker-private", 6, modelTaskCostPrice(2))
@@ -128,19 +148,26 @@ func TestModelTaskCostDistinguishesIdleAndUnmappedLead(t *testing.T) {
 		f := newModelTaskCostFixture(t)
 		f.task("t-cost", "alpha", "alpha-1", "alpha-lead", 5, 10, 12)
 		f.conversation("alpha", "alpha-1", "native-worker-private")
-		conversations := f.state.Input.Results[0].Result.AMQ.Conversations
-		f.state.Input.Results[0].Result.AMQ.Conversations = nil
-		for _, conversation := range conversations {
-			if conversation.Session != "alpha" || conversation.Handle != "alpha-lead" {
-				f.state.Input.Results[0].Result.AMQ.Conversations = append(f.state.Input.Results[0].Result.AMQ.Conversations, conversation)
-			}
-		}
+		withoutLead(f, "")
 		f.row("native-worker-private", 6, modelTaskCostPrice(2))
 		history, _ := f.history(t, false)
 		cost := history.Tasks[0].Cost
 		requireModelTaskCostUSD(t, cost, 2)
 		if cost.Status != taskcost.StatusPartial || cost.Reason != modelCostReasonLeadHistoryUnmeasured {
 			t.Fatalf("unmapped lead cost = %#v", cost)
+		}
+	})
+	t.Run("unread lead harness is unavailable", func(t *testing.T) {
+		f := newModelTaskCostFixture(t)
+		f.task("t-cost", "alpha", "alpha-1", "alpha-lead", 5, 10, 12)
+		f.conversation("alpha", "alpha-1", "native-worker-private")
+		withoutLead(f, "cursor-agent")
+		f.row("native-worker-private", 6, modelTaskCostPrice(2))
+		history, _ := f.history(t, false)
+		cost := history.Tasks[0].Cost
+		requireModelTaskCostUSD(t, cost, 2)
+		if cost.Status != taskcost.StatusPartial || cost.Reason != modelCostReasonLeadHistoryUnmeasured {
+			t.Fatalf("unread lead harness cost = %#v", cost)
 		}
 	})
 }
@@ -741,6 +768,43 @@ func TestModelTaskCostRepeatedDeliveryKeepsKnownIntervals(t *testing.T) {
 	requireModelTaskCostUSD(t, later, 5)
 	if later.Status != taskcost.StatusOK || later.Reason != "" {
 		t.Fatalf("repeated delivery poisoned a later task: %#v", later)
+	}
+}
+
+func TestModelTaskCostLandDeliveryIsParticipantEvidence(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.task("t-next", "alpha", "alpha-1", "alpha-lead", 30, 40, 42)
+	merge := strings.Repeat("f", 40)
+	f.event("land-delivered", "alpha", "alpha-owner", "status", 14, map[string]any{
+		"event": "delivered", "task": "t-cost", "sha": merge, "size": "S", "pr": 7, "head": strings.Repeat("a", 40),
+	}, "alpha-owner")
+	f.event("land-reviewed", "alpha", "alpha-owner", "status", 15, map[string]any{
+		"event": "reviewed", "task": "t-cost", "verdict": "pass", "round": 1, "reviewer": "alpha-lead", "sha": merge, "false_done": false, "findings": []any{},
+	}, "alpha-owner")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 7, modelTaskCostPrice(1))
+	f.row("native-worker-private", 35, modelTaskCostPrice(5))
+	f.row("native-lead-private", 36, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	for id, want := range map[string]float64{"t-cost": 3, "t-next": 6} {
+		cost := modelHistoryTasksByID(history.Tasks)[id].Cost
+		requireModelTaskCostUSD(t, cost, want)
+		if cost.Status != taskcost.StatusOK || cost.Reason != "" {
+			t.Fatalf("land record changed %s cost: %#v", id, cost)
+		}
+	}
+}
+
+func TestModelTaskCostInvalidLeadHistoryKeepsKnownCostPartial(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.event("late-duplicate", "alpha", "alpha-owner", "handoff", 14, modelHistoryDelivery("t-cost", strings.Repeat("f", 40), "S"), "alpha-lead")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 7, modelTaskCostPrice(1))
+	history, _ := f.history(t, false)
+	cost := modelHistoryTasksByID(history.Tasks)["t-cost"].Cost
+	requireModelTaskCostUSD(t, cost, 3)
+	if cost.Status != taskcost.StatusPartial || cost.Reason != taskcost.ReasonNotExclusive {
+		t.Fatalf("invalid lead history did not retain a partial cost: %#v", cost)
 	}
 }
 

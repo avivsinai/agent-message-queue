@@ -763,6 +763,9 @@ it is displayed. An exact-cost read failure makes only cost unavailable; a
 valid published Usage history view remains available. Open work stays
 overlapping until a close proves it ended. A later assignment never proves
 abandonment, so later close evidence cannot change an earlier `ok` answer.
+An idle lead needs a mapped conversation on a harness the history reader
+supports. Other lead mappings report `lead_history_unavailable`, not `ok`.
+A self-addressed dispatch-land delivery is participant evidence, not a close.
 
 Task evidence joins only within its native session root and actual message
 copies. Equal task and message IDs in another session stay separate. Reviews

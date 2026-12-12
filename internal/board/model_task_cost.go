@@ -220,6 +220,11 @@ func newModelCostEventIndex(messages map[string]Message) modelCostEventIndex {
 				leadParticipants[taskKey] = map[modelCostSeatKey]bool{}
 			}
 			current := active[taskKey]
+			if kind == modelCostRecordDelivers && len(message.To) == 1 && message.To[0] == message.From && !current.open {
+				// Dispatch land records the merge to its own actor after the pass
+				// review. It is evidence of that actor, not another work close.
+				kind = modelCostRecordParticipant
+			}
 			switch kind {
 			case modelCostRecordParticipant:
 				closeReview(taskKey, event.At)
@@ -592,7 +597,7 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		leadMapped := false
 		if leadKnown {
 			for _, ref := range refs {
-				leadMapped = leadMapped || mapping[ref] == leadSeat.seat
+				leadMapped = leadMapped || mapping[ref] == leadSeat.seat && usage.HistoryReadsHarness(ref.Harness)
 			}
 		}
 		parts := make([]taskcost.TaskCostResult, 0, len(workerIntervals.Spans))
