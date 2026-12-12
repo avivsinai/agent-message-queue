@@ -9,6 +9,18 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
 
+func TestOpenReadOnlyDoesNotCreateHome(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	if _, err := OpenReadOnly(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenReadOnly error = %v, want missing home", err)
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("read-only open changed HOME: %#v, %v", entries, err)
+	}
+}
+
 // PR #1235 review: after the parent sync failed once, the next New found
 // the directory and returned it without syncing the parent, so the
 // directory entry was never made durable.

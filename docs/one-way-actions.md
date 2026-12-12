@@ -6,6 +6,20 @@ terminal and Buzz paths supply owner evidence. Claude approval is bound to the
 exact call, spent on success, and retained for a limited retry only after proven
 started failure. AMQ stores a bounded, sanitized approval and audit record.
 
+When the policy is enabled, every gate decision appends one JSON line to
+`~/.amq/gate-decisions.jsonl`. A disabled or missing policy creates no AMQ
+home, log, or lock and records no decision. The record contains only `time`,
+`decision`, `rule_id`, and `tool_name`. It
+never contains tool input, arguments, targets, reasons, or session paths.
+Control characters in tool names become `?`, and names are capped at 160 bytes.
+On Unix, the current and rotated files have mode `0600`; Windows uses the user
+profile's ACLs because Go's Unix mode bits do not apply there. When the next
+record would exceed 1 MiB, AMQ renames the complete current log to
+`gate-decisions.jsonl.1` and starts a new current log. A stable
+`gate-decisions.jsonl.lock` serializes concurrent appends and rotation, with a
+500 ms acquisition bound. A log lock, write, or rotation failure is reported
+privately once per process and never changes the gate decision.
+
 ## Enable Claude
 
 The receiver installation and the policy are separate opt-ins:

@@ -54,5 +54,6 @@ if mismatches:
 
 PY
 
-python3 scripts/release_changelog_section.py "$version" >/dev/null
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+python3 "${script_dir}/release_changelog_section.py" "$version" >/dev/null
 echo "release metadata matches $version"

@@ -44,9 +44,9 @@ func TestGoldenExtensionVector(t *testing.T) {
 
 	live := bd.liveness(fixedNow)
 	// The reference bridge publishes its native session id (for relay share
-	// pinning) and revision 11 (revision 10 plus conditional shutdown).
-	if !live.live || live.pid != 4242 || live.gen != "golden-generation" || live.revision != 11 || live.sessionID != "pi-session-1" {
-		t.Fatalf("liveness = %+v, want live pid 4242 generation golden-generation revision 11 session pi-session-1", live)
+	// pinning) and revision 12 (process-bound prompt provenance).
+	if !live.live || live.pid != 4242 || live.gen != "golden-generation" || live.revision != 12 || live.sessionID != "pi-session-1" {
+		t.Fatalf("liveness = %+v, want live pid 4242 generation golden-generation revision 12 session pi-session-1", live)
 	}
 	if !live.doorbell {
 		t.Fatalf("liveness = %+v, want the doorbell capability", live)
