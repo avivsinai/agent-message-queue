@@ -104,19 +104,23 @@ best-effort batch. It prunes one record ID per lock hold and repeats fresh
 locks until the store is within bounds or its 200 ms housekeeping budget ends.
 One scan is reused only while settings and the evidence-plan generation stay
 unchanged. Every serialized writer advances the write generation; promotions,
-settings, recovery, owner sends, and pruning also advance the plan generation.
+settings, recovery, owner sends, agent deliveries whose refs name owner
+evidence, and pruning also advance the plan generation.
 A raw capture append does not invalidate an older record's protection plan.
 Public cleanup yields for 20 ms after each 50 ms lock-holding slice. While that
 cleanup is active, or after its two-second capture-lock wait expires, capture
 writes a unique hidden staging file and reads its exact bytes back. The next
-capture or lifecycle lock rechecks the enabled binding, ingests the staged
-record, and verifies the complete owner message before making it visible.
+capture or lifecycle lock, and every public cleanup before it returns, rechecks
+the enabled binding, ingests staged records, and verifies complete owner
+messages before making them visible. A conflicting staged record is parked as
+a retention conflict, never deleted as a duplicate.
 A failed record is logged and the next record is attempted. Crash recovery
 accepts only regular files with valid message names. If a new original
 conflicts with a staged copy, recovery parks the conflict under a unique
 hidden name and logs both paths once. A parked copy is removed with its record
-or when it expires. `amq doctor` reports the retained conflict count and names
-`amq cleanup` as the cleanup step. Agent-authored messages without lifecycle
+or when it expires. `amq doctor` reports the retained conflict count and staged
+captures older than one cleanup slice, and names `amq cleanup` as the cleanup
+step. Agent-authored messages without lifecycle
 context retain ordinary history bounds even when they contain
 owner-input-shaped metadata.
 
