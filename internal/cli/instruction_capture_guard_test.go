@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -214,6 +215,28 @@ func TestOwnerProofWritersEnforceAMME(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestOwnerSendAndReplyAdvanceEvidenceGeneration(t *testing.T) {
+	clearInstructionAgentMarkers(t)
+	setOptionalEnv(t, envMe, "", false)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "lead,user"}); err != nil {
+		t.Fatal(err)
+	}
+	runSendJSONForTest(t, "--root", root, "--me", "user", "--to", "lead", "--body", "owner decision", "--json")
+	question := runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--kind", "question", "--body", "Choose", "--json")
+	runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--body", "ordinary agent message", "--json")
+	if err := runReply([]string{"--root", root, "--me", "user", "--id", question["id"].(string), "--body", "owner answer"}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(root, "agents", "user", ".instruction-capture-generation"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(data)); got != "2 2" {
+		t.Fatalf("owner write generation = %q, want two writes and two plan changes", got)
 	}
 }
 
