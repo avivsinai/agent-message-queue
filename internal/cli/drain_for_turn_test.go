@@ -252,7 +252,7 @@ func TestTurnShowsElapsedTimeAndNextDeadlineForOwedRequests(t *testing.T) {
 	}
 	// The next turn has no new mail, but both requests are still owed.
 	out, _, err = captureEnvOutput(t, func() error { return outputForTurn(false, "alice", nil, nil, forTurnRemaining{}, got.Owed, now) })
-	want := "owed: Review patch to bob · asked 47m ago · news due in 13m\nowed: Update docs to bob · asked 47m ago\n"
+	want := "owed: Review patch to bob · asked 47m ago · id with-clock · news due in 13m\nowed: Update docs to bob · asked 47m ago · id untimed\n"
 	if err != nil || out != want {
 		t.Fatalf("empty turn = %q, %v; want %q", out, err, want)
 	}
