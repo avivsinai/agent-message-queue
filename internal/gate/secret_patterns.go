@@ -48,3 +48,8 @@ var secretPatterns = append(append([]secretPattern{{pattern: authorizationHeader
 func RedactSharedSecrets(value, marker string) string {
 	return replaceSecretPatterns(value, marker, secretPatterns)
 }
+
+// ContainsSharedSecrets reports whether the shared patterns match value.
+func ContainsSharedSecrets(value string) bool {
+	return RedactSharedSecrets(value, "[redacted]") != value
+}

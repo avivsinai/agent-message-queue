@@ -429,6 +429,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		if err != nil {
 			return err
 		}
+		warnAboutSecretBody(body)
 	}
 
 	// Determine subject

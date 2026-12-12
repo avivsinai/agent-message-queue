@@ -485,6 +485,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		if err != nil {
 			return err
 		}
+		warnAboutSecretBody(body)
 		if afterBodyRead != nil {
 			afterBodyRead()
 		}
