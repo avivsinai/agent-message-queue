@@ -613,8 +613,14 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		for _, messages := range [][]Message{{req, shortHold, transfer}, {req, transfer, shortHold}} {
 			mShortHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
 			reviewed := mShortHold.reviewedPRs["github.com/demo/project#2088"]
-			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
-				t.Fatalf("short-head hold survived its full-head transfer: %+v", reviewed)
+			// A short prose token is not the full head: it must never be promoted
+			// to current, and the full-head transfer (a different commit) must not
+			// retire it. The short hold survives only as a non-current prior.
+			if reviewed.reviewedHead || len(reviewed.bySeat) != 0 {
+				t.Fatalf("short-head hold became current review evidence: %+v", reviewed)
+			}
+			if reviewed.priorHead == nil || reviewed.priorHead.verdict != format.ReviewVerdictHold {
+				t.Fatalf("short-head hold was not retained as a non-current prior: %+v", reviewed)
 			}
 		}
 		oldHeadTransfer := transfer
@@ -647,6 +653,37 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		}
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mGoProse); len(got) != 0 {
 			t.Fatalf("explicit GO with prose fired pr_unreviewed: got=%+v", got)
+		}
+	})
+
+	t.Run("short prose token is not promoted to the current head", func(t *testing.T) {
+		req := requestMessage("req-2088", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		// A GO carried only in prose as a short (12-hex) token must not mark the
+		// current head reviewed, even though it is a prefix of the head.
+		shortGo := Message{
+			Key: "s1#resp-2088-short", Namespace: "s1", Session: "s1", ID: "resp-2088-short",
+			Kind: format.KindReviewResponse, From: "reviewer", To: []string{"builder"},
+			Thread: req.Thread, Subject: "Re: Review PR #2088",
+			Body:    "GO on " + headA[:12],
+			Refs:    []string{req.ID},
+			Created: now.Add(-5 * time.Minute).Format(time.RFC3339),
+			Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+		}
+		m := buildSnapshot(headA, req, shortGo).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 {
+			t.Fatalf("short prose token suppressed pr_unreviewed (promoted to current): got=%+v", got)
+		}
+		reviewed := m.reviewedPRs["github.com/demo/project#2088"]
+		if reviewed.reviewedHead {
+			t.Fatalf("short prose token marked the current head reviewed: %+v", reviewed)
+		}
+		// A full-head GO on the same messages does mark it reviewed.
+		fullGo := shortGo
+		fullGo.ID, fullGo.Key = "resp-2088-full", "s1#resp-2088-full"
+		fullGo.Body = "GO on " + headA
+		mFull := buildSnapshot(headA, req, fullGo).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mFull); len(got) != 0 {
+			t.Fatalf("full-head GO fired pr_unreviewed: got=%+v", got)
 		}
 	})
 

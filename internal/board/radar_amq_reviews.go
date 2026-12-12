@@ -612,11 +612,17 @@ func hasWordPrefix(s, word string) bool {
 	}
 }
 
+// reviewCommitMatchesHead reports whether commit is exactly the head object id.
+// Both sides are parsed as full CommitIDs; a short or malformed token is not a
+// valid CommitID and never matches, so a stale short prose token can no longer
+// be promoted to the current head by a prefix collision. Comparison is exact
+// and length-aware: a 40-hex head never matches a 64-hex id with the same
+// prefix.
 func reviewCommitMatchesHead(commit, head string) bool {
-	if commit == "" || head == "" {
+	cid, cerr := format.ParseCommitID(commit)
+	hid, herr := format.ParseCommitID(head)
+	if cerr != nil || herr != nil {
 		return false
 	}
-	commit = strings.ToLower(commit)
-	head = strings.ToLower(head)
-	return commit == head || (len(commit) >= 7 && len(commit) < len(head) && strings.HasPrefix(head, commit))
+	return cid.Equal(hid)
 }
