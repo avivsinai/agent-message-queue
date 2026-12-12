@@ -158,8 +158,9 @@ func (s *HistoryStore) StatHistoryJournal() (int64, int64, error) {
 }
 
 // HashHistoryView computes the SHA-256 digest of the trimmed persisted view
-// bytes using a small streaming buffer so callers can verify on-disk view.json
-// without loading multi-MB JSON into heap.
+// bytes using a 32 KiB read buffer so callers can verify on-disk view.json
+// without loading multi-MB JSON into heap (long whitespace runs buffer up to
+// the file bound).
 func (s *HistoryStore) HashHistoryView() ([32]byte, bool, error) {
 	var zero [32]byte
 	f, err := os.Open(filepath.Join(s.dir, historyViewFile))
@@ -198,9 +199,10 @@ func (s *HistoryStore) HashHistoryView() ([32]byte, bool, error) {
 	return sum, true, nil
 }
 
-// SaveHistoryViewStream atomically streams a validated history view document
-// directly to disk while enforcing the size bound and returning the SHA-256
-// digest of the trimmed JSON bytes.
+// SaveHistoryViewStream atomically writes a validated history view document
+// through a writer callback without an extra Marshal/TrimSpace buffer copy,
+// enforcing the size bound and returning the SHA-256 digest of the trimmed JSON
+// bytes.
 func (s *HistoryStore) SaveHistoryViewStream(write func(io.Writer) error) ([32]byte, error) {
 	var sum [32]byte
 	_, err := fsq.WriteStateFileStream(s.dir, historyViewFile, 0600, func(w io.Writer) error {

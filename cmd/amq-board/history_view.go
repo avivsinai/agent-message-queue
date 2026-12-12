@@ -276,6 +276,8 @@ func (p *historyPublisher) publishHistoryView(ctx context.Context, cfg boardusag
 		pass = journal.History
 	} else if previous != nil {
 		pass = previous.Pass
+	} else if verifiedOnDisk {
+		pass = cloneHistoryPass(p.lastPass)
 	}
 	if mergeErr != nil {
 		if previous != nil {

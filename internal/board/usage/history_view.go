@@ -89,7 +89,7 @@ func DecodeHistoryView(data []byte) (HistoryViewSnapshot, error) {
 	return view, nil
 }
 
-// WriteHistoryView validates and streams a compact JSON view (with trailing newline) to w.
+// WriteHistoryView validates and writes a compact JSON view (with trailing newline) to w.
 func WriteHistoryView(w io.Writer, view HistoryViewSnapshot) error {
 	if err := ValidateHistoryView(view); err != nil {
 		return err
