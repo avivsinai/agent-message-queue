@@ -710,24 +710,29 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		// Parent and reply share the /base namespace so the parent join actually
 		// happens. The parent subject names the full current head; the reply uses
 		// the real CLI default subject ("Re: " + req.Subject), which quotes that
-		// head, and its body explicitly says "GO on <short>". The explicit short
+		// head, and its body explicitly names a short token. The explicit short
 		// body token is unknown, so the reply must not inherit the quoted subject
-		// head (or the parent prose head) and be promoted.
-		req := requestMessage("req-2088p", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
-		req.Subject = "Review PR #2088 at " + headA
-		reply := requestMessage("resp-2088p", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
-		reply.Subject = "Re: " + req.Subject
-		reply.Body = "GO on deadbee12345"
-		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
-		unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, m)
-		if len(unreviewed) != 1 {
-			t.Fatalf("explicit short reply token inherited the quoted/parent head and suppressed pr_unreviewed: got=%+v", unreviewed)
-		}
-		if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
-			t.Fatalf("explicit short reply token marked the current head reviewed: %+v", reviewed)
+		// head (or the parent prose head) and be promoted. Cover keyword-led,
+		// Markdown-backtick-wrapped, and bare token forms.
+		for _, body := range []string{"GO on deadbee12345", "GO on `deadbee12345`", "GO on abc123", "GO deadbee12345"} {
+			req := requestMessage("req-2088p", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+			req.Subject = "Review PR #2088 at " + headA
+			reply := requestMessage("resp-2088p", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+			reply.Subject = "Re: " + req.Subject
+			reply.Body = body
+			m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+			unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, m)
+			if len(unreviewed) != 1 {
+				t.Fatalf("body %q: explicit short reply token inherited the quoted/parent head and suppressed pr_unreviewed: got=%+v", body, unreviewed)
+			}
+			if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
+				t.Fatalf("body %q: explicit short reply token marked the current head reviewed: %+v", body, reviewed)
+			}
 		}
 		// A reply with no commit reference of its own does inherit the parent's
 		// full prose head and is recognized.
+		req := requestMessage("req-2088p", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088 at " + headA
 		noRef := requestMessage("resp-2088n", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
 		noRef.Subject = "Re: Review PR #2088"
 		noRef.Body = "GO"

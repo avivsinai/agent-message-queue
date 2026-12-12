@@ -464,10 +464,15 @@ var (
 	bareHashPRRe    = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])#([1-9][0-9]*)(?:[^a-zA-Z0-9]|$)`)
 	fullCommitRe    = regexp.MustCompile(`(?:^|[^0-9a-fA-F])([0-9a-fA-F]{64}|[0-9a-fA-F]{40})(?:[^0-9a-fA-F]|$)`)
 	// commitRefRe detects an explicit commit reference in prose, whether full or
-	// short: a keyword (on/at/head/commit/sha) followed by a hex token, or a bare
-	// full-length object id. Used to tell an explicit (possibly short) reference
-	// apart from no reference at all.
-	commitRefRe = regexp.MustCompile(`(?i)\b(?:on|at|head|commit|sha)\s+([0-9a-f]{7,64})\b`)
+	// short: a keyword (on/at/head/commit/sha) followed by a hex token, optionally
+	// wrapped in Markdown backticks. Used to tell an explicit (possibly short)
+	// reference apart from no reference at all.
+	commitRefRe = regexp.MustCompile("(?i)\\b(?:on|at|head|commit|sha)\\s+`?([0-9a-f]{4,64})`?\\b")
+	// bareCommitRefRe detects a standalone Git hex token with no leading keyword,
+	// e.g. "GO deadbee12345" or "GO `deadbee12345`". The token must be 7-64 hex
+	// chars (a plausible abbreviated object id) and stand alone (word boundary or
+	// backtick on each side) so ordinary words are not matched.
+	bareCommitRefRe = regexp.MustCompile("(?:^|[\\s`])([0-9a-f]{7,64})(?:[\\s`]|$)")
 )
 
 func matchReviewResponsePRs(
@@ -672,10 +677,11 @@ const (
 )
 
 // classifyCommitRef reports how the text references a commit. A full object id
-// anywhere in the text wins; otherwise a keyword-led hex token ("on
-// deadbee12345") is an explicit but unresolved reference; otherwise the text
-// names no commit. This distinguishes an explicit short reference from no
-// reference, so only the latter may inherit a head from elsewhere.
+// anywhere in the text wins; otherwise an explicit hex token — keyword-led
+// ("on deadbee12345"), bare ("GO deadbee12345"), or Markdown-backtick-wrapped
+// ("GO on `deadbee12345`") — is an explicit but unresolved reference; otherwise
+// the text names no commit. This distinguishes an explicit short reference from
+// no reference, so only the latter may inherit a head from elsewhere.
 func classifyCommitRef(text string) commitRefKind {
 	if text == "" {
 		return commitRefAbsent
@@ -683,7 +689,7 @@ func classifyCommitRef(text string) commitRefKind {
 	if fullCommitRe.MatchString(text) {
 		return commitRefFull
 	}
-	if commitRefRe.MatchString(text) {
+	if commitRefRe.MatchString(text) || bareCommitRefRe.MatchString(strings.ToLower(text)) {
 		return commitRefUnresolved
 	}
 	return commitRefAbsent
