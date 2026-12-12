@@ -78,6 +78,11 @@ func TestPruneChangedSecondCopyRestoresFirstCopy(t *testing.T) {
 
 func TestPruneFailureAfterStagingRestoresEveryOriginal(t *testing.T) {
 	root, cfg, input, inbox, sent, original := duplicatePruneFixture(t)
+	generationPath := filepath.Join("agents", thread.HumanHandle, ".instruction-capture-generation")
+	beforeGeneration, beforeGenerationErr := root.ReadRegularNoFollow(generationPath)
+	if beforeGenerationErr != nil && !errors.Is(beforeGenerationErr, os.ErrNotExist) {
+		t.Fatal(beforeGenerationErr)
+	}
 	injected := errors.New("injected post-stage failure")
 	oldHook := pruneEvidenceStagedHook
 	pruneEvidenceStagedHook = func(directory *fsq.DeliveryRoot, stagedName string, index int) error {
@@ -102,6 +107,14 @@ func TestPruneFailureAfterStagingRestoresEveryOriginal(t *testing.T) {
 		if _, err := root.Stat(filepath.Join(filepath.Dir(path), pruneStageName(filepath.Base(path)))); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("rollback left staging for %s: %v", path, err)
 		}
+	}
+	afterGeneration, afterGenerationErr := root.ReadRegularNoFollow(generationPath)
+	if beforeGenerationErr == nil {
+		if afterGenerationErr != nil || !bytes.Equal(afterGeneration, beforeGeneration) {
+			t.Fatalf("complete rollback changed coordination state: %q, %v", afterGeneration, afterGenerationErr)
+		}
+	} else if !errors.Is(afterGenerationErr, os.ErrNotExist) {
+		t.Fatalf("complete rollback left new coordination state: %v", afterGenerationErr)
 	}
 }
 

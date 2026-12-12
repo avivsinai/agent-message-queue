@@ -207,6 +207,12 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 		return paths, nil
 	}
 
+	generationPath := filepath.Join("agents", thread.HumanHandle, ".instruction-capture-generation")
+	previousGeneration, generationErr := root.ReadRegularNoFollow(generationPath)
+	if generationErr != nil && !errors.Is(generationErr, os.ErrNotExist) {
+		return paths, generationErr
+	}
+	previousGenerationExists := generationErr == nil
 	rollback := func(attempted []pruneEvidenceFile, cause error) ([]string, error) {
 		var restoreErrors []error
 		for i := len(attempted) - 1; i >= 0; i-- {
@@ -229,6 +235,20 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 				stagedPath := filepath.Join(root.Base(), filepath.Dir(f.path), staged)
 				originalPath := filepath.Join(root.Base(), f.path)
 				restoreErrors = append(restoreErrors, fmt.Errorf("restore staged %s to original %s: %w", stagedPath, originalPath, err))
+			}
+		}
+		if len(restoreErrors) == 0 {
+			var err error
+			if previousGenerationExists {
+				err = root.WriteHeartbeatFile("agents/"+thread.HumanHandle, ".instruction-capture-generation", previousGeneration, 0o600)
+			} else {
+				err = root.Remove(generationPath)
+				if errors.Is(err, os.ErrNotExist) {
+					err = nil
+				}
+			}
+			if err != nil {
+				restoreErrors = append(restoreErrors, fmt.Errorf("restore evidence generation: %w", err))
 			}
 		}
 		return paths, errors.Join(append([]error{cause}, restoreErrors...)...)
