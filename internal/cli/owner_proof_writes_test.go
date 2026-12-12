@@ -45,6 +45,15 @@ func TestOwnerProofMailboxWrites(t *testing.T) {
 			})
 			return err
 		}},
+		{name: "dispatch", run: func(t *testing.T, root string) error {
+			_, _, err := captureEnvOutput(t, func() error {
+				return dispatchWithTools([]string{"assign", "demo-1", "--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner assignment"}, func([]string) ([]byte, error) {
+					t.Fatal("dispatch reached an external tool before owner-proof authorization")
+					return nil, nil
+				}, nil)
+			})
+			return err
+		}},
 		{name: "dlq-read", run: func(t *testing.T, root string) error {
 			_, _, err := captureEnvOutput(t, func() error {
 				return runDLQ([]string{"read", "--root", root, "--me", reservedHumanHandle, "--id", "owner-proof"})

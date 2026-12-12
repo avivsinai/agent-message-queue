@@ -119,6 +119,11 @@ func dispatchWithTools(args []string, run func([]string) ([]byte, error), syncPR
 	if pinned := defaultMe(); pinned != "" && pinned != r.Actor {
 		return ContextMismatchError("dispatch actor does not match AM_ME")
 	}
+	if r.Actor == reservedHumanHandle {
+		if err := guardOwnerProofWrite(resolveRoot(common.Root), r.Actor); err != nil {
+			return err
+		}
+	}
 	if action == "assign" || action == "move" {
 		if err := fsq.ValidateHandle(r.To); err != nil {
 			return UsageError("--to: %v", err)
