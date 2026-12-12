@@ -11,6 +11,7 @@ import (
 )
 
 func TestEventBurstSlidesTheDebounce(t *testing.T) {
+	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	now := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	s.now = func() time.Time { return now }
@@ -56,6 +57,7 @@ func TestEventBurstSlidesTheDebounce(t *testing.T) {
 }
 
 func TestFirstFloorCheckFollowsTheFirstAcquisition(t *testing.T) {
+	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	old := state
 	old.Generation = 1
@@ -86,6 +88,7 @@ func TestFirstFloorCheckFollowsTheFirstAcquisition(t *testing.T) {
 
 // rqu8: the first floor tick after sleep used stale seat and source observations.
 func TestFloorReacquiresAfterGapAndRetriesNextMinute(t *testing.T) {
+	t.Parallel()
 	s, state := newWatchFixture(t, nil)
 	now := time.Date(2026, 12, 9, 15, 0, 0, 0, time.UTC)
 	state.PublishedAt = now

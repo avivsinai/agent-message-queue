@@ -29,6 +29,7 @@ func (r notifyFixtureRunner) RunLimited(ctx context.Context, dir string, argv []
 
 // amq who returns an array, including a base scope when no session is active.
 func TestNotifyRosterBaseOnlyProject(t *testing.T) {
+	t.Parallel()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)

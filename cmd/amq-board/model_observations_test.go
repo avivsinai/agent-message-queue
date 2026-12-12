@@ -16,6 +16,7 @@ import (
 // Plan enrichment splits one physical home into account groups. Native model
 // evidence must retain the physical scan's independent complete sessions.
 func TestWithUsageKeepsObservationsThroughPlanEnrichment(t *testing.T) {
+	t.Parallel()
 	now := time.Date(2026, 12, 9, 9, 30, 0, 0, time.UTC)
 	home := t.TempDir()
 	dir := filepath.Join(home, "projects", "-work-demo")

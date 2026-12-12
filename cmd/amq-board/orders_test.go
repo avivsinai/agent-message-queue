@@ -13,6 +13,7 @@ import (
 )
 
 func TestOwnerAddsAndWithdrawsStandingOrder(t *testing.T) {
+	t.Parallel()
 	for _, legacyRaw := range []bool{false, true} {
 		t.Run(map[bool]string{false: "public key", true: "legacy raw key"}[legacyRaw], func(t *testing.T) {
 			f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, true, "")
