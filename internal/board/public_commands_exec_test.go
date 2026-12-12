@@ -27,6 +27,8 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	// agent-message-queue-6zyj: keep the foreign cwd below the isolated HOME,
+	// away from project .amqrc files above the host's temporary directory.
 
 	t.Run("bead actions", func(t *testing.T) {
 		home := t.TempDir()
@@ -69,7 +71,7 @@ func TestPublicSessionCommandsExecuteAgainstTheirOwnQueue(t *testing.T) {
 				}
 			}
 		}
-		foreign := t.TempDir()
+		foreign := filepath.Join(home, "foreign")
 		rawConfig, err := json.Marshal(map[string]string{"root": p.base})
 		if err != nil {
 			t.Fatal(err)
