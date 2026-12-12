@@ -13,6 +13,10 @@ type historyCountingStore struct {
 	loads int
 }
 
+func (s *historyCountingStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
+	return s.HistoryPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
+}
+
 func (s *historyCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
 	s.loads++
 	return s.HistoryPersistence.LoadRecord(path)

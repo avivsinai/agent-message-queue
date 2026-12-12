@@ -522,6 +522,26 @@ func (s *HistoryStore) SaveRecord(record HistoryRecord) error {
 	return s.save(historyRecordName(record.Path), maxHistoryRecord, record)
 }
 
+// VersionRecord returns portable metadata plus filesystem identity where available.
+func (s *HistoryStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
+	if filepath.Base(path) == "." || strings.Contains(path, "\x00") {
+		return edge.HistoryRecordVersion{}, errors.New("invalid history record path")
+	}
+	info, err := os.Lstat(filepath.Join(s.dir, historyRecordName(path)))
+	if errors.Is(err, fs.ErrNotExist) {
+		return edge.HistoryRecordVersion{}, nil
+	}
+	if err != nil {
+		return edge.HistoryRecordVersion{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return edge.HistoryRecordVersion{}, errors.New("history record is not a regular file")
+	}
+	version := edge.HistoryRecordVersion{Present: true, Size: info.Size(), MtimeNS: info.ModTime().UnixNano()}
+	version.Device, version.Inode, version.ChangeNS, version.Versioned = historyFileIdentity(info)
+	return version, nil
+}
+
 // StatRecord verifies a cached record without decoding its rows. This is
 // the cheap validation path for an unchanged transcript and a deleted file.
 func (s *HistoryStore) StatRecord(path string) (int64, int64, error) {

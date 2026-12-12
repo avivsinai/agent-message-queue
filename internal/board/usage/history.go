@@ -492,15 +492,20 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 	dupOverflow := false
 	dupMasks := make([]uint64, len(paths))
 	pass2Sigs := make([]historyPassSig, len(paths))
+	pass2Versions := make([]edge.HistoryRecordVersion, len(paths))
 	pass2Present := make([]bool, len(paths))
-	pass2Sizes := make([]int64, len(paths))
-	pass2Mtimes := make([]int64, len(paths))
+	versioner, versioned := m.store.(edge.HistoryRecordVersioner)
+	if versioned {
+		for i, entry := range paths {
+			version, err := versioner.VersionRecord(entry.path)
+			if err != nil {
+				return HistoryMerge{}, err
+			}
+			pass2Versions[i] = version
+		}
+	}
 	var pass2Sig historyPassSig
 	for fileIndex, entry := range paths {
-		size, mtime, statErr := m.store.StatRecord(entry.path)
-		if statErr == nil {
-			pass2Sizes[fileIndex], pass2Mtimes[fileIndex] = size, mtime
-		}
 		record, found, err := loadRecord(entry)
 		if err != nil {
 			return HistoryMerge{}, err
@@ -564,12 +569,24 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 					continue
 				}
 				loaded[fileIndex] = true
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
 				record, found, err := loadRecord(entry)
 				if err != nil {
 					return err
 				}
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
 				if !found {
-					return fmt.Errorf("history records changed during merge")
+					continue
 				}
 				path := entry.path
 				var current historyPassSig
@@ -606,9 +623,23 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 				if loaded[fileIndex] {
 					continue
 				}
-				size, mtime, err := m.store.StatRecord(entry.path)
-				if err != nil || !pass2Present[fileIndex] || size != pass2Sizes[fileIndex] || mtime != pass2Mtimes[fileIndex] {
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+					continue
+				}
+				record, found, err := loadRecord(entry)
+				if err != nil || found != pass2Present[fileIndex] {
 					return fmt.Errorf("history records changed during merge")
+				}
+				if found {
+					var current historyPassSig
+					current.noteRecord(entry.path, record)
+					if current != pass2Sigs[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
 				}
 			}
 			if overflowed {

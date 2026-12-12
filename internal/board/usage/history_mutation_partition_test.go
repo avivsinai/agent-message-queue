@@ -1,6 +1,7 @@
 package usage
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -10,13 +11,19 @@ import (
 
 type review2363Store struct {
 	edge.HistoryPersistence
-	loads  int
-	victim string
+	loads   int
+	victim  string
+	mutated bool
+}
+
+func (s *review2363Store) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
+	return s.HistoryPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
 }
 
 func (s *review2363Store) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
 	s.loads++
-	if s.loads == 7 {
+	if s.loads == 7 && !s.mutated {
+		s.mutated = true
 		if err := s.SetAsideRecord(s.victim); err != nil {
 			panic(err)
 		}
@@ -24,9 +31,9 @@ func (s *review2363Store) LoadRecord(path string) (edge.HistoryRecord, bool, err
 	return s.HistoryPersistence.LoadRecord(path)
 }
 
-// Regression for agent-message-queue-mxqh: partition fallback must skip
-// records that have no duplicate candidates in the requested hash partition.
-func TestReview2363Mutation(t *testing.T) {
+// Regression for agent-message-queue-mxqh: partition scans must preserve
+// record identity while skipping unrelated records.
+func TestHistoryMergePartitionRejectsRemovedRecords(t *testing.T) {
 	for _, victim := range []string{"/work/b.jsonl", "/work/unrelated.jsonl"} {
 		t.Run(victim, func(t *testing.T) {
 			base := historyTestStore(t)
@@ -56,14 +63,17 @@ func TestReview2363Mutation(t *testing.T) {
 				t.Fatal(err)
 			}
 			merged, err := NewHistoryMerger(store).MergeListPrices(shipped)
+			if !store.mutated {
+				t.Fatalf("fixture did not mutate; loads=%d", store.loads)
+			}
 			if err == nil {
 				var n int64
 				for _, b := range merged.Buckets {
 					n += b.Counts.In
 				}
 				t.Errorf("record removed after pass 2; merge succeeded with %d inputs, prior total %d", n, 2*(historyMaxDupCandidates+1)+3)
-			} else {
-				t.Log(err)
+			} else if !strings.Contains(err.Error(), "history records changed during merge") {
+				t.Fatalf("error = %v", err)
 			}
 		})
 	}
