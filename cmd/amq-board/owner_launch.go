@@ -280,6 +280,9 @@ func submitOwnerLaunch(ctx context.Context, store board.Store, env board.Env, st
 		result.Indeterminate, result.CheckThread = true, ownerLaunchCheckThread(store.BaseRoot, q.Session)
 		return result
 	}
+	if reason := ownerWriteRefusal(env); reason != "" {
+		return refuse(reason)
+	}
 	if board.OwnerActionInFuture(q.ActionID, env.Now()) {
 		return refuse("action id is newer than the board clock; check the clock before retrying")
 	}

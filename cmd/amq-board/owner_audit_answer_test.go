@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -210,7 +211,71 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 	result := submitAnswer(t.Context(), plain.store, plain.env, state,
 		board.AnswerRequest{Action: "answer", Item: plain.key, Option: "Later"}, func(context.Context) bool { return true })
 	if result.Reason != refusal || result.ID != "" || result.CheckThread != "" || len(plain.answers(t)) != 0 {
-		t.Fatalf("marked board accepted an option-label answer: %+v", result)
+		t.Fatalf("marked board owner answer = %+v", result)
+	}
+}
+
+func TestAgentBoardRefusesEveryOwnerActionBeforeReservation(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixture(t, buildAnswerCLI(t), "", func(f *answerFixture) {
+		f.environment = []string{sessionguard.ClaudeSessionEnv + "=agent-session"}
+	})
+	tests := []struct {
+		name    string
+		request board.AnswerRequest
+	}{
+		{name: "answer", request: board.AnswerRequest{Action: "answer", Item: f.key, Option: "Later"}},
+		{name: "overrule", request: board.AnswerRequest{Action: "overrule", Item: f.key, Option: "Later"}},
+		{name: "add order", request: board.AnswerRequest{Action: "add-order", Text: "Keep the owner informed"}},
+		{name: "withdraw order", request: board.AnswerRequest{Action: "withdraw-order", Item: f.key}},
+		{name: "send", request: board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-000000000001"), Handle: "worker", Kind: "todo", Text: "Work"}},
+		{name: "model", request: board.AnswerRequest{Action: board.ActionChangeModel, ActionID: ownerSendTestID("A-000000000002"), Session: "source", Handle: "worker", Kind: "question", Model: "sonnet", CurrentModel: "opus"}},
+		{name: "coder removal", request: board.AnswerRequest{Action: board.ActionRemoveCoder, ActionID: ownerSendTestID("A-000000000003"), Session: "source", Handle: "worker", Kind: "question"}},
+		{name: "close", request: board.AnswerRequest{Action: board.ActionCloseSession, ActionID: ownerSendTestID("A-000000000004"), Session: "source", Generation: "generation-1"}},
+		{name: "resume", request: board.AnswerRequest{Action: board.ActionResumeSession, ActionID: ownerSendTestID("A-000000000005"), Session: "source"}},
+		{name: "dispatch assign", request: board.AnswerRequest{Action: board.ActionDispatchAssign, ActionID: ownerSendTestID("A-000000000006"), Item: "proj-1", Handle: "worker"}},
+		{name: "dispatch reopen", request: board.AnswerRequest{Action: board.ActionDispatchReopen, ActionID: ownerSendTestID("A-000000000007"), Item: "proj-1", Handle: "worker"}},
+		{name: "dispatch move", request: board.AnswerRequest{Action: board.ActionDispatchMove, ActionID: ownerSendTestID("A-000000000008"), Item: "proj-1", Handle: "worker", Reason: "Reassign", Expect: f.opener}},
+		{name: "dispatch finish", request: board.AnswerRequest{Action: board.ActionDispatchFinish, ActionID: ownerSendTestID("A-000000000009"), Item: "proj-1", Disposition: "done", Reason: "Finished"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fields := map[string]string{"action": tc.request.Action}
+			for name, value := range map[string]string{
+				"item": tc.request.Item, "option": tc.request.Option, "text": tc.request.Text,
+				"action_id": tc.request.ActionID, "session": tc.request.Session, "handle": tc.request.Handle,
+				"kind": tc.request.Kind, "generation": tc.request.Generation, "model": tc.request.Model,
+				"current_model": tc.request.CurrentModel, "reason": tc.request.Reason,
+				"disposition": tc.request.Disposition, "pr": tc.request.PR, "expect": tc.request.Expect,
+				"audience_role": tc.request.AudienceRole, "audience_session": tc.request.AudienceSession,
+			} {
+				if value != "" {
+					fields[name] = value
+				}
+			}
+			body, err := json.Marshal(fields)
+			if err != nil {
+				t.Fatal(err)
+			}
+			response := f.serve(f.request(string(body)))
+			var result board.AnswerResult
+			if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if response.Code != http.StatusConflict || result.Reason != ownerWriteRefusalReason || result.CheckThread != "" || result.Indeterminate {
+				t.Fatalf("response = %d %+v", response.Code, result)
+			}
+			entries, err := os.ReadDir(filepath.Join(f.store.Dir, "owner-actions"))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("owner action was reserved: %v", entries)
+			}
+		})
+	}
+	if answers := f.answers(t); len(answers) != 0 {
+		t.Fatalf("agent board delivered answers: %v", answers)
 	}
 }
 
