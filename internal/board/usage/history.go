@@ -490,19 +490,36 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 		dupSelected = map[uint64]historySelection{}
 	}
 	dupOverflow := false
+	dupMasks := make([]uint64, len(paths))
+	pass2Sigs := make([]historyPassSig, len(paths))
+	pass2Versions := make([]edge.HistoryRecordVersion, len(paths))
+	pass2Present := make([]bool, len(paths))
+	versioner, versioned := m.store.(edge.HistoryRecordVersioner)
+	if versioned {
+		for i, entry := range paths {
+			version, err := versioner.VersionRecord(entry.path)
+			if err != nil {
+				return HistoryMerge{}, err
+			}
+			pass2Versions[i] = version
+		}
+	}
 	var pass2Sig historyPassSig
-	for _, entry := range paths {
+	for fileIndex, entry := range paths {
 		record, found, err := loadRecord(entry)
 		if err != nil {
 			return HistoryMerge{}, err
 		}
+		pass2Present[fileIndex] = found
 		if !found {
 			continue
 		}
 		path := entry.path
 		pass2Sig.noteRecord(path, record)
+		pass2Sigs[fileIndex].noteRecord(path, record)
 		for _, row := range record.Rows {
 			if anyMaybeDup && maybeDup.has(row.Hash) {
+				dupMasks[fileIndex] |= uint64(1) << (splitmix64(row.Hash) % 64)
 				if dupOverflow {
 					continue
 				}
@@ -537,17 +554,49 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 			queue = queue[1:]
 			partSelected := map[uint64]historySelection{}
 			overflowed := false
-			var sig historyPassSig
-			for _, entry := range paths {
+			loaded := make([]bool, len(paths))
+			for fileIndex, entry := range paths {
+				mask := dupMasks[fileIndex]
+				possible := false
+				if part.mod < 64 {
+					for rem := part.rem; rem < 64; rem += part.mod {
+						possible = possible || mask&(uint64(1)<<rem) != 0
+					}
+				} else {
+					possible = mask&(uint64(1)<<(part.rem%64)) != 0
+				}
+				if !possible {
+					continue
+				}
+				loaded[fileIndex] = true
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
 				record, found, err := loadRecord(entry)
 				if err != nil {
 					return err
 				}
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
 				if !found {
+					if pass2Present[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
 					continue
 				}
 				path := entry.path
-				sig.noteRecord(path, record)
+				var current historyPassSig
+				current.noteRecord(path, record)
+				if current != pass2Sigs[fileIndex] {
+					return fmt.Errorf("history records changed during merge")
+				}
 				if overflowed {
 					continue
 				}
@@ -573,8 +622,28 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 					}
 				}
 			}
-			if sig != pass1Sig {
-				return fmt.Errorf("history records changed during merge")
+			for fileIndex, entry := range paths {
+				if loaded[fileIndex] {
+					continue
+				}
+				if versioned && pass2Versions[fileIndex].Versioned {
+					current, err := versioner.VersionRecord(entry.path)
+					if err != nil || current != pass2Versions[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+					continue
+				}
+				record, found, err := loadRecord(entry)
+				if err != nil || found != pass2Present[fileIndex] {
+					return fmt.Errorf("history records changed during merge")
+				}
+				if found {
+					var current historyPassSig
+					current.noteRecord(entry.path, record)
+					if current != pass2Sigs[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
+				}
 			}
 			if overflowed {
 				if part.mod >= historyMaxPartitionMod {

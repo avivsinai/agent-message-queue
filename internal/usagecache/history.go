@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
@@ -520,6 +521,27 @@ func (s *HistoryStore) SaveRecord(record HistoryRecord) error {
 		return err
 	}
 	return s.save(historyRecordName(record.Path), maxHistoryRecord, record)
+}
+
+// VersionRecord returns a stable filesystem identity when available.
+func (s *HistoryStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
+	if filepath.Base(path) == "." || strings.Contains(path, "\x00") {
+		return edge.HistoryRecordVersion{}, errors.New("invalid history record path")
+	}
+	v, stable, err := fsq.LstatVersion(filepath.Join(s.dir, historyRecordName(path)), time.Now())
+	if err != nil {
+		return edge.HistoryRecordVersion{}, err
+	}
+	f := v.Fields()
+	version := edge.HistoryRecordVersion{Present: f.Exists, Versioned: stable}
+	if f.Exists {
+		if f.Mode == nil || *f.Mode&0o170000 != 0o100000 {
+			return edge.HistoryRecordVersion{}, errors.New("history record is not a regular file")
+		}
+		version.Size, version.MtimeNS = *f.Size, *f.MtimeNanos
+		version.Device, version.Inode, version.ChangeNS, version.Mode = *f.Device, *f.Inode, *f.CtimeNanos, *f.Mode
+	}
+	return version, nil
 }
 
 // StatRecord verifies a cached record without decoding its rows. This is
