@@ -195,6 +195,30 @@ def test_parallel_global_analyzer() -> None:
             "\t})\n"
             "}\n"
         )
+        # Object binding, not name matching: a closure that captures a parent's
+        # private logger named log is spared; a default-logger mutation that
+        # precedes the local declaration is still the package and is flagged.
+        captured = root / "captured.go"
+        captured.write_text(
+            "package fixture\n\nimport (\n\t\"io\"\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestCaptured(t *testing.T) {\n"
+            "\tlog := log.New(io.Discard, \"\", 0)\n"
+            "\tt.Run(\"child\", func(t *testing.T) {\n"
+            "\t\tt.Parallel()\n"
+            "\t\tlog.SetOutput(io.Discard)\n"
+            "\t})\n"
+            "}\n"
+        )
+        earlier = root / "earlier.go"
+        earlier.write_text(
+            "package fixture\n\nimport (\n\t\"io\"\n\t\"log\"\n\t\"testing\"\n)\n\n"
+            "func TestEarlier(t *testing.T) {\n"
+            "\tt.Parallel()\n"
+            "\tlog.SetFlags(0)\n"
+            "\tlog := log.New(io.Discard, \"\", 0)\n"
+            "\tlog.Print(\"local\")\n"
+            "}\n"
+        )
         analyzer = root / "check-parallel-global"
         run(root, "go", "build", "-o", str(analyzer), str(SCRIPT.with_name("check-parallel-global")))
         flagged = subprocess.run([str(analyzer), str(bad)], text=True, capture_output=True, check=False)
@@ -214,6 +238,12 @@ def test_parallel_global_analyzer() -> None:
         nested = subprocess.run([str(analyzer), str(two_level)], text=True, capture_output=True, check=False)
         assert nested.returncode == 1
         assert len(nested.stdout.strip().splitlines()) == 1, nested.stdout
+        cap = subprocess.run([str(analyzer), str(captured)], text=True, capture_output=True, check=False)
+        assert cap.returncode == 0, cap.stdout
+        assert cap.stdout.strip() == ""
+        ear = subprocess.run([str(analyzer), str(earlier)], text=True, capture_output=True, check=False)
+        assert ear.returncode == 1
+        assert "log.SetFlags" in ear.stdout
         # NUL-delimited stdin never splits or globs a path.
         stdin_run = subprocess.run([str(analyzer), "-z"], input=str(bad) + "\0" + str(good) + "\0", text=True, capture_output=True, check=False)
         assert stdin_run.returncode == 1

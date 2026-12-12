@@ -4,12 +4,13 @@
 // and reads the environment — is not flagged: each t.Run closure is analyzed as
 // its own scope, so a parent's setup is never merged with a child's Parallel.
 //
-// A mutation is process-wide only when its receiver is the shared process
-// object: the test's own t.Setenv, os.Setenv/os.Unsetenv, or the package-level
-// log.SetOutput/log.SetFlags default logger. A method on a local logger value
-// (log.New().SetOutput) is not process-wide and is not flagged. Package
-// references are shadow-aware: log.SetOutput counts only when log still names
-// the imported standard-library package, not a local variable that shadows it.
+// Resolution uses go/ast object binding (parser.ParseFile mode 0), not name
+// matching. A receiver that names the log or os package counts as process-wide
+// only when its identifier resolves to the package (Ident.Obj == nil); a local
+// variable that shadows the package — declared in the same scope or captured
+// from an enclosing one — resolves to a local object and is not flagged.
+// Likewise t.Parallel and t.Setenv are recognized on the actual testing
+// parameter, resolved through its object.
 //
 // Usage: check-parallel-global [file...]
 // With no arguments it walks the repository for *_test.go files, propagating
@@ -29,17 +30,14 @@ import (
 	"strings"
 )
 
-// fileInfo carries the package names a file imports from the standard library
-// that this analyzer treats as process-wide (log for the default logger, os for
-// the process environment), keyed by the local name they are bound to.
+// fileInfo records which local names the standard-library log and os packages
+// are imported under, so a package reference is honored only when it actually
+// resolves to that import.
 type fileInfo struct {
-	logPkg string // local name for log, "" if not imported
-	osPkg  string // local name for os, "" if not imported
+	logPkg string
+	osPkg  string
 }
 
-// imports maps import paths to their local binding so a package reference is
-// only honored when it actually resolves to the standard library. A dot or
-// blank import cannot be referenced by name, so it is ignored.
 func imports(f *ast.File) fileInfo {
 	info := fileInfo{}
 	for _, spec := range f.Imports {
@@ -54,7 +52,7 @@ func imports(f *ast.File) fileInfo {
 		if spec.Name != nil {
 			name = spec.Name.Name
 			if name == "." || name == "_" {
-				continue
+				continue // dot/blank imports are not referenced by name
 			}
 		} else {
 			name = path[strings.LastIndex(path, "/")+1:]
@@ -74,90 +72,51 @@ type scopeFacts struct {
 	global   string
 }
 
-// analyzer holds per-file resolution state shared across scopes.
+// analyzer carries per-file import state shared across scopes.
 type analyzer struct {
 	info   fileInfo
 	path   string
 	report func(string)
 }
 
-// testingParam returns the name of the *testing.T/*testing.B parameter of a
-// function or closure, so Parallel and Setenv are recognized on the actual test
-// object rather than any same-spelled identifier.
-func testingParam(fl *ast.FuncType) string {
-	if fl.Params == nil {
-		return ""
-	}
-	for _, field := range fl.Params.List {
-		sel, ok := field.Type.(*ast.StarExpr)
-		if !ok {
-			continue
-		}
-		selExpr, ok := sel.X.(*ast.SelectorExpr)
-		if !ok {
-			continue
-		}
-		pkg, ok := selExpr.X.(*ast.Ident)
-		if !ok || pkg.Name != "testing" {
-			continue
-		}
-		if selExpr.Sel.Name != "T" && selExpr.Sel.Name != "B" {
-			continue
-		}
-		for _, name := range field.Names {
-			return name.Name
-		}
-	}
-	return ""
+// isPackageIdent reports whether id refers to the named imported package: its
+// name matches the import binding and it does not resolve to a local object
+// (a shadowing variable or captured outer local). Unresolved identifiers
+// (Obj == nil) at file scope are package references.
+func isPackageIdent(id *ast.Ident, pkg string) bool {
+	return pkg != "" && id.Name == pkg && id.Obj == nil
 }
 
-// shadowed reports whether name is declared as a local variable anywhere in the
-// scope's statements, so log := log.New(...) stops log meaning the package.
-// Only top-level declarations and short var statements of the scope are
-// considered; a parameter named like a package is handled by testingParam.
-func shadowed(body *ast.BlockStmt, name string) bool {
-	found := false
-	for _, stmt := range body.List {
-		switch s := stmt.(type) {
-		case *ast.DeclStmt:
-			if gd, ok := s.Decl.(*ast.GenDecl); ok {
-				for _, spec := range gd.Specs {
-					if vs, ok := spec.(*ast.ValueSpec); ok {
-						for _, n := range vs.Names {
-							if n.Name == name {
-								found = true
-							}
-						}
-					}
-				}
-			}
-		case *ast.AssignStmt:
-			if s.Tok == token.DEFINE {
-				for _, lhs := range s.Lhs {
-					if id, ok := lhs.(*ast.Ident); ok && id.Name == name {
-						found = true
-					}
-				}
-			}
-		}
+// isTestingParam reports whether id is a *testing.T/*testing.B parameter. The
+// identifier must resolve to a parameter object whose declaration type is
+// *testing.T or *testing.B; this recognizes the test object on any name,
+// including a closure that shadows an outer variable of the same spelling.
+func isTestingParam(id *ast.Ident) bool {
+	if id.Obj == nil || id.Obj.Kind != ast.Var {
+		return false
 	}
-	return found
+	field, ok := id.Obj.Decl.(*ast.Field)
+	if !ok {
+		return false
+	}
+	star, ok := field.Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	sel, ok := star.X.(*ast.SelectorExpr)
+	if !ok {
+		return false
+	}
+	pkg, ok := sel.X.(*ast.Ident)
+	if !ok || pkg.Name != "testing" {
+		return false
+	}
+	return sel.Sel.Name == "T" || sel.Sel.Name == "B"
 }
 
 // inspectScope walks one scope's statements without descending into nested
-// function literals; each nested t.Run closure is analyzed separately. testParam
-// is the testing parameter name for this scope.
-func (a *analyzer) inspectScope(body *ast.BlockStmt, testParam string, facts *scopeFacts) {
-	logPkg := a.info.logPkg
-	osPkg := a.info.osPkg
-	// A local variable that shadows the package name disables the package
-	// interpretation for this scope.
-	if logPkg != "" && shadowed(body, logPkg) {
-		logPkg = ""
-	}
-	if osPkg != "" && shadowed(body, osPkg) {
-		osPkg = ""
-	}
+// function literals; each nested t.Run closure is analyzed separately.
+func (a *analyzer) inspectScope(body *ast.BlockStmt, facts *scopeFacts) {
 	for _, stmt := range body.List {
 		ast.Inspect(stmt, func(n ast.Node) bool {
 			if _, isLit := n.(*ast.FuncLit); isLit {
@@ -177,19 +136,21 @@ func (a *analyzer) inspectScope(body *ast.BlockStmt, testParam string, facts *sc
 			}
 			switch sel.Sel.Name {
 			case "Parallel":
-				if testParam != "" && receiver.Name == testParam {
+				if isTestingParam(receiver) {
 					facts.parallel = true
 				}
-			case "Setenv", "Unsetenv":
-				if osPkg != "" && receiver.Name == osPkg {
-					facts.global = receiver.Name + "." + sel.Sel.Name
-				} else if testParam != "" && receiver.Name == testParam && sel.Sel.Name == "Setenv" {
+			case "Setenv":
+				if isPackageIdent(receiver, a.info.osPkg) || isTestingParam(receiver) {
 					facts.global = receiver.Name + ".Setenv"
+				}
+			case "Unsetenv":
+				if isPackageIdent(receiver, a.info.osPkg) {
+					facts.global = receiver.Name + ".Unsetenv"
 				}
 			case "SetOutput", "SetFlags":
 				// Only the package-level default logger is process-wide; a
-				// logger instance's method is not.
-				if logPkg != "" && receiver.Name == logPkg {
+				// logger instance's method (a local object) is not.
+				if isPackageIdent(receiver, a.info.logPkg) {
 					facts.global = "log." + sel.Sel.Name
 				}
 			}
@@ -200,10 +161,9 @@ func (a *analyzer) inspectScope(body *ast.BlockStmt, testParam string, facts *sc
 
 // checkScope analyzes one scope and recurses into each t.Run closure exactly
 // once, so a two-level nesting with one bad inner scope reports only once.
-func (a *analyzer) checkScope(name string, fl *ast.FuncType, body *ast.BlockStmt) {
-	testParam := testingParam(fl)
+func (a *analyzer) checkScope(name string, body *ast.BlockStmt) {
 	facts := &scopeFacts{}
-	a.inspectScope(body, testParam, facts)
+	a.inspectScope(body, facts)
 	if facts.parallel && facts.global != "" {
 		a.report(fmt.Sprintf("%s: %s calls t.Parallel() and %s mutates process-wide state; serialize it or inject the shared state", a.path, name, facts.global))
 	}
@@ -221,24 +181,18 @@ func (a *analyzer) checkScope(name string, fl *ast.FuncType, body *ast.BlockStmt
 			if !isSel || sel.Sel.Name != "Run" {
 				return true
 			}
-			if identName(sel.X) != testParam {
+			receiver, ok := sel.X.(*ast.Ident)
+			if !ok || !isTestingParam(receiver) {
 				return true
 			}
 			for _, arg := range call.Args {
 				if lit, isLit := arg.(*ast.FuncLit); isLit {
-					a.checkScope(name+"/subtest", lit.Type, lit.Body)
+					a.checkScope(name+"/subtest", lit.Body)
 				}
 			}
 			return false // do not descend into this call's nested closures again
 		})
 	}
-}
-
-func identName(e ast.Expr) string {
-	if id, ok := e.(*ast.Ident); ok {
-		return id.Name
-	}
-	return ""
 }
 
 func checkFile(path string, report func(string)) error {
@@ -253,7 +207,7 @@ func checkFile(path string, report func(string)) error {
 		if !ok || fn.Body == nil || fn.Recv != nil {
 			continue
 		}
-		a.checkScope(fn.Name.Name, fn.Type, fn.Body)
+		a.checkScope(fn.Name.Name, fn.Body)
 	}
 	return nil
 }
