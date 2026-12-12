@@ -33,6 +33,7 @@ type DeliveryRootIdentity struct {
 // than by reopening Base through the ambient filesystem namespace.
 type DeliveryRoot struct {
 	base       string
+	queueRoot  string // Original queue retained across child and batch capabilities.
 	root       *os.Root
 	identity   os.FileInfo
 	batchLease *pinnedBatchLease
@@ -173,7 +174,7 @@ func OpenDeliveryRoot(base string, expected DeliveryRootIdentity) (*DeliveryRoot
 		_ = root.Close()
 		return nil, fmt.Errorf("%w between authorization and capability open: %s", ErrDeliveryRootChanged, abs)
 	}
-	return &DeliveryRoot{base: abs, root: root, identity: identity}, nil
+	return &DeliveryRoot{queueRoot: abs, base: abs, root: root, identity: identity}, nil
 }
 
 func (r *DeliveryRoot) Close() error {
@@ -195,6 +196,13 @@ func (r *DeliveryRoot) Base() string {
 	return r.base
 }
 
+func (r *DeliveryRoot) queueBase() string {
+	if r == nil || r.queueRoot == "" {
+		return r.Base()
+	}
+	return r.queueRoot
+}
+
 // FileInfo returns the physical directory snapshot captured when this root
 // capability was opened. Callers may derive an opaque identity token from it;
 // filesystem operations must still use the pinned capability.
@@ -209,6 +217,11 @@ func (r *DeliveryRoot) FileInfo() os.FileInfo {
 // the authorized root. The before/open/after identity checks prevent a child
 // swapped during validation from redirecting later writes through a symlink.
 func (r *DeliveryRoot) OpenOrCreateDirectChild(name string, perm os.FileMode) (*DeliveryRoot, error) {
+	release, guardErr := zapfence.Guard(r.queueBase())
+	if guardErr != nil {
+		return nil, guardErr
+	}
+	defer release()
 	if r == nil || r.root == nil {
 		return nil, fmt.Errorf("delivery root is closed")
 	}
@@ -240,6 +253,11 @@ func (r *DeliveryRoot) OpenOrCreateDirectChild(name string, perm os.FileMode) (*
 // and fails if the name already exists. Session create uses this so a racing
 // creator cannot silently open an existing session.
 func (r *DeliveryRoot) CreateDirectChildExclusive(name string, perm os.FileMode) (*DeliveryRoot, error) {
+	release, guardErr := zapfence.Guard(r.queueBase())
+	if guardErr != nil {
+		return nil, guardErr
+	}
+	defer release()
 	if r == nil || r.root == nil {
 		return nil, fmt.Errorf("delivery root is closed")
 	}
@@ -283,6 +301,11 @@ func (r *DeliveryRoot) CreateDirectChildExclusive(name string, perm os.FileMode)
 // uses the platform's no-replace primitive, so even an uncooperative racing
 // creator can never be overwritten.
 func (r *DeliveryRoot) PublishInitializedDirectChildExclusive(name string, perm os.FileMode, initialize func(*DeliveryRoot) error) (*DeliveryRoot, error) {
+	release, guardErr := zapfence.Guard(r.queueBase())
+	if guardErr != nil {
+		return nil, guardErr
+	}
+	defer release()
 	if r == nil || r.root == nil {
 		return nil, fmt.Errorf("delivery root is closed")
 	}
@@ -413,6 +436,7 @@ func (r *DeliveryRoot) pinDirectChild(name string, before os.FileInfo) (*Deliver
 
 	return &DeliveryRoot{
 		base:       filepath.Join(r.base, name),
+		queueRoot:  r.queueBase(),
 		root:       childRoot,
 		identity:   opened,
 		batchLease: r.batchLease,
@@ -459,6 +483,7 @@ func (r *DeliveryRoot) OpenDirectChild(name string) (*DeliveryRoot, error) {
 	}
 	return &DeliveryRoot{
 		base:       filepath.Join(r.base, name),
+		queueRoot:  r.queueBase(),
 		root:       childRoot,
 		identity:   opened,
 		batchLease: r.batchLease,
@@ -485,6 +510,7 @@ func (r *DeliveryRoot) WithPinnedBatch(fn func(*DeliveryRoot) error) error {
 	defer lease.active.Store(false)
 	batch := &DeliveryRoot{
 		base:           r.base,
+		queueRoot:      r.queueBase(),
 		root:           r.root,
 		identity:       r.identity,
 		batchLease:     lease,
@@ -679,6 +705,11 @@ const (
 // reported as a plain error: nothing is committed at a leaf yet, so the
 // caller's staging cleanup still applies.
 func (r *DeliveryRoot) mkdirAllSynced(mode durability, dirs ...string) error {
+	release, guardErr := zapfence.Guard(r.queueBase())
+	if guardErr != nil {
+		return guardErr
+	}
+	defer release()
 	created := false
 	for _, dir := range dirs {
 		made, err := r.mkdirHeld(dir)
@@ -780,7 +811,7 @@ func (r *DeliveryRoot) mkdirHeld(dir string) (created bool, err error) {
 // path already exists. Callers that treat existence as idempotence must check
 // os.ErrExist rather than replacing the file.
 func (r *DeliveryRoot) CreateExclusiveFile(relPath string, data []byte, perm os.FileMode) error {
-	release, guardErr := zapfence.Guard(r.Base())
+	release, guardErr := zapfence.Guard(r.queueBase())
 	if guardErr != nil {
 		return guardErr
 	}
@@ -825,7 +856,7 @@ func (r *DeliveryRoot) cleanupTemp(name string, primary error) error {
 
 // WriteFileAtomic writes a root-relative file through the pinned capability.
 func (r *DeliveryRoot) WriteFileAtomic(dir, filename string, data []byte, perm os.FileMode) (string, error) {
-	release, err := zapfence.Guard(r.base)
+	release, err := zapfence.Guard(r.queueBase())
 	if err != nil {
 		return "", err
 	}
@@ -864,7 +895,7 @@ func (r *DeliveryRoot) WriteFileAtomic(dir, filename string, data []byte, perm o
 // is fsynced, so a crash may leave the previous beat, an empty file or none.
 // A file that records a decision or a commitment uses WriteFileAtomic.
 func (r *DeliveryRoot) WriteHeartbeatFile(dir, filename string, data []byte, perm os.FileMode) error {
-	release, err := zapfence.Guard(r.base)
+	release, err := zapfence.Guard(r.queueBase())
 	if err != nil {
 		return err
 	}
@@ -897,7 +928,7 @@ func (r *DeliveryRoot) WriteHeartbeatFile(dir, filename string, data []byte, per
 // replaces an existing final name; callers that use content-addressed names
 // must treat os.ErrExist as a collision or an explicit idempotence decision.
 func (r *DeliveryRoot) WriteFileExclusive(dir, filename string, data []byte, perm os.FileMode) (string, error) {
-	release, err := zapfence.Guard(r.base)
+	release, err := zapfence.Guard(r.queueBase())
 	if err != nil {
 		return "", err
 	}
@@ -930,7 +961,7 @@ func (r *DeliveryRoot) WriteFileExclusive(dir, filename string, data []byte, per
 // wraps os.ErrExist and the existing file is untouched. The caller
 // supplies dir that already exists; the write never creates directories.
 func (r *DeliveryRoot) WriteFileWholeExclusive(dir, filename string, data []byte, perm os.FileMode) error {
-	release, err := zapfence.Guard(r.base)
+	release, err := zapfence.Guard(r.queueBase())
 	if err != nil {
 		return err
 	}
@@ -998,7 +1029,7 @@ func (r *DeliveryRoot) ReadDir(name string) ([]os.DirEntry, error) {
 // the file NAME is as durable as the record. See ensureLedgerDirDurability.
 // On any error the return value is unspecified.
 func (r *DeliveryRoot) AppendLedgerLine(dir, filename string, data []byte) (created bool, err error) {
-	release, guardErr := zapfence.Guard(r.Base())
+	release, guardErr := zapfence.Guard(r.queueBase())
 	if guardErr != nil {
 		return false, guardErr
 	}
@@ -1137,7 +1168,7 @@ func (r *DeliveryRoot) Stat(name string) (os.FileInfo, error) {
 
 // Remove removes a root-relative path through the pinned capability.
 func (r *DeliveryRoot) Remove(name string) error {
-	release, err := zapfence.Guard(r.base)
+	release, err := zapfence.Guard(r.queueBase())
 	if err != nil {
 		return err
 	}

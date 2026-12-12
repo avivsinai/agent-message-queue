@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 )
 
@@ -16,44 +17,50 @@ import (
 // but the calling process holds no admission for that slot's family base.
 var ErrUnadmitted = errors.New("ZAP_UNADMITTED")
 
-// familyBase returns the family base for root R: if R/../agents is a
-// directory (the kernel resolves ".." after following symlinks), B is
-// R/..; otherwise B is R. The string is built without filepath.Join or
-// Clean so the kernel resolves the parent after any symlink in R.
-func familyBase(root string) string {
+// FamilyBase follows an existing alias before classifying its physical name.
+// For a child that has not yet been created, inspect its existing parent.
+func FamilyBase(root string) string {
 	parent := root + "/.."
-	if info, err := os.Stat(parent + "/meta/config.json"); err != nil || info.IsDir() {
+	name := filepath.Base(root)
+	if info, err := os.Stat(parent + "/meta/config.json"); err != nil || !info.Mode().IsRegular() {
+		if _, err := os.Lstat(root); !os.IsNotExist(err) {
+			return root
+		}
+		parent = filepath.Dir(root)
+		if info, err := os.Stat(parent + "/meta/config.json"); err != nil || !info.Mode().IsRegular() {
+			return root
+		}
+	} else if physical, err := filepath.EvalSymlinks(root); err == nil {
+		name = filepath.Base(physical)
+	}
+	if !SessionChildName(name) {
 		return root
 	}
 	if info, err := os.Stat(parent + "/agents"); err != nil || !info.IsDir() {
 		return root
 	}
-	name := filepath.Base(root)
-	if !isSessionChildName(name) {
-		return root
+	if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+		return resolved
 	}
-	resolved, err := filepath.EvalSymlinks(parent)
-	if err != nil {
-		return root
-	}
-	return resolved
+	return root
 }
 
-// isSessionChildName reports whether name is a valid session-child directory
-// name: lowercase handle charset (a-z, 0-9, -, _), not a base-owned directory.
-func isSessionChildName(name string) bool {
-	if name == "" || name == "." || name == ".." {
+// SessionChildName recognizes canonical and legacy session names, excluding base storage.
+func SessionChildName(name string) bool {
+	switch name {
+	case "", ".", "..", "agents", "meta", "bridge", "extensions":
 		return false
 	}
-	switch name {
-	case "agents", "meta", "bridge", "extensions":
+	if strings.ContainsAny(name, "/\\") {
 		return false
+	}
+	if strings.ContainsAny(name, ".ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+		return true
 	}
 	for _, r := range name {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' {
-			continue
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '-' && r != '_' {
+			return false
 		}
-		return false
 	}
 	return true
 }
@@ -73,7 +80,7 @@ var registry = struct {
 // Hold records that this process holds admission for the family base
 // containing root. It is called by zapgate.Admit after the gate check.
 func Hold(root string) {
-	base := familyBase(root)
+	base := FamilyBase(root)
 	id, err := statID(base)
 	if err != nil {
 		return
@@ -85,7 +92,7 @@ func Hold(root string) {
 
 // Drop releases one hold on the family base containing root.
 func Drop(root string) {
-	base := familyBase(root)
+	base := FamilyBase(root)
 	id, err := statID(base)
 	if err != nil {
 		return
@@ -103,7 +110,7 @@ func Drop(root string) {
 // held reports whether this process holds admission for the family base
 // containing root.
 func held(root string) bool {
-	base := familyBase(root)
+	base := FamilyBase(root)
 	id, err := statID(base)
 	if err != nil {
 		return false
@@ -114,51 +121,48 @@ func held(root string) bool {
 	return n > 0
 }
 
-// Guard is called by every portable-state mutation. It finds the family
-// base B for root, takes LOCK_SH on B/meta/zap-register.lock (O_CREATE),
-// and re-stats the marker under the lock. If B has no zap-binding marker,
-// it releases the lock and returns a no-op. If the marker exists, it
-// returns an error unless this process holds B. The release function
-// unlocks the register lock and runs after the mutation's last durable
-// step.
-func Guard(root string) (release func(), err error) {
-	base := familyBase(root)
-	// Take LOCK_SH on the register lock. This serializes with slot add
-	// (which holds LOCK_EX). A write on an unregistered root must hold
-	// this lock from its marker check to its last durable step, so that
-	// slot add cannot register the root in between.
-	// Only lock when meta/ already exists (every AMQ root has it).
-	// Do NOT create directories here: that would interfere with
-	// EnsureRootDirs' parent-sync tracking.
-	regLockPath := filepath.Join(base, "meta", "zap-register.lock")
-	if _, err := os.Stat(filepath.Join(base, "meta")); os.IsNotExist(err) {
-		// No meta/ directory: root is not initialized, no fence needed.
-		return func() {}, nil
+// Guard pins unregistered writes against registration until the last durable step.
+// Registered writes are already protected by admission or a writer lease.
+func Guard(root string) (func(), error) {
+	base := FamilyBase(root)
+	meta := filepath.Join(base, "meta")
+	info, err := os.Stat(meta)
+	if os.IsNotExist(err) || err == nil && !info.IsDir() {
+		return noRelease, nil
 	}
-	regFile, regErr := os.OpenFile(regLockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if regErr != nil {
-		return nil, fmt.Errorf("zapfence: open register lock: %w", regErr)
+	if err != nil {
+		return nil, err
 	}
-	if err := flockShared(regFile); err != nil {
-		_ = regFile.Close()
-		return nil, fmt.Errorf("zapfence: lock register lock: %w", err)
+	marker := filepath.Join(meta, "zap-binding")
+	if _, err := os.Lstat(marker); err == nil {
+		return requireHold(root)
+	} else if !os.IsNotExist(err) {
+		return nil, err
 	}
-	releaseLock := func() {
-		_ = flockUnlock(regFile)
-		_ = regFile.Close()
+	f, err := os.OpenFile(filepath.Join(meta, "zap-register.lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
 	}
-	// Check for the marker under the register lock.
-	markerPath := filepath.Join(base, "meta", "zap-binding")
-	if _, err := os.Stat(markerPath); os.IsNotExist(err) {
-		// Unregistered: hold the lock until the mutation's last durable
-		// step so slot add cannot register the root in between.
-		return releaseLock, nil
+	if err := flockShared(f); err != nil {
+		_ = f.Close()
+		return nil, err
 	}
-	// Registered: this process must hold the family base.
+	release := func() { _ = flockUnlock(f); _ = f.Close() }
+	if _, err := os.Lstat(marker); os.IsNotExist(err) {
+		return release, nil
+	} else if err != nil {
+		release()
+		return nil, err
+	}
+	release()
+	return requireHold(root)
+}
+
+func noRelease() {}
+
+func requireHold(root string) (func(), error) {
 	if !held(root) {
-		releaseLock()
 		return nil, fmt.Errorf("%w: %s is a registered zap slot and this write holds no admission; run the command again, and report an AMQ defect if it repeats", ErrUnadmitted, root)
 	}
-	// Hold the register lock until the mutation's last durable step.
-	return releaseLock, nil
+	return noRelease, nil
 }

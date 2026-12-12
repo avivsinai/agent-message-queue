@@ -15,7 +15,7 @@ const (
 )
 
 func MoveNewToCur(root *DeliveryRoot, agent, filename string) error {
-	release, err := zapfence.Guard(root.base)
+	release, err := zapfence.Guard(root.queueBase())
 	if err != nil {
 		return err
 	}

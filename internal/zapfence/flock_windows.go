@@ -14,10 +14,6 @@ var (
 	procUnlockFileEx = kernel32.NewProc("UnlockFileEx")
 )
 
-const (
-	lockfileExclusiveLock = 0x00000002
-)
-
 func flockShared(f *os.File) error {
 	var ol syscall.Overlapped
 	// Shared lock: no LOCKFILE_EXCLUSIVE_LOCK flag.
@@ -30,7 +26,7 @@ func flockShared(f *os.File) error {
 
 func flockUnlock(f *os.File) error {
 	var ol syscall.Overlapped
-	r, _, err := procUnlockFileEx.Call(f.Fd(), 0, 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
+	r, _, err := procUnlockFileEx.Call(f.Fd(), 0, 1, 0, uintptr(unsafe.Pointer(&ol)))
 	if r == 0 {
 		return err
 	}

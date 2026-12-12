@@ -168,7 +168,7 @@ func TestPauseRefusesNonManualReason(t *testing.T) {
 	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGate(control, Gate{State: StateClosed, Reason: ReasonTransferFence}); err != nil {
+	if err := WriteGate(control, Gate{Env: "env-1", Incarnation: "inc-1", State: StateClosed, Reason: ReasonTransferFence}); err != nil {
 		t.Fatal(err)
 	}
 	err := Pause(base)
@@ -191,7 +191,7 @@ func TestResumeRefusesTransferFence(t *testing.T) {
 	if err := SlotAdd(base, control, "env-1", "inc-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteGate(control, Gate{State: StateClosed, Reason: ReasonTransferFence}); err != nil {
+	if err := WriteGate(control, Gate{Env: "env-1", Incarnation: "inc-1", State: StateClosed, Reason: ReasonTransferFence}); err != nil {
 		t.Fatal(err)
 	}
 	err := Resume(base)
@@ -398,7 +398,7 @@ func TestAdmitPreReadStarvation(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Write a "closing" gate directly (simulating a pause in progress).
-	if err := WriteGate(control, Gate{State: StateClosing, Reason: ReasonManualPause}); err != nil {
+	if err := WriteGate(control, Gate{Env: "env-1", Incarnation: "inc-1", State: StateClosing, Reason: ReasonManualPause}); err != nil {
 		t.Fatal(err)
 	}
 	// Admit must refuse immediately (pre-read sees closing).

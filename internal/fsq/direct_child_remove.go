@@ -21,7 +21,7 @@ func (r *DeliveryRoot) Lstat(name string) (os.FileInfo, error) {
 // possibly in another directory, without replacing an existing destination
 // where the platform has a no-replace primitive.
 func (r *DeliveryRoot) RenameNoReplace(oldPath, newPath string) error {
-	release, err := zapfence.Guard(r.base)
+	release, err := zapfence.Guard(r.queueBase())
 	if err != nil {
 		return err
 	}
@@ -35,7 +35,7 @@ func (r *DeliveryRoot) RenameNoReplace(oldPath, newPath string) error {
 // RemoveAllDirectChild removes one direct child and everything below it.
 // Symlinks inside the tree are removed, never followed.
 func (r *DeliveryRoot) RemoveAllDirectChild(name string) error {
-	release, err := zapfence.Guard(r.base)
+	release, err := zapfence.Guard(r.queueBase())
 	if err != nil {
 		return err
 	}

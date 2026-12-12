@@ -19,13 +19,17 @@ func admitZapGate(root string) (*zapgate.Handle, error) {
 	if err == nil {
 		return h, nil
 	}
+	return nil, zapAdmissionError(err)
+}
+
+func zapAdmissionError(err error) error {
 	var refusal *zapgate.Refusal
 	if errors.As(err, &refusal) {
-		return nil, ActionRequiredError("%s", refusal.Error())
+		return ActionRequiredError("%s", refusal.Error())
 	}
 	var copied *zapgate.BindingCopiedError
 	if errors.As(err, &copied) {
-		return nil, ActionRequiredError("%s", copied.Error())
+		return ActionRequiredError("%s", copied.Error())
 	}
-	return nil, err
+	return err
 }

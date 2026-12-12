@@ -184,6 +184,11 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 	if !filepath.IsAbs(c.root) {
 		return protocol.ExitUsage, protocol.Refuse(protocol.CodeInvalid, "up: --root must be absolute")
 	}
+	admission, err := zapgate.Admit(c.root)
+	if err != nil {
+		return protocol.ExitActionRequired, err
+	}
+	defer admission.Release()
 	if err := fsq.EnsureRootDirs(c.root); err != nil {
 		return 0, fmt.Errorf("prepare root %s: %w", c.root, err)
 	}
@@ -192,14 +197,6 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		return 0, fmt.Errorf("canonicalize root %s: %w", c.root, err)
 	}
 	c.root = canonical
-	// Zap gate: amq-remote up mutates portable state (EnsureRootDirs,
-	// registry writes). Admit around those writes only, then release
-	// before the supervision loop (runUpLoop) which runs for the life
-	// of the process. The serve child holds its own writer lease.
-	admission, err := zapgate.Admit(c.root)
-	if err != nil {
-		return 0, err
-	}
 	stderr = logSink(filepath.Join(c.root, stateDirName), stderr)
 	entryID := registry.EntryID(c.root, *me, "remote", c.root)
 
@@ -266,6 +263,12 @@ func up(args []string, stdout, stderr io.Writer, newSpawner func(self string) sp
 		// can claim the slot only after it is actually empty. A cleanup
 		// failure is never silent: a leftover row would present a
 		// dead endpoint as active to every registry consumer.
+		cleanup, err := zapgate.Admit(c.root)
+		if err != nil {
+			say(stderr, "amq-remote up: registration cleanup refused: %v", err)
+			return
+		}
+		defer cleanup.Release()
 		if _, ferr := store.Forget(entryID); ferr != nil {
 			say(stderr, "amq-remote up: WARNING: could not remove registration %s from %s: %v", entryID, regPath, ferr)
 		}

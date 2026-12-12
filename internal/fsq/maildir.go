@@ -91,7 +91,7 @@ func DeliverToInboxes(root *DeliveryRoot, recipients []string, filename string, 
 	if err := root.VerifyBase(); err != nil {
 		return nil, err
 	}
-	release, guardErr := zapfence.Guard(root.Base())
+	release, guardErr := zapfence.Guard(root.queueBase())
 	if guardErr != nil {
 		return nil, guardErr
 	}
@@ -189,7 +189,7 @@ func DeliverToExistingInbox(root *DeliveryRoot, agent, filename string, data []b
 	if err := root.VerifyBase(); err != nil {
 		return "", err
 	}
-	release, guardErr := zapfence.Guard(root.Base())
+	release, guardErr := zapfence.Guard(root.queueBase())
 	if guardErr != nil {
 		return "", guardErr
 	}

@@ -33,6 +33,10 @@ func runSendWithAfterBodyRead(args []string, afterBodyRead func()) error {
 // check a send runs, reads no body and no stdin, and ends in deliver with the
 // authorized message, whose capabilities stay open while deliver runs.
 func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessage) error) error {
+	return runAdmittedSendStep(args, afterBodyRead, nil, deliver)
+}
+
+func runAdmittedSendStep(args []string, afterBodyRead func(), outer *outgoingMessage, deliver func(outgoingMessage) error) error {
 	fs := flag.NewFlagSet("send", flag.ContinueOnError)
 	common := addCommonFlags(fs)
 	toFlag := fs.String("to", "", "Receiver handle (comma-separated)")
@@ -642,79 +646,36 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}
-	// N5: admit both roots in ascending env-id order for cross-project
-	// sends. The handle covers delivery, the outbox copy, and any nested
-	// clocks; nested work receives it through outgoingMessage.admission
-	// and never re-reads the gate.
-	var admission *zapgate.Handle
-	var allHandles []*zapgate.Handle
-	if filepath.Clean(sourceRoot) != filepath.Clean(deliveryRoot) {
-		handles, aerr := zapgate.AdmitAll(sourceRoot, deliveryRoot)
-		if aerr != nil {
-			return aerr
+	if outer != nil {
+		if outer.admission == nil || !os.SameFile(outer.deliveryFS.FileInfo(), m.deliveryFS.FileInfo()) || !os.SameFile(outer.sourceFS.FileInfo(), m.sourceFS.FileInfo()) {
+			return ContextMismatchError("dispatch queue changed")
 		}
-		allHandles = handles
-		defer func() {
-			for _, h := range allHandles {
-				h.Release()
-			}
-		}()
-		// The first handle is the source root's admission (env-sorted).
-		// Use it as the primary handle for nested delivery.
-		if len(handles) > 0 {
-			admission = handles[0]
-		}
-	} else {
-		var aerr error
-		admission, aerr = admitZapGate(sourceRoot)
-		if aerr != nil {
-			return aerr
-		}
-		allHandles = []*zapgate.Handle{admission}
-		defer admission.Release()
-	}
-	m.admission = admission
-	// sendOutgoing never releases. The owner releases all handles after
-	// delivery and before any wait. For --wait-for, we split: deliver,
-	// release, then wait inside sendOutgoing's wait section.
-	if m.waitFor != "" {
-		// Deliver without the wait: temporarily clear waitFor so
-		// sendOutgoing delivers and returns before the receipt wait.
-		waitFor := m.waitFor
-		m.waitFor = ""
-		var outcome outgoingOutcome
-		var deliverErr error
-		if deliver != nil {
-			deliverErr = deliver(m)
-		} else {
-			outcome, deliverErr = sendOutgoing(m)
-		}
-		// Release all handles before the receipt wait.
-		for _, h := range allHandles {
-			h.Release()
-		}
-		if deliverErr != nil {
-			return deliverErr
-		}
-		// Now wait for the receipt (no handles held).
-		m.waitFor = waitFor
-		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, outcome.ID, m.recipients[0], waitFor, m.waitTimeout, 1*time.Second)
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			outcome.Wait = &waitForResult{Event: "timeout", Stage: waitFor, Timeout: m.waitTimeout.String()}
-			outcome.WaitErr = TimeoutError("%s --wait-for %s timed out after %s%s", m.command, waitFor, m.waitTimeout, m.waitTimeoutHint)
-		} else if err != nil {
-			outcome.Wait = &waitForResult{Event: "error", Stage: waitFor, Detail: err.Error()}
-			outcome.WaitErr = fmt.Errorf("%s --wait-for: %w", m.command, err)
-		} else {
-			outcome.Wait = &waitForResult{Event: "matched", Stage: waitFor, Receipt: &r}
-		}
-		_ = printOutgoing(m, outcome)
-		return outcome.WaitErr
-	}
-	if deliver != nil {
+		m.admission = outer.admission
 		return deliver(m)
 	}
-	return deliverOutgoing(m)
+	return withOutgoingAdmission(m, deliver)
+}
+
+// withOutgoingAdmission owns the complete delivery unit, including nested
+// writes. Receipt waiting and output start only after releasing both roots.
+func withOutgoingAdmission(m outgoingMessage, deliver func(outgoingMessage) error) error {
+	handles, err := zapgate.AdmitAll(m.sourceFS.Base(), m.deliveryFS.Base())
+	if err != nil {
+		return zapAdmissionError(err)
+	}
+	release := func() {
+		for _, h := range handles {
+			h.Release()
+		}
+	}
+	m.admission = handles[0]
+	if deliver != nil {
+		defer release()
+		return deliver(m)
+	}
+	out, err := sendOutgoing(m)
+	release()
+	return reportOutgoing(m, out, err)
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {

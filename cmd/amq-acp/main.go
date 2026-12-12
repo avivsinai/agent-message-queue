@@ -17,7 +17,9 @@ import (
 	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/acp"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/selfupgrade"
+	"github.com/avivsinai/agent-message-queue/internal/zapgate"
 )
 
 var version = "dev"
@@ -71,6 +73,12 @@ func run(args []string) int {
 		return exitGeneral
 	}
 
+	lease, err := zapgate.AcquireWriterLease(cfg.Root)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "amq-acp:", err)
+		return exitcode.ExitActionRequired
+	}
+	defer lease.Release()
 	if err := acp.NewServer(cfg, version).Serve(os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "amq-acp:", err)
 		return exitGeneral

@@ -302,7 +302,7 @@ func sendDispatchMessage(auth outgoingMessage, step []string, follow, news time.
 		args = append(args, "--follow-up", follow.String(), "--news-within", news.String())
 	}
 	var id string
-	err := runSendStep(args, nil, func(m outgoingMessage) error {
+	err := runAdmittedSendStep(args, nil, &auth, func(m outgoingMessage) error {
 		if err := auth.deliveryFS.VerifyBase(); err != nil {
 			return err
 		}

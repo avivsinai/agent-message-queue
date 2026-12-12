@@ -310,6 +310,9 @@ func zapSlotError(err error) int {
 		return 0
 	}
 	fmt.Fprintln(os.Stderr, err)
+	if errors.Is(err, zapgate.ErrNotFamilyBase) {
+		return 2
+	}
 	var refusal *zapgate.Refusal
 	var copied *zapgate.BindingCopiedError
 	var writersActive *zapgate.WritersActiveError

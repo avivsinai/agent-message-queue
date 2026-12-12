@@ -124,6 +124,10 @@ type outgoingOutcome struct {
 // message.
 func deliverOutgoing(m outgoingMessage) error {
 	o, err := sendOutgoing(m)
+	return reportOutgoing(m, o, err)
+}
+
+func reportOutgoing(m outgoingMessage, o outgoingOutcome, err error) error {
 	if err != nil {
 		if m.json && !m.silent {
 			return joinOutcomeErr(err, printIndeterminateDelivery(m, o, err))
@@ -135,11 +139,23 @@ func deliverOutgoing(m outgoingMessage) error {
 		// (only write failures, never success toasts) through the caller.
 		return o.OutboxErr
 	}
+	if m.waitFor != "" {
+		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, o.ID, m.recipients[0], m.waitFor, m.waitTimeout, 1*time.Second)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			o.Wait = &waitForResult{Event: "timeout", Stage: m.waitFor, Timeout: m.waitTimeout.String()}
+			o.WaitErr = TimeoutError("%s --wait-for %s timed out after %s%s", m.command, m.waitFor, m.waitTimeout, m.waitTimeoutHint)
+		} else if err != nil {
+			o.Wait = &waitForResult{Event: "error", Stage: m.waitFor, Detail: err.Error()}
+			o.WaitErr = fmt.Errorf("%s --wait-for: %w", m.command, err)
+		} else {
+			o.Wait = &waitForResult{Event: "matched", Stage: m.waitFor, Receipt: &r}
+		}
+	}
 	return printOutgoing(m, o)
 }
 
 // sendOutgoing builds, delivers, and records one authorized message, then
-// arms its clocks and waits as --wait-for asks; it prints nothing. Local
+// arms its clocks; it prints nothing. Local
 // delivery verifies its mailbox authorization last; cross-project delivery
 // re-checks both rosters and never creates peer directories; any routed
 // delivery verifies the source base first. Its error means not delivered,
@@ -288,20 +304,6 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	}
 	o.ClockErr = joinOutcomeErr(followUpErr, newsErr)
 
-	// sendOutgoing never releases admission handles. The owner releases
-	// after deliver and before wait. See waitForReceipt.
-	if m.waitFor != "" {
-		r, err := receipt.WaitForDeliveryRoot(m.deliveryFS, id, m.recipients[0], m.waitFor, m.waitTimeout, 1*time.Second)
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			o.Wait = &waitForResult{Event: "timeout", Stage: m.waitFor, Timeout: m.waitTimeout.String()}
-			o.WaitErr = TimeoutError("%s --wait-for %s timed out after %s%s", m.command, m.waitFor, m.waitTimeout, m.waitTimeoutHint)
-		} else if err != nil {
-			o.Wait = &waitForResult{Event: "error", Stage: m.waitFor, Detail: err.Error()}
-			o.WaitErr = fmt.Errorf("%s --wait-for: %w", m.command, err)
-		} else {
-			o.Wait = &waitForResult{Event: "matched", Stage: m.waitFor, Receipt: &r}
-		}
-	}
 	return o, nil
 }
 
