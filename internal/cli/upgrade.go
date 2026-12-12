@@ -104,6 +104,7 @@ func runUpgrade(args []string, currentVersion string) error {
 		"When amq is installed via Homebrew or Scoop, amq upgrade delegates to the package manager instead of overwriting it; pass -y to run the delegate.",
 		"--all upgrades companion binaries in the raw or resolved executable directory of a direct-install amq, or in ~/.local/bin; a running amq-keepalive or amq-remote is never killed.",
 		"Retire live wakes started by the previous binary before its install directory is removed.",
+		"After an upgrade or skill version change, each live seat gets one passive status per version with its role's steps; repeats send nothing.",
 		"If wake check reports binary_dir_gone, run amq doctor --fix-wake-locks.",
 	)
 	if handled, err := parseFlags(fs, args, usage); err != nil {
@@ -138,7 +139,11 @@ func runUpgrade(args []string, currentVersion string) error {
 			}
 			return fmt.Errorf("%s executable not found; refusing package-manager delegation; install the package manager or repoint amq to a direct install", packageManagerName(kind))
 		}
-		return runManagedUpgradeWithManager(kind, managerPath, *yesFlag, *allFlag)
+		if err := runManagedUpgradeWithManager(kind, managerPath, *yesFlag, *allFlag); err != nil {
+			return err
+		}
+		upgradedVersion, _ := readEmbeddedVersionForUpgrade(resolved)
+		return finishUpgrade(upgradedVersion)
 	}
 
 	destPath, err := selectUpgradeDestinationWithScoopRoots(
@@ -190,7 +195,7 @@ func runUpgrade(args []string, currentVersion string) error {
 				return err
 			}
 		}
-		return reportStaleWakesAfterUpgrade()
+		return finishUpgrade(latest)
 	}
 
 	if err := writeStdoutLine("Upgrading to", latest, "..."); err != nil {
@@ -234,7 +239,7 @@ func runUpgrade(args []string, currentVersion string) error {
 			return err
 		}
 	}
-	return reportStaleWakesAfterUpgrade()
+	return finishUpgrade(latest)
 }
 
 func runManagedUpgradeWithManager(kind update.InstallKind, managerPath string, yes, all bool) error {
@@ -256,7 +261,7 @@ func runManagedUpgradeWithManager(kind update.InstallKind, managerPath string, y
 				return err
 			}
 		}
-		return reportStaleWakesAfterUpgrade()
+		return nil
 	}
 	return fmt.Errorf("%s", remedy)
 }

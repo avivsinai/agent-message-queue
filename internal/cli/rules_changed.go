@@ -1,0 +1,248 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
+	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/presence"
+	"github.com/avivsinai/agent-message-queue/internal/update"
+)
+
+const (
+	rulesChangeStateFile = ".rules-change.json"
+	rulesChangeLockFile  = ".rules-change.lock"
+)
+
+type rulesChangeState struct {
+	Schema  int    `json:"schema"`
+	Version string `json:"version"`
+}
+
+// finishUpgrade reports wake follow-up and tells live seats about the new
+// rules. Notice failures do not turn a completed binary upgrade into a failed
+// upgrade; the next upgrade or SessionStart retries any unrecorded seat.
+func finishUpgrade(version string) error {
+	if err := reportStaleWakesAfterUpgrade(); err != nil {
+		return err
+	}
+	if err := notifyRulesChangedAfterUpgrade(version); err != nil {
+		_ = writeStderr("warning: rules-change notices: %v\n", err)
+	}
+	return nil
+}
+
+func notifyRulesChangedAfterUpgrade(version string) error {
+	root, err := resolveUpgradeDiagnosticRoot()
+	if err != nil || strings.TrimSpace(root) == "" {
+		return err
+	}
+	version = currentRulesVersion(version)
+	if version == "" {
+		return nil
+	}
+	var errs []error
+	for _, candidate := range upgradeDiagnosticRoots(root) {
+		// Every candidate is in the authenticated root's own session tree.
+		if err := notifyLiveSeatsRulesChanged(candidate, "", version, true); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func notifyRulesChangedAtSessionStart(root, me string) {
+	version := currentRulesVersion(cliVersion)
+	if version == "" {
+		return
+	}
+	if err := notifyLiveSeatsRulesChanged(root, me, version, false); err != nil {
+		_ = writeStderr("warning: rules-change notices: %v\n", err)
+	}
+}
+
+// currentRulesVersion uses the newest installed rule bundle. A development
+// binary does not announce versions found in the developer's real home.
+func currentRulesVersion(binaryVersion string) string {
+	version := releaseRulesVersion(binaryVersion)
+	if version == "" {
+		return ""
+	}
+	for _, agent := range []string{"claude", "codex", "grok", "agy"} {
+		candidate := releaseRulesVersion(installedSkillVersion(agent))
+		if candidate == "" {
+			continue
+		}
+		if cmp, ok := update.CompareVersions(version, candidate); ok && cmp < 0 {
+			version = candidate
+		}
+	}
+	return version
+}
+
+func releaseRulesVersion(version string) string {
+	version = update.NormalizeVersion(version)
+	if version == "" || update.IsUnpublishedTestVersion(version) {
+		return ""
+	}
+	if _, ok := update.CompareVersions(version, version); !ok {
+		return ""
+	}
+	return version
+}
+
+// notifyLiveSeatsRulesChanged sends at most one notice per seat per version.
+// include names the session running SessionStart; its hook is live evidence
+// even when its first presence heartbeat has not landed yet.
+func notifyLiveSeatsRulesChanged(root, include, version string, ignoreSessionPin bool) error {
+	version = releaseRulesVersion(version)
+	if version == "" {
+		return nil
+	}
+	seats, err := liveRulesChangeSeats(root, include)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, seat := range seats {
+		if err := notifyRulesChangeSeat(root, seat, version, ignoreSessionPin); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", seat, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func liveRulesChangeSeats(root, include string) ([]string, error) {
+	agents, err := fsq.ListAgents(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(agents)+1)
+	seats := make([]string, 0, len(agents)+1)
+	add := func(handle string, live bool) {
+		if !live || handle == reservedHumanHandle || seen[handle] || fsq.ValidateHandle(handle) != nil {
+			return
+		}
+		seen[handle] = true
+		seats = append(seats, handle)
+	}
+	for _, handle := range agents {
+		p, readErr := presence.Read(root, handle)
+		recent := readErr == nil && recentPresence(p.LastSeen)
+		add(handle, resolvePresenceSource(root, handle, recent) != "")
+	}
+	add(include, true)
+	return seats, nil
+}
+
+func notifyRulesChangeSeat(root, seat, version string, ignoreSessionPin bool) error {
+	return lock.WithExclusiveFileLock(filepath.Join(fsq.AgentBase(root, seat), rulesChangeLockFile), func() error {
+		notified, err := rulesChangeAlreadyNotified(root, seat, version)
+		if err != nil || notified {
+			return err
+		}
+		delivered := false
+		sendErr := sendRulesChangeNotice(root, seat, version, &delivered, ignoreSessionPin)
+		if !delivered {
+			return sendErr
+		}
+		// An outbox error does not undo inbox delivery. Record that delivery
+		// while returning the error, so the next run does not send a duplicate.
+		return errors.Join(sendErr, writeRulesChangeState(root, seat, version))
+	})
+}
+
+func rulesChangeAlreadyNotified(root, seat, version string) (bool, error) {
+	path := filepath.Join(fsq.AgentBase(root, seat), rulesChangeStateFile)
+	data, err := fsq.ReadRegularNoFollowBounded(path, 4096)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var state rulesChangeState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return false, fmt.Errorf("invalid rules-change record: %w", err)
+	}
+	if state.Schema != 1 {
+		return false, fmt.Errorf("invalid rules-change record schema %d", state.Schema)
+	}
+	cmp, ok := update.CompareVersions(state.Version, version)
+	if !ok {
+		return false, fmt.Errorf("invalid rules-change record version %q", state.Version)
+	}
+	// Never re-announce an older release after a downgrade either.
+	return cmp >= 0, nil
+}
+
+func writeRulesChangeState(root, seat, version string) error {
+	data, err := json.Marshal(rulesChangeState{Schema: 1, Version: version})
+	if err != nil {
+		return err
+	}
+	_, err = fsq.WriteStateFile(root, filepath.Join("agents", seat, rulesChangeStateFile), append(data, '\n'), 0o600)
+	return err
+}
+
+func sendRulesChangeNotice(root, seat, version string, delivered *bool, ignoreSessionPin bool) error {
+	contextJSON, err := json.Marshal(map[string]any{"rules_version": version})
+	if err != nil {
+		return err
+	}
+	args := []string{
+		"--root", root,
+		"--me", seat,
+		"--to", seat,
+		"--allow-self",
+		"--kind", format.KindStatus,
+		"--notify", format.NotifyPassive,
+		"--subject", "AMQ rules changed: " + version,
+		"--labels", "rules-changed",
+		"--context", string(contextJSON),
+	}
+	if ignoreSessionPin {
+		// Upgrade discovered this root inside its authenticated session tree.
+		args = append(args, "--ignore-session-pin")
+	}
+	return runSendStep(args, nil, func(message outgoingMessage) error {
+		message.body = rulesChangeSteps(seatRole(root, seat), version)
+		message.silent = true
+		outcome, err := sendOutgoing(message)
+		if err == nil {
+			*delivered = true
+		}
+		return errors.Join(err, outcome.OutboxErr)
+	})
+}
+
+func seatRole(root, seat string) string {
+	record, err := agentidentity.Read(root, seat)
+	if err != nil || record.Launch == nil {
+		return ""
+	}
+	return record.Launch.Role
+}
+
+func rulesChangeSteps(role, version string) string {
+	skills := "your role skill and the amq-cli skill"
+	switch role {
+	case "lead":
+		skills = "the amq-lead and amq-cli skills"
+	case "builder", "coder":
+		skills = "the amq-builder and amq-cli skills"
+	case "reviewer":
+		skills = "the amq-reviewer and amq-cli skills"
+	}
+	return fmt.Sprintf("AMQ %s rules changed. Re-read %s, then run amq doctor. Update any older skill and restart the agent.", version, skills)
+}

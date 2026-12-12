@@ -388,6 +388,11 @@ to their package manager. On Windows, `--all` upgrades only
 `amq-keepalive.exe`. `amq-zap` is not part of `amq upgrade`: rebuild it from
 source.
 
+After an upgrade or upgrade check, AMQ sends one passive status to each live
+seat per rules version. The notice names the role skill to re-read and the
+update and restart steps. A repeated version sends nothing. The next
+SessionStart after a skill-only update also notifies live seats.
+
 Disable upgrade notifications for one command or the environment:
 
 ```sh

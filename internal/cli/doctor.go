@@ -1211,16 +1211,24 @@ func skillChecks() []doctorCheck {
 
 func checkSkill(agent string) doctorCheck {
 	check := doctorCheck{Name: fmt.Sprintf("%s skill", agent)}
-
-	switch agent {
-	case "claude", "codex", "grok", "agy":
-	default:
+	home, _ := os.UserHomeDir()
+	candidates, install, ok := skillCandidates(agent, home)
+	if !ok {
 		check.Status = "warn"
 		check.Message = "unknown agent"
 		return check
 	}
+	return skillCandidatesResult(check, candidates, install)
+}
 
-	home, _ := os.UserHomeDir()
+// skillCandidates returns the skill locations in the order the harness loads
+// them. Both doctor and rules-change notices use this one list.
+func skillCandidates(agent, home string) (candidates []string, install string, ok bool) {
+	switch agent {
+	case "claude", "codex", "grok", "agy":
+	default:
+		return nil, "", false
+	}
 
 	// Candidate skill directories, in priority order. The shared ~/.agents/skills
 	// (and project-local .agents/skills) is where `npx skills add -g` installs,
@@ -1230,22 +1238,34 @@ func checkSkill(agent string) doctorCheck {
 	if agent == "agy" {
 		// agy reads project .agents/skills and ~/.gemini/config/skills only;
 		// it never reads ~/.agy or ~/.agents.
-		candidates := []string{
+		return []string{
 			filepath.Join(".agents", "skills", "amq-cli"),
 			filepath.Join(home, ".gemini", "config", "skills", "amq-cli"),
-		}
-		return skillCandidatesResult(check, candidates,
-			"mkdir -p ~/.gemini/config/skills && cp -R <amq clone>/skills/amq-cli ~/.gemini/config/skills/")
+		}, "mkdir -p ~/.gemini/config/skills && cp -R <amq clone>/skills/amq-cli ~/.gemini/config/skills/", true
 	}
-	candidates := []string{
+	return []string{
 		filepath.Join(agentDir, "skills", "amq-cli"),        // project-local, agent-specific
 		filepath.Join(".agents", "skills", "amq-cli"),       // project-local, shared
 		filepath.Join(home, agentDir, "skills", "amq-cli"),  // user-level, agent-specific
 		filepath.Join(home, ".agents", "skills", "amq-cli"), // user-level, shared (npx skills add -g)
-	}
+	}, "npx skills add avivsinai/agent-message-queue -g -y", true
+}
 
-	return skillCandidatesResult(check, candidates,
-		"npx skills add avivsinai/agent-message-queue -g -y")
+// installedSkillVersion returns the first skill version in the harness's
+// loading order, or an empty string when that harness has no readable skill.
+func installedSkillVersion(agent string) string {
+	home, _ := os.UserHomeDir()
+	candidates, _, ok := skillCandidates(agent, home)
+	if !ok {
+		return ""
+	}
+	for _, dir := range candidates {
+		path := filepath.Join(dir, "SKILL.md")
+		if fileExists(path) {
+			return skillVersion(path)
+		}
+	}
+	return ""
 }
 
 // skillVersion is the version in a SKILL.md frontmatter, or "" when the
