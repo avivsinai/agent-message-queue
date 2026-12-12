@@ -142,7 +142,10 @@ func runUpgrade(args []string, currentVersion string) error {
 		if err := runManagedUpgradeWithManager(kind, managerPath, *yesFlag, *allFlag); err != nil {
 			return err
 		}
-		upgradedVersion, _ := readEmbeddedVersionForUpgrade(resolved)
+		upgradedVersion, err := managedUpgradeRulesVersion()
+		if err != nil {
+			_ = writeStderr("warning: rules-change notices: %v\n", err)
+		}
 		return finishUpgrade(upgradedVersion)
 	}
 
@@ -240,6 +243,18 @@ func runUpgrade(args []string, currentVersion string) error {
 		}
 	}
 	return finishUpgrade(latest)
+}
+
+func managedUpgradeRulesVersion() (string, error) {
+	_, resolved, err := executablePathForUpgrade()
+	if err != nil {
+		return "", fmt.Errorf("resolve upgraded executable: %w", err)
+	}
+	version, err := readEmbeddedVersionForUpgrade(resolved)
+	if err != nil {
+		return "", fmt.Errorf("read upgraded version from %s: %w", resolved, err)
+	}
+	return version, nil
 }
 
 func runManagedUpgradeWithManager(kind update.InstallKind, managerPath string, yes, all bool) error {
