@@ -114,11 +114,16 @@ type Model struct {
 	// openWork records every non-human open todo and review_request obligation
 	// (timed or untimed) so idle-seat and silence checks see active work.
 	openWork []openWorkAsk
+	// mergedReviews records open local review_request obligations whose exact
+	// bound head merged onto the default branch; Check turns them into one
+	// settle line for the requester instead of reviewer nudges or withdrawals.
+	mergedReviews []mergedReviewAsk
 	// obligations is the retained reduction used by Requests and the folded
 	// older-obligation presentation. It never becomes current open work.
-	obligations  map[string][]*thread.Obligation
-	requestedPRs map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
-	reviewedPRs  map[string]amqPRReview // Open PR refs with AMQ review_response observations.
+	obligations   map[string][]*thread.Obligation
+	requestedPRs  map[string]bool        // Linked PR refs with an open AMQ request held by a live seat.
+	openReviewPRs map[string]bool        // Linked PR refs with an open, uncancelled AMQ review request.
+	reviewedPRs   map[string]amqPRReview // Open PR refs with AMQ review_response observations.
 	// UnreachableRequesters groups the asks whose requester project cannot
 	// be reached from this project: not a configured peer, or a peer whose
 	// base root is gone. One record per project, asks newest first. Such an
@@ -132,6 +137,7 @@ type Model struct {
 	// AnsweredDoors holds the task references an answered one-way question
 	// named; the door_without_go rule drops exactly these.
 	AnsweredDoors map[string]bool `json:"-"`
+	withdrawnPRs  map[string]bool
 	// Inbox is what waits on the owner; Needs you counts its items.
 	Inbox Inbox `json:"inbox"`
 	// Decisions are retained decision records, including older and one-way

@@ -593,7 +593,12 @@ face names the last complete reading time instead of mixing the two reads.
 Accounts group under their provider. Current logins list first with their
 active harness home; after a login switch the retained account reads
 `inactive` with its reading age and reset detail. Each account prints its
-key for use under `usage.accounts` in `~/.amq/board.json`. A declared
+key for use under `usage.accounts` in `~/.amq/board.json`. Homes under the
+user's home print as `provider@~/relative`; other homes print as
+`provider@container:<opaque>`. The board falls back to the opaque alias when
+the home-relative form does not round-trip through settings. Both forms are
+accepted and declare the same account without publishing its absolute path.
+A declared
 internal account reports tokens rather than a public-price total. A
 subscription's dollar estimate is explicitly not billed. A session without
 a structural login identity is labeled unattributed instead of being merged
@@ -1077,6 +1082,48 @@ join only within the decision's proved session root, including when one base
 root contains identical IDs from two sessions. A matching reviewed event and
 task are required, and multiple conflicting decisions stay unknown. The
 list contains no message bodies. Text retro does not add these rows.
+
+### Delivery outcomes
+
+Retro JSON includes a versioned `delivery` report. Its `since` and `until`
+bounds select deliveries by their delivered event in `[since, until)`; later
+CI and reviews remain attached to that delivery. Comparison embeds the same
+report in each covered `retro` view. Text names the delivery cohort and its
+row count without printing message evidence. Incomplete history prints
+`unknown (history_reason)` instead of a zero row count.
+
+Each row has the native task ID, delivery event ID, session and seat,
+repository label, canonical `owner/repo` when known, full SHA, size, delivery
+time, and reason codes. A review must have the same base namespace and an
+actual copy in the delivery's session root. Session names must also match
+when both records provide them. Equal `task:<id>` labels and `context.task`
+and a strictly later review timestamp are required. One copied review joins
+only one delivery: canonical scope first, then copies in root/session order.
+A later delivery starts a new review cohort. Identical claims at one
+timestamp, seat, and SHA count once; conflicting same-time SHAs or review
+verdicts stay unknown. Missing or malformed verdicts never become passes.
+Message bodies, native task namespaces, and checkout paths are not included.
+
+`ci` comes only from the published GitHub projection at the same canonical
+repository and full SHA. `SUCCESS`, `FAILURE`, `ERROR`, and `PENDING` remain
+distinct; GitHub `EXPECTED` maps to `PENDING`. `retries` counts extra runs of
+the same check by native run ID and start time. It is null when native IDs or
+the complete check set are unavailable. A failed GitHub read marks cached
+evidence `ci_stale`; a SHA absent from that failed read is `ci_unavailable`,
+not `sha_not_observed`. Other CI reasons include `repo_unavailable`,
+`repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`, `sha_not_observed`,
+`no_checks`, `checks_truncated`, `check_run_id_unavailable`, and
+`ambiguous_checks`.
+
+`review` contains the latest accepted verdict, round, reviewer, timestamp,
+and event IDs. Review reasons include `not_reviewed`, `ambiguous_review`,
+`ambiguous_delivery`, `task_link_unavailable`, and
+`task_namespace_unavailable`. Unknown CI or review objects are JSON null,
+never zero or passing values. Per-seat `ci` and `reviews` coverage objects
+contain `matched`, `total`, and a reason-to-count map. `history_covered`,
+`history_reason`, and each seat's `history_reason` expose incomplete or
+invalid retained history explicitly. This projection does not change the
+Models view or its `cost_per_accepted` rendering.
 
 ### Propose an owner review audit
 
@@ -1606,7 +1653,11 @@ publication directory is inspected by its parent watch. The base queue and
 published named sessions are watched. Overflow or a lost
 watch is logged and uses a sixty-second convergence fallback; it is never
 treated as proof that nothing changed. A slow complete acquisition runs after
-ten quiet minutes. An open page never requests a pass: sources with no local
+ten quiet minutes. On watch passes, the directory check skips only the history
+listing. Both the fast path and the ten-minute reconciliation reuse immutable
+envelopes after admission. An in-place edit to an admitted mailbox file is
+therefore not reread. An inbox rename or newly delivered message changes the
+directory and triggers the normal listing. An open page never requests a pass: sources with no local
 event can appear up to ten minutes older until its Refresh control is used.
 With notifications enabled, minute-timer floor checks
 project held state only: they do not read sources or make the evidence newer.

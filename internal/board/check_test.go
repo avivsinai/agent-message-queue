@@ -1,6 +1,7 @@
 package board
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -1154,6 +1155,24 @@ func TestOwnerWithdrawalClearsSilentSeatFromBoard(t *testing.T) {
 	if err != nil || len(problems) != 1 || problems[0].Kind != ProblemSeatSilentOnWork || !strings.Contains(problems[0].Text, want) || !strings.Contains(problems[0].Text, "amq env --session s1 --me user") {
 		t.Fatalf("pre-withdrawal silent row/action = %+v; %v", problems, err)
 	}
+	// A pile of silent asks gets one dry-run-first owner action rather than
+	// dozens of one-thread remedies.
+	for i, requester := range []string{"alpha", "gamma"} {
+		extra := ask
+		extra.ID = fmt.Sprintf("orphan-%d", i)
+		extra.Key = "/base#" + extra.ID
+		extra.From = requester
+		snap.Messages[extra.Key] = extra
+	}
+	problems, err = Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
+	bulk := "amq thread settle --me user --owed-by beta --all-requesters --reason '<reason>'"
+	if err != nil || len(problems) != 3 || !strings.Contains(problems[0].Text, bulk) || !strings.Contains(problems[0].Text, "(dry run; append --yes to write)") {
+		t.Fatalf("bulk owner withdrawal remedy = %+v; %v", problems, err)
+	}
+	for _, id := range []string{"orphan-0", "orphan-1"} {
+		delete(snap.Messages, "/base#"+id)
+	}
+
 	snap.Messages[withdraw.Key] = withdraw
 	problems, err = Check(snap.ProjectCheck(DefaultConfig(), now, Freshness{}), DefaultConfig(), now)
 	if err != nil {

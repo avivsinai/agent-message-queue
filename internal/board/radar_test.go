@@ -60,6 +60,70 @@ func radarProblemsOf(t *testing.T, kind ProblemKind, m Model) []Problem {
 	return out
 }
 
+func TestRecordedPRWithdrawalSuppressesOnlyThatUnreviewedAlert(t *testing.T) {
+	withdrawn := radarCard("1234567890123456789012345678901234567890", "", "SUCCESS")
+	// PR #2256 kept alerting after its work was explicitly withdrawn.
+	withdrawn.ID = "pr-2256"
+	withdrawn.Items[0].Ref.ID = "github.com/demo/project#2256"
+	withdrawn.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/2256"
+	active := radarCard("abcdefabcdefabcdefabcdefabcdefabcdefabcd", "", "SUCCESS")
+	active.ID = "pr-1966"
+	active.Items[0].Ref.ID = "github.com/demo/project#1966"
+	active.Items[0].Evidence[0].URL = "https://github.com/demo/project/pull/1966"
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-task"}, State: StateDone}
+	withdrawn.Items[0].Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+	opener := requestMessage("withdraw-dispatch", format.KindTodo, "work", "lead", []string{"builder"}, "s1", radarNow.Add(-2*time.Hour))
+	opener.Thread = format.DispatchThreadID("demo-task")
+	opener.Context = map[string]any{format.TaskRefKey: "demo-task"}
+	decision := Message{
+		Key: "/base#withdraw-decision", Namespace: "/base", Session: "s1", ID: "withdraw-decision",
+		Kind: format.KindDecision, From: "lead", To: []string{"builder"}, Thread: opener.Thread,
+		Refs: []string{opener.ID}, Labels: []string{"withdrawn"}, Created: radarNow.Add(-time.Hour).Format(time.RFC3339),
+		Context: map[string]any{
+			format.DispatchFinish:      "withdrawn",
+			format.DispatchPullRequest: "demo/project#2256",
+		},
+	}
+	s := requestSnapshot(opener, decision)
+	s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead}}
+	s.Input.Results = append(s.Input.Results, NamedResult{Name: "github", Result: Result{Status: StatusOK, ObservedAt: radarNow, Items: []Item{withdrawn.Items[0], active.Items[0]}}})
+	obs := NewObligationState()
+	for _, m := range []Model{
+		s.ProjectCheck(DefaultConfig(), radarNow, Freshness{}),
+		s.ProjectCheckWith(DefaultConfig(), radarNow, Freshness{}, obs),
+		s.ProjectCheckWith(DefaultConfig(), radarNow, Freshness{}, obs),
+	} {
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 || !strings.Contains(got[0].Text, "#1966") {
+			t.Fatalf("recorded withdrawal must suppress only PR #2256: %+v", got)
+		}
+		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, m); len(got) != 1 || !strings.Contains(got[0].Text, "#2256") {
+			t.Fatalf("withdrawal must not suppress unrelated PR alerts: %+v", got)
+		}
+	}
+	foreign := decision
+	foreign.FromProject = "other"
+	m := requestSnapshot(opener, foreign).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("foreign-project decision spoofed a local dispatch withdrawal")
+	}
+	assignee := decision
+	assignee.From = "builder"
+	assignee.Labels = []string{"done", "withdrawn"}
+	m = requestSnapshot(opener, assignee).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("assignee decision spoofed a requester/owner withdrawal")
+	}
+	owner := opener
+	owner.From = reservedHuman
+	ownerDecision := decision
+	ownerDecision.From = reservedHuman
+	ownerDecision.Labels = []string{"settled-through"}
+	m = requestSnapshot(owner, ownerDecision).ProjectCheck(DefaultConfig(), radarNow, Freshness{})
+	if !m.withdrawnPRs["demo/project#2256"] {
+		t.Fatal("owner settled-through withdrawal lost its PR identity")
+	}
+}
+
 func TestPRReadyNoticeIsOnePerApprovedHead(t *testing.T) {
 	m := Model{Columns: []ColumnView{{Cards: []Card{radarCard("1234567890123456789012345678901234567890", "APPROVED", "SUCCESS")}}}}
 	got := radarProblemsOf(t, ProblemPRReadyToMerge, m)
@@ -408,7 +472,6 @@ func TestPRNoticesDeduplicatePerHeadAcrossTransientFlickers(t *testing.T) {
 func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 	now := radarNow
 	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
-	headB := "9999999999999999999999999999999999999999"
 
 	buildSnapshot := func(head string, msgs ...Message) Snapshot {
 		s := requestSnapshot(msgs...)
@@ -474,25 +537,6 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			t.Fatalf("later GO on same head fired pr_unreviewed: %+v", got)
 		}
 
-		// Pushing a new head clears the prior head's changes_requested hold and
-		// restores pr_unreviewed for the unreviewed replacement head.
-		mNew := buildSnapshot(headB, req, resp).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mNew); len(got) != 1 {
-			t.Fatalf("new head after changes requested: got=%+v, want 1 pr_green_needs_approval", got)
-		}
-		if got := radarProblemsOf(t, ProblemPRUnreviewed, mNew); len(got) != 1 {
-			t.Fatalf("new head after historical hold: got=%+v, want 1 pr_unreviewed", got)
-		}
-
-		// A review_response with no commit evidence on either message does not
-		// block replacement heads.
-		headless := resp
-		headless.Body = "HOLD until fixed."
-		mHeadless := buildSnapshot(headB, req, headless).ProjectCheck(DefaultConfig(), now, Freshness{})
-		if got := radarProblemsOf(t, ProblemPRGreenNeedsApproval, mHeadless); len(got) != 1 {
-			t.Fatalf("headless hold blocked replacement head: got=%+v, want 1 pr_green_needs_approval", got)
-		}
-
 		// A later review_response with only a progress note (no verdict) does
 		// not clear the same reviewer's hold on the same head, and alone does
 		// not suppress pr_unreviewed.
@@ -507,6 +551,51 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		mNoteOnly := buildSnapshot(headA, req, note).ProjectCheck(DefaultConfig(), now, Freshness{})
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mNoteOnly); len(got) != 1 {
 			t.Fatalf("standalone progress note suppressed pr_unreviewed: got=%+v", got)
+		}
+
+		// agent-message-queue-ha67: a typed transfer retires only the sending
+		// seat's review; it is not evidence that anyone reviewed the head.
+		transfer := note
+		transfer.ID, transfer.Key = "resp-2088-transfer", "s1#resp-2088-transfer"
+		transfer.Body = "Transferred to agy"
+		transfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
+			"verdict": format.ReviewVerdictTransferred, "commit": headA, "transfer_to": "agy",
+		}}
+		mTransferOnly := buildSnapshot(headA, req, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, mTransferOnly); len(got) != 1 {
+			t.Fatalf("standalone typed transfer suppressed pr_unreviewed: got=%+v", got)
+		}
+		for _, messages := range [][]Message{{req, resp, transfer}, {req, transfer, resp}} {
+			mTransferredHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
+			reviewed := mTransferredHold.reviewedPRs["github.com/demo/project#2088"]
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("transferred hold remained review evidence: %+v", reviewed)
+			}
+		}
+		shortHold := resp
+		shortHold.Body = "HOLD on " + headA[:12]
+		for _, messages := range [][]Message{{req, shortHold, transfer}, {req, transfer, shortHold}} {
+			mShortHold := buildSnapshot(headA, messages...).ProjectCheck(DefaultConfig(), now, Freshness{})
+			reviewed := mShortHold.reviewedPRs["github.com/demo/project#2088"]
+			if reviewed.reviewedHead || reviewed.priorHead != nil || len(reviewed.bySeat) != 0 {
+				t.Fatalf("short-head hold survived its full-head transfer: %+v", reviewed)
+			}
+		}
+		oldHeadTransfer := transfer
+		oldHeadTransfer.Context = map[string]any{format.ReviewVerdictKey: map[string]any{
+			"verdict": format.ReviewVerdictTransferred, "commit": "1234567890123456789012345678901234567890", "transfer_to": "agy",
+		}}
+		mOldHeadTransfer := buildSnapshot(headA, req, resp, oldHeadTransfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if reviewed := mOldHeadTransfer.reviewedPRs["github.com/demo/project#2088"]; !reviewed.reviewedHead {
+			t.Fatalf("old-head transfer retired current-head review: %+v", reviewed)
+		}
+		other := resp
+		other.ID, other.Key, other.From = "resp-2088-other", "s1#resp-2088-other", "agy"
+		other.Copies = []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer", "agy"}}}
+		mOtherReview := buildSnapshot(headA, req, other, transfer).ProjectCheck(DefaultConfig(), now, Freshness{})
+		otherReviewed := mOtherReview.reviewedPRs["github.com/demo/project#2088"]
+		if !otherReviewed.reviewedHead || otherReviewed.priorSeat.Handle != "agy" || len(otherReviewed.bySeat) != 1 {
+			t.Fatalf("transfer erased another reviewer's evidence: %+v", otherReviewed)
 		}
 
 		// Explicit leading GO takes precedence over explanatory prose like "no blocking findings".
@@ -552,4 +641,103 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 			t.Fatalf("builder self-response suppressed pr_unreviewed: %+v", got)
 		}
 	})
+}
+
+// agent-message-queue-vvzf: a replacement head returns to its AMQ reviewer;
+// it is not an unreviewed PR and the old verdict does not approve the new head.
+func TestAMQTransferRetiresEarlierHeadInEitherInputOrder(t *testing.T) {
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	seat := Participant{Session: "s1", Handle: "reviewer"}
+	hold := ReviewVerdict{Seat: seat, Commit: headA, Verdict: format.ReviewVerdictHold,
+		Historical: true, Created: radarNow.Add(-2 * time.Hour), ResponseID: "hold"}
+	transfer := ReviewVerdict{Seat: seat, Commit: headA, Verdict: format.ReviewVerdictTransferred,
+		TransferTo: "agy", Historical: true, Created: radarNow.Add(-time.Hour), ResponseID: "transfer"}
+	for _, verdicts := range [][]ReviewVerdict{{hold, transfer}, {transfer, hold}} {
+		card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+		card.ReviewVerdicts = verdicts
+		m := Model{Columns: []ColumnView{{Cards: []Card{card}}}}
+		got := radarProblemsOf(t, ProblemPRUnreviewed, m)
+		if len(got) != 1 || got[0].Handle != "" || !strings.Contains(got[0].Text, "no reviews") {
+			t.Fatalf("transferred earlier-head verdict routed re-review: %+v", got)
+		}
+	}
+}
+
+func TestAMQReviewOnEarlierHeadRequestsReReview(t *testing.T) {
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: radarNow.Add(-time.Hour), ResponseID: "resp-vvzf",
+	}}
+	m := Model{Columns: []ColumnView{{Cards: []Card{card}}}}
+	got := radarProblemsOf(t, ProblemPRUnreviewed, m)
+	if len(got) != 1 || got[0].Handle != "reviewer" || got[0].Session != "s1" ||
+		!strings.Contains(got[0].Text, headB[:10]) || strings.Contains(got[0].Text, "no reviews") {
+		t.Fatalf("replacement head notice = %+v, want one re-review to the earlier reviewer", got)
+	}
+	if len(radarProblemsOf(t, ProblemPRReadyToMerge, m)) != 0 {
+		t.Fatal("an earlier-head AMQ verdict must not make the replacement head merge-ready")
+	}
+}
+func TestOpenAMQReviewRequestSuppressesDuplicateReReview(t *testing.T) {
+	now := radarNow
+	headA := "4d1bfdf2d59a20fe58c9992fba32930c1d722bc5"
+	headB := "1234567890123456789012345678901234567890"
+	card := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s2", Handle: "reviewer"}, Commit: headA,
+		Verdict: format.ReviewVerdictChangesRequested, Historical: true,
+		Created: now.Add(-time.Hour), ResponseID: "resp-old",
+	}}
+	req := requestMessage("req-open-review", format.KindReviewRequest, "Review PR #1965", "builder", []string{"reviewer"}, "s2", now.Add(-30*time.Minute))
+	req.Copies = []MessageCopy{{Root: "/base/s2", Session: "s2", Agents: []string{"builder", "reviewer"}}}
+	pr := card.Items[0]
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-open-review"}, State: StateActive}
+	pr.Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+	s := requestSnapshot(req)
+	s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead, Attachments: []string{req.Key}}}
+	s.Input.Results = []NamedResult{
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}},
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s2", Path: "/base/s2"}}}}},
+	}
+	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	if !m.openReviewPRs["github.com/demo/project#1965"] || len(m.requestedPRs) != 0 {
+		t.Fatalf("request maps: all=%v live=%v", m.openReviewPRs, m.requestedPRs)
+	}
+	if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 0 {
+		t.Fatalf("open request produced duplicate re-review: %+v", got)
+	}
+}
+
+func TestAMQHeadlessResponseDoesNotRequestReReview(t *testing.T) {
+	now := radarNow
+	headB := "1234567890123456789012345678901234567890"
+	req := requestMessage("req-headless", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-time.Hour))
+	resp := Message{
+		Key: "s1#resp-headless", Namespace: "s1", Session: "s1", ID: "resp-headless",
+		Kind: format.KindReviewResponse, From: "reviewer", To: []string{"builder"},
+		Thread: req.Thread, Subject: req.Subject, Refs: []string{req.ID}, Body: "HOLD until fixed.",
+		Created: now.Add(-30 * time.Minute).Format(time.RFC3339),
+		Copies:  []MessageCopy{{Session: "s1", Agents: []string{"builder", "reviewer"}}},
+	}
+	s := requestSnapshot(req, resp)
+	pr := radarCard(headB, "REVIEW_REQUIRED", "SUCCESS").Items[0]
+	pr.Ref.ID = "github.com/demo/project#2088"
+	pr.Evidence[0].URL = "https://github.com/demo/project/pull/2088"
+	bead := Item{Source: "beads", Ref: Ref{Kind: RefBead, ID: "demo-headless"}, State: StateActive}
+	pr.Relations = []Relation{{Kind: RelationSameWork, To: bead.Ref, Basis: "pr_trailer"}}
+	s.Tasks = map[string]Task{"task": {ID: "task", Authority: "beads", Fact: bead}}
+	s.Input.Results = []NamedResult{
+		{Name: "github", Result: Result{Status: StatusOK, ObservedAt: now, Items: []Item{pr}}},
+		{Name: "amq", Result: Result{Status: StatusOK, ObservedAt: now, AMQ: &AMQContext{Sessions: []SessionInfo{{Name: "s1", Path: "/base/s1"}}}}},
+	}
+	m := s.ProjectCheck(DefaultConfig(), now, Freshness{})
+	got := radarProblemsOf(t, ProblemPRUnreviewed, m)
+	if len(got) != 1 || got[0].Handle != "" || !strings.Contains(got[0].Text, "no reviews") {
+		t.Fatalf("headless response = %+v, want no prior-review attribution", got)
+	}
 }

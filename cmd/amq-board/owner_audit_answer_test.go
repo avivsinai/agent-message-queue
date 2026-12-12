@@ -39,6 +39,7 @@ func (f *answerFixture) ownerAuditDecisionContext() map[string]any {
 }
 
 func TestOwnerAuditBrowserAnswerIsOneTypedDecision(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	payload, _ := json.Marshal(map[string]any{"action": "answer", "item": "$ITEM", "context": f.ownerAuditDecisionContext()})
 	if got := f.serve(f.request(string(payload))); got.Code != http.StatusOK {
@@ -69,6 +70,7 @@ func TestOwnerAuditBrowserAnswerIsOneTypedDecision(t *testing.T) {
 }
 
 func TestOwnerAuditBrowserDropsUnknownDecisionFields(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	context := f.ownerAuditDecisionContext()
 	context["note"] = "browser supplied text must not reach the owner decision"
@@ -96,6 +98,7 @@ func TestOwnerAuditBrowserDropsUnknownDecisionFields(t *testing.T) {
 }
 
 func TestOwnerAuditDeclineClosesWithTypedLabels(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	if got := f.serve(f.request(`{"action":"answer","item":"$ITEM","disposition":"declined"}`)); got.Code != http.StatusOK {
 		t.Fatalf("decline response = %d: %s", got.Code, got.Body.String())
@@ -115,6 +118,7 @@ func TestOwnerAuditDeclineClosesWithTypedLabels(t *testing.T) {
 }
 
 func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name        string
 		disposition string
@@ -163,6 +167,7 @@ func TestOwnerAuditRejectsWrongFindingRefs(t *testing.T) {
 }
 
 func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	state, err := f.store.ReadContext(t.Context())
 	if err != nil {
@@ -208,6 +213,7 @@ func TestOwnerAuditRefusesAgentSessionEnvironment(t *testing.T) {
 }
 
 func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	page := httptest.NewRecorder()
 	f.handler.ServeHTTP(page, httptest.NewRequest(http.MethodGet, "http://"+actionHost+"/read/", nil))
@@ -260,6 +266,7 @@ func TestOwnerAuditHTMLHasOneChoiceGroupPerFinding(t *testing.T) {
 
 // Review #2168 F4: a coder cannot open an owner audit for the session lead.
 func TestOwnerAuditRefusesCoderQuestion(t *testing.T) {
+	t.Parallel()
 	var coderKey string
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit", func(f *answerFixture) {
 		document := ownerAuditTestDocument()
@@ -292,6 +299,7 @@ func TestOwnerAuditRefusesCoderQuestion(t *testing.T) {
 }
 
 func TestOwnerAuditRejectsDuplicateFindingKeys(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit")
 	raw := `{"action":"answer","item":"$ITEM","context":{"event":"review_disposition","version":1,"task":"job","reviewed_event":"event","dispositions":[{"index":0,"index":1,"disposition":"agree"},{"index":1,"disposition":"false_alarm"}]}}`
 	if got := f.serve(f.request(raw)); got.Code != http.StatusBadRequest {
@@ -301,6 +309,7 @@ func TestOwnerAuditRejectsDuplicateFindingKeys(t *testing.T) {
 
 // Review #2168: a question cannot link or answer a review from another session.
 func TestOwnerAuditRefusesCrossSessionReview(t *testing.T) {
+	t.Parallel()
 	var crossKey, foreignID string
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit", func(f *answerFixture) {
 		f.run("session", "create", "foreign")
@@ -343,6 +352,7 @@ func TestOwnerAuditRefusesCrossSessionReview(t *testing.T) {
 
 // Review #2168: audit context without its label stays an ordinary question.
 func TestOwnerAuditContextRequiresLabel(t *testing.T) {
+	t.Parallel()
 	f := newAnswerFixtureMode(t, buildAnswerCLI(t), "", false, false, "owner_audit", func(f *answerFixture) {
 		document := ownerAuditTestDocument()
 		document.Batch.ReviewedEvent = f.reviewedEvent

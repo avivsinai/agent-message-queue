@@ -533,6 +533,102 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	return stdout.buf, nil
 }
 
+// RunStream streams stdout of one command up to maxOut bytes into consume
+// without buffering the full output in memory. On overflow or cancellation the
+// whole process group is killed, matching RunLimited.
+func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, maxOut int, consume func(io.Reader) error) error {
+	parentCtx := ctx
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	program := argv[0]
+	if program == "amq" && r.amqExe != "" {
+		program = r.amqExe
+	}
+	cmd := exec.CommandContext(ctx, program, argv[1:]...)
+	cmd.Dir = dir
+	cmd.Stdin = r.stdin
+	if argv[0] == "amq" && r.amqEnv != nil {
+		cmd.Env = append([]string(nil), r.amqEnv...)
+	}
+	if r.ghToken != "" && argv[0] == "gh" {
+		cmd.Env = append(os.Environ(), "GH_TOKEN="+r.ghToken)
+	}
+	if argv[0] == "git" {
+		cmd.Env = append(os.Environ(), "LC_ALL=C")
+	}
+	pipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	var stderr tailBuffer
+	cmd.Stderr = &stderr
+	killProcessGroupOnCancel(cmd)
+	cmd.WaitDelay = pipeCloseDelay
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	lr := &limitReader{r: pipe, max: maxOut, overflow: cancel}
+	consumeErr := consume(lr)
+	cancelledByConsume := false
+	if consumeErr != nil {
+		cancelledByConsume = true
+		cancel()
+	} else {
+		_, _ = io.Copy(io.Discard, lr)
+	}
+	waitErr := cmd.Wait()
+	if lr.over {
+		return fmt.Errorf("%s: output over %d bytes", argv[0], maxOut)
+	}
+	if waitErr != nil {
+		if ctxErr := parentCtx.Err(); ctxErr != nil {
+			return fmt.Errorf("%s: %w", argv[0], ctxErr)
+		}
+		if !cancelledByConsume || (cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0) {
+			if len(stderr.buf) == 0 {
+				return waitErr
+			}
+			lines := strings.Split(strings.TrimSpace(string(stderr.buf)), "\n")
+			if msg := strings.TrimSpace(lines[len(lines)-1]); msg != "" {
+				message := fmt.Errorf("%s: %s", argv[0], strings.TrimPrefix(msg, argv[0]+": "))
+				if argv[0] == "amq" && cmd.ProcessState != nil && cmd.ProcessState.ExitCode() > 0 {
+					return exitcode.WithExitCode(cmd.ProcessState.ExitCode(), message)
+				}
+				return message
+			}
+			return fmt.Errorf("%s: %w", argv[0], waitErr)
+		}
+		return consumeErr
+	}
+	return consumeErr
+}
+
+var errStreamOverflow = errors.New("stream output overflow")
+
+type limitReader struct {
+	r        io.Reader
+	max      int
+	read     int
+	over     bool
+	overflow func()
+}
+
+func (l *limitReader) Read(p []byte) (int, error) {
+	if l.over {
+		return 0, errStreamOverflow
+	}
+	n, err := l.r.Read(p)
+	if n > 0 {
+		l.read += n
+		if l.read > l.max {
+			l.over = true
+			l.overflow()
+			return 0, errStreamOverflow
+		}
+	}
+	return n, err
+}
+
 // limitBuffer keeps up to max bytes. The first write past max marks it over
 // and calls overflow; later writes are discarded so the writer never blocks.
 type limitBuffer struct {

@@ -67,7 +67,9 @@ run_case() {
   [[ "$(wc -l <"$case_dir/state/npx.log" | tr -d ' ')" == "1" ]] ||
     fail "$name did not call skild publish exactly once"
   if [[ -n "$expected_curl_calls" ]]; then
-    [[ "$(wc -l <"$case_dir/state/curl.log" | tr -d ' ')" == "$expected_curl_calls" ]] ||
+    curl_calls=0
+    [[ ! -f "$case_dir/state/curl.log" ]] || curl_calls="$(wc -l <"$case_dir/state/curl.log" | tr -d ' ')"
+    [[ "$curl_calls" == "$expected_curl_calls" ]] ||
       fail "$name made an unexpected number of registry calls"
   fi
 }
@@ -86,10 +88,20 @@ mkdir -p "$FAKE_STATE_DIR"
 printf '%q ' "$@" >>"$FAKE_STATE_DIR/npx.log"
 printf '\n' >>"$FAKE_STATE_DIR/npx.log"
 case "$FAKE_PUBLISH_MODE" in
-  fresh) echo "published" ;;
+  fresh)
+    echo '- Publishing @avivsinai/amq-spec@0.57.0...' >&2
+    echo '{"ok":true,"name":"@avivsinai/amq-spec","version":"0.57.0","integrity":"sha256:test"}'
+    ;;
+  unconfirmed)
+    echo '{"ok":true,"status":"pending"}'
+    ;;
+  multiple)
+    echo '{"ok":true,"status":"pending"}'
+    echo '{"ok":true,"name":"@avivsinai/amq-spec","version":"0.57.0","integrity":"sha256:test"}'
+    ;;
   exists)
-    echo "Publish failed (409)"
-    echo '{"ok":false,"error":"Version already exists."}'
+    echo "Publish failed (409)" >&2
+    echo '{"ok":false,"error":"Version already exists."}' >&2
     exit 1
     ;;
   *) echo "unexpected publish failure" >&2; exit 1 ;;
@@ -238,7 +250,20 @@ run_case fresh fresh fresh success "" 3
 # The unscoped v0.250.0 publish failed when the registry omitted its publisher handle.
 grep -Fq -- '--name @avivsinai/amq-spec ' "$TEST_ROOT/fresh/state/npx.log" ||
   fail "publish did not specify the canonical skill name"
+grep -Fq -- '--registry https://registry.test ' "$TEST_ROOT/fresh/state/npx.log" ||
+  fail "publish did not use the verification registry base"
+grep -Fq 'Publishing @avivsinai/amq-spec@0.57.0 to https://registry.test' "$TEST_ROOT/fresh/stdout" ||
+  fail "publish did not print its registry base"
 run_case version_exists exists exists success "" 3
+# Live run 48819715366 hid the registry body and verified an unconfirmed publish.
+run_case unconfirmed_publish delayed-visibility unconfirmed failure "" 0
+grep -Fq '{"ok":true,"status":"pending"}' "$TEST_ROOT/unconfirmed_publish/stdout" ||
+  fail "unconfirmed publish hid the registry response"
+grep -Fq 'publish did not report a stored version' "$TEST_ROOT/unconfirmed_publish/stderr" ||
+  fail "unconfirmed publish did not fail before verification"
+run_case multiple_responses delayed-visibility multiple failure "" 0
+grep -Fq 'publish did not report a stored version' "$TEST_ROOT/multiple_responses/stderr" ||
+  fail "multiple publish responses did not fail before verification"
 run_case wrong_alias_409 wrong-alias exists failure "" 2
 run_case wrong_conflict_409 wrong-conflict exists failure spec 2
 run_case target_has_other_alias target-alias exists failure spec 4

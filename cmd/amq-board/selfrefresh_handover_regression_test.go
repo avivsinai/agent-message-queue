@@ -38,6 +38,7 @@ import (
 // one descriptor. The test name describes the behavior; the
 // intermediate peer probe lived at a different name with the same body.
 func TestInheritedListenerDescriptorOwnerIsRetiredAfterAdoption(t *testing.T) {
+	t.Parallel()
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -85,6 +86,7 @@ func TestInheritedListenerDescriptorOwnerIsRetiredAfterAdoption(t *testing.T) {
 // netpoll epoll/eventfd handles on Linux); asserting on listening socket
 // descriptors with unowned raw FDs isolates real listener leaks.
 func TestInheritedListenerTwoSurvivingHandsDoNotGrowFDCount(t *testing.T) {
+	t.Parallel()
 	before := openListenerDescriptors(t)
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

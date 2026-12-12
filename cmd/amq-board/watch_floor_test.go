@@ -7,6 +7,7 @@ import (
 )
 
 func TestQuietFloorTicksUseHeldRoute(t *testing.T) {
+	t.Parallel()
 	run, _ := watchFixture(t)
 	var routeCalls int
 	run.env.Run = execRunner{amqExe: "/nonexistent-fixture", amqValidate: func(context.Context) error { routeCalls++; return nil }}
