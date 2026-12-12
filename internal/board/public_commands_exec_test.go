@@ -353,11 +353,9 @@ func newPublicExecProject(t *testing.T, exe string, sessions ...string) publicEx
 	t.Helper()
 	dir := t.TempDir()
 	base := filepath.Join(dir, ".agent-mail")
-	p := publicExecProject{dir: dir, base: base, binDir: t.TempDir()}
-	wrapper := "#!/bin/sh\nexec '" + strings.ReplaceAll(exe, "'", "'\\''") + "' \"$@\"\n"
-	if err := os.WriteFile(filepath.Join(p.binDir, "amq"), []byte(wrapper), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	// CI 48923585558: a concurrent fork could inherit a wrapper's open
+	// write descriptor and cause ETXTBSY. The shared amq is already built.
+	p := publicExecProject{dir: dir, base: base, binDir: filepath.Dir(exe)}
 	p.amq(t, "init", "--root", base, "--agents", "builder,lead,reviewer,user,worker")
 	if err := os.WriteFile(filepath.Join(dir, ".amqrc"), []byte(`{"root":".agent-mail"}`), 0o600); err != nil {
 		t.Fatal(err)
