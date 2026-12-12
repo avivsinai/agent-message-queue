@@ -3,6 +3,7 @@ package launch
 import (
 	"context"
 	"fmt"
+	"os/exec"
 	"strings"
 	"testing"
 )
@@ -18,6 +19,7 @@ func consultantIdentityTestAgents(root string) []AgentPlan {
 }
 
 func TestTmuxConsultantSessionCleanupDoesNotKillPrefixSibling(t *testing.T) {
+	missingSession := exec.Command("/bin/sh", "-c", "exit 1").Run()
 	root := tmuxTestRoot(t, "collab-lead", "collab-consultant-1")
 	backend := NewTmuxBackend("")
 	backend.terminalSize = func() (int, int, error) { return 240, 60, nil }
@@ -26,7 +28,7 @@ func TestTmuxConsultantSessionCleanupDoesNotKillPrefixSibling(t *testing.T) {
 	backend.run = func(_ context.Context, args ...string) (string, error) {
 		switch args[0] {
 		case "has-session":
-			return "", fmt.Errorf("missing session")
+			return "", missingSession
 		case "new-session":
 			for i, arg := range args {
 				if arg == "-s" {
@@ -56,6 +58,29 @@ func TestTmuxConsultantSessionCleanupDoesNotKillPrefixSibling(t *testing.T) {
 	_, err := backend.createSessionLayout(request, detect, PlacementPreview{Effective: placement, Supported: true})
 	if err == nil || !ownKilled || !prefixSiblingAlive {
 		t.Fatalf("cleanup err=%v ownKilled=%t prefixSiblingAlive=%t target name=%q", err, ownKilled, prefixSiblingAlive, name)
+	}
+}
+
+func TestTmuxConsultantAttemptIdentityFailureCreatesNoWindow(t *testing.T) {
+	root := tmuxTestRoot(t, "collab-lead", "collab-consultant-1")
+	backend := NewTmuxBackend("")
+	backend.getenv = func(string) string { return "/private/tmux" }
+	backend.attemptSuffix = func() (string, error) { return "", fmt.Errorf("injected attempt identity failure") }
+	backend.run = func(_ context.Context, args ...string) (string, error) {
+		if args[0] == "new-window" || args[0] == "split-window" {
+			t.Fatalf("attempt identity failure created a terminal resource: %v", args)
+		}
+		if strings.Contains(strings.Join(args, " "), "#{window_width}") {
+			return "240", nil
+		}
+		return "$1", nil
+	}
+	placement := Placement{Target: PlacementTargetNewWindow, Layout: PlacementLayoutMain, Consultant: true, ConsultantNs: []int{1}}
+	request := CreateRequest{ProjectRoot: root.Base(), Session: "collab", Plan: Plan{Version: PlanVersion, Agents: consultantIdentityTestAgents(root.Base())}, AMQPath: "amq", Root: root, Placement: &placement}
+	detect := DetectResult{Profile: TmuxProfile(), HostIdentity: "host", InstanceIdentity: "instance"}
+	_, err := backend.createNewWindowLayout(request, detect, PlacementPreview{Effective: placement, Supported: true})
+	if err == nil || !strings.Contains(err.Error(), "injected attempt identity failure") {
+		t.Fatalf("attempt identity error = %v", err)
 	}
 }
 
@@ -90,6 +115,8 @@ func TestTmuxConsultantRetryDoesNotCollideWithCrashedAttemptWindow(t *testing.T)
 			}
 			windows[name] = "@1"
 			return "@1" + tmuxFieldSeparator + "%1", nil
+		case "split-window":
+			return "%2", nil
 		case "rename-window":
 			if args[len(args)-2] != "@1" {
 				t.Fatalf("rename did not use the exact new window ID: %v", args)
