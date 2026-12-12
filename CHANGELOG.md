@@ -8,6 +8,14 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.260.1](https://github.com/avivsinai/agent-message-queue/compare/v0.260.0...v0.260.1) (2026-12-12)
+
+
+### Bug Fixes
+
+* **board:** do not report board_stale on a floor notification read timeout ([#2309](https://github.com/avivsinai/agent-message-queue/issues/2309)) ([297a669](https://github.com/avivsinai/agent-message-queue/commit/297a669be7461327dfe8bb00e6e9976e330efad4))
+* **board:** keep project paths out of bead actions ([#2317](https://github.com/avivsinai/agent-message-queue/issues/2317)) ([0f6b895](https://github.com/avivsinai/agent-message-queue/commit/0f6b895aff6dd0d4833236fa4d97d74a897db43e))
+
 ## [0.260.0](https://github.com/avivsinai/agent-message-queue/compare/v0.259.0...v0.260.0) (2026-12-12)
 
 
