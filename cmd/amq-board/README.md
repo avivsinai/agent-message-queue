@@ -1116,9 +1116,12 @@ distinct; GitHub `EXPECTED` maps to `PENDING`. `retries` counts extra runs of
 the same check by native run ID and start time. It is null when native IDs or
 the complete check set are unavailable. A failed GitHub read marks cached
 evidence `ci_stale`; a SHA absent from that failed read is `ci_unavailable`,
-not `sha_not_observed`. Other CI reasons include `repo_unavailable`,
-`repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`, `sha_not_observed`,
-`no_checks`, `checks_truncated`, `check_run_id_unavailable`, and
+not `sha_not_observed`. Legacy deliveries without a recorded repository or an
+active seat declaration use `repo_not_declared`; a declaration outside its
+recorded team interval uses `repo_history_missing`. Team read failures remain
+distinct as `team_record_unavailable` and `team_record_unreadable`. Other CI
+reasons include `repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`,
+`sha_not_observed`, `no_checks`, `checks_truncated`, `check_run_id_unavailable`, and
 `ambiguous_checks`.
 
 `review` contains the latest accepted verdict, round, reviewer, timestamp,
