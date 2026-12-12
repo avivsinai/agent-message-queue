@@ -38,7 +38,10 @@ import (
 // one descriptor. The test name describes the behavior; the
 // intermediate peer probe lived at a different name with the same body.
 func TestInheritedListenerDescriptorOwnerIsRetiredAfterAdoption(t *testing.T) {
-	t.Parallel()
+	// Serial: this probes a specific raw descriptor number (original.Fd()) and
+	// asserts EBADF after close. Under t.Parallel a sibling test could reuse
+	// that descriptor number, so F_GETFD would succeed and the test would
+	// report a false leak. Process-wide descriptor numbers are shared state.
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +89,11 @@ func TestInheritedListenerDescriptorOwnerIsRetiredAfterAdoption(t *testing.T) {
 // netpoll epoll/eventfd handles on Linux); asserting on listening socket
 // descriptors with unowned raw FDs isolates real listener leaks.
 func TestInheritedListenerTwoSurvivingHandsDoNotGrowFDCount(t *testing.T) {
-	t.Parallel()
+	// Serial (CI run 48949586634): this snapshots the process-wide listening
+	// descriptor set before and after and asserts it is unchanged. Under
+	// t.Parallel sibling tests open and close listeners concurrently, so the
+	// before/after sets differ spuriously. The process FD table is shared
+	// state, so this test cannot run in parallel.
 	before := openListenerDescriptors(t)
 	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
