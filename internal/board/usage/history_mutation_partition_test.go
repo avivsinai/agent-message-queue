@@ -17,7 +17,7 @@ type review2363Store struct {
 func (s *review2363Store) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
 	s.loads++
 	if s.loads == 7 {
-		if err := s.HistoryPersistence.SetAsideRecord(s.victim); err != nil {
+		if err := s.SetAsideRecord(s.victim); err != nil {
 			panic(err)
 		}
 	}
