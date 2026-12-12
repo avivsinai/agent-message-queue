@@ -8,6 +8,26 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.259.0](https://github.com/avivsinai/agent-message-queue/compare/v0.258.0...v0.259.0) (2026-12-12)
+
+
+### Features
+
+* **board:** alert lead on repeated review rounds ([#2310](https://github.com/avivsinai/agent-message-queue/issues/2310)) ([68d8fa2](https://github.com/avivsinai/agent-message-queue/commit/68d8fa20775e3816f3e839b106af9d238151a2a1))
+
+
+### Bug Fixes
+
+* **board:** publish fixed reasons instead of raw errors ([#2314](https://github.com/avivsinai/agent-message-queue/issues/2314)) ([6f45689](https://github.com/avivsinai/agent-message-queue/commit/6f456893812ae14b92c482d457dcbf43469e524f))
+* **cli:** wait for a new Pi seat before its first wake ([#2316](https://github.com/avivsinai/agent-message-queue/issues/2316)) ([cf5578d](https://github.com/avivsinai/agent-message-queue/commit/cf5578ddbbe79b0331724b00d9760f733c1dde9f))
+* **remote:** look up an unconfirmed Buzz reply before telling the agent ([6187cf4](https://github.com/avivsinai/agent-message-queue/commit/6187cf4407c0a21582f82df27214798ca10b6fb7))
+
+
+### Performance Improvements
+
+* **board:** buffer HTML template output ([#2312](https://github.com/avivsinai/agent-message-queue/issues/2312)) ([84f1a35](https://github.com/avivsinai/agent-message-queue/commit/84f1a35d7e03aa04a0cfbb11e88bb39d878e8ce5))
+* **board:** keep live watch memory under 60 MiB steady and 100 MiB peak ([#2318](https://github.com/avivsinai/agent-message-queue/issues/2318)) ([827f75c](https://github.com/avivsinai/agent-message-queue/commit/827f75c05f18fc9cdb9c5828df10713f9f5ae0fe))
+
 ## [0.258.0](https://github.com/avivsinai/agent-message-queue/compare/v0.257.0...v0.258.0) (2026-12-12)
 
 
