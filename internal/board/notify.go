@@ -599,6 +599,13 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			}
 			failures = retryModelErrors(ctx, plan, report.Model, problems, failures)
 		}
+		if plan.Obligations != nil {
+			for incident := range plan.Obligations.readinessRefusals {
+				if !active[incident] {
+					delete(plan.Obligations.readinessRefusals, incident)
+				}
+			}
+		}
 		if canPrune {
 			changed := false
 			retainedSilence := openSilentRequests(report.Model)
@@ -730,7 +737,9 @@ func confirmReadinessHead(ctx context.Context, plan NotifyPlan, m Model, problem
 	if plan.Obligations.readinessRefusals == nil {
 		plan.Obligations.readinessRefusals = map[string]readinessRefusal{}
 	}
-	observation := fmt.Sprintf("%d/%s/%s", m.Generation, m.PublishedAt.UTC().Format(time.RFC3339Nano), m.GeneratedAt.UTC().Format(time.RFC3339Nano))
+	// GeneratedAt is the projection clock, not source evidence: it advances
+	// even when a quiet pass reads identical source data.
+	observation := fmt.Sprintf("%d/%s", m.Generation, m.PublishedAt.UTC().Format(time.RFC3339Nano))
 	now := plan.Now()
 	previous, refused := plan.Obligations.readinessRefusals[problem.Incident()]
 	if refused && previous.observation == observation && now.Sub(previous.at) < readinessNegativeProbeInterval {

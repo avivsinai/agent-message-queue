@@ -1679,6 +1679,8 @@ func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
 			}
 			notify := func() {
 				t.Helper()
+				// Projection time is not source evidence and must not bypass backoff.
+				model.GeneratedAt = now
 				report := Notify(context.Background(), plan)
 				if report.Err != nil || report.NoticeErr != nil {
 					t.Fatalf("notify: err=%v noticeErr=%v", report.Err, report.NoticeErr)
@@ -1739,6 +1741,15 @@ func TestWithheldReadinessDoesNotRetainUnrelatedIncident(t *testing.T) {
 	}
 	if len(r.calls) != 2 {
 		t.Fatalf("reopened PR was suppressed after absence during stale PR: %d sends", len(r.calls))
+	}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model {
+		return Model{Generation: 2, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+	}
+	if report := Notify(context.Background(), plan); report.Err != nil || report.NoticeErr != nil {
+		t.Fatalf("empty projection: err=%v noticeErr=%v", report.Err, report.NoticeErr)
+	}
+	if len(plan.Obligations.readinessRefusals) != 0 {
+		t.Fatalf("disappeared incidents retained refusals: %+v", plan.Obligations.readinessRefusals)
 	}
 }
 
