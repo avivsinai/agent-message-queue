@@ -19,6 +19,10 @@ const (
 	ManagedSessionEnv     = "AMQ_MANAGED_SESSION"
 )
 
+// AgentSessionMarkers is the single marker set used by detection and test
+// cleanup. It is internal to this module; callers must treat it as read-only.
+var AgentSessionMarkers = [...]string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, ClaudeChildSessionEnv, AIAgentEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
+
 func InAgentSession() bool {
 	return markedAgentEnvironment(os.Getenv)
 }
@@ -41,7 +45,7 @@ func InAgentEnvironment(environment []string) bool {
 }
 
 func markedAgentEnvironment(getenv func(string) string) bool {
-	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, ClaudeChildSessionEnv, AIAgentEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv} {
+	for _, name := range AgentSessionMarkers {
 		if strings.TrimSpace(getenv(name)) != "" {
 			return true
 		}
