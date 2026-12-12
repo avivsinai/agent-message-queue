@@ -129,10 +129,10 @@ func submitAnswer(ctx context.Context, store board.Store, env board.Env, state b
 	if err != nil || route.Root != delivery.root || route.Session != delivery.session || route.Me != thread.HumanHandle {
 		return refuse("owner mailbox route changed")
 	}
-	runner := pinned.Run.(execRunner)
-	if err := ownerproof.GuardWrite(delivery.root, thread.HumanHandle, runner.amqEnv); err != nil {
+	if err := ownerproof.GuardWrite(delivery.root, thread.HumanHandle); err != nil {
 		return refuse("Restart the board from the service or an owner terminal")
 	}
+	runner := pinned.Run.(execRunner)
 	switch q.Action {
 	case "answer":
 		if err := source.CheckQuestionOpen(ctx, pinned, store.BaseRoot, delivery.question); err != nil {
