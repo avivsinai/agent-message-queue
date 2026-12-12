@@ -95,6 +95,19 @@ func TestAgentConfigFileWritesAsk(t *testing.T) {
 	}
 }
 
+func TestConfigPathNormalizationUsesUnicodeSimpleFold(t *testing.T) {
+	for _, tc := range []struct{ input, want string }{
+		{"ſ", "s"},
+		{"K", "k"},
+		{"k", "k"},
+		{"\u212a", "k"},
+	} {
+		if got := normalizeConfigPath(tc.input); got != tc.want {
+			t.Errorf("normalizeConfigPath(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
 func TestGitConfigWriteRequiresAnUnambiguousPath(t *testing.T) {
 	facts := actionFacts("")
 	facts.ToolName = "Write"

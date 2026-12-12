@@ -243,9 +243,11 @@ paths ask. Git paths include `.git/config`, `.git/config.worktree`,
 configurations under `.git/worktrees`, `.gitconfig`, and `.config/git/config`.
 Agent paths are `.claude/settings*.json` and `.codex/config.toml` directly in
 those directories. Absolute, project-relative, and Windows path forms are
-covered. Missing or ambiguous targets are denied. The path check is not a
-general filesystem sandbox; other filesystem indirection remains subject to
-harness and OS permissions.
+covered. Missing or ambiguous targets are denied. Only `Edit` and `Write`
+tool calls are covered: shell writes such as `sed -i`, redirection, `tee`,
+`cp`, `mv`, and `ln -s` are out of scope. The path check does not resolve
+symlinks and is not a general filesystem sandbox; other filesystem
+indirection remains subject to harness and OS permissions.
 
 ## Default rules
 
@@ -261,7 +263,8 @@ conflicting explicit methods ask. `gh alias set` and `gh alias import`, and
 top-level `gh` commands ask for the same reason. Matching releases, tag pushes, forced
 pushes, protected/default-branch pushes, pushes to a non-owned remote, remote
 branch deletion, and deletion outside the working tree ask too. Forced
-worktree removal and `git clean` with force plus `-d` or `-x` ask. Recognized
+worktree removal asks. `git clean` with `-d`, `-x`, or `-X` asks unless a
+dry-run flag is present; force is not required. Recognized
 Slack/Discord/webhook and external-message tools ask.
 
 An ordinary origin push to the current non-default, non-protected branch is

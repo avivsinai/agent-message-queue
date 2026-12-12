@@ -546,7 +546,7 @@ func forge(words []string) []match {
 	}
 	verbIndex := 2
 repoFlags:
-	for unit == "gh" && noun == "pr" && verbIndex < len(words) {
+	for (unit == "gh" && noun == "pr" || unit == "glab" && noun == "mr") && verbIndex < len(words) {
 		word := words[verbIndex]
 		switch {
 		case word == "-R" || word == "--repo":
@@ -704,30 +704,34 @@ func gitLocalDeletes(command gitCommand) []match {
 			if word == "--" {
 				break
 			}
-			if word == "--force" || strings.HasPrefix(word, "-f") && !strings.HasPrefix(word, "--") {
+			if longOption(word, "--force") || strings.HasPrefix(word, "-f") && !strings.HasPrefix(word, "--") {
 				return []match{{"worktree_remove_force", "git worktree remove"}}
 			}
 		}
 	case "clean":
-		if forcedClean(command.args) {
-			return []match{{"clean_force", "git clean"}}
+		if destructiveClean(command.args) {
+			return []match{{"clean_destructive", "git clean"}}
 		}
 	}
 	return nil
 }
 
-func forcedClean(args []string) bool {
-	force, directoriesOrIgnored := false, false
+func longOption(word, option string) bool {
+	return len(word) >= 3 && strings.HasPrefix(option, word)
+}
+
+func destructiveClean(args []string) bool {
+	destructive, dryRun := false, false
 	for index := 0; index < len(args); index++ {
 		word := args[index]
 		if word == "--" {
 			break
 		}
-		if word == "--force" {
-			force = true
+		if longOption(word, "--dry-run") {
+			dryRun = true
 			continue
 		}
-		if word == "--exclude" {
+		if longOption(word, "--exclude") {
 			if index+1 < len(args) {
 				index++
 			}
@@ -739,10 +743,10 @@ func forcedClean(args []string) bool {
 	short:
 		for offset := 1; offset < len(word); offset++ {
 			switch word[offset] {
-			case 'f':
-				force = true
-			case 'd', 'x':
-				directoriesOrIgnored = true
+			case 'n':
+				dryRun = true
+			case 'd', 'x', 'X':
+				destructive = true
 			case 'e':
 				if offset+1 == len(word) && index+1 < len(args) {
 					index++
@@ -751,7 +755,7 @@ func forcedClean(args []string) bool {
 			}
 		}
 	}
-	return force && directoriesOrIgnored
+	return destructive && !dryRun
 }
 
 func gitRoutingChanges(command gitCommand) []match {
@@ -1008,17 +1012,47 @@ func protectedConfigWrite(facts Facts) (string, error) {
 	if path == "" {
 		path = input.Path
 	}
-	if path == "" || strings.TrimSpace(path) != path || strings.ContainsRune(path, '\x00') {
+	if path == "" || strings.ContainsRune(path, '\x00') {
 		return "", errors.New("Edit/Write tool_input requires one valid file path")
 	}
-	path = strings.ToLower(filepath.ToSlash(filepath.Clean(strings.ReplaceAll(path, "\\", "/"))))
+	rawPath := path
+	path = normalizeConfigPath(path)
 	if gitConfigPath(path) {
 		return "repository_routing_change", nil
 	}
 	if agentConfigPath(path) {
 		return "agent_config_change", nil
 	}
+	if strings.TrimSpace(rawPath) != rawPath {
+		return "", errors.New("Edit/Write tool_input requires one valid file path")
+	}
 	return "", nil
+}
+
+func normalizeConfigPath(path string) string {
+	path = filepath.ToSlash(filepath.Clean(strings.ReplaceAll(path, "\\", "/")))
+	parts := strings.Split(path, "/")
+	for index, part := range parts {
+		stream := 0
+		if index == 0 && len(part) >= 2 && part[1] == ':' {
+			stream = 2
+		}
+		if offset := strings.IndexRune(part[stream:], ':'); offset >= 0 {
+			part = part[:stream+offset]
+		}
+		parts[index] = strings.TrimRight(part, ". ")
+	}
+	return strings.Map(foldConfigRune, strings.Join(parts, "/"))
+}
+
+func foldConfigRune(value rune) rune {
+	smallest := value
+	for folded := unicode.SimpleFold(value); folded != value; folded = unicode.SimpleFold(folded) {
+		if folded < smallest {
+			smallest = folded
+		}
+	}
+	return unicode.ToLower(smallest)
 }
 
 func gitConfigPath(path string) bool {
