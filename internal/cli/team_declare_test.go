@@ -492,9 +492,19 @@ func TestTeamDeclareRefusesLiveBindingAndAgentOwnerOverride(t *testing.T) {
 	}
 }
 
+func teamDeclarePlainTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(testRealHome, "team-declare-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return dir
+}
+
 func TestTeamDeclareRepoFallbackRequiresExplicitRepo(t *testing.T) {
 	fixture := newTeamDeclareFixture(t)
-	plain := t.TempDir()
+	plain := teamDeclarePlainTempDir(t)
 	fixture.publish(t, "director", "claude", "lead", "opus", plain)
 	_, err := runDeclaredTeam(t, []string{"--lead", "director=opus", "alpha"})
 	if err == nil || !strings.Contains(err.Error(), "use --repo") {
@@ -566,7 +576,7 @@ func TestTeamDeclareUsesMainRepositoryForLinkedWorktree(t *testing.T) {
 }
 
 func TestDeclaredMainWorktreeResolvesReportedSymlink(t *testing.T) {
-	root := t.TempDir()
+	root := teamDeclarePlainTempDir(t)
 	real := filepath.Join(root, "real")
 	if err := os.Mkdir(real, 0o700); err != nil {
 		t.Fatal(err)
