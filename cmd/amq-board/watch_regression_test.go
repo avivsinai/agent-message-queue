@@ -65,7 +65,7 @@ func TestFirstFloorCheckFollowsTheFirstAcquisition(t *testing.T) {
 	newState := state
 	newState.Generation = 2
 	first := make(chan int, 1)
-	s.floor = &floorNotifier{report: func(_ context.Context, state board.Snapshot, _ error, _ bool) (board.NotifyReport, error) {
+	s.floor = &floorNotifier{report: func(_ context.Context, state board.Snapshot, _ error, _, _ bool) (board.NotifyReport, error) {
 		select {
 		case first <- int(state.Generation):
 		default:
@@ -87,6 +87,45 @@ func TestFirstFloorCheckFollowsTheFirstAcquisition(t *testing.T) {
 }
 
 // rqu8: the first floor tick after sleep used stale seat and source observations.
+func TestPendingAcquisitionSuppressesReadinessOnHeldPreMergeSnapshot(t *testing.T) {
+	t.Parallel()
+	s, state := newWatchFixture(t, nil)
+	now := time.Date(2026, 12, 12, 8, 0, 0, 0, time.UTC)
+	s.now = func() time.Time { return now }
+	s.run.held = state
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var readiness []bool
+	s.floor = &floorNotifier{report: func(_ context.Context, _ board.Snapshot, _ error, _, includeReadiness bool) (board.NotifyReport, error) {
+		readiness = append(readiness, includeReadiness)
+		if len(readiness) == 3 {
+			cancel()
+		}
+		return board.NotifyReport{Evaluated: true}, nil
+	}}
+	s.acquire = func(context.Context) (board.Snapshot, error) { return state, nil }
+	s.timer = func(time.Duration) (<-chan time.Time, func()) {
+		switch len(readiness) {
+		case 1:
+			// The delivery event queues acquisition after the pre-merge read.
+			// The floor is due before that acquisition.
+			s.timing = watchTiming{pending: true, debounceUntil: now.Add(watchFloorGap + watchDebounce), lastEventPass: now.Add(watchFloorGap)}
+			now = now.Add(watchFloorGap)
+		case 2:
+			now = now.Add(watchEventGap)
+		default:
+			return make(chan time.Time), func() {}
+		}
+		tick := make(chan time.Time, 1)
+		tick <- now
+		return tick, func() {}
+	}
+	s.await(ctx)
+	if !slices.Equal(readiness, []bool{true, false, true}) {
+		t.Fatalf("floor readiness flags = %v, want fresh, pending-suppressed, fresh", readiness)
+	}
+}
+
 func TestFloorReacquiresAfterGapAndRetriesNextMinute(t *testing.T) {
 	t.Parallel()
 	s, state := newWatchFixture(t, nil)
@@ -102,7 +141,7 @@ func TestFloorReacquiresAfterGapAndRetriesNextMinute(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var deferred []bool
-	s.floor = &floorNotifier{report: func(_ context.Context, _ board.Snapshot, _ error, afterGap bool) (board.NotifyReport, error) {
+	s.floor = &floorNotifier{report: func(_ context.Context, _ board.Snapshot, _ error, afterGap, _ bool) (board.NotifyReport, error) {
 		deferred = append(deferred, afterGap)
 		return board.NotifyReport{Evaluated: true}, nil
 	}}

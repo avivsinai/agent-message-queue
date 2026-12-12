@@ -110,6 +110,15 @@ func (r *amqPRReview) projectEvidence() {
 	}
 }
 
+func (r amqPRReview) goApproved() bool {
+	for _, v := range r.bySeat {
+		if v.verdict == format.ReviewVerdictGo {
+			return true
+		}
+	}
+	return false
+}
+
 func (r amqPRReview) changesRequested() bool {
 	for _, v := range r.bySeat {
 		if v.verdict == format.ReviewVerdictChangesRequested || v.verdict == format.ReviewVerdictHold {

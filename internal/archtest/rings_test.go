@@ -37,7 +37,7 @@ var layerMembers = map[string]string{
 		internal/remote/outbox internal/remote/pi internal/remote/protocol internal/remote/registry
 		internal/remote/requests internal/remote/sender internal/remote/sharestate
 		internal/remote/turn internal/selfupgrade internal/semver internal/sessionguard
-		internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
+		internal/ownerproof internal/terminalrelay internal/update internal/usagecache internal/usageformat/codexrpc
 		internal/remote/adoption
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
 		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock

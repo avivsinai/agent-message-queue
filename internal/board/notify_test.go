@@ -1364,6 +1364,32 @@ func TestNotifySeatModelErrorSummarizesOpenRequests(t *testing.T) {
 }
 
 // agent-message-queue-vvzf: re-review notices reach the reviewer, not only Lead.
+func TestNotifySuppressesReadinessDuringPendingSourceRefresh(t *testing.T) {
+	store := noticeStore(t)
+	plan, r := noticeTestPlan(t, store)
+	plan.Recipients = []string{"lead"}
+	head := "1234567890123456789012345678901234567890"
+	card := radarCard(head, "REVIEW_REQUIRED", "SUCCESS")
+	card.ReviewVerdicts = []ReviewVerdict{{
+		Seat: Participant{Session: "s1", Handle: "reviewer"}, Commit: head,
+		Verdict: format.ReviewVerdictGo, Created: radarNow.Add(-time.Minute), ResponseID: "go-pre-merge",
+	}}
+	model := Model{Generation: 1, Schema: Schema, PublishedAt: radarNow, GeneratedAt: radarNow,
+		Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
+	plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
+	plan.Now = func() time.Time { return radarNow }
+	plan.SuppressPRReadiness = true
+	report := Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 0 {
+		t.Fatalf("pending refresh sent stale readiness: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+	plan.SuppressPRReadiness = false
+	report = Notify(context.Background(), plan)
+	if report.Err != nil || report.NoticeErr != nil || len(r.calls) != 1 || !strings.Contains(r.calls[0].body, "AMQ-approved") {
+		t.Fatalf("fresh readiness delivery: calls=%+v err=%v noticeErr=%v", r.calls, report.Err, report.NoticeErr)
+	}
+}
+
 func TestNotifyAMQRereviewGoesToEarlierReviewer(t *testing.T) {
 	store := noticeStore(t)
 	plan, r := noticeTestPlan(t, store)

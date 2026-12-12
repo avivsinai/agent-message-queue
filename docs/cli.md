@@ -301,7 +301,8 @@ Cross-session example:
 Receipt example:
   amq send --to codex --body "please review" --wait-for drained --wait-timeout 60s
 
-A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
+Owner writes require an unpinned owner terminal outside an agent session.
+The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"
@@ -744,7 +745,7 @@ Finds the original message, sets to/thread/refs automatically.
 Cross-session replies are routed via reply_to header.
 A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.
 To follow up on a sent cross-session message, use amq send --session instead.
-A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.
+Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.
 
 --id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID
 matches more than one stored message, the command fails with a general error (exit 1) naming both

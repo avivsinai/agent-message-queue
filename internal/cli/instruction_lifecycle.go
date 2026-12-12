@@ -9,7 +9,6 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/instruction"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -30,13 +29,6 @@ func actorInstructionFlags(common *commonFlags) error {
 	}
 	common.Me = me
 	return guardReservedOwnerHandle(me)
-}
-
-func guardUnpinnedOwnerInstructionTerminal() error {
-	if sessionguard.InAgentSession() {
-		return ContextMismatchError("instruction owner mutations require an unpinned owner terminal outside an agent session")
-	}
-	return nil
 }
 
 func validateOrdinaryMessageContext(context map[string]any) error {
@@ -169,11 +161,8 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 	channel := instruction.ChannelAgentSession
 	if common.Me == thread.HumanHandle {
 		channel = instruction.ChannelOwnerTerminal
-		if err := guardUnpinnedOwnerInstructionTerminal(); err != nil {
-			return err
-		}
 	}
-	_, root, err := openInstructionRoot(common, "instruction "+operation, session, ignorePin)
+	rootPath, root, err := openInstructionRoot(common, "instruction "+operation, session, ignorePin)
 	if err != nil {
 		return err
 	}
@@ -210,6 +199,11 @@ func runInstructionAction(common *commonFlags, session string, ignorePin bool, o
 		Actor: common.Me, Channel: channel, InstructionID: id, ExpectedID: expected,
 		InstructionSHA256: digest, State: state, Kind: kind, Assignee: assignee, SuccessorID: successor,
 		MessageID: actionID, Created: now, Reason: reason}
+	if common.Me == thread.HumanHandle {
+		if err := guardOwnerProofWrite(rootPath, common.Me); err != nil {
+			return err
+		}
+	}
 	record, lifecycle, err := instruction.Apply(root, action)
 	if errors.Is(err, instruction.ErrNotFound) {
 		return NotFoundError("%v", err)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 )
 
 const exitModelsGateNotDue = 3
@@ -42,7 +43,7 @@ func runModels(args []string) int {
 	state, _, cfg, fresh, err := readPublishedSnapshot(ctx)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board models:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	return modelsPublishedAt(opts, state, cfg, fresh, time.Now(), func(state board.Snapshot, since, until time.Time) (board.ModelHistory, error) {
 		return state.ModelHistory(since, until)

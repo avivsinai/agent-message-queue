@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"encoding/json"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -86,74 +85,46 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var permissionOut, permissionErr bytes.Buffer
-	stderrReader, stderrWriter, err := os.Pipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	oldStderr := os.Stderr
-	os.Stderr = stderrWriter
-	stderrDone := make(chan struct{})
-	go func() {
-		_, _ = io.Copy(&permissionErr, stderrReader)
-		close(stderrDone)
-	}()
+	var permissionOut bytes.Buffer
 	ended := make(chan int, 1)
 	go func() {
-		code := claudeSubcommand([]string{"permission-hook"}, strings.NewReader(string(permission)), &permissionOut)
-		_ = stderrWriter.Close()
-		os.Stderr = oldStderr
-		ended <- code
+		ended <- claudeSubcommand([]string{"permission-hook"}, strings.NewReader(string(permission)), &permissionOut)
 	}()
-	stderrText := func(wait bool) string {
-		if wait {
-			<-stderrDone
-		} else {
-			select {
-			case <-stderrDone:
-			default:
-				return "hook still running"
-			}
-		}
-		return permissionErr.String()
-	}
 	var request dialog.Request
-	for deadline := time.Now().Add(5 * time.Second); ; {
+	publishTimer := time.NewTimer(hookWaitBudget(t))
+	defer publishTimer.Stop()
+	publishPoll := time.NewTicker(5 * time.Millisecond)
+	defer publishPoll.Stop()
+	for published := false; !published; {
 		select {
 		case code := <-ended:
-			t.Fatalf("permission hook ended before publishing: exit=%d stdout=%q stderr=%q", code, permissionOut.String(), stderrText(true))
-		default:
+			t.Fatalf("permission hook ended before publishing: exit=%d stdout=%q", code, permissionOut.String())
+		case <-publishPoll.C:
+			requests, err := dialog.Requests(dir)
+			if err == nil && len(requests) == 1 {
+				request = requests[0]
+				published = true
+			}
+		case <-publishTimer.C:
+			requests, err := dialog.Requests(dir)
+			t.Fatalf("no permission dialog: %v; requests=%d", err, len(requests))
 		}
-		requests, err := dialog.Requests(dir)
-		if err == nil && len(requests) == 1 {
-			request = requests[0]
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("no permission dialog: %v; stdout=%q stderr=%q", err, permissionOut.String(), stderrText(false))
-		}
-		time.Sleep(5 * time.Millisecond)
 	}
 	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
 		t.Fatal(err)
 	}
-	wait := 5 * time.Second
-	if deadline, ok := t.Deadline(); ok {
-		if remaining := time.Until(deadline) - time.Second; remaining > wait {
-			wait = min(remaining, 30*time.Second)
-		}
-	}
+	wait := hookWaitBudget(t)
 	timer := time.NewTimer(wait)
 	defer timer.Stop()
 	select {
 	case code := <-ended:
 		if code != 0 {
-			t.Fatalf("permission exit = %d; stdout=%q stderr=%q", code, permissionOut.String(), stderrText(true))
+			t.Fatalf("permission exit = %d; stdout=%q", code, permissionOut.String())
 		}
 	case <-timer.C:
 		open, requestErr := dialog.Requests(dir)
 		_, _, recorded, resolved, stateErr := dialog.Lookup(dir, request.ID)
-		t.Fatalf("permission hook did not end within %s after the Buzz answer; open=%d answer=%+v resolution=%+v requests_error=%v state_error=%v",
+		t.Fatalf("permission hook did not end within %s after the owner answer; open=%d answer=%+v resolution=%+v requests_error=%v state_error=%v",
 			wait, len(open), recorded, resolved, requestErr, stateErr)
 	}
 	var answer struct {
@@ -228,6 +199,19 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	if bytes.Contains(raw, []byte("gh pr merge 42")) {
 		t.Fatal("raw command entered approval audit state")
 	}
+}
+
+// CI run 48951916608: a loaded macOS runner exceeded the fixed five-second
+// cutoff before the in-process hook published its dialog. The dialog is the
+// readiness event; use the test's own deadline for scheduling delay.
+func hookWaitBudget(t *testing.T) time.Duration {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		if remaining := time.Until(deadline) - time.Second; remaining > 5*time.Second {
+			return min(remaining, 30*time.Second)
+		}
+	}
+	return 5 * time.Second
 }
 
 func TestGateNoPromptApprovalCannotBeLedgerCreated(t *testing.T) {

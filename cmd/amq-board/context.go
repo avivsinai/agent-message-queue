@@ -17,6 +17,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
+	"github.com/avivsinai/agent-message-queue/internal/route"
 )
 
 type boardContext struct {
@@ -109,15 +110,19 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 	if !ok {
 		return board.Store{}, env, errors.New("board context requires the production command runner")
 	}
+	environ := runner.amqEnv
+	if environ == nil {
+		environ = os.Environ()
+	}
+	initialEnviron := append([]string(nil), environ...)
+	if err := verifyWorkingDirProject(env.Dir, initialEnviron, selectRoute, initial); err != nil {
+		return board.Store{}, env, err
+	}
 	if !runner.actorCaptured {
 		runner.initialActor = initial.Me
 		runner.actorCaptured = true
 	}
 	pin := map[string]string{"AM_ROOT": initial.Root, "AM_ROOT_ID": initial.RootID, "AM_BASE_ROOT": initial.BaseRoot, "AM_BASE_ROOT_ID": initial.BaseRootID, "AM_SESSION": initial.Session, "AM_ME": initial.Me}
-	environ := runner.amqEnv
-	if environ == nil {
-		environ = os.Environ()
-	}
 	runner.amqEnv = []string{}
 	for _, entry := range environ {
 		key, _, _ := strings.Cut(entry, "=")
@@ -131,6 +136,9 @@ func resolveBoardSelection(ctx context.Context, env board.Env, selectRoute board
 	pinned := env
 	pinned.Run = runner
 	validate := func(ctx context.Context) error {
+		if err := verifyWorkingDirProject(env.Dir, initialEnviron, selectRoute, initial); err != nil {
+			return err
+		}
 		// The original resolver detects a changed project route. The pinned resolver
 		// separately checks the identities on disk rather than trusting stored IDs.
 		for _, route := range []struct {
@@ -192,4 +200,164 @@ func boardHostID(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("board host identity: %w", err)
 	}
 	return identity, nil
+}
+
+const pinMismatchRemedy = "unset AM_ROOT AM_ROOT_ID AM_BASE_ROOT AM_BASE_ROOT_ID AM_SESSION AM_ME or cd to the pinned project"
+
+// verifyWorkingDirProject refuses to mix local project discovery in env.Dir
+// with an ambient AM_ROOT/AM_BASE_ROOT pin pointing at a different project.
+// The main checkout and its linked Git worktrees share one project and remain allowed.
+func verifyWorkingDirProject(envDir string, environ []string, selectRoute boardSelection, initial boardContext) error {
+	if selectRoute.root != "" || strings.TrimSpace(envDir) == "" {
+		return nil
+	}
+	if envLookup(environ, "AM_ROOT") == "" && envLookup(environ, "AM_BASE_ROOT") == "" {
+		return nil
+	}
+	absDir, err := filepath.Abs(envDir)
+	if err != nil {
+		return err
+	}
+	walker := route.Walker{}
+	pinnedBase := initial.BaseRoot
+	pinnedProjectDir := filepath.Dir(pinnedBase)
+	if rc, err := walker.FindAmqrcForRoot(pinnedBase); err == nil && rc.Dir != "" {
+		pinnedProjectDir = rc.Dir
+	}
+
+	cwdTop, cwdCommon, cwdInGit := gitCommonDir(walker, absDir)
+	_, pinnedCommon, pinnedInGit := gitCommonDir(walker, pinnedProjectDir)
+	sameGit := cwdInGit && pinnedInGit && cwdCommon != "" && pinnedCommon != "" &&
+		walker.RelateTrees(cwdCommon, pinnedCommon) == route.TreeRelationSame
+
+	localBase, err := localProjectBaseRoot(walker, absDir)
+	if err != nil {
+		return exitcode.ContextMismatchError("cannot verify working directory %s against pinned AM_BASE_ROOT %s: %v; %s", absDir, pinnedBase, err, pinMismatchRemedy)
+	}
+	if localBase != "" {
+		if walker.RelateTrees(localBase, pinnedBase) == route.TreeRelationSame {
+			return nil
+		}
+		if sameGit {
+			if _, statErr := os.Lstat(localBase); errors.Is(statErr, os.ErrNotExist) {
+				return nil
+			}
+		}
+		return exitcode.ContextMismatchError("working directory %s resolves to project root %s, which differs from pinned AM_BASE_ROOT %s; %s", absDir, localBase, pinnedBase, pinMismatchRemedy)
+	}
+
+	if cwdInGit {
+		if sameGit {
+			return nil
+		}
+		if pinnedInGit {
+			cwdRoot := cwdTop
+			if cwdCommon != "" {
+				if mainBase, mainErr := localProjectBaseRoot(walker, filepath.Dir(cwdCommon)); mainErr == nil && mainBase != "" {
+					cwdRoot = mainBase
+				}
+			}
+			return exitcode.ContextMismatchError("working directory %s belongs to git project %s, which differs from pinned AM_BASE_ROOT %s; %s", absDir, cwdRoot, pinnedBase, pinMismatchRemedy)
+		}
+	}
+
+	if beadsDir, ok := walker.FindRootInParents(absDir, ".beads"); ok {
+		beadsProject := filepath.Dir(beadsDir)
+		if walker.RelateTrees(beadsProject, pinnedProjectDir) != route.TreeRelationSame {
+			return exitcode.ContextMismatchError("working directory %s resolves to tracker project %s, which differs from pinned AM_BASE_ROOT %s; %s", absDir, beadsProject, pinnedBase, pinMismatchRemedy)
+		}
+	}
+	return nil
+}
+
+func envLookup(environ []string, name string) string {
+	prefix := name + "="
+	value := ""
+	for _, entry := range environ {
+		if strings.HasPrefix(entry, prefix) {
+			value = strings.TrimSpace(entry[len(prefix):])
+		}
+	}
+	return value
+}
+
+func localProjectBaseRoot(walker route.Walker, dir string) (string, error) {
+	rc, err := walker.FindAmqrc(dir)
+	if err == nil {
+		if root := strings.TrimSpace(rc.Config.Root); root != "" {
+			if !filepath.IsAbs(root) {
+				root = filepath.Join(rc.Dir, root)
+			}
+			return filepath.Clean(root), nil
+		}
+	} else if !errors.Is(err, route.ErrAmqrcNotFound) {
+		return "", err
+	}
+	if found, ok := walker.FindRootInParents(dir, route.DefaultRootName); ok {
+		return found, nil
+	}
+	return "", nil
+}
+
+// gitCommonDir resolves the enclosing Git worktree root and shared .git
+// common directory without spawning a subprocess.
+func gitCommonDir(walker route.Walker, dir string) (top, common string, ok bool) {
+	top, inside := walker.GitBoundary(dir)
+	if !inside {
+		return "", "", false
+	}
+	dotGit := filepath.Join(top, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return top, top, true
+		}
+		return top, "", true
+	}
+	if info.IsDir() {
+		return top, dotGit, true
+	}
+	if !info.Mode().IsRegular() || info.Size() > 4096 {
+		return top, "", true
+	}
+	raw, err := os.ReadFile(dotGit)
+	if err != nil {
+		return top, "", true
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(raw)), "\n")
+	if !strings.HasPrefix(line, "gitdir:") {
+		return top, "", true
+	}
+	gitDir := strings.TrimSpace(strings.TrimPrefix(line, "gitdir:"))
+	if gitDir == "" {
+		return top, "", true
+	}
+	if !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(top, gitDir)
+	}
+	gitDir = filepath.Clean(gitDir)
+	commonPath := filepath.Join(gitDir, "commondir")
+	cInfo, err := os.Lstat(commonPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return top, gitDir, true
+		}
+		return top, "", true
+	}
+	if !cInfo.Mode().IsRegular() || cInfo.Size() > 4096 {
+		return top, "", true
+	}
+	cRaw, err := os.ReadFile(commonPath)
+	if err != nil {
+		return top, "", true
+	}
+	rel, _, _ := strings.Cut(strings.TrimSpace(string(cRaw)), "\n")
+	rel = strings.TrimSpace(rel)
+	if rel == "" {
+		return top, "", true
+	}
+	if !filepath.IsAbs(rel) {
+		rel = filepath.Join(gitDir, rel)
+	}
+	return top, filepath.Clean(rel), true
 }

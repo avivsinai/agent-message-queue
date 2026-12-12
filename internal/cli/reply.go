@@ -54,7 +54,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 		"Cross-session replies are routed via reply_to header.",
 		"A host/agent sender routes through the pinned bridge for the next exchange; local-only routing and clock flags are refused.",
 		"To follow up on a sent cross-session message, use amq send --session instead.",
-		"A seat pinned by AM_ME cannot use --me user; use an unpinned owner terminal.",
+		"Owner replies require an unpinned owner terminal outside an agent session, including replies that use an exact option label.",
 		"",
 		"--id also resolves bridged messages by their header ID (stored under a transfer filename). If the ID",
 		"matches more than one stored message, the command fails with a general error (exit 1) naming both",
@@ -84,6 +84,11 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	}
 	if err := guardPinnedSourceContext("reply", root, false, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
 	}
 	noteActingHandle(root, me)
 
@@ -127,7 +132,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validateTaskEvent(context, labels); err != nil {
 		return UsageError("%v", err)
 	}
-	if err := validateOwnerReviewDisposition(context, kind, common.Me); err != nil {
+	if err := validateOwnerReviewDisposition(context, kind, common.Me, root); err != nil {
 		return err
 	}
 	if err := validateDecisionContext(context); err != nil {
