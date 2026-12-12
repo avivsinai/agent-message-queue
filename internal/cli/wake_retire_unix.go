@@ -130,6 +130,12 @@ func retireWakeIfGeneration(root, me string, requested wakeTarget, ifGeneration 
 	return retireWakeIfGenerationContext(context.Background(), root, me, requested, ifGeneration)
 }
 
+func wakeRetireLiveGuardOptions() wakeGuardOptions {
+	options := wakeGuardExistingNoWait
+	options.retryTimeout = wakeProcessExitTimeout
+	return options
+}
+
 func retireWakeIfGenerationContext(ctx context.Context, root, me string, requested wakeTarget, ifGeneration string) (wakeRetireResult, error) {
 	result := wakeRetireResult{
 		Status: "refused",
@@ -168,15 +174,18 @@ func retireWakeIfGenerationContext(ctx context.Context, root, me string, request
 		return refuse("wake agent directory disappeared before retirement")
 	}
 	defer func() { _ = agentDir.Close() }()
-	// Retirement is one bounded stop operation. Let a concurrent lifecycle
-	// transition finish within the cooperative-stop budget instead of imposing
-	// a separate 500 ms refusal before the stop can begin.
-	guardOptions := wakeGuardOptions{noWait: true, retryTimeout: wakeProcessExitTimeout}
+	// Retirement may contend with a concurrent lifecycle transition. Bound the
+	// initial acquisition with the cooperative-stop budget, preserving the
+	// existing-only rule for a live wake and any shorter caller deadline. The
+	// cooperative stop and its reacquisition retain their own established bounds.
+	bootstrapGuardOptions := wakeGuardNoWait
+	bootstrapGuardOptions.retryTimeout = wakeProcessExitTimeout
+	liveGuardOptions := wakeRetireLiveGuardOptions()
 	if inspection.Status == wakeLockStale ||
 		(inspection.Status == wakeLockValid && inspection.Lock.WakeMode == wakeTargetInjectVia) {
 		guardMissing, guardProbeErr := wakeRetireLifecycleGuardMissingAt(agentDir)
 		if guardProbeErr == nil && guardMissing {
-			guardOpts, guardErr := wakeGuardOptionsForContext(ctx, guardOptions)
+			guardOpts, guardErr := wakeGuardOptionsForContext(ctx, bootstrapGuardOptions)
 			if guardErr != nil {
 				return refuseErr(guardErr)
 			}
@@ -198,7 +207,7 @@ func retireWakeIfGenerationContext(ctx context.Context, root, me string, request
 			return refuse("live raw wake retirement is owned by its terminal or supervisor")
 		}
 
-		guardOpts, guardErr := wakeGuardOptionsForContext(ctx, guardOptions)
+		guardOpts, guardErr := wakeGuardOptionsForContext(ctx, liveGuardOptions)
 		if guardErr != nil {
 			return refuseErr(guardErr)
 		}

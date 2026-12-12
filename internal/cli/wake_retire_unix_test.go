@@ -40,6 +40,33 @@ func matchingRetireWakeProcess(pid int, root, me, injector string) wakeProcessIn
 	}
 }
 
+func TestRetireWakeLiveGuardRequiresAnExistingLifecycleGuard(t *testing.T) {
+	root := secureTempDirForTest(t)
+	injector := writeExecutableForTest(t, "injector")
+	_, lockPath := installRetireWakeFixture(t, root, "codex", injector, nil, 4242)
+	if err := os.Remove(filepath.Join(filepath.Dir(lockPath), wakeLifecycleGuardFileName)); err != nil {
+		t.Fatalf("remove lifecycle guard: %v", err)
+	}
+	agentDir, err := openExistingCoopWakeAgentDir(root, "codex")
+	if err != nil || agentDir == nil {
+		t.Fatalf("open fixture agent directory: %v", err)
+	}
+	defer func() { _ = agentDir.Close() }()
+	options := wakeRetireLiveGuardOptions()
+	if !options.existing {
+		t.Fatal("live retirement must not recreate a disappeared lifecycle guard")
+	}
+	if err := withWakeLifecycleGuardInDir(agentDir, options, func(int) error {
+		t.Fatal("absent lifecycle guard admitted live retirement")
+		return nil
+	}); err == nil {
+		t.Fatal("absent lifecycle guard must refuse live retirement")
+	}
+	if _, err := os.Stat(filepath.Join(fsq.AgentBase(root, "codex"), wakeLifecycleGuardFileName)); !os.IsNotExist(err) {
+		t.Fatalf("live retirement created a lifecycle guard: %v", err)
+	}
+}
+
 func TestRetireWakeRefusesDifferentInjectTarget(t *testing.T) {
 	const wakePID = 4242
 	root := secureTempDirForTest(t)
