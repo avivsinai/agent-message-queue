@@ -90,7 +90,9 @@ func TestProbeRelativeRootStoresRelativePath(t *testing.T) {
 	}
 	m, _, _ := LoadMarker("q")
 	t.Logf("root_path=%q", m.RootPath)
-	if _, err := Admit(filepath.Join(dir, "q")); err != nil {
+	h, err := Admit(filepath.Join(dir, "q"))
+	defer h.Release()
+	if err != nil {
 		t.Errorf("BUG: absolute admission after relative slot add: %v", err)
 	}
 }

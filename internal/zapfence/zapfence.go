@@ -65,60 +65,41 @@ func SessionChildName(name string) bool {
 	return true
 }
 
-// treeID is a lightweight dev+ino pair used to key the hold registry.
-type treeID struct {
-	dev uint64
-	ino uint64
-}
-
-// registry tracks which family bases this process holds admission for.
+// Each admission pins its directory until release. A removed directory's
+// inode cannot be reused to authorize a different queue while it is pinned.
 var registry = struct {
 	sync.Mutex
-	holds map[treeID]int
-}{holds: make(map[treeID]int)}
+	holds map[*os.File]os.FileInfo
+}{holds: make(map[*os.File]os.FileInfo)}
 
-// Hold records that this process holds admission for the family base
-// containing root. It is called by zapgate.Admit after the gate check.
-func Hold(root string) {
-	base := FamilyBase(root)
-	id, err := statID(base)
-	if err != nil {
-		return
-	}
+// Hold records a verified open directory for one admission or writer lease.
+func Hold(base *os.File, info os.FileInfo) {
 	registry.Lock()
-	registry.holds[id]++
+	registry.holds[base] = info
 	registry.Unlock()
 }
 
-// Drop releases one hold on the family base containing root.
-func Drop(root string) {
-	base := FamilyBase(root)
-	id, err := statID(base)
-	if err != nil {
-		return
-	}
+// Drop forgets the exact admission without resolving the path again.
+func Drop(base *os.File) {
 	registry.Lock()
-	if registry.holds[id] > 0 {
-		registry.holds[id]--
-		if registry.holds[id] == 0 {
-			delete(registry.holds, id)
-		}
-	}
+	delete(registry.holds, base)
 	registry.Unlock()
+	_ = base.Close()
 }
 
-// held reports whether this process holds admission for the family base
-// containing root.
 func held(root string) bool {
-	base := FamilyBase(root)
-	id, err := statID(base)
+	info, err := os.Stat(root)
 	if err != nil {
 		return false
 	}
 	registry.Lock()
-	n := registry.holds[id]
-	registry.Unlock()
-	return n > 0
+	defer registry.Unlock()
+	for _, pinned := range registry.holds {
+		if os.SameFile(info, pinned) {
+			return true
+		}
+	}
+	return false
 }
 
 // Guard pins unregistered writes against registration until the last durable step.
@@ -135,7 +116,7 @@ func Guard(root string) (func(), error) {
 	}
 	marker := filepath.Join(meta, "zap-binding")
 	if _, err := os.Lstat(marker); err == nil {
-		return requireHold(root)
+		return requireHold(base)
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -155,7 +136,7 @@ func Guard(root string) (func(), error) {
 		return nil, err
 	}
 	release()
-	return requireHold(root)
+	return requireHold(base)
 }
 
 func noRelease() {}

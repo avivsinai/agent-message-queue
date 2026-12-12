@@ -68,7 +68,12 @@ func TestGateRequiresMatchingIncarnation(t *testing.T) {
 // Review found relative status rejected the actual registered directory.
 func TestRelativeSlotStatus(t *testing.T) {
 	b, c := probeFamily(t)
-	t.Chdir(filepath.Dir(b))
+	// macOS CI has a symlink in the temporary directory prefix.
+	alias := filepath.Join(t.TempDir(), "alias")
+	if err := os.Symlink(filepath.Dir(b), alias); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(alias)
 	root := filepath.Base(b)
 	if err := SlotAdd(root, c, "e", "i"); err != nil {
 		t.Fatal(err)

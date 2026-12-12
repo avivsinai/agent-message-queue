@@ -115,19 +115,24 @@ func LoadMarker(root string) (m Marker, present bool, err error) {
 	return m, true, nil
 }
 
+// Resolve after anchoring relative paths because PWD can itself be an alias.
+func canonical(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	return filepath.EvalSymlinks(abs)
+}
+
 // VerifyBinding checks the marker's canonical path and tree identity token
 // against the live root. Returns *BindingCopiedError on mismatch.
 func VerifyBinding(root string, m Marker) error {
-	abs, err := filepath.Abs(root)
-	if err != nil {
-		return err
-	}
-	canonical, err := filepath.EvalSymlinks(abs)
+	resolved, err := canonical(root)
 	if err != nil {
 		return err
 	}
 	// Path match first (P0-2): a same-filesystem mv reads as a copy.
-	if canonical != m.RootPath {
+	if resolved != m.RootPath {
 		return &BindingCopiedError{Root: root}
 	}
 	// Then compare the persisted tree identity token.
@@ -147,7 +152,7 @@ func VerifyBinding(root string, m Marker) error {
 type Handle struct {
 	lockFile    *os.File
 	root        string
-	base        string
+	base        *os.File
 	env         string
 	incarnation string
 	released    bool
@@ -165,7 +170,7 @@ func (h *Handle) Release() {
 		return
 	}
 	h.released = true
-	if h.base != "" {
+	if h.base != nil {
 		zapfence.Drop(h.base)
 	}
 	if h.lockFile != nil {
@@ -236,8 +241,13 @@ func admitWithMarker(root, base string, m Marker) (*Handle, error) {
 		_ = f.Close()
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
 	}
-	zapfence.Hold(base)
-	return &Handle{lockFile: f, root: root, base: base, env: m.Env, incarnation: m.Incarnation}, nil
+	pinned, err := holdBase(base, m)
+	if err != nil {
+		_ = lock.Unlock(f)
+		_ = f.Close()
+		return nil, err
+	}
+	return &Handle{lockFile: f, root: root, base: pinned, env: m.Env, incarnation: m.Incarnation}, nil
 }
 
 func (m Marker) readGate() (Gate, error) {
@@ -249,6 +259,29 @@ func (m Marker) readGate() (Gate, error) {
 		return Gate{}, fmt.Errorf("zapgate: gate does not match slot identity")
 	}
 	return g, err
+}
+
+// holdBase binds the registry entry to the verified directory, independent
+// of future renames, working directory changes, or reuse of the path.
+func holdBase(base string, m Marker) (*os.File, error) {
+	f, err := os.Open(base)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err == nil {
+		var token string
+		token, err = fsq.StableTreeIdentityInfo(info)
+		if err == nil && !fsq.SamePersistedTreeIdentity(m.RootToken, token) {
+			err = &BindingCopiedError{Root: base}
+		}
+	}
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	zapfence.Hold(f, info)
+	return f, nil
 }
 
 // ReadGate reads C/gate.
@@ -417,18 +450,16 @@ func SlotAdd(root, control, env, incarnation string) error {
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	if _, err := os.Lstat(filepath.Join(control, GateName)); err == nil {
+		return fmt.Errorf("zapgate: control already has a gate")
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Join(base, "meta"), 0700); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(control, 0700); err != nil {
 		return err
-	}
-	canonical := func(path string) (string, error) {
-		resolved, err := filepath.EvalSymlinks(path)
-		if err != nil {
-			return "", err
-		}
-		return filepath.Abs(resolved)
 	}
 	base, err := canonical(base)
 	if err != nil {
@@ -593,7 +624,7 @@ func (e *WritersActiveError) Error() string {
 // lifetime. A long-running companion takes one lease per root it serves.
 type WriterLease struct {
 	file *os.File
-	base string
+	base *os.File
 	root string
 }
 
@@ -605,7 +636,7 @@ func (l *WriterLease) Release() {
 	if l == nil || l.file == nil {
 		return
 	}
-	if l.base != "" {
+	if l.base != nil {
 		zapfence.Drop(l.base)
 	}
 	_ = lock.Unlock(l.file)
@@ -662,8 +693,13 @@ func AcquireWriterLease(root string) (*WriterLease, error) {
 		return nil, &Refusal{Root: root, State: g.State, Reason: g.Reason, Remedy: remedyFor(g.Reason, root)}
 	}
 	// Hold the family base in zapfence.
-	zapfence.Hold(base)
-	return &WriterLease{file: f, root: root, base: base}, nil
+	pinned, err := holdBase(base, m)
+	if err != nil {
+		_ = lock.Unlock(f)
+		_ = f.Close()
+		return nil, err
+	}
+	return &WriterLease{file: f, root: root, base: pinned}, nil
 }
 
 // Incarnation returns the marker's incarnation id ("" if unregistered).
@@ -674,10 +710,11 @@ func (h *Handle) Incarnation() string { return h.incarnation }
 // already-taken handle is released. The caller releases all returned
 // handles.
 func AdmitAll(roots ...string) ([]*Handle, error) {
-	// Load markers and deduplicate by env.
+	// An environment label can be shared by distinct families. Deduplicate by the verified base.
 	type entry struct {
 		root string
 		env  string
+		base string
 	}
 	var entries []entry
 	seen := map[string]bool{}
@@ -696,22 +733,22 @@ func AdmitAll(roots ...string) ([]*Handle, error) {
 			}
 			env = m.Env
 		}
-		key := env
-		if key == "" {
-			key = root // unregistered roots are unique by path
+		key := base
+		if present {
+			key = m.RootPath
 		}
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		entries = append(entries, entry{root: root, env: env})
+		entries = append(entries, entry{root: root, env: env, base: key})
 	}
 	// Sort by env (unregistered roots sort first, by path).
 	sort.Slice(entries, func(i, j int) bool {
 		if entries[i].env != entries[j].env {
 			return entries[i].env < entries[j].env
 		}
-		return entries[i].root < entries[j].root
+		return entries[i].base < entries[j].base
 	})
 	var handles []*Handle
 	for _, e := range entries {
