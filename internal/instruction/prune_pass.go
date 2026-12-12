@@ -12,52 +12,25 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
-const capturePruneBudget = 200 * time.Millisecond
+const (
+	capturePruneBudget   = 200 * time.Millisecond
+	capturePruneLockWait = 50 * time.Millisecond
+)
+
+var errPruneBudgetExceeded = errors.New("capture pruning budget exceeded")
 
 type pruneLockFunc = func(func() error) error
 
-type prunePassStamps map[string]os.FileInfo
-
-func capturePrunePassStamps(root *fsq.DeliveryRoot) (prunePassStamps, error) {
-	stamps := prunePassStamps{}
-	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
-		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
-		info, err := root.Stat(dir)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		stamps[dir] = info
-	}
-	return stamps, nil
-}
-
-func prunePassStampsMatch(root *fsq.DeliveryRoot, expected prunePassStamps) (bool, error) {
-	current, err := capturePrunePassStamps(root)
-	if err != nil || len(current) != len(expected) {
-		return false, err
-	}
-	for dir, before := range expected {
-		after := current[dir]
-		if !os.SameFile(before, after) || !before.ModTime().Equal(after.ModTime()) || before.Size() != after.Size() {
-			return false, nil
-		}
-	}
-	return true, nil
-}
-
-// pruneEvidenceBatch scans once and reuses that plan while the owner mailbox
-// directories stay unchanged. Every record is deleted under a fresh lock. A
-// changed directory or configuration forces a new plan before deletion.
+// pruneEvidenceBatch scans once and reuses that plan only while no other
+// serialized writer ran. Every record is deleted under a fresh lock. A changed
+// generation or configuration forces a new plan before deletion.
 func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool, budget time.Duration, lock pruneLockFunc) ([]string, error) {
 	if dryRun {
 		cfg, err := ReadCaptureConfig(root, seat)
 		if err != nil {
 			return nil, err
 		}
-		selected, err := pruneEvidencePlan(root, cfg, now, newID, reserveNew, true, approved)
+		selected, err := pruneEvidencePlan(root, cfg, now, newID, reserveNew, true, approved, time.Time{})
 		if err != nil {
 			return nil, err
 		}
@@ -65,10 +38,14 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 	}
 
 	started := time.Now()
+	deadline := time.Time{}
+	if budget > 0 {
+		deadline = started.Add(budget)
+	}
 	var removed []string
 	var pending []pruneEvidenceFile
 	var plannedCfg CaptureConfig
-	var stamps prunePassStamps
+	var plannedGeneration uint64
 	failed := map[string]bool{}
 	var pruneErrors []error
 	first := true
@@ -86,15 +63,13 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 				pending = nil
 				return nil
 			}
-			matches := false
-			if pending != nil && cfg == plannedCfg {
-				matches, err = prunePassStampsMatch(root, stamps)
-				if err != nil {
-					return err
-				}
+			generation, err := ownerEvidencePlanGeneration(root)
+			if err != nil {
+				return err
 			}
+			matches := pending != nil && cfg == plannedCfg && generation == plannedGeneration
 			if pending == nil || cfg != plannedCfg || !matches {
-				selected, err := pruneEvidencePlan(root, cfg, now, newID, reserveNew, false, approved)
+				selected, err := pruneEvidencePlan(root, cfg, now, newID, reserveNew, false, approved, deadline)
 				if err != nil {
 					return err
 				}
@@ -105,6 +80,7 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 					}
 				}
 				plannedCfg = cfg
+				plannedGeneration = generation
 			}
 			if len(pending) == 0 {
 				return nil
@@ -133,9 +109,12 @@ func pruneEvidenceBatch(root *fsq.DeliveryRoot, seat string, now time.Time, newI
 					pruneErrors = append(pruneErrors, err)
 				}
 			}
-			stamps, err = capturePrunePassStamps(root)
+			plannedGeneration, err = ownerEvidencePlanGeneration(root)
 			return err
 		})
+		if errors.Is(err, errPruneBudgetExceeded) {
+			return removed, nil
+		}
 		if err != nil {
 			return removed, err
 		}
@@ -240,6 +219,9 @@ func pruneRecordConflicts(root *fsq.DeliveryRoot, id string) ([]string, error) {
 			if original != id+".md" {
 				return false, nil
 			}
+			if err := advanceOwnerEvidenceGeneration(root); err != nil {
+				return false, err
+			}
 			if err := directory.Remove(name); err != nil {
 				return false, err
 			}
@@ -260,6 +242,9 @@ func pruneOneExpiredConflict(root *fsq.DeliveryRoot, now time.Time, maxAgeSecond
 	return visitPruneConflicts(root, func(directory *fsq.DeliveryRoot, name, _ string, info os.FileInfo) (bool, error) {
 		if !info.ModTime().Add(time.Duration(maxAgeSeconds) * time.Second).Before(now) {
 			return false, nil
+		}
+		if err := advanceOwnerEvidenceGeneration(root); err != nil {
+			return false, err
 		}
 		if err := directory.Remove(name); err != nil {
 			return false, err

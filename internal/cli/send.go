@@ -648,10 +648,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if targetProject != "" && thread.OpensObligation(kind, labels) {
 		warnMissingReturnRoute(sourceRoot, peerBaseRoot)
 	}
-	if deliver != nil {
-		return deliver(m)
-	}
-	return deliverOutgoing(m)
+	return deliverOutgoingAuthorized(m, deliver)
 }
 
 func warnMissingReturnRoute(sourceRoot, peerBaseRoot string) {

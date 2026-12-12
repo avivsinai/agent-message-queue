@@ -43,14 +43,19 @@ func TestCapturePrunePassConvergesExpiredBacklog(t *testing.T) {
 		id := fmt.Sprintf("expired-%02d", i)
 		writeExpiredPruneRecord(t, root, cfg, id, input.ObservedAt.Add(-time.Hour))
 	}
-	for i := 0; i < 3; i++ {
-		input.EventID = fmt.Sprintf("new-capture-after-backlog-%d", i)
-		input.Words = "new owner words"
-		input.ObservedAt = input.ObservedAt.Add(time.Second)
-		result, err := CaptureTerminal(root, input)
-		if err != nil || !result.Captured {
-			t.Fatalf("capture %d after backlog = %#v, %v", i, result, err)
-		}
+	input.EventID = "new-capture-after-backlog"
+	input.Words = "new owner words"
+	input.ObservedAt = input.ObservedAt.Add(time.Second)
+	result, err := CaptureTerminal(root, input)
+	if err != nil || !result.Captured {
+		t.Fatalf("capture after backlog = %#v, %v", result, err)
+	}
+	// Complete the pass without a wall-clock budget. This assertion must kill
+	// a stop-after-one mutant deterministically on fast and loaded machines.
+	if _, err := pruneEvidenceBatch(root, input.Seat, input.ObservedAt, "", false, false, nil, 0, func(commit func() error) error {
+		return withOwnerEvidenceReadLock(root, captureLockWait, commit)
+	}); err != nil {
+		t.Fatal(err)
 	}
 	for i := 0; i < 10; i++ {
 		if _, err := Lookup(root, root.Base(), fmt.Sprintf("expired-%02d", i)); !errors.Is(err, ErrNotFound) {
@@ -59,6 +64,33 @@ func TestCapturePrunePassConvergesExpiredBacklog(t *testing.T) {
 	}
 	if _, err := Lookup(root, root.Base(), input.EventID); err != nil {
 		t.Fatalf("new capture missing after convergence: %v", err)
+	}
+}
+
+func TestCaptureHousekeepingBudgetDefersPruning(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxAgeSeconds = 60
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("budget-expired-%02d", i)
+		writeExpiredPruneRecord(t, root, cfg, id, input.ObservedAt.Add(-time.Hour))
+	}
+	input.EventID = "new-capture-with-spent-budget"
+	input.Words = "durable owner words"
+	result, err := captureTerminalWithPruneBudget(root, input, time.Nanosecond)
+	if err != nil || !result.Captured || result.Pruned != 0 {
+		t.Fatalf("capture with spent budget = %#v, %v", result, err)
+	}
+	if _, err := lookupCaptureRecord(root, input.EventID); err != nil {
+		t.Fatalf("durable capture is missing: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		id := fmt.Sprintf("budget-expired-%02d", i)
+		if _, err := lookupCaptureRecord(root, id); err != nil {
+			t.Fatalf("expired record %s was pruned after the budget: %v", id, err)
+		}
 	}
 }
 
@@ -131,6 +163,37 @@ func TestPrunePassContinuesAfterRecordFailure(t *testing.T) {
 	}
 	if got := strings.Count(logs.String(), "retention prune of "); got != 1 {
 		t.Fatalf("failing record logged %d times, want once", got)
+	}
+}
+
+func TestPublicCleanupReportsRemovedPathsOnLaterRecordError(t *testing.T) {
+	root, cfg, input, _, _, _ := duplicatePruneFixture(t)
+	cfg.MaxAgeSeconds = 60
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	failedID := "expired-record-fails-after-another"
+	writeExpiredPruneRecord(t, root, cfg, failedID, input.ObservedAt.Add(-time.Hour))
+	oldHook := pruneEvidenceRemoveHook
+	pruneEvidenceRemoveHook = func(_ *fsq.DeliveryRoot, stagedName string, _ int, remove func() error) error {
+		if strings.Contains(stagedName, failedID) {
+			return errors.New("injected later record failure")
+		}
+		return remove()
+	}
+	t.Cleanup(func() { pruneEvidenceRemoveHook = oldHook })
+	paths, err := PruneCaptures(root, input.ObservedAt.Add(2*time.Hour), false)
+	if err == nil || !strings.Contains(err.Error(), failedID) {
+		t.Fatalf("later record error = %v", err)
+	}
+	if len(paths) != 2 {
+		t.Fatalf("successful record copies were dropped from the result: %v", paths)
+	}
+	if _, err := lookupCaptureRecord(root, input.EventID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("successful record remains: %v", err)
+	}
+	if _, err := lookupCaptureRecord(root, failedID); err != nil {
+		t.Fatalf("failed record was not retained: %v", err)
 	}
 }
 

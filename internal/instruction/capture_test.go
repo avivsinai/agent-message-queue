@@ -79,6 +79,32 @@ func TestCapturePrunesOldestByTimestampRetention(t *testing.T) {
 	}
 }
 
+func TestCaptureRetentionAtCapRemovesOnlyExpiredEvidence(t *testing.T) {
+	root, _, cfg, input := captureFixture(t)
+	cfg.MaxRecords = 2
+	cfg.MaxAgeSeconds = 60
+	if err := WriteCaptureConfig(root, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeExpiredPruneRecord(t, root, cfg, "age-expired", input.ObservedAt.Add(-time.Hour))
+	for i, id := range []string{"age-current-a", "age-current-b"} {
+		input.EventID = id
+		input.Words = "current " + id
+		input.ObservedAt = input.ObservedAt.Add(time.Duration(i) * time.Millisecond)
+		if _, err := CaptureTerminal(root, input); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Lookup(root, "", "age-expired"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expired evidence remains: %v", err)
+	}
+	for _, id := range []string{"age-current-a", "age-current-b"} {
+		if _, err := Lookup(root, "", id); err != nil {
+			t.Fatalf("unexpired evidence at the cap was pruned: %v", err)
+		}
+	}
+}
+
 func TestCapturePreservesExactWordsAndReplaysOneSourceEvent(t *testing.T) {
 	for _, words := range []string{
 		"First line\nlast line", // Deliberately no final newline.

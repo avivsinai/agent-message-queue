@@ -10,6 +10,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -235,6 +236,10 @@ const captureLockWait = 2 * time.Second
 // CaptureTerminal writes a raw terminal observation, not an instruction. The
 // input's observation time supplies both the evidence and message timestamps.
 func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult, error) {
+	return captureTerminalWithPruneBudget(root, input, capturePruneBudget)
+}
+
+func captureTerminalWithPruneBudget(root *fsq.DeliveryRoot, input TerminalInput, pruneBudget time.Duration) (CaptureResult, error) {
 	var out CaptureResult
 	if input.Harness == "" || input.Seat == "" || !input.Interactive {
 		return out, fmt.Errorf("capture requires a named harness, owner-facing seat and interactive input")
@@ -255,8 +260,23 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 	if input.SourceBodySHA256 == "" {
 		input.SourceBodySHA256 = Digest(input.Words)
 	}
+	proof, data, reason, err := prepareCaptureMessage(root, cfg, input)
+	if err != nil {
+		return out, err
+	}
+	if reason != "" {
+		out.Reason = reason
+		return out, nil
+	}
+	if active, activeErr := ownerEvidenceCleanupActive(root); activeErr == nil && active {
+		if err := stageCaptureMessage(root, input.EventID, data); err != nil {
+			return out, err
+		}
+		out = CaptureResult{Captured: true, ID: root.Base() + "#" + input.EventID, Reason: "capture_staged"}
+		return out, nil
+	}
 	wrote := false
-	err = withOwnerEvidenceLock(root, captureLockWait, func() error {
+	err = withOwnerEvidenceCaptureLock(root, captureLockWait, func() error {
 		// Reload while serialized: a disable or rebinding won by the owner since
 		// the first read prevents this write. Disabled never creates an outbox.
 		cfg, err = ReadCaptureConfig(root, input.Seat)
@@ -273,50 +293,12 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		if !matches {
 			return fmt.Errorf("terminal input does not match the enabled owner-facing lead binding")
 		}
-		if input.ObservedAt.After(time.Now().Add(time.Second)) {
-			return fmt.Errorf("capture observation time is in the future")
-		}
-		if input.SourceBodySHA256 != Digest(input.Words) {
-			return fmt.Errorf("native input words do not match the source body digest")
-		}
-		if strings.TrimSpace(input.Words) == "" {
-			out.Reason = "empty_prompt"
-			return nil
-		}
-		// Reuse the cross-harness wake grammar. BOM handling is confined to
-		// wake comparison; source bytes and their digest are never normalized.
-		wakeText := sourceText
-		injectedWake := HasInjectedWakeLine(input.Words)
-		if (harness.WakeTurnClass(wakeText) == harness.Doorbell && !injectedWake) || wakeText == harness.UrgentSteerLine {
-			out.Reason = "amq_wake_notice"
-			return nil
-		}
-		if injectedWake {
-			out.Reason = "amq_injected_input"
-			return nil
-		}
-		if err := fsq.ValidateMessageFilename(input.EventID + ".md"); err != nil {
-			return fmt.Errorf("native source event ID: %w", err)
-		}
-		method := "input.interactive"
-		if input.Harness == "claude" {
-			method = "UserPromptSubmit"
-		}
-		proof := Capture{Schema: CaptureSchema, Type: captureType,
-			CapturedAt: input.ObservedAt.UTC().Format(time.RFC3339Nano), BodySHA256: Digest(input.Words),
-			Source: Source{Channel: ChannelTerminal, Harness: input.Harness, NativeSession: cfg.NativeSession,
-				Seat: input.Seat, RootNamespace: root.Base(), TargetID: cfg.TargetID,
-				Instance: cfg.Instance, EventID: input.EventID, Method: method}}
-		msg := format.Message{Header: format.Header{Schema: format.CurrentSchema, ID: input.EventID,
-			From: thread.HumanHandle, To: []string{thread.HumanHandle}, Thread: CaptureThread,
-			Created: proof.CapturedAt, Kind: format.KindEvent, Priority: format.PriorityLow,
-			Context: map[string]any{CaptureContext: proof}}, Body: input.Words}
 		// Restore crash-staged evidence before deciding whether this source event
 		// already exists. Otherwise a same-ID capture could overwrite its outbox.
 		if err := recoverStagedPruneEvidence(root, false); err != nil {
 			return err
 		}
-		existing, err := Lookup(root, root.Base(), input.EventID)
+		existing, err := lookupCaptureRecord(root, input.EventID)
 		if err == nil {
 			if existing.Words == input.Words && existing.Kind == format.KindEvent && existing.Capture != nil && reflect.DeepEqual(existing.Capture.Source, proof.Source) {
 				if proof := existing.Verify(); !proof.OwnerVerified {
@@ -330,24 +312,6 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		if !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		data, err := msg.MarshalPreserveBody()
-		if err != nil {
-			return err
-		}
-		parsed, err := format.ParseMessage(data)
-		if err != nil {
-			return fmt.Errorf("capture round-trip: %w", err)
-		}
-		var decoded Capture
-		if err := decodeCapture(parsed.Header.Context, &decoded); err != nil {
-			return fmt.Errorf("capture proof round-trip: %w", err)
-		}
-		if parsed.Body != input.Words || parsed.Header.ID != msg.Header.ID ||
-			parsed.Header.From != thread.HumanHandle || parsed.Header.Thread != CaptureThread ||
-			parsed.Header.Kind != format.KindEvent || parsed.Header.Created != msg.Header.Created ||
-			!reflect.DeepEqual(decoded, proof) {
-			return errors.New("capture round-trip changed owner words or evidence")
-		}
 		err = withCapturePath(root, false, func(outbox *fsq.DeliveryRoot) error {
 			_, err := outbox.WriteFileAtomic(".", input.EventID+".md", data, 0o600)
 			return err
@@ -355,7 +319,7 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		if err != nil {
 			return err
 		}
-		readback, err := Lookup(root, root.Base(), input.EventID)
+		readback, err := lookupCaptureRecord(root, input.EventID)
 		if err != nil {
 			return err
 		}
@@ -366,13 +330,39 @@ func CaptureTerminal(root *fsq.DeliveryRoot, input TerminalInput) (CaptureResult
 		wrote = true
 		return nil
 	})
+	if errors.Is(err, errOwnerEvidenceLockBusy) {
+		if stageErr := stageCaptureMessage(root, input.EventID, data); stageErr != nil {
+			return out, errors.Join(err, fmt.Errorf("stage capture: %w", stageErr))
+		}
+		out = CaptureResult{Captured: true, ID: root.Base() + "#" + input.EventID, Reason: "capture_staged"}
+		return out, nil
+	}
 	if err != nil || !wrote {
 		return out, err
 	}
 	// Housekeeping is best-effort only after the owner input is durable and
-	// verified. A separate, one-record transaction cannot hold the capture lock.
-	pruned, pruneErr := pruneEvidenceBatch(root, input.Seat, input.ObservedAt, input.EventID, false, false, nil, capturePruneBudget, func(commit func() error) error {
-		return withOwnerEvidenceLock(root, captureLockWait, commit)
+	// verified. Public cleanup owns a separate marker lock; when it is active,
+	// capture leaves pruning to that pass instead of starting a competing plan.
+	cleanupActive, cleanupErr := ownerEvidenceCleanupActive(root)
+	if cleanupErr != nil {
+		retentionLogger.Printf("capture %s is saved; cleanup state check failed: %v", out.ID, cleanupErr)
+		return out, nil
+	}
+	if cleanupActive {
+		return out, nil
+	}
+	// A separate, one-record transaction cannot hold the capture lock.
+	sliceStarted := time.Time{}
+	pruned, pruneErr := pruneEvidenceBatch(root, input.Seat, input.ObservedAt, input.EventID, false, false, nil, pruneBudget, func(commit func() error) error {
+		if sliceStarted.IsZero() {
+			sliceStarted = time.Now()
+		}
+		err := withOwnerEvidenceReadLock(root, capturePruneLockWait, commit)
+		if time.Since(sliceStarted) >= cleanupPruneSlice {
+			time.Sleep(cleanupPruneYield)
+			sliceStarted = time.Time{}
+		}
+		return err
 	})
 	if pruneErr != nil {
 		retentionLogger.Printf("capture %s is saved; retention pruning failed: %v", out.ID, pruneErr)
@@ -400,7 +390,7 @@ func unchangedEvidenceFile(directory *fsq.DeliveryRoot, name string, expectedHea
 // pruneEvidence removes only proven terminal evidence with no reference from
 // another owner message. Unknown records are retained, never assumed disposable.
 func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, dryRun bool, approved map[string]bool) ([]string, error) {
-	selected, err := pruneEvidencePlan(root, cfg, now, newID, true, dryRun, approved)
+	selected, err := pruneEvidencePlan(root, cfg, now, newID, true, dryRun, approved, time.Time{})
 	if err != nil {
 		return nil, err
 	}
@@ -411,32 +401,85 @@ func pruneEvidence(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, new
 	return pruneEvidenceCopies(root, selected, dryRun)
 }
 
-func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool) ([]pruneEvidenceFile, error) {
+const prunePlanWorkers = 16
+
+func readPruneEvidenceDir(directory *fsq.DeliveryRoot, dir string, entries []os.DirEntry, deadline time.Time) ([]pruneEvidenceFile, error) {
+	type result struct {
+		file pruneEvidenceFile
+		ok   bool
+	}
+	results := make([]result, len(entries))
+	jobs := make(chan int)
+	errCh := make(chan error, 1)
+	workers := min(prunePlanWorkers, len(entries))
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				if !deadline.IsZero() && time.Now().After(deadline) {
+					select {
+					case errCh <- errPruneBudgetExceeded:
+					default:
+					}
+					continue
+				}
+				name := entries[i].Name()
+				if entries[i].IsDir() || !strings.HasSuffix(name, ".md") || strings.HasPrefix(name, ".") {
+					continue
+				}
+				// withCapturePath pins the parent before this batch. Nofollow
+				// opens avoid per-file root stats; VerifyBase below rejects a
+				// parent replacement before any plan can be used.
+				header, err := format.ReadHeaderFile(filepath.Join(directory.Base(), name))
+				if err != nil {
+					continue
+				}
+				results[i] = result{file: pruneEvidenceFile{id: header.ID, path: filepath.Join(dir, name), header: header}, ok: true}
+			}
+		}()
+	}
+	for i := range entries {
+		jobs <- i
+	}
+	close(jobs)
+	wg.Wait()
+	if err := directory.VerifyBase(); err != nil {
+		return nil, err
+	}
+	select {
+	case err := <-errCh:
+		return nil, err
+	default:
+	}
+	files := make([]pruneEvidenceFile, 0, len(results))
+	for _, result := range results {
+		if result.ok {
+			files = append(files, result.file)
+		}
+	}
+	return files, nil
+}
+
+func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time, newID string, reserveNew, dryRun bool, approved map[string]bool, deadline time.Time) ([]pruneEvidenceFile, error) {
 	if err := recoverStagedPruneEvidence(root, dryRun); err != nil {
 		return nil, err
 	}
 	all := []pruneEvidenceFile{}
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return nil, errPruneBudgetExceeded
+		}
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
 		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
 			entries, err := directory.ReadDir(".")
 			if err != nil {
 				return err
 			}
-			for _, entry := range entries {
-				name := entry.Name()
-				if entry.IsDir() || !strings.HasSuffix(name, ".md") || strings.HasPrefix(name, ".") {
-					continue
-				}
-				header, err := format.ReadHeaderFileRoot(directory, name)
-				if err != nil {
-					// The complete words cannot be established from this file.
-					// Omit it from prune candidates, not from the filesystem.
-					continue
-				}
-				all = append(all, pruneEvidenceFile{id: header.ID, path: filepath.Join(dir, name), header: header})
-			}
-			return nil
+			files, err := readPruneEvidenceDir(directory, dir, entries, deadline)
+			all = append(all, files...)
+			return err
 		}, strings.Split(dir, string(filepath.Separator))...)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -446,7 +489,10 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 		}
 	}
 	protected := map[string]bool{}
-	for _, f := range all {
+	for i, f := range all {
+		if i%64 == 0 && !deadline.IsZero() && time.Now().After(deadline) {
+			return nil, errPruneBudgetExceeded
+		}
 		for _, ref := range f.header.Refs {
 			protected[ref] = true
 		}
@@ -457,7 +503,10 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 	var candidates []Record
 	candidatesByID := map[string]Record{}
 	sentDir := fsq.MailboxRootRelativePath(thread.HumanHandle, fsq.MailboxOutboxSent)
-	for _, f := range all {
+	for i, f := range all {
+		if i%64 == 0 && !deadline.IsZero() && time.Now().After(deadline) {
+			return nil, errPruneBudgetExceeded
+		}
 		_, ownerInput := f.header.Context[CaptureContext]
 		if filepath.Dir(f.path) != sentDir || f.header.From != thread.HumanHandle ||
 			f.header.Kind != format.KindEvent || f.header.Thread != CaptureThread || !ownerInput {
@@ -467,11 +516,12 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			continue
 		}
 		seen[f.id] = true
-		r, err := Lookup(root, root.Base(), f.id)
+		msg, err := format.ReadMessageFileRoot(root, f.path)
 		if err != nil {
 			continue
 		}
-		if r.Type != "terminal_capture" || !r.Verify().OwnerVerified || r.Capture.Source.Seat != cfg.Seat {
+		r, err := terminalCaptureRecord(root, msg)
+		if err != nil || r.Capture.Source.Seat != cfg.Seat {
 			continue
 		}
 		if protected[r.MessageID] {
@@ -504,6 +554,9 @@ func pruneEvidencePlan(root *fsq.DeliveryRoot, cfg CaptureConfig, now time.Time,
 			}
 			return strings.Compare(a.MessageID, b.MessageID)
 		})
+		if !deadline.IsZero() && time.Now().After(deadline) {
+			return nil, errPruneBudgetExceeded
+		}
 		for _, candidate := range candidates {
 			if candidate.MessageID == newID {
 				continue

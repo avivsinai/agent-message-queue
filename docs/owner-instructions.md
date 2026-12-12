@@ -102,7 +102,15 @@ set by same-directory private renames, validates it again, and only then
 removes it. Capture writes and verifies owner input before a separate,
 best-effort batch. It prunes one record ID per lock hold and repeats fresh
 locks until the store is within bounds or its 200 ms housekeeping budget ends.
-One scan is reused while the owner directories and settings stay unchanged.
+One scan is reused only while settings and the evidence-plan generation stay
+unchanged. Every serialized writer advances the write generation; promotions,
+settings, recovery, owner sends, and pruning also advance the plan generation.
+A raw capture append does not invalidate an older record's protection plan.
+Public cleanup yields for 20 ms after each 50 ms lock-holding slice. While that
+cleanup is active, or after its two-second capture-lock wait expires, capture
+writes a unique hidden staging file and reads its exact bytes back. The next
+capture or lifecycle lock rechecks the enabled binding, ingests the staged
+record, and verifies the complete owner message before making it visible.
 A failed record is logged and the next record is attempted. Crash recovery
 accepts only regular files with valid message names. If a new original
 conflicts with a staged copy, recovery parks the conflict under a unique

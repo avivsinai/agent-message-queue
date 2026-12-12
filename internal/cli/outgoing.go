@@ -13,6 +13,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/followup"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/receipt"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -116,6 +117,16 @@ type outgoingOutcome struct {
 
 // deliverOutgoing builds, delivers, records, and reports one authorized
 // message.
+func deliverOutgoingAuthorized(m outgoingMessage, deliver func(outgoingMessage) error) error {
+	if deliver != nil {
+		return deliver(m)
+	}
+	if m.me != thread.HumanHandle {
+		return deliverOutgoing(m)
+	}
+	return instruction.WithOwnerEvidenceLock(m.sourceFS, func() error { return deliverOutgoing(m) })
+}
+
 func deliverOutgoing(m outgoingMessage) error {
 	o, err := sendOutgoing(m)
 	if err != nil {

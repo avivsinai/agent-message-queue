@@ -505,7 +505,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if deliver != nil {
 		return deliver(m)
 	}
-	if err := deliverOutgoing(m); err != nil {
+	if err := deliverOutgoingAuthorized(m, nil); err != nil {
 		return err
 	}
 	warnProgressReplyDoesNotClose(&originalMsg, me, kind, labels)

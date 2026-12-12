@@ -2,6 +2,10 @@ package instruction
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -13,6 +17,8 @@ import (
 // It does not imply classification, approval, or permission to execute.
 const CaptureThread = "owner-instructions"
 
+var errOwnerEvidenceLockBusy = errors.New("owner-evidence lock is busy")
+
 // WithOwnerEvidenceLock serializes commits that can create or destroy owner
 // evidence. Lifecycle references protecting raw evidence must be committed
 // under this same lock. It grants no capture, promotion, or execution authority.
@@ -21,11 +27,103 @@ func WithOwnerEvidenceLock(root *fsq.DeliveryRoot, commit func() error) error {
 	return withOwnerEvidenceLock(root, 750*time.Millisecond, commit)
 }
 
-func withOwnerEvidenceLock(root *fsq.DeliveryRoot, wait time.Duration, commit func() error) error {
-	if err := root.EnsureAgentDirsSynced(thread.HumanHandle); err != nil {
+type ownerEvidenceGenerationState struct {
+	Writes uint64
+	Plan   uint64
+}
+
+func readOwnerEvidenceGenerations(root *fsq.DeliveryRoot) (ownerEvidenceGenerationState, error) {
+	data, err := root.ReadRegularNoFollow("agents/" + thread.HumanHandle + "/.instruction-capture-generation")
+	if errors.Is(err, os.ErrNotExist) {
+		return ownerEvidenceGenerationState{}, nil
+	}
+	if err != nil {
+		return ownerEvidenceGenerationState{}, err
+	}
+	fields := strings.Fields(string(data))
+	if len(fields) == 1 {
+		legacy, err := strconv.ParseUint(fields[0], 10, 64)
+		return ownerEvidenceGenerationState{Writes: legacy, Plan: legacy}, err
+	}
+	if len(fields) != 2 {
+		return ownerEvidenceGenerationState{}, errors.New("owner-evidence generation is malformed")
+	}
+	writes, err := strconv.ParseUint(fields[0], 10, 64)
+	if err != nil {
+		return ownerEvidenceGenerationState{}, err
+	}
+	plan, err := strconv.ParseUint(fields[1], 10, 64)
+	if err != nil {
+		return ownerEvidenceGenerationState{}, err
+	}
+	return ownerEvidenceGenerationState{Writes: writes, Plan: plan}, nil
+}
+
+func ownerEvidencePlanGeneration(root *fsq.DeliveryRoot) (uint64, error) {
+	state, err := readOwnerEvidenceGenerations(root)
+	return state.Plan, err
+}
+
+func advanceOwnerEvidenceGenerations(root *fsq.DeliveryRoot, plan bool) error {
+	state, err := readOwnerEvidenceGenerations(root)
+	if err != nil {
 		return err
 	}
-	f, err := root.OpenLockFile("agents/"+thread.HumanHandle, ".instruction-capture.lock", 0o600)
+	if state.Writes == ^uint64(0) || plan && state.Plan == ^uint64(0) {
+		return errors.New("owner-evidence generation is exhausted")
+	}
+	state.Writes++
+	if plan {
+		state.Plan++
+	}
+	data := []byte(fmt.Sprintf("%d %d\n", state.Writes, state.Plan))
+	// No prune plan survives a process crash, so this live coordination value
+	// needs atomic replacement but not the fsync cost of an evidence decision.
+	return root.WriteHeartbeatFile("agents/"+thread.HumanHandle, ".instruction-capture-generation", data, 0o600)
+}
+
+func advanceCaptureGeneration(root *fsq.DeliveryRoot) error {
+	return advanceOwnerEvidenceGenerations(root, false)
+}
+
+func advanceOwnerEvidenceGeneration(root *fsq.DeliveryRoot) error {
+	return advanceOwnerEvidenceGenerations(root, true)
+}
+
+type ownerEvidenceLockMode int
+
+const (
+	ownerEvidenceRead ownerEvidenceLockMode = iota
+	ownerEvidenceCapture
+	ownerEvidenceWrite
+	ownerEvidenceCleanup
+)
+
+func withOwnerEvidenceLock(root *fsq.DeliveryRoot, wait time.Duration, commit func() error) error {
+	return withOwnerEvidenceLockMode(root, wait, ownerEvidenceWrite, commit)
+}
+
+func withOwnerEvidenceCaptureLock(root *fsq.DeliveryRoot, wait time.Duration, commit func() error) error {
+	return withOwnerEvidenceLockMode(root, wait, ownerEvidenceCapture, commit)
+}
+
+func withOwnerEvidenceReadLock(root *fsq.DeliveryRoot, wait time.Duration, commit func() error) error {
+	return withOwnerEvidenceLockMode(root, wait, ownerEvidenceRead, commit)
+}
+
+func withOwnerEvidenceCleanupLock(root *fsq.DeliveryRoot, commit func() error) error {
+	return withOwnerEvidenceLockMode(root, captureLockWait, ownerEvidenceCleanup, commit)
+}
+
+func withOwnerEvidenceLockMode(root *fsq.DeliveryRoot, wait time.Duration, mode ownerEvidenceLockMode, commit func() error) error {
+	if err := root.EnsureAgentDirs(thread.HumanHandle); err != nil {
+		return err
+	}
+	lockName := ".instruction-capture.lock"
+	if mode == ownerEvidenceCleanup {
+		lockName = ".instruction-cleanup.lock"
+	}
+	f, err := root.OpenLockFile("agents/"+thread.HumanHandle, lockName, 0o600)
 	if err != nil {
 		return err
 	}
@@ -40,10 +138,39 @@ func withOwnerEvidenceLock(root *fsq.DeliveryRoot, wait time.Duration, commit fu
 			break
 		}
 		if !time.Now().Before(deadline) {
-			return errors.New("owner-evidence lock is busy")
+			return errOwnerEvidenceLockBusy
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
 	defer func() { _ = lock.Unlock(f) }()
+	switch mode {
+	case ownerEvidenceWrite:
+		if err := advanceOwnerEvidenceGeneration(root); err != nil {
+			return err
+		}
+	case ownerEvidenceCapture:
+		if err := advanceCaptureGeneration(root); err != nil {
+			return err
+		}
+	}
+	if mode == ownerEvidenceCapture || mode == ownerEvidenceWrite {
+		ingestStagedCaptures(root)
+	}
 	return commit()
+}
+
+func ownerEvidenceCleanupActive(root *fsq.DeliveryRoot) (bool, error) {
+	f, err := root.OpenLockFile("agents/"+thread.HumanHandle, ".instruction-cleanup.lock", 0o600)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = f.Close() }()
+	locked, err := lock.TryLock(f)
+	if err != nil || !locked {
+		return !locked, err
+	}
+	if err := lock.Unlock(f); err != nil {
+		return false, err
+	}
+	return false, nil
 }

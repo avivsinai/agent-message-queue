@@ -35,7 +35,23 @@ func PruneSelectedCaptures(root *fsq.DeliveryRoot, now time.Time, approved []str
 	return pruneCaptures(root, now, false, paths)
 }
 
-func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool) ([]string, error) {
+const (
+	cleanupPruneSlice = 50 * time.Millisecond
+	cleanupPruneYield = 20 * time.Millisecond
+)
+
+func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool) (selected []string, err error) {
+	if dryRun {
+		return pruneCapturesUnderCleanupLock(root, now, true, approved)
+	}
+	err = withOwnerEvidenceCleanupLock(root, func() error {
+		selected, err = pruneCapturesUnderCleanupLock(root, now, false, approved)
+		return err
+	})
+	return selected, err
+}
+
+func pruneCapturesUnderCleanupLock(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved map[string]bool) ([]string, error) {
 	entries, err := root.ReadDir("agents")
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -57,14 +73,23 @@ func pruneCaptures(root *fsq.DeliveryRoot, now time.Time, dryRun bool, approved 
 		if !cfg.Enabled && cfg.Harness == "" {
 			continue
 		}
+		sliceStarted := time.Time{}
 		paths, err := pruneEvidenceBatch(root, seat, now, "", false, dryRun, approved, 0, func(commit func() error) error {
-			return WithOwnerEvidenceLock(root, commit)
+			if sliceStarted.IsZero() {
+				sliceStarted = time.Now()
+			}
+			err := withOwnerEvidenceReadLock(root, captureLockWait, commit)
+			if time.Since(sliceStarted) >= cleanupPruneSlice {
+				time.Sleep(cleanupPruneYield)
+				sliceStarted = time.Time{}
+			}
+			return err
 		})
-		if err != nil {
-			return selected, fmt.Errorf("capture retention for %s: %w", seat, err)
-		}
 		for _, path := range paths {
 			selected = append(selected, filepath.Join(root.Base(), path))
+		}
+		if err != nil {
+			return selected, fmt.Errorf("capture retention for %s: %w", seat, err)
 		}
 	}
 	return selected, nil

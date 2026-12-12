@@ -13,6 +13,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/instruction"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
 	"github.com/avivsinai/agent-message-queue/internal/presence"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
@@ -376,17 +377,23 @@ func runHandoff(args []string) error {
 
 	ran := false
 	err = runSendStep(leg1Args, nil, func(m1 outgoingMessage) error {
-		if len(leg2Args) == 0 {
-			ran = true
-			h.handOff(m1, outgoingMessage{})
-			return nil
+		deliver := func() error {
+			if len(leg2Args) == 0 {
+				ran = true
+				h.handOff(m1, outgoingMessage{})
+				return nil
+			}
+			return runReplyStep(leg2Args, func(m2 outgoingMessage) error {
+				// runHandoff's outer lock covers every outbox look-up and write.
+				ran = true
+				h.handOff(m1, m2)
+				return nil
+			})
 		}
-		return runReplyStep(leg2Args, func(m2 outgoingMessage) error {
-			// runHandoff's outer lock covers every outbox look-up and write.
-			ran = true
-			h.handOff(m1, m2)
-			return nil
-		})
+		if m1.me == thread.HumanHandle {
+			return instruction.WithOwnerEvidenceLock(m1.sourceFS, deliver)
+		}
+		return deliver()
 	})
 	if !ran {
 		return err

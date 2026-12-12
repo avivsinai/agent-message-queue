@@ -111,6 +111,17 @@ func CountPruneConflicts(root *fsq.DeliveryRoot) (int, error) {
 // new selection. A dry run leaves the staged copy in place and never counts it
 // as removed. A conflicting original and staged copy are both preserved.
 func recoverStagedPruneEvidence(root *fsq.DeliveryRoot, dryRun bool) error {
+	advanced := false
+	advance := func() error {
+		if advanced {
+			return nil
+		}
+		if err := advanceOwnerEvidenceGeneration(root); err != nil {
+			return err
+		}
+		advanced = true
+		return nil
+	}
 	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxInboxNew, fsq.MailboxInboxCur, fsq.MailboxOutboxSent} {
 		dir := fsq.MailboxRootRelativePath(thread.HumanHandle, leaf)
 		err := withCapturePath(root, false, func(directory *fsq.DeliveryRoot) error {
@@ -133,6 +144,9 @@ func recoverStagedPruneEvidence(root *fsq.DeliveryRoot, dryRun bool) error {
 				stagedPath := filepath.Join(directory.Base(), entry.Name())
 				originalPath := filepath.Join(directory.Base(), original)
 				if _, err := directory.Stat(original); err == nil {
+					if err := advance(); err != nil {
+						return err
+					}
 					kept, keepErr := keepPruneConflict(directory, entry.Name())
 					if keepErr != nil {
 						retentionLogger.Printf("retention recovery could not park staged %s beside original %s: %v", stagedPath, originalPath, keepErr)
@@ -141,6 +155,9 @@ func recoverStagedPruneEvidence(root *fsq.DeliveryRoot, dryRun bool) error {
 					}
 					continue
 				} else if !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+				if err := advance(); err != nil {
 					return err
 				}
 				if err := directory.RenameNoReplace(entry.Name(), original); err != nil {
@@ -217,6 +234,11 @@ func pruneEvidenceCopies(root *fsq.DeliveryRoot, files []pruneEvidenceFile, dryR
 		return paths, errors.Join(append([]error{cause}, restoreErrors...)...)
 	}
 
+	if len(files) > 0 {
+		if err := advanceOwnerEvidenceGeneration(root); err != nil {
+			return paths, err
+		}
+	}
 	var staged []pruneEvidenceFile
 	for i := range files {
 		f := files[i]
