@@ -121,8 +121,7 @@ func buildAMQTestBinary() {
 // Owner-action tests start with the environment of a plain owner terminal.
 // Individual tests add a named harness marker when that is the case under test.
 func clearOwnerActionTestEnvironment() {
-	testenv.ClearSessionRouting()
-	for _, name := range []string{"AM_ME", sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
+	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv} {
 		_ = os.Unsetenv(name)
 	}
 }
@@ -164,6 +163,10 @@ func TestMain(m *testing.M) {
 		fmt.Printf("{\"schema\":\"amq/thread-list/v1\",\"base_root\":%q,\"threads\":[],\"coverage\":{\"complete\":true,\"skipped\":[]}}\n", root)
 		os.Exit(0)
 	}
+	// Only the parent test runner gets a plain owner identity. Forwarded AMQ
+	// helpers re-exec above and must keep the route pins supplied by the board.
+	testenv.ClearSessionRouting()
+	_ = os.Unsetenv("AM_ME")
 	loginservice.Run = func(string, ...string) error { return errors.New("tests run no service manager") }
 	loginservice.RunOutput = func(string, ...string) (string, error) { return "", errors.New("tests run no service manager") }
 	// Parallel tests cannot call t.Setenv, so the package isolates the homes
