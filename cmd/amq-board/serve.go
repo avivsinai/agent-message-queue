@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -90,7 +91,7 @@ func runServe(args []string) int {
 	store, pinned, err := resolveBoardSession(ctx, env, *session)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	initial, err := store.ReadView(ctx)
 	if err != nil {

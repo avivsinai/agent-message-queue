@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 )
@@ -61,7 +62,7 @@ func runCheckContext(ctx context.Context, args []string) int {
 		state, store, cfg, fresh, err := readPublishedSnapshot(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board check:", err)
-			return exitGeneral
+			return exitcode.GetExitCode(err)
 		}
 		now := time.Now()
 		model := state.ProjectCheck(cfg.Board, now, fresh)
@@ -88,7 +89,7 @@ func runCheckContext(ctx context.Context, args []string) int {
 	report, err := notifyFloor(ctx, *as, recipients)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board check:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	if !report.Evaluated {
 		for _, err := range []error{report.Err, report.NoticeErr} {
