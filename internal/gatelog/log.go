@@ -48,13 +48,16 @@ var (
 func Log(home, toolName string, result gate.Result) {
 	if err := Append(home, toolName, result); err != nil {
 		failureOnce.Do(func() {
-			if errors.Is(err, lock.ErrStopped) {
-				_, _ = fmt.Fprintf(os.Stderr, "gate log: lock busy after %s; record skipped, decision kept\n", lockWait)
-				return
-			}
-			_, _ = fmt.Fprintf(os.Stderr, "gate decision log: %v\n", err)
+			_, _ = fmt.Fprintln(os.Stderr, failureText(err))
 		})
 	}
+}
+
+func failureText(err error) string {
+	if errors.Is(err, lock.ErrStopped) {
+		return fmt.Sprintf("gate log: lock busy after %s; record skipped, decision kept", lockWait)
+	}
+	return fmt.Sprintf("gate decision log: %v", err)
 }
 
 // Append records one outcome. Callers that must not change their decision use

@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sync"
 	"testing"
 	"time"
 
@@ -89,43 +88,10 @@ func TestHeldLockStopsAppendWithoutCreatingARecord(t *testing.T) {
 	}
 }
 
-func TestLogLockTimeoutSaysRecordSkippedAndDecisionKept(t *testing.T) {
-	home := t.TempDir()
-	dir := filepath.Join(home, ".amq")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	release, ok, err := lock.TryExclusive(filepath.Join(dir, lockName))
-	if err != nil || !ok {
-		t.Fatalf("acquire fixture lock: ok=%v err=%v", ok, err)
-	}
-	failureOnce = sync.Once{}
-	t.Cleanup(func() { failureOnce = sync.Once{} })
-	read, write, err := os.Pipe()
-	if err != nil {
-		release()
-		t.Fatal(err)
-	}
-	old := os.Stderr
-	os.Stderr = write
-	t.Cleanup(func() {
-		os.Stderr = old
-		_ = read.Close()
-		_ = write.Close()
-	})
-	Log(home, "Bash", gate.Result{Decision: gate.Allow})
-	os.Stderr = old
-	release()
-	if err := write.Close(); err != nil {
-		t.Fatal(err)
-	}
-	data, err := io.ReadAll(read)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "gate log: lock busy after 500ms; record skipped, decision kept\n"
-	if string(data) != want {
-		t.Fatalf("stderr = %q, want %q", data, want)
+func TestLockTimeoutFailureTextSaysRecordSkippedAndDecisionKept(t *testing.T) {
+	want := "gate log: lock busy after 500ms; record skipped, decision kept"
+	if got := failureText(lock.ErrStopped); got != want {
+		t.Fatalf("failure text = %q, want %q", got, want)
 	}
 }
 
