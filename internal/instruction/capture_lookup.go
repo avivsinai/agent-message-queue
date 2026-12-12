@@ -1,11 +1,13 @@
 package instruction
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
@@ -28,8 +30,28 @@ func OwnerEvidenceReference(root *fsq.DeliveryRoot, id string) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		_, claimed := header.Context[CaptureContext]
-		return claimed, nil
+		if _, claimed := header.Context[CaptureContext]; claimed {
+			return true, nil
+		}
+	}
+	digest := sha256.Sum256([]byte(id))
+	stagedPrefix := fmt.Sprintf("%s%x-", stagedCapturePrefix, digest[:8])
+	conflictPrefix := pruneStagePrefix + id + ".md.conflict-"
+	for _, leaf := range []fsq.MailboxLeaf{fsq.MailboxOutboxSent, fsq.MailboxInboxCur, fsq.MailboxInboxNew} {
+		dir := filepath.Join("agents", thread.HumanHandle, string(leaf))
+		entries, err := root.ReadDir(dir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		for _, entry := range entries {
+			name := entry.Name()
+			if strings.HasPrefix(name, stagedPrefix) && strings.HasSuffix(name, ".md") || strings.HasPrefix(name, conflictPrefix) {
+				return true, nil
+			}
+		}
 	}
 	return false, nil
 }

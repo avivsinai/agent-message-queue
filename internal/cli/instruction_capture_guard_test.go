@@ -277,6 +277,19 @@ func TestAgentReferenceToCaptureAdvancesEvidenceGeneration(t *testing.T) {
 	if after := readPlan(); after != before {
 		t.Fatalf("agent delivery without evidence refs took the evidence lock: plan %d -> %d", before, after)
 	}
+	for _, tc := range []struct{ id, name string }{
+		{id: "staged-only-ref", name: ".amq-capture-" + instruction.Digest("staged-only-ref")[:16] + "-0123456789abcdef.md"},
+		{id: "parked-only-ref", name: ".amq-prune-parked-only-ref.md.conflict-0123456789abcdef"},
+	} {
+		if err := os.WriteFile(filepath.Join(fsq.AgentOutboxSent(root, thread.HumanHandle), tc.name), []byte("hidden evidence"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before = readPlan()
+		runSendJSONForTest(t, "--root", root, "--me", "lead", "--to", "user", "--refs", tc.id, "--body", "reference to hidden owner evidence", "--json")
+		if after := readPlan(); after != before+1 {
+			t.Fatalf("%s did not advance the plan: %d -> %d", tc.id, before, after)
+		}
+	}
 }
 
 func TestOwnerProofWritersEnforceAMRoot(t *testing.T) {
