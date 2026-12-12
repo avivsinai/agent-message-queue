@@ -542,6 +542,44 @@ func TestNotifyReadErrorRetainsDeliveredPairs(t *testing.T) {
 	}
 }
 
+// Regression (bs6a): a floor notification pass whose snapshot read times out
+// (e.g. right after the watcher publishes) must not report board_stale. The
+// timeout is surfaced for the watch log, delivered pairs are retained, and no
+// board_stale problem reaches the lead. Genuine staleness still reports
+// board_stale; only the timeout path changes.
+func TestNotifyReadTimeoutIsNotBoardStale(t *testing.T) {
+	plan, r := noticeTestPlan(t, noticeStore(t))
+	// A retained board_stale pair proves the timeout does not prune the ledger.
+	pair := plan.deliveredPair((Problem{Kind: ProblemBoardStale}).Incident(), "lead")
+	if err := plan.Store.writeDelivered(map[deliveredEntry]time.Time{pair: {}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	report := Notify(ctx, plan)
+	if report.Err == nil {
+		t.Fatalf("timeout not surfaced in report.Err: %+v", report)
+	}
+	if !errors.Is(report.Err, context.DeadlineExceeded) {
+		t.Fatalf("report.Err = %v, want context deadline exceeded", report.Err)
+	}
+	if report.Evaluated {
+		t.Fatalf("timed-out pass must not be evaluated: %+v", report)
+	}
+	for _, p := range report.Problems {
+		if p.Kind == ProblemBoardStale {
+			t.Fatalf("timeout produced board_stale: %+v", report.Problems)
+		}
+	}
+	if len(r.calls) != 0 {
+		t.Fatalf("timeout notified a recipient: %+v", r.calls)
+	}
+	delivered, err := plan.Store.readDelivered()
+	if err != nil || len(delivered) != 1 {
+		t.Fatalf("timeout pruned delivered pairs: %+v %v", delivered, err)
+	}
+}
+
 func TestNotifyLedgerErrorRetainsProjection(t *testing.T) {
 	plan, r := noticeTestPlan(t, noticeStore(t))
 	if err := os.WriteFile(filepath.Join(plan.Store.Dir, "floor-notices.json"), []byte("bad ledger"), 0600); err != nil {

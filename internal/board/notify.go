@@ -174,6 +174,14 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 				delivered[deliveryKey(entry)] = sentAt
 			}
 		}
+		// A read timeout or cancellation is a transient pass outcome, not a
+		// stale board: the watcher may still be publishing. It still skips
+		// delivery, pruning, and migration (the model was not evaluated) and
+		// retains delivered pairs, but it must not raise board_stale or notify
+		// the lead. The timeout is surfaced once through report.Err so the watch
+		// log records it. Genuine staleness (an absent, corrupt, or partly
+		// replaced snapshot) still reports board_stale.
+		readTimedOut := errors.Is(readErr, context.DeadlineExceeded) || errors.Is(readErr, context.Canceled)
 		stale := readErr != nil || report.Err != nil
 		problems := slices.Clone(report.Problems)
 		if stale {
@@ -181,7 +189,12 @@ func Notify(ctx context.Context, plan NotifyPlan) NotifyReport {
 			if readErr != nil {
 				report.Err = readErr
 			}
-			problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
+			if readTimedOut {
+				// Timeout: log it, deliver nothing, and emit no board_stale problem.
+				problems = nil
+			} else {
+				problems = []Problem{{Kind: ProblemBoardStale, Text: "The board snapshot is absent or stale; run amq-board sync."}}
+			}
 		}
 		now := time.Now()
 		if plan.Now != nil {
