@@ -271,9 +271,8 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 		if a.filePath == "" {
 			a.filePath = path
 		}
-		for _, c := range read.counts {
-			ev, identity := c.toEvent()
-			entries.add(path, c.id, ev, identity)
+		for i := range read.counts {
+			entries.add(path, &read.counts[i])
 		}
 		if len(read.prompts) > 0 {
 			s := sessions[read.id]
@@ -292,9 +291,10 @@ func readPi(acct *Account, files []file, now time.Time, eligible Eligible, b *bu
 			s = &Session{Harness: Pi, ID: id}
 			sessions[id] = s
 		}
-		s.events = append(s.events, c.ev)
+		ev, identity := c.count.toEvent()
+		s.events = append(s.events, ev)
 		a := entries.attrs.session(id)
-		a.events = append(a.events, c.identity)
+		a.events = append(a.events, identity)
 	}
 	acct.Sessions = identifySessions(acct.Home, sortedSessions(sessions), entries.attrs)
 	reason := piNoLimits
@@ -319,7 +319,7 @@ type piEntry struct {
 type piEntries struct {
 	files map[string]*piFile
 	index map[piEntry]int
-	list  []piCount
+	list  []piOccurrence
 	attrs sessionAttributions
 }
 
@@ -331,42 +331,43 @@ type piFile struct {
 }
 
 type piCount struct {
-	ev event
-	// first is the first file read that holds the entry; in is allocated
-	// lazily only when a second distinct file carries the same entry.
-	first    string
-	in       map[string]bool
+	ev       event
 	identity sessionIdentity
-	hasID    bool
 }
 
-func (e *piEntries) add(path, id string, ev event, identity sessionIdentity) {
-	if id == "" {
-		e.list = append(e.list, piCount{ev: ev, first: path, identity: identity})
-		return
-	}
-	k := piEntry{id, ev.at.UnixNano()}
-	if i, ok := e.index[k]; ok {
-		c := &e.list[i]
-		if c.first != path {
-			if c.in == nil {
-				c.in = map[string]bool{c.first: true}
+// Keep the first compact file row until fork ownership is known. Expanding
+// it here would keep a second full set of events alive during attribution.
+type piOccurrence struct {
+	count *piFileCount
+	first string
+	in    map[string]bool
+}
+
+func (e *piEntries) add(path string, count *piFileCount) {
+	if count.id != "" {
+		k := piEntry{count.id, count.at}
+		if i, ok := e.index[k]; ok {
+			c := &e.list[i]
+			if c.first != path {
+				if c.in == nil {
+					c.in = map[string]bool{c.first: true}
+				}
+				c.in[path] = true
 			}
-			c.in[path] = true
+			return
 		}
-		return
+		e.index[k] = len(e.list)
 	}
-	e.index[k] = len(e.list)
-	e.list = append(e.list, piCount{ev: ev, first: path, identity: identity, hasID: true})
+	e.list = append(e.list, piOccurrence{count: count, first: path})
 }
 
 // owner is the session that wrote the entry, or "" while that is unknown.
 // An entry without an id cannot be followed, so it stays with its file.
-func (e *piEntries) owner(c *piCount) string {
+func (e *piEntries) owner(c *piOccurrence) string {
 	path := c.first
 	for hops := 0; hops < 64; hops++ {
 		f := e.files[path]
-		if !c.hasID || f.parent == "" {
+		if c.count.id == "" || f.parent == "" {
 			return f.id
 		}
 		if c.first == f.parent || c.in[f.parent] {
