@@ -781,9 +781,8 @@ func TestReplaceSeatDeadAtNewGenAndCrashSafeAbandonFailed(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				record, err := readLastClose(dir)
-				if err != nil || record.Generation != "" || !record.ClosedAt.IsZero() {
-					t.Fatalf("sole-seat unlink close record = %#v, %v", record, err)
+				if _, err := readLastClose(dir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("sole-seat unlink without consultants kept close evidence: %v", err)
 				}
 				preview := CloseLayout(LayoutCloseRequest{Root: f.req.Root, Session: f.req.Session, DryRun: true, Backends: f.req.Backends})
 				if preview.Outcome != "already_closed" || preview.ClosedAt != "" {
