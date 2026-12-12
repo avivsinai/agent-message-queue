@@ -1,6 +1,10 @@
 package board
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"testing"
@@ -43,6 +47,115 @@ func TestConcurrentRequestMemoProjectionKeepsPrivateRequests(t *testing.T) {
 			if request.ReplacedBy == nil || request.ReplacedBy.ID != successor.ID || request.Recipients[0].DirectReplies[0] != publicMessageKey(reply.Key) {
 				t.Fatalf("public request projection = %+v", request)
 			}
+		}
+	}
+}
+
+func TestModelHistoryReportMemoCachesAndIsolatesCallers(t *testing.T) {
+	since := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	until := since.Add(7 * 24 * time.Hour)
+	confirmed, unconfirmed := 3, 2
+	firstPass, mean, takeover, escape, falseDone := 0.5, 1.0, 0.1, 0.2, 0.3
+	cost, repo, changeRate := 4.5, "repo-label", 0.25
+	report := ModelsReport{
+		Schema: 1, Generated: until, Window: ModelsWindow{Since: since, Until: until, Covered: true},
+		Notes: []string{"original"}, Unattributed: &ModelUnattributed{DeliveredTasks: 5, Reasons: map[string]int{"seat_not_declared": 2}},
+		QualityChange: &QualityChangeEvaluation{Baseline: QualityMeasurement{Rate: &changeRate}, Current: QualityMeasurement{Rate: &changeRate}},
+		Models: []ModelQuality{{
+			Model: "model-a", ConfirmedN: &confirmed, DeclaredUnconfirmedN: &unconfirmed,
+			Rates:           ModelRates{FirstPass: &firstPass, ReworkRoundsMean: &mean, Takeover: &takeover, Escape: &escape, FalseDone: &falseDone},
+			CostPerAccepted: ModelCost{Status: "available", USD: &cost},
+			Tagged:          []ModelMiss{{Miss: "X1", Examples: []ModelExample{{Task: "task-1", Repo: &repo}}}},
+		}},
+	}
+	wantJSON, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memo := NewRequestMemo()
+	computes := 0
+	compute := func() (ModelsReport, error) { computes++; return report, nil }
+	first, err := memo.modelHistoryReport(7, since, until, compute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Notes[0] = "changed"
+	first.Unattributed.Reasons["seat_not_declared"] = 99
+	*first.QualityChange.Baseline.Rate = 1
+	*first.QualityChange.Current.Rate = 1
+	*first.Models[0].ConfirmedN = 99
+	*first.Models[0].DeclaredUnconfirmedN = 99
+	*first.Models[0].Rates.FirstPass = 1
+	*first.Models[0].Rates.ReworkRoundsMean = 99
+	*first.Models[0].Rates.Takeover = 1
+	*first.Models[0].Rates.Escape = 1
+	*first.Models[0].Rates.FalseDone = 1
+	*first.Models[0].CostPerAccepted.USD = 99
+	*first.Models[0].Tagged[0].Examples[0].Repo = "changed"
+	second, err := memo.modelHistoryReport(7, since, until, compute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotJSON, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotJSON, wantJSON) || computes != 1 {
+		t.Fatalf("cached report changed or recomputed: computes=%d report=%s", computes, gotJSON)
+	}
+	if _, err := memo.modelHistoryReport(7, since, until.Add(time.Second), compute); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := memo.modelHistoryReport(8, since, until, compute); err != nil {
+		t.Fatal(err)
+	}
+	if computes != 3 {
+		t.Fatalf("window and generation misses computed %d reports, want 3", computes)
+	}
+	wantErr := errors.New("history unavailable")
+	if _, err := memo.modelHistoryReport(9, since, until, func() (ModelsReport, error) { return ModelsReport{}, wantErr }); !errors.Is(err, wantErr) {
+		t.Fatalf("history error = %v, want %v", err, wantErr)
+	}
+	if _, err := memo.modelHistoryReport(9, since, until, compute); err != nil {
+		t.Fatalf("failed report was cached: %v", err)
+	}
+	if computes != 4 {
+		t.Fatalf("retry after an error did not compute: %d", computes)
+	}
+}
+
+func TestConcurrentModelHistoryMemoReturnsIndependentModels(t *testing.T) {
+	state, _, until := modelHistoryScaleFixture(t, 20)
+	state.Generation = 7
+	memo := NewRequestMemo()
+	const projections = 16
+	models := make([]Model, projections)
+	var wg sync.WaitGroup
+	for i := range projections {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			models[i] = state.ProjectFreshCached(DefaultConfig(), until, "test", Freshness{}, memo)
+		}()
+	}
+	wg.Wait()
+	for i := range models {
+		if models[i].Models == nil || len(models[i].Models.Models) == 0 || !models[i].Models.Window.Since.Equal(until.Add(-modelReportWindow)) {
+			t.Fatalf("projection %d lost model history: %+v", i, models[i].Models)
+		}
+	}
+	baseline, err := json.Marshal(models[0].Models)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i < len(models); i++ {
+		models[i].Models.Models[0].Model = fmt.Sprintf("caller-%d", i)
+		got, err := json.Marshal(models[0].Models)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got, baseline) {
+			t.Fatalf("projection %d mutated projection 0", i)
 		}
 	}
 }

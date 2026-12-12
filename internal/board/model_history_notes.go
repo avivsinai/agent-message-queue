@@ -9,13 +9,85 @@ import (
 const modelReportWindow = 7 * 24 * time.Hour
 
 func (s Snapshot) attachModelHistoryReport(m *Model, now time.Time) {
+	s.attachModelHistoryReportCached(m, now, nil)
+}
+
+func (s Snapshot) attachModelHistoryReportCached(m *Model, now time.Time, memo *RequestMemo) {
 	if !s.modelHistorySourceComplete() {
 		return
 	}
-	history, err := s.ModelHistory(now.Add(-modelReportWindow), now)
+	since := now.Add(-modelReportWindow)
+	report, err := memo.modelHistoryReport(s.Generation, since, now, func() (ModelsReport, error) {
+		history, err := s.ModelHistory(since, now)
+		return history.Report, err
+	})
 	if err == nil {
-		m.Models = &history.Report
+		m.Models = &report
 	}
+}
+
+type modelReportCacheKey struct {
+	since, until time.Time
+}
+
+func cloneModelPointer[T any](value *T) *T {
+	if value == nil {
+		return nil
+	}
+	copy := *value
+	return &copy
+}
+
+// cloneModelsReport keeps the memo's value private from every projected model.
+func cloneModelsReport(report ModelsReport) ModelsReport {
+	out := report
+	out.Notes = append([]string(nil), report.Notes...)
+	if report.Unattributed != nil {
+		unattributed := *report.Unattributed
+		if report.Unattributed.Reasons != nil {
+			unattributed.Reasons = make(map[string]int, len(report.Unattributed.Reasons))
+			for reason, count := range report.Unattributed.Reasons {
+				unattributed.Reasons[reason] = count
+			}
+		}
+		out.Unattributed = &unattributed
+	}
+	if report.QualityChange != nil {
+		change := *report.QualityChange
+		change.Baseline.Rate = cloneModelPointer(change.Baseline.Rate)
+		change.Current.Rate = cloneModelPointer(change.Current.Rate)
+		out.QualityChange = &change
+	}
+	if report.Models != nil {
+		out.Models = make([]ModelQuality, len(report.Models))
+		for i, quality := range report.Models {
+			quality.ConfirmedN = cloneModelPointer(quality.ConfirmedN)
+			quality.DeclaredUnconfirmedN = cloneModelPointer(quality.DeclaredUnconfirmedN)
+			quality.Rates.FirstPass = cloneModelPointer(quality.Rates.FirstPass)
+			quality.Rates.ReworkRoundsMean = cloneModelPointer(quality.Rates.ReworkRoundsMean)
+			quality.Rates.Takeover = cloneModelPointer(quality.Rates.Takeover)
+			quality.Rates.Escape = cloneModelPointer(quality.Rates.Escape)
+			quality.Rates.FalseDone = cloneModelPointer(quality.Rates.FalseDone)
+			quality.CostPerAccepted.USD = cloneModelPointer(quality.CostPerAccepted.USD)
+			if quality.Tagged != nil {
+				tagged := quality.Tagged
+				quality.Tagged = make([]ModelMiss, len(tagged))
+				for j, tag := range tagged {
+					if tag.Examples != nil {
+						examples := tag.Examples
+						tag.Examples = make([]ModelExample, len(examples))
+						for k, example := range examples {
+							example.Repo = cloneModelPointer(example.Repo)
+							tag.Examples[k] = example
+						}
+					}
+					quality.Tagged[j] = tag
+				}
+			}
+			out.Models[i] = quality
+		}
+	}
+	return out
 }
 
 func (h *ModelHistory) completeModelReport(events []modelEvent) {
