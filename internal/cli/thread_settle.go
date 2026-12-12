@@ -151,10 +151,8 @@ func runThreadSettle(args []string) error {
 	if err != nil {
 		return UsageError("--me: %v", err)
 	}
-	if err := guardReservedOwnerHandle(me); err != nil {
-		return err
-	}
-	if me == reservedHumanHandle {
+	ownerWrite := !*dryRunFlag && (!*allRequestersFlag || *yesFlag)
+	if me == reservedHumanHandle && ownerWrite {
 		if err := guardOwnerProofWrite(resolveRoot(common.Root), me); err != nil {
 			return err
 		}
@@ -192,13 +190,8 @@ func runThreadSettle(args []string) error {
 	if !dirExists(root) {
 		return NotFoundError("root not found at %s", root)
 	}
-	// thread settle writes decision markers: admit once for the whole run.
-	// --dry-run mutates nothing and skips admission.
-	var admission *zapgate.Handle
-	if !*dryRunFlag {
-		var err error
-		admission, err = admitZapGate(root)
-		if err != nil {
+	if me == reservedHumanHandle && ownerWrite {
+		if err := guardOwnerProofWrite(root, me); err != nil {
 			return err
 		}
 		defer admission.Release()

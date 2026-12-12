@@ -203,6 +203,7 @@ func TestThreadSettleAllRequestersIsDryRunUntilYes(t *testing.T) {
 		t.Fatalf("dry run wrote a withdrawal: %d files, %v", len(files), err)
 	}
 
+	setOptionalEnv(t, envMe, "", false)
 	written, errout := captureOutput(t, func() error {
 		return runThread([]string{"settle", "--root", root, "--me", "user", "--owed-by", "beta", "--all-requesters", "--yes", "--reason", "seat retired"})
 	})
