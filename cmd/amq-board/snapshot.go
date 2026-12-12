@@ -317,16 +317,22 @@ func beadCommandDatabaseAt(ctx context.Context, runner execRunner, dir string) (
 	if err != nil {
 		return "", err
 	}
-	var info struct {
-		DatabasePath string `json:"database_path"`
-	}
+	var info map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &info); err != nil {
 		return "", err
 	}
-	if info.DatabasePath == "" {
+	rawPath, ok := info["database_path"]
+	if !ok {
 		return "", errors.New("database_path missing")
 	}
-	path, err := filepath.Abs(info.DatabasePath)
+	databasePath := ""
+	if err := json.Unmarshal(rawPath, &databasePath); err != nil {
+		return "", err
+	}
+	if databasePath == "" {
+		return "", errors.New("database_path missing")
+	}
+	path, err := filepath.Abs(databasePath)
 	if err != nil {
 		return "", err
 	}
