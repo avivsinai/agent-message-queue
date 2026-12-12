@@ -15,7 +15,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/format"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
@@ -72,11 +71,6 @@ func newModelChangeFixture(t *testing.T, options ...func(*answerFixture)) *answe
 		t.Fatal(err)
 	}
 	f.model = state.Project(board.DefaultConfig(), time.Now(), "test")
-	runner := f.env.Run.(execRunner)
-	for _, name := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
-		runner.amqEnv = append(runner.amqEnv, name+"=")
-	}
-	f.env.Run = runner
 	return f
 }
 
