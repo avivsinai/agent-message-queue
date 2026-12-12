@@ -22,7 +22,7 @@ def write(path: pathlib.Path, content: str) -> None:
 
 
 def test_changed_packages_and_pushed_head() -> None:
-    with tempfile.TemporaryDirectory(prefix="amq-handoff-check-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=".amq-handoff-check-", dir=pathlib.Path.cwd()) as tmp:
         root = pathlib.Path(tmp)
         fixture = root / "fixture"
         work = root / "work"

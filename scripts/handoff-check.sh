@@ -6,7 +6,7 @@ fail() {
   exit 1
 }
 
-listing="$(mktemp "${TMPDIR:-/tmp}/amq-handoff-files.XXXXXX")"
+listing="$(mktemp ./.amq-handoff-files.XXXXXX)"
 trap 'rm -f "$listing"' EXIT
 
 git diff --quiet HEAD -- || fail "tracked changes differ from HEAD; commit and push the exact tree first"
