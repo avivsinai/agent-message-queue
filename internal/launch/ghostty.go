@@ -274,6 +274,14 @@ func (b *GhosttyBackend) layoutCreatedTerminals(layout Placement, ids []string) 
 	defer cancel()
 	call := append([]string{"main-layout"}, ids...)
 	if _, err := b.run(ctx, call...); err != nil {
+		if strings.Contains(err.Error(), "ghostty equalize refused") {
+			logf := b.logf
+			if logf == nil {
+				logf = log.Printf
+			}
+			logf("ghostty main layout was not applied; retaining the split tree: %v; measured columns %v", err, b.ghosttyColumnsForLog(ids))
+			return nil
+		}
 		return fmt.Errorf("realize owned ghostty main layout: %w", err)
 	}
 	return nil

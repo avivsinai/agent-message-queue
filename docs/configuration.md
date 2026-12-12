@@ -62,7 +62,8 @@ a width that gives each consultant fewer than 10 columns after accounting for
 pane dividers. No other limit applies to the number of consultants.
 
 Ghostty equalizes the fresh window once, measures terminal columns, and then
-adjusts only the lead divider. It never uses equalization as failure recovery.
+adjusts only the lead divider. After a failure that follows observed divider
+movement, it equalizes once more to restore the even split and logs the cause.
 The same 10-column minimum applies. Unavailable, stalled, or undersized
 geometry leaves the valid split tree in place and logs the reason without
 failing the launch. Other backends refuse this ratio layout rather than approximating it.
