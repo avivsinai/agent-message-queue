@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	topusage "github.com/avivsinai/agent-message-queue/usage"
@@ -306,6 +307,16 @@ func TestListingCannotStarveRecentProjectSessions(t *testing.T) {
 	}
 	if !a.Partial() {
 		t.Fatalf("account is complete although the budget stopped it: %+v", a)
+	}
+}
+
+// The watcher held an expanded event for each Pi entry during fork
+// deduplication and then copied it into the owning session. Check the
+// per-entry cost directly, independent of runtime GC and allocator timing.
+func TestPiForkIndexIsSmallerThanAnEvent(t *testing.T) {
+	var entries piEntries
+	if size := unsafe.Sizeof(entries.list[0]); size >= unsafe.Sizeof(event{}) {
+		t.Fatalf("fork index holds %d bytes per entry, a full event is %d", size, unsafe.Sizeof(event{}))
 	}
 }
 
