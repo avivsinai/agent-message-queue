@@ -49,7 +49,7 @@ func teamGuardTreeDigest(t *testing.T, root string) string {
 }
 
 func TestTeamCreateAgentEnvironmentGets403WithoutWrites(t *testing.T) {
-	for _, marker := range []string{"AM_ME", sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv, sessionguard.ClaudeEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv, "AM_ROOT"} {
+	for _, marker := range []string{"AM_ME", sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeChildSessionEnv, sessionguard.AIAgentEnv, sessionguard.CodexThreadEnv, sessionguard.ClaudeEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv, "AM_ROOT"} {
 		t.Run(marker, func(t *testing.T) {
 			f := newTeamCreateTestEnvWithMode(t, "")
 			value := "agent-session"
