@@ -8,6 +8,24 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.258.0](https://github.com/avivsinai/agent-message-queue/compare/v0.257.0...v0.258.0) (2026-12-12)
+
+
+### Features
+
+* **board:** settle merged PR review requests without third-party authority ([#2300](https://github.com/avivsinai/agent-message-queue/issues/2300)) ([b7c6388](https://github.com/avivsinai/agent-message-queue/commit/b7c6388ecae2cef46eb683e03db84eb8bfdab5ca))
+* **dispatch:** support typed review transfers ([#2297](https://github.com/avivsinai/agent-message-queue/issues/2297)) ([ee83877](https://github.com/avivsinai/agent-message-queue/commit/ee8387723db7e91ede6b256a8a65a03c03192fcf))
+
+
+### Bug Fixes
+
+* **board:** stop alerts for withdrawn pull requests ([#2299](https://github.com/avivsinai/agent-message-queue/issues/2299)) ([2e28917](https://github.com/avivsinai/agent-message-queue/commit/2e28917658b605a6c75da620a305948b845d0bff))
+
+
+### Performance Improvements
+
+* **workspace:** cut worktree audit git fan-out for the board ([#2295](https://github.com/avivsinai/agent-message-queue/issues/2295)) ([6eaae94](https://github.com/avivsinai/agent-message-queue/commit/6eaae94c41c060f4da58fb3e1cf1b3707546d348))
+
 ## [0.257.0](https://github.com/avivsinai/agent-message-queue/compare/v0.256.0...v0.257.0) (2026-12-12)
 
 
