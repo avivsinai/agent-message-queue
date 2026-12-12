@@ -525,21 +525,49 @@ func extractAMQReviewVerdict(msg Message, derived MessageDerived, parent Message
 	if v, ok, err := format.ParseReviewVerdict(msg.Context); err == nil && ok {
 		return v.Verdict, v.Commit
 	}
+	// A structured parent handoff is authoritative for the head and is never
+	// overridden by an explicit prose token in the reply: a stale structured
+	// head must not be replaced by a current-head prose token. Only a reply
+	// that names no commit of its own falls back to the parent's prose.
+	structured := ""
 	if hasParent {
 		if c, ok, err := format.ParseHandoffCommit(parent.Context); err == nil && ok {
-			commit = c
+			structured = c
 		}
 	}
 	line := firstNonEmptyLine(msg.Body, derived.Summary)
-	// An explicit commit reference in the reply is authoritative, even when it
-	// is a short or invalid token. A reply that says "GO on deadbee12345" names
-	// an unknown head: it must not inherit the parent's full head from prose and
-	// be promoted to current. Only a reply with no commit reference of its own
-	// falls back to the parent's prose.
-	if referencesCommitToken(msg.Subject, line) {
-		commit = extractCommitToken(msg.Subject, line)
-	} else if commit == "" && hasParent {
-		commit = extractCommitToken(parent.Subject, firstNonEmptyLine(parent.Body, parentDerived.Summary))
+	// Classify the reply body line first: a full id is the head; an explicit but
+	// short/unresolved token is an unknown head that must not inherit anything;
+	// only an absent reference falls back to the (quoted) subject and then the
+	// parent prose. The quoted subject may itself carry a full head, so it is
+	// consulted only when the body names no commit.
+	replyExplicit := false
+	switch classifyCommitRef(line) {
+	case commitRefFull:
+		commit = extractCommitToken(line)
+		replyExplicit = true
+	case commitRefUnresolved:
+		commit = ""
+		replyExplicit = true
+	default: // absent from the body: consult the reply subject, then parent prose.
+		switch classifyCommitRef(msg.Subject) {
+		case commitRefFull:
+			commit = extractCommitToken(msg.Subject)
+		case commitRefUnresolved:
+			commit = ""
+		default:
+			if hasParent {
+				commit = extractCommitToken(parent.Subject, firstNonEmptyLine(parent.Body, parentDerived.Summary))
+			}
+		}
+	}
+	// An explicit commit reference in the reply body never overrides a
+	// structured parent handoff: a stale structured head stays stale even when
+	// the reply prose names the current head. A reply that names no commit of
+	// its own (absent body, so only the quoted subject or parent prose applies)
+	// still resolves from prose.
+	if structured != "" && replyExplicit && commit != "" {
+		commit = structured
 	}
 	for _, label := range msg.Labels {
 		switch strings.ToLower(strings.TrimSpace(label)) {
@@ -601,17 +629,35 @@ func extractCommitToken(texts ...string) string {
 	return ""
 }
 
-// referencesCommitToken reports whether the text explicitly references a commit
-// id, full or short. A keyword-led hex token ("on deadbee12345") or a bare full
-// object id both count, so an explicit short reference is distinguished from no
-// reference and is never replaced by a parent's prose head.
-func referencesCommitToken(texts ...string) bool {
-	for _, text := range texts {
-		if fullCommitRe.MatchString(text) || commitRefRe.MatchString(text) {
-			return true
-		}
+// commitRefKind classifies how a text references a commit id.
+type commitRefKind int
+
+const (
+	// commitRefAbsent: the text names no commit id at all.
+	commitRefAbsent commitRefKind = iota
+	// commitRefFull: the text carries a full 40- or 64-hex object id.
+	commitRefFull
+	// commitRefUnresolved: the text explicitly references a short or otherwise
+	// non-full token, which is an unknown head rather than a full object id.
+	commitRefUnresolved
+)
+
+// classifyCommitRef reports how the text references a commit. A full object id
+// anywhere in the text wins; otherwise a keyword-led hex token ("on
+// deadbee12345") is an explicit but unresolved reference; otherwise the text
+// names no commit. This distinguishes an explicit short reference from no
+// reference, so only the latter may inherit a head from elsewhere.
+func classifyCommitRef(text string) commitRefKind {
+	if text == "" {
+		return commitRefAbsent
 	}
-	return false
+	if fullCommitRe.MatchString(text) {
+		return commitRefFull
+	}
+	if commitRefRe.MatchString(text) {
+		return commitRefUnresolved
+	}
+	return commitRefAbsent
 }
 
 func hasWordPrefix(s, word string) bool {

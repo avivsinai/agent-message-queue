@@ -708,18 +708,20 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 
 	t.Run("explicit short reply token does not inherit the parent prose head", func(t *testing.T) {
 		// Parent and reply share the /base namespace so the parent join actually
-		// happens. The parent subject names the full current head; the reply
-		// explicitly says "GO on <short>". The explicit short token is unknown,
-		// so the reply must not inherit the parent's full head and be promoted.
+		// happens. The parent subject names the full current head; the reply uses
+		// the real CLI default subject ("Re: " + req.Subject), which quotes that
+		// head, and its body explicitly says "GO on <short>". The explicit short
+		// body token is unknown, so the reply must not inherit the quoted subject
+		// head (or the parent prose head) and be promoted.
 		req := requestMessage("req-2088p", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
 		req.Subject = "Review PR #2088 at " + headA
 		reply := requestMessage("resp-2088p", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
-		reply.Subject = "Re: Review PR #2088"
+		reply.Subject = "Re: " + req.Subject
 		reply.Body = "GO on deadbee12345"
 		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
 		unreviewed := radarProblemsOf(t, ProblemPRUnreviewed, m)
 		if len(unreviewed) != 1 {
-			t.Fatalf("explicit short reply token inherited the parent head and suppressed pr_unreviewed: got=%+v", unreviewed)
+			t.Fatalf("explicit short reply token inherited the quoted/parent head and suppressed pr_unreviewed: got=%+v", unreviewed)
 		}
 		if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
 			t.Fatalf("explicit short reply token marked the current head reviewed: %+v", reviewed)
@@ -732,6 +734,26 @@ func TestAMQReviewResponsesCountForUnreviewedAndChangesRequested(t *testing.T) {
 		mInherit := buildSnapshot(headA, req, noRef).ProjectCheck(DefaultConfig(), now, Freshness{})
 		if got := radarProblemsOf(t, ProblemPRUnreviewed, mInherit); len(got) != 0 {
 			t.Fatalf("reply with no commit reference did not inherit the parent prose head: got=%+v", got)
+		}
+	})
+
+	t.Run("structured stale parent head is not overridden by current-head prose", func(t *testing.T) {
+		// The parent carries a structured handoff for an OLD full head, while its
+		// prose subject names the current head. The structured handoff is
+		// authoritative: the old head stays stale, so the current head remains
+		// unreviewed even though the reply prose names it.
+		req := requestMessage("req-2088s", format.KindReviewRequest, "Review PR #2088", "builder", []string{"reviewer"}, "s1", now.Add(-50*time.Minute))
+		req.Subject = "Review PR #2088 at " + headA
+		req.Context = map[string]any{format.HandoffKey: map[string]any{"commit": strings.Repeat("b", 40)}}
+		reply := requestMessage("resp-2088s", format.KindReviewResponse, req.Thread, "reviewer", []string{"builder"}, "s1", now.Add(-5*time.Minute), req.ID)
+		reply.Subject = "Re: " + req.Subject
+		reply.Body = "GO on " + headA
+		m := buildSnapshot(headA, req, reply).ProjectCheck(DefaultConfig(), now, Freshness{})
+		if got := radarProblemsOf(t, ProblemPRUnreviewed, m); len(got) != 1 {
+			t.Fatalf("current-head prose overrode the structured stale parent head and suppressed pr_unreviewed: got=%+v", got)
+		}
+		if reviewed := m.reviewedPRs["github.com/demo/project#2088"]; reviewed.reviewedHead {
+			t.Fatalf("structured stale parent head was promoted to current: %+v", reviewed)
 		}
 	})
 
