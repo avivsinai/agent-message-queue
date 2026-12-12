@@ -83,6 +83,8 @@ type ReconcileRequest struct {
 	AllowFreshFallback          bool
 	RebootGeneration            string // Revalidate this prior-boot layout under the session lease before creating.
 	ResumeOnly                  bool
+	// ApprovePi is an operator-only request for pi's per-process --approve flag.
+	ApprovePi bool
 	// DryRun performs planning and read-only validation without leases,
 	// trust writes, journals, tickets, or backend creation.
 	DryRun       bool
@@ -1462,7 +1464,8 @@ func buildReconcilePlan(request ReconcileRequest, nonce string, result *Reconcil
 		base := PlanRequest{
 			Handle: cfg.Handle, Session: request.Session, ProjectRoot: request.ProjectRoot, SessionRoot: request.Root.Base(),
 			AMQExecutable: request.AMQPath, Cwd: cwd, Command: append([]string(nil), cfg.Command...),
-			LaunchNonce: nonce, Named: named, ResumePolicy: policy, CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
+			LaunchNonce: nonce, Named: named, ResumePolicy: policy, ApprovePi: request.ApprovePi,
+			CommittedArgs: committedArgs, BypassArgs: bypassArgs, Worktree: cloneWorktreePlan(plannedWorktree),
 			EnvOverlay: cfg.Env, AllowExternalCwd: request.AllowExternalCwd, InitialInput: cfg.InitialInput, ResumeInput: cfg.ResumeInput, Wrapper: cloneWrapper(cfg.Wrapper),
 		}
 		conversation, loadErr := LoadConversation(request.Root, cfg.Handle)

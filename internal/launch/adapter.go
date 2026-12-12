@@ -210,6 +210,9 @@ type PlanRequest struct {
 	LaunchNonce  string
 	Named        bool
 	ResumePolicy ResumePolicy
+	// ApprovePi is an operator-only request to pass pi's per-process --approve
+	// flag. Committed project configuration cannot set it.
+	ApprovePi bool
 	// Command is the committed command, executable first. An adapter that
 	// is not selected by its executable (acp) plans from it.
 	Command       []string
