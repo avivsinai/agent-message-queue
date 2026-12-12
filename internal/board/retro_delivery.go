@@ -19,6 +19,18 @@ type RetroDeliveryReport struct {
 	HistoryReason  string              `json:"history_reason,omitempty"`
 	Rows           []RetroDeliveryRow  `json:"rows"`
 	Seats          []RetroDeliverySeat `json:"seats"`
+	// ChangeRequests totals the typed changes-requested verdicts of rows with
+	// known review data.
+	ChangeRequests RetroDeliveryChangeRequests `json:"change_requests"`
+}
+
+// RetroDeliveryChangeRequests counts typed changes-requested review verdicts
+// over the rows whose review data is known. Count is null when no row is
+// covered, never 0.
+type RetroDeliveryChangeRequests struct {
+	Count   *int `json:"count"`
+	Covered int  `json:"covered"`
+	Total   int  `json:"total"`
 }
 
 // RetroDeliveryRow carries public delivery evidence only. RepositoryRoots and
@@ -35,7 +47,10 @@ type RetroDeliveryRow struct {
 	DeliveredAt     time.Time            `json:"delivered_at"`
 	CI              *RetroDeliveryCI     `json:"ci"`
 	Review          *RetroDeliveryReview `json:"review"`
-	Reasons         []string             `json:"reasons"`
+	// ChangesRequested counts the delivery's review rounds with a typed
+	// changes-requested verdict. It is null when review data is unknown.
+	ChangesRequested *int     `json:"changes_requested"`
+	Reasons          []string `json:"reasons"`
 }
 
 // RetroDeliveryCI is an exact repository-and-SHA CI match. Retries is null
@@ -387,6 +402,8 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			row.Reasons = append(row.Reasons, "ambiguous_review")
 		case review.latestRound > 0:
 			row.Review = review.public()
+			count := review.changesRequested()
+			row.ChangesRequested = &count
 		case review.joinable:
 			row.Reasons = append(row.Reasons, "not_reviewed")
 		}
@@ -398,6 +415,15 @@ func (s Snapshot) deliveryHistory(since, until, through time.Time) RetroDelivery
 			seats[key] = seat
 		}
 		seat.add(*row)
+		report.ChangeRequests.Total++
+		if row.ChangesRequested != nil {
+			report.ChangeRequests.Covered++
+			sum := *row.ChangesRequested
+			if report.ChangeRequests.Count != nil {
+				sum += *report.ChangeRequests.Count
+			}
+			report.ChangeRequests.Count = &sum
+		}
 	}
 	keys := make([]usage.RosterKey, 0, len(seats))
 	for key := range seats {
@@ -510,6 +536,18 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 	if event.round > r.latestRound {
 		r.latestRound = event.round
 	}
+}
+
+// changesRequested counts review rounds, not messages: repeated messages for
+// one round are one verdict.
+func (r *retroDeliveryReviewState) changesRequested() int {
+	count := 0
+	for _, round := range r.rounds {
+		if round.verdict == "fix" {
+			count++
+		}
+	}
+	return count
 }
 
 func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {

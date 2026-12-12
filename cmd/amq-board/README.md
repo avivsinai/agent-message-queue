@@ -1185,7 +1185,11 @@ value. Review reasons include
 never zero or passing values. Per-seat `ci` and `reviews` coverage objects
 contain `matched`, `total`, and a reason-to-count map. `history_covered`,
 `history_reason`, and each seat's `history_reason` expose incomplete or
-invalid retained history explicitly. This projection does not change the
+invalid retained history explicitly. Each row's `changes_requested` counts its
+review rounds with a typed changes-requested verdict (0 when reviewed with none)
+and is null when review data is unknown. The report-level `change_requests`
+object gives `count` (the sum over covered rows, null when none are covered),
+`covered` (rows with known review data) and `total` (all rows). This projection does not change the
 Models view or its `cost_per_accepted` rendering.
 
 ### Propose an owner review audit

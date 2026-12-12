@@ -127,6 +127,27 @@ func TestRetroDeliveryJoinsPerDeliveryCIAndReviews(t *testing.T) {
 	}
 }
 
+func TestRetroDeliveryCountsChangeRequestsPerReviewedDelivery(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	sha := strings.Repeat("a", 40)
+	modelHistoryEvent(t, &state, created, "d-cr", "alpha", "alpha-1", "handoff", 30, modelHistoryDelivery("t-cr", sha, "S"), "task:t-cr")
+	modelHistoryEvent(t, &state, created, "r-cr-1", "alpha", "alpha-lead", "review_response", 31, modelHistoryReview("t-cr", "fix", 1, false), "task:t-cr")
+	modelHistoryEvent(t, &state, created, "r-cr-2", "alpha", "alpha-lead", "review_response", 32, modelHistoryReview("t-cr", "fix", 2, false), "task:t-cr")
+	modelHistoryEvent(t, &state, created, "r-cr-3", "alpha", "alpha-lead", "review_response", 33, modelHistoryReview("t-cr", "pass", 3, false), "task:t-cr")
+	modelHistoryEvent(t, &state, created, "d-open", "alpha", "alpha-1", "handoff", 40, modelHistoryDelivery("t-open", sha, "S"), "task:t-open")
+	until := created.Add(90 * time.Minute)
+	report := state.deliveryHistory(created.Add(10*time.Minute), until, until)
+	if row := retroDeliveryRow(t, report, "d-cr"); row.ChangesRequested == nil || *row.ChangesRequested != 2 {
+		t.Fatalf("reviewed delivery changes_requested = %v, want 2", row.ChangesRequested)
+	}
+	if row := retroDeliveryRow(t, report, "d-open"); row.ChangesRequested != nil {
+		t.Fatalf("unreviewed delivery changes_requested = %v, want unknown", *row.ChangesRequested)
+	}
+	if got := report.ChangeRequests; got.Count == nil || *got.Count != 2 || got.Covered != 1 || got.Total != 2 {
+		t.Fatalf("change request coverage = %+v", got)
+	}
+}
+
 func TestRetroDeliveryRejectsWrongTaskNamespaceAndAmbiguousReviews(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)
