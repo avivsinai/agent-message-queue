@@ -38,6 +38,7 @@ type answerFixture struct {
 	run          func(...string) []byte
 	env          board.Env
 	store        board.Store
+	live         *board.Live
 	actor        string
 	sourceRoster []board.RosterEntry
 	environment  []string
@@ -280,6 +281,7 @@ func newAnswerFixtureMode(t *testing.T, exe, replyStartedURL string, decision bo
 		Build: func(context.Context, board.FileConfig, bool) board.Model { return f.model },
 		Logf:  func(format string, args ...any) { fmt.Fprintf(&f.log, format, args...) }}
 	live.Refresh(ctx, false)
+	f.live = &live
 	f.handler = live.Handler("read", actionHost)
 	return f
 }
@@ -361,7 +363,7 @@ func TestOwnerMessageRefusesAmbiguousPublicKey(t *testing.T) {
 		b + "#" + id: {Key: b + "#" + id, ID: id},
 	}}
 	public := board.PublicMessageKey(a + "#" + id)
-	for _, action := range []string{"answer", "overrule", "withdraw-order"} {
+	for _, action := range []string{"answer", "overrule", "withdraw-order", "change-order"} {
 		t.Run(action, func(t *testing.T) {
 			_, err := planOwnerMessage("/r/base", state, board.Model{}, board.AnswerRequest{Action: action, Item: public})
 			if err == nil || !strings.Contains(err.Error(), "message not found") {

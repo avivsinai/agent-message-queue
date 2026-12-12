@@ -664,20 +664,26 @@ path. The folded Inbox retains the same unresolved records for action.
 
 ## Standing orders
 
-Open **More → Standing orders** on the live board to add an order or withdraw
-an active one. An order can name an informational audience: all project seats,
-one role, or one session. Text, JSON and HTML show the audience; legacy orders
-remain project-wide. Scope does not change message delivery or authorization.
-Changes appear with the next board publication. Read the same orders with
-`amq-board --view orders` or `amq-board --view orders --json`.
+Open **More → Standing orders** on the live board to add, withdraw or change
+an active order. An order can address all project seats, one role, or one
+session. Text, JSON and HTML show the audience; legacy orders remain
+project-wide. Scope controls delivery, not authorization. Read the same orders
+with `amq-board --view orders` or `amq-board --view orders --json`.
 
 An order is a local decision message from the reserved owner handle `user`
 with the label `standing-order`. To withdraw one, the owner sends a decision
 labeled `standing-order-withdrawn` whose `refs` includes the order's message
-ID. The live board sends these messages to the owner's base mailbox with
-passive delivery in the `standing-orders` thread. Optional `order_audience_role`
-or `order_audience_session` context records the audience. Agents can read the
-view and decide how to act on the orders.
+ID. Change writes that withdrawal and a linked replacement whose `refs`
+includes the withdrawn order's ID, preserving the original audience. The live
+board keeps the canonical records in the owner's base mailbox and sends a
+passive status notice to every matching seat in the `standing-orders` thread.
+Optional `order_audience_role` or `order_audience_session` context records the
+audience.
+
+The coop SessionStart preamble lists each active order for the seat's session
+and managed-launch role. This read uses the canonical base records, so a seat
+created after an order also receives it at startup. Notices and the SessionStart
+list are advisory context; agents decide how to act on the orders.
 
 ## Projects
 

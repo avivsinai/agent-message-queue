@@ -2674,8 +2674,9 @@ used is a context mismatch (exit 5), as for every command.
 
 session-start prints the co-op preamble as SessionStart additionalContext:
 the agent's handle, session and peers, unread count, up to five owed request
-clocks, the command for all open requests, and whether a wake rings this
-terminal. Without AM_ME or an absolute AM_ROOT, with a session pin
+clocks, active standing orders for the seat, the command for all open
+requests, and whether a wake rings this terminal. Without AM_ME or an
+absolute AM_ROOT, with a session pin
 that does not match AM_ROOT, or when the mailbox does not exist, it prints
 nothing.
 

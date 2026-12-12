@@ -391,6 +391,9 @@ func decodeAnswer(raw []byte) (AnswerRequest, bool) {
 	if q.Action == "add-order" {
 		return q, q.Item == "" && q.Option == "" && q.Text != "" && (q.AudienceRole == "" || q.AudienceSession == "") && validOrderAudience(q.AudienceRole) && validOrderAudience(q.AudienceSession) && standardFieldsEmpty
 	}
+	if q.Action == "change-order" {
+		return q, q.Item != "" && q.Option == "" && q.Text != "" && q.AudienceRole == "" && q.AudienceSession == "" && standardFieldsEmpty
+	}
 	if q.AudienceRole != "" || q.AudienceSession != "" {
 		return AnswerRequest{}, false
 	}

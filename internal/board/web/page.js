@@ -438,7 +438,9 @@
       if (button.disabled) { return; }
       if (Date.now() - confirmedAt > freshnessWindow * 1000) { status.textContent = "Update the board before changing standing orders."; return; }
       var add = form.hasAttribute("data-add-order");
-      var payload = add ? {action: "add-order", text: form.elements.text.value} :
+      var change = form.hasAttribute("data-change-order");
+      var payload = add ? {action: "add-order", text: form.elements.text.value} : change ?
+        {action: "change-order", item: form.dataset.changeOrder, text: form.elements.text.value} :
         {action: "withdraw-order", item: form.dataset.withdrawOrder};
       if (add) {
         var kind = form.elements.audience_kind.value;
@@ -455,7 +457,7 @@
         var response = await fetch("actions", {method: "POST", headers: {"Content-Type": "application/json", "X-AMQ-Write-Token": writeToken}, body: JSON.stringify(payload)});
         var reply = await response.json();
         if (response.ok && reply.id) {
-          status.textContent = add ? "Order added." : "Order withdrawn.";
+          status.textContent = add ? "Order added." : change ? "Order changed." : "Order withdrawn.";
           if (add) { form.reset(); button.disabled = false; }
         } else if (response.status >= 400 && response.status < 500 && reply.reason) {
           status.textContent = reply.reason;
