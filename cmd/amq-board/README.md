@@ -1148,7 +1148,12 @@ reasons include `repo_ambiguous`, `repo_not_tracked`, `sha_unavailable`,
 `ambiguous_checks`.
 
 `review` contains the latest accepted verdict, round, reviewer, timestamp,
-and event IDs. Review reasons include `not_reviewed`, `ambiguous_review`,
+and event IDs. `reviewed_at` is when the review was recorded at land.
+`approved_at`, when known, is the actual final-GO approval time, which
+precedes the merge and the land-time record; it separates the approval-to-merge
+wait from the landing record. It is null when not recorded, never zero or a
+passing value, and never after `reviewed_at`. Review reasons include
+`not_reviewed`, `ambiguous_review`,
 `ambiguous_delivery`, `task_link_unavailable`, and
 `task_namespace_unavailable`. Unknown CI or review objects are JSON null,
 never zero or passing values. Per-seat `ci` and `reviews` coverage objects

@@ -321,6 +321,56 @@ func TestRetroDeliveryReviewUsesRecordedReviewer(t *testing.T) {
 	}
 }
 
+// #2328: the final GO preceded the merge and the land-time review record.
+// The retro must surface that actual approval time separately from the record.
+func TestRetroDeliveryShowsFinalGOTimeSeparateFromRecord(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("b", 40)
+	modelHistoryEvent(t, &state, created, "d-go", "alpha", "alpha-1", "status", 30, modelHistoryDelivery("t-go", mergeSHA, "S"), "task:t-go")
+	review := modelHistoryReview("t-go", "pass", 1, false)
+	review["reviewer"] = "codex-lead"
+	// Land record at minute 31; the actual final GO was 391 seconds earlier.
+	approvedAt := created.Add(31*time.Minute - 391*time.Second).UTC().Format(time.RFC3339Nano)
+	review["approved_at"] = approvedAt
+	modelHistoryEvent(t, &state, created, "r-go", "alpha", "codex-lead", "status", 31, review, "task:t-go")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-go")
+	if row.Review == nil {
+		t.Fatalf("missing review: %+v", row)
+	}
+	if row.Review.ApprovedAt == nil {
+		t.Fatalf("approved_at not surfaced: %+v", row.Review)
+	}
+	if got := row.Review.ApprovedAt.UTC().Format(time.RFC3339Nano); got != approvedAt {
+		t.Fatalf("approved_at = %s, want %s", got, approvedAt)
+	}
+	// The approval precedes the land-time record; the duration is never negative.
+	if row.Review.ApprovedAt.After(row.Review.ReviewedAt) {
+		t.Fatalf("approved_at %v after reviewed_at %v", row.Review.ApprovedAt, row.Review.ReviewedAt)
+	}
+	if row.Review.ReviewedAt.Sub(*row.Review.ApprovedAt) != 391*time.Second {
+		t.Fatalf("approval-to-record gap = %v, want 391s", row.Review.ReviewedAt.Sub(*row.Review.ApprovedAt))
+	}
+}
+
+func TestRetroDeliveryApprovedAtUnknownWhenMissing(t *testing.T) {
+	state, created := modelHistoryFixture(t)
+	mergeSHA := strings.Repeat("c", 40)
+	modelHistoryEvent(t, &state, created, "d-noappr", "alpha", "alpha-1", "status", 30, modelHistoryDelivery("t-noappr", mergeSHA, "S"), "task:t-noappr")
+	// No approved_at: the field stays null, never zero or the record time.
+	review := modelHistoryReview("t-noappr", "pass", 1, false)
+	review["reviewer"] = "codex-lead"
+	modelHistoryEvent(t, &state, created, "r-noappr", "alpha", "codex-lead", "status", 31, review, "task:t-noappr")
+	until := created.Add(90 * time.Minute)
+	row := retroDeliveryRow(t, state.deliveryHistory(created.Add(10*time.Minute), until, until), "d-noappr")
+	if row.Review == nil {
+		t.Fatalf("missing review: %+v", row)
+	}
+	if row.Review.ApprovedAt != nil {
+		t.Fatalf("approved_at should be null when not recorded, got %v", row.Review.ApprovedAt)
+	}
+}
+
 func TestRetroDeliverySavedSnapshotWithMainTeamRecordJoinsCI(t *testing.T) {
 	state, created := modelHistoryFixture(t)
 	sha := strings.Repeat("a", 40)

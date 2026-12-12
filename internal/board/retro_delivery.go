@@ -46,12 +46,15 @@ type RetroDeliveryCI struct {
 }
 
 // RetroDeliveryReview is the latest accepted review cycle for one delivery.
+// ReviewedAt is when the review was recorded at land; ApprovedAt, when known,
+// is the actual final-GO approval time, which precedes the merge and record.
 type RetroDeliveryReview struct {
-	Verdict    string    `json:"verdict"`
-	Round      int       `json:"round"`
-	Reviewer   string    `json:"reviewer"`
-	ReviewedAt time.Time `json:"reviewed_at"`
-	EventIDs   []string  `json:"event_ids"`
+	Verdict    string     `json:"verdict"`
+	Round      int        `json:"round"`
+	Reviewer   string     `json:"reviewer"`
+	ReviewedAt time.Time  `json:"reviewed_at"`
+	ApprovedAt *time.Time `json:"approved_at"`
+	EventIDs   []string   `json:"event_ids"`
 }
 
 // RetroDeliverySeat separates CI coverage from review coverage for one seat.
@@ -143,10 +146,11 @@ type retroDeliveryReviewState struct {
 }
 
 type retroDeliveryReviewRound struct {
-	verdict  string
-	reviewer string
-	at       time.Time
-	ids      []string
+	verdict    string
+	reviewer   string
+	at         time.Time
+	approvedAt time.Time
+	ids        []string
 }
 
 // deliveryHistory selects deliveries in [since, until) but retains their
@@ -491,6 +495,11 @@ func (r *retroDeliveryReviewState) add(event modelEvent) {
 		}
 		cycle.at, cycle.reviewer = event.at, reviewer
 	}
+	// The actual final-GO approval time travels on the land-recorded review,
+	// distinct from this land-time record. Keep the latest known value.
+	if !event.approvedAt.IsZero() {
+		cycle.approvedAt = event.approvedAt
+	}
 	cycle.ids = append(cycle.ids, event.messageID)
 	if event.round > r.latestRound {
 		r.latestRound = event.round
@@ -501,8 +510,17 @@ func (r *retroDeliveryReviewState) public() *RetroDeliveryReview {
 	cycle := r.rounds[r.latestRound]
 	ids := append([]string(nil), cycle.ids...)
 	sort.Strings(ids)
+	var approvedAt *time.Time
+	// Surface the actual final-GO approval time only for a valid GO (pass),
+	// only when it is known and not after the land-time record. A zero or
+	// post-record value stays unknown (null); it is never negative and never
+	// substitutes delivery or merge time for the approval.
+	if cycle.verdict == "pass" && !cycle.approvedAt.IsZero() && !cycle.approvedAt.After(cycle.at) {
+		at := cycle.approvedAt
+		approvedAt = &at
+	}
 	return &RetroDeliveryReview{
 		Verdict: cycle.verdict, Round: r.latestRound, Reviewer: cycle.reviewer,
-		ReviewedAt: cycle.at, EventIDs: ids,
+		ReviewedAt: cycle.at, ApprovedAt: approvedAt, EventIDs: ids,
 	}
 }

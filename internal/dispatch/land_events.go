@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -56,6 +57,13 @@ func (o *operation) emitLandingEvents(pr source.DispatchPR, reviews []approval) 
 		"event": "reviewed", "task": o.Item, "verdict": "pass", "round": o.reviewRound(),
 		"reviewer": chosen.response.From, "false_done": false, "findings": []any{},
 		"sha": pr.Commit,
+	}
+	// Record the actual final-GO approval time separately from this land-time
+	// record, so the retro can show the approval-to-merge wait. The chosen
+	// approval is the exact-head GO that authorized this merge; its message
+	// timestamp is when the reviewer approved, before the merge and this record.
+	if !chosen.response.RawTime.IsZero() {
+		reviewed["approved_at"] = chosen.response.RawTime.UTC().Format(time.RFC3339Nano)
 	}
 	o.sendTaskEvent("reviewed", reviewed)
 }
