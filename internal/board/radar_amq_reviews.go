@@ -462,18 +462,6 @@ var (
 	githubPullURLRe = regexp.MustCompile(`(?i)https://github\.com/([a-z0-9_.-]+/[a-z0-9_.-]+)/pull/([1-9][0-9]*)(?:[^0-9]|$)`)
 	repoHashPRRe    = regexp.MustCompile(`(?i)(?:^|[^a-z0-9_.-])([a-z0-9_.-]+/[a-z0-9_.-]+)#([1-9][0-9]*)(?:[^a-z0-9]|$)`)
 	bareHashPRRe    = regexp.MustCompile(`(?:^|[^a-zA-Z0-9_/-])#([1-9][0-9]*)(?:[^a-zA-Z0-9]|$)`)
-	fullCommitRe    = regexp.MustCompile(`(?:^|[^0-9a-fA-F])([0-9a-fA-F]{64}|[0-9a-fA-F]{40})(?:[^0-9a-fA-F]|$)`)
-	// commitRefRe detects an explicit commit reference as a standalone hex token
-	// of 4-64 chars, case-insensitive, bounded by a non-hex character (start/end,
-	// whitespace, backtick, or any punctuation) on each side. One unified rule
-	// covers keyword-led ("on deadbee12345"), bare ("GO deadbee12345"),
-	// backtick-wrapped ("`deadbee12345`"), and punctuation-terminated
-	// ("deadbee12345.") forms; there is no separate keyword or length policy.
-	// The token must be 4-64 chars and contain at least one a-f letter so a
-	// pure-decimal token (a PR or issue number such as #2088) or a lone letter
-	// ("a") is not mistaken for a commit id.
-	// Full 40/64-hex object ids are matched as whole words by fullCommitRe first.
-	commitRefRe = regexp.MustCompile(`(?:^|[^0-9a-zA-Z])([0-9a-fA-F]{4,64})(?:[^0-9a-zA-Z]|$)`)
 )
 
 func matchReviewResponsePRs(
@@ -651,17 +639,85 @@ func firstNonEmptyLine(body, summary string) string {
 // extractCommitToken returns the first full 40- or 64-hex commit id in the
 // text. A short token is not a full commit id and yields "": a short prose
 // reference is an unknown head, never a distinct historical commit, so it must
-// not be indexed or promoted. The alternation lists 64 before 40 so a 64-hex id
-// is matched whole rather than truncated to its first 40 characters.
+// not be indexed or promoted. Tokens are parsed as whole alphanumeric spans, so
+// a 64-hex id is matched whole and an id embedded in a longer token
+// ("<full>xyz") is not treated as a clean full id.
 func extractCommitToken(texts ...string) string {
 	for _, text := range texts {
-		if m := fullCommitRe.FindStringSubmatch(text); len(m) == 2 {
-			if id, err := format.ParseCommitID(m[1]); err == nil {
-				return id.String()
+		for _, tok := range alphanumericSpans(text) {
+			if tok.prRef {
+				continue
+			}
+			if id, ok := fullSpanCommitID(tok.text); ok {
+				return id
 			}
 		}
 	}
 	return ""
+}
+
+// alphanumericSpans splits text into maximal runs of ASCII letters and digits,
+// recording whether each span is immediately preceded by '#' (a PR or issue
+// reference). Parsing whole spans with their boundaries avoids both consuming a
+// shared separator between two tokens and matching an id embedded in a longer
+// token.
+type alphanumericSpan struct {
+	text  string
+	prRef bool // immediately preceded by '#', e.g. "#2088"
+}
+
+func alphanumericSpans(text string) []alphanumericSpan {
+	var spans []alphanumericSpan
+	i := 0
+	for i < len(text) {
+		c := text[i]
+		if !isASCIIAlnum(c) {
+			i++
+			continue
+		}
+		start := i
+		for i < len(text) && isASCIIAlnum(text[i]) {
+			i++
+		}
+		spans = append(spans, alphanumericSpan{
+			text:  text[start:i],
+			prRef: start > 0 && text[start-1] == '#',
+		})
+	}
+	return spans
+}
+
+func isASCIIAlnum(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+}
+
+func isHexString(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+// fullSpanCommitID reports whether the whole span is exactly a full 40- or
+// 64-hex commit id and returns its canonical form.
+func fullSpanCommitID(span string) (string, bool) {
+	if len(span) != 40 && len(span) != 64 {
+		return "", false
+	}
+	if !isHexString(span) {
+		return "", false
+	}
+	id, err := format.ParseCommitID(span)
+	if err != nil {
+		return "", false
+	}
+	return id.String(), true
 }
 
 // commitRefKind classifies how a text references a commit id.
@@ -677,27 +733,45 @@ const (
 	commitRefUnresolved
 )
 
-// classifyCommitRef reports how the text references a commit. A full object id
-// anywhere in the text wins; otherwise any standalone hex token of 4-64 chars
-// that contains at least one a-f letter — keyword-led, bare, backtick-wrapped,
-// or punctuation-terminated — is an explicit but unresolved reference; otherwise
-// the text names no commit. Requiring a hex letter keeps a pure-decimal PR or
-// issue number ("#2088") from counting as a commit. This distinguishes an
-// explicit short reference from no reference, so only the latter may inherit a
-// head from elsewhere.
+// classifyCommitRef reports how the text references a commit, parsing whole
+// alphanumeric tokens. A span that is exactly a full 40/64-hex object id is a
+// full reference. A span immediately preceded by '#' is a PR or issue reference
+// and is skipped (it is not a commit). Any other hex span of 4-64 chars —
+// including a pure-decimal abbreviated id such as "60941537359" — is an
+// explicit but unresolved (short) reference, and a longer alphanumeric span
+// that begins with a full object id but carries extra characters
+// ("<full>xyz") is a malformed explicit target, also unresolved. Inheritance is
+// allowed only on unambiguous absence (no commit-like token at all, e.g. a
+// plain verdict word or a lone PR reference).
 func classifyCommitRef(text string) commitRefKind {
 	if text == "" {
 		return commitRefAbsent
 	}
-	if fullCommitRe.MatchString(text) {
-		return commitRefFull
-	}
-	for _, m := range commitRefRe.FindAllStringSubmatch(text, -1) {
-		if len(m) == 2 && strings.ContainsAny(m[1], "abcdefABCDEF") {
-			return commitRefUnresolved
+	kind := commitRefAbsent
+	for _, tok := range alphanumericSpans(text) {
+		if tok.prRef {
+			continue
+		}
+		if _, ok := fullSpanCommitID(tok.text); ok {
+			return commitRefFull
+		}
+		span := tok.text
+		switch {
+		case len(span) >= 4 && len(span) <= 64 && isHexString(span):
+			// A short (possibly pure-decimal) hex token: an abbreviated id.
+			kind = commitRefUnresolved
+		case len(span) > 40 && (hasHexPrefix(span, 40) || hasHexPrefix(span, 64)):
+			// A full id with extra characters appended: a malformed target.
+			kind = commitRefUnresolved
 		}
 	}
-	return commitRefAbsent
+	return kind
+}
+
+// hasHexPrefix reports whether the first n characters of s are all hex and the
+// span is longer than n (so a full id is embedded but not the whole token).
+func hasHexPrefix(s string, n int) bool {
+	return len(s) > n && isHexString(s[:n])
 }
 
 func hasWordPrefix(s, word string) bool {
