@@ -1647,11 +1647,14 @@ func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		currentOpen bool
+		nilClock    bool
 		wantCalls   int
 	}{
 		{name: "merged before delayed delivery", currentOpen: false, wantCalls: 0},
 		{name: "head moved before delayed delivery", currentOpen: false, wantCalls: 0},
 		{name: "current open head alerts once", currentOpen: true, wantCalls: 1},
+		// agent-message-queue-woab: production NotifyPlan leaves Now nil.
+		{name: "production nil clock confirms open head without panicking", currentOpen: true, nilClock: true, wantCalls: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := noticeStore(t)
@@ -1668,7 +1671,9 @@ func TestNotifyRechecksReadinessHeadBeforeDelivery(t *testing.T) {
 				Columns: []ColumnView{{Cards: []Card{card}}}, Sources: []SourceView{{Name: "github", Status: StatusOK}}}
 			plan.Projected = func(_ Snapshot, _ time.Time) Model { return model }
 			now := radarNow
-			plan.Now = func() time.Time { return now }
+			if !tc.nilClock {
+				plan.Now = func() time.Time { return now }
+			}
 			currentChecks := 0
 			plan.PRHeadOpen = func(_ context.Context, repo string, number int, currentHead string) bool {
 				currentChecks++
