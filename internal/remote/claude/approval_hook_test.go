@@ -352,6 +352,43 @@ func TestGateLateAllowAcrossExpiryUsesStoreDecision(t *testing.T) {
 	}
 }
 
+func TestGateMirrorWinsFinalWriteCancelsApproval(t *testing.T) {
+	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
+	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
+		t.Fatal(err)
+	}
+	h := permissionHook{now: time.Now, poll: 5 * time.Millisecond, resolveDialog: func(resolved dialog.Resolved) (bool, error) {
+		if resolved.Outcome == dialog.OutcomeAllowed {
+			if _, err := dialog.Resolve(dir, dialog.Resolved{ID: resolved.ID, Outcome: dialog.OutcomeExpired,
+				Label: "binding ended", By: dialog.ByTimeout, At: time.Now().UTC()}); err != nil {
+				return false, err
+			}
+		}
+		return dialog.Resolve(dir, resolved)
+	}}
+	var output bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		h.run(strings.NewReader(input), &output, make(chan struct{}))
+		close(done)
+	}()
+	request := openRequest(t, dir)
+	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("mirror race left the hook running")
+	}
+	resolved, _, err := dialog.ReadResolved(dir, request.ID)
+	requests := pendingGateRequests(t, home)
+	if err != nil || resolved.Outcome != dialog.OutcomeExpired || decisionOf(t, output.String())["behavior"] != "deny" ||
+		len(requests) != 1 || requests[0].Status != actiongate.Expired || requests[0].ActiveAttempt != "" {
+		t.Fatalf("mirror race resolution = %+v, requests = %+v, output = %q, %v", resolved, requests, output.String(), err)
+	}
+}
+
 func TestGateOutcomeFailureClosesDialogAndCancelsApproval(t *testing.T) {
 	home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 	if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {
@@ -439,6 +476,9 @@ func TestGateParallelHooksKeepPublishedReservation(t *testing.T) {
 }
 
 func TestGateConcurrentAnswersApplyOnlyWinner(t *testing.T) {
+	// Only the hook writes decisions/<its own dialog ID>, so two private
+	// decisions cannot race in a normal run. The reachable race is answers/;
+	// dialog.RecordOwnerDecision has its own exclusive-create coverage.
 	for i := 0; i < 10; i++ {
 		home, dir, _, input := approvalFixture(t, t.TempDir(), "gh pr merge 42")
 		if err := dialog.WriteOwner(dir, dialog.Owner{PubKey: "fixture-public-key", Channel: "buzz", Target: "fixture-target"}); err != nil {

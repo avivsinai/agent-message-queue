@@ -76,6 +76,46 @@ func TestApprovalReuseRequiresAllowedPublishedOutcome(t *testing.T) {
 	}
 }
 
+func TestApprovalReuseRequiresOutcomeLabelAndChannelMatch(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		label string
+		by    string
+	}{
+		{name: "matching", label: "Allow once", by: dialog.ByBuzz},
+		{name: "label mismatch", label: "Deny", by: dialog.ByBuzz},
+		{name: "channel mismatch", label: "Allow once", by: dialog.ByLink},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			s, _, _, dir, dialogID := failedBuzzApproval(t)
+			if test.name != "matching" {
+				path := filepath.Join(dir, "resolved", dialogID+".json")
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := dialog.Resolve(dir, dialog.Resolved{ID: dialogID, Outcome: dialog.OutcomeAllowed,
+					Label: test.label, By: test.by, At: testTime.Add(4 * time.Second)}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			auth, err := s.Prepare(classified("outcome-evidence-retry"), testTime.Add(5*time.Second))
+			if test.name == "matching" {
+				if err != nil || auth.Decision != gate.Allow {
+					t.Fatalf("matching outcome reuse = %+v, %v", auth, err)
+				}
+				return
+			}
+			if err != nil || auth.Decision != gate.Deny {
+				t.Fatalf("mismatched outcome reuse = %+v, %v", auth, err)
+			}
+			next, err := s.Prepare(classified("outcome-evidence-fresh"), testTime.Add(6*time.Second))
+			if err != nil || next.Decision != gate.Ask {
+				t.Fatalf("fresh call after outcome mismatch = %+v, %v", next, err)
+			}
+		})
+	}
+}
+
 func TestApprovalReuseRevalidatesOwnerEvidence(t *testing.T) {
 	for _, test := range []struct {
 		name   string
