@@ -16,6 +16,10 @@ import (
 
 const maxGateHookInput = 1 << 20
 
+// GateHookSelfTestCapability lets doctor distinguish a read-only self-test
+// from an older hook before any canned call can reach approval state.
+const GateHookSelfTestCapability = `{"schema":"amq-claude-gate-self-test/v1"}`
+
 // RunGateHook classifies a PreToolUse call and reserves approval state.
 // PostToolUse spends success; PostToolUseFailure records a proven started
 // failure. An ordinary allow keeps Claude's permission flow. Ask uses its own

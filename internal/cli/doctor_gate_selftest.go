@@ -63,6 +63,11 @@ func checkGateHookSelfTest() doctorCheck {
 		check.Message = fmt.Sprintf("gate self-test cwd: %v", err)
 		return check
 	}
+	if err := checkInstalledGateSelfTestCapability(bin, cwd); err != nil {
+		check.Status = "warn"
+		check.Message = err.Error()
+		return check
+	}
 	expected, disabled, err := doctorGateExpectations(home, cwd)
 	if err != nil {
 		check.Status = "warn"
@@ -146,24 +151,11 @@ func runInstalledGateSelfTest(bin, cwd string, index int, call doctorGateCall) (
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), gateSelfTestCommandTimeout)
-	defer cancel()
-	command := exec.CommandContext(ctx, bin, "claude", "gate-hook", "--self-test")
-	command.Dir = cwd
-	command.Env = os.Environ()
-	command.Stdin = bytes.NewReader(payload)
-	var stdout, stderr bytes.Buffer
-	command.Stdout, command.Stderr = &stdout, &stderr
-	if err := command.Run(); err != nil {
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-			return "", errors.New("installed hook timed out")
-		}
-		if message := strings.TrimSpace(stderr.String()); message != "" {
-			return "", fmt.Errorf("installed hook: %s", message)
-		}
-		return "", fmt.Errorf("installed hook: %w", err)
+	stdout, err := runInstalledGateHook(bin, cwd, []string{"claude", "gate-hook", "--self-test"}, payload)
+	if err != nil {
+		return "", err
 	}
-	if stdout.Len() == 0 {
+	if len(stdout) == 0 {
 		return gate.Allow, nil
 	}
 	var response struct {
@@ -172,7 +164,7 @@ func runInstalledGateSelfTest(bin, cwd string, index int, call doctorGateCall) (
 			Decision      string `json:"permissionDecision"`
 		} `json:"hookSpecificOutput"`
 	}
-	if err := json.Unmarshal(stdout.Bytes(), &response); err != nil {
+	if err := json.Unmarshal(stdout, &response); err != nil {
 		return "", errors.New("installed hook returned unreadable JSON")
 	}
 	if response.HookSpecificOutput.HookEventName != "PreToolUse" {
@@ -183,4 +175,36 @@ func runInstalledGateSelfTest(bin, cwd string, index int, call doctorGateCall) (
 		return "", errors.New("installed hook returned an unknown decision")
 	}
 	return decision, nil
+}
+
+func checkInstalledGateSelfTestCapability(bin, cwd string) error {
+	stdout, err := runInstalledGateHook(bin, cwd, []string{"claude", "gate-hook", "--self-test-capability"}, nil)
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(string(stdout)) != claude.GateHookSelfTestCapability {
+		return errors.New("installed gate hook does not support the read-only self-test; upgrade amq-remote")
+	}
+	return nil
+}
+
+func runInstalledGateHook(bin, cwd string, args []string, input []byte) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), gateSelfTestCommandTimeout)
+	defer cancel()
+	command := exec.CommandContext(ctx, bin, args...)
+	command.Dir = cwd
+	command.Env = os.Environ()
+	command.Stdin = bytes.NewReader(input)
+	var stdout, stderr bytes.Buffer
+	command.Stdout, command.Stderr = &stdout, &stderr
+	if err := command.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, errors.New("installed hook timed out")
+		}
+		if message := strings.TrimSpace(stderr.String()); message != "" {
+			return nil, fmt.Errorf("installed hook: %s", message)
+		}
+		return nil, fmt.Errorf("installed hook: %w", err)
+	}
+	return stdout.Bytes(), nil
 }

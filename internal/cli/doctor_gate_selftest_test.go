@@ -160,7 +160,7 @@ func TestDoctorGateSelfTestReportsDecisionMismatch(t *testing.T) {
 	setDoctorGateSelfTestHome(t, home)
 	writeDoctorGatePolicy(t, home)
 	bin := filepath.Join(home, "fake-amq-remote")
-	script := "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"permissionDecisionReason\":\"fake\"}}'\n"
+	script := "#!/bin/sh\nif [ \"$3\" = \"--self-test-capability\" ]; then\nprintf '%s\\n' '{\"schema\":\"amq-claude-gate-self-test/v1\"}'\nexit 0\nfi\ncat >/dev/null\nprintf '%s\\n' '{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"allow\",\"permissionDecisionReason\":\"fake\"}}'\n"
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -174,6 +174,31 @@ func TestDoctorGateSelfTestReportsDecisionMismatch(t *testing.T) {
 	}
 	if after := doctorGateTree(t, home); !reflect.DeepEqual(after, before) {
 		t.Fatalf("mismatch check changed HOME: before=%v after=%v", before, after)
+	}
+}
+
+func TestDoctorGateSelfTestRefusesOlderHookBeforeItWrites(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX fake hook")
+	}
+	home := t.TempDir()
+	setDoctorGateSelfTestHome(t, home)
+	writeDoctorGatePolicy(t, home)
+	bin := filepath.Join(home, "old-amq-remote")
+	script := "#!/bin/sh\nif [ \"$3\" != \"--self-test-capability\" ]; then\nprintf called >>\"$HOME/old-hook-called\"\nfi\ncat >/dev/null\nprintf '%s\\n' 'old hook'\n"
+	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := claude.OptInGateHook(home, claude.SettingsPath(home), bin); err != nil {
+		t.Fatal(err)
+	}
+	before := doctorGateTree(t, home)
+	check := checkGateHookSelfTest()
+	if after := doctorGateTree(t, home); !reflect.DeepEqual(after, before) {
+		t.Fatalf("older hook ran past capability: before=%v after=%v", before, after)
+	}
+	if check.Status != "warn" || !strings.Contains(check.Message, "does not support the read-only self-test") {
+		t.Fatalf("older hook check = %+v", check)
 	}
 }
 

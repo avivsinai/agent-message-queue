@@ -85,10 +85,12 @@ A missing, duplicated, unreadable, unrecognized, or failing hook produces a
 doctor warning with the affected call. A decision mismatch also names the
 actual and expected decisions.
 
-The self-test is read-only. It does not open an approval dialog, reserve or
-change approval state, or write files. It exercises the same policy loading,
-repository discovery, and decision code as the installed hook, then stops
-before approval handling.
+The self-test is read-only. Doctor first checks a no-write capability response,
+so an older installed binary is rejected before a canned call can reach its
+approval path. The self-test does not open an approval dialog, reserve or
+change approval state, or write files. It exercises the same scope, policy
+loading, repository discovery, and decision code as the installed hook, then
+stops before approval handling.
 
 ## Enable Pi
 
