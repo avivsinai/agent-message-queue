@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -52,6 +53,7 @@ type SeatReplaceRequest struct {
 	CheckTargetVacant        func(root *fsq.DeliveryRoot, handle string) (string, error)
 	PlanStopSeats            func(StopSeatsRequest) (StopSeatPlan, string, string, error)
 	CheckSeatRuntime         func(ExecutionTicket, SeatRuntimeState) (string, error)
+	GateWarningOutput        io.Writer
 	AllowExternalCwd         bool
 	CrashHook                func(stage string) error
 }
@@ -294,6 +296,17 @@ func replaceSeat(req SeatReplaceRequest) (r SeatReplaceResult) {
 	if err := fsq.ValidateHandle(req.Handle); err != nil {
 		r.refuse("invalid_handle", err.Error())
 		return r
+	}
+	if seat, found := configuredGateSeat(req.Config, req.Adapters, req.Handle); found {
+		if err := admitLaunchGates(req.Root, []gateSeat{seat}, req.GateWarningOutput); err != nil {
+			var admissionErr *gateAdmissionError
+			if errors.As(err, &admissionErr) {
+				r.refuse(gateAdapterUnavailableReason, gateAdmissionRemedy)
+			} else {
+				r.refuse("gate_policy_unreadable", err.Error())
+			}
+			return r
+		}
 	}
 	stopWait := req.Wait
 	if req.Stop && stopWait == 0 {

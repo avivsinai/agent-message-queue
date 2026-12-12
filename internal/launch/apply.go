@@ -110,6 +110,10 @@ func Apply(ctx context.Context, request ApplyRequest, dependencies ApplyDependen
 	// repeats the admission check at the launch boundary and emits warnings.
 	if state.sessionRoot != nil {
 		if err := admitLaunchGates(state.sessionRoot, preparedGateSeats(request.Prepare.Participants), nil); err != nil {
+			var admissionErr *gateAdmissionError
+			if errors.As(err, &admissionErr) {
+				return applyUnreadableState(request, gateAdapterUnavailableReason, admissionErr), nil
+			}
 			return ApplyResult{}, err
 		}
 	}

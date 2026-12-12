@@ -233,8 +233,9 @@ func reconcile(request ReconcileRequest, preview bool) (result ReconcileResult, 
 		if !errors.As(err, &admissionErr) {
 			return result, err
 		}
-		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, "gate_adapter_unavailable"
+		result.AggregateCode, result.Outcome, result.Reason = 6, OutcomeActionRequired, gateAdapterUnavailableReason
 		result.Detail = admissionErr.Error()
+		result.Remedy = gateAdmissionRemedy
 		for _, seat := range admissionErr.seats {
 			result.Agents = append(result.Agents, AgentReconcileResult{
 				Handle: seat.Handle, Code: 6, ConversationDisposition: DispositionActionRequired, Reason: result.Reason,

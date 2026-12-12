@@ -80,8 +80,16 @@ func TestLaunchChecksSeatGateWithRealBinary(t *testing.T) {
 		decodeRealLaunchJSON(t, stdout, &prepared)
 		applyPath := writeApplyRequestE2E(t, fixture.request(intent, launch.LauncherCommands), prepared)
 		stdout, stderr, exit = runRealAMQWithExit(t, amqBinary, fixture.project, fixture.env(), "launch", "--apply", applyPath, "--json")
-		if exit != ExitError || !strings.Contains(string(stderr), "one_way_actions.enabled") {
+		if exit != ExitActionRequired {
 			t.Fatalf("Apply exit=%d stderr=%s stdout=%s", exit, stderr, stdout)
+		}
+		var applied launchapi.ApplyResultV1
+		decodeRealLaunchJSON(t, stdout, &applied)
+		if applied.ReasonCode != "gate_adapter_unavailable" || applied.Disposition != launchapi.MutationDispositionNotAppliedV1 {
+			t.Fatalf("Apply result = %#v", applied)
+		}
+		if !strings.Contains(string(stderr), "one_way_actions.enabled") {
+			t.Fatalf("Apply failure detail missing from stderr: %q", stderr)
 		}
 		assertNoLaunchBinding(t, fixture.sessionRoot)
 	})

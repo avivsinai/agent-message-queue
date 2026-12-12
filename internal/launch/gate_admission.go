@@ -11,6 +11,11 @@ import (
 	harnessfacts "github.com/avivsinai/agent-message-queue/internal/harness"
 )
 
+const (
+	gateAdapterUnavailableReason = "gate_adapter_unavailable"
+	gateAdmissionRemedy          = "use a harness listed by `amq gate status`, or set one_way_actions.enabled=false; see docs/one-way-actions.md"
+)
+
 type gateSeat struct {
 	Handle  string
 	Harness string
@@ -76,13 +81,7 @@ func configuredGateSeats(config ProjectConfig, adapters map[string]HarnessAdapte
 		if adapter := adapters[agent.Adapter]; adapter != nil {
 			provider = adapter.Name()
 		}
-		harness := HarnessForProvider(provider)
-		if provider == ACPProvider && len(agent.Command) > 0 {
-			if facts, ok := harnessfacts.ForExecutable(agent.Command[0]); ok {
-				harness = facts.Name
-			}
-		}
-		seats = append(seats, gateSeat{Handle: agent.Handle, Harness: harness})
+		seats = append(seats, resolveGateSeat(agent.Handle, provider, agent.Command))
 	}
 	return seats
 }
@@ -91,8 +90,27 @@ func preparedGateSeats(participants []PrepareParticipant) []gateSeat {
 	seats := make([]gateSeat, 0, len(participants))
 	for _, participant := range participants {
 		if participant.Runnable {
-			seats = append(seats, gateSeat{Handle: participant.Handle, Harness: HarnessForProvider(participant.Provider)})
+			seats = append(seats, resolveGateSeat(participant.Handle, participant.Provider, []string{participant.Executable}))
 		}
 	}
 	return seats
+}
+
+func resolveGateSeat(handle, provider string, command []string) gateSeat {
+	harness := HarnessForProvider(provider)
+	if provider == ACPProvider && len(command) > 0 {
+		if facts, ok := harnessfacts.ForExecutable(command[0]); ok {
+			harness = facts.Name
+		}
+	}
+	return gateSeat{Handle: handle, Harness: harness}
+}
+
+func configuredGateSeat(config ProjectConfig, adapters map[string]HarnessAdapter, handle string) (gateSeat, bool) {
+	for _, seat := range configuredGateSeats(config, adapters) {
+		if seat.Handle == handle {
+			return seat, true
+		}
+	}
+	return gateSeat{}, false
 }

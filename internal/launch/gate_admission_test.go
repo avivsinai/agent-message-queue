@@ -64,21 +64,80 @@ func TestLaunchGateAdmissionFailsClosedOnUnreadablePolicy(t *testing.T) {
 
 func TestReconcileRefusesUngatedSeatBeforeBackendCreation(t *testing.T) {
 	backend := &reconcileBackend{name: "test", inspect: InspectAbsent}
-	req := reconcileFixture(t, backend)
-	req.Config.Agents = []ProjectAgentConfig{{Handle: "codex", Adapter: CodexProvider, Command: []string{CodexProvider}, ResumePolicy: ResumeEnabled}}
-	req.Adapters = map[string]HarnessAdapter{CodexProvider: reconcileAdapter{name: CodexProvider, available: true}}
-	config := []byte(`{"version":1,"agents":["codex"],"one_way_actions":{"enabled":true}}`)
-	if err := os.WriteFile(filepath.Join(req.Root.Base(), "meta", "config.json"), config, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	req := ungatedReconcileFixture(t, backend)
 	result, err := Reconcile(req)
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertReconcileGateRefusal(t, result)
+	if backend.creates != 0 {
+		t.Fatalf("backend Create ran %d times", backend.creates)
+	}
+
+	// The same backend reaches Create for an admitted seat.
+	req.Config.Agents = []ProjectAgentConfig{{Handle: "claude", Adapter: ClaudeProvider, Command: []string{ClaudeProvider}, ResumePolicy: ResumeEnabled}}
+	req.Adapters = map[string]HarnessAdapter{ClaudeProvider: reconcileAdapter{name: ClaudeProvider, mode: AdapterModeMint, available: true}}
+	result, err = Reconcile(req)
+	if err != nil || result.AggregateCode != 0 || backend.creates != 1 {
+		t.Fatalf("admitted launch result = %#v, creates = %d, err = %v", result, backend.creates, err)
+	}
+}
+
+func TestReconcileGateAdmissionCoversResumeAndReboot(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		reboot bool
+	}{
+		{name: "resume only"},
+		{name: "reboot preview", reboot: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			req := ungatedReconcileFixture(t, &reconcileBackend{name: "test", inspect: InspectAbsent})
+			req.ResumeOnly = true
+			var result ReconcileResult
+			var err error
+			if test.reboot {
+				req.RebootGeneration = testLaunchNonce
+				result, err = PreviewReboot(req)
+			} else {
+				result, err = Reconcile(req)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertReconcileGateRefusal(t, result)
+		})
+	}
+}
+
+func TestGateSeatResolverSharesACPHarnessFacts(t *testing.T) {
+	command := []string{filepath.Join(t.TempDir(), "pi"), "agent", "stdio"}
+	configured := configuredGateSeats(ProjectConfig{Agents: []ProjectAgentConfig{{Handle: "seat", Adapter: ACPProvider, Command: command}}}, map[string]HarnessAdapter{ACPProvider: NewACPAdapter("amq")})
+	prepared := preparedGateSeats([]PrepareParticipant{{Handle: "seat", Runnable: true, Provider: ACPProvider, Executable: command[0]}})
+	if len(configured) != 1 || len(prepared) != 1 || configured[0].Harness != "pi" || prepared[0].Harness != configured[0].Harness {
+		t.Fatalf("configured = %#v, prepared = %#v", configured, prepared)
+	}
+}
+
+func ungatedReconcileFixture(t *testing.T, backend Backend) ReconcileRequest {
+	t.Helper()
+	req := reconcileFixture(t, backend)
+	req.Config.Agents = []ProjectAgentConfig{{Handle: "codex", Adapter: CodexProvider, Command: []string{CodexProvider}, ResumePolicy: ResumeEnabled}}
+	req.Adapters = map[string]HarnessAdapter{CodexProvider: reconcileAdapter{name: CodexProvider, mode: AdapterModeMint, available: true}}
+	config := []byte(`{"version":1,"agents":["codex"],"one_way_actions":{"enabled":true}}`)
+	if err := os.WriteFile(filepath.Join(req.Root.Base(), "meta", "config.json"), config, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return req
+}
+
+func assertReconcileGateRefusal(t *testing.T, result ReconcileResult) {
+	t.Helper()
 	if result.AggregateCode != 6 || result.Reason != "gate_adapter_unavailable" || len(result.Agents) != 1 || result.Agents[0].Handle != "codex" {
 		t.Fatalf("result = %#v", result)
 	}
-	if backend.creates != 0 {
-		t.Fatalf("backend Create ran %d times", backend.creates)
+	wantRemedy := "use a harness listed by `amq gate status`, or set one_way_actions.enabled=false; see docs/one-way-actions.md"
+	if result.Remedy != wantRemedy {
+		t.Fatalf("remedy = %q, want %q", result.Remedy, wantRemedy)
 	}
 }
