@@ -8,6 +8,20 @@ Release Please generates new entries from conventional squash commits on
 `main`; richer or multi-entry notes can be added through commit overrides or by
 editing the release PR.
 
+## [0.263.1](https://github.com/avivsinai/agent-message-queue/compare/v0.263.0...v0.263.1) (2026-12-12)
+
+
+### Features
+
+* **board:** show the final-GO approval time separate from the landing record ([#2362](https://github.com/avivsinai/agent-message-queue/issues/2362)) ([09121ed](https://github.com/avivsinai/agent-message-queue/commit/09121ed91c8164a6a9092cc3708e5e2637c7325f))
+
+
+### Bug Fixes
+
+* **board:** guard nil plan.Now in confirmReadinessHead ([#2364](https://github.com/avivsinai/agent-message-queue/issues/2364)) ([b5e6764](https://github.com/avivsinai/agent-message-queue/commit/b5e6764478ad0cb4d8d39e255038b9b75a8dcf10))
+* **board:** resolve bare bead item id in the request task index ([#2365](https://github.com/avivsinai/agent-message-queue/issues/2365)) ([382b854](https://github.com/avivsinai/agent-message-queue/commit/382b854ac28d8f3c049a5d43277ab49dfb07d1ce))
+* **usage:** skip unrelated history partition records ([#2363](https://github.com/avivsinai/agent-message-queue/issues/2363)) ([9c3baae](https://github.com/avivsinai/agent-message-queue/commit/9c3baaeffcd8e29ae528878d568b5f16a91c04ae))
+
 ## [0.263.0](https://github.com/avivsinai/agent-message-queue/compare/v0.262.0...v0.263.0) (2026-12-12)
 
 
