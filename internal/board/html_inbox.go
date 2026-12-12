@@ -69,6 +69,7 @@ type pageAnswered struct {
 	ReadStatus              string
 	ReadAt, ReadAge         string
 	Read                    *Action
+	SettledInChat           bool
 }
 
 // pageDecided is one row of "Decided without you": what an agent chose, what
@@ -217,7 +218,7 @@ func buildInboxPage(inbox Inbox, now time.Time) pageInbox {
 		p.More = omittedLine(n, "item")
 	}
 	for _, it := range inbox.Answered {
-		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read}
+		pa := pageAnswered{ID: inboxAnchor("answered/" + it.ID), Title: cleanTitle(it.Title), Answer: clean(it.Answer), From: clean(it.From), AnsweredAt: it.AnsweredAt.Format(time.RFC3339), AnsweredAge: age(now.Sub(it.AnsweredAt)) + " ago", Read: it.Read, SettledInChat: it.SettledInChat}
 		pa.ReadStatus = "delivered, not read yet"
 		if it.ReadBy != "" {
 			pa.ReadStatus = "read by " + clean(it.ReadBy)

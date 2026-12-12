@@ -14,6 +14,8 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/remote/buzzop"
+	"github.com/avivsinai/agent-message-queue/internal/remote/mailprompt"
+	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
 func sessionQuestion(t *testing.T) (*standaloneFixture, string, format.Header) {
@@ -62,6 +64,67 @@ func TestAskIsPostedOnce(t *testing.T) {
 }
 
 // An owner reply in the post's thread closes the original question in AMQ and in Buzz.
+func settleSessionQuestionInChat(t *testing.T, root string, h format.Header) {
+	t.Helper()
+	now := time.Now()
+	chatID, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPromptAt(root, chatID, now, mailprompt.Prompt{To: h.From, From: thread.HumanHandle,
+		Thread: "terminal-chat", Subject: "Path", Kind: format.KindStatus, Body: "Use the existing path."}); err != nil {
+		t.Fatal(err)
+	}
+	settlementID, err := format.NewMessageID(now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := publishPromptAt(root, settlementID, now, mailprompt.Prompt{To: thread.HumanHandle, From: thread.HumanHandle,
+		Thread: h.Thread, Subject: "Settled in chat", Kind: format.KindDecision, Labels: []string{thread.SettledThrough},
+		Refs: []string{h.ID}, Context: map[string]any{thread.SettledForContextKey: h.From, "settlement_reason": "answered in the terminal", "settled_in_chat": chatID},
+		Body: "Owner settled in chat."}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAskShowsSettledInChat(t *testing.T) {
+	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	settleSessionQuestionInChat(t, root, h)
+	f.s.askTick(time.Now())
+	edits := f.agentEdits(machineChanA, posts[0].ID)
+	if len(edits) != 1 || !strings.HasSuffix(edits[0].Content, "\n\n→ settled in chat") {
+		t.Fatalf("edited question = %+v", edits)
+	}
+}
+
+func TestLateReplyToSettledAskIsNotDelivered(t *testing.T) {
+	f, root, h := sessionQuestion(t)
+	f.s.askTick(time.Now())
+	posts := f.agentMessages(machineChanA)
+	if len(posts) != 1 {
+		t.Fatalf("got %d posts, want one question", len(posts))
+	}
+	settleSessionQuestionInChat(t, root, h)
+	f.s.askTick(time.Now())
+	before := inboxPrompts(t, root)
+	quit := make(chan struct{})
+	f.s.owners.start(quit)
+	t.Cleanup(func() { close(quit); f.s.owners.stop() })
+	evt := f.ownerSignedAt(t, machineChanA, "too late", time.Now(), nostr.Tag{"e", posts[0].ID.Hex(), "", "reply"})
+	waitClosed(t, f.s.Owner(buzzop.Inbound{Channel: machineChanA, Event: evt}))
+	if after := inboxPrompts(t, root); !slices.Equal(after, before) {
+		t.Fatalf("late reply delivered mail: before %v, after %v", before, after)
+	}
+	if got := f.lastAgentPost(machineChanA); got != "This request was already closed; no answer delivered." {
+		t.Fatalf("acknowledgement = %q", got)
+	}
+}
+
 func TestOwnerThreadReplyAnswersAsk(t *testing.T) {
 	f, root, h := sessionQuestion(t)
 	f.s.askTick(time.Now())

@@ -321,6 +321,9 @@ func askOutcome(ob *thread.Obligation) string {
 	if ob == nil || ob.Expired || ob.ClosedBy == nil {
 		return "→ Expired"
 	}
+	if _, ok := thread.ChatSettlementID(ob.ClosedBy); ok {
+		return "→ settled in chat"
+	}
 	if ob.ClosedBy.From == thread.HumanHandle {
 		if slices.Contains(ob.ClosedBy.Labels, "buzz") {
 			return "→ Answered (Buzz)"
@@ -419,6 +422,9 @@ func (s *Agent) askReplyOf(m ownerMsg) (decision, bool) {
 }
 
 func (a askReply) deliver() (string, error) {
+	if a.done {
+		return "This request was already closed; no answer delivered.", nil
+	}
 	now := time.Now()
 	id, err := format.NewMessageID(now)
 	if err == nil {
@@ -436,9 +442,6 @@ func (a askReply) deliver() (string, error) {
 	}
 	if err != nil {
 		return fmt.Sprintf("Not delivered to %s: %v.", a.post.From, err), err
-	}
-	if a.done {
-		return "Delivered. This request was already closed.", nil
 	}
 	return "Answered.", nil
 }

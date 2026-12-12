@@ -96,17 +96,18 @@ type DecidedRecord struct {
 	Read         *Action       `json:"read,omitempty"`
 }
 
-// AnsweredItem is one question the owner answered recently. It asks for
-// nothing and is separate from the owner's waiting items.
+// AnsweredItem is one question the owner answered or settled in chat
+// recently. It asks for nothing and is separate from the owner's waiting items.
 type AnsweredItem struct {
-	ID         string    `json:"id"`
-	Title      string    `json:"title"`
-	From       string    `json:"from,omitempty"`
-	Answer     string    `json:"answer"`
-	AnsweredAt time.Time `json:"answered_at"`
-	ReadBy     string    `json:"read_by,omitempty"`
-	ReadAt     time.Time `json:"read_at,omitzero"`
-	Read       *Action   `json:"read,omitempty"`
+	ID            string    `json:"id"`
+	Title         string    `json:"title"`
+	From          string    `json:"from,omitempty"`
+	Answer        string    `json:"answer"`
+	AnsweredAt    time.Time `json:"answered_at"`
+	ReadBy        string    `json:"read_by,omitempty"`
+	ReadAt        time.Time `json:"read_at,omitzero"`
+	Read          *Action   `json:"read,omitempty"`
+	SettledInChat bool      `json:"settled_in_chat,omitempty"`
 }
 
 // OwnerMail is the owner's unread mail in one session. It is never an item.
@@ -322,6 +323,10 @@ func buildInbox(m *Model, s Snapshot, answerReceipts map[string]AnswerReceipt, s
 		return cmp.Or(a.Since.Compare(b.Since), cmp.Compare(a.ID, b.ID))
 	})
 	inbox.Answered = answeredItems(messages, answerReceipts, now)
+	inbox.Answered = append(inbox.Answered, settledInChatItems(s, m.obligations, now)...)
+	slices.SortStableFunc(inbox.Answered, func(a, b AnsweredItem) int {
+		return cmp.Or(b.AnsweredAt.Compare(a.AnsweredAt), cmp.Compare(a.ID, b.ID))
+	})
 	inbox.Decided = s.decidedRecords(now, decidedWindow, peers, sessionPaths)
 	inbox.DecidedWindow = decidedWindow
 	m.Inbox = inbox
