@@ -134,27 +134,30 @@ func rosterActivity(m Model, a RosterAgent) time.Time {
 
 func dormantRosterSeat(m Model, p Problem) bool {
 	matched := false
-	for _, rs := range m.Roster {
-		for _, a := range append(append([]RosterAgent(nil), rs.Agents...), rs.Quiet...) {
-			if a.Human || a.Handle != p.Handle || (p.Session != "" && a.Session != p.Session) {
-				continue
-			}
-			matched = true
-			if a.PresenceSource == "notifier_live" {
-				return false
-			}
-			activity := rosterActivity(m, a)
-			if a.StartedAt.After(activity) {
-				activity = a.StartedAt
-			}
-			if activity.IsZero() || m.GeneratedAt.Sub(activity) <= dormantProblemWindow {
-				return false
-			}
-			// The usage completeness check uses the public station shape only
-			// for its session/handle/harness identity; activity comes from the
-			// complete roster above, including quiet-folded siblings.
-			if !dormantActivitySourcesComplete(m, Station{Session: a.Session, Handle: a.Handle, Harness: a.Harness}) {
-				return false
+	for i := range m.Roster {
+		for _, list := range [2][]RosterAgent{m.Roster[i].Agents, m.Roster[i].Quiet} {
+			for j := range list {
+				a := &list[j]
+				if a.Human || a.Handle != p.Handle || (p.Session != "" && a.Session != p.Session) {
+					continue
+				}
+				matched = true
+				if a.PresenceSource == "notifier_live" {
+					return false
+				}
+				activity := rosterActivity(m, *a)
+				if a.StartedAt.After(activity) {
+					activity = a.StartedAt
+				}
+				if activity.IsZero() || m.GeneratedAt.Sub(activity) <= dormantProblemWindow {
+					return false
+				}
+				// The usage completeness check uses the public station shape only
+				// for its session/handle/harness identity; activity comes from the
+				// complete roster above, including quiet-folded siblings.
+				if !dormantActivitySourcesComplete(m, Station{Session: a.Session, Handle: a.Handle, Harness: a.Harness}) {
+					return false
+				}
 			}
 		}
 	}
@@ -292,6 +295,8 @@ func problemLabel(k ProblemKind) string {
 		return "Base merged"
 	case ProblemMergedPROpenBead:
 		return "Merged PR with open bead"
+	case ProblemMergedPRReviewOpen:
+		return "Merged review open"
 	case ProblemPRReadyToMerge:
 		return "PR ready to merge"
 	case ProblemPRGreenNeedsApproval:

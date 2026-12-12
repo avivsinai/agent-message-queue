@@ -155,7 +155,7 @@ func TestClaudeListBindingRejectsUnknownOpaqueHome(t *testing.T) {
 
 func TestPublicClaudeBindingCommandExecutesInProject(t *testing.T) {
 	amqExe := sharedExecBinary(t, "amq")
-	boardExe := sharedExecBinary(t, "amq-board")
+	sharedExecBinary(t, "amq-board")
 	configHome := t.TempDir()
 	t.Setenv("HOME", configHome)
 	t.Setenv("USERPROFILE", configHome)
@@ -167,10 +167,6 @@ func TestPublicClaudeBindingCommandExecutesInProject(t *testing.T) {
 		t.Fatal(err)
 	}
 	p := newPublicExecProject(t, amqExe)
-	wrapper := "#!/bin/sh\nexec " + Quote([]string{boardExe}) + ` "$@"` + "\n"
-	if err := os.WriteFile(filepath.Join(p.binDir, "amq-board"), []byte(wrapper), 0o700); err != nil {
-		t.Fatal(err)
-	}
 	identity, err := fsq.StableTreeIdentity(p.base)
 	if err != nil {
 		t.Fatal(err)

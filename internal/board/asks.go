@@ -25,6 +25,9 @@ type Ask struct {
 	NewsBy       time.Time   `json:"news_by,omitzero"`
 	// closedBead keeps resolved tracker work out of silence notices until bus settlement.
 	closedBead bool
+	// mergedHead keeps exact merged-head review requests out of reviewer nudges
+	// until the requester or reviewer settles them on the bus.
+	mergedHead bool
 
 	// answer is the route of an ask owed by the owner handle.
 	answer *ObligationFacts
@@ -35,7 +38,7 @@ type Ask struct {
 }
 
 func (a Ask) isOpenAgentWork() bool {
-	return !a.Human && !a.closedBead && (a.Kind == "todo" || a.Kind == "review_request")
+	return !a.Human && !a.closedBead && !a.mergedHead && (a.Kind == "todo" || a.Kind == "review_request")
 }
 
 // UnreachableRequester is one requester project the board cannot answer:
@@ -110,10 +113,12 @@ func (cfg Config) obligationCutoff(now time.Time) time.Time {
 // openWorkAsk records one open non-human todo or review_request obligation
 // (timed or untimed) for idle-seat and silence checks.
 type openWorkAsk struct {
-	root     string
-	inspect  string
-	progress *RequestProgress
-	blocked  bool
+	root          string
+	inspect       string
+	progress      *RequestProgress
+	progressKey   string
+	progressKnown bool
+	blocked       bool
 
 	Key       string
 	Kind      string
@@ -132,7 +137,7 @@ type openWorkAsk struct {
 // every non-human open todo/review_request obligation (timed or untimed), and
 // the asks shown on the board (human obligations and timed agent obligations).
 func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation) {
-	open, asks, openWork, obligations, _ := s.projectAsksAndDoors(cutoff)
+	open, asks, openWork, obligations, _, _ := s.projectAsksAndDoors(cutoff)
 	return open, asks, openWork, obligations
 }
 
@@ -140,14 +145,25 @@ func (s Snapshot) projectAsks(cutoff time.Time) (map[string]bool, []Ask, []openW
 // answered one-way-door questions. Reduction's cutoff only marks open
 // obligations expired and never changes Closed or ClosedBy, so answered doors
 // are collected from the same pass before dismissal filtering.
-func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation, map[string]bool) {
+func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, map[string][]*thread.Obligation, map[string]bool, map[string]bool) {
+	open, asks, openWork, _, obligations, answeredDoors, withdrawnPRs := s.projectAsksAndDoorsAt(DefaultConfig(), time.Time{}, cutoff)
+	return open, asks, openWork, obligations, answeredDoors, withdrawnPRs
+}
+
+func (s Snapshot) projectAsksAndDoorsAt(cfg Config, now, cutoff time.Time) (map[string]bool, []Ask, []openWorkAsk, []mergedReviewAsk, map[string][]*thread.Obligation, map[string]bool, map[string]bool) {
 	open := map[string]bool{}
 	obligations := map[string][]*thread.Obligation{}
 	asks := []Ask{}
 	openWork := []openWorkAsk{}
+	mergedReviews := []mergedReviewAsk{}
 	answeredDoors := map[string]bool{}
+	withdrawnPRs := map[string]bool{}
+	mergedIdx := s.mergedReviewIndex(cfg, now)
 	for key, ob := range s.allObligations(cutoff) {
 		s.recordAnsweredDoor(answeredDoors, key, ob)
+		if ref := withdrawnDispatchPR(ob); ref != "" {
+			withdrawnPRs[ref] = true
+		}
 		if s.Dismissed[key] {
 			continue
 		}
@@ -158,8 +174,29 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 		open[key] = true
 		m := s.messageEnvelope(key)
 		human := ob.Owner.Handle == reservedHuman
-		closedBead := s.closedRequestBead(m) != ""
-		if !human && !closedBead && (m.Kind == "todo" || m.Kind == "review_request") {
+		mergedPR, headBound, mergedHead := mergedIdx.match(m)
+		reqRoot := ""
+		if mergedHead {
+			var eligible bool
+			reqRoot, eligible = mergedReviewRequesterRoot(m, Participant(ob.Requester), Participant(ob.Owner))
+			if !eligible {
+				mergedHead = false
+			}
+		}
+		closedBead := !headBound && s.closedRequestBead(m) != ""
+		if mergedHead {
+			mergedReviews = append(mergedReviews, mergedReviewAsk{
+				root:      reqRoot,
+				Key:       key,
+				ID:        m.ID,
+				Subject:   m.Subject,
+				Thread:    ob.Opener.Thread,
+				Requester: Participant(ob.Requester),
+				Owner:     Participant(ob.Owner),
+				Opened:    ob.Opener.RawTime.UTC(),
+				PR:        mergedPR,
+			})
+		} else if !human && !closedBead && (m.Kind == "todo" || m.Kind == "review_request") {
 			root := ""
 			for _, copy := range m.Copies {
 				if copy.Session == ob.Owner.Session && slices.Contains(copy.Agents, ob.Owner.Handle) {
@@ -186,7 +223,7 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 			Key: key, Kind: m.Kind, Ruling: slices.Contains(m.Labels, "ruling"), Subject: m.Subject,
 			From: Participant(ob.Requester), Owner: Participant(ob.Owner), Human: human,
 			Opened: ob.Opener.RawTime.UTC(), ReplyBy: due, NewsBy: news, OwnerReplied: ob.OwnerReplied,
-			closedBead: closedBead,
+			closedBead: closedBead, mergedHead: mergedHead,
 		})
 		if human {
 			asks[len(asks)-1].answer = obligationAnswer(ob)
@@ -195,6 +232,32 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 			}
 		}
 	}
+	sortOpenWork(openWork)
+	sortMergedReviews(mergedReviews)
+	sortAsks(asks)
+	return open, asks, openWork, mergedReviews, obligations, answeredDoors, withdrawnPRs
+}
+
+func sortMergedReviews(mergedReviews []mergedReviewAsk) {
+	slices.SortFunc(mergedReviews, func(a, b mergedReviewAsk) int {
+		if a.Opened.IsZero() != b.Opened.IsZero() {
+			if a.Opened.IsZero() {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Or(
+			a.Opened.Compare(b.Opened),
+			cmp.Compare(a.Key, b.Key),
+			cmp.Compare(a.Requester.Session, b.Requester.Session),
+			cmp.Compare(a.Requester.Handle, b.Requester.Handle),
+			cmp.Compare(a.Owner.Session, b.Owner.Session),
+			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
+		)
+	})
+}
+
+func sortOpenWork(openWork []openWorkAsk) {
 	slices.SortFunc(openWork, func(a, b openWorkAsk) int {
 		if a.Opened.IsZero() != b.Opened.IsZero() {
 			if a.Opened.IsZero() {
@@ -210,6 +273,9 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
+}
+
+func sortAsks(asks []Ask) {
 	slices.SortFunc(asks, func(a, b Ask) int {
 		if a.Human != b.Human {
 			if a.Human {
@@ -232,7 +298,6 @@ func (s Snapshot) projectAsksAndDoors(cutoff time.Time) (map[string]bool, []Ask,
 			cmp.Compare(a.Owner.Handle, b.Owner.Handle),
 		)
 	})
-	return open, asks, openWork, obligations, answeredDoors
 }
 
 func replyTime(m Message) time.Time {

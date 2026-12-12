@@ -43,6 +43,8 @@ type TmuxBackend struct {
 	getenv           func(string) string
 	uid              func() string
 	sleep            func(context.Context, time.Duration) error
+	healthTimeout    time.Duration
+	healthPoll       time.Duration
 	socketOnce       sync.Once
 	socketPathValue  string
 	socketFromActive bool

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 )
@@ -301,6 +302,7 @@ func TestReplaceSeatModelSwapRestoresPreDispatchCmuxRefusal(t *testing.T) {
 
 func TestReplaceSeatModelSwapIndeterminatePreservesDispatchedDeclaration(t *testing.T) {
 	f := newSeatReplaceFixture(t, []string{"lead", "coder"}, "coder")
+	f.backend.healthTimeout, f.backend.healthPoll = 50*time.Millisecond, time.Millisecond
 	path := filepath.Join(t.TempDir(), "launch.json")
 	data := []byte(`{"schema":1,"agents":[{"handle":"lead","command":["claude"]},{"handle":"coder","command":["claude","--model","old"]}]}`)
 	if err := os.WriteFile(path, data, 0o600); err != nil {

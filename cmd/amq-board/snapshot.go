@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"syscall"
@@ -134,6 +135,8 @@ func boardServeLog(stderr *os.File) io.Writer {
 	return loginservice.LogSink(path, stderr)
 }
 
+const watchMemoryLimit = 56 << 20 // Go runtime soft memory limit, in bytes.
+
 func runSync(args []string) int {
 	// launchd can restart a watch that fails before it resolves its project.
 	// Its inherited log continues to belong to the installed unit on a reroute.
@@ -175,6 +178,10 @@ func runSync(args []string) int {
 		if err := boardRunFromStore(version); err != nil {
 			_, _ = fmt.Fprintln(log, "amq-board: keeps running from the installed image:", err)
 		}
+		if _, set := os.LookupEnv("GOMEMLIMIT"); !set {
+			previous := debug.SetMemoryLimit(watchMemoryLimit)
+			defer debug.SetMemoryLimit(previous)
+		}
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -200,7 +207,12 @@ func runSync(args []string) int {
 			return exitGeneral
 		}
 	}
-	initial, err := store.ReadContext(ctx)
+	var initial board.Snapshot
+	if *watch {
+		initial, err = store.ReadWatchState(ctx, board.Snapshot{})
+	} else {
+		initial, err = store.ReadContext(ctx)
+	}
 	if err != nil {
 		_, _ = fmt.Fprintln(log, err)
 		return exitGeneral
@@ -215,7 +227,6 @@ func runSync(args []string) int {
 	floor := floorStep(run, *as, recipients, log)
 	logf := func(format string, args ...any) { _, _ = fmt.Fprintf(log, format, args...) }
 	if *watch {
-		run.held.ReleaseMessageBodies()
 		sched := startEventScheduler(run, floor, logf, time.Now)
 		baseRoot := initial.BaseRoot
 		initial = board.Snapshot{}
@@ -261,6 +272,7 @@ type syncRun struct {
 	limits   *serveLimits
 	watch    bool
 	notifier string
+	history  source.WatchHistory
 	held     board.Snapshot
 	usage    boardusage.Reader
 	healthMu sync.Mutex
@@ -280,11 +292,14 @@ func (r *syncRun) sourceOptions() sourceOptions {
 
 // loadState reuses the verified publication until the committed pair changes.
 func (r *syncRun) loadState(ctx context.Context) (board.Snapshot, error) {
-	state, err := r.store.ReadPublication(ctx, r.held)
+	var state board.Snapshot
+	var err error
+	if r.watch {
+		state, err = r.store.ReadWatchState(ctx, r.held)
+	} else {
+		state, err = r.store.ReadPublication(ctx, r.held)
+	}
 	if err == nil {
-		if r.watch {
-			state.ReleaseMessageBodies()
-		}
 		r.held = state
 	}
 	return state, err
@@ -337,7 +352,19 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	acquisition.ProjectID = projectID
 	acquisition.NotifierHandle = r.notifier
 	acquisition.Input.SelfRefresh = r.watch
-	acquisition = refreshHistory(ctx, env, store, state, acquisition)
+	if r.watch {
+		h, m, e, receipts, observed := r.history.Read(ctx, env, store.BaseRoot, state.Pruned, state.Generation, state)
+		results := acquisition.Input.Results[:0]
+		for _, result := range acquisition.Input.Results {
+			if result.Name != "amq-history" {
+				results = append(results, result)
+			}
+		}
+		acquisition.Input.Results = append(results, board.NamedResult{Name: "amq-history", Result: h})
+		acquisition.Messages, acquisition.Evidence, acquisition.AnswerReceipts, acquisition.Observed = m, e, receipts, observed
+	} else {
+		acquisition = refreshHistory(ctx, env, store, state, acquisition)
+	}
 	acquisition.Input.Results = r.withWatcherHealth(acquisition.Input.Results)
 	acquisition.ProjectsDigest = store.ReadProjectsDigest(ctx)
 	if ctx.Err() != nil {
@@ -346,11 +373,12 @@ func (r *syncRun) pass(ctx context.Context) (board.Snapshot, error) {
 	if err = runner.amqValidate(ctx); err != nil {
 		return board.Snapshot{}, err
 	}
-	state, err = store.PublishPass(ctx, acquisition, state, r.loader.Now)
+	if r.watch {
+		state, err = store.PublishWatchPass(ctx, acquisition, state, r.loader.Now)
+	} else {
+		state, err = store.PublishPass(ctx, acquisition, state, r.loader.Now)
+	}
 	if state.Generation != 0 {
-		if r.watch {
-			state.ReleaseMessageBodies()
-		}
 		r.held = state
 		if err != nil {
 			return state, err

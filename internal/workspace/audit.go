@@ -74,7 +74,20 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 		return WorktreeAudit{}, err
 	}
 	repoRoot := canonicalAuditPath(records[0].Path)
-	baseRef, baseCommit, err := originDefaultBranch(ctx, repoRoot)
+	// Read the filter config once for the whole audit instead of inside every
+	// git invocation. When extensions.worktreeConfig is enabled a linked
+	// worktree can declare its own filter.<driver> in config.worktree that the
+	// repo-root config query does not see, so each removable worktree must read
+	// its own overrides; otherwise the repo-root overrides apply to every call.
+	overrides, err := worktreeFilterOverrides(ctx, repoRoot)
+	if err != nil {
+		return WorktreeAudit{}, err
+	}
+	perWorktreeConfig, err := worktreeConfigExtensionEnabled(ctx, repoRoot, overrides)
+	if err != nil {
+		return WorktreeAudit{}, err
+	}
+	baseRef, baseCommit, err := originDefaultBranch(ctx, repoRoot, overrides)
 	if err != nil {
 		return WorktreeAudit{}, err
 	}
@@ -84,6 +97,11 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 		BaseCommit: baseCommit,
 		Worktrees:  make([]WorktreeAuditEntry, len(records)),
 	}
+	// Build entries from the registry records. The HEAD commit already comes
+	// from the single `git worktree list --porcelain` call, so no per-worktree
+	// `rev-parse HEAD` is needed. Dirty state is observed only for worktrees
+	// that turn out removable (below); a worktree that cannot be removed needs
+	// no `status` call.
 	auditWorktreeRecord := func(i int, record gitWorktreeRecord) WorktreeAuditEntry {
 		entryPath := canonicalAuditPath(record.Path)
 		entry := WorktreeAuditEntry{
@@ -104,19 +122,17 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 			entry.Prunable = true
 			return entry
 		}
-		facts, obsErr := observeAuditWorktree(ctx, record, entryPath)
-		if obsErr != nil {
-			entry.Err = obsErr.Error()
-			return entry
+		if !validWorktreeCommit(entry.Commit) {
+			entry.Commit = ""
+			entry.Err = worktreeError("worktree_identity_unreadable", "worktree HEAD is not a full commit").Error()
 		}
-		entry.Commit = facts.Commit
-		entry.Branch = facts.Branch
-		entry.Dirty = facts.Dirty
 		return entry
 	}
 	runBoundedAudit(len(records), auditWorktreeConcurrency, func(i int) {
 		audit.Worktrees[i] = auditWorktreeRecord(i, records[i])
 	})
+	// Reachability first: one merge-base check per unique commit. Only merged
+	// worktrees are removal candidates, so this gates the dirty checks.
 	if baseCommit != "" {
 		type reachability struct {
 			merged bool
@@ -140,13 +156,13 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 		}
 		results := make([]reachability, len(uniqueCommits))
 		runBoundedAudit(len(uniqueCommits), auditWorktreeConcurrency, func(i int) {
-			merged, mergeErr := commitReachableFrom(ctx, repoRoot, uniqueCommits[i], baseCommit)
+			merged, mergeErr := commitReachableFromWithOverrides(ctx, repoRoot, uniqueCommits[i], baseCommit, overrides)
 			results[i] = reachability{merged: merged, err: mergeErr}
 		})
 		for i := range audit.Worktrees {
 			entry := &audit.Worktrees[i]
 			idx, ok := commitIndex[entry.Commit]
-			if !ok || entry.Bare || entry.Prunable || entry.Err != "" {
+			if !ok || entry.Bare || entry.Prunable {
 				continue
 			}
 			res := results[idx]
@@ -157,6 +173,33 @@ func AuditWorktrees(ctx context.Context, projectRoot string) (WorktreeAudit, err
 			}
 		}
 	}
+	// Dirty-check only worktrees that are otherwise removable: merged, present,
+	// unlocked, non-bare, non-prunable, error-free. A worktree that cannot be
+	// removed needs no `status` call.
+	runBoundedAudit(len(audit.Worktrees), auditWorktreeConcurrency, func(i int) {
+		entry := &audit.Worktrees[i]
+		if entry.Primary || entry.Bare || entry.Prunable || entry.Locked || entry.Err != "" || !entry.Merged {
+			return
+		}
+		entryOverrides := overrides
+		if perWorktreeConfig {
+			// This worktree can declare its own filter.<driver> in config.worktree.
+			// Read its effective overrides so a worktree-local driver cannot run
+			// during `status`.
+			wo, woErr := worktreeFilterOverrides(ctx, entry.Path)
+			if woErr != nil {
+				entry.Err = woErr.Error()
+				return
+			}
+			entryOverrides = wo
+		}
+		dirty, dirtyErr := auditWorktreeDirtyWithOverrides(ctx, entry.Path, entryOverrides)
+		if dirtyErr != nil {
+			entry.Err = dirtyErr.Error()
+			return
+		}
+		entry.Dirty = dirty
+	})
 	// Keep the primary checkout first and order linked worktrees deterministically.
 	if len(audit.Worktrees) > 2 {
 		sort.Slice(audit.Worktrees[1:], func(i, j int) bool {
@@ -195,22 +238,16 @@ func runBoundedAudit(total, maxWorkers int, fn func(int)) {
 	wg.Wait()
 }
 
-// observeAuditWorktree uses --ignore-submodules=none so dirty submodules block
-// removal without altering launch's observeWorktree contract.
-func observeAuditWorktree(ctx context.Context, record gitWorktreeRecord, path string) (WorktreeFacts, error) {
-	commit, err := runWorktreeGit(ctx, path, "rev-parse", "HEAD")
+// auditWorktreeDirtyWithOverrides reports whether a worktree has modified or
+// untracked files. It uses --ignore-submodules=none so dirty submodules block
+// removal without altering launch's observeWorktree contract. The caller
+// supplies the once-per-audit filter overrides.
+func auditWorktreeDirtyWithOverrides(ctx context.Context, path string, overrides []string) (bool, error) {
+	status, err := runWorktreeGitWithOverrides(ctx, path, gitWorkspaceConfig, false, overrides, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--ignore-submodules=none", "--porcelain", "--untracked-files=all")
 	if err != nil {
-		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot identify worktree HEAD: %v", err)
+		return false, worktreeError("worktree_identity_unreadable", "cannot observe worktree status: %v", err)
 	}
-	value := strings.TrimSpace(string(commit))
-	if !validWorktreeCommit(value) {
-		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "worktree HEAD is not a full commit")
-	}
-	status, err := runWorktreeGit(ctx, path, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false", "--no-optional-locks", "status", "--ignore-submodules=none", "--porcelain", "--untracked-files=all")
-	if err != nil {
-		return WorktreeFacts{}, worktreeError("worktree_identity_unreadable", "cannot observe worktree status: %v", err)
-	}
-	return WorktreeFacts{Branch: record.Branch, Commit: value, Dirty: len(bytes.TrimSpace(status)) != 0}, nil
+	return len(bytes.TrimSpace(status)) != 0, nil
 }
 
 func resolveAuditPath(path string) (string, error) {
@@ -234,8 +271,8 @@ func canonicalAuditPath(path string) string {
 
 // originDefaultBranch resolves origin's local default-branch ref from
 // refs/remotes/origin/HEAD without contacting a remote or guessing a branch.
-func originDefaultBranch(ctx context.Context, repoRoot string) (string, string, error) {
-	raw, err := runWorktreeGit(ctx, repoRoot, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+func originDefaultBranch(ctx context.Context, repoRoot string, overrides []string) (string, string, error) {
+	raw, err := runWorktreeGitWithOverrides(ctx, repoRoot, gitWorkspaceConfig, false, overrides, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
 	if err != nil {
 		if gitExitOne(err) {
 			return "", "", nil
@@ -246,15 +283,15 @@ func originDefaultBranch(ctx context.Context, repoRoot string) (string, string, 
 	if ref == "" || !utf8.ValidString(ref) || !strings.HasPrefix(ref, "refs/remotes/origin/") {
 		return "", "", nil
 	}
-	commit, ok, resolveErr := resolveLocalCommit(ctx, repoRoot, ref)
+	commit, ok, resolveErr := resolveLocalCommit(ctx, repoRoot, ref, overrides)
 	if resolveErr != nil || !ok {
 		return "", "", resolveErr
 	}
 	return ref, commit, nil
 }
 
-func resolveLocalCommit(ctx context.Context, repoRoot, ref string) (string, bool, error) {
-	raw, err := runWorktreeGit(ctx, repoRoot, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
+func resolveLocalCommit(ctx context.Context, repoRoot, ref string, overrides []string) (string, bool, error) {
+	raw, err := runWorktreeGitWithOverrides(ctx, repoRoot, gitWorkspaceConfig, false, overrides, "rev-parse", "--verify", "--quiet", ref+"^{commit}")
 	if err != nil {
 		if gitExitOne(err) {
 			return "", false, nil
@@ -268,8 +305,8 @@ func resolveLocalCommit(ctx context.Context, repoRoot, ref string) (string, bool
 	return commit, true, nil
 }
 
-func commitReachableFrom(ctx context.Context, repoRoot, commit, baseCommit string) (bool, error) {
-	_, err := runWorktreeGit(ctx, repoRoot, "merge-base", "--is-ancestor", commit, baseCommit)
+func commitReachableFromWithOverrides(ctx context.Context, repoRoot, commit, baseCommit string, overrides []string) (bool, error) {
+	_, err := runWorktreeGitWithOverrides(ctx, repoRoot, gitWorkspaceConfig, false, overrides, "merge-base", "--is-ancestor", commit, baseCommit)
 	if err == nil {
 		return true, nil
 	}

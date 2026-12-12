@@ -466,11 +466,13 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 		return exitcode.UsageError("a disposition requires the original requester or user")
 	}
 	var pr source.DispatchPR
-	if o.Disposition == "" {
+	if o.Disposition == "" || o.PR != 0 {
 		pr, err = o.assignmentPR(finishRequester)
 		if err != nil {
 			return err
 		}
+	}
+	if o.Disposition == "" {
 		if landed != nil && (!sameLandingPR(*landed, pr) || pr.State != "MERGED" || pr.Commit != landed.Commit) {
 			return fmt.Errorf("PR changed before finish")
 		}
@@ -484,6 +486,10 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 			return exitcode.ActionRequiredError("PR #%d merged before the current assignment opened; new work is required", pr.Number)
 		}
 		o.Reason = fmt.Sprintf("Merged %s#%d at %s", pr.Repo, pr.Number, pr.Commit)
+	} else if o.PR != 0 && (pr.Number != o.PR || pr.Repo == "") {
+		return fmt.Errorf("withdrawn PR identity is incomplete")
+	} else if o.PR != 0 && pr.State == "MERGED" {
+		return fmt.Errorf("cannot withdraw merged PR #%d", pr.Number)
 	}
 	o.Result.Opener = current.Opener.ID
 	o.Result.Assignee = seat
@@ -504,6 +510,9 @@ func (o *operation) finish(landed *source.DispatchPR) error {
 	}
 	m := Message{To: seat, Kind: format.KindDecision, Subject: o.Reason, Body: o.Reason, Ref: current.Opener.ID, Label: "done", Notify: format.NotifyPassive,
 		Context: map[string]any{format.DispatchFinish: outcome}}
+	if o.PR != 0 {
+		m.Context[format.DispatchPullRequest] = strings.ToLower(fmt.Sprintf("%s#%d", pr.Repo, pr.Number))
+	}
 	if !authorized {
 		m.Kind = format.KindStatus
 		m.To = requester

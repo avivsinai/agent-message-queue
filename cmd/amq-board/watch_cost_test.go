@@ -241,9 +241,16 @@ func TestWatchKeepsMessageMetadataBetweenPasses(t *testing.T) {
 	if _, err := run.loadState(ctx); err != nil {
 		t.Fatal(err)
 	}
-	m := run.held.Messages[msg.Key]
-	if m.Body != "" || m.Derived == nil || m.EvidenceHash != msg.EvidenceHash {
-		t.Fatal("watch must retain verified metadata and release the message body")
+	if len(run.held.Messages) != 0 {
+		t.Fatalf("watch retained %d full message envelopes in memory; want compact index only", len(run.held.Messages))
+	}
+	m, ok := run.held.HistoryMeta(msg.Key)
+	if !ok || m.Body != "" || m.Derived != nil || m.EvidenceHash != msg.EvidenceHash {
+		t.Fatalf("watch must retain compact verified metadata without body or derived summary: ok=%v msg=%+v", ok, m)
+	}
+	loaded, err := run.held.HistoryLoad(ctx, msg.Key)
+	if err != nil || loaded.Derived == nil || loaded.EvidenceHash != msg.EvidenceHash {
+		t.Fatalf("watch must reload verified envelope from evidence on demand: err=%v msg=%+v", err, loaded)
 	}
 }
 
