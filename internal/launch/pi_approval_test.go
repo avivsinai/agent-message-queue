@@ -2,6 +2,7 @@ package launch
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,7 +16,7 @@ func TestPiApprovalOptInFreshResumeAndTrustDigest(t *testing.T) {
 	t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 	adapter := NewPiAdapter(executable)
 	var logs []string
-	adapter.logf = func(format string, args ...any) { logs = append(logs, format) }
+	adapter.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 
 	request := planRequest(project, PiProvider)
 	plain, err := adapter.PlanFresh(request)
@@ -61,6 +62,11 @@ func TestPiApprovalOptInFreshResumeAndTrustDigest(t *testing.T) {
 	if len(logs) != 2 {
 		t.Fatalf("approval decision logs = %d, want fresh and resume", len(logs))
 	}
+	for _, line := range logs {
+		if !strings.Contains(line, project) || !strings.Contains(line, "seat pi") {
+			t.Fatalf("approval decision log lacks folder or seat: %q", line)
+		}
+	}
 }
 
 func TestPiApprovalRespectsNearestSavedDecision(t *testing.T) {
@@ -89,7 +95,7 @@ func TestPiApprovalRespectsNearestSavedDecision(t *testing.T) {
 			t.Setenv("PI_CODING_AGENT_DIR", agentDir)
 			adapter := NewPiAdapter(executable)
 			var logs []string
-			adapter.logf = func(format string, args ...any) { logs = append(logs, format) }
+			adapter.logf = func(format string, args ...any) { logs = append(logs, fmt.Sprintf(format, args...)) }
 			request := planRequest(project, PiProvider)
 			request.ApprovePi = true
 			plan, err := adapter.PlanFresh(request)

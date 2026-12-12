@@ -674,6 +674,7 @@ func buildApplyReconcileRequest(ctx context.Context, prepared PrepareRequest, ru
 		Preferences: slices.Clone(dependencies.Preferences), Backends: dependencies.Backends,
 		Adapters: adapters, TrustStore: dependencies.TrustStore, HeldLease: lease,
 		CrashHook:            dependencies.CrashHook,
+		ApprovePi:            prepared.ApprovePi,
 		TrustAuthorityDigest: snapshot.BaseAuthorityDigest,
 		HostIdentity:         dependencies.HostIdentity, AllowExternalCwd: true,
 		ExecutionOptions:     executionOptions,

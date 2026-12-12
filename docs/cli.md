@@ -246,6 +246,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -approve-pi
+        Pass pi --approve for this launch after checking the saved project trust decision
   -dry-run
         Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh
@@ -3071,6 +3073,8 @@ Options:
         Allow fresh conversations when saved identities are stale
   -apply string
         Public ApplyRequestV1 file, or - for stdin (requires --json)
+  -approve-pi
+        Pass pi --approve for this launch after checking the saved project trust decision
   -dry-run
         Validate and print the plan without leases, trust writes, journals, tickets, or backend creation
   -fresh

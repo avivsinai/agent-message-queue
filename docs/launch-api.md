@@ -682,6 +682,26 @@ For Ghostty with `recover_exited_seats` enabled, an explicit launch resumes a pr
 For Rex, on a layout created with the setting, an explicit launch replaces each proven-exited Claude Code or Pi seat's pane with a new pane in the same place that resumes its conversation, and reports the new pane. See [Recover an exited Rex seat](launch-recovery.md#recover-an-exited-rex-seat).
 After a Rex server restart, an explicit launch with the setting adopts the restored layout when it is the same tab and panes on the same server (its recorded host id), every seat is Claude Code or Pi with a saved conversation, and every recorded exec is gone; it then replaces each restored pane while it is a login shell at its prompt or its shell has exited. A layout with any other seat stays `foreign_binding`, with evidence naming that seat, and `--rebind` works as before. The idle check does not see a background job started from a restored shell or text typed at its prompt and not entered. See [Recover a Rex layout after a server restart](launch-recovery.md#recover-a-rex-layout-after-a-server-restart).
 
+## Pi process-local project approval
+
+Pi can require project-folder trust before loading project extensions, MCP
+servers, packages, or skills. An operator can pass `--approve-pi` to `amq
+launch` to add Pi's process-local `--approve` flag to fresh and resumed Pi
+seats. Public API callers set `approve_pi` on `PrepareRequestV1`. The flag is
+caller input only; committed `.amq/launch.json` and role arguments cannot set
+it.
+
+The resulting argv is part of the trusted plan digest. Prepare and Apply must
+use the same opt-in, so the person or program approving the plan sees the
+change. A nearest saved Pi trust entry of `false` wins: AMQ omits `--approve`
+and logs the skip. An unreadable or invalid trust store fails closed. AMQ only
+reads this state and never creates or changes `trust.json`.
+
+Approval lets project code run before a model turn. Use it only for a folder
+the owner chose, never for an unknown clone. It does not change tool
+permissions, sandbox settings, Claude Code or Codex folder trust, or agy.
+Claude Code and Codex retain their read-only startup checks and doorbell hold.
+
 ## Claude launch plan trust and preview placeholder
 
 When an upgrade changes a Claude launch plan's template, each saved plan requires trust confirmation again, so an unattended `amq launch` returns action required (`untrusted_config_digest`) until confirmed. Prepare a saved plan again before applying it; `--prepare --json` renders a Claude seat's dynamic `--session-id` or `--resume` slot as `${conversation_id}`.
