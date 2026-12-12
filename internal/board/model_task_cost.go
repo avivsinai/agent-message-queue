@@ -515,6 +515,120 @@ func (index modelCostEventIndex) leadInTask(taskKey modelCostTaskKey, handle str
 	return modelCostSeatKey{}, false
 }
 
+type modelCostIntervalCache map[modelCostSeatKey]map[string]taskcost.IntervalResult
+
+func (cache modelCostIntervalCache) forTask(index modelCostEventIndex, seat modelCostSeatKey, taskID string) taskcost.IntervalResult {
+	byTask, cached := cache[seat]
+	if !cached {
+		byTask = taskcost.ExclusiveIntervalsByTask(index.events[seat])
+		cache[seat] = byTask
+	}
+	if result, found := byTask[taskID]; found {
+		return result
+	}
+	return taskcost.IntervalResult{Valid: true, StartUnknown: true}
+}
+
+// ModelCostHistoryFilter bounds native responses to every retained settled
+// task, independent of the later report window. Exact task intervals are used
+// where known; incomplete interval evidence conservatively retains that seat's
+// conversation so the existing unknown/partial reason remains truthful.
+func ModelCostHistoryFilter(s Snapshot) (usage.HistoryResponseFilter, error) {
+	empty := usage.HistoryResponseFilter{Windows: map[usage.SessionRef][]usage.HistoryWindow{}}
+	var first, last time.Time
+	for _, message := range s.Messages {
+		at, err := time.Parse(time.RFC3339Nano, message.Created)
+		if err != nil {
+			continue
+		}
+		if first.IsZero() || at.Before(first) {
+			first = at
+		}
+		if last.IsZero() || at.After(last) {
+			last = at
+		}
+	}
+	if first.IsZero() {
+		return empty, nil
+	}
+	history, err := s.modelHistoryEvents(first, last.Add(time.Nanosecond))
+	if err != nil {
+		return empty, err
+	}
+	history.Tasks, history.Findings, history.reviewCycles = s.projectModelEvents(history.events, history.Report.Window, history.Report.Window.Covered)
+	mapping := UsageMapping(s.nativeConversations())
+	index := newModelCostEventIndex(s.Messages)
+	return modelCostHistoryFilter(mapping, index, history.Tasks, history.Report.Window, modelCostIntervalCache{}), nil
+}
+
+func modelCostHistoryFilter(mapping usage.Mapping, index modelCostEventIndex, tasks []ModelTask, window ModelsWindow, intervals modelCostIntervalCache) usage.HistoryResponseFilter {
+	filter := usage.HistoryResponseFilter{Windows: map[usage.SessionRef][]usage.HistoryWindow{}}
+	refs := map[usage.RosterKey][]usage.SessionRef{}
+	for ref, seat := range mapping {
+		if ref.Harness != "" && ref.ID != "" && seat.Handle != "" {
+			refs[seat] = append(refs[seat], ref)
+		}
+	}
+	add := func(seat modelCostSeatKey, taskID string) {
+		result := intervals.forTask(index, seat, taskID)
+		for _, ref := range refs[seat.seat] {
+			if !result.Valid || result.StartUnknown || result.EndUnknown {
+				filter.Windows[ref] = []usage.HistoryWindow{{}}
+				continue
+			}
+			if _, found := filter.Windows[ref]; !found {
+				filter.Windows[ref] = []usage.HistoryWindow{}
+			}
+			for i, span := range result.Spans {
+				if i < len(result.Exclusive) && result.Exclusive[i] {
+					filter.Windows[ref] = append(filter.Windows[ref], usage.HistoryWindow{Since: span.Start, Until: span.End})
+				}
+			}
+		}
+	}
+	for _, task := range SettledModelTasks(tasks, window) {
+		taskKey := modelCostTaskKey{root: task.seatRoot, id: task.Task}
+		if worker, found := index.seatInTask(taskKey, task.Seat); found {
+			add(worker, task.Task)
+		}
+		if task.Lead != nil {
+			leadTaskKey := modelCostTaskKey{root: task.leadRoot, id: task.Task}
+			if lead, found := index.leadInTask(leadTaskKey, *task.Lead); found {
+				add(lead, task.Task)
+			}
+		}
+	}
+	for ref, windows := range filter.Windows {
+		sort.Slice(windows, func(i, j int) bool {
+			if !windows[i].Since.Equal(windows[j].Since) {
+				return windows[i].Since.Before(windows[j].Since)
+			}
+			return windows[i].Until.Before(windows[j].Until)
+		})
+		merged := windows[:0]
+		for _, next := range windows {
+			if next.Since.IsZero() && next.Until.IsZero() {
+				merged = []usage.HistoryWindow{{}}
+				break
+			}
+			if len(merged) == 0 {
+				merged = append(merged, next)
+				continue
+			}
+			last := &merged[len(merged)-1]
+			if last.Until.IsZero() || !next.Since.After(last.Until) {
+				if last.Until.IsZero() || next.Until.IsZero() || next.Until.After(last.Until) {
+					last.Until = next.Until
+				}
+				continue
+			}
+			merged = append(merged, next)
+		}
+		filter.Windows[ref] = merged
+	}
+	return filter
+}
+
 func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 	if s.modelCostHistory == nil && !s.modelCostHistoryPartial {
 		return
@@ -535,27 +649,26 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 		}
 		return refs[i].ID < refs[j].ID
 	})
-	// SHORTCUT: all attached rows are copied and sorted once per build, about
-	// 0.5 s per 1M rows. If this dominates, filter to accepted-task seat rows
-	// before sorting instead of retaining unrelated machine conversations.
-	costRows := make(map[usage.SessionRef][]edge.HistoryLine, len(s.modelCostHistory))
-	for ref, lines := range s.modelCostHistory {
-		costRows[ref] = slices.Clone(lines)
-		sort.SliceStable(costRows[ref], func(i, j int) bool { return costRows[ref][i].At.Before(costRows[ref][j].At) })
+	intervalCache := modelCostIntervalCache{}
+	filter := modelCostHistoryFilter(mapping, index, h.Tasks, h.Report.Window, intervalCache)
+	costRows := make(map[usage.SessionRef][]edge.HistoryLine, len(filter.Windows))
+	for ref := range filter.Windows {
+		lines := s.modelCostHistory[ref]
+		selected := make([]edge.HistoryLine, 0, len(lines))
+		for _, line := range lines {
+			for _, window := range filter.Windows[ref] {
+				if (window.Since.IsZero() || !line.At.Before(window.Since)) && (window.Until.IsZero() || line.At.Before(window.Until)) {
+					selected = append(selected, line)
+					break
+				}
+			}
+		}
+		if len(selected) > 0 {
+			sort.SliceStable(selected, func(i, j int) bool { return selected[i].At.Before(selected[j].At) })
+			costRows[ref] = selected
+		}
 	}
 	accepted := map[modelCostTaskKey]bool{}
-	intervalCache := map[modelCostSeatKey]map[string]taskcost.IntervalResult{}
-	intervalsFor := func(seat modelCostSeatKey, taskID string) taskcost.IntervalResult {
-		byTask, cached := intervalCache[seat]
-		if !cached {
-			byTask = taskcost.ExclusiveIntervalsByTask(index.events[seat])
-			intervalCache[seat] = byTask
-		}
-		if result, found := byTask[taskID]; found {
-			return result
-		}
-		return taskcost.IntervalResult{Valid: true, StartUnknown: true}
-	}
 	for _, task := range SettledModelTasks(h.Tasks, h.Report.Window) {
 		accepted[modelCostTaskKey{root: task.seatRoot, id: task.Task}] = true
 	}
@@ -570,7 +683,7 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: taskcost.ReasonNotExclusive}
 			continue
 		}
-		workerIntervals := intervalsFor(workerSeat, task.Task)
+		workerIntervals := intervalCache.forTask(index, workerSeat, task.Task)
 		switch {
 		case workerIntervals.StartUnknown:
 			task.Cost = ModelCost{Status: taskcost.StatusUnavailable, Reason: modelCostReasonStartUnknown}
@@ -590,7 +703,7 @@ func (h *ModelHistory) attachModelTaskCosts(s Snapshot) {
 			leadSeat, leadKnown = index.leadInTask(leadTaskKey, *task.Lead)
 			selfLed = leadKnown && leadSeat == workerSeat
 			if leadKnown && !selfLed {
-				leadIntervals = intervalsFor(leadSeat, task.Task)
+				leadIntervals = intervalCache.forTask(index, leadSeat, task.Task)
 				leadInvalid = !leadIntervals.Valid
 			}
 		}

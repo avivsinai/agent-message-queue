@@ -3,8 +3,11 @@
 `amq-board` reads published tasks for one AMQ project. An explicit `sync`
 reads sources. Ordinary views read only the published snapshot. Model quality
 and the served Usage view also read the durable local history index, compact
-response records, and journal for exact cost. Read paths never scan transcripts
-or create history state. The board never claims a process is running or has
+response records, and journal for exact cost. Exact response rows are limited
+to settled-task seats and exclusive work windows. Unknown boundaries retain the
+relevant conversation. Machine-wide hour buckets are unchanged, and the response
+cache is keyed by its seat/window filter. Read paths never scan transcripts or
+create history state. The board never claims a process is running or has
 stopped; state words name evidence.
 
 Throughout this guide, **fleet** means the agents working in one project,

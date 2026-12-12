@@ -195,6 +195,10 @@ func TestModelCostHistoryPricesRealCLIProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	root := filepath.Join(base, ".agent-mail")
+	hostile := filepath.Join(t.TempDir(), "hostile-root")
+	t.Setenv("AM_ROOT", hostile)
+	t.Setenv("AM_ME", "hostile")
+	t.Setenv("AMQ_GLOBAL_ROOT", hostile)
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -229,6 +233,13 @@ func TestModelCostHistoryPricesRealCLIProtocol(t *testing.T) {
 	}
 	if output, err := exec.Command(exe, "init", "--root", root, "--agents", "lead,worker").CombinedOutput(); err != nil {
 		t.Fatalf("amq init: %v: %s", err, output)
+	}
+	if err := os.WriteFile(filepath.Join(base, ".amqrc"), []byte("{\"root\":\".agent-mail\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	resolved := run("env", "--json")
+	if resolved["base_root"] != root {
+		t.Fatalf("fixture resolved base_root = %#v, want %q", resolved["base_root"], root)
 	}
 	assigned := run("dispatch", "assign", "t-cli", "--root", root, "--me", "lead", "--to", "worker", "--body", "Build the protocol fixture.", "--tracker", "none", "--json")
 	opener, _ := assigned["opener_id"].(string)

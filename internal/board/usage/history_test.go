@@ -128,6 +128,44 @@ func TestHistoryMergePricesEachResponse(t *testing.T) {
 	}
 }
 
+func TestHistoryMergeResponsesFiltersRowsAndCache(t *testing.T) {
+	store := historyTestStore(t)
+	at := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
+	a := mergeRecord("/work/a.jsonl", "claude", "session-a", "claude-sonnet-4-6", 42, at, 20)
+	b := mergeRecord("/work/b.jsonl", "claude", "session-b", "claude-sonnet-4-6", 43, at, 20)
+	for _, record := range []edge.HistoryRecord{a, b} {
+		if err := store.SaveRecord(record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	index := usagecache.HistoryIndex{Revision: 1, Files: map[string]usagecache.HistoryFile{a.Path: a.File, b.Path: b.File}}
+	if err := store.SaveIndex(index); err != nil {
+		t.Fatal(err)
+	}
+	merger := NewHistoryMerger(store)
+	refA := SessionRef{Harness: "claude", ID: "session-a"}
+	refB := SessionRef{Harness: "claude", ID: "session-b"}
+	window := []HistoryWindow{{Since: time.Unix(0, at), Until: time.Unix(0, at+1)}}
+	first, err := merger.MergeResponses(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refA: window}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first.Responses) != 1 || len(first.Responses[refA]) != 1 || len(first.Buckets) != 2 {
+		t.Fatalf("filtered responses = %#v, buckets = %d", first.Responses, len(first.Buckets))
+	}
+	second, err := merger.MergeResponses(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.Stats.CacheHit || len(second.Responses) != 1 || len(second.Responses[refB]) != 1 {
+		t.Fatalf("changed filter reused the wrong response cache: %#v", second)
+	}
+	cached, err := merger.MergeResponses(shipped, HistoryResponseFilter{Windows: map[SessionRef][]HistoryWindow{refB: window}})
+	if err != nil || !cached.Stats.CacheHit || len(cached.Responses[refB]) != 1 {
+		t.Fatalf("same filter did not reuse its own cache: %#v, %v", cached, err)
+	}
+}
+
 func TestHistoryMergePendingKeepsLastGoodResult(t *testing.T) {
 	store := historyTestStore(t)
 	record := mergeRecord("/work/a.jsonl", "claude", "session", "claude-sonnet-4-6", 42, time.Now().UnixNano(), 20)

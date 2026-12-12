@@ -795,6 +795,34 @@ func TestModelTaskCostLandDeliveryIsParticipantEvidence(t *testing.T) {
 	}
 }
 
+func TestModelCostHistoryFilterExcludesUnrelatedSessions(t *testing.T) {
+	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
+	f.row("native-worker-private", 6, modelTaskCostPrice(2))
+	f.row("native-lead-private", 7, modelTaskCostPrice(1))
+	unrelated := usage.SessionRef{Harness: usage.Claude, ID: "native-unrelated-private"}
+	rows := f.rows
+	rows[unrelated] = []edge.HistoryLine{{Session: unrelated.ID, At: f.at.Add(6 * time.Minute), Model: "model", Counts: edge.HistoryCounts{Cost: modelTaskCostPrice(1000)}}}
+	state := f.state.WithModelCostHistory(rows, false)
+	filter, err := ModelCostHistoryFilter(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, found := filter.Windows[unrelated]; found {
+		t.Fatal("unrelated native session entered the cost filter")
+	}
+	allowed := map[string]bool{"native-worker-private": true, "native-lead-private": true, "native-1": true, "native-lead": true}
+	for ref := range filter.Windows {
+		if !allowed[ref.ID] {
+			t.Fatalf("cost filter retained unrelated session %#v", ref)
+		}
+	}
+	history, err := state.ModelHistory(f.at, f.at.Add(30*time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	requireModelTaskCostUSD(t, history.Tasks[0].Cost, 3)
+}
+
 func TestModelTaskCostInvalidLeadHistoryKeepsKnownCostPartial(t *testing.T) {
 	f := settledModelCostFixture(t, "alpha", "alpha-1", "alpha-lead")
 	f.event("late-duplicate", "alpha", "alpha-owner", "handoff", 14, modelHistoryDelivery("t-cost", strings.Repeat("f", 40), "S"), "alpha-lead")
