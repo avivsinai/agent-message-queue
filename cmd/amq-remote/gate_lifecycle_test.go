@@ -92,7 +92,9 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	}()
 	var request dialog.Request
 	publishTimer := time.NewTimer(hookWaitBudget(t))
+	defer publishTimer.Stop()
 	publishPoll := time.NewTicker(5 * time.Millisecond)
+	defer publishPoll.Stop()
 	for published := false; !published; {
 		select {
 		case code := <-ended:
@@ -105,12 +107,8 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 			}
 		case <-publishTimer.C:
 			requests, err := dialog.Requests(dir)
-			t.Fatalf("no permission dialog: %v; requests=%d stdout=%q", err, len(requests), permissionOut.String())
+			t.Fatalf("no permission dialog: %v; requests=%d", err, len(requests))
 		}
-	}
-	publishPoll.Stop()
-	if !publishTimer.Stop() {
-		<-publishTimer.C
 	}
 	if _, err := dialog.WriteAnswer(dir, dialog.Answer{ID: request.ID, Option: 1, By: dialog.ByBuzz}); err != nil {
 		t.Fatal(err)
@@ -203,9 +201,9 @@ func TestClaudeGateApproveOnceEndToEnd(t *testing.T) {
 	}
 }
 
-// The in-process hook has no process-start readiness signal. Its published
-// dialog is the readiness event; allow a loaded runner's scheduling delay up
-// to the test's own deadline instead of failing at an arbitrary five seconds.
+// CI run 48951916608: a loaded macOS runner exceeded the fixed five-second
+// cutoff before the in-process hook published its dialog. The dialog is the
+// readiness event; use the test's own deadline for scheduling delay.
 func hookWaitBudget(t *testing.T) time.Duration {
 	t.Helper()
 	if deadline, ok := t.Deadline(); ok {
