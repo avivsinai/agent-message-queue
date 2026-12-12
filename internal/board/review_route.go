@@ -166,7 +166,7 @@ func reviewRequestBody(pr radarPR, previous string) string {
 	if reviewCommitID.MatchString(pr.previousReview) && pr.previousReview != pr.head &&
 		reviewCommitID.MatchString(pr.head) &&
 		strings.EqualFold(pr.url, fmt.Sprintf("https://github.com/%s/pull/%d", pr.repo, pr.number)) {
-		body += fmt.Sprintf("\nChanges since last review (includes base changes): https://github.com/%s/compare/%s...%s", pr.repo, pr.previousReview, pr.head)
+		body += fmt.Sprintf("\nChanges since last review (includes base changes): https://github.com/%s/compare/%s..%s", pr.repo, pr.previousReview, pr.head)
 	}
 	return body
 }

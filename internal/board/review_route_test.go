@@ -24,7 +24,10 @@ func TestReviewRequestBodyLinksOnlyKnownPriorReview(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			pr.previousReview = test.previous
 			body := reviewRequestBody(pr, "")
-			link := "https://github.com/demo/project/compare/" + previous + "..." + head
+			link := "https://github.com/demo/project/compare/" + previous + ".." + head
+			if !test.wantLink && strings.Contains(body, "/compare/") {
+				t.Fatalf("review body contains a compare link without prior review evidence: %s", body)
+			}
 			if strings.Contains(body, link) != test.wantLink {
 				t.Fatalf("review body compare link presence = %v, want %v: %s", !test.wantLink, test.wantLink, body)
 			}
