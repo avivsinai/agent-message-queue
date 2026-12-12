@@ -59,6 +59,7 @@ func TestThreadOpenFollowShowsThatAPeerProjectsReplyCameBack(t *testing.T) {
 		"root": ".agent-mail", "project": "project-b", "peers": map[string]string{"project-a": rootOf("project-a")},
 	})
 	setOptionalEnv(t, envRoot, "", false)
+	setOptionalEnv(t, envMe, "", false)
 	t.Setenv(envGlobalRoot, "")
 	t.Chdir(tmp)
 	resetAmqrcCache()
