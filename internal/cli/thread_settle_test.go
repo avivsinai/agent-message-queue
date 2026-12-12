@@ -70,7 +70,7 @@ func firstNLines(s string, n int) string {
 // assertSettleDeliveryProves checks the marker is physically written in the
 // two documented places, receipt status doesn't matter on an explicit route.
 func TestThreadSettleOwnerWithdrawal(t *testing.T) {
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	root, openers := buildOwnerWithdrawalFixture(t)
 	stdout, errout := captureOutput(t, func() error {
 		return runThread([]string{"settle", "--root", root, "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--owed-by", "beta", "--older-than", "0", "--reason", "both seats retired"})
@@ -174,7 +174,7 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 }
 
 func TestThreadSettleAllRequestersIsDryRunUntilYes(t *testing.T) {
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	root, openers := buildOwnerWithdrawalFixture(t)
 	// A different requester in another thread and another seat's ask keep
 	// bulk withdrawal from reusing one requester or owner for the whole root.
@@ -286,7 +286,7 @@ func TestThreadSettleRejectsSeatRequesterOverride(t *testing.T) {
 	if !strings.Contains(err.Error(), "refusing to act as reserved owner handle") || exitcode.GetExitCode(err) != exitcode.ExitContextMismatch {
 		t.Fatalf("seat bypassed owner identity: %v (exit %d)", err, exitcode.GetExitCode(err))
 	}
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	root, _ := buildOwnerWithdrawalFixture(t)
 	err = runThread([]string{"settle", "--root", root, "--me", "beta", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0"})
 	if !strings.Contains(err.Error(), "requires --me user") || exitcode.GetExitCode(err) != exitcode.ExitUsage {
@@ -296,6 +296,62 @@ func TestThreadSettleRejectsSeatRequesterOverride(t *testing.T) {
 	if err != nil || len(paths) != 1 {
 		t.Fatalf("invalid requester command delivered %d files: %v", len(paths), err)
 	}
+}
+
+func TestThreadSettleOwnerProofRejectsAgentSession(t *testing.T) {
+	operations := []struct {
+		name  string
+		setup func(*testing.T) (string, []string)
+	}{
+		{name: "self", setup: func(t *testing.T) (string, []string) {
+			root := initializedSendMailboxRoot(t, reservedHumanHandle, "beta")
+			runSendJSONForTest(t, "--root", root, "--me", reservedHumanHandle, "--to", "beta", "--thread", "owner-self", "--kind", "todo", "--body", "owner request", "--json")
+			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--older-than", "0"}
+		}},
+		{name: "supersede", setup: func(t *testing.T) (string, []string) {
+			root := initializedSendMailboxRoot(t, "alpha", "beta", reservedHumanHandle)
+			runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", "beta", "--thread", "old-work", "--kind", "todo", "--body", "old request", "--json")
+			successor := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", "beta", "--thread", "new-work", "--kind", "todo", "--body", "new request", "--json")
+			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha", "--thread", "old-work", "--superseded-by", successor["id"].(string), "--reason", "work moved"}
+		}},
+		{name: "withdraw", setup: func(t *testing.T) (string, []string) {
+			root, _ := buildOwnerWithdrawalFixture(t)
+			return root, []string{"settle", "--root", root, "--me", reservedHumanHandle, "--requester", "alpha", "--thread", "p2p/alpha__beta", "--owed-by", "beta", "--older-than", "0", "--reason", "both seats retired"}
+		}},
+	}
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root, args := operation.setup(t)
+			setOptionalEnv(t, envMe, "", false)
+			before := threadSettleOwnerWriteSnapshot(t, root)
+			for _, marker := range ownerProofAgentMarkers() {
+				t.Run(marker, func(t *testing.T) {
+					t.Setenv(marker, "plain-agent-session")
+					err := runThread(args)
+					if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+						t.Fatalf("agent settlement error = %v (exit %d)", err, GetExitCode(err))
+					}
+					if after := threadSettleOwnerWriteSnapshot(t, root); after != before {
+						t.Fatalf("agent settlement changed owner files:\nbefore: %s\nafter:  %s", before, after)
+					}
+				})
+			}
+		})
+	}
+}
+
+func threadSettleOwnerWriteSnapshot(t *testing.T, root string) string {
+	t.Helper()
+	var files []string
+	for _, dir := range []string{fsq.AgentInboxNew(root, "beta"), fsq.AgentOutboxSent(root, reservedHumanHandle)} {
+		matches, err := filepath.Glob(filepath.Join(dir, "*.md"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files = append(files, matches...)
+	}
+	return strings.Join(files, "\n")
 }
 
 func buildOwnerWithdrawalFixture(t *testing.T) (string, []testOpener) {

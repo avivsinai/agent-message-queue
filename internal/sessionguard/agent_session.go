@@ -11,7 +11,10 @@ import (
 const (
 	ClaudeSessionEnv     = "CLAUDE_CODE_SESSION_ID"
 	ClaudeHostSessionEnv = "CLAUDE_CODE_HOST_SESSION_ID"
+	ClaudeEnv            = "CLAUDECODE"
 	CodexThreadEnv       = "CODEX_THREAD_ID"
+	PiSessionEnv         = "AMQ_PI_SESSION_ID"
+	ManagedSessionEnv    = "AMQ_MANAGED_SESSION"
 )
 
 func InAgentSession() bool {
@@ -36,7 +39,7 @@ func InAgentEnvironment(environment []string) bool {
 }
 
 func markedAgentEnvironment(getenv func(string) string) bool {
-	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, CodexThreadEnv} {
+	for _, name := range []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv} {
 		if strings.TrimSpace(getenv(name)) != "" {
 			return true
 		}

@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 func TestSendRootOnlyJSONUsesRootBasenameAsSession(t *testing.T) {
@@ -42,8 +43,7 @@ func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 		wantRefusal           bool
 	}{
 		{name: "plain terminal"},
-		// Whitespace-only AM_ME is unset everywhere, not malformed.
-		{name: "blank terminal pin", actor: "   "},
+		{name: "blank terminal pin refuses", actor: "   ", wantRefusal: true, wantText: "malformed AM_ME"},
 		{name: "owner terminal", actor: reservedHumanHandle},
 		{name: "seat terminal", actor: "alpha", wantRefusal: true},
 		{name: "malformed seat pin fails closed", actor: "Alpha", wantRefusal: true, wantText: "malformed AM_ME"},
@@ -56,7 +56,11 @@ func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Setenv(envRoot, root)
-			t.Setenv(envMe, tc.actor)
+			if tc.actor == "" {
+				setOptionalEnv(t, envMe, "", false)
+			} else {
+				t.Setenv(envMe, tc.actor)
+			}
 			args := []string{"--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner update"}
 			if tc.ignorePin {
 				args = append(args, "--ignore-session-pin")
@@ -76,6 +80,45 @@ func TestSendOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 			if err != nil {
 				t.Fatalf("owner send failed: %v", err)
 			}
+		})
+	}
+}
+
+func TestSendOwnerProofRejectsBlankRootPin(t *testing.T) {
+	clearSendMailboxTestEnv(t)
+	root := t.TempDir()
+	if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(envRoot, "")
+	setOptionalEnv(t, envMe, "", false)
+	err := runSend([]string{"--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner update"})
+	if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "nonempty AM_ROOT") {
+		t.Fatalf("blank-root send error = %v (exit %d)", err, GetExitCode(err))
+	}
+	assertNoOwnerOutboxMessages(t, root)
+}
+
+func ownerProofAgentMarkers() []string {
+	return []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv}
+}
+
+func TestSendOwnerProofRejectsAgentSession(t *testing.T) {
+	for _, marker := range ownerProofAgentMarkers() {
+		t.Run(marker, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root := t.TempDir()
+			if err := runInit([]string{"--root", root, "--agents", "alpha," + reservedHumanHandle}); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv(envRoot, root)
+			setOptionalEnv(t, envMe, "", false)
+			t.Setenv(marker, "plain-agent-session")
+			err := runSend([]string{"--root", root, "--me", reservedHumanHandle, "--to", "alpha", "--body", "Owner update"})
+			if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+				t.Fatalf("agent send error = %v (exit %d)", err, GetExitCode(err))
+			}
+			assertNoOwnerOutboxMessages(t, root)
 		})
 	}
 }
