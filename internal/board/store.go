@@ -1595,7 +1595,7 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			state.NotifierHandle = a.NotifierHandle
 		}
 		for _, nr := range a.Input.Results {
-			if nr.Name == "beads" && nr.Result.Namespace == "" && len(nr.Result.NativeScopes) == 0 && len(nr.Result.Items) > 0 {
+			if nr.Name == "beads" && nr.Result.Namespace == "" && len(nr.Result.Items) > 0 {
 				return errors.New("beads facts require a bound source store")
 			}
 		}
@@ -1860,12 +1860,12 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 			scopes := nr.Result.NativeScopes
 			if nr.Name == "beads" {
 				beadsResults++
-				scopes = beadsResultScopes(nr.Result)
+				scopes = map[string]NativeScope{nr.Result.Namespace: {Complete: beadsComplete(nr.Result)}}
 			}
 			present := map[string]bool{}
 			for _, it := range nr.Result.Items {
 				it.Source = nr.Name
-				if nr.Name == "beads" && (it.Namespace == "" || len(nr.Result.NativeScopes) == 0) {
+				if nr.Name == "beads" {
 					it.Namespace = nr.Result.Namespace
 				}
 				alias, ok := nativeAlias(nr.Name, it)
@@ -1930,15 +1930,10 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 				}
 			}
 			if nr.Name == "beads" {
-				if len(scopes) == 0 {
+				if nr.Result.Namespace == "" || !beadsComplete(nr.Result) || !scopes[nr.Result.Namespace].Complete {
 					beadsPassComplete = false
-				}
-				for namespace, scope := range scopes {
-					if namespace == "" || !scope.Complete {
-						beadsPassComplete = false
-						continue
-					}
-					configuredBeadsNamespaces[namespace] = true
+				} else {
+					configuredBeadsNamespaces[nr.Result.Namespace] = true
 				}
 			}
 		}
@@ -1977,19 +1972,6 @@ func (s Store) commit(ctx context.Context, a Acquisition, held Snapshot, digest 
 	return state, err
 }
 
-func beadsResultScopes(r Result) map[string]NativeScope {
-	if len(r.NativeScopes) > 0 {
-		scopes := maps.Clone(r.NativeScopes)
-		if r.Namespace != "" {
-			if _, ok := scopes[r.Namespace]; !ok {
-				scopes[r.Namespace] = NativeScope{Complete: beadsComplete(r)}
-			}
-		}
-		return scopes
-	}
-	return map[string]NativeScope{r.Namespace: {Complete: beadsComplete(r)}}
-}
-
 // hasUnconfiguredBeadsNamespaces reports whether held still carries current
 // beads facts outside the complete beads namespaces configured for this pass.
 func (s Snapshot) hasUnconfiguredBeadsNamespaces(results []NamedResult) bool {
@@ -2000,16 +1982,10 @@ func (s Snapshot) hasUnconfiguredBeadsNamespaces(results []NamedResult) bool {
 			continue
 		}
 		beadsResults++
-		scopes := beadsResultScopes(nr.Result)
-		if len(scopes) == 0 {
+		if nr.Result.Namespace == "" || !beadsComplete(nr.Result) {
 			return false
 		}
-		for namespace, scope := range scopes {
-			if namespace == "" || !scope.Complete {
-				return false
-			}
-			configured[namespace] = true
-		}
+		configured[nr.Result.Namespace] = true
 	}
 	if beadsResults == 0 || len(configured) == 0 {
 		return false

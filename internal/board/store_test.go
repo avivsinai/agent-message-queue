@@ -997,8 +997,9 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 		t.Fatal(err)
 	}
 
-	// 2. An incomplete/degraded pass for nsLive must NOT retire nsCopy or nsOther.
-	if err := store.Commit(ctx, Acquisition{
+	// 2. An incomplete/degraded pass for nsLive must NOT retire nsCopy or nsOther,
+	// even if NativeScopes claims nsLive is complete despite degraded coverage.
+	incompleteAcq := Acquisition{
 		ProjectID: initial.ProjectID,
 		Input: Input{
 			Now:    now,
@@ -1007,7 +1008,8 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 				amqResult,
 				{Name: "beads", Result: Result{
 					Status: StatusDegraded, ObservedAt: now.Add(-time.Minute), Namespace: nsLive,
-					Coverage: Coverage{Unresolved: 1},
+					Coverage:     Coverage{Unresolved: 1},
+					NativeScopes: map[string]NativeScope{nsLive: {Complete: true}},
 					Items: []Item{
 						makeBead(epicRef, "Epic", StateActive, Owner{}, nil),
 						makeBead(childRef, "Live memory fix", StateDone, idleOwner, &epicRef),
@@ -1015,12 +1017,16 @@ func TestCompleteBeadsPassMarksUnconfiguredNamespaceMissingAndSuppressesAlerts(t
 				}},
 			},
 		},
-	}); err != nil {
+	}
+	if err := store.Commit(ctx, incompleteAcq); err != nil {
 		t.Fatal(err)
 	}
 	afterIncomplete, err := store.Read()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if afterIncomplete.hasUnconfiguredBeadsNamespaces(incompleteAcq.Input.Results) {
+		t.Fatal("incomplete degraded pass with NativeScopes bypassed PublishPass quiet shortcut")
 	}
 	copyAlias := "beads:" + nsCopy + ":demo-2677"
 	otherAlias := "beads:" + nsOther + ":other-1"
