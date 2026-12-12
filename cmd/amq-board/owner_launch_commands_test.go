@@ -89,7 +89,16 @@ exec /bin/sleep 60
 		}
 		return raw
 	}
-	stopServer := func() { stopPrivateTmuxServer(t, socketDir) }
+	stopServer := func() {
+		stopPrivateTmuxServer(t, socketDir)
+		// CI run 48942138117: killing the tmux server removes its socket before
+		// the worker's `amq coop exec` process and its wake helper finish their
+		// shutdown writes into source/agents/worker. TempDir removal then raced
+		// those late writes (unlinkat: directory not empty). Wait for every
+		// process still holding this fixture's queue root before returning so the
+		// fixture tempdir is removed only after the writers have exited.
+		waitForWorkerProcessesExit(t, f.rootDir)
+	}
 	t.Cleanup(stopServer)
 
 	identity, err := fsq.SnapshotDeliveryRoot(f.rootDir)
@@ -350,6 +359,32 @@ func stopPrivateTmuxServer(t *testing.T, socketDir string) {
 
 func boardNativeTmuxSocketPath(dir string) string {
 	return filepath.Join(dir, fmt.Sprintf("tmux-%d", os.Getuid()), "default")
+}
+
+// waitForWorkerProcessesExit blocks until no process still references the
+// fixture's queue root in its command line. The launched worker runs
+// `amq coop exec --root <root>` and spawns an `amq wake --root <root>` helper;
+// both write into the worker maildir during shutdown. The wait must outlast
+// the wake helper's exit timeout so TempDir removal cannot race a late write.
+func waitForWorkerProcessesExit(t *testing.T, rootDir string) {
+	t.Helper()
+	// wakeProcessExitTimeout is 5s; allow headroom for reaping.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		// pgrep -f matches the full command line; the root path is unique to
+		// this fixture, so a match is always a lingering worker/wake process.
+		// pgrep prints matching PIDs on stdout and exits 1 with empty output
+		// when nothing matches, so empty stdout means the writers are gone.
+		out, _ := exec.Command("pgrep", "-f", "--", rootDir).Output()
+		if len(strings.TrimSpace(string(out))) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Logf("worker processes still reference %s after stop: %s", rootDir, out)
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
 }
 
 func waitForWouldClose(t *testing.T, ctx context.Context, preview func(context.Context) (ownerLaunchCloseReport, error), diagnose func()) (ownerLaunchCloseReport, error) {
