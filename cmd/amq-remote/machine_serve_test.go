@@ -112,18 +112,18 @@ func (f *enrolledAgent) serveAndBind(t *testing.T, name string) (*machineSet, *b
 		return ms.run != nil && ms.run.started
 	}, &log)
 	root := f.bind(t, name)
-	// Run 49005084878 spent the create deadline on startup and binding.
-	// Binding is discovered by the normal serve tick, not by a filesystem watcher.
-	await(t, ms, "the attached session's signed channel create", func() bool {
-		return slices.ContainsFunc(f.relay.Attempts(), func(evt nostr.Event) bool { return evt.Kind == 9007 })
-	}, &log)
+	// Run 49005084878 failed before replay. Give the accepted create its own
+	// deadline after startup and binding; the machine agent's paced worker
+	// discovers the binding without a serve tick.
+	deadline := time.NewTimer(10 * time.Second)
+	defer deadline.Stop()
 	select {
 	case evt := <-created:
 		if evt.PubKey.Hex() != f.agent || !evt.VerifySignature() {
 			t.Fatal("channel create was not signed by the enrolled agent")
 		}
-	case <-t.Context().Done():
-		t.Fatalf("accepted channel create unavailable; client status: %+v", ms.run.client.Status())
+	case <-deadline.C:
+		t.Fatalf("no channel create at the relay; client status: %+v", ms.run.client.Status())
 	}
 
 	// A loaded macOS runner timed out polling the throttled status file.
