@@ -93,8 +93,8 @@ func TestFullJSONWithEvidenceUsesPublicMessageKeys(t *testing.T) {
 	}
 }
 
+// CI run 48974768887: parallel runner load delayed a completed command's pipe copy beyond exec.WaitDelay. Run this process-level command test outside the parallel set.
 func TestRequestsPageExactThreadCommandExecutes(t *testing.T) {
-	t.Parallel()
 	if runtime.GOOS == "windows" {
 		t.Skip("requires a POSIX shell")
 	}

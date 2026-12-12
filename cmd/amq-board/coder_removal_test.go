@@ -18,6 +18,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/agentidentity"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
+	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/team"
 )
 
@@ -267,7 +268,7 @@ func TestOwnerCoderRemovalRechecksRecordLeadAgainstLiveLead(t *testing.T) {
 
 func TestOwnerCoderRemovalRefusesAgentShellAndSeatPin(t *testing.T) {
 	t.Parallel()
-	for _, marker := range []string{"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID"} {
+	for _, marker := range sessionguard.AgentSessionMarkers() {
 		t.Run(marker, func(t *testing.T) {
 			f := newModelChangeFixture(t, func(f *answerFixture) { f.environment = []string{marker + "=agent-shell"} })
 			id := modelChangeTestID("aaaabbbbcccc")
@@ -398,8 +399,10 @@ func TestOwnerCoderRemovalNewIDRecoversPendingQuestion(t *testing.T) {
 	}
 }
 
+// agent-message-queue-7p57: full-package load delayed a completed thread-open
+// command's pipe copy beyond exec.WaitDelay. This fixture spawns no descendants;
+// run its real CLI processes outside the parallel set, preserving the runner bound.
 func TestOwnerCoderRemovalNewGenerationSendsNewQuestion(t *testing.T) {
-	t.Parallel()
 	f := newModelChangeFixture(t)
 	firstID := modelChangeTestID("777777777777")
 	if response := f.serve(f.request(coderRemovalBody(firstID))); response.Code != http.StatusOK {

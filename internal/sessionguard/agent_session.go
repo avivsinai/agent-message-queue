@@ -9,10 +9,12 @@ import (
 // harness session marker. This is a confused-agent guard, not a defense
 // against a process that can edit its environment or queue files.
 const (
-	ClaudeSessionEnv     = "CLAUDE_CODE_SESSION_ID"
-	ClaudeHostSessionEnv = "CLAUDE_CODE_HOST_SESSION_ID"
-	ClaudeEnv            = "CLAUDECODE"
-	CodexThreadEnv       = "CODEX_THREAD_ID"
+	ClaudeSessionEnv      = "CLAUDE_CODE_SESSION_ID"
+	ClaudeHostSessionEnv  = "CLAUDE_CODE_HOST_SESSION_ID"
+	ClaudeEnv             = "CLAUDECODE"
+	ClaudeChildSessionEnv = "CLAUDE_CODE_CHILD_SESSION"
+	AIAgentEnv            = "AI_AGENT"
+	CodexThreadEnv        = "CODEX_THREAD_ID"
 	// PiSessionEnv marks a managed Pi seat with its exact native session ID.
 	// Launch sets it after validating the committed environment; user config
 	// cannot declare or spoof it through an adapter overlay.
@@ -45,7 +47,7 @@ func InAgentEnvironment(environment []string) bool {
 // AgentSessionMarkers returns a fresh list of every supported harness marker.
 // Callers that scrub child environments use the same list as detection.
 func AgentSessionMarkers() []string {
-	return []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
+	return []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, ClaudeChildSessionEnv, AIAgentEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
 }
 
 func markedAgentEnvironment(getenv func(string) string) bool {

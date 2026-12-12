@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -111,9 +112,11 @@ func cleanEnv() []string {
 		if i := strings.IndexByte(entry, '='); i >= 0 {
 			name = entry[:i]
 		}
+		if slices.Contains(sessionguard.AgentSessionMarkers(), name) {
+			continue
+		}
 		switch name {
 		case "AM_ROOT", "AM_ROOT_ID", "AM_BASE_ROOT", "AM_BASE_ROOT_ID", "AM_SESSION", "AM_ME",
-			"CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_HOST_SESSION_ID", "CODEX_THREAD_ID", "AMQ_PI_SESSION_ID", "AMQ_MANAGED_SESSION",
 			"AMQ_ACP_TO", "AMQ_ACP_STATE_DIR", "AMQ_ACP_TURN_TIMEOUT",
 			"AMQ_ACP_POLL_INTERVAL", "AMQ_ACP_HEARTBEAT_INTERVAL", "AMQ_GLOBAL_ROOT", "AMQ_WAKE_OWNER":
 			continue

@@ -100,7 +100,7 @@ func TestSendOwnerProofRejectsBlankRootPin(t *testing.T) {
 }
 
 func ownerProofAgentMarkers() []string {
-	return []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.ClaudeEnv, sessionguard.CodexThreadEnv, sessionguard.PiSessionEnv, sessionguard.ManagedSessionEnv}
+	return sessionguard.AgentSessionMarkers()
 }
 
 func TestSendOwnerProofRejectsAgentSession(t *testing.T) {

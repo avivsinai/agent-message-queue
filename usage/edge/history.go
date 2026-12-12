@@ -100,6 +100,24 @@ type HistoryRecord struct {
 }
 
 // HistoryPersistence is the durable local transcript history state.
+// HistoryRecordVersion is filesystem identity for a retained record. Versioned
+// is false when the platform cannot provide a stable identity.
+type HistoryRecordVersion struct {
+	Present   bool
+	Size      int64
+	MtimeNS   int64
+	Device    uint64
+	Inode     uint64
+	ChangeNS  int64
+	Mode      uint32
+	Versioned bool
+}
+
+// HistoryRecordVersioner is optional. Stores without it use content validation.
+type HistoryRecordVersioner interface {
+	VersionRecord(path string) (HistoryRecordVersion, error)
+}
+
 type HistoryPersistence interface {
 	TryLock() (release func(), ok bool, err error)
 	LoadJournal() (Journal, error)

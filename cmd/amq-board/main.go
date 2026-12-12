@@ -446,6 +446,7 @@ type execRunner struct {
 	actorCaptured bool
 	amqValidate   func(context.Context) error
 	stdin         io.Reader
+	unsetEnv      []string
 }
 
 // WithInput retains the pinned command identity and bounds while supplying
@@ -457,6 +458,11 @@ func (r execRunner) WithInput(in io.Reader) board.Runner {
 
 func (r execRunner) Run(ctx context.Context, dir string, argv []string) ([]byte, error) {
 	return r.RunLimited(ctx, dir, argv, maxToolOutput)
+}
+
+func (r execRunner) runWithoutEnv(ctx context.Context, dir string, argv []string, keys ...string) ([]byte, error) {
+	r.unsetEnv = keys
+	return r.Run(ctx, dir, argv)
 }
 
 // pipeCloseDelay bounds how long a finished or cancelled command may keep
@@ -473,6 +479,11 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	program := argv[0]
 	if program == "amq" && r.amqExe != "" {
 		program = r.amqExe
+	} else if program == "amq-remote" && r.amqExe != "" {
+		sibling := filepath.Join(filepath.Dir(r.amqExe), "amq-remote"+filepath.Ext(r.amqExe))
+		if info, err := os.Stat(sibling); err == nil && info.Mode().IsRegular() {
+			program = sibling
+		}
 	}
 	cmd := exec.CommandContext(ctx, program, argv[1:]...)
 	cmd.Dir = dir
@@ -485,6 +496,15 @@ func (r execRunner) RunLimited(ctx context.Context, dir string, argv []string, m
 	}
 	if argv[0] == "git" {
 		cmd.Env = append(os.Environ(), "LC_ALL=C")
+	}
+	if len(r.unsetEnv) > 0 {
+		if cmd.Env == nil {
+			cmd.Env = os.Environ()
+		}
+		cmd.Env = slices.DeleteFunc(cmd.Env, func(entry string) bool {
+			key, _, _ := strings.Cut(entry, "=")
+			return slices.Contains(r.unsetEnv, key)
+		})
 	}
 	stdout := &limitBuffer{max: maxOut, overflow: cancel}
 	var stderr tailBuffer
@@ -541,6 +561,11 @@ func (r execRunner) RunStream(ctx context.Context, dir string, argv []string, ma
 	program := argv[0]
 	if program == "amq" && r.amqExe != "" {
 		program = r.amqExe
+	} else if program == "amq-remote" && r.amqExe != "" {
+		sibling := filepath.Join(filepath.Dir(r.amqExe), "amq-remote"+filepath.Ext(r.amqExe))
+		if info, err := os.Stat(sibling); err == nil && info.Mode().IsRegular() {
+			program = sibling
+		}
 	}
 	cmd := exec.CommandContext(ctx, program, argv[1:]...)
 	cmd.Dir = dir

@@ -71,9 +71,18 @@ type ModelRates struct {
 	FalseDone        *float64 `json:"false_done"`
 }
 
+// ModelCost preserves the primary partial reason and separate coverage
+// units. Rows are accepted usage responses. Tasks are the settled cohort in
+// an aggregate report; task-level costs leave those task counts unset.
 type ModelCost struct {
-	Status string   `json:"status"`
-	USD    *float64 `json:"usd"`
+	Status        string   `json:"status"`
+	USD           *float64 `json:"usd"`
+	Reason        string   `json:"reason,omitempty"`
+	CostKind      string   `json:"cost_kind,omitempty"`
+	PricedRows    int      `json:"priced_rows,omitempty"`
+	AcceptedRows  int      `json:"accepted_rows,omitempty"`
+	CoveredTasks  int      `json:"covered_tasks,omitempty"`
+	AcceptedTasks int      `json:"accepted_tasks,omitempty"`
 }
 
 type ModelMiss struct {
@@ -309,14 +318,45 @@ func modelsMissRate(rate *float64, settled int) string {
 }
 
 func modelsCost(cost ModelCost) modelMetric {
+	metric := modelMetric{Value: "unavailable"}
 	if cost.USD == nil || cost.Status == "unavailable" {
-		return modelMetric{Value: "unavailable"}
+		if cost.Reason != "" {
+			metric.Detail = modelCostTextReason(cost.Reason)
+		}
+	} else {
+		metric.Value = "$" + strconv.FormatFloat(*cost.USD, 'f', 2, 64)
+		if cost.Status == "partial" {
+			metric.Detail = "lower bound · " + modelCostTextReason(cost.Reason)
+		}
+		if cost.CostKind != "" {
+			if metric.Detail != "" {
+				metric.Detail += " · "
+			}
+			metric.Detail += cost.CostKind
+		}
+		setCostCoverage(&metric, cost)
+		return metric
 	}
-	metric := modelMetric{Value: "$" + strconv.FormatFloat(*cost.USD, 'f', 2, 64)}
-	if cost.Status == "partial" {
-		metric.Detail = "lower bound · some turns unpriced"
-	}
+	setCostCoverage(&metric, cost)
 	return metric
+}
+
+// setCostCoverage distinguishes accepted tasks from their usage responses.
+// Empty fields from older reports preserve their established display.
+func setCostCoverage(metric *modelMetric, cost ModelCost) {
+	var coverage []string
+	if cost.AcceptedTasks > 0 {
+		coverage = append(coverage, strconv.Itoa(cost.CoveredTasks)+" of "+strconv.Itoa(cost.AcceptedTasks)+" accepted tasks with cost")
+	}
+	if cost.AcceptedRows > 0 {
+		coverage = append(coverage, strconv.Itoa(cost.PricedRows)+" of "+strconv.Itoa(cost.AcceptedRows)+" responses priced")
+	}
+	if text := strings.Join(coverage, " · "); text != "" {
+		if metric.Detail != "" {
+			metric.Detail += " · "
+		}
+		metric.Detail += text
+	}
 }
 
 func modelMissLabel(code string) string {

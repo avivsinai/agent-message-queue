@@ -34,6 +34,18 @@ func shortCommitOID(oid string) string {
 	return oid
 }
 
+// commitIDIn reports whether commit exactly matches any full object id in
+// heads. Each comparison is a typed full-OID match, so a short or malformed
+// entry never counts as the head.
+func commitIDIn(heads []string, commit string) bool {
+	for _, h := range heads {
+		if format.CommitIDsEqual(h, commit) {
+			return true
+		}
+	}
+	return false
+}
+
 // resolveRecipientVerdict verifies whether a scoped recipient of a
 // review_request opener sent a valid structured review_verdict matching the
 // opener's exact handoff.commit. Any invalid or unverified verdict returns nil
@@ -56,7 +68,7 @@ func (x requestIndex) resolveRecipientVerdict(opener Message, openerSender *Part
 			continue
 		}
 		v, ok, err := format.ParseReviewVerdict(rm.Context)
-		if err != nil || !ok || v.Commit != openerCommit {
+		if err != nil || !ok || !format.CommitIDsEqual(v.Commit, openerCommit) {
 			continue
 		}
 		rt, _ := messageTime(rm)
@@ -224,13 +236,13 @@ func attachVerdictsToCard(c *Card, pool []boundVerdict) {
 		if item.prRef != "" {
 			v.PullRequest = item.prRef
 			head := prHeads[item.prRef]
-			v.Historical = head == "" || head != v.Commit
+			v.Historical = head == "" || !format.CommitIDsEqual(head, v.Commit)
 		} else {
 			switch {
 			case len(openHeads) > 0:
-				v.Historical = !slices.Contains(openHeads, v.Commit)
+				v.Historical = !commitIDIn(openHeads, v.Commit)
 			case len(allHeads) > 0:
-				v.Historical = !slices.Contains(allHeads, v.Commit)
+				v.Historical = !commitIDIn(allHeads, v.Commit)
 			default:
 				v.Historical = true
 			}

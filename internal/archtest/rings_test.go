@@ -41,14 +41,15 @@ var layerMembers = map[string]string{
 		internal/remote/adoption
 		internal/usagehold internal/usagenormalize/claude internal/usagenormalize/codex
 		internal/usagetransport/command internal/wakecmd internal/wakelock internal/writerlock
-		launchapi usage usage/collect usage/edge`,
+		launchapi usage usage/collect usage/edge usage/taskcost`,
 	"workspace": `
 		internal/workspace`,
 	"factory": `
 		internal/board internal/board/source internal/board/usage internal/dispatch internal/swarm internal/team`,
 	"entry": `
 		cmd/amq cmd/amq-acp cmd/amq-board cmd/amq-bridge cmd/amq-chatwatch cmd/amq-keepalive cmd/amq-owner-sign
-		cmd/amq-remote cmd/amq-zap internal/cli scripts/amq-bot-envelope-hop-probe-tool`,
+		cmd/amq-remote cmd/amq-zap internal/cli scripts/amq-bot-envelope-hop-probe-tool
+		scripts/check-parallel-global`,
 	"support": `
 		integrations/pi internal/archtest internal/relay/relaytest internal/remote/fake
 		internal/testenv`,
