@@ -193,6 +193,9 @@ func sendOutgoing(m outgoingMessage) (outgoingOutcome, error) {
 	if len(data) > format.MaxMessageSize {
 		return o, UsageError("message size %d bytes exceeds maximum %d; reduce the body: %w", len(data), format.MaxMessageSize, format.ErrMessageTooLarge)
 	}
+	if !m.silent {
+		warnAboutSecretText(m.body, "message body")
+	}
 
 	if m.localAuthorization != nil {
 		if err := prepareLocalSendMailboxes(m.deliveryFS, m.localAuthorization, m.deliveryRoot, m.recipients); err != nil {

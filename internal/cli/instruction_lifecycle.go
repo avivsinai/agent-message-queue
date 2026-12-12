@@ -115,6 +115,7 @@ func runInstructionResolve(args []string) error {
 		if strings.TrimSpace(reason) == "" {
 			return UsageError("--reason is required for a deviated resolution")
 		}
+		warnAboutSecretText(reason, "reason")
 	} else if flagWasVisited(fs, "reason") {
 		return UsageError("--reason is only valid for a deviated resolution")
 	}

@@ -61,6 +61,7 @@ Notes:
 - `reply_to`, `reply_project`, and `from_project` are transport metadata stamped by the CLI.
 - Delivery outcomes are tracked separately in consumer-local receipt files. `drained` means the consumer ingested the message; `dlq` means ingest failed and the message moved to DLQ.
 - `amq drain --for-turn` writes the same `drained` receipt for a passive message it shows as a digest: the consumer ingested the original, which stays in `inbox/cur`, and received its compact representation. Neither the receipt nor the digest proves that the model read every byte of the body or did the work.
+- `amq send`, `amq reply`, `amq handoff`, and `amq dispatch` check outgoing bodies with the same shared secret patterns used for redaction. `amq thread settle` and `amq instruction resolve` apply the same check to reason text. A match warns on stderr with only the pattern kind and one-based line number, never the matched text; delivery continues and the text is not redacted. The scope is message bodies and these two reason flags, not subjects, notes, or context.
 
 ## Delivery results
 
