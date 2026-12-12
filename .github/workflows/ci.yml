@@ -166,7 +166,7 @@ jobs:
         run: go test -json ./... > macos-test.json
       - name: Upload test timing
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@bbb1492ffef9775d47440a202f8d665789946d43 # v7.0.0
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
         with:
           name: macos-test-timing
           path: macos-test.json
