@@ -131,7 +131,7 @@ func runReplyStep(args []string, deliver func(outgoingMessage) error) error {
 	if err := validateTaskEvent(context, labels); err != nil {
 		return UsageError("%v", err)
 	}
-	if err := validateOwnerReviewDisposition(context, kind, common.Me); err != nil {
+	if err := validateOwnerReviewDisposition(context, kind, common.Me, root); err != nil {
 		return err
 	}
 	if err := validateDecisionContext(context); err != nil {

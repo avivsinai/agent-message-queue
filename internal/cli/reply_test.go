@@ -16,7 +16,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/remote/protocol"
 	"github.com/avivsinai/agent-message-queue/internal/remote/registry"
 	"github.com/avivsinai/agent-message-queue/internal/remote/requests"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 // Regression (sh3, installed 0.111.0): mailbox requests created their
@@ -83,7 +82,11 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 			}
 			sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle, "--kind", "question", "--body", "Choose", "--json")
 			t.Setenv(envRoot, root)
-			t.Setenv(envMe, tc.actor)
+			if tc.actor == "" {
+				setOptionalEnv(t, envMe, "", false)
+			} else {
+				t.Setenv(envMe, tc.actor)
+			}
 			args := []string{"--root", root, "--me", reservedHumanHandle, "--id", sent["id"].(string), "--kind", "answer", "--body", "Yes"}
 			if tc.ignorePin {
 				args = append(args, "--ignore-session-pin")
@@ -107,7 +110,7 @@ func TestReplyOwnerHandleNeedsAnUnpinnedTerminal(t *testing.T) {
 	}
 }
 
-// Regression for t-reply-owner-proof: an option label is not an agent-session exception.
+// An exact option label is not an agent-session exception.
 func TestReplyOwnerProofRejectsAgentSessionIncludingOptionLabel(t *testing.T) {
 	clearSendMailboxTestEnv(t)
 	root := t.TempDir()
@@ -117,7 +120,7 @@ func TestReplyOwnerProofRejectsAgentSessionIncludingOptionLabel(t *testing.T) {
 	sent := runSendJSONForTest(t, "--root", root, "--me", "alpha", "--to", reservedHumanHandle,
 		"--kind", "question", "--body", "Choose", "--context", `{"decision":{"options":[{"label":"Yes"},{"label":"No"}],"blocking":false}}`, "--json")
 	t.Setenv(envRoot, root)
-	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+	for _, marker := range ownerProofAgentMarkers() {
 		t.Run(marker, func(t *testing.T) {
 			setOptionalEnv(t, envMe, "", false)
 			t.Setenv(marker, "plain-agent-session")

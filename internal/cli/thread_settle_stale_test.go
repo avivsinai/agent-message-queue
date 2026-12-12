@@ -15,7 +15,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 	"github.com/avivsinai/agent-message-queue/internal/thread"
 )
 
@@ -129,7 +128,7 @@ func TestThreadSettleStaleResolvedUsesBoardAuthority(t *testing.T) {
 }
 
 func TestThreadSettleStaleResolvedOwnerProofRejectsAgentSession(t *testing.T) {
-	for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
+	for _, marker := range ownerProofAgentMarkers() {
 		t.Run(marker, func(t *testing.T) {
 			clearSendMailboxTestEnv(t)
 			root := initializedSendMailboxRoot(t, "requester", reservedHumanHandle)

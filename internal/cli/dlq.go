@@ -286,6 +286,11 @@ func runDLQRead(args []string) error {
 	if err := guardMailboxContext("dlq read", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
 	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
+	}
 	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, *ignoreSessionPinFlag)
 	if err != nil {
 		return err
@@ -416,6 +421,11 @@ func runDLQRetry(args []string) error {
 	}
 	if err := guardMailboxContext("dlq retry", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
 	}
 	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, *ignoreSessionPinFlag)
 	if err != nil {
@@ -603,6 +613,11 @@ func runDLQPurge(args []string) error {
 	}
 	if err := guardMailboxContext("dlq purge", root, routed, *ignoreSessionPinFlag, common.rootExplicit()); err != nil {
 		return err
+	}
+	if me == reservedHumanHandle {
+		if err := guardOwnerProofWrite(root, me); err != nil {
+			return err
+		}
 	}
 	deliveryIdentity, err := snapshotMailboxDeliveryRoot(root, routed, *ignoreSessionPinFlag)
 	if err != nil {

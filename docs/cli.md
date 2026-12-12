@@ -302,6 +302,7 @@ Receipt example:
   amq send --to codex --body "please review" --wait-for drained --wait-timeout 60s
 
 Owner writes require an unpinned owner terminal outside an agent session.
+The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.
 
 Cross-project examples:
   amq send --to codex --project infra-lib --body "hello from here"

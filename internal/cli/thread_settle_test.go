@@ -12,7 +12,6 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/format"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
-	"github.com/avivsinai/agent-message-queue/internal/sessionguard"
 )
 
 type testOpener struct{ id, from, to, kind, subject, created string }
@@ -71,7 +70,7 @@ func firstNLines(s string, n int) string {
 // assertSettleDeliveryProves checks the marker is physically written in the
 // two documented places, receipt status doesn't matter on an explicit route.
 func TestThreadSettleOwnerWithdrawal(t *testing.T) {
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	root, openers := buildOwnerWithdrawalFixture(t)
 	stdout, errout := captureOutput(t, func() error {
 		return runThread([]string{"settle", "--root", root, "--me", "user", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--owed-by", "beta", "--older-than", "0", "--reason", "both seats retired"})
@@ -175,7 +174,7 @@ func TestThreadSettleOwnerWithdrawal(t *testing.T) {
 }
 
 func TestThreadSettleAllRequestersIsDryRunUntilYes(t *testing.T) {
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	root, openers := buildOwnerWithdrawalFixture(t)
 	// A different requester in another thread and another seat's ask keep
 	// bulk withdrawal from reusing one requester or owner for the whole root.
@@ -287,7 +286,7 @@ func TestThreadSettleRejectsSeatRequesterOverride(t *testing.T) {
 	if !strings.Contains(err.Error(), "refusing to act as reserved owner handle") || exitcode.GetExitCode(err) != exitcode.ExitContextMismatch {
 		t.Fatalf("seat bypassed owner identity: %v (exit %d)", err, exitcode.GetExitCode(err))
 	}
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	root, _ := buildOwnerWithdrawalFixture(t)
 	err = runThread([]string{"settle", "--root", root, "--me", "beta", "--requester", "alpha", "--thread", "p2p/alpha__beta", "--older-than", "0"})
 	if !strings.Contains(err.Error(), "requires --me user") || exitcode.GetExitCode(err) != exitcode.ExitUsage {
@@ -321,22 +320,24 @@ func TestThreadSettleOwnerProofRejectsAgentSession(t *testing.T) {
 		}},
 	}
 	for _, operation := range operations {
-		for _, marker := range []string{sessionguard.ClaudeSessionEnv, sessionguard.ClaudeHostSessionEnv, sessionguard.CodexThreadEnv} {
-			t.Run(operation.name+"/"+marker, func(t *testing.T) {
-				clearSendMailboxTestEnv(t)
-				root, args := operation.setup(t)
-				setOptionalEnv(t, envMe, "", false)
-				t.Setenv(marker, "plain-agent-session")
-				before := threadSettleOwnerWriteSnapshot(t, root)
-				err := runThread(args)
-				if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
-					t.Fatalf("agent settlement error = %v (exit %d)", err, GetExitCode(err))
-				}
-				if after := threadSettleOwnerWriteSnapshot(t, root); after != before {
-					t.Fatalf("agent settlement changed owner files:\nbefore: %s\nafter:  %s", before, after)
-				}
-			})
-		}
+		t.Run(operation.name, func(t *testing.T) {
+			clearSendMailboxTestEnv(t)
+			root, args := operation.setup(t)
+			setOptionalEnv(t, envMe, "", false)
+			before := threadSettleOwnerWriteSnapshot(t, root)
+			for _, marker := range ownerProofAgentMarkers() {
+				t.Run(marker, func(t *testing.T) {
+					t.Setenv(marker, "plain-agent-session")
+					err := runThread(args)
+					if err == nil || GetExitCode(err) != ExitContextMismatch || !strings.Contains(err.Error(), "outside an agent session") {
+						t.Fatalf("agent settlement error = %v (exit %d)", err, GetExitCode(err))
+					}
+					if after := threadSettleOwnerWriteSnapshot(t, root); after != before {
+						t.Fatalf("agent settlement changed owner files:\nbefore: %s\nafter:  %s", before, after)
+					}
+				})
+			}
+		})
 	}
 }
 

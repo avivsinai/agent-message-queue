@@ -77,6 +77,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 		"  amq send --to codex --body \"please review\" --wait-for drained --wait-timeout 60s",
 		"",
 		"Owner writes require an unpinned owner terminal outside an agent session.",
+		"The markers stop confusion, not a hostile process that uses env -i or otherwise scrubs its environment.",
 		"",
 		"Cross-project examples:",
 		"  amq send --to codex --project infra-lib --body \"hello from here\"",
@@ -508,7 +509,7 @@ func runSendStep(args []string, afterBodyRead func(), deliver func(outgoingMessa
 	if err := validateTaskEvent(context, labels); err != nil {
 		return UsageError("%v", err)
 	}
-	if err := validateOwnerReviewDisposition(context, kind, common.Me); err != nil {
+	if err := validateOwnerReviewDisposition(context, kind, common.Me, sourceRoot); err != nil {
 		return err
 	}
 	if err := validateDecisionContext(context); err != nil {

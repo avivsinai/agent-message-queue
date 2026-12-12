@@ -59,7 +59,7 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	input := writeInstructionCLICapture(t, root, "captured-owner-words", "complete this instruction\nkeep exact words\n",
 		time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
 
@@ -111,7 +111,7 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 		t.Fatalf("default assignee = %#v, %v", successorPromotion, err)
 	}
 
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	superseded, err := call("supersede", "--me", "user", "--root", root, "--expected", deviated.Lifecycle.CurrentID, input.EventID,
 		"--body-sha256", shown.Record.BodySHA256, "--successor", successor.EventID, "--json")
 	if err != nil || superseded.Lifecycle.State != instruction.StateSuperseded || superseded.Lifecycle.SuccessorID != successor.EventID ||
@@ -126,7 +126,7 @@ func TestInstructionLifecycleCLI(t *testing.T) {
 
 func TestInstructionOwnerMutationRequiresIdentityAndPlainTerminal(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	t.Setenv(envClaudeSession, "")
 	t.Setenv("CLAUDE_CODE_HOST_SESSION_ID", "")
 	t.Setenv("CODEX_THREAD_ID", "")

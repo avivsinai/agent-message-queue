@@ -51,7 +51,7 @@ func TestInstructionHelpListsSubcommands(t *testing.T) {
 
 func TestInstructionShowReturnsExactWordsAndSeparateOriginResult(t *testing.T) {
 	// An owner terminal has no agent seat identity; the CLI must not bypass this check for a pinned seat.
-	t.Setenv("AM_ME", "")
+	setOptionalEnv(t, envMe, "", false)
 	root := t.TempDir()
 	if err := fsq.EnsureRootDirs(root); err != nil {
 		t.Fatal(err)
