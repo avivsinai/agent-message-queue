@@ -109,6 +109,7 @@ type HistoryRecordVersion struct {
 	Device    uint64
 	Inode     uint64
 	ChangeNS  int64
+	Mode      uint32
 	Versioned bool
 }
 

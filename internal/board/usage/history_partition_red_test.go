@@ -10,11 +10,14 @@ import (
 
 type historyCountingStore struct {
 	edge.HistoryPersistence
-	loads int
+	loads         int
+	stableVersion bool
 }
 
 func (s *historyCountingStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
-	return s.HistoryPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
+	v, err := s.HistoryPersistence.(edge.HistoryRecordVersioner).VersionRecord(path)
+	v.Versioned = s.stableVersion
+	return v, err
 }
 
 func (s *historyCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool, error) {
@@ -25,8 +28,18 @@ func (s *historyCountingStore) LoadRecord(path string) (edge.HistoryRecord, bool
 // Regression for agent-message-queue-mxqh: partition fallback must skip
 // records that have no duplicate candidates in the requested hash partition.
 func TestHistoryMergePartitionFallbackSkipsUnrelatedRecords(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		stable bool
+		loads  int
+	}{{"unstable version", false, 18}, {"stable version", true, 14}} {
+		t.Run(test.name, func(t *testing.T) { testHistoryMergePartitionLoadCount(t, test.stable, test.loads) })
+	}
+}
+
+func testHistoryMergePartitionLoadCount(t *testing.T, stable bool, want int) {
 	base := historyTestStore(t)
-	store := &historyCountingStore{HistoryPersistence: base}
+	store := &historyCountingStore{HistoryPersistence: base, stableVersion: stable}
 	start := time.Date(2026, 12, 8, 10, 0, 0, 0, time.UTC).UnixNano()
 	recA := usagecache.HistoryRecord{Path: "/work/a.jsonl", Fingerprint: "a",
 		File:    usagecache.HistoryFile{Harness: "claude", Session: "s1", Cwd: "/work", Fingerprint: "a", Cursor: usagecache.HistoryCursor{Size: 1, Offset: 1}},
@@ -49,6 +62,7 @@ func TestHistoryMergePartitionFallbackSkipsUnrelatedRecords(t *testing.T) {
 	if err := base.SaveIndex(usagecache.HistoryIndex{Revision: 1, Files: files}); err != nil {
 		t.Fatal(err)
 	}
+
 	merged, err := NewHistoryMerger(store).MergeListPrices(shipped)
 	if err != nil {
 		t.Fatal(err)
@@ -58,7 +72,7 @@ func TestHistoryMergePartitionFallbackSkipsUnrelatedRecords(t *testing.T) {
 	}
 	// Two primary scans plus four partition scans of the two duplicate files
 	// are expected. The unrelated file must not be read by any partition scan.
-	if store.loads != 14 {
-		t.Fatalf("LoadRecord calls = %d, want 14 (baseline was 18)", store.loads)
+	if store.loads != want {
+		t.Fatalf("LoadRecord calls = %d, want %d (baseline was 18)", store.loads, want)
 	}
 }

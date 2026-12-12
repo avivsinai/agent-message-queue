@@ -586,6 +586,9 @@ func (m *HistoryMerger) mergeLocked(prices Prices, listPrices bool) (HistoryMerg
 					}
 				}
 				if !found {
+					if pass2Present[fileIndex] {
+						return fmt.Errorf("history records changed during merge")
+					}
 					continue
 				}
 				path := entry.path

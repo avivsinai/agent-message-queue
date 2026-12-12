@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/usage/edge"
@@ -522,23 +523,24 @@ func (s *HistoryStore) SaveRecord(record HistoryRecord) error {
 	return s.save(historyRecordName(record.Path), maxHistoryRecord, record)
 }
 
-// VersionRecord returns portable metadata plus filesystem identity where available.
+// VersionRecord returns a stable filesystem identity when available.
 func (s *HistoryStore) VersionRecord(path string) (edge.HistoryRecordVersion, error) {
 	if filepath.Base(path) == "." || strings.Contains(path, "\x00") {
 		return edge.HistoryRecordVersion{}, errors.New("invalid history record path")
 	}
-	info, err := os.Lstat(filepath.Join(s.dir, historyRecordName(path)))
-	if errors.Is(err, fs.ErrNotExist) {
-		return edge.HistoryRecordVersion{}, nil
-	}
+	v, stable, err := fsq.LstatVersion(filepath.Join(s.dir, historyRecordName(path)), time.Now())
 	if err != nil {
 		return edge.HistoryRecordVersion{}, err
 	}
-	if !info.Mode().IsRegular() {
-		return edge.HistoryRecordVersion{}, errors.New("history record is not a regular file")
+	f := v.Fields()
+	version := edge.HistoryRecordVersion{Present: f.Exists, Versioned: stable}
+	if f.Exists {
+		if f.Mode == nil || *f.Mode&uint32(fs.ModeType) != 0 {
+			return edge.HistoryRecordVersion{}, errors.New("history record is not a regular file")
+		}
+		version.Size, version.MtimeNS = *f.Size, *f.MtimeNanos
+		version.Device, version.Inode, version.ChangeNS, version.Mode = *f.Device, *f.Inode, *f.CtimeNanos, *f.Mode
 	}
-	version := edge.HistoryRecordVersion{Present: true, Size: info.Size(), MtimeNS: info.ModTime().UnixNano()}
-	version.Device, version.Inode, version.ChangeNS, version.Versioned = historyFileIdentity(info)
 	return version, nil
 }
 
