@@ -43,7 +43,8 @@ func TestPrunePassReplansAfterWriterWithUnchangedDirectoryStamp(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if mode == "promotion" {
+					switch mode {
+					case "promotion":
 						if err := WithOwnerEvidenceLock(root, func() error {
 							writeLifecycleMessage(t, root, format.Message{Header: format.Header{
 								Schema: format.CurrentSchema, ID: "2026-01-02T03-04-09.000Z_pid123_promote1",
@@ -54,7 +55,7 @@ func TestPrunePassReplansAfterWriterWithUnchangedDirectoryStamp(t *testing.T) {
 						}); err != nil {
 							t.Fatal(err)
 						}
-					} else if mode == "agent-reference" {
+					case "agent-reference":
 						if err := WithOwnerEvidenceLock(root, func() error {
 							msg := format.Message{Header: format.Header{Schema: format.CurrentSchema,
 								ID: "2026-01-02T03-04-09.000Z_pid77_agentref1", From: "lead", To: []string{thread.HumanHandle},
@@ -69,7 +70,7 @@ func TestPrunePassReplansAfterWriterWithUnchangedDirectoryStamp(t *testing.T) {
 						}); err != nil {
 							t.Fatal(err)
 						}
-					} else {
+					default:
 						next := cfg
 						next.MaxAgeSeconds = 7 * 24 * 3600
 						if err := WriteCaptureConfig(root, next); err != nil {
