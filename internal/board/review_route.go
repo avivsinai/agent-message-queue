@@ -158,6 +158,19 @@ func (plan NotifyPlan) reviewHistory(ctx context.Context, state Snapshot, pr rad
 	return present, previous, nil
 }
 
+func reviewRequestBody(pr radarPR, previous string) string {
+	body := fmt.Sprintf("Review %s#%d at commit %s. PR: %s", pr.repo, pr.number, pr.head, pr.url)
+	if previous != "" {
+		body += "\nPrevious review candidate: " + previous
+	}
+	if reviewCommitID.MatchString(pr.previousReview) && pr.previousReview != pr.head &&
+		reviewCommitID.MatchString(pr.head) &&
+		strings.EqualFold(pr.url, fmt.Sprintf("https://github.com/%s/pull/%d", pr.repo, pr.number)) {
+		body += fmt.Sprintf("\nChanges since last review (includes base changes): https://github.com/%s/compare/%s..%s", pr.repo, pr.previousReview, pr.head)
+	}
+	return body
+}
+
 // The durable reservation precedes dispatch, so a second notifier cannot start
 // another send while the first notifier's subprocess might still deliver.
 // Recipient-side history can prove an interrupted send, even before a sync.
@@ -183,10 +196,7 @@ func (plan NotifyPlan) deliverReview(ctx context.Context, state Snapshot, pr rad
 			delete(delivered, pair)
 			return err
 		}
-		body := fmt.Sprintf("Review %s#%d at commit %s. PR: %s", pr.repo, pr.number, pr.head, pr.url)
-		if previous != "" {
-			body += "\nPrevious review candidate: " + previous
-		}
+		body := reviewRequestBody(pr, previous)
 		data, _ := json.Marshal(map[string]any{"handoff": map[string]string{"commit": pr.head, "reviewer": reviewer + "@" + plan.Session, "pull_request": pr.url}})
 		argv := []string{"amq", "send", "--me", plan.Sender, "--to", reviewer, "--strict", "--kind", "review_request", "--thread", pr.reviewThread(), "--context", string(data), "--subject", fmt.Sprintf("Review %s#%d at %.12s", pr.repo, pr.number, pr.head), "--body", "-", "--json"}
 		raw, err := in.WithInput(strings.NewReader(body)).Run(ctx, plan.Env.Dir, argv)
