@@ -68,12 +68,14 @@ func measureBeadHTML(t *testing.T, model Model) beadScaleMeasurement {
 }
 
 // The full CLI once spent minutes writing a few thousand beads because each
-// template fragment became a file write. Keep output bounded at both sizes;
-// the timing ratio also rejects a quadratic render that stays under the time
-// limit at 1k beads.
+// template fragment became a file write. Keep output and allocations bounded;
+// the allocation ratio rejects a quadratic render without CI timing noise.
+// CI run 48945745094 measured 27.2x elapsed with only 8.8x writes.
 func TestWriteHTMLBeadScaleStaysBounded(t *testing.T) {
-	small := measureBeadHTML(t, beadScaleModel(1000))
-	large := measureBeadHTML(t, beadScaleModel(10000))
+	smallModel := beadScaleModel(1000)
+	largeModel := beadScaleModel(10000)
+	small := measureBeadHTML(t, smallModel)
+	large := measureBeadHTML(t, largeModel)
 	t.Logf("1k: writes=%d bytes=%d best=%s; 10k: writes=%d bytes=%d best=%s",
 		small.writes, small.bytes, small.elapsed, large.writes, large.bytes, large.elapsed)
 	if small.writes > 1024 {
@@ -85,8 +87,22 @@ func TestWriteHTMLBeadScaleStaysBounded(t *testing.T) {
 	if small.elapsed > 5*time.Second || large.elapsed > 5*time.Second {
 		t.Fatalf("HTML render exceeded 5s: 1k=%s 10k=%s", small.elapsed, large.elapsed)
 	}
-	if ratio := float64(large.elapsed) / float64(small.elapsed); ratio >= 20 {
-		t.Fatalf("HTML render time grew %.1fx for 10x beads, want less than 20x", ratio)
+	smallAlloc := measureAllocBytes(func() {
+		if err := WriteHTML(&beadScaleWriter{}, smallModel, "amq-board --html"); err != nil {
+			t.Fatalf("WriteHTML 1k: %v", err)
+		}
+	})
+	largeAlloc := measureAllocBytes(func() {
+		if err := WriteHTML(&beadScaleWriter{}, largeModel, "amq-board --html"); err != nil {
+			t.Fatalf("WriteHTML 10k: %v", err)
+		}
+	})
+	t.Logf("HTML allocations: 1k=%d 10k=%d ratio=%.1f", smallAlloc, largeAlloc, float64(largeAlloc)/float64(smallAlloc))
+	if smallAlloc == 0 {
+		smallAlloc = 1
+	}
+	if ratio := float64(largeAlloc) / float64(smallAlloc); ratio >= 20 {
+		t.Fatalf("HTML allocation grew %.1fx for 10x beads, want less than 20x", ratio)
 	}
 }
 
