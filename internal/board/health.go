@@ -305,6 +305,8 @@ func problemLabel(k ProblemKind) string {
 		return "PR CI failed"
 	case ProblemPRUnreviewed:
 		return "PR unreviewed"
+	case ProblemPRReviewRounds:
+		return "Review needs ruling"
 	}
 	return string(k)
 }

@@ -46,11 +46,17 @@ const (
 )
 
 var (
-	stopHook       = hookfile.Spec{Event: stopHookType, Marker: stopHookMarker}
-	permissionSpec = hookfile.Spec{Event: permissionHookType, Marker: permissionHookMarker}
-	promptHook     = hookfile.Spec{Event: promptHookType, Marker: promptHookMarker}
-	gateHook       = hookfile.Spec{Event: gateHookType, Marker: gateHookMarker}
+	stopHook        = hookfile.Spec{Event: stopHookType, Marker: stopHookMarker}
+	permissionSpec  = hookfile.Spec{Event: permissionHookType, Marker: permissionHookMarker}
+	promptHook      = hookfile.Spec{Event: promptHookType, Marker: promptHookMarker}
+	gateHook        = hookfile.Spec{Event: gateHookType, Marker: gateHookMarker}
+	gatePostHook    = hookfile.Spec{Event: gatePostHookType, Marker: gateHookMarker}
+	gateFailureHook = hookfile.Spec{Event: gateFailureHookType, Marker: gateHookMarker}
 )
+
+func gateSpecs() []hookfile.Spec {
+	return []hookfile.Spec{gateHook, gatePostHook, gateFailureHook}
+}
 
 // InstallPermissionHookAt adds the PermissionRequest hook to the settings
 // file settings with no opt-in record, as a binary before the opt-in did,
@@ -59,7 +65,7 @@ func InstallPermissionHookAt(home, settings, bin string) (bool, error) {
 	if !filepath.IsAbs(bin) {
 		return false, fmt.Errorf("the hook binary %q must be an absolute path", bin)
 	}
-	return hookfile.Replace(settings, permissionSpec, permissionHookEntry(home, bin))
+	return hookfile.Replace(settings, permissionSpec, permissionHookEntry(home, bin, permissionHookType))
 }
 
 // InstallCommandHooks is hookfile.InstallCommandHooksAt for the user
@@ -159,13 +165,32 @@ func PromptHookForm(home, settings string) (string, error) {
 // entry its row renders for the binary the command names.
 func kindForm(home, settings, kind string) (string, error) {
 	row := hookKinds[kind]
-	return hookForm(settings, row.spec, row.conditional, func(cmd string) []byte {
-		m := row.binRe.FindStringSubmatch(cmd)
-		if m == nil {
-			return nil
+	primary := ""
+	for i, spec := range row.specs {
+		form, err := hookForm(settings, spec, row.conditional, func(cmd string) []byte {
+			m := row.binRe.FindStringSubmatch(cmd)
+			if m == nil {
+				return nil
+			}
+			return row.entry(home, shellUnquote(m[1]), spec.Event)
+		})
+		if err != nil {
+			return "", err
 		}
-		return row.entry(home, shellUnquote(m[1]))
-	})
+		if i == 0 {
+			primary = form
+			// Preserve recognition of legacy primary hooks. A current
+			// primary additionally requires all of its event groups.
+			if primary != HookFormCurrent {
+				return primary, nil
+			}
+			continue
+		}
+		if form != HookFormCurrent {
+			return HookFormStale, nil
+		}
+	}
+	return primary, nil
 }
 
 // FormFlagged reports whether doctor flags an installed hook's form, so
@@ -347,20 +372,24 @@ const permissionHookTimeout = 86400
 
 // permissionHookEntry is the PermissionRequest group: no matcher, and the
 // timeout permissionHookTimeout.
-func permissionHookEntry(home, bin string) []byte {
+func permissionHookEntry(home, bin, _ string) []byte {
 	return hookfile.CommandEntry(hookfile.CommandHook{Command: permissionHookCommand(home, bin), Timeout: permissionHookTimeout})
 }
 
 // gateHookEntry forces no transport: Claude owns the prompt after an ask.
 // The receiver allows three seconds for policy and local Git discovery; the
 // configured ten-second timeout leaves room for that receiver to answer.
-func gateHookEntry(home, bin string) []byte {
+func gateHookEntry(home, bin, event string) []byte {
 	policy := shellQuote(filepath.Join(amqhome.Under(home), "one-way-actions.json"))
 	missing := `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"AMQ gate executable is unavailable; owner approval is required for this call."}}`
+	failure := `printf '%s\n' ` + shellQuote(missing) + ` || exit 2;`
+	if event != gateHookType {
+		failure = `printf '%s\n' ` + shellQuote("AMQ gate executable is unavailable; tool completion evidence was not recorded.") + ` >&2; exit 2;`
+	}
 	// A selected queue root holds the policy in its configuration. Without
 	// the executable it is not safe to infer that policy is absent.
 	policyTest := `[ -n "${AM_ROOT:-}" ] || [ -e ` + policy + ` ] || [ -L ` + policy + ` ]`
-	command := gateHookMarker + `:; if [ ! -e ` + shellQuote(bin) + ` ]; then if ` + policyTest + `; then printf '%s\n' ` + shellQuote(missing) + ` || exit 2; fi; else ` + gateHookMarker + `exec ` + shellQuote(bin) + ` claude gate-hook; fi`
+	command := gateHookMarker + `:; if [ ! -e ` + shellQuote(bin) + ` ]; then if ` + policyTest + `; then ` + failure + ` fi; else ` + gateHookMarker + `exec ` + shellQuote(bin) + ` claude gate-hook; fi`
 	return hookfile.CommandEntry(hookfile.CommandHook{Command: command, Timeout: 10, OnFailure: "block"})
 }
 
@@ -370,7 +399,7 @@ func gateHookEntry(home, bin string) []byte {
 // internal/keepalive/hookinstall's SessionStart entry use the same shape).
 // Stop takes no matcher. The receiver appends one line, so 5 seconds bounds
 // a stuck file system without holding a stop longer.
-func stopHookEntry(home, bin string) []byte {
+func stopHookEntry(home, bin, _ string) []byte {
 	return hookfile.CommandEntry(hookfile.CommandHook{Command: stopHookCommand(home, bin), Timeout: 5})
 }
 
@@ -381,7 +410,7 @@ const promptHookTimeout = 10
 
 // promptHookEntry is the UserPromptSubmit group: no matcher, and the
 // timeout promptHookTimeout.
-func promptHookEntry(home, bin string) []byte {
+func promptHookEntry(home, bin, _ string) []byte {
 	return hookfile.CommandEntry(hookfile.CommandHook{Command: promptHookCommand(home, bin), Timeout: promptHookTimeout})
 }
 

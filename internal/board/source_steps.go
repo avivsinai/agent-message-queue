@@ -127,6 +127,9 @@ func sanitizeClaudeDetail(detail string, translations map[string]string) string 
 }
 
 func sanitizeLegacyClaudePart(part string, translations map[string]string) string {
+	if publicNativeRefReason(part) || publicNativeCoverageReason(part) {
+		return part
+	}
 	for _, rule := range []struct{ prefix, replacement string }{
 		{"Claude home unknown:", "Claude home unknown"},
 		{"project worktrees unknown:", "project worktrees unknown"},

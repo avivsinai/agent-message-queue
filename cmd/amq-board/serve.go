@@ -21,6 +21,7 @@ import (
 	"github.com/avivsinai/agent-message-queue/internal/amqhome"
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/board/source"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/launch"
 	"github.com/avivsinai/agent-message-queue/internal/lock"
@@ -90,7 +91,7 @@ func runServe(args []string) int {
 	store, pinned, err := resolveBoardSession(ctx, env, *session)
 	if err != nil {
 		_, _ = fmt.Fprintln(log, "amq-board:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	initial, err := store.ReadView(ctx)
 	if err != nil {
@@ -134,7 +135,7 @@ func runServe(args []string) int {
 	if err == nil {
 		if holder, herr := launch.HolderOf(pid); herr == nil {
 			if inheritErr != nil {
-				adoptReason = "self-refresh descriptor unreadable: " + inheritErr.Error()
+				adoptReason = board.PublicCommandDetail("self-refresh descriptor unreadable", inheritErr)
 			} else if inheritedLn != nil {
 				// Adoption compares the kernel's bound address, not the env string.
 				adoptedAddr = inheritedLn.Addr().String()
@@ -150,10 +151,10 @@ func runServe(args []string) int {
 				}
 			}
 		} else if inheritedLn != nil || inheritErr != nil {
-			adoptReason = "self-refresh process-start unavailable: " + herr.Error()
+			adoptReason = board.PublicCommandDetail("self-refresh process-start unavailable", herr)
 		}
 	} else if inheritedLn != nil || inheritErr != nil {
-		adoptReason = "self-refresh home unavailable: " + err.Error()
+		adoptReason = board.PublicCommandDetail("self-refresh home unavailable", err)
 	}
 	if !adopted && inheritedLn != nil {
 		_ = inheritedLn.Close()
@@ -195,7 +196,7 @@ func runServe(args []string) int {
 		record.ProcessStart = holder.ProcessStart
 	}
 	if err := writeServeFile(record); err != nil {
-		logf("serve.json not written; local clients will not find this server: %v", err)
+		logf("serve.json not written; local clients will not find this server: %s", board.PublicCommandDetail("serve record write failed", err))
 	}
 
 	go func() { live.Loop(ctx, board.ServeEvery) }()
@@ -521,13 +522,13 @@ func (t *ghToken) get(ctx context.Context, env board.Env, logf func(string, ...a
 		out, err := env.Run.Run(ctx, env.Dir, []string{"gh", "auth", "token", "--hostname", "github.com"})
 		token := strings.TrimSpace(string(out))
 		if err != nil || token == "" {
-			logf("GitHub token not read; each gh call reads it: %v", err)
+			logf("GitHub token not read; each gh call reads it: %s", board.PublicCommandDetail("token read failed", err))
 			return
 		}
 		viewer, err := execRunner{ghToken: token}.Run(ctx, env.Dir, []string{"gh", "api", "user", "--hostname", "github.com", "--jq", ".login"})
 		login := strings.ToLower(strings.TrimSpace(string(viewer)))
 		if err != nil || login == "" {
-			logf("GitHub token not used: its account is unknown (%v); each gh call reads the token", err)
+			logf("GitHub token not used: %s; each gh call reads the token", board.PublicCommandDetail("account query failed", err))
 			return
 		}
 		t.token, t.viewer = token, login

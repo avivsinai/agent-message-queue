@@ -1,6 +1,7 @@
 package board
 
 import (
+	"bufio"
 	"context"
 	"html/template"
 	"io"
@@ -346,15 +347,21 @@ func writePage(w io.Writer, m Model, p pageData, views viewRegistry, t *template
 		}
 		sections = append(sections, section)
 	}
-	if err := t.ExecuteTemplate(w, "page-start", p); err != nil {
+	// Templates emit many small fragments per card. Buffer them once so a
+	// large page does not turn every fragment into a separate file write.
+	out := bufio.NewWriterSize(w, 64*1024)
+	if err := t.ExecuteTemplate(out, "page-start", p); err != nil {
 		return err
 	}
 	for _, section := range sections {
-		if err := t.ExecuteTemplate(w, section.ID+".html", section); err != nil {
+		if err := t.ExecuteTemplate(out, section.ID+".html", section); err != nil {
 			return err
 		}
 	}
-	return t.ExecuteTemplate(w, "page-end", p)
+	if err := t.ExecuteTemplate(out, "page-end", p); err != nil {
+		return err
+	}
+	return out.Flush()
 }
 
 func floorViewPage(p *pageData, m Model) any {

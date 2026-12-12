@@ -15,6 +15,7 @@ import (
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/dispatch"
+	"github.com/avivsinai/agent-message-queue/internal/exitcode"
 	"github.com/avivsinai/agent-message-queue/internal/fsq"
 	"github.com/avivsinai/agent-message-queue/internal/route"
 )
@@ -61,7 +62,7 @@ func runCheckContext(ctx context.Context, args []string) int {
 		state, store, cfg, fresh, err := readPublishedSnapshot(ctx)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "amq-board check:", err)
-			return exitGeneral
+			return exitcode.GetExitCode(err)
 		}
 		now := time.Now()
 		model := state.ProjectCheck(cfg.Board, now, fresh)
@@ -88,7 +89,7 @@ func runCheckContext(ctx context.Context, args []string) int {
 	report, err := notifyFloor(ctx, *as, recipients)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "amq-board check:", err)
-		return exitGeneral
+		return exitcode.GetExitCode(err)
 	}
 	if !report.Evaluated {
 		for _, err := range []error{report.Err, report.NoticeErr} {
@@ -139,7 +140,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		return nil
 	}
 	obligations := board.NewObligationState()
-	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error, afterGap bool) (board.NotifyReport, error) {
+	return &floorNotifier{report: func(ctx context.Context, state board.Snapshot, passErr error, afterGap, includeReadiness bool) (board.NotifyReport, error) {
 		var published *board.Snapshot
 		if passErr == nil {
 			published = &state
@@ -153,7 +154,7 @@ func floorStep(run *syncRun, observer string, recipients []string, log io.Writer
 		if err != nil {
 			return board.NotifyReport{}, fmt.Errorf("resolve project dispatch lead: %w", err)
 		}
-		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
+		return board.Notify(ctx, board.NotifyPlan{Sender: observer, Recipients: recipients, Roster: roster, Env: run.env, Session: session, Store: run.store, Config: cfg, Published: published, Obligations: obligations, AfterServiceGap: afterGap, SuppressPRReadiness: !includeReadiness, DispatchNext: dispatchNext, PullWork: floorPullWork(run.store, run.env, session, roster)}), nil
 	}, log: log}
 }
 
@@ -242,13 +243,17 @@ func heldFloorRoster(state board.Snapshot, session, root string) (string, []boar
 // the watch loop; its state is separate from the pass error. Its log is the
 // watch loop's writer.
 type floorNotifier struct {
-	report func(context.Context, board.Snapshot, error, bool) (board.NotifyReport, error)
+	report func(context.Context, board.Snapshot, error, bool, bool) (board.NotifyReport, error)
 	log    io.Writer
 	last   string
 }
 
 func (f *floorNotifier) pass(ctx context.Context, state board.Snapshot, passErr error, afterGap bool) {
-	report, err := f.report(ctx, state, passErr, afterGap)
+	f.passWithReadiness(ctx, state, passErr, afterGap, true)
+}
+
+func (f *floorNotifier) passWithReadiness(ctx context.Context, state board.Snapshot, passErr error, afterGap, includeReadiness bool) {
+	report, err := f.report(ctx, state, passErr, afterGap, includeReadiness)
 	var text string
 	prefix := "amq-board: floor notification: "
 	switch {

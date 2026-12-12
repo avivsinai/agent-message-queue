@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unsafe"
 )
 
 const agyNoLimits = "limit unknown (agy records no plan limits)"
@@ -34,8 +35,22 @@ var (
 )
 
 type agyFileCount struct {
-	step int
-	ev   event
+	step   int
+	model  string
+	at     int64
+	counts [3]int64 // In, CacheRead, Out
+}
+
+func (c agyFileCount) toEvent() event {
+	return event{
+		at:    time.Unix(0, c.at).UTC(),
+		model: c.model,
+		Counts: Counts{
+			In:        c.counts[0],
+			CacheRead: c.counts[1],
+			Out:       c.counts[2],
+		},
+	}
 }
 
 type agyFileRead struct {
@@ -44,6 +59,11 @@ type agyFileRead struct {
 	skipped int
 	counts  []agyFileCount
 	prompts []prompt
+}
+
+func (r agyFileRead) cacheBytes() int64 {
+	return int64(cap(r.counts))*int64(unsafe.Sizeof(agyFileCount{})) +
+		int64(cap(r.prompts))*int64(unsafe.Sizeof(prompt{}))
 }
 
 // readAgy reads agy brain transcripts that are structurally bound to a seat of
@@ -103,7 +123,7 @@ func readAgy(acct *Account, files []file, now time.Time, mapping Mapping, b *bud
 			if c.step >= 0 {
 				steps[c.step] = true
 			}
-			s.events = append(s.events, c.ev)
+			s.events = append(s.events, c.toEvent())
 			a.events = append(a.events, sessionIdentity{provider: Agy})
 		}
 		if len(read.prompts) > 0 {
@@ -130,6 +150,7 @@ func readAgySession(f *os.File, convID string, since time.Time, b *budget, previ
 		read.counts = slices.Clip(read.counts)
 		read.prompts = slices.Clip(read.prompts)
 	}
+	var intern stringInterner
 	end := scan(f, off, agyScanKeys, b, &read.skipped, func(raw []byte) bool {
 		var l agyLine
 		if json.Unmarshal(raw, &l) != nil || l.CreatedAt.IsZero() || l.CreatedAt.Before(since) {
@@ -140,16 +161,12 @@ func readAgySession(f *os.File, convID string, since time.Time, b *budget, previ
 			if l.Status != "DONE" {
 				return true
 			}
-			ev := event{
-				at:    l.CreatedAt,
-				model: strings.TrimSpace(l.Model),
-				Counts: Counts{
-					In:        l.InputTokens,
-					CacheRead: l.CacheReadTokens,
-					Out:       l.OutputTokens,
-				},
-			}
-			read.counts = append(read.counts, agyFileCount{step: l.StepIndex, ev: ev})
+			read.counts = append(read.counts, agyFileCount{
+				step:   l.StepIndex,
+				model:  intern.intern(strings.TrimSpace(l.Model)),
+				at:     l.CreatedAt.UnixNano(),
+				counts: [3]int64{l.InputTokens, l.CacheReadTokens, l.OutputTokens},
+			})
 			data.window.include(l.CreatedAt)
 		case "USER_INPUT":
 			if l.Source != "USER_EXPLICIT" || l.Content == "" {
@@ -162,6 +179,8 @@ func readAgySession(f *os.File, convID string, since time.Time, b *budget, previ
 		}
 		return true
 	})
+	read.counts = shrinkSlice(read.counts)
+	read.prompts = shrinkSlice(read.prompts)
 	read.outcome = readIncomplete
 	if end.done {
 		read.outcome = readDone
