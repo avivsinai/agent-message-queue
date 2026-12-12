@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/avivsinai/agent-message-queue/internal/board"
 	"github.com/avivsinai/agent-message-queue/internal/format"
@@ -276,6 +277,47 @@ func TestAgentBoardRefusesEveryOwnerActionBeforeReservation(t *testing.T) {
 	}
 	if answers := f.answers(t); len(answers) != 0 {
 		t.Fatalf("agent board delivered answers: %v", answers)
+	}
+}
+
+func TestAgentBoardReplaysSavedOwnerActions(t *testing.T) {
+	t.Parallel()
+	f := newAnswerFixture(t, buildAnswerCLI(t), "")
+	state, err := f.store.ReadContext(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	versionOK := func(context.Context) bool { return true }
+	send := board.AnswerRequest{Action: board.ActionSendHandle, ActionID: ownerSendTestID("A-00000000000a"), Handle: "worker", Kind: "todo", Text: "Inspect once"}
+	first := submitOwnerSend(t.Context(), f.store, f.env, state, send, versionOK)
+	if first.ID == "" || first.Replayed || len(ownerSends(t, f)) != 1 {
+		t.Fatalf("plain send = %+v", first)
+	}
+	runner := f.env.Run.(execRunner)
+	runner.amqEnv = append(slices.Clone(runner.amqEnv), sessionguard.ClaudeSessionEnv+"=agent-session")
+	f.env.Run = runner
+	replayed := submitOwnerSend(t.Context(), f.store, f.env, state, send, versionOK)
+	if !replayed.Replayed || replayed.ID != first.ID || replayed.Thread != first.Thread || len(ownerSends(t, f)) != 1 {
+		t.Fatalf("marked-board send replay = %+v", replayed)
+	}
+
+	closeStore := board.Store{Dir: t.TempDir()}
+	closeRequest := ownerLaunchTestQuestion(board.ActionCloseSession, "A-00000000000b", "generation-1")
+	closeRunner := &ownerLaunchFakeRunner{t: t, replies: map[string][]byte{
+		"amq launch close --session collab --dry-run --json":                    []byte(`{"schema":"amq/launch-close/v1","session":"collab","generation":"generation-1","dry_run":true,"outcome":"would_close","exit_code":0}`),
+		"amq launch close --session collab --if-generation generation-1 --json": []byte(`{"schema":"amq/launch-close/v1","session":"collab","dry_run":false,"outcome":"closed","exit_code":0}`),
+	}}
+	closed := dispatchOwnerLaunch(t.Context(), closeStore, closeRunner, t.TempDir(), closeRequest)
+	if closed.ID == "" || closed.Replayed || closed.Outcome != "closed" {
+		t.Fatalf("plain close = %+v", closed)
+	}
+	markedEnv := board.Env{Run: execRunner{amqEnv: []string{sessionguard.ClaudeSessionEnv + "=agent-session"}}, Now: time.Now}
+	closeReplay := submitOwnerLaunch(t.Context(), closeStore, markedEnv, board.Snapshot{}, closeRequest, versionOK)
+	if !closeReplay.Replayed || closeReplay.ID != closed.ID || closeReplay.Outcome != closed.Outcome {
+		t.Fatalf("marked-board close replay = %+v", closeReplay)
+	}
+	if got := closeRunner.count("amq", "launch", "close", "--session", "collab", "--if-generation", "generation-1", "--json"); got != 1 {
+		t.Fatalf("close replay repeated the write: %d calls", got)
 	}
 }
 
