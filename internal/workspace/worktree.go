@@ -177,6 +177,13 @@ func runWorktreeGitWithCancellation(ctx context.Context, projectRoot string, mod
 	if err != nil {
 		return nil, err
 	}
+	return runWorktreeGitWithOverrides(ctx, projectRoot, mode, finishOnCancel, overrides, args...)
+}
+
+// runWorktreeGitWithOverrides runs git with caller-supplied filter overrides so
+// a multi-call operation (the worktree audit) reads the filter config once
+// instead of inside every invocation.
+func runWorktreeGitWithOverrides(ctx context.Context, projectRoot string, mode gitConfigMode, finishOnCancel bool, overrides []string, args ...string) ([]byte, error) {
 	argv := []string{"-C", projectRoot,
 		"-c", "core.hooksPath=" + os.DevNull,
 		"-c", "core.fsmonitor=false",
