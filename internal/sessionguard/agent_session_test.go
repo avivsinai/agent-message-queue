@@ -3,7 +3,7 @@ package sessionguard
 import "testing"
 
 func TestInAgentSessionRecognizesHarnessMarkers(t *testing.T) {
-	markers := AgentSessionMarkers()
+	markers := []string{ClaudeSessionEnv, ClaudeHostSessionEnv, ClaudeEnv, ClaudeChildSessionEnv, AIAgentEnv, CodexThreadEnv, PiSessionEnv, ManagedSessionEnv}
 	for _, name := range markers {
 		t.Run(name, func(t *testing.T) {
 			for _, other := range markers {
