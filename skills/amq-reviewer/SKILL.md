@@ -39,3 +39,4 @@ Review a change you did not build at its exact commit head and return findings t
 
 - Withhold GO if a user-visible change leaves its README, COOP.md, CLAUDE.md, docs or skills out of date.
 - Reply to the requester (the builder after a hand-off) with `amq reply --kind review_response` carrying your verdict (`GO` or blocking findings) for the exact commit. Send no "started" or ETA messages unless asked.
+- When the lead moves the review to another seat, reply `amq reply --verdict transferred --transfer-to <new-reviewer> --body 'Transferred to <new-reviewer>'`. Never use a prose `review_response` to pass on a review.
