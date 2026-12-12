@@ -434,7 +434,7 @@ func collectHistoryPass(ctx context.Context, config History, store edge.HistoryP
 			return errHistoryFull
 		}
 		var encodedLen historyByteCounter
-		if err := json.NewEncoder(&encodedLen).Encode(index); err != nil {
+		if err := edge.WriteHistoryIndex(&encodedLen, index); err != nil {
 			return err
 		}
 		if int(encodedLen) > historyHighWater {

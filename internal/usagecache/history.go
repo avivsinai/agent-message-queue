@@ -870,7 +870,11 @@ func (s *HistoryStore) save(name string, limit int64, value any) error {
 	_, err := fsq.WriteStateFileStream(s.dir, name, 0600, func(w io.Writer) error {
 		bw := bufio.NewWriterSize(w, 64<<10)
 		lw := &boundedStreamWriter{name: name, limit: limit, reserve: reserve, w: bw}
-		if err := json.NewEncoder(lw).Encode(value); err != nil {
+		if index, ok := value.(HistoryIndex); ok {
+			if err := edge.WriteHistoryIndex(lw, index); err != nil {
+				return err
+			}
+		} else if err := json.NewEncoder(lw).Encode(value); err != nil {
 			return err
 		}
 		return bw.Flush()
